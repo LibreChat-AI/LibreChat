@@ -25,12 +25,33 @@ const {
   REDIS_PASSWORD,
   REDIS_CA,
   REDIS_KEY_PREFIX,
+  REDIS_KEY_PREFIX_VAR,
   USE_REDIS_CLUSTER,
   REDIS_USE_ALTERNATIVE_DNS_LOOKUP,
 } = process.env;
 
 // Simple utility function
 const isEnabled = (value) => value === 'true' || value === true;
+
+/** The prefix the app puts before `::` on every key, resolved as its cache configuration does. */
+const keyPrefix = process.env[REDIS_KEY_PREFIX_VAR ?? ''] || REDIS_KEY_PREFIX || '';
+/** Matches the prefixed keys only: pattern characters in the prefix are taken literally. */
+const keyPattern = `${keyPrefix.replace(/[*?[\]\\]/g, '\\$&')}::*`;
+const SCAN_COUNT = 500;
+
+/** Hands every prefixed key on each node to `onPage`, one SCAN page at a time. */
+async function scanPrefixedKeys(nodes, onPage) {
+  for (const node of nodes) {
+    let cursor = '0';
+    do {
+      const [next, keys] = await node.scan(cursor, 'MATCH', keyPattern, 'COUNT', SCAN_COUNT);
+      cursor = next;
+      if (keys.length > 0) {
+        await onPage(keys);
+      }
+    } while (cursor !== '0');
+  }
+}
 
 // Helper function to read Redis CA certificate
 const getRedisCA = () => {
@@ -68,7 +89,8 @@ OPTIONS:
   --verbose, -v   Show detailed output
 
 CACHE TYPES:
-  • Redis Cache:     Flushes all keys with the configured Redis prefix
+  • Redis Cache:     Flushes all keys with the configured Redis prefix, or the
+                     whole database when no prefix is configured
   • File Cache:      Removes ./data/logs.json and ./data/violations.json
 
 WHAT GETS FLUSHED:
@@ -91,7 +113,7 @@ async function flushRedisCache(dryRun = false, verbose = false) {
 
     if (verbose) {
       console.log(`   URI: ${REDIS_URI ? REDIS_URI.replace(/\/\/.*@/, '//***:***@') : 'Not set'}`);
-      console.log(`   Prefix: ${REDIS_KEY_PREFIX || 'None'}`);
+      console.log(`   Prefix: ${keyPrefix || 'None'}`);
     }
 
     // Create Redis client using same pattern as main app
@@ -109,6 +131,8 @@ async function flushRedisCache(dryRun = false, verbose = false) {
       username: username,
       password: password,
       tls: ca ? { ca } : undefined,
+      // Accept IPv4 or IPv6 (same as redisClients.ts); IPv6-only hosts have no A record
+      family: 0,
       connectTimeout: 10000,
       maxRetriesPerRequest: 3,
       enableOfflineQueue: true,
@@ -164,20 +188,44 @@ async function flushRedisCache(dryRun = false, verbose = false) {
         if (useCluster) {
           console.log(`   Cluster detected: ${targets.length} master nodes`);
         }
-        for (const node of targets) {
-          totalKeys += await node.dbsize();
-          if (verbose && sampleKeys.length < 10) {
-            const [, keys] = await node.scan('0', 'COUNT', 100);
-            sampleKeys = sampleKeys.concat(keys).slice(0, 10);
+        if (keyPrefix) {
+          await scanPrefixedKeys(targets, (keys) => {
+            totalKeys += keys.length;
+            if (verbose) {
+              sampleKeys = sampleKeys.concat(keys).slice(0, 10);
+            }
+          });
+        } else {
+          for (const node of targets) {
+            totalKeys += await node.dbsize();
+            if (verbose && sampleKeys.length < 10) {
+              const [, keys] = await node.scan('0', 'COUNT', 100);
+              sampleKeys = sampleKeys.concat(keys).slice(0, 10);
+            }
           }
         }
-        console.log(`   Would delete ${totalKeys} keys`);
+        const scope = keyPrefix ? ` under prefix "${keyPrefix}"` : '';
+        console.log(`   Would delete ${totalKeys} keys${scope}`);
         if (verbose && totalKeys > 0) {
           console.log('   Sample keys:', sampleKeys.join(', ') + (totalKeys > 10 ? '...' : ''));
         }
       } catch (error) {
         console.log('   Could not fetch keys for preview:', error.message);
       }
+      await redis.disconnect();
+      return true;
+    }
+
+    if (keyPrefix) {
+      const targets = useCluster ? redis.nodes('master') : [redis];
+      let deleted = 0;
+      await scanPrefixedKeys(targets, async (keys) => {
+        /** One key per command: keys in a page can belong to different cluster slots. */
+        const counts = await Promise.all(keys.map((key) => redis.del(key)));
+        deleted += counts.reduce((sum, count) => sum + count, 0);
+      });
+      console.log(`✅ Redis cache flushed successfully (prefix "${keyPrefix}")`);
+      console.log(`   Deleted ${deleted} keys`);
       await redis.disconnect();
       return true;
     }

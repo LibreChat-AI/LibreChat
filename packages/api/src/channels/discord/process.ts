@@ -35,7 +35,9 @@ export function startDiscordApiWorker(control: {
   stopWorker: () => Promise<void>;
 }): void {
   registerShutdownTask('Discord workers', control.stopWorker, { phase: 'pre-drain' });
-  control.startWorker();
+  if (!getShutdownSignal().aborted) {
+    control.startWorker();
+  }
 }
 
 export async function runDiscordWorker(deps: {

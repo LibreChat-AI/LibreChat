@@ -5,11 +5,13 @@ import {
   paramDefinitionSchema,
   agentsEndpointSchema,
   azureEndpointSchema,
+  baseEndpointSchema,
   endpointSchema,
   RetentionMode,
   isAllDataRetention,
   isForcedTemporaryRetention,
   configSchema,
+  BASE_ONLY_CONFIG_SECTIONS,
   balanceSchema,
   interfaceSchema,
   fileStorageSchema,
@@ -755,6 +757,23 @@ describe('agentsEndpointSchema', () => {
     expect(result.statefulCodeSessions?.principalWorkers).toEqual(principalWorkers);
   });
 
+  it.each([
+    [{}, true],
+    [{ enabled: false }, false],
+  ])('reads browser setup %j as on unless it is switched off', (browserSetup, enabled) => {
+    const result = agentsEndpointSchema.parse({
+      statefulCodeSessions: { allowedEnvironments: ['user'], principalWorkers: { browserSetup } },
+    });
+    const parsed = result.statefulCodeSessions?.principalWorkers?.browserSetup;
+    expect(parsed).toMatchObject({
+      enabled,
+      maxPending: 128,
+      readyWaitMs: 1000,
+      readyCacheMs: 300000,
+    });
+    expect(parsed).not.toHaveProperty('instance');
+  });
+
   it.each([-1, 0.5, Infinity, Number.MAX_SAFE_INTEGER + 1])(
     'rejects invalid personal worker ceiling %s',
     (maxPerUser) => {
@@ -1269,6 +1288,62 @@ describe('agentsEndpointSchema', () => {
   });
 });
 
+describe('side call model parameters', () => {
+  const fields = [
+    'titleModelParameters',
+    'activityModelParameters',
+    'activityPhaseModelParameters',
+    'reasoningLabelModelParameters',
+  ] as const;
+  const accepted = {
+    temperature: 0.2,
+    top_p: 0.5,
+    topP: 0.5,
+    topK: 5,
+    frequency_penalty: 0,
+    presence_penalty: 0,
+    stop: ['X'],
+    max_tokens: 100,
+    maxTokens: 100,
+    maxOutputTokens: 100,
+    reasoning_effort: 'none',
+    verbosity: 'low',
+    useResponsesApi: false,
+    effort: 'low',
+    thinking: false,
+    thinkingBudget: 1024,
+    thinkingLevel: 'low',
+  };
+  const azure = { groups: [{ group: 'g', apiKey: 'k', models: { 'gpt-4': true } }] };
+
+  it.each(fields)('accepts every listed setting in %s, on Azure and under `all` too', (field) => {
+    const block = { [field]: accepted };
+    expect(baseEndpointSchema.parse(block)[field]).toEqual(accepted);
+    expect(azureEndpointSchema.parse({ ...azure, ...block })[field]).toEqual(accepted);
+    const config = configSchema.parse({ version: '1.0.0', endpoints: { all: block } });
+    expect(config.endpoints?.all?.[field]).toEqual(accepted);
+  });
+
+  it.each([
+    ['model', 'gpt-4o'],
+    ['region', 'us-east-1'],
+    ['baseURL', 'https://example.com'],
+    ['apiKey', 'key'],
+    ['headers', {}],
+    ['additionalModelRequestFields', {}],
+    ['reasoning_efort', 'none'],
+  ])('refuses %s', (key, value) => {
+    for (const field of fields) {
+      const block = { [field]: { [key]: value } };
+      expect(baseEndpointSchema.safeParse(block).success).toBe(false);
+      expect(azureEndpointSchema.safeParse({ ...azure, ...block }).success).toBe(false);
+      expect(configSchema.safeParse({ version: '1.0.0', endpoints: { all: block } }).success).toBe(
+        false,
+      );
+    }
+  });
+});
+
 describe('azureEndpointSchema', () => {
   it('silently strips plugins field', () => {
     const result = azureEndpointSchema.safeParse({
@@ -1498,6 +1573,51 @@ describe('configSchema fileSearchMaxLength', () => {
 });
 
 describe('configSchema skillSync', () => {
+  it.each([undefined, true, false])('accepts source sharePublicly=%s', (sharePublicly) => {
+    const result = configSchema.safeParse({
+      version: '1.3.13',
+      skillSync: {
+        github: {
+          enabled: true,
+          sources: [
+            {
+              id: 'skills',
+              owner: 'example',
+              repo: 'skills',
+              paths: ['skills'],
+              credentialKey: 'github-skills',
+              sharePublicly,
+            },
+          ],
+        },
+      },
+    });
+    expect(result.success).toBe(true);
+    expect(result.data?.skillSync?.github?.sources[0]?.sharePublicly).toBe(sharePublicly);
+  });
+
+  it.each(['false', 0, null])('rejects non-boolean source sharePublicly=%s', (sharePublicly) => {
+    const result = configSchema.safeParse({
+      version: '1.3.13',
+      skillSync: {
+        github: {
+          enabled: true,
+          sources: [
+            {
+              id: 'skills',
+              owner: 'example',
+              repo: 'skills',
+              paths: ['skills'],
+              credentialKey: 'github-skills',
+              sharePublicly,
+            },
+          ],
+        },
+      },
+    });
+    expect(result.success).toBe(false);
+  });
+
   it('accepts a GitHub skill sync source with explicit paths and credential key', () => {
     const result = configSchema.safeParse({
       version: '1.3.11',
@@ -2445,6 +2565,19 @@ describe('resolveLocalizedString', () => {
   });
 });
 
+describe('configSchema envDestinations', () => {
+  const parse = (envDestinations: unknown) =>
+    configSchema.safeParse({ version: '1.3.19', envDestinations }).success;
+
+  it('lists addresses by variable name, and is set by librechat.yaml alone', () => {
+    expect(parse({ GATEWAY_KEY: ['https://gateway.example.com/v1', '${GATEWAY_URL}'] })).toBe(true);
+    expect(parse({ '${GATEWAY_KEY}': ['https://gateway.example.com'] })).toBe(false);
+    expect(parse({ GATEWAY_KEY: [] })).toBe(false);
+    expect(parse({ GATEWAY_KEY: 'https://gateway.example.com' })).toBe(false);
+    expect(BASE_ONLY_CONFIG_SECTIONS).toContain('envDestinations');
+  });
+});
+
 describe('configSchema langfuse', () => {
   it('accepts tenant Langfuse connection config', () => {
     const result = configSchema.safeParse({
@@ -2484,6 +2617,14 @@ describe('configSchema langfuse', () => {
     });
 
     expect(result.success).toBe(true);
+  });
+
+  it('preserves supported trace scopes and rejects unknown values', () => {
+    const config = (scope: string) => ({ version: '1.3.7', langfuse: { trace: { scope } } });
+    for (const scope of ['all', 'agents']) {
+      expect(configSchema.parse(config(scope)).langfuse?.trace?.scope).toBe(scope);
+    }
+    expect(configSchema.safeParse(config('approved')).success).toBe(false);
   });
 
   it('accepts trace identity and metadata allowlists', () => {

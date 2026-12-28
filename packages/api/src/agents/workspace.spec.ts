@@ -10,7 +10,7 @@ import {
 } from './workspace';
 
 describe('restored agent workspace configuration', () => {
-  it('inherits persistent session fields and clears omitted binding fields', () => {
+  it('clears omitted session and binding fields on restore', () => {
     const restored = resolveAgentWorkspaceRestoreConfiguration({
       version: {},
       current: {
@@ -22,13 +22,13 @@ describe('restored agent workspace configuration', () => {
     });
 
     expect(restored).toEqual({
-      stateful_code_sessions: true,
-      stateful_code_environment: 'conversation',
+      stateful_code_sessions: undefined,
+      stateful_code_environment: undefined,
       code_environment_id: undefined,
       code_workspace_id: undefined,
       code_environment_ids: undefined,
     });
-    expect(isActiveAgentWorkspaceConfiguration(restored)).toBe(true);
+    expect(isActiveAgentWorkspaceConfiguration(restored)).toBe(false);
   });
 
   it('uses explicit historical session and binding fields', () => {

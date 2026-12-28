@@ -254,6 +254,47 @@ describe('createSSETransport', () => {
     expect(events).toEqual([]);
   });
 
+  it('does not retry or update token when a 401 refresh answers with another account', async () => {
+    const refreshResponse = { token: 'bob-token', user: { id: 'bob-id' } };
+    jest.spyOn(request, 'refreshToken').mockResolvedValue(refreshResponse as never);
+    const rejectMismatch = jest
+      .spyOn(request, 'rejectIfSessionIdentityMismatch')
+      .mockReturnValue(true);
+    const dispatchTokenUpdated = jest
+      .spyOn(request, 'dispatchTokenUpdatedEvent')
+      .mockImplementation(() => undefined);
+    send();
+    current().status = 401;
+    current().write('Unauthorized');
+    await new Promise(process.nextTick);
+
+    expect(rejectMismatch).toHaveBeenCalledWith(refreshResponse, 'bob-token');
+    expect(xhrs).toHaveLength(1);
+    expect(dispatchTokenUpdated).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+  });
+
+  it('does not refresh or retry a 401 after the auth generation changes', async () => {
+    let generation = 1;
+    jest.spyOn(request, 'getAuthGeneration').mockImplementation(() => generation);
+    const refreshToken = jest
+      .spyOn(request, 'refreshToken')
+      .mockResolvedValue({ token: 'token-2' } as never);
+    const dispatchTokenUpdated = jest
+      .spyOn(request, 'dispatchTokenUpdatedEvent')
+      .mockImplementation(() => undefined);
+    send();
+    generation = 2;
+    current().status = 401;
+    current().write('Unauthorized');
+    await new Promise(process.nextTick);
+
+    expect(refreshToken).not.toHaveBeenCalled();
+    expect(xhrs).toHaveLength(1);
+    expect(dispatchTokenUpdated).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+  });
+
   it.each([
     ['succeeds', () => Promise.resolve({ token: 'token-2' })],
     ['fails', () => Promise.reject(new Error('refresh failed'))],
@@ -602,6 +643,46 @@ describe('createSSETransport().reconnectToStream', () => {
     await new Promise(process.nextTick);
 
     expect(xhrs).toHaveLength(1);
+    expect(events).toEqual([]);
+  });
+
+  it('does not reattach or update token when a 401 refresh answers with another account', async () => {
+    const refreshResponse = { token: 'bob-token', user: { id: 'bob-id' } };
+    jest.spyOn(request, 'refreshToken').mockResolvedValue(refreshResponse as never);
+    const rejectMismatch = jest
+      .spyOn(request, 'rejectIfSessionIdentityMismatch')
+      .mockReturnValue(true);
+    const dispatchTokenUpdated = jest
+      .spyOn(request, 'dispatchTokenUpdatedEvent')
+      .mockImplementation(() => undefined);
+    attach();
+    current().status = 401;
+    current().write('Unauthorized');
+    await new Promise(process.nextTick);
+
+    expect(rejectMismatch).toHaveBeenCalledWith(refreshResponse, 'bob-token');
+    expect(xhrs).toHaveLength(1);
+    expect(dispatchTokenUpdated).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+  });
+
+  it('does not reattach when the auth generation changes while a 401 refresh is in flight', async () => {
+    let generation = 1;
+    jest.spyOn(request, 'getAuthGeneration').mockImplementation(() => generation);
+    jest.spyOn(request, 'refreshToken').mockImplementation(async () => {
+      generation = 2;
+      return { token: 'token-2' } as never;
+    });
+    const dispatchTokenUpdated = jest
+      .spyOn(request, 'dispatchTokenUpdatedEvent')
+      .mockImplementation(() => undefined);
+    attach();
+    current().status = 401;
+    current().write('Unauthorized');
+    await new Promise(process.nextTick);
+
+    expect(xhrs).toHaveLength(1);
+    expect(dispatchTokenUpdated).not.toHaveBeenCalled();
     expect(events).toEqual([]);
   });
 

@@ -453,3 +453,83 @@ it('settles a complete gear turn without spinning backwards on exit', () => {
   expect(animations).toHaveLength(2);
   expect(animations[1].currentTime).toBe(0);
 });
+
+describe('a held pose', () => {
+  const held = () => {
+    const button = control();
+    button.querySelector('svg')!.setAttribute('data-icon-motion', 'blocks');
+    return button;
+  };
+  const finish = (index: number) => {
+    animations[index].playState = 'finished';
+    animations[index].onfinish?.();
+  };
+
+  it('stays while the pointer does and returns from where the part is', () => {
+    const button = held();
+    fire(button, 'pointerover');
+    finish(0);
+    expect(animations[0].playState).toBe('finished');
+
+    const spy = jest.spyOn(window, 'getComputedStyle').mockReturnValue({
+      transform: 'matrix(1, 0, 0, 1, -2, 2)',
+    } as CSSStyleDeclaration);
+    fire(button, 'pointerout');
+    spy.mockRestore();
+
+    expect(animations[0].playState).toBe('idle');
+    expect(animateCalls[1].frames[0].transform).toBe('matrix(1, 0, 0, 1, -2, 2)');
+    expect(animateCalls[1].frames[1].transform).toBe(animateCalls[0].frames[0].transform);
+    expect(animations[1].updatePlaybackRate).not.toHaveBeenCalled();
+
+    finish(1);
+    expect(animations[1].playState).toBe('idle');
+    expect(button.querySelector('circle')!.hasAttribute('style')).toBe(false);
+  });
+
+  it('moves nothing when the pointer crosses within one frame', () => {
+    const button = held();
+    fire(button, 'pointerover');
+    fire(button, 'pointerout');
+    expect(animateCalls[1].frames[0].transform).toBe(animateCalls[1].frames[1].transform);
+    finish(1);
+    expect(animations.every((a) => a.playState === 'idle')).toBe(true);
+  });
+
+  it('keeps the pose through a click', () => {
+    const button = held();
+    fire(button, 'pointerover');
+    finish(0);
+    fire(button, 'pointerdown');
+    fire(button, 'pointerup');
+    expect(animations).toHaveLength(1);
+    expect(animations[0].playState).toBe('finished');
+  });
+
+  it('does not move under reduced motion, and lets go when it turns on', () => {
+    const button = held();
+    fire(button, 'pointerover');
+    reducedMedia.matches = true;
+    reducedMedia.addEventListener.mock.calls[0][1]();
+    expect(animations[0].playState).toBe('idle');
+    fire(button, 'pointerout');
+    fire(button, 'pointerover');
+    expect(animations).toHaveLength(1);
+  });
+});
+
+it('plays a one-time movement to its end after the pointer leaves', () => {
+  const button = control();
+  button.querySelector('svg')!.setAttribute('data-icon-motion', 'messages-square');
+  fire(button, 'pointerover');
+  animations.forEach((a) => {
+    a.currentTime = 90;
+  });
+  fire(button, 'pointerout');
+  expect(animations.every((a) => a.playState === 'running' && a.playbackRate === 1)).toBe(true);
+  animations.forEach((a) => {
+    a.playState = 'finished';
+    a.onfinish?.();
+  });
+  expect(animations.every((a) => a.playState === 'idle')).toBe(true);
+});

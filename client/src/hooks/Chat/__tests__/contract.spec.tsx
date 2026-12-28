@@ -1,12 +1,14 @@
 import React from 'react';
-import { RecoilRoot } from 'recoil';
-import { renderHook } from '@testing-library/react';
-import { useChatHelpers } from '@librechat/chat/react';
+import { getDefaultStore } from 'jotai';
 import { RetentionMode } from 'librechat-data-provider';
+import { act, renderHook } from '@testing-library/react';
+import { RecoilRoot, useRecoilValue, useSetRecoilState } from 'recoil';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { filesFamily, isSubmittingFamily, useChatHelpers } from '@librechat/chat/react';
 import type { TConversation, TModelSpec } from 'librechat-data-provider';
 import type { MutableSnapshot } from 'recoil';
 import type { ChatSettings } from '../contract';
+import type { ExtendedFile } from '~/common';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
 import useTemporaryChat from '~/hooks/Conversations/useTemporaryChat';
 import { usePaneConversationState } from '~/routes/ChatSettings';
@@ -91,6 +93,54 @@ describe('useChatHelpers contract members', () => {
     });
 
     expect(result.current.messagesKey).toBe('convo-1');
+  });
+
+  it('never commits a submitting flag with the files a send just cleared', () => {
+    const jotaiStore = getDefaultStore();
+    const commits: Array<{ prompt: string; submitting: boolean; fileCount: number }> = [];
+    const { result } = renderHook(
+      () => {
+        const prompt = useRecoilValue(store.activePromptByIndex(0));
+        const helpers = useChatHelpers(0);
+        commits.push({
+          prompt: prompt ?? '',
+          submitting: helpers.isSubmitting,
+          fileCount: helpers.files.size,
+        });
+        return { helpers, setPrompt: useSetRecoilState(store.activePromptByIndex(0)) };
+      },
+      { wrapper: createWrapper() },
+    );
+
+    const staged = new Map<string, ExtendedFile>([
+      ['file-1', { file_id: 'file-1' } as ExtendedFile],
+      ['file-2', { file_id: 'file-2' } as ExtendedFile],
+    ]);
+    act(() => {
+      jotaiStore.set(filesFamily(0), staged);
+    });
+    expect(result.current.helpers.files.size).toBe(2);
+
+    /** A dictation send clears the files and flips submitting in one task, then a Recoil
+     *  write renders the composer: the commit that carries the new prompt must not pair the
+     *  fresh flag with the sent files, or autosave writes them back as the next draft. */
+    act(() => {
+      jotaiStore.set(filesFamily(0), new Map());
+      jotaiStore.set(isSubmittingFamily(0), true);
+      result.current.setPrompt('next');
+    });
+
+    const withNewPrompt = commits.filter(({ prompt }) => prompt === 'next');
+    expect(withNewPrompt.length).toBeGreaterThan(0);
+    expect(withNewPrompt.every(({ submitting, fileCount }) => submitting && fileCount === 0)).toBe(
+      true,
+    );
+    expect(result.current.helpers.files.size).toBe(0);
+
+    act(() => {
+      jotaiStore.set(isSubmittingFamily(0), false);
+      result.current.setPrompt('');
+    });
   });
 });
 

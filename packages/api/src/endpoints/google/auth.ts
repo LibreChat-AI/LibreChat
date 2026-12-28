@@ -1,5 +1,6 @@
 import { AuthKeys, ErrorTypes } from 'librechat-data-provider';
 import type { GoogleCredentials, GoogleConfigOptions } from '~/types';
+import { toHeaderText } from '~/utils/env';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === 'object' && !Array.isArray(value);
@@ -75,7 +76,8 @@ export function resolveGoogleAuth(
   const serviceKey =
     typeof serviceKeyRaw === 'string' ? JSON.parse(serviceKeyRaw) : (serviceKeyRaw ?? {});
 
-  const apiKey = creds[AuthKeys.GOOGLE_API_KEY] ?? null;
+  const raw = creds[AuthKeys.GOOGLE_API_KEY] ?? null;
+  const apiKey = typeof raw === 'string' ? toHeaderText(raw) : raw;
   let projectId = null;
   if (options.forceVertex === true) {
     projectId = options.projectId ?? serviceKey?.project_id ?? null;

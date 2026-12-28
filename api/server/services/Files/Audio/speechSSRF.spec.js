@@ -35,9 +35,11 @@ describe('STT sttRequest SSRF guard (real agent)', () => {
     axios.post.mockResolvedValue({ status: 200, data: { text: 'ok' } });
     const service = new STTService();
 
-    await service.sttRequest('openai', provider, { audioBuffer, audioFile, language: '' }, [
-      '10.0.0.5:8080',
-    ]);
+    const req = {
+      config: { speech: { stt: { allowedAddresses: ['10.0.0.5:8080'], openai: provider } } },
+    };
+    const [name, schema, transport] = await service.getProviderSchema(req);
+    await service.sttRequest(name, schema, { audioBuffer, audioFile, language: '' }, transport);
 
     const options = axios.post.mock.calls[0][2];
     expect(options.maxRedirects).toBe(0);

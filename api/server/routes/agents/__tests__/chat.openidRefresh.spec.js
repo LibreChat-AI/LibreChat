@@ -118,6 +118,7 @@ let mongo;
 let userId;
 let mongoose;
 let GenerationJobManager;
+let runIngress;
 
 beforeAll(async () => {
   Object.assign(process.env, ENV, { CONFIG_PATH: configPath });
@@ -164,7 +165,8 @@ beforeAll(async () => {
 
   mongo = await MongoMemoryServer.create();
   mongoose = require('mongoose');
-  await mongoose.connect(mongo.getUri());
+  /** The turn waits for the few indexes it needs, not behind those of every other model. */
+  await mongoose.connect(mongo.getUri(), { autoIndex: false });
   const schemas = require('@librechat/data-schemas');
   schemas.createModels(mongoose);
   const models = require('~/models');
@@ -190,6 +192,7 @@ beforeAll(async () => {
 
   const express = require('express');
   const passport = require('passport');
+  runIngress = require('~/server/services/Agents/host');
   const { setOpenIDAuthTokens } = require('~/server/services/AuthService');
   const { requireJwtAuth, strictConfigMiddleware } = require('~/server/middleware');
   app = express();
@@ -206,8 +209,11 @@ beforeAll(async () => {
     });
     res.json({ token });
   });
-  app.use('/api/agents/chat', requireJwtAuth, strictConfigMiddleware);
-  app.use('/api/agents/chat', require('../chat'));
+  app.use('/api/agents/chat', requireJwtAuth, strictConfigMiddleware, (req, _res, next) => {
+    api.captureTurnOrigin(req, false);
+    next();
+  });
+  app.use('/api/agents/chat', runIngress.handOver('chat'), require('../chat'));
   app.use(api.ErrorController);
 }, 180000);
 
@@ -228,11 +234,12 @@ afterAll(async () => {
 
 beforeEach(() => {
   mockIdp.refreshTokenGrant.mockReset();
+  mockTurnWaiters.length = 0;
 });
 
 /** Signs in with an access token that has already expired, as a session left idle has. */
-async function signIn() {
-  const tokenset = tokenSet({ access: accessToken(now() - 60), refresh: 'refresh-at-sign-in' });
+async function signIn(refresh = 'refresh-at-sign-in') {
+  const tokenset = tokenSet({ access: accessToken(now() - 60), refresh });
   delete tokenset.claims;
   const response = await request(app).post('/test/openid-sign-in').send({ tokenset });
   expect(response.status).toBe(200);
@@ -325,3 +332,94 @@ it('starts a turn on an endpoint that does not forward the token without the ses
   await expect(turn).resolves.toEqual({ headers: { 'X-Org': 'org' } });
   expect(mockIdp.refreshTokenGrant).not.toHaveBeenCalled();
 }, 120000);
+
+describe('with a separate process for runs, which asks for the tokens', () => {
+  let host;
+  let web;
+  const token = 'service-token-'.repeat(4);
+
+  beforeAll(async () => {
+    const express = require('express');
+    const api = require('@librechat/api');
+    const models = require('~/models');
+    const { handedOver } = require('../turn');
+    const calls = express();
+    const settings = { tokens: [token], ticketGraceMs: 0, tokenTimeoutMs: 30000 };
+    calls.use(
+      '/api/agents/host',
+      api.createRunQueueRouter({
+        service: {},
+        settings: () => settings,
+        signingSecret: runIngress.signingSecret,
+        /* The specs here have no registry of MCP servers (`test/__mocks__/logger.js`). */
+        signIn: { ...require('~/server/services/Agents/signin'), resolveServers: async () => ({}) },
+      }),
+    );
+    web = await new Promise((resolve) => {
+      const server = calls.listen(0, '127.0.0.1', () => resolve(server));
+    });
+    const url = `http://127.0.0.1:${web.address().port}`;
+    const client = api.createRunSignInClient({ ...settings, web: { url, token } });
+    const intake = api.createRunIntake({
+      admitWorker: jest.fn(),
+      findUser: async (id) => api.withSourceIdentity(await models.findUser({ _id: id })),
+      turns: {
+        getTextKey: () => process.env.CREDS_KEY ?? '',
+        signIn: () => client,
+      },
+    });
+    const runs = express();
+    runs.use(express.json());
+    runs.post('/api/agents/chat', intake('chat'), ...handedOver, require('../chat'));
+    runs.use(api.ErrorController);
+    host = await new Promise((resolve) => {
+      const server = runs.listen(0, '127.0.0.1', () => resolve(server));
+    });
+    runIngress.configure({ url: `http://127.0.0.1:${host.address().port}`, token });
+  }, 60000);
+
+  afterAll(async () => {
+    runIngress.configure(undefined);
+    await Promise.all([host, web].map((server) => new Promise((resolve) => server.close(resolve))));
+  });
+
+  it('renews the token of the session there and gives it to the run', async () => {
+    const session = await signIn('refresh-of-another-sign-in');
+    const refreshed = accessToken(now() + 3600);
+    mockIdp.refreshTokenGrant.mockResolvedValueOnce(
+      tokenSet({ access: refreshed, refresh: 'refresh-after-rotation' }),
+    );
+
+    for (let turns = 0; turns < 2; turns++) {
+      const turn = nextTurn();
+      const response = await sendTurn(session, 'gateway');
+      expect(response.status).toBe(200);
+      expect(response.headers).not.toHaveProperty('x-lc-turn-generation');
+      await expect(turn).resolves.toEqual({ headers: { Authorization: `Bearer ${refreshed}` } });
+    }
+    /** The second turn finds what the first one had renewed. */
+    expect(mockIdp.refreshTokenGrant).toHaveBeenCalledTimes(1);
+  }, 120000);
+
+  it('asks the person to sign in again when their session has lapsed', async () => {
+    const session = await signIn();
+    const reached = mockTurns.length;
+
+    const response = await sendTurn(session, 'gateway', { lapsed: true });
+
+    expect(response.status).toBe(401);
+    expect(response.body).toEqual({
+      error: 'invalid_token',
+      message: expect.stringContaining('Please sign in again'),
+    });
+    expect(mockTurns).toHaveLength(reached);
+    expect(mockIdp.refreshTokenGrant).not.toHaveBeenCalled();
+  }, 120000);
+
+  it('starts the turn where the endpoint does not', async () => {
+    const session = await signIn();
+    const turn = nextTurn();
+    await sendTurn(session, 'plain').expect(200);
+    await expect(turn).resolves.toEqual({ headers: { 'X-Org': 'org' } });
+  }, 120000);
+});

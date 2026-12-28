@@ -1,6 +1,6 @@
 import { useSetAtom } from 'jotai';
+import { ConversationListResponse } from 'librechat-data-provider';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Constants, ConversationListResponse } from 'librechat-data-provider';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import type { InfiniteData, QueryClient, QueryKey, UseMutationResult } from '@tanstack/react-query';
 import type * as t from 'librechat-data-provider';
@@ -30,6 +30,7 @@ import { isTemporaryConversation } from '~/utils/conversation';
 import { markTitleGenerationProcessed } from './SSE/queries';
 import { mergeDraftApproval } from '~/utils/draftApproval';
 import { useConversationTagsQuery } from './queries';
+import { refreshFileLists } from '~/utils/files';
 
 export const useUpdateConversationMutation = (
   id: string,
@@ -1192,17 +1193,15 @@ export const useConversationTagMutation = ({
   const { onSuccess, ..._options } = options || {};
   const setChatFilterTags = useSetAtom(chatFilterTagsAtom);
   const onMutationSuccess: typeof onSuccess = (_data, vars) => {
+    /** Without a loaded list there is nothing to add to, so read it from the server. */
+    if (!queryClient.getQueryData([QueryKeys.conversationTags])) {
+      queryClient
+        .cancelQueries([QueryKeys.conversationTags])
+        .then(() => queryClient.invalidateQueries([QueryKeys.conversationTags]));
+    }
     queryClient.setQueryData<t.TConversationTag[]>([QueryKeys.conversationTags], (queryData) => {
       if (!queryData) {
-        return [
-          {
-            count: 1,
-            position: 0,
-            tag: Constants.SAVED_TAG,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          },
-        ] as t.TConversationTag[];
+        return queryData;
       }
       if (tag === undefined || !tag.length) {
         // Check if the tag already exists
@@ -1494,6 +1493,9 @@ export const useDeleteConversationMutation = (
         if (deletedProjectId) {
           queryClient.invalidateQueries([QueryKeys.project, deletedProjectId]);
         }
+        if (vars.trashFiles) {
+          refreshFileLists(queryClient, data?.filesPending);
+        }
 
         options?.onSuccess?.(data, vars, context);
       },
@@ -1677,34 +1679,6 @@ export const useForkSharedConvoMutation = (
       ..._options,
     },
   );
-};
-
-export const useUploadConversationsMutation = (
-  _options?: t.MutationOptions<t.TImportResponse, FormData>,
-) => {
-  const queryClient = useQueryClient();
-  const { onSuccess, onError, onMutate } = _options || {};
-
-  return useMutation<t.TImportResponse, unknown, FormData>({
-    mutationFn: (formData: FormData) => dataService.importConversationsFile(formData),
-    onSuccess: (data, variables, context) => {
-      /* TODO: optimize to return imported conversations and add manually */
-      queryClient.invalidateQueries([QueryKeys.allConversations]);
-      /** An import can carry already-archived chats. */
-      queryClient.invalidateQueries([QueryKeys.archivedConversations]);
-      /** An imported chat can carry `pinned: true`. */
-      queryClient.invalidateQueries([QueryKeys.pinnedConversations]);
-      if (onSuccess) {
-        onSuccess(data, variables, context);
-      }
-    },
-    onError: (err, variables, context) => {
-      if (onError) {
-        onError(err, variables, context);
-      }
-    },
-    onMutate,
-  });
 };
 
 export const useUpdatePresetMutation = (

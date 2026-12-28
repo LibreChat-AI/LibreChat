@@ -180,7 +180,7 @@ and [configuration](../../docs/sdk/agents.md#saved-agent-builder-models) before 
 
 ## File transport example
 
-After building `@librechat/api`, run `node examples/sdk-runtime/files.cjs`. It launches its own
+Run `node examples/sdk-runtime/files.cjs`. It launches its own
 separate worker process and runs a custom graph that reads an authorized host file, streams an
 uppercase transform into private staging, publishes it, and produces a normal SDK chat reply.
 The script verifies the digest and single publication, reports elapsed loopback time and SDK

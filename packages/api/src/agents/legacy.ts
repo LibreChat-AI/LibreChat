@@ -66,8 +66,15 @@ export function mergeAgentOcrConversion(
 
   const result: { tool_resources?: AgentToolResources; tools?: string[] } = {};
 
-  // Convert existing agent's OCR to context
+  // Convert existing agent's OCR to context while preserving any incoming non-OCR resources
   result.tool_resources = { ...existingAgent.tool_resources };
+  if (updateData.tool_resources) {
+    for (const [key, value] of Object.entries(updateData.tool_resources)) {
+      if (key !== EToolResources.ocr && key !== EToolResources.context && value !== undefined) {
+        result.tool_resources[key as keyof AgentToolResources] = value;
+      }
+    }
+  }
 
   if (!result.tool_resources.context) {
     // Simple case: no context exists, just move ocr to context
@@ -100,13 +107,24 @@ export function mergeAgentOcrConversion(
   // Remove the deprecated ocr resource
   delete result.tool_resources.ocr;
 
-  // Update tools array: replace 'ocr' with 'context'
-  if (existingAgent.tools?.includes(EToolResources.ocr)) {
-    result.tools = existingAgent.tools.map((tool) =>
-      tool === EToolResources.ocr ? EToolResources.context : tool,
-    );
-    // Remove duplicates if context already existed
-    result.tools = [...new Set(result.tools)];
+  // Only migrate stored tools when the update omitted `tools`;
+  // an explicit list (including `[]`) is preserved, converting any incoming 'ocr' entry.
+  if (updateData.tools === undefined) {
+    if (existingAgent.tools?.includes(EToolResources.ocr)) {
+      result.tools = existingAgent.tools.map((tool) =>
+        tool === EToolResources.ocr ? EToolResources.context : tool,
+      );
+      // Remove duplicates if context already existed
+      result.tools = [...new Set(result.tools)];
+    }
+  } else if (updateData.tools.includes(EToolResources.ocr)) {
+    result.tools = [
+      ...new Set(
+        updateData.tools.map((tool) =>
+          tool === EToolResources.ocr ? EToolResources.context : tool,
+        ),
+      ),
+    ];
   }
 
   // Merge with any context that might already be in updateData (from incoming OCR conversion)

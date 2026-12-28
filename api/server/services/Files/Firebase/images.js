@@ -43,7 +43,12 @@ async function uploadImageToFirebase({ req, file, file_id, endpoint, resolution 
     outputType: appConfig.imageOutputType,
   });
 
-  const downloadURL = await saveBufferToFirebase({ userId, buffer: webPBuffer, fileName });
+  const downloadURL = await saveBufferToFirebase({
+    userId,
+    buffer: webPBuffer,
+    fileName,
+    fresh: true,
+  });
 
   await fs.promises.unlink(inputFilePath);
 
@@ -93,6 +98,7 @@ async function processFirebaseAvatar({ buffer, userId, manual, agentId }) {
       userId,
       buffer,
       fileName,
+      fresh: true,
     });
 
     const isManual = manual === 'true';

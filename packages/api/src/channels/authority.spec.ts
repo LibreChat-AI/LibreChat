@@ -38,14 +38,18 @@ import type { ChannelResponseCredentialDependencies } from './credentials';
 import type { BackgroundResponsesHost } from '~/agents/responses/host';
 import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
 import type { ChannelLinkIssueOptions } from './identity';
+import type { SlackIdentity } from './service';
 import { createChannelAuthority, channelExternalIdentity } from './authority';
 import { BackgroundSignInRequiredError } from '~/auth/background/errors';
+import { canonicalResponseJSON } from '~/agents/responses/background';
 import { createChannelResponseCredentials } from './credentials';
 import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
 import { createChannelArtifactService } from './artifacts';
+import { createChannelCleanupRuntime } from './cleanup';
 import { ChannelExecutionError } from './execution';
 import { createChannelHandlers } from './service';
 import { createChannelRunHandlers } from './runs';
+import { createSlackAppCheck } from './appCheck';
 
 let mongo: MongoMemoryReplSet;
 let db: ReturnType<typeof createMethods>;
@@ -80,14 +84,14 @@ const value = <T>(result: ChannelIdentityResult<T>): T => {
 
 beforeAll(async () => {
   mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
-  await mongoose.connect(mongo.getUri());
+  await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
   models = createModels(mongoose);
   db = createMethods(mongoose);
   storage = createChannelRunStorage(mongoose);
   await Promise.all([
-    models.ChannelIdentity.init(),
-    models.ChannelRun.init(),
-    models.ChannelLane.init(),
+    models.ChannelIdentity.createIndexes(),
+    models.ChannelRun.createIndexes(),
+    models.ChannelLane.createIndexes(),
   ]);
 });
 afterAll(async () => {
@@ -103,6 +107,7 @@ beforeEach(async () => {
       models.ChannelRun.deleteMany({}),
       models.ChannelLane.deleteMany({}),
       models.AgentChannel.deleteMany({}),
+      mongoose.models.ChannelScope.deleteMany({}),
       models.User.deleteMany({}),
       models.Role.deleteMany({}),
       models.File.deleteMany({}),
@@ -130,7 +135,7 @@ beforeEach(async () => {
       status: 'active',
       credentialMode: 'per_user',
       revision: 'revision-1',
-      slack: { teamId: 'T1', appId: 'A1', botUserId: 'UBOT' },
+      slack: { teamId: 'T1', appId: 'A1', botUserId: 'UBOT', appIdVerified: true },
     });
   });
   acl = new Map(users.map((user) => [user.id, PermissionBits.VIEW]));
@@ -293,6 +298,268 @@ beforeEach(async () => {
 });
 
 it(
+  'refuses to resolve an existing link through an unverified standalone Slack app',
+  scoped(async () => {
+    await link('U1', users[0]);
+    await models.AgentChannel.updateOne(
+      { channelId: 'channel' },
+      { $unset: { 'slack.appIdVerified': 1 } },
+    );
+    await post('runs').send(event()).expect(403, { error: 'channel_link_required' });
+    expect(invoked).toHaveLength(0);
+  }),
+);
+
+it(
+  'admits an existing link again once Slack names the stored app, without a new activation',
+  scoped(async () => {
+    const linked = await link('U1', users[0]);
+    await models.AgentChannel.updateOne(
+      { channelId: 'channel' },
+      { $unset: { 'slack.appIdVerified': 1 }, $set: { encryptedBotToken: 'stored' } },
+    );
+    await post('runs').send(event()).expect(403, { error: 'channel_link_required' });
+    const check = createSlackAppCheck({
+      channels: db,
+      decrypt: async (stored) => stored,
+      verify: async () => ({ teamId: 'T1', appId: 'A1', botUserId: 'UBOT' }),
+      onError: jest.fn(),
+    });
+    await check(10, 30_000);
+    await post('runs').send(event()).expect(201);
+    await expect(
+      authority.resolvePrincipal((await db.getAgentChannel('channel'))!, event().actor),
+    ).resolves.toMatchObject({ linkId: linked.linkId, channelRevision: 'revision-1' });
+  }),
+);
+
+/** Another active channel of the same Slack app and team. */
+async function sibling(): Promise<AgentChannelRecord> {
+  const origin = (await db.getAgentChannel('channel'))!;
+  return db.createAgentChannel({
+    tenantId,
+    agentId: origin.agentId,
+    createdBy: origin.createdBy,
+    type: 'slack',
+    status: 'active',
+    credentialMode: 'per_user',
+    slack: origin.slack,
+    channelId: 'remaining',
+    revision: 'remaining-revision',
+  });
+}
+const forgetProof = () =>
+  models.ChannelIdentity.updateMany({}, { $unset: { originAppVerified: 1 } });
+
+it(
+  'keeps a workspace link in other channels after the channel that issued it is deleted',
+  scoped(async () => {
+    const linked = await link('U1', users[0]);
+    const remaining = await sibling();
+    await db.deleteAgentChannel('channel', users[0].id);
+    expect(await db.getAgentChannel('channel')).toBeNull();
+    await expect(authority.resolvePrincipal(remaining, event().actor)).resolves.toMatchObject({
+      userId: users[0].id,
+      linkId: linked.linkId,
+    });
+  }),
+);
+
+it(
+  'keeps a workspace link without a stored proof when its verified channel is deleted',
+  scoped(async () => {
+    const linked = await link('U1', users[0]);
+    const remaining = await sibling();
+    await forgetProof();
+    await db.deleteAgentChannel('channel', users[0].id);
+    await expect(authority.resolvePrincipal(remaining, event().actor)).resolves.toMatchObject({
+      linkId: linked.linkId,
+    });
+  }),
+);
+
+it(
+  'offers a new link when nothing proves a workspace link whose channel is gone',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const remaining = await sibling();
+    await forgetProof();
+    await models.AgentChannel.updateOne(
+      { channelId: 'channel' },
+      { $unset: { 'slack.appIdVerified': 1 } },
+    );
+    await db.deleteAgentChannel('channel', users[0].id);
+    const identity = channelExternalIdentity(remaining, 'U1');
+
+    await expect(authority.resolvePrincipal(remaining, event().actor)).resolves.toBeNull();
+    // The stored link is still active and unexpired, which must not count as `already_linked`.
+    const old = await models.ChannelIdentity.findOne({ scope: 'workspace' }).lean();
+    expect(old).toMatchObject({ state: 'active', originChannelId: 'channel' });
+    // The gateway asks for a new link in every state but `active` and `accepted`.
+    expect(value(await authority.identity.inspectActor(identity))?.state).toBe('unavailable');
+    await link('U1', users[0], undefined, 'remaining');
+    await expect(authority.resolvePrincipal(remaining, event().actor)).resolves.toMatchObject({
+      userId: users[0].id,
+    });
+  }),
+);
+
+it.each([
+  ['Slack named another app', { $set: { 'slack.appIdVerified': false } }],
+  ['Slack has not answered', { $unset: { 'slack.appIdVerified': 1 } }],
+  ['it moved to another app', { $set: { 'slack.appId': 'AOTHER' } }],
+])('refuses a workspace link in other channels while its channel exists and %s', (_name, change) =>
+  tenantStorage.run({ tenantId }, async () => {
+    await link('U1', users[0]);
+    const remaining = await sibling();
+    await expect(authority.resolvePrincipal(remaining, event().actor)).resolves.not.toBeNull();
+    await models.AgentChannel.updateOne({ channelId: 'channel' }, change);
+    await expect(authority.resolvePrincipal(remaining, event().actor)).resolves.toBeNull();
+  }),
+);
+
+/** Forgets Slack's answers, as for channels that were activated before one was stored. */
+const forgetAnswers = () =>
+  models.AgentChannel.updateMany(
+    {},
+    { $unset: { 'slack.appIdVerified': 1 }, $set: { encryptedBotToken: 'stored' } },
+  );
+/** One cleanup scan of a server that asks Slack about one channel at a time. */
+async function scan(verify: () => Promise<SlackIdentity | null>) {
+  const onError = jest.fn();
+  const clock = () => fakeNow ?? Date.now();
+  const cleanup = createChannelCleanupRuntime({
+    storage,
+    channels: db,
+    checkApps: createSlackAppCheck({
+      channels: db,
+      decrypt: async (stored) => stored,
+      verify,
+      onError,
+      now: clock,
+    }),
+    resolvePrincipal: authority.resolvePrincipal,
+    isCredentialCurrent: async () => true,
+    retireForAuthorityLoss: async (run) => {
+      retired.push(run);
+      return 'stopped';
+    },
+    deleteApiKey: async () => true,
+    getWorkerSettings: async () => channelConfigSchema.parse({ cleanup: { batchSize: 1 } }),
+    onError,
+    now: clock,
+  });
+  await runAsSystem(() => cleanup.initialize());
+  await cleanup.stop();
+  return onError;
+}
+const named = async () => ({ teamId: 'T1', appId: 'A1', botUserId: 'UBOT' });
+const claim = (channelId = 'channel') => post('runs/claim', channelId).send({ owner: 'worker' });
+
+it(
+  'keeps a run while more channels wait for Slack than one scan checks, and starts it afterwards',
+  scoped(async () => {
+    await link('U1', users[0]);
+    await sibling();
+    const { body } = await post('runs', 'remaining').send(event()).expect(201);
+    await forgetAnswers();
+    fakeNow = Date.now();
+    await scan(named);
+    expect(await models.AgentChannel.countDocuments({ 'slack.appIdVerified': true })).toBe(1);
+    await claim('remaining').expect(204);
+    expect(await storage.read(tenantId, 'remaining', body.runId)).toMatchObject({
+      state: 'queued',
+      cancellationRequested: false,
+    });
+
+    await scan(named);
+    // The refused claim above may hold the run until its lease ends.
+    fakeNow += 61_000;
+    const claimed = await claim('remaining').expect(200);
+    expect(claimed.body.fence.runId).toBe(body.runId);
+    expect(retired).toHaveLength(0);
+  }),
+);
+
+it(
+  'keeps a run unstarted while Slack is unreachable, and starts it when Slack is back',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const { body } = await post('runs').send(event()).expect(201);
+    await forgetAnswers();
+    fakeNow = Date.now();
+    const onError = await scan(async () => {
+      throw new TypeError('fetch failed');
+    });
+    expect(onError).toHaveBeenCalledTimes(1);
+    await claim().expect(204);
+    expect(await storage.read(tenantId, 'channel', body.runId)).toMatchObject({
+      state: 'queued',
+      leaseEpoch: 0,
+      cancellationRequested: false,
+    });
+
+    fakeNow += 30_000;
+    await scan(named);
+    const claimed = await claim().expect(200);
+    expect(claimed.body.fence.runId).toBe(body.runId);
+    expect(retired).toHaveLength(0);
+  }),
+);
+
+it(
+  'refuses a claimed run without ending it until Slack answers',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const { body } = await post('runs').send(event()).expect(201);
+    const { body: lease } = await claim().expect(200);
+    await forgetAnswers();
+    const renew = () => post(`runs/${body.runId}/renew`).send({ fence: lease.fence });
+    await renew().expect(403, { error: 'channel_authority_changed' });
+    expect(retired).toHaveLength(0);
+    await scan(named);
+    await renew().expect(200);
+  }),
+);
+
+it(
+  'ends a run whose channel Slack names another app for',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const { body } = await post('runs').send(event()).expect(201);
+    await forgetAnswers();
+    await scan(async () => ({ teamId: 'T1', appId: 'AOTHER', botUserId: 'UBOT' }));
+    expect(retired).toMatchObject([{ runId: body.runId }]);
+    expect(await storage.read(tenantId, 'channel', body.runId)).toMatchObject({
+      state: 'cancelled',
+      errorCode: 'channel_authority_changed',
+    });
+  }),
+);
+
+it.each([
+  ['the link expired', () => models.ChannelIdentity.updateMany({}, { $set: { expiresAtMs: 1 } })],
+  ['the link was revoked', () => models.ChannelIdentity.updateMany({}, { state: 'revoked' })],
+  ['the person lost the agent', async () => acl.clear()],
+  [
+    'the channel was disabled',
+    () => models.AgentChannel.updateOne({ channelId: 'channel' }, { status: 'disabled' }),
+  ],
+])('ends a run that waits for Slack once %s', (_name, change) =>
+  tenantStorage.run({ tenantId }, async () => {
+    await link('U1', users[0]);
+    const { body } = await post('runs').send(event()).expect(201);
+    await forgetAnswers();
+    await change();
+    await scan(async () => null);
+    expect(await storage.read(tenantId, 'channel', body.runId)).toMatchObject({
+      state: 'cancelled',
+      errorCode: 'channel_authority_changed',
+    });
+  }),
+);
+
+it(
   'refuses a run before it is stored while its user must sign in, and admits the repeat',
   scoped(async () => {
     await link('U1', users[0]);
@@ -316,19 +583,52 @@ it(
 );
 
 it(
-  'ends a message whose user lost the sign-in before it ran, and says where to sign in',
+  'ends a message whose user lost the sign-in before it ran, and keeps the reason and link across prepare retries',
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
     const { body: lease } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const prepare = `runs/${admitted.body.runId}/response/prepare`;
     requireSignIn.mockRejectedValueOnce(new BackgroundSignInRequiredError('expired'));
-    const { body } = await post(`runs/${admitted.body.runId}/response/prepare`)
-      .send({ fence: lease.fence })
-      .expect(200);
+    const { body } = await post(prepare).send({ fence: lease.fence }).expect(200);
 
     expect(body).not.toHaveProperty('apiKey');
     expect(body).toMatchObject({
       signInUrl: 'http://127.0.0.1:3088/base/background-sign-in',
+      settled: {
+        state: 'delivering',
+        cancellationRequested: false,
+        signInUrl: 'http://127.0.0.1:3088/base/background-sign-in',
+        snapshot: { status: 'failed', failureCode: 'background_sign_in_required' },
+      },
+    });
+
+    // A second prepare before planning (for example after a gateway restart) keeps the sign-in link.
+    const { body: again } = await post(prepare).send({ fence: lease.fence }).expect(200);
+    expect(again).not.toHaveProperty('apiKey');
+    expect(again).toMatchObject({
+      signInUrl: 'http://127.0.0.1:3088/base/background-sign-in',
+      settled: {
+        state: 'delivering',
+        cancellationRequested: false,
+        signInUrl: 'http://127.0.0.1:3088/base/background-sign-in',
+        snapshot: { status: 'failed', failureCode: 'background_sign_in_required' },
+      },
+    });
+
+    // A run cancelled by the user still ends as cancelled without a sign-in link.
+    await link('U2', users[1]);
+    const stopEvent = event('U2', 'Ev-U2-cancel');
+    const stopped = await post('runs').send(stopEvent).expect(201);
+    const { body: stopLease } = await post('runs/claim').send({ owner: 'worker-2' }).expect(200);
+    await post(`runs/${stopped.body.runId}/cancel`)
+      .send({ actor: stopEvent.actor, revision: 'revision-1', externalChannelId: 'C1' })
+      .expect(202);
+    const { body: cancelled } = await post(`runs/${stopped.body.runId}/response/prepare`)
+      .send({ fence: stopLease.fence })
+      .expect(200);
+    expect(cancelled).not.toHaveProperty('signInUrl');
+    expect(cancelled).toMatchObject({
       settled: {
         state: 'delivering',
         cancellationRequested: true,
@@ -481,7 +781,13 @@ it(
     expect(prepared.body).toEqual({
       apiKey: 'sk-test',
       requestKey: `channel:${admitted.body.runId}`,
-      request: { model: 'agent', input: event().input, background: true, store: true },
+      request: {
+        model: 'agent',
+        input: event().input,
+        background: true,
+        store: true,
+        memory: 'none',
+      },
     });
     expect(invoked).toHaveLength(0);
     await post(`${route}/bind`)
@@ -716,6 +1022,49 @@ it(
       .expect(200);
     expect(kept.body).toMatchObject({ responseId, requestKey: `channel:${runId}` });
     expect(retireCredential).not.toHaveBeenCalled();
+  }),
+);
+
+/** A server from before the `memory` field started the answer, and a newer one is asked again. */
+it(
+  'goes on with the answer to a start that did not say yet that others read along',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const credentials = responseCredentials();
+    responseCredential.mockImplementation(credentials.provision);
+    const admitted = await post('runs').send(event()).expect(201);
+    const { runId } = admitted.body;
+    const { body } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const prepare = `runs/${runId}/response/prepare`;
+    const prepared = await post(prepare).send({ fence: body.fence }).expect(200);
+    const { memory, ...earlier } = prepared.body.request;
+    expect(memory).toBe('none');
+    const { execution } = (await storage.read(tenantId, 'channel', runId))!;
+    const reserve = (request: object, responseId: string) => {
+      const requestJSON = canonicalResponseJSON(request);
+      return createResponseStorage(mongoose).reserve({
+        tenantId,
+        userId: users[0].id,
+        responseId,
+        requestKey: prepared.body.requestKey,
+        sourceKeyId: execution!.apiKeyId,
+        fingerprint: createHash('sha256').update(requestJSON).digest('hex'),
+        agentId: 'agent',
+        requestJSON,
+        conversationId: execution!.conversationId,
+        parentMessageId: execution!.parentMessageId,
+      });
+    };
+    expect(await reserve(earlier, 'resp_earlier')).toMatchObject({ ok: true });
+    expect(await reserve(prepared.body.request, 'resp_later')).toEqual({
+      ok: false,
+      code: 'idempotency_conflict',
+    });
+    const kept = await post(prepare)
+      .send({ fence: body.fence, refused: 'start_refused' })
+      .expect(200);
+    expect(kept.body).toMatchObject({ responseId: 'resp_earlier' });
+    expect(kept.body.settled).toBeUndefined();
   }),
 );
 
@@ -1219,9 +1568,9 @@ it(
   }),
 );
 
-function post(path: string) {
+function post(path: string, channelId = 'channel') {
   return request(app)
-    .post(`/service/channel/${path}`)
+    .post(`/service/${channelId}/${path}`)
     .set('Authorization', `Bearer ${token}`)
     .set('X-Tenant-Id', tenantId);
 }
@@ -1280,8 +1629,13 @@ it(
     expect(lane?.activeRunId).toBe(run.runId);
   }),
 );
-async function link(actor: string, user: IUser, options?: ChannelLinkIssueOptions) {
-  const channel = (await db.getAgentChannel('channel'))!;
+async function link(
+  actor: string,
+  user: IUser,
+  options?: ChannelLinkIssueOptions,
+  channelId = 'channel',
+) {
+  const channel = (await db.getAgentChannel(channelId))!;
   const identity = channelExternalIdentity(channel, actor);
   const issued = value(await authority.identity.issue(identity, options));
   const ticket = new URL(issued.url).hash.slice(1);
@@ -1727,7 +2081,13 @@ it.each(['revoked', 'expired', 'foreign-binding'] as const)(
           await request(probe)
             .post('/probe')
             .set('Idempotency-Key', `channel:${run.runId}`)
-            .send({ model: 'agent', input: run.admission.input, background: true, store: true })
+            .send({
+              model: 'agent',
+              input: run.admission.input,
+              background: true,
+              store: true,
+              memory: 'none',
+            })
             .expect(200)
         ).body.allowed;
       expect(await credentials.authorizeSource(binding, keyId, owner, 'agent')).toBe(true);
@@ -1980,7 +2340,7 @@ it(
     api.use(async (req, res, next) => {
       await authenticate(req as ApiKeyAuthRequest, res, next);
     });
-    api.post(/.*/, (_req, res) => {
+    api.all(/.*/, (_req, res) => {
       res.sendStatus(204);
     });
     const body = {
@@ -1989,6 +2349,7 @@ it(
       background: true,
       store: true,
       stream: false,
+      memory: 'none',
     };
     const call = (path = '/api/agents/v1/responses', bearer = key) =>
       request(api)
@@ -2002,6 +2363,15 @@ it(
     await call()
       .send({ ...body, input: 'Not the admitted Slack message' })
       .expect(403);
+    /** Others read this channel, and the gateway may not leave that out. */
+    await call()
+      .send({ ...body, memory: undefined })
+      .expect(403);
+    /** A field of a newer version: the gateway tries again on this code, and ends the run on others. */
+    const newer = await call()
+      .send({ ...body, timezone: 'Asia/Tokyo' })
+      .expect(403);
+    expect(newer.body.error.code).toBe('api_key_authority_changed');
     await call('/api/agents/v1/chat/completions').send(body).expect(403);
     const orphan = await db.createAgentApiKey({
       userId: users[0].id,
@@ -2011,6 +2381,10 @@ it(
     await call('/api/agents/v1/responses', orphan.key).send(body).expect(403);
     const ordinary = await db.createAgentApiKey({ userId: users[0].id, name: 'Ordinary key' });
     await call('/api/agents/v1/chat/completions', ordinary.key).send(body).expect(204);
+    const download = (bearer: string) =>
+      request(api).get('/api/agents/v1/files/generated/content').auth(bearer, { type: 'bearer' });
+    await download(ordinary.key).expect(204);
+    await download(key).expect(403);
     await storage.requestCancel(
       {
         tenantId,
@@ -2182,6 +2556,7 @@ describe('after the chat of a thread was deleted', () => {
         input: event().input,
         background: true,
         store: true,
+        memory: 'none',
       });
     }),
   );

@@ -229,7 +229,7 @@ test.describe('workspace sections', () => {
       }
 
       await page.goto(`/workspace/agents?agent=${encodeURIComponent(id)}`, { timeout: 10000 });
-      const pane = page.getByRole('complementary', { name: 'Version History' });
+      const pane = page.getByRole('complementary', { name: 'Version history' });
       const hide = page.getByRole('button', { name: 'Hide version history', exact: true });
       const show = page.getByRole('button', { name: 'Show version history', exact: true });
       const paneWidth = async () => (await pane.boundingBox())?.width ?? 0;
@@ -351,7 +351,8 @@ test.describe('workspace sections', () => {
       await page.goto('/workspace/bookmarks', { timeout: 10000 });
       const alert = page.getByRole('alert').filter({ hasText: "Couldn't load your bookmarks" });
       await expect(alert).toBeVisible({ timeout: 45000 });
-      const retry = alert.getByRole('button', { name: 'Retry', exact: true });
+      /* The button sits beside the announcement, not inside it. */
+      const retry = page.getByRole('button', { name: 'Retry', exact: true });
       await expect(retry).toBeVisible();
       await expect(tilesOf(page, 'Bookmarks')).toHaveCount(0);
 
@@ -385,7 +386,7 @@ test.describe('workspace sections', () => {
       await page.goto(`/workspace/agents?agent=${encodeURIComponent(id)}`, { timeout: 10000 });
       const open = page.getByRole('button', { name: 'Parameters', exact: true });
       await open.click();
-      const dialog = page.getByRole('dialog', { name: 'Model Parameters' });
+      const dialog = page.getByRole('dialog', { name: 'Model parameters' });
       await expect(dialog).toBeVisible({ timeout: 30000 });
 
       const effort = dialog.getByRole('slider', { name: 'Effort', exact: true });
@@ -524,7 +525,7 @@ test.describe('sidebar editor dialogs', () => {
       /** A new prompt cannot be created until it has a name and a text. */
       await page.goto('/c/new', { timeout: 10000 });
       await openPanel(page, 'prompts', 'Prompts');
-      await page.getByRole('button', { name: 'Create Prompt', exact: true }).click();
+      await page.getByRole('button', { name: 'New prompt', exact: true }).click();
       const creating = page.getByRole('dialog', { name: 'New prompt' });
       await expect(creating).toBeVisible();
       const create = creating.getByRole('button', { name: 'Create', exact: true });

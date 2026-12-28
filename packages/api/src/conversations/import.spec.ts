@@ -4,7 +4,9 @@ import {
   ConversationImportError,
   assertConversationImportWriteSize,
   executeConversationImportWrites,
+  importDates,
   isConversationImportError,
+  runIsolatedConversationImports,
   stripCopiedConversationFields,
 } from './import';
 
@@ -195,5 +197,62 @@ describe('conversation import writes', () => {
       isArchived: true,
       tags: ['work'],
     });
+  });
+
+  it('rolls back partially staged conversations and rejects when zero conversations survive', () => {
+    const batch = { conversations: [] as string[], messages: [] as string[] };
+    const summary = runIsolatedConversationImports({
+      conversations: ['ok', 'fails-midway', 'empty'],
+      batch,
+      requestUserId: 'user-1',
+      stage: (item) => {
+        if (item === 'ok') {
+          batch.messages.push('kept-msg');
+          batch.conversations.push('kept-convo');
+        } else if (item === 'fails-midway') {
+          batch.messages.push('orphan-msg');
+          throw new Error('corrupt');
+        } else {
+          batch.messages.push('no-convo-msg');
+        }
+      },
+    });
+
+    expect(summary).toEqual({ imported: 1, failed: 2 });
+    expect(batch).toEqual({ conversations: ['kept-convo'], messages: ['kept-msg'] });
+
+    const emptyBatch = { conversations: [] as string[], messages: [] as string[] };
+    expect(() =>
+      runIsolatedConversationImports({
+        conversations: [],
+        batch: emptyBatch,
+        requestUserId: 'user-1',
+        stage: () => {},
+      }),
+    ).toThrow(ConversationImportError);
+  });
+
+  it('ignores non-primitive createdAt objects and maps schema CastError causes to 400 on write', async () => {
+    const dates = importDates([{ createdAt: { toString: 1, valueOf: 1 } as unknown as string }]);
+    expect(Number.isFinite(dates.createdAt.getTime())).toBe(true);
+
+    const castErr = Object.assign(new Error('Cast to Number failed'), { name: 'CastError' });
+    const wrappedErr = new Error('Failed to save conversations in bulk.', { cause: castErr });
+    const deleteMessages = jest.fn(async () => {});
+    const deleteConversations = jest.fn(async () => {});
+
+    await expect(
+      executeConversationImportWrites({
+        saveConversations: async () => {
+          throw wrappedErr;
+        },
+        saveMessages: async () => {},
+        updateTagCounts: async () => {},
+        deleteMessages,
+        deleteConversations,
+      }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    expect(deleteMessages).toHaveBeenCalledTimes(1);
+    expect(deleteConversations).toHaveBeenCalledTimes(1);
   });
 });

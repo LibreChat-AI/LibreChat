@@ -649,7 +649,7 @@ test.describe('RTL controls, overflow tooltips, file chips, and auto-refill form
       if (await accountTab.isVisible().catch(() => false)) {
         await accountTab.click();
       }
-      const sectionHeading = page.getByRole('heading', { name: 'Auto-Refill Settings' });
+      const sectionHeading = page.getByRole('heading', { name: 'Auto-refill settings' });
       await expect(sectionHeading).toBeVisible({ timeout: 20_000 });
       return sectionHeading.locator('..');
     };

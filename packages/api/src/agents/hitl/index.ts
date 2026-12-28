@@ -4,6 +4,7 @@ export * from './admission';
 export * from './runtime';
 export * from './resume';
 export * from './preflight';
+export * from './paused';
 export * from './inspection';
 export * from './protection';
 export * from './hooks';

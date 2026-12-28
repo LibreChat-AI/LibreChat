@@ -23,7 +23,7 @@ jobs:
       (github.event.workflow_run.conclusion == 'failure' ||
        github.event.workflow_run.conclusion == 'timed_out') &&
       github.event.workflow_run.run_attempt < 3
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     steps:
       - name: Check failed run is still current
         id: current-run

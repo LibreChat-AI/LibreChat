@@ -208,12 +208,18 @@ describe('callback', () => {
     /** Before the flow is known to be this browser's, the page names no flow. */
     ['no state', { code: 'c' }, bound(), 'missing_state', ''],
     ['no code', { state: 's' }, bound(), 'missing_code', flowParam],
-    ['a browser that did not start the flow', { state: 's', code: 'c' }, {}, 'invalid_state', ''],
+    [
+      'a browser that did not start the flow',
+      { state: 's', code: 'c' },
+      {},
+      'session_required',
+      '',
+    ],
     [
       "another user's session",
       { state: 's', code: 'c' },
       { [OAUTH_SESSION_COOKIE]: generateOAuthCsrfToken('u2', env.JWT_SECRET) },
-      'invalid_state',
+      'session_required',
       '',
     ],
     [
@@ -321,6 +327,21 @@ describe('status and disconnect', () => {
       connected: true,
       flowId: 'pull-request-oauth:u1:n',
     });
+  });
+
+  it('names the account, and says when its sign-in ended', async () => {
+    const account = { login: 'mona', avatar: 'https://img.test/1' };
+    const oauth = makeOAuth();
+    const { handlers, res } = setup({ oauth });
+    oauth.status.mockResolvedValueOnce({ connected: true, naming: true });
+    await handlers.status(signedIn(), asRes(res));
+    oauth.status.mockResolvedValueOnce({ connected: false, expired: true, account });
+    await handlers.status(signedIn(), asRes(res));
+    const base = { configured: true, provider: 'github' };
+    expect(res.json.mock.calls).toEqual([
+      [{ ...base, connected: true, naming: true }],
+      [{ ...base, connected: false, expired: true, account }],
+    ]);
   });
 
   it('reports a deployment where users cannot connect', async () => {

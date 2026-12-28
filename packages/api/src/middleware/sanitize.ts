@@ -25,6 +25,11 @@ export function takeResponseToolParameters(req: Request): WithheldParameters[] {
   return schemas ?? [];
 }
 
+/** Holds back the schemas of a request that was sanitized in another process. */
+export function putResponseToolParameters(req: Request, schemas: WithheldParameters[]): void {
+  responseParameters.set(req, schemas);
+}
+
 /**
  * App-level request sanitizer. The authenticated Responses handler owns function schemas,
  * and admin config bodies keep their keys. Their `$`-prefixed and prototype keys are rejected after auth

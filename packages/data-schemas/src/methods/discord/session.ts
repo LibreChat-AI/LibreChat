@@ -1,5 +1,6 @@
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createSessionModel } from '~/models/session';
+import { refreshTokenFilter } from '../session';
 import { hashToken } from '~/crypto';
 
 export interface DiscordBrowserSession {
@@ -13,6 +14,8 @@ export interface DiscordBrowserSessionStorage {
     userId: string;
     refreshToken?: string;
     sessionId?: string;
+    /** Also accept a refresh token that another tab's renewal replaced this recently. */
+    graceMs?: number;
   }): Promise<DiscordBrowserSession | null>;
 }
 
@@ -38,7 +41,9 @@ export function createDiscordBrowserSessionStorage(
           tenantId: tenantId ?? { $in: [null, ''] },
           expiration: { $gt: new Date() },
           ...(input.sessionId ? { _id: input.sessionId } : {}),
-          ...(input.refreshToken ? { refreshTokenHash: await hashToken(input.refreshToken) } : {}),
+          ...(input.refreshToken
+            ? refreshTokenFilter(await hashToken(input.refreshToken), input.graceMs)
+            : {}),
         })
         .select('_id user tenantId expiration')
         .read('primary')

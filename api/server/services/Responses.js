@@ -1,7 +1,11 @@
 const mongoose = require('mongoose');
 const {
   createInteractiveResponsesHost,
+  cancelPausedA2ATasks,
+  createKeyAuthority,
+  createBindingAuthority,
   createPrivateTextCipher,
+  readTextKey,
   createAgentTriggerProducerBinding,
   checkRemoteAgentAccess,
   getRemoteAgentPermissions,
@@ -11,10 +15,11 @@ const {
   GenerationJobManager,
   withSourceIdentity,
   getSafeErrorMetadata,
+  openActionMetadata,
 } = require('@librechat/api');
 const { createResponseStorage, logger } = require('@librechat/data-schemas');
 const { getEffectivePermissions } = require('./PermissionService');
-const { decryptMetadata } = require('./ActionService');
+const { handOverWorker } = require('./Agents/host');
 const balance = require('./Agents/balance');
 const { getAppConfig } = require('./Config');
 const db = require('~/models');
@@ -31,8 +36,9 @@ const dependencies = {
   publicBaseURL: process.env.DOMAIN_CLIENT,
   findUser: async (userId) => withSourceIdentity(await db.findUser({ _id: userId })),
   getKey: db.getAgentApiKeyById,
-  authorizeBinding: (...args) =>
+  authorizeBinding: createBindingAuthority((...args) =>
     require('./ChannelAuthority').authorizeChannelResponseKeySource(...args),
+  ),
   // Required on first use: the limiters read `rateLimits` once librechat.yaml has loaded.
   runs: {
     transfer: (...args) =>
@@ -64,9 +70,11 @@ const dependencies = {
   enqueue: producer.enqueue,
   isQueueReady: producer.isReady,
   signingSecret: () => process.env.JWT_SECRET,
-  getFileCipher: () => createPrivateTextCipher(process.env.CREDS_KEY),
+  handOver: handOverWorker,
+  getFileCipher: () => createPrivateTextCipher(readTextKey()),
   onError: (error) =>
     logger.error('[Responses background] Operation failed', getSafeErrorMetadata(error)),
+  cancelPausedA2A: cancelPausedA2ATasks,
 };
 const host = createInteractiveResponsesHost({
   ...dependencies,
@@ -86,11 +94,13 @@ const host = createInteractiveResponsesHost({
     getActions: db.getActions,
     getUserMemories: db.getUserMemories,
     getRoleByName: db.getRoleByName,
-    decryptMetadata,
+    openActionMetadata,
   },
 });
 
 module.exports = {
+  authorizeKey: (...args) => createKeyAuthority(dependencies)(...args),
+  backgroundResponses: host.responses,
   configureBackgroundResponseQueue: producer.bind,
   readInteractiveReview: host.readInteractiveReview,
   submitInteractiveReview: host.submitInteractiveReview,
@@ -98,10 +108,12 @@ module.exports = {
   submitBackgroundResponseReview: host.submitReview,
   cancelOwnerBackgroundResponse: host.cancelReview,
   retireBackgroundResponse: host.retireResponse,
+  failBackgroundResponse: host.failResponse,
   readBackgroundResponse: host.readResponse,
   cancelBackgroundResponse: host.cancelResponse,
   initializeBackgroundResponses: host.initialize,
   backgroundResponseSourceDispatchers: host.sourceDispatchers,
   createBackgroundResponseHandlers: host.handlers,
   authenticateBackgroundResponses: host.authenticate,
+  admitBackgroundResponse: host.admitWorker,
 };

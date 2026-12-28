@@ -1,8 +1,20 @@
 import type { SchemaDefinitionProperty } from 'mongoose';
+import { MAX_A2A_ID_LENGTH } from '~/types/convo';
+
 interface AgentFadingContextDefinition {
   fading: SchemaDefinitionProperty;
   fadingTiers: SchemaDefinitionProperty;
 }
+
+/** Mongoose definition of `IAgentA2AContext`, shared for the same reason as the fading fields. */
+export const agentA2AContextDefinition: SchemaDefinitionProperty = {
+  type: {
+    runtimeId: { type: String, maxlength: MAX_A2A_ID_LENGTH, required: true },
+    contextId: { type: String, maxlength: MAX_A2A_ID_LENGTH, required: true },
+  },
+  _id: false,
+  default: undefined,
+};
 
 /** Mongoose definition of one persisted context-fading tier (`IAgentFadingTier`). */
 const agentFadingTierDefinition = {

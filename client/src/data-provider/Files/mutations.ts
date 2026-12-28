@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, dataService, MutationKeys } from 'librechat-data-provider';
 import type { UseMutationResult } from '@tanstack/react-query';
 import type * as t from 'librechat-data-provider';
+import useDeleteFailure from '~/hooks/Files/useDeleteFailure';
 import { invalidateRecentFiles } from '~/utils/files';
 import { useGetStartupConfig } from '../Endpoints';
 import { useLocalize } from '~/hooks';
@@ -121,6 +122,7 @@ export const useDeleteFilesMutation = (
   const queryClient = useQueryClient();
   const { showToast } = useToastContext();
   const localize = useLocalize();
+  const describeFailure = useDeleteFailure();
   const { onSuccess, onError, silent = false, ...options } = _options || {};
   return useMutation([MutationKeys.fileDelete], {
     mutationFn: (body: t.DeleteFilesBody) => dataService.deleteFiles(body),
@@ -161,7 +163,7 @@ export const useDeleteFilesMutation = (
       if (!silent) {
         showToast(
           failed.size > 0
-            ? { message: localize('com_ui_delete_partial_failure'), status: 'error' }
+            ? { message: describeFailure(data?.lockedFiles), status: 'error' }
             : { message: localize('com_ui_delete_success'), status: 'success' },
         );
       }

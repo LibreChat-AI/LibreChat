@@ -78,7 +78,9 @@ describe('formatFailure', () => {
       error: {
         code: 'too_many_edits',
         limit: 64,
-        message: expect.stringContaining('The previous version is unchanged.'),
+        message: expect.stringContaining(
+          'The previous version is unchanged, and edits must match its text.',
+        ),
       },
     });
   });

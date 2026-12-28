@@ -328,6 +328,7 @@ describe('Socket Mode app binding', () => {
     expect(delivery.ack).not.toHaveBeenCalled();
     socket.emit('error', new Error('private Slack app token'));
     expect(log.warn.mock.calls).toEqual([
+      ['slack_event', { type: 'app_mention', app: 'A1', decision: 'failed' }],
       ['slack_socket_delivery_not_accepted'],
       ['slack_socket_transport_error'],
     ]);

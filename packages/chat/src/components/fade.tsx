@@ -3,6 +3,7 @@ import { memo, useRef, Fragment, useLayoutEffect } from 'react';
 import type { CSSProperties, NamedExoticComponent } from 'react';
 import type { Root, Element, ElementContent } from 'hast';
 import type { Plugin } from 'unified';
+import { isSkippedElement } from '../core/markdown/prose';
 
 /** Must match the animation duration on `[data-lc-fade]` in @librechat/client theme/parts.css */
 export const FADE_DURATION_MS = 250;
@@ -217,33 +218,6 @@ export function classifyValue(run: FadeRun, value: string): FadeSegment[] {
     segments.push({ start, value: part, animated: false, delay: 0 });
   }
   return segments;
-}
-
-const SKIP_TAGS = new Set([
-  'code',
-  'pre',
-  'svg',
-  'math',
-  'annotation',
-  'script',
-  'style',
-  'artifact',
-  'citation',
-  'composite-citation',
-  'highlighted-text',
-  'mcp-ui-resource',
-  'mcp-ui-carousel',
-]);
-
-function isSkippedElement(node: Element): boolean {
-  if (SKIP_TAGS.has(node.tagName)) {
-    return true;
-  }
-  const className = node.properties?.className;
-  if (Array.isArray(className)) {
-    return className.some((name) => typeof name === 'string' && name.startsWith('katex'));
-  }
-  return typeof className === 'string' && className.startsWith('katex');
 }
 
 function toContent(segment: FadeSegment): ElementContent {

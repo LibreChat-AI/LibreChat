@@ -3,7 +3,6 @@ import { isSensitiveEnvVar } from 'librechat-data-provider';
 import { digestMCPAuthorityValue, logger } from '@librechat/data-schemas';
 import type {
   AgentToolOptions,
-  ToolApprovalGrantStorage,
   ToolApprovalGrantScope,
   ToolApprovalGrantBinding,
   Agents,
@@ -13,6 +12,7 @@ import type { TToolApprovalPolicy } from 'librechat-data-provider';
 import type { HookCallback } from '@librechat/agents';
 import type { Run, IState } from '@librechat/agents';
 import type { ToolApprovalExecution } from '~/tools/approval';
+import type { RunApprovals } from '~/agents/host/context';
 import type { ParsedServerConfig } from '~/mcp/types';
 import { bindToolApproval, getToolApprovalBinding, getToolApprovalName } from '~/tools/approval';
 import { withToolApprovalExecution, getToolApprovalIdentity } from '~/tools/approval';
@@ -229,8 +229,8 @@ export function createAgentToolApprovalSession({
   policy?: () => TToolApprovalPolicy;
   agents: readonly AgentApprovalSource[];
   scope?: ToolApprovalGrantScope;
-  storage?: ToolApprovalGrantStorage;
-  authorizationStorage?: Pick<ToolApprovalGrantStorage, 'getToolApprovalGrants'>;
+  storage?: RunApprovals;
+  authorizationStorage?: Pick<RunApprovals, 'getToolApprovalGrants'>;
 }): AgentToolApprovalSession {
   const owners = new Map(agents.map((agent) => [agent.id, agent]));
   const calls = new Map<string, ToolApprovalGrantBinding | null>();

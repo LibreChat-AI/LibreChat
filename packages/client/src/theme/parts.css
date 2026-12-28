@@ -252,19 +252,18 @@
 }
 
 /**
- * Disclosure grid shared by message part rows. The row track snaps immediately
- * while opacity eases in on the compositor, avoiding multi-frame layout reflow
- * across sibling messages. Keeping a 0.01ms `grid-template-rows` transition
- * (including under `prefers-reduced-motion`) ensures `transitionend` still
- * fires so collapsed bodies unmount cleanly.
+ * Disclosure grid shared by message part rows. It moves with the time and curve
+ * of `EXPAND_TRANSITION` in `@librechat/chat`, so every panel of a message opens
+ * alike. Reduced motion shortens the transition to 0.01ms rather than dropping
+ * it: a closed panel waits on `transitionend` before its body unmounts.
  */
 .part-fold {
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
   transition:
-    grid-template-rows 0.01ms linear,
-    opacity 0.16s cubic-bezier(0.23, 1, 0.32, 1);
+    grid-template-rows 0.2s cubic-bezier(0.23, 1, 0.32, 1),
+    opacity 0.2s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .part-fold[data-open='true'] {
@@ -382,6 +381,21 @@
   transition-duration: 120ms, 140ms;
 }
 
+/**
+ * The passage a reply is being written to in the chat. The field takes the page's selection along
+ * with the focus, and no utility class reaches a range of text that is not an element.
+ * The fill has to show on the page and on a message bubble alike, which the surface steps do not; the
+ * primary text color keeps links and quieter text in the passage readable on it.
+ */
+::highlight(lc-quoted-passage) {
+  background-color: rgb(var(--status-info-border));
+  color: rgb(var(--text-primary));
+}
+html.high-contrast ::highlight(lc-quoted-passage) {
+  background-color: rgb(var(--text-primary));
+  color: rgb(var(--surface-primary));
+}
+
 /** Trigger glyphs that turn as their popover opens, on the same curve. */
 .animate-composer-icon {
   /* Tailwind v4's rotate-* utilities set `rotate`, not `transform`. */
@@ -418,18 +432,16 @@
 }
 
 /**
- * Disclosure body that opens and closes on grid rows. `data-expanded="true"`
- * opens it. `grid-template-rows` completes in 0.01ms to avoid per-frame layout
- * reflow while still emitting `transitionend` so collapsed bodies unmount,
- * while `opacity` eases on the compositor (0.01ms under reduced motion).
+ * Disclosure body that opens and closes on grid rows, with the motion of
+ * `.part-fold` above. `data-expanded="true"` opens it.
  */
 .part-expand {
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
   transition:
-    grid-template-rows 0.01ms linear,
-    opacity 0.16s cubic-bezier(0.23, 1, 0.32, 1);
+    grid-template-rows 0.2s cubic-bezier(0.23, 1, 0.32, 1),
+    opacity 0.2s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .part-expand[data-expanded='true'] {
@@ -696,4 +708,20 @@
   [data-usage-gauge-fill] {
     transition: none;
   }
+}
+
+/* Concentric inset from a Chip's outer border edge to its nested xs IconButton,
+   used by `rounded-theme-control-inset` (`max(0px, outerRadius - inset)`). */
+[data-chip-size='sm'] {
+  --theme-control-inset: calc(0.125rem + 1px);
+}
+
+[data-chip-size='md'] {
+  --theme-control-inset: calc(0.25rem + 1px);
+}
+
+[data-chip-size='theme'] {
+  --theme-control-inset: calc(
+    (var(--theme-control-height, 2.25rem) - max(calc(var(--spacing, 0.25rem) * 6), 24px)) / 2
+  );
 }

@@ -105,6 +105,24 @@ describe('useAutoRetry', () => {
     visibility.mockRestore();
   });
 
+  it('leaves every retry to the person when there are no steps', () => {
+    const onRetry = jest.fn();
+    const { result } = renderHook(() =>
+      useAutoRetry({ enabled: true, isRetrying: false, onRetry, delaysMs: [] }),
+    );
+
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    act(() => jest.advanceTimersByTime(60000));
+    expect(onRetry).not.toHaveBeenCalled();
+
+    act(() => result.current.retryManually());
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
   it('does not schedule anything for a failure a retry cannot fix', () => {
     const onRetry = jest.fn();
     const { result } = renderHook(() =>

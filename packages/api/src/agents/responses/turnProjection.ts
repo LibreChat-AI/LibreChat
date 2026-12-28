@@ -13,6 +13,7 @@ import { projectStoredResponseMessage } from './foreground';
 import { projectResponseInputContent } from './persistence';
 import { readBackgroundFileRequest } from './fileRequest';
 import { convertInputToMessages } from './service';
+import { storedFinishReason } from './segments';
 
 function isServerNameMap(value: unknown): value is Record<string, string> {
   if (value == null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -35,6 +36,7 @@ export function projectCanonicalResponseTurn(
     !Array.isArray(intent.inputs) ||
     typeof intent.parentMessageId !== 'string' ||
     (intent.mcpServerNames !== undefined && !isServerNameMap(intent.mcpServerNames)) ||
+    (intent.skillCards !== undefined && !Array.isArray(intent.skillCards)) ||
     (intent.attachments !== undefined && !Array.isArray(intent.attachments))
   )
     throw new Error('Response turn projection identity changed');
@@ -70,6 +72,7 @@ export function projectCanonicalResponseTurn(
       throw new Error('Response tool ancestry changed');
     return {
       messageId: layout.messageId,
+      ...(layout.sentAt && { createdAt: new Date(layout.sentAt) }),
       ...(intent.version === 3 &&
         layout.responseFileReplay && { responseFileReplay: layout.responseFileReplay }),
       parentMessageId: layout.parentMessageId,
@@ -104,6 +107,9 @@ export function projectCanonicalResponseTurn(
     },
     conversation: intent.conversation,
     initialAgentId: intent.initialAgentId,
+    ...(intent.conversationCreatedAt && {
+      createdAtOnInsert: new Date(intent.conversationCreatedAt),
+    }),
     messages: [
       ...projectedInputs,
       {
@@ -114,13 +120,15 @@ export function projectCanonicalResponseTurn(
           intent.parentMessageId,
           intent.mcpServerNames,
           privateReasoning,
+          record.sourceKeyId,
+          intent.skillCards,
         ),
         ...intent.trace,
         isCreatedByUser: false,
         sender: 'Agent',
         endpoint: EModelEndpoint.agents,
         model: record.agentId,
-        finish_reason: response.status === 'completed' ? 'stop' : response.status,
+        finish_reason: storedFinishReason(response),
         tokenCount: intent.visibleOutputTokens ?? response.usage?.output_tokens,
         ...(intent.attachments && { attachments: intent.attachments }),
       },

@@ -19,13 +19,13 @@ jest.mock('@librechat/api', () => ({
   getActivePreview: jest.requireActual('@librechat/api').getActivePreview,
   createTrashHandlers: jest.requireActual('@librechat/api').createTrashHandlers,
   createArchiveDownloadHandler: jest.requireActual('@librechat/api').createArchiveDownloadHandler,
+  createFileDownload: jest.requireActual('@librechat/api').createFileDownload,
   rejectArchiveDownloadUrl: jest.requireActual('@librechat/api').rejectArchiveDownloadUrl,
   checkTrashedCodeOutput: jest.requireActual('@librechat/api').checkTrashedCodeOutput,
   refreshS3FileUrls: jest.fn(),
   resolveUploadErrorMessage: jest.fn(),
   verifyAgentUploadPermission: jest.fn(),
-  hasAgentBasedFileAccess: (...args) =>
-    jest.requireActual('@librechat/api').hasAgentBasedFileAccess(...args),
+  canReadFile: jest.requireActual('@librechat/api').canReadFile,
 }));
 
 const mockFindFileById = jest.fn();
@@ -50,6 +50,10 @@ jest.mock('~/server/services/Files/OpenAI', () => ({ getOpenAIFileStream: jest.f
 
 jest.mock('~/server/services/Files/strategies', () => ({
   getStrategyFunctions: jest.fn(() => ({})),
+}));
+
+jest.mock('~/server/services/OpenIDSessionRefresh', () => ({
+  createOpenIDSessionTokenProvider: jest.fn(),
 }));
 
 jest.mock('~/server/middleware/roles/capabilities', () => ({

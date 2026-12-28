@@ -132,6 +132,7 @@ export function withoutOwnerActivity({
   conversationCount: _count,
   lastConversationAt: _at,
   lastConversationId: _id,
+  nextConversationExpiryAt: _nextExpiry,
   updatedAt: _updated,
   slot: _slot,
   ...project

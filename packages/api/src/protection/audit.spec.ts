@@ -7,6 +7,7 @@ import { ContentFilterError } from '../middleware/contentFilter';
 import { inspectContent } from './runtime';
 
 jest.mock('@librechat/data-schemas', () => ({
+  FINDING_LOG: Symbol('contentFilterFinding'),
   logger: { warn: jest.fn(), error: jest.fn(), info: jest.fn(), debug: jest.fn() },
 }));
 

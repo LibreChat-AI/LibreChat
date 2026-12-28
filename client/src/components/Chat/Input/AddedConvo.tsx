@@ -1,11 +1,12 @@
 import { useMemo } from 'react';
-import { isAgentsEndpoint } from 'librechat-data-provider';
+import { isAgentsEndpoint, resolveLocalizedString } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
 import type { SetterOrUpdater } from 'recoil';
-import { useGetEndpointsQuery } from '~/data-provider';
+import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
+import { useLocale } from '~/Providers/LocaleContext';
 import { EndpointIcon } from '~/components/Endpoints';
+import { getModelLabel, getModelSpec } from '~/utils';
 import { useAgentsMapContext } from '~/Providers';
-import { getModelLabel } from '~/utils';
 import { useLocalize } from '~/hooks';
 import HeaderChip from './HeaderChip';
 
@@ -18,9 +19,17 @@ export default function AddedConvo({
 }) {
   const agentsMap = useAgentsMapContext();
   const { data: endpointsConfig } = useGetEndpointsQuery();
+  const { data: startupConfig } = useGetStartupConfig();
   const localize = useLocalize();
+  const lang = useLocale();
   const title = useMemo(() => {
-    // Priority: agent name > modelDisplayLabel > modelLabel > declared label > model
+    // Priority: model spec label > agent name > modelDisplayLabel > modelLabel > declared label > model
+    const modelSpec = getModelSpec({ specName: addedConvo?.spec, startupConfig });
+    const specLabel = modelSpec ? resolveLocalizedString(modelSpec.label, lang).trim() : '';
+    if (specLabel) {
+      return `+ ${specLabel}`;
+    }
+
     if (isAgentsEndpoint(addedConvo?.endpoint)) {
       const agent = addedConvo?.agent_id ? agentsMap?.[addedConvo.agent_id] : undefined;
       /** Never fall into the model-label chain for agents — it would reveal the
@@ -35,7 +44,7 @@ export default function AddedConvo({
       endpointConfig?.modelDisplayLabel || addedConvo?.modelLabel || modelDisplayName || 'AI';
 
     return `+ ${displayLabel}`;
-  }, [addedConvo, agentsMap, endpointsConfig, localize]);
+  }, [addedConvo, agentsMap, endpointsConfig, startupConfig, localize, lang]);
 
   if (!addedConvo) {
     return null;

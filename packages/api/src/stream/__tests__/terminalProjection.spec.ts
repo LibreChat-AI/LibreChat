@@ -453,3 +453,16 @@ describe('projectTerminalEvent', () => {
     });
   });
 });
+
+it('keeps the tie to a remote agent’s memory from the browser', () => {
+  const event = buildAttachmentHeavyFinal(10);
+  const contextMeta = {
+    calibrationRatio: 1,
+    a2a: { runtimeId: 'travel', contextId: 'secret-ctx' },
+  };
+  const responseMessage = { ...event.responseMessage, contextMeta };
+  const projected = projectTerminalEvent({ ...event, responseMessage });
+  expect(JSON.stringify(projected)).not.toContain('secret-ctx');
+  expect(JSON.stringify(projected)).toContain('"contextMeta":{"calibrationRatio":1}');
+  expect(responseMessage.contextMeta).toBe(contextMeta);
+});

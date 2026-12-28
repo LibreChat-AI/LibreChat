@@ -22,6 +22,7 @@ function getHandlers() {
   if (handlers == null) {
     handlers = createCodeEnvironmentHttpHandlers({
       getAppConfig,
+      publicURL: process.env.DOMAIN_CLIENT,
       registry: getCodeEnvironmentRegistry(),
       principalIsActive: db.isAgentTriggerPrincipalActive,
       conversations: {
@@ -40,6 +41,7 @@ router.use(
   createCodeSetupRouter({
     backend: createBrowserSetupBackend(mongoose),
     getAppConfig,
+    publicURL: process.env.DOMAIN_CLIENT,
     registry: getCodeEnvironmentRegistry,
     requireJwtAuth,
     requireSameOrigin,

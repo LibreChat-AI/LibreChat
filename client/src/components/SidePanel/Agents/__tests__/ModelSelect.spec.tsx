@@ -9,6 +9,7 @@ jest.mock('~/hooks', () => ({
   useHasAccess: () => true,
   useGetConversation: jest.fn(),
   useNewConvo: jest.fn(),
+  useLocalize: () => (key: string) => key,
 }));
 jest.mock('~/store', () => ({}));
 jest.mock('~/Providers', () => ({

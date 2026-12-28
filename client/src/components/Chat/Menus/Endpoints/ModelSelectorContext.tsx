@@ -8,6 +8,7 @@ import {
   useSelectorEffects,
   useKeyDialog,
   useEndpoints,
+  useAuthContext,
   useLocalize,
 } from '~/hooks';
 import { useGetEndpointsQuery, useGetFavoritesQuery, useListAgentsQuery } from '~/data-provider';
@@ -29,6 +30,8 @@ type ModelSelectorContextType = {
   mappedEndpoints: Endpoint[];
   agentsMap: t.TAgentsMap | undefined;
   endpointsConfig: t.TEndpointsConfig;
+  /** Read once here, for the rows whose descriptions say `{{user.name}}`. */
+  viewerName?: string;
 
   // Functions
   endpointRequiresUserKey: (endpoint: string) => boolean;
@@ -64,6 +67,7 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
   const { endpoint, model, spec, agent_id, getConversation, newConversation, only, onSelectModel } =
     useModelSelectorChatContext();
   const localize = useLocalize();
+  const viewerName = useAuthContext().user?.name;
   const { announcePolite } = useLiveAnnouncer();
   const configuredSpecs = useModelSpecs(startupConfig);
   /** A host that stores only an endpoint and a model has no use for a spec. */
@@ -270,6 +274,7 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
       modelSpecs,
       mappedEndpoints,
       endpointsConfig,
+      viewerName,
       handleSelectSpec,
       handleSelectModel,
       setSelectedValues,
@@ -288,6 +293,7 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
       modelSpecs,
       mappedEndpoints,
       endpointsConfig,
+      viewerName,
       handleSelectSpec,
       handleSelectModel,
       setSelectedValues,

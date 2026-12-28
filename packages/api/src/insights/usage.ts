@@ -1,21 +1,29 @@
 import { z } from 'zod';
 import { logger } from '@librechat/data-schemas';
 import { usageKinds } from 'librechat-data-provider';
-import type { UsageDays, UsageDetail } from 'librechat-data-provider';
+import type { ToolFixes, UsageDays, UsageDetail, ToolResultsPage } from 'librechat-data-provider';
 import type { UsageMethods } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
 import { hasAdminInsights } from './access';
 import { insightsConfig } from './handlers';
+import { getFixes } from './record';
+import { findFixes } from './fixes';
 
 type Deps = Pick<
   UsageMethods,
-  'getUsageSince' | 'getItemUsage' | 'resolveUsageItem' | 'getUsageComparison' | 'getUsageSections'
+  | 'getUsageSince'
+  | 'getItemUsage'
+  | 'resolveUsageItem'
+  | 'getUsageComparison'
+  | 'getUsageSections'
+  | 'getToolResults'
+  | 'getUsageCalls'
 > & {
   isInsightsEnabled: () => boolean;
 };
 
-const route = z.object({ view: z.enum(['item', 'comparison', 'sections']) });
+const route = z.object({ view: z.enum(['item', 'comparison', 'sections', 'tools', 'fixes']) });
 const day = 86_400_000;
 const dates = z.enum(['7', '30', '90']).transform((value) => Number(value) as UsageDays);
 const kind = z.enum(usageKinds);
@@ -25,17 +33,15 @@ const period = z.object({
   toTimestamp: z.string().datetime({ offset: true }).optional(),
 });
 const item = period.extend({ kind, itemId: z.string().min(1).max(512) }).strict();
+const page = z
+  .string()
+  .regex(/^[1-9]\d{0,6}$/)
+  .transform(Number)
+  .optional();
 const comparison = period
-  .extend({
-    kind: kind.optional(),
-    page: z
-      .string()
-      .regex(/^[1-9]\d{0,6}$/)
-      .transform(Number)
-      .optional(),
-    order: z.enum(['asc', 'desc']).optional(),
-  })
+  .extend({ kind: kind.optional(), page, order: z.enum(['asc', 'desc']).optional() })
   .strict();
+const tools = period.extend({ page, order: z.enum(['count', 'share']).optional() }).strict();
 
 function bounds(params: z.infer<typeof period>, now: Date) {
   const midnight = (at: Date) => Math.floor(at.getTime() / day) * day;
@@ -77,6 +83,10 @@ export function createUsageHandler(deps: Deps) {
         configured: admin ? Object.keys(req.config?.mcpConfig ?? {}) : [],
       };
       const now = new Date();
+      const retention = config.usageStatsRetentionDays ?? 90;
+      const earliest = (Math.floor(now.getTime() / day) + 1 - retention) * day;
+      const partial = (start: Date, since: Date | null) =>
+        start.getTime() < earliest || since == null || since > start;
       if (view === 'item') {
         const parsed = item.safeParse(req.query);
         const window = parsed.success && bounds(parsed.data, now);
@@ -111,8 +121,6 @@ export function createUsageHandler(deps: Deps) {
         ]);
         const { uses, users } = totals;
         // An empty window has its own state. Small cohorts disclose only the two totals.
-        const retention = config.usageStatsRetentionDays ?? 90;
-        const earliest = (Math.floor(now.getTime() / day) + 1 - retention) * day;
         const detail: UsageDetail =
           !admin && users > 0 && users < 5
             ? { ...entry, uses, users, limited: true }
@@ -120,7 +128,7 @@ export function createUsageHandler(deps: Deps) {
                 ...entry,
                 ...totals,
                 limited: false,
-                partial: window.start.getTime() < earliest || since == null || since > window.start,
+                partial: partial(window.start, since),
               };
         res.json(detail);
         return;
@@ -128,6 +136,46 @@ export function createUsageHandler(deps: Deps) {
 
       if (!admin) {
         res.sendStatus(403);
+        return;
+      }
+      const limit = insights.limit ?? 8;
+      if (view === 'tools') {
+        const parsed = tools.safeParse(req.query);
+        const window = parsed.success && bounds(parsed.data, now);
+        if (!parsed.success || !window) {
+          res.sendStatus(400);
+          return;
+        }
+        const { page = 1, order = 'count' } = parsed.data;
+        const { tenantId } = scope;
+        const [results, since] = await Promise.all([
+          deps.getToolResults({ tenantId, ...window, now, limit, page, order }),
+          deps.getUsageSince(tenantId, now, 'tool'),
+        ]);
+        const report: ToolResultsPage = { ...results, partial: partial(window.start, since) };
+        res.json(report);
+        return;
+      }
+      if (view === 'fixes') {
+        const parsed = period.strict().safeParse(req.query);
+        const window = parsed.success && bounds(parsed.data, now);
+        if (!window) {
+          res.sendStatus(400);
+          return;
+        }
+        const [calls, since] = await Promise.all([
+          deps.getUsageCalls({ ...scope, ...window, now }),
+          deps.getUsageSince(scope.tenantId, now, 'call'),
+        ]);
+        const rules = getFixes(config.insights);
+        const short = window.end.getTime() - window.start.getTime() < rules.minDays * day;
+        const report: ToolFixes = {
+          items: findFixes(calls, rules),
+          checked: req.config?.endpoints?.agents?.toolRating?.enabled === true,
+          partial: partial(window.start, since),
+          ...(short && { minDays: rules.minDays }),
+        };
+        res.json(report);
         return;
       }
       const parsed = comparison.safeParse(req.query);
@@ -140,7 +188,7 @@ export function createUsageHandler(deps: Deps) {
         res.sendStatus(400);
         return;
       }
-      const options = { ...scope, ...window, now, limit: insights.limit ?? 8 };
+      const options = { ...scope, ...window, now, limit };
       if (view === 'sections') {
         res.json(await deps.getUsageSections(options));
         return;

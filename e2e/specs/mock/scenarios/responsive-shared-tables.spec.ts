@@ -255,7 +255,7 @@ test.describe('Responsive Shared Links, Archived Chats, and My Files tables', ()
     const dialog = await openSharedLinksDialog(page);
     await expect(dialog.getByRole('link', { name: 'Untitled', exact: true })).toHaveCount(2);
     await expect(
-      dialog.getByRole('link', { name: 'Open Source Chat in New Tab - Untitled', exact: true }),
+      dialog.getByRole('link', { name: 'Open source chat in new tab - Untitled', exact: true }),
     ).toHaveCount(2);
 
     const desktopBounds = await dialog.evaluate((node) => {
@@ -349,7 +349,7 @@ test.describe('Responsive Shared Links, Archived Chats, and My Files tables', ()
     const deleteButtons = dialog.getByRole('button', { name: 'Delete shared link?' });
     await deleteButtons.nth(1).click();
 
-    const confirmDialog = page.getByRole('dialog', { name: 'Delete Shared Link' });
+    const confirmDialog = page.getByRole('dialog', { name: 'Delete shared link' });
     await expect(confirmDialog).toBeVisible();
     await expect(confirmDialog).toContainText('This will delete Untitled');
 
@@ -555,7 +555,7 @@ test.describe('Responsive Shared Links, Archived Chats, and My Files tables', ()
     await expect(dialog.locator('[role="menuitem"]')).toHaveCount(0);
 
     // Typing filters the list cleanly.
-    const filter = dialog.getByRole('textbox', { name: 'Filter files...' });
+    const filter = dialog.getByRole('textbox', { name: 'Filter files' });
     await filter.fill('Report_005');
     await expect(dialog.getByLabel('Quarterly_Report_005.pdf', { exact: true })).toBeVisible();
     await expect(dialog.locator('tbody tr[data-index]')).toHaveCount(1);

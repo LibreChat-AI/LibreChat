@@ -22,6 +22,17 @@ jest.mock('librechat-data-provider', () => {
   };
 });
 
+/** How late React runs the work it schedules for later; a loaded machine stretches it. */
+const mockReact = { lag: 0 };
+jest.mock('scheduler', () => {
+  const actual = jest.requireActual('scheduler');
+  return {
+    ...actual,
+    unstable_scheduleCallback: (priority: number, task: () => void) =>
+      actual.unstable_scheduleCallback(priority, task, { delay: mockReact.lag }),
+  };
+});
+
 const user: TUser = {
   id: 'user-1',
   username: 'ada',
@@ -56,49 +67,54 @@ function Session() {
 describe('Logo while the config loads again', () => {
   afterEach(() => {
     delete window.__LIBRECHAT_CONFIG__;
+    mockReact.lag = 0;
   });
 
-  it('keeps the resolved logo through signing in and out instead of the one the shell carries', async () => {
-    window.__LIBRECHAT_CONFIG__ = { logoUrl: '/brand/shell.svg' };
-    const answers: Array<(config: TStartupConfig) => void> = [];
-    jest
-      .mocked(dataService.getStartupConfig)
-      .mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
-    jest.mocked(dataService.login).mockResolvedValue({ token: 'token', user });
-    jest.mocked(dataService.logout).mockResolvedValue({ message: 'ok' });
-    const { container } = render(
-      <QueryClientProvider client={new QueryClient()}>
-        <RecoilRoot>
-          <Provider>
-            <MemoryRouter>
-              <Session />
-              <Logo />
-            </MemoryRouter>
-          </Provider>
-        </RecoilRoot>
-      </QueryClientProvider>,
-    );
-    const seen: Array<string | null | undefined> = [];
-    const source = () => container.querySelector('img')?.getAttribute('src');
-    const observer = new MutationObserver(() => seen.push(source()));
-    expect(source()).toBe('/brand/shell.svg');
+  it.each([0, 5, 50])(
+    'keeps the resolved logo through signing in and out instead of the one the shell carries, with React %i ms late',
+    async (lag) => {
+      mockReact.lag = lag;
+      window.__LIBRECHAT_CONFIG__ = { logoUrl: '/brand/shell.svg' };
+      const answers: Array<(config: TStartupConfig) => void> = [];
+      jest
+        .mocked(dataService.getStartupConfig)
+        .mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+      jest.mocked(dataService.login).mockResolvedValue({ token: 'token', user });
+      jest.mocked(dataService.logout).mockResolvedValue({ message: 'ok' });
+      const { container } = render(
+        <QueryClientProvider client={new QueryClient()}>
+          <RecoilRoot>
+            <Provider>
+              <MemoryRouter>
+                <Session />
+                <Logo />
+              </MemoryRouter>
+            </Provider>
+          </RecoilRoot>
+        </QueryClientProvider>,
+      );
+      const seen: Array<string | null | undefined> = [];
+      const source = () => container.querySelector('img')?.getAttribute('src');
+      const observer = new MutationObserver(() => seen.push(source()));
+      expect(source()).toBe('/brand/shell.svg');
 
-    await act(async () => answers[0](branded('/brand/tenant.svg')));
-    await waitFor(() => expect(source()).toBe('/brand/tenant.svg'));
-    observer.observe(container, { attributes: true, childList: true, subtree: true });
+      await act(async () => answers[0](branded('/brand/tenant.svg')));
+      await waitFor(() => expect(source()).toBe('/brand/tenant.svg'));
+      observer.observe(container, { attributes: true, childList: true, subtree: true });
 
-    act(() => session.login());
-    await waitFor(() => expect(answers).toHaveLength(2));
-    expect(source()).toBe('/brand/tenant.svg');
-    await act(async () => answers[1](branded('/brand/member.svg')));
-    await waitFor(() => expect(source()).toBe('/brand/member.svg'));
+      act(() => session.login());
+      await waitFor(() => expect(answers).toHaveLength(2));
+      expect(source()).toBe('/brand/tenant.svg');
+      await act(async () => answers[1](branded('/brand/member.svg')));
+      await waitFor(() => expect(source()).toBe('/brand/member.svg'));
 
-    act(() => session.logout());
-    await waitFor(() => expect(answers).toHaveLength(3));
-    expect(source()).toBe('/brand/member.svg');
-    await act(async () => answers[2](branded('/brand/tenant.svg')));
-    await waitFor(() => expect(source()).toBe('/brand/tenant.svg'));
-    observer.disconnect();
-    expect(seen).not.toContain('/brand/shell.svg');
-  });
+      act(() => session.logout());
+      await waitFor(() => expect(answers).toHaveLength(3));
+      expect(source()).toBe('/brand/member.svg');
+      await act(async () => answers[2](branded('/brand/tenant.svg')));
+      await waitFor(() => expect(source()).toBe('/brand/tenant.svg'));
+      observer.disconnect();
+      expect(seen).not.toContain('/brand/shell.svg');
+    },
+  );
 });

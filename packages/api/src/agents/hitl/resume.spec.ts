@@ -300,6 +300,46 @@ describe('resolveToolApprovalResume', () => {
     ).toEqual({ status: 400, error: 'Invalid tool approval payload' });
   });
 
+  test.each([null, 'approve', { decision: 'approve' }])(
+    'refuses a decision that names no tool call: %j',
+    (decision) => {
+      const decisions = JSON.parse(JSON.stringify([decision]));
+
+      expect(resolveToolApprovalResume(payload, decisions)).toEqual({
+        status: 400,
+        error: 'Invalid tool approval decisions',
+      });
+    },
+  );
+
+  test.each([[['not this one']], [{ text: 'not this one' }], [7], [null]])(
+    'refuses a reject reason that is not text: %j',
+    (reason) => {
+      const decisions = JSON.parse(
+        JSON.stringify([
+          { tool_call_id: 'a', decision: 'approve' },
+          { tool_call_id: 'b', decision: 'reject', reason },
+        ]),
+      );
+
+      expect(resolveToolApprovalResume(payload, decisions)).toEqual({
+        status: 400,
+        error: 'Invalid tool approval decisions',
+      });
+    },
+  );
+
+  test('keeps a text reject reason', () => {
+    expect(
+      resolveToolApprovalResume(payload, [
+        { tool_call_id: 'a', decision: 'approve' },
+        { tool_call_id: 'b', decision: 'reject', reason: 'not this one' },
+      ]),
+    ).toEqual({
+      resumeValue: { a: { type: 'approve' }, b: { type: 'reject', reason: 'not this one' } },
+    });
+  });
+
   test('returns the SDK decision map only for a complete unambiguous batch', () => {
     expect(
       resolveToolApprovalResume(payload, [
@@ -766,6 +806,35 @@ describe('durable ask-user answers', () => {
 
     expect(next.map((part) => part.tool_call.output)).toEqual(['one', 'two']);
     expect(next.map((part) => JSON.parse(part.tool_call.args))).toEqual(['First?', 'Second?']);
+  });
+
+  it('answers a question that a subagent put, by its id alone', () => {
+    const ask = (id: string) => ({
+      type: 'tool_call',
+      tool_call: { id, name: 'ask_user_question', args: '' },
+    });
+    const outer = {
+      type: 'tool_call',
+      tool_call: { id: 'sub-1', name: 'subagent', subagent_content: [ask('ask-1'), ask('ask-2')] },
+    };
+    const inner = {
+      type: 'tool_call',
+      tool_call: { id: 'sub-0', name: 'subagent', subagent_content: [outer] },
+    };
+    const content = [inner];
+    const [part] = attachAskUserQuestionAnswers(content, [
+      { request: 'Day?', output: 'Monday', toolCallId: 'ask-2' },
+    ]);
+    const [below] = part.tool_call.subagent_content;
+    expect(below.tool_call.subagent_content).toEqual([
+      ask('ask-1'),
+      expect.objectContaining({
+        tool_call: expect.objectContaining({ id: 'ask-2', args: '"Day?"', output: 'Monday' }),
+      }),
+    ]);
+    expect(attachAskUserQuestionAnswers(content, [{ request: 'Day?', output: 'Monday' }])).toBe(
+      content,
+    );
   });
 
   it('keeps a legacy answer on the earlier ask when a later ask is unanswered', () => {

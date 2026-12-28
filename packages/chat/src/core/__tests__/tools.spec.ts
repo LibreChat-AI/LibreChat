@@ -1,3 +1,4 @@
+import { TOOL_DISPATCHER_NAME } from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
 import { isSkillAuthoringToolCall } from '../steps/tools';
 
@@ -39,5 +40,22 @@ it('ignores missing calls and tools that do not author files', () => {
   expect(isSkillAuthoringToolCall()).toBe(false);
   expect(
     isSkillAuthoringToolCall({ name: 'read_file', args: { path: 'skills/demo/SKILL.md' } }),
+  ).toBe(false);
+});
+
+it('unwraps dispatched call_tool skill authoring calls', () => {
+  expect(
+    isSkillAuthoringToolCall({
+      name: TOOL_DISPATCHER_NAME,
+      args: JSON.stringify({ name: 'create_file', arguments: { path: 'skills/demo/SKILL.md' } }),
+      dispatched: { name: 'create_file', args: { path: 'skills/demo/SKILL.md' } },
+    }),
+  ).toBe(true);
+  expect(
+    isSkillAuthoringToolCall({
+      name: TOOL_DISPATCHER_NAME,
+      args: JSON.stringify({ name: 'edit_file', arguments: { path: 'workspace/app.ts' } }),
+      dispatched: { name: 'edit_file', args: { path: 'workspace/app.ts' } },
+    }),
   ).toBe(false);
 });

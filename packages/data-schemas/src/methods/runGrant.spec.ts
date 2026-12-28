@@ -1,14 +1,14 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { ScheduledMCPIdentity, ScheduledMCPEnrollment } from 'librechat-data-provider';
-import type { ScheduleMCPConsentStorage } from './runGrant';
+import type { ScheduleMCPConsentStorage, RunGrantExtension } from './runGrant';
 import { createScheduleMCPConsentStorage, createAgentKeyMCPConsentStorage } from './runGrant';
 import { createScheduleMethods } from './schedule';
 import { createModels } from '../models';
 import { createMethods } from './index';
 
 let mongo: MongoMemoryServer;
-let storage: ScheduleMCPConsentStorage;
+let storage: ScheduleMCPConsentStorage & RunGrantExtension;
 let identity: ScheduledMCPIdentity;
 const owner = new mongoose.Types.ObjectId();
 
@@ -602,4 +602,108 @@ it('keeps every grant storage out of the shared method bag', () => {
   expect(names).toEqual(Object.keys(createAgentKeyMCPConsentStorage(mongoose)));
   const bag = createMethods(mongoose);
   expect(names.filter((name) => name in bag)).toEqual([]);
+});
+
+describe('extendRunGrant', () => {
+  const later = () => ({ grantedAtMs: Date.now(), absoluteExpiresAtMs: Date.now() + 7_200_000 });
+  const whole = () => {
+    const grant = enrollment();
+    return {
+      ...grant,
+      grantedAtMs: grant.consents[0].grantedAtMs,
+      absoluteExpiresAtMs: grant.consents[0].absoluteExpiresAtMs,
+      revokedAtMs: null,
+    };
+  };
+  const store = (grant: LegacyGrant) =>
+    mongoose.models.Schedule.updateOne(
+      { id: identity.scheduleId },
+      { $set: { mcpConsent: grant } },
+      { timestamps: false },
+    );
+  const row = () => mongoose.models.Schedule.findOne({ id: identity.scheduleId }).lean();
+
+  it('moves only the times, on the grant and on every consent', async () => {
+    const basis = whole();
+    await store(basis);
+    const before = await row();
+    const time = later();
+    expect(await storage.extendRunGrant({ identity, basis, ...time })).toBe(true);
+    const after = await row();
+    expect(after).toEqual({
+      ...before,
+      mcpConsent: { ...basis, ...time, consents: [{ ...basis.consents[0], ...time }] },
+    });
+    // The run that holds this revision goes on.
+    expect(
+      await storage.admitRunGrant({
+        identity,
+        expectedConfigRevision: 0,
+        revision: 'grant-1',
+        consentId: 'consent-1',
+      }),
+    ).toBe(true);
+  });
+
+  it('adds no time to a grant that keeps it on its consents alone, which an older server reads', async () => {
+    const basis = enrollment();
+    await store(basis);
+    expect(await storage.extendRunGrant({ identity, basis, ...later() })).toBe(true);
+    const snapshot = await storage.readRunGrant(identity);
+    expect(snapshot?.compatible).toBe(true);
+    expect(snapshot?.enrollment).not.toHaveProperty('absoluteExpiresAtMs');
+  });
+
+  it('renews one that has already run out', async () => {
+    const basis = whole();
+    basis.absoluteExpiresAtMs = Date.now() - 500;
+    basis.consents[0].absoluteExpiresAtMs = basis.absoluteExpiresAtMs;
+    await store(basis);
+    expect(await storage.extendRunGrant({ identity, basis, ...later() })).toBe(true);
+  });
+
+  it('loses to a withdrawal, whichever was read first', async () => {
+    const basis = whole();
+    await store(basis);
+    await storage.revokeRunGrant(identity, 'grant-1');
+    const withdrawn = await row();
+    expect(await storage.extendRunGrant({ identity, basis, ...later() })).toBe(false);
+    const snapshot = await storage.readRunGrant(identity);
+    expect(
+      await storage.extendRunGrant({ identity, basis: snapshot!.enrollment!, ...later() }),
+    ).toBe(false);
+    expect(await row()).toEqual(withdrawn);
+  });
+
+  it('leaves the later end when two sign-ins renew at once', async () => {
+    const basis = whole();
+    await store(basis);
+    const [first, second] = [later(), later()];
+    second.absoluteExpiresAtMs += 60_000;
+    await Promise.all(
+      [second, first].map((time) => storage.extendRunGrant({ identity, basis, ...time })),
+    );
+    const snapshot = await storage.readRunGrant(identity);
+    expect(snapshot?.enrollment?.absoluteExpiresAtMs).toBe(second.absoluteExpiresAtMs);
+    expect(snapshot?.enrollment?.consents[0].absoluteExpiresAtMs).toBe(second.absoluteExpiresAtMs);
+    expect(await storage.extendRunGrant({ identity, basis, ...first })).toBe(false);
+  });
+
+  it.each([
+    ['edited since', { configRevision: 1 }, {}],
+    ['moved to another agent', { agent_id: 'other' }, {}],
+    ['being deleted', { deleting: true }, {}],
+    ['read as another tenant', {}, { tenantId: 'tenant-2' }],
+    ['read as another owner', {}, { ownerId: new mongoose.Types.ObjectId().toString() }],
+  ])('does nothing for a schedule %s', async (_name, change, reader) => {
+    const basis = whole();
+    await store(basis);
+    if (Object.keys(change).length > 0)
+      await mongoose.models.Schedule.updateOne({ id: identity.scheduleId }, { $set: change });
+    const before = await row();
+    expect(
+      await storage.extendRunGrant({ identity: { ...identity, ...reader }, basis, ...later() }),
+    ).toBe(false);
+    expect(await row()).toEqual(before);
+  });
 });

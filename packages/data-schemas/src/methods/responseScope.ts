@@ -5,12 +5,12 @@ import {
   eraseChannelFeedbackForOwner,
   retainChannelFeedbackForOwner,
 } from './channelFeedbackErasure';
+import { getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createResponseScopeModel } from '~/models/responseScope';
 import { createStoredResponseModel } from '~/models/response';
 import { eraseChannelRunText } from './channelRunErasure';
 import { CONTENTION_ATTEMPTS } from '~/utils/contention';
 import { eraseResponseTickets } from './responseTicket';
-import { runAsSystem } from '~/config/tenantContext';
 import { durableWrite } from '~/utils/durability';
 
 /** Response-bound conversation IDs are immutable: jobs and checkpoints retain that identity.
@@ -152,6 +152,20 @@ export function responseOwnerFilter(owner: ResponseOwner): {
   tenantId: string | { $in: Array<null | string> };
 } {
   return { userId: owner.userId, tenantId: owner.tenantId || { $in: [null, ''] } };
+}
+
+/** The same filter, refused for an owner outside the authenticated tenant. */
+export function responseOwnerScope(owner: ResponseOwner): ReturnType<typeof responseOwnerFilter> {
+  if (!owner.userId || owner.tenantId === '__SYSTEM__')
+    throw new TypeError('Invalid response owner');
+  const tenantId = getTenantId() || undefined;
+  if (
+    tenantId != null &&
+    tenantId !== SYSTEM_TENANT_ID &&
+    tenantId !== (owner.tenantId || undefined)
+  )
+    throw new TypeError('Response tenant does not match authenticated scope');
+  return responseOwnerFilter(owner);
 }
 
 /** Account deletion removes the chats before it closes the owner's scope, because it can still be

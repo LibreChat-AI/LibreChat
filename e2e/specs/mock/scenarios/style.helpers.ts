@@ -94,6 +94,13 @@ export function computedStyles<K extends string>(
   }, properties) as Promise<Record<K, string>>;
 }
 
+/** A dialog fades, zooms and slides in: its sizes and colors are its own once that has ended. */
+export async function settle(dialog: Locator): Promise<void> {
+  await dialog.evaluate(async (node) => {
+    await Promise.allSettled(node.getAnimations({ subtree: true }).map((entry) => entry.finished));
+  });
+}
+
 /** Pin the stored appearance so a run's browser colour scheme cannot pick one. */
 export function useStoredTheme(page: Page, theme: 'light' | 'dark'): Promise<void> {
   return page.addInitScript((selected) => {

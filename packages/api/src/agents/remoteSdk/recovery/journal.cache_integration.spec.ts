@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createRedisRuntimeJournal } from '@librechat/agents/runtime';
+import type { RuntimeJournalResult, RuntimeJournalLease } from '@librechat/agents/runtime';
 import type { RedisTestClient } from '../../../stream/__tests__/helpers/redis';
-import type { RuntimeJournalResult, RuntimeJournalLease } from './journal';
 import {
   createRedisTestClient,
   clearRedisTestPrefix,
 } from '../../../stream/__tests__/helpers/redis';
-import { createRedisRuntimeJournal } from './redis';
 
 function value<T>(result: RuntimeJournalResult<T>): T {
   if (!result.ok) throw new Error(`Unexpected journal result: ${result.error.code}`);

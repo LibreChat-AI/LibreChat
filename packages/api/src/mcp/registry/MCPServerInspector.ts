@@ -12,14 +12,28 @@ import {
   isUserSourced,
   isToolAllowed,
 } from '~/mcp/utils';
-import { isMCPDomainAllowed, extractMCPServerDomain } from '~/auth/domain';
+import { findMCPRefusal, getAddressRule, extractMCPServerDomain } from '~/auth/domain';
 import { normalizeJsonSchema, resolveJsonSchemaRefs } from '~/mcp/zod';
 import { isDirectOpenIDBearerRecoveryEnabled } from '~/mcp/openid';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
+import { warnOnIneffectiveOptional } from '~/mcp/optional';
 import { MCPDomainNotAllowedError } from '~/mcp/errors';
 import { detectOAuthRequirement } from '~/mcp/oauth';
 import { isToolHiddenFromModel } from '~/mcp/apps';
+import { resolveServerProxy } from '~/mcp/proxy';
 import { isEnabled } from '~/utils';
+
+/**
+ * Whether a declared user variable, or a LibreChat placeholder this server may use, is part of its
+ * host. Such a name exists only once the value is filled in, and the connection checks the address
+ * it then has.
+ */
+function hasVariableHost(config: t.MCPOptions, origin: string): boolean {
+  if (hasRuntimeUrlPlaceholders(config) && origin.includes('{{librechat_')) return true;
+  return Object.keys(config.customUserVars ?? {}).some((name) =>
+    origin.includes(`{{${name.toLowerCase()}}}`),
+  );
+}
 
 /**
  * Inspects MCP servers to discover their metadata, capabilities, and tools.
@@ -34,6 +48,7 @@ export class MCPServerInspector {
     private readonly useSSRFProtection: boolean = false,
     private readonly allowedDomains?: string[] | null,
     private readonly allowedAddresses?: string[] | null,
+    private readonly programs?: t.ProgramStarter,
   ) {}
 
   /**
@@ -43,6 +58,7 @@ export class MCPServerInspector {
    * @param rawConfig - The raw server configuration
    * @param connection - The MCP connection
    * @param allowedDomains - Optional list of allowed domains for remote transports
+   * @param programs - Starts the program of a `stdio` server somewhere else than in this process
    * @returns A fully processed and enriched configuration with server metadata
    */
   public static async inspect(
@@ -51,12 +67,24 @@ export class MCPServerInspector {
     connection?: MCPConnection,
     allowedDomains?: string[] | null,
     allowedAddresses?: string[] | null,
+    programs?: t.ProgramStarter,
   ): Promise<t.ParsedServerConfig> {
+    warnOnIneffectiveOptional(serverName, rawConfig);
     // Validate domain against allowlist BEFORE attempting connection
-    const isDomainAllowed = await isMCPDomainAllowed(rawConfig, allowedDomains, allowedAddresses);
-    if (!isDomainAllowed) {
-      const domain = extractMCPServerDomain(rawConfig);
-      throw new MCPDomainNotAllowedError(domain ?? 'unknown');
+    const server: t.ParsedServerConfig = rawConfig;
+    const refusal = await findMCPRefusal(rawConfig, allowedDomains, allowedAddresses);
+    const domain = extractMCPServerDomain(rawConfig) ?? 'unknown';
+    const pending = hasVariableHost(rawConfig, domain);
+    if (refusal === 'domain' && !pending) {
+      throw new MCPDomainNotAllowedError(domain);
+    }
+    /** A user gets one answer for both; an operator's server keeps its retry after a failed lookup. */
+    const unknown = refusal === 'unresolved' && isUserSourced(server) && !pending;
+    if (refusal === 'blocked' || unknown) {
+      const reason =
+        refusal === 'blocked' ? 'it has a private address' : 'its host could not be looked up';
+      logger.warn(`[MCP][${serverName}] ${domain} was refused because ${reason}`);
+      throw new MCPDomainNotAllowedError(domain, getAddressRule('mcpSettings.allowedAddresses'));
     }
 
     const useSSRFProtection = true;
@@ -68,6 +96,7 @@ export class MCPServerInspector {
       useSSRFProtection,
       allowedDomains,
       allowedAddresses,
+      programs,
     );
     await inspector.inspectServer();
     inspector.config.initDuration = Date.now() - start;
@@ -105,6 +134,7 @@ export class MCPServerInspector {
           useSSRFProtection: this.useSSRFProtection,
           allowedDomains: this.allowedDomains,
           allowedAddresses: this.allowedAddresses,
+          ...(this.programs && { programs: this.programs }),
         });
       }
 
@@ -161,6 +191,7 @@ export class MCPServerInspector {
       this.config.url,
       this.allowedDomains,
       this.allowedAddresses,
+      resolveServerProxy(this.config),
     );
     this.config.requiresOAuth = result.requiresOAuth;
     this.config.oauthMetadata = result.metadata;
@@ -168,12 +199,12 @@ export class MCPServerInspector {
 
   private async fetchServerInstructions(): Promise<void> {
     if (isEnabled(this.config.serverInstructions)) {
-      this.config.resolvedInstructions = this.connection!.client.getInstructions();
+      this.config.resolvedInstructions = this.connection!.getInstructions();
     }
   }
 
   private async fetchServerCapabilities(): Promise<void> {
-    const capabilities = this.connection!.client.getServerCapabilities();
+    const capabilities = this.connection!.getServerCapabilities();
     this.config.capabilities = JSON.stringify(capabilities);
     const tools = await this.connection!.fetchTools();
     this.config.tools = tools

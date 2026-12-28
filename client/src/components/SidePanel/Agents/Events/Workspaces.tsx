@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, Checkbox } from '@librechat/client';
 import {
   EModelEndpoint,
@@ -10,6 +10,20 @@ import type { TranslationKeys } from '~/hooks';
 import CodeWorkspaceMenu from '~/components/Chat/Input/CodeWorkspaceMenu';
 import useCodeWorkspace from '~/hooks/Agents/useCodeWorkspace';
 import { useLocalize } from '~/hooks';
+
+/** The unsent agent chat the workspace picker reads its choices from. */
+function agentDraft(agentId: string, selections: CodeWorkspaceSelection[] | null): TConversation {
+  return {
+    conversationId: 'new',
+    endpoint: EModelEndpoint.agents,
+    endpointType: EModelEndpoint.agents,
+    agent_id: agentId,
+    title: 'New Chat',
+    createdAt: '',
+    updatedAt: '',
+    ...(selections != null && { codeEnvironmentMode: 'attached', codeWorkspaces: selections }),
+  };
+}
 
 export default function Workspaces({
   agentId,
@@ -27,16 +41,7 @@ export default function Workspaces({
   persists?: boolean;
 }) {
   const localize = useLocalize();
-  const [draft, setDraft] = useState<TConversation | null>(() => ({
-    conversationId: 'new',
-    endpoint: EModelEndpoint.agents,
-    endpointType: EModelEndpoint.agents,
-    agent_id: agentId,
-    title: 'New Chat',
-    createdAt: '',
-    updatedAt: '',
-    ...(selections != null && { codeEnvironmentMode: 'attached', codeWorkspaces: selections }),
-  }));
+  const [draft, setDraft] = useState<TConversation | null>(() => agentDraft(agentId, selections));
   const workspace = useCodeWorkspace(draft);
   const selected = workspace.mode === 'without_attached' ? undefined : workspace.selections;
   const ready = workspace.required && selected != null && selected.length > 0;
@@ -160,6 +165,11 @@ export function WorkspaceFields({
 }) {
   const localize = useLocalize();
   const title = useId();
+  const blank = useMemo(() => agentDraft(agentId, null), [agentId]);
+  const workspace = useCodeWorkspace(blank);
+  /** With nothing chosen and no machine to choose from, the section would hold nothing. */
+  const shown =
+    editing || selections != null || (workspace.visible && workspace.environments.length > 0);
   const section = useRef<HTMLElement>(null);
   const choose = useRef<HTMLButtonElement>(null);
   const switched = useRef(false);
@@ -169,6 +179,7 @@ export function WorkspaceFields({
     if (editing) section.current?.focus();
     else choose.current?.focus();
   }, [editing]);
+  if (!shown) return null;
   return (
     <section ref={section} tabIndex={-1} aria-labelledby={title} className="space-y-2">
       <h3 id={title} className="text-sm font-medium">

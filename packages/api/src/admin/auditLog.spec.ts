@@ -1,3 +1,5 @@
+import express from 'express';
+import request from 'supertest';
 import { Types } from 'mongoose';
 import { EventEmitter } from 'events';
 import { MAX_AUDIT_EXPORT_ROWS, MAX_AUDIT_VERIFY_ROWS } from '@librechat/data-schemas';
@@ -505,6 +507,32 @@ describe('createAdminAuditLogHandlers', () => {
       await handlers.exportAuditLogCsv(ctx.req, ctx.res);
       expect(ctx.chunks.join('')).not.toContain('TRUNCATED');
       expect(ctx.endCalled()).toBe(true);
+    });
+
+    it('marks a download that breaks part way as incomplete', async () => {
+      const handlers = createAdminAuditLogHandlers(
+        createDeps({
+          streamAuditLogEntries: async (_tenantId, _filters, onEntry) => {
+            await onEntry(mockEntry());
+            throw new Error('cursor failed');
+          },
+        }),
+      );
+      const app = express();
+      app.get('/export', async (req, res) => {
+        const user = { id: 'admin-1', role: 'ADMIN' };
+        await handlers.exportAuditLogCsv(
+          Object.assign(req, { user }) as unknown as ServerRequest,
+          res,
+        );
+      });
+
+      const response = await request(app).get('/export');
+
+      const lines = response.text.trimEnd().split('\r\n');
+      expect(response.status).toBe(200);
+      expect(lines).toHaveLength(3);
+      expect(lines[2]).toMatch(/^# INCOMPLETE/);
     });
   });
 

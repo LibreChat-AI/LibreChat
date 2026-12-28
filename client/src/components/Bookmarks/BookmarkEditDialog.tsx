@@ -1,4 +1,4 @@
-import React, { useRef, Dispatch, SetStateAction } from 'react';
+import React, { useRef, useState, Dispatch, SetStateAction } from 'react';
 import { TConversationTag } from 'librechat-data-provider';
 import { OGDialogTemplate, OGDialog, Button, Spinner, useToastContext } from '@librechat/client';
 import { useConversationTagMutation } from '~/data-provider';
@@ -32,6 +32,7 @@ const BookmarkEditDialog = ({
 }: BookmarkEditDialogProps) => {
   const localize = useLocalize();
   const formRef = useRef<HTMLFormElement>(null);
+  const [filled, setFilled] = useState(false);
 
   const { showToast } = useToastContext();
   const mutation = useConversationTagMutation({
@@ -91,7 +92,7 @@ const BookmarkEditDialog = ({
       <OGDialogTemplate
         title={bookmark ? localize('com_ui_bookmarks_edit') : localize('com_ui_bookmarks_new')}
         showCloseButton={false}
-        className="w-11/12 md:max-w-lg"
+        className="w-11/12 max-w-md"
         main={
           <BookmarkForm
             tags={tags}
@@ -99,13 +100,14 @@ const BookmarkEditDialog = ({
             conversationId={conversationId}
             bookmark={bookmark}
             formRef={formRef}
+            onFilled={setFilled}
           />
         }
         buttons={
           <Button
             variant="submit"
             type="submit"
-            disabled={mutation.isLoading}
+            disabled={mutation.isLoading || !filled}
             onClick={handleSubmitForm}
           >
             {mutation.isLoading ? <Spinner /> : localize('com_ui_save')}

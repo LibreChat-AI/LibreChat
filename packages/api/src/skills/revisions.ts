@@ -131,6 +131,8 @@ export async function withSkillRevision<R extends SkillWriteOutcome>(
     };
     context: SkillRevisionContext;
     revisions: { retentionDays: number; maxPerSkill: number };
+    /** A Stop before `write` starts leaves neither the write nor its pending row. */
+    signal?: AbortSignal;
   },
   write: (attemptId: string) => Promise<R>,
 ): Promise<R> {
@@ -139,6 +141,7 @@ export async function withSkillRevision<R extends SkillWriteOutcome>(
   /** Before this write replaces the skill's attempt id, the previous one gets its record; if it
    *  cannot, the write does not run, as when the pending row cannot be inserted. */
   await recoverSkillRevision(deps, skill, true);
+  params.signal?.throwIfAborted();
 
   const { attemptId } = await deps.createPendingSkillRevision({
     skillId,
@@ -176,6 +179,12 @@ export async function withSkillRevision<R extends SkillWriteOutcome>(
       });
     }
   };
+
+  /** A pending row counts against the automatic edit cap, so a stopped write removes it. */
+  if (params.signal?.aborted) {
+    await discard();
+    params.signal.throwIfAborted();
+  }
 
   let outcome: R;
   try {

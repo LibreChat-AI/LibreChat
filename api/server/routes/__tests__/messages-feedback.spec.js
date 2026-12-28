@@ -10,6 +10,7 @@ jest.mock('@librechat/api', () => ({
   prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
   createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
   createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),
+  createAcceptRatingHandler: jest.fn(() => (_req, res) => res.status(404).end()),
   rejectToolCallPreviewWrites: (_req, _res, next) => next(),
   withMessageToolCallPreviews: (_req, message) => message,
   unescapeLaTeX: jest.fn((value) => value),
@@ -150,6 +151,7 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
       }),
       getAppConfig,
       undefined,
+      expect.any(Function),
     );
     expect(applyForcedRetention.mock.invocationCallOrder[0]).toBeLessThan(
       exportBrowserFeedback.mock.invocationCallOrder[0],
@@ -180,6 +182,7 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
       expect.objectContaining({ isTemporary: true }),
       getAppConfig,
       deadline,
+      expect.any(Function),
     );
   });
 
@@ -207,6 +210,7 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
       expect.objectContaining({ langfuseRunId: 'run-1', messageId: 'user-1_' }),
       getAppConfig,
       undefined,
+      expect.any(Function),
     );
   });
 

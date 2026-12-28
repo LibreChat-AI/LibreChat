@@ -9,6 +9,9 @@ export type EventProjectFence = NonNullable<WriteContext['initialProject']> & {
   revision: number;
 };
 
+/** Who a run answers: the person whose memories it could read, or whoever holds their API key. */
+export type MemoryReader = 'person' | 'key';
+
 /**
  * What a chat run works out as it goes, which later steps of the same run read. Unlike
  * `ChatTurnOrigin` (`agents/chat/origin.ts`) it is decided after the request was admitted, may
@@ -23,6 +26,10 @@ export interface ChatTurnState {
   readonly projection?: SubagentTriggerProjection;
   /** What the turn's first message records of what started it. */
   readonly trigger?: TMessageTrigger;
+  /** Who the answer is for. An event that an API key sent answers whoever holds the key. */
+  readonly reader?: MemoryReader;
+  /** Others than the person can read the answer, as in a channel or a comment on an issue. */
+  readonly shared?: boolean;
   /** The generation stream the run publishes to. */
   readonly streamId?: string;
   readonly project?: EventProjectFence;
@@ -44,6 +51,24 @@ const EMPTY: ChatTurnState = Object.freeze({});
 /** What the request's run has worked out so far. Empty for a request that runs none. */
 export function readChatTurnState(req: StateCarrier | object | null | undefined): ChatTurnState {
   return (req != null && STATE in req ? req[STATE] : undefined) ?? EMPTY;
+}
+
+/** Who a run of the chat route answers: the person, unless an API key started it. */
+export function readMemoryReader(req: StateCarrier | object | null | undefined): MemoryReader {
+  return readChatTurnState(req).reader ?? 'person';
+}
+
+/**
+ * Whether others than the person can read the answer. An API caller says so with the field that
+ * keeps memories out, as a run of a shared Slack channel does; for the chat route the turn's
+ * trigger decides it (`applyTurnMemoryPolicy`).
+ */
+export function hasOtherReaders(
+  req: { readonly body?: object | null } | null | undefined,
+): boolean {
+  if (readChatTurnState(req).shared === true) return true;
+  const { body } = req ?? {};
+  return body != null && 'memory' in body && body.memory === 'none';
 }
 
 /**

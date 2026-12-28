@@ -85,6 +85,8 @@ jest.mock('@librechat/api', () => ({
   createFileResponder: jest.requireActual('../../../../packages/api/src/files/serve')
     .createFileResponder,
   createBaseConfigMiddleware: () => (_req, _res, next) => next(),
+  createSlotLimiter: () => (_req, _res, next) => next(),
+  createCheckLimiter: () => (_req, _res, next) => next(),
   prepareResultToolCallPreviews: (...args) => mockPrepareResultToolCallPreviews(...args),
   assertModelBoundContent: (...args) => mockAssertModelBoundContent(...args),
   assertSharedFileMetadataAllowed: (...args) => mockAssertSharedFileMetadataAllowed(...args),
@@ -144,6 +146,7 @@ jest.mock('librechat-data-provider', () => {
       SHARE_PUBLIC: 'SHARE_PUBLIC',
     },
     RetentionMode,
+    resolveSandboxFilename: jest.requireActual('librechat-data-provider').resolveSandboxFilename,
     isAllDataRetention: (mode) => mode === RetentionMode.ALL || mode === RetentionMode.EPHEMERAL,
     isForcedTemporaryRetention: (mode) => mode === RetentionMode.EPHEMERAL,
     FileSources: {
@@ -216,6 +219,8 @@ jest.mock('~/server/middleware/limiters', () => ({
 const mockChosen = jest.fn();
 const mockMayShow = jest.fn(() => false);
 jest.mock('~/server/services/Exhibits', () => ({
+  slotHandlers: { forReader: (req, res) => res.status(200).json(req.params) },
+  checkHandlers: { forReader: (req, res) => res.status(200).json(req.params) },
   chatArtifacts: { mayShow: (...args) => mockMayShow(...args) },
   chatArtifactHandlers: {
     chosen: (...args) => mockChosen(...args),
@@ -1904,6 +1909,23 @@ describe('share-scoped file routes', () => {
     expect(response.headers['content-disposition']).toContain('attachment');
   });
 
+  it('names a shared image after the format it is stored in', async () => {
+    getSharedLinkFile.mockResolvedValue({
+      file: {
+        file_id: 'file-1',
+        source: 'local',
+        filepath: '/uploads/owner/file-1',
+        type: 'image/webp',
+        filename: 'chart.png',
+      },
+      hasSnapshots: true,
+    });
+
+    const response = await request(buildApp()).get('/api/share/share-123/files/file-1/download');
+
+    expect(response.headers['content-disposition']).toContain('chart.webp');
+  });
+
   it('downloads stored text for a snapshotted text-source file', async () => {
     getFiles.mockResolvedValue([{ status: 'ready', text: 'Shared extracted text' }]);
     getSharedLinkFile.mockResolvedValue({
@@ -2114,7 +2136,7 @@ describe('share-scoped file routes', () => {
     expect(getDownloadStream).toHaveBeenCalled();
   });
 
-  it('strips a cache-busting query string before local streaming', async () => {
+  it('hands local storage the recorded path, which strips the cache-busting suffix itself', async () => {
     const getDownloadStream = jest.fn(async () => Readable.from(['bytes']));
     mockGetStrategyFunctions.mockReturnValue({ getDownloadStream });
     getSharedLinkFile.mockResolvedValue({
@@ -2133,7 +2155,7 @@ describe('share-scoped file routes', () => {
     const response = await request(buildApp()).get('/api/share/share-123/files/file-1');
 
     expect(response.status).toBe(200);
-    expect(getDownloadStream).toHaveBeenCalledWith(expect.anything(), '/images/owner/pic.png');
+    expect(getDownloadStream).toHaveBeenCalledWith(expect.anything(), '/images/owner/pic.png?v=2');
   });
 
   it('sweeps an orphaned pending preview to failed', async () => {

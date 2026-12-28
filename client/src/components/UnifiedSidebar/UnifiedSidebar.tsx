@@ -30,6 +30,7 @@ import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { createResizeMeasure, resizeTarget } from './resize';
 import useSidebarState from '~/hooks/Nav/useSidebarState';
 import SidePanelNav from '~/components/SidePanel/Nav';
+import { UpdateLine } from '~/components/Update';
 import { useLocalize } from '~/hooks';
 import Sidebar from './Sidebar';
 import { cn } from '~/utils';
@@ -254,9 +255,6 @@ function UnifiedSidebar({
         }
         draftWidth = next;
         aside.style.width = pxToRem(next + labelWidth);
-        if (open) {
-          aside.style.setProperty('--sidebar-drag-width', pxToRem(next - COLLAPSED_WIDTH));
-        }
         handle.setAttribute('aria-valuenow', String(Math.round(next + labelWidth)));
       };
 
@@ -308,7 +306,6 @@ function UnifiedSidebar({
         }
         document.body.style.userSelect = previousSelection;
         delete aside.dataset.sidebarResizing;
-        aside.style.removeProperty('--sidebar-drag-width');
         resizeCleanupRef.current = null;
         if (!commit) {
           aside.style.width = renderedWidthRef.current;
@@ -508,7 +505,7 @@ function UnifiedSidebar({
                 })}
               </div>
             ) : (
-              <SidePanelNav links={links} />
+              <SidePanelNav links={links} expanded={expanded} />
             )}
           </nav>
           <MobileShortcutTargets
@@ -516,6 +513,7 @@ function UnifiedSidebar({
             onLeaveInsights={handleLeaveInsights}
             routeActiveId={routeActiveId}
           />
+          <UpdateLine className="mx-3 my-2" />
           <MobileBottomBar links={links} />
         </ActivePanelProvider>
       </SidebarChatProvider>
@@ -529,11 +527,10 @@ function UnifiedSidebar({
           data-sidebar-transition={
             prefersReducedMotion || !allowLayoutTransition || instantToggle ? 'none' : undefined
           }
-          className="relative flex h-full shrink-0"
+          className="relative flex h-full shrink-0 overflow-hidden motion-reduce:transition-none!"
           style={
             {
               width: renderedWidth,
-              '--sidebar-panel-width': pxToRem(openWidth - railWidth),
               '--sidebar-navigation-duration': `${TRANSITION_MS}ms`,
               '--sidebar-navigation-easing': EASING,
             } as CSSProperties

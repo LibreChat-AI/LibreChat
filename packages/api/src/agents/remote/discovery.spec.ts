@@ -45,10 +45,7 @@ it('offers no handoff agent or subagent tools in the background', async () => {
     ...http,
     agentToolContexts: new Map([['root', {}]]),
     getRunContext: () => ({
-      userId: 'user-1',
-      memoryAvailable: false,
-      getUserMemories: jest.fn(),
-      getFormattedMemories: jest.fn(),
+      readMemories: async () => ({ contents: [] }),
       mcpManager: {} as MCPManager,
     }),
   } as unknown as RemoteSubagentsParams<object>;
@@ -85,7 +82,7 @@ it('offers no handoff agent or subagent tools in the background', async () => {
         onAgentInitialized: OnAgentInitializedCallback,
       ) =>
         discoverRemoteHandoffs({ ...params, ...given }, { ...deps, getAgent, onAgentInitialized }),
-      onAgent: jest.fn(),
+      toolContexts: { byAgentId: new Map(), build: jest.fn() },
     } as unknown as AgentRunHost<Agent>,
   );
   await resolveRemoteSubagents({ ...params, ...prepared }, deps);

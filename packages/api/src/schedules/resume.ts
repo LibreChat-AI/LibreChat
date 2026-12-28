@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { fixedOccurrenceToken } from '@librechat/data-schemas';
+import { redactKeys, fixedOccurrenceToken } from '@librechat/data-schemas';
 import {
   DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS,
   ViolationTypes,
 } from 'librechat-data-provider';
 import type { logger, ScheduleMethods } from '@librechat/data-schemas';
+import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type {
   RecordScheduleOutcomeInput,
@@ -13,13 +14,21 @@ import type {
 } from './contracts';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { FixedResumeOutcome } from '~/stream/interfaces/IJobStore';
+import type { TurnFailure } from '~/agents/authority/settle';
+import type { TextKey } from '~/protection/private/crypto';
 import type { GenerationJob } from '~/types/stream';
 import type { ServerRequest } from '~/types/http';
 import type { ConversationClaim } from './claim';
-import { isRedisStreamInterrupted, retryRedisFinalization } from '~/stream/redisOutage';
+import {
+  isGenerationJobLost,
+  isRedisOutage,
+  isRedisStreamInterrupted,
+  retryRedisFinalization,
+} from '~/stream/redisOutage';
 import { GENERATION_RECOVERY_FAILED_ERROR } from '~/stream/GenerationJobManager';
 import { readEventBinding, extendChatTurnOrigin } from '~/agents/chat/origin';
 import { PROJECT_CONTEXT_CHANGED_REASON } from '~/projects/resume';
+import { classifyTurnFailure } from '~/agents/authority/settle';
 import { logGenerationResumeFailure } from '~/stream/admission';
 import { isStopConfirmed } from '~/stream/interfaces/IJobStore';
 import { createFixedPauseReferences } from './reference';
@@ -43,7 +52,7 @@ export function readFixedApproval(req: object): Target | undefined {
 }
 
 export function createFixedApprovalResolver(deps: {
-  getKey: () => string | undefined;
+  getKey: () => TextKey | undefined;
   canAccess: (target: Target) => Promise<boolean>;
   registry: Pick<ScheduleMethods, 'getFixedScheduleJob'>;
   jobs: Pick<GenerationJobManagerClass, 'getJobStore' | 'getJob'>;
@@ -167,6 +176,10 @@ type ClaimCleanup = {
   decrementPending: (userId: string) => Promise<void>;
 };
 
+type LeaseSettings = Partial<
+  Pick<NonNullable<TAgentsEndpoint>, 'redisGenerationLease' | 'redisFinalizationRecoveryTimeoutMs'>
+>;
+
 interface ResumeExecution {
   claimConversation: (
     cleanup: ClaimCleanup,
@@ -186,10 +199,15 @@ interface ResumeExecution {
   provider: ProviderArgs;
   complete: (reason: string) => Promise<boolean>;
   beginFixed: () => Promise<void> | undefined;
-  beginPublic: (
-    lease?: false | { ttlMs: number; graceMs: number },
-    recovery?: number,
-  ) => Promise<void> | undefined;
+  /**
+   * Starts the run and with it its lease, which covers the setup: that can wait for a sign-in. An
+   * event agent starts after its setup, since a claimed suspension is given back only while its run
+   * has no start.
+   */
+  publicStart: (
+    eventAgent: boolean,
+    agents?: LeaseSettings,
+  ) => Record<'beforeSetup' | 'afterSetup', () => Promise<void> | undefined>;
   staleFence: (deps: {
     finalize: () => Promise<boolean>;
     release: () => Promise<void>;
@@ -199,6 +217,21 @@ interface ResumeExecution {
   }) => Promise<ResumeRejection | undefined> | undefined;
   fixedProvider: string | undefined;
   finalizeFailure: (message: string) => Promise<boolean>;
+  handleFailure: (
+    error: unknown,
+    message: string,
+    onFinalized: () => Promise<void>,
+  ) => Promise<void>;
+  resumedOutcome: (
+    conversationId: string,
+    checkpointNamespace?: string,
+  ) => {
+    conversationId: string;
+    checkpointNamespace?: string;
+    status?: TurnFailure['status'];
+    error?: string;
+    onlyStarted?: true;
+  };
   stage: (outcome: ResumeOutcome | undefined) => void;
   settleProjectChange: () => Promise<boolean | void> | undefined;
   settleStopped: () => Promise<boolean> | undefined;
@@ -216,7 +249,7 @@ type Jobs = Pick<
   Partial<
     Pick<
       GenerationJobManagerClass,
-      'markProviderExecutionDrained' | 'beginFencedChatProvider' | 'claimConversation'
+      'isRedis' | 'markProviderExecutionDrained' | 'beginFencedChatProvider' | 'claimConversation'
     >
   >;
 
@@ -451,7 +484,10 @@ function createResumeExecution(
     conversationId,
   };
   const recordPublic = (
-    outcome: Pick<RecordScheduleOutcomeInput, 'status' | 'error' | 'checkpointNamespace'>,
+    outcome: Pick<
+      RecordScheduleOutcomeInput,
+      'status' | 'error' | 'checkpointNamespace' | 'onlyStarted'
+    >,
   ) =>
     recordPublicScheduleResumeOutcome(record, fixed ? provider : undefined, {
       ...identity,
@@ -468,6 +504,57 @@ function createResumeExecution(
   let started = false;
   let retired = false;
   let terminal: ResumeOutcome | undefined;
+  let lastFinalizeError: unknown;
+  let lostOutcome: (TurnFailure & { onlyStarted: true }) | undefined;
+  const finalizeFailure = async (message: string): Promise<boolean> => {
+    lastFinalizeError = undefined;
+    let live = !fixed;
+    try {
+      const current = await jobs.getJobStore().getJob(streamId);
+      live =
+        current?.createdAt === job.createdAt &&
+        (!fixed || current.providerExecutionId === provider);
+    } catch (error) {
+      logger.warn(
+        '[ResumeAgentController] Replacement check failed; finalizing anyway',
+        getSafeErrorMetadata(error),
+      );
+    }
+    if (!live) {
+      logger.warn(
+        `[ResumeAgentController] Skipping failed-resume finalization: job ${streamId} was replaced`,
+      );
+      return false;
+    }
+    try {
+      if (!fixed || started) return await complete(fixed ? GENERIC_RESUME_ERROR : message);
+      // The approval was consumed, but startup may have been refused or lost its reply.
+      // Only the exact running reservation can be retired, never a started provider.
+      retired = await jobs.completeJob(streamId, GENERIC_RESUME_ERROR, job.createdAt, {
+        expectedProviderExecutionId: provider,
+        requireUnstartedProvider: true,
+      });
+      return retired;
+    } catch (error) {
+      lastFinalizeError = error;
+      logger.error(
+        '[ResumeAgentController] Failed to finalize failed resume',
+        getSafeErrorMetadata(error),
+      );
+      return false;
+    }
+  };
+  const settleFailure = (error: Error | null | undefined): Promise<boolean> | undefined => {
+    if (fixed) terminal = { status: 'error', error: GENERIC_RESUME_ERROR };
+    else if (identity.scheduleId) {
+      const balanceRefusal = error?.message?.includes(ViolationTypes.TOKEN_BALANCE);
+      return recordPublic(
+        balanceRefusal
+          ? { status: 'skipped_balance' }
+          : { status: 'error', error: redactKeys(error?.message ?? GENERIC_RESUME_ERROR) },
+      );
+    }
+  };
   return {
     async claimConversation(cleanup, reject) {
       try {
@@ -537,24 +624,28 @@ function createResumeExecution(
           if (!ok) throw new Error('Fixed schedule resume ownership changed');
         });
     },
-    beginPublic: (lease, recovery) => {
-      if (fixed) return;
-      claim?.assert();
-      const start = jobs.beginFencedChatProvider
-        ? jobs.beginFencedChatProvider(
-            streamId,
-            job.createdAt,
-            provider,
-            recovery ?? DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS,
-            lease,
-          )
-        : jobs.beginProviderExecution(streamId, job.createdAt, provider);
-      return start.then((ok) => {
-        if (!ok)
+    publicStart(eventAgent, agents) {
+      const begin = async (): Promise<void> => {
+        claim?.assert();
+        const started = jobs.beginFencedChatProvider
+          ? await jobs.beginFencedChatProvider(
+              streamId,
+              job.createdAt,
+              provider,
+              agents?.redisFinalizationRecoveryTimeoutMs ??
+                DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS,
+              agents?.redisGenerationLease,
+            )
+          : await jobs.beginProviderExecution(streamId, job.createdAt, provider);
+        if (!started)
           throw Object.assign(new Error('Generation stopped before provider resume'), {
             code: 'RUN_REPLACED',
           });
-      });
+      };
+      return {
+        beforeSetup: () => (fixed || eventAgent ? undefined : begin()),
+        afterSetup: () => (!fixed && eventAgent ? begin() : undefined),
+      };
     },
     staleFence({ finalize, release, beforeStop, stop, prune }) {
       if (!identity.scheduleId) return;
@@ -582,42 +673,35 @@ function createResumeExecution(
       })();
     },
     fixedProvider: fixed ? provider : undefined,
-    async finalizeFailure(message) {
-      let live = !fixed;
-      try {
-        const current = await jobs.getJobStore().getJob(streamId);
-        live =
-          current?.createdAt === job.createdAt &&
-          (!fixed || current.providerExecutionId === provider);
-      } catch (error) {
-        logger.warn(
-          '[ResumeAgentController] Replacement check failed; finalizing anyway',
-          getSafeErrorMetadata(error),
-        );
+    finalizeFailure,
+    async handleFailure(error, message, onFinalized) {
+      if (await finalizeFailure(message)) {
+        await onFinalized();
+        const settlement = settleFailure(error as Error | null | undefined);
+        if (settlement) await settlement;
+        return;
       }
-      if (!live) {
-        logger.warn(
-          `[ResumeAgentController] Skipping failed-resume finalization: job ${streamId} was replaced`,
-        );
-        return false;
+      if (identity.scheduleId == null && job.metadata?.trigger == null) return;
+      if (!(await isGenerationJobLost(jobs, streamId, lastFinalizeError))) return;
+      const redisInterrupted =
+        isRedisOutage(lastFinalizeError) || isRedisStreamInterrupted(job.abortController.signal);
+      const classified = classifyTurnFailure(error, false);
+      let outcome: TurnFailure = { status: 'error', error: message || GENERIC_RESUME_ERROR };
+      if (redisInterrupted) {
+        outcome = { status: 'interrupted', error: 'Generation interrupted' };
+      } else if (classified.status === 'skipped_balance') {
+        outcome = { status: 'skipped_balance' };
       }
-      try {
-        if (!fixed || started) return await complete(fixed ? GENERIC_RESUME_ERROR : message);
-        // The approval was consumed, but startup may have been refused or lost its reply.
-        // Only the exact running reservation can be retired, never a started provider.
-        retired = await jobs.completeJob(streamId, GENERIC_RESUME_ERROR, job.createdAt, {
-          expectedProviderExecutionId: provider,
-          requireUnstartedProvider: true,
-        });
-        return retired;
-      } catch (error) {
-        logger.error(
-          '[ResumeAgentController] Failed to finalize failed resume',
-          getSafeErrorMetadata(error),
-        );
-        return false;
+      if (!fixed && identity.scheduleId) {
+        await recordPublic({ ...outcome, onlyStarted: true });
       }
+      lostOutcome = { ...outcome, onlyStarted: true };
     },
+    resumedOutcome: (conversationId, checkpointNamespace) => ({
+      conversationId,
+      checkpointNamespace,
+      ...(lostOutcome ?? {}),
+    }),
     stage: (outcome) => {
       terminal = outcome;
     },
@@ -643,20 +727,10 @@ function createResumeExecution(
       else if (identity.scheduleId)
         return recordPublic({
           status: 'error',
-          error: error?.message ?? 'Re-pause persistence failed',
+          error: redactKeys(error?.message ?? 'Re-pause persistence failed'),
         });
     },
-    settleFailure(error) {
-      if (fixed) terminal = { status: 'error', error: GENERIC_RESUME_ERROR };
-      else if (identity.scheduleId) {
-        const balanceRefusal = error?.message?.includes(ViolationTypes.TOKEN_BALANCE);
-        return recordPublic(
-          balanceRefusal
-            ? { status: 'skipped_balance' }
-            : { status: 'error', error: error?.message ?? GENERIC_RESUME_ERROR },
-        );
-      }
-    },
+    settleFailure,
     async drain() {
       if (fixed && !started && !retired) return;
       const drained = await (
@@ -689,6 +763,64 @@ export function recordPublicScheduleResumeOutcome(
   outcome: RecordScheduleOutcomeInput,
 ): Promise<boolean> | undefined {
   if (outcome.scheduleId && !provider) return record(outcome);
+}
+
+/**
+ * Settles a resumed automation turn whose Redis generation job disappeared or became
+ * unreachable before terminal claim. No-op for ordinary chats or when another owner holds the job.
+ */
+export async function settleLostResumedTurn({
+  jobs,
+  streamId,
+  job,
+  observedJob,
+  conversationId,
+  fixedProvider,
+  recordSchedule,
+  settleRun,
+}: {
+  jobs: Parameters<typeof isGenerationJobLost>[0];
+  streamId: string;
+  job: {
+    createdAt: number;
+    metadata?: {
+      scheduleId?: string;
+      scheduledFor?: string | Date;
+      trigger?: unknown;
+    };
+  };
+  observedJob?: unknown;
+  conversationId: string;
+  fixedProvider: string | undefined;
+  recordSchedule: ScheduleExecutionMethods['recordScheduleOutcome'];
+  settleRun: (outcome: {
+    conversationId: string;
+    status: 'interrupted';
+    error: string;
+    onlyStarted: true;
+  }) => Promise<unknown>;
+}): Promise<boolean> {
+  if (observedJob != null) return false;
+  const meta = job.metadata ?? {};
+  if (meta.scheduleId == null && meta.trigger == null) return false;
+  if (!(await isGenerationJobLost(jobs, streamId))) return false;
+  await recordPublicScheduleResumeOutcome(recordSchedule, fixedProvider, {
+    scheduleId: meta.scheduleId,
+    scheduledFor: meta.scheduledFor,
+    streamId,
+    jobCreatedAt: job.createdAt,
+    conversationId,
+    status: 'interrupted',
+    error: 'Generation interrupted',
+    onlyStarted: true,
+  });
+  await settleRun({
+    conversationId,
+    status: 'interrupted',
+    error: 'Generation interrupted',
+    onlyStarted: true,
+  });
+  return true;
 }
 
 export function resumedTerminalOptions(

@@ -130,13 +130,19 @@ jest.mock('react-router-dom', () => ({
 }));
 
 test('renders login form', () => {
-  const { getByLabelText, getByRole } = setup();
+  const { getByLabelText, getByRole, getByText } = setup();
   expect(getByLabelText(/email/i)).toBeInTheDocument();
   expect(getByLabelText(/password/i)).toBeInTheDocument();
   expect(getByTestId(document.body, 'login-button')).toBeInTheDocument();
   expect(getByRole('link', { name: /Sign up/i })).toBeInTheDocument();
   expect(getByRole('link', { name: /Sign up/i })).toHaveAttribute('href', '/register');
-  expect(getByRole('link', { name: /Continue with Google/i })).toBeInTheDocument();
+  const divider = getByText(/^or$/i);
+  expect(getByTestId(document.body, 'login-button').compareDocumentPosition(divider)).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+  expect(
+    divider.compareDocumentPosition(getByRole('link', { name: /Continue with Google/i })),
+  ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   expect(getByRole('link', { name: /Continue with Google/i })).toHaveAttribute(
     'href',
     'mock-server/oauth/google',

@@ -70,11 +70,43 @@ type AssistantGraph = Run<IState>;
 type Authority = Owner & { resolvePrincipal: () => Owner | undefined };
 
 const owners = new WeakMap<AssistantGraph, Authority>();
-const execution = new AsyncLocalStorage<{
+
+interface Execution {
   readonly owner: Authority;
   readonly policy: ProviderTextProtection;
+  /** Checked text that is not delivered yet, each character once and in order. */
   approved?: string;
-}>();
+  /** The end of the latest check that the SDK holds back, and the attempt it belongs to. */
+  held?: { readonly attempt: AbortSignal; readonly text: string };
+}
+
+const execution = new AsyncLocalStorage<Execution>();
+
+/**
+ * With batching, a check can come before the text of an earlier one is delivered, so its text is
+ * added to what is left. It starts with the end of the check before: the SDK holds back as much as
+ * could begin a match, and one character more where that would split a pair.
+ */
+function approveText(
+  active: Execution,
+  text: string,
+  attempt: AbortSignal,
+  batching: ProviderTextProtection['batching'],
+): boolean {
+  if (batching == null) {
+    active.approved = text;
+    return true;
+  }
+  const isSame = active.held?.attempt === attempt;
+  const held = isSame ? (active.held?.text ?? '') : '';
+  if (!text.startsWith(held)) return false;
+  let end = Math.max(0, text.length - (batching.maxMatchChars - 1));
+  if (end > 0 && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+  /** What an earlier attempt left undelivered is dropped. */
+  active.approved = (isSame ? (active.approved ?? '') : '') + text.slice(held.length);
+  active.held = { attempt, text: text.slice(end) };
+  return true;
+}
 
 /** Keep one SDK policy object per compiled policy so concurrent attempts share its buffer budget. */
 export function gateAssistantRelease(policy: AssistantProtection): AssistantProtection {
@@ -120,7 +152,9 @@ export function gateAssistantRelease(policy: AssistantProtection): AssistantProt
         proof: gated.batching == null ? 'clean' : 'prefix_checked',
       });
       if (!allowed.ok) return { version: 1, ok: false, error: { code: 'blocked' } };
-      active.approved = result.value.content;
+      if (!approveText(active, result.value.content, input.signal, gated.batching)) {
+        return { version: 1, ok: false, error: { code: 'incompatible' } };
+      }
       return result;
     },
   };

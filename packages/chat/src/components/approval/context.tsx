@@ -15,6 +15,7 @@ import type { ApprovalResumeHost } from '../../react/approval';
 import type { AskAnswerStatus } from '../../react/parts/ask';
 import { pendingApprovalActionFamily, useApprovalResumeHost } from '../../react/approval';
 import { resolveAskUserQuestionPart } from '../../core/parts/questions';
+import { takePauseCardText } from '../../react/parts/unsent';
 import { askSubmitStatusAtom } from '../../react/parts/ask';
 import { markApproval } from '../../core/pending';
 
@@ -480,6 +481,7 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
       const callbacks = {
         onSuccess: () => {
           setStatus(actionId, 'submitted');
+          takePauseCardText(jotaiStore, actionId);
           if (!fields) return;
           if (resumeHost?.readFields()?.conversationId === fields.conversationId) {
             const thread = resumeHost.readMessages();

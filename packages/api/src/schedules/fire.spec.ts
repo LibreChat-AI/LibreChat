@@ -16,9 +16,11 @@ const LIMITS: ScheduleLimits = {
   autoDisableAfterFailures: 5,
   admissionConcurrency: 20,
   fireConcurrency: 5,
+  startWithinMinutes: 60,
   mcpPreflightConcurrency: 3,
   mcpPreflightTimeoutMs: 300_000,
   requireProject: false,
+  once: { lateMinutes: 1440, keepDays: 30 },
 };
 
 function makeSchedule(overrides: Partial<FireableSchedule> = {}): FireableSchedule {
@@ -146,6 +148,7 @@ function makeMethods() {
     }),
     revalidateClaim: jest.fn(async () => true),
     releaseLeaseByHolder: jest.fn(async () => undefined),
+    deferSchedule: jest.fn(async () => true),
     deleteScheduleRun: jest.fn(
       async (id: string, when: Date, _status?: string, expectedConversationId?: string) => {
         const k = key(id, when);
@@ -902,14 +905,17 @@ describe('fireSchedule', () => {
   it('records the balance skip normally while the claim is still valid', async () => {
     const { methods, calls } = makeMethods();
     mockFetch(async () => okResponse());
+    const isOutOfBalance = jest.fn(async () => true);
+    const schedule = makeSchedule();
 
     const result = await fireSchedule(
-      makeDeps(methods, { isOutOfBalance: async () => true }),
-      makeSchedule(),
+      makeDeps(methods, { isOutOfBalance }),
+      schedule,
       LIMITS,
       dueAt(),
     );
 
+    expect(isOutOfBalance).toHaveBeenCalledWith(expect.any(Object), schedule.agent_id);
     expect(result.skipped).toBe('balance');
     expect(calls.skipped).toEqual(['skipped_balance']);
   });
@@ -1410,4 +1416,143 @@ it('never reserves or dispatches a new chat for a stored fixed target', async ()
   });
   expect(methods.reserveStartedRun).not.toHaveBeenCalled();
   expect(deps.enqueueTrigger).not.toHaveBeenCalled();
+});
+
+describe('a server that cannot be reached', () => {
+  // Two hours after the daily run, as a wait also ends shortly before the schedule's next run.
+  // Only the date is held; the timers stay real.
+  beforeEach(() => {
+    jest.useFakeTimers({
+      now: new Date('2026-12-01T15:00:00Z'),
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+  });
+  afterEach(() => jest.useRealTimers());
+
+  const WAITING: ScheduleLimits = { ...LIMITS, mcpWaitMinutes: 5 };
+  const down = (server = 'ClickStack') =>
+    new PreflightError([
+      { server: 'Linear', status: 'ready' },
+      { server, status: 'mcp_unavailable' },
+    ]);
+  const setup = (failure: Error) => {
+    const { methods } = makeMethods();
+    const deps = makeDeps(methods, {
+      getLimits: async () => WAITING,
+      preflightMCP: async () => {
+        throw failure;
+      },
+    });
+    return { methods, deps };
+  };
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+
+  it('leaves the run due and takes no place while it waits', async () => {
+    const { methods, deps } = setup(down());
+    const result = await fireSchedule(deps, makeSchedule(), WAITING, ago(1));
+    expect(result).toEqual({ fired: false, skipped: 'server_wait' });
+    expect(methods.deferSchedule).toHaveBeenCalledWith(
+      'sched-1',
+      'ct-1',
+      expect.any(Date),
+      expect.objectContaining({ servers: ['ClickStack'], until: expect.any(Date) }),
+    );
+    expect(methods.reserveStartedRun).not.toHaveBeenCalled();
+    expect(methods.advanceSchedule).not.toHaveBeenCalled();
+    expect(deps.enqueueTrigger).not.toHaveBeenCalled();
+  });
+
+  it('runs without the server once the wait is over', async () => {
+    const { methods, deps } = setup(down());
+    const result = await fireSchedule(deps, makeSchedule(), WAITING, ago(5));
+    expect(result).toMatchObject({ fired: true });
+    expect(methods.deferSchedule).not.toHaveBeenCalled();
+  });
+
+  it('steps aside when it lost its claim meanwhile', async () => {
+    const { methods, deps } = setup(down());
+    methods.deferSchedule.mockResolvedValueOnce(false);
+    const result = await fireSchedule(deps, makeSchedule(), WAITING, ago(1));
+    expect(result).toEqual({ fired: false, skipped: 'superseded' });
+  });
+
+  it('does not make a manual run wait', async () => {
+    const { methods, deps } = setup(down());
+    const result = await fireSchedule(deps, makeSchedule(), WAITING, ago(0), { manual: true });
+    expect(result).toMatchObject({ fired: true });
+    expect(methods.deferSchedule).not.toHaveBeenCalled();
+  });
+
+  const decided = (scheduledFor: Date, decision: 'run' | 'skip') => ({
+    mcpWait: { scheduledFor, until: ago(-4), servers: ['ClickStack'], decision },
+  });
+
+  it.each([false, true])('goes on without the server on request, strict: %s', async (mcpStrict) => {
+    const { methods, deps } = setup(down());
+    const due = ago(1);
+    const schedule = makeSchedule({ mcpStrict, ...decided(due, 'run') });
+    const result = await fireSchedule(deps, schedule, WAITING, due);
+    expect(result).toMatchObject({ fired: true });
+    expect(methods.deferSchedule).not.toHaveBeenCalled();
+  });
+
+  it('skips on request without checking the servers, and asks for nothing', async () => {
+    const { methods, deps } = setup(down());
+    const due = ago(1);
+    const result = await fireSchedule(deps, makeSchedule(decided(due, 'skip')), WAITING, due);
+    expect(result).toEqual({ fired: false, skipped: 'mcp' });
+    const [skip] = methods.recordSkippedRun.mock.calls[0];
+    expect(skip).toMatchObject({ status: 'skipped_mcp' });
+    expect(skip).not.toHaveProperty('mcp');
+    expect(methods.advanceSchedule).toHaveBeenCalled();
+    expect(methods.reserveStartedRun).not.toHaveBeenCalled();
+  });
+
+  it('skips on request even when the balance ran out meanwhile', async () => {
+    const { methods, deps } = setup(down());
+    deps.isOutOfBalance = async () => true;
+    const due = ago(1);
+    const result = await fireSchedule(deps, makeSchedule(decided(due, 'skip')), WAITING, due);
+    expect(result).toEqual({ fired: false, skipped: 'mcp' });
+    expect(methods.recordSkippedRun).toHaveBeenCalledTimes(1);
+    expect(methods.recordSkippedRun.mock.calls[0][0]).toMatchObject({ status: 'skipped_mcp' });
+  });
+
+  it('ignores a decision about an earlier run', async () => {
+    const { methods, deps } = setup(down());
+    const result = await fireSchedule(
+      deps,
+      makeSchedule(decided(ago(1500), 'skip')),
+      WAITING,
+      ago(1),
+    );
+    expect(result).toEqual({ fired: false, skipped: 'server_wait' });
+    expect(methods.recordSkippedRun).not.toHaveBeenCalled();
+  });
+
+  it('skips a strict schedule once the wait is over, which is no failure', async () => {
+    const { methods, deps } = setup(down());
+    const result = await fireSchedule(deps, makeSchedule({ mcpStrict: true }), WAITING, ago(5));
+    expect(result).toEqual({ fired: false, skipped: 'mcp' });
+    const [skip] = methods.recordSkippedRun.mock.calls[0];
+    expect(skip).toMatchObject({
+      status: 'skipped_mcp',
+      mcp: expect.arrayContaining([
+        expect.objectContaining({ server: 'ClickStack', skipped: true }),
+      ]),
+    });
+    expect(methods.recordRunOutcome).not.toHaveBeenCalled();
+    expect(methods.advanceSchedule).toHaveBeenCalled();
+  });
 });

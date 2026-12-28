@@ -2,10 +2,12 @@
  * @jest-environment jsdom
  */
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { MediaBaseContext } from '../../../react/parts/media';
 import Image, { _resetImageCaches } from '../Image';
 
 jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
   apiBaseUrl: () => '',
 }));
 
@@ -24,10 +26,11 @@ jest.mock('@librechat/client', () => ({
   Skeleton: ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
     <div data-testid="skeleton" className={className} {...props} />
   ),
-  useLocalize: () => (key: string) => {
+  useLocalize: () => (key: string, values?: { 0?: string }) => {
     const labels: Record<string, string> = {
       com_ui_image_unavailable: 'Image unavailable',
       com_ui_download: 'Download',
+      com_ui_view_image_in_dialog: `View ${values?.[0]} in dialog`,
     };
     return labels[key] ?? key;
   },
@@ -35,8 +38,20 @@ jest.mock('@librechat/client', () => ({
 
 jest.mock('../DialogImage', () => ({
   __esModule: true,
-  default: ({ isOpen, src }: { isOpen: boolean; src: string }) =>
-    isOpen ? <div data-testid="dialog-image" data-src={src} /> : null,
+  default: ({
+    isOpen,
+    src,
+    downloadImage,
+  }: {
+    isOpen: boolean;
+    src: string;
+    downloadImage: () => void;
+  }) =>
+    isOpen ? (
+      <div data-testid="dialog-image" data-src={src}>
+        <button onClick={downloadImage}>Save</button>
+      </div>
+    ) : null,
 }));
 
 describe('Image', () => {
@@ -94,6 +109,18 @@ describe('Image', () => {
       const button = screen.getByRole('button');
       expect(button).toHaveClass('chat-image-sized');
       expect(button.style.getPropertyValue('--chat-image-ratio')).toBe('1.75');
+    });
+
+    it('sizes a right-aligned frame itself, since its column is only as wide as its content', () => {
+      const { rerender } = render(<Image {...defaultProps} width={768} height={1024} alignRight />);
+      const button = screen.getByRole('button');
+      expect(button).toHaveClass('chat-image-sized', 'chat-image-fit', 'max-w-full');
+      expect(button).not.toHaveClass('w-full');
+      expect(button.parentElement).toHaveClass('max-w-full');
+
+      rerender(<Image {...defaultProps} width={768} height={1024} />);
+      expect(button).toHaveClass('chat-image-sized', 'w-full');
+      expect(button).not.toHaveClass('chat-image-fit');
     });
 
     it('uses size-full object-contain on image when dimensions provided', () => {
@@ -187,6 +214,30 @@ describe('Image', () => {
         '/images/recovered.png',
       );
     });
+
+    it('draws the fallback path in the same box, and gives up only once that fails too', () => {
+      render(
+        <Image
+          imagePath="blob:dropped"
+          fallbackPath="/images/stored.png"
+          altText="Photo"
+          alignRight
+          width={600}
+          height={800}
+        />,
+      );
+      const box = screen.getByRole('button');
+      fireEvent.error(screen.getByRole('img', { name: 'Photo' }));
+      expect(screen.getByRole('img', { name: 'Photo' })).toHaveAttribute(
+        'src',
+        '/images/stored.png',
+      );
+      expect(screen.getByRole('button')).toBe(box);
+      expect(screen.queryByTestId('image-error-fallback')).not.toBeInTheDocument();
+
+      fireEvent.error(screen.getByRole('img', { name: 'Photo' }));
+      expect(screen.getByTestId('image-error-fallback')).toBeInTheDocument();
+    });
   });
 
   describe('common behavior', () => {
@@ -239,12 +290,50 @@ describe('Image', () => {
     });
   });
 
-  describe('image URL resolution', () => {
-    it('passes /images/ paths through with base URL', () => {
-      render(<Image {...defaultProps} imagePath="/images/test.png" />);
-      const img = screen.getByRole('img');
-      expect(img).toHaveAttribute('src', '/images/test.png');
+  describe('download', () => {
+    const { fetch } = global;
+    const { createObjectURL, revokeObjectURL } = URL;
+
+    afterEach(() => {
+      global.fetch = fetch;
+      Object.assign(URL, { createObjectURL, revokeObjectURL });
+      jest.restoreAllMocks();
     });
+
+    it.each([
+      ['chart.png', 'image/webp', 'chart.webp'],
+      ['chart.png', 'image/png', 'chart.png'],
+    ])('saves %s that arrives as %s under %s', async (altText, type, expected) => {
+      const blob = new Blob(['x'], { type });
+      global.fetch = jest.fn().mockResolvedValue({ ok: true, blob: async () => blob });
+      Object.assign(URL, { createObjectURL: () => 'blob:chart', revokeObjectURL: jest.fn() });
+      const saved: string[] = [];
+      jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+        this: HTMLAnchorElement,
+      ) {
+        saved.push(this.download);
+      });
+
+      render(<Image {...defaultProps} altText={altText} />);
+      fireEvent.click(screen.getByRole('button'));
+      fireEvent.click(screen.getByText('Save'));
+
+      await waitFor(() => expect(saved).toEqual([expected]));
+    });
+  });
+
+  describe('image URL resolution', () => {
+    it.each(['/images/test.png', '/sub/images/test.png'])(
+      'resolves %s against the media base exactly once',
+      (imagePath) => {
+        render(
+          <MediaBaseContext.Provider value="/sub">
+            <Image {...defaultProps} imagePath={imagePath} />
+          </MediaBaseContext.Provider>,
+        );
+        expect(screen.getByRole('img')).toHaveAttribute('src', '/sub/images/test.png');
+      },
+    );
 
     it('passes absolute http URLs through unchanged', () => {
       render(<Image {...defaultProps} imagePath="https://example.com/photo.jpg" />);

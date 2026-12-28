@@ -296,12 +296,15 @@ test.describe('ordinary 2FA challenge · deep links', () => {
       await expect(page.getByRole('textbox', { name: 'Email' })).toBeVisible({ timeout: 15000 });
       await signInThroughChallenge(page);
       await expect(page).toHaveURL(new RegExp(`${destination}$`));
-      await expect(page.getByRole('heading', { name: 'Approve Machine Setup' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Approve machine setup' })).toBeVisible();
       await expect(page.getByText(attempt.machineName, { exact: true })).toBeVisible();
       await expect(page.getByText(ENROLLED_USER.email, { exact: false })).toBeVisible();
       await expect(page.getByText(attempt.verificationCode, { exact: true })).toBeVisible();
       expect(decisions).toBe(0);
-      await page.getByRole('radio', { name: 'Test personal plane', exact: true }).check();
+      await expect(
+        page.getByText('This computer will be added under Test personal plane.', { exact: true }),
+      ).toBeVisible();
+      await expect(page.getByRole('radio')).toHaveCount(0);
       expect(decisions).toBe(0);
       await page.getByRole('button', { name: 'Approve setup', exact: true }).click();
       await expect(

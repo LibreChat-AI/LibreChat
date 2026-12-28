@@ -1,9 +1,10 @@
 import { ErrorTypes } from 'librechat-data-provider';
-import { SkillsScope } from 'librechat-data-provider';
+import { MemoryAccess, SkillsScope } from 'librechat-data-provider';
 import type { CodeWorkspaceSelectionErrorReason } from 'librechat-data-provider';
 import type { CodeExecutionContext } from './execution';
 import type { GraphMemberPin } from './lazySubagents';
 import {
+  getTeamConfigId,
   guardUnavailableSubagent,
   getLazySubagentConfigId,
   createGraphMemberInitializer,
@@ -32,6 +33,37 @@ const agent = {
   version: 4,
 };
 
+describe('getTeamConfigId', () => {
+  const team = {
+    type: 'team',
+    name: 'Team',
+    description: 'Looks things up',
+    agent_ids: ['one', 'two'],
+    edges: [{ from: 'one', to: 'two', edgeType: 'direct' as const }],
+    entry_agent_id: 'one',
+    result_agent_id: 'two',
+  };
+  const loaded = (id: string, change = {}) => ({ id, source: { ...agent, id, ...change } });
+  const members = [loaded('one'), loaded('two')];
+
+  it('is the same however the setup of a run changed its members', () => {
+    const changed = members.map((member) => ({ ...member, instructions: 'It is 9 AM.' }));
+    expect(getTeamConfigId({ ...team }, changed)).toBe(getTeamConfigId(team, members));
+  });
+
+  it('changes with the team and with each of its members', () => {
+    const [one, two] = ['one', 'two'].map((id) => loaded(id, { instructions: 'In French.' }));
+    const ids = [
+      getTeamConfigId(team, members),
+      getTeamConfigId(team, [one, members[1]]),
+      getTeamConfigId(team, [members[0], two]),
+      getTeamConfigId({ ...team, edges: [] }, members),
+      getTeamConfigId({ ...team, result_agent_id: 'one' }, members),
+    ];
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+});
+
 describe('getLazySubagentConfigId', () => {
   it('changes when initializer-relevant config changes', () => {
     const original = getLazySubagentConfigId(agent);
@@ -41,6 +73,14 @@ describe('getLazySubagentConfigId', () => {
     });
 
     expect(changed).not.toBe(original);
+  });
+
+  it('changes with what the agent runs on, and stays what it was for one that runs here', () => {
+    const own = getLazySubagentConfigId(agent);
+    const bind = (id: string) =>
+      getLazySubagentConfigId({ ...agent, sdk_runtime: { id, protocolVersion: 1 } });
+    expect(new Set([own, bind('one'), bind('two')]).size).toBe(3);
+    expect(getLazySubagentConfigId({ ...agent, sdk_runtime: null })).toBe(own);
   });
 
   it('changes when model-advertised identity changes', () => {
@@ -143,6 +183,18 @@ describe('getLazySubagentConfigId', () => {
     expect(getLazySubagentConfigId({ ...agent, text_only: true })).not.toBe(
       getLazySubagentConfigId(agent),
     );
+  });
+
+  it('changes when the owner changes what callers may add', () => {
+    expect(getLazySubagentConfigId({ ...agent, allow_caller_instructions: false })).not.toBe(
+      getLazySubagentConfigId(agent),
+    );
+  });
+
+  it('changes when the owner chooses what it does with memories, and only then', () => {
+    const id = getLazySubagentConfigId(agent);
+    expect(getLazySubagentConfigId({ ...agent, memory_access: MemoryAccess.none })).not.toBe(id);
+    expect(getLazySubagentConfigId({ ...agent, memory_access: null })).toBe(id);
   });
 
   it('changes when the persisted skill catalog scope changes', () => {

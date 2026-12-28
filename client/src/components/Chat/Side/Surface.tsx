@@ -59,6 +59,7 @@ export default function SideChatSurface({
   );
   const sendable = ready && target.ready;
   const conversationId = conversation?.conversationId ?? '';
+  const { saveDrafts } = useChatSettings();
 
   /**
    * Words handed over with the conversation are already in the field, as the panel's draft.
@@ -83,9 +84,26 @@ export default function SideChatSurface({
       }
     } else {
       onDraftTaken(handedText);
+      /* Emptied here, not when the panel's emptied draft comes back: that can be a render later,
+       * and autosave, on the run's key by then, would keep the sent words as unsent ones. */
+      if (methods.getValues('text') === handedText) {
+        methods.setValue('text', '', { shouldValidate: true });
+      }
+      if (conversationId !== '' && getDraft(conversationId) === handedText) {
+        setDraft({ id: conversationId, value: '' });
+      }
     }
     onHandedTextTaken();
-  }, [ask, handedText, handoffKey, methods, onDraftTaken, onHandedTextTaken, sendable]);
+  }, [
+    ask,
+    conversationId,
+    handedText,
+    handoffKey,
+    methods,
+    onDraftTaken,
+    onHandedTextTaken,
+    sendable,
+  ]);
 
   /**
    * The panel keeps the words not sent yet; this form is where they are written. It takes what
@@ -94,7 +112,6 @@ export default function SideChatSurface({
    * put back by the panel. And it reports every change of its own.
    */
   const reported = useRef('');
-  const { saveDrafts } = useChatSettings();
   useLayoutEffect(() => {
     if (draft === reported.current) {
       return;

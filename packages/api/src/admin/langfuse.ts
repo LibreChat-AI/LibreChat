@@ -564,15 +564,13 @@ export function createAdminLangfuseHandlers(deps: AdminLangfuseDeps): {
         verifiedProjectId = verification.projectId;
       }
 
-      const fields: Record<string, unknown> = {
-        'langfuse.enabled': enabled,
-        'langfuse.destination': persistedDestination,
-        'langfuse.publicKey': publicKey,
-      };
-      if (verifiedProjectId) {
+      /** A toggle writes the switch alone: the connection it read may have been replaced
+       * since, and writing those fields back would pair them with the newer secret. */
+      const fields: Record<string, unknown> = { 'langfuse.enabled': enabled };
+      if (connectionChanged) {
+        fields['langfuse.destination'] = persistedDestination;
+        fields['langfuse.publicKey'] = publicKey;
         fields['langfuse.projectId'] = verifiedProjectId;
-      }
-      if (secretKey) {
         fields['langfuse.secretKey'] = secretKey;
       }
 

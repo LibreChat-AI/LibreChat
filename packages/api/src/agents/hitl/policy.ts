@@ -62,6 +62,11 @@ export interface ToolApprovalPolicyLayers {
    * `enabled: false` stays the emergency override.
    */
   asks?: readonly string[];
+  /**
+   * The run offers the session reads, whose hook asks only about a chat whose agent the owner
+   * may not use. Turns the policy on as `asks` does, and asks about no tool by itself.
+   */
+  sessionReads?: boolean;
 }
 
 /**
@@ -94,10 +99,11 @@ export function resolveToolApprovalPolicy(
       ? { ...layers.endpoint, enabled: true, mode: 'bypass' as const }
       : layers.endpoint;
   const asks = layers.asks ?? [];
-  if (asks.length === 0 || policy?.enabled === false) {
+  if ((asks.length === 0 && layers.sessionReads !== true) || policy?.enabled === false) {
     return policy;
   }
   if (isHITLEnabled(policy)) {
+    if (asks.length === 0) return policy;
     return { ...policy, ask: [...(policy.ask ?? []), ...asks] };
   }
   return { enabled: true, mode: 'bypass', ask: [...asks] };
@@ -485,6 +491,8 @@ export interface PendingActionContext {
   codeExecutionBinding?: Agents.CodeExecutionApprovalBinding;
   /** Server-only alias pairs of the offered "Always allow" tools; see `collectAllowAlwaysAliases`. */
   toolApprovalAliases?: Agents.PendingAction['toolApprovalAliases'];
+  /** Server-only paused remote A2A tasks to cancel if this pause is stopped or expires. */
+  a2aPausedTasks?: Agents.PendingAction['a2aPausedTasks'];
 }
 
 /** Request fields that decide which agent/graph + tool set a turn runs. */
@@ -1024,6 +1032,7 @@ export function buildPendingAction(
     ...(ctx.heldCredits == null ? {} : { heldCredits: ctx.heldCredits }),
     codeExecutionBinding: ctx.codeExecutionBinding,
     toolApprovalAliases: ctx.toolApprovalAliases,
+    ...(ctx.a2aPausedTasks?.length ? { a2aPausedTasks: ctx.a2aPausedTasks } : {}),
   };
 }
 
@@ -1050,6 +1059,7 @@ export function toClientPendingAction(
     codeExecutionBinding: _codeExecutionBinding,
     toolApprovalBindings: _toolApprovalBindings,
     toolApprovalAliases: _toolApprovalAliases,
+    a2aPausedTasks: _a2aPausedTasks,
     ...clientSafe
   } = pendingAction;
   const agent = resumeContext?.agent_id;

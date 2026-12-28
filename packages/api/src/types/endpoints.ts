@@ -65,6 +65,8 @@ interface InitializeParamsBase {
    * OpenRouter model. Omitted, no check is made and the stored effort is sent as saved.
    */
   reasoningCapabilityDeps?: ReasoningCapabilityDeps;
+  /** Stops waiting on provider lookups made while initializing. */
+  signal?: AbortSignal;
 }
 
 /** Request-backed compatibility contract retained for existing endpoint callers. */

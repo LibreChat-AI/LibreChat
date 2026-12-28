@@ -1,15 +1,14 @@
-import { SystemCapabilities } from '@librechat/data-schemas';
+import { hasLiveEmbed, NO_ARTIFACT_CALLS, SystemCapabilities } from '@librechat/data-schemas';
 import {
   ResourceType,
-  AccessRoleIds,
-  PrincipalType,
   PermissionBits,
   EXHIBITS_CONFIG_KEY,
   exhibitsConfigSchema,
 } from 'librechat-data-provider';
 import type {
-  LeanArtifactVersion,
   LeanArtifactBlob,
+  LeanArtifactMarkup,
+  PublishArtifactInput,
   ArtifactFileInput,
   ArtifactFileSource,
   CreateArtifactInput,
@@ -18,20 +17,28 @@ import type {
   ArtifactAnswer,
   ArtifactLimits,
   ArtifactOrigin,
+  ArtifactSources,
   ArtifactSnapshot,
+  ArtifactKind,
+  IArtifactFile,
+  BuildArtifact,
   LeanArtifact,
   AllMethods,
   AppConfig,
 } from '@librechat/data-schemas';
 import type {
+  TSavedArtifactMarkup,
   TArtifactVersionList,
+  TArtifactMarkup,
   TArtifactVersion,
   TArtifactDetail,
   TExhibitsConfig,
+  TStartupConfig,
   TArtifactError,
   TArtifactEntry,
   TArtifactList,
   TArtifactView,
+  TArtifactLive,
   TArtifact,
 } from 'librechat-data-provider';
 import type {
@@ -43,15 +50,28 @@ import type {
   ListInput,
 } from './input';
 import type { CapabilityUser, HasCapabilityFn } from '~/middleware/capabilities';
+import type { ArtifactCaller, ArtifactFailed, ArtifactOutcome } from './outcome';
 import type { ArtifactOperation, CheckArtifactAccess } from './access';
+import type { GrantPermission } from '~/agents/host/own';
+import type { ArtifactBuilder } from './builder';
+import type { ArtifactNotes } from './notes';
 import type { ArtifactStore } from './store';
+import type { PublicLinks } from './public';
 import type { ReportInput } from './report';
 import { assertArtifactAllowed, assertArtifactSourcesAllowed } from './filter';
 import { toArtifact, toDetail, toVersion, toVersionSummary } from './view';
 import { getContentFilterError } from '~/middleware/contentFilter';
+import { markupSettingsOf, withoutPageWords } from './markup';
+import { changedEmbeds, writeEmbeds } from './embed/declare';
 import { createConcurrencyLimiter } from '~/utils/promise';
+import { reportSettingsOf, withoutWords } from './report';
+import { readCalls, writeCalls } from './live/declare';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { reportSettingsOf } from './report';
+import { createEmbedReview } from './embed/review';
+import { grantOwner } from '~/agents/host/own';
+import { createArtifactNotes } from './notes';
+import { buildSettingsOf } from './builder';
+import { findLinks } from './live/links';
 
 const MB = 1024 * 1024;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -60,14 +80,7 @@ const DECLINE_MS = 10 * 60 * 1000;
 const OWNER_BITS =
   PermissionBits.VIEW | PermissionBits.EDIT | PermissionBits.DELETE | PermissionBits.SHARE;
 
-/** Who is asking, and the configuration that applies to them. */
-export interface ArtifactCaller {
-  user: CapabilityUser;
-  config: AppConfig;
-}
-
-export type ArtifactFailed = { ok: false; error: TArtifactError['error'] };
-export type ArtifactOutcome<T> = { ok: true; value: T } | ArtifactFailed;
+export type { ArtifactCaller, ArtifactFailed, ArtifactOutcome } from './outcome';
 
 export interface ArtifactFile {
   path: string;
@@ -82,6 +95,8 @@ export interface ArtifactCall {
   /** Names this one call. Repeating it returns what it made the first time. */
   key?: string;
   origin: ArtifactOrigin;
+  /** Ends a build that nobody waits for any more. What is being stored is finished. */
+  signal?: AbortSignal;
 }
 
 /** `replayed`: the same call had made this version before. */
@@ -124,22 +139,23 @@ export interface ArtifactServiceDeps {
     | 'setArtifactArchived'
     | 'labelArtifactVersion'
     | 'saveArtifactReport'
+    | 'saveArtifactMarkup'
+    | 'getArtifactMarkup'
+    | 'nameArtifactNotes'
+    | 'keepArtifactNotes'
+    | 'listArtifactNotes'
+    | 'deleteArtifactNote'
     | 'listArtifactVersions'
     | 'findAccessibleResources'
     | 'getEffectivePermissionsForResources'
   >;
   store: Pick<ArtifactStore, 'createReserver' | 'read'>;
   check: CheckArtifactAccess;
+  builder: ArtifactBuilder;
+  links: Pick<PublicLinks, 'among'>;
   /** Tells who manages artifacts: they may archive and delete one without a grant on it. */
   hasCapability: HasCapabilityFn;
-  grantPermission: (grant: {
-    principalType: PrincipalType;
-    principalId: string;
-    resourceType: ResourceType;
-    resourceId: string;
-    accessRoleId: AccessRoleIds;
-    grantedBy: string;
-  }) => Promise<unknown>;
+  grantPermission: GrantPermission;
   logger: { error: (...args: unknown[]) => void };
 }
 
@@ -161,6 +177,8 @@ export interface ArtifactService {
     id: string,
     input: CopyInput,
     call?: ArtifactCall,
+    /** Has the last word on calls that would come along. */
+    admit?: (live: TArtifactLive) => Promise<ArtifactOutcome<unknown>>,
   ) => Outcome<ArtifactChange>;
   get: (caller: ArtifactCaller, id: string) => Outcome<TArtifactView>;
   update: (caller: ArtifactCaller, id: string, input: UpdateInput) => Outcome<TArtifact>;
@@ -194,6 +212,20 @@ export interface ArtifactService {
   ) => Outcome<TArtifactVersion>;
   /** Keeps what the panel of this person found out about a version. */
   report: (caller: ArtifactCaller, id: string, number: number, input: ReportInput) => Outcome<null>;
+  /** Keeps where this person marked a version, until the message that names it is sent. */
+  markup: (
+    caller: ArtifactCaller,
+    id: string,
+    number: number,
+    input: TArtifactMarkup,
+  ) => Outcome<TSavedArtifactMarkup>;
+  /** A drawing of this person on an artifact that the caller has just opened. */
+  findMarkup: (
+    caller: ArtifactCaller,
+    id: string,
+    markupId: string,
+  ) => Promise<LeanArtifactMarkup | null>;
+  notes: ArtifactNotes;
   /** What was reported to this person about a version that the caller has just opened or saved. */
   findReport: (
     caller: ArtifactCaller,
@@ -226,6 +258,8 @@ function failed(error: ArtifactFailure, permissions: number): ArtifactFailed {
   return { ok: false, error };
 }
 
+const isSource = ({ built }: IArtifactFile): boolean => !built;
+
 const BY_PERSON: ArtifactOrigin = { by: 'person' };
 
 export const settingsOf = ({ config }: ArtifactCaller): TExhibitsConfig =>
@@ -235,16 +269,50 @@ export const settingsOf = ({ config }: ArtifactCaller): TExhibitsConfig =>
 export const displayWaitOf = (caller: ArtifactCaller): number =>
   settingsOf(caller).tools.displayWaitMs ?? exhibitsConfigSchema.parse({}).tools.displayWaitMs;
 
+/**
+ * Why this person may not give an artifact calls. One that has them keeps them either way.
+ */
+function refuseLive(caller: ArtifactCaller, kind: ArtifactKind): ArtifactFailed | undefined {
+  /** A server of an earlier release may have left a configuration without this in the cache. */
+  if (settingsOf(caller).live?.enabled !== true) {
+    return fail('live_disabled');
+  }
+  if (kind === 'html' || kind === 'react') {
+    return undefined;
+  }
+  /** The others are shown by a page of ours, which makes no calls. */
+  const message = 'live: only an artifact of the kind html or react can make calls';
+  return {
+    ok: false,
+    error: { code: 'invalid_live', errors: [{ code: 'invalid_call', message }] },
+  };
+}
+
 /** What the startup configuration tells a signed-in client about the artifact library. */
 export const exhibitCapabilities = (
   config?: AppConfig,
-): { exhibitsEnabled: boolean; exhibitsFileSizeLimit?: number } => {
+): Pick<
+  TStartupConfig,
+  'exhibitsLive' | 'exhibitsMarkup' | 'exhibitsNotes' | 'exhibitsFileSizeLimit'
+> & {
+  exhibitsEnabled: boolean;
+} => {
   const settings = config?.[EXHIBITS_CONFIG_KEY];
   if (settings?.enabled !== true) {
     return { exhibitsEnabled: false };
   }
   const limit = settings.fileSizeLimit ?? exhibitsConfigSchema.parse({}).fileSizeLimit;
-  return { exhibitsEnabled: true, exhibitsFileSizeLimit: Math.floor(limit * MB) };
+  /** A server of an earlier release may have left a configuration without this in the cache. */
+  const live = exhibitsConfigSchema.shape.live.parse(settings.live);
+  const { cacheSeconds, minRefreshSeconds } = live;
+  const markup = markupSettingsOf(config);
+  return {
+    exhibitsEnabled: true,
+    exhibitsFileSizeLimit: Math.floor(limit * MB),
+    ...(live.enabled && { exhibitsLive: { cacheSeconds, minRefreshSeconds } }),
+    ...(markup.enabled && { exhibitsMarkup: true as const }),
+    ...(markup.enabled && markup.keep && { exhibitsNotes: true as const }),
+  };
 };
 
 export function limitsOf(caller: ArtifactCaller): ArtifactLimits {
@@ -266,6 +334,7 @@ export function limitsOf(caller: ArtifactCaller): ArtifactLimits {
  */
 export function createArtifactService(deps: ArtifactServiceDeps): ArtifactService {
   const { db, store, check, logger } = deps;
+  const reviewEmbeds = createEmbedReview({ db, check });
 
   async function authorize(
     { user }: ArtifactCaller,
@@ -296,6 +365,72 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     return store.read({ storage, tenantId }, config, signal);
   }
 
+  /** All sources of a version with their content, or null when one of them is gone. */
+  type LoadSources = (sources: ArtifactSources) => Promise<ArtifactFileInput[] | null>;
+
+  /** Loads once, however often it is asked: it belongs to one call, which has one set of sources. */
+  function sourceLoader(
+    caller: ArtifactCaller,
+    { artifactId, signal }: { artifactId?: string; signal?: AbortSignal },
+  ): LoadSources {
+    let loading: Promise<ArtifactFileInput[] | null> | undefined;
+    const load = async ({ files }: ArtifactSources): Promise<ArtifactFileInput[] | null> => {
+      const stored = files.flatMap((file) => ('blobId' in file ? [file] : []));
+      const kept =
+        artifactId === undefined ? new Map() : await readFiles(caller, artifactId, stored, signal);
+      const limit = createConcurrencyLimiter(settingsOf(caller).uploadConcurrency);
+      const sources = await Promise.all(
+        files.map(async (file): Promise<ArtifactFileInput | null> => {
+          const { path } = file;
+          if ('content' in file) {
+            return { path, content: file.content };
+          }
+          const content = 'load' in file ? await limit(file.load) : kept.get(path);
+          return content === undefined ? null : { path, content };
+        }),
+      );
+      /** Always in one order, so that the same sources are the same input. */
+      const found = sources
+        .filter((source) => source !== null)
+        .sort((a, b) => (a.path < b.path ? -1 : 1));
+      return found.length < files.length ? null : found;
+    };
+    return (sources) => (loading ??= load(sources));
+  }
+
+  /**
+   * Builds the kind that cannot be shown as it is written. The database calls it when access, the
+   * limits and repeats of the same call have been dealt with, so nothing is built in vain.
+   */
+  function builderFor(
+    caller: ArtifactCaller,
+    kind: ArtifactKind,
+    load: LoadSources,
+    signal?: AbortSignal,
+  ): BuildArtifact | undefined {
+    if (kind !== 'react') {
+      return undefined;
+    }
+    return async (sources) => {
+      if (!buildSettingsOf(caller.config).enabled) {
+        return { ok: false, error: { code: 'build_unavailable' } };
+      }
+      const files = await load(sources);
+      return files
+        ? deps.builder.build(caller, { entry: sources.entry, files }, signal)
+        : { ok: false, error: { code: 'version_not_found' } };
+    };
+  }
+
+  const linkFinder =
+    (load: LoadSources): NonNullable<PublishArtifactInput['findLinks']> =>
+    async (sources) => {
+      const files = await load(sources);
+      return files
+        ? { ok: true, value: findLinks(files) }
+        : { ok: false, error: { code: 'version_not_found' } };
+    };
+
   const reserver = ({ user, config }: ArtifactCaller) =>
     store.createReserver({ config, userId: user.id, tenantId: user.tenantId });
 
@@ -310,13 +445,47 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     });
   }
 
+  /** Contents by path, without those whose version has been removed meanwhile. */
+  async function readFiles(
+    caller: ArtifactCaller,
+    artifactId: string,
+    files: readonly IArtifactFile[],
+    signal?: AbortSignal,
+  ): Promise<Map<string, Buffer>> {
+    signal?.throwIfAborted();
+    const blobs = await db.getArtifactBlobs(
+      artifactId,
+      files.map(({ blobId }) => blobId),
+    );
+    signal?.throwIfAborted();
+    const limit = createConcurrencyLimiter(settingsOf(caller).uploadConcurrency);
+    const contents = new Map(
+      await Promise.all(
+        blobs.map((blob) =>
+          limit(
+            async (): Promise<[string, Buffer]> => [
+              blob._id.toString(),
+              await load(blob, caller.config, signal),
+            ],
+          ),
+        ),
+      ),
+    );
+    return new Map(
+      files.flatMap(({ path, blobId }): [string, Buffer][] => {
+        const content = contents.get(blobId.toString());
+        return content ? [[path, content]] : [];
+      }),
+    );
+  }
+
   const mayRemove = (permissions: number): boolean => (permissions & PermissionBits.DELETE) !== 0;
   /** Asked only when a grant does not already allow it. */
   const manages = (user: CapabilityUser): Promise<boolean> =>
     deps.hasCapability(user, SystemCapabilities.MANAGE_ARTIFACTS);
 
-  async function list({ user }: ArtifactCaller, input: ListInput): Promise<TArtifactList> {
-    const { scope, withOwners, ...page } = input;
+  async function list({ user, config }: ArtifactCaller, input: ListInput): Promise<TArtifactList> {
+    const { scope, withOwners, withLinks, ...page } = input;
     const principals = await db.getUserPrincipals({
       userId: user.id,
       role: user.role,
@@ -334,10 +503,20 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       ...(scope === 'shared' && { excludeAuthor: user.id }),
     });
     const ids = artifacts.map(({ _id }) => _id);
-    const [permissions, names, publicIds] = await Promise.all([
-      db.getEffectivePermissionsForResources(principals, ResourceType.ARTIFACT, ids),
+    const rights = db.getEffectivePermissionsForResources(principals, ResourceType.ARTIFACT, ids);
+    /** Only for the ones that the person may share, as nobody else may be told. */
+    const findLinked = async () => {
+      const known = await rights;
+      const shareable = artifacts.filter(
+        ({ _id }) => ((known.get(_id.toString()) ?? 0) & PermissionBits.SHARE) !== 0,
+      );
+      return deps.links.among(config, shareable);
+    };
+    const [permissions, names, publicIds, linked] = await Promise.all([
+      rights,
       withOwners ? db.getUserNames(artifacts.map(({ author }) => author.toString())) : null,
       withOwners ? db.findPublicResourceIds(ResourceType.ARTIFACT, PermissionBits.VIEW, ids) : null,
+      withLinks ? findLinked() : null,
     ]);
     const forEveryone = new Set(publicIds?.map(String));
     const data = artifacts.map((row): TArtifactEntry => {
@@ -345,10 +524,12 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       const author = row.author.toString();
       const isOwn = author === user.id;
       const owner = isOwn ? undefined : names?.get(author);
+      const bits = permissions.get(id) ?? 0;
       return {
-        ...toArtifact(row, permissions.get(id) ?? 0),
+        ...toArtifact(row, bits),
         ...(owner && { owner }),
         ...(!isOwn && forEveryone.has(id) && { everyone: true }),
+        ...(linked?.has(row.artifactId) && { isLinked: true }),
       };
     });
     const isManager =
@@ -364,15 +545,8 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     };
   }
 
-  const grantOwnership = (userId: string, resourceId: string) =>
-    deps.grantPermission({
-      principalType: PrincipalType.USER,
-      principalId: userId,
-      resourceType: ResourceType.ARTIFACT,
-      resourceId,
-      accessRoleId: AccessRoleIds.ARTIFACT_OWNER,
-      grantedBy: userId,
-    });
+  const grantOwnership = (userId: string, id: string) =>
+    grantOwner(deps.grantPermission, { type: ResourceType.ARTIFACT, id, userId });
 
   /**
    * A repeated create gives its caller the artifact only if the first attempt ended before it
@@ -399,10 +573,36 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     input: CreateInput,
     call?: ArtifactCall,
   ): Outcome<ArtifactChange> {
-    const { title, description, files } = input;
-    const texts = [description, call?.origin.reason];
+    const { live, embeds: shown = {}, ...rest } = input;
+    const { title, description, files, kind } = rest;
+    const embeds = writeEmbeds(shown);
+    const isLive = live !== undefined || hasLiveEmbed(embeds);
+    const refusal = isLive && refuseLive(caller, kind);
+    if (refusal) {
+      return refusal;
+    }
+    const refused = await reviewEmbeds(caller, kind, embeds);
+    if (refused) {
+      return refused;
+    }
+    const calls = live && writeCalls(live);
+    const places = embeds.map(({ name }) => name);
+    const texts = [description, call?.origin.reason, calls, ...places];
     assertArtifactAllowed(caller.config.filters, { names: [title], texts, files });
-    return (await hasRoom(caller, call?.key)) ? make(caller, input, call) : fail('artifact_limit');
+    /** Looked up first only where making it again is expensive. */
+    const done =
+      kind === 'react' && call?.key !== undefined
+        ? await db.findCreatedArtifact(caller.user.id, call.key)
+        : null;
+    if (done) {
+      return reopen(caller, done);
+    }
+    const made = {
+      ...rest,
+      ...(embeds.length > 0 && { embeds }),
+      ...(isLive && { live: { calls: calls ?? NO_ARTIFACT_CALLS, links: findLinks(files) } }),
+    };
+    return (await hasRoom(caller, call?.key)) ? make(caller, made, call) : fail('artifact_limit');
   }
 
   async function hasRoom(caller: ArtifactCaller, key?: string): Promise<boolean> {
@@ -423,7 +623,18 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     const { user } = caller;
     const origin = call?.origin ?? BY_PERSON;
     const created = await db.createArtifact(
-      { ...input, author: user.id, origin, callKey: call?.key },
+      {
+        ...input,
+        author: user.id,
+        origin,
+        callKey: call?.key,
+        build: builderFor(
+          caller,
+          input.kind,
+          sourceLoader(caller, { signal: call?.signal }),
+          call?.signal,
+        ),
+      },
       limitsOf(caller),
       reserver(caller),
     );
@@ -448,9 +659,10 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     return { ok: true, value: toDetail(created.value, OWNER_BITS) };
   }
 
-  /** The files of a version: what the database holds at once, the rest to be loaded one by one. */
+  /** Files of a version: what the database holds at once, the rest to be loaded one by one. */
   async function collect(
-    { artifactId, files }: LeanArtifactVersion,
+    artifactId: string,
+    files: readonly IArtifactFile[],
     config: AppConfig,
   ): Promise<{ inline: ArtifactFileInput[]; stored: ArtifactFileSource[] }> {
     const blobIds = files.map(({ blobId }) => blobId);
@@ -477,6 +689,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     id: string,
     { version: number, title, key }: CopyInput,
     made?: ArtifactCall,
+    admit?: (live: TArtifactLive) => Promise<ArtifactOutcome<unknown>>,
   ): Outcome<ArtifactChange> {
     const opened = await authorize(caller, id, 'content');
     if (!opened.ok) {
@@ -497,14 +710,29 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     if (!version) {
       return fail('version_not_found');
     }
+    const admitted = version.live && (await admit?.(readCalls(version.live.calls)));
+    if (admitted && !admitted.ok) {
+      return admitted;
+    }
     if (!(await hasRoom(caller, call?.key))) {
       return fail('artifact_limit');
     }
     const { kind, description } = artifact;
     const name = title ?? artifact.title;
-    const texts = [description, call?.origin.reason];
+    const places = version.embeds?.map((embed) => embed.name) ?? [];
+    const texts = [description, call?.origin.reason, version.live?.calls, ...places];
     try {
-      const { inline, stored } = await collect(version, config);
+      const { files, toolchain, live, embeds } = version;
+      const [{ inline, stored }, built] = await Promise.all([
+        collect(id, files.filter(isSource), config),
+        toolchain === undefined
+          ? undefined
+          : collect(
+              id,
+              files.filter((file) => !isSource(file)),
+              config,
+            ),
+      ]);
       assertArtifactAllowed(config.filters, { names: [name], texts, files: inline });
       return await make(
         caller,
@@ -514,6 +742,11 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
           title: name,
           entry: version.entry,
           files: [...inline, ...stored],
+          ...(toolchain !== undefined &&
+            built && { bundle: { toolchain, files: [...built.inline, ...built.stored] } }),
+          /** Its files are the same, and so are the links in them. */
+          ...(live && { live }),
+          ...(embeds && { embeds }),
           copiedFrom: { artifactId: id, number },
           screen: () => assertArtifactSourcesAllowed(config.filters, stored),
         },
@@ -642,13 +875,41 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     if (!opened.ok) {
       return opened;
     }
-    const { title, label: newLabel, files } = input;
+    const { live, embeds: shown, ...rest } = input;
+    const { title, label: newLabel, files } = rest;
+    const { artifact, permissions } = opened.value;
+    const embeds = shown && writeEmbeds(shown);
+    const kept = embeds
+      ? (await db.getArtifactVersion(artifact, input.from ?? input.baseVersion))?.embeds
+      : undefined;
+    const isLive = Boolean(live) || hasLiveEmbed(changedEmbeds(embeds ?? [], kept));
+    const refusal = isLive && refuseLive(caller, artifact.kind);
+    if (refusal) {
+      return refusal;
+    }
+    const refused = embeds && (await reviewEmbeds(caller, artifact.kind, embeds, kept));
+    if (refused) {
+      return refused;
+    }
+    const calls = live && writeCalls(live);
     const origin = call?.origin ?? BY_PERSON;
     const names = [title, newLabel];
-    assertArtifactAllowed(caller.config.filters, { names, texts: [origin.reason], files });
-    const { permissions } = opened.value;
+    const places = embeds?.map(({ name }) => name) ?? [];
+    const texts = [origin.reason, calls, ...places];
+    assertArtifactAllowed(caller.config.filters, { names, texts, files });
+    const load = sourceLoader(caller, { artifactId: id, signal: call?.signal });
     const published = await db.publishArtifact(
-      { ...input, artifactId: id, user: caller.user.id, origin, callKey: call?.key },
+      {
+        ...rest,
+        calls,
+        embeds,
+        findLinks: linkFinder(load),
+        artifactId: id,
+        user: caller.user.id,
+        origin,
+        callKey: call?.key,
+        build: builderFor(caller, artifact.kind, load, call?.signal),
+      },
       limitsOf(caller),
       reserver(caller),
     );
@@ -741,6 +1002,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       return opened;
     }
     const { retentionDays } = reportSettingsOf(caller.config);
+    const { files, live } = opened.value.version;
     await db.saveArtifactReport({
       number,
       renderId,
@@ -748,7 +1010,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       user: caller.user.id,
       ...(found
         ? {
-            report: found,
+            report: live ? withoutWords(found, files) : found,
             source: 'viewer',
             expiresAt: new Date(Date.now() + retentionDays * DAY_MS),
           }
@@ -759,6 +1021,42 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
           }),
     });
     return { ok: true, value: null };
+  }
+
+  async function markup(
+    caller: ArtifactCaller,
+    id: string,
+    number: number,
+    { size, marks }: TArtifactMarkup,
+  ): Outcome<TSavedArtifactMarkup> {
+    const opened = await getVersion(caller, id, number);
+    if (!opened.ok) {
+      return opened;
+    }
+    const { enabled, retentionDays } = markupSettingsOf(caller.config);
+    if (!enabled) {
+      return fail('markup_disabled');
+    }
+    const markupId = await db.saveArtifactMarkup({
+      size,
+      number,
+      artifactId: id,
+      user: caller.user.id,
+      marks: opened.value.version.live ? withoutPageWords(marks) : marks,
+      ...(retentionDays && { endsAt: new Date(Date.now() + retentionDays * DAY_MS) }),
+    });
+    return { ok: true, value: { markupId } };
+  }
+
+  async function findMarkup(
+    { user, config }: ArtifactCaller,
+    id: string,
+    markupId: string,
+  ): Promise<LeanArtifactMarkup | null> {
+    const found = markupSettingsOf(config).enabled
+      ? await db.getArtifactMarkup({ markupId, user: user.id })
+      : null;
+    return found?.artifactId === id ? found : null;
   }
 
   const findReport = (
@@ -779,7 +1077,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     if (!snapshot) {
       return fail('not_found');
     }
-    const file = snapshot.version.files.find((entry) => entry.path === path);
+    const file = snapshot.version.files.find((entry) => isSource(entry) && entry.path === path);
     const [access, blob] = await Promise.all([
       check(user, snapshot.artifact._id.toString(), 'content'),
       file ? db.getArtifactBlob(id, file.blobId) : null,
@@ -826,36 +1124,14 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       paths: readonly string[],
       signal?: AbortSignal,
     ): Promise<Map<string, Buffer>> => {
-      signal?.throwIfAborted();
       const wanted = new Set(paths);
-      const files = snapshot.version?.files.filter((file) => wanted.has(file.path)) ?? [];
-      const blobs = await db.getArtifactBlobs(
-        id,
-        files.map(({ blobId }) => blobId),
-      );
-      signal?.throwIfAborted();
-      const limit = createConcurrencyLimiter(settingsOf({ user, config }).uploadConcurrency);
-      const contents = new Map(
-        await Promise.all(
-          blobs.map((blob) =>
-            limit(
-              async (): Promise<[string, Buffer]> => [
-                blob._id.toString(),
-                await load(blob, config, signal),
-              ],
-            ),
-          ),
-        ),
-      );
-      return new Map(
-        files.map(({ path, blobId }) => {
-          const content = contents.get(blobId.toString());
-          if (!content) {
-            throw new Error('[exhibit] Content of a version is missing');
-          }
-          return [path, content];
-        }),
-      );
+      const files =
+        snapshot.version?.files.filter((file) => isSource(file) && wanted.has(file.path)) ?? [];
+      const contents = await readFiles({ user, config }, id, files, signal);
+      if (contents.size < files.length) {
+        throw new Error('[exhibit] Content of a version is missing');
+      }
+      return contents;
     };
     return {
       ok: true,
@@ -878,6 +1154,9 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     update,
     remove,
     report,
+    markup,
+    findMarkup,
+    notes: createArtifactNotes({ db, check }),
     findReport,
     archive,
     publish,

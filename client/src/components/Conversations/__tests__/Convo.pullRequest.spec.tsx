@@ -21,6 +21,7 @@ jest.mock('@librechat/client', () => ({
   useRemScale: () => 1,
   useToastContext: () => ({ showToast: jest.fn() }),
   Spinner: () => <svg data-testid="status-ring" />,
+  SlackIcon: () => <svg />,
   Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
     <button {...props}>{children}</button>
   ),
@@ -115,7 +116,7 @@ const renderRow = (
     </DndProvider>,
   );
 
-const rowButton = () => screen.getByRole('button', { name: /^com_ui_conversation_label/ });
+const rowLink = () => screen.getByRole('link', { name: /^com_ui_conversation_label/ });
 
 describe('Conversation row pull request', () => {
   beforeEach(() => {
@@ -131,7 +132,7 @@ describe('Conversation row pull request', () => {
     renderRow();
     expect(screen.getByText('Tool Approval UI')).toBeInTheDocument();
     const mark = screen.getByTestId('convo-pull-request');
-    expect(rowButton()).not.toContainElement(mark);
+    expect(rowLink()).not.toContainElement(mark);
     expect(screen.getByTestId('convo-item')).toContainElement(mark);
     expect(mark.parentElement?.parentElement).toBe(screen.getByTestId('convo-item'));
   });
@@ -139,9 +140,7 @@ describe('Conversation row pull request', () => {
   it('places the pull request after the conversation title', () => {
     renderRow();
     const mark = screen.getByTestId('convo-pull-request');
-    expect(
-      mark.compareDocumentPosition(rowButton()) & Node.DOCUMENT_POSITION_PRECEDING,
-    ).toBeTruthy();
+    expect(mark.compareDocumentPosition(rowLink()) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
   });
 
   it('places the project badge at the start of the row', () => {
@@ -166,7 +165,7 @@ describe('Conversation row pull request', () => {
   it("names the pull request in the row's description so a screen reader hears what the colors say", () => {
     renderRow();
     const labelId = String(mockMarkProps[0].labelId);
-    expect(rowButton().getAttribute('aria-describedby')).toContain(labelId);
+    expect(rowLink().getAttribute('aria-describedby')).toContain(labelId);
     expect(document.getElementById(labelId)).toBeInTheDocument();
   });
 
@@ -193,8 +192,8 @@ describe('Conversation row pull request', () => {
     mockMarkState.described = false;
     renderRow();
     expect(screen.queryByTestId('convo-pull-request')).not.toBeInTheDocument();
-    expect(rowButton().getAttribute('aria-describedby')).toBeNull();
-    const ids = (rowButton().getAttribute('aria-describedby') ?? '').split(' ').filter(Boolean);
+    expect(rowLink().getAttribute('aria-describedby')).toBeNull();
+    const ids = (rowLink().getAttribute('aria-describedby') ?? '').split(' ').filter(Boolean);
     expect(ids.every((id) => document.getElementById(id) != null)).toBe(true);
   });
 
@@ -207,7 +206,7 @@ describe('Conversation row pull request', () => {
     renderRow();
     expect(screen.queryByTestId('convo-pull-request')).not.toBeInTheDocument();
     expect(mockMarkProps).toHaveLength(0);
-    expect(rowButton().getAttribute('aria-describedby')).toBeNull();
+    expect(rowLink().getAttribute('aria-describedby')).toBeNull();
   });
 
   it.each([
@@ -220,7 +219,7 @@ describe('Conversation row pull request', () => {
     renderRow({ convo: convo as TConversation });
     expect(screen.queryByTestId('convo-pull-request')).not.toBeInTheDocument();
     expect(mockMarkProps).toHaveLength(0);
-    expect(rowButton().getAttribute('aria-describedby')).toBeNull();
+    expect(rowLink().getAttribute('aria-describedby')).toBeNull();
   });
 
   it('keeps asking for a row its replica did not stamp, since it cannot be told from an ordinary chat', () => {
@@ -232,5 +231,17 @@ describe('Conversation row pull request', () => {
     renderRow({ isGenerating: true });
     expect(screen.queryByTestId('convo-pull-request')).not.toBeInTheDocument();
     expect(screen.getByTestId('status-ring')).toBeInTheDocument();
+  });
+});
+
+describe('Conversation row from Slack', () => {
+  it('describes the row with the Slack channel it came from', () => {
+    renderRow({
+      convo: {
+        ...ordinary,
+        channel: { provider: 'slack', teamId: 'T1', channelId: 'C1', name: 'engineering' },
+      },
+    });
+    expect(rowLink()).toHaveAccessibleDescription('com_ui_slack_origin_named');
   });
 });

@@ -1,4 +1,5 @@
 const mockSetDraftEphemeralAgent = jest.fn();
+const mockSaveDrafts = { current: true };
 
 jest.mock('recoil', () => ({
   ...jest.requireActual('recoil'),
@@ -9,7 +10,7 @@ jest.mock('recoil', () => ({
 jest.mock('~/store', () => ({ ephemeralAgentByConvoId: (id: string) => id }));
 
 jest.mock('~/Providers/ChatSettingsContext', () => ({
-  useChatSettings: () => ({ saveDrafts: true }),
+  useChatSettings: () => ({ saveDrafts: mockSaveDrafts.current }),
 }));
 
 jest.mock('~/Providers', () => ({
@@ -35,7 +36,7 @@ jest.mock('~/utils', () => ({
 import React from 'react';
 import { render, renderHook, act } from '@testing-library/react';
 import { useRecoilValue } from 'recoil';
-import { Constants, LocalStorageKeys } from 'librechat-data-provider';
+import { Constants, LocalStorageKeys, request } from 'librechat-data-provider';
 import { useChatFormContext } from '~/Providers';
 import { useGetFiles } from '~/data-provider';
 import { hasInFlightUpload } from '~/hooks/Files/useFileHandling';
@@ -393,10 +394,9 @@ describe('useAutoSave — conversation switching', () => {
     );
 
     expect(mockSetValue).toHaveBeenLastCalledWith('text', 'before recovered pasted text after');
-    expect(mockSetDraft).toHaveBeenCalledWith({
-      id: 'convo-1',
-      value: 'before recovered pasted text after',
-    });
+    expect(localStorage.getItem(`${LocalStorageKeys.TEXT_DRAFT}convo-1`)).toBe(
+      encodeBase64('before recovered pasted text after'),
+    );
     expect(getFilesDraft('convo-1')).toEqual({ fileIds: [], pendingPastes: {} });
   });
 
@@ -452,10 +452,9 @@ describe('useAutoSave — conversation switching', () => {
     );
 
     expect(mockSetValue).toHaveBeenLastCalledWith('text', 'before recovered pasted text after');
-    expect(mockSetDraft).toHaveBeenCalledWith({
-      id: 'convo-1',
-      value: 'before recovered pasted text after',
-    });
+    expect(localStorage.getItem(`${LocalStorageKeys.TEXT_DRAFT}convo-1`)).toBe(
+      encodeBase64('before recovered pasted text after'),
+    );
   });
 
   it('rebases two pending replacements so the earlier paste is not restored stale', () => {
@@ -597,6 +596,378 @@ describe('useAutoSave — ask-answer draft swap', () => {
   });
 });
 
+describe('useAutoSave: leaving answer mode on run end', () => {
+  const actualUtils = jest.requireActual('~/utils');
+  const askDraftId = getAskAnswerDraftId('action-1');
+  const attachedRecord = {
+    file_id: 'attached-file',
+    filename: 'notes.txt',
+    filepath: '/files/notes.txt',
+    type: 'text/plain',
+    bytes: 12,
+    object: 'file',
+    usage: 0,
+    user: 'user-1',
+  };
+  const pastedRecord = {
+    file_id: 'pasted-file',
+    filename: 'pasted-text.txt',
+    filepath: '/files/pasted-text.txt',
+    type: 'text/plain',
+    bytes: 40,
+    object: 'file',
+    usage: 0,
+    user: 'user-1',
+  };
+
+  beforeEach(() => {
+    mockGetDraft.mockImplementation(actualUtils.getDraft);
+    mockSetDraft.mockImplementation(actualUtils.setDraft);
+    (clearDraft as jest.Mock).mockImplementation(actualUtils.clearDraft);
+    (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+  });
+
+  afterEach(() => {
+    mockGetDraft.mockReset();
+    mockSetDraft.mockReset();
+    (clearDraft as jest.Mock).mockReset();
+    (clearAllDrafts as jest.Mock).mockReset();
+    mockSetValue.mockReset();
+    window.history.replaceState({}, '', '/');
+  });
+
+  const makeLiveTextarea = () => {
+    const textarea = document.createElement('textarea');
+    mockSetValue.mockImplementation((_name: string, value: string) => {
+      textarea.value = value;
+    });
+    return textarea;
+  };
+
+  it.each([
+    {
+      label: 'existing chat, half-typed answer, simultaneous end',
+      initialConvo: 'convo-1',
+      finalConvo: 'convo-1',
+      adopt: false,
+      answer: 'half-typed answer',
+      twoStep: false,
+    },
+    {
+      label: 'existing chat, empty answer, simultaneous end',
+      initialConvo: 'convo-1',
+      finalConvo: 'convo-1',
+      adopt: false,
+      answer: '',
+      twoStep: false,
+    },
+    {
+      label: 'existing chat, half-typed answer, two-step end',
+      initialConvo: 'convo-1',
+      finalConvo: 'convo-1',
+      adopt: false,
+      answer: 'half-typed answer',
+      twoStep: true,
+    },
+    {
+      label: 'new chat adopted before pause, half-typed answer',
+      initialConvo: Constants.NEW_CONVO as string,
+      finalConvo: 'convo-new-1',
+      adopt: true,
+      answer: 'half-typed answer',
+      twoStep: false,
+    },
+    {
+      label: 'new chat assigned simultaneously with pause, half-typed answer',
+      initialConvo: Constants.NEW_CONVO as string,
+      finalConvo: 'convo-new-2',
+      adopt: false,
+      answer: 'half-typed answer',
+      twoStep: false,
+    },
+  ])(
+    'keeps the put-aside message, files, and pasted text when the run ends ($label)',
+    ({ initialConvo, finalConvo, adopt, answer, twoStep }) => {
+      window.history.replaceState({}, '', `/c/${initialConvo}`);
+      const textarea = makeLiveTextarea();
+      const textAreaRef = { current: textarea };
+      (useGetFiles as jest.Mock).mockReturnValue({ data: [attachedRecord, pastedRecord] });
+
+      const { result, rerender, unmount } = renderHook(
+        ({
+          conversationId,
+          draftId,
+          isSubmitting,
+        }: {
+          conversationId: string;
+          draftId: string | null;
+          isSubmitting: boolean;
+        }) => {
+          const [files, setFiles] = React.useState<Map<string, ExtendedFile>>(new Map());
+          useAutoSave({
+            conversationId,
+            draftId,
+            isSubmitting,
+            textAreaRef,
+            files,
+            setFiles,
+          });
+          return { files, setFiles };
+        },
+        {
+          initialProps: {
+            conversationId: initialConvo,
+            draftId: null as string | null,
+            isSubmitting: true,
+          },
+        },
+      );
+
+      // Put aside message text, an attached file, a completed paste, and an uncompleted pending paste.
+      textarea.value = 'put-aside  message';
+      actualUtils.setDraft({ id: Constants.PENDING_CONVO, value: 'put-aside  message' });
+      markPastedTextFile(pastedRecord.file_id);
+      setFilesDraft(Constants.PENDING_CONVO, {
+        fileIds: [attachedRecord.file_id, pastedRecord.file_id, 'pending-paste-id'],
+        pastedTextIds: [pastedRecord.file_id],
+        textPreviews: { [pastedRecord.file_id]: 'completed paste preview' },
+        pendingPastes: {
+          'pending-paste-id': {
+            text: '[pasted block]',
+            selectionStart: 10,
+            replacedApplied: true,
+            anchorBefore: 'put-aside ',
+            anchorAfter: ' message',
+          },
+        },
+      });
+      act(() => {
+        result.current.setFiles(
+          new Map<string, ExtendedFile>([
+            [attachedRecord.file_id, { ...attachedRecord, size: 12, progress: 1, attached: true }],
+            [pastedRecord.file_id, { ...pastedRecord, size: 40, progress: 1, attached: true }],
+          ]),
+        );
+      });
+
+      if (adopt) {
+        const launch = { conversationId: initialConvo };
+        bindComposerLaunch(launch, 0);
+        expect(adoptComposerConversation(launch, finalConvo, 0)).toBe(true);
+        window.history.replaceState({}, '', `/c/${finalConvo}`);
+        act(() => rerender({ conversationId: finalConvo, draftId: null, isSubmitting: true }));
+      } else if (finalConvo !== initialConvo) {
+        window.history.replaceState({}, '', `/c/${finalConvo}`);
+      }
+
+      // Enter answer mode and type the answer.
+      act(() => rerender({ conversationId: finalConvo, draftId: askDraftId, isSubmitting: true }));
+      expect(textarea.value).toBe('');
+      textarea.value = answer;
+
+      // Run ends while the answer is in the field.
+      if (twoStep) {
+        act(() => rerender({ conversationId: finalConvo, draftId: null, isSubmitting: true }));
+        act(() => rerender({ conversationId: finalConvo, draftId: null, isSubmitting: false }));
+      } else {
+        act(() => rerender({ conversationId: finalConvo, draftId: null, isSubmitting: false }));
+      }
+
+      expect(textarea.value).toBe('put-aside [pasted block] message');
+      expect(actualUtils.getDraft(finalConvo)).toBe('put-aside [pasted block] message');
+      expect(actualUtils.getDraft(askDraftId)).toBe(answer);
+      expect(result.current.files.has(attachedRecord.file_id)).toBe(true);
+      expect(result.current.files.has(pastedRecord.file_id)).toBe(true);
+      expect(getFilesDraft(finalConvo).pastedTextIds).toContain(pastedRecord.file_id);
+      unmount();
+    },
+  );
+
+  it('keeps both drafts when switching to another chat and returning after the run ended', () => {
+    const textarea = makeLiveTextarea();
+    const textAreaRef = { current: textarea };
+
+    const { rerender, unmount } = renderHook(
+      ({
+        conversationId,
+        draftId,
+        isSubmitting,
+      }: {
+        conversationId: string;
+        draftId: string | null;
+        isSubmitting: boolean;
+      }) =>
+        useAutoSave({
+          conversationId,
+          draftId,
+          isSubmitting,
+          textAreaRef,
+          files: new Map(),
+          setFiles: jest.fn(),
+        }),
+      {
+        initialProps: {
+          conversationId: 'convo-1',
+          draftId: null as string | null,
+          isSubmitting: true,
+        },
+      },
+    );
+
+    textarea.value = 'put-aside message';
+    act(() => rerender({ conversationId: 'convo-1', draftId: askDraftId, isSubmitting: true }));
+    textarea.value = 'half-typed answer';
+
+    // Switch to another chat and type a draft there while convo-1 finishes in the background.
+    act(() => rerender({ conversationId: 'convo-2', draftId: null, isSubmitting: false }));
+    expect(actualUtils.getDraft(askDraftId)).toBe('half-typed answer');
+    textarea.value = 'draft in convo-2';
+
+    // Switch back to convo-1 after its run has ended.
+    act(() => rerender({ conversationId: 'convo-1', draftId: null, isSubmitting: false }));
+
+    expect(textarea.value).toBe('put-aside message');
+    expect(actualUtils.getDraft('convo-1')).toBe('put-aside message');
+    expect(actualUtils.getDraft('convo-2')).toBe('draft in convo-2');
+    unmount();
+  });
+
+  it('restores the put-aside message after a reload once the run has ended', () => {
+    const textarea = makeLiveTextarea();
+    const textAreaRef = { current: textarea };
+    (useGetFiles as jest.Mock).mockReturnValue({ data: [attachedRecord] });
+    actualUtils.setDraft({ id: Constants.PENDING_CONVO, value: 'put-aside message' });
+    setFilesDraft(Constants.PENDING_CONVO, {
+      fileIds: [attachedRecord.file_id],
+      pendingPastes: {},
+    });
+    actualUtils.setDraft({ id: askDraftId, value: 'half-typed answer' });
+
+    const { result, unmount } = renderHook(() => {
+      const [files, setFiles] = React.useState<Map<string, ExtendedFile>>(new Map());
+      useAutoSave({
+        conversationId: 'convo-1',
+        draftId: null,
+        isSubmitting: false,
+        textAreaRef,
+        files,
+        setFiles,
+      });
+      return files;
+    });
+
+    expect(textarea.value).toBe('put-aside message');
+    expect(actualUtils.getDraft('convo-1')).toBe('put-aside message');
+    expect(result.current.has(attachedRecord.file_id)).toBe(true);
+    unmount();
+  });
+
+  it.each(['foreign-destination', 'foreign-both'] as const)(
+    'two tabs (%s): preserves foreign drafts and never leaves the typed answer in the composer',
+    (scenario) => {
+      markTabLive('other-tab');
+      const textarea = makeLiveTextarea();
+      const textAreaRef = { current: textarea };
+
+      const { rerender, unmount } = renderHook(
+        ({ draftId, isSubmitting }: { draftId: string | null; isSubmitting: boolean }) =>
+          useAutoSave({
+            conversationId: 'convo-1',
+            draftId,
+            isSubmitting,
+            textAreaRef,
+            files: new Map(),
+            setFiles: jest.fn(),
+          }),
+        { initialProps: { draftId: null as string | null, isSubmitting: true } },
+      );
+
+      if (scenario === 'foreign-destination') {
+        textarea.value = 'put-aside message';
+        actualUtils.setDraft({ id: Constants.PENDING_CONVO, value: 'put-aside message' });
+      } else {
+        setFilesDraft(Constants.PENDING_CONVO, {
+          fileIds: ['other-pending-file'],
+          pendingPastes: {},
+          tabId: 'other-tab',
+        });
+      }
+      localStorage.setItem(
+        `${LocalStorageKeys.TEXT_DRAFT}convo-1`,
+        encodeBase64('other tab draft'),
+      );
+      setFilesDraft('convo-1', {
+        fileIds: ['other-convo-file'],
+        pendingPastes: {},
+        tabId: 'other-tab',
+      });
+
+      act(() => rerender({ draftId: askDraftId, isSubmitting: true }));
+      textarea.value = 'half-typed answer';
+
+      act(() => rerender({ draftId: null, isSubmitting: false }));
+
+      expect(actualUtils.getDraft(askDraftId)).toBe('half-typed answer');
+      expect(localStorage.getItem(`${LocalStorageKeys.TEXT_DRAFT}convo-1`)).toBe(
+        encodeBase64('other tab draft'),
+      );
+      expect(textarea.value).toBe(scenario === 'foreign-destination' ? 'put-aside message' : '');
+      markTabGone('other-tab');
+      unmount();
+    },
+  );
+
+  it('keeps the restored message and file when a queued message immediately starts the next run', () => {
+    const textarea = makeLiveTextarea();
+    const textAreaRef = { current: textarea };
+    (useGetFiles as jest.Mock).mockReturnValue({ data: [attachedRecord] });
+
+    const { result, rerender, unmount } = renderHook(
+      ({ draftId, isSubmitting }: { draftId: string | null; isSubmitting: boolean }) => {
+        const [files, setFiles] = React.useState<Map<string, ExtendedFile>>(new Map());
+        useAutoSave({
+          conversationId: 'convo-1',
+          draftId,
+          isSubmitting,
+          textAreaRef,
+          files,
+          setFiles,
+        });
+        return { files, setFiles };
+      },
+      { initialProps: { draftId: null as string | null, isSubmitting: true } },
+    );
+
+    textarea.value = 'put-aside message';
+    actualUtils.setDraft({ id: Constants.PENDING_CONVO, value: 'put-aside message' });
+    setFilesDraft(Constants.PENDING_CONVO, {
+      fileIds: [attachedRecord.file_id],
+      pendingPastes: {},
+    });
+    act(() => {
+      result.current.setFiles(
+        new Map<string, ExtendedFile>([
+          [attachedRecord.file_id, { ...attachedRecord, size: 12, progress: 1, attached: true }],
+        ]),
+      );
+    });
+
+    act(() => rerender({ draftId: askDraftId, isSubmitting: true }));
+    textarea.value = 'half-typed answer';
+
+    // Run ends, then a queued message immediately starts the next run.
+    act(() => rerender({ draftId: null, isSubmitting: false }));
+    expect(textarea.value).toBe('put-aside message');
+    expect(result.current.files.has(attachedRecord.file_id)).toBe(true);
+
+    act(() => rerender({ draftId: null, isSubmitting: true }));
+    expect(textarea.value).toBe('put-aside message');
+    expect(result.current.files.has(attachedRecord.file_id)).toBe(true);
+    expect(actualUtils.getDraft(Constants.PENDING_CONVO)).toBe('put-aside message');
+    unmount();
+  });
+});
+
 describe('useAutoSave — debounced autosave', () => {
   /** Grabs the `input` listener the hook registered on the textarea. */
   const getInputListener = (textAreaRef: React.RefObject<HTMLTextAreaElement>) =>
@@ -692,6 +1063,114 @@ describe('useAutoSave — typing as a run finishes', () => {
     mockSetDraft.mockReset();
   });
 
+  /** The conversation's key is longer than the pending one, so storage that is full refuses the
+   * move. The words stay with the conversation, and once sent they do not come back. */
+  it('keeps the words when storage has no room to move them after a run', () => {
+    (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+    const textAreaRef = makeTextAreaRef();
+    mockSetValue.mockImplementation((_name: string, value: string) => {
+      textAreaRef.current!.value = value;
+    });
+    const realSetItem = Storage.prototype.setItem;
+    const setItem = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key === `${LocalStorageKeys.TEXT_DRAFT}convo-1`) {
+        throw new Error('quota exceeded');
+      }
+      realSetItem.call(this, key, value);
+    });
+    const { result, rerender } = renderHook(
+      (props: { conversationId: string; isSubmitting: boolean }) =>
+        useAutoSave({ ...props, textAreaRef, files: new Map(), setFiles: jest.fn() }),
+      { initialProps: { conversationId: 'convo-1', isSubmitting: true } },
+    );
+    act(() => {
+      type(textAreaRef, 'typed while it ran');
+      jest.advanceTimersByTime(30);
+    });
+
+    act(() => rerender({ conversationId: 'convo-1', isSubmitting: false }));
+    expect(textAreaRef.current!.value).toBe('typed while it ran');
+
+    /** Visiting another conversation and coming back. */
+    act(() => rerender({ conversationId: 'convo-2', isSubmitting: false }));
+    act(() => rerender({ conversationId: 'convo-1', isSubmitting: false }));
+    expect(textAreaRef.current!.value).toBe('typed while it ran');
+
+    act(() => {
+      textAreaRef.current!.value = '';
+      result.current.consumeDraft();
+    });
+    act(() => rerender({ conversationId: 'convo-2', isSubmitting: false }));
+    act(() => rerender({ conversationId: 'convo-1', isSubmitting: false }));
+    expect(textAreaRef.current!.value).toBe('');
+
+    setItem.mockRestore();
+    mockSetValue.mockReset();
+    (clearAllDrafts as jest.Mock).mockReset();
+  });
+
+  /** After a reload, recovering a paste moves its text from the attachment record to the draft. */
+  it('keeps recovered pasted text when storage has no room for it in the draft', () => {
+    const textAreaRef = makeTextAreaRef();
+    mockSetValue.mockImplementation((_name: string, value: string) => {
+      textAreaRef.current!.value = value;
+    });
+    actualUtils.setDraft({ id: 'convo-paste', value: 'see ' });
+    setFilesDraft('convo-paste', {
+      fileIds: ['paste-file'],
+      pendingPastes: { 'paste-file': { text: 'the log', selectionStart: 4 } },
+    });
+    const realSetItem = Storage.prototype.setItem;
+    const setItem = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key === `${LocalStorageKeys.TEXT_DRAFT}convo-paste` && value.length > 8) {
+        throw new Error('quota exceeded');
+      }
+      realSetItem.call(this, key, value);
+    });
+
+    const { rerender } = renderHook(
+      ({ conversationId }: { conversationId: string }) =>
+        useAutoSave({ conversationId, textAreaRef, files: new Map(), setFiles: jest.fn() }),
+      { initialProps: { conversationId: 'convo-paste' } },
+    );
+    expect(textAreaRef.current!.value).toBe('see the log');
+    act(() => rerender({ conversationId: 'convo-2' }));
+    act(() => rerender({ conversationId: 'convo-paste' }));
+    expect(textAreaRef.current!.value).toBe('see the log');
+
+    actualUtils.clearDraft('convo-paste');
+    setItem.mockRestore();
+    mockSetValue.mockReset();
+  });
+
+  /** A URL prompt takes the field for a moment, and the reader's words are only in the draft. */
+  it('keeps the words a URL prompt replaced when the run ends', () => {
+    const textAreaRef = makeTextAreaRef();
+    const { result, rerender } = renderHook(
+      (props: { conversationId: string; isSubmitting: boolean }) =>
+        useAutoSave({ ...props, textAreaRef, files: new Map(), setFiles: jest.fn() }),
+      { initialProps: { conversationId: 'convo-url', isSubmitting: true } },
+    );
+    act(() => {
+      type(textAreaRef, 'my own words');
+      jest.advanceTimersByTime(30);
+    });
+    act(() => result.current.preserveText());
+    textAreaRef.current!.value = 'URL prompt';
+
+    act(() => rerender({ conversationId: 'convo-url', isSubmitting: false }));
+
+    expect(actualUtils.getDraft('convo-url')).toBe('my own words');
+  });
+
   /** A send empties the composer before its run starts. Words still in it when a run starts were
    * not sent: the reader reran a reply from its row, or a run started somewhere else reached this
    * conversation. Restoring the (empty) pending record over them took them out of the field, and
@@ -731,6 +1210,232 @@ describe('useAutoSave — typing as a run finishes', () => {
     /** And they are the conversation's draft again once it ends. */
     expect(actualUtils.getDraft('convo-1')).toBe('not sent yet');
     expect(mockSetValue).not.toHaveBeenCalledWith('text', '');
+  });
+
+  it.each([
+    'drafted before the rerun',
+    'drafted before the rerun, then finished',
+    'rewritten before it was queued',
+  ])('does not bring back words queued during a rerun: %s', (queued) => {
+    (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+    const textAreaRef = makeTextAreaRef();
+    const { result, rerender } = renderHook(
+      ({ isSubmitting }: { isSubmitting: boolean }) =>
+        useAutoSave({
+          isSubmitting,
+          conversationId: 'convo-1',
+          textAreaRef,
+          files: new Map(),
+          setFiles: jest.fn(),
+        }),
+      { initialProps: { isSubmitting: false } },
+    );
+    act(() => {
+      type(textAreaRef, 'drafted before the rerun');
+      jest.advanceTimersByTime(50);
+      rerender({ isSubmitting: true });
+    });
+    /** The run re-keyed the composer, so its newest listener is the one still attached. */
+    const [, listen] = (textAreaRef.current!.addEventListener as unknown as jest.Mock).mock.calls
+      .filter(([event]) => event === 'input')
+      .at(-1)!;
+    act(() => {
+      textAreaRef.current!.value = queued;
+      listen({ target: { value: queued } });
+      jest.advanceTimersByTime(50);
+    });
+    expect(actualUtils.getDraft(actualUtils.getPendingDraftId(0))).toBe(queued);
+    act(() => {
+      result.current.consumeDraft();
+      textAreaRef.current!.value = '';
+    });
+    act(() => {
+      rerender({ isSubmitting: false });
+    });
+
+    expect(actualUtils.getDraft('convo-1') ?? '').toBe('');
+    expect(mockSetValue).toHaveBeenLastCalledWith('text', '');
+  });
+
+  it('keeps the draft of another chat that reads like the one a rerun carried', () => {
+    (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+    const textAreaRef = makeTextAreaRef();
+    const { result, rerender } = renderHook(
+      ({ conversationId, isSubmitting }: { conversationId: string; isSubmitting: boolean }) =>
+        useAutoSave({
+          isSubmitting,
+          conversationId,
+          textAreaRef,
+          files: new Map(),
+          setFiles: jest.fn(),
+        }),
+      { initialProps: { conversationId: 'convo-1', isSubmitting: false } },
+    );
+    act(() => {
+      type(textAreaRef, 'looks good');
+      jest.advanceTimersByTime(50);
+      rerender({ conversationId: 'convo-1', isSubmitting: true });
+    });
+    actualUtils.setDraft({ id: 'convo-2', value: 'looks good' });
+    act(() => {
+      rerender({ conversationId: 'convo-2', isSubmitting: true });
+    });
+    act(() => {
+      textAreaRef.current!.value = 'something else';
+      result.current.consumeDraft();
+    });
+
+    expect(actualUtils.getDraft('convo-2')).toBe('looks good');
+  });
+
+  it('forgets the words a rerun carried once it has ended', () => {
+    (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+    const textAreaRef = makeTextAreaRef();
+    const { result, rerender } = renderHook(
+      ({ conversationId, isSubmitting }: { conversationId: string; isSubmitting: boolean }) =>
+        useAutoSave({
+          isSubmitting,
+          conversationId,
+          textAreaRef,
+          files: new Map(),
+          setFiles: jest.fn(),
+        }),
+      { initialProps: { conversationId: 'convo-1', isSubmitting: false } },
+    );
+    act(() => {
+      type(textAreaRef, 'continue');
+      jest.advanceTimersByTime(50);
+      rerender({ conversationId: 'convo-1', isSubmitting: true });
+    });
+    act(() => {
+      rerender({ conversationId: 'convo-1', isSubmitting: false });
+    });
+    act(() => {
+      rerender({ conversationId: 'convo-2', isSubmitting: false });
+    });
+    /** A run started elsewhere is found under way on the way back. */
+    textAreaRef.current!.value = '';
+    act(() => {
+      rerender({ conversationId: 'convo-1', isSubmitting: true });
+    });
+    act(() => {
+      textAreaRef.current!.value = 'continue with the next step';
+      result.current.consumeDraft();
+    });
+
+    expect(actualUtils.getDraft('convo-1')).toBe('continue');
+  });
+
+  it.each([false, true])(
+    'drops the rerun copy after another chat was opened while the run went on (it runs too: %s)',
+    (runs) => {
+      (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+      const textAreaRef = makeTextAreaRef();
+      const { result, rerender } = renderHook(
+        ({ conversationId, isSubmitting }: { conversationId: string; isSubmitting: boolean }) =>
+          useAutoSave({
+            isSubmitting,
+            conversationId,
+            textAreaRef,
+            files: new Map(),
+            setFiles: jest.fn(),
+          }),
+        { initialProps: { conversationId: 'convo-1', isSubmitting: false } },
+      );
+      act(() => {
+        type(textAreaRef, 'drafted before the rerun');
+        jest.advanceTimersByTime(50);
+        rerender({ conversationId: 'convo-1', isSubmitting: true });
+      });
+      act(() => {
+        rerender({ conversationId: 'convo-2', isSubmitting: false });
+      });
+      act(() => {
+        rerender({ conversationId: 'convo-2', isSubmitting: runs });
+      });
+      act(() => {
+        rerender({ conversationId: 'convo-1', isSubmitting: true });
+      });
+      act(() => {
+        textAreaRef.current!.value = 'drafted before the rerun, then finished';
+        result.current.consumeDraft();
+      });
+
+      expect(actualUtils.getDraft('convo-1') ?? '').toBe('');
+    },
+  );
+
+  it('keeps a draft once the run that copied it has ended out of sight', () => {
+    (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+    const textAreaRef = makeTextAreaRef();
+    const { result, rerender } = renderHook(
+      ({ conversationId, isSubmitting }: { conversationId: string; isSubmitting: boolean }) =>
+        useAutoSave({
+          isSubmitting,
+          conversationId,
+          textAreaRef,
+          files: new Map(),
+          setFiles: jest.fn(),
+        }),
+      { initialProps: { conversationId: 'convo-1', isSubmitting: false } },
+    );
+    act(() => {
+      type(textAreaRef, 'continue');
+      jest.advanceTimersByTime(50);
+      rerender({ conversationId: 'convo-1', isSubmitting: true });
+    });
+    /** Its run ends while another chat is shown, then it is read again and left. */
+    for (const conversationId of ['convo-2', 'convo-1', 'convo-2']) {
+      act(() => {
+        rerender({ conversationId, isSubmitting: false });
+      });
+    }
+    textAreaRef.current!.value = '';
+    act(() => {
+      rerender({ conversationId: 'convo-1', isSubmitting: true });
+    });
+    act(() => {
+      textAreaRef.current!.value = 'continue with the next step';
+      result.current.consumeDraft();
+    });
+
+    expect(actualUtils.getDraft('convo-1')).toBe('continue');
+  });
+
+  it('keeps an unsent draft when other words are queued after a visit elsewhere', () => {
+    (clearAllDrafts as jest.Mock).mockImplementation(actualUtils.clearAllDrafts);
+    const textAreaRef = makeTextAreaRef();
+    const { result, rerender } = renderHook(
+      ({ conversationId, isSubmitting }: { conversationId: string; isSubmitting: boolean }) =>
+        useAutoSave({
+          isSubmitting,
+          conversationId,
+          textAreaRef,
+          files: new Map(),
+          setFiles: jest.fn(),
+        }),
+      { initialProps: { conversationId: 'convo-1', isSubmitting: false } },
+    );
+    act(() => {
+      type(textAreaRef, 'important draft');
+      jest.advanceTimersByTime(50);
+      rerender({ conversationId: 'convo-1', isSubmitting: true });
+    });
+    act(() => {
+      rerender({ conversationId: 'convo-2', isSubmitting: false });
+    });
+    /** A send there consumes the temporary key both chats use. */
+    actualUtils.clearAllDrafts(actualUtils.getPendingDraftId(0));
+    textAreaRef.current!.value = '';
+    act(() => {
+      rerender({ conversationId: 'convo-1', isSubmitting: true });
+    });
+    act(() => {
+      textAreaRef.current!.value = 'a quick question';
+      result.current.consumeDraft();
+    });
+
+    expect(actualUtils.getDraft('convo-1')).toBe('important draft');
   });
 
   it('still restores the pending draft when a run starts under an empty composer', () => {
@@ -1099,7 +1804,11 @@ describe('useAutoSave — side-by-side pending drafts', () => {
     expect(getFilesDraft(Constants.NEW_CONVO).pendingPastes['pane-0-file']?.text).toBe(
       'pane 0 paste',
     );
-    expect(getFilesDraft(`${Constants.NEW_CONVO}:1`)).toEqual({ fileIds: [], pendingPastes: {} });
+    /** Writing the recovered text also claims a new chat's record for this tab. */
+    expect(getFilesDraft(`${Constants.NEW_CONVO}:1`)).toMatchObject({
+      fileIds: [],
+      pendingPastes: {},
+    });
   });
 });
 
@@ -1830,5 +2539,66 @@ describe('useAutoSave composer registration', () => {
     expect(owner()).toBe(true);
     unmount();
     window.history.replaceState({}, '', '/');
+  });
+
+  it('does not flush pending typed text on unmount or pagehide after the auth generation advances', () => {
+    jest.useFakeTimers();
+    const textarea = document.createElement('textarea');
+    const textAreaRef = { current: textarea };
+    const { unmount } = renderHook(() =>
+      useAutoSave({
+        index: 0,
+        conversationId: 'convo-session-end',
+        textAreaRef,
+        files: new Map(),
+        setFiles: jest.fn(),
+      }),
+    );
+
+    (setDraft as jest.Mock).mockClear();
+    textarea.value = 'typed right before session end';
+    textarea.dispatchEvent(new Event('input'));
+
+    request.advanceAuthGeneration();
+    window.dispatchEvent(new Event('pagehide'));
+    unmount();
+    jest.runAllTimers();
+
+    expect(setDraft).not.toHaveBeenCalled();
+    jest.useRealTimers();
+  });
+});
+
+describe('useAutoSave — what a reload brings back', () => {
+  const uploaded = { file_id: 'uploaded', progress: 1 } as ExtendedFile;
+  const files = new Map([['uploaded', uploaded]]);
+  const setup = () =>
+    renderHook(() =>
+      useAutoSave({
+        conversationId: 'convo-stored',
+        textAreaRef: makeTextAreaRef(),
+        files,
+        setFiles: jest.fn(),
+      }),
+    ).result.current.isStored;
+
+  afterEach(() => {
+    mockSaveDrafts.current = true;
+  });
+
+  it('counts the words and files the saved draft holds, and no others', () => {
+    const isStored = setup();
+    mockGetDraft.mockReturnValue('words');
+    expect(isStored('words', files)).toEqual({ text: true, files: true });
+    expect(isStored('words and more', files).text).toBe(false);
+    const running = { file_id: 'running', progress: 0.5 } as ExtendedFile;
+    expect(isStored('words', new Map([['running', running]])).files).toBe(false);
+  });
+
+  it('counts nothing while drafts are not saved', () => {
+    mockSaveDrafts.current = false;
+    const isStored = setup();
+    mockGetDraft.mockReturnValue('words');
+    expect(isStored('words', files)).toEqual({ text: false, files: false });
   });
 });

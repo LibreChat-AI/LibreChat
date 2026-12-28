@@ -42,7 +42,9 @@ function Picker({ f, portal }: { f: ScheduleForm; portal: boolean }) {
   ];
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <Label htmlFor={id}>{title}</Label>
+      <Label variant="field" htmlFor={id}>
+        {title}
+      </Label>
       <Controller
         name="targetConversationId"
         control={f.control}

@@ -66,6 +66,18 @@ export interface TokenRepository {
   url?: string;
 }
 
+/** A pull request or an issue, by its repository's name or GitHub's numeric id of it. */
+export interface TokenItem {
+  repo: string | number;
+  number: number;
+}
+
+/** A pull request or an issue as a token reads it. */
+export interface TokenItemFound {
+  /** Its page, which says which of the two it is and where it is now. */
+  url: string;
+}
+
 /** One webhook GitHub holds on a repository or an organization. */
 export interface ListedHook {
   id: number;
@@ -113,6 +125,7 @@ export function createTokenClient(
 ): {
   account: (token: string) => Promise<Reply<TokenAccount>>;
   repository: (token: string, repo: string) => Promise<Reply<TokenRepository>>;
+  item: (token: string, target: TokenItem) => Promise<Reply<TokenItemFound>>;
   writes: (token: string, repo: string, login: string) => Promise<Reply<boolean>>;
   hooks: (token: string, target: string) => Promise<HookReply<ListedHook[]>>;
   create: (token: string, target: string, spec: HookSpec) => Promise<HookReply<number>>;
@@ -203,6 +216,15 @@ export function createTokenClient(
 
   const missing = { ok: false, error: { code: 'missing' } } as const;
 
+  /** A repository's path by name or by id, or `null` when the name does not read as one. */
+  function repositoryPath(repo: string | number): string | null {
+    if (typeof repo === 'number') return isId(repo) ? `/repositories/${repo}` : null;
+    const read = readTarget(repo);
+    return read?.name == null
+      ? null
+      : `/repos/${encodeURIComponent(read.owner)}/${encodeURIComponent(read.name)}`;
+  }
+
   return {
     async account(token) {
       const response = await request(token, '/user');
@@ -234,6 +256,24 @@ export function createTokenClient(
           ...(typeof found.html_url === 'string' && { url: found.html_url }),
         },
       };
+    },
+
+    async item(token, { repo, number }) {
+      const path = repositoryPath(repo);
+      if (path == null || !isId(number)) return missing;
+      // GitHub answers for a pull request here too, with that pull request's page.
+      const response = await request(token, `${path}/issues/${number}`);
+      // Deleted for good, which is as gone as one that was never there.
+      if (response.status === 410) {
+        await response.body?.cancel().catch(() => undefined);
+        return missing;
+      }
+      if (!response.ok) return refused(response);
+      const found = await json(response);
+      if (!isRecord(found) || typeof found.html_url !== 'string') {
+        throw new GitHubError('upstream', response.status);
+      }
+      return { ok: true, value: { url: found.html_url } };
     },
 
     async writes(token, repo, login) {

@@ -24,8 +24,9 @@ jest.mock('~/utils', () => ({
 }));
 
 jest.mock('~/utils/proxy', () => ({
-  getEnvProxyDispatcher: jest.fn(),
   getHttpsProxyAgent: jest.fn(),
+  getOutboundDispatcher: jest.fn(),
+  getProxyUrlForUrl: jest.fn(),
 }));
 
 const mockGetSigningKey = jest.fn();
@@ -36,6 +37,7 @@ jest.mock('jwks-rsa', () =>
 );
 
 jest.mock('undici', () => ({
+  ...jest.requireActual('undici'),
   fetch: jest.fn(),
 }));
 
@@ -51,18 +53,22 @@ jest.mock('../auth/openid', () => {
 
 import jwt from 'jsonwebtoken';
 import jwksRsa from 'jwks-rsa';
-import { SystemRoles } from 'librechat-data-provider';
+import { FileSources, SystemRoles } from 'librechat-data-provider';
 import { fetch as undiciFetch } from 'undici';
 import { getTenantId, logger, tenantStorage } from '@librechat/data-schemas';
-import { clearRemoteAgentAuthCache, createRemoteAgentAuth } from './remoteAgentAuth';
+import {
+  createRemoteAgentAuth,
+  createRemoteAgentKeyAuth,
+  clearRemoteAgentAuthCache,
+} from './remoteAgentAuth';
 import { findOpenIDUser } from '../auth/openid';
 import { isEnabled, math } from '~/utils';
-import { getEnvProxyDispatcher, getHttpsProxyAgent } from '~/utils/proxy';
+import { getHttpsProxyAgent, getOutboundDispatcher } from '~/utils/proxy';
 
 const mockFetch = undiciFetch as jest.Mock;
 const mockMath = math as jest.Mock;
 const mockIsEnabled = isEnabled as jest.Mock;
-const mockGetEnvProxyDispatcher = getEnvProxyDispatcher as jest.Mock;
+const mockGetOutboundDispatcher = getOutboundDispatcher as jest.Mock;
 const mockGetHttpsProxyAgent = getHttpsProxyAgent as jest.Mock;
 const realFindOpenIDUser =
   jest.requireActual<typeof import('../auth/openid')>('../auth/openid').findOpenIDUser;
@@ -259,7 +265,7 @@ describe('createRemoteAgentAuth', () => {
     mockFetch.mockReset();
     mockMath.mockReturnValue(60000);
     mockIsEnabled.mockImplementation((value?: string) => value === 'true');
-    mockGetEnvProxyDispatcher.mockReturnValue(undefined);
+    mockGetOutboundDispatcher.mockReturnValue(undefined);
     mockGetHttpsProxyAgent.mockReturnValue(undefined);
     mockFindOpenIDUser.mockImplementation(realFindOpenIDUser);
     mockNext = jest.fn();
@@ -1212,9 +1218,9 @@ describe('createRemoteAgentAuth', () => {
       expect(mockNext).not.toHaveBeenCalled();
     });
 
-    it('uses a proxy dispatcher for discovery when configured', async () => {
+    it('keeps the configured outbound route for the issuer librechat.yaml names', async () => {
       const proxyDispatcher = { dispatch: jest.fn() };
-      mockGetEnvProxyDispatcher.mockReturnValue(proxyDispatcher);
+      mockGetOutboundDispatcher.mockReturnValue(proxyDispatcher);
       const issuer = 'https://issuer-proxy.example.com';
 
       mockFetch.mockResolvedValue({
@@ -1222,7 +1228,11 @@ describe('createRemoteAgentAuth', () => {
         json: async () => ({ jwks_uri: `${issuer}/protocol/openid-connect/certs` }),
       });
 
-      const deps = makeDeps(makeConfig({ jwksUri: undefined, issuer }));
+      const config = makeConfig({ jwksUri: undefined, issuer });
+      const deps = makeDeps({
+        ...config,
+        config: { endpoints: config.endpoints } as AppConfig['config'],
+      });
 
       await createRemoteAgentAuth(asDeps(deps))(
         makeReq({ authorization: `Bearer ${FAKE_TOKEN}` }) as Request,
@@ -2064,5 +2074,52 @@ describe('createRemoteAgentAuth', () => {
 
       expect(mockNext).toHaveBeenCalled();
     });
+  });
+});
+
+describe('createRemoteAgentKeyAuth', () => {
+  const appConfig = (auth: AgentAuthConfig): AppConfig => ({
+    config: {},
+    fileStrategy: FileSources.local,
+    imageOutputType: 'png',
+    endpoints: { agents: { remoteApi: { auth } } },
+  });
+  const oidc = { enabled: true, issuer: BASE_ISSUER, audience: 'agents' };
+
+  async function run(auth: AgentAuthConfig, accepts = true) {
+    (jwt.verify as jest.Mock).mockClear();
+    const apiKeyMiddleware = jest.fn((req, res, next) => {
+      if (!accepts) return res.status(401).json({ error: 'Invalid API key' });
+      req.user = mockUser;
+      next();
+    });
+    const json = jest.fn();
+    const status = jest.fn(() => ({ json }));
+    const next = jest.fn();
+    const request = { headers: { authorization: `Bearer ${FAKE_TOKEN}` } };
+    await createRemoteAgentKeyAuth({
+      apiKeyMiddleware,
+      getAppConfig: async () => appConfig(auth),
+    })(request as Request, { status } as unknown as Response, next);
+    return { apiKeyMiddleware, status, next };
+  }
+
+  it('signs in with a key', async () => {
+    const { next } = await run({ apiKey: { enabled: true } });
+    expect(next).toHaveBeenCalledWith();
+  });
+
+  it('gives a token of an identity provider to the key check alone, which refuses it', async () => {
+    const { status, next } = await run({ apiKey: { enabled: true }, oidc }, false);
+    expect(status).toHaveBeenCalledWith(401);
+    expect(next).not.toHaveBeenCalled();
+    expect(jwt.verify).not.toHaveBeenCalled();
+  });
+
+  it('refuses everybody where agent API keys are turned off', async () => {
+    const { apiKeyMiddleware, status, next } = await run({ apiKey: { enabled: false }, oidc });
+    expect(status).toHaveBeenCalledWith(401);
+    expect(apiKeyMiddleware).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
   });
 });

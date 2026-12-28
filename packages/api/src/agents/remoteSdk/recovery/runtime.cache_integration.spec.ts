@@ -10,6 +10,11 @@ import { ensureHandler } from '@langchain/core/callbacks/manager';
 import { FakeChatModel as TestModel } from '@langchain/core/utils/testing';
 import { HumanMessage, AIMessageChunk } from '@librechat/agents/langchain/messages';
 import {
+  createRemoteSdkRun,
+  createRemoteSdkServer,
+  createRedisRuntimeJournal,
+} from '@librechat/agents/runtime';
+import {
   createHostFileService,
   HostFileAdmission,
   createHostProviderTextService,
@@ -30,19 +35,15 @@ import type {
   HostFileStageRequest,
   HostFilePublishRequest,
 } from '@librechat/agents';
+import type { RemoteSdkFactoryInput } from '@librechat/agents/runtime';
 import type { AddressInfo, Socket } from 'node:net';
 import type { RedisTestClient } from '../../../stream/__tests__/helpers/redis';
-import type { RemoteSdkFactoryInput } from '../types';
 import {
   createRedisTestClient,
   clearRedisTestPrefix,
 } from '../../../stream/__tests__/helpers/redis';
 import { createInitialModelBoundAdmissionCallback } from '../../../middleware/modelBoundContent';
-import { createHostModelLifecycle, supportsModelInvocationContext } from '../admission';
-import { createRedisRuntimeJournal } from './redis';
-import { createRemoteSdkServer } from '../server';
-import { createRuntimeRecovery } from './server';
-import { createRemoteSdkRun } from '../client';
+import { createHostModelLifecycle } from '../admission';
 
 const secret = 'runtime-recovery-test-credential-not-a-production-key';
 const identity = {
@@ -532,72 +533,6 @@ describe('live SDK recovery', () => {
       await runtime.close();
     }
   });
-  it('binds reattachment to caller, agent, thread and generation and never recreates an expired session', async () => {
-    const journal = createRedisRuntimeJournal(redis, {
-      prefix: `${prefix}:scope`,
-      retentionMs: 300,
-      leaseMs: 100,
-      maxFrames: 100,
-      maxBytes: 10000,
-      maxBatchFrames: 10,
-      maxBatchBytes: 1000,
-    });
-    const recovery = createRuntimeRecovery({
-      journal,
-      maxDisconnectMs: 1000,
-      maxFrameBytes: 1000,
-      maxBufferedBytes: 10000,
-    });
-    const claim = { sessionId: randomUUID(), after: 0, resume: false, generation: 'generation' };
-    try {
-      const session = await recovery.prepare(identity, 'thread', claim);
-      for (const other of [
-        { ...identity, userId: 'other' },
-        { ...identity, agentId: 'other' },
-        { ...identity, tenantId: 'other' },
-      ])
-        await expect(recovery.prepare(other, 'thread', { ...claim, resume: true })).rejects.toThrow(
-          'identity mismatch',
-        );
-      await expect(recovery.prepare(identity, 'other', claim)).rejects.toThrow('identity mismatch');
-      await expect(
-        recovery.prepare(identity, 'thread', { ...claim, generation: 'other' }),
-      ).rejects.toThrow('identity mismatch');
-      session.dispose();
-      await delay(350);
-      await expect(
-        recovery.prepare(identity, 'thread', { ...claim, resume: true }),
-      ).rejects.toThrow('unavailable');
-    } finally {
-      recovery.close();
-    }
-  });
-  it('fails a started execution after owner loss instead of invoking its factory again', async () => {
-    const journal = createRedisRuntimeJournal(redis, {
-      prefix: `${prefix}:restart`,
-      retentionMs: 10000,
-      leaseMs: 100,
-      maxFrames: 100,
-      maxBytes: 10000,
-      maxBatchFrames: 10,
-      maxBatchBytes: 1000,
-    });
-    const opts = { journal, maxDisconnectMs: 1000, maxFrameBytes: 1000, maxBufferedBytes: 10000 };
-    const claim = { sessionId: randomUUID(), after: 0, resume: false };
-    const previous = createRuntimeRecovery(opts);
-    const session = await previous.prepare(identity, 'thread', claim);
-    await session.begin();
-    previous.close();
-    await delay(150);
-    const next = createRuntimeRecovery(opts);
-    try {
-      const restored = await next.prepare(identity, 'thread', { ...claim, resume: true });
-      expect(restored.needsEngine).toBe(false);
-      await expect(restored.begin()).rejects.toThrow('already started');
-    } finally {
-      next.close();
-    }
-  });
   it.each(['approve', 'edit', 'reject'] as const)(
     'resumes native host-tool %s and recovers without repeating the effect',
     async (decision) => {
@@ -726,51 +661,6 @@ it('reconnects directly to the allowlisted owner when the front door is unavaila
   }
 });
 
-it('serializes terminal replay admission and cannot evict a replacement session', async () => {
-  const journal = createRedisRuntimeJournal(redis, {
-    prefix,
-    retentionMs: 60000,
-    leaseMs: 3000,
-    maxFrames: 100,
-    maxBytes: 100000,
-    maxBatchFrames: 10,
-    maxBatchBytes: 10000,
-  });
-  const recovery = createRuntimeRecovery({
-    journal,
-    maxDisconnectMs: 5000,
-    maxFrameBytes: 10000,
-    maxBufferedBytes: 20000,
-    ownerId: 'worker-a',
-  });
-  const claim = { sessionId: randomUUID(), after: 0, resume: false };
-  try {
-    const first = await recovery.prepare(identity, 'thread', claim);
-    await first.begin();
-    await first.complete('completed');
-    first.dispose();
-    const [a, b] = await Promise.all([
-      recovery.prepare(identity, 'thread', { ...claim, resume: true }),
-      recovery.prepare(identity, 'thread', { ...claim, resume: true }),
-    ]);
-    expect(a).toBe(b);
-    await expect(
-      recovery.prepare({ ...identity, userId: 'foreign' }, 'thread', claim),
-    ).rejects.toThrow('identity');
-    await expect(
-      recovery.prepare(identity, 'thread', { ...claim, ownerId: 'worker-b' }),
-    ).rejects.toThrow('owner');
-    a.dispose();
-    const replacement = await recovery.prepare(identity, 'thread', { ...claim, resume: true });
-    a.dispose();
-    expect(await recovery.prepare(identity, 'thread', claim)).toBe(replacement);
-    recovery.close();
-    await expect(recovery.prepare(identity, 'thread', claim)).rejects.toThrow('closed');
-  } finally {
-    recovery.close();
-  }
-});
-
 it('rejects unallowlisted owner identities before invoking a graph', async () => {
   const runtime = await fixture(factory, 'worker-a');
   try {
@@ -789,41 +679,6 @@ it('rejects unallowlisted owner identities before invoking a graph', async () =>
   } finally {
     await runtime.close();
   }
-});
-
-it('does not publish a session admitted concurrently with shutdown', async () => {
-  const journal = createRedisRuntimeJournal(redis, {
-    prefix,
-    retentionMs: 60000,
-    leaseMs: 3000,
-    maxFrames: 100,
-    maxBytes: 100000,
-    maxBatchFrames: 10,
-    maxBatchBytes: 10000,
-  });
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const read = journal.read.bind(journal);
-  journal.read = async (...args) => {
-    await held;
-    return read(...args);
-  };
-  const recovery = createRuntimeRecovery({
-    journal,
-    maxDisconnectMs: 5000,
-    maxFrameBytes: 10000,
-    maxBufferedBytes: 20000,
-  });
-  const admission = recovery.prepare(identity, 'thread', {
-    sessionId: randomUUID(),
-    after: 0,
-    resume: false,
-  });
-  recovery.close();
-  release();
-  await expect(admission).rejects.toThrow('closed');
 });
 
 it.each(['invalid', 'half-closed'])(
@@ -1133,13 +988,6 @@ it.each(['input', 'output', 'combined'] as const)(
             : undefined,
         },
       );
-      if (mode === 'combined' && !supportsModelInvocationContext) {
-        await expect(result).rejects.toThrow();
-        expect(invocations).toBe(0);
-        expect(persisted).not.toHaveBeenCalled();
-        expect(runtime.createRun).not.toHaveBeenCalled();
-        return;
-      }
       const content = await result;
       expect(JSON.stringify(content)).toContain('first approved third');
       expect(runtime.journalEntries.join('')).not.toContain('PRIVATE-CANDIDATE');

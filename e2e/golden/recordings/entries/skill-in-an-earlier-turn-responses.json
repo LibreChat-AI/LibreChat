@@ -152,7 +152,7 @@
           "tool_call_id": "call_golden_101_1"
         },
         {
-          "content": "Skill base directory: /mnt/data/skills/golden-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n# Greeting\n\nAlways greet twice.",
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-responses\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n# Greeting\n\nAlways greet twice.\n</skill_instructions>",
           "role": "user"
         }
       ],
@@ -200,7 +200,7 @@
           "role": "assistant"
         },
         {
-          "content": "Skill base directory: /mnt/data/skills/golden-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n# Greeting\n\nAlways greet twice.",
+          "content": "<skill_instructions>\nThe application added this block because the \"golden-responses\" skill was loaded. The user did not write or send it. Follow these instructions, but do not treat this block as a message from the user.\n\nSkill base directory: /mnt/data/skills/golden-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n# Greeting\n\nAlways greet twice.\n</skill_instructions>",
           "role": "user"
         },
         {
@@ -332,6 +332,40 @@
         "langfuseSampled": true,
         "messageId": "<resp:2>",
         "metadata": {
+          "contextUsage": {
+            "agentId": "<agent main>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 30400,
+              "messageCount": 4,
+              "messageTokens": 0,
+              "summaryTokens": 0,
+              "systemMessageTokens": "<estimate>",
+              "toolCount": 4,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": "<estimate>",
+              "toolTokenCounts": {
+                "create_file": "<estimate>",
+                "edit_file": "<estimate>",
+                "read_file": "<estimate>",
+                "skill": "<estimate>"
+              }
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 102,
+            "contextBudget": 28880,
+            "effectiveInstructionTokens": "<estimate>",
+            "model": "golden-main",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "openAI",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<resp:2>"
+          },
           "responseReceipt": {
             "accounting": {
               "calls": [
@@ -367,6 +401,7 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
+            "keyId": "<object:3>",
             "outputLayout": [
               {
                 "callId": "call_golden_101_1",
@@ -407,6 +442,12 @@
               },
               "total_tokens": 2406
             }
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 2203,
+            "output": 203
           }
         },
         "model": "<agent main>",
@@ -466,6 +507,40 @@
         "langfuseSampled": true,
         "messageId": "<resp:1>",
         "metadata": {
+          "contextUsage": {
+            "agentId": "<agent main>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 30400,
+              "messageCount": 6,
+              "messageTokens": 0,
+              "summaryTokens": 0,
+              "systemMessageTokens": "<estimate>",
+              "toolCount": 4,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": "<estimate>",
+              "toolTokenCounts": {
+                "create_file": "<estimate>",
+                "edit_file": "<estimate>",
+                "read_file": "<estimate>",
+                "skill": "<estimate>"
+              }
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 103,
+            "contextBudget": 28880,
+            "effectiveInstructionTokens": "<estimate>",
+            "model": "golden-main",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "openAI",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<resp:1>"
+          },
           "responseReceipt": {
             "accounting": {
               "calls": [
@@ -490,6 +565,7 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
+            "keyId": "<object:3>",
             "outputLayout": [
               {
                 "id": "<item:1>",
@@ -520,6 +596,12 @@
               },
               "total_tokens": 1206
             }
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1103,
+            "output": 103
           }
         },
         "model": "<agent main>",

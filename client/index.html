@@ -500,9 +500,10 @@
                 assetUrl: el.src || el.href,
                 optional: isRumBootstrap,
               });
-              /* Caught optional imports must not reload the app. Required lazy imports
-               * recover at their own boundary; preload links only report diagnostics. */
-              if (isRumBootstrap || failedPreload) {
+              /* Caught optional imports and non-app scripts (extensions, third-party tags)
+               * must not reload the app. Required lazy imports recover at their own
+               * boundary; preload links and non-app scripts only report diagnostics. */
+              if (isRumBootstrap || failedPreload || !isAppChunkUrl(el.src)) {
                 return;
               }
               window.__lcRecoverStaleAssets();

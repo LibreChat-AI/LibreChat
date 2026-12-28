@@ -8,13 +8,11 @@ const mockSendOpenIDAuthResponse = jest.fn();
 const mockGetLogStores = jest.fn();
 const mockCheckBan = jest.fn();
 const mockGenerateToken = jest.fn();
+const mockOnSignIn = jest.fn();
 const mockLogger = { info: jest.fn(), error: jest.fn() };
 
-jest.mock('librechat-data-provider', () => ({
-  CacheKeys: { ADMIN_OAUTH_EXCHANGE: 'admin-oauth-exchange' },
-}));
-
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: mockLogger,
   DEFAULT_SESSION_EXPIRY: 60000,
 }));
@@ -24,10 +22,17 @@ jest.mock('@librechat/api', () => ({
   getAdminPanelUrl: (...args) => mockGetAdminPanelUrl(...args),
   isAdminPanelRedirect: (...args) => mockIsAdminPanelRedirect(...args),
   generateAdminExchangeCode: (...args) => mockGenerateAdminExchangeCode(...args),
+  getSessionExpiry: (...args) => jest.requireActual('@librechat/api').getSessionExpiry(...args),
+  resolveAuthMethod: (...args) => jest.requireActual('@librechat/api').resolveAuthMethod(...args),
+  passSignInBanCheck: (...args) => jest.requireActual('@librechat/api').passSignInBanCheck(...args),
 }));
 
 jest.mock('~/server/services/PermissionService', () => ({
   syncUserEntraGroupMemberships: (...args) => mockSyncUserEntraGroupMemberships(...args),
+}));
+
+jest.mock('~/server/services/SignIn', () => ({
+  onSignIn: (...args) => mockOnSignIn(...args),
 }));
 
 jest.mock('~/server/services/AuthService', () => ({
@@ -124,7 +129,57 @@ describe('createOAuthHandler', () => {
     );
     expect(mockSendOpenIDAuthResponse).not.toHaveBeenCalled();
     expect(mockSetAuthTokens).not.toHaveBeenCalled();
+    expect(mockOnSignIn).not.toHaveBeenCalled();
     expect(next).not.toHaveBeenCalled();
+  });
+
+  it.each(['true', 'false'])(
+    'tells of a sign-in once it is answered, with OPENID_REUSE_TOKENS %s',
+    async (reuse) => {
+      process.env.OPENID_REUSE_TOKENS = reuse;
+      mockIsAdminPanelRedirect.mockReturnValue(false);
+      const req = buildReq();
+      const res = buildRes();
+      await createOAuthHandler()(req, res, jest.fn());
+      expect(mockOnSignIn).toHaveBeenCalledTimes(1);
+      expect(mockOnSignIn).toHaveBeenCalledWith(req.user);
+      expect(res.redirect.mock.invocationCallOrder[0]).toBeLessThan(
+        mockOnSignIn.mock.invocationCallOrder[0],
+      );
+    },
+  );
+
+  it('tells of no sign-in when no session could be made', async () => {
+    mockIsAdminPanelRedirect.mockReturnValue(false);
+    mockSetAuthTokens.mockRejectedValueOnce(new Error('store unavailable'));
+    const next = jest.fn();
+    await createOAuthHandler()(buildReq(), buildRes(), next);
+    expect(next).toHaveBeenCalled();
+    expect(mockOnSignIn).not.toHaveBeenCalled();
+  });
+
+  it('redirects to the login error page when the ban check cannot complete', async () => {
+    mockCheckBan.mockImplementation((req, res, next) => next(new Error('store unavailable')));
+    const handler = createOAuthHandler('http://admin.example.com/auth/openid/callback');
+    const res = buildRes();
+    const next = jest.fn();
+
+    await handler(buildReq(), res, next);
+
+    expect(res.redirect).toHaveBeenCalledWith(
+      'http://localhost:3080/login?redirect=false&error=auth_failed',
+    );
+    expect(mockGenerateToken).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('reads a SESSION_EXPIRY expression for the admin token', async () => {
+    process.env.SESSION_EXPIRY = '1000 * 60 * 5';
+    const handler = createOAuthHandler('http://admin.example.com/auth/openid/callback');
+
+    await handler(buildReq(), buildRes(), jest.fn());
+
+    expect(mockGenerateToken).toHaveBeenCalledWith(expect.any(Object), 300000);
   });
 
   it('includes refresh token in admin exchange when OPENID_REUSE_TOKENS is enabled', async () => {

@@ -146,13 +146,17 @@ export function createIntegrationService({
   accounts: IntegrationAccounts;
   store: LegacyStore;
   fetchFn: PullRequestFetch;
-  /** Signs the state and derives the PKCE verifier. */
-  secret: string;
+  /** Signs the state and derives the PKCE verifier. Without it nobody can connect an account. */
+  secret?: string;
   redirectUri: string;
   now?: () => number;
 }) {
+  const requireSecret = (): string => {
+    if (!secret) throw new Error('Connecting an integration account needs a signing secret');
+    return secret;
+  };
   const verifierOf = (nonce: string) =>
-    createHmac('sha256', secret).update(`integration-oauth:${nonce}`).digest('base64url');
+    createHmac('sha256', requireSecret()).update(`integration-oauth:${nonce}`).digest('base64url');
   const reading = new Map<string, Promise<IntegrationTokenResult>>();
   /** Pull request grants this process found it should not link, so GitHub is not asked again. */
   const unlinked = new Set<string>();
@@ -272,15 +276,7 @@ export function createIntegrationService({
       );
     } catch (error) {
       if (error instanceof GrantRejectedError) {
-        const { clientId, lineage, generation } = grant;
-        const refused = { refused: true as const, clientId, lineage };
-        const ended = await write(
-          userId,
-          id,
-          generation != null ? { ...refused, generation } : refused,
-          gh,
-          claimed,
-        );
+        const ended = await write(userId, id, pullRequestGrants.refusalOf(grant), gh, claimed);
         /** A sign-in that replaced the claimed grant meanwhile stands: answer from it instead. */
         if (ended == null)
           return attempt < 2 ? resolve(userId, id, gh, attempt + 1) : fail('pending');
@@ -459,7 +455,7 @@ export function createIntegrationService({
           ...(target != null ? { a: target.id } : {}),
           ...(user.tenantId ? { t: user.tenantId } : {}),
         },
-        secret,
+        requireSecret(),
         { audience: STATE_AUDIENCE, expiresIn: gh.flowMinutes * 60 },
       );
       const scopes = authorizationScopes(
@@ -490,7 +486,7 @@ export function createIntegrationService({
     verifyState(state: string): IntegrationState | null {
       let claims: unknown;
       try {
-        claims = jwt.verify(state, secret, { audience: STATE_AUDIENCE });
+        claims = jwt.verify(state, requireSecret(), { audience: STATE_AUDIENCE });
       } catch {
         return null;
       }
@@ -656,15 +652,7 @@ export function createIntegrationService({
             return;
           continue;
         }
-        const { clientId, lineage, generation } = record;
-        const refused = { refused: true as const, clientId, lineage };
-        const ended = await write(
-          userId,
-          id,
-          generation != null ? { ...refused, generation } : refused,
-          gh,
-          row.raw,
-        );
+        const ended = await write(userId, id, pullRequestGrants.refusalOf(record), gh, row.raw);
         if (ended == null) continue;
         await mark(userId, held, 'expired', 'unauthorized');
         return;

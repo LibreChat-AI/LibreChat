@@ -7,6 +7,6 @@ const skipGzipScan = !isEnabled(process.env.ENABLE_IMAGE_OUTPUT_GZIP_SCAN);
 
 const router = express.Router();
 router.use(staticCache(paths.imageOutput, { skipGzipScan }));
-router.use(createAzureImageHandler({ env: process.env, getContainer: getAzureContainerClient }));
+router.use(createAzureImageHandler({ getContainer: getAzureContainerClient }));
 
 module.exports = router;

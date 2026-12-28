@@ -40,6 +40,14 @@ jest.mock('@monaco-editor/react', () => ({
   },
 }));
 
+const mockShowToast = jest.fn();
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: mockShowToast }),
+}));
+
+jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
+
 jest.mock('~/Providers', () => ({
   useArtifactsContext: () => ({ isSubmitting: false }),
 }));
@@ -87,6 +95,8 @@ const createModel = (initial: string) => {
   const ed = {
     getModel: () => model,
     revealLine: jest.fn(),
+    saveViewState: () => null,
+    restoreViewState: jest.fn(),
   } as unknown as editor.IStandaloneCodeEditor;
   return { ed, read: () => value };
 };
@@ -187,6 +197,7 @@ describe('ArtifactCodeEditor unsaved text across a selection change', () => {
   beforeEach(() => {
     jest.useFakeTimers();
     mockEditArtifact.mockClear();
+    mockShowToast.mockClear();
     inFlight = null;
     editorProps.onChange = undefined;
   });
@@ -531,6 +542,165 @@ describe('ArtifactCodeEditor unsaved text across a selection change', () => {
     expect(mockEditArtifact).not.toHaveBeenCalled();
   });
 
+  /* Clearing supersedes the text still waiting to be sent, whether it waits on
+   * its debounce, behind a running save, or as the buffer a remount inherited. */
+  it('drops the text still waiting to be sent when the editor is cleared', async () => {
+    const monacoRef = { current: createModel('CONTENT-A').ed } as React.MutableRefObject<any>;
+    renderEditor(artifactA, monacoRef);
+
+    type('DEBOUNCING');
+    type('');
+    settleDebounce();
+    await flush();
+    expect(mockEditArtifact).not.toHaveBeenCalled();
+    expect(session.buffer.code).toBe('');
+
+    type('SENT');
+    settleDebounce();
+    await flush();
+    type('QUEUED');
+    settleDebounce();
+    type('');
+    await act(async () => {
+      inFlight?.resolve(undefined);
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(mockEditArtifact).toHaveBeenCalledTimes(1);
+    expect(session.buffer.code).toBe('');
+  });
+
+  it('does not put back the inherited buffer over an editor cleared during a save', async () => {
+    const model = createModel('CONTENT-A');
+    const monacoRef = { current: model.ed } as React.MutableRefObject<any>;
+    const view = renderEditor(artifactA, monacoRef);
+
+    type('SENT');
+    settleDebounce();
+    await flush();
+    type('UNSENT');
+    view.closePane();
+    view.reopenPane();
+    await flush();
+    type('');
+    await act(async () => {
+      inFlight?.resolve(undefined);
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(mockEditArtifact).toHaveBeenCalledTimes(1);
+    expect(session.buffer.code).toBe('');
+  });
+
+  /* The editor that queued an edit keeps its save callbacks after a remount. */
+  it.each(['', 'NEWER'])(
+    'does not let an unmounted editor overwrite %j typed after it',
+    async (typed) => {
+      const monacoRef = { current: createModel('CONTENT-A').ed } as React.MutableRefObject<any>;
+      const view = renderEditor(artifactA, monacoRef);
+
+      type('SENT');
+      settleDebounce();
+      await flush();
+      type('QUEUED');
+      settleDebounce();
+      view.closePane();
+      view.reopenPane();
+      type(typed);
+      await act(async () => {
+        inFlight?.resolve(undefined);
+        await Promise.resolve();
+      });
+      await flush();
+
+      expect(session.buffer.code).toBe(typed);
+      settleDebounce();
+      await flush();
+      expect(mockEditArtifact).not.toHaveBeenCalledWith(
+        expect.objectContaining({ updated: 'QUEUED' }),
+      );
+    },
+  );
+
+  it('saves the newest text, not the queued one, when the pane closes before its debounce', async () => {
+    const monacoRef = { current: createModel('CONTENT-A').ed } as React.MutableRefObject<any>;
+    const view = renderEditor(artifactA, monacoRef);
+
+    type('SENT');
+    settleDebounce();
+    await flush();
+    type('QUEUED');
+    settleDebounce();
+    type('LATEST');
+    view.closePane();
+    await act(async () => {
+      inFlight?.resolve(undefined);
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(session.buffer.code).toBe('LATEST');
+    view.reopenPane();
+    await flush();
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({ original: 'SENT', updated: 'LATEST' }),
+    );
+  });
+
+  it('sends the newest text when a save from an earlier editor lands before its debounce', async () => {
+    const monacoRef = { current: createModel('CONTENT-A').ed } as React.MutableRefObject<any>;
+    const view = renderEditor(artifactA, monacoRef);
+
+    type('SENT');
+    settleDebounce();
+    await flush();
+    view.closePane();
+    view.reopenPane();
+    type('QUEUED');
+    settleDebounce();
+    type('LATEST');
+    await act(async () => {
+      inFlight?.resolve(undefined);
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(session.buffer.code).toBe('LATEST');
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({ original: 'SENT', updated: 'LATEST' }),
+    );
+  });
+
+  it('keeps text typed after a remount when the save lands before its debounce', async () => {
+    const model = createModel('CONTENT-A');
+    const monacoRef = { current: model.ed } as React.MutableRefObject<any>;
+    const view = renderEditor(artifactA, monacoRef);
+
+    type('SENT');
+    settleDebounce();
+    await flush();
+    type('UNSENT');
+    view.closePane();
+    view.reopenPane();
+    await flush();
+    type('NEW');
+    await act(async () => {
+      inFlight?.resolve(undefined);
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(session.buffer.code).toBe('NEW');
+    settleDebounce();
+    await flush();
+    expect(mockEditArtifact).toHaveBeenCalledTimes(2);
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({ original: 'SENT', updated: 'NEW' }),
+    );
+  });
+
   /* The pane changes hosts while a save is running and the user keeps typing:
    * the text they typed in the new instance is the newest thing in play, so
    * the buffer it inherited at mount must not be sent after it and put the
@@ -818,5 +988,84 @@ describe('ArtifactCodeEditor unsaved text across a selection change', () => {
     expect(mockEditArtifact).toHaveBeenLastCalledWith(
       expect.objectContaining({ original: 'CHANGED-ELSEWHERE', updated: 'SAVED' }),
     );
+  });
+
+  it('shows a change made elsewhere and builds the next edit on it @scenario:follow', async () => {
+    const model = createModel('CONTENT-A');
+    const view = renderEditor({ ...artifactA, revision: 0 }, { current: model.ed });
+
+    view.select({ ...artifactA, revision: 1, content: 'REMOTE' });
+    expect(model.read()).toBe('REMOTE');
+
+    act(() => model.ed.getModel()?.setValue('REMOTE and mine'));
+    settleDebounce();
+    await flush();
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({ revision: 1, original: 'REMOTE', updated: 'REMOTE and mine' }),
+    );
+    await act(async () => inFlight?.resolve({ artifactRevisions: { 0: 2 } }));
+    await flush();
+
+    /* This tab's own save comes back normalized: nothing changed elsewhere, so
+     * the text under the cursor stays. */
+    view.select({ ...artifactA, revision: 2, content: 'REMOTE and' });
+    expect(model.read()).toBe('REMOTE and mine');
+
+    view.select({ ...artifactA, revision: 3, content: 'REMOTE AGAIN' });
+    expect(model.read()).toBe('REMOTE AGAIN');
+    expect(session.buffer.code).toBeUndefined();
+    settleDebounce();
+    await flush();
+    expect(mockEditArtifact).toHaveBeenCalledTimes(1);
+  });
+
+  it('brings a draft back after a reply changed the artifact and reports the conflict @scenario:stream', async () => {
+    const model = createModel('CONTENT-A');
+    const view = renderEditor({ ...artifactA, revision: 0 }, { current: model.ed });
+
+    type('MY DRAFT');
+    view.setReadOnly(true);
+    settleDebounce();
+    view.select({ ...artifactA, revision: 0, content: 'STREAMED' });
+    expect(model.read()).toBe('STREAMED');
+
+    view.setReadOnly(false);
+    await flush();
+    expect(model.read()).toBe('MY DRAFT');
+    expect(mockEditArtifact).toHaveBeenCalledTimes(1);
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({ original: 'CONTENT-A', updated: 'MY DRAFT' }),
+    );
+
+    /* The reply does not move the revision, so the server refuses the text it
+     * replaces instead of the revision. It is the same conflict. */
+    await act(async () => inFlight?.reject({ status: 400 }));
+    await flush();
+    expect(mockShowToast).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'com_ui_artifact_save_conflict' }),
+    );
+    type('MY DRAFT AGAIN');
+    settleDebounce();
+    await flush();
+    expect(mockEditArtifact).toHaveBeenLastCalledWith(
+      expect.objectContaining({ original: 'STREAMED', updated: 'MY DRAFT AGAIN' }),
+    );
+  });
+
+  it('never saves the text of one artifact into the next one selected @scenario:switch', async () => {
+    const model = createModel('CONTENT-A');
+    const view = renderEditor(artifactA, { current: model.ed });
+
+    type('EDIT-A');
+    settleDebounce();
+    await flush();
+    view.closePane();
+    view.reopenPane();
+    view.select(artifactB);
+    await act(async () => inFlight?.resolve(undefined));
+    await flush();
+
+    expect(model.read()).toBe('CONTENT-B');
+    expect(mockEditArtifact).toHaveBeenCalledTimes(1);
   });
 });

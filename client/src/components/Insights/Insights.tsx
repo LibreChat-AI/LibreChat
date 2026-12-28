@@ -3,31 +3,27 @@ import { useSetAtom } from 'jotai';
 import { LockKeyhole } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
-import {
-  Alert,
-  Button,
-  Skeleton,
-  EmptyState,
-  SectionIcons,
-  RetryableError,
-} from '@librechat/client';
+import { Alert, Button, Skeleton, EmptyState, SectionIcons } from '@librechat/client';
 import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { useInsightsAccessQuery, useInsightsQuery, useGetStartupConfig } from '~/data-provider';
 import { insightsFiltersAtom, useApplyInsightsLink, useInsightsParams } from './state';
+import { useAuthContext, useLocalize, usePageTitle } from '~/hooks';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { PanelContent, PanelHeader } from '~/components/ui';
-import { useAuthContext, useLocalize } from '~/hooks';
 import { Agents, Endpoints, Models } from './Usage';
+import useLoadFailure from '~/hooks/useLoadFailure';
+import LoadError from '~/components/ui/LoadError';
 import { Period, ScopePicker } from './Filters';
-import { cn, setDocumentTitle } from '~/utils';
 import Conversations from './Conversations';
 import Sections from './Items/Sections';
+import Fixes from './Items/Fixes';
 import Activity from './Activity';
 import Quality from './Quality';
 import People from './People';
 import Rhythm from './Rhythm';
+import { cn } from '~/utils';
 import Tiles from './Tiles';
 
 const responseStatus = (error: unknown) =>
@@ -38,10 +34,10 @@ function Loading({ panel }: { panel: boolean }) {
     <div className={cn('flex flex-col gap-3', panel && 'px-3')} aria-hidden="true">
       <div className="grid grid-cols-2 gap-3 @5xl/insights:grid-cols-4">
         {Array.from({ length: 4 }, (_, index) => (
-          <Skeleton key={index} className="h-28 rounded-xl @xl/insights:h-40" />
+          <Skeleton key={index} className="h-25.5 rounded-xl @xl/insights:h-41" />
         ))}
       </div>
-      <Skeleton className="h-72 rounded-xl @xl/insights:h-96" />
+      <Skeleton className="h-69.5 rounded-xl @xl/insights:h-84.5" />
       <div className="grid gap-3 @4xl/insights:grid-cols-3">
         {Array.from({ length: 3 }, (_, index) => (
           <Skeleton key={index} className="h-80 rounded-xl" />
@@ -78,8 +74,10 @@ function Dashboard({
   narrow,
   panel,
   usage,
+  fixes,
 }: {
   usage: ReactNode;
+  fixes: ReactNode;
   data: TInsightsResponse;
   params: TInsightsParams;
   locale: string;
@@ -93,6 +91,7 @@ function Dashboard({
   return (
     <div className={cn('flex flex-col gap-3', panel && 'px-3')}>
       <Tiles data={data} locale={locale} />
+      {fixes}
       <Activity data={data} locale={locale} />
       <div className={cn('grid gap-3', columns)}>
         {list.map((card) => (
@@ -157,12 +156,7 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
   }, [applyLink, search, setSearch, workspace]);
 
   /** The page names the tab; beside the chat, the conversation keeps its own title. */
-  const title = `${localize('com_insights_title')} | LibreChat`;
-  useEffect(() => {
-    if (workspace) {
-      setDocumentTitle(title, true);
-    }
-  }, [title, workspace]);
+  usePageTitle(workspace ? localize('com_insights_title') : null);
 
   /** An agent picked earlier and since deleted or taken away answers 403; the widest scope the
    *  viewer holds takes its place, rather than a refusal no control can leave. */
@@ -172,12 +166,26 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
     }
   }, [forbidden, pickedAgent, setFilters]);
 
+  const accessError = useLoadFailure(access);
+  const insightsError = useLoadFailure(insights);
+  const loading =
+    (access.isLoading && !accessError) ||
+    (scopes.length > 0 && insights.isLoading && !insightsError);
   const scope = data ? <ScopePicker scopes={scopes} agents={data.agents} dense={narrow} /> : null;
+  /** Its place in the bar is held while the names load; on a phone it has a row of its own. */
+  const scopeSlot =
+    scope ??
+    (loading ? (
+      <Skeleton
+        className={cn('rounded-lg', narrow ? 'h-11 w-full' : 'h-9 w-60')}
+        aria-hidden="true"
+      />
+    ) : null);
 
   /** A failed refresh keeps the last figures, and says so above whatever they show. */
   const refreshError =
     insights.isError && !insights.isFetching ? (
-      <Alert variant="error" className={cn('mb-3 items-center', panel && 'mx-3')}>
+      <Alert variant="error" className={cn('mb-3', panel && 'mx-3')}>
         <span className="flex flex-wrap items-center justify-between gap-2">
           {localize('com_insights_refresh_error')}
           <Button variant="outline" size="sm" onClick={() => void insights.refetch()}>
@@ -188,23 +196,14 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
     ) : null;
 
   const renderContent = () => {
-    const accessStatus = responseStatus(access.error);
+    const accessStatus = responseStatus(accessError?.error ?? access.error);
     /** A lookup that failed is not a refusal: it says so and can be retried. A 403 or 404 is. */
-    if (access.isError && accessStatus !== 403 && accessStatus !== 404) {
-      return (
-        <RetryableError
-          title={localize('com_insights_load_error')}
-          onRetry={() => void access.refetch()}
-          isRetrying={access.isFetching}
-          labels={{
-            retry: localize('com_agents_error_retry'),
-            retrying: localize('com_agents_error_retrying'),
-            countdown: (seconds) => localize('com_agents_error_retry_countdown', { seconds }),
-          }}
-        />
-      );
+    const barred = accessStatus === 403 || accessStatus === 404;
+    if (accessError && !barred) {
+      return <LoadError title={localize('com_insights_load_error')} failure={accessError} />;
     }
-    if (access.isError || (access.data && scopes.length === 0)) {
+    /* A refresh that failed for any other reason keeps what the last answer allowed. */
+    if ((access.isError && barred) || (access.data && scopes.length === 0)) {
       return (
         <EmptyState
           icon={LockKeyhole}
@@ -213,18 +212,12 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
         />
       );
     }
-    if (insights.isError && !data) {
+    if (insightsError && !data) {
+      const refused = responseStatus(insightsError.error) === 403;
       return (
-        <RetryableError
-          title={localize(forbidden ? 'com_insights_forbidden' : 'com_insights_load_error')}
-          onRetry={() => void insights.refetch()}
-          isRetrying={insights.isFetching}
-          autoRetry={!forbidden}
-          labels={{
-            retry: localize('com_agents_error_retry'),
-            retrying: localize('com_agents_error_retrying'),
-            countdown: (seconds) => localize('com_agents_error_retry_countdown', { seconds }),
-          }}
+        <LoadError
+          title={localize(refused ? 'com_insights_forbidden' : 'com_insights_load_error')}
+          failure={insightsError}
         />
       );
     }
@@ -243,15 +236,16 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
         description={localize('com_insights_empty_period_detail')}
       />
     ) : null;
-    const usage =
+    const counted =
       usageEnabled &&
       data.scope === 'all' &&
       params.scope === 'all' &&
       scopes.includes('all') &&
       !insights.isPreviousData &&
-      !insights.isError ? (
-        <Sections fallback={fallback} range={data.range} period={params.range} locale={locale} />
-      ) : null;
+      !insights.isError;
+    const usage = counted ? (
+      <Sections fallback={fallback} range={data.range} period={params.range} locale={locale} />
+    ) : null;
     if (empty) {
       return (
         <>
@@ -272,6 +266,7 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
         {refreshError}
         <Dashboard
           usage={usage}
+          fixes={counted && <Fixes range={data.range} period={params.range} locale={locale} />}
           data={data}
           params={params}
           locale={locale}
@@ -298,7 +293,7 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
         title={localize('com_insights_title')}
         titleId={headingId}
         action={workspace && !mobile ? <Period locale={locale} /> : undefined}
-        search={workspace ? scope : undefined}
+        search={workspace ? scopeSlot : undefined}
         className={workspace ? '-mb-4' : undefined}
       >
         {narrow && (
@@ -308,10 +303,7 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
           </div>
         )}
       </PanelHeader>
-      <PanelContent
-        isLoading={access.isLoading || (scopes.length > 0 && insights.isLoading)}
-        skeleton={<Loading panel={panel} />}
-      >
+      <PanelContent isLoading={loading} skeleton={<Loading panel={panel} />}>
         {renderContent()}
       </PanelContent>
     </div>

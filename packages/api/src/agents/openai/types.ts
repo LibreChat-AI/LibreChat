@@ -61,6 +61,9 @@ export interface ChatMessage {
   name?: string;
   tool_calls?: ToolCall[];
   tool_call_id?: string;
+  /** What the model thought before it called tools, sent back by the caller (`sentReasoning.ts`). */
+  reasoning_content?: string | null;
+  reasoning?: string | null;
 }
 
 export interface ConvertedChatMessage {
@@ -79,22 +82,30 @@ export interface ChatCompletionRequest {
   store?: boolean;
   /** LibreChat extension: observe completed server tools without requesting client execution. */
   include?: 'server_tool_results'[];
+  /** The person's IANA time zone, for the dates the agent is told (LibreChat extension). */
+  timezone?: string;
+  /** Keeps the person's memories out of this run, for reading and writing (LibreChat extension). */
+  memory?: 'none';
   /** Agent ID to invoke (maps to model in OpenAI spec) */
   model: string;
   /** Conversation messages */
   messages: ChatMessage[];
   /** Whether to stream the response */
   stream?: boolean;
-  /** Maximum tokens to generate */
-  max_tokens?: number;
+  /** The older name of `max_completion_tokens`; the lower one counts when both are sent. */
+  max_tokens?: number | null;
+  /** The most tokens the model may write in one call */
+  max_completion_tokens?: number | null;
+  /** How much the model reasons, in place of the agent's own level */
+  reasoning_effort?: string | null;
   /** Temperature for sampling */
-  temperature?: number;
+  temperature?: number | null;
   /** Top-p sampling */
-  top_p?: number;
+  top_p?: number | null;
   /** Frequency penalty */
-  frequency_penalty?: number;
+  frequency_penalty?: number | null;
   /** Presence penalty */
-  presence_penalty?: number;
+  presence_penalty?: number | null;
   /** Stop sequences */
   stop?: string | string[];
   /** User identifier */

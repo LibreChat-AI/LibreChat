@@ -3,14 +3,20 @@ import type {
   IArtifact,
   IArtifactBlob,
   IArtifactLink,
+  IArtifactMarkup,
+  IArtifactNote,
   IArtifactReport,
+  IArtifactConsent,
   IArtifactVersion,
 } from '~/types/exhibit';
 import {
   artifactSchema,
   artifactBlobSchema,
   artifactLinkSchema,
+  artifactMarkupSchema,
+  artifactNoteSchema,
   artifactReportSchema,
+  artifactConsentSchema,
   artifactVersionSchema,
 } from '~/schema/exhibit';
 import { applyTenantIsolation } from '~/models/plugins/tenantIsolation';
@@ -37,6 +43,34 @@ export function createArtifactReportModel(
   return (
     mongoose.models.ArtifactReport ||
     mongoose.model<IArtifactReport>('ArtifactReport', artifactReportSchema)
+  );
+}
+
+export function createArtifactConsentModel(
+  mongoose: typeof import('mongoose'),
+): Model<IArtifactConsent> {
+  applyTenantIsolation(artifactConsentSchema);
+  return (
+    mongoose.models.ArtifactConsent ||
+    mongoose.model<IArtifactConsent>('ArtifactConsent', artifactConsentSchema)
+  );
+}
+
+export function createArtifactMarkupModel(
+  mongoose: typeof import('mongoose'),
+): Model<IArtifactMarkup> {
+  applyTenantIsolation(artifactMarkupSchema);
+  return (
+    mongoose.models.ArtifactMarkup ||
+    mongoose.model<IArtifactMarkup>('ArtifactMarkup', artifactMarkupSchema)
+  );
+}
+
+export function createArtifactNoteModel(mongoose: typeof import('mongoose')): Model<IArtifactNote> {
+  applyTenantIsolation(artifactNoteSchema);
+  return (
+    mongoose.models.ArtifactNote ||
+    mongoose.model<IArtifactNote>('ArtifactNote', artifactNoteSchema)
   );
 }
 

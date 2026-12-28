@@ -2,7 +2,15 @@ import path from 'path';
 import crypto from 'node:crypto';
 import { createReadStream } from 'fs';
 import { readFile, stat } from 'fs/promises';
-import { UnsupportedProviderAudioError, UnsupportedTextEncodingError } from '~/files/upload/errors';
+import { redactKeys } from '@librechat/data-schemas';
+import type { Response } from 'express';
+import {
+  CodeUploadsNotConfiguredError,
+  UnsupportedProviderFileError,
+  UnsupportedProviderAudioError,
+  UnsupportedTextEncodingError,
+} from '~/files/upload/errors';
+import { OpenIDReauthRequiredError, sendOpenIDReauthResponse } from './oidc';
 
 const USER_FACING_UPLOAD_ERRORS = [
   ['Invalid file format', 'Invalid file format'],
@@ -109,15 +117,24 @@ export function appendLeafSuffix(leaf: string, suffix: string, maxBytes: number)
  * without exposing provider, filesystem, filename, or submitted-content details.
  */
 export function resolveUploadErrorMessage(
-  error: { message?: string } | null | undefined,
+  error: { message?: string; cause?: unknown } | null | undefined,
   defaultMessage = 'Error processing file',
   redactDetails = false,
 ): string {
   if (
+    error instanceof UnsupportedProviderFileError ||
     error instanceof UnsupportedProviderAudioError ||
-    error instanceof UnsupportedTextEncodingError
+    error instanceof UnsupportedTextEncodingError ||
+    error instanceof OpenIDReauthRequiredError
   ) {
     return error.message;
+  }
+  /* The Code API adapter wraps this one; its own message names server settings for the log. */
+  if (
+    error instanceof CodeUploadsNotConfiguredError ||
+    error?.cause instanceof CodeUploadsNotConfiguredError
+  ) {
+    return 'com_error_files_code_not_configured';
   }
   const errorMessage = error?.message;
   if (!errorMessage) {
@@ -127,24 +144,73 @@ export function resolveUploadErrorMessage(
   if (errorMessage.includes('file_ids')) {
     return redactDetails
       ? `${defaultMessage}: File limit reached`
-      : `${defaultMessage}: ${errorMessage}`;
+      : `${defaultMessage}: ${redactKeys(errorMessage)}`;
   }
 
   if (errorMessage.startsWith(DESTINATION_REJECTION_PREFIX)) {
     for (const [fragment, userMessage] of DESTINATION_REJECTIONS) {
       if (errorMessage.includes(fragment)) {
-        return redactDetails ? userMessage : errorMessage;
+        return redactDetails ? userMessage : redactKeys(errorMessage);
       }
     }
   }
 
   for (const [fragment, userMessage] of USER_FACING_UPLOAD_ERRORS) {
     if (errorMessage.includes(fragment)) {
-      return redactDetails ? userMessage : errorMessage;
+      /** An OCR or speech provider's explanation can carry one of these phrases. */
+      return redactDetails ? userMessage : redactKeys(errorMessage);
     }
   }
 
   return defaultMessage;
+}
+
+/** Resolves the HTTP status code for a file upload error. */
+export function resolveUploadErrorStatus(error: unknown): number {
+  if (error instanceof OpenIDReauthRequiredError) {
+    return 401;
+  }
+  const statusCode = (error as { userErrorStatusCode?: unknown } | null)?.userErrorStatusCode;
+  if (
+    typeof statusCode === 'number' &&
+    Number.isInteger(statusCode) &&
+    statusCode >= 400 &&
+    statusCode <= 599
+  ) {
+    return statusCode;
+  }
+  return 500;
+}
+
+/** Writes a file upload error over SSE or HTTP JSON, preserving 401 OpenID reauth responses. */
+export function sendUploadErrorResponse({
+  error,
+  res,
+  sseStream,
+  message,
+  metadata,
+}: {
+  error: unknown;
+  res: Response;
+  sseStream?: { sendError: (payload: Record<string, unknown>) => void } | null;
+  message: string;
+  metadata?: { temp_file_id?: string; tool_resource?: string };
+}): void {
+  const code = resolveUploadErrorStatus(error);
+  if (sseStream) {
+    sseStream.sendError({
+      message,
+      code,
+      temp_file_id: metadata?.temp_file_id,
+      tool_resource: metadata?.tool_resource,
+      display_to_user: true,
+    });
+    return;
+  }
+  if (sendOpenIDReauthResponse(error, res)) {
+    return;
+  }
+  res.status(code).json({ message });
 }
 
 /**

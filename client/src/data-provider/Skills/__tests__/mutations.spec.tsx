@@ -1,19 +1,21 @@
 import React from 'react';
 import { QueryKeys } from 'librechat-data-provider';
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryObserver, QueryClientProvider } from '@tanstack/react-query';
 import type { TSkill, TSkillListResponse } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import {
   useCreateSkillMutation,
   useDeleteSkillMutation,
   useImportSkillMutation,
+  useUpdateSkillMutation,
   useUploadSkillFileMutation,
 } from '../mutations';
 import { useSkillsInfiniteQuery, useListSkillFilesQuery } from '../queries';
 
 const mockCreateSkill = jest.fn();
 const mockDeleteSkill = jest.fn();
+const mockUpdateSkill = jest.fn();
 const mockImportSkill = jest.fn();
 const mockListSkills = jest.fn();
 const mockUploadSkillFile = jest.fn();
@@ -27,6 +29,7 @@ jest.mock('librechat-data-provider', () => {
       ...actual.dataService,
       createSkill: (...args: unknown[]) => mockCreateSkill(...args),
       deleteSkill: (...args: unknown[]) => mockDeleteSkill(...args),
+      updateSkill: (...args: unknown[]) => mockUpdateSkill(...args),
       importSkill: (...args: unknown[]) => mockImportSkill(...args),
       listSkills: (...args: unknown[]) => mockListSkills(...args),
       uploadSkillFile: (...args: unknown[]) => mockUploadSkillFile(...args),
@@ -227,6 +230,119 @@ describe('skill creation cache updates', () => {
         .getQueryData<{ pages: TSkillListResponse[] }>(queryKey)
         ?.pages.flatMap((page) => page.skills),
     ).toEqual([]);
+    queryClient.clear();
+  });
+});
+
+describe('failed skill update', () => {
+  it('rolls back only the edited skill, so a row deleted meanwhile stays deleted', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    const edited = makeSkill('edited-id', 'edited-skill');
+    const deleted = makeSkill('deleted-id', 'deleted-skill');
+    const shown = [QueryKeys.skills, 'infinite', '', '', 100];
+    const left = [QueryKeys.skills, 'flat'];
+    queryClient.setQueryData([QueryKeys.skill, edited._id], edited);
+    queryClient.setQueryData(shown, {
+      pages: [{ skills: [edited, deleted], has_more: false, after: null }],
+      pageParams: [undefined],
+    });
+    queryClient.setQueryData(left, { skills: [edited, deleted], has_more: false, after: null });
+    /* A list on screen; its reload is held so the rolled back rows can be read. */
+    const unsubscribe = new QueryObserver(queryClient, {
+      queryKey: shown,
+      queryFn: () => new Promise<never>(() => {}),
+      refetchOnMount: false,
+    }).subscribe(() => {});
+    let reject!: (error: Error) => void;
+    mockUpdateSkill.mockReturnValue(
+      new Promise((_resolve, rejectPromise) => {
+        reject = rejectPromise;
+      }),
+    );
+    mockDeleteSkill.mockResolvedValue({ id: deleted._id, deleted: true });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(
+      () => ({ update: useUpdateSkillMutation(), remove: useDeleteSkillMutation() }),
+      { wrapper },
+    );
+
+    act(() => {
+      result.current.update.mutate({
+        id: edited._id,
+        expectedVersion: 1,
+        payload: { name: 'renamed-skill' },
+      });
+    });
+    await waitFor(() => expect(mockUpdateSkill).toHaveBeenCalled());
+    await act(async () => {
+      await result.current.remove.mutateAsync({ id: deleted._id });
+    });
+    act(() => reject(new Error('rejected')));
+    await waitFor(() => expect(result.current.update.isError).toBe(true));
+
+    expect(
+      queryClient
+        .getQueryData<{ pages: TSkillListResponse[] }>(shown)
+        ?.pages.flatMap((page) => page.skills.map((skill) => skill.name)),
+    ).toEqual(['edited-skill']);
+    /* Nothing on screen reads these again on its own, so they are dropped. */
+    expect(queryClient.getQueryData(left)).toBeUndefined();
+    expect(queryClient.getQueryData([QueryKeys.skill, edited._id])).toBeUndefined();
+    unsubscribe();
+    queryClient.clear();
+  });
+
+  it('keeps a later save when the reload after a failed one answers afterwards', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    const skill = makeSkill('edited-id', 'edited-skill');
+    const saved = { ...skill, name: 'second-name', version: 2 };
+    const detail = [QueryKeys.skill, skill._id];
+    queryClient.setQueryData(detail, skill);
+    const reload = deferred<TSkill>();
+    const read = jest.fn().mockReturnValueOnce(reload.promise).mockResolvedValue(saved);
+    const unsubscribe = new QueryObserver(queryClient, {
+      queryKey: detail,
+      queryFn: read,
+      refetchOnMount: false,
+    }).subscribe(() => {});
+    let fail!: (error: Error) => void;
+    const save = deferred<TSkill>();
+    mockUpdateSkill
+      .mockReturnValueOnce(
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        }),
+      )
+      .mockReturnValueOnce(save.promise);
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(
+      () => ({ first: useUpdateSkillMutation(), second: useUpdateSkillMutation() }),
+      { wrapper },
+    );
+    const rename = (name: string) => ({ id: skill._id, expectedVersion: 1, payload: { name } });
+
+    act(() => result.current.first.mutate(rename('first-name')));
+    await waitFor(() => expect(mockUpdateSkill).toHaveBeenCalledTimes(1));
+    act(() => result.current.second.mutate(rename('second-name')));
+    await waitFor(() => expect(mockUpdateSkill).toHaveBeenCalledTimes(2));
+    act(() => fail(new Error('rejected')));
+    await waitFor(() => expect(result.current.first.isError).toBe(true));
+    await act(async () => save.resolve(saved));
+    await waitFor(() => expect(result.current.second.isSuccess).toBe(true));
+    await act(async () => reload.resolve(skill));
+
+    expect(queryClient.getQueryData<TSkill>(detail)?.name).toBe('second-name');
+    /* The reload that was cut off is run again rather than left unanswered. */
+    expect(read).toHaveBeenCalledTimes(2);
+    unsubscribe();
     queryClient.clear();
   });
 });

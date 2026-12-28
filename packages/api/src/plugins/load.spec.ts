@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { PluginHookCapabilities } from '~/agents/hooks';
-import { PLUGIN_MANIFEST_SCHEMA_ID, PLUGIN_MCP_SCHEMA_ID } from './constants';
+import { pluginSchemaId } from './constants';
 import { loadPlugin } from './load';
 
 const CAPABILITIES: PluginHookCapabilities = {
@@ -27,7 +27,7 @@ async function write(relativePath: string, contents: string): Promise<void> {
 async function writeManifest(overrides: Record<string, unknown> = {}): Promise<void> {
   await write(
     'plugin.json',
-    JSON.stringify({ $schema: PLUGIN_MANIFEST_SCHEMA_ID, name: 'demo', ...overrides }),
+    JSON.stringify({ $schema: pluginSchemaId('plugin', '1.0.0'), name: 'demo', ...overrides }),
   );
 }
 
@@ -69,8 +69,95 @@ describe('loadPlugin', () => {
     if (result.status !== 'loaded') {
       return;
     }
-    expect(result.plugin.dataDirectory).toBe(path.join(dataRoot, 'demo'));
-    expect((await fs.promises.stat(result.plugin.dataDirectory)).isDirectory()).toBe(true);
+    const dataDirectory = path.join(dataRoot, 'demo');
+    expect(result.plugin.dataDirectory).toBe(dataDirectory);
+    expect((await fs.promises.stat(dataDirectory)).isDirectory()).toBe(true);
+  });
+
+  it('loads a package written for 1.1.0', async () => {
+    await writeManifest({ $schema: pluginSchemaId('plugin', '1.1.0'), displayName: 'Demo' });
+    await write('skills/summarize/SKILL.md', skillDocument('summarize'));
+    await write(
+      'mcp.json',
+      JSON.stringify({
+        $schema: pluginSchemaId('mcp', '1.1.0'),
+        mcpServers: { local: { type: 'stdio', command: 'node' } },
+      }),
+    );
+    const result = await load();
+    expect(result).toMatchObject({
+      status: 'loaded',
+      plugin: {
+        manifest: { displayName: 'Demo' },
+        skills: [{ name: 'summarize' }],
+        mcpServers: [{ name: 'local' }],
+        diagnostics: [],
+      },
+    });
+  });
+
+  it('keeps what starts no program when the data directory cannot be created', async () => {
+    await fs.promises.writeFile(path.join(dataRoot, 'demo'), 'occupied by a file');
+    await writeManifest();
+    await write('skills/summarize/SKILL.md', skillDocument('summarize'));
+    await write(
+      'mcp.json',
+      JSON.stringify({
+        $schema: pluginSchemaId('mcp', '1.0.0'),
+        mcpServers: {
+          local: { type: 'stdio', command: 'node' },
+          remote: { type: 'streamable-http', url: 'https://deploy.example.com/mcp' },
+        },
+      }),
+    );
+    await write(
+      'ai.librechat/hooks/hooks.json',
+      JSON.stringify({
+        hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'true' }] }] },
+      }),
+    );
+    const result = await load();
+    if (result.status !== 'loaded') {
+      throw new Error('the plugin was rejected');
+    }
+    expect(result.plugin.skills.map((skill) => skill.name)).toEqual(['summarize']);
+    expect(result.plugin.mcpServers.map((server) => server.name)).toEqual(['remote']);
+    expect(result.plugin.hooks).toBeUndefined();
+    expect(result.plugin.dataDirectory).toBeUndefined();
+    expect(result.plugin.diagnostics.map((issue) => issue.code)).toEqual([
+      'data_directory_unavailable',
+      'mcp_server_invalid',
+    ]);
+  });
+
+  it('starts no program for a data directory that exists but is read-only', async () => {
+    const denied = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    const access = jest.spyOn(fs.promises, 'access').mockRejectedValueOnce(denied);
+    await writeManifest();
+    const result = await load();
+    access.mockRestore();
+    expect(result).toHaveProperty('plugin.diagnostics', [
+      expect.objectContaining({ code: 'data_directory_unavailable' }),
+    ]);
+    expect(result).not.toHaveProperty('plugin.dataDirectory');
+  });
+
+  describe('portable hooks', () => {
+    it('reports hooks.json of a 1.1.0 package as not run', async () => {
+      await writeManifest({ $schema: pluginSchemaId('plugin', '1.1.0') });
+      await write('hooks.json', '{}');
+      const result = await load();
+      expect(result.status).toBe('loaded');
+      expect(result).toHaveProperty('plugin.diagnostics', [
+        expect.objectContaining({ code: 'hooks_unsupported', location: 'hooks.json' }),
+      ]);
+    });
+
+    it('gives the file no meaning in a 1.0.0 package', async () => {
+      await writeManifest();
+      await write('hooks.json', '{}');
+      expect(await load()).toHaveProperty('plugin.diagnostics', []);
+    });
   });
 
   it('loads skills, MCP servers, and extension hooks together', async () => {
@@ -80,7 +167,7 @@ describe('loadPlugin', () => {
     await write(
       'mcp.json',
       JSON.stringify({
-        $schema: PLUGIN_MCP_SCHEMA_ID,
+        $schema: pluginSchemaId('mcp', '1.0.0'),
         mcpServers: { api: { type: 'streamable-http', url: 'https://example.com/mcp' } },
       }),
     );
@@ -241,10 +328,118 @@ describe('loadPlugin', () => {
     });
 
     it('does not load components when the manifest is rejected', async () => {
-      await write('plugin.json', JSON.stringify({ $schema: PLUGIN_MANIFEST_SCHEMA_ID }));
+      await write('plugin.json', JSON.stringify({ $schema: pluginSchemaId('plugin', '1.0.0') }));
       await write('skills/summarize/SKILL.md', skillDocument('summarize'));
       const result = await load();
       expect(result.status).toBe('rejected');
+    });
+  });
+
+  describe('supporting files of a skill', () => {
+    async function link(target: string, relativePath: string): Promise<void> {
+      const location = path.join(root, relativePath);
+      await fs.promises.mkdir(path.dirname(location), { recursive: true });
+      await fs.promises.symlink(target, location);
+    }
+
+    async function loadSkill() {
+      const result = await load();
+      if (result.status !== 'loaded' || result.plugin.skills.length !== 1) {
+        throw new Error('the skill was not loaded');
+      }
+      return { files: result.plugin.skills[0].files, diagnostics: result.plugin.diagnostics };
+    }
+
+    beforeEach(async () => {
+      await writeManifest();
+      await write('skills/summarize/SKILL.md', skillDocument('summarize'));
+      await write('skills/summarize/notes.md', 'notes');
+    });
+
+    it('follows links to files and directories inside the plugin', async () => {
+      await write('shared/style.md', 'style');
+      await write('shared/more/tone.md', 'tone');
+      await link(path.join(root, 'shared/style.md'), 'skills/summarize/style.md');
+      await link(path.join(root, 'shared/more'), 'skills/summarize/more');
+
+      const { files, diagnostics } = await loadSkill();
+      expect(files.map((file) => [file.relativePath, file.content])).toEqual([
+        ['more/tone.md', 'tone'],
+        ['notes.md', 'notes'],
+        ['style.md', 'style'],
+      ]);
+      expect(diagnostics).toEqual([]);
+    });
+
+    it('leaves out only the links it must not or cannot follow', async () => {
+      await fs.promises.writeFile(path.join(base, 'outside.md'), 'outside');
+      await link(path.join(base, 'outside.md'), 'skills/summarize/outside.md');
+      await link(path.join(root, 'absent.md'), 'skills/summarize/absent.md');
+      await link(path.join(root, 'skills/summarize'), 'skills/summarize/again');
+
+      const { files, diagnostics } = await loadSkill();
+      expect(files.map((file) => file.relativePath)).toEqual(['notes.md']);
+      expect(diagnostics.map((issue) => [issue.code, issue.location]).sort()).toEqual([
+        ['skill_file_skipped', 'skills/summarize/absent.md'],
+        ['skill_file_skipped', 'skills/summarize/again'],
+        ['skill_file_skipped', 'skills/summarize/outside.md'],
+      ]);
+    });
+
+    it('leaves out a link as a whole once the package links to too many files', async () => {
+      await write('shared/one.md', '1');
+      await write('shared/two.md', '2');
+      await link(path.join(root, 'shared'), 'skills/summarize/a');
+      await link(path.join(root, 'shared'), 'skills/summarize/b');
+
+      const result = await loadPlugin(root, { dataRoot, maxLinkedFiles: 5 });
+      if (result.status !== 'loaded') {
+        throw new Error('the plugin was rejected');
+      }
+      expect(result.plugin.skills[0].files.map((file) => file.relativePath)).toEqual([
+        'a/one.md',
+        'a/two.md',
+        'notes.md',
+      ]);
+      expect(result.plugin.diagnostics.map((issue) => [issue.code, issue.location])).toEqual([
+        ['skill_file_skipped', 'skills/summarize/b'],
+      ]);
+    });
+
+    it('stops at the limit for folders that link to each other', async () => {
+      for (let i = 0; i < 40; i++) {
+        await write(`chain/${i}/file.md`, 'x');
+        await link(path.join(root, `chain/${i + 1}`), `chain/${i}/left`);
+        await link(path.join(root, `chain/${i + 1}`), `chain/${i}/right`);
+      }
+      await link(path.join(root, 'chain/0'), 'skills/summarize/chain');
+
+      const { files, diagnostics } = await loadSkill();
+      expect(files.map((file) => file.relativePath)).toEqual(['notes.md']);
+      expect(diagnostics.map((issue) => issue.location)).toContain('skills/summarize/chain');
+    });
+
+    it('keeps files by the names they came with', async () => {
+      const names = ['100%.md', 'Prüfliste (2).md', 'style guide.md', '資料.md'];
+      for (const name of names) {
+        await write(`skills/summarize/${name}`, name);
+      }
+      const { files, diagnostics } = await loadSkill();
+      expect(files.map((file) => file.relativePath).sort()).toEqual([...names, 'notes.md'].sort());
+      expect(diagnostics).toEqual([]);
+    });
+
+    it('leaves out only the file whose name LibreChat cannot serve', async () => {
+      /** Windows itself refuses such names. */
+      if (process.platform === 'win32') {
+        return;
+      }
+      await write('skills/summarize/a "quoted" name.md', 'style');
+      const { files, diagnostics } = await loadSkill();
+      expect(files.map((file) => file.relativePath)).toEqual(['notes.md']);
+      expect(diagnostics.map((issue) => issue.location)).toEqual([
+        'skills/summarize/a "quoted" name.md',
+      ]);
     });
   });
 

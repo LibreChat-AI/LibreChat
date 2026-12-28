@@ -137,7 +137,7 @@ export async function createAndSelectApprovalAgent(page: Page): Promise<string> 
   await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
   await page.getByRole('option', { name: agent.name }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(agent.name);
-  await form.getByRole('button', { name: 'Select Agent' }).click();
+  await form.getByRole('button', { name: 'Select agent' }).click();
   return agent.id;
 }
 
@@ -221,4 +221,20 @@ export async function expectCompletedApprovalToolOutput(
     }
     await expect(toolOutput).toBeVisible({ timeout: 5000 });
   }).toPass({ timeout: 30000 });
+}
+
+/** Shortens the signed-in user's approval window, or restores it with `null`. */
+export async function overrideApprovalWindow(page: Page, seconds: number | null): Promise<void> {
+  const token = await getAccessToken(page);
+  const { id } = await requestJson<{ id: string }>(page, { path: '/api/user', token });
+  await requestJson(page, {
+    path: `/api/admin/config/user/${id}`,
+    token,
+    ...(seconds == null
+      ? { method: 'DELETE' }
+      : {
+          method: 'PUT',
+          body: { overrides: { endpoints: { agents: { checkpointer: { ttl: seconds } } } } },
+        }),
+  });
 }

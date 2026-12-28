@@ -865,14 +865,16 @@ export async function uploadFileToS3({
       useInlinePath,
     });
 
-    const stats = await fs.promises.stat(inputFilePath);
-    const bytes = stats.size;
-    const fileStream = fs.createReadStream(inputFilePath);
-
+    /* Before the stream: the catch below deletes the file, and a stream still opening it
+     * would then fail with no listener. */
     const s3 = initializeS3();
     if (!s3) {
       throw new Error('[uploadFileToS3] S3 not initialized');
     }
+
+    const stats = await fs.promises.stat(inputFilePath);
+    const bytes = stats.size;
+    const fileStream = fs.createReadStream(inputFilePath);
 
     const uploadParams: PutObjectCommandInput = {
       Bucket: bucketName,

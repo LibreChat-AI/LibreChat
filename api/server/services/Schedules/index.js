@@ -10,7 +10,11 @@ function getService() {
   if (service != null) {
     return service;
   }
-  const { createSchedulesService } = require('@librechat/api');
+  const {
+    cancelPausedA2ATasks,
+    createSchedulesService,
+    isShutdownInProgress,
+  } = require('@librechat/api');
   const { getAppConfig } = require('~/server/services/Config/app');
   const {
     enqueueAgentTrigger,
@@ -43,6 +47,8 @@ function getService() {
     onAccessLost: (userId) => require('~/server/services/BackgroundSignIn').recheck(userId),
     isSignInRequired: (userId) =>
       require('~/server/services/BackgroundSignIn').isBlocked('automations', userId),
+    isShuttingDown: isShutdownInProgress,
+    cancelPausedA2A: cancelPausedA2ATasks,
   });
   return service;
 }
@@ -55,6 +61,7 @@ const invoke =
 module.exports = {
   getLimits: invoke('getLimits'),
   fireScheduleNow: invoke('fireScheduleNow'),
+  wakeSchedules: invoke('wake'),
   recordScheduleOutcome: invoke('recordScheduleOutcome'),
   registerMCPSettlement: invoke('registerMCPSettlement'),
   recordMCPToolAuthFailure: (input) =>

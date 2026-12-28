@@ -5,6 +5,7 @@ import type { DetachedRun } from '../../../core';
 import {
   settledQueuedTurnReceiptsByConvoId,
   settleDetachedRun,
+  adoptFirstQueue,
   detachFirstQueue,
   settleFirstQueue,
   queuedMessagesByConvoId,
@@ -58,17 +59,52 @@ describe('first-turn queue ownership', () => {
     expect(store.get(composer)).toEqual([second]);
     expect(store.get(queuedMessagesByConvoId('first-chat'))).toEqual([first]);
   });
-  it('restores every refused row as manual-only and leaves it in the composer on another detach', () => {
+  const held = (request: string) => ({
+    ...first,
+    needsExplicitSend: true,
+    heldFirstTurn: { request, replyId: `${request}-reply` },
+  });
+  /** `first` queued behind a turn that failed to start, held back in the composer. */
+  const failed = (request: string) => {
     const store = createStore();
     store.set(composer, [first]);
-    detachFirstQueue(store, 'refused');
-    store.set(composer, [second]);
-    settleFirstQueue(store, 'refused', null);
+    detachFirstQueue(store, request);
+    settleFirstQueue(store, request, null, `${request}-reply`);
+    return store;
+  };
+
+  it('holds a failed row as manual-only and leaves it in the composer on another detach', () => {
+    const store = failed('failed');
+    store.set(composer, [...store.get(composer), second]);
     detachFirstQueue(store, 'second', 'second-chat');
-    expect(store.get(composer)).toEqual([
-      { ...first, needsExplicitSend: true, refusedFirstTurn: true },
-    ]);
+    expect(store.get(composer)).toEqual([held('failed')]);
     expect(store.get(queuedMessagesByConvoId('second-chat'))).toEqual([second]);
+  });
+
+  it('lets a retry from the failed screen take the row along, still manual-only', () => {
+    const store = failed('failed');
+    adoptFirstQueue(store, [{ messageId: 'failed-reply' } as TMessage]);
+    detachFirstQueue(store, 'retry', 'retried-chat');
+    expect(store.get(composer)).toEqual([]);
+    expect(store.get(queuedMessagesByConvoId('retried-chat'))).toEqual([
+      { ...first, needsExplicitSend: true },
+    ]);
+  });
+
+  it('keeps the row out of a send from a screen without the failed turn', () => {
+    const store = failed('failed');
+    adoptFirstQueue(store, [{ messageId: 'another-reply' } as TMessage]);
+    expect(store.get(composer)).toEqual([held('failed')]);
+  });
+
+  it('moves a held row to the chat its request turns out to have started, once', () => {
+    const store = failed('lost-reply');
+    settleFirstQueue(store, 'lost-reply', 'started-chat');
+    settleFirstQueue(store, 'lost-reply', 'started-chat');
+    expect(store.get(composer)).toEqual([]);
+    expect(store.get(queuedMessagesByConvoId('started-chat'))).toEqual([
+      { ...first, needsExplicitSend: true },
+    ]);
   });
 });
 

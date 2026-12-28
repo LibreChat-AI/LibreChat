@@ -5,6 +5,7 @@ import {
   Radio,
   OGDialog,
   FilterInput,
+  ResultsStatus,
   OGDialogTitle,
   OGDialogContent,
   OGDialogDescription,
@@ -131,6 +132,7 @@ function EntryGrid({
 
   return (
     <>
+      <ResultsStatus query={query} count={items.length} />
       {retry && (
         <div role="status">
           <Button variant="outline" size="sm" onClick={retry}>

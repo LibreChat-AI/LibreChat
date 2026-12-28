@@ -1,24 +1,28 @@
 import { SlidersHorizontal } from 'lucide-react';
-import { Button, Input, Label } from '@librechat/client';
 import { getEndpointField } from 'librechat-data-provider';
 import { Controller, useWatch, useFormContext } from 'react-hook-form';
+import { Button, Input, Label, TextareaAutosize } from '@librechat/client';
 import type { ReactNode } from 'react';
 import type { InstructionsPromptStatus } from './Instructions';
 import type { AgentForm, StringOption } from '~/common';
-import { Disclosure, RowHead, Rows, Section } from '~/components/Workspace/Page/Section';
+import type { RemoteChoice } from './remote';
 import { ResolvedProviderIcon } from '~/components/Endpoints/ResolvedProviderIcon';
+import { Disclosure, Rows, Section } from '~/components/Workspace/Page/Section';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { FieldLabel } from '~/components/Workspace/Page/Field';
 import AgentCategorySelector from './AgentCategorySelector';
 import { useLocalize, useAgentCapabilities } from '~/hooks';
-import { validateEmail, getModelLabel, cn } from '~/utils';
+import { isRemoteChoice, showsLocalTools } from './remote';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { useAgentFileEntries } from './Tools/hooks';
 import { useAgentPanelContext } from '~/Providers';
 import { useProviderIcon } from '~/hooks/Endpoint';
+import { OverflowTooltip } from '~/components/ui';
 import VersionPanel from './Version/VersionPanel';
 import ToolsSection from './Tools/ToolsSection';
+import { getModelLabel, cn } from '~/utils';
 import Instructions from './Instructions';
+import RemoteSelect from './RemoteSelect';
 import FileContext from './FileContext';
 import AgentAvatar from './AgentAvatar';
 import ModelSelect from './ModelSelect';
@@ -27,12 +31,14 @@ import { Panel } from '~/common';
 
 const fieldClass = 'h-9';
 const NO_PROVIDERS: StringOption[] = [];
+const NO_REMOTE: RemoteChoice = { options: [] };
 
 export default function AgentConfig({
   instructionsPromptStatus,
   onRetryInstructionsPrompt,
   channels,
   providers = NO_PROVIDERS,
+  remote = NO_REMOTE,
   profileAction,
   capabilitiesAction,
   events,
@@ -41,6 +47,8 @@ export default function AgentConfig({
   onRetryInstructionsPrompt?: () => void;
   /** The endpoints an agent may run on, which is all the page's model selector lists. */
   providers?: StringOption[];
+  /** The remote agents that can stand in for a model, and whether one does. */
+  remote?: RemoteChoice;
   /** The Channels section, placed with the other parts that shape how people reach the agent. */
   channels?: ReactNode;
   /** Sits at the end of the Profile heading, the top right of the form beside the history
@@ -67,6 +75,12 @@ export default function AgentConfig({
   const agent = useWatch({ control, name: 'agent' });
   const agent_id = useWatch({ control, name: 'id' });
   const { contextFiles } = useAgentFileEntries();
+  const isRemote = isRemoteChoice(remote);
+  const showsTools = showsLocalTools(remote, {
+    agent,
+    sdk_runtime: methods.getValues('sdk_runtime'),
+  });
+  const showsRemote = remote.options.length > 0 || isRemote;
 
   const providerValue = typeof provider === 'string' ? provider : provider?.value;
   const modelLabels = getEndpointField(
@@ -81,33 +95,38 @@ export default function AgentConfig({
   });
 
   const modelButton = (
-    <button
-      id="provider"
-      type="button"
-      onClick={() => setActivePanel(Panel.model)}
-      aria-labelledby="agent-model-label provider-value"
-      title={modelDisplayName}
-      className={cn(
-        'border-border-control bg-surface-secondary text-text-primary hover:bg-surface-tertiary focus-visible:ring-ring-primary relative flex h-9 w-full min-w-0 items-center overflow-hidden rounded-lg border text-sm font-medium transition-colors focus:outline-hidden focus-visible:ring-2',
-        model != null && model ? 'px-1' : 'px-3',
-      )}
-    >
-      <div className="flex w-full min-w-0 items-center gap-2">
-        {providerValue !== undefined && (
-          <div className="avatar-stroke bg-surface-primary text-text-primary relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full">
-            <ResolvedProviderIcon
-              provider={providerId}
-              imageURL={imageURL}
-              size={16}
-              className="h-2/3 w-2/3"
-            />
+    <OverflowTooltip
+      description={modelDisplayName ?? ''}
+      render={
+        <button
+          id="provider"
+          type="button"
+          onClick={() => setActivePanel(Panel.model)}
+          aria-labelledby="agent-model-label provider-value"
+          aria-describedby="agent-model-required"
+          className={cn(
+            'border-border-control bg-surface-secondary text-text-primary hover:bg-surface-tertiary focus-visible:ring-focus-control relative flex h-9 w-full min-w-0 items-center overflow-hidden rounded-lg border text-sm font-medium transition-colors focus:outline-hidden focus-visible:ring-2',
+            model != null && model ? 'px-1' : 'px-3',
+          )}
+        >
+          <div className="flex w-full min-w-0 items-center gap-2">
+            {providerValue && (
+              <div className="avatar-stroke bg-surface-primary text-text-primary relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full">
+                <ResolvedProviderIcon
+                  provider={providerId}
+                  imageURL={imageURL}
+                  size={16}
+                  className="h-2/3 w-2/3"
+                />
+              </div>
+            )}
+            <span id="provider-value" data-overflow-target="" className="truncate">
+              {modelDisplayName || localize('com_ui_select_model')}
+            </span>
           </div>
-        )}
-        <span id="provider-value" className="truncate">
-          {modelDisplayName || localize('com_ui_select_model')}
-        </span>
-      </div>
-    </button>
+        </button>
+      }
+    />
   );
 
   const nameField = (
@@ -135,7 +154,7 @@ export default function AgentConfig({
             type="text"
             placeholder={localize('com_agents_name_placeholder')}
             aria-label={localize('com_ui_agent_name')}
-            aria-required={workspace ? true : undefined}
+            aria-required={true}
             aria-invalid={!!errors.name}
             aria-describedby={errors.name ? 'agent-name-error' : undefined}
           />
@@ -153,13 +172,16 @@ export default function AgentConfig({
       name="description"
       control={control}
       render={({ field }) => (
-        <Input
+        <TextareaAutosize
           {...field}
           value={field.value ?? ''}
           maxLength={512}
-          className={workspace ? undefined : fieldClass}
+          minRows={1}
+          maxRows={6}
+          variant="field"
+          /* On the page, one row is as tall as the single-line field it sits under. */
+          className={cn('resize-none', workspace && 'min-h-10 max-md:min-h-11')}
           id="description"
-          type="text"
           placeholder={localize('com_agents_description_placeholder')}
           aria-label={localize('com_ui_agent_description')}
         />
@@ -195,6 +217,10 @@ export default function AgentConfig({
         </span>
       </Label>
       {modelButton}
+      {/* A button cannot carry `aria-required`, so its description says it instead. */}
+      <span id="agent-model-required" hidden>
+        {localize('com_ui_required')}
+      </span>
     </div>
   );
   const categoryField = (
@@ -210,18 +236,31 @@ export default function AgentConfig({
           *
         </span>
       </Label>
-      <AgentCategorySelector
-        className="w-full rounded-lg"
-        labelledBy="agent-category-label"
-        required={true}
-      />
+      {/* The compact select insets itself; pulled out, it lines up with its label and Model. */}
+      <div className={isRemote ? undefined : '-mx-1'}>
+        <AgentCategorySelector
+          className="w-full rounded-lg"
+          /* On a row of its own it lines up with the field above. */
+          variant={isRemote ? 'field' : undefined}
+          labelledBy="agent-category-label"
+          required={true}
+        />
+      </div>
     </div>
   );
   const modelFields = (
     <>
+      {showsRemote && (
+        <div className="mb-3 flex min-w-0 flex-col">
+          <RemoteSelect
+            choice={remote}
+            captionClassName="text-2xs text-text-secondary mb-1 tracking-wide uppercase"
+          />
+        </div>
+      )}
       {/* MODEL + CATEGORY: balanced 2-column grid */}
-      <div className="mb-3 grid grid-cols-2 gap-2">
-        {modelField}
+      <div className={cn('mb-3 grid gap-2', isRemote ? 'grid-cols-1' : 'grid-cols-2')}>
+        {!isRemote && modelField}
         {categoryField}
       </div>
     </>
@@ -254,84 +293,6 @@ export default function AgentConfig({
       <Starters />
     </>
   );
-  const supportContact = (
-    <div className={workspace ? 'grid gap-2 sm:grid-cols-2' : 'space-y-2'}>
-      <Controller
-        name="support_contact.name"
-        control={control}
-        rules={{
-          minLength: {
-            value: 3,
-            message: localize('com_ui_support_contact_name_min_length', { minLength: 3 }),
-          },
-        }}
-        render={({ field, fieldState: { error } }) => (
-          <div className="flex flex-col">
-            <Input
-              {...field}
-              value={field.value ?? ''}
-              className={cn(
-                !workspace && fieldClass,
-                !workspace && error && 'border-border-destructive border-2',
-              )}
-              id="support-contact-name"
-              type="text"
-              placeholder={localize('com_ui_support_contact_name_placeholder')}
-              aria-label={localize('com_ui_support_contact_name')}
-              aria-invalid={error ? 'true' : 'false'}
-              aria-describedby={error ? 'support-contact-name-error' : undefined}
-            />
-            {!workspace && error && (
-              <span
-                id="support-contact-name-error"
-                className="text-text-destructive mt-1 text-xs"
-                role="alert"
-                aria-live="polite"
-              >
-                {error.message}
-              </span>
-            )}
-          </div>
-        )}
-      />
-      <Controller
-        name="support_contact.email"
-        control={control}
-        rules={{
-          validate: (value) =>
-            validateEmail(value ?? '', localize('com_ui_support_contact_email_invalid')),
-        }}
-        render={({ field, fieldState: { error } }) => (
-          <div className="flex flex-col">
-            <Input
-              {...field}
-              value={field.value ?? ''}
-              className={cn(
-                !workspace && fieldClass,
-                !workspace && error && 'border-border-destructive border-2',
-              )}
-              id="support-contact-email"
-              type="email"
-              placeholder={localize('com_ui_support_contact_email_placeholder')}
-              aria-label={localize('com_ui_support_contact_email')}
-              aria-invalid={error ? 'true' : 'false'}
-              aria-describedby={error ? 'support-contact-email-error' : undefined}
-            />
-            {!workspace && error && (
-              <span
-                id="support-contact-email-error"
-                className="text-text-destructive mt-1 text-xs"
-                role="alert"
-                aria-live="polite"
-              >
-                {error.message}
-              </span>
-            )}
-          </div>
-        )}
-      />
-    </div>
-  );
   const details = (
     <>
       {/* CHANNELS: where else people can talk to the agent */}
@@ -339,14 +300,6 @@ export default function AgentConfig({
 
       {/* EVENTS: what outside events start a run of the agent */}
       {events}
-
-      {/* SUPPORT CONTACT */}
-      <fieldset className="mb-3 min-w-0 border-0 p-0">
-        <legend className="text-text-secondary text-2xs mb-1 block w-full p-0 font-medium tracking-wide uppercase">
-          {localize('com_ui_support_contact')}
-        </legend>
-        {supportContact}
-      </fieldset>
     </>
   );
 
@@ -386,88 +339,84 @@ export default function AgentConfig({
           </Section>
 
           <Section title={localize('com_agents_section_behavior')} data-page-fill="">
-            <div className="mb-4 flex flex-col gap-1">
-              <FieldLabel
-                id="agent-model-label"
-                htmlFor="provider"
-                label={localize('com_ui_model')}
-                required={true}
-                error={modelMissing ? localize('com_agents_editor_model_required') : undefined}
-                errorId="agent-model-error"
-              />
-              <div className="flex items-center gap-2">
-                <div className="min-w-0 flex-1">
-                  {/* On the page the menus open over a surface their own edge matches, so
-                    they take a stronger one here. */}
-                  <ModelSelect
-                    providers={providers}
-                    invalid={modelMissing}
-                    describedBy={modelMissing ? 'agent-model-error' : undefined}
-                    labelledBy="agent-model-label"
-                    popoverClassName="border-border-medium"
-                  />
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="shrink-0"
-                  /* Parameters belong to a model, so there is nothing to tune until one is picked. */
-                  disabled={!model}
-                  onClick={() => setActivePanel(Panel.model)}
-                >
-                  <SlidersHorizontal className="size-4" aria-hidden="true" />
-                  {localize('com_ui_parameters')}
-                </Button>
+            {showsRemote && (
+              <div className="mb-4 flex flex-col gap-1">
+                <RemoteSelect choice={remote} captionClassName="text-sm" />
               </div>
-            </div>
+            )}
+            {!isRemote && (
+              <div className="mb-4 flex flex-col gap-1">
+                <FieldLabel
+                  id="agent-model-label"
+                  htmlFor="provider"
+                  label={localize('com_ui_model')}
+                  required={true}
+                  error={modelMissing ? localize('com_agents_editor_model_required') : undefined}
+                  errorId="agent-model-error"
+                />
+                <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    {/* On the page the menus open over a surface their own edge matches, so
+                    they take a stronger one here. */}
+                    <ModelSelect
+                      providers={providers}
+                      invalid={modelMissing}
+                      describedBy={modelMissing ? 'agent-model-error' : undefined}
+                      labelledBy="agent-model-label"
+                      popoverClassName="border-border-medium"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="shrink-0"
+                    /* Parameters belong to a model, so there is nothing to tune until one is picked. */
+                    disabled={!model}
+                    onClick={() => setActivePanel(Panel.model)}
+                  >
+                    <SlidersHorizontal className="size-4" aria-hidden="true" />
+                    {localize('com_ui_parameters')}
+                  </Button>
+                </div>
+              </div>
+            )}
             {/* What the agent offers to be asked comes before what it is told, and takes
               only the rows it has; the instructions keep the rest of the column. */}
             {starters}
-            <div data-page-field="">{instructions}</div>
+            {!isRemote && <div data-page-field="">{instructions}</div>}
           </Section>
         </div>
 
         <div data-page-side="">
-          <Section title={localize('com_agents_section_capabilities')} action={capabilitiesAction}>
-            <Rows>{tools}</Rows>
-          </Section>
+          {showsTools && (
+            <Section
+              title={localize('com_agents_section_capabilities')}
+              action={capabilitiesAction}
+            >
+              <Rows>{tools}</Rows>
+            </Section>
+          )}
 
-          <Section title={localize('com_agents_editor_access')}>
-            <Rows>
-              {channels}
-              {events}
-              <div role="group" aria-labelledby="support-contact-heading" className="pb-2">
-                <RowHead id="support-contact-heading" label={localize('com_ui_support_contact')}>
-                  {/* Both fields' messages share the heading line, so the inputs never move. */}
-                  {(errors.support_contact?.name ?? errors.support_contact?.email) != null && (
-                    <span
-                      role="alert"
-                      className="text-status-error truncate text-xs"
-                      title={
-                        errors.support_contact?.name?.message ??
-                        errors.support_contact?.email?.message
-                      }
-                    >
-                      <span id="support-contact-name-error">
-                        {errors.support_contact?.name?.message}
-                      </span>
-                      {errors.support_contact?.name != null && errors.support_contact?.email != null
-                        ? ' · '
-                        : null}
-                      <span id="support-contact-email-error">
-                        {errors.support_contact?.email?.message}
-                      </span>
-                    </span>
-                  )}
-                </RowHead>
-                {supportContact}
-              </div>
-            </Rows>
-          </Section>
+          {(channels != null || events != null) && (
+            <Section
+              title={localize('com_agents_editor_access')}
+              action={showsTools ? undefined : capabilitiesAction}
+            >
+              <Rows>
+                {channels}
+                {events}
+              </Rows>
+            </Section>
+          )}
 
-          <Section title={localize('com_ui_advanced')}>
-            <AdvancedPanel />
+          <Section
+            title={localize('com_ui_advanced')}
+            action={
+              !showsTools && channels == null && events == null ? capabilitiesAction : undefined
+            }
+          >
+            <AdvancedPanel remote={!showsTools} />
           </Section>
 
           {agent_id && (
@@ -494,8 +443,8 @@ export default function AgentConfig({
     <div className="h-auto pt-1">
       {identity}
       {modelFields}
-      {instructions}
-      {tools}
+      {!isRemote && instructions}
+      {showsTools && tools}
       {starters}
       {details}
     </div>

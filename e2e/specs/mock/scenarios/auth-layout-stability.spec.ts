@@ -98,7 +98,7 @@ test.describe('auth layout, validation, and floating-label stability', () => {
       },
     );
 
-    // 1. /login/2fa/setup: heading renders immediately so Generate QR Code does not jump when /api/config resolves
+    // 1. /login/2fa/setup: heading renders immediately so Generate QR code does not jump when /api/config resolves
     await page.addInitScript(() => {
       sessionStorage.setItem('two_factor_setup_token', 'synthetic-setup-token');
     });

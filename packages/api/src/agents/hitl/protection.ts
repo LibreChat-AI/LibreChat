@@ -1,4 +1,4 @@
-import { isMemoryAgentEnabled, isMemoryEnabled } from '@librechat/data-schemas';
+import { redactKeys, isMemoryEnabled, isMemoryAgentEnabled } from '@librechat/data-schemas';
 import {
   Constants,
   ErrorTypes,
@@ -41,6 +41,7 @@ import type {
 import type { LocatorTraversalReporter } from '../../protection/diagnostics';
 import type { TextContentFragment } from '~/protection/types';
 import type { CheckAccessParams } from '~/middleware/access';
+import type { MemoryReader } from '../chat/state';
 import {
   assertModelBoundContent,
   collectModelBoundHistoricalFileIdState,
@@ -54,12 +55,12 @@ import {
 } from '~/protection/adapters/nested';
 import { getResumeAgentSnapshot, getResumeContentInspection } from './inspection';
 import { extractStoredMessageContent } from '~/protection/adapters/submissions';
-import { agentHasInlineMemoryTools, getMemoryAgentId } from '../memory';
 import { isValidInstructionsPromptLink } from '../instructions/linked';
 import { LIBRECHAT_CHECKPOINT_NAMESPACE_KEY } from '../checkpointer';
 import { AttachmentObjectNotFoundError } from '~/files/encode/utils';
 import { ASK_USER_QUESTION_TOOL_NAME } from './askUserQuestionTool';
 import { ContentFilterError } from '~/middleware/contentFilter';
+import { getMemoryAccess, getMemoryAgentId } from '../memory';
 import { applyCheckpointDelivery } from '../files/delivery';
 import { hasActiveFilePolicy } from '~/protection/files';
 import { parseSkillMarkdown } from '../../skills/parse';
@@ -186,7 +187,7 @@ export interface ResumeContentProtectionDependencies {
   ) => Promise<ResumeAction[] | null | undefined>;
   getUserMemories: (params: { userId: string; agentId?: string }) => Promise<MemoryContentInput[]>;
   getRoleByName: CheckAccessParams['getRoleByName'];
-  decryptMetadata: (metadata: Action['metadata']) => Promise<Action['metadata']>;
+  openActionMetadata: (action: ResumeAction) => Promise<Action['metadata']>;
   canAccessAgent: (agent: Agent, user: ResumeProtectionUser) => Promise<boolean>;
 }
 
@@ -203,6 +204,8 @@ export interface AssertResumeContentAllowedInput {
   readonly isTemporary: boolean;
   readonly checkpointNamespace?: string;
   readonly resolvedAddedAgent?: Agent | null;
+  /** Left out, the memories that a person would be told are checked, which are the most. */
+  readonly reader?: MemoryReader;
 }
 
 export interface AssertResumeRuntimeContentAllowedInput
@@ -691,7 +694,7 @@ async function getResumeActionSnapshots(
   return Promise.all(
     withFunctions.map(async (action) => ({
       ...action,
-      metadata: await dependencies.decryptMetadata(action.metadata),
+      metadata: await dependencies.openActionMetadata(action),
     })),
   );
 }
@@ -699,12 +702,14 @@ async function getResumeActionSnapshots(
 async function getResumeMemorySnapshots({
   appConfig,
   user,
+  reader = 'person',
   agents,
   primaryAgent,
   dependencies,
 }: {
   appConfig: ResumeProtectionConfig | undefined;
   user: ResumeProtectionUser;
+  reader?: MemoryReader;
   agents: readonly ResumeSnapshotAgent[];
   primaryAgent: ResumeSnapshotAgent;
   dependencies: ResumeContentProtectionDependencies;
@@ -737,15 +742,14 @@ async function getResumeMemorySnapshots({
       permissions: [Permissions.USE, Permissions.CREATE, Permissions.UPDATE],
       getRoleByName: dependencies.getRoleByName,
     }));
-  const automaticMemoryEnabled = isMemoryAgentEnabled(memoryConfig);
-  const partitionIds = new Set([getMemoryAgentId(primaryAgent)]);
-  for (const agent of agents) {
-    if (
-      agent.id !== primaryAgent.id &&
-      (automaticMemoryEnabled || (inlineMemoryAvailable && agentHasInlineMemoryTools(agent)))
-    ) {
-      partitionIds.add(getMemoryAgentId(agent));
-    }
+  const extracts = isMemoryAgentEnabled(memoryConfig);
+  const partitionIds = new Set<string | undefined>();
+  for (const agent of [primaryAgent, ...agents]) {
+    const access = getMemoryAccess(
+      inlineMemoryAvailable ? agent : { ...agent, memoryToolsRegistered: false },
+      { first: agent.id === primaryAgent.id, extracts, reader },
+    );
+    if (access !== 'none') partitionIds.add(getMemoryAgentId(agent));
   }
 
   const memories = await Promise.all(
@@ -763,11 +767,12 @@ async function assertResumeAgentContentAllowed({
   appConfig,
   endpointOption,
   user,
+  reader,
   resolvedAddedAgent,
   dependencies,
 }: Pick<
   AssertResumeContentAllowedInput,
-  'appConfig' | 'endpointOption' | 'user' | 'resolvedAddedAgent'
+  'appConfig' | 'endpointOption' | 'user' | 'reader' | 'resolvedAddedAgent'
 > & {
   dependencies: ResumeContentProtectionDependencies;
 }): Promise<void> {
@@ -801,6 +806,7 @@ async function assertResumeAgentContentAllowed({
     getResumeMemorySnapshots({
       appConfig,
       user,
+      reader,
       agents,
       primaryAgent: agents[0],
       dependencies,
@@ -947,6 +953,7 @@ export async function assertResumeContentAllowed(
     isTemporary,
     checkpointNamespace = '',
     resolvedAddedAgent,
+    reader,
   }: AssertResumeContentAllowedInput,
   dependencies: ResumeContentProtectionDependencies,
 ): Promise<void> {
@@ -972,6 +979,7 @@ export async function assertResumeContentAllowed(
     appConfig,
     endpointOption,
     user,
+    reader,
     resolvedAddedAgent,
     dependencies,
   });
@@ -1159,8 +1167,8 @@ export async function assertResumeRuntimeContentAllowed(
  * host refused, such as an approval given after the subscription was turned off or the run
  * had ended, is told by its own code, which the client has words for: the refusal's message
  * names a code meant for the run's record. That code is one fixed word, so it is told under a
- * content policy too. Anything else is the error's own text, or the generic sentence where a
- * content policy withholds text.
+ * content policy too. Anything else is the error's own text with keys removed, or the generic
+ * sentence where a content policy withholds text.
  */
 export function getUserFacingResumeError(
   error: { readonly message?: string } | null | undefined,
@@ -1172,7 +1180,7 @@ export function getUserFacingResumeError(
   if (hasResumeContentProtection(appConfig)) {
     return GENERIC_RESUME_ERROR;
   }
-  return typeof error?.message === 'string' ? error.message : GENERIC_RESUME_ERROR;
+  return typeof error?.message === 'string' ? redactKeys(error.message) : GENERIC_RESUME_ERROR;
 }
 
 export const mergeUserSubmittedPaths = (

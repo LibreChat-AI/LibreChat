@@ -106,11 +106,59 @@ export function withNativeBooleanOptOut(
   return updatedOptions;
 }
 
-/** Read/toggle handlers for one boolean per-tool option key (single + bulk). */
+/**
+ * Starts newly added MCP tools deferred. A tool that already says `true` or `false`
+ * keeps its value, so an opt-out survives the tool being removed and added again.
+ */
+export function withDeferDefault(
+  options: AgentToolOptions,
+  toolIds: readonly string[],
+): AgentToolOptions {
+  let updated = options;
+  for (const toolId of toolIds) {
+    if (updated[toolId]?.defer_loading == null) {
+      updated = withBooleanOption(updated, toolId, 'defer_loading', true);
+    }
+  }
+  return updated;
+}
+
+/** Applies {@link withDeferDefault} to the form when the admin default is on. */
+export function useDeferDefault(enabled: boolean): (toolIds: readonly string[]) => void {
+  const { getValues, setValue } = useFormContext<AgentForm>();
+  return useCallback(
+    (toolIds: readonly string[]) => {
+      if (!enabled) {
+        return;
+      }
+      const options = getValues('tool_options') ?? {};
+      const updated = withDeferDefault(options, toolIds);
+      if (updated !== options) {
+        setValue('tool_options', updated, { shouldDirty: true });
+      }
+    },
+    [enabled, getValues, setValue],
+  );
+}
+
+/**
+ * Read/toggle handlers for one boolean per-tool option key (single + bulk).
+ * `keepOff` stores switching off as `false` instead of dropping the key, for a
+ * flag an admin default would otherwise turn on again.
+ */
 function useBooleanToolOption(
   key: BooleanToolOptionKey,
   { formToolOptions, getValues, setValue }: ToolOptionsFormContext,
+  keepOff = false,
 ): BooleanOptionHandlers {
+  const write = useCallback(
+    (options: AgentToolOptions, toolId: string, set: boolean): AgentToolOptions =>
+      !set && keepOff
+        ? withNativeBooleanOptOut(options, toolId, key, false)
+        : withBooleanOption(options, toolId, key, set),
+    [key, keepOff],
+  );
+
   const isSet = useCallback(
     (toolId: string): boolean => formToolOptions?.[toolId]?.[key] === true,
     [formToolOptions, key],
@@ -120,11 +168,9 @@ function useBooleanToolOption(
     (toolId: string) => {
       const currentOptions = getValues('tool_options') || {};
       const set = currentOptions[toolId]?.[key] !== true;
-      setValue('tool_options', withBooleanOption(currentOptions, toolId, key, set), {
-        shouldDirty: true,
-      });
+      setValue('tool_options', write(currentOptions, toolId, set), { shouldDirty: true });
     },
-    [getValues, setValue, key],
+    [getValues, setValue, key, write],
   );
 
   const areAllSet = useCallback(
@@ -141,11 +187,11 @@ function useBooleanToolOption(
       const set = !areAllSet(tools);
       let updatedOptions = getValues('tool_options') || {};
       for (const tool of tools) {
-        updatedOptions = withBooleanOption(updatedOptions, tool.tool_id, key, set);
+        updatedOptions = write(updatedOptions, tool.tool_id, set);
       }
       setValue('tool_options', updatedOptions, { shouldDirty: true });
     },
-    [areAllSet, getValues, setValue, key],
+    [areAllSet, getValues, setValue, write],
   );
 
   return { isSet, toggle, areAllSet, toggleAll };
@@ -178,12 +224,14 @@ export function withApprovalModes(
   return updated;
 }
 
-export default function useMCPToolOptions(): UseMCPToolOptionsReturn {
+export default function useMCPToolOptions({
+  deferByDefault = false,
+}: { deferByDefault?: boolean } = {}): UseMCPToolOptionsReturn {
   const { getValues, setValue, control } = useFormContext<AgentForm>();
   const formToolOptions = useWatch({ control, name: 'tool_options' });
   const formContext: ToolOptionsFormContext = { formToolOptions, getValues, setValue };
 
-  const defer = useBooleanToolOption('defer_loading', formContext);
+  const defer = useBooleanToolOption('defer_loading', formContext, deferByDefault);
   const background = useBooleanToolOption('run_in_background', formContext);
   const intent = useBooleanToolOption('describe_intent', formContext);
 

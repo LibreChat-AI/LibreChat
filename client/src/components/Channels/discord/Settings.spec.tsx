@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { announceInstall } from './settled';
 import Settings from './Settings';
 
 jest.mock('librechat-data-provider', () => {
@@ -24,6 +25,12 @@ jest.mock('librechat-data-provider', () => {
     },
   };
 });
+const mockToast = jest.fn();
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: mockToast }),
+}));
+const failureToast = (message: string) => expect.objectContaining({ message, status: 'error' });
 jest.mock('~/data-provider', () => ({ useGetStartupConfig: () => ({ data: {} }) }));
 jest.mock('~/hooks/AuthContext', () => ({
   useAuthContext: () => ({ user: { id: 'manager', tenantId: 'tenant' } }),
@@ -81,6 +88,7 @@ const rotate = async () => {
   );
 };
 beforeEach(() => {
+  mockToast.mockClear();
   copiedTexts.length = 0;
   mockDiscordEnabled = true;
   jest.spyOn(dataService, 'getDiscordApplications').mockResolvedValue({
@@ -225,7 +233,7 @@ it('fences rotation and keeps credentials out of mutation and query records', as
   ).not.toContain('fixture-password');
 });
 it.each(['unchanged', 'rotated', 'removed'] as const)(
-  'blocks edits across an inventory failure and a %s application',
+  'keeps the draft through an inventory failure, then settles on a %s application',
   async (change) => {
     const client = await page();
     await rotate();
@@ -233,7 +241,7 @@ it.each(['unchanged', 'rotated', 'removed'] as const)(
     jest.mocked(dataService.getDiscordApplications).mockRejectedValueOnce(new Error('unavailable'));
     await client.invalidateQueries();
     expect(await screen.findByRole('button', { name: 'com_ui_retry' })).toBeVisible();
-    expect(screen.queryByLabelText('com_ui_discord_bot_token')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('com_ui_discord_bot_token')).toHaveValue('draft-value');
     jest.mocked(dataService.getDiscordApplications).mockResolvedValueOnce({
       applications:
         change === 'removed'
@@ -245,8 +253,12 @@ it.each(['unchanged', 'rotated', 'removed'] as const)(
     if (change === 'unchanged') {
       expect(await screen.findByLabelText('com_ui_discord_bot_token')).toHaveValue('draft-value');
     } else {
-      expect(await screen.findByText('com_ui_discord_review_current')).toBeVisible();
-      expect(screen.queryByLabelText('com_ui_discord_bot_token')).not.toBeInTheDocument();
+      await waitFor(() =>
+        expect(mockToast).toHaveBeenCalledWith(failureToast('com_ui_discord_review_current')),
+      );
+      await waitFor(() =>
+        expect(screen.queryByLabelText('com_ui_discord_bot_token')).not.toBeInTheDocument(),
+      );
     }
     expect(dataService.configureDiscordApplication).not.toHaveBeenCalled();
   },
@@ -298,7 +310,10 @@ it('refreshes a stale configuration and requires an explicit retry at the new re
     await rotate();
     await user.type(screen.getByLabelText('com_ui_discord_bot_token'), token);
     await user.click(screen.getByRole('button', { name: 'com_ui_save' }));
-    if (token === 'first') await screen.findByText('com_ui_discord_review_current');
+    if (token === 'first')
+      await waitFor(() =>
+        expect(mockToast).toHaveBeenCalledWith(failureToast('com_ui_discord_review_current')),
+      );
   }
   await waitFor(() =>
     expect(save).toHaveBeenLastCalledWith(
@@ -317,9 +332,11 @@ it('keeps the form with Code Grant guidance instead of treating a setup failure 
   await rotate();
   await user.type(screen.getByLabelText('com_ui_discord_bot_token'), 'token');
   await user.click(screen.getByRole('button', { name: 'com_ui_save' }));
-  expect(await screen.findByText('com_ui_discord_code_grant_required')).toBeInTheDocument();
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(failureToast('com_ui_discord_code_grant_required')),
+  );
   expect(screen.getByLabelText('com_ui_discord_bot_token')).toHaveValue('token');
-  expect(screen.queryByText('com_ui_discord_review_current')).not.toBeInTheDocument();
+  expect(mockToast).not.toHaveBeenCalledWith(failureToast('com_ui_discord_review_current'));
 });
 
 it('refreshes the application revision before retrying registration', async () => {
@@ -353,9 +370,11 @@ it('refreshes the application revision before retrying registration', async () =
   await waitFor(() =>
     expect(dataService.getDiscordCommands).toHaveBeenCalledWith(app.applicationId, 'current'),
   );
-  await user.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(failureToast('com_ui_discord_register_error')),
+  );
   await user.click(await screen.findByRole('button', { name: 'com_ui_discord_restore_commands' }));
-  expect(write).toHaveBeenLastCalledWith(app.applicationId, 'current');
+  await waitFor(() => expect(write).toHaveBeenLastCalledWith(app.applicationId, 'current'));
 });
 
 it('displays and copies the OAuth redirect URL with setup instructions before installation', async () => {
@@ -450,14 +469,14 @@ it('keeps stored servers and disconnect accessible while gating setup actions wh
   await user.click(
     screen.getByRole('button', { name: 'com_ui_discord_disconnect_named Engineering' }),
   );
-  expect(screen.getByRole('button', { name: 'com_ui_cancel' })).toHaveAccessibleDescription(
-    'com_ui_discord_disconnect_explain',
-  );
-  await user.click(screen.getByRole('button', { name: 'com_ui_confirm' }));
+  expect(
+    screen.getByRole('alertdialog', { name: 'com_ui_discord_disconnect_title' }),
+  ).toHaveAccessibleDescription(/Engineering.*com_ui_discord_disconnect_explain/);
+  await user.click(screen.getByRole('button', { name: 'com_ui_discord_disconnect_server' }));
   await waitFor(() => expect(disconnect).toHaveBeenCalledWith('inst-1', 'rev-1'));
   await waitFor(() => expect(finish).toBeDefined());
   expect(
-    screen.getByRole('dialog', { name: 'com_ui_discord_disconnect_named Engineering' }),
+    screen.getByRole('alertdialog', { name: 'com_ui_discord_disconnect_title' }),
   ).toBeVisible();
   finish();
   await waitFor(() =>
@@ -487,16 +506,44 @@ it('rechecks the selected server after a failed refresh before allowing disconne
   await waitFor(() => expect(screen.getByRole('button', { name: 'com_ui_cancel' })).toHaveFocus());
   lookup.mockRejectedValueOnce(new Error('unavailable'));
   await client.invalidateQueries();
-  const confirm = screen.getByRole('dialog', {
-    name: 'com_ui_discord_disconnect_named Engineering',
+  const confirm = screen.getByRole('alertdialog', {
+    name: 'com_ui_discord_disconnect_title',
   });
-  const action = within(confirm).getByRole('button', { name: 'com_ui_confirm' });
-  await waitFor(() => expect(action).toBeDisabled());
+  const action = within(confirm).getByRole('button', { name: 'com_ui_discord_disconnect_server' });
+  /* The dialog keeps what it showed, and the server refuses a revision that has moved. */
+  await within(confirm).findByRole('button', { name: 'com_ui_retry' });
+  expect(action).toBeEnabled();
   lookup.mockResolvedValueOnce({ guilds: [{ ...guild, revision: 'r2', state: 'disconnected' }] });
   await userEvent.click(within(confirm).getByRole('button', { name: 'com_ui_retry' }));
   expect(await within(confirm).findByText('com_ui_discord_review_current')).toBeVisible();
   expect(action).toBeDisabled();
   expect(dataService.disconnectDiscordGuild).not.toHaveBeenCalled();
+});
+
+it('offers no disconnect once a reload says access to the servers is gone', async () => {
+  const lookup = jest.mocked(dataService.getDiscordGuilds).mockResolvedValue({
+    guilds: [
+      {
+        installationId: 'inst',
+        applicationId: '123',
+        guildId: '456',
+        name: 'Engineering',
+        revision: 'r1',
+        state: 'active',
+      },
+    ],
+  });
+  const client = await page();
+  await openApp();
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'com_ui_discord_disconnect_named Engineering' }),
+  );
+  const confirm = screen.getByRole('alertdialog', { name: 'com_ui_discord_disconnect_title' });
+  const action = within(confirm).getByRole('button', { name: 'com_ui_discord_disconnect_server' });
+  expect(action).toBeEnabled();
+  lookup.mockRejectedValueOnce(refused(403));
+  await client.invalidateQueries({ queryKey: [QueryKeys.discordGuilds] });
+  await waitFor(() => expect(action).toBeDisabled());
 });
 
 const refused = (status: number) =>
@@ -631,6 +678,70 @@ it("names a bot's missing step on its dot and connects servers from its view", a
   await waitFor(() => expect(dataService.cancelDiscordConnect).toHaveBeenCalledWith('gone'));
 });
 
+it('closes the connect dialog with a toast once the Discord tab it opened has answered', async () => {
+  const { BroadcastChannel } = jest.requireActual('node:worker_threads');
+  Object.assign(window, { BroadcastChannel });
+  jest.mocked(dataService.connectDiscordGuild).mockResolvedValue({
+    url: 'https://discord.com/oauth2/authorize?client_id=123',
+    flowId: 'flow',
+    expiresInSeconds: 60,
+  });
+  await page();
+  await openApp();
+  const connect = async () => {
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_discord_connect_server' }));
+    const link = await screen.findByRole('link', { name: 'com_ui_discord_open_in_discord' });
+    link.addEventListener('click', (event) => event.preventDefault());
+    await userEvent.click(link);
+  };
+  const gone = () =>
+    waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'com_ui_discord_connect_server' })).toBeNull(),
+    );
+
+  await connect();
+  announceInstall({
+    applicationId: '123',
+    flowId: 'flow',
+    failure: 'com_ui_discord_install_incomplete',
+  });
+  await gone();
+  expect(mockToast).toHaveBeenCalledWith(failureToast('com_ui_discord_install_incomplete'));
+
+  await connect();
+  /* Another tab connecting the same bot, or an old result page without a flow ID, ends its
+     own flow, not this one. */
+  announceInstall({ applicationId: '123', failure: 'com_ui_discord_install_disabled' });
+  announceInstall({
+    applicationId: '123',
+    flowId: 'another',
+    failure: 'com_ui_discord_install_disabled',
+  });
+  announceInstall({ applicationId: '123', flowId: 'flow' });
+  await gone();
+  expect(mockToast).toHaveBeenCalledWith(
+    expect.objectContaining({ message: 'com_ui_discord_server_connected', status: 'success' }),
+  );
+  expect(mockToast).not.toHaveBeenCalledWith(failureToast('com_ui_discord_install_disabled'));
+
+  /* Closing the dialog after opening Discord leaves the flow to finish there. */
+  await connect();
+  await userEvent.keyboard('{Escape}');
+  await gone();
+  mockToast.mockClear();
+  const reads = jest.mocked(dataService.getDiscordGuilds).mock.calls.length;
+  announceInstall({ applicationId: '123', flowId: 'flow' });
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'com_ui_discord_server_connected' }),
+    ),
+  );
+  await waitFor(() =>
+    expect(jest.mocked(dataService.getDiscordGuilds).mock.calls.length).toBeGreaterThan(reads),
+  );
+  Reflect.deleteProperty(window, 'BroadcastChannel');
+});
+
 it('removes an app from its own view only after its confirmation', async () => {
   jest.mocked(dataService.removeDiscordApplication).mockResolvedValue({ applicationId: '123' });
   await page();
@@ -639,21 +750,21 @@ it('removes an app from its own view only after its confirmation', async () => {
     await screen.findByRole('button', { name: 'com_ui_discord_remove_named Support' }),
   );
   expect(dataService.removeDiscordApplication).not.toHaveBeenCalled();
-  const confirm = await screen.findByRole('dialog', {
-    name: 'com_ui_discord_remove_named Support',
+  const confirm = await screen.findByRole('alertdialog', {
+    name: 'com_ui_discord_remove_title',
   });
   jest.mocked(dataService.getDiscordApplications).mockResolvedValue({
     applications: [],
     setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
   });
-  await userEvent.click(within(confirm).getByRole('button', { name: 'com_ui_confirm' }));
+  await userEvent.click(within(confirm).getByRole('button', { name: 'com_ui_discord_remove_app' }));
   expect(dataService.removeDiscordApplication).toHaveBeenCalledWith('123', 'old');
   expect(await screen.findByText('com_ui_discord_empty')).toBeVisible();
   expect(screen.queryByRole('dialog', { name: 'Support' })).toBeNull();
   expect(screen.queryByText('com_ui_discord_review_current')).toBeNull();
 });
 
-it('disconnects a server only after its confirmation, without carrying a failure to the next', async () => {
+it('disconnects a server only after its confirmation and says when it failed', async () => {
   const guild = {
     installationId: 'inst',
     applicationId: '123',
@@ -672,19 +783,19 @@ it('disconnects a server only after its confirmation, without carrying a failure
     await screen.findByRole('button', { name: 'com_ui_discord_disconnect_named Engineering' }),
   );
   expect(dataService.disconnectDiscordGuild).not.toHaveBeenCalled();
-  const engineering = screen.getByRole('dialog', {
-    name: 'com_ui_discord_disconnect_named Engineering',
+  const engineering = screen.getByRole('alertdialog', {
+    name: 'com_ui_discord_disconnect_title',
   });
-  await userEvent.click(within(engineering).getByRole('button', { name: 'com_ui_confirm' }));
-  expect(await within(engineering).findByText('com_ui_discord_disconnect_error')).toBeVisible();
-  await userEvent.click(within(engineering).getByRole('button', { name: 'com_ui_cancel' }));
   await userEvent.click(
-    await screen.findByRole('button', { name: 'com_ui_discord_disconnect_named Design' }),
+    within(engineering).getByRole('button', { name: 'com_ui_discord_disconnect_server' }),
   );
-  const design = await screen.findByRole('dialog', {
-    name: 'com_ui_discord_disconnect_named Design',
-  });
-  expect(within(design).queryByText('com_ui_discord_disconnect_error')).toBeNull();
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(failureToast('com_ui_discord_disconnect_error')),
+  );
+  // The confirmation stays with its button ready for another try.
+  expect(
+    within(engineering).getByRole('button', { name: 'com_ui_discord_disconnect_server' }),
+  ).toBeEnabled();
 });
 
 it.each([

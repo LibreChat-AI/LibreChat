@@ -116,7 +116,7 @@ it('asks again each time it is opened, because the chat may have stopped sharing
   await userEvent.keyboard('{Escape}');
   open.mockRejectedValue(failure(404));
   await userEvent.click(row());
-  expect(await screen.findByText('No longer available.')).toBeInTheDocument();
+  expect(await screen.findByText('No longer available')).toBeInTheDocument();
   expect(screen.queryByTestId('frame')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
 });
@@ -141,4 +141,13 @@ it('gets a new address when the old one ends, and sends nothing back', async () 
   await waitFor(() => expect(screen.getByTestId('frame')).toHaveTextContent('token-2'));
   mockFrame?.onFindings({ status: 'ok', errors: [], failedRequests: [], violations: [] }, 'one');
   expect(report).not.toHaveBeenCalled();
+});
+
+it('takes an open artifact off the screen when the chat stops sharing it', async () => {
+  draw();
+  await userEvent.click(row());
+  await screen.findByTestId('frame');
+  act(() => mockFrame?.follow?.onGone());
+  expect(screen.queryByTestId('frame')).not.toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent('No longer available');
 });

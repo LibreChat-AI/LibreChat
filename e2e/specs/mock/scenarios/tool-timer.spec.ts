@@ -9,7 +9,7 @@ test('a running tool includes hidden time before and after expansion @scenario:r
   await page.goto(NEW_CHAT_PATH);
   const modelSelector = modelSelectorTrigger(page);
   await modelSelector.click();
-  await page.getByRole('option', { name: 'Mock Provider F', exact: true }).click();
+  await page.getByRole('treeitem', { name: 'Mock Provider F', exact: true }).click();
   /** Mobile includes the nested Pin action in the option's accessible name. */
   await page.getByRole('option', { name: /^mock-model-f(?: Pin)?$/ }).click();
   await expect(modelSelector).toContainText('mock-model-f');

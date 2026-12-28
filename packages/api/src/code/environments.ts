@@ -79,7 +79,7 @@ type CachedAccessibleCodeEnvironmentConfiguration = AccessibleCodeEnvironmentCon
 export type CodeEnvironmentLifecycleTarget = CodeEnvironmentSummary & {
   baseURL: string;
   workerId?: string;
-  controlPlaneId?: string;
+  controlPlaneId: string;
   revocationTokenEnv?: string;
   workerPrincipal?: CodeEnvironmentRegistration['workerPrincipal'];
 };

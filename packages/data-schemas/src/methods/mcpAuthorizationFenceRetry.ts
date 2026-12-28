@@ -1,6 +1,7 @@
 import type { Collection } from 'mongodb';
+import { createOptionalIndexGate } from '~/utils/gate';
 import { runAsSystem } from '~/config/tenantContext';
-import { buildIndexWithRetry } from '~/utils/retry';
+import { collectionIndex } from '~/utils/retry';
 
 const COLLECTION_NAME = 'mcp_authorization_fence_retries';
 const UPDATED_AT_INDEX = 'updatedAt_1';
@@ -42,20 +43,18 @@ function retryId(
 
 /** Owns the raw collection and guarded index lifecycle used by durable MCP fence replay. */
 export function createMCPAuthorizationFenceRetryStorage(mongoose: typeof import('mongoose')) {
-  let indexPromise: Promise<unknown> | undefined;
   const collection = (): Collection<MCPAuthorizationFenceRetryRecord> =>
     mongoose.connection.collection<MCPAuthorizationFenceRetryRecord>(COLLECTION_NAME);
 
-  const ensureIndex = (): Promise<unknown> => {
-    indexPromise ??= buildIndexWithRetry(
-      () => collection().createIndex({ updatedAt: 1 }, { name: UPDATED_AT_INDEX }),
+  /** The index only orders the replay, so a pass reads its records with or without it. */
+  const ensureIndex = createOptionalIndexGate(() =>
+    collectionIndex(
       `${COLLECTION_NAME}.${UPDATED_AT_INDEX}`,
-    ).catch((error) => {
-      indexPromise = undefined;
-      throw error;
-    });
-    return indexPromise;
-  };
+      collection,
+      { updatedAt: 1 },
+      { name: UPDATED_AT_INDEX },
+    ),
+  );
 
   return {
     async upsert({ scope, tenantId, version, now }: RetryUpsertInput): Promise<void> {

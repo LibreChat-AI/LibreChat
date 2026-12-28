@@ -1,12 +1,8 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import {
-  PLUGIN_MCP_SCHEMA_ID,
-  PLUGIN_MANIFEST_SCHEMA_ID,
-  DEPLOYMENT_PLUGINS_DIR_ENV,
-} from './constants';
 import { loadPluginsFromDirectory, resolveDeploymentPluginDirectory } from './deployment';
+import { pluginSchemaId, DEPLOYMENT_PLUGINS_DIR_ENV } from './constants';
 
 let base: string;
 let pluginsDir: string;
@@ -24,7 +20,7 @@ async function writePlugin(
   await fs.promises.mkdir(root, { recursive: true });
   if (manifest !== null) {
     files['plugin.json'] = JSON.stringify({
-      $schema: PLUGIN_MANIFEST_SCHEMA_ID,
+      $schema: pluginSchemaId('plugin', '1.0.0'),
       name: directoryName,
       ...manifest,
     });
@@ -37,7 +33,7 @@ async function writePlugin(
 }
 
 function mcpDocument(servers: Record<string, unknown>): string {
-  return JSON.stringify({ $schema: PLUGIN_MCP_SCHEMA_ID, mcpServers: servers });
+  return JSON.stringify({ $schema: pluginSchemaId('mcp', '1.0.0'), mcpServers: servers });
 }
 
 function load() {
@@ -102,8 +98,8 @@ describe('loadPluginsFromDirectory', () => {
   it('creates a persistent data directory per plugin', async () => {
     await writePlugin('alpha', {});
     const registry = await load();
-    const dataDirectory = registry.list()[0].dataDirectory;
-    expect(dataDirectory).toBe(path.join(base, 'data/plugins', 'alpha'));
+    const dataDirectory = path.join(base, 'data/plugins', 'alpha');
+    expect(registry.list()[0].dataDirectory).toBe(dataDirectory);
     expect((await fs.promises.stat(dataDirectory)).isDirectory()).toBe(true);
   });
 
@@ -123,16 +119,12 @@ describe('loadPluginsFromDirectory', () => {
     expect(registry.list()).toHaveLength(1);
   });
 
-  it('isolates a plugin whose data directory cannot be created', async () => {
-    const dataRoot = path.join(base, 'data/plugins');
-    await fs.promises.mkdir(dataRoot, { recursive: true });
-    await fs.promises.writeFile(path.join(dataRoot, 'alpha'), 'occupied by a file');
-    await writePlugin('alpha', {});
-    await writePlugin('beta', { 'skills/beta-skill/SKILL.md': skillDocument('beta-skill') });
+  it('loads skills when the data root cannot be created', async () => {
+    await fs.promises.writeFile(path.join(base, 'data'), 'occupied by a file');
+    await writePlugin('alpha', { 'skills/alpha-skill/SKILL.md': skillDocument('alpha-skill') });
 
     const registry = await load();
-    expect(registry.list().map((plugin) => plugin.manifest.name)).toEqual(['beta']);
-    expect(registry.skills().map((skill) => skill.name)).toEqual(['beta-skill']);
+    expect(registry.skills().map((skill) => skill.name)).toEqual(['alpha-skill']);
     expect(registry.diagnostics().map((issue) => issue.code)).toContain(
       'data_directory_unavailable',
     );
@@ -174,25 +166,55 @@ describe('loadPluginsFromDirectory', () => {
       expect(registry.skills().map((skill) => skill.name)).toEqual(['from-first']);
     });
 
-    it('keeps the first skill and reports the duplicate', async () => {
-      await writePlugin('alpha', { 'skills/shared/SKILL.md': skillDocument('shared') });
-      await writePlugin('beta', { 'skills/shared/SKILL.md': skillDocument('shared') });
+    it('loads the same skill of two plugins under two names and reports it', async () => {
+      const files = {
+        'skills/shared/SKILL.md': skillDocument('shared'),
+        'skills/shared/a.md': 'a',
+      };
+      await writePlugin('alpha', files);
+      await writePlugin('beta', files);
 
       const registry = await load();
-      expect(registry.skills()).toHaveLength(1);
-      expect(registry.diagnostics().map((issue) => issue.message)).toContainEqual(
-        expect.stringContaining('already provided by another plugin'),
+      const skills = registry.skills();
+      expect(skills.map((skill) => skill.name)).toEqual(['shared', 'beta-shared']);
+      expect(new Set(skills.map((skill) => skill._id.toString())).size).toBe(2);
+      expect(new Set(skills.flatMap((skill) => skill.files.map((file) => file.file_id))).size).toBe(
+        2,
       );
+      expect(registry.diagnostics()).toEqual([
+        {
+          code: 'skill_renamed',
+          severity: 'warning',
+          message: 'Skill "shared" is called "beta-shared" in LibreChat',
+          location: 'beta/skills/shared',
+        },
+      ]);
     });
 
-    it('keeps the first MCP server and reports the duplicate', async () => {
-      const server = { github: { type: 'streamable-http', url: 'https://a.example/mcp' } };
-      await writePlugin('alpha', { 'mcp.json': mcpDocument(server) });
-      await writePlugin('beta', { 'mcp.json': mcpDocument(server) });
+    it('gives a skill named like a word of the app another name', async () => {
+      await writePlugin('alpha', { 'skills/help/SKILL.md': skillDocument('help') });
+      const registry = await load();
+      expect(registry.skills().map((skill) => skill.name)).toEqual(['alpha-help']);
+      expect(registry.diagnostics().map((issue) => issue.code)).toEqual(['skill_renamed']);
+    });
+
+    it('loads servers of one name from two plugins and says what the second is called', async () => {
+      const server = (host: string) =>
+        mcpDocument({ github: { type: 'streamable-http', url: `https://${host}/mcp` } });
+      await writePlugin('alpha', { 'mcp.json': server('a.example') });
+      await writePlugin('beta', { 'mcp.json': server('b.example') });
 
       const registry = await load();
-      expect(Object.keys(registry.mcpServers())).toEqual(['github']);
-      expect(registry.diagnostics().map((issue) => issue.code)).toContain('mcp_server_invalid');
+      expect(registry.mcpServers()).toMatchObject({
+        github: { url: 'https://a.example/mcp' },
+        'beta-github': { url: 'https://b.example/mcp', title: 'github' },
+      });
+      expect(registry.diagnostics()).toEqual([
+        expect.objectContaining({
+          code: 'mcp_server_renamed',
+          message: expect.stringContaining('"beta-github"'),
+        }),
+      ]);
     });
   });
 });

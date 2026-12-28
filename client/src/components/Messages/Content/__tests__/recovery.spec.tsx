@@ -1,6 +1,6 @@
 import React from 'react';
+import { RecoilRoot } from 'recoil';
 import userEvent from '@testing-library/user-event';
-import { RecoilRoot, useRecoilValue } from 'recoil';
 import { getDefaultStore, useAtomValue } from 'jotai';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -9,6 +9,7 @@ import {
   getReasoningStateKey,
   pendingQuotesByConvoId,
   pendingManualSkillsByConvoId,
+  pendingComposerTextByConvoId,
   pendingReasoningOverrideFamily,
 } from '@librechat/chat/react';
 import type { TConversation, TMessage } from 'librechat-data-provider';
@@ -23,7 +24,6 @@ import { MessageContext } from '~/Providers/MessageContext';
 import AttachmentRecoveryActions from '../Error/recovery';
 import translation from '~/locales/en/translation.json';
 import { ChatContext } from '~/Providers/ChatContext';
-import store from '~/store';
 
 const catalog = translation as Record<string, string>;
 
@@ -92,7 +92,7 @@ const answer = (messageId: string, parentMessageId: string, fields: Partial<TMes
 let composerHandoff: { text?: string; quotes: string[]; skills: string[] } | undefined;
 function ComposerProbe() {
   composerHandoff = {
-    text: useRecoilValue(store.pendingComposerTextByConvoId('forked')),
+    text: useAtomValue(pendingComposerTextByConvoId('forked')),
     quotes: useAtomValue(pendingQuotesByConvoId('forked')),
     skills: useAtomValue(pendingManualSkillsByConvoId('forked')),
   };
@@ -195,6 +195,7 @@ describe('AttachmentRecoveryActions', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     composerHandoff = undefined;
+    getDefaultStore().set(pendingComposerTextByConvoId('forked'), undefined);
     getDefaultStore().set(pendingQuotesByConvoId('forked'), []);
     getDefaultStore().set(pendingManualSkillsByConvoId('forked'), []);
   });
@@ -253,6 +254,30 @@ describe('AttachmentRecoveryActions', () => {
     expect(mockNavigateToConvo).toHaveBeenCalledWith(forked);
     expect(mockShowToast).toHaveBeenCalledWith(
       expect.objectContaining({ message: catalog.com_ui_branch_without_files_draft }),
+    );
+  });
+
+  it('hands no words about a selected area to a copy that cannot carry the area', async () => {
+    const messages = branchFixture();
+    messages[2] = {
+      ...messages[2],
+      imageEdit: {
+        file_id: 'screenshot',
+        shapes: [{ type: 'rect', x: 0, y: 0, width: 0.5, height: 0.5 }],
+      },
+    };
+    renderRecovery({ messages });
+    await userEvent.click(
+      screen.getByRole('button', { name: catalog.com_ui_branch_without_files }),
+    );
+
+    const forked = { conversationId: 'forked' } as TConversation;
+    const copied = [user('c1', Constants.NO_PARENT), answer('c2', 'c1')];
+    act(() => mockForkOptions.onSuccess?.({ conversation: forked, messages: copied }));
+
+    expect(composerHandoff?.text).toBeUndefined();
+    expect(mockShowToast).toHaveBeenCalledWith(
+      expect.objectContaining({ message: catalog.com_ui_branch_without_files_done }),
     );
   });
 

@@ -146,11 +146,13 @@ export function sendUploadSuccess<T extends object>(
   sseStream: UploadSseStream | null | undefined,
   message: string,
   result: T,
+  warning?: string,
 ): void {
   const file = sanitizeAzureFile(result);
+  const payload = warning ? { message, ...file, warning } : { message, ...file };
   if (sseStream) {
-    sseStream.sendData({ message, ...file });
+    sseStream.sendData(payload);
     return;
   }
-  res.status(200).json({ message, ...file });
+  res.status(200).json(payload);
 }

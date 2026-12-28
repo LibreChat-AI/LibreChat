@@ -3,9 +3,11 @@ const {
   countTokens,
   generateCheckAccess,
   getMemoryAgentIdParam,
+  blockMemoryTokenLimit,
   createAgentMemoryPartitionMiddleware,
   blockFilteredMemoryContent,
   projectStoredMemories,
+  renameMemoryByKey,
   createMemoryManagementHandlers,
 } = require('@librechat/api');
 const {
@@ -63,6 +65,7 @@ const checkMemoryOptOut = generateCheckAccess({
   getRoleByName,
 });
 const opaqueMemoryHandlers = createMemoryManagementHandlers({
+  getUserMemories,
   setMemoryById,
   deleteMemoryById,
   projectStoredMemories,
@@ -222,20 +225,14 @@ router.post('/', createMemoryMiddleware, async (req, res) => {
 
     const memories = await getUserMemories({ userId: req.user.id, agentId });
 
-    const appConfig = req.config;
-    const memoryConfig = appConfig?.memory;
-    const tokenLimit = memoryConfig?.tokenLimit;
-
-    if (tokenLimit) {
-      const currentTotalTokens = memories.reduce(
-        (sum, memory) => sum + (memory.tokenCount || 0),
-        0,
-      );
-      if (currentTotalTokens + tokenCount > tokenLimit) {
-        return res.status(400).json({
-          error: `Adding this memory would exceed the token limit of ${tokenLimit}. Current usage: ${currentTotalTokens} tokens.`,
-        });
-      }
+    if (
+      blockMemoryTokenLimit(res, {
+        memories,
+        tokenLimit: memoryConfig?.tokenLimit,
+        nextTokens: tokenCount,
+      })
+    ) {
+      return;
     }
 
     const result = await createMemory({
@@ -365,28 +362,31 @@ router.patch('/:key', updateMemoryMiddleware, async (req, res) => {
       return res.status(404).json({ error: 'Memory not found.' });
     }
 
+    if (
+      blockMemoryTokenLimit(res, {
+        memories,
+        tokenLimit: memoryConfig?.tokenLimit,
+        nextTokens: tokenCount,
+        previousTokens: existingMemory.tokenCount || 0,
+      })
+    ) {
+      return;
+    }
+
     if (newKey !== urlKey) {
-      const keyExists = memories.find((m) => m.key === newKey);
-      if (keyExists) {
-        return res.status(409).json({ error: 'Memory with this key already exists.' });
-      }
-
-      const createResult = await createMemory({
-        userId: req.user.id,
-        key: newKey,
-        value,
-        tokenCount,
-        agentId,
-      });
-
-      if (!createResult.ok) {
-        return res.status(500).json({ error: 'Failed to create new memory.' });
-      }
-
-      const deleteResult = await deleteMemory({ userId: req.user.id, key: urlKey, agentId });
-      if (!deleteResult.ok) {
-        return res.status(500).json({ error: 'Failed to delete old memory.' });
-      }
+      return renameMemoryByKey(
+        res,
+        { setMemoryById },
+        {
+          userId: req.user.id,
+          existingId: existingMemory._id?.toString(),
+          newKey,
+          value,
+          tokenCount,
+          agentId,
+          memories,
+        },
+      );
     } else {
       const result = await setMemory({
         userId: req.user.id,

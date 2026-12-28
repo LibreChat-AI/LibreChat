@@ -75,6 +75,18 @@ const balanceSchema: Schema<t.IBalance> = new Schema<t.IBalance>({
     type: Number,
     select: false,
   },
+  /** Debits that may be sent again until then; the write that debits adds its id here */
+  appliedDebits: {
+    type: [
+      {
+        _id: false,
+        id: { type: String, required: true },
+        until: { type: Date, required: true },
+      },
+    ],
+    default: undefined,
+    select: false,
+  },
   pendingRefill: {
     type: {
       transactionId: { type: Schema.Types.ObjectId, required: true },

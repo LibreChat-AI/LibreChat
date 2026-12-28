@@ -65,6 +65,8 @@ export enum PermissionBits {
   SHARE = 8,
   /** 10000 - Can view Insights data for an agent when VIEW is also present */
   VIEW_INSIGHTS = 16,
+  /** 100000 - Can leave notes on an artifact. EDIT allows it too, so no older grant needs this bit. */
+  COMMENT = 32,
 }
 
 /**
@@ -90,6 +92,7 @@ export enum AccessRoleIds {
   SKILL_EDITOR = 'skill_editor',
   SKILL_OWNER = 'skill_owner',
   ARTIFACT_VIEWER = 'artifact_viewer',
+  ARTIFACT_COMMENTER = 'artifact_commenter',
   ARTIFACT_EDITOR = 'artifact_editor',
   ARTIFACT_OWNER = 'artifact_owner',
   PROJECT_VIEWER = 'project_viewer',
@@ -97,6 +100,7 @@ export enum AccessRoleIds {
   PROJECT_OWNER = 'project_owner',
   SHARED_LINK_VIEWER = 'sharedLink_viewer',
   SHARED_LINK_OWNER = 'sharedLink_owner',
+  SLACK_BOT_MANAGER = 'slackBot_manager',
   EVENT_CONNECTION_VIEWER = 'eventConnection_viewer',
   EVENT_CONNECTION_EDITOR = 'eventConnection_editor',
   EVENT_CONNECTION_OWNER = 'eventConnection_owner',
@@ -141,6 +145,8 @@ export const accessRoleSchema = z.object({
  * This matches the user's requirement for the frontend DTO structure
  */
 export const updateResourcePermissionsRequestSchema = z.object({
+  /** What the list was read at, for types that refuse a save over another one. */
+  revision: z.string().optional(),
   updated: principalSchema.array(),
   removed: principalSchema.array(),
   public: z.boolean().optional(),
@@ -153,6 +159,7 @@ export const updateResourcePermissionsRequestSchema = z.object({
  */
 export const updateResourcePermissionsResponseSchema = z.object({
   message: z.string(),
+  revision: z.string().optional(),
   results: z.object({
     principals: principalSchema.array(),
     public: z.boolean().optional(),
@@ -228,6 +235,7 @@ export type TPrincipalSearchResponse = {
 export const getResourcePermissionsResponseSchema = z.object({
   resourceType: z.nativeEnum(ResourceType),
   resourceId: z.nativeEnum(AccessRoleIds),
+  revision: z.string().optional(),
   principals: z.array(principalSchema),
   public: z.boolean(),
   publicAccessRoleId: z.nativeEnum(AccessRoleIds).optional(),

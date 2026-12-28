@@ -488,7 +488,11 @@ export function useProgressiveRowMount({
     };
     const thread = { finish, later: () => laterRef.current };
     mounting.add(thread);
+    /** A print takes the document as `beforeprint` leaves it, so the rows go in at once. */
+    const print = () => finishProgressiveRowMounts();
+    window.addEventListener('beforeprint', print);
     return () => {
+      window.removeEventListener('beforeprint', print);
       mounting.delete(thread);
     };
   }, [isWindowActive, captureAnchor, moveTo]);

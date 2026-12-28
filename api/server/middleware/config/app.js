@@ -5,12 +5,14 @@ const {
   getAppConfigOptionsFromUser,
   createStreamKeepaliveLoader,
   createReplayConfigLoader,
+  stampSettingsRevision,
 } = require('@librechat/api');
 const { getAppConfig } = require('~/server/services/Config');
 
 const configMiddleware = async (req, res, next) => {
   try {
     req.config = await getAppConfig(getAppConfigOptionsFromUser(req.user));
+    stampSettingsRevision(req, res);
 
     next();
   } catch (error) {

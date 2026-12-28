@@ -2076,7 +2076,7 @@ describe('Mistral Model Tests', () => {
       expect(getModelMaxTokens('mistral-large', EModelEndpoint.custom)).toBe(
         maxTokensMap[EModelEndpoint.custom]['mistral-large'],
       );
-      expect(getModelMaxTokens('mistral-large-latest', EModelEndpoint.custom)).toBe(
+      expect(getModelMaxTokens('mistral-large-2411', EModelEndpoint.custom)).toBe(
         maxTokensMap[EModelEndpoint.custom]['mistral-large'],
       );
     });
@@ -2097,7 +2097,7 @@ describe('Mistral Model Tests', () => {
     });
 
     test('should match generic mistral-large for non-3 variants', () => {
-      expect(matchModelName('mistral-large-latest', EModelEndpoint.custom)).toBe('mistral-large');
+      expect(matchModelName('mistral-large-2411', EModelEndpoint.custom)).toBe('mistral-large');
     });
   });
 

@@ -52,6 +52,7 @@ export interface PreflightResumeContentInput {
   readonly isTemporary: boolean;
   readonly checkpointNamespace?: string;
   readonly resolvedAddedAgent: AssertResumeContentAllowedInput['resolvedAddedAgent'];
+  readonly reader?: AssertResumeContentAllowedInput['reader'];
 }
 
 export interface PreflightResumeContentResult extends ResumeUserSubmittedProvenance {
@@ -100,6 +101,7 @@ export async function preflightResumeContent(
     isTemporary,
     checkpointNamespace = '',
     resolvedAddedAgent,
+    reader,
   }: PreflightResumeContentInput,
   dependencies: ResumeContentProtectionDependencies,
 ): Promise<PreflightResumeContentResult> {
@@ -156,6 +158,7 @@ export async function preflightResumeContent(
       isTemporary,
       checkpointNamespace,
       resolvedAddedAgent,
+      reader,
     },
     dependencies,
   );

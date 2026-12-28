@@ -10,6 +10,7 @@ import {
   pullRequestSignInSession,
   watchOAuthSettlements,
   onSignInSessionEnd,
+  trackSignIn,
 } from '../PullRequest/signIn';
 import { refetchPullRequests } from '../PullRequest/connection';
 import { refreshConnections } from '../Events';
@@ -125,9 +126,11 @@ export function watchIntegrationSignIn(
     void refresh(settlement.outcome === 'succeeded').catch(() => undefined);
   });
   const expiry = setTimeout(() => stop(), expiresInSeconds * 1000);
+  const closed = trackSignIn('account');
   const unsubscribe = onSignInSessionEnd(stop);
   function stop() {
     clearTimeout(expiry);
+    closed();
     window.removeEventListener('focus', onFocus);
     stopSettlements();
     unsubscribe();

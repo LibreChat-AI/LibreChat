@@ -2,13 +2,7 @@ import { z } from 'zod';
 import { v5 } from 'uuid';
 import { createHash, randomUUID } from 'node:crypto';
 import { tool } from '@librechat/agents/langchain/tools';
-import {
-  getTenantId,
-  getUserId,
-  logger,
-  tenantStorage,
-  SYSTEM_TENANT_ID,
-} from '@librechat/data-schemas';
+import { logger, tenantStorage } from '@librechat/data-schemas';
 import {
   AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1,
@@ -16,12 +10,14 @@ import {
 import type { HookCallback, GenericTool } from '@librechat/agents';
 import type { AgentTriggerEnvelope } from '../triggers/envelope';
 import type { SessionSend } from './contract';
+import type { SessionOwner } from './owner';
 import { SESSION_START_EVENT, SESSION_START_SOURCE, sessionStartTitle } from './origin';
 import { createAgentTriggerEnvelope } from '../triggers/envelope';
 import { isTriggered, readScheduled } from '~/agents/chat/origin';
 import { AgentTriggerExecutionError } from '../triggers/host';
 import { isToolDeniedByApprovalPolicy } from '../hitl/policy';
 import { isTemporaryTurn } from '~/conversations/retention';
+import { getSessionOwner, isSessionOwner } from './owner';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { toToolParameters } from '~/tools/schema';
 import { sessionWritePolicyAllows } from './send';
@@ -40,13 +36,12 @@ const intent = schema.extend({ agent_name: z.string() });
 const namespace = '146169c2-2919-45a2-91cf-92449812f28f';
 const description = 'Start a new chat with a saved agent after one-time owner approval.';
 const refusal = (reason: string) => `not started: ${reason}`;
-type Owner = { id: string; tenantId: string };
 type SendDeps = Parameters<typeof import('./send').createSessionSend>[2];
 type Access = Pick<SendDeps, 'getConfig' | 'moderationEnabled'> & {
   db: SendDeps['db'] & {
     getAgentName: (
       agentId: string,
-      tenantId: string,
+      tenantId: string | undefined,
       viewer: { userId: string; role: string; idOnTheSource: string | null },
     ) => Promise<string | undefined>;
   };
@@ -83,12 +78,17 @@ export function getSessionStartCatalogTools(
 
 async function target(
   deps: Access,
-  owner: Owner,
+  owner: SessionOwner,
   agent: string,
 ): Promise<{ name: string; ceiling?: number } | undefined> {
   const { db } = deps;
   const current = await db.getUserById(owner.id, 'role tenantId idOnTheSource');
-  if (!current?.role || current.tenantId !== owner.tenantId || deps.moderationEnabled) return;
+  if (
+    !current?.role ||
+    (current.tenantId || undefined) !== owner.tenantId ||
+    deps.moderationEnabled
+  )
+    return;
   const scope = {
     userId: owner.id,
     tenantId: owner.tenantId,
@@ -136,7 +136,6 @@ export function createSessionStartAuthorization(
       })
       .safeParse(metadata);
     if (
-      tenantId &&
       envelope.mode === 'fire' &&
       envelope.event.type === SESSION_START_EVENT &&
       parsed.success &&
@@ -168,15 +167,12 @@ export async function createSessionStart(
 ): Promise<SessionSend | undefined> {
   const { user, config } = req;
   const { conversationId, agentId, createdAt } = source;
-  const tenantId = user?.tenantId;
+  const owner = getSessionOwner(user);
   if (
     !source.selected ||
     source.triggered ||
     req.resolvedConversation?.sessionStarted === true ||
-    !user?.id ||
-    !tenantId ||
-    tenantId === '_' ||
-    tenantId === SYSTEM_TENANT_ID ||
+    !owner ||
     createdAt == null ||
     !['jwt', 'openidJwt'].includes(req.authStrategy ?? '') ||
     isTriggered(req) ||
@@ -188,7 +184,7 @@ export async function createSessionStart(
     return;
   if (req.resolvedConversation !== null && req.resolvedConversation?.sessionStarted === undefined) {
     try {
-      const conversation = await deps.read(user.id, conversationId);
+      const conversation = await deps.read(owner.id, conversationId);
       if (
         conversation?.sessionStarted ||
         isTemporaryTurn({ ...req, resolvedConversation: conversation })
@@ -203,14 +199,13 @@ export async function createSessionStart(
       return;
     }
   }
-  const owner = { id: user.id, tenantId };
   const current = async (): Promise<boolean> => {
-    if (getTenantId() !== tenantId || getUserId() !== owner.id) return false;
+    if (!isSessionOwner(owner)) return false;
     const job = await deps.jobs.getJobStore().getJob(conversationId);
     return (
       job?.createdAt === createdAt &&
       job.userId === owner.id &&
-      job.tenantId === tenantId &&
+      (job.tenantId || undefined) === owner.tenantId &&
       job.agent_id === agentId &&
       job.status === 'running' &&
       !job.trigger &&
@@ -309,7 +304,7 @@ export async function createSessionStart(
                 requestId: randomUUID(),
                 deliveryId: key,
                 receivedAt: Date.now(),
-                principal: { id: owner.id, tenantId },
+                principal: owner,
                 event: {
                   id: key,
                   type: SESSION_START_EVENT,

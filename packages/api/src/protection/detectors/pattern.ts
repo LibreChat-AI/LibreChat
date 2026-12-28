@@ -1,6 +1,7 @@
 import { RE2JS, RE2Set } from 're2js';
 import { logger } from '@librechat/data-schemas';
 import {
+  FILTER_PII_CATEGORIES,
   MAX_PII_CUSTOM_REGEX_CHARACTERS,
   MAX_PII_CUSTOM_REGEX_INSTRUCTIONS,
   MAX_PII_PATTERN_ID_LENGTH,
@@ -14,7 +15,11 @@ import type {
   FilterPiiCustomPatternConfig,
 } from 'librechat-data-provider';
 import type { ProtectionFinding, TextContentFragment } from '../types';
+import type { ReadyPattern } from './catalog';
+import type { Steps } from '../steps';
 import { getPiiRegexProgramSize } from '../programSize';
+import { READY_PATTERNS } from './catalog';
+import { finish } from '../steps';
 
 interface CompiledPattern {
   readonly id: string;
@@ -22,6 +27,9 @@ interface CompiledPattern {
   readonly pattern: RegExp;
   readonly category: FilterPiiCategory;
 }
+
+/** A starter pattern or a ready-made one. */
+type BuiltInPattern = CompiledPattern | ReadyPattern;
 
 interface PreparedCustomPattern {
   readonly id: string;
@@ -31,7 +39,7 @@ interface PreparedCustomPattern {
 }
 
 interface SnapshotPatternContentInspectorConfig {
-  readonly starter: readonly CompiledPattern[];
+  readonly starter: readonly BuiltInPattern[];
   readonly custom: readonly PreparedCustomPattern[];
   readonly regexes: readonly string[];
   readonly customPatterns: number;
@@ -39,7 +47,7 @@ interface SnapshotPatternContentInspectorConfig {
 }
 
 interface PreparedPatternContentInspectorConfig {
-  readonly starter: readonly CompiledPattern[];
+  readonly starter: readonly BuiltInPattern[];
   readonly custom: readonly PreparedCustomPattern[];
   readonly cost: PatternContentInspectorResourceCost;
 }
@@ -74,9 +82,18 @@ export interface PatternTextMatch {
 export interface PatternContentInspector {
   readonly active: boolean;
   inspectFragment(fragment: TextContentFragment): ProtectionFinding | null;
+  /** One finding for each pattern that matches, for reports. A block needs only the first. */
+  inspectAll(fragment: TextContentFragment): readonly ProtectionFinding[];
+  /** `inspectFragment` and `inspectAll` in steps, for a caller that pauses in a long text. */
+  readonly steps: InspectionSteps;
   inspect(fragments: Iterable<TextContentFragment>): ProtectionFinding | null;
   /** Internal match locations, never safe to return as public finding metadata. */
   locate(text: string, maxMatches: number): readonly PatternTextMatch[];
+}
+
+export interface InspectionSteps {
+  first(fragment: TextContentFragment): Steps<ProtectionFinding | null>;
+  all(fragment: TextContentFragment): Steps<readonly ProtectionFinding[]>;
 }
 
 export interface PatternContentInspectorConfig {
@@ -112,7 +129,20 @@ const STARTER_PATTERNS: readonly CompiledPattern[] = [
   },
 ];
 
-const STARTER_BY_ID = new Map(STARTER_PATTERNS.map((pattern) => [pattern.id, pattern]));
+const BUILT_IN_BY_ID = new Map<string, BuiltInPattern>(
+  [...STARTER_PATTERNS, ...READY_PATTERNS].map((pattern) => [pattern.id, pattern]),
+);
+const categories = new Set<string>(FILTER_PII_CATEGORIES);
+
+function* matchesText(pattern: BuiltInPattern, text: string): Steps<boolean> {
+  if ('pattern' in pattern) return pattern.pattern.test(text);
+  for (const span of pattern.search(text)) {
+    if (span != null) return true;
+    yield;
+  }
+  return false;
+}
+
 const SNAPSHOT_CONFIG_CACHE = new WeakMap<object, SnapshotPatternContentInspectorConfig>();
 const PREPARED_CONFIG_CACHE = new WeakMap<object, PreparedPatternContentInspectorConfig>();
 const NATIVE_INSPECTOR_CACHE = new WeakMap<object, PatternContentInspector>();
@@ -157,12 +187,13 @@ function readBoundedArray(
   return { values: candidate, length };
 }
 
-function selectStarter(candidate: unknown): readonly CompiledPattern[] {
+/** Omitting the selection means the starter patterns. The ready-made ones have to be named. */
+function selectStarter(candidate: unknown): readonly BuiltInPattern[] {
   const bounded = readBoundedArray(candidate, 'starterPatterns');
   if (bounded == null) {
     return STARTER_PATTERNS;
   }
-  const selected: CompiledPattern[] = [];
+  const selected: BuiltInPattern[] = [];
   const seen = new Set<string>();
   for (let index = 0; index < bounded.length; index++) {
     let id: unknown;
@@ -178,7 +209,7 @@ function selectStarter(candidate: unknown): readonly CompiledPattern[] {
       continue;
     }
     seen.add(id);
-    const pattern = STARTER_BY_ID.get(id);
+    const pattern = BUILT_IN_BY_ID.get(id);
     if (pattern != null) {
       selected.push(pattern);
     }
@@ -228,11 +259,7 @@ function readCustomPattern(candidate: unknown, index: number): FilterPiiCustomPa
   } catch {
     throw configurationError(`customPatterns[${index}] could not be read safely`);
   }
-  if (
-    category != null &&
-    (typeof category !== 'string' ||
-      !['email', 'phone', 'name', 'credential', 'custom'].includes(category))
-  ) {
+  if (category != null && (typeof category !== 'string' || !categories.has(category))) {
     throw configurationError(`customPatterns[${index}].category is invalid`);
   }
   return {
@@ -374,27 +401,52 @@ function findingFor(
   };
 }
 
-function createSequentialInspector(patterns: readonly CompiledPattern[]): PatternContentInspector {
-  const inspectFragment = (fragment: TextContentFragment): ProtectionFinding | null => {
-    for (const pattern of patterns) {
-      if (pattern.pattern.test(fragment.text)) {
-        return findingFor(pattern, fragment);
-      }
+function* firstBuiltIn(
+  patterns: readonly BuiltInPattern[],
+  fragment: TextContentFragment,
+): Steps<ProtectionFinding | null> {
+  for (const pattern of patterns) {
+    if (yield* matchesText(pattern, fragment.text)) {
+      return findingFor(pattern, fragment);
     }
-    return null;
-  };
+    yield;
+  }
+  return null;
+}
 
-  return createInspector(patterns.length > 0, inspectFragment);
+function* allBuiltIn(
+  patterns: readonly BuiltInPattern[],
+  fragment: TextContentFragment,
+): Steps<ProtectionFinding[]> {
+  const findings: ProtectionFinding[] = [];
+  for (const pattern of patterns) {
+    if (yield* matchesText(pattern, fragment.text)) {
+      findings.push(findingFor(pattern, fragment));
+    }
+    yield;
+  }
+  return findings;
+}
+
+function createSequentialInspector(patterns: readonly BuiltInPattern[]): PatternContentInspector {
+  return createInspector(patterns.length > 0, {
+    first: (fragment) => firstBuiltIn(patterns, fragment),
+    all: (fragment) => allBuiltIn(patterns, fragment),
+  });
 }
 
 function createInspector(
   active: boolean,
-  inspectFragment: (fragment: TextContentFragment) => ProtectionFinding | null,
+  steps: InspectionSteps,
   locate?: (text: string, maxMatches: number) => readonly PatternTextMatch[],
 ): PatternContentInspector {
+  const inspectFragment = (fragment: TextContentFragment): ProtectionFinding | null =>
+    finish(steps.first(fragment));
   return {
     active,
+    steps,
     inspectFragment,
+    inspectAll: (fragment) => finish(steps.all(fragment)),
     locate(text, maxMatches) {
       if (locate == null) {
         throw configurationError('redaction requires a linear-time pattern inspector');
@@ -435,14 +487,10 @@ function createLinearInspector(
     }
   }
 
-  const inspectFragment = (fragment: TextContentFragment): ProtectionFinding | null => {
-    for (const pattern of prepared.starter) {
-      if (pattern.pattern.test(fragment.text)) {
-        return findingFor(pattern, fragment);
-      }
-    }
-    if (customSet == null) {
-      return null;
+  function* first(fragment: TextContentFragment): Steps<ProtectionFinding | null> {
+    const builtIn = yield* firstBuiltIn(prepared.starter, fragment);
+    if (builtIn != null || customSet == null) {
+      return builtIn;
     }
     const matches = customSet.match(fragment.text);
     let firstMatch = Number.POSITIVE_INFINITY;
@@ -454,7 +502,18 @@ function createLinearInspector(
     }
     const pattern = prepared.custom[firstMatch];
     return pattern == null ? null : findingFor(pattern, fragment);
-  };
+  }
+
+  function* all(fragment: TextContentFragment): Steps<readonly ProtectionFinding[]> {
+    const findings = yield* allBuiltIn(prepared.starter, fragment);
+    for (const index of customSet?.match(fragment.text) ?? []) {
+      const pattern = prepared.custom[index];
+      if (pattern != null) {
+        findings.push(findingFor(pattern, fragment));
+      }
+    }
+    return findings;
+  }
 
   const compiled = new Map<string, RE2JS>();
   const locate = (text: string, maxMatches: number): readonly PatternTextMatch[] => {
@@ -463,12 +522,21 @@ function createLinearInspector(
     }
     const matches: PatternTextMatch[] = [];
     const selected = customSet == null ? [] : customSet.match(text);
-    const candidates: Array<readonly [string, FilterPiiCategory]> = prepared.starter.map(
-      (pattern) => [
-        `${pattern.pattern.ignoreCase ? '(?i)' : ''}${pattern.pattern.source}`,
-        pattern.category,
-      ],
-    );
+    const candidates: Array<readonly [string, FilterPiiCategory]> = [];
+    const add = (start: number, end: number, category: FilterPiiCategory): void => {
+      if (end <= start || matches.length >= maxMatches) {
+        throw configurationError('redaction match limit or empty match encountered');
+      }
+      matches.push({ start, end, category });
+    };
+    for (const pattern of prepared.starter) {
+      if ('pattern' in pattern) {
+        const { source, ignoreCase } = pattern.pattern;
+        candidates.push([`${ignoreCase ? '(?i)' : ''}${source}`, pattern.category]);
+        continue;
+      }
+      for (const [start, end] of pattern.find(text)) add(start, end, pattern.category);
+    }
     for (const index of selected) {
       const pattern = prepared.custom[index];
       if (pattern != null) {
@@ -483,17 +551,12 @@ function createLinearInspector(
       }
       const matcher = regex.matcher(text);
       while (matcher.find()) {
-        const start = matcher.start();
-        const end = matcher.end();
-        if (end <= start || matches.length >= maxMatches) {
-          throw configurationError('redaction match limit or empty match encountered');
-        }
-        matches.push({ start, end, category });
+        add(matcher.start(), matcher.end(), category);
       }
     }
     return matches;
   };
-  return createInspector(prepared.cost.active, inspectFragment, locate);
+  return createInspector(prepared.cost.active, { first, all }, locate);
 }
 
 function cacheLinearInspector(

@@ -67,6 +67,30 @@ export function backgroundCases(harness: Harness, options: Options = {}): void {
     });
   }
 
+  record('responses-background/step-limit', async (run) => {
+    const agent = await run.agent('main', {
+      tools: ['guarded_mcp_plain', 'echo_mcp_plain'],
+      recursion_limit: 3,
+    });
+    run.script(
+      'main',
+      { tools: [{ name: 'guarded_mcp_plain', args: { value: 'one' } }] },
+      { tools: [{ name: 'echo_mcp_plain', args: { value: 'two' } }] },
+      { tools: [{ name: 'echo_mcp_plain', args: { value: 'three' } }] },
+    );
+    const accepted = await start(agent, 'Look around');
+    const id = text(accepted.body, 'id');
+    const paused = await remote.poll(id, (body) => at(body, 'required_action') != null);
+    await harness.client.send(`/api/agents/responses/${id}/review`, {
+      token: harness.owner.token,
+      body: {
+        actionId: text(paused.body, 'required_action', 'action_id'),
+        decisions: [{ tool_call_id: 'call_golden_101_1', decision: 'approve' }],
+      },
+    });
+    return { accepted, read: await remote.poll(id) };
+  });
+
   record('responses-background/question', async (run) => {
     const agent = await run.agent('main', { tools: ['ask_user_question'] });
     run.script(
@@ -85,6 +109,34 @@ export function backgroundCases(harness: Harness, options: Options = {}): void {
       body: { actionId: at(paused.body, 'required_action', 'action_id'), answer: 'Blue' },
     });
     return { accepted, paused, decided, read: await remote.poll(id) };
+  });
+
+  /* The last turn no longer fits what was said before into the window. What the person answered to
+   * the question still goes to the model word for word. */
+  record('responses-background/earlier-answer', async (run) => {
+    const agent = await run.agent('main', { tools: ['ask_user_question'] });
+    run.script(
+      'main',
+      { tools: [{ name: 'ask_user_question', args: { question: 'Which colour?' } }] },
+      { text: ['Fine'] },
+      { text: ['Noted'] },
+      { text: ['Done'] },
+    );
+    const id = text((await start(agent, 'Paint it')).body, 'id');
+    const paused = await remote.poll(id, (body) => at(body, 'required_action') != null);
+    await harness.client.send(`/api/agents/responses/${id}/review`, {
+      token: harness.owner.token,
+      body: { actionId: at(paused.body, 'required_action', 'action_id'), answer: 'Blue' },
+    });
+    await remote.poll(id);
+    const goOn = (input: string, previous: string) =>
+      remote.post(
+        'responses',
+        ask('responses', agent, input, { store: true, previous_response_id: previous }),
+      );
+    const next = await goOn(`Take these. ${'More words. '.repeat(700)}`, id);
+    await run.change(agent, { model_parameters: { maxContextTokens: 1500 } });
+    return { answer: await goOn('And now?', text(next.body, 'id')) };
   });
 
   record('responses-background/cancel-after-approval', async (run) => {

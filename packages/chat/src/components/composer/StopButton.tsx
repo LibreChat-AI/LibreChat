@@ -15,6 +15,8 @@ type StopButtonProps = {
    *  types a steer is what made the shortcut reach into another pane or do
    *  nothing at all, which is exactly when a hard stop is wanted. */
   hidden?: boolean;
+  /** For a button on a surface that sits above the tooltip's own layer. */
+  tooltipZIndex?: number;
 };
 
 const StopButton: NamedExoticComponent<StopButtonProps> = memo(function StopButton({
@@ -22,11 +24,13 @@ const StopButton: NamedExoticComponent<StopButtonProps> = memo(function StopButt
   setShowStopButton,
   canStop = true,
   hidden = false,
+  tooltipZIndex,
 }: StopButtonProps) {
   const localize = useLocalize();
 
   return (
     <TooltipAnchor
+      zIndex={tooltipZIndex}
       description={localize('com_nav_stop_generating')}
       render={
         <IconButton

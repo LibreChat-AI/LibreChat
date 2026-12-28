@@ -114,6 +114,25 @@ describe('VirtualGrid', () => {
     expect(screen.getAllByRole('listitem')).toHaveLength(3);
   });
 
+  /** A list reload adds or removes entries above the one a dialog was opened from. */
+  it('keeps what a one-column item holds when entries are added or removed above it', () => {
+    const list = (ids: string[]) => (
+      <VirtualGrid label="things">
+        {ids.map((id) => (
+          <input key={id} aria-label={id} />
+        ))}
+      </VirtualGrid>
+    );
+    const { rerender } = render(list(['a', 'b']));
+    fireEvent.change(screen.getByLabelText('b'), { target: { value: 'typed' } });
+
+    rerender(list(['new', 'a', 'b']));
+    expect(screen.getByLabelText('b')).toHaveValue('typed');
+
+    rerender(list(['b']));
+    expect(screen.getByLabelText('b')).toHaveValue('typed');
+  });
+
   it('requests the next page when the end of the loaded rows is in reach', () => {
     const onLoadMore = jest.fn();
     render(
@@ -266,11 +285,12 @@ describe('VirtualGrid', () => {
           const y = this.getAttribute('role') === 'list' ? -top : 0;
           return { top: y, bottom: y, left: 0, right: 0, width: 0, height: 0 } as DOMRect;
         });
-      const view = render(
+      const frame = (content: ReactNode) => (
         <div data-scroller="" style={{ overflowY: 'auto' }}>
-          {ui}
-        </div>,
+          {content}
+        </div>
       );
+      const view = render(frame(ui));
       const scroller = view.container.querySelector<HTMLElement>('[data-scroller]') as HTMLElement;
       Object.defineProperty(scroller, 'scrollTop', {
         configurable: true,
@@ -280,6 +300,7 @@ describe('VirtualGrid', () => {
         },
       });
       return {
+        update: (content: ReactNode) => view.rerender(frame(content)),
         scrollTo: (value: number) =>
           act(() => {
             top = value;
@@ -320,6 +341,36 @@ describe('VirtualGrid', () => {
       act(() => screen.getByText('item 75').blur());
       expect(mounted()).not.toContain(75);
       expect(mounted()).not.toContain(0);
+    });
+
+    const entries = (ids: number[]) => (
+      <VirtualGrid label="things" estimateSize={80}>
+        {ids.map((id) => (
+          <p key={id} tabIndex={0}>{`item ${id}`}</p>
+        ))}
+      </VirtualGrid>
+    );
+    const range = (from: number, to: number) =>
+      Array.from({ length: to - from }, (_, index) => from + index);
+
+    it('keeps the focused item mounted after entries added above it move its row', () => {
+      const { update, scrollTo } = scrollable(entries(range(0, 400)));
+      act(() => screen.getByText('item 2').focus());
+
+      update(entries(range(-5, 400)));
+      scrollTo(20000);
+
+      expect(screen.getByText('item 2')).toHaveFocus();
+    });
+
+    it('lets go of the row of a focused item that was removed', () => {
+      const { update, scrollTo, mounted } = scrollable(entries(range(0, 400)));
+      act(() => screen.getByText('item 2').focus());
+
+      update(entries(range(0, 400).filter((id) => id !== 2)));
+      scrollTo(20000);
+
+      expect(mounted()).not.toContain(2);
     });
 
     it('keeps the row an item is dragged from while the list scrolls under the pointer', () => {
@@ -438,7 +489,7 @@ describe('VirtualGrid', () => {
         start: index * 80,
         size: 80,
         end: (index + 1) * 80,
-        key: index,
+        key: `.$${index}`,
         lane: 0,
       }));
       const onMeasure = jest.fn();

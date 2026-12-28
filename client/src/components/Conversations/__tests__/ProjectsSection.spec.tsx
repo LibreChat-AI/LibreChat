@@ -50,9 +50,7 @@ jest.mock('../dnd', () => ({
   useEffectiveProjectId: () => () => null,
 }));
 
-const mockProjectsAccess = { current: { loaded: true, canUse: true, canCreate: true } };
 jest.mock('~/hooks', () => ({
-  useProjectsAccess: () => mockProjectsAccess.current,
   useLocalize: () => (key: string) => key,
   useLocalStorage: () => [true, () => undefined],
   useNewConvo: () => ({ newConversation: () => undefined }),
@@ -75,7 +73,6 @@ jest.mock('@librechat/client', () => ({
   TooltipAnchor: ({ render: anchor }: { render: React.ReactNode }) => <>{anchor}</>,
 }));
 
-jest.mock('~/components/Projects/ProjectCreateDialog', () => () => null);
 jest.mock('~/components/Projects/ProjectDeleteDialog', () => () => null);
 
 jest.mock('../Convo', () => ({
@@ -86,6 +83,7 @@ jest.mock('../Convo', () => ({
 }));
 
 import ProjectsSection from '../ProjectsSection';
+import { stubStartupConfig } from 'test/requests';
 
 const renderSection = (editor?: React.ReactNode) =>
   render(
@@ -154,10 +152,9 @@ describe('ProjectsSection closed projects', () => {
 });
 
 describe('ProjectsSection row menus', () => {
-  /** Ariakit's menu trigger is a hovercard anchor: it adds this to the document as it mounts. */
-  const anchors = (listen: jest.SpyInstance) =>
-    listen.mock.calls.filter(([type]) => type === 'mouseleave').length;
   const triggers = () => screen.getAllByRole('button', { name: 'com_ui_more_options' });
+  /** Ariakit gives its trigger an id to label the menu with; the placeholder has none. */
+  const mounted = () => triggers().filter((trigger) => trigger.id !== '');
   const menus = () => screen.queryAllByRole('menu');
   /** jsdom has no PointerEvent: React derives enter from `pointerover`, typed here by hand. */
   const enter = (target: Element, pointerType: string) => {
@@ -168,19 +165,11 @@ describe('ProjectsSection row menus', () => {
     });
   };
 
-  let listen: jest.SpyInstance;
-  beforeEach(() => {
-    listen = jest.spyOn(document, 'addEventListener');
-  });
-  afterEach(() => {
-    listen.mockRestore();
-  });
-
-  it('adds nothing to the document for rows nobody has reached', () => {
+  it('keeps the placeholder in rows nobody has reached', () => {
     renderSection();
 
     expect(triggers()).toHaveLength(2);
-    expect(anchors(listen)).toBe(0);
+    expect(mounted()).toHaveLength(0);
   });
 
   it('mounts the real trigger for a row the mouse enters, and keeps it', () => {
@@ -188,11 +177,11 @@ describe('ProjectsSection row menus', () => {
     const row = screen.getByRole('button', { name: 'Home' }).parentElement!;
 
     enter(row, 'mouse');
-    expect(anchors(listen)).toBe(1);
+    expect(mounted()).toHaveLength(1);
     enter(document.body, 'mouse');
     enter(row, 'mouse');
 
-    expect(anchors(listen)).toBe(1);
+    expect(mounted()).toHaveLength(1);
     expect(menus()).toHaveLength(0);
   });
 
@@ -201,7 +190,7 @@ describe('ProjectsSection row menus', () => {
 
     act(() => screen.getByRole('button', { name: 'Home' }).focus());
 
-    expect(anchors(listen)).toBe(1);
+    expect(mounted()).toHaveLength(1);
   });
 
   it('keeps the placeholder through a touch, and hands its click to the real trigger', () => {
@@ -210,13 +199,12 @@ describe('ProjectsSection row menus', () => {
 
     enter(placeholder, 'touch');
     act(() => placeholder.focus());
-    expect(anchors(listen)).toBe(0);
+    expect(mounted()).toHaveLength(0);
     expect(triggers()[0]).toBe(placeholder);
 
     fireEvent.click(placeholder);
 
-    // The mounted trigger and the open popup each attach their own listener.
-    expect(anchors(listen)).toBe(2);
+    expect(mounted()).toHaveLength(1);
     expect(menus()).toHaveLength(1);
     expect(triggers()[0]).not.toBe(placeholder);
     /** Ariakit took the click itself, so it knows its trigger and opened from it. */
@@ -230,7 +218,7 @@ describe('ProjectsSection row menus', () => {
       /** Shift+Tab from the row below reaches the options button before anything else in the row. */
       const placeholder = triggers()[1];
       act(() => placeholder.focus());
-      expect(anchors(listen)).toBe(0);
+      expect(mounted()).toHaveLength(0);
 
       fireEvent.keyDown(placeholder, { key });
 
@@ -250,13 +238,13 @@ describe('ProjectsSection row menus', () => {
     fireEvent.keyDown(placeholder, { key: 'Tab', shiftKey: true });
 
     expect(triggers()[1]).toBe(placeholder);
-    expect(anchors(listen)).toBe(0);
+    expect(mounted()).toHaveLength(0);
   });
 });
 
 describe('sidebar project editing', () => {
   beforeEach(() => {
-    jest.spyOn(request, 'get').mockResolvedValue({ appTitle: 'LibreChat' });
+    stubStartupConfig({ appTitle: 'LibreChat' });
   });
   afterEach(() => jest.restoreAllMocks());
   const edit = (row: number) => {
@@ -358,31 +346,14 @@ describe('projects others share', () => {
   });
 });
 
-describe('ProjectsSection without PROJECTS.CREATE', () => {
-  afterEach(() => {
-    mockListed.current = mockProjects;
-    mockProjectsAccess.current = { loaded: true, canUse: true, canCreate: true };
-  });
-
-  it('offers to create the first project only to a role that may', () => {
-    mockListed.current = [];
+it('offers All projects without a separate create shortcut when the list is empty', () => {
+  mockListed.current = [];
+  try {
     renderSection();
-    expect(screen.getByRole('button', { name: 'com_ui_new_project' })).toBeInTheDocument();
-  });
-
-  it('says there are no projects instead of offering one it would refuse', () => {
-    mockListed.current = [];
-    mockProjectsAccess.current = { loaded: true, canUse: true, canCreate: false };
-    renderSection();
-
-    expect(screen.queryByRole('button', { name: 'com_ui_new_project' })).not.toBeInTheDocument();
     expect(screen.getByText('com_ui_no_projects')).toBeInTheDocument();
-  });
-
-  it('keeps listing existing projects', () => {
-    mockProjectsAccess.current = { loaded: true, canUse: true, canCreate: false };
-    renderSection();
-
-    expect(screen.getByText('Home')).toBeInTheDocument();
-  });
+    expect(screen.queryByRole('button', { name: 'com_ui_new_project' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_all_projects' })).toBeEnabled();
+  } finally {
+    mockListed.current = mockProjects;
+  }
 });

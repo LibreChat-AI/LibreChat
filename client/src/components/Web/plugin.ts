@@ -51,18 +51,6 @@ function findNextMatch(
   const spanMatch = SPAN_REGEX.exec(text);
   const compositeMatch = COMPOSITE_REGEX.exec(text);
 
-  // For standalone, we need to check each match
-  let standaloneMatch: RegExpExecArray | null = null;
-  STANDALONE_PATTERN.lastIndex = position;
-
-  // Find the first standalone match that's not inside a composite block
-  let match: RegExpExecArray | null;
-  while (!standaloneMatch && (match = STANDALONE_PATTERN.exec(text)) !== null) {
-    if (isStandaloneMarker(text, match.index)) {
-      standaloneMatch = match;
-    }
-  }
-
   // Find closest match
   let nextMatch: RegExpExecArray | null = null;
   let matchType = '';
@@ -84,11 +72,15 @@ function findNextMatch(
     typeIndex = 0;
   }
 
-  if (standaloneMatch && (!nextMatch || standaloneMatch.index < matchIndex || matchIndex === -1)) {
-    nextMatch = standaloneMatch;
-    matchType = 'standalone';
-    matchIndex = standaloneMatch.index;
-    typeIndex = 0;
+  // Anchors are ordered, so only those before the winning span or composite can win.
+  let match: RegExpExecArray | null;
+  while ((match = STANDALONE_PATTERN.exec(text)) !== null) {
+    if (nextMatch && match.index >= matchIndex) {
+      break;
+    }
+    if (isStandaloneMarker(text, match.index)) {
+      return { type: 'standalone', match, index: 0 };
+    }
   }
 
   if (!nextMatch) return null;

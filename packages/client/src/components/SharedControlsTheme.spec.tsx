@@ -221,7 +221,7 @@ describe('the new shared controls under a reference theme', () => {
       'text-text-secondary',
       'hover:bg-surface-secondary',
       'hover:text-text-primary',
-      'focus-visible:ring-ring-primary',
+      'focus-visible:ring-focus-control',
     ]) {
       expect(utilities).toContain(utility);
     }

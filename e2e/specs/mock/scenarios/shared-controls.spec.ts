@@ -20,7 +20,7 @@ test('a number field shows no browser stepper arrows @scenario:number-field-show
   await openAgentBuilder(page);
   await page.getByRole('button', { name: 'Advanced', exact: true }).click();
 
-  const field = page.getByRole('spinbutton', { name: 'Max Agent Steps' });
+  const field = page.getByRole('spinbutton', { name: 'Max agent steps' });
   await expect(field).toBeVisible();
   expect(await field.evaluate((input) => getComputedStyle(input).appearance)).toBe('textfield');
 

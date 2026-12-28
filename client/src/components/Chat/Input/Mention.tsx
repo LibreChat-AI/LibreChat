@@ -84,7 +84,7 @@ function MentionContent({
   select.current = onSelectMention;
 
   /** Everything that switches the chat is one source, so one ranking covers it all. */
-  const sources = useMemo(() => {
+  const { sources, resolve } = useMemo(() => {
     const over = (id: string, listed: SwitchOption[]): ChatMentionSource<SwitchOption> => ({
       id,
       icon,
@@ -95,22 +95,31 @@ function MentionContent({
           select.current?.(option);
           return;
         }
-        const endpoint = option.value;
-        if (endpoint === EModelEndpoint.agents) {
-          return { open: over(endpoint, agentsList ?? []) };
-        }
-        const modelLabels = getEndpointField(endpointsConfig, endpoint, 'modelLabels');
-        const models = (modelsConfig?.[endpoint] ?? []).map((model) => ({
-          id: model,
-          value: model,
-          label: getModelLabel(modelLabels, model) ?? model,
-          endpoint,
-          type: 'model',
-        }));
-        return { open: over(endpoint, models) };
+        return { open: behind(option.value) };
       },
     });
-    return [over('switch', offered)];
+    /** What an endpoint leads to: its agents, or its models. */
+    const behind = (endpoint: string) => {
+      if (endpoint === EModelEndpoint.agents) {
+        return over(endpoint, agentsList ?? []);
+      }
+      const modelLabels = getEndpointField(endpointsConfig, endpoint, 'modelLabels');
+      const models = (modelsConfig?.[endpoint] ?? []).map((model) => ({
+        id: model,
+        value: model,
+        label: getModelLabel(modelLabels, model) ?? model,
+        endpoint,
+        type: 'model',
+      }));
+      return over(endpoint, models);
+    };
+    return {
+      sources: [over('switch', offered)],
+      resolve: (id: string) =>
+        offered.some((option) => option.type === 'endpoint' && option.value === id)
+          ? behind(id)
+          : undefined,
+    };
   }, [icon, offered, agentsList, modelsConfig, endpointsConfig]);
 
   return (
@@ -119,6 +128,7 @@ function MentionContent({
       commandChar={commandChar}
       placeholder={localize(placeholder)}
       sources={sources}
+      resolve={resolve}
       isLoading={isLoading}
       onClose={() => setShowPopover(false)}
     />

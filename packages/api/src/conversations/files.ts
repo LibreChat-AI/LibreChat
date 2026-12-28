@@ -3,7 +3,10 @@ import type { TConversation, TMessage } from 'librechat-data-provider';
 import { ATTACHMENT_ONLY_TEXT } from '~/files/context';
 
 type MessageFileRefs = Partial<
-  Pick<TMessage, 'files' | 'attachments' | 'tokenCount' | 'content' | 'text' | 'isCreatedByUser'>
+  Pick<
+    TMessage,
+    'files' | 'attachments' | 'tokenCount' | 'content' | 'text' | 'isCreatedByUser' | 'imageEdit'
+  >
 >;
 
 type ConversationFileRefs = Partial<Pick<TConversation, 'file_ids'>> & {
@@ -15,7 +18,7 @@ type ContentPart = NonNullable<TMessage['content']>[number];
 
 export type MessageWithoutFiles<T extends MessageFileRefs> = Omit<
   T,
-  'files' | 'attachments' | 'tokenCount'
+  'files' | 'attachments' | 'tokenCount' | 'imageEdit'
 > &
   Pick<MessageFileRefs, 'attachments' | 'tokenCount'>;
 
@@ -48,7 +51,8 @@ function withoutContentFiles(content: ContentPart[]): ContentPart[] {
  * instead of budgeting context for files it no longer sends.
  */
 export function withoutMessageFiles<T extends MessageFileRefs>(message: T): MessageWithoutFiles<T> {
-  const { files, attachments, tokenCount, ...rest } = message;
+  /* An area edit names one of the files, so it leaves with them. */
+  const { files, attachments, tokenCount, imageEdit: _area, ...rest } = message;
   let droppedFiles = (files?.length ?? 0) > 0;
   const keptAttachments = attachments?.filter((attachment) => !isFileAttachment(attachment));
   if (keptAttachments != null && keptAttachments.length > 0) {

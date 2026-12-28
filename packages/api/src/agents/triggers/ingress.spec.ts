@@ -6,6 +6,7 @@ import type { AgentTriggerStoredRecord } from './service';
 import { AgentTriggerServiceUnavailableError } from './service';
 import { createAgentTriggerIngressHandlers } from './ingress';
 import { markResolvedEventBinding } from './bindings';
+import { AgentTriggerQueueFullError } from './wait';
 
 const USER_ID = '507f1f77bcf86cd799439011';
 const API_KEY_ID = '68a1c312abc123abc123abcf';
@@ -285,6 +286,20 @@ describe('agent trigger event ingress', () => {
     expect(conflictResponse.body.error.code).toBe('idempotency_conflict');
     expect(unavailableResponse.status).toBe(503);
     expect(unavailableResponse.body.error.code).toBe('trigger_delivery_unavailable');
+  });
+
+  it('refuses an event while as many runs wait as may, and says when to try again', async () => {
+    const enqueue = jest.fn(async () => {
+      throw new AgentTriggerQueueFullError();
+    });
+    const response = await request(createApp(dependencies({ enqueue })))
+      .post('/api/agents/v1/events')
+      .set('Idempotency-Key', 'source-delivery-1')
+      .send(fireEvent());
+
+    expect(response.status).toBe(429);
+    expect(response.headers['retry-after']).toBe('60');
+    expect(response.body.error.code).toBe('queue_full');
   });
 
   it('returns a safe owner-scoped delivery projection', async () => {

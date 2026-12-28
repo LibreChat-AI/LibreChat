@@ -67,8 +67,8 @@ export default function Confirm({
               {localize('com_ui_cancel')}
             </Button>
           </AlertDialogCancel>
-          {/* A plain Button, not AlertDialogAction, whose own classes replace the destructive
-              fill and which would close the dialog before the request settles. */}
+          {/* A plain Button, not AlertDialogAction, which would close the dialog before the
+              request settles. */}
           <Button
             type="button"
             variant="destructive"

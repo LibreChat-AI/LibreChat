@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { apiBaseUrl } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
-import { Button, Chip, Spinner, Alert } from '@librechat/client';
+import { Button, Spinner, Alert } from '@librechat/client';
 import type { IntegrationAccountView, IntegrationFeature } from 'librechat-data-provider';
-import type { ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import {
   watchIntegrationSignIn,
@@ -11,23 +10,41 @@ import {
   useDisconnectIntegrationMutation,
   useDefaultIntegrationMutation,
 } from '~/data-provider/Integrations';
+import { pullRequestSignInSession, useSignInOpen } from '~/data-provider';
+import { Blank, Line, Picture } from '~/components/Nav/Settings/Place';
 import { useEventTokenMutations } from '~/data-provider/Events';
-import { pullRequestSignInSession } from '~/data-provider';
-import Initials from '~/components/Nav/Settings/Initials';
 import { useLocalize } from '~/hooks';
 import Confirm from './Confirm';
 
 type SignInError = 'com_ui_pr_account_connect_error' | 'com_ui_pr_account_popup_blocked';
 
 const STATUS: Record<Exclude<IntegrationAccountView['status'], 'active'>, TranslationKeys> = {
-  expired: 'com_ui_integrations_account_expired',
+  expired: 'com_ui_integrations_sign_in_expired',
   reconnect: 'com_ui_integrations_account_reconnect_needed',
   missing_permission: 'com_ui_integrations_account_missing_permission',
 };
 
 /** How an account is named: its login, as GitHub shows it, else its name or id. */
 export const accountName = ({ account }: IntegrationAccountView): string =>
-  account.login != null ? `@${account.login}` : (account.name ?? account.id);
+  account.login ?? account.name ?? account.id;
+
+/** How an account is shown in its row, whether or not an event connection is backed by it. */
+export function useAccountLine(several: boolean) {
+  const localize = useLocalize();
+  return (view: IntegrationAccountView) => {
+    const name = accountName(view);
+    const active = view.status === 'active';
+    let note = view.status === 'active' ? undefined : localize(STATUS[view.status]);
+    /** With one account there is nothing to tell apart, so only several say which one serves. */
+    if (active && several && view.defaults.pulls) note = localize('com_ui_integrations_used_pulls');
+    return {
+      name,
+      note,
+      muted: !active,
+      picture: <Picture name={name} avatar={view.account.avatar} dim={!active} />,
+    };
+  };
+}
 
 /**
  * Starts a GitHub sign-in in a popup opened inside the click, so the browser treats it as user
@@ -93,61 +110,61 @@ export function useIntegrationSignIn(privateRepos: boolean) {
 }
 
 /**
- * An account's status, and its actions: Reconnect for one that
- * must sign in again, and Disconnect, which asks first and says what stops.
+ * An account's actions: Reconnect for one that must sign in again, "Use instead" for one of
+ * several that pull requests are not looked up with, and Disconnect, which asks first and says
+ * what stops.
  */
 export function AccountActions({
   account,
+  labelId,
   connection,
   signIn,
   features,
 }: {
   account: IntegrationAccountView;
+  /** The element that names the account, so each button says which one it is for. */
+  labelId: string;
   /** The event connection the account backs, whose usage the confirmation counts. */
   connection?: string;
   signIn: ReturnType<typeof useIntegrationSignIn>;
   features: readonly IntegrationFeature[];
 }) {
   const localize = useLocalize();
+  const id = useId();
   const { create } = useEventTokenMutations();
   const choose = useDefaultIntegrationMutation();
   const disconnect = useDisconnectIntegrationMutation();
   const [confirming, setConfirming] = useState(false);
   const name = accountName(account);
-  const status = account.status === 'active' ? null : STATUS[account.status];
+  const active = account.status === 'active';
   /** Re-consent keeps the account's own features, where the deployment still offers them. */
   const again = features.filter((one) => account.features[one]);
   return (
     <>
-      {status != null ? (
-        <Chip tone="warning">{localize(status)}</Chip>
-      ) : (
-        <Chip tone="success">{localize('com_ui_pr_account_connected')}</Chip>
+      {active && again.includes('pulls') && !account.defaults.pulls && (
+        <Button
+          id={`${id}-use`}
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-labelledby={`${id}-use ${labelId}`}
+          disabled={choose.isLoading}
+          aria-busy={choose.isLoading}
+          onClick={() => choose.mutate(account.id)}
+        >
+          {localize('com_ui_integrations_use_instead')}
+        </Button>
       )}
-      {status == null &&
-        again.includes('pulls') &&
-        (account.defaults.pulls ? (
-          <Chip>{localize('com_ui_integrations_default_pulls')}</Chip>
-        ) : (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={choose.isLoading}
-            aria-busy={choose.isLoading}
-            onClick={() => choose.mutate(account.id)}
-          >
-            {localize('com_ui_integrations_use_pulls')}
-          </Button>
-        ))}
       {choose.isError && (
         <Alert variant="error">{localize('com_ui_integrations_default_error')}</Alert>
       )}
-      {status == null && connection == null && again.includes('events') && (
+      {active && connection == null && again.includes('events') && (
         <Button
+          id={`${id}-events`}
           type="button"
-          variant="outline"
+          variant="ghost"
           size="sm"
+          aria-labelledby={`${id}-events ${labelId}`}
           disabled={create.isLoading}
           aria-busy={create.isLoading}
           onClick={() => create.mutate({ integration: account.id })}
@@ -157,10 +174,10 @@ export function AccountActions({
         </Button>
       )}
       {create.isError && <Alert variant="error">{localize('com_ui_events_error')}</Alert>}
-      {(status != null || (signIn.privateRepos && again.includes('pulls'))) && again.length > 0 && (
+      {(!active || (signIn.privateRepos && again.includes('pulls'))) && again.length > 0 && (
         <Button
           type="button"
-          variant="outline"
+          variant={active ? 'outline' : 'submit'}
           size="sm"
           disabled={signIn.busy}
           aria-busy={signIn.busy}
@@ -197,20 +214,42 @@ export function AccountActions({
   );
 }
 
-/** An account no event connection is backed by: initials, its name, and its actions. */
-export function AccountRow({
-  account,
-  children,
+/** The empty place of an account, while the user has none: not connected yet, or signing in. */
+export function NoAccount({
+  provider,
+  signIn,
+  onStart,
 }: {
-  account: IntegrationAccountView;
-  children: ReactNode;
+  /** The provider's name. */
+  provider: string;
+  signIn: ReturnType<typeof useIntegrationSignIn>;
+  onStart: () => void;
 }) {
-  const name = accountName(account);
+  const localize = useLocalize();
+  const open = useSignInOpen('account');
   return (
-    <li data-testid="integration-account" className="flex min-h-9 flex-wrap items-center gap-2">
-      <Initials name={name} />
-      <span className="text-text-primary max-w-[70%] min-w-0 truncate text-sm">{name}</span>
-      <span className="ms-auto flex flex-wrap items-center justify-end gap-2">{children}</span>
-    </li>
+    <Line
+      live
+      muted
+      picture={<Blank busy={open} />}
+      name={
+        open
+          ? localize('com_ui_integrations_finish_sign_in', { 0: provider })
+          : localize('com_ui_pr_account_not_connected')
+      }
+    >
+      <Button
+        type="button"
+        variant={open ? 'outline' : 'submit'}
+        size="sm"
+        disabled={signIn.busy}
+        aria-busy={signIn.busy}
+        aria-label={open ? undefined : localize('com_ui_pr_account_connect_aria', { 0: provider })}
+        onClick={onStart}
+      >
+        {signIn.busy && <Spinner className="size-4" aria-hidden="true" />}
+        {localize(open ? 'com_ui_integrations_start_again' : 'com_ui_pr_account_connect')}
+      </Button>
+    </Line>
   );
 }

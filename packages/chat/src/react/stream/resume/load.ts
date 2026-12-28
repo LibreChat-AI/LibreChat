@@ -44,7 +44,7 @@ export function useResumeOnLoad(
   getMessages: () => TMessage[] | undefined,
   runIndex = 0,
   messagesLoaded = true,
-): void {
+): boolean {
   const jotaiStore = useStore();
   const cache = useChatHost().useMessageCache();
   const setSubmission = useSetAtom(submissionByIndex(runIndex));
@@ -156,6 +156,11 @@ export function useResumeOnLoad(
   const hasStaleSubmissionForDifferentConvo =
     !!currentSubmission && submissionConvoId != null && submissionConvoId !== conversationId;
   /**
+   * The first turn of a new chat leaves a submission without a conversation id. Only the history
+   * tells whose it is, so until that request has settled it is neither this chat's nor another's.
+   */
+  const isSubmissionUnplaced = !!currentSubmission && submissionConvoId == null && !messagesLoaded;
+  /**
    * A submission only stands in for an attachment while one is actually live.
    * The FINAL path never clears the atom, so a pane that just finished a run
    * keeps holding the submission it completed — bookkeeping, not a stream.
@@ -202,6 +207,7 @@ export function useResumeOnLoad(
     dataUpdatedAt: streamStatusUpdatedAt,
     isSuccess,
     isFetching,
+    isError,
   } = streamHost.useStreamStatus(conversationId, shouldCheck, visit);
 
   useEffect(() => {
@@ -496,8 +502,24 @@ export function useResumeOnLoad(
     setExternalRunArm,
     setSubmission,
     routeConversationLoaded: currentConversation?.conversationId === conversationId,
+    isSubmissionUnplaced,
     hasActiveSubmissionForThisConvo,
     hasLiveSubmissionForThisConvo,
     attachedGenerationCreatedAt,
   });
+
+  return (
+    resumableEnabled &&
+    Boolean(conversationId) &&
+    conversationId !== Constants.NEW_CONVO &&
+    !isSubmitting &&
+    (attachedGenerationCreatedAt != null ||
+      (!hasActiveSubmissionForThisConvo &&
+        processedConvoRef.current !== conversationId &&
+        (isFetching ||
+          !messagesLoaded ||
+          !startupConfigSettled ||
+          (isSuccess && streamStatus?.active === true && Boolean(streamStatus.streamId)) ||
+          (!isSuccess && isError !== true))))
+  );
 }

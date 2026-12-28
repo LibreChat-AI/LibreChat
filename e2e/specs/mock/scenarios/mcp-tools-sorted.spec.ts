@@ -1,7 +1,7 @@
-import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { openAgentBuilder } from '../agents.helpers';
 import { fetchJson, getAccessToken } from '../helpers';
+import { expect, test } from '../fixtures';
 
 const SERVER = 'e2e-memory';
 
@@ -54,7 +54,7 @@ async function waitForServerTools(page: Page): Promise<MCPToolEntry[]> {
 async function openServerDialog(page: Page, expectedTool: string): Promise<Locator> {
   const form = await openAgentBuilder(page);
   await form.getByRole('button', { name: 'Add tools', exact: true }).click();
-  const library = page.getByRole('dialog', { name: 'Tool Library', exact: true });
+  const library = page.getByRole('dialog', { name: 'Tool library', exact: true });
   await expect(library).toBeVisible();
   await library.getByRole('textbox', { name: 'Search tools…' }).fill(SERVER);
   await library.getByRole('button', { name: 'Configure', exact: true }).first().click();

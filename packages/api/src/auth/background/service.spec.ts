@@ -36,7 +36,7 @@ beforeAll(async () => {
   ({ BackgroundSignInError, BackgroundSignInRefusedError, BackgroundSignInRequiredError } =
     await import('./errors'));
   mongo = await MongoMemoryServer.create();
-  await mongoose.connect(mongo.getUri());
+  await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
   schemas.createModels(mongoose);
   methods = schemas.createMethods(mongoose);
 }, 60_000);

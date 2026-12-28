@@ -60,6 +60,8 @@ export interface IAgentQueuedTurn {
   agentId: string;
   parentMessageId: string;
   clientRequestId: string;
+  /** Encrypted browser session reference, read only during dispatch. */
+  openidSession?: string;
   /** Server-only guard for a reviewed session delivery. */
   sessionTarget?: { document: string; revision: string | null; ceiling?: number };
   fingerprint: string;
@@ -83,6 +85,8 @@ export interface IAgentQueuedTurn {
   codeApprovalMode?: CodeApprovalMode;
   reasoningOverride?: TReasoningOverride;
   expectedPredecessorCreatedAt?: number;
+  /** Queued after its sender had stopped the predecessor, whose aborted end does not hold it. */
+  afterStop?: boolean;
   attempts: number;
   availableAt: Date;
   deliveryKey?: string;
@@ -198,6 +202,7 @@ export type AgentQueuedTurnActiveRecord = Pick<
   | 'codeApprovalMode'
   | 'reasoningOverride'
   | 'expectedPredecessorCreatedAt'
+  | 'afterStop'
   | 'attempts'
   | 'availableAt'
   | 'deliveryKey'

@@ -7,6 +7,8 @@ export interface Endpoint {
   hasModels: boolean;
   isLoading?: boolean;
   isUnavailable?: boolean;
+  /** The server refuses the endpoint's address: it is listed with that explanation, not its models. */
+  isBlocked?: boolean;
   onRetry?: () => void;
   models?: Array<{ name: string; isGlobal?: boolean }>;
   icon: React.ReactNode;

@@ -92,7 +92,7 @@ export async function openChatHistory(page: Page) {
  * `hover()` then waits out the whole budget. The fallback dispatches `mouseover`, which is the
  * native event React derives `onMouseEnter` from, and needs the row only to be attached. */
 export async function openConversationMenu(row: Locator) {
-  const menu = row.getByRole('button', { name: 'Conversation Menu Options' });
+  const menu = row.getByRole('button', { name: 'Conversation menu options' });
   if (!(await menu.isVisible().catch(() => false))) {
     await row.hover({ timeout: 5_000 }).catch(() => undefined);
   }

@@ -12,10 +12,11 @@ import {
   getFileExtractionLogDetails,
   MAX_STORED_EXTRACTED_TEXT_BYTES,
 } from '~/files/extract';
+import { hasActiveFileFieldPolicy, UninspectableFileError } from '~/protection/files';
 import { extractFileContent } from '~/protection/adapters/submissions';
-import { hasActiveFileFieldPolicy } from '~/protection/files';
+import { SpreadsheetLimitError } from '~/files/documents/workbook';
+import { inspectLargeContent } from '~/protection/runtime';
 import { parseDocument } from '~/files/documents/crud';
-import { inspectContent } from '~/protection/runtime';
 import { parseTextNative } from '~/files/text';
 
 export const UPLOAD_FALLBACK_TEXT_PLANS = {
@@ -84,8 +85,61 @@ export function getUploadFallbackTextPlan(
   return isNativelyReadableText(route.mimeType) ? UPLOAD_FALLBACK_TEXT_PLANS.nativeText : null;
 }
 
+export const UPLOAD_FALLBACK_WARNINGS = {
+  empty: 'com_ui_files_extraction_empty',
+  parserLimit: 'com_ui_files_extraction_parser_limit',
+  storageLimit: 'com_ui_files_extraction_storage_limit',
+  contentPolicy: 'com_ui_files_extraction_policy',
+  failed: 'com_ui_files_extraction_failed',
+} as const;
+
+export type UploadFallbackWarning =
+  (typeof UPLOAD_FALLBACK_WARNINGS)[keyof typeof UPLOAD_FALLBACK_WARNINGS];
+
+function resolveFallbackWarning(reason: string, error?: unknown): UploadFallbackWarning {
+  if (reason === 'empty') {
+    return UPLOAD_FALLBACK_WARNINGS.empty;
+  }
+  if (reason === 'extracted text exceeds the storage limit') {
+    return UPLOAD_FALLBACK_WARNINGS.storageLimit;
+  }
+  if (
+    reason === 'extracted text matched a content policy' ||
+    error instanceof UninspectableFileError
+  ) {
+    return UPLOAD_FALLBACK_WARNINGS.contentPolicy;
+  }
+  if (error instanceof SpreadsheetLimitError) {
+    return UPLOAD_FALLBACK_WARNINGS.parserLimit;
+  }
+  const message = error instanceof Error ? error.message : '';
+  if (message.includes('No text found in document')) {
+    return UPLOAD_FALLBACK_WARNINGS.empty;
+  }
+  if (message.includes('document parser limit')) {
+    return UPLOAD_FALLBACK_WARNINGS.parserLimit;
+  }
+  return UPLOAD_FALLBACK_WARNINGS.failed;
+}
+
+export interface UploadFallbackResult {
+  text?: string;
+  warning?: UploadFallbackWarning;
+}
+
+export type ResolveUploadFallbackParams = Omit<UploadFallbackTextRoute, 'mimeType'> & {
+  file: Express.Multer.File;
+  fileId: string;
+  req?: Pick<TurnCaller, 'config'>;
+  filters?: FiltersConfig;
+  extractors?: UploadFallbackTextExtractors;
+  /** Rejects with its reason when the upload is cancelled, instead of leaving the text out. */
+  signal?: AbortSignal;
+};
+
 /**
- * Text a turn without a reading tool can fall back to for this upload, when one applies.
+ * Text a turn without a reading tool can fall back to for this upload, plus a safe warning key
+ * when fallback extraction applies but produces no usable text.
  *
  * Reads the upload before storage can move it, with the extractor its plan names. Best effort by
  * design: an extractor failure, text a policy cannot inspect, an overrun of the storage cap, or a
@@ -93,25 +147,20 @@ export function getUploadFallbackTextPlan(
  * primary reader is a tool. Text that is delivered later is inspected again as model-bound
  * content.
  */
-export async function resolveUploadFallbackText({
+export async function resolveUploadFallback({
   file,
   fileId,
   req,
   filters,
   extractors = builtInExtractors,
+  signal,
   ...route
-}: Omit<UploadFallbackTextRoute, 'mimeType'> & {
-  file: Express.Multer.File;
-  fileId: string;
-  req?: Pick<TurnCaller, 'config'>;
-  filters?: FiltersConfig;
-  extractors?: UploadFallbackTextExtractors;
-}): Promise<string | undefined> {
+}: ResolveUploadFallbackParams): Promise<UploadFallbackResult> {
   const plan = getUploadFallbackTextPlan({ ...route, mimeType: file.mimetype });
   if (plan == null) {
-    return undefined;
+    return {};
   }
-  const skip = (reason: string, error?: unknown): undefined => {
+  const skip = (reason: string, error?: unknown): UploadFallbackResult => {
     const { fileLabel, errorMetadata } = getFileExtractionLogDetails({
       filters,
       filename: file.originalname,
@@ -122,7 +171,7 @@ export async function resolveUploadFallbackText({
       `[resolveUploadFallbackText] No fallback text for ${fileLabel}: ${reason}`,
       errorMetadata,
     );
-    return undefined;
+    return { warning: resolveFallbackWarning(reason, error) };
   };
   try {
     const decodeOptions: DecodeTextOptions = {
@@ -137,7 +186,7 @@ export async function resolveUploadFallbackText({
     });
     const text = result?.text;
     if (typeof text !== 'string' || text.trim().length === 0) {
-      return undefined;
+      return skip('empty');
     }
     if (Buffer.byteLength(text, 'utf8') > MAX_STORED_EXTRACTED_TEXT_BYTES) {
       return skip('extracted text exceeds the storage limit');
@@ -145,12 +194,34 @@ export async function resolveUploadFallbackText({
     if (
       filters != null &&
       hasActiveFileFieldPolicy(filters, ['extracted_text']) &&
-      inspectContent(extractFileContent({ extractedText: text }), { filters }) != null
+      (await inspectLargeContent(
+        extractFileContent({ extractedText: text }),
+        { filters },
+        signal,
+      )) != null
     ) {
       return skip('extracted text matched a content policy');
     }
-    return text;
+    return { text };
   } catch (error) {
+    signal?.throwIfAborted();
     return skip('extraction failed', error);
   }
+}
+
+/**
+ * Convenience wrapper returning only the extracted fallback text, optionally forwarding any
+ * fallback extraction warning through `onWarning`.
+ */
+export async function resolveUploadFallbackText({
+  onWarning,
+  ...params
+}: ResolveUploadFallbackParams & {
+  onWarning?: (warning: UploadFallbackWarning) => void;
+}): Promise<string | undefined> {
+  const { text, warning } = await resolveUploadFallback(params);
+  if (warning) {
+    onWarning?.(warning);
+  }
+  return text;
 }

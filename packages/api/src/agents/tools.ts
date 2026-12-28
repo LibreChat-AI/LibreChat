@@ -10,6 +10,7 @@ import {
 import {
   Tools,
   Constants,
+  TOOL_DISPATCHER_NAME,
   AgentCapabilities,
   CODE_ENVIRONMENT_READ_FILE_DEFAULT_LINES,
   CODE_ENVIRONMENT_READ_FILE_HARD_MAX_LINES,
@@ -167,6 +168,8 @@ export interface BuildToolSetConfig {
   tools?: (ToolInstanceLike | null | undefined)[];
   /** Tool names retained on unresolved agent descriptors for history replay. */
   historicalToolNames?: readonly string[];
+  /** The agent binds the SDK's dispatcher tool, so its past calls stay in the history. */
+  toolDispatch?: boolean;
 }
 
 export interface BuildHistoricalToolNamesConfig {
@@ -327,7 +330,7 @@ export function buildToolSet(agentConfig: BuildToolSetConfig | null | undefined)
     return new Set();
   }
 
-  const { toolDefinitions, tools, historicalToolNames } = agentConfig;
+  const { toolDefinitions, tools, historicalToolNames, toolDispatch } = agentConfig;
 
   const toolNames =
     toolDefinitions && toolDefinitions.length > 0
@@ -335,7 +338,11 @@ export function buildToolSet(agentConfig: BuildToolSetConfig | null | undefined)
       : (tools ?? []).map((tool) => tool?.name);
 
   return new Set(
-    [...toolNames, ...(historicalToolNames ?? [])].filter((name): name is string => Boolean(name)),
+    [
+      ...toolNames,
+      ...(historicalToolNames ?? []),
+      ...(toolDispatch === true ? [TOOL_DISPATCHER_NAME] : []),
+    ].filter((name): name is string => Boolean(name)),
   );
 }
 
@@ -643,7 +650,12 @@ For managed execution, only retained files under /mnt/data reach later calls. $H
 
 ${READ_FILE_RANGE_INSTRUCTIONS}`;
 
-const ATTACHED_WORKSPACE_READ_FILE_INSTRUCTIONS = `For an attached environment, read registered files as "workspace/{relativePath}". Use a canonical relative path without empty, ".", or ".." segments; the worker's host path stays private. Only the registered workspace persists for attached commands. Project dependencies stored there persist, while $HOME and global/system packages are operator-managed. Use start_line and max_lines for bounded pagination.`;
+const ATTACHED_WORKSPACE_PATH_RULE =
+  'Pass a path exactly as another tool printed it, such as "workspace/packages/api/src/index.ts". Absolute paths and ".." are rejected.';
+
+const ATTACHED_WORKSPACE_READ_FILE_DESCRIPTION = `Read a text file in the attached workspace, given as "workspace/{relativePath}". Lines are numbered. A call returns one page of lines; continue a longer file with start_line.
+
+Read known paths directly. When you need several files, request them in the same turn. Use bash_tool for binary or very large files.`;
 
 /** Skill files live in LibreChat storage; attached commands only see the registered workspace. */
 const ATTACHED_WORKSPACE_SKILL_FILE_INSTRUCTIONS =
@@ -674,8 +686,7 @@ const ATTACHED_WORKSPACE_READ_FILE_PARAMETERS: LCTool['parameters'] = Object.fre
     ...SKILL_READ_FILE_PARAMETERS?.properties,
     path: {
       type: 'string',
-      description:
-        'Use "workspace/{relativePath}" with a canonical relative path (no empty, ".", or ".." segments) for a file in the attached worker workspace directory, or a code-execution sandbox path such as "/mnt/data/result.csv".',
+      description: `File to read. ${ATTACHED_WORKSPACE_PATH_RULE}`,
     },
     max_lines: {
       ...READ_FILE_RANGE_PROPERTIES.max_lines,
@@ -702,17 +713,16 @@ function createAttachedWorkspaceReadFileDef(
   defaultReadFileLines: number = CODE_ENVIRONMENT_READ_FILE_DEFAULT_LINES,
   attachedCommands = false,
 ): LCTool {
-  const baseDescription = includeSkillFileInstructions
-    ? SKILL_READ_FILE_DESCRIPTION
-    : CODE_READ_FILE_DESCRIPTION;
   const attachedInstructions =
     includeSkillFileInstructions && attachedCommands
-      ? `${ATTACHED_WORKSPACE_READ_FILE_INSTRUCTIONS} ${ATTACHED_WORKSPACE_SKILL_FILE_INSTRUCTIONS}`
-      : ATTACHED_WORKSPACE_READ_FILE_INSTRUCTIONS;
+      ? `${ATTACHED_WORKSPACE_READ_FILE_DESCRIPTION} ${ATTACHED_WORKSPACE_SKILL_FILE_INSTRUCTIONS}`
+      : ATTACHED_WORKSPACE_READ_FILE_DESCRIPTION;
   return Object.freeze({
     name: ReadFileToolDefinition.name,
     toolType: 'builtin',
-    description: `${baseDescription}\n\n${attachedInstructions}`,
+    description: includeSkillFileInstructions
+      ? `${SKILL_READ_FILE_DESCRIPTION}\n\n${attachedInstructions}`
+      : attachedInstructions,
     parameters:
       defaultReadFileLines === CODE_ENVIRONMENT_READ_FILE_DEFAULT_LINES
         ? ATTACHED_WORKSPACE_READ_FILE_PARAMETERS
@@ -836,7 +846,7 @@ const SEARCH_WORKSPACE_TOOL_DEF: LCTool = Object.freeze({
   name: SEARCH_WORKSPACE_TOOL_NAME,
   toolType: 'builtin',
   description:
-    'Search for literal text within the attached worker workspace directory. Git is not required. Respects normal ignore files, does not follow symlinks, and returns bounded path, line, column, and text matches. Use path to limit the search to a relative file or directory.',
+    'Find literal text in the attached workspace. This is not a regular expression: "a|b" finds only that exact text, so search once per term, in the same turn when the searches are independent. Skips ignored files and symlinks, and returns path:line:column with the matching text. Set path to the folder or file you care about. For patterns, or to leave out files such as tests, use grep in bash_tool.',
   parameters: Object.freeze({
     type: 'object',
     properties: {
@@ -846,8 +856,7 @@ const SEARCH_WORKSPACE_TOOL_DEF: LCTool = Object.freeze({
       },
       path: {
         type: 'string',
-        description:
-          'Optional canonical relative file or directory within the attached workspace; do not use empty, ".", or ".." segments.',
+        description: `Optional file or folder to limit to. ${ATTACHED_WORKSPACE_PATH_RULE}`,
       },
       max_results: {
         type: 'integer',
@@ -864,14 +873,13 @@ const LIST_WORKSPACE_FILES_TOOL_DEF: LCTool = Object.freeze({
   name: LIST_WORKSPACE_FILES_TOOL_NAME,
   toolType: 'builtin',
   description:
-    'List relative file paths in the attached worker workspace directory. Use this to discover files in an existing project, Git repository, or empty directory before reading or searching them. Respects normal ignore files, does not follow symlinks, and returns a bounded deterministic listing. When a result supplies an after_path continuation, pass it unchanged with the same path to fetch the next page.',
+    'List files in the attached workspace, one page at a time, skipping ignored files and symlinks. Set path to the folder you care about: a whole repository rarely fits in one page. When a result gives an after_path, pass it back unchanged with the same path for the next page.',
   parameters: Object.freeze({
     type: 'object',
     properties: {
       path: {
         type: 'string',
-        description:
-          'Optional canonical relative file or directory within the attached workspace; do not use empty, ".", or ".." segments.',
+        description: `Optional file or folder to limit to. ${ATTACHED_WORKSPACE_PATH_RULE}`,
       },
       max_results: {
         type: 'integer',
@@ -1017,12 +1025,12 @@ Use for new files and full rewrites. Requires overwrite: true to replace existin
 
 Paths starting with "skills/" write skill files:
 - skills/{skillName}/SKILL.md - main instructions; keep it lean with YAML frontmatter, trigger-friendly description, workflow steps, and short snippets.
-- skills/{skillName}/references/{file} - long docs, schemas, examples, large templates, HTML/CSS/JS dashboards.
+- skills/{skillName}/references/{file} - docs, schemas, examples for read_file. If scripts open them, set code-env-references: true in SKILL.md frontmatter.
 - skills/{skillName}/scripts/{file} - helper scripts.
 - skills/{skillName}/assets/{file} - static assets.
-- skills/{skillName}/templates/{file} - reusable output templates.
+- skills/{skillName}/templates/{file} - output templates, HTML/CSS/JS dashboards.
 
-For SKILL.md, frontmatter name must match {skillName}; create skills/{newName}/SKILL.md to rename. Put large runnable artifacts in bundled files such as references/template.html, and have SKILL.md tell the agent when to read or reuse them.
+For SKILL.md, frontmatter name must match {skillName}; create skills/{newName}/SKILL.md to rename. Put large runnable artifacts in files such as templates/template.html, and have SKILL.md say when to use them.
 
 Non-skills paths target the code-execution sandbox when enabled. Prefer /mnt/data/{file}.`;
 
@@ -1038,7 +1046,7 @@ const SKILL_EDIT_FILE_DESCRIPTION = `Apply targeted text replacements to an exis
 
 Use for small, precise changes. Each old_text must match exactly one location. Tries exact match first; falls back to whitespace-tolerant matching if needed. Reports which matching strategy was used. Returns a unified diff.
 
-For skills/{skillName}/SKILL.md, edit description, title, or body content, but keep YAML frontmatter name equal to {skillName}. edit_file cannot rename skills; create a new skills/{newName}/SKILL.md for a different skill name. Keep SKILL.md concise; move large templates, HTML/CSS/JS dashboards, examples, schemas, and long docs into references/, scripts/, assets/, or templates/ files and point to them from SKILL.md.
+For skills/{skillName}/SKILL.md, edit description, title, or body content, but keep YAML frontmatter name equal to {skillName}. edit_file cannot rename skills; create a new skills/{newName}/SKILL.md for a different skill name. Keep SKILL.md concise; move docs, schemas, and examples into references/, and large templates, HTML/CSS/JS dashboards, and code into templates/, assets/, or scripts/ files, and point to them from SKILL.md.
 
 Paths starting with "skills/" target the skill file system. When code execution is enabled, non-skills paths target the code-execution sandbox.`;
 
@@ -1078,10 +1086,10 @@ Only use this tool to author reusable LibreChat skills. Do NOT use it for genera
 
 Requires overwrite: true to replace existing files. Supported paths:
 - skills/{skillName}/SKILL.md - main instructions; keep it lean with YAML frontmatter, trigger-friendly description, workflow steps, and short snippets.
-- skills/{skillName}/references/{file} - long docs, schemas, examples, large templates, HTML/CSS/JS dashboards.
+- skills/{skillName}/references/{file} - docs, schemas, examples for read_file. If scripts open them, set code-env-references: true in SKILL.md frontmatter.
 - skills/{skillName}/scripts/{file} - helper scripts.
 - skills/{skillName}/assets/{file} - static assets.
-- skills/{skillName}/templates/{file} - reusable output templates.
+- skills/{skillName}/templates/{file} - output templates, HTML/CSS/JS dashboards.
 
 For SKILL.md, frontmatter name must match {skillName}; create skills/{newName}/SKILL.md to rename.`;
 
@@ -1091,7 +1099,7 @@ Only use this tool to edit LibreChat skill files. Do NOT use it for general docu
 
 Each old_text must match exactly one location. Tries exact match first; falls back to whitespace-tolerant matching if needed. Reports which matching strategy was used. Returns a unified diff.
 
-For skills/{skillName}/SKILL.md, edit description, title, or body content, but keep YAML frontmatter name equal to {skillName}. edit_file cannot rename skills; create a new skills/{newName}/SKILL.md for a different skill name. Keep SKILL.md concise; move large templates, HTML/CSS/JS dashboards, examples, schemas, and long docs into references/, scripts/, assets/, or templates/ files and point to them from SKILL.md.`;
+For skills/{skillName}/SKILL.md, edit description, title, or body content, but keep YAML frontmatter name equal to {skillName}. edit_file cannot rename skills; create a new skills/{newName}/SKILL.md for a different skill name. Keep SKILL.md concise; move docs, schemas, and examples into references/, and large templates, HTML/CSS/JS dashboards, and code into templates/, assets/, or scripts/ files, and point to them from SKILL.md.`;
 
 const SKILL_ONLY_CREATE_FILE_DEF: LCTool = Object.freeze({
   name: CREATE_FILE_TOOL_NAME,
@@ -1143,13 +1151,13 @@ const CODE_EDIT_FILE_DEF: LCTool = Object.freeze({
 
 const ATTACHED_CODE_CREATE_FILE_DESCRIPTION = `Create a new file in the selected attached environment, or overwrite one with explicit intent.
 
-Use a path in the form "workspace/{relativePath}". Requires overwrite: true to replace an existing file and refuses otherwise. The workspace may be an existing project, a Git repository, or an empty directory.
+Use a path in the form "workspace/{relativePath}". Requires overwrite: true to replace an existing file and refuses otherwise. To change part of a file, use edit_file.
 
 Very long content can exceed the streamed tool-argument limit (64 KB by default). The attached workspace also limits each write to 1 MiB. Keep each call bounded.`;
 
 const ATTACHED_CODE_EDIT_FILE_DESCRIPTION = `Apply one or more ordered text replacements to an existing file in the selected attached environment.
 
-Use a path in the form "workspace/{relativePath}". Every old_text must match exactly one location at its step in the batch, unless that edit sets replace_all. Exact matching is tried first; where this environment allows it, whitespace-only differences are also accepted, and a whitespace-only miss names the line to copy. Up to 100 replacements and 1 MiB of edit text are allowed; the entire batch commits atomically or makes no change. A failure names every edit that did not apply and why, and may quote the current text where a missing edit most likely belongs; fix those edits against any quoted current text (read_file shows lines it leaves out or shortens), and retry.`;
+Use a path in the form "workspace/{relativePath}". Every old_text must match exactly one location, including whitespace, unless that edit sets replace_all. Copy it from read_file without the line numbers. Put several changes to one file in edits: they apply in order, and the entire batch commits atomically or makes no change. Up to 100 replacements and 1 MiB of edit text are allowed. A failure names every edit that did not apply and why, and may quote the current text; correct those edits and retry.`;
 
 const ATTACHED_SKILL_CREATE_FILE_DESCRIPTION = `${SKILL_CREATE_FILE_DESCRIPTION.replace(
   'Non-skills paths target the code-execution sandbox when enabled. Prefer /mnt/data/{file}.',

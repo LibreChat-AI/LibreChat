@@ -99,6 +99,7 @@ export default function SavedMemories() {
       options={partitionOptions}
       className="w-full sm:w-44 sm:shrink-0"
       triggerClassName="w-full"
+      shape="default"
       ariaLabel={localize('com_ui_memories_partition_filter')}
       testId="memory-partition-filter"
     />
@@ -136,6 +137,7 @@ export default function SavedMemories() {
             label={localize('com_ui_memories_filter')}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
+            resultCount={isLoading || isError ? undefined : filteredMemories.length}
           />
         </div>
         {partition}

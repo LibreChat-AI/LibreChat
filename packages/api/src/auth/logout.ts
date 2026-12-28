@@ -5,7 +5,14 @@ import type {
   CloudFrontCookieScope,
   CloudFrontAuthCookieRefreshRequest,
 } from '~/cdn/cloudfront-cookies';
-import { REFRESH_TOKEN_COOKIE, TOKEN_PROVIDER_COOKIE, OPENID_USER_ID_COOKIE } from '~/oauth/csrf';
+import {
+  clearOAuthFlowCookies,
+  OPENID_USER_ID_COOKIE,
+  TOKEN_PROVIDER_COOKIE,
+  OAUTH_SESSION_COOKIE,
+  OAUTH_SIGNED_IN_COOKIE,
+  REFRESH_TOKEN_COOKIE,
+} from '~/oauth/csrf';
 import { CLOUDFRONT_SCOPE_COOKIE, parseCloudFrontCookieScope } from '~/cdn/cloudfront-cookies';
 import { getRefreshGraceMs } from './localRefresh';
 
@@ -39,10 +46,13 @@ export function createLogoutUser(
 ): (req: LogoutRequest, refreshToken?: string) => Promise<LogoutResult> {
   return async (req, refreshToken) => {
     try {
-      const session = await deps.findSession(
-        { userId: req.user._id.toString(), refreshToken },
-        { lean: true, graceMs: getRefreshGraceMs() },
-      );
+      /** A lookup without a token matches on the user alone, so it could end any of their sessions. */
+      const session = refreshToken
+        ? await deps.findSession(
+            { userId: req.user._id.toString(), refreshToken },
+            { lean: true, graceMs: getRefreshGraceMs() },
+          )
+        : null;
 
       if (session) {
         try {
@@ -152,6 +162,13 @@ export function createLogoutCookieClearing(deps: LogoutCookieDependencies): Requ
     const held = new Set(SESSION_COOKIES.filter((name) => cookies?.[name] != null));
     for (const name of held) {
       res.clearCookie(name);
+    }
+    /**
+     * Every start renews `oauth_session`, which outlives any sign-in, and a provider sign-in leaves
+     * a name beside it: without either there is nothing to end.
+     */
+    if (cookies?.[OAUTH_SESSION_COOKIE] != null || cookies?.[OAUTH_SIGNED_IN_COOKIE] != null) {
+      clearOAuthFlowCookies(res);
     }
     keepWithdrawn(res, held);
     const scope = parseCloudFrontCookieScope(cookies?.[CLOUDFRONT_SCOPE_COOKIE]);

@@ -66,6 +66,28 @@ describe('deletePluginAuth', () => {
     expect(await mongoose.models.PluginAuth.countDocuments(serverB)).toBe(1);
   });
 
+  it('removes every stored copy of the named plugin field', async () => {
+    await mongoose.models.PluginAuth.create([
+      { ...serverA, value: 'first' },
+      { ...serverA, value: 'second' },
+      { ...serverB, value: 'b' },
+    ]);
+
+    await methods.deletePluginAuth(serverA);
+
+    expect(await mongoose.models.PluginAuth.countDocuments(serverA)).toBe(0);
+    expect(await mongoose.models.PluginAuth.countDocuments(serverB)).toBe(1);
+  });
+
+  it('removes one entry at most when only the field is named', async () => {
+    await methods.updatePluginAuth({ ...serverA, value: 'a' });
+    await methods.updatePluginAuth({ ...serverB, value: 'b' });
+
+    await methods.deletePluginAuth({ userId, authField: 'API_KEY' });
+
+    expect(await mongoose.models.PluginAuth.countDocuments({ userId })).toBe(1);
+  });
+
   it('keeps deleting by field alone when no pluginKey is given', async () => {
     await methods.updatePluginAuth({ ...serverA, value: 'a' });
 

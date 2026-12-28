@@ -99,10 +99,10 @@ export default function useBookmarkItems({
 
       logger.log('tag_mutation', 'BookmarkMenu - handleSubmit: tags before setting', tags);
 
-      const allTags =
-        queryClient.getQueryData<TConversationTag[]>([QueryKeys.conversationTags]) ?? [];
-      const existingTags = allTags.map((t) => t.tag);
-      const filteredTags = tags?.filter((t) => existingTags.includes(t));
+      const allTags = queryClient.getQueryData<TConversationTag[]>([QueryKeys.conversationTags]);
+      const existingTags = allTags?.map((t) => t.tag);
+      /** A list that has not loaded says nothing about which of the chat's tags still exist. */
+      const filteredTags = existingTags ? tags?.filter((t) => existingTags.includes(t)) : tags;
 
       logger.log('tag_mutation', 'BookmarkMenu - handleSubmit: tags after filtering', filteredTags);
       const newTags =

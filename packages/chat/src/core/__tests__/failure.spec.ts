@@ -68,6 +68,58 @@ describe('handleTransportFailure', () => {
     });
   });
 
+  it('takes the unanswered question and approval off the screen before it writes the error', async () => {
+    const { ctx, host, fetchStatus } = setup();
+    const approval = { actionId: 'a-2', allowed_decisions: ['approve', 'reject'] };
+    const call = (id: string, extra: object) => ({
+      type: 'tool_call',
+      tool_call: { id, name: 'run', args: '{}', ...extra },
+    });
+    const reply = {
+      messageId: 'u-1_',
+      conversationId: 'c-1',
+      isCreatedByUser: false,
+      content: [
+        call('t-1', { approval: { ...approval, decision: 'approve' }, output: 'done' }),
+        call('t-2', { approval }),
+        call('t-3', { subagent_content: [call('t-4', { approval })] }),
+        { type: 'ask_user_question', ask_user_question: { actionId: 'a-1', question: {} } },
+      ],
+    } as unknown as TMessage;
+    (host.messages.get as jest.Mock).mockReturnValue([submission.userMessage, reply]);
+    fetchStatus.mockResolvedValue({ active: false, generationProtocolVersion: 2 });
+
+    await handleTransportFailure(ctx, {
+      data: { error: 'Approval expired before a decision was made' },
+    });
+
+    expect(host.messages.set).toHaveBeenCalledWith([
+      submission.userMessage,
+      {
+        ...reply,
+        content: [
+          call('t-1', { approval: { ...approval, decision: 'approve' }, output: 'done' }),
+          call('t-2', {}),
+          call('t-3', { subagent_content: [call('t-4', {})] }),
+        ],
+      },
+    ]);
+    const [written] = (host.messages.set as jest.Mock).mock.invocationCallOrder;
+    const [shown] = (host.events.showError as jest.Mock).mock.invocationCallOrder;
+    expect(written).toBeLessThan(shown);
+  });
+
+  it('leaves a transcript with nothing waiting as it is when an error arrives', async () => {
+    const { ctx, host, fetchStatus } = setup();
+    (host.messages.get as jest.Mock).mockReturnValue([submission.userMessage]);
+    fetchStatus.mockResolvedValue({ active: false, generationProtocolVersion: 2 });
+
+    await handleTransportFailure(ctx, { data: { error: 'quota exceeded' } });
+
+    expect(host.messages.set).not.toHaveBeenCalled();
+    expect(host.events.showError).toHaveBeenCalled();
+  });
+
   it('settles a missing stream from persisted history', async () => {
     const { ctx, host, fetchStatus } = setup();
     const persisted = [submission.userMessage];

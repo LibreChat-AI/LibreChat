@@ -7,13 +7,17 @@ const { tmpdir } = require('node:os');
 const assert = require('node:assert/strict');
 const cluster = require('node:cluster');
 
+/** File names have the separator of the system, ids in the source always have "/". */
+const toPosixPath = (value) => value.replaceAll('\\', '/');
+
 if (process.env.DISCORD_CLUSTER_OBSERVER === '1') {
   // Wrap the real lifecycle methods so shutdown is observed after the queue has drained.
   const Module = require('node:module');
   const load = Module._load;
   Module._load = function (id, parent, ...args) {
     const value = load.call(this, id, parent, ...args);
-    if (id === '@librechat/api' && parent?.filename.endsWith('/server/experimental.js')) {
+    const from = toPosixPath(parent?.filename ?? '');
+    if (id === '@librechat/api' && from.endsWith('/server/experimental.js')) {
       return {
         ...value,
         createStartupReadiness(...options) {
@@ -28,7 +32,7 @@ if (process.env.DISCORD_CLUSTER_OBSERVER === '1') {
         },
       };
     }
-    if (id.endsWith('/services/DiscordControl')) {
+    if (toPosixPath(id).endsWith('/services/DiscordControl')) {
       return {
         ...value,
         startWorker(...options) {

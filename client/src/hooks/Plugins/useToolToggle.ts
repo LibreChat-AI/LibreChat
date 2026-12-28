@@ -5,6 +5,7 @@ import { Constants, LocalStorageKeys } from 'librechat-data-provider';
 import type { VerifyToolAuthResponse } from 'librechat-data-provider';
 import type { UseQueryOptions } from '@tanstack/react-query';
 import { useVerifyAgentToolAuth, useGetStartupConfig } from '~/data-provider';
+import { canWriteAccountStorage } from '~/utils/storageOwner';
 import useLocalStorage from '~/hooks/useLocalStorageAlt';
 import { setFileSearchChoice } from '~/utils/choices';
 import { setTimestamp } from '~/utils/timestamps';
@@ -73,7 +74,7 @@ export function useToolToggle({
   const storedToolValue = ephemeralAgent?.[toolKey];
   useEffect(() => {
     const value = storedToolValue;
-    if (value !== undefined) {
+    if (value !== undefined && canWriteAccountStorage()) {
       localStorage.setItem(storageKey, JSON.stringify(value));
       setTimestamp(storageKey);
     }
@@ -146,7 +147,7 @@ export function useToolToggle({
       }));
 
       // Dual-write to environment key for new conversation defaults
-      if (storageContextKey) {
+      if (storageContextKey && canWriteAccountStorage()) {
         const envKey = `${localStorageKey}${storageContextKey}`;
         localStorage.setItem(envKey, JSON.stringify(value));
         setTimestamp(envKey);

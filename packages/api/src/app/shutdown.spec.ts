@@ -1,6 +1,12 @@
 /// <reference types="jest" />
 import http from 'http';
+import type { AddressInfo } from 'net';
 import {
+  createExitSignal,
+  getShutdownSignal,
+  runStartupCleanup,
+  runFailureShutdown,
+  runGracefulShutdown,
   setupGracefulShutdown,
   isShutdownInProgress,
   registerShutdownTask,
@@ -135,6 +141,51 @@ describe('setupGracefulShutdown', () => {
     expect(exitSpy).toHaveBeenCalledWith(0);
   });
 
+  it('does not wait for a page that goes on asking on a kept connection', async () => {
+    let stream: http.ServerResponse | undefined;
+    const live = http.createServer((req, res) => {
+      if (req.url !== '/stream') return void res.end();
+      stream = res;
+      res.write('data');
+    });
+    await new Promise<void>((resolve) => live.listen(0, '127.0.0.1', resolve));
+    const { port } = live.address() as AddressInfo;
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+    let left = false;
+    const ask = (path: string, begun?: () => void) =>
+      new Promise<void>((resolve) => {
+        http
+          .get({ host: '127.0.0.1', port, path, agent }, (res) => {
+            begun?.();
+            res.resume().on('end', resolve);
+          })
+          .on('error', () => {
+            left = true;
+            resolve();
+          });
+      });
+    let page: Promise<void> | undefined;
+    const patience = setTimeout(() => (left = true), 8_000);
+    await new Promise<void>((streaming) => {
+      page = (async () => {
+        await ask('/stream', streaming);
+        while (!left) {
+          await ask('/status');
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      })();
+    });
+    registerShutdownTask('streams', () => void stream?.end(), { phase: 'pre-drain' });
+
+    const started = Date.now();
+    await expect(runGracefulShutdown(live)).resolves.toBe(0);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    left = true;
+    clearTimeout(patience);
+    await page;
+    agent.destroy();
+  }, 20_000);
+
   it('closes the server and exits 0 on SIGINT', async () => {
     const closeSpy = jest
       .spyOn(server, 'close')
@@ -197,6 +248,21 @@ describe('setupGracefulShutdown', () => {
     await flush();
     expect(closeSpy).not.toHaveBeenCalled();
     expect(exitSpy).toHaveBeenCalledWith(0);
+  });
+
+  it('announces a forced exit five seconds ahead', () => {
+    jest.useFakeTimers();
+    const exiting = createExitSignal();
+    jest.advanceTimersByTime(120_000);
+    expect(exiting.aborted).toBe(false);
+    jest.spyOn(server, 'close').mockImplementation(() => server);
+    setupGracefulShutdown(server);
+    triggerSignal('SIGTERM');
+    jest.advanceTimersByTime(54_999);
+    expect(exiting.aborted).toBe(false);
+    jest.advanceTimersByTime(1);
+    expect(exiting.aborted).toBe(true);
+    expect(exitSpy).not.toHaveBeenCalled();
   });
 
   it('is idempotent — a second signal does not trigger another shutdown', async () => {
@@ -452,5 +518,184 @@ describe('setupGracefulShutdown', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('runs pre-drain, server close, and post-drain via runGracefulShutdown without exiting and deduplicates concurrent calls', async () => {
+    const order: string[] = [];
+    let releasePreDrain!: () => void;
+    jest.spyOn(server, 'close').mockImplementation((cb?: (err?: Error) => void) => {
+      order.push('close-start');
+      setImmediate(() => {
+        order.push('close-done');
+        cb?.();
+      });
+      return server;
+    });
+    registerShutdownTask(
+      'pre',
+      async () => {
+        order.push('pre-start');
+        await new Promise<void>((resolve) => {
+          releasePreDrain = resolve;
+        });
+        order.push('pre-done');
+      },
+      { phase: 'pre-drain' },
+    );
+    registerShutdownTask('post', () => {
+      order.push('post');
+    });
+
+    const first = runGracefulShutdown(server);
+    const second = runGracefulShutdown(server);
+    expect(isShutdownInProgress()).toBe(true);
+    expect(getShutdownSignal().aborted).toBe(true);
+
+    await flush();
+    releasePreDrain();
+
+    await expect(Promise.all([first, second])).resolves.toEqual([0, 0]);
+    expect(order).toEqual(['close-start', 'pre-start', 'close-done', 'pre-done', 'post']);
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
+
+  it('runs startup cleanup callbacks concurrently and absorbs synchronous throws and rejections', async () => {
+    const events: string[] = [];
+    let releaseAsync!: () => void;
+    const asyncStarted = new Promise<void>((resolve) => {
+      events.push('setup');
+      releaseAsync = resolve;
+    });
+
+    let settled = false;
+    const cleanup = runStartupCleanup([
+      () => {
+        events.push('sync-throw');
+        throw new Error('sync boom');
+      },
+      async () => {
+        events.push('async-reject');
+        throw new Error('async boom');
+      },
+      async () => {
+        events.push('async-start');
+        await asyncStarted;
+        events.push('async-done');
+      },
+    ]).then(() => {
+      settled = true;
+    });
+
+    await flush();
+    expect(events).toEqual(['setup', 'sync-throw', 'async-reject', 'async-start']);
+    expect(settled).toBe(false);
+
+    releaseAsync();
+    await cleanup;
+    expect(settled).toBe(true);
+    expect(events).toEqual(['setup', 'sync-throw', 'async-reject', 'async-start', 'async-done']);
+  });
+
+  it('installs signal handlers once across repeated setupGracefulShutdown calls and binds the server', async () => {
+    const closeSpy = jest
+      .spyOn(server, 'close')
+      .mockImplementation((cb?: (err?: Error) => void) => {
+        if (cb) {
+          setImmediate(() => cb());
+        }
+        return server;
+      });
+    setupGracefulShutdown();
+    setupGracefulShutdown(server);
+    for (const signal of ['SIGTERM', 'SIGINT', 'SIGQUIT', 'SIGHUP'] as NodeJS.Signals[]) {
+      expect(process.listenerCount(signal)).toBe(1);
+    }
+    triggerSignal('SIGTERM');
+    await flush();
+    await flush();
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(exitSpy).toHaveBeenCalledWith(0);
+  });
+
+  it('runs registered tasks and unregistered fallbacks once in runFailureShutdown and bounds hangs', async () => {
+    const events: string[] = [];
+    jest.spyOn(server, 'close').mockImplementation((cb?: (err?: Error) => void) => {
+      events.push('server.close');
+      if (cb) {
+        setImmediate(() => cb());
+      }
+      return server;
+    });
+    const registeredFallback = jest.fn(async () => {
+      events.push('registered-fallback');
+    });
+    const unregisteredFallback = jest.fn(async () => {
+      events.push('unregistered-fallback');
+    });
+    registerShutdownTask('failing-task', () => {
+      events.push('failing-task');
+      throw new Error('cleanup error');
+    });
+    registerShutdownTask('registered-fallback', registeredFallback, { priority: -100 });
+
+    await runFailureShutdown({
+      server,
+      fallbackCleanup: [registeredFallback, unregisteredFallback],
+    });
+
+    expect(events).toContain('server.close');
+    expect(events).toContain('failing-task');
+    expect(events).toContain('registered-fallback');
+    expect(events).toContain('unregistered-fallback');
+    expect(registeredFallback).toHaveBeenCalledTimes(1);
+    expect(unregisteredFallback).toHaveBeenCalledTimes(1);
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
+
+  it('resolves runFailureShutdown when cleanup exceeds timeoutMs', async () => {
+    jest.useFakeTimers();
+    jest.spyOn(server, 'close').mockImplementation(() => server);
+    registerShutdownTask('hung-task', () => new Promise<void>(() => {}));
+
+    let finished = false;
+    const promise = runFailureShutdown({ server, timeoutMs: 250 }).then(() => {
+      finished = true;
+    });
+
+    await Promise.resolve();
+    expect(finished).toBe(false);
+    jest.advanceTimersByTime(250);
+    await promise;
+    expect(finished).toBe(true);
+  });
+
+  it('preserves non-zero exit when startup failure overlaps an in-flight signal shutdown', async () => {
+    let releaseTask!: () => void;
+    jest.spyOn(server, 'close').mockImplementation((cb?: (err?: Error) => void) => {
+      if (cb) {
+        setImmediate(() => cb());
+      }
+      return server;
+    });
+    registerShutdownTask(
+      'slow-task',
+      () =>
+        new Promise<void>((resolve) => {
+          releaseTask = resolve;
+        }),
+    );
+
+    setupGracefulShutdown(server);
+    triggerSignal('SIGTERM');
+    await flush();
+    await flush();
+
+    const failureShutdown = runFailureShutdown({ server });
+    releaseTask();
+    await failureShutdown;
+    await flush();
+    await flush();
+
+    expect(exitSpy).toHaveBeenCalledWith(1);
   });
 });

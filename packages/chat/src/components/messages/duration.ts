@@ -25,6 +25,8 @@ export interface RunStepDurationLabels {
   announcedValues: Record<string, string | number>;
 }
 
+let cached: { language: string; formatter: Intl.NumberFormat } | undefined;
+
 /**
  * Every interpolated number goes through this, not just the fractional one:
  * a raw JS number hardcodes en-US conventions into every locale: the
@@ -37,7 +39,16 @@ export interface RunStepDurationLabels {
  */
 function formatDurationValue(value: number, language?: string): string {
   try {
-    return new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(value);
+    if (cached != null && cached.language === language) {
+      return cached.formatter.format(value);
+    }
+
+    const formatter = new Intl.NumberFormat(language, { maximumFractionDigits: 1 });
+    // Missing and unsupported locales follow the system default, which can change.
+    if (typeof language === 'string' && Intl.NumberFormat.supportedLocalesOf(language).length > 0) {
+      cached = { language, formatter };
+    }
+    return formatter.format(value);
   } catch {
     return String(value);
   }

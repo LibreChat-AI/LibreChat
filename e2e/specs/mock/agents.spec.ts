@@ -48,13 +48,13 @@ async function setSwitch(form: Locator, name: string, checked: boolean) {
 async function fillAnthropicStyleModelParameters(page: Page) {
   const form = page.getByRole('form', { name: 'Agent configuration form' });
 
-  await expect(form.getByLabel('Max Context Tokens')).toBeVisible();
+  await expect(form.getByLabel('Max context tokens')).toBeVisible();
   await expect(form.locator('#maxOutputTokens-dynamic-input')).toBeVisible();
   await expect(form.getByText('Temperature', { exact: true })).toBeVisible();
   await expect(form.getByText('Top P', { exact: true })).toBeVisible();
   await expect(form.getByText('Top K', { exact: true })).toBeVisible();
   await expect(form.getByText('Effort', { exact: true })).toBeVisible();
-  await expect(form.getByText('Thought Visibility', { exact: true })).toBeVisible();
+  await expect(form.getByText('Thought visibility', { exact: true })).toBeVisible();
 
   await form
     .locator('#maxContextTokens-dynamic-input')
@@ -68,12 +68,12 @@ async function fillAnthropicStyleModelParameters(page: Page) {
   await form.locator('#thinkingBudget-dynamic-input').fill(`${MODEL_PARAMETERS.thinkingBudget}`);
   await form.locator('#fileTokenLimit-dynamic-input').fill(`${MODEL_PARAMETERS.fileTokenLimit}`);
 
-  await setSwitch(form, 'Resend Files', MODEL_PARAMETERS.resendFiles);
-  await expect(form.getByRole('switch', { name: 'Use Prompt Caching', exact: true })).toHaveCount(
+  await setSwitch(form, 'Resend files', MODEL_PARAMETERS.resendFiles);
+  await expect(form.getByRole('switch', { name: 'Use prompt caching', exact: true })).toHaveCount(
     0,
   );
   await setSwitch(form, 'Thinking', MODEL_PARAMETERS.thinking);
-  await setSwitch(form, 'Web Search', MODEL_PARAMETERS.web_search);
+  await setSwitch(form, 'Web search', MODEL_PARAMETERS.web_search);
 
   // DynamicInput/DynamicSlider values use a 450ms debounced form update.
   await page.waitForTimeout(600);
@@ -104,18 +104,18 @@ async function expectAnthropicStyleModelParameters(page: Page) {
     `${MODEL_PARAMETERS.fileTokenLimit}`,
   );
 
-  await expect(form.getByRole('switch', { name: 'Resend Files', exact: true })).toHaveAttribute(
+  await expect(form.getByRole('switch', { name: 'Resend files', exact: true })).toHaveAttribute(
     'aria-checked',
     String(MODEL_PARAMETERS.resendFiles),
   );
-  await expect(form.getByRole('switch', { name: 'Use Prompt Caching', exact: true })).toHaveCount(
+  await expect(form.getByRole('switch', { name: 'Use prompt caching', exact: true })).toHaveCount(
     0,
   );
   await expect(form.getByRole('switch', { name: 'Thinking', exact: true })).toHaveAttribute(
     'aria-checked',
     String(MODEL_PARAMETERS.thinking),
   );
-  await expect(form.getByRole('switch', { name: 'Web Search', exact: true })).toHaveAttribute(
+  await expect(form.getByRole('switch', { name: 'Web search', exact: true })).toHaveAttribute(
     'aria-checked',
     String(MODEL_PARAMETERS.web_search),
   );
@@ -188,7 +188,7 @@ test.describe('agent builder', () => {
       await expectAnthropicStyleModelParameters(page);
       await form.getByRole('button', { name: 'Back to builder' }).click();
 
-      await form.getByRole('button', { name: 'Select Agent' }).click();
+      await form.getByRole('button', { name: 'Select agent' }).click();
 
       const response = await sendMessageAndWaitForCompletion(page, `hello from ${agentName}`);
       expect(response.ok()).toBeTruthy();

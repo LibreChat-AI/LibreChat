@@ -171,15 +171,28 @@ export default function useChatOptions({
   const archiveMutation = useArchiveConvoMutation();
   const run = useSetAtom(runPlaygroundAction);
   const duplicateMutation = useDuplicateConversationMutation({
-    onSuccess: (data) => {
+    onSuccess: (data, { conversationId: id }) => {
       navigateToConvo(data.conversation);
-      showToast({ message: localize('com_ui_duplication_success'), status: 'success' });
+      showToast({
+        id: `duplicate-${id}`,
+        message: localize('com_ui_duplication_success'),
+        status: 'success',
+      });
     },
-    onMutate: () => {
-      showToast({ message: localize('com_ui_duplication_processing'), status: 'info' });
+    onMutate: ({ conversationId: id }) => {
+      showToast({
+        id: `duplicate-${id}`,
+        message: localize('com_ui_duplication_processing'),
+        status: 'loading',
+        duration: 60000,
+      });
     },
-    onError: () => {
-      showToast({ message: localize('com_ui_duplication_error'), status: 'error' });
+    onError: (_error, { conversationId: id }) => {
+      showToast({
+        id: `duplicate-${id}`,
+        message: localize('com_ui_duplication_error'),
+        status: 'error',
+      });
     },
   });
 

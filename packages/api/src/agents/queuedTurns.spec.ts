@@ -15,6 +15,7 @@ import { createQueuedTurnDeliveryReservation, createAgentQueuedTurnLifecycle } f
 import { getAgentTriggerIdempotencyKey } from './triggers/envelope';
 import { AgentTriggerExecutionError } from './triggers/host';
 import { AGENT_QUEUED_TURN_SOURCE } from './chat/origin';
+import * as shutdown from '~/app/shutdown';
 
 const NOW = Date.parse('2026-08-30T12:00:00Z');
 const USER_ID = '507f191e810c19729de860ea';
@@ -710,6 +711,116 @@ describe('Agent queued-turn continuation', () => {
     },
   );
 
+  describe('a turn sent after its predecessor was stopped', () => {
+    const RUN = NOW - 10_000;
+    const stopped = { status: 'aborted', createdAt: RUN };
+    const response = (parentMessageId: string, terminal: { unfinished?: true; error?: true }) =>
+      persistedMessage({
+        messageId: 'response-1',
+        parentMessageId,
+        isCreatedByUser: false,
+        createdAt: new Date(NOW),
+        ...terminal,
+      });
+    const settle = async (
+      queued: Partial<AgentQueuedTurnClaim>,
+      job: { status: string; createdAt: number } | null,
+      messages: IMessage[],
+    ) => {
+      const { methods, spies } = resolverMethods();
+      spies.claimNextAgentQueuedTurn.mockResolvedValueOnce({
+        outcome: 'acquired',
+        claim: { ...claim(), expectedPredecessorCreatedAt: RUN, ...queued },
+      });
+      spies.getMessages.mockResolvedValueOnce(messages);
+      const expedite = jest.fn();
+      const resolve = createAgentQueuedTurnResolver({
+        methods,
+        getGenerationJob: async () => job,
+        expedite,
+        now: () => NOW,
+        claimBy: 'worker-1',
+      });
+      const result = await resolve(envelope(), { idempotencyKey: 'trigger-1' });
+      const [[claimed]] = spies.claimNextAgentQueuedTurn.mock.calls;
+      return { result, expedite, claimed, release: spies.releaseAgentQueuedTurn };
+    };
+    const user = persistedMessage({
+      messageId: 'assistant-1',
+      parentMessageId: null,
+      isCreatedByUser: true,
+      createdAt: new Date(NOW - 5_000),
+    });
+
+    it.each([
+      ['its job is kept', stopped],
+      ['its job is gone', null],
+    ])('runs behind the stopped response while %s', async (_label, job) => {
+      const { result, release, expedite, claimed } = await settle({ afterStop: true }, job, [
+        user,
+        response('assistant-1', { unfinished: true }),
+      ]);
+      expect(claimed.abortedRunCreatedAt).toBe(job?.createdAt);
+      expect(result).toMatchObject({ status: 'ready', parentMessageId: 'response-1' });
+      expect(release).not.toHaveBeenCalled();
+      expect(expedite).not.toHaveBeenCalled();
+    });
+
+    it('is woken once a turn from before the stop is held', async () => {
+      const { release, expedite } = await settle({}, stopped, [
+        user,
+        response('assistant-1', { unfinished: true }),
+      ]);
+      expect(expedite).toHaveBeenCalledTimes(1);
+      expect(expedite).toHaveBeenCalledWith({
+        user: envelope().principal.userId,
+        conversationId: envelope().target.conversationId,
+        settled: true,
+      });
+      expect(release.mock.invocationCallOrder[0]).toBeLessThan(
+        expedite.mock.invocationCallOrder[0],
+      );
+    });
+
+    it.each([
+      ['it was sent before the stop', {}, stopped, 'assistant-1', { unfinished: true }],
+      [
+        'a later run was stopped too',
+        { afterStop: true },
+        { status: 'aborted', createdAt: RUN + 1 },
+        'user-2',
+        { unfinished: true },
+      ],
+      [
+        'a later run was stopped too and its job is gone',
+        { afterStop: true },
+        null,
+        'user-2',
+        { unfinished: true },
+      ],
+      [
+        'the run failed',
+        { afterStop: true },
+        { status: 'error', createdAt: RUN },
+        'assistant-1',
+        { error: true },
+      ],
+    ] as const)('waits for its sender when %s', async (_label, queued, job, parent, terminal) => {
+      const { result, release } = await settle(queued, job, [
+        user,
+        persistedMessage({
+          messageId: 'user-2',
+          parentMessageId: 'assistant-1',
+          isCreatedByUser: true,
+          createdAt: new Date(NOW - 1_000),
+        }),
+        response(parent, terminal),
+      ]);
+      expect(result).toEqual({ status: 'settled' });
+      expect(release).toHaveBeenCalledWith(expect.objectContaining({ disposition: 'dead' }));
+    });
+  });
+
   it('allows an explicitly prioritized interrupt successor after its predecessor is unfinished', async () => {
     const { methods, spies } = resolverMethods();
     const prioritized = claim();
@@ -1000,6 +1111,65 @@ describe('Agent queued-turn delivery scheduling', () => {
     } finally {
       warn.mockRestore();
       await scheduler.stop();
+      jest.useRealTimers();
+    }
+  });
+
+  it('skips starting recovery during graceful shutdown and waits for in-flight index initialization on stop', async () => {
+    jest.useFakeTimers();
+    const shutdownSpy = jest.spyOn(shutdown, 'isShutdownInProgress').mockReturnValue(true);
+    const ensureIndexes = jest.fn(async () => undefined);
+    const findQueuedTurnsNeedingDelivery = jest.fn(async () => []);
+    const claimQueuedTurnsForAdmissionReconciliation = jest.fn(async () => []);
+    const blocked = createAgentQueuedTurnScheduler({
+      methods: {
+        ensureAgentQueuedTurnIndexes: ensureIndexes,
+        findQueuedTurnsNeedingDelivery,
+        claimQueuedTurnsForAdmissionReconciliation,
+      } as unknown as AgentQueuedTurnMethods,
+      enqueue: jest.fn(),
+      getGenerationAdmissionEvidence: async () => null,
+    });
+    try {
+      await blocked.initialize();
+      expect(ensureIndexes).not.toHaveBeenCalled();
+      expect(findQueuedTurnsNeedingDelivery).not.toHaveBeenCalled();
+
+      shutdownSpy.mockReturnValue(false);
+      let releaseIndexes!: () => void;
+      const pendingIndexes = jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseIndexes = resolve;
+          }),
+      );
+      const midInit = createAgentQueuedTurnScheduler({
+        methods: {
+          ensureAgentQueuedTurnIndexes: pendingIndexes,
+          findQueuedTurnsNeedingDelivery,
+          claimQueuedTurnsForAdmissionReconciliation,
+        } as unknown as AgentQueuedTurnMethods,
+        enqueue: jest.fn(),
+        getGenerationAdmissionEvidence: async () => null,
+      });
+
+      const initPromise = midInit.initialize();
+      let stopped = false;
+      const stopPromise = midInit.stop().then(() => {
+        stopped = true;
+      });
+      await Promise.resolve();
+      expect(stopped).toBe(false);
+
+      releaseIndexes();
+      await Promise.all([initPromise, stopPromise]);
+      expect(stopped).toBe(true);
+      await jest.advanceTimersByTimeAsync(120_000);
+      expect(findQueuedTurnsNeedingDelivery).not.toHaveBeenCalled();
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      shutdownSpy.mockRestore();
+      await blocked.stop();
       jest.useRealTimers();
     }
   });

@@ -53,9 +53,11 @@ const limits = {
   autoDisableAfterFailures: 5,
   admissionConcurrency: 20,
   fireConcurrency: 5,
+  startWithinMinutes: 60,
   mcpPreflightConcurrency: 3,
   mcpPreflightTimeoutMs: 300_000,
   requireProject: false,
+  once: { lateMinutes: 1440, keepDays: 30 },
 };
 
 describe('v1 experimental gate, asserted at real entry points', () => {

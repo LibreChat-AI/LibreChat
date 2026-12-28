@@ -46,6 +46,7 @@ import { getPiiRegexProgramSize } from '../protection/programSize';
 import { extractChatContent } from '../protection/adapters/chat';
 import { contentFilterBlockResponse } from './contentFilter';
 import { inspectContent } from '../protection/runtime';
+import { withArticle } from '../protection/label';
 
 function validateMessageFilterRegex(pattern: string): {
   readonly supported: boolean;
@@ -236,7 +237,7 @@ export function createMessageFilterPii(options: CreateMessageFilterPiiOptions): 
       }
       res.status(400).json({
         error: 'message_filter_pii_block',
-        message: `Message contains a ${finding.label}. Remove it and try again.`,
+        message: `Message contains ${withArticle(finding.label)}. Remove it and try again.`,
       });
       return;
     }

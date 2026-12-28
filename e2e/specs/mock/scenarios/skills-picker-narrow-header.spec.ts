@@ -53,7 +53,7 @@ function headerParts(dialog: Locator) {
       .locator('..')
       .locator('..'),
     view: dialog.getByRole('radiogroup', { name: 'Filter skills', exact: true }),
-    create: dialog.getByRole('button', { name: 'Create Skill', exact: true }),
+    create: dialog.getByRole('button', { name: 'Create skill', exact: true }),
     filter: dialog.getByRole('textbox', { name: 'Search skills', exact: true }),
   };
 }

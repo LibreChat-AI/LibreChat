@@ -649,4 +649,78 @@ describe('createRun instructions with prompt caching', () => {
       input.additional_instructions.indexOf(VOLATILE),
     );
   });
+
+  it('keeps anchored tool_search description free of live deferred tool catalogs when toolDispatch is active', async () => {
+    const searchTool = {
+      name: 'tool_search',
+      description: 'Search tools.',
+      parameters: { type: 'object' as const, properties: {} },
+    };
+    const deferredTool = {
+      name: 'late_mcp_tool',
+      description: 'Added mid-segment',
+      defer_loading: true,
+      parameters: { type: 'object' as const, properties: {} },
+    };
+    const input = await agentInput(Providers.ANTHROPIC, true, {
+      toolDispatch: true,
+      toolDefinitions: [searchTool, deferredTool],
+      toolRegistry: new Map([
+        [searchTool.name, searchTool],
+        [deferredTool.name, deferredTool],
+      ]),
+    });
+    const boundSearch = input.toolDefinitions?.find(
+      (d: { name: string }) => d.name === 'tool_search',
+    );
+    expect(boundSearch?.description).toBe('Search tools.');
+  });
+
+  it('restores live tools and clears toolDispatch on self-spawned subagent configs', async () => {
+    const liveLateTool = {
+      name: 'late_mcp_tool',
+      description: 'Live enabled tool',
+      parameters: { type: 'object' as const, properties: {} },
+    };
+    const plannedDeferredTool = {
+      ...liveLateTool,
+      defer_loading: true,
+    };
+    const input = await agentInput(Providers.ANTHROPIC, true, {
+      subagents: { enabled: true, allowSelf: true },
+      toolDispatch: true,
+      instructions: 'Base.\n\n# Anchored Server\nOld anchored rules.',
+      toolContextMap: { anchored_builtin: 'Anchored builtin rules.' },
+      toolDefinitions: [plannedDeferredTool],
+      toolRegistry: new Map([[plannedDeferredTool.name, plannedDeferredTool]]),
+      liveTools: {
+        toolDefinitions: [liveLateTool],
+        toolRegistry: new Map([[liveLateTool.name, liveLateTool]]),
+        instructions: 'Base.',
+        mcpInstructions: '# Late Server\nLive late server rules.',
+        toolContextMap: { live_builtin: 'Live builtin rules.' },
+      },
+    });
+    const selfCfg = (
+      input as unknown as {
+        subagentConfigs?: Array<{
+          self?: boolean;
+          agentInputs?: {
+            instructions?: string;
+            toolDefinitions?: Array<{ name: string; defer_loading?: boolean }>;
+            toolDispatch?: unknown;
+          };
+        }>;
+      }
+    ).subagentConfigs?.find((c) => c.self === true);
+    expect(selfCfg?.agentInputs?.toolDefinitions?.[0]).toMatchObject({
+      name: 'late_mcp_tool',
+    });
+    expect(selfCfg?.agentInputs?.toolDefinitions?.[0]?.defer_loading).toBeUndefined();
+    expect(selfCfg?.agentInputs?.toolDispatch).toBeUndefined();
+    expect(selfCfg?.agentInputs?.instructions).toContain('Live late server rules.');
+    expect(selfCfg?.agentInputs?.instructions).toContain('Live builtin rules.');
+    expect(selfCfg?.agentInputs?.instructions).not.toContain('Old anchored rules.');
+    expect(selfCfg?.agentInputs?.instructions).not.toContain('Anchored builtin rules.');
+  });
 });

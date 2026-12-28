@@ -50,9 +50,12 @@ import type {
 import type { SerializableJobData, ScheduleProviderOwner } from '../stream/interfaces/IJobStore';
 import type { AgentCheckpointGeneration } from '../agents/checkpointer';
 import type { RunGrantExecution } from '~/agents/authority/execution';
+import type { BalanceAgentLookup } from '../agents/a2a/context';
 import type { RunBalanceStore } from '../middleware/runBalance';
+import type { cancelPausedA2ATasks } from '../agents/a2a/run';
 import type { ProjectGrantDeps } from '~/projects/access';
 import type { GetAppConfigOptions } from '../app/service';
+import type { A2APausedTask } from '../agents/a2a/model';
 import {
   resolveScheduleProjectId,
   DEFAULT_RUN_HISTORY_PAGE,
@@ -89,7 +92,9 @@ import { getAppConfigOptionsFromUser } from '../app/service';
 import { createTermsBlockCheck } from '../middleware/terms';
 import { OboTokenResolutionError } from '../mcp/oauth/obo';
 import { ScheduledMCPBearerError } from '../mcp/errors';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { startScheduleErasureSweep } from './erasure';
+import { isRedisOutage } from '~/stream/redisOutage';
 import { isPrivateScheduleStream } from './private';
 import { canOpenProject } from '~/projects/access';
 import { isTopologySafeToArm } from './topology';
@@ -136,8 +141,13 @@ function jobMatchesIdentity(
 export async function recordExpiredScheduleApproval(
   streamId: string,
   job: SerializableJobData,
-  getService: () => Pick<SchedulesService, 'recordScheduleOutcome' | 'recordFixedApprovalExpiry'>,
+  getService: () => Pick<SchedulesService, 'recordScheduleOutcome' | 'recordFixedApprovalExpiry'> &
+    Partial<Pick<SchedulesService, 'cancelPausedA2A'>>,
 ): Promise<void> {
+  const pausedTasks = job.a2aPausedTasks ?? job.pendingAction?.a2aPausedTasks;
+  if (pausedTasks?.length) {
+    getService().cancelPausedA2A?.(pausedTasks, job);
+  }
   if (!job.scheduleId || !job.scheduledFor) return;
   const input: RecordScheduleOutcomeInput = {
     scheduleId: job.scheduleId,
@@ -165,6 +175,7 @@ export async function recordExpiredScheduleApproval(
 export interface SchedulesServiceDeps extends RunBalanceStore {
   preflightMCP: ScheduleMCPPreflight;
   methods: ScheduleMethods & {
+    getAgent?: BalanceAgentLookup;
     getRoleByName: (
       role?: string,
     ) => Promise<{ permissions?: Record<string, Record<string, boolean | undefined>> } | null>;
@@ -215,13 +226,19 @@ export interface SchedulesServiceDeps extends RunBalanceStore {
   isSignInRequired?: (userId: string) => Promise<boolean>;
   /** Shared durable trigger admission from the merged agent-trigger service. */
   enqueueAgentTrigger: ScheduleEngineDeps['enqueueTrigger'];
+  /** Tells paused remote A2A agents to cancel their task on schedule stop or expiry. */
+  cancelPausedA2A?: typeof cancelPausedA2ATasks;
   /** Reads a durable trigger delivery by key from the merged agent-trigger service, for
    *  reconciliation's live-vs-dead delivery check. */
   getTriggerDelivery: ScheduleEngineDeps['getTriggerDelivery'];
+  /** Returns true once process shutdown has started, refusing new fallback sweeps. */
+  isShuttingDown?: () => boolean;
 }
 
 export interface SchedulesService extends ScheduleExecutionMethods {
   getLimits: (user?: ScheduleUserContext) => Promise<ScheduleLimits>;
+  /** Looks for due runs at once; nothing where this process runs no scheduler. */
+  wake: () => void;
   engineDeps: ScheduleEngineDeps;
   fireScheduleNow: (
     schedule: FireableSchedule,
@@ -232,6 +249,10 @@ export interface SchedulesService extends ScheduleExecutionMethods {
     input: RecordScheduleOutcomeInput,
     job: SerializableJobData,
   ) => Promise<boolean>;
+  cancelPausedA2A: (
+    tasks: readonly A2APausedTask[] | undefined,
+    job: Pick<SerializableJobData, 'userId' | 'tenantId'>,
+  ) => void;
   recordMCPToolAuthFailure: (input: ScheduleMCPFailureInput) => Promise<boolean>;
   getMCPReceiptRetryPolicy: (
     input: ScheduleMCPFailureInput,
@@ -570,6 +591,7 @@ export function createScheduleLimitsResolver(
           ...(config.mcpConsent.requireAfter != null && {
             requireAfterMs: Date.parse(config.mcpConsent.requireAfter),
           }),
+          ...(config.mcpConsent.renewOnSignIn === false && { renewOnSignIn: false as const }),
         },
       }),
       maxPerUser: config.maxPerUser ?? DEFAULT_SCHEDULE_LIMITS.maxPerUser,
@@ -579,10 +601,13 @@ export function createScheduleLimitsResolver(
       admissionConcurrency:
         config.admissionConcurrency ?? DEFAULT_SCHEDULE_LIMITS.admissionConcurrency,
       fireConcurrency: config.fireConcurrency ?? DEFAULT_SCHEDULE_LIMITS.fireConcurrency,
+      startWithinMinutes: config.startWithinMinutes ?? DEFAULT_SCHEDULE_LIMITS.startWithinMinutes,
+      mcpWaitMinutes: config.mcpWaitMinutes ?? DEFAULT_SCHEDULE_LIMITS.mcpWaitMinutes,
       mcpPreflightConcurrency:
         config.mcpPreflightConcurrency ?? DEFAULT_SCHEDULE_LIMITS.mcpPreflightConcurrency,
       mcpPreflightTimeoutMs:
         config.mcpPreflightTimeoutMs ?? DEFAULT_SCHEDULE_LIMITS.mcpPreflightTimeoutMs,
+      once: { ...DEFAULT_SCHEDULE_LIMITS.once, ...config.once },
       requireProject: config.requireProject === true || projectId != null,
       ...(projectId != null && { projectId }),
       history: runHistoryPage(config.history),
@@ -726,7 +751,7 @@ export function createSchedulesService(
       const role = await methods.getRoleByName(user.role);
       return role?.permissions?.[PermissionTypes.SCHEDULES]?.[Permissions.USE] === true;
     },
-    isOutOfBalance: createRunBalanceCheck(deps),
+    isOutOfBalance: createRunBalanceCheck({ ...deps, getAgent: deps.methods.getAgent }),
     // Mirrors the loopback chat route's authorization (role AGENTS:USE + resource
     // VIEW with the manage:agents bypass); shared with the create/update precheck
     // so the two never diverge.
@@ -837,6 +862,15 @@ export function createSchedulesService(
       // run, or a job that vanished before the transition does not.
       if (!isStopConfirmed(aborted)) {
         return false;
+      }
+      if (aborted.success || aborted.jobData?.status === 'aborted') {
+        cancelPausedA2A(
+          aborted.jobData?.a2aPausedTasks ??
+            aborted.jobData?.pendingAction?.a2aPausedTasks ??
+            job.a2aPausedTasks ??
+            job.pendingAction?.a2aPausedTasks,
+          job,
+        );
       }
       // Read again after the exact provider/pause drain; evidence may have arrived during it.
       const current = await store.getJob(conversationId);
@@ -1044,6 +1078,7 @@ export function createSchedulesService(
   };
 
   let engine: ReturnType<typeof startScheduleEngine> | undefined;
+  let engineInit: Promise<ReturnType<typeof startScheduleEngine> | undefined> | undefined;
   let erasureSweep: ReturnType<typeof startScheduleErasureSweep> | undefined;
 
   /**
@@ -1059,6 +1094,7 @@ export function createSchedulesService(
     }
     erasureSweep = startScheduleErasureSweep({
       idleCeilingMs: options.idleCeilingMs,
+      isShuttingDown: deps.isShuttingDown ?? isShutdownInProgress,
       methods,
       getJobStatus: engineDeps.getJobStatus,
       // Positive-evidence delivery convergence: a dead delivery settles its reservation
@@ -1086,58 +1122,81 @@ export function createSchedulesService(
     erasureSweep?.hint();
   }
 
-  async function initializeScheduleEngine(
+  function initializeScheduleEngine(
     options: ScheduleLoopOptions = {},
   ): Promise<ReturnType<typeof startScheduleEngine> | undefined> {
     if (engine != null) {
+      return Promise.resolve(engine);
+    }
+    if (engineInit != null) {
+      return engineInit;
+    }
+    const init = (async (): Promise<ReturnType<typeof startScheduleEngine> | undefined> => {
+      // Always arm. The engine owns BOTH firing and reconciliation, and reconciliation must
+      // run even while firing is stopped: a previous process can leave `started` rows and
+      // preserved terminal jobs that would otherwise never settle until scheduling is
+      // re-enabled. Firing is gated separately — runTick refuses to claim while globally
+      // disabled, and getLimits reports disabled to the write handlers and the fire path —
+      // so "off" still means nothing fires, without stranding prior state.
+      // Deliberately not gated on the base config either: schedules can be enabled for a
+      // role/user/tenant while the base YAML stays default-off.
+      // Explicitly build the Schedule/ScheduleRun indexes first — the unique
+      // idempotency index and TTL retention index would otherwise never exist when
+      // MONGO_AUTO_INDEX is disabled (the production default). If this fails the
+      // unique {scheduleId, scheduledFor} guard may be absent, so leave the engine
+      // DISABLED rather than firing without duplicate protection — the app still
+      // runs; schedules simply don't fire until an operator resolves the index.
+      if (!isTopologySafeToArm()) {
+        logger.error(
+          "[schedules] scheduler NOT started: this process cannot see other replicas' generations. " +
+            'The job store is process-local (Redis is off), but nothing here proves this is the only ' +
+            'replica — and the standard server arms the scheduler in EVERY replica. A peer would ' +
+            'reconcile runs whose jobs it cannot see, eventually marking a still-running generation ' +
+            'interrupted and releasing its capacity, and deletions routed elsewhere could not abort ' +
+            'the generation at all. Enable a shared stream store (USE_REDIS_STREAMS), or set ' +
+            'SCHEDULES_SINGLE_PROCESS=true to assert this deployment runs exactly one replica. ' +
+            'Schedule writes are refused (503) until then.',
+        );
+        startErasureFallback(options);
+        return undefined;
+      }
+      try {
+        await runAsSystem(() => methods.ensureScheduleIndexes());
+      } catch (err) {
+        logger.error(
+          '[schedules] index creation failed — scheduler NOT started (fires need the unique idempotency index):',
+          err,
+        );
+        startErasureFallback(options);
+        return undefined;
+      }
+      if (erasureSweep != null) {
+        // A later successful arm supersedes the fallback: drain it before the engine's
+        // reconcile pass takes over erasure so both never overlap.
+        const previous = erasureSweep;
+        erasureSweep = undefined;
+        await previous.stop();
+      }
+      if ((deps.isShuttingDown ?? isShutdownInProgress)()) {
+        return undefined;
+      }
+      engine = startScheduleEngine(engineDeps);
       return engine;
-    }
-    // Always arm. The engine owns BOTH firing and reconciliation, and reconciliation must
-    // run even while firing is stopped: a previous process can leave `started` rows and
-    // preserved terminal jobs that would otherwise never settle until scheduling is
-    // re-enabled. Firing is gated separately — runTick refuses to claim while globally
-    // disabled, and getLimits reports disabled to the write handlers and the fire path —
-    // so "off" still means nothing fires, without stranding prior state.
-    // Deliberately not gated on the base config either: schedules can be enabled for a
-    // role/user/tenant while the base YAML stays default-off.
-    // Explicitly build the Schedule/ScheduleRun indexes first — the unique
-    // idempotency index and TTL retention index would otherwise never exist when
-    // MONGO_AUTO_INDEX is disabled (the production default). If this fails the
-    // unique {scheduleId, scheduledFor} guard may be absent, so leave the engine
-    // DISABLED rather than firing without duplicate protection — the app still
-    // runs; schedules simply don't fire until an operator resolves the index.
-    if (!isTopologySafeToArm()) {
-      logger.error(
-        "[schedules] scheduler NOT started: this process cannot see other replicas' generations. " +
-          'The job store is process-local (Redis is off), but nothing here proves this is the only ' +
-          'replica — and the standard server arms the scheduler in EVERY replica. A peer would ' +
-          'reconcile runs whose jobs it cannot see, eventually marking a still-running generation ' +
-          'interrupted and releasing its capacity, and deletions routed elsewhere could not abort ' +
-          'the generation at all. Enable a shared stream store (USE_REDIS_STREAMS), or set ' +
-          'SCHEDULES_SINGLE_PROCESS=true to assert this deployment runs exactly one replica. ' +
-          'Schedule writes are refused (503) until then.',
-      );
-      startErasureFallback(options);
-      return undefined;
-    }
-    try {
-      await runAsSystem(() => methods.ensureScheduleIndexes());
-    } catch (err) {
-      logger.error(
-        '[schedules] index creation failed — scheduler NOT started (fires need the unique idempotency index):',
-        err,
-      );
-      startErasureFallback(options);
-      return undefined;
-    }
-    engine = startScheduleEngine(engineDeps);
-    if (erasureSweep != null) {
-      // A later successful arm supersedes the fallback: the engine's reconcile pass
-      // owns erasure from here.
-      erasureSweep.stop();
-      erasureSweep = undefined;
-    }
-    return engine;
+    })();
+    engineInit = init;
+    void init.then(
+      (armed) => {
+        if (armed == null && engineInit === init) {
+          engineInit = undefined;
+        }
+      },
+      () => {
+        if (engineInit === init) {
+          engineInit = undefined;
+        }
+      },
+    );
+    return init;
   }
 
   /**
@@ -1659,6 +1718,7 @@ export function createSchedulesService(
       checkpointNamespace,
       clearConversationId,
       error,
+      onlyStarted,
     } = input;
     if (isPrivateScheduleStream(streamId)) return recordPrivateOutcome(input, expiry);
     if (!scheduleId || !scheduledFor) {
@@ -1672,8 +1732,12 @@ export function createSchedulesService(
         boundary.flight ??= boundary.quiesce();
         await boundary.flight;
         if (mcpBoundaries.get(boundaryKey!) === boundary) mcpBoundaries.delete(boundaryKey!);
-      } catch {
-        return false;
+      } catch (err) {
+        if (!isRedisOutage(err)) return false;
+        logger.warn(
+          '[schedules] Redis unavailable while reading job metadata; settling in DB:',
+          err,
+        );
       }
     }
     let terminal = status !== 'requires_action';
@@ -1735,8 +1799,12 @@ export function createSchedulesService(
             job.scheduleMCPFailure ? [job.scheduleMCPFailure] : [],
           );
         }
-      } catch {
-        return false;
+      } catch (err) {
+        if (!isRedisOutage(err)) return false;
+        logger.warn(
+          '[schedules] Redis unavailable while reading job metadata; settling in DB:',
+          err,
+        );
       }
     }
 
@@ -1751,8 +1819,12 @@ export function createSchedulesService(
           mcp,
           pauseState?.mcp?.filter((item) => isScheduleMCPAuthorizationFailure(item)) ?? [],
         );
-      } catch {
-        return false;
+      } catch (err) {
+        if (!isRedisOutage(err)) return false;
+        logger.warn(
+          '[schedules] Redis unavailable while reading job metadata; settling in DB:',
+          err,
+        );
       }
     }
     if (terminal || pending || mcp.length > 0) {
@@ -1778,7 +1850,14 @@ export function createSchedulesService(
       effectiveError = mcp.some((item) => item.reason)
         ? encodeReceipts(mcp)
         : 'MCP unattended authorization unavailable';
-    if (terminal && streamId && jobCreatedAt != null && !retiredPolicyGeneration && !expiry) {
+    if (
+      terminal &&
+      streamId &&
+      jobCreatedAt != null &&
+      !retiredPolicyGeneration &&
+      !expiry &&
+      !onlyStarted
+    ) {
       try {
         await GenerationJobManager.updateMetadata(
           streamId,
@@ -1797,8 +1876,14 @@ export function createSchedulesService(
           jobCreatedAt,
         );
       } catch (err) {
-        logger.error('[schedules] failed to retain terminal outcome evidence:', err);
-        return false;
+        if (!isRedisOutage(err)) {
+          logger.error('[schedules] failed to retain terminal outcome evidence:', err);
+          return false;
+        }
+        logger.warn(
+          '[schedules] Redis unavailable while retaining terminal outcome evidence; settling in DB:',
+          err,
+        );
       }
     }
     if (missingAuth && status === 'requires_action' && (!streamId || jobCreatedAt == null))
@@ -1846,6 +1931,7 @@ export function createSchedulesService(
           error: effectiveError,
           ...(mcp.length > 0 ? { mcp } : {}),
           ...(fixedTerminal && { fixedTerminal }),
+          ...(onlyStarted && { onlyStarted: true }),
           autoDisableAfterFailures: limits.autoDisableAfterFailures,
           balanceSkipDisableThreshold: BALANCE_SKIP_DISABLE_THRESHOLD,
         };
@@ -1855,7 +1941,17 @@ export function createSchedulesService(
         } else {
           await methods.recordRunOutcome(outcome);
         }
-        if (terminal && streamId && jobCreatedAt != null && !retiredPolicyGeneration && !expiry) {
+        // Ended or paused, the run has given its place back.
+        engine?.wake();
+        if (
+          terminal &&
+          streamId &&
+          jobCreatedAt != null &&
+          !retiredPolicyGeneration &&
+          !expiry &&
+          !onlyStarted
+        ) {
+          let redisLostAfterCommit = false;
           try {
             const current = await GenerationJobManager.getJobStore()?.getJob(streamId);
             if (
@@ -1888,26 +1984,29 @@ export function createSchedulesService(
             }
           } catch (error) {
             logger.warn('[schedules] failed to release terminal outcome evidence:', error);
-            return false;
+            if (!isRedisOutage(error)) return false;
+            redisLostAfterCommit = true;
           }
 
-          // A paused occurrence can be aborted while its provider is already drained.
-          // In that case the manager's normal drain-time cleanup has already passed;
-          // reap the exact terminal job after the Mongo outcome becomes durable.
-          const store = GenerationJobManager.getJobStore();
-          const job = await store?.getJob(streamId).catch(() => null);
-          if (
-            job?.createdAt === jobCreatedAt &&
-            job.providerDrained !== false &&
-            job.terminalPersistencePending !== true &&
-            job.terminalHostActionPending !== true &&
-            job.status !== 'running' &&
-            job.status !== 'requires_action' &&
-            job.preserveForScheduleReconcile !== true
-          ) {
-            await store?.deleteJob(streamId, jobCreatedAt).catch((err) => {
-              logger.warn('[schedules] failed to clear settled generation evidence:', err);
-            });
+          if (!redisLostAfterCommit) {
+            // A paused occurrence can be aborted while its provider is already drained.
+            // In that case the manager's normal drain-time cleanup has already passed;
+            // reap the exact terminal job after the Mongo outcome becomes durable.
+            const store = GenerationJobManager.getJobStore();
+            const job = await store?.getJob(streamId).catch(() => null);
+            if (
+              job?.createdAt === jobCreatedAt &&
+              job.providerDrained !== false &&
+              job.terminalPersistencePending !== true &&
+              job.terminalHostActionPending !== true &&
+              job.status !== 'running' &&
+              job.status !== 'requires_action' &&
+              job.preserveForScheduleReconcile !== true
+            ) {
+              await store?.deleteJob(streamId, jobCreatedAt).catch((err) => {
+                logger.warn('[schedules] failed to clear settled generation evidence:', err);
+              });
+            }
           }
         }
         if (terminal && receipt) pendingBearerFailures.delete(receipt);
@@ -2371,6 +2470,15 @@ export function createSchedulesService(
             awaitProviderDrain: true,
           });
           if (!isStopConfirmed(result) || result.persistenceFailed) return false;
+          if (result.success || result.jobData?.status === 'aborted') {
+            cancelPausedA2A(
+              result.jobData?.a2aPausedTasks ??
+                result.jobData?.pendingAction?.a2aPausedTasks ??
+                job.a2aPausedTasks ??
+                job.pendingAction?.a2aPausedTasks,
+              job,
+            );
+          }
           job = await getFixedDrainJob(ref, methods, store);
           if (job?.createdAt !== createdAt || job.providerExecutionId !== providerExecutionId)
             return false;
@@ -2851,11 +2959,32 @@ export function createSchedulesService(
     await methods.restoreUserSchedulesFromDeletion(userId, token);
   }
 
+  function cancelPausedA2A(
+    tasks: readonly A2APausedTask[] | undefined,
+    job: Pick<SerializableJobData, 'userId' | 'tenantId'>,
+  ): void {
+    if (!tasks?.length || !deps.cancelPausedA2A) return;
+    const cancel = deps.cancelPausedA2A;
+    const options: GetAppConfigOptions = { baseOnly: true, failClosed: true };
+    void tenantStorage
+      .run({ userId: job.userId, tenantId: job.tenantId }, () => deps.getAppConfig(options))
+      .then(
+        (appConfig) => cancel(tasks, appConfig),
+        (error) =>
+          logger.debug(
+            '[schedules] Could not load config to cancel paused remote task',
+            getSafeErrorMetadata(error),
+          ),
+      );
+  }
+
   return {
     getLimits,
+    wake: () => engine?.wake(),
     engineDeps,
     fireScheduleNow,
     recordScheduleOutcome,
+    cancelPausedA2A,
     recordFixedApprovalExpiry: (input, job) =>
       tenantStorage.run({ tenantId: job.tenantId, userId: job.userId }, () =>
         recordScheduleOutcome(input, job),

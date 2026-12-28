@@ -232,9 +232,15 @@ test('a late subagent file whose id an earlier top-level call reuses renders und
     await expect(image).toHaveCount(1);
     await expect(image).toBeVisible();
     /** The reusing call renders above "Data loaded."; the subagent's files render below it. */
-    const between = await message.getByText('Data loaded.').boundingBox();
-    const imageBox = await image.boundingBox();
-    expect(between != null && imageBox != null && imageBox.y > between.y).toBe(true);
+    const between = await message.getByText('Data loaded.').elementHandle();
+    const isBelow = () =>
+      image.evaluate(
+        (shown, text) =>
+          text != null && shown.getBoundingClientRect().y > text.getBoundingClientRect().y,
+        between,
+      );
+    /** The file moves there once the subagent's calls, read when it arrives, have loaded. */
+    await expect.poll(isBelow).toBe(true);
   } finally {
     await cleanup();
   }

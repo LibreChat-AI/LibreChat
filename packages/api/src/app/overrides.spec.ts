@@ -148,7 +148,14 @@ describe('getAppConfig with admin-written overrides', () => {
     const { getAppConfig } = createService([
       roleLayer({
         ocr: { apiKey: '${CREDS_KEY}', baseURL: 'https://api.mistral.ai/${UNLISTED}' },
-        mcpServers: { tools: { headers: { Authorization: 'Bearer ${OCR_API_KEY}' } } },
+        mcpServers: {
+          tools: { headers: { Authorization: 'Bearer ${OCR_API_KEY}' } },
+          scans: {
+            type: 'streamable-http',
+            url: 'https://api.mistral.ai/v1/mcp',
+            headers: { Authorization: 'Bearer ${OCR_API_KEY}' },
+          },
+        },
       }),
     ]);
 
@@ -156,19 +163,24 @@ describe('getAppConfig with admin-written overrides', () => {
 
     expect(config.ocr?.apiKey).toBe('');
     expect(config.ocr?.baseURL).toBe('https://api.mistral.ai/');
-    /** librechat.yaml references OCR_API_KEY, so an override may too. */
-    expect((config.mcpConfig?.tools as { headers: Record<string, string> }).headers).toEqual({
-      Authorization: 'Bearer ${OCR_API_KEY}',
+    /** librechat.yaml references OCR_API_KEY, so an override may too, at that address alone. */
+    expect(config.mcpConfig?.scans).toMatchObject({
+      headers: { Authorization: 'Bearer ${OCR_API_KEY}' },
     });
+    expect(config.mcpConfig).not.toHaveProperty('tools');
   });
 
-  it('keeps a reference the operator allowlists', async () => {
-    const { getAppConfig } = createService(
-      [roleLayer({ ocr: { apiKey: '${GATEWAY_OCR_KEY}' } })],
-      'GATEWAY_OCR_KEY,OTHER',
-    );
+  it('keeps a reference the operator lists with its address, and no other', async () => {
+    const layers = [roleLayer({ ocr: { apiKey: '${GATEWAY_OCR_KEY}' } })];
+    const allowed = createService(layers, 'GATEWAY_OCR_KEY,OTHER');
+    const refused = await allowed.getAppConfig({ role: 'USER' });
+    expect(refused.ocr?.apiKey).not.toContain('GATEWAY_OCR_KEY');
 
-    const config = await getAppConfig({ role: 'USER' });
+    const listed = createService(layers, undefined, {
+      ...yaml,
+      envDestinations: { GATEWAY_OCR_KEY: ['https://api.mistral.ai'] },
+    });
+    const config = await listed.getAppConfig({ role: 'USER' });
     expect(config.ocr?.apiKey).toBe('${GATEWAY_OCR_KEY}');
   });
 
@@ -299,7 +311,7 @@ describe('getAppConfig with admin-written overrides', () => {
       },
     };
     const { getAppConfig } = createService(
-      [roleLayer({ ocr: { apiKey: '${TENANT_A_KEY}' } })],
+      [roleLayer({ ocr: { apiKey: '${TENANT_A_KEY}', baseURL: 'https://a.example/v1' } })],
       undefined,
       tenantYaml,
     );

@@ -3,6 +3,7 @@ import { JSX } from 'react/jsx-runtime';
 import { Sun, Moon, Monitor, Contrast } from 'lucide';
 import type { IconNode } from './MorphIcon';
 import { ThemeContext, isDark, isHighContrast } from '../theme';
+import { TooltipAnchor } from './Tooltip';
 import { MorphIcon } from './MorphIcon';
 import { useLocalize } from '../hooks';
 import { Button } from './Button';
@@ -64,19 +65,24 @@ const Theme = ({
   }, [nextTheme, onChange]);
 
   return (
-    <Button
-      variant="ghost"
-      size="icon"
-      className="text-text-primary h-auto w-auto p-2"
-      aria-label={localize('com_ui_toggle_theme')}
-      aria-keyshortcuts="Ctrl+Shift+T"
-      onClick={(e) => {
-        e.preventDefault();
-        onChange(nextTheme);
-      }}
-    >
-      <MorphIcon icon={themeIcons[theme as ThemeType]} size={24} />
-    </Button>
+    <TooltipAnchor
+      description={localize('com_ui_toggle_theme')}
+      render={
+        <Button
+          variant="ghost"
+          size="icon"
+          className="text-text-primary h-auto w-auto p-2"
+          aria-label={localize('com_ui_toggle_theme')}
+          aria-keyshortcuts="Ctrl+Shift+T"
+          onClick={(e) => {
+            e.preventDefault();
+            onChange(nextTheme);
+          }}
+        >
+          <MorphIcon icon={themeIcons[theme as ThemeType]} size={24} />
+        </Button>
+      }
+    />
   );
 };
 
@@ -107,19 +113,24 @@ const ContrastToggle = ({
   const nextTheme = highContrast ? scheme : `high-contrast-${scheme}`;
 
   return (
-    <Button
-      variant="ghost"
-      size="icon"
-      className="text-text-primary h-auto w-auto p-2"
-      aria-label={localize('com_ui_toggle_high_contrast')}
-      aria-pressed={highContrast}
-      onClick={(e) => {
-        e.preventDefault();
-        onChange(nextTheme);
-      }}
-    >
-      <MorphIcon icon={Contrast} size={24} />
-    </Button>
+    <TooltipAnchor
+      description={localize('com_ui_toggle_high_contrast')}
+      render={
+        <Button
+          variant="ghost"
+          size="icon"
+          className="text-text-primary h-auto w-auto p-2"
+          aria-label={localize('com_ui_toggle_high_contrast')}
+          aria-pressed={highContrast}
+          onClick={(e) => {
+            e.preventDefault();
+            onChange(nextTheme);
+          }}
+        >
+          <MorphIcon icon={Contrast} size={24} />
+        </Button>
+      }
+    />
   );
 };
 

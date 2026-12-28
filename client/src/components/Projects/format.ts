@@ -144,20 +144,40 @@ function formatDateWithFallback(
   }
 }
 
-function formatNarrowRelative(
-  value: number,
-  unit: Intl.RelativeTimeFormatUnit,
-  locale: string | undefined,
-): string {
-  try {
-    return new Intl.RelativeTimeFormat(locale || undefined, { style: 'narrow' }).format(
-      value,
-      unit,
-    );
-  } catch {
-    return new Intl.RelativeTimeFormat(undefined, { style: 'narrow' }).format(value, unit);
-  }
+/** Keep only the last locale for each fixed style, including fallback formatters. */
+function byLocale<T>(create: (locale?: string) => T) {
+  let previous: string | undefined;
+  let formatter: T | undefined;
+  return (locale?: string): T => {
+    if (formatter === undefined || previous !== locale) {
+      try {
+        formatter = create(locale || undefined);
+      } catch {
+        formatter = create(undefined);
+      }
+      previous = locale;
+    }
+    return formatter;
+  };
 }
+
+const relative = byLocale((locale) => new Intl.RelativeTimeFormat(locale, { style: 'narrow' }));
+
+function calendarLabel(options: Intl.DateTimeFormatOptions) {
+  const formatter = byLocale(
+    (locale) => new Intl.DateTimeFormat(locale, { ...options, timeZone: 'UTC' }),
+  );
+  return (date: Date, locale?: string): string => {
+    // Read the local calendar day on every call so a cached formatter never pins the device zone.
+    const day = new Date(0);
+    day.setUTCFullYear(date.getFullYear(), date.getMonth(), date.getDate());
+    return formatter(locale).format(day);
+  };
+}
+
+const weekday = calendarLabel({ weekday: 'short' });
+const monthDay = calendarLabel({ month: 'short', day: 'numeric' });
+const fullDate = calendarLabel({ month: 'short', day: 'numeric', year: 'numeric' });
 
 /**
  * Formats a resolved timestamp as a compact, locale-aware label for list rows:
@@ -182,10 +202,10 @@ export function formatProjectRelativeDate(
     if (diffMs < HOUR_MS) {
       return {
         raw,
-        label: formatNarrowRelative(-Math.floor(diffMs / MINUTE_MS), 'minute', locale),
+        label: relative(locale).format(-Math.floor(diffMs / MINUTE_MS), 'minute'),
       };
     }
-    return { raw, label: formatNarrowRelative(-Math.floor(diffMs / HOUR_MS), 'hour', locale) };
+    return { raw, label: relative(locale).format(-Math.floor(diffMs / HOUR_MS), 'hour') };
   }
 
   const yesterday = subDays(now, 1);
@@ -195,15 +215,11 @@ export function formatProjectRelativeDate(
 
   const cutoff = startOfDay(subDays(now, 7)).getTime();
   if (date.getTime() >= cutoff && date.getTime() <= now.getTime()) {
-    return { raw, label: formatDateWithFallback(date, locale, { weekday: 'short' }) };
+    return { raw, label: weekday(date, locale) };
   }
 
-  const options: Intl.DateTimeFormatOptions =
-    date.getFullYear() === now.getFullYear()
-      ? { month: 'short', day: 'numeric' }
-      : { month: 'short', day: 'numeric', year: 'numeric' };
-
-  return { raw, label: formatDateWithFallback(date, locale, options) };
+  const format = date.getFullYear() === now.getFullYear() ? monthDay : fullDate;
+  return { raw, label: format(date, locale) };
 }
 
 /**

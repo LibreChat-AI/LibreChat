@@ -1,5 +1,11 @@
 import { readScheduleMCPOutcomes, scheduleMCPOutcomeSchema } from 'librechat-data-provider';
-import type { TSchedule, ScheduleMCPStatus, ScheduleMCPOutcome } from 'librechat-data-provider';
+import type {
+  TSchedule,
+  ScheduleMCPStatus,
+  ScheduleMCPOutcome,
+  ScheduleDisabledReason,
+} from 'librechat-data-provider';
+import type { MCPConnectionView } from '~/hooks/MCP/connection';
 import type { TranslationKeys, useLocalize } from '~/hooks';
 
 export const MCP_STATUS_LABELS: Record<ScheduleMCPStatus, TranslationKeys> = {
@@ -41,14 +47,69 @@ function needsUnattendedProvider(outcome: ScheduleMCPOutcome): boolean {
   );
 }
 
+/**
+ * A server that exchanges the owner's sign-in had none to use, which background sign-in gives it.
+ * A server that takes the user's token as its bearer is refused with a `recovery`, and stays
+ * refused with a stored sign-in, so it must not be sent there.
+ */
+function needsBackgroundSignIn(outcome: ScheduleMCPOutcome): boolean {
+  return needsUnattendedProvider(outcome) && outcome.recovery == null;
+}
+
 export function scheduleMCPStatusLabel(outcome: ScheduleMCPOutcome): TranslationKeys {
   // The way out comes first, skipped or not: authorizing the schedule and asking an
   // administrator are not what reconnecting the server does.
+  if (needsBackgroundSignIn(outcome)) return 'com_ui_schedule_mcp_background_sign_in';
   if (needsUnattendedProvider(outcome)) return 'com_ui_schedule_mcp_unattended_auth';
   if (needsScheduleAuthorization(outcome)) return 'com_ui_schedule_mcp_authorization';
   if (outcome.skipped === true && outcome.status !== 'ready')
     return MCP_SKIPPED_LABELS[outcome.status];
   return MCP_STATUS_LABELS[outcome.status];
+}
+
+export const DISABLED_REASON_LABELS: Record<ScheduleDisabledReason, TranslationKeys> = {
+  mcp_reauth_required: 'com_ui_schedule_disabled_mcp_reauth',
+  mcp_configuration_missing: 'com_ui_schedule_disabled_mcp_configuration',
+  mcp_permission_denied: 'com_ui_schedule_disabled_mcp_permission',
+  too_many_failures: 'com_ui_schedule_disabled_too_many_failures',
+  agent_deleted: 'com_ui_schedule_disabled_agent_deleted',
+  invalid_schedule: 'com_ui_schedule_disabled_invalid',
+  permission_revoked: 'com_ui_schedule_disabled_permission_revoked',
+  insufficient_balance: 'com_ui_schedule_disabled_insufficient_balance',
+  project_deleted: 'com_ui_schedule_disabled_project_deleted',
+  project_required: 'com_ui_schedule_disabled_project_required',
+  sign_in_required: 'com_ui_schedule_disabled_sign_in_required',
+  missed: 'com_ui_schedule_disabled_missed',
+};
+
+/** Why Run now started nothing, by the server's `skipped` code. The last four turn the
+ *  schedule off, so they read as its disabled reason does. */
+const RUN_SKIPPED_LABELS: Record<string, TranslationKeys> = {
+  overlap: 'com_ui_schedule_run_now_overlap',
+  balance: 'com_ui_schedule_run_now_balance',
+  capacity: 'com_ui_schedule_run_now_capacity',
+  rate_limited: 'com_ui_schedule_run_now_rate_limited',
+  agent_deleted: DISABLED_REASON_LABELS.agent_deleted,
+  permission_revoked: DISABLED_REASON_LABELS.permission_revoked,
+  project_deleted: DISABLED_REASON_LABELS.project_deleted,
+  project_required: DISABLED_REASON_LABELS.project_required,
+};
+
+/** The server's own `error` text is never shown: it may carry provider or file details. */
+export function scheduleRunErrorMessage(
+  error: Error,
+  localize: ReturnType<typeof useLocalize>,
+): string {
+  const skipped = (error as Error & { response?: { data?: { skipped?: string } } }).response?.data
+    ?.skipped;
+  return (
+    scheduleMCPErrorMessage(error, localize) ??
+    localize(
+      (skipped != null && Object.hasOwn(RUN_SKIPPED_LABELS, skipped)
+        ? RUN_SKIPPED_LABELS[skipped]
+        : undefined) ?? 'com_ui_schedule_run_now_failed',
+    )
+  );
 }
 
 export function scheduleDisabledMCPLabel(
@@ -62,7 +123,7 @@ export function scheduleDisabledMCPLabel(
 }
 
 export function scheduleMCPRecoveryOutcomes(
-  schedule: Pick<TSchedule, 'enabled' | 'disabledReason' | 'lastRun'>,
+  schedule: Pick<TSchedule, 'enabled' | 'disabledReason' | 'lastRun' | 'finishedAt'>,
 ) {
   const reason = schedule.disabledReason;
   const preservesMCPRecovery =
@@ -71,9 +132,10 @@ export function scheduleMCPRecoveryOutcomes(
     reason === 'mcp_permission_denied' ||
     reason === 'too_many_failures';
   const persisted = scheduleMCPOutcomeSchema.array().safeParse(schedule.lastRun?.mcp);
-  // A schedule that is on shows only what its last run went without: those servers were
-  // not ready, and it ran all the same.
-  if (schedule.enabled)
+  // A schedule that is on shows only what its last run went without, or was skipped for. A
+  // one-time one is off once it was skipped, and still has its run to give.
+  const finished = schedule.finishedAt != null && schedule.lastRun?.status === 'skipped_mcp';
+  if (schedule.enabled || finished)
     return persisted.success ? persisted.data.filter((outcome) => outcome.skipped === true) : [];
   if (!preservesMCPRecovery) return [];
   return persisted.success ? persisted.data : readScheduleMCPOutcomes(schedule.lastRun?.error);
@@ -98,14 +160,60 @@ export function scheduleMCPCardOutcomes(
     : scheduleMCPRecoveryOutcomes(schedule);
 }
 
-export function scheduleMCPNeedsAgentRecovery(outcomes: ScheduleMCPOutcome[]): boolean {
-  return outcomes.some(
-    (outcome) =>
-      outcome.status !== 'ready' &&
-      outcome.status !== 'mcp_permission_denied' &&
-      !needsUnattendedProvider(outcome) &&
-      !needsScheduleAuthorization(outcome),
+/** Whether what is missing is not the owner's to fix by connecting the server. */
+const needsOtherRecovery = (outcome: ScheduleMCPOutcome): boolean =>
+  outcome.status === 'ready' ||
+  outcome.status === 'mcp_permission_denied' ||
+  needsUnattendedProvider(outcome) ||
+  needsScheduleAuthorization(outcome);
+
+/** The one step with which the owner gets a server back, or none when it is not theirs. */
+export function recoveryOf(
+  outcome: ScheduleMCPOutcome,
+): { kind: 'connect' | 'configure'; label: TranslationKeys } | undefined {
+  if (needsOtherRecovery(outcome)) return;
+  if (outcome.status === 'mcp_configuration_missing')
+    return { kind: 'configure', label: 'com_ui_schedule_mcp_set_up' };
+  return {
+    kind: 'connect',
+    label:
+      outcome.status === 'mcp_reauth_required'
+        ? 'com_ui_mcp_sign_in'
+        : 'com_ui_schedule_mcp_try_again',
+  };
+}
+
+/**
+ * Whether a server a run went without works now, so nothing is left to fix. One that could not
+ * be reached is back only once it answers: a stored sign-in says nothing about that. One that
+ * was not set up is back once its settings are saved, connected right now or not.
+ */
+export function isServerBack(
+  outcome: ScheduleMCPOutcome,
+  view: Pick<MCPConnectionView, 'state' | 'canUse' | 'observation'> | undefined,
+): boolean {
+  if (view == null || needsOtherRecovery(outcome)) return false;
+  if (outcome.status === 'mcp_unavailable') {
+    return view.state === 'connected' || view.state === 'succeeded';
+  }
+  if (view.canUse) return true;
+  if (outcome.status !== 'mcp_configuration_missing' || view.state !== 'unknown') return false;
+  const { configurationState, authorizationState } = view.observation ?? {};
+  return (
+    configurationState === 'configured' &&
+    (authorizationState === 'authorized' || authorizationState === 'not_required')
   );
+}
+
+/**
+ * Whether only a run can tell if a server is back. One that connects for each request has no
+ * connection to look at between runs, and trying it from here reaches nothing.
+ */
+export function needsRunToTell(
+  outcome: ScheduleMCPOutcome,
+  view: Pick<MCPConnectionView, 'state'> | undefined,
+): boolean {
+  return outcome.status === 'mcp_unavailable' && view?.state === 'on_demand';
 }
 
 export function scheduleMCPErrorMessage(
@@ -127,6 +235,7 @@ export function scheduleMCPErrorMessage(
     return localize('com_ui_schedule_sign_in_required');
   if (response?.data?.code === 'fixed_schedule_target_unavailable')
     return localize('com_ui_schedule_target_unavailable');
+  if (response?.data?.code === 'time_passed') return localize('com_ui_schedule_time_passed');
   if (response?.data?.code === 'workspace_enable_required')
     return localize('com_ui_schedule_workspace_enable_required');
   return response?.data?.code === 'mcp_unavailable'

@@ -195,7 +195,7 @@ async function invokeProtectedCalculator(tool: unknown, input: string): Promise<
   return result;
 }
 
-export type ToolBatchLoader = (
+export type ToolBatchLoader = ((
   toolNames: string[],
   agentId?: string,
   /** Immutable run configuration available before deferred tools connect. */
@@ -214,7 +214,18 @@ export type ToolBatchLoader = (
   mcpSignIns?: ReadonlyMap<string, MCPSignInRunner>;
   /** The batch's MCP tools that the executing agent was not given. */
   mcpRefused?: ReadonlySet<string>;
-}>;
+  /** The batch's other tools that the executing agent was not given. */
+  refused?: ReadonlySet<string>;
+  /** The batch's tools that must not run this time, each with what the model is told. */
+  unavailable?: ReadonlyMap<string, string>;
+}>) & {
+  /** Those of the names that the executing agent was given, whether or not they load. */
+  given?: (
+    toolNames: readonly string[],
+    agentId?: string,
+    executionContext?: SubagentExecutionContext,
+  ) => string[];
+};
 
 type Blocked = (call: ToolCallRequest, req: ServerRequest | undefined, content?: string) => boolean;
 const calculatorLoaders = new WeakMap<

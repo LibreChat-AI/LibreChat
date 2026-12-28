@@ -1049,6 +1049,12 @@ describe('withoutServerRecords', () => {
     });
   });
 
+  it('drops an area selection no run was checked for', () => {
+    const posted = { messageId: 'posted', imageEdit: { file_id: 'anyone', shapes: 'anything' } };
+
+    expect(withoutServerRecords(posted)).toEqual({ messageId: 'posted', langfuseSampled: false });
+  });
+
   it('drops top-level providerItems, tool_call.providerItems, and think.provider_replay', () => {
     const items = { origin: 'digest', items: [{ id: 'rs_1', encrypted_content: 'opaque' }] };
     const replay = {
@@ -1198,5 +1204,19 @@ describe('provider items and signed reasoning wire/history helpers', () => {
     expect(forkClean).not.toHaveProperty('providerItems');
     expect(forkClean).not.toHaveProperty('privateText');
     expect(forkClean.content).toEqual([{ type: 'think', think: 'plan' }]);
+  });
+
+  it('keeps the key that received an answer out of a copy, and changes nothing else', () => {
+    const message = {
+      messageId: 'f1',
+      metadata: { mode: 'x', responseReceipt: { keyId: 'key-1', createdAt: 1 } },
+    };
+    expect(withoutForkPrivateFields(message).metadata).toEqual({
+      mode: 'x',
+      responseReceipt: { createdAt: 1 },
+    });
+    expect(message.metadata.responseReceipt.keyId).toBe('key-1');
+    expect(withoutForkPrivateFields({ metadata: { mode: 'x' } }).metadata).toEqual({ mode: 'x' });
+    expect(withoutForkPrivateFields({ messageId: 'f2' })).not.toHaveProperty('metadata');
   });
 });

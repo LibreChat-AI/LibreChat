@@ -22,17 +22,17 @@ test.describe('composer placeholder and startup geometry', () => {
 
     const emptyHeight = await input.evaluate((el) => el.getBoundingClientRect().height);
     expect(emptyHeight).toBeLessThanOrEqual(64);
-    await expect(page.getByRole('button', { name: 'Collapse Chat' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Collapse chat' })).toHaveCount(0);
 
     // Multiline typing expands normally and exposes Collapse Chat
     await input.fill('Line 1\nLine 2\nLine 3\nLine 4\nLine 5');
-    await expect(page.getByRole('button', { name: 'Collapse Chat' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Collapse chat' })).toBeVisible();
     const multilineHeight = await input.evaluate((el) => el.getBoundingClientRect().height);
     expect(multilineHeight).toBeGreaterThan(emptyHeight + 40);
 
     // Clearing back to empty returns to a single row and hides Collapse Chat
     await input.fill('');
-    await expect(page.getByRole('button', { name: 'Collapse Chat' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Collapse chat' })).toHaveCount(0);
     const clearedHeight = await input.evaluate((el) => el.getBoundingClientRect().height);
     expect(clearedHeight).toBeLessThanOrEqual(64);
   });

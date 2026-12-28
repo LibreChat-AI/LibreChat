@@ -4,6 +4,9 @@ import { maxWorkers, workerIdleMemoryLimit } from '../../config/jest.workers.cjs
 const swcTransformer = fileURLToPath(new URL('../../config/jest.swc.cjs', import.meta.url));
 
 const esModules = [
+  // Its nested `jose` ships ES modules only, so both names are needed.
+  '@a2a-js/sdk',
+  'jose',
   'mongodb',
   '@librechat/agents',
   '@librechat/code',
@@ -27,6 +30,7 @@ const esModules = [
 ].join('|');
 
 export default {
+  roots: ['<rootDir>/src'],
   collectCoverageFrom: ['src/**/*.{js,jsx,ts,tsx}', '!<rootDir>/node_modules/'],
   coveragePathIgnorePatterns: ['/node_modules/', '/dist/'],
   testPathIgnorePatterns: [
@@ -43,7 +47,7 @@ export default {
   transform: {
     '\\.[cm]?[jt]sx?$': swcTransformer,
   },
-  transformIgnorePatterns: [`/node_modules/(?!(${esModules})/).*/`],
+  transformIgnorePatterns: [`/node_modules/(?!.*/node_modules/)(?!(${esModules})/).*/`],
   moduleNameMapper: {
     '^@src/(.*)$': '<rootDir>/src/$1',
     '^~/api/(.*)$': '<rootDir>/../../api/$1',

@@ -10,7 +10,7 @@ const {
   createHostProviderTextService,
 } = require('@librechat/agents');
 const { HumanMessage } = require('@librechat/agents/langchain/messages');
-const { createRemoteSdkRun } = require('@librechat/api/sdk');
+const { createRemoteSdkRun } = require('@librechat/agents/runtime');
 const { convertToOpenAITool } = require('@langchain/core/utils/function_calling');
 const { createExampleRun, createExampleModel, createExampleTool } = require('./agent.cjs');
 const hostOwnedModel = process.env.SDK_BENCHMARK_HOST_MODEL === 'true';

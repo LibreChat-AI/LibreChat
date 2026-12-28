@@ -1,6 +1,6 @@
 import { Provider, createStore } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { TConversation } from 'librechat-data-provider';
 import { resetChatFilterSessionAtom } from '~/components/Conversations/chatFilters';
 import Chats from './Chats';
@@ -10,11 +10,6 @@ let mockHoldSearch = false;
 jest.mock('~/components/ui', () => ({
   GridHeading: jest.requireActual('~/components/ui/VirtualGrid').GridHeading,
   VirtualGrid: jest.requireActual('~/components/ui/VirtualGrid').default,
-}));
-
-jest.mock('~/components/Agents/ErrorDisplay', () => ({
-  __esModule: true,
-  default: ({ onRetry }) => <button type="button" aria-label="com_ui_retry" onClick={onRetry} />,
 }));
 
 jest.mock('~/hooks', () => ({
@@ -164,6 +159,7 @@ describe('workspace chats page', () => {
   });
 
   it('refetches a failed first page and retries only the failed cursor page', () => {
+    jest.useFakeTimers();
     mockConversations.mockReturnValue(
       listing({
         data: undefined,
@@ -183,9 +179,38 @@ describe('workspace chats page', () => {
       listing({ isFetchingNextPage: false, isFetching: false, isError: true }),
     );
     view.rerender(page());
+    /* Retry holds for a moment, so the next one is asked for after it. */
+    act(() => {
+      jest.runOnlyPendingTimers();
+    });
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
     expect(fetchNextPage).toHaveBeenCalledTimes(1);
     expect(refetchListing).toHaveBeenCalledTimes(1);
+    jest.useRealTimers();
+  });
+
+  it('waits for the answer before asking an emptied list again', () => {
+    jest.useFakeTimers();
+    const failed = {
+      data: { pages: [{ conversations: [], nextCursor: null }] },
+      hasNextPage: false,
+      isError: true,
+      error: { isAxiosError: true, response: { status: 500 } },
+    };
+    mockConversations.mockReturnValue(listing(failed));
+    const view = mount();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+
+    mockConversations.mockReturnValue(listing({ ...failed, isFetching: true }));
+    view.rerender(page());
+    for (let second = 0; second < 60; second++) {
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+    }
+
+    expect(refetchListing).toHaveBeenCalledTimes(1);
+    jest.useRealTimers();
   });
 
   it('narrows the one list to the chosen tab', () => {

@@ -8,6 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type { Connection, ConnectionAccess } from 'librechat-data-provider';
 import type { SystemCapability } from '@librechat/data-schemas';
+import { getRunSecrets } from '../host/context';
 
 /** Who asks to use a connection: a subscription's owner, or the caller of a route. */
 export interface SharingUser {
@@ -91,7 +92,7 @@ export interface ConnectionSharing {
    * everyone in its tenant use it: what every connection allowed before connections were
    * shared. A connection already owned is left as its owner shared it.
    */
-  adopt: (connection: Pick<Connection, 'resourceId' | 'createdBy'>) => Promise<void>;
+  adopt: (connection: Pick<Connection, 'resourceId'>) => Promise<void>;
   /**
    * Adopts a connection just bound or added, without failing what made it: one left unadopted
    * by a failure is adopted at the next start, or when its use is first refused.
@@ -133,6 +134,8 @@ export function createConnectionSharing(deps: ConnectionSharingDeps): Connection
   const held = new Map<string, number>();
 
   async function grants(item: Unowned): Promise<void> {
+    const own = getRunSecrets()?.own;
+    if (own) return own({ type: ResourceType.EVENT_CONNECTION, id: item.resourceId });
     // One replica adopts a connection: whoever claims it. Another that read it as unadopted
     // a moment earlier writes nothing, so it cannot undo a share narrowed since.
     if (!(await deps.claim(item.resourceId))) return;
@@ -198,10 +201,10 @@ export function createConnectionSharing(deps: ConnectionSharingDeps): Connection
     await Promise.all(writes);
   }
 
-  async function adopt(connection: Pick<Connection, 'resourceId' | 'createdBy'>): Promise<void> {
+  async function adopt(connection: Pick<Connection, 'resourceId'>): Promise<void> {
     if (!connection.resourceId) return;
     const [item] = await deps.unowned([connection.resourceId]);
-    if (item) await grants(item);
+    if (item) await tenantStorage.run({ tenantId: item.tenantId }, async () => grants(item));
   }
 
   async function welcome(connection: Pick<Connection, 'resourceId' | 'createdBy'>): Promise<void> {

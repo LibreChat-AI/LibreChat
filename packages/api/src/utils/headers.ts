@@ -1,7 +1,8 @@
 import type { AnthropicClientOptions } from '@librechat/agents';
 import type { Agent } from 'librechat-data-provider';
 import type { RequestBody, RequestUser, RunLLMConfig } from '~/types';
-import { resolveHeaders, processAgentPlaceholders } from './env';
+import { resolveHeaders, processAgentPlaceholders, toHeaderText } from './env';
+import { setResolvedHeaders } from '~/endpoints/environment';
 
 const TENANT_ID_HEADER_PLACEHOLDERS = [
   '{{LIBRECHAT_USER_TENANTID}}',
@@ -56,14 +57,26 @@ export function mergeHeaders(
     return undefined;
   }
 
-  const merged: Record<string, string> = { ...(base ?? {}) };
+  const merged: Record<string, string> = {};
+  const baseKeyByLower = new Map<string, string>();
+  if (base) {
+    for (const [key, value] of Object.entries(base)) {
+      const lower = key.toLowerCase();
+      const existingKey = baseKeyByLower.get(lower);
+      const nextValue =
+        lower === 'anthropic-beta' && existingKey != null
+          ? unionCsv(merged[existingKey], value)
+          : value;
+      if (existingKey != null && existingKey !== key) {
+        delete merged[existingKey];
+      }
+      merged[key] = nextValue;
+      baseKeyByLower.set(lower, key);
+    }
+  }
   if (!override) {
     return merged;
   }
-
-  const baseKeyByLower = new Map<string, string>(
-    Object.keys(merged).map((key) => [key.toLowerCase(), key]),
-  );
 
   for (const [key, value] of Object.entries(override)) {
     const lower = key.toLowerCase();
@@ -83,7 +96,52 @@ export function mergeHeaders(
   return merged;
 }
 
-type DefaultHeadersContainer = { defaultHeaders?: Record<string, string> };
+/**
+ * Removes configured header keys that collide case-insensitively with provider-managed `headers`
+ * (keeping `anthropic-beta`, which `mergeHeaders` unions).
+ */
+export function filterUnshadowedHeaders(
+  headers: Record<string, string>,
+  configured: Record<string, string | undefined> | undefined,
+): Record<string, string> | undefined {
+  if (configured == null || Object.keys(configured).length === 0) {
+    return undefined;
+  }
+  const providerNames = new Set(Object.keys(headers).map((name) => name.toLowerCase()));
+  const filtered: Record<string, string> = {};
+  for (const [key, value] of Object.entries(configured)) {
+    if (value === undefined) {
+      continue;
+    }
+    const lower = key.toLowerCase();
+    if (!providerNames.has(lower) || lower === 'anthropic-beta') {
+      filtered[key] = value;
+    }
+  }
+  return Object.keys(filtered).length > 0 ? filtered : undefined;
+}
+
+/**
+ * Adds admin-configured headers, with user placeholders resolved, beneath a provider request's
+ * own `headers`: on a (case-insensitive) name collision the provider header, e.g. the API key,
+ * wins. Colliding configured headers are excluded before template resolution so a shadowed
+ * credential placeholder cannot fail a request whose provider header overrides it. Returns
+ * `headers` itself when nothing is configured.
+ */
+export function addConfiguredHeaders(
+  headers: Record<string, string>,
+  configured: Record<string, string> | undefined,
+  user?: Partial<RequestUser>,
+): Record<string, string> {
+  const filtered = filterUnshadowedHeaders(headers, configured);
+  if (filtered == null) {
+    return headers;
+  }
+  const resolved = resolveHeaders({ headers: filtered, user, stripUnresolved: true });
+  return mergeHeaders(resolved, headers) ?? headers;
+}
+
+type DefaultHeadersContainer = { defaultHeaders?: Record<string, string>; fetch?: unknown };
 type CustomHeadersContainer = { customHeaders?: Record<string, string> };
 
 function resolveTenantPlaceholders(
@@ -93,9 +151,11 @@ function resolveTenantPlaceholders(
   return Object.fromEntries(
     Object.entries(headers).map(([name, value]) => [
       name,
-      TENANT_ID_HEADER_PLACEHOLDERS.reduce(
-        (current, placeholder) => current.replaceAll(placeholder, () => tenantId ?? ''),
-        value,
+      toHeaderText(
+        TENANT_ID_HEADER_PLACEHOLDERS.reduce(
+          (current, placeholder) => current.replaceAll(placeholder, () => tenantId ?? ''),
+          value,
+        ),
       ),
     ]),
   );
@@ -152,7 +212,7 @@ export function setLiteralHeader(
   name: string,
   value: string,
 ): void {
-  headers[name] = value;
+  headers[name] = toHeaderText(value);
   const names = new Set(literalHeaderNames.get(headers));
   names.add(name);
   literalHeaderNames.set(headers, names);
@@ -245,6 +305,7 @@ export function resolveConfigHeaders({
   const configuration = llmConfig.configuration as DefaultHeadersContainer | undefined;
   if (configuration?.defaultHeaders != null) {
     configuration.defaultHeaders = resolveOnce(configuration.defaultHeaders);
+    setResolvedHeaders(configuration.fetch, configuration.defaultHeaders);
   }
 
   const clientOptions = (llmConfig as AnthropicClientOptions).clientOptions as
@@ -252,6 +313,7 @@ export function resolveConfigHeaders({
     | undefined;
   if (clientOptions?.defaultHeaders != null) {
     clientOptions.defaultHeaders = resolveOnce(clientOptions.defaultHeaders);
+    setResolvedHeaders(clientOptions.fetch, clientOptions.defaultHeaders);
   }
 
   const customHeadersContainer = llmConfig as CustomHeadersContainer;
@@ -261,10 +323,11 @@ export function resolveConfigHeaders({
       const resolved = resolveTenantPlaceholders(headers, tenantId);
       const managed = googleManagedHeaders.get(headers);
       for (const [name, value] of Object.entries(headers)) {
-        resolved[name] =
+        resolved[name] = toHeaderText(
           (managed?.has(name.toLowerCase()) ?? name.toLowerCase() === 'authorization')
             ? value
-            : processAgentPlaceholders(resolved[name], agent ?? {});
+            : processAgentPlaceholders(resolved[name], agent ?? {}),
+        );
       }
       customHeadersContainer.customHeaders = resolved;
       resolvedHeaderMaps.add(customHeadersContainer.customHeaders);

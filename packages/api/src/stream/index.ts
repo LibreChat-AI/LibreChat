@@ -75,6 +75,7 @@ export { createStreamServices } from './createStreamServices';
 export type { StreamServicesConfig, StreamServices } from './createStreamServices';
 export { filterPersistableAbortContent, hasPersistableAbortContent } from './abortContent';
 export { getJoblessStatus } from './jobless';
+export { createExpiryReasonWriter } from './expiry';
 export { getGenerationElapsedMs } from './elapsed';
 export {
   SSE_KEEPALIVE_FRAME,
@@ -115,6 +116,12 @@ export type { GenerationSettlementState } from './interfaces/IJobStore';
 export { ownsGeneration, partialAssistantFields, buildGenerationStartedResponse } from './metadata';
 
 export { createChatFinalization } from './chatFinalization';
+export {
+  isGenerationJobLost,
+  isRedisOutage,
+  isRedisStreamInterrupted,
+  REDIS_STREAM_INTERRUPTED,
+} from './redisOutage';
 
 export {
   activateReplay,

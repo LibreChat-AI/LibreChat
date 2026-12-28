@@ -6,6 +6,7 @@ import type { Response } from 'express';
 import type { ServerRequest } from '~/types/http';
 import type { AdminUsersDeps } from './users';
 import { createAdminUsersHandlers } from './users';
+import { AccountFilesError } from '~/user/files';
 import { eraseUserData } from '~/user/erasure';
 
 jest.mock('~/user/erasure', () => ({
@@ -526,6 +527,22 @@ describe('createAdminUsersHandlers', () => {
       expect(deps.deletePasskeysByUser).toHaveBeenCalledWith(validUserId);
     });
 
+    it('reports success when the admin recount fails after the account is deleted', async () => {
+      const deps = createDeps({
+        findUsers: jest.fn().mockResolvedValue([mockUser({ role: 'ADMIN' })]),
+        countUsers: jest
+          .fn()
+          .mockResolvedValueOnce(2)
+          .mockRejectedValueOnce(new Error('user store down')),
+      });
+      const { req, res, status } = createReqRes({ params: { id: validUserId } });
+
+      await createAdminUsersHandlers(deps).deleteUser(req, res);
+
+      expect(status).toHaveBeenCalledWith(200);
+      expect(deps.deletePasskeysByUser).toHaveBeenCalledWith(validUserId);
+    });
+
     it("clears the config caches after removing the user's config override, before answering", async () => {
       let release: () => void = () => undefined;
       const invalidateConfigCaches = jest.fn(
@@ -601,6 +618,28 @@ describe('createAdminUsersHandlers', () => {
       expect(jest.mocked(eraseUserData).mock.invocationCallOrder[0]).toBeLessThan(
         jest.mocked(deps.deleteUserById).mock.invocationCallOrder[0],
       );
+    });
+
+    it('gives an admin the ids of the files that keep the account, never their names', async () => {
+      jest
+        .mocked(eraseUserData)
+        .mockRejectedValueOnce(
+          new AccountFilesError([{ file_id: 'file-1', filename: 'private.csv', locked: true }]),
+        );
+      const deps = createDeps();
+      const { req, res, status, json } = createReqRes({ params: { id: validUserId } });
+
+      await createAdminUsersHandlers(deps).deleteUser(req, res);
+
+      expect(status).toHaveBeenCalledWith(409);
+      expect(json).toHaveBeenCalledWith({
+        error: 'Failed to delete user',
+        code: 'ACCOUNT_FILES_LOCKED',
+        count: 1,
+        fileIds: ['file-1'],
+      });
+      expect(deps.deleteUserById).not.toHaveBeenCalled();
+      expect(deps.cancelAgentTriggerUserDeletion).toHaveBeenCalled();
     });
 
     it('keeps the user, and releases the fence, when the erasure cascade fails', async () => {
@@ -875,8 +914,9 @@ describe('createAdminUsersHandlers', () => {
 
       await handlers.deleteUser(req, res);
 
-      expect(status).toHaveBeenCalledWith(500);
-      expect(json).toHaveBeenCalledWith({ error: 'Failed to delete user' });
+      expect(status).toHaveBeenCalledWith(200);
+      expect(json).toHaveBeenCalledWith({ message: 'User was deleted successfully.' });
+      expect(deps.deletePasskeysByUser).toHaveBeenCalledWith(validUserId);
       expect(deps.deleteUserById).toHaveBeenCalledWith(validUserId, {
         startedAt: jest.mocked(deps.beginAgentTriggerUserDeletion).mock.calls[0][1],
         attemptId: jest.mocked(deps.beginAgentTriggerUserDeletion).mock.calls[0][2],

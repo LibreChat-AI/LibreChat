@@ -1553,6 +1553,28 @@ describe('setupOpenId', () => {
     expect(getStrategyFunctions).not.toHaveBeenCalled();
   });
 
+  it('continues login and keeps the existing avatar when saving the IdP avatar fails', async () => {
+    const { getStrategyFunctions } = require('~/server/services/Files/strategies');
+    const previousAvatar = '/images/existing-user/avatar-old.png';
+    findUser.mockResolvedValueOnce({
+      _id: 'existing-user',
+      openidId: '1234',
+      email: 'test@example.com',
+      username: 'testuser',
+      name: 'Test User',
+      provider: 'openid',
+      avatar: previousAvatar,
+    });
+    getStrategyFunctions.mockReturnValueOnce({
+      saveBuffer: jest.fn().mockRejectedValue(new Error('Firebase returned no download URL')),
+    });
+
+    const { user } = await validate(tokenset);
+
+    expect(user).toBeTruthy();
+    expect(user.avatar).toBe(previousAvatar);
+  });
+
   it('should save CloudFront IdP avatars under the shared avatar prefix', async () => {
     const { getStrategyFunctions } = require('~/server/services/Files/strategies');
     getAppConfig.mockResolvedValue({ fileStrategy: mockCloudfrontFileSource });

@@ -15,7 +15,10 @@ export interface ChannelRunInboundFiles {
 }
 
 export interface ChannelRunRecord
-  extends Omit<ChannelRunView, 'revision' | 'live' | 'conversationUrl' | 'inboundFiles'> {
+  extends Omit<
+    ChannelRunView,
+    'revision' | 'live' | 'conversationUrl' | 'signInUrl' | 'inboundFiles'
+  > {
   inboundFiles?: ChannelRunInboundFiles;
   tenantId: string;
   agentId: string;
@@ -45,6 +48,8 @@ export interface ChannelRunRecord
     threadContext?: string;
     /** Pinned Slack Assistant viewed channel metadata cue (`null` when a prior channel cue cleared). */
     viewedChannelId?: string | null;
+    /** Pinned like the context above, because every retry must send the same request. */
+    timezone?: string;
   };
   errorCode?: string;
   deliveredAt?: number;

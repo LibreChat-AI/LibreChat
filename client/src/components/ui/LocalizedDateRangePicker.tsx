@@ -195,7 +195,7 @@ export default function LocalizedDateRangePicker({
               <Button variant="outline" size="sm" onClick={() => setIsOpen(false)}>
                 {labels.cancel}
               </Button>
-              <Button size="sm" disabled={!isValidRange} onClick={handleApply}>
+              <Button variant="submit" size="sm" disabled={!isValidRange} onClick={handleApply}>
                 {labels.apply}
               </Button>
             </div>

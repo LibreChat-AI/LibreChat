@@ -147,6 +147,11 @@ function projectMessage<T>(message: T): T {
     const { thoughtSignatures: _signatures, ...metadata } = message.metadata;
     projected = { ...message, metadata };
   }
+  /** Ties the conversation to a remote agent's memory of it, which is not the browser's to know. */
+  if (isRecord(message.contextMeta) && 'a2a' in message.contextMeta) {
+    const { a2a: _context, ...contextMeta } = message.contextMeta;
+    projected = { ...(projected ?? message), contextMeta };
+  }
   for (const field of TRANSIENT_MESSAGE_FIELDS) {
     if (field in message) {
       projected ??= { ...message };

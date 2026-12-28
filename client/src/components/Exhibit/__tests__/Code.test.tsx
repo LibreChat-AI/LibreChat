@@ -99,7 +99,7 @@ async function open(...versions: TArtifactVersion[]) {
       <Host />
     </QueryClientProvider>,
   );
-  await userEvent.click(await screen.findByRole('button', { name: 'Show Code' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Show code' }));
 }
 
 const content = (path: string) => screen.findByLabelText(`Content of ${path}`);
@@ -141,7 +141,7 @@ it('shows the entry as text, over the artifact that stays loaded', async () => {
 
   expect(screen.getByTestId('frame').closest('.invisible')).not.toBeNull();
   await userEvent.click(screen.getByRole('button', { name: 'Preview' }));
-  expect(screen.getByRole('button', { name: 'Show Code' })).toHaveFocus();
+  expect(screen.getByRole('button', { name: 'Show code' })).toHaveFocus();
   expect(screen.queryByLabelText('Content of index.html')).toBeNull();
   expect(screen.getByTestId('frame').closest('.invisible')).toBeNull();
   expect(mockMounted).toHaveBeenCalledTimes(1);
@@ -254,6 +254,6 @@ it('says so when the access has ended', async () => {
   read.mockRejectedValue(new Error('gone'));
   await open(version(2, { 'index.html': 5 }));
   expect(await screen.findByText('This artifact is not available')).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Show Code' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Show code' })).toBeNull();
   expect(screen.queryByText('index.html')).toBeNull();
 });

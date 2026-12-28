@@ -61,6 +61,17 @@ export function resolveOutcome(input: OutcomeInput): Outcome {
   return { kind: 'findings', data: checked.value };
 }
 
+/** Heading and context of one night's comment: the range of merges it covers, as a compare link. */
+export function renderNight(repositoryUrl: string, base: string, head: string) {
+  const range = `${base.slice(0, 10)}...${head.slice(0, 10)}`;
+  return {
+    heading: `### Merges to \`dev\`: [\`${range}\`](${repositoryUrl}/compare/${base}...${head})`,
+    context: [
+      'Nightly mutation testing of the `data-schemas` lines changed by the merges in this range.',
+    ],
+  };
+}
+
 /** Survivors, untested changed lines, or unfinished mutants: what the rolling issue records. */
 export function hasWeakTests(outcome: Outcome): boolean {
   if (outcome.kind !== 'findings') return false;
@@ -139,9 +150,10 @@ export async function weakTestsIssue(api: API): Promise<number> {
     title: WEAK_TESTS_TITLE,
     body: [
       WEAK_TESTS_MARKER,
-      'Mutation testing runs after each merge to `dev` that changes `packages/data-schemas/src`.',
-      'Each comment below reports one merge: surviving mutants (tests still passed after a change',
-      'to the code), changed lines no test executed, and runs that reached their execution budget.',
+      'Mutation testing runs each night on the changes merged to `dev` in the past day that touch',
+      '`packages/data-schemas/src`. Each comment below reports one night: surviving mutants (tests',
+      'still passed after a change to the code), changed lines no test executed, and runs that',
+      'reached their execution budget.',
       'Survivors are not confirmed bugs; they point at assertions worth strengthening. Nothing here',
       'blocks a merge. Close this issue to start a fresh one; the next run with findings opens it.',
     ].join('\n'),
@@ -192,12 +204,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         run,
       }),
     );
-  } else if (env.QUALITY_EVENT === 'push' && hasWeakTests(outcome)) {
+  } else if (env.QUALITY_EVENT === 'schedule' && hasWeakTests(outcome)) {
     const issue = await weakTestsIssue(api);
     await api.request('POST', `issues/${issue}/comments`, {
       body: renderAdvisory({
-        heading: `### Merge [\`${head.slice(0, 10)}\`](${repositoryUrl}/commit/${head})`,
-        context: [`Mutation testing of the \`data-schemas\` lines this merge changed.`],
+        ...renderNight(repositoryUrl, base, head),
         outcome,
         repositoryUrl,
         head,
@@ -209,7 +220,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     console.log(
       outcome.kind === 'unavailable'
         ? `No result to record: ${outcome.note}`
-        : 'No PR to comment on, and nothing for the after-merge weak-tests issue.',
+        : 'No PR to comment on, and nothing for the weak-tests issue.',
     );
     if (outcome.kind === 'unavailable') process.exitCode = 1;
   }

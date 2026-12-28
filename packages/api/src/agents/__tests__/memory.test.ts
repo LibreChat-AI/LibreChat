@@ -5,6 +5,7 @@ import { logger } from '@librechat/data-schemas';
 import type { MemoryArtifact } from 'librechat-data-provider';
 import {
   createMemoryTool,
+  createMemoryUsage,
   createDeleteMemoryTool,
   getMemoryToolDefinitions,
   processMemory,
@@ -290,6 +291,34 @@ describe('createMemoryTool', () => {
       });
     });
 
+    it.each(['set', 'delete'])(
+      'does not %s a memory after a Stop landed while the call waited its turn',
+      async (change) => {
+        const controller = new AbortController();
+        const usage = createMemoryUsage();
+        let release = () => {};
+        const ahead = usage.queue(() => new Promise<void>((resolve) => (release = resolve)));
+        const write = jest.fn().mockResolvedValue({ ok: true });
+        const memoryTool =
+          change === 'set'
+            ? createMemoryTool({ userId: 'test-user', setMemory: write, usage })
+            : createDeleteMemoryTool({ userId: 'test-user', deleteMemory: write, usage });
+
+        const call = memoryTool.invoke(
+          { key: 'color', value: 'The user likes blue.' },
+          { signal: controller.signal },
+        );
+        await new Promise(setImmediate);
+        controller.abort();
+        await expect(call).rejects.toThrow();
+        release();
+        await ahead;
+        await usage.queue(async () => undefined);
+
+        expect(write).not.toHaveBeenCalled();
+      },
+    );
+
     it('filters invalid keys before logging and never logs submitted content', async () => {
       const protectedValue = 'ORG-PRIVATE-KEY';
       const warn = jest.spyOn(logger, 'warn');
@@ -529,6 +558,35 @@ describe('processMemory - GPT-5+ handling', () => {
       key: 'preferences',
       agentId: undefined,
     });
+  });
+
+  it('should free the tokens of a deleted memory for the next save in the same run', async () => {
+    await processMemory({
+      res: mockRes as Response,
+      userId: 'test-user',
+      setMemory: mockSetMemory,
+      deleteMemory: mockDeleteMemory,
+      messages: [],
+      memory: 'Test memory',
+      messageId: 'msg-123',
+      conversationId: 'conv-123',
+      instructions: 'Test instructions',
+      tokenLimit: 20,
+      totalTokens: 20,
+      tokenCountsByKey: new Map([['preferences', 20]]),
+    });
+
+    const { Run } = jest.requireMock('@librechat/agents');
+    const [setMemoryTool, deleteMemoryTool] = (Run.create as jest.Mock).mock.calls[0][0].graphConfig
+      .tools;
+
+    const [, saved] = await Promise.all([
+      deleteMemoryTool.func({ key: ' preferences ' }),
+      setMemoryTool.func({ key: 'interests', value: 'Likes chess' }),
+    ]);
+
+    expect(mockDeleteMemory).toHaveBeenCalledWith(expect.objectContaining({ key: 'preferences' }));
+    expect(saved[0]).toBe('Memory set for key "interests" (11 tokens)');
   });
 
   it('should remove temperature for GPT-5 models', async () => {

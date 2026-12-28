@@ -62,6 +62,8 @@ jest.mock('../ScheduleMCPRecovery', () => ({
   ),
 }));
 
+jest.mock('~/hooks/Agents/useCodeWorkspace', () => () => ({ visible: false, environments: [] }));
+
 jest.mock('../Authorize', () => ({
   __esModule: true,
   default: ({ onChange, scope }: { onChange: (next: unknown) => void; scope?: string }) => (
@@ -142,6 +144,7 @@ jest.mock('~/data-provider', () => ({
     reset: jest.fn(),
   }),
   useDeleteScheduleMutation: () => ({ mutate: jest.fn(), isLoading: false }),
+  useDecideScheduleWaitMutation: () => ({ mutate: jest.fn(), isLoading: false }),
   useRunScheduleNowMutation: () => ({ mutate: jest.fn(), isLoading: false }),
 }));
 
@@ -263,6 +266,29 @@ describe('SchedulePage', () => {
     await user.click(screen.getByRole('button', { name: 'com_ui_retry' }));
     expect(mockRefetchProjects).toHaveBeenCalled();
     expect(mockFetchProjects).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ status: 'missed', reason: 'not_started' }, 'missed', 'missed_not_started'],
+    [{ status: 'skipped_balance' }, 'skipped', 'skipped_balance'],
+    [{ status: 'skipped_overlap' }, 'skipped', 'skipped_overlap'],
+  ] as const)('says why the last run did not take place: %j', (run, result, reason) => {
+    renderPage({
+      ...stored,
+      lastRun: { ...run, conversationId: 'conv-1', firedAt: '2026-11-30T08:00:00.000Z' },
+    });
+    expect(screen.getByText(`com_ui_automations_result_${result}`)).toBeInTheDocument();
+    expect(screen.getByText(`com_ui_automations_${reason}`)).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'com_ui_open' })).not.toBeInTheDocument();
+  });
+
+  it.each([true, false])('says that the last run worked, switched on: %s', (enabled) => {
+    renderPage({
+      ...stored,
+      enabled,
+      lastRun: { conversationId: 'conv-1', status: 'success', firedAt: '2026-11-30T08:00:00.000Z' },
+    });
+    expect(screen.getByText('com_ui_events_activity_run_success')).toBeInTheDocument();
   });
 
   it('asks before the last run link leaves unsaved edits', async () => {
@@ -391,10 +417,11 @@ describe('SchedulePage', () => {
     expect(screen.getByRole('heading', { name: 'com_ui_schedule_frequency' })).toBeInTheDocument();
   });
 
-  it('shows validation on the label line and keeps Save for a new schedule', async () => {
+  it('keeps Create off while fields are empty, and names them when saved by shortcut', async () => {
     const user = userEvent.setup();
     renderPage();
-    await user.click(screen.getAllByRole('button', { name: 'com_ui_create' })[0]);
+    expect(screen.getAllByRole('button', { name: 'com_ui_create' })[0]).toBeDisabled();
+    await user.keyboard('{Control>}s{/Control}');
     expect(await screen.findAllByText('com_ui_field_required')).not.toHaveLength(0);
     expect(mockMutate).not.toHaveBeenCalled();
   });

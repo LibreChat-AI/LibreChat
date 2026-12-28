@@ -68,6 +68,33 @@ describe('shouldDeferMCPOAuthSignIn', () => {
     expect(decide({ serverConfig: { ...onUseConfig, oauthPrompt: 'on_start' } })).toBe(false);
   });
 
+  it('reads a model spec wildcard, and lets an entry under the tool name win', () => {
+    const wildcard: AgentToolOptions = { '*': { defer_loading: true } };
+    expect(decide({ toolOptions: wildcard })).toBe(true);
+    expect(
+      decide({ toolOptions: { ...wildcard, [key('write', 'sheets')]: { defer_loading: false } } }),
+    ).toBe(false);
+  });
+
+  it('defers a whole-server selection only when every offered tool is deferred', () => {
+    const tools = [key(Constants.mcp_all, 'sheets')];
+    const catalog = {
+      [key('read', 'sheets')]: {},
+      [key('write', 'sheets')]: {},
+    } as unknown as LCAvailableTools;
+    const wildcard: AgentToolOptions = { '*': { defer_loading: true } };
+
+    expect(decide({ tools, catalog, toolOptions: wildcard })).toBe(true);
+    expect(
+      decide({
+        tools,
+        catalog,
+        toolOptions: { ...wildcard, [key('write', 'sheets')]: { defer_loading: false } },
+      }),
+    ).toBe(false);
+    expect(decide({ tools, catalog: {}, toolOptions: wildcard })).toBe(false);
+  });
+
   it('matches tools keyed by a normalized server name', () => {
     const serverName = 'Connector: Company';
     const tool = key('read', normalizeServerName(serverName));

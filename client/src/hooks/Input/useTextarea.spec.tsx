@@ -1,5 +1,7 @@
+import { getDefaultStore } from 'jotai';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { Constants, EToolResources } from 'librechat-data-provider';
+import { pendingComposerTextByConvoId } from '@librechat/chat/react';
 import type { UploadLifecycleCallbacks } from '~/hooks/Files/useFileHandling';
 import type { PasteAsFileContext } from '~/utils/files';
 import {
@@ -20,10 +22,8 @@ const mockShowToast = jest.fn();
 const mockOpenModal = jest.fn();
 const mockLocalize = jest.fn((key: string) => key);
 const mockSetActivePrompt = jest.fn();
-const mockSetPendingComposerText = jest.fn();
 const mockSetValue = jest.fn();
 let mockActivePrompt: string | undefined;
-let mockPendingComposerText: string | undefined;
 
 let useTextarea: typeof import('./useTextarea').default;
 let mockIndex = 0;
@@ -48,11 +48,7 @@ jest.mock('~/utils', () => ({
 
 jest.mock('recoil', () => ({
   useRecoilValue: jest.fn(() => true),
-  useRecoilState: jest.fn((atom: { key?: string }) =>
-    atom?.key === 'pendingComposerText'
-      ? [mockPendingComposerText, mockSetPendingComposerText]
-      : [mockActivePrompt, mockSetActivePrompt],
-  ),
+  useRecoilState: jest.fn(() => [mockActivePrompt, mockSetActivePrompt]),
 }));
 
 jest.mock('@librechat/client', () => ({
@@ -65,7 +61,6 @@ jest.mock('~/store', () => ({
     enterToSend: { key: 'enterToSend' },
     pasteLongTextAsFile: { key: 'pasteLongTextAsFile' },
     activePromptByIndex: jest.fn(() => ({ key: 'activePrompt' })),
-    pendingComposerTextByConvoId: jest.fn(() => ({ key: 'pendingComposerText' })),
   },
 }));
 
@@ -175,7 +170,7 @@ describe('useTextarea long-paste fallback', () => {
     jest.clearAllMocks();
     localStorage.clear();
     mockActivePrompt = undefined;
-    mockPendingComposerText = undefined;
+    getDefaultStore().set(pendingComposerTextByConvoId('convo-1'), undefined);
     mockIndex = 0;
     mockIsSubmitting = false;
     mockIsUploadConfigPending = false;
@@ -220,7 +215,7 @@ describe('useTextarea long-paste fallback', () => {
   });
 
   it('dispatches an input event when handing text to the composer', () => {
-    mockPendingComposerText = 'continued text';
+    getDefaultStore().set(pendingComposerTextByConvoId('convo-1'), 'continued text');
     const textArea = document.createElement('textarea');
     const inputListener = jest.fn();
     textArea.addEventListener('input', inputListener);
@@ -242,7 +237,7 @@ describe('useTextarea long-paste fallback', () => {
       shouldValidate: true,
     });
     expect(inputListener).toHaveBeenCalledTimes(1);
-    expect(mockSetPendingComposerText).toHaveBeenCalledWith(undefined);
+    expect(getDefaultStore().get(pendingComposerTextByConvoId('convo-1'))).toBeUndefined();
   });
 
   it('keeps long pasted text inline while the composer is the answer box', () => {
@@ -1035,7 +1030,7 @@ describe('useTextarea composer handoff', () => {
     jest.clearAllMocks();
     mockSetValue.mockReset();
     mockActivePrompt = undefined;
-    mockPendingComposerText = undefined;
+    getDefaultStore().set(pendingComposerTextByConvoId('convo-1'), undefined);
     mockConversation = { endpoint: 'openAI', conversationId: 'convo-1' };
   });
 
@@ -1043,7 +1038,7 @@ describe('useTextarea composer handoff', () => {
    *  words to the destination conversation. It travels in memory, so it is
    *  delivered whatever the Save Drafts preference is. */
   it('drains text handed to this conversation into the composer exactly once', () => {
-    mockPendingComposerText = 'Take this further.';
+    getDefaultStore().set(pendingComposerTextByConvoId('convo-1'), 'Take this further.');
     mockSetValue.mockImplementation((_name: string, value: string) => {
       expect(value).toBe('Take this further.');
     });
@@ -1055,26 +1050,26 @@ describe('useTextarea composer handoff', () => {
     });
     expect(mockInsertTextAtCursor).not.toHaveBeenCalled();
     expect(mockForceResize).toHaveBeenCalledWith(textArea);
-    expect(mockSetPendingComposerText).toHaveBeenCalledWith(undefined);
+    expect(getDefaultStore().get(pendingComposerTextByConvoId('convo-1'))).toBeUndefined();
     expect(getDraft('convo-1')).toBe('');
   });
 
   /** A conversation moved here from beside the chat brings its unsent words by hand, and the
    *  draft saved for it can have put the same words in the composer already. */
   it('adds nothing when the composer already holds the words handed to it', () => {
-    mockPendingComposerText = 'Take this further.';
+    getDefaultStore().set(pendingComposerTextByConvoId('convo-1'), 'Take this further.');
     renderTextareaHook(false, 'Take this further.');
 
     expect(mockSetValue).not.toHaveBeenCalled();
     expect(mockInsertTextAtCursor).not.toHaveBeenCalled();
-    expect(mockSetPendingComposerText).toHaveBeenCalledWith(undefined);
+    expect(getDefaultStore().get(pendingComposerTextByConvoId('convo-1'))).toBeUndefined();
   });
 
   it('leaves the composer alone when nothing was handed to this conversation', () => {
     renderTextareaHook();
 
     expect(mockInsertTextAtCursor).not.toHaveBeenCalled();
-    expect(mockSetPendingComposerText).not.toHaveBeenCalled();
+    expect(getDefaultStore().get(pendingComposerTextByConvoId('convo-1'))).toBeUndefined();
   });
 });
 
@@ -1140,5 +1135,58 @@ describe('useTextarea clipboard routing in unified mode', () => {
     await waitFor(() => expect(mockRouteFiles).toHaveBeenCalledTimes(1));
     expect(mockRouteFiles.mock.calls[0][1]).toBe(EToolResources.context);
     expect(mockOpenModal).not.toHaveBeenCalled();
+  });
+});
+
+describe('useTextarea placeholder updates', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.clearAllMocks();
+    mockConversation = { endpoint: 'openAI', conversationId: 'convo-1' };
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('updates the placeholder from the answer hint while the field holds restored multi-row text without moving the caret or clearing selection', () => {
+    const textArea = document.createElement('textarea');
+    const submitButton = document.createElement('button');
+    let currentPlaceholder: string | undefined = 'Something else';
+
+    const { rerender } = renderHook(() =>
+      useTextarea({
+        textAreaRef: { current: textArea },
+        submitButtonRef: { current: submitButton },
+        setIsScrollable: jest.fn(),
+        placeholder: currentPlaceholder,
+        enterToSend: true,
+      }),
+    );
+
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+    expect(textArea.getAttribute('placeholder')).toBe('Something else');
+
+    // Answer mode ends and code restores multi-row draft text with a live selection.
+    textArea.value = 'line 1\nline 2\nline 3';
+    textArea.setSelectionRange(7, 13, 'forward');
+    currentPlaceholder = undefined;
+    rerender();
+
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+
+    expect(textArea.getAttribute('placeholder')).toBe('com_endpoint_message_new');
+    expect(textArea.value).toBe('line 1\nline 2\nline 3');
+    expect(textArea.selectionStart).toBe(7);
+    expect(textArea.selectionEnd).toBe(13);
+    expect(textArea.selectionDirection).toBe('forward');
+
+    // Once the user deletes the restored text, the empty field shows the chat hint.
+    textArea.value = '';
+    expect(textArea.getAttribute('placeholder')).toBe('com_endpoint_message_new');
   });
 });

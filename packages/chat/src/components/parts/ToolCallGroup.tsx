@@ -1,7 +1,7 @@
 import { useState, useRef, useMemo, useEffect, useContext, useCallback } from 'react';
 import { cn, useLocalize } from '@librechat/client';
-import { Tools, Constants, ContentTypes } from 'librechat-data-provider';
 import { ListChecks, MessageCircleQuestion, TriangleAlert, Users } from 'lucide-react';
+import { Tools, Constants, ContentTypes, resolveDisplayToolCall } from 'librechat-data-provider';
 import type { TAttachment, StoredContentPart } from 'librechat-data-provider';
 import type { CSSProperties } from 'react';
 import type { ToolMeta } from '../../core/parts/outcome';
@@ -34,6 +34,7 @@ import { getSourceDomains } from './sources';
 import ToolGroupHeader from './group/Header';
 import SearchVerticals from './verticals';
 import ToolGroupBody from './group/Body';
+import { DoubtCount } from './rating';
 import { useFoldParts } from './fold';
 
 export interface ToolCallGroupProps {
@@ -185,6 +186,9 @@ export default function ToolCallGroup({
     let taskCheckCount = 0;
     let failedCount = 0;
     let cancelledCount = 0;
+    let unreportedCount = 0;
+    let emptyCount = 0;
+    let doubtfulCount = 0;
     let preparingCount = 0;
     let executingCount = 0;
 
@@ -213,10 +217,19 @@ export default function ToolCallGroup({
       if (tool.cancelled) {
         cancelledCount++;
       }
+      if (tool.empty) {
+        emptyCount++;
+      }
+      if (tool.doubtful) {
+        doubtfulCount++;
+      }
+      if (tool.unreported) {
+        unreportedCount++;
+      }
       if (!tool.name) {
         continue;
       }
-      const label = getToolDisplayLabel(tool.name, localize, mcpServerNames);
+      const label = tool.label ?? getToolDisplayLabel(tool.name, localize, mcpServerNames);
       toolLabels.add(label);
     }
 
@@ -234,6 +247,9 @@ export default function ToolCallGroup({
       taskCheckCount,
       failedCount,
       cancelledCount,
+      unreportedCount,
+      emptyCount,
+      doubtfulCount,
       preparingCount,
       executingCount,
       toolNameSummary,
@@ -291,9 +307,9 @@ export default function ToolCallGroup({
           return true;
         }
         const toolCall = part[ContentTypes.TOOL_CALL] as
-          | { name?: string; id?: string; output?: string | null }
+          | { name?: string; id?: string; args?: unknown; output?: string | null }
           | undefined;
-        if (toolCall?.name !== ASK_USER_QUESTION) {
+        if (toolCall == null || resolveDisplayToolCall(toolCall).name !== ASK_USER_QUESTION) {
           return true;
         }
         return (
@@ -321,7 +337,8 @@ export default function ToolCallGroup({
     toolMetadata[0]?.name != null &&
     parseToolName(toolMetadata[0].name, mcpServerNames).friendlyKey === 'com_ui_tool_name_code';
   const singleToolLabel = useMemo(() => {
-    const raw = getToolDisplayLabel(toolMetadata[0]?.name ?? '', localize, mcpServerNames);
+    const [tool] = toolMetadata;
+    const raw = tool?.label ?? getToolDisplayLabel(tool?.name ?? '', localize, mcpServerNames);
     return raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : '';
   }, [toolMetadata, localize, mcpServerNames]);
 
@@ -392,9 +409,10 @@ export default function ToolCallGroup({
   }, [autoCollapse, userOverride]);
 
   const report = useContext(DisclosureReportContext);
-  /** Read when told, so the rows inside keep the same `onToolExpand` while the group opens. */
-  const held = useRef({ parts, isExpanded });
-  held.current = { parts, isExpanded };
+  /** Read when told, so the rows inside keep the same `onToolExpand` while the group opens and
+   *  while a run streams: every update of the message passes a new `onExpansionChange`. */
+  const held = useRef({ parts, isExpanded, onExpansionChange });
+  held.current = { parts, isExpanded, onExpansionChange };
   const handleToggle = useCallback(() => {
     const nextExpanded = !isExpanded;
     setUserOverride(true);
@@ -402,13 +420,13 @@ export default function ToolCallGroup({
       setShouldRenderBody(true);
     }
     setIsExpanded(nextExpanded);
-    onExpansionChange?.({ isExpanded: nextExpanded, userOverride: true });
+    held.current.onExpansionChange?.({ isExpanded: nextExpanded, userOverride: true });
     report?.({
       kind: 'group',
       open: nextExpanded,
       parts: held.current.parts.map(({ part }) => part),
     });
-  }, [isExpanded, onExpansionChange, report]);
+  }, [isExpanded, report]);
 
   /** The rail stays drawn while the panel animates shut, so a second click on
    *  it must not reopen what the first one closed. */
@@ -424,11 +442,11 @@ export default function ToolCallGroup({
     setUserOverride(true);
     setShouldRenderBody(true);
     setIsExpanded(true);
-    onExpansionChange?.({ isExpanded: true, userOverride: true });
+    held.current.onExpansionChange?.({ isExpanded: true, userOverride: true });
     if (!held.current.isExpanded) {
       report?.({ kind: 'group', open: true, parts: held.current.parts.map(({ part }) => part) });
     }
-  }, [onExpansionChange, report]);
+  }, [report]);
 
   /** The group relays a request for its failures: from the pill beside its
    *  own header when it stands alone, or from a phase above. Either way it
@@ -573,9 +591,13 @@ export default function ToolCallGroup({
       }
       return singleToolLabel || localize('com_ui_used_one_tool');
     }
-    return localize(groupDone ? 'com_ui_ran_n_actions' : 'com_ui_running_n_actions', {
-      0: String(count),
-    });
+    if (!groupDone) {
+      return localize('com_ui_running_n_actions', { 0: String(count) });
+    }
+    return localize(
+      activitySummary.unreportedCount > 0 ? 'com_ui_n_actions' : 'com_ui_ran_n_actions',
+      { 0: String(count) },
+    );
   };
   /** The generated line wins over the generic category verb — but only once
    *  it exists. An unfilled label part leaves the block rendering exactly as
@@ -612,12 +634,36 @@ export default function ToolCallGroup({
       ),
     );
   }
+  /** A lone call says so on its own row, so its header adds no count. */
+  const emptyNote =
+    count > 1 && activitySummary.emptyCount > 0
+      ? localize('com_ui_n_actions_empty', { 0: String(activitySummary.emptyCount) })
+      : '';
+  if (emptyNote !== '') {
+    groupDetailParts.push(emptyNote);
+  }
+  if (groupDone && count > 1 && activitySummary.unreportedCount > 0) {
+    groupDetailParts.push(
+      localize(
+        activitySummary.unreportedCount === 1
+          ? 'com_ui_one_action_unreported'
+          : 'com_ui_n_actions_unreported',
+        { 0: String(activitySummary.unreportedCount) },
+      ),
+    );
+  }
   const groupDetail = groupDetailParts.filter(Boolean).join(' · ');
-  const groupAriaLabel = [groupLabel, groupDetail, hasReasoning ? localize('com_ui_thoughts') : '']
+  const { doubtfulCount } = activitySummary;
+  const groupAriaLabel = [
+    groupLabel,
+    groupDetail,
+    doubtfulCount > 0 && localize('com_ui_rating_look_label', { 0: String(doubtfulCount) }),
+    hasReasoning && localize('com_ui_thoughts'),
+  ]
     .filter(Boolean)
     .join(', ');
   const visibleGroupDetail = groupDetailParts
-    .filter((part) => part && part !== failedNote)
+    .filter((part) => part && part !== failedNote && part !== emptyNote)
     .join(' · ');
   /** Single category glyph for homogeneous groups (else StackedToolIcons). */
   let CategoryIcon = ListChecks;
@@ -659,6 +705,8 @@ export default function ToolCallGroup({
         <ToolGroupHeader
           label={groupLabel}
           detail={visibleGroupDetail}
+          note={emptyNote}
+          doubt={doubtfulCount > 0 && <DoubtCount count={doubtfulCount} />}
           ariaLabel={groupAriaLabel}
           expanded={isExpanded}
           hidden={flattenGroup}

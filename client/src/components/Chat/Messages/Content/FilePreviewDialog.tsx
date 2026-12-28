@@ -184,7 +184,7 @@ export default function FilePreviewDialog({
     shareId,
     sharedProjectId,
   );
-  const downloadFilename = getDownloadFilename(fileName, fileId, fileSource);
+  const downloadFilename = getDownloadFilename(fileName, fileId, fileSource, fileType);
   const displayedText = showExtractedText ? (extractedPreview?.text ?? null) : fileContent;
   const isLoading =
     (!showExtractedText && loading) ||

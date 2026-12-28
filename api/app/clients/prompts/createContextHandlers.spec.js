@@ -4,10 +4,15 @@ jest.mock('axios');
 jest.mock('@librechat/api', () => ({
   createRagContextHandlers: jest.requireActual('@librechat/api').createRagContextHandlers,
   isEnabled: jest.fn((value) => value === 'true'),
-  generateShortLivedToken: jest.fn(() => 'signed-token'),
+  generateRagToken: jest.fn(() => 'signed-token'),
   logAxiosError: jest.fn(),
 }));
+jest.mock('~/models', () => ({ getAgents: jest.fn() }));
+jest.mock('~/server/services/PermissionService', () => ({ getResourcePermissionsMap: jest.fn() }));
 
+const { generateRagToken } = require('@librechat/api');
+const { getResourcePermissionsMap } = require('~/server/services/PermissionService');
+const { getAgents } = require('~/models');
 const createContextHandlers = require('./createContextHandlers');
 
 const req = { user: { id: 'user-1' } };
@@ -47,4 +52,26 @@ it('still fetches context on file-only messages in full-document mode', async ()
     signal: expect.any(AbortSignal),
     timeoutErrorMessage: expect.any(String),
   });
+});
+
+it('names the agent of a file the user can view, in the request and in its token', async () => {
+  getAgents.mockResolvedValue([
+    {
+      _id: 'row-a',
+      id: 'agent_a',
+      author: 'someone-else',
+      tool_resources: { file_search: { file_ids: ['file-1'] } },
+    },
+  ]);
+  getResourcePermissionsMap.mockResolvedValue(new Map([['row-a', 1]]));
+  const handlers = createContextHandlers(req, 'what is in it?');
+  await handlers.processFile({ ...file, context: 'agents' });
+  await handlers.createContext();
+
+  expect(axios.post).toHaveBeenCalledWith(
+    'http://rag/query',
+    { file_id: 'file-1', query: 'what is in it?', k: 4, entity_id: 'agent_a' },
+    expect.any(Object),
+  );
+  expect(generateRagToken).toHaveBeenCalledWith('user-1', 'agent_a');
 });

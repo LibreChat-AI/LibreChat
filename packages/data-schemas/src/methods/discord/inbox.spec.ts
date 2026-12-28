@@ -28,6 +28,16 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     encryptedPayload: 'v3:' + 'cc'.repeat(16) + ':0123',
   };
   const make = (now: Date) => ({ ...input, expiresAt: new Date(+now + 60000) });
+  /**
+   * Holds the database clock at the start of the next minute. Reservation deadlines end with
+   * that clock's minute: a turn during a test refuses the admission, or makes it retry after
+   * claiming the recovery cooldown. MongoDB's own write stamps still precede the deadline.
+   */
+  const pinClock = () => {
+    const now = new Date((Math.floor(Date.now() / 60_000) + 1) * 60_000);
+    const sample = jest.spyOn(clock, 'readServerTime').mockResolvedValue(now);
+    return { now, sample };
+  };
   beforeAll(async () => {
     mongo =
       topology === 'standalone'
@@ -316,8 +326,7 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     }));
 
   it('releases pending capacity on settlement while keeping the minute charge', async () => {
-    const now = new Date((Math.floor(Date.now() / 60_000) + 1) * 60_000);
-    const sample = jest.spyOn(clock, 'readServerTime').mockResolvedValue(now);
+    const { now, sample } = pinClock();
     try {
       const item = { ...make(now), applicationId: '6071' };
       const limits = {
@@ -351,7 +360,7 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
 
   it('recovers saturated capacity when expired members outlive their inbox rows', async () => {
     const buckets = createDiscordBuckets(db);
-    const now = new Date();
+    const { now, sample } = pinClock();
     const id = 'inbox-orphan-recovery';
     const quota = {
       id,
@@ -359,27 +368,29 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
       deadline: new Date(+now + 30_000),
       expires: new Date(+now + 60_000),
     };
-    await scope(async () => {
-      expect(await buckets.reserve(quota, 'original')).toBe(true);
-      await db.connection
-        .db!.collection<{
-          _id: string;
-          earliest: Date;
-          members: Record<string, Date>;
-        }>('discordbuckets')
-        .updateOne({ _id: id }, { $set: { earliest: now, 'members.original': now } });
-      expect(await buckets.reserve(quota, 'replacement')).toBe(true);
-      await buckets.release([id], 'original');
-      expect(await buckets.reserve(quota, 'another')).toBe(false);
-      await buckets.release([id], 'replacement');
-      expect(await buckets.reserve(quota, 'another')).toBe(true);
-    });
+    try {
+      await scope(async () => {
+        expect(await buckets.reserve(quota, 'original')).toBe(true);
+        await db.connection
+          .db!.collection<{
+            _id: string;
+            earliest: Date;
+            members: Record<string, Date>;
+          }>('discordbuckets')
+          .updateOne({ _id: id }, { $set: { earliest: now, 'members.original': now } });
+        expect(await buckets.reserve(quota, 'replacement')).toBe(true);
+        await buckets.release([id], 'original');
+        expect(await buckets.reserve(quota, 'another')).toBe(false);
+        await buckets.release([id], 'replacement');
+        expect(await buckets.reserve(quota, 'another')).toBe(true);
+      });
+    } finally {
+      sample.mockRestore();
+    }
   });
 
   it('delivers a saved direct response to a legacy gateway at the minute limit', async () => {
-    const now = new Date();
-    /** The limit counts per minute of the database clock, which must not turn during the test. */
-    const sample = jest.spyOn(clock, 'readServerTime').mockResolvedValue(now);
+    const { now, sample } = pinClock();
     try {
       const item = { ...make(now), applicationId: '6089' };
       const limits = {
@@ -398,10 +409,15 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
           state: 'direct',
           reply: saved,
         });
-        const retries = await Promise.all([
-          store.submit(item, now, true),
-          store.submit(item, now, true),
-        ]);
+        /** The delivery that finds the other one still being admitted waits for it a moment, then
+         * answers `busy`, and the gateway sends it again. */
+        const deliver = async () => {
+          let outcome = await store.submit(item, now, true);
+          while (!outcome.ok && outcome.code === 'busy')
+            outcome = await store.submit(item, now, true);
+          return outcome;
+        };
+        const retries = await Promise.all([deliver(), deliver()]);
         expect(retries).toContainEqual({ ok: true, duplicate: false });
         expect(retries).toContainEqual({ ok: true, duplicate: true });
         const effects = createDiscordEffectStorage(db);
@@ -422,7 +438,7 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
   it.each([false, true])(
     'releases a crashed direct execution lease with rate buckets %s',
     async (rates) => {
-      const now = new Date();
+      const { now } = pinClock();
       const item = { ...make(now), applicationId: rates ? '6097' : '6098' };
       const limits = {
         maxPendingPerActor: 1,
@@ -484,7 +500,7 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
   });
 
   it('reclaims a terminal reservation left by a crashed worker before admitting new work', async () => {
-    const now = new Date();
+    const { now } = pinClock();
     const item = { ...make(now), applicationId: '6074' };
     const store = createDiscordInboxStorage(db, routingKey, async () => ({
       maxPendingPerApplication: 1,

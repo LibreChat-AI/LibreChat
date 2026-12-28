@@ -18,7 +18,7 @@ export default function BackgroundSignInRoute() {
   const result = params.get('background_sign_in');
   if (!isAuthenticated) return null;
 
-  let content = <Spinner className="size-6" />;
+  let content = <Spinner className="size-6" aria-label={localize('com_ui_loading')} />;
   if (status.isError || startup.isError) {
     content = <Alert variant="error">{localize('com_ui_background_sign_in_error')}</Alert>;
   } else if (isOff || status.data?.enabled === false) {

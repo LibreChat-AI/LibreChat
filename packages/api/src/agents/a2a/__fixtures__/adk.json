@@ -1,0 +1,1422 @@
+{
+  "card": {
+    "name": "helper",
+    "description": "An ADK Agent",
+    "supportedInterfaces": [
+      {
+        "url": "http://localhost/rpc",
+        "protocolBinding": "JSONRPC",
+        "protocolVersion": "1.0"
+      }
+    ],
+    "version": "0.0.1",
+    "capabilities": {
+      "streaming": true
+    },
+    "defaultInputModes": ["text/plain"],
+    "defaultOutputModes": ["text/plain"],
+    "skills": [
+      {
+        "id": "helper",
+        "name": "model",
+        "description": "An LLM-based agent",
+        "tags": ["llm"]
+      },
+      {
+        "id": "helper-get_weather",
+        "name": "get_weather",
+        "description": "Reads the weather.",
+        "tags": ["llm", "tools"]
+      },
+      {
+        "id": "helper-refund",
+        "name": "refund",
+        "description": "Refunds money.",
+        "tags": ["llm", "tools"]
+      },
+      {
+        "id": "helper-read_secret",
+        "name": "read_secret",
+        "description": "Reads something behind a sign-in.",
+        "tags": ["llm", "tools"]
+      },
+      {
+        "id": "helper-ask_approval",
+        "name": "ask_approval",
+        "description": "Asks a person to approve a refund.",
+        "tags": ["llm", "tools"]
+      }
+    ]
+  },
+  "weather": [
+    {
+      "statusUpdate": {
+        "taskId": "0c132caa-dc71-46cd-ae32-a8ff69676c6e",
+        "contextId": "b407dccb-9d12-4d3e-a498-4e1fd7dea235",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "timestamp": "2026-12-22T13:04:30.825848Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_b407dccb-9d12-4d3e-a498-4e1fd7dea235",
+          "adk_session_id": "b407dccb-9d12-4d3e-a498-4e1fd7dea235",
+          "adk_app_name": "helper"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "0c132caa-dc71-46cd-ae32-a8ff69676c6e",
+        "contextId": "b407dccb-9d12-4d3e-a498-4e1fd7dea235",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "message": {
+            "messageId": "c5450b36-d462-4c37-9d2f-1a2ef3bb97a1",
+            "role": "ROLE_AGENT",
+            "parts": [
+              {
+                "text": "The user wants the weather.",
+                "metadata": {
+                  "adk_thought": true
+                }
+              },
+              {
+                "text": "Let me check. "
+              },
+              {
+                "data": {
+                  "id": "adk-70af6fcc-b8d8-4a46-95c4-6c66aba52c67",
+                  "name": "get_weather",
+                  "args": {
+                    "city": "Paris"
+                  }
+                },
+                "metadata": {
+                  "adk_type": "function_call"
+                }
+              }
+            ]
+          },
+          "timestamp": "2026-12-22T13:04:30.923621Z"
+        },
+        "metadata": {
+          "adk_invocation_id": "e-98b73910-0b10-4cc3-af25-18d50837ea42",
+          "adk_author": "helper",
+          "adk_usage_metadata": {
+            "promptTokenCount": 11.0,
+            "candidatesTokenCount": 7.0,
+            "totalTokenCount": 18.0
+          },
+          "adk_app_name": "helper",
+          "adk_user_id": "A2A_USER_b407dccb-9d12-4d3e-a498-4e1fd7dea235",
+          "adk_session_id": "b407dccb-9d12-4d3e-a498-4e1fd7dea235",
+          "adk_actions": {
+            "stateDelta": {},
+            "requestedAuthConfigs": {},
+            "artifactDelta": {},
+            "requestedToolConfirmations": {}
+          },
+          "adk_event_id": "9bef4e3e-0ea6-4946-8827-f3efa0c2b94a"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "0c132caa-dc71-46cd-ae32-a8ff69676c6e",
+        "contextId": "b407dccb-9d12-4d3e-a498-4e1fd7dea235",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "message": {
+            "messageId": "3e30f5fe-99ad-4550-a618-e0d3db51a371",
+            "role": "ROLE_AGENT",
+            "parts": [
+              {
+                "data": {
+                  "id": "adk-70af6fcc-b8d8-4a46-95c4-6c66aba52c67",
+                  "name": "get_weather",
+                  "response": {
+                    "city": "Paris",
+                    "temperature": 21.0
+                  }
+                },
+                "metadata": {
+                  "adk_type": "function_response"
+                }
+              }
+            ]
+          },
+          "timestamp": "2026-12-22T13:04:31.039178Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_b407dccb-9d12-4d3e-a498-4e1fd7dea235",
+          "adk_invocation_id": "e-98b73910-0b10-4cc3-af25-18d50837ea42",
+          "adk_author": "helper",
+          "adk_session_id": "b407dccb-9d12-4d3e-a498-4e1fd7dea235",
+          "adk_actions": {
+            "stateDelta": {},
+            "requestedAuthConfigs": {},
+            "artifactDelta": {},
+            "requestedToolConfirmations": {}
+          },
+          "adk_app_name": "helper",
+          "adk_event_id": "bfcc101f-7e4b-4aa8-8a23-37a8e206faea"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "0c132caa-dc71-46cd-ae32-a8ff69676c6e",
+        "contextId": "b407dccb-9d12-4d3e-a498-4e1fd7dea235",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "message": {
+            "messageId": "bf496a60-5856-4ccd-99f8-427fa87e6520",
+            "role": "ROLE_AGENT",
+            "parts": [
+              {
+                "text": "It is 21 degrees in Paris."
+              }
+            ]
+          },
+          "timestamp": "2026-12-22T13:04:31.044685Z"
+        },
+        "metadata": {
+          "adk_invocation_id": "e-98b73910-0b10-4cc3-af25-18d50837ea42",
+          "adk_author": "helper",
+          "adk_usage_metadata": {
+            "promptTokenCount": 11.0,
+            "candidatesTokenCount": 7.0,
+            "totalTokenCount": 18.0
+          },
+          "adk_app_name": "helper",
+          "adk_user_id": "A2A_USER_b407dccb-9d12-4d3e-a498-4e1fd7dea235",
+          "adk_session_id": "b407dccb-9d12-4d3e-a498-4e1fd7dea235",
+          "adk_actions": {
+            "stateDelta": {},
+            "requestedAuthConfigs": {},
+            "artifactDelta": {},
+            "requestedToolConfirmations": {}
+          },
+          "adk_event_id": "6a56b54e-a0d0-46dc-bb99-cc7dfad1fc15"
+        }
+      }
+    },
+    {
+      "artifactUpdate": {
+        "taskId": "0c132caa-dc71-46cd-ae32-a8ff69676c6e",
+        "contextId": "b407dccb-9d12-4d3e-a498-4e1fd7dea235",
+        "artifact": {
+          "artifactId": "6f8fcf20-15b4-4e83-bb53-7f559239431f",
+          "parts": [
+            {
+              "text": "It is 21 degrees in Paris."
+            }
+          ]
+        },
+        "lastChunk": true,
+        "metadata": {
+          "adk_user_id": "A2A_USER_b407dccb-9d12-4d3e-a498-4e1fd7dea235",
+          "adk_invocation_id": "e-98b73910-0b10-4cc3-af25-18d50837ea42",
+          "adk_author": "helper",
+          "adk_session_id": "b407dccb-9d12-4d3e-a498-4e1fd7dea235",
+          "adk_app_name": "helper",
+          "adk_event_id": "6a56b54e-a0d0-46dc-bb99-cc7dfad1fc15"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "0c132caa-dc71-46cd-ae32-a8ff69676c6e",
+        "contextId": "b407dccb-9d12-4d3e-a498-4e1fd7dea235",
+        "status": {
+          "state": "TASK_STATE_COMPLETED",
+          "timestamp": "2026-12-22T13:04:31.047704Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_b407dccb-9d12-4d3e-a498-4e1fd7dea235",
+          "adk_invocation_id": "e-98b73910-0b10-4cc3-af25-18d50837ea42",
+          "adk_author": "helper",
+          "adk_session_id": "b407dccb-9d12-4d3e-a498-4e1fd7dea235",
+          "adk_app_name": "helper",
+          "adk_event_id": "6a56b54e-a0d0-46dc-bb99-cc7dfad1fc15"
+        }
+      }
+    }
+  ],
+  "question": [
+    {
+      "statusUpdate": {
+        "taskId": "2a269d98-0c2e-4783-8184-7601f6c7c271",
+        "contextId": "29e60067-da7e-4621-a90a-8b6d4adea3e9",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "timestamp": "2026-12-22T13:04:31.185021Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_29e60067-da7e-4621-a90a-8b6d4adea3e9",
+          "adk_session_id": "29e60067-da7e-4621-a90a-8b6d4adea3e9",
+          "adk_app_name": "helper"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "2a269d98-0c2e-4783-8184-7601f6c7c271",
+        "contextId": "29e60067-da7e-4621-a90a-8b6d4adea3e9",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "message": {
+            "messageId": "87c679f9-d3b8-4645-9c8c-6c11f7f0bfa7",
+            "role": "ROLE_AGENT",
+            "parts": [
+              {
+                "text": "This needs approval."
+              },
+              {
+                "data": {
+                  "id": "adk-3ff1f09a-aa56-44fa-b6f6-f79c34f409c4",
+                  "name": "ask_approval",
+                  "args": {
+                    "amount": 40.0,
+                    "question": "Refund 40 EUR?"
+                  }
+                },
+                "metadata": {
+                  "adk_is_long_running": true,
+                  "adk_type": "function_call"
+                }
+              }
+            ]
+          },
+          "timestamp": "2026-12-22T13:04:31.189034Z"
+        },
+        "metadata": {
+          "adk_invocation_id": "e-e123ddd3-17fa-4118-adaa-cd03035f181c",
+          "adk_author": "helper",
+          "adk_usage_metadata": {
+            "promptTokenCount": 11.0,
+            "candidatesTokenCount": 7.0,
+            "totalTokenCount": 18.0
+          },
+          "adk_app_name": "helper",
+          "adk_user_id": "A2A_USER_29e60067-da7e-4621-a90a-8b6d4adea3e9",
+          "adk_session_id": "29e60067-da7e-4621-a90a-8b6d4adea3e9",
+          "adk_actions": {
+            "stateDelta": {},
+            "requestedAuthConfigs": {},
+            "artifactDelta": {},
+            "requestedToolConfirmations": {}
+          },
+          "adk_event_id": "19504d94-7f94-4b0e-998b-218312b0b982"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "2a269d98-0c2e-4783-8184-7601f6c7c271",
+        "contextId": "29e60067-da7e-4621-a90a-8b6d4adea3e9",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "message": {
+            "messageId": "3311aadc-e202-4b59-acb2-ccbe3bdbdb78",
+            "role": "ROLE_AGENT",
+            "parts": [
+              {
+                "data": {
+                  "id": "adk-3ff1f09a-aa56-44fa-b6f6-f79c34f409c4",
+                  "name": "ask_approval",
+                  "response": {
+                    "ticket": "T-1",
+                    "status": "pending"
+                  }
+                },
+                "metadata": {
+                  "adk_type": "function_response"
+                }
+              }
+            ]
+          },
+          "timestamp": "2026-12-22T13:04:31.193096Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_29e60067-da7e-4621-a90a-8b6d4adea3e9",
+          "adk_invocation_id": "e-e123ddd3-17fa-4118-adaa-cd03035f181c",
+          "adk_author": "helper",
+          "adk_session_id": "29e60067-da7e-4621-a90a-8b6d4adea3e9",
+          "adk_actions": {
+            "stateDelta": {},
+            "requestedAuthConfigs": {},
+            "artifactDelta": {},
+            "requestedToolConfirmations": {}
+          },
+          "adk_app_name": "helper",
+          "adk_event_id": "79a19dad-478a-4bcd-82e7-6ca574becac5"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "2a269d98-0c2e-4783-8184-7601f6c7c271",
+        "contextId": "29e60067-da7e-4621-a90a-8b6d4adea3e9",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "message": {
+            "messageId": "73ab09c7-8ea0-4cd2-9b77-f7c26c5e5316",
+            "role": "ROLE_AGENT",
+            "parts": [
+              {
+                "text": "I am waiting for the approval."
+              }
+            ]
+          },
+          "timestamp": "2026-12-22T13:04:31.197126Z"
+        },
+        "metadata": {
+          "adk_invocation_id": "e-e123ddd3-17fa-4118-adaa-cd03035f181c",
+          "adk_author": "helper",
+          "adk_usage_metadata": {
+            "promptTokenCount": 11.0,
+            "candidatesTokenCount": 7.0,
+            "totalTokenCount": 18.0
+          },
+          "adk_app_name": "helper",
+          "adk_user_id": "A2A_USER_29e60067-da7e-4621-a90a-8b6d4adea3e9",
+          "adk_session_id": "29e60067-da7e-4621-a90a-8b6d4adea3e9",
+          "adk_actions": {
+            "stateDelta": {},
+            "requestedAuthConfigs": {},
+            "artifactDelta": {},
+            "requestedToolConfirmations": {}
+          },
+          "adk_event_id": "12886fd2-4d5a-462c-8b01-e234f95f0ad1"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "2a269d98-0c2e-4783-8184-7601f6c7c271",
+        "contextId": "29e60067-da7e-4621-a90a-8b6d4adea3e9",
+        "status": {
+          "state": "TASK_STATE_INPUT_REQUIRED",
+          "message": {
+            "messageId": "87c679f9-d3b8-4645-9c8c-6c11f7f0bfa7",
+            "role": "ROLE_AGENT",
+            "parts": [
+              {
+                "text": "This needs approval."
+              },
+              {
+                "data": {
+                  "id": "adk-3ff1f09a-aa56-44fa-b6f6-f79c34f409c4",
+                  "name": "ask_approval",
+                  "args": {
+                    "amount": 40.0,
+                    "question": "Refund 40 EUR?"
+                  }
+                },
+                "metadata": {
+                  "adk_is_long_running": true,
+                  "adk_type": "function_call"
+                }
+              }
+            ]
+          },
+          "timestamp": "2026-12-22T13:04:31.199643Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_29e60067-da7e-4621-a90a-8b6d4adea3e9",
+          "adk_invocation_id": "e-e123ddd3-17fa-4118-adaa-cd03035f181c",
+          "adk_author": "helper",
+          "adk_session_id": "29e60067-da7e-4621-a90a-8b6d4adea3e9",
+          "adk_app_name": "helper",
+          "adk_event_id": "12886fd2-4d5a-462c-8b01-e234f95f0ad1"
+        }
+      }
+    }
+  ],
+  "confirmation": [
+    {
+      "statusUpdate": {
+        "taskId": "aadf9a8c-cc73-477f-85db-e633ca4c170e",
+        "contextId": "155e9622-6098-41b8-820d-488b11be3e41",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "timestamp": "2026-12-22T13:05:25.950318Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_155e9622-6098-41b8-820d-488b11be3e41",
+          "adk_session_id": "155e9622-6098-41b8-820d-488b11be3e41",
+          "adk_app_name": "helper"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "aadf9a8c-cc73-477f-85db-e633ca4c170e",
+        "contextId": "155e9622-6098-41b8-820d-488b11be3e41",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "message": {
+            "messageId": "705d4b53-6fc9-40cd-84c3-04d65307a148",
+            "role": "ROLE_AGENT",
+            "parts": [
+              {
+                "data": {
+                  "id": "adk-ac5a6df0-56b0-4a7e-907d-98e67f7759d5",
+                  "name": "refund",
+                  "args": {
+                    "amount": 40.0
+                  }
+                },
+                "metadata": {
+                  "adk_type": "function_call"
+                }
+              }
+            ]
+          },
+          "timestamp": "2026-12-22T13:05:26.009874Z"
+        },
+        "metadata": {
+          "adk_invocation_id": "e-70247f37-3e00-4f0f-8ca5-83bbb7511878",
+          "adk_author": "helper",
+          "adk_usage_metadata": {
+            "promptTokenCount": 11.0,
+            "candidatesTokenCount": 7.0,
+            "totalTokenCount": 18.0
+          },
+          "adk_app_name": "helper",
+          "adk_user_id": "A2A_USER_155e9622-6098-41b8-820d-488b11be3e41",
+          "adk_session_id": "155e9622-6098-41b8-820d-488b11be3e41",
+          "adk_actions": {
+            "stateDelta": {},
+            "requestedAuthConfigs": {},
+            "artifactDelta": {},
+            "requestedToolConfirmations": {}
+          },
+          "adk_event_id": "abd29c5d-aa63-4420-8b94-51110753cdde"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "aadf9a8c-cc73-477f-85db-e633ca4c170e",
+        "contextId": "155e9622-6098-41b8-820d-488b11be3e41",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "message": {
+            "messageId": "1a6ef081-e9a3-4274-a320-133e44e98a6a",
+            "role": "ROLE_AGENT",
+            "parts": [
+              {
+                "data": {
+                  "id": "adk-8c60b1e5-1a04-4662-b2c3-9ec741e183eb",
+                  "name": "adk_request_confirmation",
+                  "args": {
+                    "toolConfirmation": {
+                      "hint": "Please approve or reject the tool call refund() by responding with a FunctionResponse with an expected ToolConfirmation payload.",
+                      "confirmed": false
+                    },
+                    "originalFunctionCall": {
+                      "id": "adk-ac5a6df0-56b0-4a7e-907d-98e67f7759d5",
+                      "name": "refund",
+                      "args": {
+                        "amount": 40.0
+                      }
+                    }
+                  }
+                },
+                "metadata": {
+                  "adk_is_long_running": true,
+                  "adk_type": "function_call"
+                }
+              }
+            ]
+          },
+          "timestamp": "2026-12-22T13:05:26.097486Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_155e9622-6098-41b8-820d-488b11be3e41",
+          "adk_invocation_id": "e-70247f37-3e00-4f0f-8ca5-83bbb7511878",
+          "adk_author": "helper",
+          "adk_session_id": "155e9622-6098-41b8-820d-488b11be3e41",
+          "adk_actions": {
+            "stateDelta": {},
+            "requestedAuthConfigs": {},
+            "artifactDelta": {},
+            "requestedToolConfirmations": {}
+          },
+          "adk_app_name": "helper",
+          "adk_event_id": "85a23d7e-6a12-400c-a6b5-5058f8500f68"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "aadf9a8c-cc73-477f-85db-e633ca4c170e",
+        "contextId": "155e9622-6098-41b8-820d-488b11be3e41",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "message": {
+            "messageId": "b3a0ae77-ae93-4905-a2fd-bb0ad57d1e65",
+            "role": "ROLE_AGENT",
+            "parts": [
+              {
+                "data": {
+                  "id": "adk-ac5a6df0-56b0-4a7e-907d-98e67f7759d5",
+                  "name": "refund",
+                  "response": {
+                    "error": "This tool call requires confirmation, please approve or reject."
+                  }
+                },
+                "metadata": {
+                  "adk_type": "function_response"
+                }
+              }
+            ]
+          },
+          "timestamp": "2026-12-22T13:05:26.098488Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_155e9622-6098-41b8-820d-488b11be3e41",
+          "adk_invocation_id": "e-70247f37-3e00-4f0f-8ca5-83bbb7511878",
+          "adk_author": "helper",
+          "adk_session_id": "155e9622-6098-41b8-820d-488b11be3e41",
+          "adk_actions": {
+            "stateDelta": {},
+            "requestedAuthConfigs": {},
+            "skipSummarization": true,
+            "artifactDelta": {},
+            "requestedToolConfirmations": {
+              "adk-ac5a6df0-56b0-4a7e-907d-98e67f7759d5": {
+                "hint": "Please approve or reject the tool call refund() by responding with a FunctionResponse with an expected ToolConfirmation payload.",
+                "confirmed": false
+              }
+            }
+          },
+          "adk_app_name": "helper",
+          "adk_event_id": "868d30bb-f0cf-453c-b684-4730c3d88401"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "aadf9a8c-cc73-477f-85db-e633ca4c170e",
+        "contextId": "155e9622-6098-41b8-820d-488b11be3e41",
+        "status": {
+          "state": "TASK_STATE_INPUT_REQUIRED",
+          "message": {
+            "messageId": "1a6ef081-e9a3-4274-a320-133e44e98a6a",
+            "role": "ROLE_AGENT",
+            "parts": [
+              {
+                "data": {
+                  "id": "adk-8c60b1e5-1a04-4662-b2c3-9ec741e183eb",
+                  "name": "adk_request_confirmation",
+                  "args": {
+                    "toolConfirmation": {
+                      "hint": "Please approve or reject the tool call refund() by responding with a FunctionResponse with an expected ToolConfirmation payload.",
+                      "confirmed": false
+                    },
+                    "originalFunctionCall": {
+                      "id": "adk-ac5a6df0-56b0-4a7e-907d-98e67f7759d5",
+                      "name": "refund",
+                      "args": {
+                        "amount": 40.0
+                      }
+                    }
+                  }
+                },
+                "metadata": {
+                  "adk_is_long_running": true,
+                  "adk_type": "function_call"
+                }
+              }
+            ]
+          },
+          "timestamp": "2026-12-22T13:05:26.099989Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_155e9622-6098-41b8-820d-488b11be3e41",
+          "adk_invocation_id": "e-70247f37-3e00-4f0f-8ca5-83bbb7511878",
+          "adk_author": "helper",
+          "adk_session_id": "155e9622-6098-41b8-820d-488b11be3e41",
+          "adk_app_name": "helper",
+          "adk_event_id": "868d30bb-f0cf-453c-b684-4730c3d88401"
+        }
+      }
+    }
+  ],
+  "confirmed": [
+    {
+      "statusUpdate": {
+        "taskId": "177371a3-5d2d-48c6-b744-ead54fd5ac9d",
+        "contextId": "ae65ad93-d529-42fe-94f0-a274d39b63c5",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "timestamp": "2026-12-22T13:05:26.178037Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_ae65ad93-d529-42fe-94f0-a274d39b63c5",
+          "adk_session_id": "ae65ad93-d529-42fe-94f0-a274d39b63c5",
+          "adk_app_name": "helper"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "177371a3-5d2d-48c6-b744-ead54fd5ac9d",
+        "contextId": "ae65ad93-d529-42fe-94f0-a274d39b63c5",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "message": {
+            "messageId": "db3cbf4a-e0c6-4749-bac7-4f0605150138",
+            "role": "ROLE_AGENT",
+            "parts": [
+              {
+                "data": {
+                  "id": "adk-aa131424-478c-427a-aad7-c25fdde6154e",
+                  "name": "refund",
+                  "response": {
+                    "refunded": 40.0
+                  }
+                },
+                "metadata": {
+                  "adk_type": "function_response"
+                }
+              }
+            ]
+          },
+          "timestamp": "2026-12-22T13:05:26.182034Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_ae65ad93-d529-42fe-94f0-a274d39b63c5",
+          "adk_invocation_id": "e-53428915-12ba-4d59-ac93-49c4a08d84e9",
+          "adk_author": "helper",
+          "adk_session_id": "ae65ad93-d529-42fe-94f0-a274d39b63c5",
+          "adk_actions": {
+            "stateDelta": {},
+            "requestedAuthConfigs": {},
+            "artifactDelta": {},
+            "requestedToolConfirmations": {}
+          },
+          "adk_app_name": "helper",
+          "adk_event_id": "df40f72c-f606-4265-bb0f-67e45d604e33"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "177371a3-5d2d-48c6-b744-ead54fd5ac9d",
+        "contextId": "ae65ad93-d529-42fe-94f0-a274d39b63c5",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "message": {
+            "messageId": "b26881d3-797a-4445-b70c-459718baf1e3",
+            "role": "ROLE_AGENT",
+            "parts": [
+              {
+                "text": "Refund result: {'refunded': 40}"
+              }
+            ]
+          },
+          "timestamp": "2026-12-22T13:05:26.185034Z"
+        },
+        "metadata": {
+          "adk_invocation_id": "e-53428915-12ba-4d59-ac93-49c4a08d84e9",
+          "adk_author": "helper",
+          "adk_usage_metadata": {
+            "promptTokenCount": 11.0,
+            "candidatesTokenCount": 7.0,
+            "totalTokenCount": 18.0
+          },
+          "adk_app_name": "helper",
+          "adk_user_id": "A2A_USER_ae65ad93-d529-42fe-94f0-a274d39b63c5",
+          "adk_session_id": "ae65ad93-d529-42fe-94f0-a274d39b63c5",
+          "adk_actions": {
+            "stateDelta": {},
+            "requestedAuthConfigs": {},
+            "artifactDelta": {},
+            "requestedToolConfirmations": {}
+          },
+          "adk_event_id": "a7cd23f6-8cc5-41da-8426-caa944394cfd"
+        }
+      }
+    },
+    {
+      "artifactUpdate": {
+        "taskId": "177371a3-5d2d-48c6-b744-ead54fd5ac9d",
+        "contextId": "ae65ad93-d529-42fe-94f0-a274d39b63c5",
+        "artifact": {
+          "artifactId": "20884e39-cf69-43f0-96f0-741e85b1b7e2",
+          "parts": [
+            {
+              "text": "Refund result: {'refunded': 40}"
+            }
+          ]
+        },
+        "lastChunk": true,
+        "metadata": {
+          "adk_user_id": "A2A_USER_ae65ad93-d529-42fe-94f0-a274d39b63c5",
+          "adk_invocation_id": "e-53428915-12ba-4d59-ac93-49c4a08d84e9",
+          "adk_author": "helper",
+          "adk_session_id": "ae65ad93-d529-42fe-94f0-a274d39b63c5",
+          "adk_app_name": "helper",
+          "adk_event_id": "a7cd23f6-8cc5-41da-8426-caa944394cfd"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "177371a3-5d2d-48c6-b744-ead54fd5ac9d",
+        "contextId": "ae65ad93-d529-42fe-94f0-a274d39b63c5",
+        "status": {
+          "state": "TASK_STATE_COMPLETED",
+          "timestamp": "2026-12-22T13:05:26.186534Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_ae65ad93-d529-42fe-94f0-a274d39b63c5",
+          "adk_invocation_id": "e-53428915-12ba-4d59-ac93-49c4a08d84e9",
+          "adk_author": "helper",
+          "adk_session_id": "ae65ad93-d529-42fe-94f0-a274d39b63c5",
+          "adk_app_name": "helper",
+          "adk_event_id": "a7cd23f6-8cc5-41da-8426-caa944394cfd"
+        }
+      }
+    }
+  ],
+  "credential": [
+    {
+      "statusUpdate": {
+        "taskId": "403f0284-2ef3-4a1d-9dbd-122ce5813ab9",
+        "contextId": "067c0fa3-8a5e-487d-a212-4fb09d09d861",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "timestamp": "2026-12-22T13:05:26.208631Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_067c0fa3-8a5e-487d-a212-4fb09d09d861",
+          "adk_session_id": "067c0fa3-8a5e-487d-a212-4fb09d09d861",
+          "adk_app_name": "helper"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "403f0284-2ef3-4a1d-9dbd-122ce5813ab9",
+        "contextId": "067c0fa3-8a5e-487d-a212-4fb09d09d861",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "message": {
+            "messageId": "614f06f2-c33c-4356-8768-c90182307cff",
+            "role": "ROLE_AGENT",
+            "parts": [
+              {
+                "data": {
+                  "id": "adk-6d2aaa0b-2257-478b-8d2a-47c294845623",
+                  "name": "read_secret",
+                  "args": {}
+                },
+                "metadata": {
+                  "adk_type": "function_call"
+                }
+              }
+            ]
+          },
+          "timestamp": "2026-12-22T13:05:26.212145Z"
+        },
+        "metadata": {
+          "adk_invocation_id": "e-ba7f6909-624b-4157-8489-b332ecab134b",
+          "adk_author": "helper",
+          "adk_usage_metadata": {
+            "promptTokenCount": 11.0,
+            "candidatesTokenCount": 7.0,
+            "totalTokenCount": 18.0
+          },
+          "adk_app_name": "helper",
+          "adk_user_id": "A2A_USER_067c0fa3-8a5e-487d-a212-4fb09d09d861",
+          "adk_session_id": "067c0fa3-8a5e-487d-a212-4fb09d09d861",
+          "adk_actions": {
+            "stateDelta": {},
+            "requestedAuthConfigs": {},
+            "artifactDelta": {},
+            "requestedToolConfirmations": {}
+          },
+          "adk_event_id": "e080b0e5-5e8a-4e3a-b08c-f844d4bf8dc9"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "403f0284-2ef3-4a1d-9dbd-122ce5813ab9",
+        "contextId": "067c0fa3-8a5e-487d-a212-4fb09d09d861",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "message": {
+            "messageId": "452046f6-2bc5-45ad-86c0-a4d12dc361bd",
+            "role": "ROLE_AGENT",
+            "parts": [
+              {
+                "data": {
+                  "id": "adk-bcd8803e-58b5-4b18-a536-4a7d9c92bf6b",
+                  "name": "adk_request_credential",
+                  "args": {
+                    "functionCallId": "adk-6d2aaa0b-2257-478b-8d2a-47c294845623",
+                    "authConfig": {
+                      "authScheme": {
+                        "type": "oauth2",
+                        "flows": {
+                          "authorizationCode": {
+                            "tokenUrl": "https://login.example.com/token",
+                            "scopes": {
+                              "read": "r"
+                            },
+                            "authorizationUrl": "https://login.example.com/auth"
+                          }
+                        }
+                      },
+                      "rawAuthCredential": {
+                        "authType": "oauth2",
+                        "oauth2": {
+                          "clientId": "client-1",
+                          "tokenEndpointAuthMethod": "client_secret_basic"
+                        }
+                      },
+                      "credentialKey": "adk_oauth2_3e49ea8f057688cc_oauth2_fad1aa99d9fdb53d",
+                      "exchangedAuthCredential": {
+                        "authType": "oauth2",
+                        "oauth2": {
+                          "authUri": "https://login.example.com/auth?response_type=code&client_id=client-1&scope=read&state=ag8tDoeTEgyz8aJ5GMjDo54lkLzyDa&access_type=offline&prompt=consent",
+                          "clientId": "client-1",
+                          "state": "ag8tDoeTEgyz8aJ5GMjDo54lkLzyDa",
+                          "tokenEndpointAuthMethod": "client_secret_basic"
+                        }
+                      }
+                    }
+                  }
+                },
+                "metadata": {
+                  "adk_is_long_running": true,
+                  "adk_type": "function_call"
+                }
+              }
+            ]
+          },
+          "timestamp": "2026-12-22T13:05:26.216147Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_067c0fa3-8a5e-487d-a212-4fb09d09d861",
+          "adk_invocation_id": "e-ba7f6909-624b-4157-8489-b332ecab134b",
+          "adk_author": "helper",
+          "adk_session_id": "067c0fa3-8a5e-487d-a212-4fb09d09d861",
+          "adk_actions": {
+            "stateDelta": {},
+            "requestedAuthConfigs": {},
+            "artifactDelta": {},
+            "requestedToolConfirmations": {}
+          },
+          "adk_app_name": "helper",
+          "adk_event_id": "53bd26d4-d888-4cdd-a325-6c339a63ef0a"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "403f0284-2ef3-4a1d-9dbd-122ce5813ab9",
+        "contextId": "067c0fa3-8a5e-487d-a212-4fb09d09d861",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "message": {
+            "messageId": "895c5187-e61c-40c5-b22d-0dfbbf8fb1c8",
+            "role": "ROLE_AGENT",
+            "parts": [
+              {
+                "data": {
+                  "id": "adk-6d2aaa0b-2257-478b-8d2a-47c294845623",
+                  "name": "read_secret",
+                  "response": {
+                    "pending": true
+                  }
+                },
+                "metadata": {
+                  "adk_type": "function_response"
+                }
+              }
+            ]
+          },
+          "timestamp": "2026-12-22T13:05:26.216646Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_067c0fa3-8a5e-487d-a212-4fb09d09d861",
+          "adk_invocation_id": "e-ba7f6909-624b-4157-8489-b332ecab134b",
+          "adk_author": "helper",
+          "adk_session_id": "067c0fa3-8a5e-487d-a212-4fb09d09d861",
+          "adk_actions": {
+            "stateDelta": {},
+            "requestedAuthConfigs": {
+              "adk-6d2aaa0b-2257-478b-8d2a-47c294845623": {
+                "authScheme": {
+                  "type": "oauth2",
+                  "flows": {
+                    "authorizationCode": {
+                      "tokenUrl": "https://login.example.com/token",
+                      "scopes": {
+                        "read": "r"
+                      },
+                      "authorizationUrl": "https://login.example.com/auth"
+                    }
+                  }
+                },
+                "rawAuthCredential": {
+                  "authType": "oauth2",
+                  "oauth2": {
+                    "clientId": "client-1",
+                    "tokenEndpointAuthMethod": "client_secret_basic"
+                  }
+                },
+                "credentialKey": "adk_oauth2_3e49ea8f057688cc_oauth2_fad1aa99d9fdb53d",
+                "exchangedAuthCredential": {
+                  "authType": "oauth2",
+                  "oauth2": {
+                    "authUri": "https://login.example.com/auth?response_type=code&client_id=client-1&scope=read&state=ag8tDoeTEgyz8aJ5GMjDo54lkLzyDa&access_type=offline&prompt=consent",
+                    "clientId": "client-1",
+                    "state": "ag8tDoeTEgyz8aJ5GMjDo54lkLzyDa",
+                    "tokenEndpointAuthMethod": "client_secret_basic"
+                  }
+                }
+              }
+            },
+            "artifactDelta": {},
+            "requestedToolConfirmations": {}
+          },
+          "adk_app_name": "helper",
+          "adk_event_id": "a3b7e316-e686-4763-9e3e-633611f8c0b2"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "403f0284-2ef3-4a1d-9dbd-122ce5813ab9",
+        "contextId": "067c0fa3-8a5e-487d-a212-4fb09d09d861",
+        "status": {
+          "state": "TASK_STATE_AUTH_REQUIRED",
+          "message": {
+            "messageId": "452046f6-2bc5-45ad-86c0-a4d12dc361bd",
+            "role": "ROLE_AGENT",
+            "parts": [
+              {
+                "data": {
+                  "id": "adk-bcd8803e-58b5-4b18-a536-4a7d9c92bf6b",
+                  "name": "adk_request_credential",
+                  "args": {
+                    "functionCallId": "adk-6d2aaa0b-2257-478b-8d2a-47c294845623",
+                    "authConfig": {
+                      "rawAuthCredential": {
+                        "authType": "oauth2",
+                        "oauth2": {
+                          "clientId": "client-1",
+                          "tokenEndpointAuthMethod": "client_secret_basic"
+                        }
+                      },
+                      "authScheme": {
+                        "flows": {
+                          "authorizationCode": {
+                            "tokenUrl": "https://login.example.com/token",
+                            "scopes": {
+                              "read": "r"
+                            },
+                            "authorizationUrl": "https://login.example.com/auth"
+                          }
+                        },
+                        "type": "oauth2"
+                      },
+                      "credentialKey": "adk_oauth2_3e49ea8f057688cc_oauth2_fad1aa99d9fdb53d",
+                      "exchangedAuthCredential": {
+                        "authType": "oauth2",
+                        "oauth2": {
+                          "authUri": "https://login.example.com/auth?response_type=code&client_id=client-1&scope=read&state=ag8tDoeTEgyz8aJ5GMjDo54lkLzyDa&access_type=offline&prompt=consent",
+                          "clientId": "client-1",
+                          "state": "ag8tDoeTEgyz8aJ5GMjDo54lkLzyDa",
+                          "tokenEndpointAuthMethod": "client_secret_basic"
+                        }
+                      }
+                    }
+                  }
+                },
+                "metadata": {
+                  "adk_is_long_running": true,
+                  "adk_type": "function_call"
+                }
+              }
+            ]
+          },
+          "timestamp": "2026-12-22T13:05:26.218651Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_067c0fa3-8a5e-487d-a212-4fb09d09d861",
+          "adk_invocation_id": "e-ba7f6909-624b-4157-8489-b332ecab134b",
+          "adk_author": "helper",
+          "adk_session_id": "067c0fa3-8a5e-487d-a212-4fb09d09d861",
+          "adk_app_name": "helper",
+          "adk_event_id": "a3b7e316-e686-4763-9e3e-633611f8c0b2"
+        }
+      }
+    }
+  ],
+  "weatherWithExtension": [
+    {
+      "statusUpdate": {
+        "taskId": "3f565283-4b6e-4408-8213-96bcfa2b344a",
+        "contextId": "ae39b7cc-3c7d-4319-89b3-e7664b100bd5",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "timestamp": "2026-12-22T13:04:31.221202Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_ae39b7cc-3c7d-4319-89b3-e7664b100bd5",
+          "adk_session_id": "ae39b7cc-3c7d-4319-89b3-e7664b100bd5",
+          "https://google.github.io/adk-docs/a2a/a2a-extension/": {
+            "adk_agent_executor_v2": true
+          },
+          "adk_app_name": "helper"
+        }
+      }
+    },
+    {
+      "artifactUpdate": {
+        "taskId": "3f565283-4b6e-4408-8213-96bcfa2b344a",
+        "contextId": "ae39b7cc-3c7d-4319-89b3-e7664b100bd5",
+        "artifact": {
+          "artifactId": "e0a3b9ef-559b-4c8f-b878-55cfdb49a1ca",
+          "parts": [
+            {
+              "text": "The user wants the weather.",
+              "metadata": {
+                "adk_thought": true
+              }
+            },
+            {
+              "text": "Let me check. "
+            },
+            {
+              "data": {
+                "id": "adk-9a807ee9-3c2d-4516-9c8a-f783742bc73e",
+                "name": "get_weather",
+                "args": {
+                  "city": "Paris"
+                }
+              },
+              "metadata": {
+                "adk_type": "function_call"
+              }
+            }
+          ],
+          "metadata": {
+            "adk_actions": {
+              "stateDelta": {}
+            },
+            "adk_invocation_id": "e-c0c1ac68-3bad-46be-83df-6bbc673c787b",
+            "adk_author": "helper",
+            "adk_usage_metadata": {
+              "promptTokenCount": 11.0,
+              "candidatesTokenCount": 7.0,
+              "totalTokenCount": 18.0
+            },
+            "adk_event_id": "d8d23e5c-962d-4519-b110-27045d035ccb"
+          }
+        },
+        "lastChunk": true,
+        "metadata": {
+          "adk_user_id": "A2A_USER_ae39b7cc-3c7d-4319-89b3-e7664b100bd5",
+          "adk_session_id": "ae39b7cc-3c7d-4319-89b3-e7664b100bd5",
+          "https://google.github.io/adk-docs/a2a/a2a-extension/": {
+            "adk_agent_executor_v2": true
+          },
+          "adk_app_name": "helper"
+        }
+      }
+    },
+    {
+      "artifactUpdate": {
+        "taskId": "3f565283-4b6e-4408-8213-96bcfa2b344a",
+        "contextId": "ae39b7cc-3c7d-4319-89b3-e7664b100bd5",
+        "artifact": {
+          "artifactId": "d76eca56-49dc-40db-ab83-b04e7bc18ef7",
+          "parts": [
+            {
+              "data": {
+                "id": "adk-9a807ee9-3c2d-4516-9c8a-f783742bc73e",
+                "name": "get_weather",
+                "response": {
+                  "city": "Paris",
+                  "temperature": 21.0
+                }
+              },
+              "metadata": {
+                "adk_type": "function_response"
+              }
+            }
+          ],
+          "metadata": {
+            "adk_invocation_id": "e-c0c1ac68-3bad-46be-83df-6bbc673c787b",
+            "adk_author": "helper",
+            "adk_actions": {
+              "stateDelta": {}
+            },
+            "adk_event_id": "19808eea-f996-438e-a64d-6ca04531feec"
+          }
+        },
+        "lastChunk": true,
+        "metadata": {
+          "adk_user_id": "A2A_USER_ae39b7cc-3c7d-4319-89b3-e7664b100bd5",
+          "adk_session_id": "ae39b7cc-3c7d-4319-89b3-e7664b100bd5",
+          "https://google.github.io/adk-docs/a2a/a2a-extension/": {
+            "adk_agent_executor_v2": true
+          },
+          "adk_app_name": "helper"
+        }
+      }
+    },
+    {
+      "artifactUpdate": {
+        "taskId": "3f565283-4b6e-4408-8213-96bcfa2b344a",
+        "contextId": "ae39b7cc-3c7d-4319-89b3-e7664b100bd5",
+        "artifact": {
+          "artifactId": "9d61f5d6-95b5-4d04-9ec9-f3f8056a1a37",
+          "parts": [
+            {
+              "text": "It is 21 degrees in Paris."
+            }
+          ],
+          "metadata": {
+            "adk_actions": {
+              "stateDelta": {}
+            },
+            "adk_invocation_id": "e-c0c1ac68-3bad-46be-83df-6bbc673c787b",
+            "adk_author": "helper",
+            "adk_usage_metadata": {
+              "promptTokenCount": 11.0,
+              "candidatesTokenCount": 7.0,
+              "totalTokenCount": 18.0
+            },
+            "adk_event_id": "be4addd1-5637-46b9-81a6-301ff56954e2"
+          }
+        },
+        "lastChunk": true,
+        "metadata": {
+          "adk_user_id": "A2A_USER_ae39b7cc-3c7d-4319-89b3-e7664b100bd5",
+          "adk_session_id": "ae39b7cc-3c7d-4319-89b3-e7664b100bd5",
+          "https://google.github.io/adk-docs/a2a/a2a-extension/": {
+            "adk_agent_executor_v2": true
+          },
+          "adk_app_name": "helper"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "3f565283-4b6e-4408-8213-96bcfa2b344a",
+        "contextId": "ae39b7cc-3c7d-4319-89b3-e7664b100bd5",
+        "status": {
+          "state": "TASK_STATE_COMPLETED",
+          "timestamp": "2026-12-22T13:04:31.236729Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_ae39b7cc-3c7d-4319-89b3-e7664b100bd5",
+          "adk_session_id": "ae39b7cc-3c7d-4319-89b3-e7664b100bd5",
+          "https://google.github.io/adk-docs/a2a/a2a-extension/": {
+            "adk_agent_executor_v2": true
+          },
+          "adk_app_name": "helper"
+        }
+      }
+    }
+  ],
+  "confirmationWithExtension": [
+    {
+      "statusUpdate": {
+        "taskId": "391341b6-d554-4b90-ab6d-30fd8e4aea5b",
+        "contextId": "d95e0675-ed2f-4111-9ce8-b1694c21c90f",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "timestamp": "2026-12-22T13:05:26.223652Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_d95e0675-ed2f-4111-9ce8-b1694c21c90f",
+          "adk_session_id": "d95e0675-ed2f-4111-9ce8-b1694c21c90f",
+          "https://google.github.io/adk-docs/a2a/a2a-extension/": {
+            "adk_agent_executor_v2": true
+          },
+          "adk_app_name": "helper"
+        }
+      }
+    },
+    {
+      "artifactUpdate": {
+        "taskId": "391341b6-d554-4b90-ab6d-30fd8e4aea5b",
+        "contextId": "d95e0675-ed2f-4111-9ce8-b1694c21c90f",
+        "artifact": {
+          "artifactId": "7e009ce5-b728-42a0-95e4-c37b024382c8",
+          "parts": [
+            {
+              "data": {
+                "id": "adk-241a775a-dde5-4dcc-8a91-b41a881a10ad",
+                "name": "refund",
+                "args": {
+                  "amount": 40.0
+                }
+              },
+              "metadata": {
+                "adk_type": "function_call"
+              }
+            }
+          ],
+          "metadata": {
+            "adk_actions": {
+              "stateDelta": {}
+            },
+            "adk_invocation_id": "e-eadbe872-e209-41ea-a309-3ecfe48b0b99",
+            "adk_author": "helper",
+            "adk_usage_metadata": {
+              "promptTokenCount": 11.0,
+              "candidatesTokenCount": 7.0,
+              "totalTokenCount": 18.0
+            },
+            "adk_event_id": "0aafbbdd-f36d-4f69-ad1a-8c3394edc6d3"
+          }
+        },
+        "lastChunk": true,
+        "metadata": {
+          "adk_user_id": "A2A_USER_d95e0675-ed2f-4111-9ce8-b1694c21c90f",
+          "adk_session_id": "d95e0675-ed2f-4111-9ce8-b1694c21c90f",
+          "https://google.github.io/adk-docs/a2a/a2a-extension/": {
+            "adk_agent_executor_v2": true
+          },
+          "adk_app_name": "helper"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "391341b6-d554-4b90-ab6d-30fd8e4aea5b",
+        "contextId": "d95e0675-ed2f-4111-9ce8-b1694c21c90f",
+        "status": {
+          "state": "TASK_STATE_WORKING",
+          "message": {
+            "messageId": "f248a8e6-2257-4bb3-b8f6-3b96270e68a9",
+            "role": "ROLE_AGENT",
+            "metadata": {
+              "adk_invocation_id": "e-eadbe872-e209-41ea-a309-3ecfe48b0b99",
+              "adk_author": "helper",
+              "adk_actions": {
+                "stateDelta": {}
+              },
+              "adk_event_id": "e43134e1-05a9-460f-b5d2-e44096af6db9"
+            }
+          },
+          "timestamp": "2026-12-22T13:05:26.230360Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_d95e0675-ed2f-4111-9ce8-b1694c21c90f",
+          "adk_session_id": "d95e0675-ed2f-4111-9ce8-b1694c21c90f",
+          "https://google.github.io/adk-docs/a2a/a2a-extension/": {
+            "adk_agent_executor_v2": true
+          },
+          "adk_app_name": "helper"
+        }
+      }
+    },
+    {
+      "artifactUpdate": {
+        "taskId": "391341b6-d554-4b90-ab6d-30fd8e4aea5b",
+        "contextId": "d95e0675-ed2f-4111-9ce8-b1694c21c90f",
+        "artifact": {
+          "artifactId": "14bb6378-2b7b-4800-98b3-fd40d3cd72e7",
+          "parts": [
+            {
+              "data": {
+                "id": "adk-241a775a-dde5-4dcc-8a91-b41a881a10ad",
+                "name": "refund",
+                "response": {
+                  "error": "This tool call requires confirmation, please approve or reject."
+                }
+              },
+              "metadata": {
+                "adk_type": "function_response"
+              }
+            }
+          ],
+          "metadata": {
+            "adk_invocation_id": "e-eadbe872-e209-41ea-a309-3ecfe48b0b99",
+            "adk_author": "helper",
+            "adk_actions": {
+              "stateDelta": {},
+              "requestedToolConfirmations": {
+                "adk-241a775a-dde5-4dcc-8a91-b41a881a10ad": {
+                  "hint": "Please approve or reject the tool call refund() by responding with a FunctionResponse with an expected ToolConfirmation payload."
+                }
+              },
+              "skipSummarization": true
+            },
+            "adk_event_id": "15b5093f-353f-4ae7-9063-a7f4e23ea457"
+          }
+        },
+        "lastChunk": true,
+        "metadata": {
+          "adk_user_id": "A2A_USER_d95e0675-ed2f-4111-9ce8-b1694c21c90f",
+          "adk_session_id": "d95e0675-ed2f-4111-9ce8-b1694c21c90f",
+          "https://google.github.io/adk-docs/a2a/a2a-extension/": {
+            "adk_agent_executor_v2": true
+          },
+          "adk_app_name": "helper"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "391341b6-d554-4b90-ab6d-30fd8e4aea5b",
+        "contextId": "d95e0675-ed2f-4111-9ce8-b1694c21c90f",
+        "status": {
+          "state": "TASK_STATE_INPUT_REQUIRED",
+          "message": {
+            "messageId": "5d8ae6e6-d204-446c-bbb0-500f9505a3c9",
+            "role": "ROLE_AGENT",
+            "parts": [
+              {
+                "data": {
+                  "id": "adk-bad6852b-42a2-463c-9f89-1318c8c2321e",
+                  "name": "adk_request_confirmation",
+                  "args": {
+                    "toolConfirmation": {
+                      "hint": "Please approve or reject the tool call refund() by responding with a FunctionResponse with an expected ToolConfirmation payload.",
+                      "confirmed": false
+                    },
+                    "originalFunctionCall": {
+                      "id": "adk-241a775a-dde5-4dcc-8a91-b41a881a10ad",
+                      "name": "refund",
+                      "args": {
+                        "amount": 40.0
+                      }
+                    }
+                  }
+                },
+                "metadata": {
+                  "adk_is_long_running": true,
+                  "adk_type": "function_call"
+                }
+              }
+            ]
+          },
+          "timestamp": "2026-12-22T13:05:26.232865Z"
+        },
+        "metadata": {
+          "adk_user_id": "A2A_USER_d95e0675-ed2f-4111-9ce8-b1694c21c90f",
+          "adk_session_id": "d95e0675-ed2f-4111-9ce8-b1694c21c90f",
+          "https://google.github.io/adk-docs/a2a/a2a-extension/": {
+            "adk_agent_executor_v2": true
+          },
+          "adk_app_name": "helper"
+        }
+      }
+    }
+  ]
+}

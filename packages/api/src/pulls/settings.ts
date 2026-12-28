@@ -1,10 +1,9 @@
 import { PULL_REQUEST_PROVIDERS } from 'librechat-data-provider';
 import type { PullRequestProvider, TAgentsEndpoint } from 'librechat-data-provider';
-
 import type { AppConfig } from '@librechat/data-schemas';
 import type { GitHubIntegration } from '~/integrations/settings';
+import { assumeReferences, resolveTokenReference } from './reference';
 import { resolveGitHubIntegration } from '~/integrations/settings';
-import { resolveTokenReference } from './reference';
 export { resolveTokenReference } from './reference';
 
 export type PullRequestSettings = Partial<NonNullable<TAgentsEndpoint['pullRequests']>> & {
@@ -168,14 +167,23 @@ export function isPullRequestFeatureActive(
 
 /**
  * What a lane recorder needs from the settings: whether to record at all, and the host whose pull
- * request links it keeps.
+ * request links it keeps. It uses no secret, and the process it runs in may hold none, so a
+ * variable that the settings name counts as set.
  */
 export function resolvePullRequestRecording(
   settings: Partial<PullRequestSettings> | null | undefined,
   env: Env,
   integrations?: AppConfig['integrations'],
 ): { enabled: boolean; host?: string } {
-  const enabled = isPullRequestFeatureActive({ ...settings, integrations }, env);
+  const { oauthApp, app } = integrations?.github ?? {};
+  const configured = assumeReferences(env, [
+    settings?.token,
+    ...[settings?.oauth, oauthApp, app].flatMap((client) => [
+      client?.clientId,
+      client?.clientSecret,
+    ]),
+  ]);
+  const enabled = isPullRequestFeatureActive({ ...settings, integrations }, configured);
   const provider = resolvePullRequestProvider(settings?.provider);
   const host =
     enabled && provider != null ? resolvePullRequestHost(settings?.host, provider) : null;

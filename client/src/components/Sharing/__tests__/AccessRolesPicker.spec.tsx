@@ -4,15 +4,24 @@ import { OGDialog, OGDialogContent } from '@librechat/client';
 import { render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AccessRoleIds, QueryKeys, ResourceType } from 'librechat-data-provider';
+import type { TStartupConfig } from 'librechat-data-provider';
 import AccessRolesPicker from '../AccessRolesPicker';
 
 jest.mock('~/hooks', () => ({
   useLocalize: jest.requireActual('~/hooks/useLocalize').default,
 }));
 
+let mockConfig: Partial<TStartupConfig> = {};
+jest.mock('~/data-provider', () => ({ useGetStartupConfig: () => ({ data: mockConfig }) }));
+
 const onRoleChange = jest.fn();
 
-function renderPicker(resourceType: ResourceType, [selectedRoleId, ...roles]: AccessRoleIds[]) {
+function renderPicker(
+  resourceType: ResourceType,
+  [selectedRoleId, ...roles]: AccessRoleIds[],
+  config: Partial<TStartupConfig> = {},
+) {
+  mockConfig = config;
   const client = new QueryClient();
   client.setQueryData(
     [QueryKeys.accessRoles, resourceType],
@@ -94,6 +103,40 @@ describe('AccessRolesPicker', () => {
       expect(onRoleChange).toHaveBeenCalledWith(roles[1]);
     },
   );
+
+  describe('the role that may leave notes on an artifact', () => {
+    const { ARTIFACT_VIEWER, ARTIFACT_COMMENTER, ARTIFACT_EDITOR, ARTIFACT_OWNER } = AccessRoleIds;
+    const others = [ARTIFACT_EDITOR, ARTIFACT_OWNER, ARTIFACT_COMMENTER];
+    const offered = async (selected: AccessRoleIds, config?: Partial<TStartupConfig>) => {
+      renderPicker(ResourceType.ARTIFACT, [selected, ...others], config);
+      await userEvent.click(screen.getByRole('button', { name: /artifact/ }));
+      return screen.getAllByRole('menuitem').map(({ id }) => id);
+    };
+
+    it('stands between those who view and those who edit, where notes can be kept', async () => {
+      expect(await offered(ARTIFACT_VIEWER, { exhibitsNotes: true })).toEqual([
+        ARTIFACT_VIEWER,
+        ARTIFACT_COMMENTER,
+        ARTIFACT_EDITOR,
+        ARTIFACT_OWNER,
+      ]);
+    });
+
+    it('is not offered elsewhere', async () => {
+      expect(await offered(ARTIFACT_VIEWER)).toEqual([
+        ARTIFACT_VIEWER,
+        ARTIFACT_EDITOR,
+        ARTIFACT_OWNER,
+      ]);
+    });
+  });
+
+  it('is still shown for a person who has the role to leave notes', () => {
+    renderPicker(ResourceType.ARTIFACT, [AccessRoleIds.ARTIFACT_COMMENTER]);
+    expect(
+      screen.getByRole('button', { name: 'Can view the artifact and leave notes on it' }),
+    ).toHaveTextContent('Commenter');
+  });
 
   it('keeps the fallback for an unrecognized custom role', async () => {
     renderPicker(ResourceType.EVENT_CONNECTION, ['custom_role' as AccessRoleIds]);

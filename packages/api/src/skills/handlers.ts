@@ -59,6 +59,7 @@ import type { SkillRevisionDeps } from './revisions';
 import { extractSkillContent, inspectContentWithTraversal } from '~/protection';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
 import { withSkillRevision, recoverSkillRevision } from './revisions';
+import { isStorageNotFoundError } from '~/files/encode/utils';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getDeploymentSkillIds } from './deployment';
 import { resolveDownloadPath } from '~/storage/path';
@@ -155,6 +156,9 @@ export interface SkillsHandlersDeps
 
   /** Storage strategy resolver — returns stream/URL helpers keyed by source. */
   getStrategyFunctions: (source: string) => Partial<StrategyFunctions>;
+
+  /** Builds a `Content-Disposition` value that is valid for a file name in any script. */
+  getContentDisposition: (filename: string, disposition: 'inline' | 'attachment') => string;
 
   /** ObjectId validation helper from data-schemas. */
   isValidObjectIdString: (value: unknown) => boolean;
@@ -1168,6 +1172,7 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
         id,
         deleted: true,
         cleanupComplete: progress.cleanupComplete,
+        ...(progress.cleanupDeferred && { cleanupDeferred: true }),
       };
       return res.status(200).json(response);
     } catch (error) {
@@ -1247,19 +1252,29 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       // with access to the user's session). Images stay inline for <img> rendering.
       if (req.query.raw === 'true') {
         const isImageMime = SAFE_INLINE_MIMES.has(file.mimeType);
-        const safeName = file.filename.replace(/["\\\n\r]/g, '_');
+        const stream = await strategy.getDownloadStream(req, resolveDownloadPath(file));
         res.setHeader('Content-Type', file.mimeType);
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader(
           'Content-Disposition',
-          `${isImageMime ? 'inline' : 'attachment'}; filename="${safeName}"`,
+          deps.getContentDisposition(file.filename, isImageMime ? 'inline' : 'attachment'),
         );
-        const stream = await strategy.getDownloadStream(req, resolveDownloadPath(file));
         stream.on('error', (err: Error) => {
-          logger.error('[downloadFile] Stream error:', err);
           if (!res.headersSent) {
+            res.removeHeader('Content-Type');
+            res.removeHeader('Content-Disposition');
+            if (isStorageNotFoundError(err)) {
+              logger.warn('[downloadFile] Stored skill file missing:', getSafeErrorMetadata(err));
+              res.status(404).json({ error: 'Skill file not found' });
+              return;
+            }
+            logger.error('[downloadFile] Stream error:', getSafeErrorMetadata(err));
             res.status(500).json({ error: 'Error streaming file' });
           } else {
+            logger.error(
+              '[downloadFile] Stream error after headers sent:',
+              getSafeErrorMetadata(err),
+            );
             res.destroy();
           }
         });
@@ -1348,7 +1363,14 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       }
       return res.status(200).json({ ...base, isBinary: false, content: text });
     } catch (error) {
-      logger.error('[GET /skills/:id/files/*relativePath] Error', error);
+      if (isStorageNotFoundError(error)) {
+        logger.warn(
+          '[GET /skills/:id/files/*relativePath] Stored skill file missing',
+          getSafeErrorMetadata(error),
+        );
+        return res.status(404).json({ error: 'Skill file not found' });
+      }
+      logger.error('[GET /skills/:id/files/*relativePath] Error', getSafeErrorMetadata(error));
       return res.status(500).json({ error: 'Error downloading skill file' });
     }
   }
@@ -1363,8 +1385,22 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
         return res.status(404).json({ error: 'Skill file not found' });
       }
 
-      // Look up the file record so we can clean up the storage blob
-      const file = await getSkillFileByPath(id, decodedPath);
+      const resolvedSkill = (
+        req as ServerRequest & {
+          resourceAccess?: { resourceInfo?: ISkill & { _id: Types.ObjectId } };
+        }
+      ).resourceAccess?.resourceInfo;
+      // Load the skill and the file together, but touch no storage until the source is checked.
+      const [skill, file] = await Promise.all([
+        resolvedSkill ?? getSkillById(id),
+        getSkillFileByPath(id, decodedPath),
+      ]);
+      if (!skill) {
+        return res.status(404).json({ error: 'Skill not found' });
+      }
+      if (!isUserEditableSkillSource(skill.source)) {
+        return res.status(403).json({ error: 'Externally managed skill files are read-only' });
+      }
       if (!file) {
         return res.status(404).json({ error: 'Skill file not found' });
       }

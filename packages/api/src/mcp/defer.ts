@@ -99,6 +99,20 @@ export function shouldDeferMCPOAuthSignIn({
   }
   /** Tool keys carry the normalized server name; the loader may ask with the raw one. */
   const keyServerName = normalizeServerName(serverName);
+  /** Whether a tool stays out of the turn until tool search loads it, and then runs attached. */
+  const waitsForSearch = (tool: string, catalogKey: string | undefined): boolean => {
+    const aliasName =
+      catalog && catalogKey ? optionsAliasFor(catalog, tool, catalogKey, keyServerName) : undefined;
+    const options = withAliasedOptions(tool, aliasName, toolOptions);
+    if (resolveToolOption(tool, 'defer_loading', options)?.value !== true) {
+      return false;
+    }
+    /** A background call runs detached and could not pause for the sign-in it would trigger. */
+    return !(
+      backgroundToolsEnabled &&
+      resolveToolOption(tool, 'run_in_background', options)?.value === true
+    );
+  };
   let selected = 0;
   for (const tool of tools) {
     if (tool.startsWith(serverPinPrefix)) {
@@ -108,22 +122,17 @@ export function shouldDeferMCPOAuthSignIn({
     if (toolServerName !== serverName && toolServerName !== keyServerName) {
       continue;
     }
+    /** The placeholder selects every tool of the server, which here is what the catalog lists. */
     if (isMCPAllPlaceholder(tool)) {
-      return false;
+      const listed = Object.keys(catalog ?? {});
+      if (listed.length === 0 || !listed.every((name) => waitsForSearch(name, name))) {
+        return false;
+      }
+      selected++;
+      continue;
     }
     const catalogKey = catalog && catalogKeyFor(catalog, tool, toolPart, keyServerName);
-    if (catalog && !catalogKey) {
-      return false;
-    }
-    const aliasName =
-      catalog && catalogKey ? optionsAliasFor(catalog, tool, catalogKey, keyServerName) : undefined;
-    const options = withAliasedOptions(tool, aliasName, toolOptions);
-    /** A background call runs detached and could not pause for the sign-in it would trigger. */
-    if (
-      options?.[tool]?.defer_loading !== true ||
-      (backgroundToolsEnabled &&
-        resolveToolOption(tool, 'run_in_background', options)?.value === true)
-    ) {
+    if ((catalog && !catalogKey) || !waitsForSearch(tool, catalogKey)) {
       return false;
     }
     selected++;

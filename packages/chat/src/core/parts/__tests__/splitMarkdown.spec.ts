@@ -82,6 +82,47 @@ describe('splitMarkdownIntoBlocks', () => {
       expect(incremental).toEqual(reference);
     });
 
+    it('reuses a completed table until a streamed definition requires the whole message', () => {
+      const split = createMarkdownSplitter();
+      const content = '| a | b |\n| - | - |\n| [docs][d] | 2 |\n\nSee';
+      const [table] = split(content);
+      const prose = `${content} below.`;
+      const blocks = split(prose);
+      expect(blocks).toEqual(splitMarkdownIntoBlocksUncached(prose));
+      expect(blocks[0]).toBe(table);
+
+      const defined = `${prose}\n\n[d]: https://example.com`;
+      expect(split(defined)).toEqual(splitMarkdownIntoBlocksUncached(defined));
+    });
+
+    it('reconsiders a provisional heading immediately after a table', () => {
+      const { incremental, reference } = streamed('| a | b |\n| - | - |\n| 1 | 2 |\n#hashtag');
+      expect(incremental).toEqual(reference);
+    });
+
+    it.each([
+      'See [docs][d].',
+      '- outer\n  - inner\n\n    ~~~js\n    code\n    ~~~',
+      '> quote',
+      '~~~mermaid\ngraph TD\n~~~',
+    ])('reuses %j when prose follows a blank line', (previous) => {
+      const split = createMarkdownSplitter();
+      const content = `${previous}\r\n\r\nS`;
+      const [block] = split(content);
+      const prose = `${content}ee below.`;
+      const blocks = split(prose);
+      expect(blocks).toEqual(splitMarkdownIntoBlocksUncached(prose));
+      expect(blocks[0]).toBe(block);
+
+      const defined = `${prose}\n\n> [d]: https://example.com`;
+      expect(split(defined)).toEqual(splitMarkdownIntoBlocksUncached(defined));
+    });
+
+    it('allows a digit after a blank line to become another ordered list item', () => {
+      const { incremental, reference } = streamed('1. first\n\n1. second');
+      expect(incremental).toEqual(reference);
+    });
+
     it('reuses blocks before the two-block tail', () => {
       const split = createMarkdownSplitter();
       const content = '# Stable heading\n\nEarlier paragraph.\n\nIntro\n***';
@@ -303,6 +344,20 @@ describe('splitMarkdownIntoBlocks', () => {
     it('still splits when HTML is only inline within a paragraph', () => {
       const blocks = splitMarkdownIntoBlocks('para with <br> inline.\n\nsecond para');
       expect(blocks).toHaveLength(2);
+    });
+
+    it('still splits when <br> is inside a GFM table cell', () => {
+      const table = '| col1 | col2 |\n| --- | --- |\n| line1<br>line2 | ok |';
+      const blocks = splitMarkdownIntoBlocks(`Intro.\n\n${table}\n\nOutro.`);
+      expect(blocks).toHaveLength(3);
+      expect(blocks[1].raw).toBe(table);
+    });
+
+    it('falls back to whole-message rendering for standalone <br> blocks', () => {
+      const content = 'First.\n\n<br>\n\nSecond.';
+      const blocks = splitMarkdownIntoBlocks(content);
+      expect(blocks).toHaveLength(1);
+      expect(blocks[0].raw).toBe(content);
     });
   });
 });

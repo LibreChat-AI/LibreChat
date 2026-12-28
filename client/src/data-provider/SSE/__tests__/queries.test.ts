@@ -25,7 +25,11 @@ jest.mock('librechat-data-provider', () => ({
 jest.mock('@tanstack/react-query', () => ({
   useQuery: jest.fn(() => ({ data: undefined })),
   useQueries: jest.fn(() => []),
-  useQueryClient: jest.fn(() => ({ setQueryData: jest.fn(), removeQueries: jest.fn() })),
+  useQueryClient: jest.fn(() => ({
+    setQueryData: jest.fn(),
+    removeQueries: jest.fn(),
+    invalidateQueries: jest.fn(async () => undefined),
+  })),
 }));
 
 /** `queries.ts` imports `useGetStartupConfig` from `../Endpoints` (i.e.
@@ -108,7 +112,7 @@ describe('useActiveJobs focus behaviour', () => {
      * off while nothing is listed, so nothing else would come back for it.
      * Returning to a tab is exactly when a pane needs to know its history moved.
      */
-    expect(options.refetchOnWindowFocus).toBe('always');
+    expect(options.refetchOnWindowFocus()).toBe('always');
     expect(options.staleTime).toBe(5_000);
   });
 

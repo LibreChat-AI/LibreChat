@@ -10,6 +10,8 @@ import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTr
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass as JobManager } from '~/stream';
 import { buildPendingAction } from '../hitl/policy';
+import { withRunTicket } from '../host/context';
+import { mintRunTicket } from '../host/ticket';
 
 function createManager(): GenerationJobManagerClass {
   const manager = new JobManager();
@@ -82,6 +84,18 @@ describe('Agent execution enrollment', () => {
       metadata: { providerDrained: true },
     });
     expect(execution.terminalOutcome).toBe('error');
+  });
+
+  it('notes the ticket of a run that was handed over, and none otherwise', async () => {
+    const { ticket, ticketId } = mintRunTicket({ runId: 'request', userId: 'user' }, 'secret');
+    const enroll = (id: string) => enrollAgentExecution(enrollmentParams(id), { manager });
+    const over = await withRunTicket(ticket, () => enroll('handed-over'));
+    expect((await manager.getJob(over.runId))?.metadata.runTicketId).toBe(ticketId);
+    const here = await enroll('here');
+    expect((await manager.getJob(here.runId))?.metadata).not.toHaveProperty(
+      'runTicketId',
+      ticketId,
+    );
   });
 
   it.each(['complete', 'signal-only', 'aborted'] as const)(

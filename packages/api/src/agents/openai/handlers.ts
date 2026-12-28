@@ -653,13 +653,14 @@ export function createOpenAIToolCallStream(
 
 /** Success publishes validated calls; failure/abort never does, so late provider events cannot
  * mutate a settled response. */
-export async function completeOpenAIToolCalls(
+export async function completeOpenAIToolCalls<Ending>(
   lifecycle: Pick<OpenAIToolCallStream, 'finish' | 'abort'>,
-  execute: () => Promise<void>,
-): Promise<void> {
+  execute: () => Promise<Ending>,
+): Promise<Ending> {
   try {
-    await execute();
+    const ending = await execute();
     lifecycle.finish();
+    return ending;
   } finally {
     lifecycle.abort();
   }

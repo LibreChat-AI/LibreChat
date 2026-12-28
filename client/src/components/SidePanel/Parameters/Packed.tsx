@@ -1,6 +1,7 @@
 import { useMediaQuery } from '@librechat/client';
 import { ComponentTypes } from 'librechat-data-provider';
 import type { TSetOption, TConversation, TPreset } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import type { ParameterCell, ParameterSection, ParameterSegment } from './groups';
 import { cellSpan, countModified, packParameters } from './groups';
 import { componentMapping } from './components';
@@ -143,10 +144,12 @@ export default function Packed({
   sections,
   setOption,
   conversation,
+  webSearchNotice,
 }: {
   sections: ParameterSection[];
   setOption: TSetOption;
   conversation: Values;
+  webSearchNotice?: ReactNode;
 }) {
   const wide = useMediaQuery('(min-width: 1024px)');
   const medium = useMediaQuery('(min-width: 640px)');
@@ -162,6 +165,13 @@ export default function Packed({
     <div className="flex flex-col gap-5" data-testid="parameters-packed" data-columns={capacity}>
       {rows.map((row) => {
         const span = cellSpan(row.units, capacity);
+        const showWebSearchNotice =
+          webSearchNotice != null &&
+          row.segments.some((segment) =>
+            segment.cells.some((cell) =>
+              cell.settings.some((setting) => setting.key === 'web_search'),
+            ),
+          );
         return (
           <div key={row.segments[0].cells[0].id} className="grid grid-cols-12 gap-x-4">
             {row.segments.map((segment) => (
@@ -173,6 +183,7 @@ export default function Packed({
                 conversation={conversation}
               />
             ))}
+            {showWebSearchNotice && <div className="col-span-12 mt-3">{webSearchNotice}</div>}
           </div>
         );
       })}

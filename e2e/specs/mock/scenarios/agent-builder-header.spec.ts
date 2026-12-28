@@ -16,14 +16,14 @@ async function rightEdge(locator: Locator): Promise<number> {
 async function openOrchestrationItem(page: Page, name: 'Handoffs' | 'Subagents'): Promise<Locator> {
   const form = await openAgentBuilder(page, { navigate: false });
   await form.getByRole('button', { name: 'Add tools' }).click();
-  const library = page.getByRole('dialog', { name: 'Tool Library' });
+  const library = page.getByRole('dialog', { name: 'Tool library' });
   await expect(library).toBeVisible();
   const card = library
     .getByRole('listitem')
     .filter({ has: page.getByRole('button', { name: new RegExp(`^${name}`) }) });
   await card.hover();
   await card.getByRole('button', { name: /^(Configure|Tool details)$/ }).click();
-  const dialog = page.getByRole('dialog').filter({ hasNotText: 'Tool Library' }).last();
+  const dialog = page.getByRole('dialog').filter({ hasNotText: 'Tool library' }).last();
   await expect(dialog).toBeVisible();
   return dialog;
 }

@@ -2298,10 +2298,13 @@ describe('env reference allowlist on admin writes', () => {
     expect(await mongoose.models.Config.findOne({ principalId })).toBeNull();
   });
 
-  it('accepts names librechat.yaml references and names the operator lists', async () => {
+  it('accepts names librechat.yaml references and names the operator lists with an address', async () => {
+    process.env.YAML_OCR_URL = 'https://ocr.yaml.example/v1';
+    const ocr = { baseURL: '${YAML_OCR_URL}' };
+    const envDestinations = { EXTRA_GATEWAY_KEY: ['${YAML_OCR_URL}'] };
     const yamlHandlers = createRealHandlers({
-      overrideEnvAllowlist: 'EXTRA_GATEWAY_KEY',
-      getAppConfig: async () => ({ config: { ocr: { baseURL: '${YAML_OCR_URL}' } } }) as never,
+      getAppConfig: async () =>
+        ({ config: { ocr, envDestinations }, ocr: loadOCRConfig(ocr as never) }) as never,
     });
     const principalId = nextPrincipalId();
 
@@ -2310,11 +2313,21 @@ describe('env reference allowlist on admin writes', () => {
       [
         { fieldPath: 'ocr.baseURL', value: '${YAML_OCR_URL}' },
         { fieldPath: 'ocr.apiKey', value: '${EXTRA_GATEWAY_KEY}' },
-        { fieldPath: 'webSearch.serperApiKey', value: '${OPENAI_API_KEY}' },
+        {
+          fieldPath: 'summarization',
+          value: {
+            provider: 'anthropic',
+            parameters: {
+              apiKey: '${ANTHROPIC_API_KEY}',
+              anthropicApiUrl: 'https://api.anthropic.com',
+            },
+          },
+        },
       ],
       {},
       yamlHandlers,
     );
+    delete process.env.YAML_OCR_URL;
     expect(res.statusCode).toBe(200);
   });
 

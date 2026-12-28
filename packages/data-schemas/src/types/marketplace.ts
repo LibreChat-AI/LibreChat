@@ -4,6 +4,7 @@ import type {
   ListingState,
   ResourceType,
   TListingCard,
+  ListingAudience,
   ListingCapability,
   ListingVisibility,
   ListingReviewState,
@@ -36,6 +37,10 @@ export interface IListing {
   visibilityFencedAt?: Date;
   visibilityFenceId?: string;
   visibilityFenceUntil?: Date;
+  /** How many audiences were chosen when submitting its versions; numbers the next one. */
+  audienceCount?: number;
+  /** How often applying a choice moved `visibilityRev` without opening the listing: no decision. */
+  audienceMoves?: number;
   latestVersionId?: Types.ObjectId;
   latestVersion?: number;
   /** Versions whose interrupted approvals were rejected: no approval write may land them. */
@@ -109,13 +114,22 @@ export interface IListingVersion {
   files?: ListingVersionFile[];
   /** sha256 of the canonical payload JSON plus file hashes. */
   payloadHash: string;
-  /** What was submitted (payload hash, card, changelog), so a repeat of a pending submission reuses it. */
+  /** What was submitted (payload hash, card, changelog, audience), so a repeat of a pending submission reuses it. */
   contentDigest?: string;
   requires: Array<{ listingId: Types.ObjectId; minVersion: number }>;
   capabilities: ListingCapability[];
   /** mcpServer: tool names seen at review. */
   approvedTools?: string[];
   changelog?: string;
+  /**
+   * Who its author asked to share the listing with on approval; absent on versions stored without
+   * a choice. The latest one made on a listing counts, also for its other versions.
+   */
+  audience?: ListingAudience;
+  /** Orders the choices made on a listing; submitting a pending version again chooses again. */
+  audienceSeq?: number;
+  /** The listing's `sharingRev` at that time: a later one means its sharing was changed since. */
+  audienceRev?: number;
   review: ListingVersionReview;
   scan: ListingVersionScan;
   createdAt?: Date;

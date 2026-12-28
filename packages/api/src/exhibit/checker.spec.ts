@@ -216,6 +216,50 @@ describe('createDraftChecker', () => {
     await expect(run(file('go'))).resolves.toEqual(refused('busy'));
   });
 
+  it('closes idle and active workers, awaits exits across concurrent close calls, and unblocks pending loads', async () => {
+    checker = createDraftChecker(fixture, { ...patient, maxConcurrent: 2, logger });
+    // Idle worker spawned lazily on first check, then closed before its 30s idle timeout.
+    await expect(run(file('go'))).resolves.toEqual(passed);
+
+    // Active worker currently waiting on a check.
+    const activeRun = run(file('wait'));
+    // Second call blocked in loadSources that ignores its abort signal.
+    let loadStarted!: () => void;
+    const onLoadStarted = new Promise<void>((resolve) => {
+      loadStarted = resolve;
+    });
+    const loadingRun = run(file('go'), {
+      loadSources: () => {
+        loadStarted();
+        return new Promise(() => undefined);
+      },
+    });
+    await onLoadStarted;
+
+    // Concurrent and repeated close calls all settle cleanly after workers exit.
+    await Promise.all([checker.close(), checker.close()]);
+    await checker.close();
+
+    await expect(activeRun).resolves.toEqual(refused('busy'));
+    await expect(loadingRun).resolves.toEqual(refused('busy'));
+    expect(failures()).toEqual([]);
+    await expect(run(file('go'))).resolves.toEqual(refused('busy'));
+  });
+
+  it('preserves caller cancellation precedence over shutdown and refuses new work when shutting down', async () => {
+    let shuttingDown = false;
+    checker = createDraftChecker(fixture, {
+      ...patient,
+      isShuttingDown: () => shuttingDown,
+    });
+    const controller = new AbortController();
+    controller.abort();
+    shuttingDown = true;
+
+    await expect(run(file('go'), { signal: controller.signal })).rejects.toThrow('aborted');
+    await expect(run(file('go'))).resolves.toEqual(refused('busy'));
+  });
+
   describe('with the built worker', () => {
     beforeEach(() => {
       checker = createDraftChecker(draftWorkerPath(), patient);

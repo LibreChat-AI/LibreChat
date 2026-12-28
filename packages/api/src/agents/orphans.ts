@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import { EToolResources } from 'librechat-data-provider';
 import type { AgentToolResources } from 'librechat-data-provider';
 
@@ -95,6 +96,69 @@ export function stripFileIdsFromToolResources(
     removedCount += before - resource.file_ids.length;
   }
   return { tool_resources, removedCount };
+}
+
+type OwnedFileRecord = {
+  file_id: string;
+  user?: { toString(): string } | string | null;
+};
+
+/**
+ * Removes file IDs from `tool_resources` unless they already exist on the agent
+ * or are owned by an allowed uploader. Rejects on lookup failure so a transient
+ * read error can never be mistaken for missing files.
+ */
+export async function pruneToolResourceFileIds({
+  tool_resources,
+  ownerIds,
+  existingToolResources,
+  logPrefix,
+  getFiles,
+}: {
+  tool_resources: AgentToolResources | undefined | null;
+  ownerIds: string | { toString(): string } | Array<string | { toString(): string }>;
+  existingToolResources?: AgentToolResources | null;
+  logPrefix: string;
+  getFiles: (
+    filter: { file_id: { $in: string[] } },
+    sort: null,
+    select: { file_id: 1; user: 1 },
+  ) => Promise<OwnedFileRecord[] | null | undefined>;
+}): Promise<number> {
+  const referencedFileIds = collectToolResourceFileIds(tool_resources);
+  if (referencedFileIds.length === 0) {
+    return 0;
+  }
+  const ownerIdSet = new Set(
+    (Array.isArray(ownerIds) ? ownerIds : [ownerIds])
+      .filter(Boolean)
+      .map((ownerId) => ownerId.toString()),
+  );
+  const existingFileIds = new Set(collectToolResourceFileIds(existingToolResources ?? {}));
+
+  const files = await getFiles({ file_id: { $in: referencedFileIds } }, null, {
+    file_id: 1,
+    user: 1,
+  });
+  if (!Array.isArray(files)) {
+    throw new Error('File ownership check returned an invalid result');
+  }
+  const allowedIds = new Set(
+    files
+      .filter((file) => {
+        if (!file.user) {
+          return false;
+        }
+        return existingFileIds.has(file.file_id) || ownerIdSet.has(file.user.toString());
+      })
+      .map((file) => file.file_id),
+  );
+  const disallowedIds = referencedFileIds.filter((id) => !allowedIds.has(id));
+  if (disallowedIds.length > 0) {
+    logger.warn(`${logPrefix} Pruning ${disallowedIds.length} invalid file reference(s)`);
+    return stripFileIdsFromToolResources(tool_resources, disallowedIds).removedCount;
+  }
+  return 0;
 }
 
 /**

@@ -4,8 +4,21 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import type { MCPServerStatus } from 'librechat-data-provider';
 import MCPCardActions from './MCPCardActions';
 
+const mockTitles = new Map<string, string>();
+
+jest.mock('~/hooks/MCP/useMCPIconMap', () => ({
+  useMCPTitleMap: () => mockTitles,
+}));
+jest.mock('~/data-provider', () => ({
+  useMCPServersQuery: () => ({ data: undefined }),
+}));
+jest.mock('~/data-provider/Tools/queries', () => ({
+  useMCPAuthValuesQuery: () => ({ data: undefined }),
+}));
+
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
+  useLocalize: () => (key: string, values?: Record<number, string>) =>
+    [key, values?.[0]].filter(Boolean).join(' '),
 }));
 
 const connectedOAuthStatus = {
@@ -14,7 +27,8 @@ const connectedOAuthStatus = {
 } as MCPServerStatus;
 
 describe('MCPCardActions', () => {
-  test('revoke icon keeps its destructive color while hovered', () => {
+  test('asks before it disconnects from the server menu', async () => {
+    const revoke = jest.fn();
     render(
       <MCPCardActions
         serverName="server"
@@ -27,15 +41,16 @@ describe('MCPCardActions', () => {
         onConfigClick={jest.fn()}
         onInitialize={jest.fn()}
         onCancel={jest.fn()}
-        onRevoke={jest.fn()}
+        onRevoke={revoke}
       />,
     );
 
-    const revokeButton = screen.getByRole('button', { name: 'com_ui_revoke' });
-    /** The control takes the shared row-action appearance, and the icon states its
-     *  own colour, so hovering the row cannot repaint a destructive action. */
-    expect(revokeButton).toHaveClass('hover:bg-surface-hover-alt', 'rounded-md');
-    expect(revokeButton.querySelector('svg')).toHaveClass('text-text-destructive');
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_more_options' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_disconnect' }));
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+    expect(revoke).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_cancel' }));
+    expect(revoke).not.toHaveBeenCalled();
   });
 
   test.each([
@@ -93,6 +108,33 @@ describe('MCPCardActions', () => {
     expect(screen.queryByRole('button', { name: 'com_nav_mcp_connect' })).not.toBeInTheDocument();
   });
 
+  test.each([
+    ['titled', [['server', 'Support Desk']], 'Support Desk'],
+    ['untitled', [], 'server'],
+  ] as const)('names a %s server in the connecting label', async (_case, titles, name) => {
+    mockTitles.clear();
+    titles.forEach(([key, title]) => mockTitles.set(key, title));
+    render(
+      <MCPCardActions
+        serverName="server"
+        serverStatus={{ connectionState: 'connecting', requiresOAuth: false }}
+        isInitializing={false}
+        canCancel={false}
+        hasCustomUserVars={false}
+        canEdit={false}
+        onEditClick={jest.fn()}
+        onConfigClick={jest.fn()}
+        onInitialize={jest.fn()}
+        onCancel={jest.fn()}
+      />,
+    );
+
+    expect(await screen.findByText(`com_nav_mcp_status_connecting ${name}`)).toHaveAttribute(
+      'role',
+      'status',
+    );
+  });
+
   describe('a server with saved custom variables', () => {
     const renderActions = (props: Partial<React.ComponentProps<typeof MCPCardActions>> = {}) => {
       const onConfigClick = jest.fn();
@@ -104,6 +146,7 @@ describe('MCPCardActions', () => {
           canCancel={false}
           hasCustomUserVars={true}
           canEdit={false}
+          pinned
           onEditClick={jest.fn()}
           onConfigClick={onConfigClick}
           onInitialize={onInitialize}
@@ -149,11 +192,12 @@ describe('MCPCardActions', () => {
       expect(screen.getByRole('button', { name: 'com_ui_configure' })).toBeInTheDocument();
     });
 
-    test('keeps Configure beside Reconnect while connected', () => {
-      renderActions({ serverStatus: configured('connected') });
+    test('offers Configure and Reconnect in the connected row menu', async () => {
+      renderActions({ serverStatus: configured('connected'), pinned: false });
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_more_options' }));
 
-      expect(screen.getByRole('button', { name: 'com_ui_configure' })).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'com_nav_mcp_reconnect' })).toBeInTheDocument();
+      expect(await screen.findByRole('menuitem', { name: 'com_ui_configure' })).toBeInTheDocument();
+      expect(screen.getByRole('menuitem', { name: 'com_nav_mcp_reconnect' })).toBeInTheDocument();
     });
 
     test.each([

@@ -71,7 +71,7 @@ export type RemoteSubagentsParams<TContext = unknown> = Http &
 export interface RemoteSubagentsDeps<TContext>
   extends Pick<RemoteHandoffDeps, 'db' | 'initializeAgent'>,
     GetRemoteAgentPermissionsDeps,
-    Pick<SubagentHost<TContext>, 'buildAgentToolContext'>,
+    Pick<SubagentHost<TContext>, 'buildAgentToolContext' | 'primeSkillFiles'>,
     Required<Pick<SubagentHost<TContext>, 'getAppConfig'>> {
   /** Reads an agent with its version, which holds a call to the agent that was listed. */
   getVersionedAgent: DiscoverConnectedAgentsDeps['getAgent'];
@@ -144,6 +144,7 @@ export function createRemoteSubagentHost<TContext>(
     db,
     getAppConfig,
     initializeAgent,
+    primeSkillFiles,
     getVersionedAgent,
     loadToolsForSignal,
     buildAgentToolContext,
@@ -160,6 +161,7 @@ export function createRemoteSubagentHost<TContext>(
   };
   return {
     getAppConfig,
+    primeSkillFiles,
     buildAgentToolContext,
     describeError: getSafeErrorMetadata,
     /** A model spec has no grant for remote use, and must not inherit the one of the app. */

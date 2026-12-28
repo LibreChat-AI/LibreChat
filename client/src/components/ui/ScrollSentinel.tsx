@@ -32,8 +32,8 @@ export default function ScrollSentinel({
       return;
     }
     const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry?.isIntersecting) {
+      (entries) => {
+        if (entries[entries.length - 1]?.isIntersecting) {
           onReachRef.current();
         }
       },

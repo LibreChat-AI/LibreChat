@@ -6,7 +6,11 @@ import type {
   CheckpointReference,
   CheckpointStorageConfig,
 } from './types';
-import { checkpointDatabase, checkpointModelCollectionName } from './database';
+import {
+  checkpointDatabase,
+  AUTHORITATIVE_READ_OPTIONS,
+  checkpointModelCollectionName,
+} from './database';
 import { checkpointOwnerNamespacePrefix } from './identity';
 import { checkpointStorageKey } from './catalog';
 
@@ -33,14 +37,14 @@ async function hasPersistence(target: CheckpointDeletionTarget): Promise<boolean
   ] as const;
   const siblings = siblingCollections.map(([name, owner]) =>
     db
-      .collection(name)
+      .collection(name, AUTHORITATIVE_READ_OPTIONS)
       .findOne({ user: owner, conversationId: threadId }, { projection: { _id: 1 } }),
   );
   const payload =
     storage.type === 'memory'
       ? []
       : [storage.checkpointCollectionName, storage.checkpointWritesCollectionName].map((name) =>
-          db.collection(name).findOne(
+          db.collection(name, AUTHORITATIVE_READ_OPTIONS).findOne(
             {
               $or: [
                 ...owners.map((owner) => ({
@@ -80,7 +84,8 @@ function deletionPrefixes(
 }
 
 export function createCheckpointDeletionJournal(): CheckpointDeletionJournal {
-  const collection = () => checkpointDatabase().collection<DeletionRow>(DELETION_COLLECTION);
+  const collection = () =>
+    checkpointDatabase().collection<DeletionRow>(DELETION_COLLECTION, AUTHORITATIVE_READ_OPTIONS);
   return {
     async retained(userId, tenantId, rootConversationId) {
       const prefixes = deletionPrefixes(userId, tenantId, rootConversationId);
@@ -128,7 +133,10 @@ export function createCheckpointDeletionJournal(): CheckpointDeletionJournal {
     async hasConversation(userId, threadId) {
       return (
         (await checkpointDatabase()
-          .collection(checkpointModelCollectionName('Conversation', 'conversations'))
+          .collection(
+            checkpointModelCollectionName('Conversation', 'conversations'),
+            AUTHORITATIVE_READ_OPTIONS,
+          )
           .findOne({ user: userId, conversationId: threadId }, { projection: { _id: 1 } })) != null
       );
     },

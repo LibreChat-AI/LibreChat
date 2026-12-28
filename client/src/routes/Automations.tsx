@@ -9,8 +9,8 @@ import { isProvider } from '~/components/Events/pending';
 import Schedule from '~/components/Automations/Schedule';
 import Activity from '~/components/Automations/Activity';
 import { useGetStartupConfig } from '~/data-provider';
+import { useLocalize, usePageTitle } from '~/hooks';
 import Event from '~/components/Automations/Event';
-import { useLocalize } from '~/hooks';
 
 function rewriteLegacyActivityParams(params: URLSearchParams, scopeEveryone: boolean) {
   const next = new URLSearchParams(params);
@@ -38,6 +38,7 @@ export default function Automations() {
   const { data: config, isSuccess, isError } = useGetStartupConfig();
   const localize = useLocalize();
   const mobile = useDrawerViewport();
+  usePageTitle(localize('com_ui_automations'));
   if (isSuccess && config.automationsUnavailable !== 'clustered') {
     return <AvailableAutomations />;
   }

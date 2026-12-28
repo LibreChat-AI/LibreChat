@@ -6,6 +6,7 @@ import {
   buildTurn,
   createRegenerate,
   describeSubmittedTurn,
+  failedTurnMessages,
   prepareSubmittedTurn,
   resolvePayloadPromptPrefix,
 } from '../turns';
@@ -377,6 +378,44 @@ describe('buildTurn', () => {
     },
   );
 
+  const imageEdit = {
+    file_id: 'picture',
+    shapes: [{ type: 'rect' as const, x: 0, y: 0, width: 0.5, height: 0.5 }],
+  };
+
+  /* Sent again by regenerate, Rerun, Continue or an edit of the reply: a prompt whose first send
+   * failed is stored nowhere else, so a turn without its area would edit the whole image. */
+  it.each([
+    ['a regeneration', { isRegenerate: true }],
+    ['a continued reply', { isRegenerate: true, isContinued: true, isEdited: true }],
+    [
+      'an edited reply',
+      {
+        isRegenerate: true,
+        isEdited: true,
+        editedMessageId: response.messageId,
+        editedContent: { index: 1, type: ContentTypes.TEXT as const, text: 'edited' },
+      },
+    ],
+  ])('takes the area of its prompt into %s', (_name, options) => {
+    const turn = buildTurn(
+      input({
+        text: user.text,
+        params: { text: user.text, messageId: user.messageId, parentMessageId: user.messageId },
+        options,
+        cachedMessages: [{ ...user, imageEdit }, response],
+      }),
+    );
+
+    expect(createPayload(turn.submission).payload).toMatchObject({ imageEdit });
+  });
+
+  it('gives a new message no area of an earlier one', () => {
+    const turn = buildTurn(input({ cachedMessages: [{ ...user, imageEdit }, response] }));
+
+    expect(turn.currentMsg).not.toHaveProperty('imageEdit');
+  });
+
   it('edits a content part on a copy, leaving the cached response untouched', () => {
     const turn = buildTurn(
       input({
@@ -473,6 +512,37 @@ describe('a turn ask built, as a Chat takes it', () => {
         parts: [{ type: 'text', text: 'Next question' }],
         metadata: { parentMessageId: 'response-1' },
       },
+    });
+  });
+
+  it('takes the unanswered question and approval off the reply a failure ends', () => {
+    const turn = submitted(buildTurn(input()));
+    const approval = { actionId: 'a2', allowed_decisions: ['approve'] };
+    const asking = {
+      ...turn.messages[turn.messages.length - 1],
+      conversationId,
+      content: [
+        { type: ContentTypes.TEXT, [ContentTypes.TEXT]: 'Let me ask.' },
+        { type: ContentTypes.TOOL_CALL, tool_call: { id: 'run', name: 'run', approval } },
+        { type: 'ask_user_question', ask_user_question: { actionId: 'a1', question: {} } },
+      ],
+    } as unknown as TMessage;
+
+    const failed = failedTurnMessages(
+      turn,
+      [...turn.messages.slice(0, -1), asking],
+      new Error('Approval expired before a decision was made'),
+    );
+
+    const content = failed?.[failed.length - 1].content;
+    expect(content?.map((part) => part?.type)).toEqual([
+      ContentTypes.TEXT,
+      ContentTypes.TOOL_CALL,
+      ContentTypes.ERROR,
+    ]);
+    expect(content?.[1]).toEqual({
+      type: ContentTypes.TOOL_CALL,
+      tool_call: { id: 'run', name: 'run' },
     });
   });
 

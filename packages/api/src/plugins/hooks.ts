@@ -1,13 +1,45 @@
 import fs from 'fs';
+import path from 'path';
 import type { PluginDiagnostic, PluginHookContribution } from './types';
 import type { PluginHookCapabilities } from '~/agents/hooks';
-import { EXTENSION_HOOKS_FILE, LIBRECHAT_EXTENSION_NAMESPACE } from './constants';
+import type { AgentPluginsVersion } from './constants';
+import {
+  PLUGIN_HOOKS_FILE,
+  EXTENSION_HOOKS_FILE,
+  LIBRECHAT_EXTENSION_NAMESPACE,
+} from './constants';
 import { parsePluginHooks, planPluginHooks } from '~/agents/hooks';
 import { resolveWithinRoot } from './paths';
 
 export interface PluginHooksResult {
   hooks?: PluginHookContribution;
   diagnostics: PluginDiagnostic[];
+}
+
+/**
+ * Reports the portable `hooks.json` that 1.1.0 defines (§7.3). LibreChat does not run it, and an
+ * operator who installs a package for its guard has to be told so. In 1.0.0 the file means nothing.
+ */
+export async function reportPortableHooks(
+  realRoot: string,
+  version: AgentPluginsVersion,
+): Promise<PluginDiagnostic[]> {
+  if (version === '1.0.0') {
+    return [];
+  }
+  try {
+    await fs.promises.lstat(path.join(realRoot, PLUGIN_HOOKS_FILE));
+  } catch {
+    return [];
+  }
+  return [
+    {
+      code: 'hooks_unsupported',
+      severity: 'warning',
+      message: `This plugin declares portable hooks, which LibreChat does not run; only ${LIBRECHAT_EXTENSION_NAMESPACE}/${EXTENSION_HOOKS_FILE} is supported. The document was ignored`,
+      location: PLUGIN_HOOKS_FILE,
+    },
+  ];
 }
 
 /**
@@ -40,7 +72,7 @@ export async function reportUnexecutedHooks(realRoot: string): Promise<PluginDia
 /**
  * Hooks are outside the portable Agent Plugins v1 format, so LibreChat reads
  * them from its own extension directory (§8.2). Absence is normal; a malformed
- * document disables only this plugin's hooks.
+ * document disables only this plugin's hooks, a malformed declaration only itself.
  */
 export async function loadPluginHooks(
   realRoot: string,
@@ -101,23 +133,25 @@ export async function loadPluginHooks(
   }
 
   const parsed = parsePluginHooks(document);
+  const problems = parsed.issues
+    .map((issue) => `${issue.path || 'hooks'}: ${issue.message}`)
+    .join('; ');
   if (!parsed.success) {
     return {
-      diagnostics: [
-        {
-          code: 'hooks_invalid',
-          severity: 'warning',
-          message: parsed.issues
-            .map((issue) => `${issue.path || 'hooks'}: ${issue.message}`)
-            .join('; '),
-          location,
-        },
-      ],
+      diagnostics: [{ code: 'hooks_invalid', severity: 'warning', message: problems, location }],
     };
   }
 
   const plan = planPluginHooks(parsed.document, capabilities);
   const diagnostics: PluginDiagnostic[] = [];
+  if (problems) {
+    diagnostics.push({
+      code: 'hooks_invalid',
+      severity: 'warning',
+      message: `These hook declarations will not run: ${problems}`,
+      location,
+    });
+  }
   if (plan.summary.unsupported > 0) {
     diagnostics.push({
       code: 'hooks_unsupported',

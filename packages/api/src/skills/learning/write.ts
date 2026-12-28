@@ -1,5 +1,3 @@
-import yaml from 'js-yaml';
-import { isDeepStrictEqual } from 'node:util';
 import { logger } from '@librechat/data-schemas';
 import type {
   SkillLearningMode,
@@ -11,6 +9,7 @@ import type { SkillLearningState, SkillLearningTarget, SkillWriteOrigin } from '
 import type { ServerRequest } from '~/types';
 import { effectiveLearningMode, readConfig } from './mode';
 import { getSkillLearningState, release } from './state';
+import { sameFrontmatter } from '~/skills/markdown';
 import { foreignSkill } from './provenance';
 
 /** Limits a write the hook let through unreviewed must still meet, checked on the fresh row. */
@@ -134,9 +133,11 @@ export function authorizeSkillWrite({
 
 /**
  * The limits an unreviewed write must meet on the stored row, after the hook let it through:
- * the frontmatter is byte-identical (which pins the name, the description and every privilege
- * field), the body grows by at most `maxGrowthChars`, and the skill is under its daily cap. A
- * failed check gives back the turn's slot and refuses with text the model can act on.
+ * the frontmatter reads the same as data (which pins the name, the description and every
+ * privilege field), the body grows by at most `maxGrowthChars`, and the skill is under its daily
+ * cap. Comments and formatting are not compared or counted, so the caller must store the
+ * frontmatter text it already has, not the edited one. A failed check gives back the turn's slot
+ * and refuses with text the model can act on.
  */
 export async function checkAutomaticWrite({
   req,
@@ -183,45 +184,6 @@ export async function checkAutomaticWrite({
     );
   }
   return { ok: true };
-}
-
-/**
- * Whether two frontmatter blocks say the same thing. Byte equality first; otherwise both are
- * parsed and compared as data, so a body edit to a skill whose stored YAML is formatted
- * differently from the writer's output (quoting, spacing, key case, which the parser ignores)
- * is not mistaken for a field change.
- */
-function sameFrontmatter(before: string | null, after: string | null): boolean {
-  if (before === after) {
-    return true;
-  }
-  if (before == null || after == null) {
-    return false;
-  }
-  try {
-    const a = foldKeys(yaml.load(before));
-    const b = foldKeys(yaml.load(after));
-    return a !== undefined && b !== undefined && isDeepStrictEqual(a, b);
-  } catch {
-    return false;
-  }
-}
-
-/** A mapping's top-level keys in lower case, as the skill parser reads them; `undefined` when two
- *  keys fold to the same one, which is then treated as a change. */
-function foldKeys(value: unknown): unknown {
-  if (value == null || typeof value !== 'object' || Array.isArray(value)) {
-    return value;
-  }
-  const folded: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    const lower = key.toLowerCase();
-    if (Object.prototype.hasOwnProperty.call(folded, lower)) {
-      return undefined;
-    }
-    folded[lower] = entry;
-  }
-  return folded;
 }
 
 /** The structured audit line of an applied learning write. Carries no content. */

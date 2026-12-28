@@ -78,6 +78,8 @@ export class Chat {
     this.harness.provider.followed = new Gate();
     this.decided = 0;
     const reply = await this.send(this.harness.client, path, body, 'start');
+    /* Nobody follows a turn that was refused. */
+    if (reply.status >= 400) this.harness.provider.followed?.open();
     return {
       reply,
       conversation: String(at(reply.body, 'conversationId')),
@@ -145,7 +147,7 @@ export class Chat {
   }
 
   /** Waits until the run asks for a decision, and for another one than `last`. */
-  async paused({ conversation }: Started, last?: unknown): Promise<Reply> {
+  async paused({ conversation }: Pick<Started, 'conversation'>, last?: unknown): Promise<Reply> {
     const deadline = Date.now() + 20_000;
     for (;;) {
       const reply = await this.status(conversation);
@@ -170,10 +172,12 @@ export class Chat {
     });
   }
 
-  /** Signs in where an MCP server's link leads, in the browser that shows the link. */
-  async signIn(server: string, link: string): Promise<Json> {
+  /** Signs in where the link of an MCP server or an action leads, in the browser that shows it. */
+  async signIn(place: string, link: string): Promise<Json> {
     const { token } = this.harness.owner;
-    const bound = await this.harness.client.request(`/api/mcp/${server}/oauth/bind`, {
+    /* The app shows the link a moment before it waits for the answer. No person is that fast. */
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const bound = await this.harness.client.request(`${place}/oauth/bind`, {
       method: 'POST',
       token,
     });

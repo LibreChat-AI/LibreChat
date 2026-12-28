@@ -11,17 +11,14 @@ const {
   getRunStepDurationMs,
   getRunStepCloseMetadata,
 } = require('librechat-data-provider');
-const {
-  GraphEvents,
-  GraphNodeKeys,
-  createContentAggregator,
-  summarizeEvent,
-} = require('@librechat/agents');
+const { GraphEvents, GraphNodeKeys, summarizeEvent } = require('@librechat/agents');
 const {
   sendEvent,
+  stampToolRating,
   getModelEndUsage,
+  buildModelEndUsageEvent,
   collectGoogleThoughtSignatures,
-  computeUsageCostUSD,
+  priceUsageEvent,
   captureResponseAccountingUsage,
   GenerationJobManager,
   waitForGenerationSettled,
@@ -37,19 +34,22 @@ const {
   recordModelTruncation,
   shouldSignalSandboxStart,
   getToolInputValidationDetails,
-  captureSubagentIdentity,
-  feedSubagentAggregator,
+  nameSubagentServers,
+  bufferSubagentUpdate,
   getAttachmentOwnership,
+  getProviderImage,
+  getEditSource,
   getImageAttachmentContent,
   enqueueMCPFileArtifacts,
   createMCPStreamAttachmentEmitter,
   createMCPResponsesAttachmentEmitter,
-  collectToolCallIds,
+  recordContextUsage,
   createToolTimingAdapter,
   stampCommandExecutor,
   omitReasoningReplayFromDelta,
   stampSkillId,
   writeGuarded,
+  getReplacer,
 } = require('@librechat/api');
 const { processFileCitations } = require('~/server/services/Files/Citations');
 const { processCodeOutput, runPreviewFinalize } = require('~/server/services/Files/Code/process');
@@ -186,41 +186,15 @@ class ModelEndHandler {
       this.collectedUsage.push(taggedUsage);
 
       if (this.emitUsage) {
-        /** Normalize Anthropic/Bedrock top-level and OpenAI GPT-5.6
-         *  `cache_write_tokens` cache fields into details so the emitted/persisted
-         *  usage cost matches what billing charges (getCacheCreationTokens). */
-        const cache_creation =
-          taggedUsage.input_token_details?.cache_creation ??
-          taggedUsage.input_token_details?.cache_write_tokens ??
-          taggedUsage.cache_creation_input_tokens ??
-          taggedUsage.cache_write_tokens;
-        const cache_read =
-          taggedUsage.input_token_details?.cache_read ?? taggedUsage.cache_read_input_tokens;
         try {
-          await this.emitUsage({
-            input_tokens: taggedUsage.input_tokens,
-            output_tokens: taggedUsage.output_tokens,
-            total_tokens: taggedUsage.total_tokens,
-            input_token_details:
-              cache_creation != null || cache_read != null
-                ? {
-                    cache_creation,
-                    cache_creation_1h: taggedUsage.input_token_details?.cache_creation_1h,
-                    cache_creation_12h: taggedUsage.input_token_details?.cache_creation_12h,
-                    cache_read,
-                  }
-                : undefined,
-            model: taggedUsage.model,
-            provider: taggedUsage.provider,
-            usage_type: taggedUsage.usage_type,
-            /** Producing agent for per-endpoint pricing; consumed by the emit
-             *  cost resolver and not included in the emitted/persisted payload. */
-            agentId: taggedUsage.agentId,
-            runId: metadata?.run_id,
-            /** Per-run sequence so identical payloads from distinct calls
-             *  stay distinguishable during resume dedupe */
-            seq: this.collectedUsage.length,
-          });
+          await this.emitUsage(
+            buildModelEndUsageEvent({
+              usage: taggedUsage,
+              output: data?.output,
+              runId: metadata?.run_id,
+              seq: this.collectedUsage.length,
+            }),
+          );
         } catch (err) {
           /** Best-effort telemetry: a failed emit (closed SSE, Redis publish
            *  error) must not abort the handler */
@@ -425,24 +399,8 @@ function getDefaultHandlers({
    * of re-deriving from base rates.
    * @param {Record<string, unknown>} data
    */
-  const emitTokenUsage = ({ agentId, ...data }) => {
-    let payload = data;
-    if (usageCost?.enabled === true && usageCost.pricing) {
-      try {
-        /** Price with the producing agent's config (multi-endpoint graphs) so
-         *  the streamed/persisted cost matches the per-agent balance transaction;
-         *  `agentId` is resolved here, not forwarded to the client or rollup. */
-        const endpointTokenConfig = usageCost.resolveEndpointTokenConfig
-          ? usageCost.resolveEndpointTokenConfig({ agentId, usage_type: data.usage_type })
-          : usageCost.endpointTokenConfig;
-        payload = {
-          ...data,
-          cost: computeUsageCostUSD(data, usageCost.pricing, endpointTokenConfig),
-        };
-      } catch (err) {
-        logger.warn('[getDefaultHandlers] Failed to compute usage cost', err);
-      }
-    }
+  const emitTokenUsage = (data) => {
+    const payload = priceUsageEvent(data, usageCost);
     /** Collect the same payload the client folds so the response's usage rollup
      *  persisted on `metadata.usage` reproduces the live branch/total + cost. */
     if (usageEmitSink) {
@@ -553,6 +511,12 @@ function getDefaultHandlers({
             }
           }
         }
+        await emitForJob({ event, data });
+      },
+    },
+    [StepEvents.ON_TOOL_RATING]: {
+      handle: async (event, data) => {
+        stampToolRating({ contentParts, stepMap }, data);
         await emitForJob({ event, data });
       },
     },
@@ -704,35 +668,14 @@ function getDefaultHandlers({
        * consistent "don't record" rule for subagent traces.
        */
       if (!visible) return;
-      const memberAgentId =
-        typeof data?.memberAgentId === 'string' && data.memberAgentId.trim() !== ''
-          ? data.memberAgentId
-          : data?.subagentAgentId;
-      for (const toolCall of data?.data?.stepDetails?.tool_calls ?? []) {
-        const toolName = toolCall?.name ?? toolCall?.function?.name;
-        if (toolCall?.name == null && typeof toolName === 'string') {
-          toolCall.name = toolName;
-        }
-        const serverName = resolveMcpServerName?.(toolName, memberAgentId);
-        if (serverName) {
-          toolCall.mcpServerName = serverName;
-        }
-      }
-      if (subagentAggregatorsByToolCallId && data?.parentToolCallId) {
-        const key = data.parentToolCallId;
-        let aggregator = subagentAggregatorsByToolCallId.get(key);
-        if (!aggregator) {
-          aggregator = createContentAggregator();
-          subagentAggregatorsByToolCallId.set(key, aggregator);
-        }
-        try {
-          captureSubagentIdentity(aggregator, data);
-          feedSubagentAggregator(aggregator, data, toolTiming.child, toolExecuteOptions);
-        } catch (err) {
-          logger.warn(
-            `[ON_SUBAGENT_UPDATE] Failed to aggregate phase "${data?.phase}" for tool_call ${key}: ${err?.message ?? err}`,
-          );
-        }
+      nameSubagentServers(data, resolveMcpServerName);
+      if (subagentAggregatorsByToolCallId) {
+        bufferSubagentUpdate(
+          subagentAggregatorsByToolCallId,
+          data,
+          toolTiming.child,
+          toolExecuteOptions,
+        );
       }
       await emitForJob({ event, data });
     },
@@ -800,28 +743,9 @@ function getDefaultHandlers({
         const visible =
           checkIfLastAgent(metadata?.last_agent_id, metadata?.langgraph_node) ||
           !metadata?.hide_sequential_outputs;
-        /** Capture the latest visible snapshot (last-wins) and how many usage
-         *  events preceded it BEFORE awaiting the emit. `emitEvent` can yield
-         *  (resumable SSE / Redis publish); with parallel runs active this
-         *  call's own primary usage could land in `usageEmitSink` during that
-         *  yield, pushing `latestUsageIndex` past the very event that proves the
-         *  snapshot completed — the save path would then slice it away and drop
-         *  a valid breakdown. The recorded index lets the save path persist only
-         *  when a PRIMARY usage follows this snapshot (the snapshot's call
-         *  actually invoked the model); a summarization detour emits a snapshot
-         *  whose only following usage is tagged `summarization`, which a plain
-         *  snapshot-count would over-count and wrongly drop. */
+        /** Before anything that waits; see `recordContextUsage`. */
         if (visible && contextUsageSink) {
-          contextUsageSink.latest = data;
-          contextUsageSink.count = (contextUsageSink.count ?? 0) + 1;
-          contextUsageSink.latestUsageIndex = usageEmitSink?.length ?? 0;
-          /** Which tool calls this snapshot already accounts for. A turn that
-           *  stops at the tool-call limit counts the results of the calls missing
-           *  from this set — the ones its own call produced, which no later
-           *  snapshot describes. Ids, not a content index: completion reshapes the
-           *  array (skill cards unshifted, hidden sequential output filtered), so
-           *  an index recorded here would mean something else by save time. */
-          contextUsageSink.latestToolCallIds = collectToolCallIds(contentParts);
+          recordContextUsage(contextUsageSink, data, { events: usageEmitSink, contentParts });
         }
         /** Every agent's snapshot publishes the run's context meta, hidden
          *  sequential agents included: their model calls latch tiers too, and a
@@ -854,7 +778,10 @@ function writeAttachment(res, streamId, attachment, expectedCreatedAt) {
       { expectedCreatedAt },
     );
   } else {
-    writeGuarded(res, `event: attachment\ndata: ${JSON.stringify(attachment)}\n\n`);
+    writeGuarded(
+      res,
+      `event: attachment\ndata: ${JSON.stringify(attachment, getReplacer(res))}\n\n`,
+    );
   }
 }
 
@@ -1073,6 +1000,10 @@ function createToolEndCallback({
               filename,
               endpoint: metadata.provider,
               context: FileContext.image_generation,
+              toolName: output.name,
+              provider: getProviderImage(output.artifact),
+              editedFrom: getEditSource(output.artifact)?.file_id,
+              parent: getEditSource(output.artifact)?.image,
             });
             queueGeneratedFile?.(saving, metadata);
             const file = await saving;
@@ -1468,6 +1399,10 @@ function createResponsesToolEndCallback({
               filename,
               endpoint: metadata.provider,
               context: FileContext.image_generation,
+              toolName: output.name,
+              provider: getProviderImage(output.artifact),
+              editedFrom: getEditSource(output.artifact)?.file_id,
+              parent: getEditSource(output.artifact)?.image,
             });
             queueGeneratedFile?.(saving, metadata);
             const file = await saving;
@@ -1481,15 +1416,7 @@ function createResponsesToolEndCallback({
 
             // For Responses API, emit attachment during streaming
             if (res.headersSent && !res.writableEnded) {
-              const attachment = {
-                file_id: fileMetadata.file_id,
-                filename: fileMetadata.filename,
-                type: fileMetadata.type,
-                url: fileMetadata.filepath,
-                width: fileMetadata.width,
-                height: fileMetadata.height,
-                tool_call_id: output.tool_call_id,
-              };
+              const attachment = toAttachmentData(fileMetadata, output.tool_call_id);
               writeResponsesAttachment(res, tracker, attachment, metadata);
             }
 

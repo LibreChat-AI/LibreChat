@@ -14,10 +14,12 @@ import type { TConversation } from 'librechat-data-provider';
 import type { CSSProperties, FC, ReactNode } from 'react';
 import type { MeasuredCellParent } from '~/components/Conversations/Conversations';
 import { areConversationListItemFieldsEqual } from '~/components/Conversations/utils';
-import { ErrorCard, OverflowTooltip, Refresh, useRefresh } from '~/components/ui';
 import { formatProjectRelativeDate, resolveProjectTimestamp } from './format';
+import { OverflowTooltip, useRefresh } from '~/components/ui';
 import { useLocalize, useNavigateToConvo } from '~/hooks';
+import { useKeptFailure } from '~/hooks/useLoadFailure';
 import ProjectChatOptions from './ProjectChatOptions';
+import LoadError from '~/components/ui/LoadError';
 import { useActiveJobs } from '~/data-provider';
 import { useRelativeClock } from './clock';
 import { cn } from '~/utils';
@@ -27,11 +29,14 @@ type ChatSortField = 'updatedAt' | 'createdAt';
 type FlattenedItem = { type: 'convo'; convo: TConversation } | { type: 'loading' };
 
 interface ProjectChatListProps {
+  openChat?: (start: () => void) => void;
   conversations: TConversation[];
   isLoading: boolean;
   isFetchingNextPage: boolean;
   hasNextPage: boolean;
   isError?: boolean;
+  /** Why it failed, so a refusal is not asked again by itself. */
+  error?: unknown;
   isRetrying?: boolean;
   sortBy: ChatSortField;
   emptyLabel: string;
@@ -74,10 +79,13 @@ const LoadingRow = memo(() => {
 
 LoadingRow.displayName = 'ProjectWorkspaceLoadingRow';
 
+/** The height of one chat row, in rem. */
+const ROW_REM = 2.25;
+
 const CHAT_SKELETON_ROWS = ['w-44', 'w-56', 'w-40', 'w-52', 'w-36', 'w-48'];
 
 const ChatListSkeleton = () => (
-  <div className="flex flex-col gap-1" role="status" aria-busy="true">
+  <div className="flex flex-col" role="status" aria-busy="true">
     {CHAT_SKELETON_ROWS.map((widthClass, index) => (
       <div key={index} className="flex items-center gap-2.5 px-2 py-2.5" aria-hidden="true">
         <Skeleton className="size-4 shrink-0 rounded" />
@@ -93,12 +101,14 @@ const ChatListSkeleton = () => (
 const ConversationRow = memo(
   ({
     conversation,
+    openChat,
     isGenerating,
     locale,
     sortBy,
     now,
   }: {
     conversation: TConversation;
+    openChat?: ProjectChatListProps['openChat'];
     isGenerating: boolean;
     locale?: string;
     sortBy: ChatSortField;
@@ -131,7 +141,11 @@ const ConversationRow = memo(
           type="button"
           variant="row-content"
           className="h-auto min-w-0 flex-1"
-          onClick={() => navigateToConvo(conversation)}
+          onClick={() => {
+            const start = () => navigateToConvo(conversation);
+            if (openChat) openChat(start);
+            else start();
+          }}
         >
           <span className="flex w-full min-w-0 items-center gap-2.5 py-2">
             <SectionIcons.chats
@@ -178,6 +192,7 @@ const ConversationRow = memo(
   },
   (prevProps, nextProps) =>
     areConversationListItemFieldsEqual(prevProps.conversation, nextProps.conversation) &&
+    prevProps.openChat === nextProps.openChat &&
     prevProps.isGenerating === nextProps.isGenerating &&
     prevProps.locale === nextProps.locale &&
     prevProps.sortBy === nextProps.sortBy &&
@@ -187,11 +202,13 @@ const ConversationRow = memo(
 ConversationRow.displayName = 'ProjectWorkspaceConversationRow';
 
 const ProjectChatList = ({
+  openChat,
   conversations,
   isLoading,
   isFetchingNextPage,
   hasNextPage,
   isError = false,
+  error,
   isRetrying = false,
   sortBy,
   emptyLabel,
@@ -215,7 +232,7 @@ const ProjectChatList = ({
     },
     sortBy,
   );
-  const showError = retry.failed;
+  const failure = useKeptFailure(error, retry);
   const chatTimestamps = useMemo(
     () =>
       conversations.map((conversation) =>
@@ -299,6 +316,7 @@ const ProjectChatList = ({
         <MeasuredRow key={convoKey} {...rowProps} rowKey={convoKey}>
           <ConversationRow
             conversation={item.convo}
+            openChat={openChat}
             isGenerating={activeJobIds.has(item.convo.conversationId ?? '')}
             locale={locale}
             sortBy={sortBy}
@@ -307,7 +325,7 @@ const ProjectChatList = ({
         </MeasuredRow>
       );
     },
-    [activeJobIds, cache, flattenedItems, locale, now, sortBy],
+    [activeJobIds, cache, flattenedItems, locale, now, openChat, sortBy],
   );
 
   const getRowHeight = useCallback(
@@ -329,29 +347,13 @@ const ProjectChatList = ({
     [flattenedItems.length, hasNextPage, isError, isFetchingNextPage, throttledLoadMore],
   );
 
-  const errorCard = (
-    <ErrorCard
-      message={localize('com_ui_chats_load_error')}
-      action={
-        onRetry
-          ? {
-              label: (
-                <>
-                  <Refresh spinning={retry.busy} />
-                  {localize('com_ui_retry')}
-                </>
-              ),
-              onClick: retry.run,
-              disabled: retry.busy,
-              'aria-busy': retry.busy,
-            }
-          : undefined
-      }
-    />
-  );
-
-  if (showError && !isLoading && !conversations.length) {
-    return <div className="flex min-h-[280px] flex-1 items-center justify-center">{errorCard}</div>;
+  /* Ahead of loading: a retry puts a list without rows back to loading. */
+  if (failure && !conversations.length) {
+    return (
+      <div className="flex min-h-[280px] flex-1 flex-col">
+        <LoadError title={localize('com_ui_chats_load_error')} failure={failure} />
+      </div>
+    );
   }
 
   if (isLoading && !conversations.length) {
@@ -369,7 +371,10 @@ const ProjectChatList = ({
   }
 
   return (
-    <div className="flex min-h-[17.5rem] flex-1 flex-col overflow-hidden">
+    <div
+      className="flex flex-1 flex-col overflow-hidden"
+      style={{ minHeight: `min(21.5rem, ${flattenedItems.length * ROW_REM + 0.5}rem)` }}
+    >
       <div className="min-h-0 flex-1 overflow-hidden">
         <AutoSizer>
           {({ width, height }) => (
@@ -386,11 +391,16 @@ const ProjectChatList = ({
               overscanRowCount={8}
               onRowsRendered={handleRowsRendered}
               className="outline-none"
+              tabIndex={-1}
             />
           )}
         </AutoSizer>
       </div>
-      {showError ? <div className="mt-2 shrink-0">{errorCard}</div> : null}
+      {failure ? (
+        <div className="mt-2 shrink-0">
+          <LoadError beside title={localize('com_ui_chats_load_error')} failure={failure} />
+        </div>
+      ) : null}
     </div>
   );
 };

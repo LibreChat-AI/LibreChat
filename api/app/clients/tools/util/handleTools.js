@@ -24,16 +24,17 @@ const {
   toUpdatableAgent,
   createAgentBuilderToolResolver,
   createArtifactToolResolver,
+  createScheduleToolResolver,
+  createSubscribeToolResolver,
   getCodeApiAuthHeaders,
+  readUsageKey,
   buildImageToolContext,
   SET_MEMORY_TOOL_NAME,
-  buildWebSearchContext,
+  setWebSearchContext,
   DELETE_MEMORY_TOOL_NAME,
   createAskUserQuestionTool,
   ASK_USER_QUESTION_TOOL_NAME,
   resolveWebSearchSSRFAgents,
-  buildWebSearchDynamicContext,
-  getPromptTime,
   codeExecutionAuthHeaders,
   getCodeFileLocation,
   withRequestCodeInputs,
@@ -127,6 +128,18 @@ const resolveArtifactTool = createArtifactToolResolver({
   ...artifactTools,
   getRoleByName,
   checkCapability,
+});
+
+const resolveScheduleTool = createScheduleToolResolver({
+  getRoleByName,
+  checkCapability,
+  getDeps: () => require('~/server/services/Schedules/write').scheduleTools,
+});
+
+const resolveSubscribeTool = createSubscribeToolResolver({
+  getRoleByName,
+  checkCapability,
+  getDeps: () => require('~/server/services/Events/subscribe'),
 });
 
 /** @typedef {typeof import('@librechat/agents/langchain/tools').Tool} ToolConstructor */
@@ -242,6 +255,7 @@ const loadTools = async ({
           imageOutputType,
           fileStrategy,
           imageFiles,
+          readRemoteFileBuffer: options.readRemoteFileBuffer,
         }),
         tools,
       );
@@ -286,6 +300,7 @@ const loadTools = async ({
     processFileURL: options.processFileURL,
     returnMetadata: options.returnMetadata,
     uploadImageBuffer: options.uploadImageBuffer,
+    readRemoteFileBuffer: options.readRemoteFileBuffer,
   };
 
   const timeoutOptions = { timeouts: options.req?.config?.timeouts };
@@ -373,12 +388,18 @@ const loadTools = async ({
     const { req, toolRegistry } = options;
     const markerTool =
       resolveAgentBuilderTool({ tool, req, agentId: agent?.id, toolRegistry }) ??
+      resolveScheduleTool({ tool, req, agent, toolRegistry }) ??
+      resolveSubscribeTool({ tool, req, agent, toolRegistry }) ??
       resolveArtifactTool({
         tool,
         req,
         agent,
         toolRegistry,
         channel: options.artifactChannel,
+        res: options.res,
+        serverNames: options.accessibleMcpServerNames,
+        upstreamTokenProvider: options.upstreamTokenProvider,
+        isUnattended: options.upstreamTokenProviderResolver != null,
       });
     if (markerTool) {
       requestedTools[tool] = markerTool;
@@ -481,10 +502,7 @@ const loadTools = async ({
         webSearch?.allowedAddresses,
       );
       requestedTools[tool] = async () => {
-        toolContextMap[tool] = buildWebSearchContext();
-        dynamicToolContextMap[tool] = buildWebSearchDynamicContext(
-          getPromptTime(options.req?.config, options.req),
-        );
+        setWebSearchContext(options.req, toolContextMap, dynamicToolContextMap);
         return createSearchTool({
           ...result.authResult,
           httpAgent,
@@ -605,7 +623,9 @@ const loadTools = async ({
       continue;
     }
 
-    const toolKey = customConstructors[tool] ? tool : toolkitParent[tool];
+    const toolKey = Object.hasOwn(customConstructors, tool)
+      ? tool
+      : Object.hasOwn(toolkitParent, tool) && toolkitParent[tool];
     if (toolKey && customConstructors[toolKey]) {
       if (!requestedTools[toolKey]) {
         let cached;
@@ -618,7 +638,7 @@ const loadTools = async ({
       continue;
     }
 
-    if (toolConstructors[tool]) {
+    if (Object.hasOwn(toolConstructors, tool)) {
       const options = toolOptions[tool] || {};
       const toolInstance = loadToolWithAuth(
         user,
@@ -637,7 +657,7 @@ const loadTools = async ({
 
   const toolPromises = [];
   for (const tool of tools) {
-    const validTool = requestedTools[tool];
+    const validTool = Object.hasOwn(requestedTools, tool) && requestedTools[tool];
     if (validTool) {
       toolPromises.push(
         validTool().catch((error) => {
@@ -697,7 +717,7 @@ const loadTools = async ({
         settings: options.req?.config?.interfaceConfig,
         user: options.req?.user,
         write: recordItemUsage,
-        secret: process.env.CREDS_KEY,
+        secret: readUsageKey(),
       },
       userId: user,
       requestedTools: requestedMCPTools,

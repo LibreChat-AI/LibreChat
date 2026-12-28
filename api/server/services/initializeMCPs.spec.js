@@ -63,6 +63,7 @@ const mockMCPManagerInstance = {
 };
 
 jest.mock('~/config', () => ({
+  getMCPServersRegistry: jest.fn(() => ({})),
   get createMCPServersRegistry() {
     return mockCreateMCPServersRegistry;
   },
@@ -94,6 +95,13 @@ jest.mock('~/models', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  get publishAppTools() {
+    return jest.requireActual('@librechat/api').publishAppTools;
+  },
+  get startAuthorizationRetries() {
+    return jest.requireActual('@librechat/api').startAuthorizationRetries;
+  },
+  agentSigningKeys: jest.fn(() => ['signing-key']),
   createMCPAppBindingCodec: jest.fn(() => mockAppBindingCodec),
   get createMCPPolicyResolver() {
     return mockCreateMCPPolicyResolver;
@@ -106,6 +114,9 @@ jest.mock('@librechat/api', () => ({
   },
   get getDeploymentPluginMcpServers() {
     return mockGetDeploymentPluginMcpServers;
+  },
+  get mergePluginServers() {
+    return jest.requireActual('@librechat/api').mergePluginServers;
   },
   get setMCPToolsChangedHandler() {
     return mockSetMCPToolsChangedHandler;
@@ -222,6 +233,8 @@ describe('initializeMCPs', () => {
           maxActiveViews: 3,
           maxActionPreviewChars: 16384,
         },
+        undefined,
+        undefined,
       );
     });
 
@@ -247,7 +260,29 @@ describe('initializeMCPs', () => {
           maxActiveViews: 3,
           maxActionPreviewChars: 16384,
         },
+        undefined,
+        undefined,
       );
+    });
+
+    it('tells the registry when this process cannot open stored credentials', async () => {
+      mockGetAppConfig.mockResolvedValue({ mcpConfig: null });
+
+      await initializeMCPs({ sealed: true });
+
+      expect(mockCreateMCPServersRegistry.mock.calls[0].at(-2)).toBe(true);
+      expect(mockStartMCPAuthorizationFenceRetryWorker).not.toHaveBeenCalled();
+    });
+
+    it('hands on what starts and brings back programs that run elsewhere', async () => {
+      const programs = { start: jest.fn(), recover: jest.fn().mockResolvedValue(undefined) };
+      const servers = { echo: { type: 'stdio', command: 'node', args: [] } };
+      mockGetAppConfig.mockResolvedValue({ mcpConfig: servers });
+
+      await initializeMCPs({ programs });
+
+      expect(mockCreateMCPServersRegistry.mock.calls[0].at(-1)).toBe(programs.start);
+      expect(programs.recover).toHaveBeenCalledWith(expect.objectContaining({ servers }));
     });
 
     it('should handle undefined mcpSettings gracefully', async () => {
@@ -271,6 +306,8 @@ describe('initializeMCPs', () => {
           maxActiveViews: 3,
           maxActionPreviewChars: 16384,
         },
+        undefined,
+        undefined,
       );
     });
 

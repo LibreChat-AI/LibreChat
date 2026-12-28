@@ -1,6 +1,11 @@
 import { Fragment, useId, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import {
+  MAX_ADDITIONAL_CODE_WORKSPACES,
+  isCodeWorkspaceCheckoutAvailable,
+  isLinkedWorktreeRoutingAllowed,
+} from 'librechat-data-provider';
+import {
   cn,
   DropdownPopup,
   TooltipAnchor,
@@ -8,12 +13,8 @@ import {
   usePopoverZIndex,
   useDialogDepth,
   useHeldEscape,
+  useMenuEscape,
 } from '@librechat/client';
-import {
-  MAX_ADDITIONAL_CODE_WORKSPACES,
-  isCodeWorkspaceCheckoutAvailable,
-  isLinkedWorktreeRoutingAllowed,
-} from 'librechat-data-provider';
 import {
   Check,
   Folder,
@@ -419,6 +420,7 @@ function GitContext({
   } = composerChipClasses();
   const zIndex = usePopoverZIndex();
   const checkoutStore = Ariakit.useMenuStore({ focusLoop: true, placement: 'top-start' });
+  const handleEscape = useMenuEscape(checkoutStore);
   const portal = useDialogDepth() === 0;
   useHeldEscape(checkoutStore);
   const checkoutOpen = checkoutStore.useState('open');
@@ -499,6 +501,7 @@ function GitContext({
             gutter={8}
             unmountOnHide
             autoFocusOnShow={takesInitialFocus}
+            hideOnEscape={handleEscape}
             className={menuClasses}
             style={{ zIndex }}
           >
@@ -619,9 +622,11 @@ export default function CodeWorkspaceMenu({
   const menuStore = Ariakit.useMenuStore({ focusLoop: true, placement: 'top-start' });
   const portal = useDialogDepth() === 0;
   useHeldEscape(menuStore);
+  const handleEscape = useMenuEscape(menuStore);
   const isOpen = menuStore.useState('open');
   const machineMenuStore = Ariakit.useMenuStore({ focusLoop: true, placement: 'top-start' });
   useHeldEscape(machineMenuStore);
+  const handleMachineEscape = useMenuEscape(machineMenuStore);
   const machineMenuOpen = machineMenuStore.useState('open');
   const [machineId, setMachineId] = useState<string | null>(null);
   const [attachmentMenu, setAttachmentMenu] = useState<string | null>(null);
@@ -1183,6 +1188,7 @@ export default function CodeWorkspaceMenu({
             gutter={8}
             unmountOnHide
             autoFocusOnHide={() => !menuStore.getState().open}
+            hideOnEscape={handleMachineEscape}
             className={menuClasses}
             style={{ zIndex }}
           >
@@ -1265,6 +1271,7 @@ export default function CodeWorkspaceMenu({
           portal={portal}
           gutter={8}
           unmountOnHide={true}
+          hideOnEscape={handleEscape}
           aria-label={localize('com_ui_code_workspace')}
           className={menuClasses}
           style={{ zIndex }}

@@ -131,6 +131,17 @@ it('pins trusted deliveries across generation attempts and ignores browser budge
   ).toBe(false);
 });
 
+it('protects an owner without a tenant, under an id of their own', () => {
+  const owner = { user: 'owner', stream: 'stream', createdAt: 1, existing: true };
+  const req = {
+    ...asTurn({ triggered: true }),
+    body: { sessionRunBudget: { id: 'delivery', ceiling } },
+  };
+  const solo = sessionRunBudgetPolicy(req, ceiling, owner);
+  expect(solo).toMatchObject({ ceiling, required: true });
+  expect(solo?.id).not.toBe(sessionRunBudgetPolicy(req, ceiling, { ...owner, tenant: 't' })?.id);
+});
+
 it('uses the guarded fetch in the real SDK, including when the graph requests a stream', async () => {
   const { spend, ledger, transport } = fixture();
   const options: OpenAIClientOptions = { model, apiKey: 'test-key', maxTokens: 100 };

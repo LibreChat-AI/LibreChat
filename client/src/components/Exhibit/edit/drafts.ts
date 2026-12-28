@@ -1,47 +1,31 @@
-import { useCallback, useMemo } from 'react';
-import { atom, useAtom } from 'jotai';
-import type { Stored } from './text';
-
-export interface DraftFile extends Stored {
-  text: string;
-  /** The text as it was read, to tell whether it changed. */
-  original: string;
-}
+import { useCallback, useContext, useMemo } from 'react';
+import { useAtom } from 'jotai';
+import type { Draft, DraftFile } from './store';
+import { AuthContext } from '~/hooks/AuthContext';
+import { changedOf, draftsAtom } from './store';
 
 /**
- * The edits to one artifact that are not saved. They stay in memory only, never in the browser's
- * storage, because a computer may be shared.
+ * What is not saved is kept per account, so another account that signs in in this tab cannot read
+ * it. A session restored on load names the account `_id` until the account has been asked for.
  */
-export interface Draft {
-  /** The version the text was read from. */
-  from: number;
-  /** The newest version when editing began. Saving publishes on top of it, or meets a conflict. */
-  base: number;
-  files: Record<string, DraftFile>;
+export function useAccount(): string | undefined {
+  const user: { id?: string; _id?: string } | undefined = useContext(AuthContext)?.user;
+  return user?.id ?? user?._id;
 }
-
-/** Keyed by artifact. Above the frame, so switching between the page and the code loses nothing. */
-export const draftsAtom = atom<Record<string, Draft>>({});
-
-/** Paths whose text differs from what was read, in the order they were first changed. */
-export const changedOf = (draft: Draft | undefined): string[] =>
-  draft
-    ? Object.entries(draft.files)
-        .filter(([, file]) => file.text !== file.original)
-        .map(([path]) => path)
-    : [];
 
 export function useDraft(artifactId: string) {
   const [drafts, setDrafts] = useAtom(draftsAtom);
-  const draft: Draft | undefined = drafts[artifactId];
+  const account = useAccount();
+  const key = `${account}/${artifactId}`;
+  const draft: Draft | undefined = drafts[key];
   const put = useCallback(
     (next: (current: Draft | undefined) => Draft | undefined) =>
       setDrafts((all) => {
-        const { [artifactId]: current, ...rest } = all;
+        const { [key]: current, ...rest } = all;
         const value = next(current);
-        return value ? { ...rest, [artifactId]: value } : rest;
+        return value ? { ...rest, [key]: value } : rest;
       }),
-    [artifactId, setDrafts],
+    [key, setDrafts],
   );
   const changed = useMemo(() => changedOf(draft), [draft]);
   return {
@@ -73,11 +57,38 @@ export function useDraft(artifactId: string) {
                 base: newest,
                 /** Editing the newest version keeps the newest one's other files. */
                 from: current.from === current.base ? newest : current.from,
+                /** A file that was not changed is read anew, so that it shows that version's text. */
+                files: Object.fromEntries(
+                  changedOf(current).map((path) => [path, current.files[path]]),
+                ),
               }
             : current,
         ),
       [put],
     ),
     drop: useCallback(() => put(() => undefined), [put]),
+    /**
+     * Version `saved` was published with the texts `sent`. What was typed since stays, on top of
+     * that version. Says whether there is any.
+     */
+    settle: useCallback(
+      (saved: number, sent: Record<string, string>): boolean => {
+        let isLeft = false;
+        put((current) => {
+          if (!current) {
+            return current;
+          }
+          /** A file without a change stays too, so that the one on screen is not read again. */
+          const files = Object.entries(current.files).map(
+            ([path, file]) => [path, { ...file, original: sent[path] ?? file.original }] as const,
+          );
+          const next = { from: saved, base: saved, files: Object.fromEntries(files) };
+          isLeft = changedOf(next).length > 0;
+          return isLeft ? next : undefined;
+        });
+        return isLeft;
+      },
+      [put],
+    ),
   };
 }

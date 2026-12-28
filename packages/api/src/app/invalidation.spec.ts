@@ -276,6 +276,20 @@ describe('createConfigCacheInvalidation', () => {
     expect(second.clearOverrides).toHaveBeenCalledWith('tenant-a');
   });
 
+  it('subscribes again when a SUBSCRIBE fails after the subscriber is already ready again', async () => {
+    jest.spyOn(logger, 'error').mockReturnValue(logger);
+    const broker = createBroker();
+    const first = createInstance(broker, 'first');
+    const second = createInstance(broker, 'second', 1);
+    second.subscriber.events.emit('ready');
+    await flush();
+
+    await first.invalidation.invalidate('tenant-a');
+    await flush();
+
+    expect(second.clearOverrides).toHaveBeenCalledWith('tenant-a');
+  });
+
   it('leaves resubscribing to the client once subscribed, and stops retrying once closed', async () => {
     const broker = createBroker();
     const subscribed = createInstance(broker, 'subscribed');

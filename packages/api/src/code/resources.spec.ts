@@ -1,4 +1,8 @@
-import { codeEnvironmentAdmissionSchema } from 'librechat-data-provider';
+import {
+  COMMAND_RESULT_MARKER,
+  COMMAND_RESULT_TRAILER,
+  codeEnvironmentAdmissionSchema,
+} from 'librechat-data-provider';
 import type { WorkspaceExecuteCommandRequest, WorkspaceReadRequest } from './workspace';
 import type { CodeBridgeFetch } from './bridge';
 import { formatDuration, formatMemory, isCommandResources } from './resources';
@@ -164,7 +168,7 @@ describe('what the model reads about a command', () => {
   const TIMED_OUT =
     '\nCommand reached timeoutMs: 30000. Before retrying, check for partial side effects. Set timeoutMs explicitly up to 30000 milliseconds, or use run_in_background: true if available. Background execution uses the same timeout ceiling.';
 
-  async function run(overrides: object): Promise<string> {
+  async function run(overrides: object, command = 'npm test'): Promise<string> {
     const fetchImpl: CodeBridgeFetch = jest.fn(async () =>
       json({ ...commandResult, ...overrides }),
     );
@@ -174,7 +178,7 @@ describe('what the model reads about a command', () => {
       workspaceId: 'root',
       fetchImpl,
     });
-    const [content] = await bashTool.func({ command: 'npm test' }, undefined, {});
+    const [content] = await bashTool.func({ command }, undefined, {});
     return content;
   }
 
@@ -220,6 +224,38 @@ describe('what the model reads about a command', () => {
     ).toBe(
       `${START}[exit code: 137][killed: out of memory, peak memory about 3.1 GB][output truncated]${OUT_OF_MEMORY}`,
     );
+  });
+
+  /** What the shared rule reads, in the order of its groups. */
+  function read(output: string): Array<string | undefined> {
+    const endings = COMMAND_RESULT_TRAILER.exec(output)?.[1].match(COMMAND_RESULT_MARKER) ?? [];
+    const groups = endings.map((ending) => new RegExp(COMMAND_RESULT_MARKER.source).exec(ending));
+    return [1, 2, 3, 4, 5].map((group) => groups.find((match) => match?.[group])?.[group]);
+  }
+
+  describe.each([
+    ['nothing measured', undefined, false],
+    ['a run time', { durationMs: 300_000 }, false],
+    ['a memory kill', { oomKilled: true }, true],
+    ['a memory kill and its peak', { ...measured, oomKilled: true }, true],
+  ])('with %s, the shared rule reads each ending', (_case, resources, memory) => {
+    it.each([
+      { exitCode: 0, signal: undefined, timedOut: false, truncated: false },
+      { exitCode: 137, signal: undefined, timedOut: false, truncated: true },
+      { exitCode: null, signal: 'SIGKILL', timedOut: false, truncated: false },
+      { exitCode: null, signal: 'SIGKILL', timedOut: true, truncated: true },
+      { exitCode: null, signal: undefined, timedOut: true, truncated: false },
+    ])('%j', async (outcome) => {
+      const expected = [
+        outcome.exitCode?.toString(),
+        memory ? undefined : outcome.signal,
+        memory ? 'killed: out of memory' : undefined,
+        outcome.timedOut ? 'timed out' : undefined,
+        outcome.truncated ? 'output truncated' : undefined,
+      ];
+      expect(read(await run({ ...outcome, resources }))).toEqual(expected);
+      expect(read(await run({ ...outcome, resources }, 'cd api && npm test'))).toEqual(expected);
+    });
   });
 
   test('a timeout says how long the command ran when that is known', async () => {

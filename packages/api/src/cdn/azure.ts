@@ -1,6 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import { DefaultAzureCredential } from '@azure/identity';
 import type { ContainerClient, BlobServiceClient } from '@azure/storage-blob';
+import { warnUnsupportedSocks } from '~/utils/proxy';
 
 let blobServiceClient: BlobServiceClient | null = null;
 let azureWarningLogged = false;
@@ -38,6 +39,7 @@ export const initializeAzureBlobService = async (): Promise<BlobServiceClient | 
     blobServiceClient = new BlobServiceClient(url, credential);
     logger.info('Azure Blob Service initialized using Managed Identity');
   }
+  warnUnsupportedSocks('Azure Blob Storage', blobServiceClient.url, { allProxy: true });
   return blobServiceClient;
 };
 

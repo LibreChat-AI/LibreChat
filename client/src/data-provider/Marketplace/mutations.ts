@@ -1,6 +1,6 @@
 import { v4 as uuid } from 'uuid';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { QueryKeys, MutationKeys, dataService } from 'librechat-data-provider';
+import { QueryKeys, MutationKeys, dataService, ResourceType } from 'librechat-data-provider';
 import type { ListingKind, TListingInstall, TReportListingRequest } from 'librechat-data-provider';
 import type { QueryClient } from '@tanstack/react-query';
 
@@ -28,9 +28,28 @@ const COPIES: Record<ListingKind, QueryKeys[]> = {
 /** A grant changes the visibility the server computes for a listing, which the views and Promote read. */
 export function invalidateListings(queryClient: QueryClient) {
   return Promise.all(
-    [QueryKeys.listings, QueryKeys.listing, QueryKeys.promotedListings].map((key) =>
-      queryClient.invalidateQueries([key]),
-    ),
+    [
+      QueryKeys.listings,
+      QueryKeys.listing,
+      QueryKeys.listingReviews,
+      QueryKeys.promotedListings,
+    ].map((key) => queryClient.invalidateQueries([key])),
+  );
+}
+
+/**
+ * An approval can share the listing on the server. The share dialog reads its permissions without
+ * refetch on mount, so a copy nobody shows is dropped: it would offer sharing that is already on.
+ */
+export function invalidateSharing(queryClient: QueryClient) {
+  const permissions = [QueryKeys.resourcePermissions, ResourceType.LISTING];
+  queryClient.removeQueries({ queryKey: permissions, type: 'inactive' });
+  return Promise.all(
+    [
+      permissions,
+      [QueryKeys.effectivePermissions, ResourceType.LISTING],
+      [QueryKeys.effectivePermissions, 'all', ResourceType.LISTING],
+    ].map((queryKey) => queryClient.invalidateQueries(queryKey)),
   );
 }
 

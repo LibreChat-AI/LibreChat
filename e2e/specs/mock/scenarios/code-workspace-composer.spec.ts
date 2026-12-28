@@ -276,13 +276,13 @@ test.describe('composer code workspace chips', () => {
     await openCodeChat(page);
     const width = page.viewportSize()?.width ?? 0;
     if (width >= 768) {
-      await page.getByRole('button', { name: 'Temporary Chat' }).click();
+      await page.getByRole('button', { name: 'Temporary chat' }).click();
     } else {
       await page
         .getByRole('button', { name: /more|options|menu/i })
         .first()
         .click();
-      await page.getByText('Temporary Chat', { exact: true }).click();
+      await page.getByText('Temporary chat', { exact: true }).click();
     }
 
     const surface = page.locator('.rounded-t-theme-surface-lg').first();

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { createHash, randomBytes } from 'node:crypto';
 import { getTenantId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
-import { slackBotScopes, configureSlackAppSchema } from 'librechat-data-provider';
+import { slackWorkspaceBotScopes, configureSlackAppSchema } from 'librechat-data-provider';
 import type {
   ChannelConfig,
   SlackWorkspace,
@@ -11,9 +11,12 @@ import type {
 } from 'librechat-data-provider';
 import type {
   SlackWorkspaceStorage,
+  SlackInstallerGrant,
   SlackInstallRecord,
   SlackClaimedInstall,
 } from '@librechat/data-schemas';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { signsSlackRequest } from './signing';
 
 export const SLACK_WORKSPACE_CALLBACK_PATH = '/api/channels/workspaces/oauth/callback';
 
@@ -46,7 +49,8 @@ export type SlackWorkspaceError =
   | 'workspace_changed'
   | 'slack_refused'
   | 'unsupported_installation'
-  | 'missing_scopes';
+  | 'missing_scopes'
+  | 'signed_out';
 
 type Result<T> = { ok: true; value: T } | { ok: false; error: { code: SlackWorkspaceError } };
 const failure = (
@@ -113,7 +117,7 @@ export function resolveSlackWorkspaceApp(
 
 /** The scopes an installation needs under the current settings that Slack did not grant it. */
 export function missingSlackScopes(granted: readonly string[], nativeSessions: boolean): string[] {
-  return slackBotScopes(nativeSessions).filter((scope) => !granted.includes(scope));
+  return slackWorkspaceBotScopes(nativeSessions).filter((scope) => !granted.includes(scope));
 }
 
 export async function readSlackJSON(response: Response, limit: number): Promise<unknown> {
@@ -142,10 +146,44 @@ export function createSlackWorkspaceService(deps: {
   config: (appId?: string) => Promise<SlackWorkspaceApp | undefined>;
   canManage: (principal: SlackWorkspacePrincipal) => Promise<boolean>;
   encrypt: (token: string) => Promise<string>;
+  decrypt: (value: string) => Promise<string>;
   fetch: SlackWorkspaceFetch;
   now?: () => number;
+  logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void;
 }) {
   const now = deps.now ?? Date.now;
+
+  /** Whether another saved app of the organization has this secret, so neither can be told apart. */
+  async function isSharedSecret(appId: string, secret: string): Promise<boolean> {
+    const others = (await deps.storage.signingSecrets()).filter((app) => app.appId !== appId);
+    const secrets = await Promise.all(
+      others.map((app) => deps.decrypt(app.encryptedSigningSecret).catch(() => undefined)),
+    );
+    return secrets.includes(secret);
+  }
+
+  /** Records the address check Slack sent before this secret was saved, when one was kept. */
+  async function confirmHeldCheck(
+    appId: string,
+    secret: string,
+    encrypted: string,
+  ): Promise<Date | undefined> {
+    try {
+      const signed = (await deps.storage.heldAddressChecks(new Date(now()))).filter((check) =>
+        signsSlackRequest(secret, { ...check, body: Buffer.from(check.body, 'base64') }),
+      );
+      const newest = signed[signed.length - 1];
+      if (!newest) return;
+      /* Claimed before anything is recorded, so that one check never counts for two saves. */
+      if (!(await deps.storage.claimAddressChecks(signed.map((check) => check.signature)))) return;
+      if (await isSharedSecret(appId, secret)) return;
+      if (!(await deps.storage.markEventsVerified(appId, encrypted, newest.at))) return;
+      return newest.at;
+    } catch (error) {
+      /* The app is saved; a later check or message still shows that Slack reaches it. */
+      deps.logError(getSafeErrorMetadata(error));
+    }
+  }
 
   function inScope(principal: SlackWorkspacePrincipal): boolean {
     const tenant = getTenantId();
@@ -180,7 +218,12 @@ export function createSlackWorkspaceService(deps: {
         principal.id,
         configuration.expectedRevision,
       );
-      return saved ? { ok: true, value: saved } : failure('stale_install');
+      if (!saved) return failure('stale_install');
+      const verifiedAt =
+        encryptedSigningSecret &&
+        (await confirmHeldCheck(saved.appId, configuration.signingSecret!, encryptedSigningSecret));
+      if (!verifiedAt) return { ok: true, value: saved };
+      return { ok: true, value: { ...saved, eventsVerifiedAt: verifiedAt.toISOString() } };
     },
     async removeApp(
       principal: SlackWorkspacePrincipal,
@@ -221,7 +264,7 @@ export function createSlackWorkspaceService(deps: {
       const url = new URL('https://slack.com/oauth/v2/authorize');
       url.searchParams.set('client_id', app.clientId);
       url.searchParams.set('redirect_uri', app.redirectUri);
-      url.searchParams.set('scope', slackBotScopes(app.nativeSessions).join(','));
+      url.searchParams.set('scope', slackWorkspaceBotScopes(app.nativeSessions).join(','));
       url.searchParams.set('state', state);
       if (current) url.searchParams.set('team', current.teamId);
       return {
@@ -257,7 +300,13 @@ export function createSlackWorkspaceService(deps: {
       await deps.storage.retireInstall(flow.stateHash, flow.callbackId);
     },
 
-    async finish(flow: SlackClaimedInstall, code: string): Promise<Result<SlackWorkspace>> {
+    /** `signedIn` says whether the session that started the flow is still live. */
+    async finish(
+      flow: SlackClaimedInstall,
+      code: string,
+      signedIn: () => Promise<boolean>,
+      grantInstaller?: SlackInstallerGrant,
+    ): Promise<Result<SlackWorkspace>> {
       const principal = { id: flow.userId, tenantId: flow.tenantId };
       if (!inScope(principal) || !(await deps.canManage(principal))) return failure('forbidden');
       const app = await deps.config(flow.appId);
@@ -303,6 +352,8 @@ export function createSlackWorkspaceService(deps: {
       )
         return failure('stale_install');
       if (!(await deps.canManage(principal))) return failure('forbidden');
+      const encryptedBotToken = await deps.encrypt(grant.data.access_token);
+      if (!(await signedIn())) return failure('signed_out');
       const installed = await deps.storage.completeInstall(
         flow.stateHash,
         flow.callbackId,
@@ -312,9 +363,10 @@ export function createSlackWorkspaceService(deps: {
           teamName: grant.data.team.name,
           botUserId: grant.data.bot_user_id,
           scopes,
-          encryptedBotToken: await deps.encrypt(grant.data.access_token),
+          encryptedBotToken,
         },
         new Date(now()),
+        grantInstaller,
       );
       return installed.ok ? { ok: true, value: installed.workspace } : failure(installed.code);
     },

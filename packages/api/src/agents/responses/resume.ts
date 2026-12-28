@@ -197,6 +197,7 @@ export function createResponseResumeValidation(deps: ResponseResumeValidationDep
       inspectionResolution = { answer: JSON.stringify({ answers: resolution.value.answers }) };
     else inspectionResolution = resolution.value;
     const resumeState = await deps.jobs.getResumeState(record.responseId, job.createdAt, {
+      keepSlots: true,
       validateEarlyBufferRecovery: true,
     });
     const messages = await deps.content.getMessages({

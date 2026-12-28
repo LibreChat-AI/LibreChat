@@ -1,6 +1,8 @@
 import { expect } from '@playwright/test';
 import type { ParsedServerConfig } from '~/mcp/types';
+import type { Sealer } from '~/crypto/sealer';
 import { closeRedisClients } from '~/cache/__tests__/redisClients.helper';
+import { createSealer } from '~/crypto/sealer';
 
 type StdioServerConfig = Extract<ParsedServerConfig, { type: 'stdio' }>;
 
@@ -32,7 +34,10 @@ describe('ServerConfigsCacheRedisAggregateKey Integration Tests', () => {
     requiresOAuth: true,
   } as ParsedServerConfig;
 
+  let sealer: Sealer | undefined;
+
   beforeAll(async () => {
+    process.env.CREDS_KEY = 'ab'.repeat(32);
     process.env.USE_REDIS = process.env.USE_REDIS ?? 'true';
     process.env.USE_REDIS_CLUSTER = process.env.USE_REDIS_CLUSTER ?? 'true';
     process.env.REDIS_URI =
@@ -45,6 +50,13 @@ describe('ServerConfigsCacheRedisAggregateKey Integration Tests', () => {
 
     ServerConfigsCacheRedisAggregateKey = cacheModule.ServerConfigsCacheRedisAggregateKey;
     keyvRedisClient = redisClients.keyvRedisClient;
+
+    const { encryptV2, decryptV2 } = await import('@librechat/data-schemas');
+    sealer = createSealer({
+      key: process.env.CREDS_KEY,
+      encrypt: encryptV2,
+      decrypt: decryptV2,
+    });
 
     if (!keyvRedisClient) throw new Error('Redis client is not initialized');
     await redisClients.keyvRedisClientReady;
@@ -60,6 +72,45 @@ describe('ServerConfigsCacheRedisAggregateKey Integration Tests', () => {
 
   afterAll(async () => {
     await closeRedisClients();
+  });
+
+  describe('the credentials of a sign-in', () => {
+    const signedIn = {
+      type: 'streamable-http',
+      url: 'https://mcp.example.com/mcp',
+      args: [],
+      oauth: { client_id: 'client-1', client_secret: 'client-secret' },
+      oauth_headers: { 'X-Gate': 'gate-secret' },
+    } as ParsedServerConfig;
+    const sealed = () => new ServerConfigsCacheRedisAggregateKey('App-sealed', false, sealer);
+    const keyOf = (namespace: string) =>
+      `${process.env.REDIS_KEY_PREFIX}::MCP::ServersRegistry::Servers::${namespace}:__all__`;
+
+    it('are never readable in Redis, whichever way they were written', async () => {
+      const store = sealed();
+      const added = await store.add('notes', { ...signedIn, inspectionFailed: true });
+      await store.replaceStub('notes', signedIn, added.config.updatedAt);
+      await store.update('notes', signedIn);
+      await store.upsert('other', signedIn);
+      await store.patch('other', { resolvedInstructions: 'Read me' });
+      const stored = await keyvRedisClient!.get(keyOf('App-sealed'));
+      expect(stored).toContain('client-1');
+      expect(stored).not.toMatch(/client-secret|gate-secret/);
+      const read = await sealed().getAll();
+      expect(read).toMatchObject({ notes: signedIn, other: signedIn });
+      await store.reset();
+    });
+
+    it('leaves what a version without sealing stored to run out', async () => {
+      const former = new ServerConfigsCacheRedisAggregateKey('App', false);
+      await former.upsert('notes', mockConfig3);
+      await sealed().reset();
+      const seconds = await keyvRedisClient!.ttl(keyOf('App'));
+      expect(seconds).toBeGreaterThan(23 * 60 * 60);
+      expect(seconds).toBeLessThanOrEqual(24 * 60 * 60);
+      await expect(former.get('notes')).resolves.toMatchObject(mockConfig3);
+      await former.reset();
+    });
   });
 
   describe('add and get operations', () => {

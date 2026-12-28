@@ -2,8 +2,15 @@ const axios = require('axios');
 const OpenAI = require('openai');
 const FormData = require('form-data');
 const { Readable } = require('stream');
+const { createServer } = require('http');
 const createOpenAIImageTools = require('~/app/clients/tools/structured/OpenAIImageTools');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
+
+const VALID_PNG_B64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADUlEQVQImWP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
+const VALID_WEBP_B64 = 'UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAUAmJaQAA3AA/vz0AAA=';
+const VALID_JPEG_B64 =
+  '/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AKpAB//Z';
 
 jest.mock('axios');
 jest.mock('openai');
@@ -13,13 +20,14 @@ jest.mock('@librechat/data-schemas', () => ({
     error: jest.fn(),
     debug: jest.fn(),
   },
+  redactMessage: (message) => message,
 }));
 
 jest.mock('@librechat/api', () => ({
   formatToolError: jest.requireActual('@librechat/api').formatToolError,
-  getImageData: jest.requireActual('@librechat/api').getImageData,
+  readImageResult: jest.requireActual('@librechat/api').readImageResult,
   assertImagePrompt: jest.requireActual('@librechat/api').assertImagePrompt,
-  EMPTY_IMAGE_MESSAGE: jest.requireActual('@librechat/api').EMPTY_IMAGE_MESSAGE,
+  resolveDownloadPath: jest.requireActual('@librechat/api').resolveDownloadPath,
   logAxiosError: jest.fn(),
   oaiToolkit: {
     image_gen_oai: {
@@ -41,6 +49,8 @@ jest.mock('@librechat/api', () => ({
   resolveImageEditFiles: jest.requireActual('@librechat/api').resolveImageEditFiles,
   resolveImageOutputFormat: jest.requireActual('@librechat/api').resolveImageOutputFormat,
   appendImageEditOptions: jest.requireActual('@librechat/api').appendImageEditOptions,
+  guardAreaEdit: jest.requireActual('@librechat/api').guardAreaEdit,
+  appendAreaParts: jest.requireActual('@librechat/api').appendAreaParts,
 }));
 
 jest.mock('~/server/services/Files/strategies', () => ({
@@ -64,7 +74,7 @@ describe('OpenAIImageTools - IMAGE_GEN_OAI_MODEL environment variable', () => {
     delete process.env.IMAGE_GEN_OAI_AZURE_API_VERSION;
 
     axios.post.mockResolvedValue({
-      data: { data: [{ b64_json: 'base64-encoded-image-data' }] },
+      data: { data: [{ b64_json: VALID_PNG_B64 }] },
     });
     getStrategyFunctions.mockReturnValue({
       getDownloadStream: jest.fn(async () => Readable.from([Buffer.from('image-data')])),
@@ -75,7 +85,7 @@ describe('OpenAIImageTools - IMAGE_GEN_OAI_MODEL environment variable', () => {
         generate: jest.fn().mockResolvedValue({
           data: [
             {
-              b64_json: 'base64-encoded-image-data',
+              b64_json: VALID_PNG_B64,
             },
           ],
         }),
@@ -118,7 +128,7 @@ describe('OpenAIImageTools - IMAGE_GEN_OAI_MODEL environment variable', () => {
     const mockGenerate = jest.fn().mockResolvedValue({
       data: [
         {
-          b64_json: 'base64-encoded-image-data',
+          b64_json: VALID_PNG_B64,
         },
       ],
     });
@@ -154,7 +164,7 @@ describe('OpenAIImageTools - IMAGE_GEN_OAI_MODEL environment variable', () => {
     const mockGenerate = jest.fn().mockResolvedValue({
       data: [
         {
-          b64_json: 'base64-encoded-image-data',
+          b64_json: VALID_PNG_B64,
         },
       ],
     });
@@ -187,7 +197,7 @@ describe('OpenAIImageTools - IMAGE_GEN_OAI_MODEL environment variable', () => {
     const mockGenerate = jest.fn().mockResolvedValue({
       data: [
         {
-          b64_json: 'base64-encoded-image-data',
+          b64_json: VALID_PNG_B64,
         },
       ],
     });
@@ -260,7 +270,7 @@ describe('OpenAIImageTools - IMAGE_GEN_OAI_MODEL environment variable', () => {
           process.env.IMAGE_GEN_OAI_MODEL = model;
         }
         const generate = jest.fn().mockResolvedValue({
-          data: [{ b64_json: 'base64-encoded-image-data' }],
+          data: [{ b64_json: VALID_PNG_B64 }],
         });
         OpenAI.mockImplementation(() => ({ images: { generate } }));
         const append = jest.spyOn(FormData.prototype, 'append');
@@ -285,9 +295,7 @@ describe('OpenAIImageTools - IMAGE_GEN_OAI_MODEL environment variable', () => {
           expect.any(Object),
         );
         for (const artifact of [generation, edit]) {
-          expect(artifact.content[0].image_url.url).toBe(
-            'data:image/png;base64,base64-encoded-image-data',
-          );
+          expect(artifact.content[0].image_url.url).toBe(`data:image/png;base64,${VALID_PNG_B64}`);
           expect(artifact.file_ids).toHaveLength(1);
         }
       },
@@ -303,7 +311,7 @@ describe('OpenAIImageTools - IMAGE_GEN_OAI_MODEL environment variable', () => {
     process.env.IMAGE_GEN_OAI_AZURE_API_VERSION = apiVersion;
 
     const mockGenerate = jest.fn().mockResolvedValue({
-      data: [{ b64_json: 'base64-encoded-image-data' }],
+      data: [{ b64_json: VALID_PNG_B64 }],
     });
     OpenAI.mockImplementation(() => ({ images: { generate: mockGenerate } }));
     const append = jest.spyOn(FormData.prototype, 'append');
@@ -453,7 +461,7 @@ describe('OpenAIImageTools - approved error text', () => {
 
 describe('OpenAIImageTools - empty image responses', () => {
   const EMPTY =
-    'No image was returned by the image API. The provider may have declined this prompt, so ask the user to rephrase it; if this keeps happening, check the image API configuration.';
+    'Error: No image was returned by the image API. The provider may have declined this prompt, so ask the user to rephrase it; if this keeps happening, check the image API configuration.';
   let originalEnv;
 
   const createTools = () =>
@@ -490,7 +498,7 @@ describe('OpenAIImageTools - empty image responses', () => {
   it.each([
     ['an empty data array', { created: 1791504080, data: [], usage: { total_tokens: 1128 } }],
     ['no data field', { created: 1791504080 }],
-    ['an entry without b64_json', { data: [{ url: 'https://example.com/image.png' }] }],
+    ['an entry without an image', { data: [{}] }],
   ])('returns guidance instead of throwing when generation gets %s', async (_label, body) => {
     OpenAI.mockImplementation(() => ({
       images: { generate: jest.fn().mockResolvedValue(body) },
@@ -505,7 +513,7 @@ describe('OpenAIImageTools - empty image responses', () => {
 
   it.each([
     ['an empty data array', { data: [] }],
-    ['an entry without b64_json', { data: [{ url: 'https://example.com/image.png' }] }],
+    ['an entry without an image', { data: [{}] }],
   ])('returns the same guidance when editing gets %s', async (_label, body) => {
     axios.post.mockResolvedValue({ data: body });
     const [, imageEditTool] = createTools();
@@ -532,12 +540,12 @@ describe('OpenAIImageTools - client timeout', () => {
     OpenAI.mockImplementation(() => ({
       images: {
         generate: jest.fn().mockResolvedValue({
-          data: [{ b64_json: 'base64-encoded-image-data' }],
+          data: [{ b64_json: VALID_PNG_B64 }],
         }),
       },
     }));
     axios.post.mockResolvedValue({
-      data: { data: [{ b64_json: 'base64-encoded-image-data' }] },
+      data: { data: [{ b64_json: VALID_PNG_B64 }] },
     });
     getStrategyFunctions.mockReturnValue({
       getDownloadStream: jest.fn(async () => Readable.from([Buffer.from('image-data')])),
@@ -644,7 +652,7 @@ describe('OpenAIImageTools - image editing output options', () => {
       data: {
         data: [
           {
-            b64_json: 'base64-encoded-image-data',
+            b64_json: VALID_PNG_B64,
           },
         ],
       },
@@ -654,7 +662,7 @@ describe('OpenAIImageTools - image editing output options', () => {
         generate: jest.fn().mockResolvedValue({
           data: [
             {
-              b64_json: 'base64-encoded-image-data',
+              b64_json: VALID_PNG_B64,
             },
           ],
         }),
@@ -703,12 +711,11 @@ describe('OpenAIImageTools - image editing output options', () => {
     expect(logger.warn).toHaveBeenCalledWith(
       '[ImageEditOAI] Transparent background requires PNG or WebP format, defaulting to PNG',
     );
-    expect(result[1].content[0].image_url.url).toBe(
-      'data:image/png;base64,base64-encoded-image-data',
-    );
+    expect(result[1].content[0].image_url.url).toBe(`data:image/png;base64,${VALID_PNG_B64}`);
   });
 
   it('preserves webp output format for transparent background edits', async () => {
+    axios.post.mockResolvedValue({ data: { data: [{ b64_json: VALID_WEBP_B64 }] } });
     const append = jest.spyOn(FormData.prototype, 'append');
     const [, imageEditTool] = buildTools('webp');
 
@@ -720,12 +727,11 @@ describe('OpenAIImageTools - image editing output options', () => {
 
     expect(append).toHaveBeenCalledWith('background', 'transparent');
     expect(append).toHaveBeenCalledWith('output_format', 'webp');
-    expect(result[1].content[0].image_url.url).toBe(
-      'data:image/webp;base64,base64-encoded-image-data',
-    );
+    expect(result[1].content[0].image_url.url).toBe(`data:image/webp;base64,${VALID_WEBP_B64}`);
   });
 
   it('forwards opaque background and configured jpeg format on edits', async () => {
+    axios.post.mockResolvedValue({ data: { data: [{ b64_json: VALID_JPEG_B64 }] } });
     const append = jest.spyOn(FormData.prototype, 'append');
     const [, imageEditTool] = buildTools('jpeg');
 
@@ -737,12 +743,11 @@ describe('OpenAIImageTools - image editing output options', () => {
 
     expect(append).toHaveBeenCalledWith('background', 'opaque');
     expect(append).toHaveBeenCalledWith('output_format', 'jpeg');
-    expect(result[1].content[0].image_url.url).toBe(
-      'data:image/jpeg;base64,base64-encoded-image-data',
-    );
+    expect(result[1].content[0].image_url.url).toBe(`data:image/jpeg;base64,${VALID_JPEG_B64}`);
   });
 
   it('sends the configured output format and omits background when background is omitted', async () => {
+    axios.post.mockResolvedValue({ data: { data: [{ b64_json: VALID_WEBP_B64 }] } });
     const append = jest.spyOn(FormData.prototype, 'append');
     const [, imageEditTool] = buildTools('webp');
 
@@ -753,14 +758,12 @@ describe('OpenAIImageTools - image editing output options', () => {
 
     expect(append).not.toHaveBeenCalledWith('background', expect.anything());
     expect(append).toHaveBeenCalledWith('output_format', 'webp');
-    expect(result[1].content[0].image_url.url).toBe(
-      'data:image/webp;base64,base64-encoded-image-data',
-    );
+    expect(result[1].content[0].image_url.url).toBe(`data:image/webp;base64,${VALID_WEBP_B64}`);
   });
 
   it('falls back to PNG and logs a warning for transparent image generation with jpeg configured', async () => {
     const generate = jest.fn().mockResolvedValue({
-      data: [{ b64_json: 'base64-encoded-image-data' }],
+      data: [{ b64_json: VALID_PNG_B64 }],
     });
     OpenAI.mockImplementation(() => ({ images: { generate } }));
     const [imageGenTool] = buildTools('jpeg');
@@ -781,8 +784,254 @@ describe('OpenAIImageTools - image editing output options', () => {
       }),
       expect.any(Object),
     );
-    expect(result[1].content[0].image_url.url).toBe(
-      'data:image/png;base64,base64-encoded-image-data',
+    expect(result[1].content[0].image_url.url).toBe(`data:image/png;base64,${VALID_PNG_B64}`);
+  });
+});
+
+describe('OpenAIImageTools - images returned as a URL', () => {
+  const png = Buffer.from(VALID_PNG_B64, 'base64');
+  const dataUrl = `data:image/png;base64,${png.toString('base64')}`;
+  const { createRemoteFileDownloader } = jest.requireActual('@librechat/api');
+
+  let server;
+  let imageUrl;
+  let originalEnv;
+
+  beforeAll(async () => {
+    server = createServer((_req, res) => res.end(png));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  });
+
+  afterAll(() => new Promise((resolve) => server.close(resolve)));
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    originalEnv = { ...process.env };
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    imageUrl = `${origin}/generated/image.png`;
+    process.env.IMAGE_GEN_OAI_BASEURL = `${origin}/v1`;
+    delete process.env.IMAGE_GEN_OAI_AZURE_API_VERSION;
+
+    OpenAI.mockImplementation(() => ({
+      images: { generate: jest.fn().mockResolvedValue({ data: [{ url: imageUrl }] }) },
+    }));
+    axios.post.mockResolvedValue({ data: { data: [{ url: imageUrl }] } });
+    getStrategyFunctions.mockReturnValue({
+      getDownloadStream: jest.fn(async () => Readable.from([png])),
+    });
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  const buildTools = () =>
+    createOpenAIImageTools({
+      isAgent: true,
+      override: false,
+      IMAGE_GEN_OAI_API_KEY: 'test-api-key',
+      readRemoteFileBuffer: createRemoteFileDownloader().readRemoteFileBuffer,
+      req: { user: { id: 'test-user' } },
+      imageFiles: [{ file_id: 'image-1', source: 'local', filepath: '/tmp/a.png', filename: 'a' }],
+    });
+
+  it('shows a generated image downloaded from the URL', async () => {
+    const [imageGenTool] = buildTools();
+
+    const result = await imageGenTool.func({ prompt: 'a lighthouse' });
+
+    expect(result[1].content[0].image_url.url).toBe(dataUrl);
+  });
+
+  it('shows an edited image downloaded from the URL', async () => {
+    const [, imageEditTool] = buildTools();
+
+    const result = await imageEditTool.func({ prompt: 'add fog', image_ids: ['image-1'] });
+
+    expect(result[1].content[0].image_url.url).toBe(dataUrl);
+  });
+});
+
+describe('image_edit_oai with a selected area', () => {
+  const { restoreImageArea, getEditSource } = jest.requireActual('@librechat/api');
+  const sharp = require('sharp');
+
+  it('sends the source first with a mask and records what was edited', async () => {
+    process.env.IMAGE_GEN_OAI_API_KEY = 'test-api-key';
+    const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#000' } })
+      .png()
+      .toBuffer();
+    const getDownloadStream = jest.fn(async () => Readable.from([png]));
+    getStrategyFunctions.mockReturnValue({ getDownloadStream });
+    axios.post.mockResolvedValue({ data: { data: [{ b64_json: VALID_PNG_B64 }] } });
+    const append = jest.spyOn(FormData.prototype, 'append');
+    const agent = Promise.resolve({ tools: ['image_gen_oai'] });
+    const req = { user: { id: 'test-user' }, body: { endpointOption: { agent } } };
+    const image = (file_id) => ({
+      file_id,
+      source: 'local',
+      filepath: `${file_id}.png`,
+      storageKey: `keys/${file_id}.png`,
+      filename: `${file_id}.png`,
+      type: 'image/png',
+    });
+    await restoreImageArea(
+      req,
+      { file_id: 'source', shapes: [{ type: 'rect', x: 0, y: 0, width: 1, height: 0.5 }] },
+      async () => [{ file_id: 'source', type: 'image/png', width: 8, height: 8 }],
+    );
+    const [, editTool] = createOpenAIImageTools({
+      isAgent: true,
+      req,
+      imageFiles: [image('logo'), image('source')],
+    });
+
+    /* The mocked toolkit above declares no response format; the real one returns an artifact. */
+    editTool.responseFormat = 'content_and_artifact';
+    const message = await editTool.invoke({
+      id: 'call_1',
+      name: 'image_edit_oai',
+      type: 'tool_call',
+      args: { prompt: 'add it', image_ids: ['logo', 'source'] },
+    });
+
+    const parts = append.mock.calls.filter(([name]) => name === 'image[]' || name === 'mask');
+    expect(parts.map(([name, , options]) => `${name}:${options.filename}`)).toEqual([
+      'image[]:image.png',
+      'mask:mask.png',
+      'image[]:logo.png',
+    ]);
+    expect(getEditSource(message.artifact)).toEqual({ file_id: 'source' });
+    /* A record with an object key is read by it, not by its URL. */
+    expect(getDownloadStream).toHaveBeenCalledWith(req, 'keys/source.png');
+  });
+
+  it('refuses image_gen_oai during an area turn before sending and stops on a second wrong call', async () => {
+    process.env.IMAGE_GEN_OAI_API_KEY = 'test-api-key';
+    const generate = jest.fn();
+    OpenAI.mockImplementation(() => ({ images: { generate } }));
+    const agent = Promise.resolve({ tools: ['image_gen_oai'] });
+    const req = { user: { id: 'test-user' }, body: { endpointOption: { agent } } };
+    await restoreImageArea(
+      req,
+      { file_id: 'source', shapes: [{ type: 'rect', x: 0, y: 0, width: 1, height: 0.5 }] },
+      async () => [{ file_id: 'source', type: 'image/png', width: 8, height: 8 }],
+    );
+    const [genTool, editTool] = createOpenAIImageTools({ isAgent: true, req });
+
+    const [firstText] = await genTool.func({ prompt: 'a new scene' });
+    const [secondText] = await editTool.func({ prompt: 'wrong file', image_ids: ['other'] });
+
+    expect(firstText).toMatch(/image_edit_oai.*"source"/);
+    expect(secondText).toMatch(/could not be edited/);
+    expect(generate).not.toHaveBeenCalled();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('returns the normal error without leaking disk paths when the source file is missing', async () => {
+    process.env.IMAGE_GEN_OAI_API_KEY = 'test-api-key';
+    const secretPath = '/srv/private/uploads/user-1/missing.png';
+    const enoent = Object.assign(
+      new Error(`ENOENT: no such file or directory, open '${secretPath}'`),
+      {
+        code: 'ENOENT',
+      },
+    );
+    getStrategyFunctions.mockReturnValue({
+      getDownloadStream: jest.fn(
+        async () =>
+          new Readable({
+            read() {
+              this.destroy(enoent);
+            },
+          }),
+      ),
+    });
+    const agent = Promise.resolve({ tools: ['image_gen_oai'] });
+    const req = { user: { id: 'test-user' }, body: { endpointOption: { agent } } };
+    await restoreImageArea(
+      req,
+      { file_id: 'source', shapes: [{ type: 'rect', x: 0, y: 0, width: 1, height: 0.5 }] },
+      async () => [{ file_id: 'source', type: 'image/png', width: 8, height: 8 }],
+    );
+    const [, editTool] = createOpenAIImageTools({
+      isAgent: true,
+      req,
+      imageFiles: [
+        {
+          file_id: 'source',
+          source: 'local',
+          filepath: '/images/missing.png',
+          filename: 'missing.png',
+          type: 'image/png',
+        },
+      ],
+    });
+
+    const [text, artifact] = await editTool.func({ prompt: 'edit it', image_ids: ['source'] });
+
+    expect(text).toContain('image_edit_source_not_found');
+    expect(text).not.toContain(secretPath);
+    expect(artifact).toEqual({});
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('fails when the provider returns non-image or truncated PNG b64_json instead of claiming success', async () => {
+    process.env.IMAGE_GEN_OAI_API_KEY = 'test-api-key';
+    const raw = Buffer.alloc(64 * 64 * 3);
+    for (let i = 0; i < raw.length; i++) {
+      raw[i] = (i * 37) & 255;
+    }
+    const png = await sharp(raw, { raw: { width: 64, height: 64, channels: 3 } })
+      .png()
+      .toBuffer();
+    const cutPng = png.subarray(0, Math.floor(png.length * 0.4));
+    getStrategyFunctions.mockReturnValue({
+      getDownloadStream: jest.fn(async () => Readable.from([Buffer.from(VALID_PNG_B64, 'base64')])),
+    });
+    const [, editTool] = createOpenAIImageTools({
+      isAgent: true,
+      req: { user: { id: 'test-user' } },
+      imageFiles: [
+        {
+          file_id: 'source',
+          source: 'local',
+          filepath: '/images/source.png',
+          filename: 'source.png',
+          type: 'image/png',
+        },
+      ],
+    });
+
+    for (const bad of [Buffer.from('not-an-image'), cutPng]) {
+      axios.post.mockResolvedValue({
+        data: { data: [{ b64_json: bad.toString('base64') }] },
+      });
+      const [text, artifact] = await editTool.func({ prompt: 'edit it', image_ids: ['source'] });
+      expect(text).toMatch(/^Error: No image was returned/);
+      expect(artifact).toEqual({});
+    }
+  });
+
+  it('sends the user-provided key on Azure for image_gen_oai', async () => {
+    process.env.IMAGE_GEN_OAI_API_KEY = 'user_provided';
+    process.env.IMAGE_GEN_OAI_BASEURL = 'https://azure.example.com/openai/deployments/img';
+    process.env.IMAGE_GEN_OAI_AZURE_API_VERSION = '2025-04-01-preview';
+    const generate = jest.fn().mockResolvedValue({ data: [{ b64_json: VALID_PNG_B64 }] });
+    OpenAI.mockImplementation(() => ({ images: { generate } }));
+
+    const [genTool] = createOpenAIImageTools({
+      isAgent: true,
+      req: { user: { id: 'test-user' } },
+      IMAGE_GEN_OAI_API_KEY: 'typed-user-azure-key',
+    });
+    await genTool.func({ prompt: 'a harbor' });
+
+    expect(OpenAI).toHaveBeenCalledWith(
+      expect.objectContaining({
+        apiKey: 'typed-user-azure-key',
+        defaultHeaders: expect.objectContaining({ 'api-key': 'typed-user-azure-key' }),
+      }),
     );
   });
 });

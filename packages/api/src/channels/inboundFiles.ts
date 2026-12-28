@@ -46,6 +46,7 @@ import { resolveAgentAttachmentLimits } from '~/agents/attachments';
 import { getConfiguredFileSizeLimit } from '~/files/encode/utils';
 import { getProviderConfig } from '~/endpoints/config/providers';
 import { supportsDocumentInput } from '~/files/encode/document';
+import { usesVertexAI } from '~/endpoints/anthropic/vertex';
 import { getStorageMetadata } from '~/storage/metadata';
 import { getRetentionExpiry } from '~/files/retention';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -563,6 +564,7 @@ export function createChannelInboundFileService(
           buffer.length,
           provider,
           explicitFileSizeLimit,
+          { endpoint },
         );
         if (!validation.isValid) {
           return skipResult(
@@ -618,6 +620,10 @@ export function createChannelInboundFileService(
           explicitFileSizeLimit,
           model,
           appConfig.fileConfig?.pdfPageCount,
+          {
+            endpoint,
+            vertex: usesVertexAI(appConfig.endpoints?.[EModelEndpoint.anthropic]?.vertexConfig),
+          },
         );
         if (!validation.isValid) {
           return skipResult(

@@ -1,9 +1,13 @@
-import { useCallback, useState } from 'react';
-import { dataService } from 'librechat-data-provider';
-import type { TArtifactFileInput, TPublishArtifact } from 'librechat-data-provider';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useIsMutating } from '@tanstack/react-query';
+import { dataService, MutationKeys } from 'librechat-data-provider';
+import type {
+  TPublishArtifact,
+  TArtifactFileInput,
+  TArtifactBuildError,
+} from 'librechat-data-provider';
 import {
   artifactError,
-  isArtifactGone,
   isArtifactBlocked,
   usePublishArtifactMutation,
 } from '~/data-provider/Exhibits';
@@ -27,7 +31,10 @@ export type SaveFailure =
   /** The version as a whole would exceed what the deployment keeps. */
   | { kind: 'version_large' }
   | { kind: 'blocked' }
-  | { kind: 'gone' }
+  /** `texts`: the files as they were sent, by path. The lines of the errors are theirs. */
+  | { kind: 'build'; errors: TArtifactBuildError[]; texts: Record<string, string> }
+  /** Nothing is wrong with the files. They could not be built at this moment. */
+  | { kind: 'builder' }
   | { kind: 'failed' };
 
 const size = (text: string): number => new TextEncoder().encode(text).byteLength;
@@ -39,16 +46,52 @@ export function useSave(
   limit: number | undefined,
   onSaved: (version: number) => void,
 ) {
-  const { draft, changed, drop, rebase } = useDraft(artifactId);
+  const { draft, changed, settle, rebase } = useDraft(artifactId);
   const publish = usePublishArtifactMutation(artifactId);
+  /** Also one started by a panel of this artifact that has been closed since. */
+  const isSaving = useIsMutating({ mutationKey: [MutationKeys.publishArtifact, artifactId] }) > 0;
+  /** A save can answer after its panel is gone, when what is shown is something else. */
+  const isShown = useRef(true);
+  useEffect(() => {
+    isShown.current = true;
+    return () => {
+      isShown.current = false;
+    };
+  }, []);
+  /**
+   * Set while the person is asked about leaving: showing the saved version changes the address,
+   * which would let go of the navigation that waits for their answer.
+   */
+  const held = useRef<{ version?: number } | null>(null);
+  const hold = useCallback(() => {
+    held.current ??= {};
+  }, []);
+  /** `stays`: the person does not leave, so a version saved meanwhile is shown now. */
+  const release = useCallback(
+    (stays: boolean) => {
+      const version = held.current?.version;
+      held.current = null;
+      if (stays && version !== undefined && isShown.current) {
+        onSaved(version);
+      }
+    },
+    [onSaved],
+  );
   const [found, setFailure] = useState<SaveFailure | null>(null);
   /** Saving again asks again, and finds out what the newer version changed of the files now changed. */
   const failure =
     found?.kind === 'conflict' && found.paths.join('\n') !== changed.join('\n') ? null : found;
 
   const failureOf = useCallback(
-    async (error: unknown, base: number, paths: string[]): Promise<SaveFailure> => {
+    async (error: unknown, base: number, texts: Record<string, string>): Promise<SaveFailure> => {
+      const paths = Object.keys(texts);
       const found = artifactError(error);
+      if (found?.code === 'build_failed') {
+        return { kind: 'build', errors: found.errors ?? [], texts };
+      }
+      if (found?.code === 'build_unavailable') {
+        return { kind: 'builder' };
+      }
       if (found?.code === 'version_conflict' && found.current) {
         const newest = found.current.artifact.currentVersion;
         const after = found.current.version?.files;
@@ -73,14 +116,18 @@ export function useSave(
       if (isArtifactBlocked(error)) {
         return { kind: 'blocked' };
       }
-      return isArtifactGone(error) ? { kind: 'gone' } : { kind: 'failed' };
+      /** What became of the access says `ended`, from what is known of the artifact. */
+      return { kind: 'failed' };
     },
     [artifactId],
   );
 
-  /** `onto`: a version published meanwhile, which the person chose to save on top of. */
+  /**
+   * `onto`: a version published meanwhile, which the person chose to save on top of. True when
+   * nothing is left to save: not so after a failure, or when more was typed while it was saved.
+   */
   const save = useCallback(
-    async (note: string, onto?: number): Promise<boolean> => {
+    async (note: string, onto?: number, onPublished?: () => void): Promise<boolean> => {
       if (!draft || changed.length === 0) {
         return false;
       }
@@ -112,19 +159,25 @@ export function useSave(
         return false;
       }
       setFailure(null);
+      const texts = Object.fromEntries(changed.map((path) => [path, draft.files[path].text]));
       try {
         const { version } = await publish.mutateAsync(body);
-        drop();
-        onSaved(version.number);
-        return true;
+        const isLeft = settle(version.number, texts);
+        onPublished?.();
+        if (held.current) {
+          held.current.version = version.number;
+        } else if (isShown.current) {
+          onSaved(version.number);
+        }
+        return !isLeft;
       } catch (error) {
-        setFailure(await failureOf(error, base, changed));
+        setFailure(await failureOf(error, base, texts));
         return false;
       }
     },
-    [changed, draft, drop, failureOf, limit, onSaved, publish, rebase],
+    [changed, draft, failureOf, limit, onSaved, publish, rebase, settle],
   );
 
   const clear = useCallback(() => setFailure(null), []);
-  return { save, failure, clear, limit, isSaving: publish.isLoading };
+  return { save, failure, clear, limit, isSaving, hold, release };
 }

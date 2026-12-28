@@ -8,9 +8,150 @@
   const VARIABLE = /^--[a-z0-9-]{1,64}$/;
   const root = document.documentElement;
   const { parent } = window;
+  const { live, embeds, mark } = document.currentScript.dataset;
   let port;
+  /** Calls by a number of their own, with who waits for the answer. */
+  const calls = new Map();
+  /** Those from before there is a channel. */
+  const early = [];
+  let lastCall = 0;
 
-  const applyContext = ({ theme, styles } = {}) => {
+  const ask = (name, params = {}, isFresh = false) =>
+    new Promise((resolve) => {
+      const id = ++lastCall;
+      const call = { id, method: 'tools/call', params: { name, arguments: params, isFresh } };
+      try {
+        if (port) {
+          port.postMessage(call);
+        } else {
+          early.push(structuredClone(call));
+        }
+        calls.set(id, resolve);
+      } catch {
+        /** Something that cannot be sent, such as a function. */
+        resolve({ answer: { ok: false, code: 'invalid_params' } });
+      }
+    });
+
+  /** The data of a tool. Many tools send it as text only, which then is JSON more often than not. */
+  const readResult = ({ content, structuredContent }) => {
+    if (structuredContent !== undefined) {
+      return structuredContent;
+    }
+    const text = content.map((part) => part.text).join('\n');
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
+  };
+  const toPage = ({ ok, code, result }) =>
+    ok ? { ok, data: readResult(result) } : { ok: false, code };
+
+  /** The page of a live version can make the calls that are declared with it. */
+  if (live !== undefined) {
+    window.librechat = {
+      /** `fresh`: not a result from a moment ago, for a refresh button of the page. */
+      call: async (name, params, { fresh = false } = {}) =>
+        toPage((await ask(name, params, fresh === true)).answer),
+      /**
+       * Makes the call now, and again each time its declared `refresh` is over. The next one is
+       * counted from the answer, so nothing piles up while the page is out of sight. Answers with
+       * the function that ends it.
+       */
+      watch: (name, params, listener) => {
+        let timer;
+        let isOver = false;
+        const next = async () => {
+          const { answer, refresh } = await ask(name, params);
+          if (isOver) {
+            return;
+          }
+          if (refresh > 0) {
+            /** Not all people who look at a page at the same moment. */
+            timer = setTimeout(next, refresh * 1000 * (1 + Math.random() / 10));
+          }
+          listener(toPage(answer));
+        };
+        void next();
+        return () => {
+          isOver = true;
+          clearTimeout(timer);
+        };
+      },
+    };
+  }
+
+  /** The places for other artifacts, and what LibreChat has to say in them, once it is known. */
+  const places = new Set();
+  const names = new Set(embeds?.split(' '));
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(
+    ':host{display:block;height:320px}:host([hidden]){display:none}' +
+      'iframe{display:block;width:100%;height:100%;border:0}',
+  );
+  let words;
+
+  /** Also tells LibreChat's theme, for as long as nothing else can. */
+  const openPlace = (name) => {
+    const { failed, again } = words;
+    const place = document.createElement('iframe');
+    place.title = name;
+    place.loading = 'lazy';
+    place.src = `${base}embed/${name}#${new URLSearchParams({ failed, again, theme: root.dataset.theme ?? '' })}`;
+    return place;
+  };
+  /** An artifact inside another shows none of its own. */
+  const pointTo = ({ text, url }) => {
+    const line = document.createElement(url ? 'a' : 'span');
+    line.textContent = text;
+    if (url) {
+      line.href = url;
+    }
+    return line;
+  };
+
+  class Place extends HTMLElement {
+    static observedAttributes = ['name'];
+    #shadow = this.attachShadow({ mode: 'open' });
+    #shown;
+
+    constructor() {
+      super();
+      this.#shadow.adoptedStyleSheets = [sheet];
+    }
+    connectedCallback() {
+      places.add(this);
+      this.show();
+    }
+    disconnectedCallback() {
+      places.delete(this);
+    }
+    attributeChangedCallback() {
+      this.show();
+    }
+    /** Not before LibreChat has greeted the page: it would not hear a place that asks earlier. */
+    show() {
+      const name = this.getAttribute('name');
+      if (!words || !this.isConnected || name === this.#shown) {
+        return;
+      }
+      this.#shown = name;
+      if (words.nested) {
+        this.#shadow.replaceChildren(pointTo(words.nested));
+        return;
+      }
+      if (!names.has(name)) {
+        this.#shadow.replaceChildren();
+        noteError(`librechat-artifact: "${name}" is not declared in embeds`);
+        return;
+      }
+      this.#shadow.replaceChildren(openPlace(name));
+    }
+  }
+  customElements.define('librechat-artifact', Place);
+
+  const applyContext = ({ theme, styles, places: told } = {}) => {
     if (theme === 'light' || theme === 'dark') {
       root.dataset.theme = theme;
     }
@@ -19,6 +160,24 @@
         root.style.setProperty(name, value);
       }
     }
+    if (told) {
+      words = told;
+      places.forEach((place) => place.show());
+    }
+  };
+
+  /** For who draws on the page. Loaded on demand. */
+  let marker;
+  const passMark = async ({ id, params }) => {
+    marker ??= new Promise((resolve) => {
+      const script = document.createElement('script');
+      script.src = mark;
+      script.onload = resolve;
+      document.head.append(script);
+    });
+    await marker;
+    const reply = (answer) => port.postMessage({ ...answer, method: 'exhibit/marked' });
+    dispatchEvent(new CustomEvent('exhibit-mark', { detail: { id, params, reply } }));
   };
 
   addEventListener('message', ({ source, data, ports }) => {
@@ -29,8 +188,16 @@
     port.onmessage = (event) => {
       if (event.data?.method === 'ui/notifications/host-context-changed') {
         applyContext(event.data.params);
+        return;
       }
+      if (event.data?.method === 'exhibit/mark') {
+        void passMark(event.data);
+        return;
+      }
+      calls.get(event.data?.id)?.(event.data);
+      calls.delete(event.data?.id);
     };
+    early.splice(0).forEach((call) => port.postMessage(call));
   });
 
   /** What was found out, in the shape and within the limits of `readArtifactFindings`. */

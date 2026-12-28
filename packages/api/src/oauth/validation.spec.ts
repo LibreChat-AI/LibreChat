@@ -74,6 +74,20 @@ describe('validateActionOAuthMetadata', () => {
     ).resolves.toBeUndefined();
   });
 
+  it.each([
+    ['https://93.184.216.34/token', true],
+    ['https://93.184.216.34:443/token', true],
+    ['https://93.184.216.34:8443/token', false],
+  ])('checks %s against an allowed domain with the default port', async (url, allowed) => {
+    const check = validateActionOAuthEndpoint(url, 'client_url', null, [
+      'https://93.184.216.34:443',
+    ]);
+
+    await (allowed
+      ? expect(check).resolves.toBeUndefined()
+      : expect(check).rejects.toThrow('endpoint URL is not allowed'));
+  });
+
   it('holds both OAuth endpoints to actions.allowedDomains and the address policy', async () => {
     const allowedDomains = ['api.example.com', '10.0.0.5'];
     const auth = (client_url: string) => ({

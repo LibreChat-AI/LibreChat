@@ -7,13 +7,19 @@ jest.mock('@librechat/data-schemas', () => ({
 jest.mock('@librechat/api', () => ({
   genAzureEndpoint: jest.fn(),
   logAxiosError: jest.fn(),
-  applyAxiosProxyConfig: jest.fn(),
+  getSpeechTransport: jest.fn(),
+  applySpeechTransport: jest.fn(),
   resolveConfigSecret: jest.fn(),
+  prepareOpenAITTSRequest: jest.requireActual('@librechat/api').prepareOpenAITTSRequest,
   capSpeechInput: jest.requireActual('@librechat/api').capSpeechInput,
+  streamSpeech: jest.fn(async ({ synthesize }) => {
+    await synthesize('streamed sentence');
+  }),
   streamSpeechChunks: jest.requireActual('@librechat/api').streamSpeechChunks,
   pipeToResponse: jest.fn(),
   abortOnClose: jest.requireActual('@librechat/api').abortOnClose,
   createSpeechBudget: jest.requireActual('@librechat/api').createSpeechBudget,
+  handleTTSServiceError: jest.requireActual('@librechat/api').handleTTSServiceError,
 }));
 jest.mock('librechat-data-provider', () => ({
   /** Real constants: `validateTTSInput` comes from the built `@librechat/api`, which reads them. */
@@ -36,6 +42,7 @@ jest.mock('./streamAudio', () => ({
 }));
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
+const axios = require('axios');
 const { resolveConfigSecret } = require('@librechat/api');
 const { TTSService, getProvider } = require('./TTSService');
 
@@ -48,9 +55,8 @@ describe('TTSService provider header construction with an undecryptable apiKey',
   });
 
   it('omits the Authorization header for openAIProvider instead of sending "Bearer undefined"', () => {
-    resolveConfigSecret.mockReturnValue(undefined);
     const [, , headers] = service.openAIProvider(
-      { apiKey: 'v3:corrupted', voices: [] },
+      { apiKey: 'v3:0123456789abcdef0123456789abcdef:deadbeef', voices: [] },
       'hi',
       'alloy',
     );
@@ -58,8 +64,11 @@ describe('TTSService provider header construction with an undecryptable apiKey',
   });
 
   it('sets the Authorization header normally when the key resolves', () => {
-    resolveConfigSecret.mockReturnValue('sk-real-key');
-    const [, , headers] = service.openAIProvider({ apiKey: 'v3:ok', voices: [] }, 'hi', 'alloy');
+    const [, , headers] = service.openAIProvider(
+      { apiKey: 'sk-real-key', voices: [] },
+      'hi',
+      'alloy',
+    );
     expect(headers.Authorization).toBe('Bearer sk-real-key');
   });
 
@@ -82,6 +91,91 @@ describe('TTSService provider header construction with an undecryptable apiKey',
       'voice1',
     );
     expect(headers).not.toHaveProperty('Authorization');
+  });
+});
+
+describe('TTSService schema headers', () => {
+  const user = { id: 'u1', email: 'user@example.com' };
+  const schema = {
+    url: 'https://provider.test/tts',
+    apiKey: 'sk-real',
+    model: 'tts-1',
+    voices: ['alloy'],
+    headers: {
+      'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+      authorization: 'Bearer spoofed',
+      'content-type': 'text/plain',
+    },
+  };
+
+  beforeEach(() => {
+    axios.post.mockReset();
+    resolveConfigSecret.mockReset().mockReturnValue('sk-real');
+  });
+
+  it('resolves schema headers for the requesting user and preserves provider headers', async () => {
+    const service = new TTSService();
+    axios.post.mockResolvedValueOnce({ data: {} });
+
+    await service.ttsRequest('openai', schema, { input: 'hi', voice: 'alloy', user });
+
+    expect(axios.post.mock.calls.at(-1)[2].headers).toEqual({
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer sk-real',
+      'x-end-user': 'user@example.com',
+    });
+  });
+
+  it('forwards req.user through chunked processTextToSpeech and streamAudio', async () => {
+    const { splitTextIntoChunks, createChunkProcessor } = require('./streamAudio');
+    const service = new TTSService();
+    jest.spyOn(service, 'getVoice').mockResolvedValue('alloy');
+    splitTextIntoChunks.mockReturnValue([{ text: 'chunk one', isFinished: true }]);
+    createChunkProcessor.mockReturnValue(jest.fn());
+    axios.post
+      .mockResolvedValueOnce({ data: Readable.from(['audio-chunk']) })
+      .mockResolvedValueOnce({ data: Readable.from(['audio-stream']) });
+
+    const chunkRes = Object.assign(new PassThrough(), {
+      status: jest.fn().mockReturnThis(),
+      send: jest.fn(),
+      setHeader: jest.fn(),
+    });
+    chunkRes.resume();
+
+    await service.processTextToSpeech(
+      {
+        user,
+        body: { input: 'a'.repeat(5000), voice: 'alloy' },
+        config: { speech: { tts: { openai: schema } } },
+      },
+      chunkRes,
+    );
+
+    const streamRes = {
+      status: jest.fn().mockReturnThis(),
+      send: jest.fn(),
+      setHeader: jest.fn(),
+      once: jest.fn(),
+    };
+
+    await service.streamAudio(
+      {
+        user,
+        body: { messageId: 'm1', voice: 'alloy' },
+        config: { speech: { tts: { openai: schema } } },
+      },
+      streamRes,
+    );
+
+    expect(axios.post).toHaveBeenCalledTimes(2);
+    for (const call of axios.post.mock.calls) {
+      expect(call[2].headers).toEqual({
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer sk-real',
+        'x-end-user': 'user@example.com',
+      });
+    }
   });
 });
 
@@ -140,7 +234,11 @@ describe('TTSService input cap', () => {
     );
 
     expect(ttsRequest).toHaveBeenCalledTimes(1);
-    expect(ttsRequest.mock.calls[0][2]).toEqual({ input: 'a'.repeat(10), voice: 'alloy' });
+    expect(ttsRequest.mock.calls[0][2]).toEqual({
+      input: 'a'.repeat(10),
+      voice: 'alloy',
+      user: undefined,
+    });
     expect(res.status).not.toHaveBeenCalled();
   });
 

@@ -209,6 +209,7 @@ export default function useSheetGesture(options: UseSheetGestureOptions) {
       const contentInner = contentInnerRef.current;
 
       if (panel != null) {
+        panel.removeAttribute('data-dragging');
         panel.style.transition = 'none';
         panel.style.transform = '';
         panel.style.translate = '';
@@ -282,6 +283,7 @@ export default function useSheetGesture(options: UseSheetGestureOptions) {
         }
       }
       if (panel != null) {
+        panel.setAttribute('data-dragging', '');
         panel.style.transition = 'none';
         panel.style.willChange = 'transform';
         panel.style.translate = 'none';

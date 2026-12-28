@@ -37,7 +37,7 @@ export const QRPhase: React.FC<QRPhaseProps> = ({ secret, otpauthUrl, onNext }) 
           />
         </div>
       </div>
-      <Button onClick={onNext} className="w-full">
+      <Button variant="submit" onClick={onNext} className="w-full">
         {localize('com_ui_continue')}
       </Button>
     </div>

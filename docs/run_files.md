@@ -87,6 +87,10 @@ may use that child through the API; access to it in the web chat is not enough.
 A published file is stored for the caller, as in the web chat. A streamed answer also reports it,
 as an `attachment` event on Chat Completions and as a `librechat:attachment` event on Responses.
 A JSON answer has no field for files, so its caller finds the file among their stored files.
+`GET /api/agents/v1/files/{file_id}/content` downloads it with the credential of the run, and is the
+`url` of a `librechat:attachment` event. The route sends only files that agents generated for the
+caller: uploads, setup files and files of other users need the web app. A code output that could not
+be stored has no `file_id`, and its `url` works only in the web app.
 
 ## Execution and recovery
 

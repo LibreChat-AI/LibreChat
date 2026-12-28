@@ -10,6 +10,17 @@ export const DEFAULT_PANEL = 'conversations';
  */
 export const activePanelAtom = atom<string>(DEFAULT_PANEL);
 
+/**
+ * A section holding unsaved input. The side panel keeps it mounted, hidden, while another section
+ * is shown, so coming back finds the input where it was left.
+ */
+export const retainedPanelAtom = atom<string | null>(null);
+
+/** Whether the sidebar panel a view sits in is on screen; a view outside a panel always is. */
+export const PanelShownContext = createContext(true);
+
+export const usePanelShown = () => useContext(PanelShownContext);
+
 interface ActivePanelContextType {
   active: string;
   setActive: (id: string) => void;

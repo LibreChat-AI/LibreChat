@@ -39,6 +39,7 @@ export type ResumeQuery<Data> = {
 export type ResumeStatusQuery = ResumeQuery<StreamStatusResponse> & {
   isSuccess: boolean;
   isFetching: boolean;
+  isError?: boolean;
 };
 
 /** What a pane's resume check reads from the app's settings. */

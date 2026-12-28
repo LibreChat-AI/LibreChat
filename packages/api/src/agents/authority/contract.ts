@@ -109,3 +109,22 @@ export interface RunGrantAuthority<Identity extends RunGrantIdentity = Scheduled
     options: { signal?: AbortSignal },
   ) => Promise<RunGrantStandingResult>;
 }
+
+/** What the groups the agents select stand for, read as an offer is made. */
+export interface RunGrantGroups {
+  /** Groups that could not be read, by the agent that selects them. */
+  unread: RunGrantToolSelection[];
+  /** The keys of the tools left out as no one server can be told for them. */
+  unclear: string[];
+  /** The name of each skill on offer, by its item. */
+  labels: Record<string, string>;
+  /**
+   * Names more skills by their items: ones a stored grant holds that are not on offer now. The
+   * ones on offer come with them, as one of these may share its name with one of those.
+   */
+  name?: (items: readonly string[]) => Promise<Record<string, string>>;
+  /** The MCP servers these items are on, as a run reads them. */
+  serversOf: (items: readonly string[]) => string[];
+  /** Whether a group item stands for this single item. */
+  includes: (group: string, item: string) => boolean;
+}

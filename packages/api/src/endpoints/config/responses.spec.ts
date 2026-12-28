@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import {
   EModelEndpoint,
   resolveEffectiveUseResponsesApi,
@@ -126,6 +127,13 @@ describe.each([EModelEndpoint.openAI, EModelEndpoint.azureOpenAI])(
       process.env[
         endpoint === EModelEndpoint.openAI ? 'OPENAI_REVERSE_PROXY' : 'AZURE_OPENAI_BASEURL'
       ] = 'https://gateway.example/v1';
+      const infoSpy = jest.spyOn(logger, 'info').mockImplementation();
+      try {
+        getResponsesApiRouting(config(), endpoint as EModelEndpoint.openAI);
+        expect(infoSpy).not.toHaveBeenCalledWith(expect.stringContaining('[getOpenAILLMConfig]'));
+      } finally {
+        infoSpy.mockRestore();
+      }
       const routing = await expectParity(config(), endpoint, 'gpt-6-sol');
       expect(routing['gpt-6-sol']).toMatchObject({ ...optIn, firstPartyEndpoint: false });
       expect(JSON.stringify(routing)).not.toMatch(/gateway|https|apiKey|api-key/);
@@ -134,6 +142,17 @@ describe.each([EModelEndpoint.openAI, EModelEndpoint.azureOpenAI])(
       process.env[
         endpoint === EModelEndpoint.openAI ? 'OPENAI_REVERSE_PROXY' : 'AZURE_OPENAI_BASEURL'
       ] = 'user_provided';
+      if (endpoint === EModelEndpoint.azureOpenAI) {
+        db.getUserKeyValues.mockResolvedValue({
+          apiKey: JSON.stringify({
+            azureOpenAIApiKey: 'test-key',
+            azureOpenAIApiInstanceName: 'user-instance',
+            azureOpenAIApiDeploymentName: 'deployment',
+            azureOpenAIApiVersion: '2025-04-01-preview',
+          }),
+          baseURL: 'https://user-gateway.example/v1',
+        });
+      }
       const routing = await expectParity(config(), endpoint, 'gpt-6-sol');
       expect(routing['gpt-6-sol']).toMatchObject({ ...optIn, firstPartyEndpoint: false });
       expect(db.getUserKeyValues).toHaveBeenCalled();
@@ -174,6 +193,11 @@ describe('Azure group parity', () => {
       expect(routing['gpt-6-sol'].default).toBe(true);
     },
   );
+  it("routes a group without a base URL by its own instance under a user's address", async () => {
+    process.env.AZURE_OPENAI_BASEURL = 'user_provided';
+    const routing = await expectParity(grouped(), EModelEndpoint.azureOpenAI, 'gpt-6-sol');
+    expect(routing['gpt-6-sol']).toMatchObject({ ...enabled, firstPartyEndpoint: true });
+  });
   it('never inherits snapshot capabilities for unconfigured deployments', () => {
     const routing = getResponsesApiRouting(grouped(), EModelEndpoint.azureOpenAI);
     expect(
@@ -187,14 +211,22 @@ describe('Azure group parity', () => {
   });
 });
 
-it('does not invent native add/drop support outside the native endpoint schema', async () => {
-  expect.hasAssertions();
-  await expectParity(
-    config({ openAI: { addParams: { useResponsesApi: true }, dropParams: ['useResponsesApi'] } }),
-    EModelEndpoint.openAI,
-    'gpt-6-sol',
-  );
-});
+it.each([true, false])(
+  'applies the native useResponsesApi: %s at any address and ignores a native drop',
+  async (useResponsesApi) => {
+    process.env.OPENAI_REVERSE_PROXY = 'https://gateway.internal/v1';
+    const routing = await expectParity(
+      config({ openAI: { addParams: { useResponsesApi }, dropParams: ['useResponsesApi'] } }),
+      EModelEndpoint.openAI,
+      'gpt-6-luna',
+    );
+    expect(routing['gpt-6-luna']).toMatchObject({
+      default: useResponsesApi,
+      on: useResponsesApi,
+      off: useResponsesApi,
+    });
+  },
+);
 it('leaves custom endpoints and old servers without model-inferred upload permissions', () => {
   expect(
     resolveEffectiveUseResponsesApi({ endpoint: EModelEndpoint.azureOpenAI, model: 'gpt-6-sol' }),

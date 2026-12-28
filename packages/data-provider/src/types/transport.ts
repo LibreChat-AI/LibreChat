@@ -9,6 +9,7 @@ import type {
   SubagentUpdateEvent,
   TTokenUsageEvent,
   PtcToolCallEvent,
+  ToolProgressEvent,
   TContextUsageEvent,
   ArtifactVersionEvent,
   TSteerAppliedEvent,
@@ -20,6 +21,7 @@ import type {
 } from './runs';
 import type { TMessage, TPayload, TConversation, TEditedContent } from '../types';
 import type { TPromotedSteer } from './queuedTurns';
+import type { ToolRatingEvent } from './usage';
 import type { TAttachment } from '../schemas';
 import type { Agents } from './agents';
 import type { TFile } from './files';
@@ -137,12 +139,14 @@ export type ChatStepFrame =
   | { event: StepEvents.ON_RUN_STEP_DELTA; data: Agents.RunStepDeltaEvent }
   | { event: StepEvents.ON_RUN_STEP_COMPLETED; data: { result?: Agents.ToolEndEvent | null } }
   | { event: StepEvents.ON_RUN_STEP_CLOSED; data: Agents.RunStepClosedEvent }
+  | { event: StepEvents.ON_TOOL_RATING; data: ToolRatingEvent }
   | { event: StepEvents.ON_SUMMARIZE_START; data: Agents.SummarizeStartEvent }
   | { event: StepEvents.ON_SUMMARIZE_DELTA; data: Agents.SummarizeDeltaEvent }
   | { event: StepEvents.ON_SUMMARIZE_COMPLETE; data: Agents.SummarizeCompleteEvent }
   | { event: StepEvents.ON_SUBAGENT_UPDATE; data: SubagentUpdateEvent }
   | { event: StepEvents.ON_SANDBOX_STARTING; data: SandboxStartingEvent }
   | { event: StepEvents.ON_PTC_TOOL_CALL; data: PtcToolCallEvent }
+  | { event: StepEvents.ON_TOOL_PROGRESS; data: ToolProgressEvent }
   | { event: StepEvents.ON_ARTIFACT_VERSION; data: ArtifactVersionEvent };
 
 /** Any `{ event, data }` frame: step events plus the named side channels. */

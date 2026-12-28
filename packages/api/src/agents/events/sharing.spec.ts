@@ -7,6 +7,9 @@ import {
 } from 'librechat-data-provider';
 import type { ConnectionSharingDeps, Unowned } from './sharing';
 import { createConnectionSharing } from './sharing';
+import { createRunSecrets } from '../host/secret';
+import { withRunTicket } from '../host/context';
+import { RUN_OWN_PATH } from '../host/own';
 
 const OWNER = '64b7f0c2a1b2c3d4e5f60718';
 const OTHER = '64b7f0c2a1b2c3d4e5f60719';
@@ -111,7 +114,7 @@ const user = (id: string) => ({ id, role: 'USER', tenantId: 'tenant-a' });
 describe('connection sharing', () => {
   it('adopts an unowned connection: its maker owns it and everyone may use it', async () => {
     const h = harness({ unowned: [{ resourceId: RESOURCE, createdBy: OWNER }] });
-    await h.sharing.adopt({ resourceId: RESOURCE, createdBy: OWNER });
+    await h.sharing.adopt({ resourceId: RESOURCE });
     expect(h.entries).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ type: PrincipalType.USER, id: OWNER, bits: 15 }),
@@ -167,7 +170,7 @@ describe('connection sharing', () => {
 
   it('keeps a connection its tenant shares working once its owner is deleted', async () => {
     const h = harness({ unowned: [{ resourceId: RESOURCE, createdBy: OWNER }] });
-    await h.sharing.adopt({ resourceId: RESOURCE, createdBy: OWNER });
+    await h.sharing.adopt({ resourceId: RESOURCE });
     h.deleteUser(OWNER);
     expect(h.entries.some((e) => e.id === OWNER)).toBe(false);
     expect(await h.sharing.usable({ resourceId: RESOURCE }, user(OTHER))).toBe(true);
@@ -180,7 +183,7 @@ describe('connection sharing', () => {
 
   it('never shares a narrowed connection out again once its owner is deleted', async () => {
     const h = harness({ unowned: [{ resourceId: RESOURCE, createdBy: OWNER }] });
-    await h.sharing.adopt({ resourceId: RESOURCE, createdBy: OWNER });
+    await h.sharing.adopt({ resourceId: RESOURCE });
     h.revokePublic();
     h.deleteUser(OWNER);
     expect(await h.sharing.usable({ resourceId: RESOURCE }, user(OTHER))).toBe(false);
@@ -202,9 +205,27 @@ describe('connection sharing', () => {
     expect(await h.sharing.usable({ resourceId: RESOURCE }, user(OTHER))).toBe(false);
   });
 
+  it('is adopted by the web process when a run is the first to need it', async () => {
+    const h = harness({ unowned: [{ resourceId: RESOURCE, createdBy: OWNER }] });
+    const ask = jest.fn(async () => {
+      h.entries.push({ type: PrincipalType.PUBLIC, id: null, resource: RESOURCE, bits: 1 });
+      return {};
+    });
+    const usable = await withRunTicket(
+      'ticket',
+      () => h.sharing.usable({ resourceId: RESOURCE }, user(OTHER)),
+      { secrets: createRunSecrets(ask) },
+    );
+    expect(usable).toBe(true);
+    const question = { type: ResourceType.EVENT_CONNECTION, id: RESOURCE };
+    expect(ask).toHaveBeenCalledWith(RUN_OWN_PATH, question);
+    expect(h.deps.claim).not.toHaveBeenCalled();
+    expect(h.deps.grantPermission).not.toHaveBeenCalled();
+  });
+
   it('leaves an owned connection as its owner shared it', async () => {
     const h = harness();
-    await h.sharing.adopt({ resourceId: RESOURCE, createdBy: OWNER });
+    await h.sharing.adopt({ resourceId: RESOURCE });
     expect(h.deps.grantPermission).not.toHaveBeenCalled();
   });
 
@@ -219,7 +240,7 @@ describe('connection sharing', () => {
 
   it('gives no owner to a connection made by something that is not a user', async () => {
     const h = harness({ unowned: [{ resourceId: RESOURCE, createdBy: 'system' }] });
-    await h.sharing.adopt({ resourceId: RESOURCE, createdBy: 'system' });
+    await h.sharing.adopt({ resourceId: RESOURCE });
     expect(h.entries).toEqual([expect.objectContaining({ type: PrincipalType.PUBLIC })]);
   });
 
@@ -239,7 +260,7 @@ describe('connection sharing', () => {
 
   it('lets a user use a connection shared with them, and refuses one that is not', async () => {
     const h = harness({ unowned: [{ resourceId: RESOURCE, createdBy: OWNER }] });
-    await h.sharing.adopt({ resourceId: RESOURCE, createdBy: OWNER });
+    await h.sharing.adopt({ resourceId: RESOURCE });
     h.revokePublic();
     expect(await h.sharing.usable({ resourceId: RESOURCE }, user(OWNER))).toBe(true);
     expect(await h.sharing.usable({ resourceId: RESOURCE }, user(OTHER))).toBe(false);
@@ -255,7 +276,7 @@ describe('connection sharing', () => {
 
   it('reuses only a yes, so a share taken back stops use once the window passes', async () => {
     const h = harness({ unowned: [{ resourceId: RESOURCE, createdBy: OWNER }], ttl: 60 });
-    await h.sharing.adopt({ resourceId: RESOURCE, createdBy: OWNER });
+    await h.sharing.adopt({ resourceId: RESOURCE });
     expect(await h.sharing.usable({ resourceId: RESOURCE }, user(OTHER))).toBe(true);
     h.revokePublic();
     expect(await h.sharing.usable({ resourceId: RESOURCE }, user(OTHER))).toBe(true);
@@ -274,7 +295,7 @@ describe('connection sharing', () => {
 
   it('asks every time with a window of 0', async () => {
     const h = harness({ unowned: [{ resourceId: RESOURCE, createdBy: OWNER }], ttl: 0 });
-    await h.sharing.adopt({ resourceId: RESOURCE, createdBy: OWNER });
+    await h.sharing.adopt({ resourceId: RESOURCE });
     await h.sharing.usable({ resourceId: RESOURCE }, user(OTHER));
     await h.sharing.usable({ resourceId: RESOURCE }, user(OTHER));
     expect(h.deps.checkPermission).toHaveBeenCalledTimes(2);
@@ -288,7 +309,7 @@ describe('connection sharing', () => {
 
   it('describes what each user may do, leaving out what is not shared with them', async () => {
     const h = harness({ unowned: [{ resourceId: RESOURCE, createdBy: OWNER }] });
-    await h.sharing.adopt({ resourceId: RESOURCE, createdBy: OWNER });
+    await h.sharing.adopt({ resourceId: RESOURCE });
     h.revokePublic();
     const listed = [{ resourceId: RESOURCE, createdBy: OWNER }];
     expect(await h.sharing.describe(listed, user(OWNER))).toEqual([
@@ -299,7 +320,7 @@ describe('connection sharing', () => {
 
   it('names the owner the ACL holds now, not who made it', async () => {
     const h = harness({ unowned: [{ resourceId: RESOURCE, createdBy: OWNER }] });
-    await h.sharing.adopt({ resourceId: RESOURCE, createdBy: OWNER });
+    await h.sharing.adopt({ resourceId: RESOURCE });
     await h.deps.grantPermission(
       PrincipalType.USER,
       OTHER,

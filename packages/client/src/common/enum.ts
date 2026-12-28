@@ -10,4 +10,5 @@ export enum NotificationSeverity {
   SUCCESS = 'success',
   WARNING = 'warning',
   ERROR = 'error',
+  LOADING = 'loading',
 }

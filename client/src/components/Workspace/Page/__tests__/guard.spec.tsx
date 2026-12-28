@@ -1,10 +1,12 @@
 import { Provider, createStore } from 'jotai';
+import { request } from 'librechat-data-provider';
 import { RouterProvider, createMemoryRouter } from 'react-router-dom';
 import { act, render, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import {
   LeaveHistoryHost,
   leaveGuardAtom,
+  useUnloadGuard,
   useAskBeforeLeaving,
   useRegisterLeaveGuard,
   useRegisterRouterBlocker,
@@ -169,5 +171,27 @@ describe('useAskBeforeLeaving', () => {
       invocations[1].go();
     });
     await waitFor(() => expect(router.state.location.pathname).toBe('/list'));
+  });
+});
+
+describe('useUnloadGuard', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('prevents unload normally when active, but yields during an auth redirect', () => {
+    const spy = jest.spyOn(request, 'isAuthRedirectInProgress').mockReturnValue(false);
+    const { unmount } = renderHook(() => useUnloadGuard(true));
+
+    const normalEvent = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(normalEvent);
+    expect(normalEvent.defaultPrevented).toBe(true);
+
+    spy.mockReturnValue(true);
+    const redirectEvent = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(redirectEvent);
+    expect(redirectEvent.defaultPrevented).toBe(false);
+
+    unmount();
   });
 });

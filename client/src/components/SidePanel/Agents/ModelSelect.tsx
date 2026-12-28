@@ -5,8 +5,10 @@ import type { AgentForm, AgentModelPanelProps } from '~/common';
 import { ModelSelectorHostProvider } from '~/components/Chat/Menus/Endpoints/ModelSelectorChatContext';
 import { ModelSelectorProvider } from '~/components/Chat/Menus/Endpoints/ModelSelectorContext';
 import { ModelSelectorContent } from '~/components/Chat/Menus/Endpoints/ModelSelector';
+import { canWriteAccountStorage } from '~/utils/storageOwner';
 import useModelParameters from './useModelParameters';
 import { useAgentPanelContext } from '~/Providers';
+import { useLocalize } from '~/hooks';
 
 /**
  * The agent's provider and model, picked with the selector the chat header uses: the same
@@ -31,6 +33,8 @@ export default function ModelSelect({
   /** Extra classes for the selector's popovers, for a host that needs them set apart. */
   popoverClassName?: string;
 }) {
+  const localize = useLocalize();
+  const requiredId = `${id}-required`;
   const { control, setValue } = useFormContext<AgentForm>();
   const { startupConfig } = useAgentPanelContext();
   const provider = useWatch({ control, name: 'provider' });
@@ -55,11 +59,13 @@ export default function ModelSelect({
         setValue('provider', endpoint, { shouldDirty: true, shouldValidate: true });
       }
       setValue('model', next, { shouldDirty: true, shouldValidate: true });
-      localStorage.setItem(LocalStorageKeys.LAST_AGENT_PROVIDER, endpoint);
-      if (next) {
-        localStorage.setItem(LocalStorageKeys.LAST_AGENT_MODEL, next);
-      } else {
-        localStorage.removeItem(LocalStorageKeys.LAST_AGENT_MODEL);
+      if (canWriteAccountStorage()) {
+        localStorage.setItem(LocalStorageKeys.LAST_AGENT_PROVIDER, endpoint);
+        if (next) {
+          localStorage.setItem(LocalStorageKeys.LAST_AGENT_MODEL, next);
+        } else {
+          localStorage.removeItem(LocalStorageKeys.LAST_AGENT_MODEL);
+        }
       }
     },
     [current, setValue],
@@ -73,7 +79,20 @@ export default function ModelSelect({
       onSelectModel={onSelectModel}
     >
       <ModelSelectorProvider startupConfig={startupConfig ?? undefined}>
-        <ModelSelectorContent field={{ id, invalid, describedBy, labelledBy, popoverClassName }} />
+        <ModelSelectorContent
+          field={{
+            id,
+            invalid,
+            describedBy: describedBy ?? requiredId,
+            labelledBy,
+            popoverClassName,
+          }}
+        />
+        {/* The trigger is a button, which cannot carry `aria-required`, so its description says
+            it, until an error that says as much takes its place. */}
+        <span id={requiredId} hidden>
+          {localize('com_ui_required')}
+        </span>
       </ModelSelectorProvider>
     </ModelSelectorHostProvider>
   );

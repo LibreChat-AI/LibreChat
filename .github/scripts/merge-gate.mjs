@@ -150,7 +150,7 @@ export async function supersede({
   return [...cancelled, ...(await Promise.all(late.map(cancel)))];
 }
 
-function github(path, init) {
+export function github(path, init) {
   const api = process.env.GITHUB_API_URL ?? 'https://api.github.com';
   return fetch(`${api}/repos/${process.env.GITHUB_REPOSITORY}/${path}`, {
     ...init,
@@ -162,7 +162,7 @@ function github(path, init) {
   });
 }
 
-async function read(path) {
+export async function read(path) {
   const response = await github(path);
   if (!response.ok) {
     throw new Error(`GET ${path}: HTTP ${response.status}`);
@@ -170,7 +170,7 @@ async function read(path) {
   return response.json();
 }
 
-function summarize(lines) {
+export function summarize(lines) {
   console.log(lines.join('\n'));
   if (process.env.GITHUB_STEP_SUMMARY) {
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${lines.join('\n')}\n`);

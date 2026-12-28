@@ -8,6 +8,7 @@ import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { ResponseReasoningLimits } from 'librechat-data-provider';
 import type { EventHandler, ModelEndData } from '@librechat/agents';
 import type { InputItem, ReasoningItem, Response, ResponseReasoningReceipt } from './types';
+import type { TextKey } from '~/protection/private/crypto';
 import type { StreamHandlerConfig } from './handlers';
 import {
   nativeToolPosition,
@@ -16,8 +17,10 @@ import {
   restoreSignedToolTurns,
 } from './replayTurn';
 import { formattedResponseItems, indexSubmittedItems, isResponseItemId } from './replayItem';
+import { createPrivateTextCipher, isTextKey } from '~/protection/private/crypto';
 import { getOpenAITransportTarget } from '~/endpoints/openai/transportIdentity';
-import { createPrivateTextCipher } from '~/protection/private/crypto';
+import { getAnthropicBearerClientTarget } from '~/endpoints/anthropic/bearer';
+import { getWrappedFetch } from '~/endpoints/environment';
 import { responsePrivateReasoning } from './types';
 import { writeEvent } from './handlers';
 
@@ -191,7 +194,12 @@ function providerTarget(agent: AgentView, provider: string, model: string): stri
       const descriptor = Object.getOwnPropertyDescriptor(object(source), name);
       if (!descriptor) continue;
       if (!('value' in descriptor)) return;
-      const value = getOpenAITransportTarget(object(source), name, descriptor.value);
+      const current = name === 'fetch' ? getWrappedFetch(descriptor.value) : descriptor.value;
+      /** `null` only keeps a library from reading its variable: the target is the same as unset. */
+      if (current == null) continue;
+      const transportValue = getOpenAITransportTarget(object(source), name, current);
+      const value =
+        name === 'createClient' ? getAnthropicBearerClientTarget(transportValue) : transportValue;
       if (!stableTransportValue(value)) return;
       fields[name] = value;
     }
@@ -369,7 +377,7 @@ export function createResponseReasoning(
   owner: Owner,
   agent: AgentView,
   sharedHistoryAgents: readonly AgentView[],
-  key: string | undefined,
+  key: TextKey | undefined,
   policy: {
     includeEncrypted: boolean;
     store: boolean;
@@ -430,10 +438,7 @@ export function createResponseReasoning(
     target ?? '',
     id,
   ];
-  const cipher =
-    allowed && target && key && /^[a-f\d]{64}$/i.test(key)
-      ? createPrivateTextCipher(key)
-      : undefined;
+  const cipher = allowed && target && isTextKey(key) ? createPrivateTextCipher(key) : undefined;
   // A stored override can name one limit and leave out the others.
   const limits = responseReasoningLimitsSchema.safeParse(policy.limits ?? {});
   const { retentionDays, maxReplayItems, maxReplayBytes } = limits.success ? limits.data : defaults;

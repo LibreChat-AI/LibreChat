@@ -6,6 +6,8 @@ export enum QueryKeys {
   discordBinding = 'discordBinding',
   discordGuilds = 'discordGuilds',
   slackWorkspaces = 'slackWorkspaces',
+  slackWorkspaceChannels = 'slackWorkspaceChannels',
+  slackWorkspaceRoutes = 'slackWorkspaceRoutes',
   agentChannelWorkspaceRoutes = 'agentChannelWorkspaceRoutes',
   agentChannelWorkspaceTarget = 'agentChannelWorkspaceTarget',
   messages = 'messages',
@@ -18,6 +20,7 @@ export enum QueryKeys {
   sharedMessages = 'sharedMessages',
   sharedStartupConfig = 'sharedStartupConfig',
   sharedLinks = 'sharedLinks',
+  conversationImport = 'conversationImport',
   allConversations = 'allConversations',
   archivedConversations = 'archivedConversations',
   pinnedConversations = 'pinnedConversations',
@@ -48,6 +51,8 @@ export enum QueryKeys {
   itemUsage = 'itemUsage',
   usageComparison = 'usageComparison',
   usageSections = 'usageSections',
+  toolResults = 'toolResults',
+  toolFixes = 'toolFixes',
   insights = 'insights',
   insightsAccess = 'insightsAccess',
   insightsConversations = 'insightsConversations',
@@ -99,6 +104,7 @@ export enum QueryKeys {
   randomPrompts = 'randomPrompts',
   agentCategories = 'agentCategories',
   modelSpecHandoffs = 'modelSpecHandoffs',
+  a2aAgent = 'a2aAgent',
   marketplaceAgents = 'marketplaceAgents',
   listings = 'listings',
   listing = 'listing',
@@ -130,6 +136,7 @@ export enum QueryKeys {
   mcpServer = 'mcpServer',
   /* Active Jobs */
   activeJobs = 'activeJobs',
+  scheduledChat = 'scheduledChat',
   /** A running chat's sidebar row, for chats no loaded conversation list holds. */
   runningConversation = 'runningConversation',
   /* Agent API Keys */
@@ -153,7 +160,10 @@ export enum QueryKeys {
   artifactFile = 'artifactFile',
   artifactView = 'artifactView',
   artifactLink = 'artifactLink',
+  artifactNotes = 'artifactNotes',
+  artifactLive = 'artifactLive',
   publicArtifact = 'publicArtifact',
+  artifactCheck = 'artifactCheck',
   sharedArtifact = 'sharedArtifact',
   chatArtifacts = 'chatArtifacts',
   /* Skill tree (phase 2 — filesystem-style node view) */
@@ -176,6 +186,8 @@ export enum QueryKeys {
   agentEventSubscriptions = 'agentEventSubscriptions',
   agentEventConnections = 'agentEventConnections',
   agentEventSubscriptionGrant = 'agentEventSubscriptionGrant',
+  /** What a subscription of an agent could be allowed, before the subscription exists. */
+  agentEventSubscriptionOffer = 'agentEventSubscriptionOffer',
   /** The state of every grant the caller's subscriptions hold, read together for the list. */
   agentEventSubscriptionGrants = 'agentEventSubscriptionGrants',
   agentEventWatches = 'agentEventWatches',
@@ -220,6 +232,7 @@ export const DynamicQueryKeys = {
 } as const;
 
 export enum MutationKeys {
+  conversationImport = 'conversationImport',
   publishListing = 'publishListing',
   publishListingVersion = 'publishListingVersion',
   moderateListing = 'moderateListing',
@@ -240,6 +253,8 @@ export enum MutationKeys {
   purgeFile = 'purgeFile',
   slackApps = 'slackApps',
   slackWorkspaces = 'slackWorkspaces',
+  slackWorkspaceTest = 'slackWorkspaceTest',
+  slackWorkspaceRoutes = 'slackWorkspaceRoutes',
   agentChannelWorkspaceRoutes = 'agentChannelWorkspaceRoutes',
   approveCodeSetup = 'approveCodeSetup',
   denyCodeSetup = 'denyCodeSetup',
@@ -342,6 +357,7 @@ export enum MutationKeys {
   labelArtifactVersion = 'labelArtifactVersion',
   /* Skill mutations from the original UI PR — tree/node operations are
    * phase 2 and currently stubbed in the data-service layer. */
+  importGitHubSkill = 'importGitHubSkill',
   createSkillNode = 'createSkillNode',
   updateSkillNode = 'updateSkillNode',
   deleteSkillNode = 'deleteSkillNode',
@@ -357,6 +373,7 @@ export enum MutationKeys {
   updateSchedule = 'updateSchedule',
   deleteSchedule = 'deleteSchedule',
   runSchedule = 'runSchedule',
+  decideScheduleWait = 'decideScheduleWait',
   confirmScheduleMCPConsent = 'confirmScheduleMCPConsent',
   revokeScheduleMCPConsent = 'revokeScheduleMCPConsent',
   pairCodeEnvironment = 'pairCodeEnvironment',

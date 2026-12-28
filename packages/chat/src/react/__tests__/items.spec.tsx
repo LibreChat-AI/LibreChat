@@ -4,7 +4,12 @@
 import React from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { Provider as JotaiProvider, createStore, useAtomValue } from 'jotai';
-import { pendingManualSkillsByConvoId, pendingQuotesByConvoId } from '../composer';
+import {
+  pendingQuotesByConvoId,
+  pendingRepliesByConvoId,
+  pendingManualSkillsByConvoId,
+} from '../composer';
+import { replyTargetByConvoId } from '../replies';
 import useComposerItems from '../items';
 
 /**
@@ -22,7 +27,9 @@ function setup(initialize?: (jotaiStore: ReturnType<typeof createStore>) => void
   );
   return renderHook(
     () => ({
-      items: useComposerItems(CONVO_ID),
+      items: useComposerItems(CONVO_ID, true, true),
+      replies: useAtomValue(pendingRepliesByConvoId(CONVO_ID)),
+      target: useAtomValue(replyTargetByConvoId(CONVO_ID)),
       quotes: useAtomValue(pendingQuotesByConvoId(CONVO_ID)),
       skills: useAtomValue(pendingManualSkillsByConvoId(CONVO_ID)),
     }),
@@ -82,6 +89,30 @@ describe('useComposerItems', () => {
 
     act(() => result.current.items[0].remove());
     expect(result.current.items.map((item) => item.id)).toEqual(before.slice(1));
+  });
+
+  it('lists a passage with its reply, which can be edited at its chip and removed', () => {
+    const { result } = setup((jotaiStore) => {
+      jotaiStore.set(pendingQuotesByConvoId(CONVO_ID), ['bare']);
+      jotaiStore.set(pendingRepliesByConvoId(CONVO_ID), [
+        { quote: 'one', reply: 'yes' },
+        { quote: 'two', reply: 'no' },
+      ]);
+    });
+    expect(result.current.items.map(({ label, reply }) => [label, reply])).toEqual([
+      ['bare', undefined],
+      ['one', 'yes'],
+      ['two', 'no'],
+    ]);
+
+    const chip = document.createElement('button');
+    act(() => result.current.items[2].edit?.(chip));
+    expect(result.current.target).toMatchObject({ quote: 'two', origin: chip, dictate: false });
+    expect(result.current.target?.measure()).toBeNull();
+
+    act(() => result.current.items[1].remove());
+    expect(result.current.replies).toEqual([{ quote: 'two', reply: 'no' }]);
+    expect(result.current.quotes).toEqual(['bare']);
   });
 
   it('carries the full text for a chip that has to truncate it', () => {

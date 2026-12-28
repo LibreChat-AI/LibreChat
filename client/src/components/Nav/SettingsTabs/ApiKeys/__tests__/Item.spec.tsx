@@ -48,6 +48,13 @@ describe('Item', () => {
     expect(getByText(/No expiration/)).toBeInTheDocument();
   });
 
+  it('says when a key reaches only its own chats', () => {
+    expect(renderItem().queryByText('Own chats only')).not.toBeInTheDocument();
+    expect(
+      renderItem({ ...baseKey, ownChatsOnly: true }).getByText('Own chats only'),
+    ).toBeVisible();
+  });
+
   it('shows the expiring badge within 14 days', () => {
     const expiresAt = new Date(Date.now() + 5 * 86400000).toISOString();
     const { getByText } = renderItem({ ...baseKey, expiresAt });

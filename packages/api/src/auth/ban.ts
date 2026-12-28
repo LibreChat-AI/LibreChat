@@ -1,9 +1,11 @@
 import { Keyv } from 'keyv';
-import { logger } from '@librechat/data-schemas';
-import { ErrorTypes } from 'librechat-data-provider';
+import { logger, runAsSystem } from '@librechat/data-schemas';
+import { ErrorTypes, ViolationTypes } from 'librechat-data-provider';
+import type { Response } from 'express';
 import type { UserGenerationControl } from '../user/generations';
 import type { UserDocumentId } from './verification';
 import { stopUserGenerations } from '../user/generations';
+import { redirectToAuthFailure } from '../oauth/callback';
 
 export class BanLogStore extends Keyv {
   override async delete(key: string | string[]): Promise<boolean> {
@@ -149,26 +151,36 @@ interface ViolationBan {
   ban_duration?: number;
 }
 
+/** The error's class and driver code only: its message can quote keys and connection strings. */
+function banFailureReason(error: unknown): string {
+  if (!(error instanceof Error)) return 'UnknownError';
+  const { code } = error as Error & { code?: unknown };
+  return typeof code === 'number' || typeof code === 'string'
+    ? `${error.name} ${code}`
+    : error.name;
+}
+
+/** Returns when the stored account ban expires, or `undefined` when it could not be stored. */
 export async function persistViolationBan(
   violation: ViolationBan,
   store: BanCache,
   duration: number,
   ip?: string,
   activeRuns?: { tenantId?: string; generations: UserGenerationControl },
-): Promise<void> {
+): Promise<number | undefined> {
   const { type, user_id, violation_count } = violation;
   const record = { type, violation_count, duration, expiresAt: Date.now() + duration };
   try {
     await store.set(user_id, record, duration);
-  } catch {
-    logger.error('[BAN] Failed to persist the account ban');
+  } catch (error) {
+    logger.error(`[BAN] Failed to persist the account ban (${banFailureReason(error)})`);
     return;
   }
   if (ip) {
     try {
       await store.set(ip, { ...record, user_id }, duration);
-    } catch {
-      logger.error('[BAN] Failed to persist the IP ban');
+    } catch (error) {
+      logger.error(`[BAN] Failed to persist the IP ban (${banFailureReason(error)})`);
     }
   }
   violation.ban = true;
@@ -179,4 +191,123 @@ export async function persistViolationBan(
       logger.warn('[BAN] Could not stop all generations for the banned account');
     });
   }
+  return record.expiresAt;
+}
+
+/** Far inside what a `Date` can hold: MongoDB would store an invalid expiry as already expired. */
+const LATEST_EXPIRY = Date.UTC(9999, 11, 31);
+
+/**
+ * Reads a ban length typed by an operator: a whole number above zero, in units of `unit`
+ * milliseconds. Returns `undefined` for anything else, so that `2h` is not read as 2.
+ */
+export function parseBanDuration(value: string, unit = 1): number | undefined {
+  const digits = value.trim();
+  if (!/^\d+$/.test(digits)) return undefined;
+  const duration = Number(digits) * unit;
+  return duration > 0 && Date.now() + duration <= LATEST_EXPIRY ? duration : undefined;
+}
+
+export interface AccountBan {
+  id: string;
+  tenantId?: string;
+  /** Absent when the ban could not be stored; the account's sessions are then left alone. */
+  expiresAt?: number;
+  signedOut: boolean;
+}
+
+export type UserBanResult =
+  | { ok: true; accounts: AccountBan[] }
+  | { ok: false; error: { code: 'disabled' | 'unknown_email' } }
+  | { ok: false; error: { code: 'incomplete' }; accounts: AccountBan[] };
+
+/**
+ * Bans every account that signs in with `email`, one in each tenant that has it, on an
+ * operator's request. Violation scores and `BAN_INTERVAL` do not apply. The server ignores
+ * stored bans while banning is off, so nothing is changed then.
+ */
+export async function banUserByEmail({
+  email,
+  duration,
+  enabled,
+  store,
+  findAccounts,
+  deleteSessions,
+}: {
+  email: string;
+  duration: number;
+  enabled: boolean;
+  store: BanCache;
+  findAccounts: (email: string) => Promise<{ _id: UserDocumentId; tenantId?: string }[]>;
+  deleteSessions: (userId: string) => Promise<unknown>;
+}): Promise<UserBanResult> {
+  if (!enabled) return { ok: false, error: { code: 'disabled' } };
+
+  const users = await runAsSystem(() => findAccounts(email));
+  if (!users.length) return { ok: false, error: { code: 'unknown_email' } };
+
+  const accounts: AccountBan[] = [];
+  for (const { _id, tenantId } of users) {
+    const id = _id.toString();
+    const expiresAt = await persistViolationBan(
+      { type: ViolationTypes.CONCURRENT, user_id: id, violation_count: 20 },
+      store,
+      duration,
+    );
+    let signedOut = false;
+    if (expiresAt != null) {
+      try {
+        await runAsSystem(() => deleteSessions(id));
+        signedOut = true;
+      } catch (error) {
+        logger.error(`[BAN] Failed to remove the account sessions (${banFailureReason(error)})`);
+      }
+    }
+    accounts.push({ id, tenantId, expiresAt, signedOut });
+  }
+
+  return accounts.every((account) => account.signedOut)
+    ? { ok: true, accounts }
+    : { ok: false, error: { code: 'incomplete' }, accounts };
+}
+
+/**
+ * Runs the ban middleware outside a middleware chain and throws the error it hands to `next`.
+ * The middleware defaults `next` to a no-op, so a bare call would read a check that could not
+ * complete as a user without a ban. Callers still read `req.banned` and `res.headersSent`.
+ */
+export async function runBanCheck<Req, Res>(
+  check: (req: Req, res: Res, next: (error?: unknown) => void) => Promise<unknown>,
+  req: Req,
+  res: Res,
+): Promise<void> {
+  let failure: unknown;
+  await check(req, res, (error) => {
+    failure = error;
+  });
+  if (failure) {
+    throw failure;
+  }
+}
+
+/**
+ * Ban gate for a sign-in callback. Returns whether the sign-in may continue: `check` has already
+ * answered a banned user, and a check that cannot complete goes to the login error page.
+ */
+export async function passSignInBanCheck<Req extends { banned?: boolean }, Res extends Response>(
+  check: (req: Req, res: Res, next: (error?: unknown) => void) => Promise<unknown>,
+  req: Req,
+  res: Res,
+  clientDomain?: string,
+): Promise<boolean> {
+  try {
+    await runBanCheck(check, req, res);
+  } catch (error) {
+    logger.error('[passSignInBanCheck] Ban check failed to complete', error);
+    if (!res.headersSent) {
+      redirectToAuthFailure(res, { clientDomain, authFailedError: ErrorTypes.AUTH_FAILED });
+    }
+    return false;
+  }
+  return !req.banned;
 }

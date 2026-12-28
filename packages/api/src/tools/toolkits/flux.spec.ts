@@ -1,4 +1,9 @@
-import { resolveFluxResultRequest } from './flux';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { IncomingMessage, RequestListener, Server, ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { readFluxImage, resolveFluxResultRequest } from './flux';
+import { createRemoteFileDownloader } from '~/storage/url';
 
 describe('resolveFluxResultRequest', () => {
   const taskId = 'task-123';
@@ -60,5 +65,45 @@ describe('resolveFluxResultRequest', () => {
     expect(
       resolveFluxResultRequest('http://localhost:8080', taskId, 'http://localhost:8080/poll?id=1'),
     ).toEqual({ url: 'http://localhost:8080/poll?id=1' });
+  });
+});
+
+describe('readFluxImage', () => {
+  const { readRemoteFileBuffer } = createRemoteFileDownloader();
+  const servers: Server[] = [];
+  const image = jest.fn((_req: IncomingMessage, res: ServerResponse) => {
+    res.end('image');
+  });
+
+  async function listen(handler: RequestListener): Promise<string> {
+    const server = createServer(handler).listen(0, '127.0.0.1');
+    servers.push(server);
+    await once(server, 'listening');
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }
+
+  beforeEach(() => image.mockClear());
+
+  afterEach(async () => {
+    for (const server of servers.splice(0)) {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('reads an image from the configured host on a private network', async () => {
+    const base = await listen(image);
+    const read = await readFluxImage(readRemoteFileBuffer, `${base}/samples/1.png`, `${base}/`);
+    expect(read.toString()).toBe('image');
+  });
+
+  it('checks the address of every other host, also after a redirect', async () => {
+    const other = await listen(image);
+    const base = await listen((_req, res) => {
+      res.writeHead(302, { location: `${other}/1.png` }).end();
+    });
+    await expect(readFluxImage(readRemoteFileBuffer, `${other}/1.png`, base)).rejects.toThrow();
+    await expect(readFluxImage(readRemoteFileBuffer, `${base}/1.png`, base)).rejects.toThrow();
+    expect(image).not.toHaveBeenCalled();
   });
 });

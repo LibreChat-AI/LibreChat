@@ -9,6 +9,7 @@ import {
   createSubscriptions,
   tenantStorage,
   fixedOccurrenceToken,
+  createTriggerRuns,
 } from '@librechat/data-schemas';
 import type { IConversation, IScheduleRun } from '@librechat/data-schemas';
 import type { EventProjectDeps, EventProjectRequest } from './events/project';
@@ -39,7 +40,7 @@ beforeAll(async () => {
   mongo = await MongoMemoryServer.create({
     instance: { args: ['--nounixsocket'], storageEngine: 'wiredTiger' },
   });
-  await database.connect(mongo.getUri());
+  await database.connect(mongo.getUri(), { autoIndex: false });
   createModels(database);
   methods = createMethods(database);
 }, 60_000);
@@ -197,6 +198,8 @@ async function fixture(
       messages: methods,
       getConvo: methods.getConvo,
       saveConvo: methods.saveConvo,
+      runs: createTriggerRuns(mongoose),
+      settleEvent: jest.fn(),
       restoreEventProject: (saved) => restoreEventProject(saved, verification),
       checkpoints: { capture: jest.fn(), remove: jest.fn() },
       schedules: {
@@ -388,10 +391,12 @@ it('keeps the existing destination and workspace even after the subscription cha
   }));
 
 async function restartMongo(): Promise<void> {
+  /** On Windows the server is ended without a shutdown, which loses what is not on disk yet. */
+  await database.connection.db!.admin().command({ fsync: 1 });
   await database.disconnect();
   await mongo.stop({ doCleanup: false });
   await mongo.start();
-  await database.connect(mongo.getUri());
+  await database.connect(mongo.getUri(), { autoIndex: false });
 }
 
 async function fixedFixture(tenantId: string) {
@@ -500,6 +505,8 @@ async function fixedFixture(tenantId: string) {
     messages: methods,
     getConvo: methods.getConvo,
     saveConvo: methods.saveConvo,
+    runs: { abort: jest.fn() },
+    settleEvent: jest.fn(),
     restoreEventProject: jest.fn(),
     checkpoints: { capture: jest.fn(), remove: jest.fn() },
     schedules: service,

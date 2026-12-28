@@ -1,4 +1,5 @@
 import { Schema } from 'mongoose';
+import { watchHolds, SUBSCRIBE_INSTRUCTIONS_MAX } from 'librechat-data-provider';
 import type { Watch } from 'librechat-data-provider';
 import type { Model, Types } from 'mongoose';
 import { applyTenantIsolation } from './plugins/tenantIsolation';
@@ -42,6 +43,10 @@ export function createAgentEventWatchModel(
       url: { type: String, maxlength: WATCH_URL_MAX_LENGTH },
       origin: { type: String, maxlength: WATCH_ORIGIN_MAX_LENGTH },
       pending: Boolean,
+      madeBy: { type: String, enum: ['agent'] },
+      instructions: { type: String, maxlength: SUBSCRIBE_INSTRUCTIONS_MAX },
+      events: { type: [String], default: undefined },
+      held: { type: String, enum: watchHolds },
       expiresAt: { type: Date, required: true },
     },
     { timestamps: { createdAt: true, updatedAt: false } },

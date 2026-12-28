@@ -15,7 +15,11 @@ const {
   skillPermissionsSchema,
   artifactPermissionsSchema,
 } = require('librechat-data-provider');
-const { isAuditFailClosed, createRolePermissionsUpdateHandler } = require('@librechat/api');
+const {
+  toRoleResponse,
+  isAuditFailClosed,
+  createRolePermissionsUpdateHandler,
+} = require('@librechat/api');
 const { hasCapability, requireCapability } = require('~/server/middleware/roles/capabilities');
 const { setRolePermissions, getRoleByName, recordAuditEntry } = require('~/models');
 const { requireJwtAuth } = require('~/server/middleware');
@@ -129,12 +133,12 @@ router.get('/:roleName', async (req, res) => {
       }
     }
 
-    const role = await getRoleByName(roleName, '-_id -__v');
+    const role = await getRoleByName(roleName);
     if (!role) {
       return res.status(404).send({ message: 'Role not found' });
     }
 
-    res.status(200).send(role);
+    res.status(200).send(toRoleResponse(role));
   } catch (error) {
     logger.error('[GET /roles/:roleName] Error:', error);
     return res.status(500).send({ message: 'Failed to retrieve role' });

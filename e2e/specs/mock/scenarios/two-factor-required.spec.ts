@@ -50,7 +50,7 @@ test.describe('required two-factor enrollment · unauthenticated arrival', () =>
     expect(
       await page.evaluate((key) => window.sessionStorage.getItem(key), SETUP_TOKEN_STORAGE_KEY),
     ).toBe('scenario-setup-token');
-    await expect(page.getByRole('button', { name: 'Generate QR Code' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Generate QR code' })).toBeVisible();
     await testInfo.attach('required-two-factor-setup', {
       body: await page.screenshot(),
       contentType: 'image/png',
@@ -77,7 +77,7 @@ test.describe('required two-factor enrollment · unauthenticated arrival', () =>
 
     releaseRefresh();
 
-    await expect(page.getByRole('button', { name: 'Generate QR Code' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Generate QR code' })).toBeVisible();
     await expect(expired).toHaveCount(0);
     await expect(page).toHaveURL(SETUP_ROUTE_PATTERN);
   });
@@ -162,8 +162,8 @@ test.describe('required two-factor enrollment · unauthenticated arrival', () =>
     await page.getByRole('button', { name: 'Continue' }).click();
 
     await expect(page).toHaveURL(SETUP_ROUTE_PATTERN);
-    await page.getByRole('button', { name: 'Generate QR Code' }).click();
-    await expect(page.getByRole('img', { name: 'Scan QR Code' })).toBeVisible();
+    await page.getByRole('button', { name: 'Generate QR code' }).click();
+    await expect(page.getByRole('img', { name: 'Scan QR code' })).toBeVisible();
     await page.getByRole('button', { name: 'Next' }).click();
     await page.getByLabel('Enter your 2FA code to continue').fill('123456');
     await page.getByRole('button', { name: 'Verify' }).click();
@@ -197,7 +197,7 @@ test.describe('required two-factor enrollment · unauthenticated arrival', () =>
     );
 
     await page.goto('/login/2fa/setup');
-    await page.getByRole('button', { name: 'Generate QR Code' }).click();
+    await page.getByRole('button', { name: 'Generate QR code' }).click();
 
     /** The screen retires itself rather than replaying a credential the server can never accept. */
     await expect(page).toHaveURL(LOGIN_ROUTE_PATTERN);
@@ -246,8 +246,8 @@ test.describe('required two-factor enrollment · unauthenticated arrival', () =>
 
     /** The way out is there before any setup request, and still there once a secret is staged. */
     await expect(page.getByRole('button', { name: 'Back to sign in' })).toBeVisible();
-    await page.getByRole('button', { name: 'Generate QR Code' }).click();
-    await expect(page.getByRole('img', { name: 'Scan QR Code' })).toBeVisible();
+    await page.getByRole('button', { name: 'Generate QR code' }).click();
+    await expect(page.getByRole('img', { name: 'Scan QR code' })).toBeVisible();
     await testInfo.attach('required-two-factor-setup-back-to-login', {
       body: await page.screenshot(),
       contentType: 'image/png',
@@ -321,7 +321,7 @@ test.describe('required two-factor enrollment · authenticated arrival', () => {
     expect(
       await page.evaluate((key) => window.sessionStorage.getItem(key), SETUP_TOKEN_STORAGE_KEY),
     ).toBe('scenario-setup-token');
-    await expect(page.getByRole('button', { name: 'Generate QR Code' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Generate QR code' })).toBeVisible();
   });
 
   test('a tab still moves into setup after a sibling tab started its hand-off @scenario:required-2fa-sibling-tab-hands-off-setup', async ({
@@ -349,7 +349,7 @@ test.describe('required two-factor enrollment · authenticated arrival', () => {
     expect(
       await page.evaluate((key) => window.sessionStorage.getItem(key), SETUP_TOKEN_STORAGE_KEY),
     ).toBe('scenario-setup-token');
-    await expect(page.getByRole('button', { name: 'Generate QR Code' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Generate QR code' })).toBeVisible();
   });
 
   test('a refresh hand-off moves a loaded app into setup @scenario:required-2fa-refresh-response-hands-off-setup', async ({
@@ -366,7 +366,7 @@ test.describe('required two-factor enrollment · authenticated arrival', () => {
     expect(
       await page.evaluate((key) => window.sessionStorage.getItem(key), SETUP_TOKEN_STORAGE_KEY),
     ).toBe('scenario-setup-token');
-    await expect(page.getByRole('button', { name: 'Generate QR Code' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Generate QR code' })).toBeVisible();
   });
 
   test('the Disable 2FA control stays visible and locked with its reason @scenario:required-2fa-disable-control-locked', async ({

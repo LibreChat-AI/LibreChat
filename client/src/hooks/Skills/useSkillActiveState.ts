@@ -174,19 +174,23 @@ export default function useSkillActiveState() {
     queue.inFlight = false;
   }, [userId, updateMutation, showToast, localize]);
 
-  const isActive = useCallback(
-    (skill: SkillActiveTarget): boolean => {
-      const override = skillStates[skill._id];
-      if (override !== undefined) {
-        return override;
-      }
-      return resolveSkillDefaultActive(skill, userId, defaultActiveOnShare);
-    },
-    [skillStates, userId, defaultActiveOnShare],
+  /** Whether the skill is on for the user before they choose, in every agent. */
+  const isDefaultActive = useCallback(
+    (skill: SkillActiveTarget): boolean =>
+      resolveSkillDefaultActive(skill, userId, defaultActiveOnShare),
+    [userId, defaultActiveOnShare],
   );
 
-  const toggle = useCallback(
-    (skill: SkillActiveTarget) => {
+  /** `selected` asks for an agent whose creator picked the skill, where it is on by default. */
+  const isActive = useCallback(
+    (skill: SkillActiveTarget, selected = false): boolean =>
+      skillStates[skill._id] ?? (selected || isDefaultActive(skill)),
+    [skillStates, isDefaultActive],
+  );
+
+  /** Flips the skill from where it stands, and stores nothing when that is `defaultValue`. */
+  const flip = useCallback(
+    (skill: SkillActiveTarget, defaultValue: boolean) => {
       if (!canToggle || !userId) {
         return;
       }
@@ -194,10 +198,7 @@ export default function useSkillActiveState() {
       const cached =
         queryClient.getQueryData<TSkillStatesResponse>([QueryKeys.skillStates]) ?? EMPTY_STATES;
       const baseline = queue.pending ?? cached;
-      const defaultValue = resolveSkillDefaultActive(skill, userId, defaultActiveOnShare);
-      const override = baseline[skill._id];
-      const currentActive = override !== undefined ? override : defaultValue;
-      const nextValue = !currentActive;
+      const nextValue = !(baseline[skill._id] ?? defaultValue);
       const next = { ...baseline };
       if (nextValue === defaultValue) {
         delete next[skill._id];
@@ -209,8 +210,16 @@ export default function useSkillActiveState() {
         flush();
       }
     },
-    [queryClient, userId, defaultActiveOnShare, canToggle, flush],
+    [queryClient, userId, canToggle, flush],
   );
+
+  const toggle = useCallback(
+    (skill: SkillActiveTarget) => flip(skill, isDefaultActive(skill)),
+    [flip, isDefaultActive],
+  );
+
+  /** The same for the agents that selected the skill. Off is stored, because it is on there. */
+  const toggleSelected = useCallback((skill: SkillActiveTarget) => flip(skill, true), [flip]);
 
   /** Both dependencies feed `isActive`: the override map and the interface
    *  config behind `defaultActiveOnShare`. Until each resolves the map reads
@@ -229,7 +238,9 @@ export default function useSkillActiveState() {
     skillStates,
     defaultActiveOnShare,
     isActive,
+    isDefaultActive,
     toggle,
+    toggleSelected,
     isLoading,
     isError,
     /** Lets a consumer that gates its own UI on resolved states retry both. */

@@ -88,7 +88,14 @@ router.post('/', checkProjectsCreate, configMiddleware, handlers.createProject);
 router.put('/conversations/:conversationId', handlers.assignConversationToProject);
 router.get('/conversations/:conversationId/share', configMiddleware, chats.getStatus);
 router.get('/:projectId/chats', chats.listChats);
-router.put('/:projectId/chats', checkShareChats, configMiddleware, chats.shareChat);
+router.put(
+  '/:projectId/chats',
+  shareIpLimiter,
+  shareUserLimiter,
+  checkShareChats,
+  configMiddleware,
+  chats.shareChat,
+);
 router.get(
   '/:projectId/chats/:chatId',
   shareIpLimiter,

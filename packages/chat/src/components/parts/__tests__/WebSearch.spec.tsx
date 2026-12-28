@@ -50,6 +50,26 @@ describe('WebSearch', () => {
     expect(screen.queryByRole('link', { name: /Other/ })).not.toBeInTheDocument();
   });
 
+  it('links only web addresses and keeps the text of the other sources', () => {
+    render(
+      <WebSearch
+        initialProgress={1}
+        isSubmitting={false}
+        attachments={[
+          attachment(0, [
+            source('https://pi.example.com/1', 'Pi'),
+            source('javascript:void(0)', 'Script'),
+          ]),
+        ]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Searched the web/ }));
+    expect(screen.getByRole('link')).toHaveAttribute('href', 'https://pi.example.com/1');
+    expect(screen.getByText('Script')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Script/ })).not.toBeInTheDocument();
+  });
+
   it('renders nothing for a legacy search error when no failure card is supplied', () => {
     const { container } = render(
       <WebSearch

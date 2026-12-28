@@ -67,7 +67,7 @@ describe('artifact grants', () => {
 
   beforeAll(async () => {
     mongo = await MongoMemoryServer.create();
-    await mongoose.connect(mongo.getUri());
+    await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
     createModels(mongoose);
     await db.initializeRoles();
     await db.seedDefaultRoles();

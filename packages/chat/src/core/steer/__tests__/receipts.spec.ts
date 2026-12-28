@@ -185,6 +185,11 @@ describe('reconcileServerQueuedTurns', () => {
     });
   });
 
+  it('restores that a message was sent after a stop from its receipt alone', () => {
+    const [row] = reconcileServerQueuedTurns([], [receipt('a', { afterStop: true })], settled([]));
+    expect(row.afterStop).toBe(true);
+  });
+
   it.each(['local', 'stored'] as const)(
     'keeps a missing preview during %s reconciliation with delivery metadata present',
     (source) => {

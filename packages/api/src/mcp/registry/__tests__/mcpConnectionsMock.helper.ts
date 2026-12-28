@@ -2,7 +2,7 @@ import type { MCPConnection } from '~/mcp/connection';
 
 /**
  * Creates a single mock MCP connection for testing.
- * The connection has a client with mocked methods that return server-specific data.
+ * Its mocked methods return server-specific data.
  * @param serverName - Name of the server to create mock connection for
  * @returns Mocked MCPConnection instance
  */
@@ -19,18 +19,14 @@ export function createMockConnection(serverName: string): jest.Mocked<MCPConnect
       },
     },
   ];
-  const mockClient = {
+
+  return {
     getInstructions: jest.fn().mockReturnValue(`instructions for ${serverName}`),
     getServerCapabilities: jest.fn().mockReturnValue({
       tools: { listChanged: true },
       resources: { listChanged: true },
       prompts: { get: `getPrompts for ${serverName}` },
     }),
-    listTools: jest.fn().mockResolvedValue({ tools }),
-  };
-
-  return {
-    client: mockClient,
     fetchTools: jest.fn().mockResolvedValue(tools),
     fetchToolsSnapshot: jest.fn().mockResolvedValue({ tools, complete: true }),
     fetchOrderedToolsSnapshot: jest.fn().mockResolvedValue({ tools, complete: true }),
@@ -41,7 +37,7 @@ export function createMockConnection(serverName: string): jest.Mocked<MCPConnect
 
 /**
  * Creates mock MCP connections for testing.
- * Each connection has a client with mocked methods that return server-specific data.
+ * The mocked methods of each connection return server-specific data.
  * @param serverNames - Array of server names to create mock connections for
  * @returns Map of server names to mocked MCPConnection instances
  */

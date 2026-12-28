@@ -44,7 +44,7 @@ test('an uploaded .xlsb workbook reaches the model as extracted text @scenario:x
   await page.getByRole('button', { name: 'Attach and tools', exact: true }).click();
   const palette = page.getByRole('dialog', { name: 'Attach and tools', exact: true });
   const source = palette.getByRole('button', {
-    name: /^(From Local Computer|Upload to Provider)$/,
+    name: /^(From local computer|Upload to provider)$/,
   });
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), source.click()]);
   await chooser.setFiles({ name, mimeType: XLSB_MIXED_CASE, buffer });
@@ -99,7 +99,7 @@ test('a malformed .xlsb upload rejects with a safe error toast @scenario:malform
   await page.getByRole('button', { name: 'Attach and tools', exact: true }).click();
   const palette = page.getByRole('dialog', { name: 'Attach and tools', exact: true });
   const source = palette.getByRole('button', {
-    name: /^(From Local Computer|Upload to Provider)$/,
+    name: /^(From local computer|Upload to provider)$/,
   });
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), source.click()]);
   await chooser.setFiles({ name, mimeType: XLSB_CANONICAL, buffer });

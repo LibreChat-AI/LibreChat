@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const {
   runAsSystem,
   warnOnMissingSearchTokens,
+  warnOnUnmigratedAgentMCPGrants,
   warnOnUnbackfilledAgentFavoriteCounts,
 } = require('@librechat/data-schemas');
 const {
@@ -19,6 +20,7 @@ const checkMigrations = () =>
   checkStartupMigrations({
     probeSearchTokens: () => warnOnMissingSearchTokens(mongoose.connection),
     probeAgentFavoriteCounts: () => warnOnUnbackfilledAgentFavoriteCounts(mongoose.connection),
+    probeAgentMCPGrants: () => warnOnUnmigratedAgentMCPGrants(mongoose.connection),
     checkAgentPermissions: () =>
       checkAgentPermissionsMigration({
         mongoose,

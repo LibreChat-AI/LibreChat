@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { createHash } from 'crypto';
-import { logger } from '@librechat/data-schemas';
+import { logger, shortenRequestErrors, shortenErrorText } from '@librechat/data-schemas';
 import type {
   TTraceUsage,
   TTraceRecord,
@@ -225,6 +225,7 @@ function toRecord(
   const status = toStatus(observation, endTime);
   const name = observation.name?.trim() || observation.type.toLowerCase();
   const statusMessage = observation.statusMessage?.trim();
+  const shortenStatus = status === 'error' ? shortenErrorText : shortenRequestErrors;
   const model = (observation.model ?? observation.providedModelName)?.trim();
   const usage = toUsage(observation.usageDetails);
   const cost = toCost(observation);
@@ -245,7 +246,7 @@ function toRecord(
       ? { completionStartTime: new Date(observation.completionStartTime).toISOString() }
       : {}),
     ...(statusMessage && (status === 'error' || status === 'warning')
-      ? { statusMessage: clamp(statusMessage, STATUS_MESSAGE_MAX_LENGTH) }
+      ? { statusMessage: clamp(shortenStatus(statusMessage), STATUS_MESSAGE_MAX_LENGTH) }
       : {}),
     ...(usage ? { usage } : {}),
     ...(cost != null ? { cost } : {}),
@@ -253,7 +254,11 @@ function toRecord(
   };
 }
 
-function toContent(value: unknown, maxLength: number): TTraceContent | undefined {
+function toContent(
+  value: unknown,
+  maxLength: number,
+  shorten: (text: string) => string = shortenRequestErrors,
+): TTraceContent | undefined {
   if (value == null) {
     return undefined;
   }
@@ -266,9 +271,10 @@ function toContent(value: unknown, maxLength: number): TTraceContent | undefined
   ) {
     return undefined;
   }
-  return text.length > maxLength
-    ? { value: text.slice(0, maxLength), truncated: true }
-    : { value: text, truncated: false };
+  const safe = shorten(text);
+  return safe.length > maxLength
+    ? { value: safe.slice(0, maxLength), truncated: true }
+    : { value: safe, truncated: false };
 }
 
 /** The run whose trace a response reports: its own, or the run a failed turn's error row stands for. */
@@ -420,25 +426,6 @@ function ownerFilter(query: TraceQuery): LangfuseFilter[number] {
   return { type: 'stringOptions', column: 'userId', operator: 'any of', value: [query.userId] };
 }
 
-/**
- * Whether traces carry the internal user id. A deployment that exports another
- * user field as the trace `userId` has no immutable principal on its traces:
- * names and usernames repeat, and emails and provider ids repeat across
- * tenants. So its traces are never shown.
- */
-function keyedByInternalId(appConfig?: AppConfig): boolean {
-  const trace = appConfig?.langfuse?.trace;
-  if (exportsInternalTraceUserId(trace)) {
-    return true;
-  }
-  const field = trace?.userIdField;
-  warnOnce(
-    `user_id_field:${field}`,
-    `[traces] The trace viewer shows no traces while langfuse.trace.userIdField is "${field}": only the internal user id identifies who a trace belongs to.`,
-  );
-  return false;
-}
-
 function startTimeFilter(window: { from?: string; to: string }): LangfuseFilter {
   return [
     { type: 'datetime', column: 'startTime', operator: '<', value: window.to },
@@ -467,17 +454,6 @@ function statusError(status: number, hasCursor: boolean): TraceReadError {
   return new TraceReadError('upstream_error', `Langfuse responded with ${status}`);
 }
 
-/** Configuration problems already reported, so a per-request check cannot flood the log. */
-const reportedWarnings = new Set<string>();
-
-function warnOnce(key: string, message: string): void {
-  if (reportedWarnings.has(key)) {
-    return;
-  }
-  reportedWarnings.add(key);
-  logger.warn(message);
-}
-
 function isTimeout(error: unknown): boolean {
   return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
 }
@@ -489,6 +465,36 @@ export function createLangfuseTraceReader({
   fetch: fetchImpl,
   now = Date.now,
 }: LangfuseTraceReaderDeps): TraceReader {
+  /** Configuration problems already reported by this reader, so per-request checks cannot flood the log. */
+  const reportedWarnings = new Set<string>();
+
+  function warnOnce(key: string, message: string): void {
+    if (reportedWarnings.has(key)) {
+      return;
+    }
+    reportedWarnings.add(key);
+    logger.warn(message);
+  }
+
+  /**
+   * Whether traces carry the internal user id. A deployment that exports another
+   * user field as the trace `userId` has no immutable principal on its traces:
+   * names and usernames repeat, and emails and provider ids repeat across
+   * tenants. So its traces are never shown.
+   */
+  function keyedByInternalId(appConfig?: AppConfig): boolean {
+    const trace = appConfig?.langfuse?.trace;
+    if (exportsInternalTraceUserId(trace)) {
+      return true;
+    }
+    const field = trace?.userIdField;
+    warnOnce(
+      `user_id_field:${field}`,
+      `[traces] The trace viewer shows no traces while langfuse.trace.userIdField is "${field}": only the internal user id identifies who a trace belongs to.`,
+    );
+    return false;
+  }
+
   async function readableDestinations(appConfig?: AppConfig): Promise<LangfuseScoreDestination[]> {
     const destinations = await resolveDestinations(appConfig);
     if (destinations.length === 0) {
@@ -1215,11 +1221,12 @@ export function createLangfuseTraceReader({
       }
       const maxLength = query.settings.maxContentLength;
       const input = toContent(observation.input, maxLength);
-      const output = toContent(observation.output, maxLength);
+      const shorten = record.status === 'error' ? shortenErrorText : shortenRequestErrors;
+      const output = toContent(observation.output, maxLength, shorten);
       const metadata = toContent(observation.metadata, maxLength);
       const isModelCall = record.kind === 'generation';
       const prompt = isModelCall ? toTracePrompt(observation.input, maxLength) : undefined;
-      const reply = isModelCall ? toTraceReply(observation.output, maxLength) : undefined;
+      const reply = isModelCall ? toTraceReply(observation.output, maxLength, shorten) : undefined;
       return {
         record,
         contentAvailable: true,

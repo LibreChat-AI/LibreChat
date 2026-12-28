@@ -6,7 +6,7 @@ import { cn } from '~/utils';
 type SkillStateVariant = 'empty' | 'error';
 
 interface SkillStateProps {
-  title: string;
+  title?: string;
   description: string;
   actionLabel?: string;
   onAction?: () => void;
@@ -47,8 +47,10 @@ export default function SkillState({
         <div className={cn('mb-4 flex size-12 items-center justify-center rounded-xl', style.wrap)}>
           <Icon className={cn('size-6', style.icon)} aria-hidden="true" />
         </div>
-        <p className="text-text-primary text-1sm font-semibold">{title}</p>
-        <p className="text-text-secondary mt-1.5 text-sm leading-relaxed">{description}</p>
+        {title && <p className="text-text-primary text-1sm font-semibold">{title}</p>}
+        <p className={cn('text-text-secondary text-sm leading-relaxed', title && 'mt-1.5')}>
+          {description}
+        </p>
         {actionLabel && onAction && (
           <Button
             type="button"

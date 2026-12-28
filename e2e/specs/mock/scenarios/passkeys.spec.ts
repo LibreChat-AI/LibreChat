@@ -96,7 +96,7 @@ async function openPasskeysDialog(page: Page) {
   await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
   await page.getByTestId('nav-user').click();
   await page.getByRole('menuitem', { name: 'Settings' }).click();
-  const settingsDialog = page.getByRole('dialog', { name: /Settings/ });
+  const settingsDialog = page.getByRole('dialog', { name: /Settings/i });
   await settingsDialog.getByRole('tab', { name: 'Account' }).click();
   await settingsDialog.getByRole('button', { name: 'Passkeys', exact: true }).click();
   const passkeysDialog = page.getByRole('dialog', { name: 'Passkeys', exact: true });
@@ -315,7 +315,7 @@ test.describe('passkeys', () => {
     await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
     await page.getByTestId('nav-user').click();
     await page.getByRole('menuitem', { name: 'Settings' }).click();
-    const settingsDialog = page.getByRole('dialog', { name: /Settings/ });
+    const settingsDialog = page.getByRole('dialog', { name: /Settings/i });
     await settingsDialog.getByRole('tab', { name: 'Account' }).click();
     await expect(settingsDialog.getByRole('tabpanel')).toBeVisible();
     await expect(settingsDialog.getByRole('button', { name: 'Passkeys', exact: true })).toHaveCount(
@@ -413,7 +413,7 @@ test.describe('passkeys', () => {
     expect(await page.evaluate(() => window.sessionStorage.getItem('two_factor_setup_token'))).toBe(
       'passkey-setup-token',
     );
-    await expect(page.getByRole('button', { name: 'Generate QR Code' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Generate QR code' })).toBeVisible();
     await expect(page.getByTestId('nav-user')).toHaveCount(0);
   });
 
@@ -505,7 +505,7 @@ test.describe('passkeys', () => {
     await page.keyboard.press('Escape');
     await expect(cappedDialog).toBeHidden();
     await page
-      .getByRole('dialog', { name: /Settings/ })
+      .getByRole('dialog', { name: /Settings/i })
       .getByRole('button', { name: 'Passkeys', exact: true })
       .click();
     const defaultDialog = page.getByRole('dialog', { name: 'Passkeys', exact: true });

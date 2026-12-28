@@ -1,9 +1,11 @@
-import type { DeleteFilesResponse } from 'librechat-data-provider';
+import type { DeleteFilesResponse, FileLock } from 'librechat-data-provider';
 
 /** What a delete pass reports back about the records it was given. */
 export type FileDeletionOutcome = {
   deletedFileIds?: string[];
   failedFileIds?: string[];
+  /** The failed files that an upload still holds. */
+  lockedFiles?: FileLock[];
 };
 
 /** The `{ tool_resource, file_id }` pair an agent resource unlink takes. */
@@ -69,6 +71,7 @@ export const buildDeleteFilesResponse = (
     message: failedFileIds.length > 0 ? PARTIAL_FILE_DELETION_MESSAGE : successMessage,
     deletedFileIds,
     failedFileIds,
+    ...(result?.lockedFiles?.length && { lockedFiles: result.lockedFiles }),
   };
 };
 

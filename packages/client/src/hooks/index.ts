@@ -3,6 +3,8 @@
 export type { TranslationKeys } from './useLocalize';
 
 export { default as useToast } from './useToast';
+export { default as useClearance } from './useClearance';
+export type { ClearanceSize } from './useClearance';
 export { default as useRemScale } from './useRemScale';
 export { default as useAvatar } from './useAvatar';
 export { default as useImageLoad, normalizeImageSrc } from './useImageLoad';

@@ -45,6 +45,7 @@ export async function createRunLoop(
         throw error;
       } finally {
         graph.agentUsage?.finish(outcome !== 'completed');
+        graph.rater?.finish(outcome === 'stopped');
         settle?.(outcome);
       }
     },

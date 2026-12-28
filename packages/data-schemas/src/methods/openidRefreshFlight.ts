@@ -12,7 +12,7 @@ import type {
   OpenIDRefreshFlightClaimDeliveryData,
   OpenIDRefreshFlightReleaseDeliveryData,
 } from '~/types';
-import { createIndexesWithRetry } from '~/utils/retry';
+import { createIndexGate } from '~/utils/gate';
 import logger from '~/config/winston';
 
 const DELIVERY_RELEASE_POLL_MS = 100;
@@ -56,19 +56,9 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
     query: OpenIDRefreshFlightQuery,
   ) => Promise<IOpenIDRefreshFlight | null>;
 } {
-  let indexesPromise: Promise<void> | null = null;
-
-  function ensureIndexes(): Promise<void> {
-    if (!indexesPromise) {
-      const OpenIDRefreshFlight = mongoose.models
-        .OpenIDRefreshFlight as Model<IOpenIDRefreshFlight>;
-      indexesPromise = createIndexesWithRetry(OpenIDRefreshFlight).catch((error) => {
-        indexesPromise = null;
-        throw error;
-      });
-    }
-    return indexesPromise;
-  }
+  const ensureIndexes = createIndexGate(
+    () => mongoose.models.OpenIDRefreshFlight as Model<IOpenIDRefreshFlight>,
+  );
 
   async function acquireOpenIDRefreshFlight(
     data: OpenIDRefreshFlightCreateData,

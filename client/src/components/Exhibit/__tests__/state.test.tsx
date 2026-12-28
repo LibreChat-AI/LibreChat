@@ -23,6 +23,7 @@ import {
 } from '../state';
 import { undockedArtifacts } from '~/components/Artifacts/state';
 import { ChatSurfaceHarness } from 'test/harness';
+import { draftsAtom } from '../edit/store';
 import stores from '~/store';
 import '~/Providers/MessagePartsHostContext';
 
@@ -67,6 +68,22 @@ describe('what a reply being written has published', () => {
     store.set(activeRunFamily(0), 'run-2');
     offer(other);
     expect(shown()).toMatchObject({ ...other, quiet: true });
+  });
+
+  it('leaves one there that came by itself while its text is not saved', () => {
+    offer(artifact);
+    const file = { original: 'old', text: 'mine', crlf: false, bom: false };
+    const draft = { from: 1, base: 1, files: { 'index.html': file } };
+    store.set(draftsAtom, { [`reader/${artifact.artifactId}`]: draft });
+    store.set(activeRunFamily(0), 'run-2');
+    offer(other);
+    expect(shown()).toMatchObject(artifact);
+    store.set(followExhibitAtom, { callId: 'call', args: '{}', kind: 'html' }, true);
+    expect(store.get(draftAtom)).toBeNull();
+
+    store.set(draftsAtom, {});
+    offer(other);
+    expect(shown()).toMatchObject(other);
   });
 
   it('leaves one there that the reader has opened, also after it moved on to a new version', () => {
@@ -228,10 +245,9 @@ describe('what a reply is still writing', () => {
     expect(store.get(exhibitAtom)).toBeNull();
   });
 
-  it('is not previewed where it may not open or there is no preview of its kind', () => {
+  it('is not previewed where it may not open or its kind is not known yet', () => {
     follow('one', {}, false);
     follow('two', { kind: undefined });
-    follow('three', { kind: 'react' });
     store.set(sideChatRequestAtom, {});
     follow('four');
     store.set(sideChatRequestAtom, null);

@@ -53,6 +53,8 @@ export interface FunctionTool {
  * Based on the configuration defined in api/server/services/Config/getAppConfig.js
  */
 export interface AppConfig {
+  /** Changes whenever the settings this config was built from do; equal settings share one. */
+  revision?: string;
   /** The main custom configuration */
   config: Partial<TCustomConfig>;
   /** OCR configuration */
@@ -71,6 +73,8 @@ export interface AppConfig {
   /** Web search configuration */
   webSearch?: TCustomConfig['webSearch'];
   githubCompare?: TCustomConfig['githubCompare'];
+  /** How a selected image area reaches the image tool; unset means `auto` */
+  imageEdit?: TCustomConfig['imageEdit'];
   /** Outbound call budgets; unset keys fall back to the server defaults */
   timeouts?: TCustomConfig['timeouts'];
   /** Violation log retention; unset keeps the server default */

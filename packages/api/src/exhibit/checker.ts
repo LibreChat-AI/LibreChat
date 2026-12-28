@@ -30,6 +30,7 @@ export interface CheckerOptions {
   /** Memory one call may use for the text and everything made from it. */
   heapMb?: number;
   logger?: { warn: (message: string, details: CheckFailure) => void };
+  isShuttingDown?: () => boolean;
 }
 
 /** One attempt without a verdict, for the log. Holds nothing of the content. */
@@ -75,6 +76,7 @@ interface Slot {
   /** Whether the process has started and takes texts. */
   ready: boolean;
   idleTimer?: NodeJS.Timeout;
+  exiting?: Promise<void>;
 }
 
 type Attempt = { result: DraftResult } | { failed: FailureReason; isFresh: boolean };
@@ -98,9 +100,17 @@ async function loadBeforeDeadline(
   load: NonNullable<CheckOptions['loadSources']>,
   remainingMs: number,
   signal?: AbortSignal,
+  closeSignal?: AbortSignal,
 ) {
   const deadline = AbortSignal.timeout(Math.max(remainingMs, 0));
-  const budget = signal ? AbortSignal.any([deadline, signal]) : deadline;
+  const signals: AbortSignal[] = [deadline];
+  if (signal) {
+    signals.push(signal);
+  }
+  if (closeSignal) {
+    signals.push(closeSignal);
+  }
+  const budget = AbortSignal.any(signals);
   let onAbort: () => void = () => undefined;
   try {
     budget.throwIfAborted();
@@ -111,7 +121,7 @@ async function loadBeforeDeadline(
     return await Promise.race([load(budget), aborted]);
   } catch (error) {
     throwIfCancelled(signal);
-    if (deadline.aborted) return undefined;
+    if (deadline.aborted || closeSignal?.aborted) return undefined;
     throw error;
   } finally {
     budget.removeEventListener('abort', onAbort);
@@ -187,16 +197,32 @@ const sizeOf = ({ files, edits, sources }: DraftJob): number =>
  */
 export function createDraftChecker(
   workerPath: string,
-  { timeoutMs = 2000, maxConcurrent = 4, heapMb = 128, logger }: CheckerOptions = {},
+  {
+    timeoutMs = 2000,
+    maxConcurrent = 4,
+    heapMb = 128,
+    logger,
+    isShuttingDown = () => false,
+  }: CheckerOptions = {},
 ): DraftChecker {
   const slots = new Set<Slot>();
+  const pendingExits = new Set<Promise<void>>();
   const line = createLine(maxConcurrent);
+  const closeController = new AbortController();
   let closed = false;
+  const isClosed = (): boolean => closed || isShuttingDown();
 
   const remove = (slot: Slot): Promise<void> => {
     clearTimeout(slot.idleTimer);
     slots.delete(slot);
-    return endWorker(slot.worker);
+    if (slot.exiting == null) {
+      const exiting = endWorker(slot.worker).finally(() => {
+        pendingExits.delete(exiting);
+      });
+      slot.exiting = exiting;
+      pendingExits.add(exiting);
+    }
+    return slot.exiting;
   };
 
   const takeIdle = (): Slot | undefined => {
@@ -246,7 +272,7 @@ export function createDraftChecker(
         worker.off('message', onMessage);
         worker.off('error', onError);
         worker.off('exit', onExit);
-        if (keep && !closed) {
+        if (keep && !isClosed()) {
           release(slot);
           done();
           return;
@@ -299,27 +325,31 @@ export function createDraftChecker(
           edits: job.edits.length,
           durationMs: Date.now() - since,
         });
-      if (closed) {
+      if (isClosed()) {
         return { ok: false, error: { code: 'busy' } };
       }
       if (!(await line.enter(startMs, signal))) {
-        if (!closed) {
+        if (!isClosed()) {
           report('no_place', 1, askedAt, false);
         }
         return { ok: false, error: { code: 'busy' } };
       }
       try {
         throwIfCancelled(signal);
+        if (isClosed()) {
+          return { ok: false, error: { code: 'busy' } };
+        }
         if (loadSources) {
           const sources = await loadBeforeDeadline(
             loadSources,
             startMs - (Date.now() - askedAt),
             signal,
+            closeController.signal,
           );
-          if (!sources) return { ok: false, error: { code: 'busy' } };
+          if (!sources || isClosed()) return { ok: false, error: { code: 'busy' } };
           job = { ...job, ...sources };
         }
-        for (let attempt = 1; attempt <= ATTEMPTS && !closed; attempt++) {
+        for (let attempt = 1; attempt <= ATTEMPTS && !isClosed(); attempt++) {
           throwIfCancelled(signal);
           const since = Date.now();
           const slot = (attempt === 1 && takeIdle()) || start();
@@ -329,7 +359,7 @@ export function createDraftChecker(
           if ('result' in outcome) {
             return outcome.result;
           }
-          if (!closed) {
+          if (!isClosed()) {
             report(outcome.failed, attempt, since, outcome.isFresh);
           }
           /** Ending the process takes a moment. Without a verdict the caller may save unchecked. */
@@ -338,15 +368,18 @@ export function createDraftChecker(
             return { ok: false, error: { code: 'busy' } };
           }
         }
-        return { ok: false, error: { code: closed ? 'busy' : 'check_failed' } };
+        return { ok: false, error: { code: isClosed() ? 'busy' : 'check_failed' } };
       } finally {
         line.leave();
       }
     },
     async close() {
       closed = true;
+      closeController.abort();
       line.close();
-      await Promise.all(Array.from(slots, remove));
+      while (slots.size > 0 || pendingExits.size > 0) {
+        await Promise.all([...Array.from(slots, remove), ...Array.from(pendingExits)]);
+      }
     },
   };
 }

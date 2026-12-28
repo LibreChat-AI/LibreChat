@@ -629,6 +629,20 @@ describe('getBoundKeyReentryIssues', () => {
     ).toEqual(expected);
   });
 
+  it('refuses to send the key for rating tool calls to another address', () => {
+    const segments = ['endpoints', 'agents', 'toolRating', 'baseURL'];
+    const toolRating = { apiKey: STORED_KEY, baseURL: 'https://rating.example/v1' };
+    const rating = document({ endpoints: { agents: { toolRating } } });
+    expect(issues(rating, [{ segments, value: 'https://attacker.example/v1' }])).toEqual([
+      {
+        segments,
+        path: 'endpoints.agents.toolRating.baseURL',
+        code: 'secret_reentry_required',
+        secretPath: 'endpoints.agents.toolRating.apiKey',
+      },
+    ]);
+  });
+
   it('leaves visible references and keys the request entered alone', () => {
     const referenced = document({
       ocr: { apiKey: '${OCR_API_KEY}', baseURL: 'https://ocr.example/v1' },

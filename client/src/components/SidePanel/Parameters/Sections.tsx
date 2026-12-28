@@ -1,5 +1,6 @@
 import { useId } from 'react';
 import type { TSetOption, TConversation, TPreset } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import type { ParameterSection } from './groups';
 import type { TranslationKeys } from '~/hooks';
 import { countModified, isWideParameter } from './groups';
@@ -57,15 +58,19 @@ export function Section({
   section,
   setOption,
   conversation,
+  webSearchNotice,
   className,
 }: {
   section: ParameterSection;
   setOption: TSetOption;
   conversation: Partial<TConversation> | Partial<TPreset> | null;
+  webSearchNotice?: ReactNode;
   className?: string;
 }) {
   const headingId = useId();
   const changed = countModified(section.settings, conversation);
+  const showWebSearchNotice =
+    webSearchNotice != null && section.settings.some((setting) => setting.key === 'web_search');
 
   return (
     <section aria-labelledby={headingId} className={className}>
@@ -100,6 +105,7 @@ export function Section({
           );
         })}
       </div>
+      {showWebSearchNotice && <div className="mt-2.5">{webSearchNotice}</div>}
     </section>
   );
 }
@@ -112,10 +118,12 @@ export default function Sections({
   sections,
   setOption,
   conversation,
+  webSearchNotice,
 }: {
   sections: ParameterSection[];
   setOption: TSetOption;
   conversation: Partial<TConversation> | Partial<TPreset> | null;
+  webSearchNotice?: ReactNode;
 }) {
   return (
     <>
@@ -129,6 +137,7 @@ export default function Sections({
           section={section}
           setOption={setOption}
           conversation={conversation}
+          webSearchNotice={webSearchNotice}
           className="pt-4 first:pt-0"
         />
       ))}

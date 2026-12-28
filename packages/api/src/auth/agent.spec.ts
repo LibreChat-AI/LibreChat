@@ -156,6 +156,8 @@ describe('createSSRFSafeNodeProxyAgent', () => {
 
       mockDnsAllResult([{ address: '10.1.2.3', family: 4 }]);
       await expect(request()).rejects.toMatchObject({ code: 'ESSRF' });
+      mockDnsError(Object.assign(new Error('DNS unavailable'), { code: 'ENOTFOUND' }));
+      await expect(request()).rejects.toMatchObject({ code: 'ENOTFOUND' });
       expect(targets).toEqual(['[2001:4860:4860::8888]:80', '8.8.8.8:80']);
     } finally {
       agent.destroy();
@@ -166,6 +168,12 @@ describe('createSSRFSafeNodeProxyAgent', () => {
 });
 
 describe('createSSRFSafeProxyAgent', () => {
+  it.each(['socks4', 'socks5', 'socks5h'])('says a %s proxy is not supported here', (scheme) => {
+    expect(() => createSSRFSafeProxyAgent(`${scheme}://127.0.0.1:1080`, undefined)).toThrow(
+      'SOCKS proxies are not supported for requests whose address is checked',
+    );
+  });
+
   it('tunnels to the checked IP and blocks private resolutions before contacting the proxy', async () => {
     const targets: string[] = [];
     const proxy = http.createServer();

@@ -50,7 +50,9 @@ export function resolveAuditPolicy(req: ServerRequest, fallback?: boolean): bool
 }
 
 /** Resolves the authenticated caller as an audit actor; null when unauthenticated. */
-export function getAuditActor(req: ServerRequest): AuditActorInput | null {
+export function getAuditActor(
+  req: ServerRequest,
+): (Omit<AuditActorInput, 'id'> & { id: string }) | null {
   const user = req.user;
   const userId = user?._id?.toString() ?? user?.id;
   if (!user || !userId) {

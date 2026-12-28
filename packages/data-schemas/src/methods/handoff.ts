@@ -6,7 +6,8 @@ import {
   isReservedTenantId,
   SYSTEM_TENANT_ID,
 } from '~/config/tenantContext';
-import { buildIndexWithRetry } from '~/utils/retry';
+import { createOptionalIndexGate } from '~/utils/gate';
+import { collectionIndex } from '~/utils/retry';
 
 export interface HandoffScope {
   userId: string;
@@ -161,14 +162,20 @@ function snapshot({
 /** Dark store. Expiry never makes an existing ID claimable again, and a recorded copy outlives it. */
 export async function createHandoffStore(db: Db): Promise<HandoffStore> {
   const rows = db.collection<Row>(COLLECTION);
-  await buildIndexWithRetry(
-    () => rows.createIndex({ 'intent.expiresAt': 1 }, { expireAfterSeconds: 0 }),
-    'session_handoffs.intent.expiresAt_1',
+  /** An expired proposal is refused without the index; only a recorded copy stays readable. */
+  const ensureExpiry = createOptionalIndexGate(() =>
+    collectionIndex(
+      'session_handoffs.intent.expiresAt_1',
+      () => rows,
+      { 'intent.expiresAt': 1 },
+      { expireAfterSeconds: 0 },
+    ),
   );
 
   return {
     async issue(scope, intent) {
       if (!owns(scope)) throw new TypeError('Invalid handoff scope');
+      await ensureExpiry();
       const id = randomUUID();
       await rows.insertOne(
         { _id: id, userId: scope.userId, tenantId: scope.tenantId ?? null, intent },

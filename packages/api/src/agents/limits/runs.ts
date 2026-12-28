@@ -6,6 +6,7 @@ import { getBackgroundResponseWorkerRecord } from '../responses/worker';
 import { createErrorResponse } from '../openai/service';
 import { createAgentRateLimiter } from './rate';
 import { QUEUED_HOLDER } from './slots';
+import { keepLease } from './lease';
 
 /** Defaults when neither librechat.yaml nor the environment sets a value. */
 export const AGENT_RUN_LIMIT_DEFAULTS = {
@@ -103,7 +104,7 @@ export interface AgentRunConcurrencyOptions {
 export interface AgentRunConcurrency {
   /** Holds one slot for this request's run, or answers 429 before anything starts. */
   admit: RequestHandler;
-  /** Wraps the route's final handler, which resolves once the run settles; the slot is freed then. */
+  /** Wraps the route's final handler; a slot its answer has not freed is freed once it settles. */
   run: (handler: RequestHandler) => RequestHandler;
   /** Hands this request's slot to a background response that outlives the request. */
   transfer: (req: Request, responseId: string) => Promise<void>;
@@ -118,11 +119,10 @@ interface Hold {
   holder: string;
   /** A worker's run id is durable, so freeing it marks it released against a late transfer. */
   worker: boolean;
-  timer?: NodeJS.Timeout;
-  renewal: Promise<void>;
-  /** The final handler started; from then on it, not the response, decides when the run ended. */
+  /** Stops renewing first, so a late renewal cannot re-add a slot after it is freed. */
+  stop: () => Promise<boolean>;
+  /** The final handler started; from then on a client that leaves does not free the slot. */
   entered: boolean;
-  done: boolean;
 }
 
 function parse(value: string | undefined, fallback: number): number {
@@ -134,8 +134,9 @@ function parse(value: string | undefined, fallback: number): number {
 
 /**
  * Bounds how many runs one user has in flight, across replicas when `slots` is shared. A slot is
- * renewed while its run executes and freed when the run settles, is cancelled, or its client
- * disconnects; a replica that dies stops renewing, so its slots lapse after one lease.
+ * renewed while its run executes and freed once its answer is sent in full, so file writes that
+ * outlast the answer do not count. A run whose client leaves before that holds its slot until it
+ * settles. A replica that dies stops renewing, so its slots lapse after one lease.
  *
  * A queued background response keeps the slot of the request that admitted it; the worker that
  * executes it re-enters the route with the same response id and holds that same slot without
@@ -158,37 +159,17 @@ export function createAgentRunConcurrency({
   const leaseMs = parse(lease, AGENT_RUN_LIMIT_DEFAULTS.leaseSeconds) * 1000;
   const holds = new WeakMap<Request, Hold>();
 
-  const hold = (owner: string, id: string, holder: string, worker: boolean): Hold => {
-    const held: Hold = {
-      owner,
-      id,
-      holder,
-      worker,
-      renewal: Promise.resolve(),
-      entered: false,
-      done: false,
-    };
-    held.timer = setInterval(
-      () => {
-        held.renewal = slots.adopt(owner, id, holder, leaseMs).catch(onError);
-      },
-      Math.max(1000, Math.floor(leaseMs / 3)),
-    );
-    held.timer.unref();
-    return held;
-  };
-
-  /** Stops renewing first, so a late renewal cannot re-add a slot after it is freed. */
-  const stop = async (held: Hold): Promise<boolean> => {
-    if (held.done) return false;
-    held.done = true;
-    clearInterval(held.timer);
-    await held.renewal;
-    return true;
-  };
+  const hold = (owner: string, id: string, holder: string, worker: boolean): Hold => ({
+    owner,
+    id,
+    holder,
+    worker,
+    stop: keepLease({ slots, owner, id, holder, leaseMs, onError }),
+    entered: false,
+  });
 
   const finish = async (held: Hold): Promise<void> => {
-    if (!(await stop(held))) return;
+    if (!(await held.stop())) return;
     await slots
       .release(held.owner, held.id, held.holder, held.worker ? leaseMs : undefined)
       .catch(onError);
@@ -196,6 +177,8 @@ export function createAgentRunConcurrency({
 
   const watch = (req: Request, res: Response, held: Hold) => {
     holds.set(req, held);
+    // A worker's response only acknowledges a run that goes on after it.
+    if (!held.worker) res.once('finish', () => void finish(held));
     res.once('close', () => {
       if (!held.entered) void finish(held);
     });
@@ -252,7 +235,7 @@ export function createAgentRunConcurrency({
     },
     async transfer(req, responseId) {
       const held = holds.get(req);
-      if (held == null || !(await stop(held))) return;
+      if (held == null || !(await held.stop())) return;
       await slots.transfer(held.owner, held.id, held.holder, responseId, leaseMs).catch(onError);
     },
     async release(owner, responseId) {

@@ -1,5 +1,4 @@
 import { useRef, useState } from 'react';
-
 import {
   Input,
   Button,
@@ -12,20 +11,67 @@ import {
   OGDialogContent,
   OGDialogDescription,
 } from '@librechat/client';
-
+import type { TArtifactBuildError } from 'librechat-data-provider';
+import type { Edit, Ended } from './useEdit';
 import type { SaveFailure } from './save';
-
-import type { Edit } from './useEdit';
-
 import { useSaveShortcut } from '~/components/Workspace/Page/guard';
-
 import useLocalize from '~/hooks/useLocalize';
-
 import { artifactUrl } from '../links';
-
 import { MAX_NOTE } from './save';
+import { ENDED } from './useEdit';
 
 const MB = 1024 * 1024;
+
+interface BarProps {
+  edit: Edit;
+  artifactId: string;
+  isChanging: boolean;
+  /** Set once saving is over: says why, in place of what the last save met. */
+  ended?: Ended;
+  /** The files of the version that is edited. */
+  files: { path: string }[];
+  /** Goes to where an error is. */
+  onOpen: (error: TArtifactBuildError) => void;
+}
+
+/** Why the files do not build. An error in one of them leads to its line. */
+function BuildErrors({
+  errors,
+  files,
+  onOpen,
+}: Pick<BarProps, 'files' | 'onOpen'> & { errors: TArtifactBuildError[] }) {
+  const localize = useLocalize();
+  const placeOf = ({ path, line }: TArtifactBuildError): string =>
+    line === undefined
+      ? (path ?? '')
+      : localize('com_ui_exhibit_editor_line', { 0: path ?? '', 1: String(line) });
+  return (
+    <div role="alert" className="flex min-w-0 flex-col gap-1">
+      <p className="text-text-primary">{localize('com_ui_exhibit_editor_build')}</p>
+      <ul className="max-h-32 overflow-y-auto">
+        {errors.map((error, index) => (
+          <li key={index} className="text-text-secondary wrap-anywhere">
+            {files.some(({ path }) => path === error.path) ? (
+              <Button
+                type="button"
+                variant="hyperlink"
+                size="bare-xs"
+                className="inline"
+                onClick={() => onOpen(error)}
+              >
+                {placeOf(error)}
+              </Button>
+            ) : (
+              error.path && <span>{placeOf(error)}</span>
+            )}
+            {error.path && ' · '}
+            {error.message}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 /** What went wrong, and what the person can do about a version published meanwhile. */
 
@@ -36,9 +82,17 @@ function Failure({
 
   artifactId,
 
+  files,
+
+  onOpen,
+
   onSaveOnto,
 }: {
   edit: Edit;
+
+  files: BarProps['files'];
+
+  onOpen: BarProps['onOpen'];
 
   failure: SaveFailure;
 
@@ -76,8 +130,11 @@ function Failure({
     case 'blocked':
       return line(localize('com_ui_exhibit_editor_blocked'));
 
-    case 'gone':
-      return line(localize('com_ui_exhibit_editor_gone'));
+    case 'build':
+      return <BuildErrors errors={failure.errors} files={files} onOpen={onOpen} />;
+
+    case 'builder':
+      return line(localize('com_ui_exhibit_editor_builder'));
 
     case 'failed':
       return line(localize('com_ui_exhibit_editor_failed'));
@@ -101,12 +158,12 @@ function Failure({
     );
   }
 
-  const files = touched.join(', ');
+  const names = touched.join(', ');
 
   return (
     <div role="alert" className="flex flex-wrap items-center gap-2">
       <p className="text-text-primary wrap-anywhere">
-        {localize('com_ui_exhibit_editor_conflict', { 0: version, 1: files })}
+        {localize('com_ui_exhibit_editor_conflict', { 0: version, 1: names })}
       </p>
 
       <Button asChild size="sm" variant="outline">
@@ -123,7 +180,7 @@ function Failure({
         <OGDialogContent role="alertdialog" showCloseButton={false} className="w-11/12 max-w-md">
           <OGDialogHeader>
             <OGDialogTitle className="wrap-anywhere">
-              {localize('com_ui_exhibit_editor_replace_title', { 0: files, 1: version })}
+              {localize('com_ui_exhibit_editor_replace_title', { 0: names, 1: version })}
             </OGDialogTitle>
 
             <OGDialogDescription>
@@ -170,13 +227,13 @@ export default function Bar({
   artifactId,
 
   isChanging,
-}: {
-  edit: Edit;
 
-  artifactId: string;
+  files,
 
-  isChanging: boolean;
-}) {
+  ended,
+
+  onOpen,
+}: BarProps) {
   const localize = useLocalize();
 
   const form = useRef<HTMLFormElement>(null);
@@ -185,7 +242,7 @@ export default function Bar({
 
   const { draft, changed, failure, isSaving } = edit;
 
-  const canSave = changed.length > 0 && !isSaving && !isChanging;
+  const canSave = !ended && changed.length > 0 && !isSaving && !isChanging;
 
   useSaveShortcut(form, draft !== undefined, !canSave);
 
@@ -193,14 +250,39 @@ export default function Bar({
     return null;
   }
 
+  /** The note goes with what is sent. One typed since stays for the next version. */
+  const save = (onto?: number) =>
+    void edit.save(note, onto, () => setNote((current) => (current === note ? '' : current)));
+
   const status = () => {
-    if (isChanging) {
+    if (isChanging && !ended) {
       return localize('com_ui_exhibit_editor_waiting');
     }
     return changed.length > 0
       ? localize('com_ui_exhibit_editor_changed', { count: changed.length })
       : localize('com_ui_exhibit_editor_editing', { 0: String(draft.from) });
   };
+
+  /**
+   * Beside the buttons on a wide panel, in a row below them on a narrow one. It is placed twice, of
+   * which one is displayed, so that the keyboard goes through the bar in the order it is seen in.
+   * What was typed waits here for when saving is possible again.
+   */
+  const noteField = (isBelow: boolean) =>
+    !ended && (
+      <Input
+        value={note}
+        maxLength={MAX_NOTE}
+        onChange={(event) => setNote(event.target.value)}
+        placeholder={localize('com_ui_exhibit_editor_note')}
+        aria-label={localize('com_ui_exhibit_editor_note')}
+        className={
+          isBelow
+            ? 'h-8 basis-full @md/exhibit:hidden'
+            : 'h-8 min-w-32 flex-1 @max-md/exhibit:hidden'
+        }
+      />
+    );
 
   return (
     <div className="border-border-light flex shrink-0 flex-col gap-2 border-b px-3 py-2 text-xs">
@@ -211,7 +293,7 @@ export default function Bar({
           event.preventDefault();
 
           if (canSave) {
-            void edit.save(note);
+            save();
           }
         }}
       >
@@ -222,34 +304,40 @@ export default function Bar({
             ` · ${localize('com_ui_exhibit_editor_older', { 0: String(draft.base) })}`}
         </span>
 
-        <Input
-          value={note}
-          maxLength={MAX_NOTE}
-          onChange={(event) => setNote(event.target.value)}
-          placeholder={localize('com_ui_exhibit_editor_note')}
-          aria-label={localize('com_ui_exhibit_editor_note')}
-          className="h-8 min-w-32 flex-1"
-        />
+        {noteField(false)}
 
-        <Button type="button" size="sm" variant="ghost" onClick={edit.drop} disabled={isSaving}>
-          {localize(
-            changed.length > 0 ? 'com_ui_exhibit_editor_discard' : 'com_ui_exhibit_editor_stop',
-          )}
-        </Button>
+        {/* They wrap together, and stay at the end also with no note field beside them. */}
+        <div className="ms-auto flex flex-wrap items-center justify-end gap-2">
+          <Button type="button" size="sm" variant="ghost" onClick={edit.drop} disabled={isSaving}>
+            {localize(
+              changed.length > 0 ? 'com_ui_exhibit_editor_discard' : 'com_ui_exhibit_editor_stop',
+            )}
+          </Button>
 
-        <Button type="submit" size="sm" variant="submit" disabled={!canSave} aria-busy={isSaving}>
-          {isSaving && <Spinner className="size-4" aria-hidden="true" />}
+          <Button type="submit" size="sm" variant="submit" disabled={!canSave} aria-busy={isSaving}>
+            {isSaving && <Spinner className="size-4" aria-hidden="true" />}
 
-          {localize('com_ui_save')}
-        </Button>
+            {localize('com_ui_save')}
+          </Button>
+        </div>
+
+        {noteField(true)}
       </form>
 
-      {failure && (
+      {ended && (
+        <p role="alert" className="text-text-primary">
+          {localize(ENDED[ended])}
+        </p>
+      )}
+
+      {!ended && failure && (
         <Failure
           edit={edit}
           failure={failure}
+          files={files}
+          onOpen={onOpen}
           artifactId={artifactId}
-          onSaveOnto={(newest) => void edit.save(note, newest)}
+          onSaveOnto={save}
         />
       )}
     </div>

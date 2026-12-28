@@ -288,7 +288,7 @@ describe('reading what an agent wrote as an item to follow', () => {
   it('still reads one while GitHub is not configured, without the means to follow it', () => {
     const registry = createProviders({ fetch });
     const referred = registry.refer('example-org/widgets#42', settings({ github: null }));
-    expect(referred).toEqual({ reference: 'example-org/widgets#42' });
+    expect(referred).toEqual({ reference: 'example-org/widgets#42', provider: 'github' });
   });
 
   it('reads nothing that no provider takes, and asks nothing of a provider that follows nothing', () => {

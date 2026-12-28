@@ -2,12 +2,13 @@ import express from 'express';
 import request from 'supertest';
 import mongoose from 'mongoose';
 import { EventEmitter } from 'events';
-import { FileSources } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { FileSources, agentsEndpointSchema } from 'librechat-data-provider';
 import { createMethods, createModels, createResponseStorage } from '@librechat/data-schemas';
 import type { IUser, IBalance, AppConfig, StoredResponseRecord } from '@librechat/data-schemas';
 import type { AgentRunBalanceDeps } from './balance';
 import type { GenerationJob } from '~/types/stream';
+import { createRunBalanceCheck } from '~/middleware/runBalance';
 import { createAgentRunBalance } from './balance';
 import { readChatTurnState } from './chat/state';
 import { AgentRunBalanceError } from './errors';
@@ -44,7 +45,7 @@ const enabled: Pick<AppConfig, 'balance'> = { balance: { enabled: true } };
 const disabled: Pick<AppConfig, 'balance'> = { balance: { enabled: false } };
 const agent = { model: 'gpt-4o-mini', endpoint: 'openAI', instructions: 'Be brief.' };
 
-function setup() {
+function setup(extra?: Partial<AgentRunBalanceDeps>) {
   const logViolation = jest.fn<Promise<void>, Parameters<AgentRunBalanceDeps['logViolation']>>(
     async () => undefined,
   );
@@ -55,6 +56,7 @@ function setup() {
     takeBalanceReservation: methods.takeBalanceReservation,
     releaseBalanceReservation: methods.releaseBalanceReservation,
     logViolation,
+    ...extra,
   });
   return { balance, logViolation };
 }
@@ -241,6 +243,31 @@ async function account(tokenCredits: number, tenantId?: string): Promise<IUser> 
   return user;
 }
 
+describe('a remote A2A agent', () => {
+  it('runs on an empty balance, and lets its pause be answered on one', async () => {
+    const { balance, logViolation } = setup();
+    const user = new mongoose.Types.ObjectId().toString();
+    const card = 'https://agent.example/card.json';
+    const agents = agentsEndpointSchema.parse({ sdkRuntimes: { travel: { a2a: { card } } } });
+    const req = {};
+    const run = {
+      req,
+      res: {},
+      user,
+      prompt: 'Hello',
+      appConfig: { ...enabled, endpoints: { agents } } as Pick<AppConfig, 'balance' | 'endpoints'>,
+    };
+    const sdk_runtime = { id: 'travel', protocolVersion: 1 as const };
+    await expect(balance.admit({ ...run, agent })).rejects.toBeInstanceOf(AgentRunBalanceError);
+    logViolation.mockClear();
+    await expect(balance.admit({ ...run, agent: { ...agent, sdk_runtime } })).resolves.toBe(
+      undefined,
+    );
+    expect(logViolation).not.toHaveBeenCalled();
+    expect(readChatTurnState(req).heldCredits).toBe(0);
+  });
+});
+
 describe('admitBackground', () => {
   async function app(tokenCredits: number, appConfig: AppConfig) {
     const { balance } = setup();
@@ -368,14 +395,27 @@ describe('admitResume', () => {
     });
     const server = express();
     server.use(express.json());
-    server.post(
-      '/resume',
-      (req, res, next) =>
-        void Promise.resolve(
-          check(Object.assign(req, { user, config: config(balanceConfig) }), res, next),
-        ).catch(next),
-    );
-    const post = (body: object) => request(server).post('/resume').send(body);
+    let seq = 0;
+    const pending = new Map<string, Promise<unknown>>();
+    server.post('/resume', (req, res, next) => {
+      const done = Promise.resolve(
+        check(Object.assign(req, { user, config: config(balanceConfig) }), res, next),
+      ).catch(next);
+      const key = req.get('x-test-request-id');
+      if (key) pending.set(key, done);
+    });
+    // admitResume releases its reservation after resume() settles, which can land after the HTTP response.
+    const post = async (body: object, status?: number) => {
+      const key = String(++seq);
+      try {
+        const call = request(server).post('/resume').set('x-test-request-id', key).send(body);
+        return status != null ? await call.expect(status) : await call;
+      } finally {
+        const done = pending.get(key);
+        pending.delete(key);
+        await done;
+      }
+    };
     return { id, post, getJob, resumed, logViolation };
   }
 
@@ -394,7 +434,7 @@ describe('admitResume', () => {
     expect(resumed).not.toHaveBeenCalled();
 
     await Balance.updateOne({ user: id }, { tokenCredits: 100 });
-    await post({ ...decision, ...body }).expect(200);
+    await post({ ...decision, ...body }, 200);
     expect(resumed).toHaveBeenCalledTimes(1);
     expect(await reserved(id)).toBe(0);
   });
@@ -415,7 +455,7 @@ describe('admitResume', () => {
       held = await reserved(id);
     });
 
-    await post(decision).expect(200);
+    await post(decision, 200);
 
     expect(held).toBe(600);
     expect(await reserved(id)).toBe(0);
@@ -431,7 +471,7 @@ describe('admitResume', () => {
     expect(refused.body).toEqual({ code: 'token_balance', generationProtocolVersion: 2 });
     expect(resumed).not.toHaveBeenCalled();
     await Balance.updateOne({ user: id }, { tokenCredits: 600 });
-    await post(decision).expect(200);
+    await post(decision, 200);
     expect(resumed).toHaveBeenCalledTimes(1);
   });
 
@@ -458,7 +498,7 @@ describe('admitResume', () => {
     getJob.mockResolvedValue(costing(id, 600));
     resumed.mockRejectedValue(new Error('provider down'));
 
-    await post(decision).expect(500);
+    await post(decision, 500);
 
     expect(await reserved(id)).toBe(0);
   });
@@ -475,7 +515,7 @@ describe('admitResume', () => {
     const { id, post, getJob, resumed, logViolation } = await app(0);
     getJob.mockResolvedValue(job(id));
 
-    await post({ ...decision, ...body }).expect(200);
+    await post({ ...decision, ...body }, 200);
 
     expect(resumed).toHaveBeenCalledTimes(1);
     expect(logViolation).not.toHaveBeenCalled();
@@ -484,7 +524,7 @@ describe('admitResume', () => {
   it('reads nothing when balances are off', async () => {
     const { post, getJob, resumed } = await app(0, { enabled: false });
 
-    await post(decision).expect(200);
+    await post(decision, 200);
 
     expect(getJob).not.toHaveBeenCalled();
     expect(resumed).toHaveBeenCalledTimes(1);
@@ -494,7 +534,7 @@ describe('admitResume', () => {
     const { post, getJob, resumed } = await app(0);
     getJob.mockRejectedValue(new Error('store down'));
 
-    await post(decision).expect(500);
+    await post(decision, 500);
 
     expect(resumed).not.toHaveBeenCalled();
   });
@@ -626,4 +666,188 @@ describe('a decision on a background response', () => {
       }),
     ).toEqual({ ok: false });
   });
+});
+
+describe('primary A2A balance bypass across all entry points', () => {
+  const card = 'https://agent.example/card.json';
+  const a2aAppConfig = {
+    ...enabled,
+    endpoints: {
+      agents: agentsEndpointSchema.parse({ sdkRuntimes: { travel: { a2a: { card } } } }),
+    },
+  } as unknown as AppConfig;
+  const a2aRuntime = { id: 'travel', protocolVersion: 1 as const };
+  const entryPoints = [
+    'admit',
+    'admitBackground',
+    'admitResume',
+    'holdDecision',
+    'schedule',
+    'event',
+  ] as const;
+  type EntryPoint = (typeof entryPoints)[number];
+
+  async function runEntryPoint(
+    entry: EntryPoint,
+    {
+      isA2A,
+      tokenCredits,
+      heldCredits = 0,
+    }: { isA2A: boolean; tokenCredits?: number; heldCredits?: number },
+  ): Promise<boolean> {
+    const user = await owner(tokenCredits);
+    const agentId = 'agent_test';
+    const currentAgent: typeof agent & { sdk_runtime?: typeof a2aRuntime } = isA2A
+      ? { ...agent, sdk_runtime: a2aRuntime }
+      : { ...agent };
+    const getAgent = jest.fn(async ({ id }: { id: string }) =>
+      id === agentId ? currentAgent : null,
+    );
+    const { balance } = setup({ getAgent });
+
+    if (entry === 'admit') {
+      try {
+        await balance.admit({
+          req: {},
+          res: {},
+          user,
+          prompt: 'Hello',
+          appConfig: a2aAppConfig,
+          agent: currentAgent,
+        });
+        return true;
+      } catch (error) {
+        if (error instanceof AgentRunBalanceError) return false;
+        throw error;
+      }
+    }
+
+    if (entry === 'admitBackground') {
+      const server = express();
+      server.use(express.json());
+      server.post(
+        '/v1/responses',
+        (req, res, next) =>
+          void balance.admitBackground(
+            Object.assign(req, {
+              user: { id: user },
+              config: a2aAppConfig,
+              agent: currentAgent,
+            }) as never,
+            res,
+            next,
+          ),
+        (_req, res) => {
+          res.status(200).json({ ok: true });
+        },
+      );
+      const response = await request(server)
+        .post('/v1/responses')
+        .send({ model: agentId, background: true });
+      return response.status === 200;
+    }
+
+    if (entry === 'admitResume') {
+      const resumed = jest.fn((_req, res) => res.status(200).json({ ok: true }));
+      const job: GenerationJob = {
+        streamId: 'convo',
+        status: 'requires_action',
+        createdAt: 1000,
+        metadata: {
+          userId: user,
+          agent_id: agentId,
+          pendingAction: {
+            actionId: 'action-1',
+            heldCredits,
+            expiresAt: Date.now() + 60_000,
+          },
+        } as GenerationJob['metadata'],
+        abortController: new AbortController(),
+        readyPromise: Promise.resolve(),
+        resolveReady: () => undefined,
+        emitter: new EventEmitter(),
+      };
+      const server = express();
+      server.use(express.json());
+      server.post('/resume', (req, res, next) => {
+        Object.assign(req, { user: { id: user }, config: a2aAppConfig });
+        return balance.admitResume({
+          jobs: { getJob: async () => job },
+          getProtocol: () => 2,
+          resume: resumed,
+        })(req as never, res, next);
+      });
+      const response = await request(server)
+        .post('/resume')
+        .send({ conversationId: 'convo', actionId: 'action-1' });
+      return response.status === 200;
+    }
+
+    if (entry === 'holdDecision') {
+      const held = await balance.holdDecision({
+        req: {},
+        res: {},
+        user,
+        appConfig: a2aAppConfig,
+        intentId: 'intent-1',
+        record: {
+          userId: user,
+          responseId: 'resp-1',
+          agentId,
+          conversationId: 'convo',
+          sourceKeyId: 'key',
+          requestKey: 'request',
+          requestJSON: '{}',
+          fingerprint: '',
+          parentMessageId: 'msg',
+          status: 'in_progress',
+          revision: 1,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          generationCreatedAt: 1000,
+          review: {
+            actionId: 'action-1',
+            providerExecutionId: 'before',
+            expiresAt: Date.now() + 60_000,
+            partialResponseJSON: '{}',
+            pendingActionJSON: JSON.stringify({ actionId: 'action-1', heldCredits }),
+          },
+        },
+      });
+      if (held.ok) await held.release();
+      return held.ok;
+    }
+
+    const commonBalanceDeps = {
+      getAppConfig: async () => a2aAppConfig,
+      findBalance: (userId: string, opts?: { applyReset?: boolean }) =>
+        methods.findBalanceByUser(userId, { includeReservedCredits: true, ...opts }),
+      getAgent,
+    };
+    const isOutOfBalance =
+      entry === 'schedule'
+        ? createRunBalanceCheck({
+            ...commonBalanceDeps,
+            upsertBalance: (userId, { set, setOnInsert }) =>
+              methods.upsertBalanceFields(userId, set ?? {}, setOnInsert ?? {}),
+            initializeNullBalance: methods.initializeNullBalance,
+          })
+        : createRunBalanceCheck(commonBalanceDeps, { readOnly: true });
+    const skipped = await isOutOfBalance({ id: user }, agentId);
+    return !skipped;
+  }
+
+  it.each(entryPoints)('allows a primary A2A agent with no balance record on %s', async (entry) => {
+    await expect(runEntryPoint(entry, { isA2A: true })).resolves.toBe(true);
+  });
+
+  it.each(entryPoints)(
+    'still refuses a local agent with no balance record or zero balance (even with heldCredits 0) on %s',
+    async (entry) => {
+      await expect(runEntryPoint(entry, { isA2A: false, heldCredits: 0 })).resolves.toBe(false);
+      await expect(
+        runEntryPoint(entry, { isA2A: false, tokenCredits: 0, heldCredits: 0 }),
+      ).resolves.toBe(false);
+    },
+  );
 });

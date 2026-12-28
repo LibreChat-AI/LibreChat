@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { Connection, Types } from 'mongoose';
 import { getTenantId, SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
-import { buildIndexWithRetry } from '~/utils/retry';
+import { createOptionalIndexGate } from '~/utils/gate';
+import { collectionIndex } from '~/utils/retry';
 import { LEASE_TTL_MS } from '~/utils/lease';
 
 type Scope = { conversationId: string; user: string };
@@ -41,7 +42,7 @@ interface Stage {
   ): Promise<void>;
   discard(scope: Scope, operation: string, owner: string): Promise<void>;
 }
-const indexes = new WeakMap<Connection, Promise<string[]>>();
+const indexGates = new WeakMap<Connection, Array<() => Promise<void>>>();
 
 /** Pending text lives outside conversations, messages and the search plugin. A
  * writer prepares one immutable record before claiming the conversation. An
@@ -55,22 +56,30 @@ export function playgroundStage(connection: Connection): Stage {
   }
   async function prepare(scope: Scope, turn: StagedTurn) {
     const tenant = partition();
-    let ready = indexes.get(connection);
-    if (!ready) {
-      ready = buildIndexWithRetry(
-        () =>
-          Promise.all([
-            records.createIndex({ deadline: 1 }, { expireAfterSeconds: 0 }),
-            records.createIndex({ checkAt: 1 }, { sparse: true }),
-          ]),
-        'playgroundStaging.deadline',
-      ).catch((error) => {
-        indexes.delete(connection);
-        throw error;
-      });
-      indexes.set(connection, ready);
+    let gates = indexGates.get(connection);
+    if (!gates) {
+      /** `read` and `retain` compare the deadline themselves, and `checkAt` only orders cleanup. */
+      gates = [
+        createOptionalIndexGate(() =>
+          collectionIndex(
+            'playgroundStaging.deadline',
+            () => records,
+            { deadline: 1 },
+            { expireAfterSeconds: 0 },
+          ),
+        ),
+        createOptionalIndexGate(() =>
+          collectionIndex(
+            'playgroundStaging.checkAt',
+            () => records,
+            { checkAt: 1 },
+            { sparse: true },
+          ),
+        ),
+      ];
+      indexGates.set(connection, gates);
     }
-    await ready;
+    await Promise.all(gates.map((ready) => ready()));
     const operation = randomUUID();
     const until = Date.now() + LEASE_TTL_MS;
     await records.insertOne({

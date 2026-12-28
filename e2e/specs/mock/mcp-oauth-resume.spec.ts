@@ -17,7 +17,7 @@ import {
 const MCP_SERVER_NAME = 'e2e-oauth';
 const MCP_SERVER_TOOL_ID = `sys__server__sys_mcp_${MCP_SERVER_NAME}`;
 const MCP_TOOL_ID = `echo_mcp_${MCP_SERVER_NAME}`;
-const SIGN_IN_BUTTON = /Sign-in to 127\.0\.0\.1/i;
+const SIGN_IN_BUTTON = /Sign-in to E2E OAuth/i;
 
 type GenerationStatus = {
   active?: boolean;
@@ -59,7 +59,7 @@ test.describe('MCP OAuth stream resume', () => {
       await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
       await page.getByRole('option', { name: agentName }).click();
       await expect(form.getByLabel('Agent name')).toHaveValue(agentName);
-      await form.getByRole('button', { name: 'Select Agent' }).click();
+      await form.getByRole('button', { name: 'Select agent' }).click();
 
       await sendMessageAndWaitForCompletion(page, replyPrompt(`oauth-resume-${Date.now()}`));
       const persistedConversationId = new URL(page.url()).pathname.split('/').pop();

@@ -34,7 +34,7 @@ export interface MCPAppScopeCheck {
 }
 
 /** One server's name can end another's, so a key belongs to the longest name that fits it. */
-function getAgentToolNames(
+export function getAgentToolNames(
   { keys, serverNames }: MCPAgentTools,
   serverName: string,
 ): readonly string[] | 'all' {

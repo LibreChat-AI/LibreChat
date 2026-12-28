@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { escapeRegExp, getAccessToken, uniqueName, NEW_CHAT_PATH } from '../helpers';
+import { getAccessToken, uniqueName, NEW_CHAT_PATH } from '../helpers';
 import { requestResult } from '../content-filters.helpers';
 import { expect, test } from '../fixtures';
 
@@ -52,12 +52,17 @@ test.describe('projects side panel', () => {
 
     await panel.getByRole('textbox', { name: 'Search projects' }).fill(project.name);
     const row = panel.getByRole('link', { name: project.name, exact: true });
+    const chat = page.url();
     await row.click();
 
-    await expect(page).toHaveURL(new RegExp(`/workspace/projects/${escapeRegExp(project.id)}$`));
-    await expect(
-      page.getByRole('main').getByRole('heading', { name: new RegExp(escapeRegExp(project.name)) }),
-    ).toBeVisible();
-    await expect(row).toHaveAttribute('aria-current', 'page');
+    const detail = page.getByRole('region', { name: project.name, exact: true });
+    await expect(detail.getByRole('heading', { name: project.name, exact: true })).toBeVisible();
+    await expect(detail.getByRole('heading', { name: 'Chats', exact: true })).toBeVisible();
+    await expect(page).toHaveURL(chat);
+
+    await detail.getByRole('button', { name: 'All projects' }).click();
+    await expect(panel.getByRole('textbox', { name: 'Search projects' })).toHaveValue(project.name);
+    await expect(row).toBeVisible();
+    await expect(page).toHaveURL(chat);
   });
 });

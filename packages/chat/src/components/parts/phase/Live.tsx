@@ -11,6 +11,9 @@ export type LivePhaseHeaderProps = {
   comboId: string;
   detailId: string;
   combo: string;
+  /** How far the running tool is, in its own words. */
+  progress?: string;
+  progressId?: string;
   isBackgroundTaskCheck?: boolean;
   failedNote: string;
   cancelledNote: string;
@@ -27,6 +30,8 @@ export default function LivePhaseHeader({
   comboId,
   detailId,
   combo,
+  progress = '',
+  progressId,
   isBackgroundTaskCheck,
   failedNote,
   cancelledNote,
@@ -49,7 +54,7 @@ export default function LivePhaseHeader({
           source={source}
           animate={animate}
           live
-          grow={combo === ''}
+          grow={combo === '' && progress === ''}
           lineId={lineId}
         />
         {combo !== '' && (
@@ -61,6 +66,17 @@ export default function LivePhaseHeader({
             data-testid="live-phase-combo"
           >
             {combo}
+          </span>
+        )}
+        {/** It takes what the line leaves free, and a share of the row if that is long. */}
+        {progress !== '' && (
+          <span
+            id={progressId}
+            className="text-text-secondary min-w-2/5 flex-1 truncate text-start text-xs font-normal"
+            title={progress}
+            data-testid="live-phase-progress"
+          >
+            {progress}
           </span>
         )}
       </span>

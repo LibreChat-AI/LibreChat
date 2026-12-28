@@ -63,12 +63,21 @@ test.describe('model spec message icons', () => {
           response.url().includes('/api/agents/chat/abort'),
         { timeout: 30000 },
       ),
+      page.waitForEvent('requestfinished', {
+        predicate: (request) => request.url().includes('/api/agents/chat/stream/'),
+        timeout: 30000,
+      }),
       page.getByRole('button', { name: 'Stop generating' }).click(),
     ]);
     expect(abortResponse.ok()).toBeTruthy();
     await expect(page.getByRole('button', { name: 'Stop generating' })).toBeHidden({
       timeout: 30000,
     });
+
+    /** The stopped answer was the first of a new chat, which keeps its placeholder title. The
+     * stream has ended, and its last event reaches the sidebar a moment later. */
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId('convo-item').filter({ hasText: 'Untitled' })).toHaveCount(0);
 
     const abortedMessage = assistantMessage(page, reply);
     await expect(abortedMessage.getByText(reply)).toBeVisible();

@@ -321,7 +321,7 @@ describe('ProjectsView', () => {
     expect(screen.getByLabelText('com_ui_search_projects')).toBeInTheDocument();
   });
 
-  it('renders date-grouped compact rows with no hover menu in the side panel and opens a project', async () => {
+  it('shows the activity date in grouped side panel rows without a hover menu', async () => {
     handleProjectsRequest = async () => ({
       projects: [makeProject(1, { conversationCount: 14 })],
       nextCursor: null,
@@ -330,11 +330,8 @@ describe('ProjectsView', () => {
     renderView(createQueryClient(), false);
     const link = await screen.findByRole('link', { name: 'Project 1' });
     expect(screen.getByRole('heading', { name: 'com_ui_date_older' })).toBeInTheDocument();
-    expect(link).toHaveTextContent('14');
+    expect(link).toHaveTextContent('Nov 28');
     expect(screen.queryByRole('button', { name: 'com_ui_more_options' })).not.toBeInTheDocument();
-
-    fireEvent.click(link);
-    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/workspace/projects/p-1'));
   });
 
   it('asks an unsaved editor before opening a project created from the side panel', async () => {

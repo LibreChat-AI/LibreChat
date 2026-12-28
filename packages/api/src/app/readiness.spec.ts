@@ -280,6 +280,21 @@ describe('worker startup readiness', () => {
     expect((await request(app).get('/readyz')).status).toBe(200);
     expect((await request(app).get('/api/work')).status).toBe(200);
   });
+
+  it('refuses markReady and closes admission while draining', async () => {
+    let draining = true;
+    const { app, readiness } = worker(clients({ useRedis: false }), {
+      isDraining: () => draining,
+    });
+    readiness.markReady();
+
+    expect((await request(app).get('/readyz')).status).toBe(503);
+    expect((await request(app).get('/api/work')).status).toBe(503);
+
+    draining = false;
+    expect((await request(app).get('/readyz')).status).toBe(503);
+    expect((await request(app).get('/api/work')).status).toBe(503);
+  });
 });
 
 describe('createChatReadinessGate', () => {

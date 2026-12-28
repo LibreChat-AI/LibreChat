@@ -1,9 +1,10 @@
 import { MemoryRouter } from 'react-router-dom';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ConnectionChoice, Subscription, TSchedule } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import type { MissingServer } from '~/components/SidePanel/Schedules/useMissingServers';
 import { automationsAgentFilterAtom, automationsTargetAtom } from '../state';
 import { WorkspaceContext } from '~/components/Workspace/presentation';
 import { eventConnectionsDialogAtom } from '~/components/Events/state';
@@ -33,6 +34,7 @@ let mockSchedulesState: {
   isError: boolean;
   isFetching: boolean;
   dataUpdatedAt: number;
+  error?: unknown;
   refetch: jest.Mock;
 };
 let mockSubsState: {
@@ -40,16 +42,19 @@ let mockSubsState: {
   isLoading: boolean;
   isError: boolean;
   isFetching: boolean;
+  error?: unknown;
   refetch: jest.Mock;
 };
 let mockConnectionsState: {
   data?: ConnectionChoice[];
+  error?: unknown;
+  errorUpdatedAt?: number;
   isLoading: boolean;
   isError: boolean;
   isFetching: boolean;
   refetch: jest.Mock;
 };
-let mockGrantStates = new Map<string, string>();
+let mockGrantStates = new Map<string, { state: string; endsAt?: number }>();
 
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
@@ -71,6 +76,8 @@ jest.mock('~/Providers', () => ({
   }),
 }));
 
+const mockMissing = new Map<string, MissingServer>();
+
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string | number>) => {
     const map: Record<string, string> = {
@@ -81,11 +88,11 @@ jest.mock('~/hooks', () => ({
       com_ui_automations_group_schedules: 'Schedules',
       com_ui_automations_group_events: 'Event triggers',
       com_ui_automations_empty_title: 'No automations yet',
-      com_ui_automations_empty_description:
-        'Run an agent on a schedule, or when something happens in GitHub or Linear.',
-      com_ui_automations_error: 'This could not be loaded.',
+      com_ui_automations_empty_schedule_events: `Run an agent on a schedule, or on an event from ${values?.[0] ?? ''}.`,
+      com_ui_automations_source_webhook: 'a webhook',
+      com_ui_automations_load_error: "Couldn't load your automations",
       com_ui_automations_none_match: 'No automation matches these filters.',
-      com_ui_automations_state_failed: 'Failed',
+      com_ui_automations_result_failed: 'Failed',
       com_ui_automations_state_attention: 'Attention',
       com_ui_automations_state_on: 'On',
       com_ui_automations_state_off: 'Off',
@@ -116,6 +123,8 @@ jest.mock('~/hooks', () => ({
       com_ui_retry: 'Retry',
       com_ui_loading: 'Loading...',
       com_ui_schedule_run_now: 'Run now',
+      com_ui_schedule_run_now_overlap: 'A run is already going.',
+      com_ui_schedule_run_now_failed: 'The run did not start.',
       com_ui_schedule_delete: 'Delete schedule',
       com_ui_events_delete: 'Delete event subscription',
       com_ui_events_delete_confirm: `Delete ${values?.[0] ?? ''}?`,
@@ -159,6 +168,7 @@ jest.mock('~/data-provider', () => ({
     return mockSchedulesState;
   },
   useUpdateScheduleMutation: () => ({ mutate: mockUpdateScheduleMutate, isLoading: false }),
+  useDecideScheduleWaitMutation: () => ({ mutate: jest.fn(), isLoading: false }),
   useRunScheduleNowMutation: () => ({ mutate: mockRunScheduleMutate, isLoading: false }),
   useDeleteScheduleMutation: () => ({ mutate: mockDeleteScheduleMutate, isLoading: false }),
 }));
@@ -177,6 +187,24 @@ jest.mock('~/data-provider/Events', () => ({
     update: { mutate: mockUpdateSubMutate, isLoading: false },
     remove: { mutate: mockDeleteSubMutate, isLoading: false },
   }),
+}));
+
+jest.mock('~/components/SidePanel/Schedules/useMissingServers', () => ({
+  __esModule: true,
+  default: () => mockMissing,
+}));
+
+jest.mock('../Fix', () => ({
+  __esModule: true,
+  default: ({
+    missing,
+    onActed,
+  }: {
+    missing: MissingServer;
+    onActed: (server: string) => void;
+  }) => (
+    <button type="button" onClick={() => onActed(missing.server)}>{`Fix ${missing.name}`}</button>
+  ),
 }));
 
 jest.mock('~/components/SidePanel/Agents/Events/EventGrant', () => ({
@@ -412,10 +440,24 @@ describe('AutomationsPanel', () => {
     expect(mockDeleteScheduleMutate).toHaveBeenCalledWith('sched-ok', expect.any(Object));
   });
 
-  it('renders loading, error with retry, and empty states cleanly', () => {
+  it('offers no way to turn a finished schedule on, and still lets it be deleted', () => {
+    const [schedule] = sampleSchedules;
+    const finished = { ...schedule, enabled: false, finishedAt: '2026-12-01T08:00:00Z' };
+    mockSchedulesState = {
+      ...mockSchedulesState,
+      data: { schedules: [finished], limits: { maxPerUser: 1 } },
+    };
+    renderPanel();
+
+    fireEvent.click(screen.getByRole('button', { name: `More options: ${schedule.name}` }));
+    expect(screen.queryByRole('menuitem', { name: /^Turn o/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
+  });
+
+  it('renders loading, error with retry, and empty states cleanly', async () => {
     mockSchedulesState.isLoading = true;
     const { rerender } = renderPanel();
-    expect(screen.getByText('Loading...')).toBeInTheDocument();
+    expect(await screen.findByText('Loading...')).toBeInTheDocument();
 
     mockSchedulesState = {
       data: undefined,
@@ -433,7 +475,7 @@ describe('AutomationsPanel', () => {
       refetch: mockRefetchSubs,
     };
     rerender(<AutomationsPanel />);
-    expect(screen.getByRole('alert')).toHaveTextContent('This could not be loaded.');
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load your automations");
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(mockRefetchSchedules).toHaveBeenCalled();
     expect(mockRefetchSubs).toHaveBeenCalled();
@@ -455,6 +497,49 @@ describe('AutomationsPanel', () => {
     };
     rerender(<AutomationsPanel />);
     expect(screen.getByText('No automations yet')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Run an agent on a schedule, or on an event from GitHub, Linear, or a webhook.',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('offers the step for a missed server in its row, without opening the schedule', () => {
+    const [schedule] = mockSchedulesState.data?.schedules ?? [];
+    mockMissing.set(schedule.id, {
+      server: 'clickstack',
+      name: 'ClickStack',
+      status: 'mcp_reauth_required',
+      step: { kind: 'connect', label: 'com_ui_mcp_sign_in' },
+    });
+    try {
+      renderPanel();
+      fireEvent.click(screen.getByRole('button', { name: 'Fix ClickStack' }));
+      expect(screen.getByText('Needs attention')).toBeInTheDocument();
+      expect(screen.queryByTestId('schedule-panel-editor-stub')).not.toBeInTheDocument();
+    } finally {
+      mockMissing.clear();
+    }
+  });
+
+  it('says why Run now started nothing, and never repeats the server text', async () => {
+    let data: object = { error: 'Run skipped (overlap)', skipped: 'overlap' };
+    mockRunScheduleMutate.mockImplementation((_id, { onError }) =>
+      onError(Object.assign(new Error('refused'), { response: { status: 409, data } })),
+    );
+    renderPanel();
+    const runNow = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'More options: Morning briefing' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Run now' }));
+    };
+
+    await runNow();
+    expect(screen.getByRole('alert')).toHaveTextContent('A run is already going.');
+
+    data = { error: 'ENOENT /srv/uploads/private.pdf' };
+    await runNow();
+    expect(screen.getByRole('alert')).toHaveTextContent('The run did not start.');
+    expect(screen.queryByText(/ENOENT/)).not.toBeInTheDocument();
   });
 
   it('renders TileGrid in workspace mode and supports agent filter chip', async () => {
@@ -507,7 +592,7 @@ describe('AutomationsPanel', () => {
   });
 
   it('groups changed event grants into Needs attention and exposes Tool access in panel and workspace', async () => {
-    mockGrantStates = new Map([['sub-gh', 'changed']]);
+    mockGrantStates = new Map([['sub-gh', { state: 'changed' }]]);
     const panel = renderPanel();
 
     const attention = screen.getByRole('region', { name: 'Needs attention' });
@@ -548,6 +633,83 @@ describe('AutomationsPanel', () => {
 
     guard.mock.calls[0][0]();
     expect(mockNavigate).toHaveBeenCalledWith('/workspace/automations/activity?schedule=sched-ok');
+  });
+
+  it('does not ask a refused list again by itself beside one that may answer later', () => {
+    jest.useFakeTimers();
+    const failed = (status: number) => ({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      isFetching: false,
+      error: { isAxiosError: true, response: { status } },
+    });
+    mockSchedulesState = { ...failed(500), dataUpdatedAt: 1, refetch: mockRefetchSchedules };
+    mockSubsState = { ...failed(403), refetch: mockRefetchSubs };
+    renderPanel();
+    for (let second = 0; second < 60; second++) {
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+    }
+
+    expect(mockRefetchSubs).not.toHaveBeenCalled();
+    jest.useRealTimers();
+  });
+
+  it('asks by itself only for what has nothing to show, leaving a refused refresh alone', () => {
+    jest.useFakeTimers();
+    const refused = { isAxiosError: true, response: { status: 403 } };
+    mockSchedulesState = {
+      data: { schedules: [], limits: { maxPerUser: 10 } },
+      isLoading: false,
+      isError: true,
+      isFetching: false,
+      error: refused,
+      dataUpdatedAt: 1,
+      refetch: mockRefetchSchedules,
+    };
+    mockSubsState = {
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      isFetching: false,
+      error: { isAxiosError: true, response: { status: 500 } },
+      refetch: mockRefetchSubs,
+    };
+    renderPanel();
+    for (let second = 0; second < 60; second++) {
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+    }
+
+    expect(mockRefetchSubs).toHaveBeenCalled();
+    expect(mockRefetchSchedules).not.toHaveBeenCalled();
+    jest.useRealTimers();
+  });
+
+  it('keeps the failed state of an event editor while it is asked for again', () => {
+    mockConnectionsState = {
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      isFetching: false,
+      error: new Error('Network Error'),
+      errorUpdatedAt: 1,
+      refetch: mockRefetchConnections,
+    };
+    const view = renderPanel({ target: { kind: 'event', id: 'sub-gh' } });
+    const card = screen.getByRole('alert');
+    mockConnectionsState = {
+      ...mockConnectionsState,
+      isLoading: true,
+      isError: false,
+      isFetching: true,
+      error: null,
+    };
+    view.rerender(<AutomationsPanel />);
+    expect(card).toBeInTheDocument();
   });
 
   it('opens event subscriptions and provider creation inside the side panel without modal dialogs', () => {

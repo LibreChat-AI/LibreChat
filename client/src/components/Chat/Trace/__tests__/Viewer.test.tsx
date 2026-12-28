@@ -33,6 +33,7 @@ jest.mock('~/data-provider/Endpoints/queries', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
+  useAuthContext: () => ({ user: undefined }),
   useLocalize: () => (key: string, options?: Record<string, string | number>) =>
     options ? `${key} ${Object.values(options).join(' ')}` : key,
 }));

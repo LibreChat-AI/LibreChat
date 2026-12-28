@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
 import { OGDialog, OGDialogTemplate } from '@librechat/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, within, waitFor, fireEvent, configure } from '@testing-library/react';
+import { act, render, screen, within, waitFor, fireEvent, configure } from '@testing-library/react';
 import type { TConversation } from 'librechat-data-provider';
 import type { AxiosResponse } from 'axios';
 import type { CodeWorkspaceResult } from '~/hooks';
@@ -40,6 +40,7 @@ jest.mock('@librechat/client', () => {
     usePopoverZIndex,
     useDialogDepth,
     useHeldEscape,
+    useMenuEscape,
     OGDialog,
     OGDialogTemplate,
     cn,
@@ -59,6 +60,7 @@ jest.mock('@librechat/client', () => {
     usePopoverZIndex,
     useDialogDepth,
     useHeldEscape,
+    useMenuEscape,
     OGDialog,
     OGDialogTemplate,
   };
@@ -1833,6 +1835,37 @@ describe('CodeWorkspaceMenu', () => {
           to: [{ ...moved, checkout: 'source' }],
         }),
       );
+    });
+
+    /** Ariakit closes a menu once more two frames after Escape, without checking whether it was
+     *  opened again in between. */
+    test('stays open when it is opened again right after Escape', async () => {
+      const frames: FrameRequestCallback[] = [];
+      renderMenu(
+        <CodeWorkspaceMenu
+          setConversation={jest.fn()}
+          workspace={relocatable([target(environment, [{ id: 'project-a', name: 'Project A' }])])}
+          disabled={false}
+        />,
+      );
+      const trigger = screen.getByTestId('code-workspace-move');
+      await userEvent.click(trigger);
+      await screen.findByRole('menu');
+
+      const spy = jest
+        .spyOn(window, 'requestAnimationFrame')
+        .mockImplementation((callback) => frames.push(callback));
+      await userEvent.keyboard('{Escape}');
+      await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'false'));
+      await userEvent.click(trigger);
+      await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'true'));
+      for (let frame = 0; frame < 2; frame += 1) {
+        const due = frames.splice(0);
+        act(() => due.forEach((callback) => callback(performance.now())));
+      }
+      spy.mockRestore();
+
+      expect(trigger).toHaveAttribute('aria-expanded', 'true');
     });
 
     test('recovers in the same chat only after confirmation, preserving healthy environments', async () => {

@@ -21,6 +21,9 @@ export default function useFileTrash(action: 'trashFile' | 'restoreFile' | 'purg
           const response = await perform(batch);
           result.changed.push(...response.changed);
           result.failed.push(...response.failed);
+          if (response.lockedFiles) {
+            result.lockedFiles = [...(result.lockedFiles ?? []), ...response.lockedFiles];
+          }
         } catch {
           result.failed.push(...batch);
         }

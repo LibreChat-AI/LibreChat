@@ -5,6 +5,8 @@ import { NAV_CLEARANCE } from '../rows';
  *  the column's cap plus twice that, less the 0.5rem scrollbar gutter. */
 const REACH_REM = 9;
 const SIZES: Record<string, number> = { '3xl': 48, '4xl': 56 };
+/** Leaves out every parallel lane that has another lane between it and the rail. */
+const LAST_LANE = 'not-in-[[data-fold-column]:not(:last-child)]';
 
 /** The cap in rem that `getMessageRowWidthClass` gives a row kind at one breakpoint. */
 function cap(classes: string, breakpoint: 'md' | 'xl'): number {
@@ -29,7 +31,7 @@ function threshold(
   );
   const match = classes
     .split(' ')
-    .map((value) => value.match(pattern))
+    .map((value) => value.replace(`:${LAST_LANE}`, '').match(pattern))
     .find((value) => value != null);
   if (match == null) {
     throw new Error(`No ${breakpoint} threshold for ${marker ?? 'default'} rows in "${classes}"`);
@@ -62,8 +64,18 @@ describe('NAV_CLEARANCE', () => {
 
   it('clears full-width rows at every width from md up, since they have no cap', () => {
     expect(getMessageRowWidthClass({ fullWidth: true })).toContain('max-w-full');
-    expect(NAV_CLEARANCE.pad.split(' ')).toContain('md:in-[[data-message-nav]_.nav-full]:pe-17');
-    expect(NAV_CLEARANCE.edge.split(' ')).toContain('md:in-[[data-message-nav]_.nav-full]:me-17');
+    expect(NAV_CLEARANCE.pad.split(' ')).toContain(
+      `md:in-[[data-message-nav]_.nav-full]:${LAST_LANE}:pe-17`,
+    );
+    expect(NAV_CLEARANCE.edge.split(' ')).toContain(
+      `md:in-[[data-message-nav]_.nav-full]:${LAST_LANE}:me-17`,
+    );
+  });
+
+  it('never applies in a parallel lane that another lane keeps away from the rail', () => {
+    for (const value of `${NAV_CLEARANCE.pad} ${NAV_CLEARANCE.edge}`.split(' ')) {
+      expect(value).toContain(`:${LAST_LANE}:`);
+    }
   });
 
   it('gives pad and edge the same gate', () => {

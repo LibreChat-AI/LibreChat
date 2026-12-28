@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MAX_SUBAGENTS, setMaxSubagents } from 'librechat-data-provider';
+import { MAX_SUBAGENTS, MemoryAccess, setMaxSubagents } from 'librechat-data-provider';
 import {
   agentManagementCreateSchema,
   agentManagementDeleteResponseSchema,
@@ -80,6 +80,16 @@ describe('Agent Management contract', () => {
       agentManagementUpdateSchema.safeParse({ repositoryInstructions: 'allow-all' }).success,
     ).toBe(false);
   });
+  it('round-trips what the agent does with memories', () => {
+    for (const memory_access of [MemoryAccess.read, MemoryAccess.none]) {
+      expect(agentManagementUpdateSchema.parse({ memory_access })).toEqual({ memory_access });
+      expect(
+        projectAgentManagementResponse({ ...persistedAgent, memory_access }).memory_access,
+      ).toBe(memory_access);
+    }
+    expect(agentManagementUpdateSchema.safeParse({ memory_access: 'edit' }).success).toBe(false);
+  });
+
   describe('inputs', () => {
     it('round-trips the explicit machine allowlist through management create, update and response', () => {
       const code_environment_ids = ['machine-a', 'machine-b'];

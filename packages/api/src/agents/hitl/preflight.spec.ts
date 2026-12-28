@@ -32,7 +32,7 @@ function createDependencies(): ResumeContentProtectionDependencies {
     getActions: jest.fn().mockResolvedValue([]),
     getUserMemories: jest.fn().mockResolvedValue([]),
     getRoleByName: jest.fn(),
-    decryptMetadata: jest.fn(),
+    openActionMetadata: jest.fn(),
     canAccessAgent: jest.fn().mockResolvedValue(true),
   };
 }

@@ -1,9 +1,11 @@
 import { Constants } from 'librechat-data-provider';
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
 import type { CreateMCPSignInsParams, MCPSignIn, MCPSignInReload, MCPToolsAdded } from './signin';
+import type { LCAvailableTools } from './types';
 import {
   createMCPSignIns,
   canSignInDuringRun,
+  createMCPSignInConnect,
   getMCPSignInRunner,
   listMCPSignInServers,
   splitMCPSignInTools,
@@ -257,6 +259,73 @@ describe('createMCPSignIns', () => {
     expect(createMCPSignIns({ ...f.params, oauthServers: new Set() })).toEqual([
       { serverName: 'Notes' },
     ]);
+  });
+});
+
+describe('createMCPSignInConnect', () => {
+  const tools: LCAvailableTools = {
+    find_mcp_Notes: {
+      type: 'function',
+      function: { name: 'find_mcp_Notes', description: '', parameters: { type: 'object' } },
+    },
+  };
+  /** Attempts that give `results` in turn, and what the sign-in's record says after the first. */
+  function connecting(results: (LCAvailableTools | null)[], after?: (started: number) => Flow) {
+    let flow: Flow = null;
+    const started = Date.now();
+    const reinit = jest.fn(async () => {
+      flow = after?.(started) ?? null;
+      return { availableTools: results.shift() };
+    });
+    const remember = jest.fn();
+    const connect = createMCPSignInConnect({
+      reinit,
+      remember,
+      options: { user: { id: 'user' }, flowManager: { getFlowState: async () => flow } },
+    });
+    const run = (signal = new AbortController().signal) =>
+      connect('Notes', { signal, oauthStart: jest.fn(), oauthEnd: jest.fn() });
+    return { run, reinit, remember };
+  }
+  const completed = (completedAt: number): Flow => ({
+    status: 'COMPLETED',
+    createdAt: 1,
+    completedAt,
+  });
+
+  it('connects once more when the user signed in while an attempt failed', async () => {
+    const { run, reinit, remember } = connecting([null, tools], (now) => completed(now + 60_000));
+    expect((await run())?.availableTools).toBe(tools);
+    expect(reinit).toHaveBeenCalledTimes(2);
+    expect(remember).toHaveBeenCalledTimes(1);
+    expect(remember).toHaveBeenCalledWith('Notes', tools);
+  });
+
+  it('gives up after the second attempt', async () => {
+    const { run, reinit } = connecting([null, null, tools], (now) => completed(now + 60_000));
+    expect((await run())?.availableTools).toBeNull();
+    expect(reinit).toHaveBeenCalledTimes(2);
+  });
+
+  it.each<[string, (now: number) => Flow]>([
+    ['the user did not answer', () => ({ status: 'PENDING', createdAt: 1 })],
+    ['the user said no', () => ({ status: 'FAILED', createdAt: 1, error: 'access_denied' })],
+    ['the user had signed in long before', (now) => completed(now - 60_000)],
+    ['there is no record', () => null],
+  ])('tries once when %s', async (_name, after) => {
+    const { run, reinit } = connecting([null, tools], after);
+    await run();
+    expect(reinit).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not try again for a caller that stopped', async () => {
+    const stop = new AbortController();
+    const { run, reinit } = connecting([null, tools], (now) => {
+      stop.abort();
+      return completed(now + 60_000);
+    });
+    await run(stop.signal);
+    expect(reinit).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -16,6 +16,7 @@ import { useMCPAppsHost, useMCPAppViewAtCapacity } from '~/Providers/MCPAppsPoli
 import { selectToolCallUIResources, getInlineResourceHtml } from '~/utils/mcpApps';
 import { useIsMessagesViewReadOnly } from '~/Providers/MessagesViewContext';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
+import { Away, useAway } from '~/components/Away';
 import { MCPAppLoading } from './MCPAppFrame';
 import { useLocalize } from '~/hooks';
 
@@ -65,6 +66,8 @@ function ActiveMCPAppView({
   ordinal: number;
 }) {
   const localize = useLocalize();
+  /** Ends the view and its bridge as Close does. Afterwards it starts anew from the tool's result. */
+  const isAway = useAway();
   return (
     <>
       <Button
@@ -77,16 +80,20 @@ function ActiveMCPAppView({
       >
         {localize('com_ui_mcp_app_close')}
       </Button>
-      <Suspense fallback={<BridgeLoading />}>
-        <BridgedAppFrame
-          app={app}
-          userId={userId}
-          close={close}
-          closeButtonRef={closeButtonRef}
-          openButtonRef={openButtonRef}
-          defaultHeight={DEFAULT_APP_VIEW_HEIGHT}
-        />
-      </Suspense>
+      {isAway ? (
+        <Away isView />
+      ) : (
+        <Suspense fallback={<BridgeLoading />}>
+          <BridgedAppFrame
+            app={app}
+            userId={userId}
+            close={close}
+            closeButtonRef={closeButtonRef}
+            openButtonRef={openButtonRef}
+            defaultHeight={DEFAULT_APP_VIEW_HEIGHT}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

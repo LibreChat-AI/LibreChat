@@ -7,7 +7,9 @@ import {
   scheduleMCPOutcomeSchema,
   createSchedulePayloadSchema,
   updateSchedulePayloadSchema,
+  lateMs,
 } from './schedules';
+import { localInstant, simplifyCron } from '../cadence';
 
 it('preserves the previous wire status while providing an optional unattended-auth diagnosis', () => {
   const outcome = {
@@ -130,4 +132,59 @@ it('accepts fixed destinations on create only and keeps the new-chat default', (
   expect(updateSchedulePayloadSchema.safeParse({ name: 'Edit', target: 'fixed' }).success).toBe(
     false,
   );
+});
+
+describe('one-time schedules', () => {
+  const base = {
+    name: 'Check',
+    prompt: 'Check again',
+    agent_id: 'agent_1',
+    timezone: 'Europe/Berlin',
+    clientRequestId: 'request-1',
+  };
+  const accepts = (over: Record<string, unknown>) =>
+    createSchedulePayloadSchema.safeParse({ ...base, ...over }).success;
+  const at = '2099-07-01T07:00:00.000Z';
+
+  it('take one moment with its offset', () => {
+    expect(accepts({ cadence: { frequency: 'once', at } })).toBe(true);
+    expect(accepts({ cadence: { frequency: 'once', at: '2099-07-01T09:00' } })).toBe(false);
+    expect(accepts({ cadence: { frequency: 'once' } })).toBe(false);
+  });
+});
+
+describe('localInstant', () => {
+  const read = (local: string, zone: string) => localInstant(local, zone)?.toISOString();
+
+  it('reads a clock in its zone, on either side of a change of the clocks', () => {
+    expect(read('2026-07-01T09:00', 'Europe/Berlin')).toBe('2026-07-01T07:00:00.000Z');
+    expect(read('2026-12-01T09:00', 'Europe/Berlin')).toBe('2026-12-01T08:00:00.000Z');
+    expect(read('2026-07-01T09:00', 'Asia/Kolkata')).toBe('2026-07-01T03:30:00.000Z');
+  });
+
+  it('reads nothing from a day that does not exist', () => {
+    expect(localInstant('2026-02-31T09:00', 'UTC')).toBeNull();
+    expect(localInstant('', 'UTC')).toBeNull();
+  });
+});
+
+describe('simplifyCron', () => {
+  it.each([
+    ['15 * * * *', { frequency: 'hourly', hour: 0, minute: 15 }],
+    ['0 9 * * *', { frequency: 'daily', hour: 9, minute: 0 }],
+    ['0 9 * * 1-5', { frequency: 'weekdays', hour: 9, minute: 0 }],
+    ['0 9 * * 1,3', { frequency: 'weekly', hour: 9, minute: 0, daysOfWeek: [1, 3] }],
+    ['*/5 * * * *', { frequency: 'cron', expression: '*/5 * * * *' }],
+    ['0 9 1 * *', { frequency: 'cron', expression: '0 9 1 * *' }],
+    ['0 9 * * 7', { frequency: 'cron', expression: '0 9 * * 7' }],
+    ['0 9,17 * * *', { frequency: 'cron', expression: '0 9,17 * * *' }],
+  ])('reads %s', (expression, cadence) => {
+    expect(simplifyCron(expression)).toEqual(cadence);
+  });
+});
+
+it('calls a run late only past the delay any run may have', () => {
+  const due = '2026-12-01T09:00:00.000Z';
+  expect(lateMs(due, '2026-12-01T09:04:59.000Z')).toBe(0);
+  expect(lateMs(due, '2026-12-01T12:00:00.000Z')).toBe(3 * 60 * 60_000);
 });

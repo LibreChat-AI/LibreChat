@@ -173,9 +173,11 @@ describe('manual Run Now lease cleanup', () => {
         autoDisableAfterFailures: 5,
         admissionConcurrency: 20,
         fireConcurrency: 5,
+        startWithinMinutes: 60,
         mcpPreflightConcurrency: 3,
         mcpPreflightTimeoutMs: 300_000,
         requireProject: false,
+        once: { lateMinutes: 1440, keepDays: 30 },
       }),
     ).rejects.toThrow('user lookup failed');
 
@@ -1362,6 +1364,40 @@ describe('scheduled OBO tool failure settlement', () => {
       expect.objectContaining({ status: 'success' }),
     );
   });
+
+  it('settles in MongoDB and wakes the engine when Redis is unreachable during outcome recording', async () => {
+    const { service, methods, store } = setup();
+    methods.getScheduleRunAbortState.mockResolvedValue({ status: 'started' });
+    const outage = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:6379'), {
+      code: 'ECONNREFUSED',
+    });
+    store.getJob.mockRejectedValue(outage);
+    const updateMetadata = jest.requireMock('../stream/GenerationJobManager').GenerationJobManager
+      .updateMetadata;
+    updateMetadata.mockRejectedValueOnce(outage);
+
+    await expect(
+      service.recordScheduleOutcome({
+        scheduleId: 's1',
+        scheduledFor: occurrence,
+        status: 'interrupted',
+        error: 'Generation interrupted',
+        conversationId: 'c1',
+        streamId: 'c1',
+        jobCreatedAt: 42,
+        onlyStarted: true,
+      }),
+    ).resolves.toBe(true);
+
+    expect(methods.recordRunOutcome).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scheduleId: 's1',
+        status: 'interrupted',
+        error: 'Generation interrupted',
+        onlyStarted: true,
+      }),
+    );
+  });
 });
 
 describe('interactive Stop persistence barrier', () => {
@@ -2204,6 +2240,7 @@ describe('scheduled resume capacity', () => {
             autoDisableAfterFailures: 5,
             admissionConcurrency: 20,
             fireConcurrency: 1,
+            startWithinMinutes: 60,
             mcpPreflightConcurrency: 3,
             mcpPreflightTimeoutMs: 300_000,
             ...(over.projectConfig ?? {}),

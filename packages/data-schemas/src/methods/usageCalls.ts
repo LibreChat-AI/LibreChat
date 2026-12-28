@@ -1,0 +1,74 @@
+import { toolDoubts, toolFaults } from 'librechat-data-provider';
+import type { ToolDoubt, ToolFault } from 'librechat-data-provider';
+import type { createUsageModel } from '~/models/usage';
+import { usagePartition } from './usageScope';
+
+export type MissField = 'timeout' | 'unstarted' | ToolFault | ToolDoubt;
+const missFields: readonly MissField[] = ['timeout', 'unstarted', ...toolFaults, ...toolDoubts];
+
+export type CallScope = { tenantId: string | undefined; start: Date; end: Date; now: Date };
+
+/** The calls of one tool by one agent in a period. */
+export type CallGroup = {
+  /** Empty for the calls of chats without a saved agent. */
+  agentId: string;
+  tool: string;
+  uses: number;
+  rated: number;
+  /** The first day with a call, or null when only background calls of an earlier period ended. */
+  first: Date | null;
+  misses: { field: MissField; count: number; days: Date[] }[];
+};
+
+type Sums = Pick<CallGroup, 'uses' | 'rated' | 'first'> & { _id: string } & Record<
+    MissField,
+    number
+  > &
+  Record<`${MissField}_days`, (Date | null)[]>;
+
+const sums = Object.fromEntries(
+  ['uses', 'rated', ...missFields].map((field) => [field, { $sum: '$' + field }]),
+);
+/** The day of a row that has any of the counted field. */
+const dayOf = (field: string) => ({ $cond: [{ $gt: ['$' + field, 0] }, '$day', null] });
+const days = Object.fromEntries(
+  missFields.map((field) => [field + '_days', { $addToSet: dayOf(field) }]),
+);
+
+/** The calls of a period by agent and tool, with the days on which each kind of miss happened. */
+export async function groupCalls(
+  model: ReturnType<typeof createUsageModel>,
+  { tenantId, start, end, now }: CallScope,
+): Promise<CallGroup[]> {
+  const rows = await model.aggregate<Sums>(
+    [
+      {
+        $match: {
+          tenantId: usagePartition(tenantId),
+          kind: 'call',
+          day: { $gte: start, $lt: end },
+          expiresAt: { $gt: now },
+        },
+      },
+      { $group: { _id: '$itemId', first: { $min: dayOf('uses') }, ...sums, ...days } },
+    ],
+    { allowDiskUse: true },
+  );
+  return rows.map(({ _id, uses, rated, first, ...row }) => {
+    const slash = _id.indexOf('/');
+    return {
+      agentId: _id.slice(0, slash),
+      tool: _id.slice(slash + 1),
+      uses,
+      rated,
+      first,
+      misses: missFields
+        .filter((field) => row[field] > 0)
+        .map((field) => ({
+          field,
+          count: row[field],
+          days: row[`${field}_days`].filter((day) => day != null),
+        })),
+    };
+  });
+}

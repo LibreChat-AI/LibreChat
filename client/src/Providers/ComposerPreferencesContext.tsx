@@ -20,6 +20,9 @@ export type ComposerPreferences = {
   textToSpeech: boolean;
   /** Whether a finished reply is read aloud without being asked. */
   automaticPlayback: boolean;
+  /** Whether the microphone turns on again after a spoken message's reply was read aloud: the
+   *  switch is on, and so are the settings it needs. */
+  handsFree: boolean;
   /** Whether the chat column, the composer with it, takes the full width. */
   maximizeChatSpace: boolean;
   /** Whether `/` opens the prompts command. */
@@ -37,6 +40,7 @@ export const defaultComposerPreferences: ComposerPreferences = {
   speechToText: true,
   textToSpeech: true,
   automaticPlayback: false,
+  handsFree: false,
   maximizeChatSpace: false,
   slashCommand: true,
   atCommand: true,

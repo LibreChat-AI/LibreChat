@@ -2,13 +2,15 @@ import React, { forwardRef, memo, useId } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 import type t from 'librechat-data-provider';
 import AgentContact, { resolveAgentContact } from './AgentContact';
-import { getPlainDescription } from '~/components/ui/Description';
+import { getViewerDescription } from '~/components/ui/Description';
 import { cn, renderAgentAvatar } from '~/utils';
 import AgentCategoryBadge from './Category';
 import { useLocalize } from '~/hooks';
 
 interface AgentCardProps {
   agent: t.Agent;
+  /** Fills `{{user.name}}` in the description; the list reads it once for every card. */
+  viewerName?: string;
   onSelect: (agent: t.Agent) => void;
   /** True while this card's detail dialog is open. */
   expanded?: boolean;
@@ -18,7 +20,7 @@ interface AgentCardProps {
 /** The list owns preview state so recycling a card cannot dismiss its dialog. */
 const AgentCard = memo(
   forwardRef<HTMLButtonElement, AgentCardProps>(function AgentCard(
-    { agent, onSelect, expanded = false, className = '' },
+    { agent, viewerName, onSelect, expanded = false, className = '' },
     ref,
   ) {
     const localize = useLocalize();
@@ -29,7 +31,8 @@ const AgentCard = memo(
     /* Stripped rather than rendered: a card is a plain-text blurb. The detail
        dialog renders rich markup with its links and images intact. */
     const description =
-      getPlainDescription(agent.description).trim() || localize('com_agents_description_empty');
+      getViewerDescription(agent.description, viewerName).trim() ||
+      localize('com_agents_description_empty');
     const contact = resolveAgentContact(agent);
 
     return (

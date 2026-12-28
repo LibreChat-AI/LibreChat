@@ -95,6 +95,7 @@
             "conversationId": "<id:1>",
             "lastResponseAt": "<time>",
             "lastResponseMessageId": "<id:3>",
+            "title": "New Chat",
             "updatedAt": "<time>"
           },
           "earlyAbort": false,
@@ -174,7 +175,6 @@
         "lastResponseAt": "<time>",
         "lastResponseMessageId": "<id:3>",
         "lastSeenAt": "<time>",
-        "maxContextTokens": 30400,
         "messages": ["<object:1>", "<object:2>"],
         "model": "<agent main>",
         "resendFiles": true,

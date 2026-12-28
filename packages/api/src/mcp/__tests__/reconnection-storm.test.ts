@@ -274,7 +274,7 @@ describe('Fix #4: Circuit breaker state persists across instance replacement', (
 describe('Fix #5: Dead server triggers circuit breaker', () => {
   it('failures trigger backoff, blocking subsequent attempts before they reach the SDK', async () => {
     const conn = createConnection('dead', 'http://127.0.0.1:1/mcp', 1000);
-    const spy = jest.spyOn(conn.client, 'connect');
+    const spy = jest.spyOn(conn['client'], 'connect');
 
     const totalAttempts = mcpConfig.CB_MAX_FAILED_ROUNDS + 2;
     const errors: string[] = [];
@@ -315,7 +315,7 @@ describe('Fix #5: Dead server triggers circuit breaker', () => {
       serverConfig: { url: deadUrl, type: 'streamable-http', initTimeout: 1000 } as never,
       userId: 'user-B',
     });
-    const spyB = jest.spyOn(userB.client, 'connect');
+    const spyB = jest.spyOn(userB['client'], 'connect');
 
     let blockedMessage = '';
     try {
@@ -360,7 +360,7 @@ describe('Fix #5: Dead server triggers circuit breaker', () => {
 
     MCPConnection.clearCooldown('shared-dead-clear');
 
-    const spyB = jest.spyOn(userB.client, 'connect');
+    const spyB = jest.spyOn(userB['client'], 'connect');
     try {
       await userB.connect();
     } catch {
@@ -458,7 +458,7 @@ describe('Cascade: Circuit breaker caps rapid cycling', () => {
   it('breaker trips before double CB_MAX_CYCLES complete against a live server', async () => {
     const srv = await startMCPServer();
     const conn = createConnection('cascade', srv.url);
-    const spy = jest.spyOn(conn.client, 'connect');
+    const spy = jest.spyOn(conn['client'], 'connect');
 
     let completedCycles = 0;
     const maxAttempts = mcpConfig.CB_MAX_CYCLES * 2;

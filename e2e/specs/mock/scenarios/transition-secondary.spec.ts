@@ -1,10 +1,10 @@
-import { expect, test } from '@playwright/test';
 import { NEW_CHAT_PATH } from '../helpers';
 import { closeSettingsButton, openSettings } from './ui-scale.helpers';
+import { expect, test } from '../fixtures';
 import { openPanel } from './panels';
 
 /**
- * Secondary controls (`Web/Sources`, `VariableForm`, `CopyLink`, `McpOAuthDialog`,
+ * Secondary controls (`Web/Sources`, `VariableForm`, `CopyLink`, `SignIn`,
  * `SharePointPickerDialog`, `Avatar`, `DeleteAccount`, `BookmarkCardActions`,
  * `VersionItem`, `SetKeyDialog`) must emit explicit narrow `transition-property`
  * lists, preserve layout/progress/bidi/keyboard semantics, and honor
@@ -90,8 +90,8 @@ test('Web Sources, Account Settings, and Bookmark delete confirmation avoid tran
       },
     ],
     images: [
-      { imageUrl: '/__qa_img_1.svg', title: 'Compositor Timeline' },
-      { imageUrl: '/__qa_img_2.svg', title: 'RTL Mirroring Diagram' },
+      { imageUrl: 'https://images.example.com/__qa_img_1.svg', title: 'Compositor Timeline' },
+      { imageUrl: 'https://images.example.com/__qa_img_2.svg', title: 'RTL Mirroring Diagram' },
     ],
     references: [
       {
@@ -334,7 +334,7 @@ test('VariableForm floating label and CopyLink use composited/narrow transitions
   await expect(composer).toBeVisible({ timeout: 15000 });
   await composer.click();
   await composer.press('/');
-  await expect(page.getByRole('combobox', { name: /Select a Prompt/i })).toBeVisible({
+  await expect(page.getByRole('combobox', { name: /Select a prompt/i })).toBeVisible({
     timeout: 10000,
   });
   await page.getByRole('option', { name: /QA Transition Prompt/i }).click();
@@ -455,12 +455,12 @@ test('VariableForm floating label and CopyLink use composited/narrow transitions
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 });
 
-test('McpOAuthDialog QR grid and SharePointPickerDialog loading fade preserve geometry and accessibility @scenario:secondary-mcp-oauth-and-sharepoint-picker-motion', async ({
+test('MCP sign-in QR grid and SharePointPickerDialog loading fade preserve geometry and accessibility @scenario:secondary-mcp-oauth-and-sharepoint-picker-motion', async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 
-  // 1. McpOAuthDialog QR disclosure grid via MCP Servers panel
+  // 1. MCP sign-in QR disclosure grid via MCP Servers panel
   const serverName = 'qa-oauth-srv';
   await page.route('**/api/mcp/servers', (route) =>
     route.fulfill({
@@ -516,9 +516,10 @@ test('McpOAuthDialog QR grid and SharePointPickerDialog loading fade preserve ge
   const serverCard = page.getByRole('listitem').filter({ hasText: 'QA OAuth Server' }).first();
   await expect(serverCard).toBeVisible({ timeout: 10000 });
   await serverCard.hover();
-  await serverCard.getByRole('button', { name: 'Connect', exact: true }).click();
+  await serverCard.getByRole('button', { name: 'More options' }).click();
+  await page.getByRole('menuitem', { name: 'Connect', exact: true }).click();
 
-  const oauthDialog = page.getByRole('dialog', { name: `Connect ${serverName}`, exact: true });
+  const oauthDialog = page.getByRole('dialog', { name: 'QA OAuth Server', exact: true });
   await expect(oauthDialog).toBeVisible({ timeout: 10000 });
 
   const readQrGrid = () =>
@@ -544,16 +545,16 @@ test('McpOAuthDialog QR grid and SharePointPickerDialog loading fade preserve ge
   expect(collapsed?.ariaHidden).toBe('true');
   expect(collapsed?.inert).toBe(true);
 
-  const showBtn = oauthDialog.getByRole('button', { name: 'Show QR Code' });
+  const showBtn = oauthDialog.getByRole('button', { name: 'Show QR code' });
   await showBtn.click();
   await expect.poll(async () => (await readQrGrid())?.ariaHidden).toBeNull();
   await expect.poll(async () => parseFloat((await readQrGrid())?.rows ?? '0')).toBeGreaterThan(100);
   expect((await readQrGrid())?.inert).toBe(false);
 
   // Rapid reversal back to collapsed and open again
-  await oauthDialog.getByRole('button', { name: 'Hide QR Code' }).click();
+  await oauthDialog.getByRole('button', { name: 'Hide QR code' }).click();
   await expect.poll(async () => (await readQrGrid())?.ariaHidden).toBe('true');
-  await oauthDialog.getByRole('button', { name: 'Show QR Code' }).click();
+  await oauthDialog.getByRole('button', { name: 'Show QR code' }).click();
   await expect.poll(async () => parseFloat((await readQrGrid())?.rows ?? '0')).toBeGreaterThan(100);
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -683,9 +684,13 @@ test('McpOAuthDialog QR grid and SharePointPickerDialog loading fade preserve ge
     expect(reduced?.outline.tp).toBe('none');
     await page.emulateMedia({ reducedMotion: 'no-preference' });
 
-    // Select closes the dialog at once; a file still downloading already has its chip
-    await sharePoint?.evaluate(() => (window as unknown as SharePointPage).pick());
+    // Select closes the dialog at once; a file still downloading already has its chip. Closing it
+    // removes this frame, at times before the call is answered; the dialog shows that it arrived.
+    const picked = sharePoint
+      ?.evaluate(() => (window as unknown as SharePointPage).pick())
+      .catch(() => undefined);
     await expect(pickerDialog).toBeHidden();
+    await picked;
     await expect(page.getByRole('button', { name: 'Architecture-Notes.pdf' })).toBeVisible();
   } finally {
     releaseSecond();

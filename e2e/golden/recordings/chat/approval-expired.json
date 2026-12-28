@@ -290,7 +290,6 @@
         "initial_agent_id": "<agent main>",
         "isArchived": false,
         "isTemporary": false,
-        "maxContextTokens": 30400,
         "messages": ["<object:1>", "<object:2>"],
         "resendFiles": true,
         "tags": [],
@@ -332,6 +331,10 @@
               "type": "tool_call"
             },
             "type": "tool_call"
+          },
+          {
+            "error": "Approval expired before a decision was made",
+            "type": "error"
           }
         ],
         "conversationId": "<id:1>",

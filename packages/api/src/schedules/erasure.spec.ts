@@ -1,6 +1,11 @@
 import { logger } from '@librechat/data-schemas';
 import type { IScheduleRun, ScheduleMethods } from '@librechat/data-schemas';
 import type { JobState } from './types';
+import {
+  runGracefulShutdown,
+  registerShutdownTask,
+  __resetShutdownStateForTests,
+} from '~/app/shutdown';
 import { startScheduleErasureSweep } from './erasure';
 
 const oldRun = (overrides: Partial<IScheduleRun> = {}): IScheduleRun =>
@@ -593,6 +598,7 @@ describe('schedule erasure fallback idle back-off', () => {
   beforeEach(() => {
     jest.useFakeTimers();
     jest.spyOn(Math, 'random').mockReturnValue(0);
+    jest.spyOn(logger, 'info').mockImplementation(() => logger);
     jest.spyOn(logger, 'warn').mockImplementation(() => logger);
     jest.spyOn(logger, 'error').mockImplementation(() => logger);
   });
@@ -798,6 +804,100 @@ describe('schedule erasure fallback idle back-off', () => {
     await sweep.sweep();
 
     expect(methods.getDeletingSchedules).toHaveBeenCalledTimes(1);
-    sweep.stop();
+    await sweep.stop();
+  });
+
+  it('awaits in-flight scheduled and direct sweeps across concurrent stop calls and blocks post-drain shutdown', async () => {
+    __resetShutdownStateForTests();
+    const events: string[] = [];
+    let releasePass!: () => void;
+    const methods = emptyMethods({
+      getDeletingSchedules: jest.fn(
+        () =>
+          new Promise<Array<{ id: string; user: string }>>((resolve) => {
+            releasePass = () => {
+              events.push('erasure:done');
+              resolve([]);
+            };
+          }),
+      ),
+    });
+
+    const sweep = start(methods);
+    registerShutdownTask('post-drain db close', () => {
+      events.push('post-drain:db-close');
+    });
+
+    await jest.advanceTimersByTimeAsync(5 * MIN);
+    expect(methods.getDeletingSchedules).toHaveBeenCalledTimes(1);
+
+    let directStopDone = false;
+    const shutdownPromise = runGracefulShutdown();
+    const concurrentStop = sweep.stop().then(() => {
+      directStopDone = true;
+    });
+
+    await jest.advanceTimersByTimeAsync(0);
+    expect(events).toEqual([]);
+    expect(directStopDone).toBe(false);
+
+    // Direct sweep during draining is a no-op.
+    await sweep.sweep();
+    expect(methods.getDeletingSchedules).toHaveBeenCalledTimes(1);
+
+    releasePass();
+    const exitCode = await shutdownPromise;
+    await concurrentStop;
+
+    expect(exitCode).toBe(0);
+    expect(directStopDone).toBe(true);
+    expect(events).toEqual(['erasure:done', 'post-drain:db-close']);
+    await jest.advanceTimersByTimeAsync(60 * MIN);
+    expect(methods.getDeletingSchedules).toHaveBeenCalledTimes(1);
+    expect(jest.getTimerCount()).toBe(0);
+    __resetShutdownStateForTests();
+  });
+
+  it('awaits a blocked direct sweep on stop and refuses to start when isShuttingDown is true', async () => {
+    let releaseDirect!: () => void;
+    const methods = emptyMethods({
+      getDeletingSchedules: jest.fn(
+        () =>
+          new Promise<Array<{ id: string; user: string }>>((resolve) => {
+            releaseDirect = () => resolve([]);
+          }),
+      ),
+    });
+
+    const sweep = start(methods);
+    const direct = sweep.sweep();
+    let stopped = false;
+    const stopPromise = sweep.stop().then(() => {
+      stopped = true;
+    });
+
+    await jest.advanceTimersByTimeAsync(0);
+    expect(stopped).toBe(false);
+
+    releaseDirect();
+    await Promise.all([direct, stopPromise]);
+    expect(stopped).toBe(true);
+
+    // Post-stop direct sweep is a no-op.
+    await sweep.sweep();
+    expect(methods.getDeletingSchedules).toHaveBeenCalledTimes(1);
+
+    const skippedMethods = emptyMethods();
+    const registerShutdown = jest.fn();
+    const skipped = start(skippedMethods, {
+      isShuttingDown: () => true,
+      registerShutdown,
+    });
+    await jest.advanceTimersByTimeAsync(60 * MIN);
+    await skipped.sweep();
+    await skipped.stop();
+    expect(skippedMethods.getDeletingSchedules).not.toHaveBeenCalled();
+    expect(registerShutdown).not.toHaveBeenCalled();
+    expect(jest.getTimerCount()).toBe(0);
   });
 });

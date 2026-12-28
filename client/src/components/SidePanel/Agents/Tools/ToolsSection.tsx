@@ -1,7 +1,13 @@
 import { useId, useState, useMemo, useCallback } from 'react';
 import { Wrench, Plus } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
-import { EmptyState, OGDialog, OGDialogTemplate, useToastContext } from '@librechat/client';
+import {
+  EmptyState,
+  InfoHoverCard,
+  OGDialog,
+  OGDialogTemplate,
+  useToastContext,
+} from '@librechat/client';
 import {
   PermissionTypes,
   Permissions,
@@ -12,7 +18,8 @@ import {
 } from 'librechat-data-provider';
 import type { TPlugin } from 'librechat-data-provider';
 import type { CapabilityFileCounts } from './items/capabilities';
-import type { AgentItem } from './items/types';
+import type { AgentItem, BuiltinItem } from './items/types';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { AgentForm } from '~/common';
 import {
   useAgentFileEntries,
@@ -23,15 +30,18 @@ import {
 import { useSkillsInfiniteQuery, useDeleteAgentAction } from '~/data-provider';
 import { setSubagentsEnabled, removeHandoffs } from './items/orchestration';
 import { AddButton, RowHead } from '~/components/Workspace/Page/Section';
+import { compareMCPServerNames } from '~/components/MCP/mcpServerUtils';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { requiresFileManagerRemoval } from './items/capabilities';
+import { getMemoryChoice, getMemoryLabel } from './items/memory';
 import { useRemoveMCPTool, useVisibleTools } from '~/hooks/MCP';
 import ToolsMarketplaceDialog from './ToolsMarketplaceDialog';
+import { KIND_ORDER, mcpAllToken } from './items/selectors';
 import { computeToggleAction } from './items/mutations';
 import { useLocalize, useHasAccess } from '~/hooks';
 import { useAgentPanelContext } from '~/Providers';
 import ItemDialog from './ItemDialog/ItemDialog';
-import { mcpAllToken } from './items/selectors';
+import { LoadError } from '~/components/ui';
 import { isEphemeralAgent } from '~/common';
 import SkillsSection from './SkillsSection';
 import SkillsDialog from './SkillsDialog';
@@ -40,6 +50,9 @@ import ToolRow from './ToolRow';
 interface Props {
   agentId: string;
 }
+
+const isMemoryItem = (item: AgentItem): item is BuiltinItem =>
+  item.kind === 'builtin' && item.id === AgentCapabilities.memory;
 
 export default function ToolsSection({ agentId }: Props) {
   const localize = useLocalize();
@@ -51,7 +64,7 @@ export default function ToolsSection({ agentId }: Props) {
   const [pendingMcpRemoval, setPendingMcpRemoval] = useState<string | null>(null);
 
   const { control, getValues, setValue } = useFormContext<AgentForm>();
-  const { agentsConfig, regularTools, mcpServersMap } = useAgentPanelContext();
+  const { agentsConfig, regularTools, mcpServersMap, catalogFailure } = useAgentPanelContext();
   const mcpServerNames = useMemo(() => Array.from(mcpServersMap?.keys() ?? []), [mcpServersMap]);
   const { removeTool: removeMCPTool } = useRemoveMCPTool({ serverNames: mcpServerNames });
   const deleteAgentAction = useDeleteAgentAction({
@@ -101,7 +114,7 @@ export default function ToolsSection({ agentId }: Props) {
 
   const uninstallToolCredentials = useUninstallToolCredentials();
 
-  const { selected, tools } = useAgentItems({
+  const { catalog, selected, tools } = useAgentItems({
     agentId,
     skills: resolvedSkills,
     skillsPermission: showSkills,
@@ -253,11 +266,35 @@ export default function ToolsSection({ agentId }: Props) {
       });
   }, [attachedMcpServers, mcpServersMap, selected]);
 
+  const memoryTool = useWatch({ control, name: 'memory' });
+  const memoryAccess = useWatch({ control, name: 'memory_access' });
+  /** Listed whatever the choice is: an agent without the memory tool can still read memories. */
+  const listed = useMemo(() => {
+    const memory = catalog.find(isMemoryItem);
+    if (!memory) {
+      return selected;
+    }
+    const choice = getMemoryChoice({ memory: memoryTool, memory_access: memoryAccess });
+    const item: BuiltinItem = { ...memory, detail: getMemoryLabel(choice) };
+    return [...selected.filter((entry) => !isMemoryItem(entry)), item];
+  }, [catalog, selected, memoryTool, memoryAccess]);
+
   /** MCP rows show how many of the server's tools are enabled for this agent, not
    * the total the server exposes, so the count reflects what the agent can use. */
   const toolItems = useMemo(() => {
     const enabled = new Set(tools);
-    return [...selected, ...unlistedMcpItems]
+    const sortsServers = unlistedMcpItems.length > 0;
+    const combined = [...listed, ...unlistedMcpItems].sort((a, b) => {
+      const kindDiff = KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind);
+      if (kindDiff !== 0) {
+        return kindDiff;
+      }
+      if (sortsServers && a.kind === 'mcp' && b.kind === 'mcp') {
+        return compareMCPServerNames(a.name, a.id, b.name, b.id);
+      }
+      return 0;
+    });
+    return combined
       .filter((item) => item.kind !== 'skill')
       .map((item) =>
         item.kind === 'mcp'
@@ -269,7 +306,7 @@ export default function ToolsSection({ agentId }: Props) {
             }
           : item,
       );
-  }, [selected, unlistedMcpItems, tools]);
+  }, [listed, unlistedMcpItems, tools]);
   const skillItems = useMemo(() => selected.filter((item) => item.kind === 'skill'), [selected]);
 
   return (
@@ -280,6 +317,7 @@ export default function ToolsSection({ agentId }: Props) {
         emptyLabel={localize('com_ui_tools_empty')}
         emptyHint={localize('com_ui_tools_empty_hint')}
         items={toolItems}
+        failure={tools.length > 0 ? catalogFailure : null}
         onAdd={() => setOpen(true)}
         onInfo={setDialogItem}
         onRemove={handleQuickRemove}
@@ -357,6 +395,8 @@ interface SelectedSectionProps {
   emptyLabel: string;
   emptyHint: string;
   items: AgentItem[];
+  /** Set when some of the agent's tools could not be looked up, so the list may be short. */
+  failure?: LoadFailure | null;
   onAdd: () => void;
   onInfo: (item: AgentItem) => void;
   onRemove: (item: AgentItem) => void;
@@ -368,6 +408,7 @@ function SelectedSection({
   emptyLabel,
   emptyHint,
   items,
+  failure,
   onAdd,
   onInfo,
   onRemove,
@@ -375,6 +416,14 @@ function SelectedSection({
   const localize = useLocalize();
   const workspace = useWorkspace();
   const headingId = useId();
+  const notice = failure != null && (
+    <LoadError
+      beside
+      className="mb-1.5"
+      title={localize('com_ui_tools_load_error')}
+      failure={failure}
+    />
+  );
   if (workspace) {
     /* A page row: the label, a line about it while it is empty, and Add at the end. */
     return (
@@ -382,11 +431,16 @@ function SelectedSection({
         <RowHead label={title} info={emptyHint}>
           <AddButton label={addLabel} onClick={onAdd} />
         </RowHead>
+        {notice}
         {items.length > 0 && (
           <ul className="-mx-2 flex flex-col">
             {items.map((item) => (
               <li key={`${item.kind}:${item.id}`}>
-                <ToolRow item={item} onInfo={onInfo} onRemove={onRemove} />
+                <ToolRow
+                  item={item}
+                  onInfo={onInfo}
+                  onRemove={isMemoryItem(item) ? undefined : onRemove}
+                />
               </li>
             ))}
           </ul>
@@ -396,30 +450,39 @@ function SelectedSection({
   }
   return (
     <section aria-labelledby={headingId} className="mb-3 flex flex-col">
-      <div className="mb-1 flex items-center justify-between">
-        <h3
-          id={headingId}
-          className="text-text-secondary text-2xs block font-medium tracking-wide uppercase"
-        >
-          {title}
-        </h3>
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <h3
+            id={headingId}
+            className="text-text-secondary text-2xs truncate font-medium tracking-wide uppercase"
+          >
+            {title}
+          </h3>
+          <InfoHoverCard text={emptyHint} />
+        </div>
         <button
           type="button"
           onClick={onAdd}
           aria-label={addLabel}
-          className="text-text-secondary hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-ring-primary inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition focus:outline-hidden focus-visible:ring-2"
+          data-return-focus
+          className="text-text-secondary hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-focus-control inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition focus:outline-hidden focus-visible:ring-2"
         >
           <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
           {localize('com_ui_add')}
         </button>
       </div>
+      {notice}
       {items.length === 0 ? (
-        <EmptyState icon={Wrench} title={emptyLabel} description={emptyHint} />
+        !notice && <EmptyState icon={Wrench} title={emptyLabel} />
       ) : (
         <ul className="flex flex-col gap-1.5">
           {items.map((item) => (
             <li key={`${item.kind}:${item.id}`}>
-              <ToolRow item={item} onInfo={onInfo} onRemove={onRemove} />
+              <ToolRow
+                item={item}
+                onInfo={onInfo}
+                onRemove={isMemoryItem(item) ? undefined : onRemove}
+              />
             </li>
           ))}
         </ul>

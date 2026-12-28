@@ -3,10 +3,9 @@ import { useMediaQuery } from '@librechat/client';
 import type { CSSProperties } from 'react';
 
 /**
- * Tool and phase group disclosures intentionally pass through intermediate
- * heights during collapse (guarded by `fold-tree.spec.ts`), so this measured
- * exception keeps a tightened 200ms ease-out `grid-template-rows` transition
- * (down from 300ms) while leaf content disclosures snap rows in 0.01ms.
+ * How every panel inside a message opens and closes. `.part-fold` and
+ * `.part-expand` in `@librechat/client` and the background task fold in
+ * `style.css` state the same time and curve, so change them together.
  */
 export const EXPAND_TRANSITION =
   'grid-template-rows 0.2s cubic-bezier(0.23, 1, 0.32, 1), opacity 0.2s cubic-bezier(0.23, 1, 0.32, 1)';

@@ -3,9 +3,11 @@ import { getDefaultStore } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
 import { useGetEndpointModelsQuery } from 'librechat-data-provider/react-query';
 import {
-  dataService,
   QueryKeys,
+  dataService,
+  Permissions,
   PermissionBits,
+  PermissionTypes,
   isAgentsEndpoint,
   isEphemeralAgentId,
   isRetiredEndpoint,
@@ -23,6 +25,7 @@ import { updateConvoInAllQueries, conversationTarget, hasRetiredSavedSpec } from
 import { pickModel, rememberedModel } from '~/utils/buildDefaultConvo';
 import { navigationGenerationAtom } from '~/store/navigation';
 import { getResponseStatus } from '~/utils/errors';
+import useHasAccess from '../Roles/useHasAccess';
 
 const viewAgents = { requiredPermission: PermissionBits.VIEW };
 
@@ -52,6 +55,10 @@ export default function useTarget(
   const isSavedAgent = !!agentId && !isEphemeralAgentId(agentId);
   const agent = useGetAgentByIdQuery(agentId, { enabled: isSavedAgent });
   const needsAgent = isAgent && !agentId;
+  const canUseAgents = useHasAccess({
+    permissionType: PermissionTypes.AGENTS,
+    permission: Permissions.USE,
+  });
   const needsModel = !!endpoint && !isSavedAgent && !readOnly && !conversation?.model;
   const agents = useListAgentsQuery(viewAgents, { enabled: needsAgent });
   const models = useGetEndpointModelsQuery(endpoint, {
@@ -93,7 +100,7 @@ export default function useTarget(
     endpoints.isError ||
     missingEndpoint ||
     (isSavedAgent && agent.isError) ||
-    (needsAgent && agents.isError) ||
+    (needsAgent && (agents.isError || !canUseAgents)) ||
     (needsModel && models.isError);
   const agentStatus = isSavedAgent && agent.isError ? getResponseStatus(agent.error) : undefined;
   /** The server refused the selected agent rather than failing to load it. Retry still applies:
@@ -150,7 +157,12 @@ export default function useTarget(
     if (startup.isError) void startup.refetch();
     if (!recover && (endpoints.isError || missingEndpoint)) void endpoints.refetch();
     if (isSavedAgent) void agent.refetch();
-    if (needsAgent) void agents.refetch();
+    if (needsAgent) {
+      /** A refetch runs even while the query is disabled, so a role without access re-reads
+       *  its permissions instead: access can be granted while the chat stays open. */
+      if (canUseAgents) void agents.refetch();
+      else void queryClient.invalidateQueries([QueryKeys.roles]);
+    }
     if (needsModel) void models.refetch();
   };
   const retry = useCallback(() => retryRef.current(), []);

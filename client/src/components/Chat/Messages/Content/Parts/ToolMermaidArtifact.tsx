@@ -121,11 +121,10 @@ const ToolMermaidArtifact = memo(({ attachment, text }: ToolMermaidArtifactProps
               type="button"
               onClick={handleDownload}
               aria-label={`${localize('com_ui_download')} ${visibleFilename}`}
-              title={localize('com_ui_download')}
               className={cn(
                 'inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs',
                 'text-text-secondary hover:bg-surface-hover hover:text-text-primary transition-colors',
-                'focus-visible:ring-focus-subtle focus-visible:ring-2 focus-visible:outline-hidden',
+                'focus-visible:ring-focus-control focus-visible:ring-2 focus-visible:outline-hidden',
               )}
             >
               <Download className="size-3" aria-hidden="true" />
@@ -136,26 +135,15 @@ const ToolMermaidArtifact = memo(({ attachment, text }: ToolMermaidArtifactProps
       )}
       {/* `id` is optional on Mermaid; pass only when we have a real file_id
           so the component generates a unique render target on its own. */}
-      {file.file_id ? (
-        <Mermaid
-          id={file.file_id}
-          artifact={registeredArtifact ?? undefined}
-          onDownload={attachment.filepath ? handleDownload : undefined}
-          onRowModeChange={setIsRowMode}
-          rowTitle={attachment.filename ? visibleFilename : undefined}
-        >
-          {text}
-        </Mermaid>
-      ) : (
-        <Mermaid
-          artifact={registeredArtifact ?? undefined}
-          onDownload={attachment.filepath ? handleDownload : undefined}
-          onRowModeChange={setIsRowMode}
-          rowTitle={attachment.filename ? visibleFilename : undefined}
-        >
-          {text}
-        </Mermaid>
-      )}
+      <Mermaid
+        {...(file.file_id ? { id: file.file_id } : {})}
+        artifact={registeredArtifact ?? undefined}
+        onDownload={attachment.filepath ? handleDownload : undefined}
+        onRowModeChange={setIsRowMode}
+        rowTitle={attachment.filename ? visibleFilename : undefined}
+      >
+        {text}
+      </Mermaid>
     </div>
   );
 });

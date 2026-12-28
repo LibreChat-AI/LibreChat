@@ -498,7 +498,11 @@ describe('provisionLdapUser', () => {
 describe('createLocalRegistration', () => {
   type Registration = Parameters<typeof createLocalRegistration>[0];
 
-  const register = (name: string, verifyEmail: Registration['verifyEmail']) =>
+  const register = (
+    name: string,
+    verifyEmail: Registration['verifyEmail'],
+    lock: Registration['lock'] = methods.withUserBootstrapLock,
+  ) =>
     createLocalRegistration({
       validate: () => ({
         success: true,
@@ -511,7 +515,7 @@ describe('createLocalRegistration', () => {
       isAllowedDomain: () => true,
       find: (email) => methods.findUser({ email }, 'email _id'),
       count: methods.countUsersForBootstrap,
-      lock: methods.withUserBootstrapLock,
+      lock,
       hash: async (secret) => secret,
       disableTTL: () => false,
       create: ({ avatar, ...user }) => User.create({ ...user, avatar: avatar ?? undefined }),
@@ -547,6 +551,29 @@ describe('createLocalRegistration', () => {
 
     expect(second).toEqual({ status: 500, message: 'Something went wrong' });
     expect(await accounts()).toEqual([expect.objectContaining({ email: 'admin@example.com' })]);
+  });
+
+  it('asks for a later retry, creating nothing, when the lock indexes miss the deadline', async () => {
+    const stalled = new Promise<never>(() => undefined);
+    const build = jest.spyOn(mongoose.models.ResourceLock, 'createIndexes');
+    build.mockReturnValue(stalled);
+    getAppConfig.mockResolvedValue({
+      ...baseConfig,
+      registration: { bootstrap: { waitMs: 1_000, indexBuildWaitMs: 1_000 } },
+    } as Partial<AppConfig> as AppConfig);
+    try {
+      const { withUserBootstrapLock } = createMethods(mongoose);
+      const result = await register('admin', async () => undefined, withUserBootstrapLock);
+
+      expect(result).toEqual({
+        status: 503,
+        code: 'REGISTRATION_NOT_READY',
+        message: 'The server is still starting up and needs a moment.',
+      });
+      expect(await User.countDocuments()).toBe(0);
+    } finally {
+      build.mockRestore();
+    }
   });
 });
 

@@ -5,8 +5,19 @@ import type { SubscriptionWhen } from '../events/fields';
 import type { ScheduleRunStatus } from './schedules';
 import type { RunGrantView } from './runGrant';
 import { isCodeWorkspaceSelections, MAX_AGENT_CODE_ENVIRONMENT_CHOICES } from '../code/workspace';
+import { renewRunGrantSchema, scheduleAuthorizationSchema } from './runGrant';
 import { subscriptionWhenSchema } from '../events/fields';
 import { partialWithoutDefaults } from '../zod';
+
+/** The tools behind the `subscribe` capability. */
+export const FIND_SUBSCRIPTIONS = 'find_subscriptions';
+export const SUBSCRIBE = 'subscribe';
+export const UNSUBSCRIBE = 'unsubscribe';
+/** Starts the description of a `subscribe` approval, before the name of the agent. The agent
+ *  reads it too, as the answer to a call that the person refused. */
+export const SUBSCRIBE_AGENT_LABEL = 'Follows only with approval. Agent: ';
+/** Longest instructions an agent may leave itself for the events of one item. */
+export const SUBSCRIBE_INSTRUCTIONS_MAX = 2000;
 
 /**
  * Where a subscription's turn lands: a new conversation. Which conversation is `group`'s
@@ -330,7 +341,17 @@ export const subscriptionCreateSchema = z
     enabled: z.boolean().default(true),
     /** Whether the agent may follow a pull request from a conversation under this subscription. */
     watch: z.boolean().default(false),
+    /**
+     * The tools its runs may use, chosen from the offer for the agent. Left out, they use none
+     * until the owner allows some. Not with `codeWorkspaces`, as for an edit.
+     */
+    authorization: scheduleAuthorizationSchema.optional(),
   })
+  .strict();
+
+/** Asks what the owner could allow a subscription of this agent, before it exists. */
+export const subscriptionOfferRequestSchema = z
+  .object({ agentId: subscriptionCreateSchema.shape.agentId })
   .strict();
 export type SubscriptionCreate = z.infer<typeof subscriptionCreateSchema>;
 /** What a client sends to create one: fields with a default may be left out. */
@@ -341,7 +362,7 @@ export type SubscriptionCreateInput = z.input<typeof subscriptionCreateSchema>;
  * clears a field that may be left out, and the deployment's value then applies.
  */
 export const subscriptionUpdateSchema = partialWithoutDefaults(
-  subscriptionCreateSchema.omit({ connection: true, agentId: true }),
+  subscriptionCreateSchema.omit({ connection: true, agentId: true, authorization: true }),
 )
   .extend({
     filters: subscriptionFiltersSchema.nullable().optional(),
@@ -356,6 +377,8 @@ export const subscriptionUpdateSchema = partialWithoutDefaults(
     chatProjectId: projectId.nullable().optional(),
     /** The revision the edit was made from. A newer one on the server refuses the edit. */
     expectedRevision: z.number().int().min(0).optional(),
+    /** Renews the grant the subscription holds, in the same write as the edit. */
+    authorization: renewRunGrantSchema.optional(),
   })
   /** The fence alone changes nothing, so it is not an edit. Nor is a field sent as undefined. */
   .refine((input) =>
@@ -406,6 +429,11 @@ export interface Subscription {
   enabled: boolean;
   /** Whether the agent may follow a pull request from a conversation under this subscription. */
   watch: boolean;
+  /**
+   * Set on the one the `subscribe` tool made, with the person's approval, to follow items from
+   * chats: at most one for a person, an agent and a connection. Absent on one a person made.
+   */
+  madeBy?: 'agent';
   /** Moves forward with every edit, so a run can tell it started under an older one. */
   revision: number;
   /** Present while the server holds it turned off. */
@@ -418,6 +446,10 @@ export interface Subscription {
  */
 export interface SubscriptionGrantStates {
   states: Record<string, RunGrantView['state']>;
+  /** When each grant in force ends, in milliseconds. A server from before this sends none. */
+  ends?: Record<string, number>;
+  /** When each grant in `ends` was made, or last renewed, in milliseconds. */
+  given?: Record<string, number>;
 }
 
 export interface SubscriptionsResponse {
@@ -474,6 +506,10 @@ export interface SubscriptionRun {
   firedAt: string;
   /** A stable code for why it ended as it did, where one was kept. */
   reason?: string;
+  /** Set when a person stopped it, in its chat or on the item it answers. */
+  stopped?: true;
+  /** A stable code for why it ran without tools its agent has, where it did. */
+  withheld?: string;
   /** The conversation it ran in, when one was created. */
   conversationId?: string;
   /** How posting its answer back went, for a run whose subscription replies. */
@@ -494,6 +530,41 @@ export interface SubscriptionRunsResponse {
  * - `pending`: being queued right now.
  */
 export type EventActivityOutcome = 'pending' | 'queued' | 'duplicate' | 'skipped' | 'failed';
+
+/** Why the event router turned an event away from a subscription. */
+export type EventSkipReason =
+  | 'off'
+  | 'event'
+  | 'connection'
+  | 'target'
+  | 'repository'
+  | 'branch'
+  | 'label'
+  | 'type'
+  | 'team'
+  | 'state'
+  | 'condition'
+  | 'bot'
+  | 'linked'
+  | 'actor'
+  | 'unknown'
+  | 'installation'
+  | 'watch'
+  | 'watched'
+  | 'unfollowed'
+  | 'queue_full'
+  | 'own';
+
+/**
+ * Every code an activity entry's `reason` can hold: the router's, and those of an event that
+ * could not be queued (`unavailable`), whose manual start was never confirmed
+ * (`manual_unconfirmed`), or whose delivery was given up before any run (`gave_up`).
+ */
+export type EventActivityReason =
+  | EventSkipReason
+  | 'unavailable'
+  | 'manual_unconfirmed'
+  | 'gave_up';
 
 /** One event as the subscription's owner is shown it. Never the event's text: only what names it. */
 export interface EventActivity {
@@ -518,7 +589,10 @@ export interface EventActivity {
   /** For an event a condition turned away: the index of the rule it failed. */
   rule?: number;
   /** The run it started, once one is on record. */
-  run?: Pick<SubscriptionRun, 'status' | 'reason' | 'conversationId' | 'reply'>;
+  run?: Pick<
+    SubscriptionRun,
+    'status' | 'reason' | 'stopped' | 'withheld' | 'conversationId' | 'reply'
+  >;
   /** In a list across subscriptions: the subscription the event was for. */
   subscription?: string;
   /** In a list across subscriptions: that subscription's agent. */

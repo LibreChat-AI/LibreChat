@@ -1,8 +1,31 @@
 import path from 'path';
+import { test } from '@playwright/test';
 import { applyRuntimeEnv } from './runtimeEnv';
 
 type TUser = { email: string; password: string };
 type DatabaseConnection = { close: () => Promise<void> };
+
+const BACKEND_LOAD_MS = 30_000;
+let loaded = false;
+
+/**
+ * Loading the backend takes up to 25 seconds in CI, once per process. Whichever test cleans up
+ * first pays for it, so that test gets the time on top of its own limit.
+ */
+function allowBackendLoad() {
+  if (loaded) {
+    return;
+  }
+  loaded = true;
+  try {
+    const info = test.info();
+    if (info.timeout > 0) {
+      info.setTimeout(info.timeout + BACKEND_LOAD_MS);
+    }
+  } catch {
+    /** Global setup and teardown run outside a test and have no limit to raise. */
+  }
+}
 
 /**
  * Registers the backend's `~` alias in this process. Playwright's require hook only
@@ -20,6 +43,7 @@ function registerBackendAlias() {
 }
 
 export default async function cleanupUser(user: TUser) {
+  allowBackendLoad();
   applyRuntimeEnv();
   registerBackendAlias();
   /* eslint-disable @typescript-eslint/no-require-imports */
