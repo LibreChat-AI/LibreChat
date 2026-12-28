@@ -18,6 +18,7 @@ import {
   compactGoogleSchema,
   resolveLocalizedString,
 } from './schemas';
+import { withoutFilePlaceholders } from './placeholders';
 import { bedrockInputSchema } from './bedrock';
 import { ContentTypes } from './types/runs';
 import { alternateName } from './config';
@@ -430,9 +431,11 @@ export function parseThinkingContent(text: string): {
 export function getSpeechText(message: {
   content?: Array<a.StoredContentPart | undefined> | string | null;
   text?: string | null;
+  files?: readonly unknown[] | null;
 }): string {
   if (Array.isArray(message.content) && message.content.length > 0) {
-    return parseTextParts(message.content, true).trim();
+    const shown = withoutFilePlaceholders(message.content, message.files) ?? [];
+    return parseTextParts(shown, true).trim();
   }
   const text =
     typeof message.content === 'string' && message.content ? message.content : message.text;

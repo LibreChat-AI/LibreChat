@@ -38,6 +38,11 @@ supply missing permissions or credentials. Hosts without a supported approval re
 calls requiring review. An inner/programmatic path that cannot evaluate the agent policy refuses
 execution rather than treating an automatic mode as a bypass. Input/output scripts are not part of this feature.
 
+Rules and hooks also check arguments that a person edited before approving a call. A denial refuses
+the call, and a question counts as answered, because the person wrote these arguments. A check that
+fails refuses the call; approving it as it was shown is still possible. A plugin guard whose failures
+are set to `allow` (`agentPlugins.onGuardFailure`) does not refuse it.
+
 ## Tools called from code and from MCP Apps
 
 The rules and hooks of a run also decide about tools that its code calls through

@@ -35,6 +35,7 @@ export * from './exhibits';
 export * from './hidden';
 /* schema helpers  */
 export * from './parsers';
+export * from './placeholders';
 /* custom/dynamic configurations  */
 export * from './generate';
 export * from './models';

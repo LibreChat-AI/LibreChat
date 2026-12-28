@@ -2,6 +2,7 @@ import type { TMessage } from 'librechat-data-provider';
 import { stampSteerPartMedia, collectSteerStampTargets } from './steering';
 import { countFormattedMessageTokens } from './client';
 import { createHistoryPrompt } from './historyPrompt';
+import { sentFileIds } from '~/files/encode/utils';
 
 type Row = Parameters<ReturnType<typeof createHistoryPrompt>['format']>[0];
 
@@ -84,6 +85,29 @@ describe('createHistoryPrompt', () => {
     const content = [words, { type: 'text' as const, text: '[Image]' }];
     expect(format({ content, ...media } as Partial<Row>)).toEqual([...content, ...added]);
     expect(content).toHaveLength(2);
+  });
+
+  it('leaves out the placeholders of the files that it sends, and no others', () => {
+    const content = [words, { type: 'text' as const, text: '[Image]' }];
+    const other = { type: 'text' as const, text: '[File: gone.pdf]' };
+    const files = [
+      { file_id: 'a', parts: [1] },
+      { file_id: 'b', parts: [2] },
+    ];
+    const row = { content: [...content, other], files, image_urls: [image] };
+    expect(format({ ...row, [sentFileIds]: new Set(['a']) } as Partial<Row>)).toEqual([
+      words,
+      other,
+      image,
+    ]);
+    expect(format(row as Partial<Row>)).toEqual([...content, other, image]);
+  });
+
+  it('sends a picture alone when the question held nothing else', () => {
+    const files = [{ file_id: 'a', parts: [0] }];
+    const content = [{ type: 'text' as const, text: '[Image]' }];
+    const row = { content, files, [sentFileIds]: new Set(['a']), image_urls: [image] };
+    expect(format(row as Partial<Row>)).toEqual([image]);
   });
 
   it('sends no empty text part beside a picture', () => {

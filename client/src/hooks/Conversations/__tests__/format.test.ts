@@ -321,3 +321,30 @@ describe('formatMessageCSVText', () => {
     );
   });
 });
+
+describe('a question that names its files', () => {
+  it('is exported with what stands for them, as an export has no files', () => {
+    const message = {
+      sender: 'User',
+      content: [
+        { type: ContentTypes.TEXT, text: 'Look at this' },
+        { type: ContentTypes.TEXT, text: '[Image]' },
+      ],
+      files: [{ file_id: 'file-1', parts: [1] }],
+    } as Partial<TMessage>;
+    expect(formatMessageText({ message, localize })).toContain('[Image]');
+    expect(formatMessageCSVText({ message, localize })).toContain('[Image]');
+  });
+
+  it.each([
+    ['text', '>> User:\n[File: notes.txt]'],
+    ['md', '**User**\n[File: notes.txt]'],
+  ] as const)('is kept in a %s export when it holds only a file', (format, exported) => {
+    const message = {
+      sender: 'User',
+      content: [{ type: ContentTypes.TEXT, text: '[File: notes.txt]' }],
+      files: [{ file_id: 'file-1', filename: 'notes.txt', parts: [0] }],
+    } as Partial<TMessage>;
+    expect(formatMessageText({ message, format, localize })).toBe(exported);
+  });
+});

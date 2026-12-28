@@ -10,6 +10,7 @@ import {
 import type {
   IMessage,
   AppConfig,
+  FilePlace,
   ResponseTurnWrites,
   IAgentEventActorContextMeta,
 } from '@librechat/data-schemas';
@@ -67,8 +68,8 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { describeTextParts } from './annotations';
 import { pickReportedSettings } from './settings';
 import { storedClientToolCalls } from './stored';
-import { submittedFileIds } from './replayItem';
 import { storedFinishReason } from './segments';
+import { submittedFiles } from './replayItem';
 
 /** Names the conversation of an agent that has no name. */
 export const UNTITLED_RESPONSE = 'Open Responses Conversation';
@@ -526,7 +527,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
       options: {
         context: string;
         responseFileReplay?: string;
-        namedFileIds?: string[];
+        namedFiles?: readonly FilePlace[];
         createdAtOnInsert?: Date;
         contextUpdates?: IMessage['contextUpdates'];
       },
@@ -572,7 +573,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
           ...(sentAt && { createdAtOnInsert: sentAt }),
           ...(contextUpdates && { contextUpdates }),
           ...(message.responseFileReplay && { responseFileReplay: message.responseFileReplay }),
-          ...(message[submittedFileIds] && { namedFileIds: message[submittedFileIds] }),
+          ...(message[submittedFiles] && { namedFiles: message[submittedFiles] }),
         },
       ),
       { messageId: message.messageId, conversationId: input.conversationId },
@@ -905,6 +906,8 @@ export interface ResponseStageInput {
   turnContext?: TurnContextRecord;
   /** The files the run made, once they are saved; nothing when it made none. */
   files?: () => Promise<unknown[] | undefined>;
+  /** Whether the messages of the turn are stored already. Nothing when no write of them began. */
+  asked?: () => Promise<boolean> | undefined;
   /** Told once the turn is in its conversation, finished or paused. Must not throw. */
   onStored?: (response: Response) => void;
   transport:
@@ -968,6 +971,7 @@ export function createResponsePersistence(
     skillCards,
     turnContext,
     files,
+    asked,
   }: Omit<ResponseStageInput, 'terminal' | 'response' | 'transport' | 'onStored'>,
   deps: ResponsePersistenceDependencies,
 ) {
@@ -1104,6 +1108,7 @@ export function createResponsePersistence(
       });
     },
     async saveConversation(): Promise<void> {
+      await asked?.();
       await requireResponseStorageWrite(
         deps.saveConvo(context, conversationFields(), {
           context: 'Responses API - save conversation',
@@ -1115,6 +1120,7 @@ export function createResponsePersistence(
       );
     },
     async saveInput(): Promise<void> {
+      if (await asked?.()) return;
       await saveForegroundResponseInputs(
         {
           context,

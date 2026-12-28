@@ -1,6 +1,10 @@
 import { useMemo } from 'react';
 import { useLocalize } from '@librechat/client';
-import { isEphemeralAgentId, isRetiredEndpoint } from 'librechat-data-provider';
+import {
+  isRetiredEndpoint,
+  isEphemeralAgentId,
+  withoutFilePlaceholders,
+} from 'librechat-data-provider';
 import type {
   AgentDisplay,
   TMessage,
@@ -185,6 +189,11 @@ export default function ContentRow({
     () => (textOnly ? parseWakeupMessage(message) : null),
     [textOnly, message],
   );
+  /** The file cards say what the placeholders of an API question say. */
+  const content = useMemo(
+    () => withoutFilePlaceholders(message.content, message.files),
+    [message.content, message.files],
+  );
   const showThinking = host.useShowThinking();
   const autoExpandTools = host.useAutoExpandTools();
   const isCreatedByUser = message.isCreatedByUser === true;
@@ -307,7 +316,7 @@ export default function ContentRow({
                   manualSkills: message.manualSkills,
                   foldLiveActivity: !autoExpandTools,
                   conversationId: conversation?.conversationId ?? message.conversationId ?? null,
-                  content: message.content,
+                  content: content ?? message.content,
                 }))}
         </ErrorSourceProvider>
       </AuthorContext.Provider>

@@ -2,6 +2,7 @@ import React from 'react';
 import '@testing-library/jest-dom';
 import { act } from '@testing-library/react';
 import type { ChatScreenProps } from '@librechat/chat/components';
+import type { LiveAskPauses } from '@librechat/chat/react';
 import type { TMessage } from 'librechat-data-provider';
 import { renderMessages } from '../Messages/load';
 import { render } from 'test/layout-test-utils';
@@ -9,6 +10,7 @@ import ChatView from '../ChatView';
 
 const mockScreenProps = jest.fn<void, [ChatScreenProps]>();
 const mockPresentation = jest.fn();
+const mockPauses = jest.fn<void, [LiveAskPauses | null]>();
 const mockReact = React;
 /** The session's messages, which a streamed reply changes on every frame. */
 const mockSession = (() => {
@@ -69,6 +71,7 @@ jest.mock('@librechat/chat/components', () => ({
   ...jest.requireActual('@librechat/chat/components'),
   ChatScreen: (props: ChatScreenProps) => {
     mockScreenProps(props);
+    mockPauses(jest.requireActual('@librechat/chat/react').useLiveAskPauses());
     return null;
   },
 }));
@@ -116,5 +119,32 @@ describe('ChatView message list', () => {
     expect(mockScreenProps.mock.calls.at(-1)?.[0].messages).toHaveLength(2);
     /** The providers a reply streams under are drawn once, not once per frame of it. */
     expect(mockPresentation.mock.calls.length).toBe(panes);
+  });
+
+  test('tells the screen of a live question in the same draw as the messages that hold it', () => {
+    mockSession.write([{ messageId: 'm-1' }] as TMessage[]);
+    render(<ChatView />);
+    mockScreenProps.mockClear();
+    mockPauses.mockClear();
+
+    const paused = [
+      {
+        messageId: 'm-1',
+        content: [
+          {
+            type: 'ask_user_question',
+            ask_user_question: {
+              actionId: 'action-1',
+              question: { question: 'Ready?' },
+              tool_call_id: 'call-1',
+            },
+          },
+        ],
+      },
+    ] as TMessage[];
+    act(() => mockSession.write(paused));
+
+    expect(mockScreenProps.mock.calls[0][0].messages).toBe(paused);
+    expect(mockPauses.mock.calls[0][0]).toEqual({ ids: ['call-1'], hasUnattributed: false });
   });
 });

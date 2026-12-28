@@ -14,6 +14,7 @@ const {
   encodeAndFormatVideos,
   getTransactionsConfig,
   encodeAndFormatDocuments,
+  noteSentFiles,
   replayMessageAttachments,
   getLangfuseTraceMessageFields,
   isContentFilterError,
@@ -144,7 +145,7 @@ const DISPLAY_ATTACHMENT_FIELDS = [
   'toolCallId',
   'name',
 ];
-const PER_MESSAGE_FILE_ATTACHMENT_FIELDS = ['messageId', 'toolCallId'];
+const PER_MESSAGE_FILE_ATTACHMENT_FIELDS = ['messageId', 'toolCallId', 'parts'];
 
 const pickFields = (source, fields) => {
   const picked = {};
@@ -1701,6 +1702,7 @@ class BaseClient {
         model: this.modelOptions?.model ?? this.model,
         recipients: this.agentConfigs?.values(),
         onMissingFile,
+        onSentFile: noteSentFiles(message),
       },
       getStrategyFunctions,
     );
@@ -1720,6 +1722,7 @@ class BaseClient {
         endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
         recipients: this.agentConfigs?.values(),
         onMissingFile,
+        onSentFile: noteSentFiles(message),
       },
       getStrategyFunctions,
     );
@@ -1737,6 +1740,7 @@ class BaseClient {
         endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
         recipients: this.agentConfigs?.values(),
         onMissingFile,
+        onSentFile: noteSentFiles(message),
       },
       getStrategyFunctions,
     );
@@ -1757,6 +1761,7 @@ class BaseClient {
     const fileContext = await extractFileContext({
       attachments: textAttachments,
       req: this.options?.req,
+      onSentFile: noteSentFiles(message),
       tokenCountFn: (text) => countTokens(text),
     });
 

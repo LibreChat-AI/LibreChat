@@ -1,8 +1,8 @@
 import { createContext, useContext } from 'react';
 import { atom } from 'jotai';
 import type { TranslationKeys } from '@librechat/client';
+import type { Context, ReactNode } from 'react';
 import type { PrimitiveAtom } from 'jotai';
-import type { ReactNode } from 'react';
 
 /**
  * Action ids the user moved into the composer popover. A question starts in the chat card, where
@@ -81,8 +81,12 @@ export type AskAnswerSubmit = (
 
 const AskAnswerHostContext = createContext(false);
 
-/** No live pause. A card outside the host stays visible rather than hiding itself. */
-const LiveAskPausesContext = createContext<LiveAskPauses | null>(null);
+/**
+ * No live pause. A card outside the host stays visible rather than hiding itself. A list that
+ * draws its messages itself provides the pauses found in them here, over the host's.
+ */
+export const LiveAskPausesContext: Context<LiveAskPauses | null> =
+  createContext<LiveAskPauses | null>(null);
 
 export function AskAnswerHostProvider({
   saveDrafts,

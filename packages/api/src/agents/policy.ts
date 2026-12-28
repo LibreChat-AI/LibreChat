@@ -33,19 +33,30 @@ export function createApiModelCallbacks({
   onTraversalFailure,
   storedMessages,
   resolvedFiles,
+  onAllowed,
 }: Pick<
   ModelBoundProviderContentInput,
   'onTraversalFailure' | 'storedMessages' | 'resolvedFiles'
 > & {
   appConfig?: { filters?: FiltersConfig; messageFilter?: MessageFilterConfig };
   terminalRunError?: Pick<TerminalRunErrorObserver, 'modelCallback'>;
+  /** Told of each call that answers and that the filters let through. A summary of earlier turns
+   *  is none: the filters have not seen this turn's message yet. */
+  onAllowed?: () => void;
 }): Array<ModelBoundChatModelCallback | ModelErrorTrackerCallback> {
-  const policy = createModelBoundChatModelCallback({
-    onTraversalFailure,
-    filters: appConfig?.filters,
-    legacyPii: appConfig?.messageFilter?.pii,
-    storedMessages,
-    resolvedFiles,
-  });
+  const policy = createModelBoundChatModelCallback(
+    {
+      onTraversalFailure,
+      filters: appConfig?.filters,
+      legacyPii: appConfig?.messageFilter?.pii,
+      storedMessages,
+      resolvedFiles,
+    },
+    onAllowed && {
+      onContentAllowed: ({ metadata }) => {
+        if (metadata?.summarization !== true) onAllowed();
+      },
+    },
+  );
   return terminalRunError == null ? [policy] : [policy, terminalRunError.modelCallback];
 }

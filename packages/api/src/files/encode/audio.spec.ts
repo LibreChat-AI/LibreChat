@@ -105,6 +105,17 @@ describe('encodeAndFormatAudios - provider formatting', () => {
     ]);
   });
 
+  it('names the audio as sent only where the provider reads it', async () => {
+    const file = createMockFile();
+    const sent = async (params: { provider: Providers; endpoint?: string }) => {
+      const onSentFile = jest.fn();
+      await encodeAndFormatAudios(req, [file], { ...params, onSentFile }, getStrategyFunctions);
+      return onSentFile.mock.calls.map(([{ file_id }]) => file_id);
+    };
+    expect(await sent({ provider: Providers.GOOGLE })).toEqual([file.file_id]);
+    expect(await sent({ provider: Providers.OPENAI, endpoint: 'MyGateway' })).toEqual([]);
+  });
+
   it('drops the audio for a custom endpoint that is not configured for audio', async () => {
     const result = await encodeAndFormatAudios(
       req,
