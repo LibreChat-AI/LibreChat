@@ -119,16 +119,20 @@ describe('the card under a reply', () => {
     expect(screen.queryByText('Your own value is needed')).toBeNull();
   });
 
-  it('says why a value was not saved', async () => {
+  it.each([
+    ['invalid_value', /^Enter 8 to 8192 plain characters/],
+    ['values_too_long', /^The values saved for this agent are too long together/],
+  ] as const)('says at the field why a value was not saved: %s', async (code, text) => {
     list.mockResolvedValue({ secrets: [missing] });
-    save.mockRejectedValue(new AgentSecretError('invalid_value'));
+    save.mockRejectedValue(new AgentSecretError(code));
     const user = userEvent.setup();
     render(<Card agentId="agent_1" names={['SHOP_TOKEN']} />);
     await user.click(await screen.findByRole('button', { name: 'Add my value' }));
     const dialog = within(screen.getByRole('dialog'));
     await user.type(dialog.getByLabelText('SHOP_TOKEN'), 'short');
     await user.click(dialog.getByRole('button', { name: 'Save' }));
-    expect(await dialog.findByText(/^Enter 8 to 8192 plain characters/)).toBeInTheDocument();
+    expect(await dialog.findByText(text)).toBeInTheDocument();
+    expect(dialog.getByLabelText('SHOP_TOKEN')).toBeInvalid();
   });
 });
 

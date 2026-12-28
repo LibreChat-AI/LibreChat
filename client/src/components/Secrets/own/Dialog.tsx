@@ -28,7 +28,7 @@ export default function Dialog({
   const { agentId, name, note } = secret;
   const hosts = [...secret.hosts, ...(secret.newHosts ?? [])];
   const code = save.error?.code;
-  const isAboutValue = code === 'invalid_value';
+  const isAboutValue = code === 'invalid_value' || code === 'values_too_long';
   return (
     <Shell
       title={localize(secret.setAt ? 'com_ui_own_secret_replace' : 'com_ui_own_secret_add')}
@@ -76,7 +76,7 @@ export default function Dialog({
         />
         <FieldMessage
           id={`${id}-note`}
-          message={isAboutValue ? localize(REFUSAL_TEXT.invalid_value) : null}
+          message={isAboutValue ? localize(REFUSAL_TEXT[code]) : null}
           hint={localize('com_ui_secret_unseen')}
         />
       </div>

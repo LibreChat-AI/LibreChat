@@ -17,6 +17,7 @@ export const REFUSAL_TEXT: Record<AgentSecretRefusal, TranslationKeys> = {
   note_too_long: 'com_ui_secret_error_note',
   name_taken: 'com_ui_secret_error_taken',
   too_many_secrets: 'com_ui_secret_error_limit',
+  values_too_long: 'com_ui_secret_error_together',
   value_needed: 'com_ui_secret_error_value_needed',
   internal_error: 'com_ui_secret_error_save',
 };

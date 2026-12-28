@@ -13,6 +13,7 @@ const REFUSALS: Record<AgentSecretRefusal, true> = {
   note_too_long: true,
   name_taken: true,
   too_many_secrets: true,
+  values_too_long: true,
   value_needed: true,
   internal_error: true,
 };

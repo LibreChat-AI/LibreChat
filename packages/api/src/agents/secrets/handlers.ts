@@ -28,6 +28,7 @@ import {
 } from './refusal';
 import { encryptCredential } from '~/crypto/credentials';
 import { createAdminAuditEmitter } from '~/admin/audit';
+import { requireRoom } from './size';
 
 export interface AgentSecretHandlerDeps {
   db: Pick<
@@ -35,6 +36,7 @@ export interface AgentSecretHandlerDeps {
     | 'getAgent'
     | 'getUserNames'
     | 'listAgentSecrets'
+    | 'findSecretValues'
     | 'createAgentSecret'
     | 'changeAgentSecret'
     | 'deleteAgentSecret'
@@ -150,8 +152,8 @@ export function createAgentSecretHandlers({
     const agent = requireStoredAgent(req);
     const [rows, chatEntries, apiEntries] = await Promise.all([
       db.listAgentSecrets([agent.id]),
-      db.findEntriesByResource(ResourceType.AGENT, agent._id),
-      db.findEntriesByResource(ResourceType.REMOTE_AGENT, agent._id),
+      db.findEntriesByResource(ResourceType.AGENT, String(agent._id)),
+      db.findEntriesByResource(ResourceType.REMOTE_AGENT, String(agent._id)),
     ]);
     const names = await db.getUserNames([...new Set(rows.flatMap(({ setBy }) => setBy ?? []))]);
     const { maxPerAgent, maxNoteLength } = getSecretLimits(req);
@@ -179,6 +181,8 @@ export function createAgentSecretHandlers({
     if (before.some((row) => row.name === name)) throw new SecretRefusal('name_taken');
     const { maxPerAgent } = getSecretLimits(req);
     if (before.length >= maxPerAgent) throw new SecretRefusal('too_many_secrets');
+    const next = { name, hosts: settings.hosts, value: parsed.data.value };
+    await requireRoom(db, { agentId: agent.id, userId: setBy, isOwn: false }, next);
     const row = await db.createAgentSecret({ ...settings, agentId: agent.id, name, value, setBy });
     if (row == null) throw new SecretRefusal('name_taken');
     /**
@@ -206,15 +210,15 @@ export function createAgentSecretHandlers({
     const settings = readSettings(req, parsed.data);
     const key = { agentId: agent.id, name: req.params.name };
     const { value } = parsed.data;
-    const row =
-      value == null
-        ? await db.changeAgentSecret({ ...settings, ...key, actor })
-        : await db.replaceAgentSecret({
-            ...settings,
-            ...key,
-            value: await seal(req, value),
-            setBy: actor,
-          });
+    const replace = async (entered: string) => {
+      const sealed = await seal(req, entered);
+      const next = { name: key.name, hosts: settings.hosts, value: entered };
+      await requireRoom(db, { agentId: agent.id, userId: actor, isOwn: false }, next);
+      return db.replaceAgentSecret({ ...settings, ...key, value: sealed, setBy: actor });
+    };
+    const row = await (value == null
+      ? db.changeAgentSecret({ ...settings, ...key, actor })
+      : replace(value));
     if (row == null) {
       const rows = await db.listAgentSecrets([agent.id]);
       const exists = rows.some(({ name }) => name === key.name);

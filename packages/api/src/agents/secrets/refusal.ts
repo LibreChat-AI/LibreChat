@@ -1,13 +1,18 @@
 import { logger } from '@librechat/data-schemas';
 import { AGENT_SECRET_LIMITS, AgentCapabilities } from 'librechat-data-provider';
 import type { AgentSecretRefusal, TAgentSecretsConfig } from 'librechat-data-provider';
-import type { AppConfig, IAclEntry } from '@librechat/data-schemas';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { ServerRequest } from '~/types/http';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
+/** An identifier of the database, whatever it uses. */
+export interface StoredId {
+  toString(): string;
+}
+
 interface StoredAgent {
-  _id: IAclEntry['resourceId'];
+  _id: StoredId;
   id: string;
   name?: string | null;
 }
@@ -35,6 +40,7 @@ const REFUSALS: Record<AgentSecretRefusal, { status: number; error: string }> = 
   note_too_long: { status: 400, error: 'The note is too long' },
   name_taken: { status: 409, error: 'This agent has a secret of this name' },
   too_many_secrets: { status: 400, error: 'This agent has too many secrets' },
+  values_too_long: { status: 400, error: 'The values for this agent are too long together' },
   value_needed: { status: 409, error: 'Enter the value again to make this change' },
   internal_error: { status: 500, error: 'The request could not be completed' },
 };

@@ -60,6 +60,8 @@ describe('the secrets of an agent', () => {
   it('are found for a command only where coding tools may use them', async () => {
     await methods.createAgentSecret({ ...input, uses: { coding: false } });
     await expect(valueOf()).resolves.toEqual([]);
+    const all = await methods.findSecretValues({ agentId: key.agentId, userId: 'person-1' });
+    expect(all.secrets).toMatchObject([{ name: key.name, value: 'sealed-one' }]);
     await expect(methods.listAgentSecrets([key.agentId])).resolves.toHaveLength(1);
   });
 

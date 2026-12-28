@@ -3,17 +3,17 @@ import { isCommandSecretValue } from '@librechat/code/secrets';
 import { PermissionBits, ResourceType } from 'librechat-data-provider';
 import type { AgentSecretRecord, AllMethods, OwnAgentSecretRecord } from '@librechat/data-schemas';
 import type { OwnAgentSecret, OwnAgentSecretsResponse } from 'librechat-data-provider';
-import type { AgentSecretHandler, AgentSecretRequestContext } from './refusal';
+import type { AgentSecretHandler, AgentSecretRequestContext, StoredId } from './refusal';
 import { handleSecrets, requireSecrets, requireStoredAgent, SecretRefusal } from './refusal';
 import { encryptCredential } from '~/crypto/credentials';
-
-type ResourceId = Parameters<AllMethods['findEntriesByResource']>[1];
+import { requireRoom } from './size';
 
 export interface OwnAgentSecretHandlerDeps {
   db: Pick<
     AllMethods,
     | 'getAgents'
     | 'listAgentSecrets'
+    | 'findSecretValues'
     | 'saveOwnAgentSecret'
     | 'listOwnAgentSecrets'
     | 'deleteOwnAgentSecret'
@@ -24,7 +24,7 @@ export interface OwnAgentSecretHandlerDeps {
     role?: string;
     resourceType: ResourceType;
     requiredPermissions: number;
-  }) => Promise<ResourceId[]>;
+  }) => Promise<StoredId[]>;
 }
 
 export interface OwnAgentSecretHandlers {
@@ -147,6 +147,8 @@ export function createOwnAgentSecretHandlers({
     /** Only what the person was shown and what still applies, in case an editor changed it since. */
     const approved = secret.hosts.filter((host) => hosts.includes(host));
     if (approved.length === 0) throw new SecretRefusal('invalid_hosts');
+    const next = { name: key.name, hosts: approved, value };
+    await requireRoom(db, { userId, agentId: agent.id, isOwn: true }, next);
     const sealed = await encryptCredential(value, req.config?.credentials?.writeFormat);
     const row = await db.saveOwnAgentSecret({ ...key, value: sealed, hosts: approved });
     /** The secret, or its agent, can have been removed meanwhile, with what was saved for it. */

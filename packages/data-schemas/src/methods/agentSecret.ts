@@ -30,6 +30,8 @@ export interface AgentSecretMethods {
   copyAgentSecrets: (fromAgentId: string, toAgentId: string) => Promise<number>;
   /** Everything that a command of this person may use, with the encrypted values. */
   findCodingSecrets: (query: { agentId: string; userId: string }) => Promise<CodingSecrets>;
+  /** The same for all secrets of the agent, also where coding tools do not use them. */
+  findSecretValues: (query: { agentId: string; userId: string }) => Promise<CodingSecrets>;
   saveOwnAgentSecret: (
     input: OwnAgentSecretKey & Pick<IOwnAgentSecret, 'value' | 'hosts'>,
   ) => Promise<OwnAgentSecretRecord>;
@@ -154,16 +156,13 @@ export function createAgentSecretMethods(mongoose: typeof import('mongoose')): A
     return copies.length;
   }
 
-  async function findCodingSecrets({
-    agentId,
-    userId,
-  }: {
-    agentId: string;
-    userId: string;
-  }): Promise<CodingSecrets> {
+  async function findValues(
+    { agentId, userId }: { agentId: string; userId: string },
+    uses: { 'uses.coding'?: true } = {},
+  ): Promise<CodingSecrets> {
     const [rows, values] = await Promise.all([
       secrets()
-        .find({ agentId, 'uses.coding': true })
+        .find({ agentId, ...uses })
         .select('-_id name hosts setBy lost +value')
         .sort({ name: 1 })
         .lean<CodingSecrets['secrets']>(),
@@ -242,7 +241,8 @@ export function createAgentSecretMethods(mongoose: typeof import('mongoose')): A
     listAgentSecrets,
     deleteAgentSecret,
     copyAgentSecrets,
-    findCodingSecrets,
+    findSecretValues: (query) => findValues(query),
+    findCodingSecrets: (query) => findValues(query, { 'uses.coding': true }),
     saveOwnAgentSecret,
     listOwnAgentSecrets,
     deleteOwnAgentSecret,
