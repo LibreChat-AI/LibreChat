@@ -15,6 +15,10 @@ import Confirm from './Table/Confirm';
 import { displayName } from './name';
 import Loading from './Loading';
 
+/** A file whose deletion started stays listed past its deadline, until it is really gone. */
+const isListed = (file: TrashedFile, now: number) =>
+  file.deletion != null || Date.parse(file.purgeAfter) > now;
+
 export default function Trash() {
   const localize = useLocalize();
   const client = useQueryClient();
@@ -39,7 +43,7 @@ export default function Trash() {
     () =>
       query.data?.pages
         .flatMap((page) => page.files)
-        .filter((file) => Date.parse(file.purgeAfter) > now)
+        .filter((file) => isListed(file, now))
         .map((file) => ({ ...file, filename: displayName(file, localize('com_files_unnamed')) })),
     [query.data, now, localize],
   );
@@ -69,7 +73,8 @@ export default function Trash() {
     }
   }, [hasNextPage, isFetching, isError, fetchNextPage, count, lastIndex]);
   const next = visible?.reduce(
-    (deadline, file) => Math.min(deadline, Date.parse(file.purgeAfter)),
+    (deadline, file) =>
+      file.deletion ? deadline : Math.min(deadline, Date.parse(file.purgeAfter)),
     Infinity,
   );
   useEffect(() => {
@@ -125,7 +130,8 @@ export default function Trash() {
                   day: 'numeric',
                 }),
               });
-              const timestamp = (
+              const running = file.deletion === 'running';
+              const timestamp = file.deletion ? null : (
                 <time dateTime={file.purgeAfter} title={fullDeadline}>
                   <span aria-hidden="true">{deadline}</span>
                   <span className="sr-only">
@@ -149,9 +155,16 @@ export default function Trash() {
                     <p dir="auto" className="truncate" title={file.filename}>
                       {file.filename}
                     </p>
+                    {file.deletion && (
+                      <p className="text-text-secondary text-xs">
+                        {localize(
+                          running ? 'com_files_trash_deleting' : 'com_files_trash_delete_failed',
+                        )}
+                      </p>
+                    )}
                     <p className="text-text-secondary text-xs sm:hidden">
                       {timestamp}
-                      {' · '}
+                      {timestamp && ' · '}
                       {formatFileSize(file.bytes)}
                     </p>
                   </div>
@@ -177,13 +190,13 @@ export default function Trash() {
                       {
                         icon: <ArchiveRestore aria-hidden="true" className="size-4" />,
                         label: localize('com_files_restore'),
-                        disabled: busy,
+                        disabled: busy || file.deletion != null,
                         onClick: () => restore.mutate([file.file_id]),
                       },
                       {
                         icon: <Trash2 aria-hidden="true" className="size-4" />,
                         label: localize('com_files_purge'),
-                        disabled: busy,
+                        disabled: busy || running,
                         hideOnClick: false,
                         className: 'text-text-destructive',
                         ref: menu === file.file_id ? trigger : undefined,
@@ -223,7 +236,7 @@ export default function Trash() {
             {localize(isError ? 'com_ui_retry' : 'com_ui_load_more')}
           </Button>
         )}
-        {target && Date.parse(target.purgeAfter) > now && (
+        {target && isListed(target, now) && (
           <Confirm
             permanent
             files={[target]}

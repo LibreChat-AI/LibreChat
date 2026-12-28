@@ -212,6 +212,7 @@ const resolveUploadDeleteFile = (source) =>
 const processDeleteRequest = async ({ req, files }) => {
   const resolvedFileIds = new Set();
   const failedFileIds = new Set();
+  const removedFileIds = new Set();
   const deletionMethods = {};
   const promises = [];
 
@@ -235,6 +236,7 @@ const processDeleteRequest = async ({ req, files }) => {
         isFileStorageClean: db.isFileStorageClean,
         fileStorage: getFileStorage(),
         logger,
+        onRemoval: () => removedFileIds.add(file.file_id),
       }),
       promises,
       resolvedFileIds,
@@ -247,6 +249,7 @@ const processDeleteRequest = async ({ req, files }) => {
     {
       deletedFileIds: [...resolvedFileIds],
       failedFileIds: [...failedFileIds],
+      removedFileIds,
       files,
       userId: req.user.id,
       tenantId: req.user.tenantId,

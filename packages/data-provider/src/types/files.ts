@@ -441,6 +441,8 @@ export type TrashedFile = Pick<
 > & {
   trashedAt: string;
   purgeAfter: string;
+  /** Set once deleting for good has started: still running, or failed. Neither can be restored. */
+  deletion?: 'running' | 'failed';
 };
 
 /** Why an account was kept: some of its files could not be removed. */

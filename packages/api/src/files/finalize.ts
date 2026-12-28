@@ -16,6 +16,7 @@ export async function finalizeFileDeletion(
   {
     deletedFileIds,
     failedFileIds,
+    removedFileIds,
     files,
     userId,
     tenantId,
@@ -23,6 +24,8 @@ export async function finalizeFileDeletion(
   }: {
     deletedFileIds: string[];
     failedFileIds: string[];
+    /** Files of which something may be gone. Without it, no failed file counts as intact. */
+    removedFileIds?: Iterable<string>;
     files: FileDeletionSnapshot[];
     userId: string;
     tenantId?: string;
@@ -46,9 +49,15 @@ export async function finalizeFileDeletion(
   },
 ): Promise<FinalizedDeletion> {
   const failed = new Set(failedFileIds);
+  const removed = removedFileIds && new Set(removedFileIds);
   const pending = [...new Set(deletedFileIds)].filter((id) => !failed.has(id));
   const finish = async (deletedFileIds: string[]): Promise<FinalizedDeletion> => {
-    const outcome = { deletedFileIds, failedFileIds: [...failed] };
+    const intactFileIds = removed ? [...failed].filter((id) => !removed.has(id)) : [];
+    const outcome = {
+      deletedFileIds,
+      failedFileIds: [...failed],
+      ...(intactFileIds.length > 0 && { intactFileIds }),
+    };
     if (failed.size === 0 || !getClaimedFiles) return outcome;
     const lockedFiles = await findFileLocks(
       { userId, tenantId, fileIds: outcome.failedFileIds, settleHours },

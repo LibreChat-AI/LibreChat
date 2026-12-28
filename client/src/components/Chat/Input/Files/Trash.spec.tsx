@@ -75,6 +75,45 @@ it('restores from Trash without adding the file to the current composer', async 
   }
 });
 
+it('keeps a file whose deletion failed, without offering restore', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const past = new Date(Date.now() - 60000).toISOString();
+  const list = jest.spyOn(dataService, 'getTrashedFiles').mockResolvedValue({
+    files: [
+      {
+        file_id: 'kept',
+        filename: 'notes.txt',
+        bytes: 5,
+        type: 'text/plain',
+        trashedAt: past,
+        purgeAfter: past,
+        deletion: 'failed',
+      },
+    ],
+    nextCursor: null,
+  });
+  try {
+    render(
+      <Provider>
+        <QueryClientProvider client={client}>
+          <Trash />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    expect(await screen.findByText('com_files_trash_delete_failed')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_files_actions: notes.txt' }));
+    expect(await screen.findByRole('menuitem', { name: 'com_files_restore' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    await userEvent.click(screen.getByRole('menuitem', { name: 'com_files_purge' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+  } finally {
+    list.mockRestore();
+    client.clear();
+  }
+});
+
 it.each([null, 'second'])(
   'retries a failed background refresh with cached next cursor %s',
   async (nextCursor) => {
