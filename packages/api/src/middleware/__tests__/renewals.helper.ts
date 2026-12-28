@@ -102,6 +102,27 @@ export function describeRenewals(name: string, createStores: () => Stores): void
       expect(tried).toBe(7);
     });
 
+    it('counts none of many successful renewals at the same moment, whether let through or not', async () => {
+      const server = await start();
+      const statuses = await Promise.all(
+        Array.from({ length: 40 }, () => post(server, '/renew', 200, PANEL, 200)),
+      );
+      expect(statuses.filter((status) => status === 200)).toHaveLength(7);
+      expect(statuses.filter((status) => status === 429)).toHaveLength(33);
+      await pause(100);
+      expect(await repeat(8, () => post(server, '/renew', 401))).toEqual([...all(401, 7), 429]);
+    });
+
+    it('stays closed until the window ends, however often it is tried', async () => {
+      const server = await start();
+      await repeat(7, () => post(server, '/renew', 401));
+      expect(await repeat(20, () => post(server, '/renew', 200))).toEqual(all(429, 20));
+      const together = Array.from({ length: 20 }, () => post(server, '/renew', 401));
+      expect(await Promise.all(together)).toEqual(all(429, 20));
+      expect(await post(server, '/renew', 200)).toBe(429);
+      expect(tried).toBe(7);
+    });
+
     it('lets no more than 7 refused renewals through between successful ones', async () => {
       const server = await start();
       const mixed = Array.from({ length: 60 }, (_, n) => (n % 2 ? 401 : 200));

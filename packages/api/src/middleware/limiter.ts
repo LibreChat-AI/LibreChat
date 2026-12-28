@@ -36,7 +36,8 @@ interface Policy {
   onlyFailed?: boolean;
   /**
    * Counts only refused requests (4xx). Unlike `onlyFailed`, a server error (5xx) does not count,
-   * so use it only where a 5xx never answers a wrong guess.
+   * so use it only where a 5xx never answers a wrong guess. The limiter's own 429 does not count
+   * either: nothing was tried, and requests at the same moment would keep the address closed.
    */
   onlyRefused?: boolean;
   handler?: (req: Request, res: Response) => Promise<void>;
@@ -62,7 +63,7 @@ export function createLimiter(
     ...((policy.onlyFailed || policy.onlyRefused) && { skipSuccessfulRequests: true }),
     ...(policy.onlyRefused && {
       requestWasSuccessful: (_req: Request, res: Response) =>
-        res.statusCode < 400 || res.statusCode >= 500,
+        res.statusCode < 400 || res.statusCode === 429 || res.statusCode >= 500,
     }),
     handler:
       policy.handler ??
