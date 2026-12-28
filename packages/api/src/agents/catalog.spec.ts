@@ -2,6 +2,7 @@ import os from 'os';
 import fs from 'fs';
 import path from 'path';
 import mongoose from 'mongoose';
+import { Constants } from '@librechat/agents';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createMethods, createModels } from '@librechat/data-schemas';
 import { PermissionBits, PrincipalType, ResourceType } from 'librechat-data-provider';
@@ -9,6 +10,7 @@ import type { ToolExecuteResult } from '@librechat/agents';
 import type { AllMethods } from '@librechat/data-schemas';
 import type { Agent } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
+import type { PrimeInvokedSkillsDeps } from './skillFiles';
 import type { ToolExecuteOptions } from './handlers';
 import type { ServerRequest } from '~/types';
 import {
@@ -18,9 +20,10 @@ import {
   createDeploymentSkillMethods,
 } from '~/skills/deployment';
 import { createSkillLearningDeps, resolveSkillLearningRun } from '~/skills/learning';
+import { buildSkillPrimeContentParts, injectSkillCatalog } from './skills';
 import { createToolExecuteHandler } from './handlers';
 import { createSkillUseCheck } from '~/skills/access';
-import { injectSkillCatalog } from './skills';
+import { primeInvokedSkills } from './skillFiles';
 
 let mongo: MongoMemoryServer;
 let methods: AllMethods;
@@ -442,6 +445,70 @@ describe('the skill list', () => {
     expect(agent.listed.filter((name) => name === 'twin')).toEqual(['twin']);
     expect(agent.text).toContain(line);
     expect((await agent.skill('twin')).injectedMessages?.[0].content).toContain('twin body');
+  });
+});
+
+describe('a skill of an earlier turn comes back only while the person may use it', () => {
+  /** A call the model made, as a message stores it. */
+  const called = (skillName: string) => ({
+    type: 'tool_call',
+    tool_call: { id: `toolu_${skillName}`, name: Constants.SKILL_TOOL, args: { skillName } },
+  });
+  /** The cards of the skills the person picked with `$`. */
+  const picked = (...names: string[]) =>
+    buildSkillPrimeContentParts(
+      names.map((name) => ({ name, body: `${name} body` })),
+      { runId: 'message' },
+    );
+
+  async function reload(
+    ids: Types.ObjectId[],
+    content: unknown[],
+    skillNames: string[] = [],
+  ): Promise<string[]> {
+    const skills = createDeploymentSkillMethods({
+      getSkillByName: methods.getSkillByName,
+    } as Parameters<typeof createDeploymentSkillMethods>[0]);
+    const result = await primeInvokedSkills({
+      req: { user: { id: userId.toString(), role: 'USER' }, config: {} },
+      payload: [{ role: 'assistant', content }],
+      accessibleSkillIds: ids,
+      skillNames,
+      checkSkillUse: skillCheck(),
+      codeEnvAvailable: false,
+      getSkillByName: skills.getSkillByName,
+    } as unknown as PrimeInvokedSkillsDeps);
+    return [...(result.skills?.keys() ?? [])].sort();
+  }
+
+  it('keeps what the person picked and what the model may still call, nothing else', async () => {
+    const lent = await createSkill('lent', { author: otherId });
+    const personOnly = await createSkill('person-only', { disabled: true });
+    const hidden = await createSkill('hidden', { disabled: true });
+    const off = await createSkill('switched-off');
+    const down = await createSkill('taken-down');
+    const outside = await createSkill('outside');
+    await set(down, { 'marketplace.disabled': true });
+    await setUser({ skillStates: { [off.toString()]: false } });
+    const ids = [lent, personOnly, hidden, off, down, outside];
+    const content = [
+      ...picked('person-only', 'switched-off', 'taken-down', 'outside'),
+      called('lent'),
+      called('hidden'),
+    ];
+
+    expect(await reload(ids, content)).toEqual(['lent', 'outside', 'person-only']);
+    expect(await reload(ids, [], ['hidden', 'lent', 'switched-off'])).toEqual(['hidden', 'lent']);
+  });
+
+  it('brings nothing back once the stored role loses skills', async () => {
+    const ids = [await createSkill('lent')];
+    const content = [called('lent'), ...picked('lent')];
+    expect(await reload(ids, content)).toEqual(['lent']);
+
+    await setUser({ role: 'RESTRICTED' });
+
+    expect(await reload(ids, content)).toEqual([]);
   });
 });
 

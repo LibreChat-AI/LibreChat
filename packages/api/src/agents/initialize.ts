@@ -7,7 +7,6 @@ import {
   Constants,
   ErrorTypes,
   EModelEndpoint,
-  skillItem,
   EToolResources,
   canToolResourceConsume,
   paramEndpoints,
@@ -137,6 +136,12 @@ import {
   normalizeAgentToolKeys,
 } from '~/mcp/utils';
 import {
+  grantedSkillIds,
+  withholdSkills,
+  narrowGrantedTools,
+  omittedSignInServers,
+} from '~/agents/authority/execution';
+import {
   resolveAgentInferenceParameters,
   restoreAgentInferenceInput,
   retainAgentInferenceInput,
@@ -149,11 +154,6 @@ import {
   formatChatProjectInstructions,
   hydrateChatProjectContextResources,
 } from '../projects/context';
-import {
-  withholdSkills,
-  narrowGrantedTools,
-  omittedSignInServers,
-} from '~/agents/authority/execution';
 import {
   CodeInterpreterSpreadsheetUnavailableError,
   isFatalAgentInitializationError,
@@ -1376,23 +1376,12 @@ export async function initializeAgent(
    * tool is not registered, so the model is not offered what it would only be refused.
    */
   const { accessibleSkillIds: usableSkillIds = [] } = params;
-  const skillsGranted =
-    narrowGrantedTools(params.req, inputAgent.id, [AgentCapabilities.skills]).length > 0;
-  const grantedSkills = new Set(
-    skillsGranted
-      ? []
-      : narrowGrantedTools(
-          params.req,
-          inputAgent.id,
-          usableSkillIds.map((id) => skillItem(String(id))),
-        ),
-  );
-  if (!skillsGranted && grantedSkills.size === 0 && usableSkillIds.length > 0)
+  const granted = grantedSkillIds(params.req, inputAgent.id, usableSkillIds);
+  const skillsGranted = granted == null;
+  if (granted?.length === 0 && usableSkillIds.length > 0) {
     withholdSkills(params.req);
-  /** All of them, or the ones the grant names. */
-  const accessibleSkillIds = skillsGranted
-    ? params.accessibleSkillIds
-    : usableSkillIds.filter((id) => grantedSkills.has(skillItem(String(id))));
+  }
+  const accessibleSkillIds = granted ?? params.accessibleSkillIds;
   /** Decided here from the agent being set up, so one agent's picks never reach another. */
   const selectedByAgent = hasSelectedSkills(agent);
   const { user, appConfig } = runtime;

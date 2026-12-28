@@ -300,6 +300,7 @@ export interface RemoteAgentServices
       | 'signal'
       | 'skillNames'
       | 'resolvedSkills'
+      | 'agentId'
       | 'accessibleSkillIds'
       | 'executionProfiles'
     >,

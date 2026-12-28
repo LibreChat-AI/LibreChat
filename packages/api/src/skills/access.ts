@@ -112,6 +112,8 @@ export interface SkillUseParams {
   req?: { user?: { id?: string }; config?: LoadSkillStatesParams['appConfig'] };
   /** The scopes of the agents the skill is for. Missing scope refuses use. */
   scopes?: ReadonlyArray<SkillScope>;
+  /** Reload a prior choice without applying the current agent or shared activation default. */
+  history?: boolean;
   /** The skills made in this run, which no scope has to name. */
   made?: ReadonlySet<string>;
 }
@@ -185,7 +187,7 @@ async function loadSkillUser<TPrincipal>(
  * one with every call.
  */
 export function createSkillUseCheck<TPrincipal>(deps: SkillUseDeps<TPrincipal>): SkillUseCheck {
-  return ({ req, scopes, made }) => {
+  return ({ req, scopes, made, history }) => {
     const userId = req?.user?.id;
     let loaded: Promise<SkillUser | null> | undefined;
     let membership: Promise<TPrincipal[]> | undefined;
@@ -195,7 +197,7 @@ export function createSkillUseCheck<TPrincipal>(deps: SkillUseDeps<TPrincipal>):
     };
     const load = (): Promise<SkillUser | null> => {
       loaded ??=
-        userId && scopes?.length
+        userId && (history || scopes?.length)
           ? loadSkillUser(userId, deps).catch(unavailable)
           : Promise.resolve(null);
       return loaded;
@@ -208,7 +210,7 @@ export function createSkillUseCheck<TPrincipal>(deps: SkillUseDeps<TPrincipal>):
       }
       const id = String(skill._id);
       const granting = scopes?.filter((scope) => scope.ids.includes(id));
-      if (granting?.length === 0 && !made?.has(id)) {
+      if (!history && granting?.length === 0 && !made?.has(id)) {
         return false;
       }
       const active = resolveSkillActive({
@@ -220,7 +222,8 @@ export function createSkillUseCheck<TPrincipal>(deps: SkillUseDeps<TPrincipal>):
         },
         userId: user.id,
         skillStates: user.skillStates,
-        defaultActiveOnShare: resolveDefaultActiveOnShare(req?.config?.interfaceConfig?.skills),
+        defaultActiveOnShare:
+          history || resolveDefaultActiveOnShare(req?.config?.interfaceConfig?.skills),
         selectedByAgent: granting?.some((scope) => scope.selectedByAgent) === true,
       });
       if (!active) {
