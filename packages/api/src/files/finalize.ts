@@ -36,6 +36,7 @@ export async function finalizeFileDeletion(
     deleteFiles,
     getClaimedFiles,
     removeAgentResourceFilesFromAllAgents,
+    failTrashedFiles,
     logger,
   }: {
     deleteFiles: (
@@ -45,6 +46,8 @@ export async function finalizeFileDeletion(
     ) => Promise<DeleteFilesResult>;
     getClaimedFiles?: FileLockDeps['getClaimedFiles'];
     removeAgentResourceFilesFromAllAgents: (params: { file_ids: string[] }) => Promise<unknown>;
+    /** Withholds restore from the files in Trash of which something may be gone. */
+    failTrashedFiles?: (fileIds: string[]) => Promise<void>;
     logger: { error: (message: string, metadata: unknown) => void };
   },
 ): Promise<FinalizedDeletion> {
@@ -58,6 +61,14 @@ export async function finalizeFileDeletion(
       failedFileIds: [...failed],
       ...(intactFileIds.length > 0 && { intactFileIds }),
     };
+    const partial = removed ? [...failed].filter((id) => removed.has(id)) : [];
+    if (partial.length > 0 && failTrashedFiles) {
+      try {
+        await failTrashedFiles(partial);
+      } catch (error) {
+        logger.error('Error marking partly deleted files in Trash', getSafeErrorMetadata(error));
+      }
+    }
     if (failed.size === 0 || !getClaimedFiles) return outcome;
     const lockedFiles = await findFileLocks(
       { userId, tenantId, fileIds: outcome.failedFileIds, settleHours },

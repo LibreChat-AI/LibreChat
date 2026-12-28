@@ -24,6 +24,10 @@ let File: mongoose.Model<IMongoFile>;
 let methods: ReturnType<typeof createMethods>;
 /** Set to make the vector store unreachable. */
 let ragDown = false;
+/** Set to make the code service refuse a delete. */
+let codeRefuses = false;
+/** How many copies the code service still holds. */
+let codeCopies = 0;
 const owner = new mongoose.Types.ObjectId();
 const userId = owner.toString();
 const day = 86_400_000;
@@ -47,19 +51,39 @@ afterAll(async () => {
 
 beforeEach(async () => {
   ragDown = false;
+  codeRefuses = false;
+  codeCopies = 1;
   await File.deleteMany({});
   await mkdir(path.join(directory, userId), { recursive: true });
   await writeFile(bytes(), 'notes');
 });
 
-function config(switchedOn: boolean): AppConfig {
+/** Which of the two cleanup keys an admin has set. */
+type Setup = boolean | 'cleanup';
+const start = '2020-01-01T00:00:00Z';
+
+function config(switchedOn: Setup): AppConfig {
   return {
     paths: { uploads: directory, publicPath: directory },
     fileConfig: switchedOn
-      ? { retainedFileCleanup: true, vectorOwnershipTrackingStart: '2020-01-01T00:00:00Z' }
+      ? {
+          retainedFileCleanup: true,
+          ...(switchedOn === true && { vectorOwnershipTrackingStart: start }),
+        }
       : {},
   } as unknown as AppConfig;
 }
+
+const code = async (_req: unknown, file: { file_id: string }) => {
+  if (codeRefuses) throw Object.assign(new Error('refused'), { response: { status: 403 } });
+  codeCopies -= 1;
+  await File.updateOne(
+    { file_id: file.file_id },
+    { $unset: { 'metadata.codeEnvRef': 1 } },
+    { timestamps: false },
+  );
+  return { deleted: true as const };
+};
 
 const vectors = () =>
   createVectorFileDeleter({
@@ -71,14 +95,14 @@ const vectors = () =>
       },
     } as unknown as AxiosInstance,
     generateToken: async () => 'token',
-    ownershipTrackingStart: '2020-01-01T00:00:00Z',
+    ownershipTrackingStart: start,
   });
 
 type DeleteParams = Parameters<
   Parameters<typeof createTrashHandlers>[0]['processDeleteRequest']
 >[0];
 
-function deleter(switchedOn: boolean) {
+function deleter(switchedOn: Setup) {
   const fileStorage = { ...methods, recovery: createFileProvisionRecovery() };
   return async ({ files }: DeleteParams) => {
     const deletedFileIds: string[] = [];
@@ -93,7 +117,7 @@ function deleter(switchedOn: boolean) {
       const remove = createDeleteFileWithSecondaryStorage({
         source: 'local',
         deleteFile: local,
-        getDeleteFile: () => vectors(),
+        getDeleteFile: (source) => (source === 'execute_code' ? code : vectors()),
         clearFileEmbeddings: methods.clearFileEmbeddings,
         isFileStorageClean: methods.isFileStorageClean,
         fileStorage,
@@ -109,13 +133,14 @@ function deleter(switchedOn: boolean) {
       {
         deleteFiles: methods.deleteFiles,
         removeAgentResourceFilesFromAllAgents: methods.removeAgentResourceFilesFromAllAgents,
+        failTrashedFiles: methods.failTrashedFiles,
         logger,
       },
     );
   };
 }
 
-function app(switchedOn: boolean) {
+function app(switchedOn: Setup) {
   const server = express();
   server.use(express.json());
   server.use((req, _res, next) => {
@@ -145,6 +170,12 @@ async function addFile(extra: Record<string, unknown> = {}) {
     ...extra,
   });
 }
+
+const codeCopy = {
+  metadata: {
+    codeEnvRef: { kind: 'user', id: userId, storage_session_id: 'session', file_id: 'copy' },
+  },
+};
 
 const listed = async (server: express.Express) =>
   ((await request(server).get('/trash').expect(200)).body as TrashPage).files;
@@ -197,7 +228,39 @@ it('keeps a file listed when the scheduled purge after its Trash time fails', as
   await request(server).post('/trash/notes/restore').expect(404);
 });
 
+it('removes no copy when the delete of another copy is bound to be refused', async () => {
+  const server = app('cleanup');
+  await addFile(codeCopy);
+  await request(server).post('/trash/notes').expect(204);
+
+  await request(server).delete('/trash/notes').expect(503);
+
+  expect(codeCopies).toBe(1);
+  expect((await listed(server))[0].deletion).toBeUndefined();
+  await request(server).post('/trash/notes/restore').expect(204);
+});
+
+it('withholds restore when a delete from outside Trash removed part of a file', async () => {
+  const server = app(true);
+  await addFile(codeCopy);
+  await request(server).post('/trash/notes').expect(204);
+  codeRefuses = true;
+  const files = await File.find({ file_id: 'notes' }).lean();
+
+  await deleter(true)({ files } as never);
+
+  expect(await listed(server)).toMatchObject([{ file_id: 'notes', deletion: 'failed' }]);
+  await request(server).post('/trash/notes/restore').expect(404);
+  codeRefuses = false;
+  await request(server).delete('/trash/notes').expect(204);
+});
+
 it.each([
+  [
+    'a delete from outside Trash that ended without an answer',
+    { purgeStartedAt: null, storageOperations: { deletionPending: true } },
+    'failed',
+  ],
   ['a failed delete from an older server', { purgeRetryable: true }, 'failed'],
   ['a delete that never finished', { purgeStartedAt: new Date(Date.now() - 2 * day) }, 'failed'],
   ['a delete still running', { purgeStartedAt: new Date() }, 'running'],

@@ -159,6 +159,10 @@ export function createDeleteFileWithSecondaryStorage<
         onRemoval?.();
         await stuckSearch.release();
       }
+      /* The copy deletes run side by side, so a vector refusal must come before the code copy goes. */
+      if (file.embedded === true && hasCodeEnvRef) {
+        assertVectorOwnership(file, req.config?.fileConfig?.vectorOwnershipTrackingStart);
+      }
       const secondaries: Array<DeleteStorageFile<TRequest, TFile>> = [];
       let vectorIndex = -1;
       if (file.embedded === true && source !== FileSources.vectordb) {

@@ -259,6 +259,7 @@ const processDeleteRequest = async ({ req, files }) => {
       deleteFiles: db.deleteFiles,
       getClaimedFiles: db.getClaimedFiles,
       removeAgentResourceFilesFromAllAgents: db.removeAgentResourceFilesFromAllAgents,
+      failTrashedFiles: db.failTrashedFiles,
       logger,
     },
   );

@@ -223,11 +223,15 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
       };
     }
 
-    // Claiming a file for deletion ends its deadline, so deadline alone would hide a failure.
+    // A deadline alone would hide a failure: claiming ends it, and it can pass after one.
     const baseScope: Record<string, unknown> = {
       ...owner(scope),
       trashedAt: { $exists: true, $ne: null },
-      $or: [{ purgeAfter: { $gt: now } }, { purgeStartedAt: { $ne: null } }],
+      $or: [
+        { purgeAfter: { $gt: now } },
+        { purgeStartedAt: { $ne: null } },
+        { 'storageOperations.deletionPending': true },
+      ],
     };
     const filterClauses: Record<string, unknown>[] = [];
     if (search) {
@@ -361,7 +365,20 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     await files().updateOne(claim, { $set: { purgeRetryable: true } }, { timestamps: false });
   }
 
+  /**
+   * For a delete that did not claim these files through Trash and failed after removing part of
+   * them: those in Trash are marked like a failed purge, so restore is not offered for them.
+   */
+  async function failTrashedFiles(fileIds: string[]): Promise<void> {
+    await files().updateMany(
+      { file_id: { $in: fileIds }, trashedAt: { $ne: null }, purgeStartedAt: null },
+      { $set: { purgeStartedAt: new Date(), purgeRetryable: true } },
+      { timestamps: false },
+    );
+  }
+
   return {
+    failTrashedFiles,
     isTrashedFilePath,
     isTrashedImagePath,
     hasOtherImageReference,

@@ -3061,6 +3061,8 @@ describe('processDeleteRequest', () => {
       filepath: '/uploads/retry.png',
       source: FileSources.local,
       embedded: true,
+      embeddingOwnersComplete: true,
+      unrecordedUpload: true,
       metadata: { codeEnvRefs: { default: { file_id: 'code-copy' } } },
     };
 
@@ -3121,6 +3123,8 @@ describe('processDeleteRequest', () => {
         file_id: 'retained-agent-file',
         source: FileSources.local,
         embedded: true,
+        embeddingOwnersComplete: true,
+        unrecordedUpload: true,
         metadata: { embeddedEntities: ['agent-a'], codeEnvRef: { file_id: 'code-copy' } },
       };
       const req = {
