@@ -108,6 +108,73 @@ describe('MCPOAuthHandler - client registration reuse on reconnection', () => {
   });
 
   describe('Client reuse via findToken on reconnection', () => {
+    it.each([false, true])(
+      'keeps sign-in working when upgrading a resource-only client (refused: %s)',
+      async (rejectOfflineAccess) => {
+        server = await createOAuthMCPServer({
+          issueRefreshTokens: true,
+          rejectOfflineAccess,
+          resourceScopes: ['read'],
+          scopesSupported: ['read', 'write', 'offline_access'],
+        });
+        const url = server.url;
+        const store = new InMemoryTokenStore();
+        const start = (config?: Parameters<typeof MCPOAuthHandler.initiateOAuthFlow>[4]) =>
+          MCPOAuthHandler.initiateOAuthFlow(
+            'test-server',
+            url,
+            'user-1',
+            {},
+            config,
+            undefined,
+            store.findToken,
+          );
+        const save = ({ flowMetadata: flow }: Awaited<ReturnType<typeof start>>) =>
+          MCPTokenStorage.storeTokens({
+            userId: 'user-1',
+            serverName: 'test-server',
+            tokens: { access_token: 'test-token', token_type: 'Bearer' },
+            createToken: store.createToken,
+            updateToken: store.updateToken,
+            findToken: store.findToken,
+            clientInfo: flow.clientInfo,
+            metadata: MCPOAuthHandler.buildStoredClientMetadata(
+              flow.metadata,
+              flow.resourceMetadata,
+              flow.serverUrl,
+              flow.clientSource,
+            ),
+          });
+
+        const fixed = await start({ client_id: 'configured' });
+        expect(new URL(fixed.authorizationUrl).searchParams.get('scope')).toBe('read');
+        const original = await start({ scope: '' });
+        expect(new URL(original.authorizationUrl).searchParams.get('scope')).toBe('read');
+        await save(original);
+
+        const upgraded = await start();
+        const params = new URL(upgraded.authorizationUrl).searchParams;
+        const id = params.get('client_id')!;
+        if (rejectOfflineAccess) {
+          expect(id).toBe(original.flowMetadata.clientInfo?.client_id);
+          expect(params.get('scope')).toBe('read');
+          expect(params.has('prompt')).toBe(false);
+          return;
+        }
+        expect(id).not.toBe(original.flowMetadata.clientInfo?.client_id);
+        expect(server.registeredClients.get(id)?.scope).toBe('read offline_access');
+        expect(params.get('scope')).toBe('read offline_access');
+        expect(params.get('prompt')).toBe('consent');
+        await save(upgraded);
+
+        const next = await start({ skip_offline_access_consent_prompt: true });
+        const reconnect = new URL(next.authorizationUrl).searchParams;
+        expect(reconnect.get('client_id')).toBe(id);
+        expect(reconnect.get('scope')).toBe('read offline_access');
+        expect(reconnect.has('prompt')).toBe(false);
+      },
+    );
+
     it('should reuse an existing client registration when findToken returns stored client info', async () => {
       server = await createOAuthMCPServer({ tokenTTLMs: 60000 });
       const tokenStore = new InMemoryTokenStore();

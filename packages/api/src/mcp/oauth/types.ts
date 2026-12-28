@@ -68,6 +68,8 @@ export interface OAuthClientInformation {
   response_types?: string[];
   /** Scope */
   scope?: string;
+  /** Outcome of asking for supplemental offline access during dynamic registration. */
+  offlineAccess?: boolean;
   /** Token endpoint auth method */
   token_endpoint_auth_method?: string;
 }

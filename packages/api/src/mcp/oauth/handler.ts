@@ -2,6 +2,10 @@ import { randomBytes } from 'crypto';
 import { logger } from '@librechat/data-schemas';
 import { OAuthMetadataSchema } from '@modelcontextprotocol/sdk/shared/auth.js';
 import {
+  InvalidScopeError,
+  InvalidClientMetadataError,
+} from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import {
   checkResourceAllowed,
   resourceUrlFromServerUrl,
 } from '@modelcontextprotocol/sdk/shared/auth-utils.js';
@@ -842,7 +846,7 @@ export class MCPOAuthHandler {
     serverUrl: string,
     metadata: OAuthMetadata,
     oauthHeaders: Record<string, string>,
-    resourceMetadata?: OAuthProtectedResourceMetadata,
+    scope?: string,
     redirectUri?: string,
     config?: MCPOptions['oauth'],
     allowedDomains?: string[] | null,
@@ -866,7 +870,7 @@ export class MCPOAuthHandler {
       grant_types: ['authorization_code'] as string[],
       response_types: ['code'] as string[],
       token_endpoint_auth_method: 'client_secret_basic',
-      scope: undefined as string | undefined,
+      scope,
       logo_uri: undefined as string | undefined,
       tos_uri: undefined as string | undefined,
     };
@@ -897,11 +901,6 @@ export class MCPOAuthHandler {
       );
     if (selectedAuthMethod) {
       clientMetadata.token_endpoint_auth_method = selectedAuthMethod;
-    }
-
-    const availableScopes = resourceMetadata?.scopes_supported || metadata.scopes_supported;
-    if (availableScopes) {
-      clientMetadata.scope = availableScopes.join(' ');
     }
 
     logger.debug(
@@ -941,6 +940,42 @@ export class MCPOAuthHandler {
     );
 
     return clientInfo;
+  }
+
+  private static async registerForOfflineAccess(
+    register: (scope: string) => Promise<OAuthClientInformation>,
+    scope: string,
+    existing?: OAuthClientInformation,
+  ): Promise<{ client: OAuthClientInformation; scope: string }> {
+    const requested = `${scope} offline_access`;
+    if (existing?.offlineAccess === false) {
+      return { client: existing, scope };
+    }
+    if (
+      existing &&
+      (existing.offlineAccess || existing.scope?.split(' ').includes('offline_access'))
+    ) {
+      return { client: existing, scope: requested };
+    }
+
+    try {
+      const client = await register(requested);
+      // A registration response can omit scope. Remember the outcome separately so
+      // reconnects reuse this client without changing the scope sent on refresh.
+      client.offlineAccess = client.scope?.split(' ').includes('offline_access') ?? true;
+      return { client, scope: client.offlineAccess ? requested : scope };
+    } catch (error) {
+      // A bound client remains usable even if registration is now closed.
+      if (existing) {
+        return { client: existing, scope };
+      }
+      if (!(error instanceof InvalidScopeError || error instanceof InvalidClientMetadataError)) {
+        throw error;
+      }
+      const client = await register(scope);
+      client.offlineAccess = false;
+      return { client, scope };
+    }
   }
 
   /**
@@ -1280,27 +1315,42 @@ export class MCPOAuthHandler {
         }
       }
 
-      if (!clientInfo) {
-        logger.debug(`[MCPOAuth] Registering OAuth client with redirect URI: ${redirectUri}`);
-        clientInfo = await this.registerOAuthClient(
+      const scopes = resourceMetadata?.scopes_supported;
+      const resourceScope = scopes?.join(' ');
+      const discovered = resourceScope || metadata.scopes_supported?.join(' ');
+      let scope = config?.scope || discovered;
+      const register = (requested?: string) =>
+        this.registerOAuthClient(
           authServerUrl.toString(),
           metadata,
           oauthHeaders,
-          resourceMetadata,
+          requested,
           redirectUri,
           config,
           allowedDomains,
           allowedAddresses,
           proxy,
         );
-        logger.debug(`[MCPOAuth] Client registered with ID: ${clientInfo.client_id}`);
-      }
 
-      /** Authorization Scope */
-      const scope =
-        config?.scope ||
-        resourceMetadata?.scopes_supported?.join(' ') ||
-        metadata.scopes_supported?.join(' ');
+      // Keep the resource's permissions, adding only the issuer's refresh scope.
+      if (
+        clientSource === 'dynamic' &&
+        config?.scope == null &&
+        resourceScope &&
+        !scopes?.includes('offline_access') &&
+        metadata.scopes_supported?.includes('offline_access') &&
+        metadata.grant_types_supported?.includes('refresh_token')
+      ) {
+        const result = await this.registerForOfflineAccess(register, resourceScope, clientInfo);
+        if (result.client !== clientInfo) {
+          reusedStoredClient = false;
+          reusedClientCredentialSetId = undefined;
+        }
+        clientInfo = result.client;
+        scope = result.scope;
+      } else {
+        clientInfo ??= await register(resourceScope ?? discovered);
+      }
 
       logger.debug(`[MCPOAuth] Starting authorization with scope: ${scope}`);
 
