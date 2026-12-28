@@ -71,7 +71,7 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
   const [slow, setSlow] = useState(false);
   /** Whether this attempt has seen its install row: a concurrent install may not have made it yet. */
   const [seen, setSeen] = useState(false);
-  const [failure, setFailure] = useState<string | undefined>();
+  const [failure, setFailure] = useState<TListingInstall['error']>();
   const [removed, setRemoved] = useState(false);
   /** The uninstall asked to delete the copy, and the copy stayed (the right to delete it was gone). */
   const [kept, setKept] = useState(false);
@@ -127,17 +127,19 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
   const failed = failure != null || result?.state === 'failed' || missing || gone;
   const { may, readAt } = useMayCreate();
   /** The code this attempt ended with; an earlier row's code no longer counts once it has one. */
-  const ended = failure ?? result?.error?.code;
+  const error = failure ?? result?.error;
+  const ended = error?.code;
   /** The server refused this attempt for the role's rights: running it again cannot help. */
   const refused = ended === ListingErrorCodes.KIND_FORBIDDEN;
+  const refusedKind = (refused && error?.kind) || listing.kind;
   const [refusedAt, setRefusedAt] = useState(0);
   /** Until the role is read again, the refusal is the newest word on it. */
   const barred = refused && (refusedAt === 0 || readAt < refusedAt);
   const unmet = intent === 'uninstall' ? [] : lacking(may, listing.kind, status.data?.requirements);
   /** The alert names the refused kind, so the note below keeps to the other missing rights. */
-  const denied = refused ? unmet.filter((kind) => kind !== listing.kind) : unmet;
+  const denied = refused ? unmet.filter((kind) => kind !== refusedKind) : unmet;
   const reason: TranslationKeys =
-    intent === 'uninstall' ? 'com_marketplace_no_delete_copy' : KINDS[listing.kind].denied;
+    intent === 'uninstall' ? 'com_marketplace_no_delete_copy' : KINDS[refusedKind].denied;
   /** A requirement the server confirmed as unavailable; a failed status read confirms nothing. */
   const missed =
     intent === 'uninstall' || status.isError
@@ -145,7 +147,9 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
       : (status.data?.requirements ?? []).filter((item) => item.state === 'unavailable');
   const blocked = missed.length > 0;
   /** Unavailable for another reason than the role's rights, so checking again can help. */
-  const broken = missed.some((item) => !isListingKind(item.kind) || may(item.kind));
+  const broken = missed.some(
+    (item) => item.forbidden === false || !isListingKind(item.kind) || may(item.kind),
+  );
   const incomplete =
     intent !== 'uninstall' &&
     version?.requires.some(
@@ -158,7 +162,7 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
   /* Cancelling an unfinished install removes what it made, so there is no copy to choose over. */
   const removable = listing.kind !== 'mcpServer' && status.data?.state !== 'pending';
   const copyKind = listing.kind !== 'mcpServer';
-  const allowed = may(listing.kind);
+  const allowed = may(refusedKind);
   const [wasAllowed, setWasAllowed] = useState(allowed);
   /** Deleting a copy takes the same right as creating one; uninstalling and keeping it does not. */
   const deletable = allowed && !barred;
@@ -277,7 +281,7 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
       void status.refetch();
       setStarted(next);
       if (next.state === 'failed') {
-        setFailure(next.error?.code ?? '');
+        setFailure(next.error ?? { code: '' });
       }
     } catch (error) {
       if (stale()) {
@@ -285,11 +289,12 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
       }
       const code = errorCode(error) ?? '';
       /* A refusal is final; a timeout or a server error may have been accepted, so a retry keeps the key. */
-      const status = (error as { response?: { status?: number } }).response?.status;
+      const { status, data } =
+        (error as { response?: { status?: number; data?: { kind?: unknown } } }).response ?? {};
       if (status != null && status < 500) {
         key.current = uuid();
       }
-      setFailure(code);
+      setFailure({ code, kind: isListingKind(data?.kind) ? data.kind : undefined });
       /** The listing moved on while the dialog was open: reload it so the new version is shown. */
       if (code === ListingErrorCodes.VERSION_CHANGED) {
         void queryClient.invalidateQueries([QueryKeys.listing]);
