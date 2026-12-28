@@ -13,16 +13,19 @@ function makeResolver(options: { skillId: Types.ObjectId; disabled?: boolean; ac
     ephemeralSkillsToggle: false,
     userId,
     skillStates: { [skillId.toString()]: active },
-    listSkillsByAccess: async () => ({
-      skills: [
-        {
-          _id: skillId,
-          name: 'analysis',
-          description: 'Analyze carefully.',
-          author: new Types.ObjectId(userId),
-          disableModelInvocation: disabled,
-        },
-      ],
+    /* The query leaves out what the person switched off. */
+    listSkillsByAccess: async ({ listed }) => ({
+      skills: listed?.off.includes(skillId.toString())
+        ? []
+        : [
+            {
+              _id: skillId,
+              name: 'analysis',
+              description: 'Analyze carefully.',
+              author: new Types.ObjectId(userId),
+              disableModelInvocation: disabled,
+            },
+          ],
     }),
     listAlwaysApplySkills: async () => ({ skills: [] }),
     deferredToolsAvailable: false,
@@ -78,7 +81,10 @@ describe('createLazyAgentHistoryResolver', () => {
       skillsCapabilityEnabled: true,
       ephemeralSkillsToggle: false,
       userId,
-      listSkillsByAccess: async () => ({ skills: [{ ...shared, description: 'Analyze.' }] }),
+      /* A shared skill that the person never switched on is in the list only when all are on. */
+      listSkillsByAccess: async ({ listed }) => ({
+        skills: listed?.allOn ? [{ ...shared, description: 'Analyze.' }] : [],
+      }),
       listAlwaysApplySkills: async () => ({
         skills: [{ ...shared, body: 'Analyze.', allowedTools: ['web_search'] }],
       }),

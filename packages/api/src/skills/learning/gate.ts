@@ -16,6 +16,7 @@ import type {
   SkillWriteOrigin,
 } from './state';
 import type { ResolvedToolApprovalHook } from '~/agents/hitl/hooks';
+import type { SkillScope } from '~/agents/skills';
 import type { TurnSource } from '~/agents/scope';
 import type { ServerRequest } from '~/types';
 import {
@@ -176,17 +177,14 @@ export function resolveSkillLearningRun({
     return undefined;
   }
   const authors = new Set<string>();
-  const scopes = new Map<string, Set<string>>();
+  const scopes = new Map<string, SkillScope[]>();
   const policyAgents = collectPolicyAgents(agents);
   for (const agent of policyAgents) {
     if (agent.skillAuthoringAvailable === true && agent.id) {
       authors.add(agent.id);
-      /** A lazy subagent's ids arrive only when it loads, so it has no scope here. */
-      if (agent.accessibleSkillIds != null) {
-        const scope = scopes.get(agent.id) ?? new Set<string>();
-        for (const skillId of agent.accessibleSkillIds) {
-          scope.add(skillId.toString());
-        }
+      if (agent.skillScope) {
+        const scope = scopes.get(agent.id) ?? [];
+        scope.push(agent.skillScope);
         scopes.set(agent.id, scope);
       }
     }
@@ -290,43 +288,10 @@ function createDecision({
   state: SkillLearningState;
   deps: SkillLearningDeps;
   /** Each authoring agent's resolvable skill ids. */
-  scopes: ReadonlyMap<string, ReadonlySet<string>>;
+  scopes: ReadonlyMap<string, SkillScope[]>;
   /** Tool call ids a person approved before this resume. */
   approved: ReadonlySet<string>;
 }): HookCallback<'PreToolUse'> {
-  /**
-   * Whether the handler could write this row for the agent: the handler resolves a name inside
-   * the agent's scope, or falls back to the caller's own skill of that name. An agent whose scope
-   * is not known here (unattributed, or a lazy subagent) matches every row, so the hook can
-   * over-ask but never miss a target.
-   */
-  const reachable = (row: SkillLearningTarget, agentId?: string): boolean => {
-    if (row.author != null && row.author.toString() === req.user?.id) {
-      return true;
-    }
-    const scope = agentId != null ? scopes.get(agentId) : undefined;
-    return scope == null || scope.has(row._id.toString());
-  };
-  const isKnownToCaller = (
-    row: SkillLearningTarget,
-    scope: ReadonlySet<string> | undefined,
-  ): boolean => {
-    if (row.author != null && row.author.toString() === req.user?.id) {
-      return true;
-    }
-    return scope != null && scope.has(row._id.toString());
-  };
-  const hasDeploymentSkill = (scope: ReadonlySet<string> | undefined, name: string): boolean => {
-    if (!scope || !deps.getDeploymentSkillById) {
-      return false;
-    }
-    for (const skillId of scope) {
-      if (deps.getDeploymentSkillById(skillId)?.name === name) {
-        return true;
-      }
-    }
-    return false;
-  };
   return async (input, signal) => {
     if (!WRITE_TOOL_SET.has(input.toolName)) {
       return {};
@@ -394,31 +359,46 @@ function createDecision({
 
     /** Only a targeted `SKILL.md` edit can apply unreviewed. */
     const candidate = isEdit && isSkillMd;
-    const scope = agentId != null ? scopes.get(agentId) : undefined;
+    const scope = scopes.get(agentId ?? state.primaryAgentId ?? '');
+    const use = deps.checkSkillUse({ req, scopes: scope });
     try {
-      const rows = await deps.findSkillsByName(name);
+      const user = await use.user();
+      if (!user && !scope) {
+        return ask(state, id, { name, agentId, verdict: 'ask', reason: 'unresolved' });
+      }
+      if (!user) {
+        return deny(
+          isCreate
+            ? 'Insufficient permissions to create skills.'
+            : `Skill "${name}" not found or not accessible`,
+        );
+      }
+      const known = (row: SkillLearningTarget) =>
+        row.author?.toString() === user.id || scope != null;
+      const deployment = deps.getDeploymentSkillIdByName?.(name);
+      const rows = deployment ? [] : await deps.findSkillsByName(name);
       const ids = new Set<string>();
       const targets = new Map<string, SkillLearningTarget>();
       const editableRows: SkillLearningTarget[] = [];
       let hasKnownUneditable = false;
-      let hasKnownReadOnly = hasDeploymentSkill(scope, name);
+      let hasKnownReadOnly =
+        deployment != null && (await use.accept({ _id: deployment, deployment: true }));
 
       await Promise.all(
         rows.map(async (row) => {
-          if (!reachable(row, agentId)) {
+          if (!(await use.accept({ _id: row._id.toString(), author: row.author ?? undefined }))) {
             return;
           }
           const skillId = row._id.toString();
-          const known = isKnownToCaller(row, scope);
-          const canEdit = await deps.canEditSkill({ req, skillId });
+          const canEdit = await deps.canEditSkill({ req, skillId, user });
           if (!canEdit) {
-            if (known) {
+            if (known(row)) {
               hasKnownUneditable = true;
             }
             return;
           }
           if (!isUserEditableSkillSource(row.source)) {
-            if (known) {
+            if (known(row)) {
               hasKnownReadOnly = true;
             }
             return;
@@ -455,11 +435,11 @@ function createDecision({
           state.ledger.delete(id);
           return {};
         }
-        if (deps.canCreateSkill && !(await deps.canCreateSkill({ req }))) {
+        if (deps.canCreateSkill && !(await deps.canCreateSkill({ req, user }))) {
           return deny(
             isCreate
               ? 'Insufficient permissions to create skills.'
-              : `Skill "${name}" not found or not accessible.`,
+              : `Skill "${name}" not found or not accessible`,
           );
         }
         if (isCreate && isSkillMd) {
@@ -484,9 +464,7 @@ function createDecision({
         return ask(state, id, { name, ids, agentId, verdict: 'ask', reason: 'required' });
       }
 
-      const hasKnownTarget = Array.from(targets.values()).some((row) =>
-        isKnownToCaller(row, scope),
-      );
+      const hasKnownTarget = Array.from(targets.values()).some(known);
 
       if (isCreate && isSkillMd && args.overwrite !== true && hasKnownTarget) {
         return deny(
@@ -504,7 +482,7 @@ function createDecision({
         const [candidateTarget] =
           editableRows.length === 1 && targets.size === 1 ? targets.values() : [];
         const singleTarget =
-          candidateTarget && isKnownToCaller(candidateTarget, scope) ? candidateTarget : undefined;
+          candidateTarget && known(candidateTarget) ? candidateTarget : undefined;
         const snapshot =
           singleTarget && deps.getSkillById
             ? await deps.getSkillById(singleTarget._id.toString())

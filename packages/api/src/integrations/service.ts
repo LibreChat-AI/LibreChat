@@ -222,6 +222,7 @@ export function createIntegrationService({
     id: string,
     gh: GitHubIntegration,
     attempt = 0,
+    preview = false,
   ): Promise<IntegrationTokenResult> {
     const held = await accounts.credential(userId, id);
     if (held == null) return fail('not_connected');
@@ -229,7 +230,7 @@ export function createIntegrationService({
     if (configMismatch(account, gh) != null) return fail('reconnect');
     const row = await accounts.readToken(userId, id, new Date(now()));
     if (row == null) {
-      await mark(userId, held, 'expired', 'revoked');
+      if (!preview) await mark(userId, held, 'expired', 'revoked');
       return fail('expired');
     }
     const record = pullRequestGrants.parse(row.token);
@@ -242,10 +243,14 @@ export function createIntegrationService({
     const shared = credential.type === PULL_REQUEST_OAUTH_TYPE;
     if (shared && record.generation !== (await legacyGeneration(userId))) return fail('reconnect');
     if (pullRequestGrants.isRefused(record)) {
-      await mark(userId, held, 'expired', 'invalid_grant');
+      if (!preview) await mark(userId, held, 'expired', 'invalid_grant');
       return fail('expired');
     }
     const grant = record;
+    if (preview) {
+      if (isLive(grant, 0)) return { ok: true, account, token: grant.accessToken };
+      return fail(grant.refreshToken == null ? 'expired' : 'pending');
+    }
     if (isLive(grant, grant.refreshToken == null ? 0 : REFRESH_SKEW_MS)) {
       await extend(userId, id, row, grant, gh);
       return { ok: true, account, token: grant.accessToken };
@@ -615,7 +620,13 @@ export function createIntegrationService({
       return account;
     },
 
-    token(userId: string, id: string, gh: GitHubIntegration): Promise<IntegrationTokenResult> {
+    token(
+      userId: string,
+      id: string,
+      gh: GitHubIntegration,
+      preview = false,
+    ): Promise<IntegrationTokenResult> {
+      if (preview) return resolve(userId, id, gh, 0, true);
       return token(userId, id, gh);
     },
 
@@ -624,10 +635,12 @@ export function createIntegrationService({
       userId: string,
       feature: IntegrationFeature,
       gh: GitHubIntegration,
+      preview = false,
     ): Promise<IntegrationTokenResult> {
       if (!gh.features[feature]) return fail('not_connected');
       const account = await accounts.getDefault(userId, 'github', gh.host, feature);
-      return account == null ? fail('not_connected') : token(userId, account.id, gh);
+      if (account == null) return fail('not_connected');
+      return preview ? resolve(userId, account.id, gh, 0, true) : token(userId, account.id, gh);
     },
 
     /** A refused access token can still be renewed. Only end a grant that cannot refresh. */

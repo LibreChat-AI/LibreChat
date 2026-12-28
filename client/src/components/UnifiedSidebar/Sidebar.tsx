@@ -47,7 +47,7 @@ function Sidebar({
   const localize = useLocalize();
   return (
     <>
-      <div className="flex h-full w-full">
+      <div className="flex h-full w-full overflow-hidden">
         <ExpandedPanel
           links={links}
           expanded={expanded}
@@ -64,7 +64,7 @@ function Sidebar({
             ref={navRef}
             data-sidebar-panel-fade={expanded ? 'open' : 'closed'}
             data-sidebar-transition={animateLayout ? undefined : 'none'}
-            className="border-border-light bg-surface-sidebar min-h-0 shrink-0 overflow-hidden border-e data-[sidebar-panel-fade=closed]:pointer-events-none data-[sidebar-panel-fade=closed]:z-10"
+            className="border-border-light bg-surface-sidebar min-h-0 flex-1 overflow-hidden border-e opacity-100 data-[sidebar-panel-fade=closed]:pointer-events-none data-[sidebar-panel-fade=closed]:opacity-0"
             aria-hidden={!expanded}
             inert={!expanded ? '' : undefined}
           >

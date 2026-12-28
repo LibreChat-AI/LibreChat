@@ -465,7 +465,7 @@ test.describe('IconMotion rendering cost, keyboard, and touch behavior', () => {
 });
 
 test.describe('Sidebar icon motion', () => {
-  test('reverses on hover exit without layout shift and respects reduced motion @scenario:icon-motion-sidebar-css', async ({
+  test('comes back to rest after hover without layout shift and respects reduced motion @scenario:icon-motion-sidebar-css', async ({
     page,
   }) => {
     await openVisibleSidebar(page);

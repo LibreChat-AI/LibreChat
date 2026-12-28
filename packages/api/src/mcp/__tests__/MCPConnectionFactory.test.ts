@@ -1802,6 +1802,7 @@ describe('MCPConnectionFactory', () => {
         undefined,
         'test-tenant',
         { proxyUrl: 'http://proxy.example.com:8080' },
+        false,
         'evidence',
       );
 

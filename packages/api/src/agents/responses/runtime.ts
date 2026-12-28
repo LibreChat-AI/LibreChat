@@ -163,6 +163,7 @@ export interface ResponseExecutionRuntime {
       | 'reviewedToolApprovals'
       | 'sessionStartSource'
       | 'toolApprovalStorage'
+      | 'previewFollow'
       | 'toolApprovalAllows'
       | 'skillLearning'
       | 'approvalCard'
@@ -318,6 +319,7 @@ export function createResponseExecutionRuntime(
       Partial<Pick<GenerationJobManagerClass, 'updateMetadata'>>;
     pluginHookSource?: MarkToolApprovalAllowAlwaysOptions['pluginHookSource'];
     toolApprovalStorage?: Parameters<typeof createRun>[0]['toolApprovalStorage'];
+    previewFollow?: Parameters<typeof createRun>[0]['previewFollow'];
     addConvoToolApprovalAllows?: Parameters<
       typeof recordToolApprovalAllows
     >[0]['addConvoToolApprovalAllows'];
@@ -472,6 +474,7 @@ export function createResponseExecutionRuntime(
               status,
               responseJSON: JSON.stringify({ ...buildPendingBackgroundResponse(record), status }),
               generationCreatedAt: execution.createdAt,
+              ...(admission.processId && { processId: admission.processId }),
             });
           const cancelled = current.cancellationRequestedAt != null;
           if (cancelled) execution.abort();
@@ -823,6 +826,7 @@ export function createResponseExecutionRuntime(
         hitlCapable
           ? {
               toolApprovalStorage: continuation.toolApprovalStorage,
+              previewFollow: continuation.previewFollow,
               toolApprovalAllows: resolveRunToolApprovalAllows(
                 request.config?.endpoints?.agents?.toolApproval,
                 {

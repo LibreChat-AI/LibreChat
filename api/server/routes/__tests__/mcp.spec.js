@@ -726,6 +726,7 @@ describe('MCP Routes', () => {
           null,
           undefined,
           undefined,
+          false,
           'evidence',
         );
         expect(MCPOAuthHandler.deleteStateMapping).toHaveBeenCalledWith(

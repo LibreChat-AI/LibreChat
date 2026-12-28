@@ -1,4 +1,5 @@
 const mockCreateAgentTriggerService = jest.fn();
+const mockTriggerText = { seal: jest.fn(), open: jest.fn() };
 const mockCreateDeadLetters = jest.fn(() => ({ list: jest.fn() }));
 const mockCreateBackgroundToolCompletionWakeupResolver = jest.fn(() => jest.fn());
 const mockGenerationJobManager = {
@@ -31,6 +32,7 @@ jest.mock('@librechat/api', () => ({
   bindEventRunSettings: jest.fn(() => jest.fn()),
   createAgentTriggerService: (...args) => mockCreateAgentTriggerService(...args),
   createManualActivity: jest.fn(() => jest.fn()),
+  createTriggerText: jest.fn(() => mockTriggerText),
   createDeadLetters: (...args) => mockCreateDeadLetters(...args),
   createAgentContinuationResolver: jest.fn(() => jest.fn()),
   createAgentEventContinueResolver: jest.fn(() => jest.fn()),
@@ -50,6 +52,7 @@ jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));
 
 jest.mock('~/models', () => ({
   isAgentTriggerPrincipalActive: jest.fn(),
+  getUserById: jest.fn(),
 }));
 jest.mock('../Responses', () => ({ backgroundResponseSourceDispatchers: new Map() }));
 jest.mock('../ChannelAuthority', () => {
@@ -96,6 +99,21 @@ describe('agent trigger service composition', () => {
       purgeUser: jest.fn(),
       getBackgroundCompletionResultBatchSize: () => completionResultBatchSize,
     });
+  });
+
+  it('gives the service the text of its deliveries, read with the stored methods', () => {
+    require('./triggers');
+    const { createTriggerText } = require('@librechat/api');
+    const methods = require('~/models');
+    expect(createTriggerText).toHaveBeenCalledWith({
+      getUser: methods.getUserById,
+      getAppConfig: expect.any(Function),
+      getKey: expect.any(Function),
+      store: methods,
+    });
+    expect(mockCreateAgentTriggerService).toHaveBeenCalledWith(
+      expect.objectContaining({ text: mockTriggerText }),
+    );
   });
 
   it('builds the dead-letter access from the stored methods and the service requeue', () => {

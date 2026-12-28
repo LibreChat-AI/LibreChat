@@ -493,8 +493,8 @@ describe('Event full-page route', () => {
       service.updateAgentEventSubscription.mockResolvedValue({ ...linearSub, revision: 2 });
       renderRunPage(linearSub, false);
       const list = await screen.findByRole('list', { name: 'com_ui_events_grant_title' });
-      expect(list).toHaveTextContent('com_ui_schedule_consent_tool_web');
-      expect(list).not.toHaveTextContent('com_ui_schedule_consent_tool_files');
+      expect(list).toHaveTextContent('com_ui_web_search');
+      expect(list).not.toHaveTextContent('com_ui_tool_name_file_search');
       fireEvent.change(screen.getByDisplayValue(linearSub.prompt), { target: { value: 'New.' } });
       await userEvent.click(saveButton());
       expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub-lin', {

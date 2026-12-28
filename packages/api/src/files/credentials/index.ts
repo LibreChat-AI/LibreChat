@@ -9,8 +9,12 @@ import type {
 import type { ImageSource, SignJob } from './signing-worker';
 import type { ImageSigner, UnsignedCode } from './signer';
 import type { TrySigning } from './identity';
+import {
+  BUILTIN_IMAGE_GENERATION_TOOLS,
+  isMcpImageToolName,
+  shouldWatermarkImageTool,
+} from '../watermark';
 import { GEMINI_IMAGE_GEN_TOOL, IMAGE_EDIT_OAI_TOOL } from '~/tools/toolkits/mapping';
-import { BUILTIN_IMAGE_GENERATION_TOOLS, isMcpImageToolName } from '../watermark';
 import { createIdentityStore } from './identity';
 import { createImageSigner } from './signer';
 
@@ -33,7 +37,7 @@ const SIGNABLE_TYPES: ReadonlySet<string> = new Set([
 
 export type CredentialsSetting =
   | string
-  | (Pick<TImageGenerationConfig, 'keepOriginal'> & {
+  | (Pick<TImageGenerationConfig, 'keepOriginal' | 'watermark'> & {
       contentCredentials?: TImageCredentialsConfig;
     });
 
@@ -84,8 +88,15 @@ export async function configureImageCredentials(config?: TImageCredentialsConfig
   }
 }
 
-function getSettings(setting?: CredentialsSetting): TImageCredentialsConfig | undefined {
-  if (!setting || typeof setting !== 'object' || setting.keepOriginal === true) {
+function getSettings(
+  setting?: CredentialsSetting,
+  toolName?: string,
+): TImageCredentialsConfig | undefined {
+  if (
+    !setting ||
+    typeof setting !== 'object' ||
+    (setting.keepOriginal && !shouldWatermarkImageTool(toolName, setting.watermark))
+  ) {
     return undefined;
   }
   return setting.contentCredentials?.enabled === true ? setting.contentCredentials : undefined;
@@ -93,11 +104,11 @@ function getSettings(setting?: CredentialsSetting): TImageCredentialsConfig | un
 
 /**
  * Whether images saved for `toolName` get signed Content Credentials. Built-in image tools do
- * whenever the feature is on, MCP tools only with `includeMcp`, and nothing does with
- * `keepOriginal`, which promises untouched bytes.
+ * whenever the feature is on, MCP tools only with `includeMcp`, and nothing does when the
+ * original bytes are preserved.
  */
 export function shouldSignImageTool(toolName?: string, setting?: CredentialsSetting): boolean {
-  const settings = getSettings(setting);
+  const settings = getSettings(setting, toolName);
   if (!settings || !toolName) {
     return false;
   }
@@ -203,7 +214,7 @@ export async function signImage(params: {
   setting?: CredentialsSetting;
 }): Promise<Buffer | null> {
   const { image, original, parent, toolName } = params;
-  const settings = getSettings(params.setting);
+  const settings = getSettings(params.setting, toolName);
   if (!image.type || !SIGNABLE_TYPES.has(image.type)) {
     warnUnsigned('unsupported_format');
     return null;

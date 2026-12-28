@@ -837,6 +837,9 @@
               }
             ],
             "previousResponseId": null,
+            "settings": {
+              "max_output_tokens": 8192
+            },
             "status": "completed",
             "usage": {
               "input_tokens": 3003,
@@ -1008,6 +1011,9 @@
               }
             ],
             "previousResponseId": "<resp:3>",
+            "settings": {
+              "max_output_tokens": 8192
+            },
             "status": "completed",
             "usage": {
               "input_tokens": 1503,
@@ -1179,6 +1185,9 @@
               }
             ],
             "previousResponseId": "<resp:2>",
+            "settings": {
+              "max_output_tokens": 8192
+            },
             "status": "completed",
             "usage": {
               "input_tokens": 1601,

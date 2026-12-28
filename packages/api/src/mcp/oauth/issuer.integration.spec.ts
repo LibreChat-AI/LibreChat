@@ -105,6 +105,7 @@ describe('the issuer of a sign-in (real HTTP servers)', () => {
       [gateway, provider, tokens].map(({ origin }) => new URL(origin).host),
       undefined,
       undefined,
+      false,
       getIssuerPolicy({ protocol, oauth, source }),
     );
     await flows.initFlow(flowId, 'mcp_oauth', flowMetadata);
@@ -411,6 +412,61 @@ describe('the issuer of a sign-in (real HTTP servers)', () => {
           : accept(body);
       await expect(signIn({})).resolves.toBeDefined();
       expect(types()).toEqual([expect.any(String), undefined]);
+    });
+
+    describe('with offline access that only the issuer lists', () => {
+      const offline = {
+        scopes_supported: ['offline_access'],
+        grant_types_supported: ['refresh_token'],
+      };
+      const asked = () =>
+        gateway.requests
+          .filter(({ path }) => path === '/register')
+          .map(({ body }) => {
+            const { application_type, scope } = JSON.parse(body);
+            return [application_type != null, scope];
+          });
+
+      beforeEach(() => {
+        gateway.pages['/.well-known/oauth-protected-resource'] = {
+          body: {
+            resource: gateway.origin,
+            authorization_servers: [gateway.origin],
+            scopes_supported: ['read'],
+          },
+        };
+      });
+
+      it('asks for it once the metadata is confirmed, and not if it is refused', async () => {
+        const answer = metadata(provider.origin, provider.origin, tokens.origin, offline);
+        gateway.pages[OAUTH] = answer;
+        await expect(signIn({ protocol: 'auto' })).rejects.toThrow(IssuerError);
+        expect(asked()).toEqual([]);
+        provider.pages[OAUTH] = answer;
+        await expect(signIn({ protocol: 'auto' })).resolves.toBeDefined();
+        expect(asked()).toEqual([[true, 'read offline_access']]);
+      });
+
+      it('registers without both if the provider refuses the type and the scope', async () => {
+        gateway.pages[OAUTH] = metadata(gateway.origin, gateway.origin, gateway.origin, offline);
+        const accept = gateway.pages['/register'] as (body: string) => Answer;
+        gateway.pages['/register'] = (body) => {
+          const { application_type, scope } = JSON.parse(body);
+          if (application_type != null) {
+            return { status: 400, body: { error: 'invalid_client_metadata' } };
+          }
+          return scope.includes('offline_access')
+            ? { status: 400, body: { error: 'invalid_scope' } }
+            : accept(body);
+        };
+        await expect(signIn({})).resolves.toBeDefined();
+        expect(asked()).toEqual([
+          [true, 'read offline_access'],
+          [false, 'read offline_access'],
+          [true, 'read'],
+          [false, 'read'],
+        ]);
+      });
     });
 
     it('does not try again if the provider fails', async () => {

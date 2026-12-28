@@ -43,6 +43,7 @@ export interface ToolRun<L> extends Omit<AutomationCall, 'tool' | 'args' | 'limi
   /** The operator's limits and the agent's own, combined. */
   limits: L;
   signal?: AbortSignal;
+  preview?: boolean;
 }
 
 type Execute = (input: Record<string, unknown>, runtime: unknown) => Promise<Reply>;
@@ -58,6 +59,8 @@ interface ToolSpec<D, L> {
 interface ToolDraft<D, L, S extends z.ZodObject> {
   name: string;
   schema: S;
+  /** Excludes fields supplied by the approval hook from the model's arguments. */
+  publicSchema?: z.ZodObject;
   permissions: Permissions[];
   run: (deps: D, run: ToolRun<L>, args: z.output<S>) => Promise<Reply>;
 }
@@ -65,7 +68,7 @@ interface ToolDraft<D, L, S extends z.ZodObject> {
 /** Keeps the schema, the arguments of `run` and the definition the model sees in step. */
 export function defineTool<D, L, S extends z.ZodObject>(
   family: AutomationToolFamily,
-  { name, schema, permissions, run }: ToolDraft<D, L, S>,
+  { name, schema, publicSchema, permissions, run }: ToolDraft<D, L, S>,
 ): ToolSpec<D, L> {
   const description = family.descriptions[name];
   return {
@@ -73,7 +76,7 @@ export function defineTool<D, L, S extends z.ZodObject>(
     definition: {
       name,
       description,
-      parameters: toToolParameters(schema) as LCTool['parameters'],
+      parameters: toToolParameters(publicSchema ?? schema) as LCTool['parameters'],
       /** A call from code would pass by the question the person is asked. */
       allowed_callers: ['direct'],
     },
@@ -167,6 +170,12 @@ export interface AutomationTools<D> {
 
 interface AutomationToolsInput<D, L> {
   family: AutomationToolFamily;
+  /** Separate broker operation so an older web process can never execute a preview. */
+  preview?: {
+    name: string;
+    /** A role lookup that never creates a missing role. */
+    role: (deps: D) => CheckAccessParams['getRoleByName'];
+  };
   permissionType: PermissionTypes;
   /** The tool that says what there is, and why the run may create nothing. */
   list: string;
@@ -181,6 +190,7 @@ interface AutomationToolsInput<D, L> {
 /** The tools behind one automation capability: who gets which, and under what limits. */
 export function createAutomationTools<D, L extends TAutomationLimits>({
   family,
+  preview,
   permissionType,
   list,
   tools,
@@ -302,18 +312,25 @@ export function createAutomationTools<D, L extends TAutomationLimits>({
     createCaller:
       ({ getDeps, getRoleByName, getAppConfig, app }) =>
       async (user, { tool: name, args, ...run }) => {
-        const spec = specs.get(name);
+        const checking = preview != null && name === preview.name;
+        const spec = specs.get(checking ? create : name);
         if (!spec) return null;
         const { id: userId, role, tenantId, idOnTheSource } = user;
+        const deps = getDeps();
+        const roleLookup = checking ? preview.role(deps) : getRoleByName;
         const [isPermitted, config] = await Promise.all([
-          isAllowed({ user, getRoleByName }, spec.permissions),
+          isAllowed({ user, getRoleByName: roleLookup }, spec.permissions),
           getAppConfig({ userId, role, tenantId, idOnTheSource }),
         ]);
         if (!config.endpoints?.agents?.capabilities?.includes(capability)) {
           return refuse('unavailable', 'This tool is turned off on this server.');
         }
         if (!isPermitted) return refuse('not_permitted', words.role);
-        return spec.run(getDeps(), { ...run, user, app, limits: limits(config, run.limits) }, args);
+        return spec.run(
+          deps,
+          { ...run, preview: checking, user, app, limits: limits(config, run.limits) },
+          args,
+        );
       },
   };
 }

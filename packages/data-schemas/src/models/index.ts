@@ -42,6 +42,7 @@ import { createChannelIdentityModel } from './channelIdentity';
 import { createSkillSyncStatusModel } from './skillSyncStatus';
 import { createConversationTagModel } from './conversationTag';
 import { createCodeEnvironmentModel } from './codeEnvironment';
+import { createProcessPresenceModel } from './processPresence';
 import { createSkillRevisionModel } from './skillRevision';
 import { createSkillDeletionModel } from './skillDeletion';
 import { createAgentCategoryModel } from './agentCategory';
@@ -185,6 +186,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   ItemUsage: ReturnType<typeof createUsageModel>;
   RunBudget: ReturnType<typeof createRunBudgetModel>;
   ResourceLock: ReturnType<typeof createResourceLockModel>;
+  ProcessPresence: ReturnType<typeof createProcessPresenceModel>;
 } {
   const models = {
     User: createUserModel(mongoose),
@@ -276,6 +278,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     UsageCoverage: createUsageCoverageModel(mongoose),
     RunBudget: createRunBudgetModel(mongoose),
     ResourceLock: createResourceLockModel(mongoose),
+    ProcessPresence: createProcessPresenceModel(mongoose),
   };
   /**
    * Background index builds fail silently unless an 'index' listener is

@@ -17,6 +17,7 @@ jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
   dataService: {
+    getAvailableTools: async () => [{ pluginKey: 'calculator', name: 'Calculator' }],
     updateAgentEventSubscription: jest.fn(),
     getAgentEventSubscriptionGrant: jest.fn(),
     confirmAgentEventSubscriptionGrant: jest.fn(),
@@ -275,6 +276,27 @@ it('says which tools are not included when none of the others can be named', asy
   expect(screen.queryByText('com_ui_events_grant_unsupported')).not.toBeInTheDocument();
 });
 
+it('uses the builder names and keeps the original keys for the grant', async () => {
+  service.getAgentEventSubscriptionGrant.mockResolvedValue({
+    ...active,
+    state: 'missing',
+    tools: { offered: ['subscribe', 'schedule', 'calculator'], allowed: [] },
+  });
+  show();
+  for (const name of ['com_agents_subscribe', 'com_agents_schedule', 'Calculator']) {
+    await userEvent.click(await screen.findByRole('checkbox', { name }));
+  }
+  await userEvent.click(confirm());
+  await waitFor(() =>
+    expect(service.confirmAgentEventSubscriptionGrant).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        tools: expect.arrayContaining(['subscribe', 'schedule', 'calculator']),
+      }),
+    ),
+  );
+});
+
 it('ticks nothing for access to everything that its owner revoked', async () => {
   service.getAgentEventSubscriptionGrant.mockResolvedValue({
     ...active,
@@ -283,9 +305,7 @@ it('ticks nothing for access to everything that its owner revoked', async () => 
     tools: { offered: ['web_search'], allowed: [], kept: [] },
   });
   show();
-  expect(
-    await screen.findByRole('checkbox', { name: 'com_ui_schedule_consent_tool_web' }),
-  ).not.toBeChecked();
+  expect(await screen.findByRole('checkbox', { name: 'com_ui_web_search' })).not.toBeChecked();
 });
 
 it('asks for no access where the agent has nothing to allow', async () => {

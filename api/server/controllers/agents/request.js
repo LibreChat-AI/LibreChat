@@ -9,7 +9,6 @@ const { v5: uuidv5 } = require('uuid');
 const {
   Constants,
   EModelEndpoint,
-  ErrorTypes,
   ViolationTypes,
   isEphemeralAgentId,
 } = require('librechat-data-provider');
@@ -53,7 +52,7 @@ const {
   projectsAccessFor,
   requestProjectReader,
   assertChatProjectInstructions,
-  getChatProjectTurnFailure,
+  getInitializationFailure,
   resolveConversationAnchor,
   attachConversationCreatedAt,
   getConversationWriteContext,
@@ -79,8 +78,6 @@ const {
   canEventActorPause,
   resolveAgentTurnExecutionPlan,
   logAgentMemorySnapshot,
-  getCodeWorkspaceSelectionErrorDetails,
-  getAgentErrorMetadata,
   getSafeErrorMetadata,
   shouldPersistEventInitializationError,
   getInitializedAgentJobMetadata,
@@ -129,6 +126,7 @@ const {
   isConcurrencyExempt,
   bindViolationReporter,
   imageAreaMessageFields,
+  isPausedForApproval,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const {
@@ -194,31 +192,6 @@ function sendGenerationJson(res, status, body, generationProtocolVersion) {
     res.setHeader(GENERATION_PROTOCOL_HEADER, String(generationProtocolVersion));
   }
   return res.status(status).json({ ...body, generationProtocolVersion });
-}
-
-function getInitializationFailure(error) {
-  if (error?.code === ErrorTypes.RESOURCE_RECOVERY_REQUIRED) {
-    return {
-      status: 409,
-      code: ErrorTypes.RESOURCE_RECOVERY_REQUIRED,
-      error: error.message || 'Attached resources must be restored before retrying.',
-    };
-  }
-
-  const projectFailure = getChatProjectTurnFailure(error);
-  if (projectFailure) {
-    return projectFailure;
-  }
-
-  const metadata = getAgentErrorMetadata(error);
-  if (!metadata?.status) {
-    return null;
-  }
-  return {
-    ...metadata,
-    ...getCodeWorkspaceSelectionErrorDetails(error),
-    error: error?.message || 'Failed to start generation',
-  };
 }
 
 function resolveConversationCreatedAt({
@@ -2546,7 +2519,7 @@ async function continueRequest({
         return terminalClaim != null;
       }
       terminalPersistenceChecked = true;
-      if (client?.pendingApproval) {
+      if (isPausedForApproval(client)) {
         // AgentClient installed a durable pause-persistence barrier in the
         // running→requires_action CAS. BaseClient must not start its ordinary
         // `unfinished:false` response write; the HITL branch persists the

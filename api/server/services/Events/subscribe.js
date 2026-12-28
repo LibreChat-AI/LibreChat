@@ -7,7 +7,7 @@ const {
 const { createProviders, createTokenStore, createProxyAwareFetch } = require('@librechat/api');
 const { events: integrations } = require('~/server/services/Integrations');
 const { getAppConfig } = require('~/server/services/Config/app');
-const { getConvo } = require('~/models');
+const { getConvo, findRolesByNames } = require('~/models');
 const people = require('./people');
 const sharing = require('./sharing');
 const tokens = require('./tokens');
@@ -38,5 +38,6 @@ module.exports = {
   usable: sharing.usable,
   changed: tokens.upkeep.changed,
   getConvo,
+  findRolesByNames,
   clientUrl: process.env.DOMAIN_CLIENT,
 };

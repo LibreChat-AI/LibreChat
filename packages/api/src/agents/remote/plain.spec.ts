@@ -277,6 +277,8 @@ beforeAll(async () => {
     summarization: () => ({}),
     getSkillMethods: () => db,
     getSkillToolDeps: () => ({
+      /* Access is faked by `findAccessibleResources`; the use check has its own table. */
+      checkSkillUse: () => ({ user: async () => null, accept: async () => true }),
       getSkillByName: db.getSkillByName,
       listSkillFiles: db.listSkillFiles,
       uploadRegistry: createCodeApiUploadRegistry(),

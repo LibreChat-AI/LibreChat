@@ -169,6 +169,7 @@ export function createMCPOAuthInitiateHandler(
         allowedAddresses,
         tenantId,
         target.value.proxy,
+        false,
         getIssuerPolicy(target.value.config),
       );
 

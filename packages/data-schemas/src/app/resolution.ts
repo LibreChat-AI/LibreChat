@@ -7,6 +7,8 @@ import {
   INTERFACE_PERMISSION_FIELDS,
   RUNTIME_CONFIG_INTERFACE_FIELDS,
   PERMISSION_SUB_KEYS,
+  MCPOptionsSchema,
+  SSEOptionsSchema,
   isProcessMCPServerConfig,
   EModelEndpoint,
   configSchema,
@@ -996,6 +998,47 @@ function toIssuePath(path: readonly PropertyKey[]): IssuePath {
   return path.filter((segment): segment is string | number => typeof segment !== 'symbol');
 }
 
+function mcpTransport(server: AnyObject) {
+  const { type, url, command, args } = server;
+  if (type !== undefined) {
+    return MCPOptionsSchema.options.find((option) => option.shape.type.safeParse(type).success);
+  }
+  // An HTTP edit can precede the URL. Attribution ignores missing fields the edit did not supply.
+  if (url === undefined && !isProcessMCPServerConfig(server)) {
+    return SSEOptionsSchema;
+  }
+  return MCPOptionsSchema.options.find(
+    (option) => option.safeParse({ url, command, args }).success,
+  );
+}
+
+/**
+ * An inferred SSE server can fail the WebSocket branch only on its inherited URL, hiding
+ * every issue with the edited HTTP fields. Match the transport before judging its settings.
+ */
+function mcpServerIssues(issues: SchemaIssue[], servers: unknown): SchemaIssue[] {
+  if (!isPlainObject(servers)) {
+    return issues;
+  }
+  const checked = new Set<string>();
+  return issues.flatMap((issue) => {
+    const [name] = issue.path;
+    if (typeof name !== 'string' || !isPlainObject(servers[name])) {
+      return [issue];
+    }
+    if (checked.has(name)) {
+      return [];
+    }
+    const server = servers[name];
+    const result = mcpTransport(server)?.safeParse(server, { reportInput: true });
+    if (!result || result.success) {
+      return [issue];
+    }
+    checked.add(name);
+    return result.error.issues.map((error) => ({ ...error, path: [name, ...error.path] }));
+  });
+}
+
 /**
  * Unwrap record-key failures and select the closest union branch by issue count, then depth.
  * Nested issues have relative paths, so each wrapper's path is prepended before recursing.
@@ -1399,7 +1442,13 @@ function collectOverrideIssues(
       reportInput: true,
     });
     const shapeIssues = findShapeIssues(schema, merged[section], []);
-    const schemaIssues = result.success ? [] : expandSchemaIssues(result.error.issues);
+    const schemaIssues = result.success
+      ? []
+      : expandSchemaIssues(
+          section === 'mcpServers'
+            ? mcpServerIssues(result.error.issues, merged[section])
+            : result.error.issues,
+        );
     if (result.success && shapeIssues.length === 0) {
       validSections.add(section);
       if (normalized) {
@@ -1696,7 +1745,11 @@ function stripInvalidOverrides(
   let stripped: unknown = combineStoredFoldedItems(config.overrides, principal, sink != null);
   const getIssues = (normalized?: AnyObject) =>
     collectOverrideIssues(stripped, base, derivation, normalized).filter(
-      (issue) => !WRITE_ONLY_DERIVED_ISSUES.has(issue.code),
+      // Keep both legacy values until the image tool is known. Excluded MCP tools
+      // still need keepOriginal, while eligible tools must apply the watermark.
+      (issue) =>
+        !WRITE_ONLY_DERIVED_ISSUES.has(issue.code) &&
+        issue.params?.reason !== 'watermark_conflicts_with_keep_original',
     );
   /**
    * Removing a field can make a related field it supplies fail, so check again while

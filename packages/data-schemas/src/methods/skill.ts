@@ -700,6 +700,31 @@ export type UpdateSkillInput = {
   sourceMetadata?: Record<string, unknown>;
 };
 
+type SkillLookupOptions = {
+  accept?: (skill: ISkill & { _id: Types.ObjectId }) => Promise<boolean>;
+  /**
+   * Manual paths (`$` popover, always-apply once Phase 5 lands) set
+   * this so a same-name newer `userInvocable: false` duplicate can't
+   * shadow the older user-invocable doc the popover surfaced.
+   * Disable-model-invocation status is irrelevant here. Manually-
+   * primed disabled skills are explicitly supported (iter 4).
+   */
+  preferUserInvocable?: boolean;
+  /**
+   * Model paths (`skill` / `read_file` tool handlers) set this so a
+   * same-name newer `disable-model-invocation: true` duplicate can't
+   * shadow the cataloged model-invocable doc. User-invocability is
+   * irrelevant here. `userInvocable: false` skills are model-only
+   * and remain valid model-invocation targets.
+   *
+   * Both flags fall back to the newest match when no preferred doc
+   * exists, so handlers can still fire their explicit-rejection
+   * error paths (e.g. "cannot be invoked by the model" in the
+   * disabled-only case).
+   */
+  preferModelInvocable?: boolean;
+};
+
 export type GetAuthorSkillByNameParams = {
   name: string;
   author: Types.ObjectId | string;
@@ -849,7 +874,28 @@ export type ListSkillsByAccessParams = {
   search?: string;
   limit: number;
   cursor?: string | null;
+  /**
+   * The model's skill list instead of a page: the skills on for this user and not taken down,
+   * one per name, the one a call by that name loads. The names created last come first, so
+   * no edit changes the order, and `disable-model-invocation` ones follow all others.
+   * `has_more` says that not all of the others are here. `cursor` does not apply.
+   */
+  listed?: {
+    /** Whose own skills are on without a switch. */
+    author?: string;
+    /** Ids the user switched on, and off. */
+    on: string[];
+    off: string[];
+    /** A skill without a switch is on, whoever wrote it. */
+    allOn: boolean;
+    /** Names that another source answers to. */
+    without?: string[];
+  };
 };
+
+/** What a skill summary reads. `body` and `frontmatter` stay out of list payloads. */
+const SUMMARY_FIELDS =
+  'name displayTitle description category author authorName version source sourceMetadata fileCount alwaysApply learning tenantId disableModelInvocation userInvocable allowedTools marketplace createdAt updatedAt';
 
 export type ListSkillsByAccessResult = {
   /**
@@ -1136,29 +1182,7 @@ export function createSkillMethods(
   getSkillByName: (
     name: string,
     accessibleIds: Types.ObjectId[],
-    options?: {
-      /**
-       * Manual paths (`$` popover, always-apply once Phase 5 lands) set
-       * this so a same-name newer `userInvocable: false` duplicate can't
-       * shadow the older user-invocable doc the popover surfaced.
-       * Disable-model-invocation status is irrelevant here — manually-
-       * primed disabled skills are explicitly supported (iter 4).
-       */
-      preferUserInvocable?: boolean;
-      /**
-       * Model paths (`skill` / `read_file` tool handlers) set this so a
-       * same-name newer `disable-model-invocation: true` duplicate can't
-       * shadow the cataloged model-invocable doc. User-invocability is
-       * irrelevant here — `userInvocable: false` skills are model-only
-       * and remain valid model-invocation targets.
-       *
-       * Both flags fall back to the newest match when no preferred doc
-       * exists, so handlers can still fire their explicit-rejection
-       * error paths (e.g. "cannot be invoked by the model" in the
-       * disabled-only case).
-       */
-      preferModelInvocable?: boolean;
-    },
+    options?: SkillLookupOptions,
   ) => Promise<(ISkill & { _id: Types.ObjectId }) | null>;
   getAuthorSkillByName: (
     params: GetAuthorSkillByNameParams,
@@ -1435,37 +1459,16 @@ export function createSkillMethods(
   async function getSkillByName(
     name: string,
     accessibleIds: Types.ObjectId[],
-    options?: {
-      /**
-       * Manual paths (`$` popover, always-apply once Phase 5 lands) set
-       * this so a same-name newer `userInvocable: false` duplicate can't
-       * shadow the older user-invocable doc the popover surfaced.
-       * Disable-model-invocation status is irrelevant here — manually-
-       * primed disabled skills are explicitly supported (iter 4).
-       */
-      preferUserInvocable?: boolean;
-      /**
-       * Model paths (`skill` / `read_file` tool handlers) set this so a
-       * same-name newer `disable-model-invocation: true` duplicate can't
-       * shadow the cataloged model-invocable doc. User-invocability is
-       * irrelevant here — `userInvocable: false` skills are model-only
-       * and remain valid model-invocation targets.
-       *
-       * Both flags fall back to the newest match when no preferred doc
-       * exists, so handlers can still fire their explicit-rejection
-       * error paths (e.g. "cannot be invoked by the model" in the
-       * disabled-only case).
-       */
-      preferModelInvocable?: boolean;
-    },
+    options?: SkillLookupOptions,
   ): Promise<(ISkill & { _id: Types.ObjectId }) | null> {
     const Skill = mongoose.models.Skill as Model<ISkillDocument>;
     const preferUserInvocable = options?.preferUserInvocable === true;
     const preferModelInvocable = options?.preferModelInvocable === true;
+    const accept = options?.accept;
     /* Single-doc fast path when no preference is requested — preserves
        the previous performance characteristics for callers that just
        want "newest match". */
-    if (!preferUserInvocable && !preferModelInvocable) {
+    if (!preferUserInvocable && !preferModelInvocable && !accept) {
       const doc = await Skill.findOne({
         name,
         _id: { $in: accessibleIds },
@@ -1487,7 +1490,7 @@ export function createSkillMethods(
       deletingAt: { $exists: false },
       'marketplace.disabled': { $ne: true },
     })
-      .sort({ updatedAt: -1 })
+      .sort({ updatedAt: -1, _id: 1 })
       .lean()) as unknown as Array<ISkill & { _id: Types.ObjectId }>;
     if (docs.length === 0) {
       return null;
@@ -1495,16 +1498,74 @@ export function createSkillMethods(
     for (const doc of docs) {
       backfillDerivedFromFrontmatter(doc);
     }
-    const preferred = docs.find((d) => {
-      if (preferUserInvocable && d.userInvocable === false) {
-        return false;
+    const preferred = (d: ISkill): boolean =>
+      !(preferUserInvocable && d.userInvocable === false) &&
+      !(preferModelInvocable && d.disableModelInvocation === true);
+    const ordered = [...docs.filter(preferred), ...docs.filter((d) => !preferred(d))];
+    if (!accept) {
+      return ordered[0];
+    }
+    for (const doc of ordered) {
+      if (await accept(doc)) {
+        return doc;
       }
-      if (preferModelInvocable && d.disableModelInvocation === true) {
-        return false;
-      }
-      return true;
-    });
-    return preferred ?? docs[0];
+    }
+    return null;
+  }
+
+  async function listSkillsForModel(
+    accessibleIds: Types.ObjectId[],
+    { author, on, off, allOn, without }: NonNullable<ListSkillsByAccessParams['listed']>,
+    limit: number,
+  ): Promise<ListSkillsByAccessResult> {
+    const Skill = mongoose.models.Skill as Model<ISkillDocument>;
+    /* An aggregation casts nothing, so every id is made one here. */
+    const toIds = (ids: Array<string | Types.ObjectId>) =>
+      ids.filter((id) => isValidObjectIdString(String(id))).map((id) => new ObjectId(String(id)));
+    const conditions: QueryFilter<ISkillDocument>[] = [
+      {
+        _id: { $in: toIds(accessibleIds) },
+        deletingAt: { $exists: false },
+        'marketplace.disabled': { $ne: true },
+      },
+    ];
+    if (off.length > 0) {
+      conditions.push({ _id: { $nin: toIds(off) } });
+    }
+    if (without && without.length > 0) {
+      conditions.push({ name: { $nin: without } });
+    }
+    if (!allOn) {
+      const mine = toIds(author ? [author] : []).map((id) => ({ author: id }));
+      conditions.push({ $or: [{ _id: { $in: toIds(on) } }, ...mine] });
+    }
+
+    const rows = await Skill.aggregate<{
+      skill: ISkillSummary & { _id: Types.ObjectId; hidden: number };
+    }>([
+      { $match: { $and: conditions } },
+      { $project: Object.fromEntries(SUMMARY_FIELDS.split(' ').map((field) => [field, 1])) },
+      { $addFields: { hidden: { $cond: [{ $eq: ['$disableModelInvocation', true] }, 1, 0] } } },
+      /* The order `getSkillByName` takes a name's skills in. */
+      { $sort: { hidden: 1, updatedAt: -1, _id: 1 } },
+      {
+        $group: {
+          _id: '$name',
+          skill: { $first: '$$ROOT' },
+          created: { $max: { $cond: [{ $eq: ['$hidden', 0] }, '$_id', null] } },
+        },
+      },
+      { $sort: { 'skill.hidden': 1, created: -1, _id: 1 } },
+      { $limit: limit + 1 },
+    ])
+      /* One round trip: the default first batch is one row short of the longest list. */
+      .option({ batchSize: limit + 2 });
+
+    return {
+      skills: rows.slice(0, limit).map(({ skill: { hidden: _hidden, ...skill } }) => skill),
+      has_more: rows[limit]?.skill.hidden === 0,
+      after: null,
+    };
   }
 
   async function getAuthorSkillByName(
@@ -1539,6 +1600,9 @@ export function createSkillMethods(
     ) {
       return { skills: [], has_more: false, after: null };
     }
+    if (params.listed) {
+      return listSkillsForModel(params.accessibleIds, params.listed, limit);
+    }
 
     let filter: QueryFilter<ISkillDocument> = baseFilter;
     if (cursor) {
@@ -1563,9 +1627,7 @@ export function createSkillMethods(
          100/page of wire traffic. `backfillDerivedFromFrontmatter` is
          still called below as defensive code; it short-circuits when
          `frontmatter` is undefined. */
-      .select(
-        'name displayTitle description category author authorName version source sourceMetadata fileCount alwaysApply learning tenantId disableModelInvocation userInvocable allowedTools marketplace createdAt updatedAt',
-      )
+      .select(SUMMARY_FIELDS)
       .lean();
 
     /* Defensive read-time fallback. With `frontmatter` excluded from the

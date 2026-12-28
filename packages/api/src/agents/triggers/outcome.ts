@@ -14,6 +14,7 @@ import type { SerializableJobData } from '~/stream';
 import { matchesExpectedAction, parseAgentExpectedActionArguments } from './expectedAction';
 import { cancelAgentEventActor, createAgentEventActorActionAdmissionId } from './actor';
 import { parseAgentEventDetachedTerminalEvidence } from './detachedAction';
+import { isBlockedToolOutput } from '../hitl/blocked';
 
 export type { AgentEventAppliedAction } from './types';
 export { matchesExpectedAction } from './expectedAction';
@@ -105,6 +106,7 @@ function toolEvidence(
     if ('function' in call) {
       if (
         call.function.output == null ||
+        isBlockedToolOutput(call.function.output) ||
         isBackgroundNonExecutionReceipt(call.function.output, call.function.arguments)
       ) {
         return [];
@@ -117,7 +119,11 @@ function toolEvidence(
         },
       ];
     }
-    if (call.output == null || isBackgroundNonExecutionReceipt(call.output, call.args)) {
+    if (
+      call.output == null ||
+      isBlockedToolOutput(call.output) ||
+      isBackgroundNonExecutionReceipt(call.output, call.args)
+    ) {
       return [];
     }
     return [

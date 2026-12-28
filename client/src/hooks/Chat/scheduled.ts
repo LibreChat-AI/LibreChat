@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Constants, QueryKeys } from 'librechat-data-provider';
 import type { TScheduledChat } from 'librechat-data-provider';
@@ -53,12 +53,18 @@ export default function useScheduledAnswer(
   const { data: jobs, dataUpdatedAt } = useActiveJobs(id != null);
   const plan = useScheduledChat(id);
   const nextRunAt = plan?.nextRunAt;
-  /** The chat whose messages are older than its last scheduled run. */
-  const [stale, setStale] = useState<string | null>(null);
+  /** The chat whose messages may be older than its last scheduled run. Every mark is a new
+   *  value, so that one which arrives while the mark before it is read is not lost. */
+  const [stale, setStale] = useState<{ id: string } | null>(null);
   /** Counts the times the read is tried again. */
   const [attempt, setAttempt] = useState(0);
   const failures = useRef({ inARow: 0, waiting: false });
   const seen = useRef<{ id: string; plan: TScheduledChat } | null>(null);
+
+  const mark = useCallback((chat: string) => {
+    failures.current.inARow = 0;
+    setStale({ id: chat });
+  }, []);
 
   /** The page's first request has asked already; a chat opened later asks for itself. */
   useEffect(() => {
@@ -75,8 +81,8 @@ export default function useScheduledAnswer(
     if (id == null) {
       return;
     }
-    return watchScheduleChanges(queryClient, id, () => setStale(id));
-  }, [id, queryClient]);
+    return watchScheduleChanges(queryClient, id, () => mark(id));
+  }, [id, mark, queryClient]);
 
   /** The agent may have planned something in the answer that just ended. The next poll asks:
    *  polling goes on for a while after the last job. */
@@ -94,9 +100,9 @@ export default function useScheduledAnswer(
     const last = seen.current;
     seen.current = { id, plan };
     if (last?.id === id && hasEnded(last.plan, plan)) {
-      setStale(id);
+      mark(id);
     }
-  }, [id, plan]);
+  }, [id, mark, plan]);
 
   useEffect(() => {
     if (id == null || nextRunAt == null) {
@@ -130,9 +136,10 @@ export default function useScheduledAnswer(
   }, [dataUpdatedAt]);
 
   /** An answer this page is receiving writes the end of the history itself, so the read waits
-   *  for it. The mark is cleared only by a read nothing else wrote over in the meantime. */
+   *  for it. A read clears only the mark it was started for, and only when nothing else wrote
+   *  over it in the meantime. */
   useEffect(() => {
-    if (stale == null || stale !== id || isSubmitting) {
+    if (stale == null || stale.id !== id || isSubmitting) {
       return;
     }
     let current = true;
@@ -144,8 +151,13 @@ export default function useScheduledAnswer(
       let extra = 1;
       while (current && extra > 0) {
         const start = writes();
+        /** A first load still on its way is joined, not replaced, and may predate the mark. */
+        const joined = start === 0 && queryClient.isFetching(messages) > 0;
         await queryClient.invalidateQueries(messages);
         extra = writes() - start - 1;
+        if (joined && extra === 0) {
+          extra = 1;
+        }
       }
       if (!current) {
         return;
@@ -159,7 +171,8 @@ export default function useScheduledAnswer(
         return;
       }
       failed.inARow = 0;
-      setStale(null);
+      /** A newer mark may be waiting for the page to draw it: it stays. */
+      setStale((latest) => (latest === stale ? null : latest));
       /** After the messages, so that a list which names the new answer finds it on screen. */
       await invalidateConversationLists(queryClient);
     };

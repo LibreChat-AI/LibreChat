@@ -1,6 +1,7 @@
 import { canToolResourceConsume, EToolResources, FileSources } from 'librechat-data-provider';
 import type { RunFileProvenance, TFile } from 'librechat-data-provider';
 import { canConsumeCodeFile, isDestinationUnchosen } from '~/files/consumers';
+import { RunFileAccessError, RunFileExpiredError } from './members';
 
 export interface RunFileScope {
   userId: string;
@@ -186,14 +187,14 @@ export function createRunFileManifest<TArtifact extends RunArtifact>({
   function assertActive(signal?: AbortSignal): void {
     signal?.throwIfAborted();
     if (now() >= createdAt + policy.ttlMs) close();
-    if (closed) throw new Error('This shared-file run has expired. Attach the file to a new turn.');
+    if (closed) throw new RunFileExpiredError();
   }
 
   function executionFor(actor: RunFileActor, signal?: AbortSignal): RunFileExecution {
     assertActive(signal);
     const execution = executions.get(actor.executionId);
     if (!execution?.agentIds.includes(actor.agentId)) {
-      throw new Error('This agent execution cannot access the shared-file run.');
+      throw new RunFileAccessError('This agent execution cannot access the shared-file run.');
     }
     return execution;
   }

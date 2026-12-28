@@ -80,6 +80,7 @@ module.exports = createRemoteAgentPorts({
   getSkillToolDeps,
   getSkillMethods: getSkillDbMethods,
   skillLearningDeps: getSkillLearningDeps,
+  previewFollow: require('~/server/services/Events/preview'),
   getTokenConfigStore: () => getLogStores(CacheKeys.TOKEN_CONFIG),
   getMCPManager,
   getStrategyFunctions,

@@ -131,6 +131,51 @@ describeRedis('MCP catalog fence compatibility (real Redis)', () => {
     return store;
   }
 
+  it.each(['global', 'user', 'migration', 'app'])(
+    'preserves empty schema arrays in the persisted %s catalogue',
+    async (path) => {
+      const store = createStore(false);
+      const scope = { userId, serverName, configGeneration: 'config' };
+      const parameters = {
+        type: 'object' as const,
+        required: [],
+        properties: {
+          list: { type: 'array' as const, default: [], enum: [], allOf: [{ items: [] }] },
+        },
+        examples: [[], {}, null, '__librechat_empty_array_0__', 'literal "[]"'],
+      };
+      const catalog = {
+        example: { type: 'function' as const, function: { name: 'example', parameters } },
+      };
+
+      if (path === 'global') {
+        await store.setCachedTools(catalog);
+        await expect(store.getCachedTools()).resolves.toEqual(catalog);
+        return;
+      }
+      if (path === 'app') {
+        await store.setCachedAppServerTools(serverName, scope.configGeneration, catalog);
+        await expect(
+          store.getCachedAppServerTools(serverName, scope.configGeneration),
+        ).resolves.toEqual(catalog);
+        return;
+      }
+      if (path === 'migration') {
+        const key = `${prefix}::${CacheKeys.TOOL_CACHE}:${ToolCacheKeys.MCP_SERVER(userId, serverName)}`;
+        keys.add(key);
+        await redis.set(key, JSON.stringify({ value: catalog }));
+        // The first read returns the in-memory migration candidate.
+        await store.getCachedTools(scope);
+        await redis.del(key);
+      } else {
+        const publicationGeneration = await store.getMCPToolsCacheGeneration(scope);
+        if (!publicationGeneration) throw new Error('Missing publication generation');
+        await store.setCachedToolsIfCurrent(catalog, { ...scope, publicationGeneration });
+      }
+      await expect(store.getCachedTools(scope)).resolves.toEqual(catalog);
+    },
+  );
+
   it.each([false, true])(
     'keeps a surviving global fence when the lock is lost (old owner: %s)',
     async (oldOwner) => {

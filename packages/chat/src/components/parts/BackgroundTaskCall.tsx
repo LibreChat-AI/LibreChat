@@ -7,6 +7,7 @@ import { toolPanelSpacingClassName } from '../../react/parts/disclosure';
 import useLazyCollapseBody from '../../react/parts/useLazyCollapseBody';
 import { useToolCallIntent } from '../../react/parts/intent';
 import { useMessagePartsHost } from '../../react/host';
+import { imageVerdict } from '../../core/parts/output';
 import BackgroundTaskCard from './BackgroundTaskCard';
 import useServerIcons from '../../react/parts/icons';
 import { useToolPreparation } from './preparation';
@@ -126,6 +127,7 @@ export default function BackgroundTaskCall({
             onClick={handleToggle}
             inProgressText={intent ?? localize('com_ui_background_tasks_checking')}
             finishedText={finishedText}
+            verdict={imageVerdict(output, localize)}
             durationMs={runStepDurationMs}
             icon={<ToolIcon type="background_tasks" isAnimating={phase === 'running'} />}
             hasInput={hasContent}

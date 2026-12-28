@@ -1,8 +1,6 @@
-import { logger } from '@librechat/data-schemas';
 import {
   ErrorTypes,
   isFailurePart,
-  PII_MARKER_TYPES,
   PRIVATE_TEXT_MARKER,
   decideDestinationWrite,
   destinationPolicyVersion,
@@ -18,14 +16,18 @@ import type { MessageMethods } from '@librechat/data-schemas';
 import type { PrivateTextCipher, TextKey } from './crypto';
 import type { AssistantConfig } from '../assistant';
 import type { UserTextKeyOptions } from './keys';
+import {
+  DISCORD_EVENT_SOURCE,
+  SUBSCRIPTION_SOURCE,
+  readEventSource,
+  readTurnKind,
+} from '../../agents/chat/origin';
 import { ContentFilterError, isContentFilterError } from '../../middleware/contentFilter';
+import { createWriterKeys, findPrivateTexts, messageText, replacesText } from './redact';
 import { createPrivateTextCipher, createUserTextCipher } from './crypto';
+import { FIXED_SCHEDULE_DISPATCH_PATH } from '../../crypto/jwt';
 import { authorizeAssistantPersistence } from '../assistant';
-import { getSafeErrorMetadata } from '../../utils/errors';
-import { createPiiTextTransformer } from '../transform';
-import { isTriggered } from '../../agents/chat/origin';
 import { inspectContent } from '../runtime';
-import { createUserTextKeys } from './keys';
 
 interface PrivateTextMessage {
   messageId?: string;
@@ -54,7 +56,6 @@ interface Capture extends TextOwner {
   readonly admissionState: () => boolean | undefined;
 }
 
-const newMarker = new RegExp(`\\[(${PII_MARKER_TYPES})_(\\d+)\\]`, 'g');
 const storedMarker = new RegExp(PRIVATE_TEXT_MARKER, 'g');
 const wholeMarker = new RegExp(`^${PRIVATE_TEXT_MARKER}$`);
 
@@ -120,14 +121,14 @@ export function isPreDenialTextSubmission(req: Request): boolean {
   return req.method === 'POST' && typeof req.body?.text === 'string';
 }
 
-/** Only actual interactive chat POSTs have an owner-view text sidecar in this slice. */
+/** Only a new message of a chat has an owner-view text sidecar: typed, or the prompt of a run. */
 export function isPrivateTextChatSubmission(req: Request): boolean {
   if (req.method !== 'POST' || typeof req.body?.text !== 'string') {
     return false;
   }
   const path = req.originalUrl?.split('?', 1)[0]?.replace(/\/$/, '');
   const base = '/api/agents/chat';
-  if (path === base) {
+  if (path === base || path === FIXED_SCHEDULE_DISPATCH_PATH) {
     return true;
   }
   if (path == null || !path.startsWith(`${base}/`)) {
@@ -178,21 +179,7 @@ export function rejectUnprotectedDeniedMessage(req: PrivateTextRequest, res: Res
     return false;
   }
   try {
-    const finding = inspectContent(
-      [
-        {
-          id: 'chat.text',
-          path: '/text',
-          text,
-          source: 'message',
-          field: 'text',
-          format: 'plain',
-          treatment: 'replaceable',
-          provenance: 'user',
-        },
-      ],
-      { filters, legacyPii },
-    );
+    const finding = inspectContent([messageText(text)], { filters, legacyPii });
     if (finding == null) {
       return false;
     }
@@ -227,18 +214,37 @@ export function privateTextBinding(
   ];
 }
 
-/** Installed only on the authenticated interactive Agent chat router, before any content consumer. */
+/** Event sources that start a run with a text its owner wrote. The server names the source. */
+const OWNER_EVENT_SOURCES: ReadonlySet<string> = new Set([
+  SUBSCRIPTION_SOURCE,
+  DISCORD_EVENT_SOURCE,
+]);
+
+/**
+ * Whether the text of a turn is its owner's own: they sent it now, here or in Discord, or wrote it
+ * into the schedule that is due or the subscription that an event matched. Each of these has the
+ * same `clientRequestId` on each attempt, so its markers stay. No other turn counts, also not a
+ * kind that comes later.
+ */
+function isOwnText(req: Request): boolean {
+  const kind = readTurnKind(req) ?? 'user';
+  if (kind === 'user' || kind === 'schedule') return true;
+  const source = kind === 'event' ? readEventSource(req) : undefined;
+  return source != null && OWNER_EVENT_SOURCES.has(source);
+}
+
+/** Installed only on the authenticated Agent chat router, before any content consumer. */
 export function createPrivateTextIngress(
   options: UserTextKeyOptions & {
     getFilters(req: Request): FiltersConfig | undefined;
     getLegacyPii(req: Request): MessageFilterPiiConfig | undefined;
   },
 ): RequestHandler {
-  const keys = createUserTextKeys(options);
+  const readKey = createWriterKeys(options);
   /** Waits only for a text with a match. Any other goes on in the same step. */
   return async (req, res, next) => {
-    const rule = options.getFilters(req)?.messages?.pii;
-    if (rule?.action !== 'redact' || typeof req.body?.text !== 'string') {
+    const policy = { filters: options.getFilters(req), legacyPii: options.getLegacyPii(req) };
+    if (!replacesText(policy) || typeof req.body?.text !== 'string') {
       next();
       return;
     }
@@ -263,7 +269,7 @@ export function createPrivateTextIngress(
     };
     if (
       req.path === '/resume' ||
-      isTriggered(req) ||
+      !isOwnText(req) ||
       body.isEdited ||
       body.isContinued ||
       body.isRegenerate ||
@@ -282,22 +288,8 @@ export function createPrivateTextIngress(
       return;
     }
     try {
-      const fragment = {
-        id: 'chat.text',
-        path: '/text',
-        text: body.text,
-        source: 'message',
-        field: 'text',
-        format: 'plain',
-        treatment: 'replaceable',
-        provenance: 'user',
-      } as const;
-      const legacy = inspectContent([fragment], { legacyPii: options.getLegacyPii(req) });
-      if (legacy != null) {
-        throw new ContentFilterError(legacy);
-      }
-      const result = createPiiTextTransformer(rule).createSession().transform(fragment);
-      if (result.replacements === 0) {
+      const found = findPrivateTexts([body.text], policy);
+      if (!found) {
         next();
         return;
       }
@@ -310,26 +302,17 @@ export function createPrivateTextIngress(
       ) {
         throw unavailable();
       }
-      const key = await keys.ensure(userId).catch((error: unknown) => {
-        logger.error(
-          '[private text] A message was refused for want of a key',
-          getSafeErrorMetadata(error),
-        );
-        throw unavailable();
-      });
-      const cipher = createUserTextCipher(key);
+      const { key, cipher } = await readKey(userId);
       const revision = cipher.revision([body.clientRequestId, body.text]);
       // A keyed, turn-specific namespace prevents unrelated historical placeholders aliasing.
-      const text = result.content.replace(newMarker, (marker, category: string, index: string) =>
-        body.text.includes(marker) ? marker : `[${category}_${index}_${revision}]`,
-      );
+      const [text] = found.write(({ type, index }) => `[${type}_${index}_${revision}]`);
       capture(req, {
         userId,
         tenantId,
         revision,
         text,
         envelope: cipher.seal(body.text, [revision]),
-        key: key.toString('base64'),
+        key,
         cipher,
       });
       body.text = text;

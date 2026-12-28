@@ -7601,7 +7601,12 @@ describe('Conversation Operations', () => {
           },
           interrupt: {
             id: `interrupt-${suffix}`,
-            payload: { type: 'ask_user_question', actionId: `action-${suffix}` },
+            payload: {
+              type: 'ask_user_question',
+              actionId: `action-${suffix}`,
+              args: { filter: {} },
+              toolApprovalBindings: {},
+            },
           },
           suspensionDigest: `digest-${suffix}`,
         });
@@ -7683,7 +7688,7 @@ describe('Conversation Operations', () => {
           }),
         ).resolves.toEqual({ status: 'stored' });
         await expect(methods.getAgentEventActorSnapshot(owner)).resolves.toMatchObject({
-          suspension: { kind: 'human_decision' },
+          suspension: { kind: 'human_decision', suspension: first },
         });
         await expect(
           methods.storeAgentEventActorSuspension({
