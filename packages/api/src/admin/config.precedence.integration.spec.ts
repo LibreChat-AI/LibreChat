@@ -154,17 +154,22 @@ const stored = (principalType: string, principalId: string) =>
   methods.findConfigByPrincipal(principalType as never, principalId, { includeInactive: true });
 
 describe('validation on the Base floor (W2-3)', () => {
-  it('checks image conflicts across profiles only for people who receive both settings', async () => {
+  function imageSettings() {
     const handlers = createHandlers();
-    const group = { principalType: 'group', principalId: await createGroup('Studio') };
-    const member = { principalType: 'user', principalId: await createUser('artist@example.com') };
-    const other = { principalType: 'user', principalId: await createUser('other@example.com') };
-    await methods.addUserToGroup(member.principalId, group.principalId);
-    const save = (params: typeof group, imageGeneration: object) =>
+    const save = (params: typeof BASE, imageGeneration: object) =>
       call(handlers.upsertConfigOverrides, {
         params,
         body: { overrides: { fileConfig: { imageGeneration } } },
       });
+    return { handlers, save };
+  }
+
+  it('checks image conflicts across profiles only for people who receive both settings', async () => {
+    const { save } = imageSettings();
+    const group = { principalType: 'group', principalId: await createGroup('Studio') };
+    const member = { principalType: 'user', principalId: await createUser('artist@example.com') };
+    const other = { principalType: 'user', principalId: await createUser('other@example.com') };
+    await methods.addUserToGroup(member.principalId, group.principalId);
     const label = { watermark: { enabled: true } };
     expect((await save(member, { keepOriginal: true })).statusCode).toBe(201);
     for (const profile of [group, BASE]) {
@@ -185,43 +190,36 @@ describe('validation on the Base floor (W2-3)', () => {
   });
 
   it('judges simultaneous writes against the settings that won and honors group opt-outs', async () => {
-    const handlers = createHandlers();
+    const { save } = imageSettings();
     const group = { principalType: 'group', principalId: await createGroup('Studio') };
     const member = { principalType: 'user', principalId: await createUser('artist@example.com') };
     await methods.addUserToGroup(member.principalId, group.principalId);
-    const put = (params: typeof group, imageGeneration: object) =>
-      call(handlers.upsertConfigOverrides, {
-        params,
-        body: { overrides: { fileConfig: { imageGeneration } } },
-      });
     const results = await Promise.all([
-      put(BASE, { watermark: { enabled: true } }),
-      put(member, { keepOriginal: true }),
+      save(BASE, { watermark: { enabled: true } }),
+      save(member, { keepOriginal: true }),
     ]);
     expect(results.map((r) => r.statusCode).sort()).toEqual([201, 400]);
-    expect((await put(group, { watermark: { enabled: false } })).statusCode).toBe(201);
+    expect((await save(group, { watermark: { enabled: false } })).statusCode).toBe(201);
     const retry =
       results[0].statusCode === 400
-        ? await put(BASE, { watermark: { enabled: true } })
-        : await put(member, { keepOriginal: true });
+        ? await save(BASE, { watermark: { enabled: true } })
+        : await save(member, { keepOriginal: true });
     expect(retry.statusCode).toBe(201);
   });
 
   it('allows a group override when every member has opted out of the inherited watermark', async () => {
-    const handlers = createHandlers();
+    const { save } = imageSettings();
     const group = { principalType: 'group', principalId: await createGroup('Studio') };
+    expect((await save(group, { keepOriginal: true })).statusCode).toBe(201);
+    expect((await save(BASE, { watermark: { enabled: true } })).statusCode).toBe(400);
+    expect((await save(group, {})).statusCode).toBe(200);
     await methods.addUserToGroup(await createUser('artist@example.com'), group.principalId);
-    const save = (params: typeof group, imageGeneration: object) =>
-      call(handlers.upsertConfigOverrides, {
-        params,
-        body: { overrides: { fileConfig: { imageGeneration } } },
-      });
     expect((await save(BASE, { watermark: { enabled: true } })).statusCode).toBe(201);
     expect((await save(group, { keepOriginal: true })).statusCode).toBe(400);
     expect((await save(roleParams('USER'), { watermark: { enabled: false } })).statusCode).toBe(
       201,
     );
-    expect((await save(group, { keepOriginal: true })).statusCode).toBe(201);
+    expect((await save(group, { keepOriginal: true })).statusCode).toBe(200);
     expect((await save(roleParams('USER'), {})).statusCode).toBe(400);
   });
 
@@ -247,19 +245,15 @@ describe('validation on the Base floor (W2-3)', () => {
   });
 
   it('checks the effective image options again when reactivating a profile', async () => {
-    const handlers = createHandlers();
+    const { handlers, save } = imageSettings();
     await createRole('artist');
     const params = roleParams('artist');
-    const put = (target: typeof params, imageGeneration: object) =>
-      call(handlers.upsertConfigOverrides, {
-        params: target,
-        body: { overrides: { fileConfig: { imageGeneration } } },
-      });
     const toggle = (isActive: boolean) =>
       call(handlers.toggleConfig, { params, body: { isActive } });
-    expect((await put(params, { keepOriginal: true })).statusCode).toBe(201);
+    expect((await save(params, { keepOriginal: true })).statusCode).toBe(201);
+    expect((await save(BASE, { watermark: { enabled: true } })).statusCode).toBe(400);
     expect((await toggle(false)).statusCode).toBe(200);
-    expect((await put(BASE, { watermark: { enabled: true } })).statusCode).toBe(201);
+    expect((await save(BASE, { watermark: { enabled: true } })).statusCode).toBe(201);
     expect((await toggle(true)).statusCode).toBe(400);
     expect((await stored('role', 'artist'))?.isActive).toBe(false);
   });
