@@ -1,4 +1,4 @@
-import { LocalStorageKeys, isRetiredEndpoint } from 'librechat-data-provider';
+import { LocalStorageKeys, isRetiredEndpoint, readSessionHint } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
 import {
   STORAGE_OWNER_KEY,
@@ -116,6 +116,18 @@ export function clearLocalStorage(skipFirst?: boolean) {
   });
 }
 
+/** A logout or deletion response can expire the cookie before its callback runs. Keep
+ * the hint from the last claim so another sign-in by the same account is still visible. */
+const STORAGE_SESSION_KEY = 'librechat-storage-session';
+
+export function getStorageSession(): string | null {
+  try {
+    return localStorage.getItem(STORAGE_SESSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Records the signed-in account as the owner of this browser's stored choices, dropping those of a
  * different previous owner. Returns whether the owner changed. The same account signing in again
@@ -130,6 +142,14 @@ export function claimLocalStorage(userId?: string | null): boolean {
     unstoredDrafts.clear();
   }
   heldFor = userId;
+  try {
+    const hint = readSessionHint(document.cookie);
+    if (hint) {
+      localStorage.setItem(STORAGE_SESSION_KEY, hint);
+    }
+  } catch {
+    /** A full store must not prevent the owner switch from freeing space. */
+  }
   try {
     const owner = localStorage.getItem(STORAGE_OWNER_KEY);
     if (owner === userId) {

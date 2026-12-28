@@ -106,11 +106,14 @@ jest.mock('~/data-provider', () => ({
     },
   ),
   useLogoutUserMutation: jest.fn(
-    (options: {
-      onSuccess: (...args: unknown[]) => void;
-      onError: (...args: unknown[]) => void;
-    }) => {
-      mockCapturedLogoutOptions = options;
+    (options: { onLogout: () => void; onSuccess: (...args: unknown[]) => void }) => {
+      mockCapturedLogoutOptions = {
+        onSuccess: (...args) => {
+          options.onLogout();
+          options.onSuccess(...args);
+        },
+        onError: () => options.onLogout(),
+      };
       return { mutate: mockLogoutMutate };
     },
   ),
