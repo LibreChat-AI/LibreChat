@@ -123,7 +123,11 @@ describe('saving a message without a run', () => {
       pluginContext: [note],
     });
     const plain = await save({ text: 'Fine', pluginContext: forged });
-    expect(plain.saveMessage.mock.calls[0][1]).not.toHaveProperty('pluginContext');
+    /* Empty, so that no notes stay behind when the message replaces a stored one. */
+    expect(plain.saveMessage.mock.calls[0][1]).toHaveProperty('pluginContext', []);
+    setPluginHookSource(undefined);
+    const unread = await save({ text: 'Fine', pluginContext: forged });
+    expect(unread.saveMessage.mock.calls[0][1]).not.toHaveProperty('pluginContext');
   });
 
   it('asks nobody about a message without text', async () => {

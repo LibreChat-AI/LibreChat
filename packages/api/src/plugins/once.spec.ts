@@ -9,6 +9,14 @@ describe('createMemoryOnceStore', () => {
     expect(store.markOnce('conversation-b', 'hook')).toBe(true);
   });
 
+  it('tells whether a key is marked without marking it', () => {
+    const store = createMemoryOnceStore();
+    expect(store.has('conversation-a', 'hook')).toBe(false);
+    expect(store.markOnce('conversation-a', 'hook')).toBe(true);
+    expect(store.has('conversation-a', 'hook')).toBe(true);
+    expect(store.has('conversation-b', 'hook')).toBe(false);
+  });
+
   it('evicts the least-recently-active scope, never a touched one', () => {
     const store = createMemoryOnceStore(2);
     expect(store.markOnce('active', 'rare-hook')).toBe(true);
@@ -36,6 +44,7 @@ describe('setPluginHookOnceStore', () => {
     const marked: string[] = [];
     setPluginHookOnceStore({
       touch() {},
+      has: () => false,
       markOnce(scope, key) {
         marked.push(`${scope}:${key}`);
         return true;

@@ -1,10 +1,10 @@
 import type { SubmissionChecker } from '~/agents/hooks/submission';
 import type { ChatTurnOrigin } from './origin';
 import { SubmissionRefusedError } from '~/agents/hooks/refusal';
+import { admitChatTurn, pluginNoteFields } from './admission';
 import { setPluginHookSource } from '~/agents/hooks/source';
 import { restoreChatTurnOrigin } from './origin';
 import { readChatTurnState } from './state';
-import { admitChatTurn } from './admission';
 
 const checker = jest.fn<ReturnType<SubmissionChecker>, Parameters<SubmissionChecker>>();
 const turn = { text: 'hello', conversationId: 'chat-1' };
@@ -34,6 +34,10 @@ describe('admitChatTurn', () => {
     const req = request();
     await admitChatTurn(req, turn);
     expect(readChatTurnState(req).pluginContext).toEqual([{ plugin: 'a', text: 'note' }]);
+    expect(pluginNoteFields(req)).toEqual({ pluginContext: [{ plugin: 'a', text: 'note' }] });
+    expect(pluginNoteFields(req, { isEdited: true })).toEqual({});
+    expect(pluginNoteFields(req, { isCompaction: true })).toEqual({});
+    expect(pluginNoteFields(request())).toEqual({});
   });
 
   it('throws what the sender is told', async () => {

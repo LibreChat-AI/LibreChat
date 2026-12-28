@@ -65,11 +65,19 @@ const agentThatSays = (...answers: string[]) => {
   return current.agent('main');
 };
 
+/** Every process that has executed runs. A test may start another one. */
+const runners = new Set<number>();
+
 afterEach(() => {
   const { web, host } = harness.server.pids;
+  const runner = HOSTED ? host : web;
+  if (runner !== undefined) runners.add(runner);
   for (const { ancestors } of reads()) {
     if (ancestors.length === 0) continue;
-    assert.ok(ancestors.includes((HOSTED ? host : web) ?? -1), 'started where runs execute');
+    assert.ok(
+      ancestors.some((id) => runners.has(id)),
+      'started where runs execute',
+    );
     assert.ok(!HOSTED || !ancestors.includes(web ?? -1), 'not started by the web process');
   }
 });

@@ -13,6 +13,7 @@ import type {
   PluginAnswer,
   GuardFailure,
 } from '~/agents/hooks';
+import type { PluginHookOnceStore } from './once';
 import type { LoadedPlugin } from './types';
 import {
   commandExecutorCapabilities,
@@ -25,6 +26,7 @@ import {
 } from '~/agents/hooks';
 import { getDeploymentPluginRegistry } from './deployment';
 import { DEPLOYMENT_PLUGIN_HOOKS_ENV } from './constants';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { getPluginHookOnceStore } from './once';
 import { isEnabled } from '~/utils/common';
 
@@ -75,7 +77,9 @@ function withOnceDedup(
   pluginId: string,
   userId: string | undefined,
   executor: PluginHookExecutor,
-  onMark?: (scope: string, key: string) => void,
+  /** Whether the hook has yet to run. By default that also records that it did. */
+  isDue: PluginHookOnceStore['markOnce'] = (scope, key) =>
+    getPluginHookOnceStore().markOnce(scope, key),
 ): PluginHookExecutor {
   return {
     capabilities: executor.capabilities,
@@ -85,23 +89,18 @@ function withOnceDedup(
       if (!oncePerSession) {
         return true;
       }
-      const scope = onceScope(userId, request.payload.session_id);
-      const key = onceKey(pluginId, request);
-      const settle = (isFirst: boolean): boolean => {
-        if (isFirst) {
-          onMark?.(scope, key);
-        }
-        return isFirst;
-      };
-      const first = getPluginHookOnceStore().markOnce(scope, key);
+      const first = isDue(
+        onceScope(userId, request.payload.session_id),
+        onceKey(pluginId, request),
+      );
       if (first instanceof Promise) {
-        return first.then(settle).catch((error) => {
+        return first.catch((error) => {
           /** A failed store lookup fails open — over-firing is the store's documented direction. */
           logger.warn(`[pluginHooks] Once-store lookup failed for plugin "${pluginId}"`, error);
           return true;
         });
       }
-      return settle(first);
+      return first;
     },
     execute(request, signal): HookOutput | Promise<HookOutput> {
       return executor.execute(request, signal);
@@ -273,7 +272,7 @@ export function getSubmissionPlugins(): SubmissionPlugins | undefined {
 /** Asks every plugin that reads messages, all at once, and folds their answers. */
 export const checkPluginSubmission: SubmissionChecker = async (check, signal) => {
   const { prompt, sessionId, userId, canAsk, sendUnchecked } = check;
-  const marks: Array<[scope: string, key: string]> = [];
+  const once: Array<[scope: string, key: string]> = [];
   const ask = async (plugin: LoadedPlugin): Promise<PluginAnswer> => {
     const { hooks, dataDirectory, root } = plugin;
     const name = plugin.manifest.name;
@@ -281,6 +280,7 @@ export const checkPluginSubmission: SubmissionChecker = async (check, signal) =>
       return { plugin: shownName(plugin), failures: [], notes: [] };
     }
     const failures: GuardFailure[] = [];
+    const due: typeof once = [];
     const registry = new HookRegistry();
     registerPluginHooks({
       registry,
@@ -297,7 +297,10 @@ export const checkPluginSubmission: SubmissionChecker = async (check, signal) =>
         name,
         userId,
         createCommandExecutor({ pluginRoot: root, pluginData: dataDirectory }),
-        (scope, key) => marks.push([scope, key]),
+        async (scope, key) => {
+          due.push([scope, key]);
+          return !(await getPluginHookOnceStore().has(scope, key));
+        },
       ),
     });
     const { decision, reason, preventContinuation, stopReason, additionalContexts } =
@@ -307,6 +310,9 @@ export const checkPluginSubmission: SubmissionChecker = async (check, signal) =>
         sessionId,
         input: { hook_event_name: 'UserPromptSubmit', runId: sessionId, prompt },
       });
+    if (failures.length === 0) {
+      once.push(...due);
+    }
     const refused = decision === 'deny' || preventContinuation === true;
     return {
       plugin: shownName(plugin),
@@ -315,21 +321,19 @@ export const checkPluginSubmission: SubmissionChecker = async (check, signal) =>
       ...(refused && { refusal: reason ?? stopReason ?? '' }),
     };
   };
-  const asked = getExecutableHookPlugins(isSubmission).map(ask);
-  let admitted = false;
-  try {
-    const answers = await Promise.all(asked);
-    signal.throwIfAborted();
-    const { onGuardFailure } = getDeploymentPluginRegistry();
-    const verdict = judgeSubmission(answers, { canAsk, sendUnchecked, onGuardFailure });
-    admitted = verdict.ok;
-    return verdict;
-  } finally {
-    if (!admitted) {
-      /** The message may come again, and a hook that runs once has to be asked about it then. */
-      await Promise.allSettled(asked);
-      const store = getPluginHookOnceStore();
-      await Promise.all(marks.map(async ([scope, key]) => store.release?.(scope, key)));
-    }
+  const answers = await Promise.all(getExecutableHookPlugins(isSubmission).map(ask));
+  signal.throwIfAborted();
+  const { onGuardFailure } = getDeploymentPluginRegistry();
+  const verdict = judgeSubmission(answers, { canAsk, sendUnchecked, onGuardFailure });
+  if (verdict.ok) {
+    /**
+     * Only now, and only for programs that answered: neither a message that is refused, nor one
+     * that is still being read, nor one sent without its check may spare the next one.
+     */
+    const store = getPluginHookOnceStore();
+    await Promise.all(once.map(async ([scope, key]) => store.markOnce(scope, key))).catch((error) =>
+      logger.warn('[pluginHooks] Could not record that a hook ran', getSafeErrorMetadata(error)),
+    );
   }
+  return verdict;
 };

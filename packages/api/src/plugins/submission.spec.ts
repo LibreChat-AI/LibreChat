@@ -185,6 +185,27 @@ describe('plugins that read messages', () => {
     expect(await seen()).toHaveLength(2);
   });
 
+  it('that are asked once per chat read every message until one was let through', async () => {
+    await writePlugin('guard', { once: true, say: { decision: 'block', reason: 'No.' } });
+    await load();
+    const both = await Promise.all([check('first'), check('second')]);
+    expect(both.map(({ ok }) => ok)).toEqual([false, false]);
+    expect(await seen()).toHaveLength(2);
+  });
+
+  it('that are asked once per chat are asked again after a message sent without their check', async () => {
+    await writePlugin('broken', { once: true, code: 1 });
+    await load();
+    const message = { prompt: 'hello', sessionId: 'chat-1', userId: 'user-1', canAsk: true };
+    const unchecked = checkPluginSubmission(
+      { ...message, sendUnchecked: true },
+      AbortSignal.timeout(30_000),
+    );
+    await expect(unchecked).resolves.toMatchObject({ ok: true });
+    await expect(check('second')).resolves.toMatchObject({ code: 'prompt_check_failed' });
+    expect(await seen()).toHaveLength(2);
+  });
+
   it('that are asked once per chat are asked again when nobody waited for their answer', async () => {
     await writePlugin('guard', { once: true, stuck: true });
     await load();

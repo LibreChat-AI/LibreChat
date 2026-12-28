@@ -112,7 +112,8 @@ export async function handleMessageSave(
       ctx,
       {
         ...message,
-        ...(pluginContext?.length && { pluginContext }),
+        /* An empty list too: the text may take the place of one that had notes. */
+        ...(pluginContext && { pluginContext }),
         user: req.user.id,
         isUserSubmitted: true,
       },

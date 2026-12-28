@@ -52,6 +52,7 @@ const {
   orderHistory,
   selectReusedUserMessage,
   stampMessageTrigger,
+  pluginNoteFields,
   readChatTurnState,
 } = require('@librechat/api');
 const {
@@ -626,10 +627,6 @@ class BaseClient {
       if (referencedQuotes != null) {
         userMessage.quotes = referencedQuotes;
       }
-      const { pluginContext } = readChatTurnState(this.options.req);
-      if (pluginContext != null) {
-        userMessage.pluginContext = pluginContext;
-      }
     }
 
     Object.assign(
@@ -642,6 +639,7 @@ class BaseClient {
         skipSaveUserMessage: this.skipSaveUserMessage,
       }),
       imageAreaMessageFields(this.options.req, opts),
+      pluginNoteFields(this.options.req, opts),
       persistedReasoningOverrideFields({
         rawReasoningOverride: this.options.req?.body?.reasoningOverride,
         isEdited: opts.isEdited,

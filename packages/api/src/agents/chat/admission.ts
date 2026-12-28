@@ -1,9 +1,10 @@
 import { pluginNoteSchema } from 'librechat-data-provider';
+import type { PluginNote } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import { admitSubmission, filterPluginNotes } from '~/agents/hooks/submission';
+import { readChatTurnState, updateChatTurnState } from './state';
 import { SubmissionRefusedError } from '~/agents/hooks/refusal';
 import { readChatTurnOrigin } from './origin';
-import { updateChatTurnState } from './state';
 
 interface TurnRequest {
   body?: {
@@ -58,4 +59,14 @@ export async function admitChatTurn(
   if (admission.pluginContext?.length) {
     updateChatTurnState(req, { pluginContext: admission.pluginContext });
   }
+}
+
+/** What the turn's user message stores of what plugins added to it. */
+export function pluginNoteFields(
+  req?: object | null,
+  turn?: { isEdited?: boolean; isCompaction?: boolean },
+): { pluginContext?: PluginNote[] } {
+  const { pluginContext } = readChatTurnState(req);
+  /* An edited or compaction turn saves no new request of the person's. */
+  return pluginContext && !turn?.isEdited && !turn?.isCompaction ? { pluginContext } : {};
 }
