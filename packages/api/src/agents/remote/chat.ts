@@ -645,6 +645,7 @@ export async function runRemoteChat(
       const turnSkills = await services.primeSkills({
         ...collectTurnSkills(primaryConfig),
         signal: execution.signal,
+        agentId: primaryConfig.id,
         accessibleSkillIds,
         executionProfiles: collectCodeExecutionProfileRoutes(runAgents, {
           userId: principal.userId,

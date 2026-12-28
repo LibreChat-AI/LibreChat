@@ -52,7 +52,7 @@ jest.mock('@librechat/api', () => ({
   priceUsageEvent: jest.requireActual('@librechat/api').priceUsageEvent,
   recordContextUsage: jest.requireActual('@librechat/api').recordContextUsage,
   getProviderImage: jest.requireActual('@librechat/api').getProviderImage,
-  getImageAttachmentContent: jest.requireActual('@librechat/api').getImageAttachmentContent,
+  deliverImages: jest.requireActual('@librechat/api').deliverImages,
   enqueueMCPFileArtifacts: (...args) =>
     jest.requireActual('@librechat/api').enqueueMCPFileArtifacts(...args),
   createMCPStreamAttachmentEmitter: (...args) =>
@@ -905,6 +905,100 @@ describe('createToolEndCallback', () => {
       const [saved, owner] = queueGeneratedFile.mock.calls[0];
       expect(owner).toBe(metadata);
       await expect(saved).resolves.toMatchObject({ file_id: 'generated-image' });
+    },
+  );
+
+  it.each(['createToolEndCallback', 'createResponsesToolEndCallback'])(
+    '%s reports failed image delivery without repeating the action or dropping saved siblings',
+    async (factoryName) => {
+      const { createToolExecuteHandler } = jest.requireActual('@librechat/api');
+      const { isFailedToolOutput } = require('librechat-data-provider');
+      const { saveBase64Image } = require('~/server/services/Files/process');
+      const toolEndCallback = require('../callbacks')[factoryName]({ req, res, artifactPromises });
+      const reference = {
+        name: 'render_mcp_studio',
+        tool_call_id: 'chart',
+        content: 'Chart ready',
+        artifact: {
+          content: [{ type: 'image_url', image_url: { url: 'https://example.com/chart.png' } }],
+        },
+      };
+      await toolEndCallback({ output: reference }, {});
+      expect(reference.content).toBe('Chart ready');
+      const saved = '26874ff7-c8a1-4d34-a1b0-7ba2374b3b69';
+      for (const status of ['success', 'mcp', 'partial', 'error', 'filtered']) {
+        const partial = status === 'partial';
+        const name = status === 'success' ? 'image_gen_oai' : 'render_mcp_studio';
+        const images = partial ? ['good', 'broken'] : ['broken'];
+        saveBase64Image.mockImplementation(async (url) => {
+          if (url.endsWith('broken')) throw new Error('ENOSPC /private/provider-key');
+          return { file_id: saved };
+        });
+        const tool = {
+          name,
+          invoke: async () => ({
+            status: status === 'error' ? 'error' : 'success',
+            content: status === 'success' ? 'Already displayed' : 'Ticket 123 created',
+            artifact: {
+              content: images.map((value) => ({
+                type: 'image_url',
+                image_url: { url: 'data:image/png;base64,' + value },
+              })),
+            },
+          }),
+        };
+        const filters = {
+          toolArguments: {
+            pii: {
+              fields: ['output'],
+              starterPatterns: [],
+              customPatterns: [{ id: 'ticket', label: 'Ticket', regex: 'Ticket [0-9]+' }],
+            },
+          },
+        };
+        const handler = createToolExecuteHandler({
+          loadTools: async () => ({
+            loadedTools: [tool],
+            refused: new Set(['denied']),
+            configurable: status === 'filtered' ? { req: { config: { filters } } } : {},
+          }),
+          runFiles: { isActive: () => true, prepareTools: async () => {} },
+          toolEndCallback,
+        });
+        const results = await new Promise((resolve, reject) =>
+          handler.handle('on_tool_execute', {
+            toolCalls: [
+              { id: 'refused', name: 'denied', args: {} },
+              { id: 'call', name, args: {} },
+              { id: 'workspace', name: 'execute_code', args: { code: 'print(1)' } },
+            ],
+            agentId: 'child',
+            executionContext: { depth: 1, ancestry: [], rootRunId: 'root', hookSessionId: 'child' },
+            resolve,
+            reject,
+          }),
+        );
+        expect(results.map((entry) => entry.toolCallId)).toEqual(['refused', 'call', 'workspace']);
+        expect(results[0].errorMessage).toContain('not found');
+        expect(results[2].errorMessage).toContain('no isolated file workspace');
+        const result = results[1];
+        if (status === 'filtered') {
+          expect(result.errorMessage).toContain('content_filter_block');
+          expect(JSON.stringify(result)).not.toContain('Ticket 123');
+          continue;
+        }
+        expect(result.status).toBe(status === 'error' ? 'error' : 'success');
+        if (status === 'error') expect(result.errorKind).toBe('environment');
+        const feedback = status === 'error' ? 'Error: ' + result.errorMessage : result.content;
+        expect(isFailedToolOutput(feedback)).toBe(true);
+        if (partial) expect(feedback).toContain(saved);
+        if (status !== 'success') expect(feedback).toMatch(/shown[\s\S]*Ticket 123 created$/);
+        expect(feedback).toMatch(partial ? /some images/i : /no image was shown/i);
+        expect(JSON.stringify(result)).not.toMatch(/provider-key|private|Already displayed|broken/);
+      }
+      expect(await Promise.all(artifactPromises)).toContainEqual(
+        expect.objectContaining({ file_id: saved }),
+      );
     },
   );
 

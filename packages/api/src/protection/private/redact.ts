@@ -131,7 +131,7 @@ export function createWriterKeys(
       return { key: key.toString('base64'), cipher: createUserTextCipher(key) };
     } catch (error) {
       logger.error(
-        '[private text] A message was refused for want of a key',
+        '[private text] The key for private text could not be had',
         getSafeErrorMetadata(error),
       );
       throw error;

@@ -37,7 +37,13 @@ export function createMessageCache(queryClient: QueryClient): ChatMessageCache {
      *  and this is read several times for each frame of a reply. */
     read: (key) => queryClient.getQueryCache().get<TMessage[]>(messagesHash(key))?.state.data,
     write: (key, messages) => {
-      queryClient.setQueryData<TMessage[]>([QueryKeys.messages, key], messages);
+      if (messages === undefined) {
+        return;
+      }
+      // A full list skips the cache scan for an updater's previous value. Keep React Query v4's
+      // manual write so a background fetch stays in flight.
+      const options = queryClient.defaultQueryOptions({ queryKey: [QueryKeys.messages, key] });
+      queryClient.getQueryCache().build(queryClient, options).setData(messages, { manual: true });
     },
     subscribe: (key, onChange) => {
       const queryHash = messagesHash(key);

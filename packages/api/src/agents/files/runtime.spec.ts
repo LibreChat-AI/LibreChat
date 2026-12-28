@@ -6,11 +6,12 @@ jest.mock('@librechat/agents', () => ({
 
 import { z } from 'zod';
 import { ImageDetail } from 'librechat-data-provider';
-import { Run, InMemorySubagentTaskStore } from '@librechat/agents';
+import { Run, InMemorySubagentTaskStore, executeHooks } from '@librechat/agents';
 import { tool } from '@librechat/agents/langchain/tools';
-import type { LCTool, SubagentExecutionContext } from '@librechat/agents';
+import type { LCTool, HookRegistry, SubagentExecutionContext } from '@librechat/agents';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { RunFileSession } from './session';
+import { UNSHARED_AGENT } from './members';
 import * as runtime from './runtime';
 import { createRun } from '../run';
 
@@ -22,6 +23,7 @@ interface BuiltAgentInput {
   tools?: StructuredToolInterface[];
   toolDefinitions?: Array<{ name: string }>;
   subagentConfigs?: Array<{
+    description?: string;
     agentInputs?: BuiltAgentInput;
     agents?: BuiltAgentInput[];
   }>;
@@ -134,6 +136,7 @@ async function create(
   return (Run.create as jest.Mock).mock.calls[0][0] as {
     subagentContext?: Pick<RunFileSession, 'prepare' | 'complete'>;
     subagentTasks?: Parameters<typeof createRun>[0]['subagentTasks'];
+    hooks?: HookRegistry;
     graphConfig: {
       agents: BuiltAgentInput[];
     };
@@ -142,6 +145,57 @@ async function create(
 
 describe('run file SDK bridge', () => {
   beforeEach(() => jest.clearAllMocks());
+
+  it('offers a subagent on a connected computer only while files are not shared', async () => {
+    const parent = () =>
+      agent('parent', {
+        subagents: { enabled: true, allowSelf: false, agent_ids: ['worker'], shareFiles: true },
+        subagentAgentConfigs: [
+          agent('worker', {
+            codeExecutionContext: {
+              environmentType: 'attached',
+            } as RunAgent['codeExecutionContext'],
+          }),
+        ],
+      });
+    const call = async (hooks?: HookRegistry) =>
+      hooks &&
+      (await executeHooks({
+        registry: hooks,
+        input: {
+          hook_event_name: 'PreToolUse',
+          runId: 'root-run',
+          agentId: 'parent',
+          toolName: 'subagent',
+          toolInput: { subagent_type: 'worker' },
+          toolUseId: 'spawn-call',
+        },
+        matchQuery: 'subagent',
+      }));
+
+    const options = { hitlCapable: true };
+    const shared = await create(makeSession(), [parent()], options);
+    expect(shared.graphConfig.agents[0].subagentConfigs?.[0].description).toContain(UNSHARED_AGENT);
+    await expect(call(shared.hooks)).resolves.toMatchObject({
+      decision: 'deny',
+      reason: UNSHARED_AGENT,
+    });
+
+    jest.clearAllMocks();
+    const alone = await create(makeSession(false), [parent()], options);
+    expect(alone.graphConfig.agents[0].subagentConfigs?.[0].description).not.toContain(
+      UNSHARED_AGENT,
+    );
+    expect((await call(alone.hooks))?.decision).not.toBe('deny');
+
+    jest.clearAllMocks();
+    const managed = agent('parent', {
+      subagents: { enabled: true, allowSelf: false, agent_ids: ['worker'], shareFiles: true },
+      subagentAgentConfigs: [agent('worker')],
+    });
+    const unaffected = await create(makeSession(), [managed], options);
+    expect(unaffected.hooks?.hasResultAlteringHooks() ?? false).toBe(false);
+  });
 
   it('registers callable tools on parent and explicit children only for an active session', async () => {
     const session = makeSession();

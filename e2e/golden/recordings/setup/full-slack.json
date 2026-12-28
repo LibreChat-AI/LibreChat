@@ -239,7 +239,7 @@
     {
       "messages": [
         {
-          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-picked-slack: About picked\n- golden-always-slack: About always",
+          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-always-slack: About always\n- golden-picked-slack: About picked",
           "role": "system"
         },
         {
@@ -275,7 +275,7 @@
     {
       "messages": [
         {
-          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-picked-slack: About picked\n- golden-always-slack: About always",
+          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-always-slack: About always\n- golden-picked-slack: About picked",
           "role": "system"
         },
         {

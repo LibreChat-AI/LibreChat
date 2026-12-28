@@ -46,6 +46,7 @@ export function createInteractiveResponsesHost(
     storage: deps.storage,
     jobs: deps.jobs,
     now: deps.now,
+    processId: deps.presence?.id,
     authorize: (record) => authority(record, record.agentId, record.sourceKeyId),
     validate: validation.validateResume,
   });

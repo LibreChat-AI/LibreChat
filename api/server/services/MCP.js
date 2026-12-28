@@ -1131,7 +1131,7 @@ function createToolInstance({
       const derivedSignal = config?.signal ? AbortSignal.any([config.signal]) : undefined;
       const mcpManager = getMCPManager(userId);
 
-      const { args: _args, stepId, ...toolCall } = config.toolCall ?? {};
+      const { args: _args, stepId, onProgress, ...toolCall } = config.toolCall ?? {};
       const flowId = `${serverName}:oauth_login:${config.metadata.thread_id}:${config.metadata.run_id}`;
       const oauthPrompt = createMCPReauthenticationPrompt({
         serverName,
@@ -1197,6 +1197,7 @@ function createToolInstance({
           toolArguments,
           options: {
             signal: derivedSignal,
+            onprogress: onProgress,
           },
           user: effectiveUser,
           requestBody: effectiveRequestBody,

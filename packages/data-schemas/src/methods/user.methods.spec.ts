@@ -259,6 +259,15 @@ describe('User personalization', () => {
 });
 
 describe('User Methods - Database Tests', () => {
+  test('returns only current user ids and drops a deleted owner', async () => {
+    const owner = await User.create({ email: 'current@example.com', provider: 'local' });
+    const id = owner._id.toString();
+    const ids = [id, new mongoose.Types.ObjectId().toString(), id];
+    expect(await methods.findExistingUserIds(ids)).toEqual(new Set([id]));
+    await User.deleteOne({ _id: owner._id });
+    expect(await methods.findExistingUserIds(ids)).toEqual(new Set());
+  });
+
   describe('findOwnerContactUsers', () => {
     test('returns only projected owner contact rows for matching ids', async () => {
       const owner = await User.create({

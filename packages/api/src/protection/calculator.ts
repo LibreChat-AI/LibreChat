@@ -216,6 +216,8 @@ export type ToolBatchLoader = ((
   mcpRefused?: ReadonlySet<string>;
   /** The batch's other tools that the executing agent was not given. */
   refused?: ReadonlySet<string>;
+  /** The batch's tools that must not run this time, each with what the model is told. */
+  unavailable?: ReadonlyMap<string, string>;
 }>) & {
   /** Those of the names that the executing agent was given, whether or not they load. */
   given?: (

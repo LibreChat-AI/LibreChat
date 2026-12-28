@@ -102,6 +102,8 @@ export interface StoredResponseRecord {
   revision: number;
   deliveryKey?: string;
   generationCreatedAt?: number;
+  /** The process executing the run; `ProcessPresence` says whether it still lives. */
+  processId?: string;
   responseJSON?: string;
   cancellationRequestedAt?: number;
   review?: ResponseReviewCheckpoint;
@@ -177,6 +179,7 @@ export function createStoredResponseModel(
       },
       deliveryKey: String,
       generationCreatedAt: Number,
+      processId: String,
       responseJSON: String,
       cancellationRequestedAt: Number,
       pendingTerminal: {
@@ -237,6 +240,7 @@ export function createStoredResponseModel(
   schema.index({ expiredAt: 1 }, { expireAfterSeconds: 0 });
   schema.index({ 'dispatchOutbox.state': 1, _id: 1 });
   schema.index({ status: 1, _id: 1 });
+  schema.index({ processId: 1, status: 1 }, { sparse: true });
   schema.index({ 'resume.state': 1, status: 1, _id: 1 });
   schema.index({ tenantId: 1, userId: 1, requestKey: 1 }, { unique: true });
   schema.index({ tenantId: 1, userId: 1, conversationId: 1, createdAt: 1 });

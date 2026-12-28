@@ -1,3 +1,4 @@
+import type { Part } from './recipes';
 import { recipes } from './recipes';
 
 const hostSelector =
@@ -17,11 +18,14 @@ const ancestorAttributes = [
 const hostAttributes = [...ancestorAttributes, 'class'];
 
 interface Gesture {
-  icon: Element;
-  element: SVGElement | HTMLElement;
-  animation: Animation;
+  svg: SVGSVGElement;
+  element: SVGElement;
+  part: Part;
+  /** A held part has none until the pointer first moves it. */
+  animation: Animation | null;
+  /** Whether a held part is at, or on its way to, its pose. */
+  posed: boolean;
   identity: string;
-  origin?: string;
   originApplied: boolean;
   prevOrigin: string;
   prevBox: string;
@@ -66,11 +70,12 @@ export function installIconMotion(doc: Document): () => void {
   const controls = new Map<Element, Control>();
   let settled = new WeakSet<Element>();
   const applyOrigin = (gesture: Gesture) => {
-    if (!gesture.origin || gesture.originApplied) return;
+    const { origin } = gesture.part;
+    if (!origin || gesture.originApplied) return;
     gesture.prevOrigin = gesture.element.style.transformOrigin;
     gesture.prevBox = gesture.element.style.transformBox;
     // Apply static origin/box outside keyframes so the engine does not animate them per frame.
-    gesture.element.style.transformOrigin = gesture.origin;
+    gesture.element.style.transformOrigin = origin;
     gesture.element.style.transformBox = 'view-box';
     gesture.originApplied = true;
   };
@@ -78,12 +83,42 @@ export function installIconMotion(doc: Document): () => void {
     if (!gesture.originApplied) return;
     gesture.element.style.transformOrigin = gesture.prevOrigin;
     gesture.element.style.transformBox = gesture.prevBox;
+    if (!gesture.element.getAttribute('style')) gesture.element.removeAttribute('style');
     gesture.originApplied = false;
   };
-  const cancelGesture = (gesture: Gesture) => {
+  const cancelAnimation = (gesture: Gesture) => {
+    if (!gesture.animation) return;
     gesture.animation.onfinish = null;
     gesture.animation.cancel();
+  };
+  const cancelGesture = (gesture: Gesture) => {
+    cancelAnimation(gesture);
     restoreOrigin(gesture);
+  };
+  /** Springs from wherever the part is now to its pose or back to rest, always forwards, so the
+   *  way back starts at once rather than replaying the way out in reverse. */
+  const spring = (gesture: Gesture, posed: boolean) => {
+    const { element, part } = gesture;
+    const rest = part.frames[0];
+    const target = part.frames[posed ? part.frames.length - 1 : 0];
+    const style = view.getComputedStyle(element) as unknown as Record<string, string>;
+    const from = Object.fromEntries(
+      Object.keys(target)
+        .filter((key) => key !== 'easing' && key !== 'offset')
+        .map((key) => [key, style[key] || rest[key]]),
+    );
+    let animation: Animation;
+    try {
+      animation = element.animate([{ ...from, easing: rest.easing }, target], {
+        duration: part.duration,
+        fill: 'both',
+      });
+    } catch {
+      return;
+    }
+    cancelAnimation(gesture);
+    gesture.animation = animation;
+    gesture.posed = posed;
   };
   const dispose = (control: Control) => {
     control.observer?.disconnect();
@@ -98,12 +133,12 @@ export function installIconMotion(doc: Document): () => void {
     control.host.closest(scopeSelector) != null &&
     control.host.closest(blockedSelector) == null &&
     !control.gestures.some(
-      ({ icon, element, identity }) =>
-        !icon.isConnected ||
+      ({ svg, element, identity }) =>
+        !svg.isConnected ||
         !element.isConnected ||
-        icon.closest(blockedSelector) != null ||
-        icon.classList.contains('animate-spin') ||
-        identity !== (icon.getAttribute('data-icon-motion') ?? icon.getAttribute('class') ?? ''),
+        svg.closest(blockedSelector) != null ||
+        svg.classList.contains('animate-spin') ||
+        identity !== (svg.dataset.iconMotion ?? svg.getAttribute('class') ?? ''),
     );
   const observeControl = (control: Control): MutationObserver | null => {
     const Observer = view.MutationObserver;
@@ -185,18 +220,16 @@ export function installIconMotion(doc: Document): () => void {
     )
       return;
     const gestures: Gesture[] = [];
-    // The usage ring has an explicit recipe on the button instead of a Lucide name.
-    const icons = host.hasAttribute('data-icon-motion') ? [host] : host.querySelectorAll('svg');
-    for (const icon of icons) {
+    for (const svg of host.querySelectorAll<SVGSVGElement>('svg')) {
       if (
-        icon.closest(hostSelector) !== host ||
-        icon.closest(blockedSelector) ||
-        icon.classList.contains('animate-spin')
+        svg.closest(hostSelector) !== host ||
+        svg.closest(blockedSelector) ||
+        svg.classList.contains('animate-spin')
       )
         continue;
       const name =
-        icon.getAttribute('data-icon-motion') ??
-        [...icon.classList]
+        svg.dataset.iconMotion ??
+        [...svg.classList]
           .filter((c) => c.startsWith('lucide-'))
           .map((c) => c.slice(7))
           .find((candidate) => recipes[candidate]);
@@ -204,31 +237,35 @@ export function installIconMotion(doc: Document): () => void {
       const parts = recipes[name];
       if (!parts) continue;
       for (const part of parts) {
-        for (const element of icon.querySelectorAll<SVGElement | HTMLElement>(part.selector)) {
+        for (const element of svg.querySelectorAll<SVGElement>(part.selector)) {
           if (typeof element.animate !== 'function') continue;
-          const frames = part.frames.map((frame) => ({
-            easing: 'cubic-bezier(0.4, 0, 0.2, 1)',
-            ...frame,
-          }));
-          let animation: Animation;
-          try {
-            animation = element.animate(frames, {
-              duration: 360,
-              // Ease each movement independently so later steps are not compressed into a fast start.
-              easing: 'linear',
-              fill: 'both',
-            });
-          } catch {
-            continue;
+          let animation: Animation | null = null;
+          if (!part.held) {
+            const frames = part.frames.map((frame) => ({
+              easing: 'cubic-bezier(0.4, 0, 0.2, 1)',
+              ...frame,
+            }));
+            try {
+              animation = element.animate(frames, {
+                duration: part.duration,
+                delay: part.delay,
+                // Ease each movement independently so later steps are not compressed into a fast start.
+                easing: 'linear',
+                fill: 'both',
+              });
+            } catch {
+              continue;
+            }
+            animation.pause();
+            animation.currentTime = 0;
           }
-          animation.pause();
-          animation.currentTime = 0;
           const gesture: Gesture = {
-            icon,
+            svg,
             element,
-            identity: icon.getAttribute('data-icon-motion') ?? icon.getAttribute('class') ?? '',
+            part,
             animation,
-            origin: part.origin,
+            posed: false,
+            identity: svg.dataset.iconMotion ?? svg.getAttribute('class') ?? '',
             originApplied: false,
             prevOrigin: '',
             prevBox: '',
@@ -244,50 +281,60 @@ export function installIconMotion(doc: Document): () => void {
     controls.set(host, control);
     return control;
   };
+  const isActive = (control: Control): boolean => control.hovered || control.pressed;
+  /** Nothing left to move, hold or reverse. */
+  const isDone = ({ part, animation }: Gesture, active: boolean): boolean => {
+    if (!animation || animation.playState === 'idle') return true;
+    if (animation.playState !== 'finished') return false;
+    if (part.held) return !active;
+    return part.once === true || animation.playbackRate > 0;
+  };
+  const settle = (control: Control) => {
+    const active = isActive(control);
+    if (!control.gestures.every((gesture) => isDone(gesture, active))) return;
+    // A gesture that finished under the pointer does not restart until the pointer comes back.
+    if (active) settled.add(control.host);
+    dispose(control);
+  };
+  const finish = (control: Control, gesture: Gesture) => {
+    const { animation, part } = gesture;
+    if (!part.held && !isActive(control) && animation && animation.playbackRate < 0) {
+      cancelGesture(gesture);
+    }
+    settle(control);
+  };
   const update = (control: Control) => {
     if (reduced.matches || !fineHover.matches || !isValid(control)) {
       dispose(control);
       return;
     }
-    const active = control.hovered || control.pressed;
+    const active = isActive(control);
     for (const gesture of control.gestures) {
-      const { animation } = gesture;
-      animation.onfinish = null;
-      if (active) {
-        applyOrigin(gesture);
-        // Reuse the current playhead when reversing, including rapid re-entry.
-        setPlaybackRate(animation, 1);
-        animation.onfinish = () => {
-          if (animation.playbackRate <= 0) return;
-          if (
-            control.gestures.every(
-              (g) => g.animation.playState === 'finished' && g.animation.playbackRate > 0,
-            )
-          ) {
-            settled.add(control.host);
-            dispose(control);
-          }
-        };
-        if (animation.playState !== 'finished') animation.play();
-      } else {
-        if (
+      const { part } = gesture;
+      if (part.held) {
+        if (gesture.posed !== active) spring(gesture, active);
+      } else if (gesture.animation) {
+        const { animation } = gesture;
+        if (part.once) {
+          if (active && animation.playState === 'paused') animation.play();
+        } else if (active) {
+          applyOrigin(gesture);
+          // Reuse the current playhead when reversing, including rapid re-entry.
+          setPlaybackRate(animation, 1);
+          if (animation.playState !== 'finished') animation.play();
+        } else if (
           Number(animation.currentTime) <= 0 ||
           (animation.playState === 'finished' && animation.playbackRate > 0)
         ) {
           cancelGesture(gesture);
         } else if (animation.playState !== 'idle') {
           setPlaybackRate(animation, -1);
-          animation.onfinish = () => {
-            if (control.hovered || control.pressed) return;
-            cancelGesture(gesture);
-            if (control.gestures.every((g) => g.animation.playState === 'idle')) dispose(control);
-          };
           animation.play();
         }
       }
+      if (gesture.animation) gesture.animation.onfinish = () => finish(control, gesture);
     }
-    if (!active && control.gestures.every((g) => g.animation.playState === 'idle'))
-      dispose(control);
+    settle(control);
   };
   const pointer = (event: PointerEvent) => {
     const host = hostOf(event.target);

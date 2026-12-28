@@ -655,6 +655,7 @@ export async function runRemoteResponse(
         skillNames: [...skillNames, ...responseRuntime.pausedSkills()],
         payload: previousMessages,
         signal: execution.signal,
+        agentId: primaryConfig.id,
         accessibleSkillIds,
         executionProfiles: collectCodeExecutionProfileRoutes(runAgents, {
           userId: principal.userId,

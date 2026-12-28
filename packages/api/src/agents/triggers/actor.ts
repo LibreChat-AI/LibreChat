@@ -138,22 +138,30 @@ export interface CancelAgentEventActorInput {
   claimedResumeAttemptId?: string;
 }
 
+/** Drops unset fields, as the job store does with its copy: the executor signs what a run waits for
+ *  and what was decided, and refuses a value that holds `undefined`. */
+function dropUnset(value: EventActorEvent): EventActorEvent {
+  return JSON.parse(JSON.stringify(value));
+}
+
 function bindInterruptToExpectedAction(
   interrupt: EventActorInterrupt,
   expectedAction: AgentTriggerExpectedAction | undefined,
 ): EventActorInterrupt {
+  if (interrupt.payload == null) return interrupt;
+  const payload = dropUnset(interrupt.payload);
   if (
     expectedAction == null ||
-    interrupt.payload == null ||
-    typeof interrupt.payload !== 'object' ||
-    Array.isArray(interrupt.payload)
+    payload == null ||
+    typeof payload !== 'object' ||
+    Array.isArray(payload)
   ) {
-    return interrupt;
+    return { ...interrupt, payload };
   }
   return {
     ...interrupt,
     payload: {
-      ...interrupt.payload,
+      ...payload,
       _librechatEventActor: { expectedAction: expectedAction as unknown as EventActorEvent },
     },
   };
@@ -1233,7 +1241,7 @@ export async function resumeAgentEventActor<T>(
   const resumed = await executor.resume({
     suspension: input.suspension,
     resumeAttemptId: input.resumeAttemptId,
-    value: input.resumeValue,
+    value: dropUnset(input.resumeValue),
     signal: input.signal,
   });
   const continuation = input.suspension.invocation.continuation;

@@ -296,8 +296,9 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
     lastViewedChannelId?: string;
     threadContext?: AgentChannelRecord['threadContext'];
     readSlackProfile?: SlackProfileReader;
+    replace?: (asker: unknown, text: string) => Promise<string>;
   }) {
-    const { threadContext } = options;
+    const { threadContext, replace } = options;
     let current = structuredClone(options.run);
     const prepareExecution = jest.fn(async (_tenantId, _fence, _now, context) => {
       if (!current.execution) {
@@ -342,13 +343,22 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
           }
         : null,
     );
+    const finishUnstartedResponse = jest.fn(
+      async (_tenantId, _fence, _now, failureCode): Promise<ChannelRunRecord> => ({
+        ...current,
+        state: 'delivering',
+        snapshot: { status: 'failed', text: '', elapsedMs: 0, failureCode },
+      }),
+    );
     const storage = {
       read: jest.fn(async () => current),
       prepareExecution,
+      finishUnstartedResponse,
     } as unknown as ChannelRunStorage;
     const config = channelConfigSchema.parse({ enabled: true });
     const handlers = createChannelRunHandlers({
       storage,
+      ...(replace && { text: { replace } }),
       guard: (handler) => (req, res, next) => {
         Promise.resolve(handler(req, res, { ...channel, threadContext }, config)).catch(next);
       },
@@ -364,7 +374,7 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
     const app = express();
     app.use(express.json());
     app.post('/runs/:runId/response/prepare', handlers.prepareResponse);
-    return { app, prepareExecution, assistantRead };
+    return { app, prepareExecution, assistantRead, finishUnstartedResponse };
   }
 
   it('sends the time zone of the asking person, and the same one again on a retry', async () => {
@@ -431,6 +441,52 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
       .expect(200);
     expect(body.request).not.toHaveProperty('timezone');
   });
+
+  it('replaces private details in a thread once, before it is pinned', async () => {
+    const run = failedRun({
+      runId: 'run-ctx-1',
+      state: 'queued',
+      execution: undefined,
+      snapshot: undefined,
+    });
+    const replace = jest.fn(async (_asker: unknown, text: string) => text.replace('Bob', '[X]'));
+    const { app, prepareExecution } = setupPrepare({ run, replace });
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const { body } = await request(app)
+        .post('/runs/run-ctx-1/response/prepare')
+        .send({ fence, threadContext: 'From Bob' })
+        .expect(200);
+      expect(body.request.input).toBe('From [X]\n\nSummarize Q4 results');
+    }
+    expect(prepareExecution.mock.calls[0][3]).toEqual({ threadContext: 'From [X]' });
+    expect(replace.mock.calls).toEqual([
+      [expect.objectContaining({ principal: run.principal }), 'From Bob'],
+    ]);
+  });
+
+  it.each(['its message', 'its thread'])(
+    'ends a run without a key where %s could not be protected',
+    async (part) => {
+      const run = failedRun({
+        runId: 'run-ctx-1',
+        state: 'queued',
+        execution: undefined,
+        snapshot: undefined,
+      });
+      const lacks = part === 'its message' ? { withheld: true as const } : {};
+      const { app, finishUnstartedResponse } = setupPrepare({
+        run: { ...run, admission: { ...run.admission, ...lacks } },
+        replace: async () => (part === 'its thread' ? '[withheld]' : 'From Bob'),
+      });
+      const { body } = await request(app)
+        .post('/runs/run-ctx-1/response/prepare')
+        .send({ fence, threadContext: 'From Bob' })
+        .expect(200);
+      expect(body.settled.snapshot.failureCode).toBe('content_blocked');
+      expect(body).not.toHaveProperty('apiKey');
+      expect(finishUnstartedResponse).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('pins hydrated threadContext once for deterministic retries and rejects oversized context', async () => {
     const queued = failedRun({

@@ -2,6 +2,7 @@ import type { PullRequestUserToken } from '~/pulls/handler';
 import type { PullRequestSettings } from '~/pulls/settings';
 import type { IntegrationService } from './service';
 import { pullRequestIntegration } from '~/pulls/settings';
+import { RefreshNeeded } from '~/pulls/oauth';
 
 /**
  * The user's token for pull request lookups: their default `pulls` GitHub account when the
@@ -15,16 +16,21 @@ export function createIntegrationPullRequestToken(deps: {
   fallback?: PullRequestUserToken;
 }): PullRequestUserToken {
   const { service, env, fallback } = deps;
-  const read = async (userId: string, settings: PullRequestSettings): Promise<string | null> => {
+  const read = async (
+    userId: string,
+    settings: PullRequestSettings,
+    preview?: boolean,
+  ): Promise<string | null> => {
     const gh = service && pullRequestIntegration(settings, env);
     if (gh != null && service != null) {
-      const result = await service.tokenFor(userId, 'pulls', gh);
+      const result = await service.tokenFor(userId, 'pulls', gh, preview);
       if (result.ok) return result.token;
       if (result.error.code === 'pending') {
+        if (preview) throw new RefreshNeeded();
         throw new Error('The GitHub account is being refreshed');
       }
     }
-    return fallback == null ? null : fallback(userId, settings);
+    return fallback == null ? null : fallback(userId, settings, preview);
   };
   return Object.assign(read, {
     reject: async (userId: string, settings: PullRequestSettings, token: string) => {

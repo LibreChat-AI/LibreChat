@@ -34,6 +34,8 @@ export interface IAgentKeyRun {
   entry: AgentKeyRunEntry;
   background: boolean;
   state: AgentKeyRunState;
+  /** The process executing the run while it is `running`. */
+  processId?: string;
   /** A stable code for a failed run, never provider text. */
   reason?: string;
   /** MCP servers the run's agents selected that did not load: why, and whether it went on
@@ -57,6 +59,7 @@ const agentKeyRunSchema: Schema<IAgentKeyRun> = new Schema<IAgentKeyRun>(
     entry: { type: String, enum: AGENT_KEY_RUN_ENTRIES, required: true },
     background: { type: Boolean, default: false },
     state: { type: String, enum: AGENT_KEY_RUN_STATES, required: true },
+    processId: { type: String },
     reason: { type: String, maxlength: 128 },
     mcp: { type: [mcpOutcomeSchema], default: undefined },
     startedAt: { type: Date, required: true },
@@ -73,5 +76,6 @@ agentKeyRunSchema.index({ tenantId: 1, user: 1, runId: 1 }, { unique: true });
 agentKeyRunSchema.index({ tenantId: 1, keyId: 1, startedAt: -1 });
 agentKeyRunSchema.index({ tenantId: 1, user: 1, startedAt: -1 });
 agentKeyRunSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+agentKeyRunSchema.index({ processId: 1 }, { sparse: true });
 
 export default agentKeyRunSchema;

@@ -24,8 +24,11 @@ const CAPABILITY_PATTERN =
  */
 const CLASSIFIED = {
   // -- Gates: capability AND grant --------------------------------------------
-  /** 7 gates + 2 map entries + 2 warning-list entries. */
-  'api/server/services/ToolService.js': 11,
+  /** 6 gates + 2 map entries + 2 warning-list entries. */
+  'api/server/services/ToolService.js': 10,
+  /** The code route of a tool batch, paired with `PermissionTypes.RUN_CODE` via
+   *  `checkToolRolePermission`. */
+  'packages/api/src/agents/files/route.ts': 1,
   /** `codeEnvAvailable` and `fileSearchAvailable` for web chat, the OpenAI-compatible
    *  and the Responses routes, both paired after the startup batch from the one
    *  grant read that batch joins. */

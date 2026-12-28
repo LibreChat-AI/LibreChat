@@ -2,11 +2,14 @@ import { channelConfigSchema } from 'librechat-data-provider';
 import type { AgentChannelMethods, ChannelRunStorage } from '@librechat/data-schemas';
 import type { ChannelAuthority, ChannelAuthorityDependencies } from './authority';
 import type { ChannelResponseCredentialDependencies } from './credentials';
+import type { UserTextKeyOptions } from '~/protection/private/keys';
 import type { ChannelApplicationPolicy } from './applicationPolicy';
+import type { ChannelText } from './privateText';
 import { createChannelResponseCredentials } from './credentials';
 import { checkRemoteAgentAccess } from '~/apiKeys/service';
 import { createChannelAuthority } from './authority';
 import { updateSlackLinkReply } from './linkReply';
+import { createChannelText } from './privateText';
 
 export interface ChannelApplicationAuthorityDependencies
   extends Omit<
@@ -16,6 +19,8 @@ export interface ChannelApplicationAuthorityDependencies
   channels: Pick<AgentChannelMethods, 'getAgentChannelMetadata' | 'getActiveAgentChannel'>;
   storage: ChannelRunStorage;
   policy: ChannelApplicationPolicy;
+  /** The keys that markers in stored text are made with. */
+  textKeys: UserTextKeyOptions;
   publicBaseUrl?: string;
   onLinkReplyError?: () => void;
   access: Pick<
@@ -28,7 +33,9 @@ export interface ChannelApplicationAuthorityDependencies
   >;
 }
 export interface ChannelApplicationAuthority {
+  /** Takes no message of a run but the way `text` lets it be kept. */
   storage: ChannelRunStorage;
+  text: ChannelText;
   policy: ChannelApplicationPolicy;
   authority: ChannelAuthority;
   responseCredentials: ReturnType<typeof createChannelResponseCredentials>;
@@ -47,10 +54,12 @@ export function createChannelApplicationAuthority(
   const defaultSlackTimeoutMs = channelConfigSchema.shape.slackApp
     .unwrap()
     .parse({}).requestTimeoutMs;
+  const text = createChannelText({ ...deps.textKeys, readPolicy: deps.policy.textPolicy });
+  const storage = text.protect(deps.storage);
   const authority = createChannelAuthority({
     channels: deps.channels,
     identityStorage: deps.identityStorage,
-    runStorage: deps.storage,
+    runStorage: storage,
     requireSignIn: deps.requireSignIn,
     homeStorage: deps.homeStorage,
     reply: deps.reply ?? {
@@ -77,13 +86,14 @@ export function createChannelApplicationAuthority(
   });
   const responseCredentials = createChannelResponseCredentials({
     ...deps.credentials,
-    storage: deps.storage,
+    storage,
     getChannel: deps.channels.getAgentChannelMetadata,
     resolvePrincipal: authority.resolvePrincipal,
     lifetimeMs: async () => (await deps.policy.config()).responseCredentialLifetimeMs,
   });
   return {
-    storage: deps.storage,
+    storage,
+    text,
     policy: deps.policy,
     authority,
     responseCredentials,

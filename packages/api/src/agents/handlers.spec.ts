@@ -1,6 +1,8 @@
 import { performance } from 'node:perf_hooks';
 import { applyTextEdits, HostEditError } from './files/matching';
+import { allowSkillUse } from '~/skills/learning.helper';
 import * as hostEditProcessing from './files/processing';
+import { resolveToolBatchRoute } from './files/route';
 import { createTurnUsage } from '~/insights/record';
 jest.mock('./prewarm', () => ({
   markSandboxReady: jest.fn(),
@@ -19,13 +21,17 @@ import type {
   ToolExecuteResult,
   ToolCallRequest,
 } from '@librechat/agents';
-import type { CodeWorkspaceOperation, PtcToolCallEvent } from 'librechat-data-provider';
+import type {
+  CodeWorkspaceOperation,
+  PtcToolCallEvent,
+  ToolProgressEvent,
+} from 'librechat-data-provider';
 import type { CodeExecutionContext } from './execution';
 import type { ServerRequest } from '~/types';
 import type { BackgroundToolWakeupRegistration } from './backgroundCompletion';
 import {
   createOwnedToolEndHandler,
-  createToolExecuteHandler,
+  createToolExecuteHandler as buildHandler,
   getAttachmentOwnership,
   ToolExecuteOptions,
 } from './handlers';
@@ -42,6 +48,13 @@ import { MODEL_ONLY_ARTIFACT_KEY } from './tools';
 import { noteSkillUsed, resolveSkillLearningRun } from '~/skills/learning';
 import { SteerToolInterrupt } from './steering/tools';
 import type { MCPSignInCall, MCPSignInResult, MCPSignInRunner } from '~/mcp/signin';
+
+function createToolExecuteHandler(options: Omit<ToolExecuteOptions, 'checkSkillUse'>) {
+  return buildHandler({
+    ...options,
+    checkSkillUse: allowSkillUse,
+  });
+}
 
 function createMockTool(
   name: string,
@@ -96,6 +109,44 @@ function invokeHandler(
     handler.handle('on_tool_execute', request);
   });
 }
+
+describe('tool preparation failures', () => {
+  const calls = [
+    { id: 'code', name: Constants.EXECUTE_CODE, args: {} },
+    { id: 'lookup', name: 'lookup', args: {} },
+  ];
+
+  it('keeps a failed child batch separate from a concurrent batch and a resumed call', async () => {
+    let resumed = false;
+    const handler = createToolExecuteHandler({
+      loadTools: async (names, id) => {
+        if (id === 'child' && !resumed) throw new Error('https://private/key');
+        return { loadedTools: names.map((name) => createMockTool(name, [])) as never[] };
+      },
+    });
+    const [child, parent] = await Promise.all(
+      ['child', 'parent'].map((id) => invokeHandler(handler, calls, undefined, id)),
+    );
+    expect(child.map((r) => r.status)).toEqual(['error', 'error']);
+    expect(JSON.stringify(child)).not.toContain('private');
+    expect(parent.map((r) => r.status)).toEqual(['success', 'success']);
+    resumed = true;
+    const results = await invokeHandler(handler, calls, undefined, 'child');
+    expect(results.map((r) => r.status)).toEqual(['success', 'success']);
+  });
+
+  it('propagates Stop during loading', async () => {
+    const controller = new AbortController();
+    const handler = createToolExecuteHandler({
+      runSignal: controller.signal,
+      loadTools: async () => {
+        controller.abort(new Error('Stopped'));
+        throw controller.signal.reason;
+      },
+    });
+    await expect(invokeHandler(handler, calls)).rejects.toThrow('Stopped');
+  });
+});
 
 function invokeHandlerWithConfig(
   handler: ReturnType<typeof createToolExecuteHandler>,
@@ -1830,6 +1881,75 @@ describe('createToolExecuteHandler', () => {
       });
     });
 
+    describe('progress that a tool reports', () => {
+      type Report = (progress: { progress: number; message?: string }) => void;
+      const run = async (
+        options: Partial<ToolExecuteOptions>,
+        work: (report?: Report) => Promise<unknown>,
+        mcp = true,
+      ) => {
+        const reporting = Object.assign(createMockTool('reporting', []), { mcp });
+        reporting.invoke.mockImplementation(async (_args, config) => {
+          await work((config.toolCall as { onProgress?: Report }).onProgress);
+          return { content: 'done', artifact: { session_id: '', files: [] } };
+        });
+        const pii = {
+          starterPatterns: [],
+          customPatterns: [{ id: 'p', label: 'p', regex: 'PROTECTED-[A-Z]+' }],
+          fields: ['output'],
+        };
+        const handler = createToolExecuteHandler({
+          loadTools: jest.fn(async () => ({
+            loadedTools: [reporting] as never[],
+            configurable: { req: { config: { filters: { toolArguments: { pii } } } } },
+          })),
+          ...options,
+        });
+        return invokeHandler(handler, [{ id: 'call-1', name: 'reporting', args: {} }]);
+      };
+
+      it('sends it while the call runs, and nothing after its result', async () => {
+        const events: ToolProgressEvent[] = [];
+        let late: Report | undefined;
+        const [result] = await run(
+          { emitToolProgress: (event) => events.push(event) },
+          async (report) => {
+            late = report;
+            report?.({ progress: 1, message: 'Reading' });
+          },
+        );
+        late?.({ progress: 2 });
+        expect(result.status).toBe('success');
+        expect(events).toEqual([{ tool_call_id: 'call-1', progress: 1, message: 'Reading' }]);
+      });
+
+      it('leaves out a text that the output filters block', async () => {
+        const events: ToolProgressEvent[] = [];
+        await run({ emitToolProgress: (event) => events.push(event) }, async (report) =>
+          report?.({ progress: 1, message: 'Reading PROTECTED-NAME' }),
+        );
+        expect(events).toEqual([{ tool_call_id: 'call-1', progress: 1 }]);
+      });
+
+      it('gives the tool nothing to report to where nobody can see it', async () => {
+        const seen: unknown[] = [];
+        await run({}, async (report) => seen.push(report));
+        expect(seen).toEqual([undefined]);
+      });
+
+      it('gives a tool that is not an MCP tool nothing to report to', async () => {
+        const seen: unknown[] = [];
+        const events: ToolProgressEvent[] = [];
+        await run(
+          { emitToolProgress: (event) => events.push(event) },
+          async (report) => seen.push(report),
+          false,
+        );
+        expect(seen).toEqual([undefined]);
+        expect(events).toEqual([]);
+      });
+    });
+
     it('instruments only the tools the caller-capability filter admits', async () => {
       const capturedConfigs: Record<string, unknown>[] = [];
       const ptcTool = createMockTool(Constants.PROGRAMMATIC_TOOL_CALLING, capturedConfigs);
@@ -2657,6 +2777,7 @@ describe('createToolExecuteHandler', () => {
       ]);
 
       expect(getSkillByName).toHaveBeenCalledWith('maybe-disabled', expect.any(Array), {
+        accept: expect.any(Function),
         preferModelInvocable: true,
       });
       const callOptions = (getSkillByName.mock.calls[0] as unknown[])[2] as
@@ -2690,6 +2811,7 @@ describe('createToolExecuteHandler', () => {
       ]);
 
       expect(getSkillByName).toHaveBeenCalledWith('maybe-disabled-read', expect.any(Array), {
+        accept: expect.any(Function),
         preferModelInvocable: true,
       });
       const callOptions = (getSkillByName.mock.calls[0] as unknown[])[2] as
@@ -3044,7 +3166,7 @@ describe('createToolExecuteHandler', () => {
         object,
       ];
       expect(calledName).toBe('manually-primed');
-      expect(calledOpts).toEqual({});
+      expect(calledOpts).not.toHaveProperty('preferModelInvocable');
       expect(calledIds).toHaveLength(1);
       /* Constructed `ObjectId` with the primed hex — `.toString()`
          produces the same hex back. Compare via the canonical form to
@@ -3275,7 +3397,7 @@ describe('createToolExecuteHandler', () => {
       expect(accessibleIdsArg[0].toString()).toBe(primedHex);
       // Primed lookups do NOT pass preferModelInvocable — the _id pin is
       // authoritative.
-      expect(lookupOptions).toEqual({});
+      expect(lookupOptions).not.toHaveProperty('preferModelInvocable');
     });
   });
 
@@ -3478,6 +3600,82 @@ describe('createToolExecuteHandler', () => {
         ...(params.options ?? {}),
       });
     }
+
+    it.each(['role', 'capability'])(
+      'reads stored skill paths without a code %s grant',
+      async (gate) => {
+        const handler = makeHandler({
+          batchUploadCodeEnvFiles: jest.fn(),
+          options: {
+            loadTools: async (toolNames) => {
+              const { unavailable } = await resolveToolBatchRoute({
+                req: { user: { id: 'user-1', role: 'USER' } } as ServerRequest,
+                agent: { tools: [Constants.EXECUTE_CODE] },
+                toolNames,
+                capabilities: new Set(gate === 'role' ? [Constants.EXECUTE_CODE] : []),
+                getRoleByName: jest
+                  .fn()
+                  .mockResolvedValue({ permissions: { RUN_CODE: { USE: false } } }),
+                resolveWorkspace: async ({ context }) => context,
+              });
+              return {
+                loadedTools: [],
+                configurable: { accessibleSkillIds: skillsInScope(), codeEnvAvailable: false },
+                unavailable,
+              };
+            },
+            getSkillFileByPath: async (_, relativePath) => ({
+              relativePath,
+              filepath: relativePath,
+              content: 'reference text',
+              bytes: 14,
+              mimeType: 'text/markdown',
+              source: 'local',
+            }),
+          },
+        });
+        const [skill, body, ref, sandbox] = await invokeHandler(handler, [
+          { id: 'skill', name: Constants.SKILL_TOOL, args: { skillName: 'my-skill' } },
+          { id: 'body', name: Constants.READ_FILE, args: { path: 'my-skill/SKILL.md' } },
+          { id: 'ref', name: Constants.READ_FILE, args: { path: 'my-skill/references/x.md' } },
+          { id: 'sandbox', name: Constants.READ_FILE, args: { path: '/mnt/data/private' } },
+        ]);
+        expect(JSON.stringify(skill.injectedMessages)).toContain('skill body');
+        expect(body.content).toContain('skill body');
+        expect(ref.content).toContain('reference text');
+        expect(sandbox.status).toBe('error');
+      },
+    );
+
+    it('keeps explicit stored skills but blocks sandbox reads and writes after revocation', async () => {
+      const message = 'Code execution is not permitted. This tool was not run.';
+      const handler = makeHandler({
+        batchUploadCodeEnvFiles: jest.fn(),
+        options: {
+          loadTools: async (names) => ({
+            loadedTools: [],
+            configurable: {
+              accessibleSkillIds: skillsInScope(),
+              codeEnvAvailable: true,
+              fileAuthoringToolNames: new Set(['create_file', 'edit_file']),
+            },
+            unavailable: new Map(names.map((name) => [name, message])),
+          }),
+        },
+      });
+
+      const [stored, ...blocked] = await invokeHandler(handler, [
+        { id: 'skill', name: Constants.READ_FILE, args: { path: 'skills/brand-kit/SKILL.md' } },
+        { id: 'sandbox', name: Constants.READ_FILE, args: { path: '/mnt/data/notes.txt' } },
+        { id: 'implicit', name: Constants.READ_FILE, args: { path: 'unknown/notes.txt' } },
+        { id: 'create', name: 'create_file', args: { path: 'notes.txt', content: 'hello' } },
+        { id: 'edit', name: 'edit_file', args: { path: 'workspace/notes.txt' } },
+      ]);
+      expect(stored.content).toContain('skill body');
+      for (const result of blocked) {
+        expect(result).toMatchObject({ status: 'error', errorMessage: message });
+      }
+    });
 
     it('injects the files a skill just uploaded into an execute_code call in the same batch', async () => {
       const capturedConfigs: Record<string, unknown>[] = [];
@@ -4095,7 +4293,11 @@ describe('createToolExecuteHandler', () => {
       const gate = resolveSkillLearningRun({
         req: learningReq,
         agents: [{ id: 'agent', skillAuthoringAvailable: true }],
-        deps: { findSkillsByName: async () => [skill], canEditSkill: async () => true },
+        deps: {
+          checkSkillUse: allowSkillUse,
+          findSkillsByName: async () => [skill],
+          canEditSkill: async () => true,
+        },
       });
       const decision = await gate!.hook(true)(
         {
@@ -4195,6 +4397,7 @@ describe('createToolExecuteHandler', () => {
           req: learningReq,
           agents: [{ id: 'agent', author, skillAuthoringAvailable: true }],
           deps: {
+            checkSkillUse: allowSkillUse,
             findSkillsByName: async () => [skill],
             canEditSkill: async () => true,
             findSkillAccess: async () => [{ principalType: 'user', principalId: author }],
@@ -4414,6 +4617,7 @@ describe('createToolExecuteHandler', () => {
           req: learningReq,
           agents: [{ id: 'agent', author, skillAuthoringAvailable: true }],
           deps: {
+            checkSkillUse: allowSkillUse,
             findSkillsByName: async () => [skill],
             canEditSkill: async () => true,
             findSkillAccess: async () => [{ principalType: 'user', principalId: author }],
@@ -4644,7 +4848,9 @@ describe('createToolExecuteHandler', () => {
       expect(JSON.stringify(invoked.injectedMessages)).toContain('# Fresh skill body');
       /** Same document: the lookup is pinned to the id creation returned, so no
           same-name doc can be resolved in its place. */
-      expect(getSkillByName).toHaveBeenLastCalledWith('fresh-skill', [SKILL_ID], {});
+      expect(getSkillByName).toHaveBeenLastCalledWith('fresh-skill', [SKILL_ID], {
+        accept: expect.any(Function),
+      });
       expect(runConfigurable.accessibleSkillIds).toEqual([SKILL_ID]);
       expect(new Set(loadedConfigurables).size).toBe(3);
     });
@@ -4755,7 +4961,9 @@ describe('createToolExecuteHandler', () => {
       expect(injected).not.toContain('# Deployment instructions');
       /* Pinned to the authored id alone, and without `preferModelInvocable`:
          one candidate leaves no collision to resolve. */
-      expect(getSkillByName).toHaveBeenLastCalledWith('shared-name', [SKILL_ID], {});
+      expect(getSkillByName).toHaveBeenLastCalledWith('shared-name', [SKILL_ID], {
+        accept: expect.any(Function),
+      });
     });
 
     it('keeps authored files usable when each batch gets a fresh configurable', async () => {
@@ -4846,7 +5054,11 @@ describe('createToolExecuteHandler', () => {
         });
         expect(result).toMatchObject({ toolCallId: call.id, status: 'success' });
         if (call.id !== 'create-skill') {
-          expect(getSkillByName).toHaveBeenLastCalledWith('cross-batch-skill', [SKILL_ID], {});
+          expect(getSkillByName).toHaveBeenLastCalledWith(
+            'cross-batch-skill',
+            [SKILL_ID],
+            expect.anything(),
+          );
         }
         results.push(result);
       }
@@ -5414,7 +5626,7 @@ describe('createToolExecuteHandler', () => {
       const lookupIds = lastLookup?.[1];
       expect(lastLookup?.[0]).toBe('round-skill');
       expect(lookupIds?.[0].toString()).toBe(SKILL_ID.toString());
-      expect(lastLookup?.[2]).toEqual({});
+      expect(lastLookup?.[2]).not.toHaveProperty('preferModelInvocable');
     });
 
     it('refuses to overwrite an existing SKILL.md without overwrite: true', async () => {
@@ -7903,6 +8115,7 @@ describe('createToolExecuteHandler', () => {
           req: learningReq,
           agents: [{ id: 'agent', author, skillAuthoringAvailable: true }],
           deps: {
+            checkSkillUse: allowSkillUse,
             findSkillsByName: async () => [skill],
             canEditSkill: async () => true,
             findSkillAccess: async () => [{ principalType: 'user', principalId: author }],
@@ -12065,6 +12278,7 @@ describe('createToolExecuteHandler', () => {
         codeEnvAvailable: true,
         accessibleSkillIds: skillsInScope(),
         activeSkillNames: new Set(['only-real-skill']),
+        getSkillByName: jest.fn(async () => null),
         readSandboxFile,
       });
 
@@ -12145,7 +12359,9 @@ describe('createToolExecuteHandler', () => {
       // Primed skill resolved through the existing skill path, not the
       // sandbox shortcut.
       expect(readSandboxFile).not.toHaveBeenCalled();
-      expect(getSkillByName).toHaveBeenCalledWith('primed-only-skill', expect.any(Array), {});
+      expect(getSkillByName).toHaveBeenCalledWith('primed-only-skill', expect.any(Array), {
+        accept: expect.any(Function),
+      });
       expect(result.status).toBe('success');
       expect(result.content).toContain('references content');
     });

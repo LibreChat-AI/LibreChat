@@ -1,6 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import { DEFAULT_HOOK_TIMEOUT_MS } from '@librechat/agents';
 import {
+  skillItem,
   AgentCapabilities,
   Constants,
   Tools,
@@ -236,6 +237,20 @@ export function narrowGrantedTools(
   if (!context) return toolKeys;
   const granted = executions.get(context)?.narrow(agentId, toolKeys) ?? toolKeys;
   return withoutServers(granted, omissions.get(context));
+}
+
+/** A grant may name all skills (no restriction), individual skills, or none. */
+export function grantedSkillIds<T>(
+  req: object | undefined,
+  agentId: string,
+  ids: T[],
+): T[] | undefined {
+  if (narrowGrantedTools(req, agentId, [AgentCapabilities.skills]).length > 0) {
+    return undefined;
+  }
+  const keys = ids.map((id) => skillItem(String(id)));
+  const granted = new Set(narrowGrantedTools(req, agentId, keys));
+  return ids.filter((_, index) => granted.has(keys[index]));
 }
 
 /** For an agent that has skills and is set up without them: `narrow` cannot tell whether it has any. */

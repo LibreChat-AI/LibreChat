@@ -8,6 +8,7 @@ import type { Document } from 'mongodb';
 import type { Route } from './remote.mts';
 import type { Json } from './json.mts';
 import { ask, ENTRIES, over, PATHS, Remote, ROUTES } from './remote.mts';
+import { connectSlack } from './slack.mts';
 import { Case, setup } from './harness.mts';
 import { at, parse, text } from './json.mts';
 import { A2A, message, state } from './a2a.mts';
@@ -23,6 +24,7 @@ const harness = setup({
   redacted: true,
   granted: true,
   fixed: true,
+  slack: true,
   replicated: true,
   redis: true,
 });
@@ -532,6 +534,32 @@ test('an API request without an address asks for no key', async () => {
   for (const route of ROUTES) {
     assert.deepEqual(await keyReads(() => call(route, ask(route, agent, 'Hello'))), []);
   }
+});
+
+test('a message in Slack, and the thread it was asked in', async () => {
+  const { say, prepare, answer } = await connectSlack(harness, await agentThatSays('Fine'));
+  /* Slack sends an event again when it hears no answer in time. */
+  const admitted = [await say('1.1', FOUND), await say('1.1', FOUND)];
+  assert.deepEqual(
+    admitted.map((one) => at(one, 'duplicate')),
+    [false, true],
+  );
+  const taken = await prepare(`[Bob]: ${ADDRESS} has not answered`);
+  const answered = await answer(taken);
+  marker();
+  await harness.store.settled(() => chat.idle());
+  await assertHidden([admitted, taken, answered]);
+});
+
+test('a message in Slack that cannot be protected ends without its text', async () => {
+  const { attempts } = harness.provider;
+  const before = attempts.length;
+  const { say, prepare } = await connectSlack(harness, await agentThatSays());
+  const admitted = await say('2.1', `${FOUND} ${'and wait '.repeat(8_000)}`);
+  const { claimed, prepared } = await prepare('[Bob]: Hello');
+  assert.equal(at(prepared, 'settled', 'snapshot', 'failureCode'), 'content_blocked');
+  assert.equal(attempts.length, before);
+  await assertHidden([admitted, claimed, prepared]);
 });
 
 /** The last test, as what an outside service sent is stored as it came. */

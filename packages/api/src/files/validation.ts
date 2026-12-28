@@ -64,6 +64,7 @@ export interface AudioValidationResult {
 }
 
 export interface ImageValidationResult {
+  limit?: number;
   isValid: boolean;
   error?: string;
 }
@@ -522,32 +523,24 @@ export async function validateImage(
   configuredFileSizeLimit?: number,
   route: ProviderRoute = {},
 ): Promise<ImageValidationResult> {
+  // As in the replay filter, zero imposes no admin cap. Provider limits still apply.
+  let limit = configuredFileSizeLimit || undefined;
   if (provider === Providers.GOOGLE || provider === Providers.VERTEXAI) {
-    const providerLimit = provider === Providers.VERTEXAI ? VERTEX_FILE_LIMIT : GEMINI_FILE_LIMIT;
-    const effectiveLimit = configuredFileSizeLimit ?? providerLimit;
-
-    if (fileSize > effectiveLimit) {
-      const limitMB = Math.round(effectiveLimit / (1024 * 1024));
-      return {
-        isValid: false,
-        error: `Image file size (${Math.round(fileSize / (1024 * 1024))}MB) exceeds the ${limitMB}MB limit`,
-      };
-    }
+    limit ??= provider === Providers.VERTEXAI ? VERTEX_FILE_LIMIT : GEMINI_FILE_LIMIT;
+  } else if (provider === Providers.ANTHROPIC) {
+    limit ??=
+      !route.vertex && isProviderEndpoint(route.endpoint ?? provider)
+        ? ANTHROPIC_IMAGE_LIMIT
+        : ANTHROPIC_HOSTED_IMAGE_LIMIT;
   }
 
-  if (provider === Providers.ANTHROPIC) {
-    const providerLimit = isProviderEndpoint(route.endpoint ?? provider)
-      ? ANTHROPIC_IMAGE_LIMIT
-      : ANTHROPIC_HOSTED_IMAGE_LIMIT;
-    const effectiveLimit = configuredFileSizeLimit ?? providerLimit;
-
-    if (fileSize > effectiveLimit) {
-      const limitMB = Number((effectiveLimit / (1024 * 1024)).toFixed(1));
-      return {
-        isValid: false,
-        error: `Image file size (${(fileSize / (1024 * 1024)).toFixed(1)}MB) exceeds the ${limitMB}MB limit`,
-      };
-    }
+  if (limit != null && fileSize > limit) {
+    const limitMB = Number((limit / (1024 * 1024)).toFixed(1));
+    return {
+      isValid: false,
+      limit,
+      error: `Image file size (${(fileSize / (1024 * 1024)).toFixed(1)}MB) exceeds the ${limitMB}MB limit`,
+    };
   }
 
   if (!imageBuffer || imageBuffer.length < 10) {

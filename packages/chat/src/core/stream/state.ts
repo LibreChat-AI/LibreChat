@@ -5,6 +5,7 @@ import type {
   TMessage,
   EventSubmission,
   PtcToolCallEvent,
+  ToolProgressEvent,
   ArtifactVersionEvent,
   SubagentUpdateEvent,
   SandboxStartingEvent,
@@ -28,6 +29,7 @@ export type StepEvent =
   | { event: StepEvents.ON_SUBAGENT_UPDATE; data: SubagentUpdateEvent }
   | { event: StepEvents.ON_SANDBOX_STARTING; data: SandboxStartingEvent }
   | { event: StepEvents.ON_PTC_TOOL_CALL; data: PtcToolCallEvent }
+  | { event: StepEvents.ON_TOOL_PROGRESS; data: ToolProgressEvent }
   | { event: StepEvents.ON_ARTIFACT_VERSION; data: ArtifactVersionEvent };
 
 /**
@@ -45,6 +47,7 @@ export type StepEffect =
   | { type: 'skill-authored' }
   | { type: 'artifact-version'; event: ArtifactVersionEvent }
   | { type: 'ptc'; event: PtcToolCallEvent; parentMessageId: string }
+  | { type: 'tool-progress'; event: ToolProgressEvent; messageId: string }
   | { type: 'subagent'; invocationKey: string; events: SubagentUpdateEvent[] }
   | { type: 'subagent-index'; conversationId: string };
 

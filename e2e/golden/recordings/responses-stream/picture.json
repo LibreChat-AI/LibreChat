@@ -117,6 +117,25 @@
         },
         {
           "data": {
+            "attachment": {
+              "file_id": "<id:1>",
+              "filename": "<id:1>-draw_mcp_plain_img_<name:1>.png",
+              "height": 1,
+              "text": null,
+              "textFormat": null,
+              "tool_call_id": "call_golden_101_1",
+              "type": "image/png",
+              "url": "/api/agents/v1/files/<id:1>/content",
+              "width": 1
+            },
+            "conversation_id": "<id:2>",
+            "message_id": "<resp:1>",
+            "type": "librechat:attachment"
+          },
+          "event": "librechat:attachment"
+        },
+        {
+          "data": {
             "arguments": "{}",
             "call_id": "call_golden_101_1",
             "item_id": "<item:1>",
@@ -167,25 +186,6 @@
             "type": "response.output_item.done"
           },
           "event": "response.output_item.done"
-        },
-        {
-          "data": {
-            "attachment": {
-              "file_id": "<id:1>",
-              "filename": "<id:1>-draw_mcp_plain_img_<name:1>.png",
-              "height": 1,
-              "text": null,
-              "textFormat": null,
-              "tool_call_id": "call_golden_101_1",
-              "type": "image/png",
-              "url": "/api/agents/v1/files/<id:1>/content",
-              "width": 1
-            },
-            "conversation_id": "<id:2>",
-            "message_id": "<resp:1>",
-            "type": "librechat:attachment"
-          },
-          "event": "librechat:attachment"
         },
         {
           "data": {
