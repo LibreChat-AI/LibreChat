@@ -27,7 +27,7 @@ export const inRange = (n: number, range = '2001:db8:1:2'): string =>
 
 const hex = (n: number): string => n.toString(16);
 
-export const forwarded = (app: Server, ip: string, status: number, delay = 0) =>
+export const forwarded = (app: Server, ip: string, status: number, delay = 0): request.Test =>
   request(app).post('/').set('X-Forwarded-For', ip).send({ status, delay });
 
 /** Sends one request per address, twenty at a time, and returns the statuses in order. */
