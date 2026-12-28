@@ -172,6 +172,7 @@ describe('contentFilter middleware', () => {
       message: 'Submitted content contains an organization token. Remove it and try again.',
       source: 'prompt',
       field: 'instructions',
+      label: 'organization token',
     });
     expect(JSON.stringify(captured.body)).not.toContain(secret);
     expect(captured.body).not.toHaveProperty('detectorId');
@@ -195,9 +196,31 @@ describe('contentFilter middleware', () => {
       message: 'Submitted content contains a protected value. Remove it and try again.',
       source: 'tool_argument',
       field: 'arguments',
+      label: 'protected value',
     });
     expect(JSON.stringify(response)).not.toContain('ORG-SECRET');
     expect(JSON.stringify(response)).not.toContain('private-rule');
+  });
+
+  it('names the built-in pattern that a refusal found', () => {
+    const response = contentFilterBlockResponse({
+      detectorId: 'pii-pattern',
+      ruleId: 'payment_card',
+      label: 'payment card number',
+      source: 'message',
+      field: 'text',
+      provenance: 'user',
+      fragmentId: 'message.text',
+      fragmentPath: '/text',
+    });
+
+    expect(response).toEqual({
+      error: 'content_filter_block',
+      message: 'Submitted content contains a payment card number. Remove it and try again.',
+      source: 'message',
+      field: 'text',
+      rule: 'payment_card',
+    });
   });
 
   it.each([
@@ -594,6 +617,7 @@ describe('contentFilter middleware', () => {
         message: 'Submitted content contains a private file value. Remove it and try again.',
         source: 'file',
         field: 'extracted_text',
+        label: 'private file value',
       },
     });
     expect(JSON.stringify(captured.body)).not.toContain(secret);

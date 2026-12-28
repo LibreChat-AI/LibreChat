@@ -198,6 +198,27 @@ describe('error text', () => {
     expect(screen.queryByText('content_filter_block')).not.toBeInTheDocument();
   });
 
+  it.each([
+    [{ rule: 'payment_card' }, 'Found: payment card number. Remove it and try again.'],
+    [{ rule: 'phone_north_america' }, 'Found: phone number. Remove it and try again.'],
+    [{ label: 'project name' }, 'Found: project name. Remove it and try again.'],
+    [
+      { rule: 'private-text' },
+      'Private details could not be protected. Nothing was sent to the model.',
+    ],
+    [{ rule: 'constructor' }, 'The sentence of the server.'],
+    [{}, 'The sentence of the server.'],
+  ])('says in the language of the reader what was found: %j', (found, sentence) => {
+    const block = getStreamStartFailureText({
+      error: 'content_filter_block',
+      message: 'The sentence of the server.',
+      ...found,
+    });
+    draw(<ErrorText text={block} message={row} />);
+
+    expect(screen.getByText(sentence)).toBeInTheDocument();
+  });
+
   it('says a chat start refused for its agent is an access problem, not a provider failure', () => {
     /* The body the agents chat route answers a refused agent with, as a failed start keeps it. */
     const refusal = getStreamStartFailureText({
