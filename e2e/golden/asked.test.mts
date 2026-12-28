@@ -125,11 +125,13 @@ for (const mode of MODES) {
 }
 
 /** The chats that the page marks as being answered, though it has no stream to follow there. */
-const answering = async () =>
-  at(
-    await harness.client.expect('/api/agents/chat/active', { token: harness.owner.token }),
-    'answering',
-  );
+const answering = async () => {
+  const active = await harness.client.expect('/api/agents/chat/active', {
+    token: harness.owner.token,
+  });
+  const chats = at(active, 'answering');
+  return chats === undefined ? undefined : Object.keys(Object(chats));
+};
 
 /** What the page reads once it is no longer told so. */
 async function readAfter(conversation: string): Promise<unknown[]> {
@@ -158,10 +160,7 @@ test('completions: a page is told of a run that is stored', { timeout }, async (
   const id = await agent({ wait, text: ['An answer'] });
   const sent = remote.post('completions', ask('completions', id, 'Hi', { store: true }));
   try {
-    const [conversation, ...others] = await until('the chat', async () => {
-      const chats = await answering();
-      return Array.isArray(chats) ? chats.map(String) : undefined;
-    });
+    const [conversation, ...others] = await until('the chat', answering);
     assert.deepEqual(others, []);
     wait.open();
     await sent;

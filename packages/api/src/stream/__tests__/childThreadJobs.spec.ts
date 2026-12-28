@@ -80,7 +80,7 @@ describe('child-thread jobs in the active chat list', () => {
 
     const active = await manager.getActiveChatsForUser(userId);
     expect(active.activeJobIds.sort()).toEqual([chatId, 'resp_1', 'resp_2'].sort());
-    expect(active.answering).toEqual(['api-chat']);
+    expect(active.answering).toEqual({ 'api-chat': ['resp_1'] });
   });
 
   it('names the chat of a run that has ended until its answer is stored', async () => {
@@ -93,12 +93,12 @@ describe('child-thread jobs in the active chat list', () => {
       createdAt,
     );
     const active = await manager.getActiveChatsForUser(userId);
-    expect(active).toEqual({ activeJobIds: [chatId], answering: ['api-chat'] });
+    expect(active).toEqual({ activeJobIds: [chatId], answering: { 'api-chat': ['resp_1'] } });
 
     await jobStore.finalizeTerminalPersistence('resp_1', createdAt, '{}');
     await expect(manager.getActiveChatsForUser(userId)).resolves.toEqual({
       activeJobIds: [chatId],
-      answering: [],
+      answering: {},
     });
   });
 

@@ -32,14 +32,14 @@ function hasEnded(before: TScheduledChat, next: TScheduledChat): boolean {
   );
 }
 
-/** Whether the last message of the chat, as far as it is loaded, still waits for an answer. */
-function useEndsInQuestion(conversationId: string | null): boolean {
+/** Whether the last message of the chat still waits for an answer. Undefined until it is loaded. */
+function useEndsInQuestion(conversationId: string | null): boolean | undefined {
   const { data } = useQuery<TMessage[], unknown, boolean>({
     queryKey: [QueryKeys.messages, conversationId],
     enabled: false,
     select: (messages) => messages[messages.length - 1]?.isCreatedByUser === true,
   });
-  return data === true;
+  return data;
 }
 
 /**
@@ -74,23 +74,28 @@ export default function useScheduledAnswer(
     setStale({ id: chat });
   }, []);
 
-  /** A run with a stream of its own, such as one started through the API, stores its question as
-   *  it begins and its answer before it ends. */
-  const listed = jobs == null || chat == null ? undefined : jobs.answering?.includes(chat) === true;
-  const written = useRef<{ chat: string; listed: boolean } | null>(null);
+  const endsInQuestion = useEndsInQuestion(chat);
+
+  /** A run with a stream of its own, such as one started through the API, is listed once its
+   *  question is stored and until its answer is. So the messages have moved whenever the runs of
+   *  the chat are others, also when one follows another between two answers. */
+  const runs = jobs == null || chat == null ? undefined : (jobs.answering?.[chat] ?? []).join();
+  const written = useRef<{ chat: string; runs: string } | null>(null);
   useEffect(() => {
-    if (chat == null || listed == null) {
+    if (chat == null || runs == null) {
       return;
     }
     const last = written.current;
-    written.current = { chat, listed };
-    if (last?.chat === chat && last.listed !== listed) {
+    written.current = { chat, runs };
+    /** Messages that were read just before the run was listed lack its question. */
+    const missed = runs !== '' && endsInQuestion === false;
+    if (last?.chat === chat ? last.runs !== runs : missed) {
       mark(chat);
     }
-  }, [chat, listed, mark]);
+  }, [chat, endsInQuestion, runs, mark]);
 
   /** Nothing polls while no run is known, so a chat that ends in a question asks for one. */
-  const unanswered = useEndsInQuestion(chat) && !isSubmitting;
+  const unanswered = endsInQuestion === true && !isSubmitting;
   useEffect(() => {
     if (unanswered) {
       void queryClient.refetchQueries(

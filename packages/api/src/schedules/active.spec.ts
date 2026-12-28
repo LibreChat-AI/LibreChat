@@ -11,7 +11,7 @@ const plan: ScheduledChat = { nextRunAt: new Date(0), running: true };
 async function ask(
   query: ServerRequest['query'],
   read: () => Promise<ScheduledChat>,
-  answering: string[] = [],
+  answering: Record<string, string[]> = {},
 ) {
   const jobs = {
     getActiveChatsForUser: jest.fn(async () => ({ activeJobIds: ['chat-2'], answering })),
@@ -44,8 +44,11 @@ it('reads no schedules for an ordinary poll or anything but an id', async () => 
 });
 
 it('names the chats that runs with a stream of their own write into', async () => {
-  const { json } = await ask({}, async () => plan, ['chat-3']);
-  expect(json).toHaveBeenCalledWith({ activeJobIds: ['chat-2'], answering: ['chat-3'] });
+  const { json } = await ask({}, async () => plan, { 'chat-3': ['resp_1'] });
+  expect(json).toHaveBeenCalledWith({
+    activeJobIds: ['chat-2'],
+    answering: { 'chat-3': ['resp_1'] },
+  });
 });
 
 it('says that nothing is planned, and leaves the plan out when it cannot be read', async () => {

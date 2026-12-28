@@ -72,7 +72,7 @@ const message = (messageId: string): TMessage => ({
 /** What the server would answer now. */
 let scheduled: TScheduledChat | undefined;
 let running: string[];
-let answering: string[] | undefined;
+let answering: Record<string, string[]> | undefined;
 let stored: TMessage[];
 let mockSchedules: { use: boolean; fixed?: boolean };
 let jobs: jest.SpyInstance;
@@ -198,7 +198,7 @@ describe.each([{ use: true, fixed: true }, { use: false }])('with schedules %j',
     mockSchedules = schedules;
     stored = [{ ...message('question'), isCreatedByUser: true }];
     running = ['resp_1'];
-    answering = [CHAT];
+    answering = { [CHAT]: ['resp_1'] };
   });
 
   it('shows the answer of an API run that went on when the chat was opened', async () => {
@@ -220,8 +220,44 @@ describe.each([{ use: true, fixed: true }, { use: false }])('with schedules %j',
     answering = undefined;
     await open();
     stored = [...stored, message('question')];
-    answering = [CHAT];
+    answering = { [CHAT]: ['resp_1'] };
     await pass(ACTIVE_JOBS_POLL_MS);
+    expect(texts()).toEqual(['before', 'question']);
+  });
+
+  it('shows the question of a run that follows another between two answers', async () => {
+    await open();
+    stored = [...stored, message('answer'), { ...message('next question'), isCreatedByUser: true }];
+    running = ['resp_2'];
+    answering = { [CHAT]: ['resp_2'] };
+    await pass(ACTIVE_JOBS_POLL_MS);
+    expect(texts()).toEqual(['question', 'answer', 'next question']);
+  });
+
+  it('waits for the answer of a run whose job has ended', async () => {
+    running = [];
+    await open();
+    await pass(2 * ACTIVE_JOBS_SUCCESSOR_GRACE_MS);
+    stored = [...stored, message('answer')];
+    answering = undefined;
+    await pass(ACTIVE_JOBS_POLL_MS);
+    expect(texts()).toEqual(['question', 'answer']);
+  });
+
+  it('shows a question that was stored just after the messages were read', async () => {
+    const question = stored;
+    stored = [message('before')];
+    let list = () => {};
+    const listed = new Promise<void>((resolve) => (list = resolve));
+    jobs.mockImplementationOnce(async () => {
+      await listed;
+      return { activeJobIds: running, answering };
+    });
+    await open();
+    expect(texts()).toEqual(['before']);
+    stored = [...stored, ...question];
+    list();
+    await pass(1_000);
     expect(texts()).toEqual(['before', 'question']);
   });
 
@@ -232,7 +268,7 @@ describe.each([{ use: true, fixed: true }, { use: false }])('with schedules %j',
     await skip(MINUTE);
     const sent = jobs.mock.calls.length;
     running = ['resp_1'];
-    answering = [CHAT];
+    answering = { [CHAT]: ['resp_1'] };
     view.show({ id: CHAT });
     await pass(1_000);
     expect(jobs).toHaveBeenCalledTimes(sent + 1);

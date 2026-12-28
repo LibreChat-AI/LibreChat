@@ -37,7 +37,7 @@ function newestFirst(a: TConversation, b: TConversation): number {
 
 /** The chats that an answer is being written into, whether or not the page can follow its stream. */
 export function runningChats(jobs?: ActiveJobsResponse): Set<string> {
-  return new Set([...(jobs?.activeJobIds ?? []), ...(jobs?.answering ?? [])]);
+  return new Set([...(jobs?.activeJobIds ?? []), ...Object.keys(jobs?.answering ?? {})]);
 }
 
 /** Running chats the grouped rows do not hold: chats filed in a project, pinned chats,

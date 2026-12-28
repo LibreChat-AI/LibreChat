@@ -79,8 +79,8 @@ export const titleStreamUrl = (conversationId: string) =>
 /** Response type for active jobs query */
 export interface ActiveJobsResponse {
   activeJobIds: string[];
-  /** The chats that a run writes its answer into without a stream the page can follow. */
-  answering?: string[];
+  /** The chats that runs without a stream the page can follow write into, with their ids. */
+  answering?: Record<string, string[]>;
 }
 
 /** Module-level queue for title generation (survives re-renders).
@@ -574,7 +574,7 @@ export function useIsAnswering(conversationId?: string | null): boolean {
   const { data } = useQuery<ActiveJobsResponse, unknown, boolean>({
     queryKey: [QueryKeys.activeJobs],
     enabled: false,
-    select: (jobs) => conversationId != null && jobs.answering?.includes(conversationId) === true,
+    select: (jobs) => conversationId != null && jobs.answering?.[conversationId] != null,
   });
   return data === true;
 }
@@ -583,7 +583,8 @@ export function getActiveJobsRefetchInterval(
   data?: ActiveJobsResponse,
   expectsSuccessor = false,
 ): number | false {
-  if ((data?.activeJobIds?.length ?? 0) > 0) {
+  /** A run whose job has ended is still among `answering` while its answer is stored. */
+  if ((data?.activeJobIds?.length ?? 0) > 0 || Object.keys(data?.answering ?? {}).length > 0) {
     lastListedActiveJobsAt = Date.now();
     return ACTIVE_JOBS_POLL_MS;
   }

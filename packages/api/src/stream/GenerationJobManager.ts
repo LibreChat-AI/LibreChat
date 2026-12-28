@@ -11641,18 +11641,22 @@ class GenerationJobManagerClass {
 
   /**
    * As `getActiveJobIdsForUser`, with the chats that a run with a stream of its own writes into
-   * (`writesChat`). Such a run is listed under its own id, which names no chat. Its chat is named
-   * until its answer is stored, which for a background response is after its job has ended.
+   * (`writesChat`), each with its runs. Such a run is listed under its own id, which names no chat.
+   * It is named here until its answer is stored, which for a background response is after its job has ended.
    */
   async getActiveChatsForUser(
     userId: string,
     tenantId?: string,
-  ): Promise<{ activeJobIds: string[]; answering: string[] }> {
-    const answering = new Set<string>();
+  ): Promise<{ activeJobIds: string[]; answering: Record<string, string[]> }> {
+    const answering = new Map<string, string[]>();
     const isListed = (job: SerializableJobData) =>
       isListedChatJob(job) && !isPrivateScheduleStream(job.streamId);
     const note = (job: SerializableJobData) => {
-      if (job.writesChat && job.conversationId && isListed(job)) answering.add(job.conversationId);
+      if (!job.writesChat || !job.conversationId || !isListed(job)) return;
+      answering.set(job.conversationId, [
+        ...(answering.get(job.conversationId) ?? []),
+        job.streamId,
+      ]);
     };
     const activeJobIds = await this.jobStore.getActiveJobIdsByUser(
       userId,
@@ -11663,7 +11667,7 @@ class GenerationJobManagerClass {
       },
       note,
     );
-    return { activeJobIds, answering: [...answering] };
+    return { activeJobIds, answering: Object.fromEntries(answering) };
   }
 
   /** Returns every generation whose provider can still mutate user-owned data,
