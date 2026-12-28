@@ -86,12 +86,16 @@ exit $program.ExitCode`;
 /**
  * A script block forgets the exit status of the last program in it, which is how a hook blocks or
  * reports an error, and that a program was not found. Read inside the block, right after its last
- * statement, as bash would.
+ * statement, as bash would. PowerShell also keeps the status of an earlier program, so that one
+ * does not count where the last command itself is what failed: `{0}` and `{1}` are its place.
  */
 const STATUS = `
 ;if (-not $?) {
-  if ($LASTEXITCODE) { exit $LASTEXITCODE }
-  if ($Error[0].CategoryInfo.Reason -eq 'CommandNotFoundException') { exit 127 }
+  $failed = $Error[0]; $at = $failed.InvocationInfo
+  $own = $at -and -not $at.ScriptName -and $failed.FullyQualifiedErrorId -notlike 'NativeCommandError*' -and
+    ($at.ScriptLineNumber -gt {0} -or ($at.ScriptLineNumber -eq {0} -and $at.OffsetInLine -ge {1}))
+  if ($LASTEXITCODE -and -not $own) { exit $LASTEXITCODE }
+  if ($failed.CategoryInfo.Reason -eq 'CommandNotFoundException') { exit 127 }
 }`;
 
 export function windowsCommand(command: string, blocking: boolean): string {
@@ -104,7 +108,13 @@ $hook = [scriptblock]::Create($source)
 foreach ($block in $hook.Ast.EndBlock, $hook.Ast.ProcessBlock, $hook.Ast.BeginBlock) {
   if ($block.Statements.Count) {
     $end = $block.Statements[$block.Statements.Count - 1].Extent.EndOffset
-    $hook = [scriptblock]::Create($source.Insert($end, ${literal(STATUS)}))
+    $commands = @($block.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true))
+    $line = 0; $column = 0
+    if ($commands.Count) {
+      $line = $commands[-1].Extent.StartLineNumber; $column = $commands[-1].Extent.StartColumnNumber
+    }
+    $status = ${literal(STATUS)}.Replace('{0}', $line).Replace('{1}', $column)
+    $hook = [scriptblock]::Create($source.Insert($end, $status))
     break
   }
 }

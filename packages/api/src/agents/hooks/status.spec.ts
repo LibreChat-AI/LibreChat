@@ -48,11 +48,14 @@ describe('the exit status of a hook', () => {
     ['its last program', BLOCKS],
     ['a program before a comment', `${BLOCKS} # checked`],
     ['a program after another one', `node -e "process.exit(0)"; ${BLOCKS}`],
+    ['a program after one that is not there', `no-such-program-anywhere; ${BLOCKS}`],
+    ['a program whose errors go to its output', `${BLOCKS} 2>&1`],
     ...(windows
       ? [
           ['a program that reads a pipe', `$input | ${BLOCKS}`],
           ['a program in a named block', `end { ${BLOCKS} }`],
           ['a program in the only block', `process { ${BLOCKS} }`],
+          ['a program in a branch', `if ($true) { no-such-program-anywhere; ${BLOCKS} }`],
         ]
       : []),
   ])('is that of %s', async (_name, command) => {
@@ -67,9 +70,12 @@ describe('the exit status of a hook', () => {
     await expect(run(command)).resolves.toEqual({});
   });
 
-  it('is an error when the program is not there', async () => {
+  it.each([
+    ['the only one', 'no-such-program-anywhere'],
+    ['after one that failed', 'node -e "process.exit(2)"; no-such-program-anywhere'],
+  ])('is an error when the last program is not there, as %s', async (_name, command) => {
     const warn = jest.spyOn(logger, 'warn').mockReturnValue(logger);
-    await run('no-such-program-anywhere');
+    await expect(run(command)).resolves.toEqual({});
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('exited with code 127'));
   });
 });
