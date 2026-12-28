@@ -13,6 +13,7 @@ import {
   resolveChatProjectContext,
   CHAT_PROJECT_CONTEXT_UNAVAILABLE,
 } from './context';
+import { markChatSentence } from '../agents/failures/host';
 import { getSafeErrorMetadata } from '../utils/errors';
 import { isListedChatJob } from '~/stream/metadata';
 
@@ -143,7 +144,7 @@ export async function rejectChangedResumeProjectContext(
   }
   let finalized: boolean;
   try {
-    finalized = await deps.finalizeJob(PROJECT_CONTEXT_CHANGED_REASON);
+    finalized = await deps.finalizeJob(markChatSentence(PROJECT_CONTEXT_CHANGED_REASON));
   } catch (error) {
     deps.logger.error(
       '[ResumeAgentController] Failed to finalize stale project-context resume',

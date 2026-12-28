@@ -20,17 +20,19 @@ import {
   getProviderErrorMessage,
 } from '../errors';
 import {
+  requiresAssistantProtection,
+  isAssistantProtectionError,
+  assistantFailureNotice,
+} from '../../protection/assistant';
+import {
   getSafeErrorText,
   isOwnedAbortError,
   getProviderStatus,
   getSafeErrorMetadata,
 } from '../../utils/errors';
-import {
-  requiresAssistantProtection,
-  isAssistantProtectionError,
-} from '../../protection/assistant';
 import { ContentFilterError, getContentFilterError } from '../../middleware/contentFilter';
 import { hasModelBoundContentProtection } from '../../middleware/modelBoundContent';
+import { getChatErrorText, getChatFallbackText } from './host';
 import { isCodeApiRateLimitError } from '../../utils/code';
 import { getMCPFailureText } from '../authority/readiness';
 import { traceIdForMessage } from '../../langfuse/trace';
@@ -365,6 +367,14 @@ export function hasGenerationContentProtection(appConfig?: GenerationErrorConfig
   );
 }
 
+/** What a run stores when the files attached to it were refused. */
+export function getAttachmentRejectionText(
+  error: Error,
+  appConfig?: GenerationErrorConfig | null,
+): string {
+  return assistantFailureNotice(appConfig ?? undefined) ?? getChatErrorText(error, error.message);
+}
+
 /** User-facing fallback for an Agent chat run that failed outside the provider. */
 export function getUserFacingRequestError(
   baseMessage: string,
@@ -386,14 +396,17 @@ export function getUserFacingRequestError(
   if (files != null) return files;
   const mcp = getMCPFailureText(error);
   if (mcp != null) return mcp;
-  if (hasGenerationContentProtection(appConfig) || !error?.message) return baseMessage;
+  if (hasGenerationContentProtection(appConfig) || !error?.message) {
+    return getChatFallbackText(error, baseMessage);
+  }
   const classified = resolveClassifiedProviderError(error, appConfig);
   if (classified != null) return shortenErrorText(classified);
   const message = getProviderSentence(
     stripLangChainTroubleshootingUrl(error.message),
     getProviderStatus(error),
   );
-  return message ? shortenErrorText(`${baseMessage}: ${message}`) : baseMessage;
+  if (!message) return getChatFallbackText(error, baseMessage);
+  return `${baseMessage}: ${getChatErrorText(error, shortenErrorText(message))}`;
 }
 
 /**
@@ -459,8 +472,9 @@ export function getUserFacingGenerationError(
     return shortenErrorText(classified);
   }
   if (message == null || protectionEnabled) {
-    return fallback;
+    return getChatFallbackText(error, fallback);
   }
   const sentence = getProviderSentence(message.trim(), getProviderStatus(error));
-  return sentence ? shortenErrorText(redactMessage(getSafeErrorText(sentence))) : fallback;
+  if (!sentence) return getChatFallbackText(error, fallback);
+  return getChatErrorText(error, shortenErrorText(redactMessage(getSafeErrorText(sentence))));
 }

@@ -175,6 +175,27 @@ describe('an error with the host members', () => {
   });
 });
 
+describe('a failure LibreChat raised itself', () => {
+  const message = 'Agent "Helper" is configured to use MCP tools, but none are available.';
+  const failure = text({
+    type: 'host_error',
+    code: 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE',
+    message,
+  });
+
+  it.each([
+    ['at the start of a turn', failure],
+    ['inside a run', `An error occurred while processing the request: ${failure}`],
+    ['on a refused start', getStreamStartFailureText({ error: failure })],
+  ])('names no provider %s', (_when, stored) => {
+    draw(<ErrorText text={stored} message={row} />);
+
+    expect(screen.getByText('This request could not be completed.')).toBeInTheDocument();
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.queryByText(/OpenAI|provider/)).not.toBeInTheDocument();
+  });
+});
+
 describe('error text', () => {
   it('shows a content-filter block with its rule label, not as a provider failure', () => {
     /* The body `contentFilterBlockResponse` answers a filtered chat start with. */

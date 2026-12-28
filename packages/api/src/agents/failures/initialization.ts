@@ -5,6 +5,7 @@ import { getCodeWorkspaceSelectionErrorDetails } from '~/code/errors';
 import { getMCPSignInFailure } from '../authority/readiness';
 import { getChatProjectTurnFailure } from '~/projects/turn';
 import { getAgentErrorMetadata } from '../errors';
+import { getHostErrorFields } from './host';
 
 type InitializationError = {
   code?: string;
@@ -12,11 +13,18 @@ type InitializationError = {
   reason?: string;
 };
 
+type AgentFailure = NonNullable<ReturnType<typeof getAgentErrorMetadata>>;
+type HostMark = ReturnType<typeof getHostErrorFields>;
+
 type InitializationFailure =
-  | NonNullable<ReturnType<typeof getChatProjectTurnFailure>>
-  | (Omit<NonNullable<ReturnType<typeof getAgentErrorMetadata>>, 'type'> &
+  | (NonNullable<ReturnType<typeof getChatProjectTurnFailure>> & HostMark)
+  | (Omit<AgentFailure, 'type'> &
       ReturnType<typeof getCodeWorkspaceSelectionErrorDetails> &
-      Partial<Pick<MCPSignInFailure, 'servers'>> & { type?: string; error: string });
+      Partial<Pick<MCPSignInFailure, 'servers'>> & {
+        type?: string;
+        message?: string;
+        error: string;
+      });
 
 /**
  * What a generation that failed before it started answers with and saves, or `null` for a failure
@@ -28,13 +36,14 @@ export function getInitializationFailure(error: unknown): InitializationFailure 
     return {
       status: 409,
       code: ErrorTypes.RESOURCE_RECOVERY_REQUIRED,
+      ...getHostErrorFields(error),
       error: redactKeys(thrown.message || 'Attached resources must be restored before retrying.'),
     };
   }
 
   const projectFailure = getChatProjectTurnFailure(error);
   if (projectFailure) {
-    return projectFailure;
+    return { ...projectFailure, ...getHostErrorFields(error) };
   }
 
   const metadata = getAgentErrorMetadata(error);
@@ -44,7 +53,7 @@ export function getInitializationFailure(error: unknown): InitializationFailure 
   return {
     ...metadata,
     ...getCodeWorkspaceSelectionErrorDetails(thrown),
-    ...getMCPSignInFailure(error),
+    ...(getMCPSignInFailure(error) ?? getHostErrorFields(error)),
     error: redactKeys(thrown?.message || 'Failed to start generation'),
   };
 }

@@ -26,6 +26,7 @@ import {
   retryRedisFinalization,
 } from '~/stream/redisOutage';
 import { GENERATION_RECOVERY_FAILED_ERROR } from '~/stream/GenerationJobManager';
+import { getChatFallbackText, getPlainErrorText } from '~/agents/failures/host';
 import { readEventBinding, extendChatTurnOrigin } from '~/agents/chat/origin';
 import { PROJECT_CONTEXT_CHANGED_REASON } from '~/projects/resume';
 import { classifyTurnFailure } from '~/agents/authority/settle';
@@ -527,10 +528,11 @@ function createResumeExecution(
       return false;
     }
     try {
-      if (!fixed || started) return await complete(fixed ? GENERIC_RESUME_ERROR : message);
+      const generic = getChatFallbackText(undefined, GENERIC_RESUME_ERROR);
+      if (!fixed || started) return await complete(fixed ? generic : message);
       // The approval was consumed, but startup may have been refused or lost its reply.
       // Only the exact running reservation can be retired, never a started provider.
-      retired = await jobs.completeJob(streamId, GENERIC_RESUME_ERROR, job.createdAt, {
+      retired = await jobs.completeJob(streamId, generic, job.createdAt, {
         expectedProviderExecutionId: provider,
         requireUnstartedProvider: true,
       });
@@ -686,7 +688,10 @@ function createResumeExecution(
       const redisInterrupted =
         isRedisOutage(lastFinalizeError) || isRedisStreamInterrupted(job.abortController.signal);
       const classified = classifyTurnFailure(error, false);
-      let outcome: TurnFailure = { status: 'error', error: message || GENERIC_RESUME_ERROR };
+      let outcome: TurnFailure = {
+        status: 'error',
+        error: getPlainErrorText(message) || GENERIC_RESUME_ERROR,
+      };
       if (redisInterrupted) {
         outcome = { status: 'interrupted', error: 'Generation interrupted' };
       } else if (classified.status === 'skipped_balance') {

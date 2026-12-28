@@ -68,6 +68,20 @@ function fileAgnosticErrorCodes(): Set<string> {
   return fileAgnosticCodes;
 }
 
+let fileCodes: Set<string> | undefined;
+
+/** LibreChat's own codes for a failure that a file of the conversation caused. */
+function hostFileCodes(): Set<string> {
+  fileCodes ??= new Set<string>([
+    'invalid_file_input',
+    'file_storage_unavailable',
+    'ATTACHMENT_STORAGE_ERROR',
+    'ATTACHMENT_OBJECT_NOT_FOUND',
+    'AGENT_ATTACHMENT_LIMIT_EXCEEDED',
+  ]);
+  return fileCodes;
+}
+
 /** LangChain codes with a remedy of their own: the model, its key, or its rate limit. */
 const remedialLangChainCodes = new Set([
   'MODEL_NOT_FOUND',
@@ -89,7 +103,13 @@ function readErrorPayload(text: string): ErrorEnvelope | undefined {
     return undefined;
   }
   const payload: unknown = JSON.parse(json);
-  return payload != null && typeof payload === 'object' ? (payload as ErrorEnvelope) : undefined;
+  if (payload == null || typeof payload !== 'object') return undefined;
+  /** A start that failed on the server answers `{ error }` with the text a failed run would keep. */
+  const { error } = payload as { error?: unknown };
+  if (typeof error === 'string' && error.startsWith('{') && isJson(error)) {
+    return readErrorPayload(error);
+  }
+  return payload as ErrorEnvelope;
 }
 
 /** The code a typed payload names, top level first, then an OpenAI-style `error` envelope. */
@@ -125,6 +145,10 @@ export function mayBeAttachmentError(text: string): boolean {
     return false;
   }
   const code = readErrorCode(payload);
+  /** Without a code of its own, a failure of LibreChat's says as little as plain text does. */
+  if (payload.type === ErrorTypes.HOST_ERROR) {
+    return payload.code == null || (code != null && hostFileCodes().has(code));
+  }
   return code == null || fileAgnosticErrorCodes().has(code);
 }
 
