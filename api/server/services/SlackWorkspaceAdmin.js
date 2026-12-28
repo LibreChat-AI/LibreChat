@@ -33,6 +33,7 @@ const handlers = createSlackWorkspaceAdminHandlers({
   channels: db,
   listLinks: (tenantId, userId) => identities.listChannelLinks(tenantId, userId),
   getAgentName: db.getAgentName,
+  findAgentIdentity: db.findAgentIdentity,
   isPrincipalActive: db.isAgentTriggerPrincipalActive,
   canManage: createSlackWorkspaceAdminGuard({
     findUser: (id) => db.findUser({ _id: id }),

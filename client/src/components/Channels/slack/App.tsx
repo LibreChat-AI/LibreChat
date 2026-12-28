@@ -11,6 +11,7 @@ import { useAuthContext, useCopyToClipboard, useLocalize } from '~/hooks';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import { ErrorCard } from '~/components/ui';
 import { IdError, validId } from './ids';
+import { useAppLabel } from './AppName';
 import { Body, Footer } from '../Frame';
 import useNotify from '../useNotify';
 import Confirm from '../Confirm';
@@ -113,6 +114,7 @@ export default function App({
   onRemoved: () => void;
 }) {
   const localize = useLocalize();
+  const label = useAppLabel();
   const id = useId();
   const client = useQueryClient();
   const notify = useNotify();
@@ -372,7 +374,7 @@ export default function App({
       <Confirm
         open={confirm !== null}
         title={localize('com_ui_slack_apps_remove_title')}
-        subject={confirm?.name || confirm?.appId}
+        subject={confirm ? label(confirm.name, confirm.appId) : undefined}
         description={localize('com_ui_slack_apps_confirm_remove')}
         action={localize('com_ui_slack_apps_remove')}
         loading={remove.isLoading}

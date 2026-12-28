@@ -9,16 +9,15 @@ import {
   EModelEndpoint,
   dataService,
   MutationKeys,
-  PermissionBits,
   PermissionTypes,
 } from 'librechat-data-provider';
 import type { TEndpointsConfig } from 'librechat-data-provider';
+import useRouteAgents, { routeAgent } from '../useRouteAgents';
 import { settingsOpenAtom } from '~/components/Nav/Settings';
 import { useSlackRoutes } from '../../useSlackWorkspaces';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { useAuthContext, useLocalize } from '~/hooks';
-import { useListAgentsQuery } from '~/data-provider';
 import { ErrorCard } from '~/components/ui';
 import { Body, Footer } from '../../Frame';
 import useNotify from '../../useNotify';
@@ -48,8 +47,7 @@ export default function Agent({
   const client = useQueryClient();
   const notify = useNotify();
   const routes = useSlackRoutes(principalKey, workspaceId);
-  /* Connecting an agent to Slack takes the right to share it. */
-  const agents = useListAgentsQuery({ requiredPermission: PermissionBits.SHARE });
+  const { agents, shared } = useRouteAgents(principalKey, workspaceId);
   const refresh = () =>
     Promise.all([
       client.invalidateQueries([QueryKeys.slackWorkspaces, principalKey]),
@@ -61,25 +59,9 @@ export default function Agent({
   const choose = useMutation({
     mutationKey: [MutationKeys.slackWorkspaceRoutes, principalKey, workspaceId],
     mutationFn: async (agentId: string) => {
-      const known = routes.data?.pages
-        .flatMap((page) => page.agents)
-        .find((agent) => agent.agentId === agentId);
-      if (known) {
-        await dataService.assignSlackWorkspaceRoute(workspaceId, { channelId: known.channelId });
-        return;
-      }
-      /* A connection is its creator's to route; one somebody else left is not picked up. */
-      const channels = await dataService.listAgentChannels(agentId);
-      const channel =
-        channels.find(
-          (entry) =>
-            entry.workspaceId === workspaceId &&
-            entry.createdBy === user?.id &&
-            entry.status !== 'deleting',
-        ) ?? (await dataService.createWorkspaceAgentChannel(agentId, workspaceId));
-      await dataService.setAgentChannelWorkspaceRoute(agentId, channel.channelId, {
-        channelRevision: channel.revision,
-      });
+      const agent = agents.get(agentId);
+      if (!agent) throw new Error('Agent unavailable');
+      await routeAgent(workspaceId, user?.id, agent);
     },
     /* Read again before the setup is left, so the page it leads to never says nobody answers. */
     onSuccess: async () => {
@@ -109,12 +91,12 @@ export default function Agent({
     () => dataService.getAIEndpoints(),
     { enabled: false },
   );
-  const list = agents.data?.data ?? [];
-  const failed = routes.isError || agents.isError;
+  const list = [...agents.values()];
+  const failed = routes.isError || shared.isError;
   /* An empty list from an earlier visit says nothing while it is read again. */
-  const rereading = list.length === 0 && agents.isFetching;
-  /* Without the right to use agents, or with agents off, no list is asked for: nothing to wait for. */
-  const loading = !failed && (!routes.data || !endpoints || agents.isInitialLoading || rereading);
+  const rereading = list.length === 0 && shared.isFetching;
+  /* Without the right to connect agents no list is asked for: nothing to wait for. */
+  const loading = !failed && (!routes.data || !endpoints || shared.isInitialLoading || rereading);
   const label = localize('com_ui_slack_dms_mentions');
   const empty = !failed && !loading && !routed && list.length === 0;
   const creatable = empty && canUse && canCreate && endpoints?.[EModelEndpoint.agents] != null;
@@ -128,7 +110,7 @@ export default function Agent({
         )}
         action={{
           label: localize('com_ui_retry'),
-          onClick: () => void Promise.all([routes.refetch(), agents.refetch()]),
+          onClick: () => void Promise.all([routes.refetch(), shared.refetch()]),
         }}
       />
     );
@@ -149,7 +131,7 @@ export default function Agent({
           triggerClassName="w-full"
           value={choose.isLoading ? (choose.variables ?? '') : ''}
           placeholder={localize('com_ui_slack_choose_agent')}
-          options={list.map((agent) => ({ value: agent.id, label: agent.name || agent.id }))}
+          options={list.map((agent) => ({ value: agent.agentId, label: agent.name }))}
           onChange={(agentId) => choose.mutate(agentId)}
           ariaLabel={localize('com_ui_slack_route_agent_named', { 0: label })}
           disabled={busy || choose.isLoading}

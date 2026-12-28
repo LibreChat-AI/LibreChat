@@ -270,6 +270,8 @@ export interface SlackWorkspaceRouteRow {
   agentId: string;
   /** Only present when the requesting user has VIEW access to the agent. */
   agentName?: string;
+  /** The agent no longer exists, so nothing answers here until another is chosen. */
+  agentDeleted?: true;
   revision: string;
 }
 /** An agent connected to the workspace that the requesting user can view. */

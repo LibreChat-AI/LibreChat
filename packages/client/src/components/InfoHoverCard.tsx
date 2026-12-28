@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { CircleHelpIcon, InfoIcon } from 'lucide-react';
+import type { ComponentProps, ReactNode } from 'react';
 import type { JSX } from 'react/jsx-runtime';
-import type { ReactNode } from 'react';
 import { HoverCard, HoverCardTrigger, HoverCardPortal, HoverCardContent } from './HoverCard';
 /* Relative: client/tsconfig.json also compiles this file, where `~` is the app's own src. */
 import { resolveSide } from '../utils/direction';
@@ -26,17 +26,18 @@ type InfoHoverCardContentProps =
       label: string;
     };
 
-export type InfoHoverCardProps = InfoHoverCardContentProps & {
-  side?: ESide;
-  icon?: 'help' | 'info';
-  disabled?: boolean;
-  onOpenChange?: (open: boolean) => void;
-  className?: string;
-  contentClassName?: string;
-  /** Custom trigger content replacing the stock icon (e.g. a status glyph);
-   *  the hover text (or `label`) stays the trigger's accessible name either way. */
-  children?: ReactNode;
-};
+export type InfoHoverCardProps = InfoHoverCardContentProps &
+  Pick<ComponentProps<typeof HoverCardContent>, 'collisionBoundary' | 'collisionPadding'> & {
+    side?: ESide;
+    icon?: 'help' | 'info';
+    disabled?: boolean;
+    onOpenChange?: (open: boolean) => void;
+    className?: string;
+    contentClassName?: string;
+    /** Custom trigger content replacing the stock icon (e.g. a status glyph);
+     *  the hover text (or `label`) stays the trigger's accessible name either way. */
+    children?: ReactNode;
+  };
 
 const InfoHoverCard = ({
   side,
@@ -49,6 +50,8 @@ const InfoHoverCard = ({
   className,
   contentClassName,
   children,
+  collisionBoundary,
+  collisionPadding,
 }: InfoHoverCardProps): JSX.Element => {
   const [isOpen, setIsOpen] = useState(false);
   const contentId = useId();
@@ -216,6 +219,8 @@ const InfoHoverCard = ({
           ref={contentRef}
           id={contentId}
           side={side && resolveSide(side, triggerRef.current)}
+          collisionBoundary={collisionBoundary}
+          collisionPadding={collisionPadding}
           onPointerDownOutside={(event) => {
             if (triggerRef.current?.contains(event.target as Node)) {
               event.preventDefault();
