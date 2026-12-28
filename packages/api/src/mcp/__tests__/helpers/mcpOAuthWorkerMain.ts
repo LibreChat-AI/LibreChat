@@ -335,10 +335,11 @@ const commands: Record<string, (payload: Record<string, unknown>) => Promise<unk
     const flow = await flowManager.getFlowState(flowId, 'mcp_oauth');
     if (!flow) throw new Error('No sign-in is waiting');
     if (accept !== true) {
-      await MCPOAuthHandler.failFlowAndDeleteStateMapping(
+      await flowManager.failFlowIfCurrent(
         flowId,
-        flow,
-        flowManager,
+        'mcp_oauth',
+        flow.createdAt,
+        String(flow.metadata.state),
         'access_denied',
       );
       return {};

@@ -67,7 +67,12 @@ import {
   createScheduledMCPBearerHeaderResolver,
   isScheduledMCPBearer,
 } from '~/schedules/bearer';
-import { PENDING_STALE_MS, FlowStateNotFoundError, normalizeExpiresAt } from '~/flow/manager';
+import {
+  PENDING_STALE_MS,
+  FlowStateNotFoundError,
+  normalizeExpiresAt,
+  isFlowCancelled,
+} from '~/flow/manager';
 import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oauth/obo';
 import { isStdioOptions, readProgramValues } from './program';
 import { IssuerError, getIssuerPolicy } from './oauth/issuer';
@@ -2077,6 +2082,7 @@ export class MCPConnectionFactory {
     if (
       this.signal?.aborted ||
       flow?.status !== 'PENDING' ||
+      isFlowCancelled(flow) ||
       metadata?.authorizationUrl !== authorizationUrl ||
       !Number.isFinite(expiresAt) ||
       expiresAt == null
@@ -2231,7 +2237,11 @@ export class MCPConnectionFactory {
         const pendingAge = existingFlow.createdAt ? Date.now() - existingFlow.createdAt : Infinity;
         const flowMeta = existingFlow.metadata as MCPOAuthFlowMetadata | undefined;
 
-        if (pendingAge < PENDING_STALE_MS && this.isReplayablePendingOAuthFlow(flowMeta)) {
+        if (
+          pendingAge < PENDING_STALE_MS &&
+          !isFlowCancelled(existingFlow) &&
+          this.isReplayablePendingOAuthFlow(flowMeta)
+        ) {
           logger.debug(
             `${this.logPrefix} Recent PENDING OAuth flow exists (${Math.round(pendingAge / 1000)}s old), skipping new initiation`,
           );
@@ -2263,11 +2273,15 @@ export class MCPConnectionFactory {
         }
 
         logger.debug(
-          `${this.logPrefix} Found stale PENDING OAuth flow (${Math.round(pendingAge / 1000)}s old), will replace`,
+          `${this.logPrefix} Found stale or cancelled PENDING OAuth flow (${Math.round(pendingAge / 1000)}s old), will replace`,
         );
       }
 
       this.assertAttended();
+      /** This connect supersedes a cancelled attempt, so its callback is refused from here on. */
+      if (existingFlow && isFlowCancelled(existingFlow)) {
+        await this.flowManager!.endCancelledFlow(flowId, 'mcp_oauth', existingFlow);
+      }
       const {
         authorizationUrl,
         flowId: newFlowId,
@@ -2320,6 +2334,7 @@ export class MCPConnectionFactory {
           const metadata = current?.metadata as MCPOAuthFlowMetadata | undefined;
           if (
             current?.status === 'PENDING' &&
+            !isFlowCancelled(current) &&
             metadata?.authorizationUrl &&
             this.isReplayablePendingOAuthFlow(metadata)
           ) {
@@ -2823,7 +2838,11 @@ export class MCPConnectionFactory {
             ? Date.now() - existingFlow.createdAt
             : Infinity;
 
-          if (pendingAge < PENDING_STALE_MS && this.isReplayablePendingOAuthFlow(flowMeta)) {
+          if (
+            pendingAge < PENDING_STALE_MS &&
+            !isFlowCancelled(existingFlow) &&
+            this.isReplayablePendingOAuthFlow(flowMeta)
+          ) {
             logger.debug(
               `${this.logPrefix} Found recent PENDING OAuth flow (${Math.round(pendingAge / 1000)}s old), joining instead of creating new one`,
             );
@@ -2871,7 +2890,7 @@ export class MCPConnectionFactory {
           }
 
           logger.debug(
-            `${this.logPrefix} Found stale PENDING OAuth flow (${Math.round(pendingAge / 1000)}s old), will replace`,
+            `${this.logPrefix} Found stale or cancelled PENDING OAuth flow (${Math.round(pendingAge / 1000)}s old), will replace`,
           );
         }
 
@@ -2906,6 +2925,9 @@ export class MCPConnectionFactory {
       }
 
       this.assertAttended();
+      if (existingFlow && isFlowCancelled(existingFlow)) {
+        await this.flowManager.endCancelledFlow(flowId, 'mcp_oauth', existingFlow);
+      }
       logger.debug(`${this.logPrefix} Initiating new OAuth flow`);
       const {
         authorizationUrl,

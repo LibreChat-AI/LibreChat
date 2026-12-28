@@ -58,6 +58,7 @@ describe('createMCPOAuthCallbackHandler', () => {
   const failFlowIfCurrent = jest.fn().mockResolvedValue('updated');
   const flowManager = {
     failFlowIfCurrent,
+    getFlowState: jest.fn().mockResolvedValue(null),
   } as unknown as FlowStateManager<MCPOAuthTokens>;
   const oauth = {
     parseFlowId: jest.fn(),

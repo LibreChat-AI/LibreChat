@@ -137,7 +137,7 @@ describe('MCP OAuth callback attempt ownership', () => {
     },
   );
 
-  it.each(['cancel', 'replace'])(
+  it.each(['failure', 'replace'])(
     'does not persist an in-flight exchange after %s',
     async (action) => {
       const exchanged = deferred<typeof tokens>();
@@ -161,8 +161,8 @@ describe('MCP OAuth callback attempt ownership', () => {
       );
       const observed = await peer.getFlowState(id, type);
       await started.promise;
-      if (action === 'cancel') {
-        await MCPOAuthHandler.failFlowAndDeleteStateMapping(id, observed!, peer, 'User cancelled');
+      if (action === 'failure') {
+        await peer.failFlowIfCurrent(id, type, observed!.createdAt, metadata.state, 'timed out');
       } else {
         await expect(
           MCPOAuthHandler.initializeAttempt(
@@ -179,8 +179,8 @@ describe('MCP OAuth callback attempt ownership', () => {
       expect(persist).not.toHaveBeenCalled();
       expect(rollback).toHaveBeenCalledTimes(1);
       expect(await peer.getFlowState(id, type)).toMatchObject(
-        action === 'cancel'
-          ? { status: 'FAILED', error: 'User cancelled' }
+        action === 'failure'
+          ? { status: 'FAILED', error: 'timed out' }
           : { status: 'PENDING', metadata: { state: 'next-authorization' } },
       );
     },
