@@ -16,11 +16,17 @@ import type { MessageMethods } from '@librechat/data-schemas';
 import type { PrivateTextCipher, TextKey } from './crypto';
 import type { AssistantConfig } from '../assistant';
 import type { UserTextKeyOptions } from './keys';
+import {
+  DISCORD_EVENT_SOURCE,
+  SUBSCRIPTION_SOURCE,
+  readEventSource,
+  readTurnKind,
+} from '../../agents/chat/origin';
 import { ContentFilterError, isContentFilterError } from '../../middleware/contentFilter';
 import { createWriterKeys, findPrivateTexts, messageText, replacesText } from './redact';
 import { createPrivateTextCipher, createUserTextCipher } from './crypto';
+import { FIXED_SCHEDULE_DISPATCH_PATH } from '../../crypto/jwt';
 import { authorizeAssistantPersistence } from '../assistant';
-import { isTriggered } from '../../agents/chat/origin';
 import { inspectContent } from '../runtime';
 
 interface PrivateTextMessage {
@@ -115,14 +121,14 @@ export function isPreDenialTextSubmission(req: Request): boolean {
   return req.method === 'POST' && typeof req.body?.text === 'string';
 }
 
-/** Only actual interactive chat POSTs have an owner-view text sidecar in this slice. */
+/** Only a new message of a chat has an owner-view text sidecar: typed, or the prompt of a run. */
 export function isPrivateTextChatSubmission(req: Request): boolean {
   if (req.method !== 'POST' || typeof req.body?.text !== 'string') {
     return false;
   }
   const path = req.originalUrl?.split('?', 1)[0]?.replace(/\/$/, '');
   const base = '/api/agents/chat';
-  if (path === base) {
+  if (path === base || path === FIXED_SCHEDULE_DISPATCH_PATH) {
     return true;
   }
   if (path == null || !path.startsWith(`${base}/`)) {
@@ -208,7 +214,26 @@ export function privateTextBinding(
   ];
 }
 
-/** Installed only on the authenticated interactive Agent chat router, before any content consumer. */
+/** Event sources that start a run with a text its owner wrote. The server names the source. */
+const OWNER_EVENT_SOURCES: ReadonlySet<string> = new Set([
+  SUBSCRIPTION_SOURCE,
+  DISCORD_EVENT_SOURCE,
+]);
+
+/**
+ * Whether the text of a turn is its owner's own: they sent it now, here or in Discord, or wrote it
+ * into the schedule that is due or the subscription that an event matched. Each of these has the
+ * same `clientRequestId` on each attempt, so its markers stay. No other turn counts, also not a
+ * kind that comes later.
+ */
+function isOwnText(req: Request): boolean {
+  const kind = readTurnKind(req) ?? 'user';
+  if (kind === 'user' || kind === 'schedule') return true;
+  const source = kind === 'event' ? readEventSource(req) : undefined;
+  return source != null && OWNER_EVENT_SOURCES.has(source);
+}
+
+/** Installed only on the authenticated Agent chat router, before any content consumer. */
 export function createPrivateTextIngress(
   options: UserTextKeyOptions & {
     getFilters(req: Request): FiltersConfig | undefined;
@@ -244,7 +269,7 @@ export function createPrivateTextIngress(
     };
     if (
       req.path === '/resume' ||
-      isTriggered(req) ||
+      !isOwnText(req) ||
       body.isEdited ||
       body.isContinued ||
       body.isRegenerate ||

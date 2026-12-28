@@ -475,6 +475,26 @@ export function sanitizeIntentLabels(params: {
 }
 
 /**
+ * The tools whose stated intents may guide a summary: those of any agent of the run, except names
+ * that another agent has with a schema of its own.
+ */
+export function collectSemanticIntentToolNames(
+  agents: Iterable<{
+    semanticIntentToolNames?: readonly string[];
+    semanticIntentBlockedToolNames?: readonly string[];
+  }>,
+): Set<string> {
+  const names = new Set<string>();
+  const blocked = new Set<string>();
+  for (const agent of agents) {
+    for (const name of agent.semanticIntentToolNames ?? []) names.add(name);
+    for (const name of agent.semanticIntentBlockedToolNames ?? []) blocked.add(name);
+  }
+  for (const name of blocked) names.delete(name);
+  return names;
+}
+
+/**
  * Records the intent selection for ephemeral and model-spec agents, which
  * carry no per-tool options of their own. Returns undefined when disabled.
  *

@@ -1,11 +1,12 @@
 import type { Request, RequestHandler, Response } from 'express';
+import type { PrivateTexts, TextPolicy } from './redact';
 import type { ProtectionFinding } from '../types';
 import type { UserTextKeyOptions } from './keys';
-import type { TextPolicy } from './redact';
-import { createWriterKeys, findPrivateTexts, messageText, replacesText } from './redact';
+import { createWriterKeys, findPrivateTexts, markerOf, messageText, replacesText } from './redact';
 import { contentFilterBlockResponse } from '../../middleware/contentFilter';
 import { inspectContent } from '../runtime';
 import { withArticle } from '../label';
+import { BrokenTextKey } from './keys';
 
 /** How many values were replaced in the caller's text. Absent where there was none. */
 export const REDACTIONS_HEADER = 'X-LibreChat-Redactions';
@@ -20,7 +21,10 @@ export interface RemoteTextRedaction {
   responses: RequestHandler;
   /** `input` of an event. What it cannot replace is left to the filters behind it. */
   events: RequestHandler;
-  /** The message of another agent. Throws a `RefusedText` where it may not go on. */
+  /**
+   * The message of another agent. Throws a `RefusedText` where it may not go on, and
+   * `TextUnavailable` while the keys cannot be had.
+   */
   message(req: Request, text: string): Promise<string>;
 }
 
@@ -41,10 +45,6 @@ interface Slot {
 
 const TEXT_PARTS = new Set<unknown>(['text', 'input_text', 'output_text']);
 
-/** Without digits, so that no rule for numbers finds something in a marker. 64 bits of the digest. */
-const toLetters = (hex: string): string =>
-  Array.from(hex.slice(0, 16), (digit) => String.fromCharCode(97 + parseInt(digit, 16))).join('');
-
 const isFields = (value: unknown): value is Fields =>
   value != null && typeof value === 'object' && !Array.isArray(value);
 
@@ -64,6 +64,24 @@ function readTexts(body: Fields, field: string): Slot[] {
       isFields(part) && TEXT_PARTS.has(part.type) ? readSlot(part, 'text') : [],
     );
   });
+}
+
+/** The keys could not be read or made now. The request is as it came, and may be sent again. */
+export class TextUnavailable extends Error {
+  readonly statusCode = 503;
+  readonly body = {
+    error: {
+      message: 'The request could not be processed. Try again later.',
+      type: 'server_error',
+      param: null,
+      code: 'service_unavailable',
+    },
+  };
+
+  constructor() {
+    super('The keys for private text are unavailable.');
+    this.name = 'TextUnavailable';
+  }
 }
 
 /** The answer that these routes give for text that a filter blocks. */
@@ -100,28 +118,38 @@ export function createRemoteTextRedaction(
 ): RemoteTextRedaction {
   const readKey = createWriterKeys(options);
 
-  /** Returns how many values were replaced. Throws where one is left that cannot be. */
+  /**
+   * Returns how many values were replaced. Throws a `RefusedText` where one is left that cannot be,
+   * and `TextUnavailable` while the keys cannot be had.
+   */
   async function redact(req: RemoteRequest, holder: Fields, field: string): Promise<number> {
     const policy = { filters: options.getFilters(req), legacyPii: options.getLegacyPii(req) };
     if (!replacesText(policy) || req.apiKeyBound) return 0;
     const slots = readTexts(holder, field);
     const texts = slots.map(({ text }) => text);
+    const refuseAny = (): 0 => {
+      const finding = inspectContent(texts.map(messageText), policy);
+      if (finding == null) return 0;
+      throw new RefusedText(finding);
+    };
+    let found: PrivateTexts | undefined;
     try {
-      const found = findPrivateTexts(texts, policy);
-      if (!found) return 0;
+      found = findPrivateTexts(texts, policy);
+    } catch {
+      /* Too long or too many. That matters only where there is something to replace. */
+      return refuseAny();
+    }
+    if (!found) return 0;
+    try {
       const { cipher } = await readKey(req.user?.id ?? '');
-      const written = found.write(
-        ({ type, value }) => `[${type}_1_${toLetters(cipher.revision(['value', type, value]))}]`,
-      );
+      const written = found.write(markerOf(cipher));
       slots.forEach(({ holder: part, key }, index) => {
         part[key] = written[index];
       });
       return found.replacements;
-    } catch {
-      /* Too long, too many or no key. That matters only where there is something to replace. */
-      const finding = inspectContent(texts.map(messageText), policy);
-      if (finding == null) return 0;
-      throw new RefusedText(finding);
+    } catch (error) {
+      if (error instanceof BrokenTextKey) return refuseAny();
+      throw new TextUnavailable();
     }
   }
 

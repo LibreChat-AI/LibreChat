@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import { Redis } from 'ioredis';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createDecipheriv, hkdfSync, randomUUID } from 'node:crypto';
+import { createDecipheriv, createHmac, hkdfSync, randomUUID } from 'node:crypto';
+import jwt from 'jsonwebtoken';
 import type { Document } from 'mongodb';
 import type { Route } from './remote.mts';
 import type { Json } from './json.mts';
@@ -11,14 +12,20 @@ import { Case, setup } from './harness.mts';
 import { at, parse, text } from './json.mts';
 import { A2A, message, state } from './a2a.mts';
 import { REDIS_URI } from './server.mts';
-import { Chat } from './chat.mts';
+import { Chat, ROOT } from './chat.mts';
 
 /**
  * With `redact` a person's own text goes on without the addresses in it. Whatever way it came in,
  * the address is in no request to the model, no stored row, no Redis command and no line of the
  * log. Its writer still sees it.
  */
-const harness = setup({ redacted: true, replicated: true, redis: true });
+const harness = setup({
+  redacted: true,
+  granted: true,
+  fixed: true,
+  replicated: true,
+  redis: true,
+});
 const remote = new Remote(harness);
 const chat = new Chat(harness);
 const a2a = new A2A(harness);
@@ -86,6 +93,15 @@ async function assertHidden(answers: unknown): Promise<void> {
     Redis: commands.join('\n'),
     ...Object.fromEntries(stored.map(([name, found]) => [name, JSON.stringify(found)])),
   };
+  /* A sealed original is in its row alone. */
+  const seals = (await rows('agenttriggerdeliveries', { 'envelope.sealedInput': /./ })).map((row) =>
+    text(row, 'envelope', 'sealedInput'),
+  );
+  for (const seal of seals) {
+    for (const place of ['an answer', 'a request to the model', 'the log', 'Redis']) {
+      assert.ok(!places[place].includes(seal), `a sealed original is in ${place}`);
+    }
+  }
   for (const [place, content] of Object.entries(places)) {
     assert.ok(content.length > 1, `nothing was seen of ${place}`);
     for (const secret of [ADDRESS, key.toString('base64'), key.toString('hex')]) {
@@ -103,7 +119,12 @@ async function originals(conversation: string): Promise<unknown[]> {
     token: harness.owner.token,
     body: { messageIds },
   });
-  return messageIds.map((_id, index) => at(shown, 'messages', index, 'text'));
+  /* It names the messages that have an original, and no other. */
+  const found = at(shown, 'messages');
+  const texts = new Map(
+    (Array.isArray(found) ? found : []).map((one) => [at(one, 'messageId'), at(one, 'text')]),
+  );
+  return messageIds.map((id) => texts.get(id));
 }
 
 /** The operations on the keys while `act` ran. */
@@ -206,6 +227,171 @@ test('a stored key that does not open refuses the message and stays as it is', a
   } finally {
     await keys.updateOne({ userId: id }, { $set: { sealedKey } });
   }
+});
+
+/** Makes a schedule with the address in its prompt run once, and deletes it. */
+async function occur(way: 'by hand' | 'when it is due', body: Json): Promise<void> {
+  const { token } = harness.owner;
+  const created = await harness.client.expect('/api/schedules', {
+    token,
+    body: {
+      name: 'Golden schedule',
+      prompt: FOUND,
+      cadence: { frequency: 'daily', hour: 8, minute: 0 },
+      timezone: 'America/New_York',
+      target: 'new',
+      enabled: true,
+      clientRequestId: randomUUID(),
+      ...body,
+    },
+  });
+  const id = text(created, 'id');
+  const path = `/api/schedules/${id}`;
+  if (way === 'by hand') {
+    await harness.client.expect(`${path}/run`, { token, body: {} });
+  } else {
+    const due = { $set: { nextRunAt: new Date(Date.now() - 1_000) } };
+    await harness.store.db.collection('schedules').updateOne({ id }, due);
+    await fetch(harness.server.tick, { method: 'POST' });
+  }
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    const schedule = await harness.client.expect(path, { token });
+    const status = at(schedule, 'lastRun', 'status');
+    if (status === 'success') break;
+    if ((status !== undefined && status !== 'started') || Date.now() > deadline)
+      throw new Error(`The schedule did not run: ${JSON.stringify(schedule)}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  await harness.store.settled(() => chat.idle());
+  await harness.client.expect(path, { method: 'DELETE', token });
+}
+
+/** The newest message of the owner has the marker, the model got it too, and they see their text. */
+async function assertRestored(): Promise<string> {
+  const question = (await rows('messages', { isCreatedByUser: true })).at(-1);
+  const [, revision] = MARKED.exec(text(question, 'text')) ?? [];
+  assert.equal(at(question, 'privacyRevision'), revision);
+  assert.match(JSON.stringify(harness.provider.attempts.at(-1)), new RegExp(revision));
+  const conversation = text(question, 'conversationId');
+  assert.equal((await originals(conversation)).at(-1), FOUND);
+  return conversation;
+}
+
+/** The queue keeps the prompt of these deliveries with a marker, and its original sealed. */
+async function assertQueued(type: string, count: number): Promise<void> {
+  const queued = await rows('agenttriggerdeliveries', { 'envelope.event.source.type': type });
+  assert.equal(queued.length, count);
+  for (const { envelope } of queued) {
+    assert.match(text(envelope, 'input'), /^Write to \[EMAIL_1_[a-p]{16}\]$/);
+    assert.match(text(envelope, 'sealedInput'), /^v2:/);
+  }
+}
+
+for (const way of ['by hand', 'when it is due'] as const) {
+  test(`a schedule that runs ${way}, in a new chat and in one that exists`, async () => {
+    const agent = await agentThatSays('Fine', 'Fine', 'Fine');
+    const first = await chat.run(chat.turn(agent, 'Hello'));
+    const { conversation } = first.started;
+    await harness.store.settled(() => chat.idle());
+    harness.provider.followed = undefined;
+
+    const runs: Json[] = [
+      { agent_id: agent },
+      { agent_id: agent, target: 'fixed', targetConversationId: conversation },
+    ];
+    for (const body of runs) {
+      await occur(way, body);
+      const landed = await assertRestored();
+      assert.equal(landed === conversation, body.target === 'fixed');
+    }
+    assert.deepEqual(await originals(conversation), [undefined, FOUND]);
+    await assertQueued('schedule', way === 'by hand' ? 2 : 4);
+    /* A schedule keeps its prompt as its owner wrote it, for as long as it exists. */
+    await assertHidden(['the schedules are gone']);
+  });
+}
+
+test('an event that a subscription matched', async () => {
+  const { client, owner } = harness;
+  const agent = await agentThatSays('Fine');
+  harness.provider.followed = undefined;
+  const EVENTS = '/api/agents/events';
+  const { token } = owner;
+  const added = await client.expect(`${EVENTS}/setup/sources`, {
+    token,
+    body: { name: 'Golden source' },
+  });
+  const connection = text(added, 'source', 'id');
+  const created = await client.expect(`${EVENTS}/subscriptions`, {
+    token,
+    body: {
+      connection,
+      agentId: agent,
+      events: ['webhook.received'],
+      prompt: FOUND,
+      actors: 'any',
+      group: { by: 'event' },
+    },
+  });
+  const path = `${EVENTS}/subscriptions/${text(created, 'id')}`;
+  const secret = Buffer.from(text(added, 'secret').replace(/^whsec_/, ''), 'base64');
+  const body = { type: 'golden.ready', data: { item: 7 } };
+  const sentAt = String(Math.floor(Date.now() / 1000));
+  const signed = createHmac('sha256', secret)
+    .update(`golden-redacted.${sentAt}.${JSON.stringify(body)}`)
+    .digest('base64');
+  const headers = {
+    'webhook-id': 'golden-redacted',
+    'webhook-timestamp': sentAt,
+    'webhook-signature': `v1,${signed}`,
+  };
+  /* A sender that repeats its event starts one run. */
+  await client.expect(`${EVENTS}/in/webhook/${connection}`, { body, headers });
+  await client.expect(`${EVENTS}/in/webhook/${connection}`, { body, headers });
+  const deadline = Date.now() + 30_000;
+  let runs: unknown;
+  while (at(runs, 'runs', 0, 'status') !== 'success') {
+    if (Date.now() > deadline) throw new Error(`It did not run: ${JSON.stringify(runs)}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    runs = await client.expect(`${path}/runs`, { token });
+  }
+  await harness.store.settled(() => chat.idle());
+  await assertRestored();
+  await assertQueued('subscription', 1);
+  /* A subscription keeps its prompt as its owner wrote it, for as long as it exists. */
+  await client.expect(path, { method: 'DELETE', token });
+  const dead = await client.expect(`${EVENTS}/setup/dead`, { token });
+  await assertHidden([runs, dead]);
+});
+
+test('a question that its writer asked in Discord', async () => {
+  const agent = await agentThatSays('Fine');
+  harness.provider.followed = undefined;
+  const id = randomUUID().replaceAll('-', '');
+  const event = { id, type: 'discord.ask', occurredAt: 1, source: { type: 'discord', id } };
+  /* As the worker for Discord sends it, once it knows whose linked account asks. */
+  const claims = { id: harness.owner.id, scope: 'agent_trigger' };
+  const token = jwt.sign(claims, harness.server.env.JWT_SECRET ?? '', { expiresIn: '60s' });
+  const answer = await harness.client.expect('/api/agents/chat/agents', {
+    token,
+    headers: { 'x-lc-agent-trigger': '1', 'X-LibreChat-Generation-Protocol': '2' },
+    body: {
+      text: FOUND,
+      endpoint: 'agents',
+      agent_id: agent,
+      parentMessageId: ROOT,
+      isContinued: false,
+      isRegenerate: false,
+      clientRequestId: id,
+      generationProtocolVersion: 2,
+      agentTrigger: { version: 1, deliveryId: id, event },
+      newConversationId: randomUUID(),
+    },
+  });
+  await harness.store.settled(() => chat.idle());
+  assert.equal(await assertRestored(), at(answer, 'conversationId'));
+  await assertHidden([answer]);
 });
 
 /** Asks an API route, and reads what it says beside its answer. */

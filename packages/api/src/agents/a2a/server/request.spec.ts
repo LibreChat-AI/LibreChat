@@ -1,6 +1,7 @@
 import { TaskState } from '@a2a-js/sdk';
 import { readCall, readRpcId, writeCursor } from './request';
 import { encodeError, encodeRefusal } from './errors';
+import { TextUnavailable } from '~/protection';
 
 const LIMIT = 100;
 const message = (fields: object = {}) => ({
@@ -108,6 +109,13 @@ it('repeats only an id that JSON-RPC allows', () => {
     null,
   ]);
   expect(readRpcId([])).toBeNull();
+});
+
+it('says that a message can be sent again while the keys for private text are missing', () => {
+  expect(encodeError(new TextUnavailable())).toMatchObject({
+    message: 'The service is unavailable. Try again later.',
+    data: [{ reason: 'UNAVAILABLE' }],
+  });
 });
 
 it('never repeats the text of an error or of a refusal that is not its own', () => {
