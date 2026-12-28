@@ -232,9 +232,9 @@ test.describe('ask question batch refinements', () => {
 
       await expect(mockReply(page)).toBeVisible({ timeout: 30000 });
       await expect(page.getByTestId('stop-generation-button')).toBeHidden({ timeout: 30000 });
-      const record = card.getByTestId('ask-user-question-call');
-      await record.getByRole('button').click();
-      const answer = record.getByText('first line');
+      await card.getByTestId('ask-user-question-call').getByRole('button').click();
+      /* The test id marks the record's header row; the answers open beside it. */
+      const answer = card.getByText('first line');
       await expect(answer).toBeVisible();
       expect(await answer.innerText()).toContain('first line\nsecond line');
     } finally {
