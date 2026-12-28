@@ -148,6 +148,30 @@ describe('definitions.ts', () => {
         expect(actionDef?.parameters?.required).toContain('longitude');
       });
 
+      it.each([
+        ['getStock_action_aHR0cHM6Ly', 'getStock_action_YXBpLmV4YW'],
+        ['getStock_action_YXBpLmV4YW', 'getStock_action_aHR0cHM6Ly'],
+      ])('reports the other name of an action listed as %s', async (name, aliasName) => {
+        const present = 'getStock_action_YXBpLmV4YW';
+        const names = { present, older: 'getStock_action_aHR0cHM6Ly' };
+        const same = { present: 'getPing_action_a_io', older: 'getPing_action_a_io' };
+        const result = await loadToolDefinitions(
+          { userId: 'user-123', agentId: 'agent-123', tools: [name, same.present] },
+          {
+            getOrFetchMCPServerTools: mockGetOrFetchMCPServerTools,
+            isBuiltInTool: mockIsBuiltInTool,
+            getActionToolDefinitions: async () => [
+              { name, names },
+              { name: same.present, names: same },
+            ],
+          },
+        );
+        expect(result.mcpToolAliases).toEqual([{ name, aliasName, present }]);
+        expect(result.toolDefinitions.find((tool) => tool.name === name)).not.toHaveProperty(
+          'names',
+        );
+      });
+
       it('should handle action definitions without parameters', async () => {
         const mockActionDefs: ActionToolDefinition[] = [
           {

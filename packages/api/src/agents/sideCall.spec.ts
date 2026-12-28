@@ -620,3 +620,22 @@ describe('which block a label uses', () => {
     });
   });
 });
+
+describe('a provider search that the endpoint always switches on', () => {
+  const search = (toolApproval?: Settings) => ({
+    agents: { toolApproval },
+    ...studio({ baseURL: 'https://openrouter.ai/api/v1', addParams: { web_search: true } }),
+  });
+  const plugins = (options: Options) => (options.modelKwargs as Options | undefined)?.plugins;
+  it.each([
+    ['title', title],
+    ['label', label],
+  ])('stays out of a %s when a rule denies it', async (_kind, call) => {
+    const rules = { enabled: true, mode: 'bypass' };
+    expect(plugins(await call('Studio', 'qwen-3', search()))).toEqual([{ id: 'web' }]);
+    const asked = await call('Studio', 'qwen-3', search({ ...rules, ask: ['web_search'] }));
+    expect(plugins(asked)).toEqual([{ id: 'web' }]);
+    const denied = await call('Studio', 'qwen-3', search({ ...rules, deny: ['web_search'] }));
+    expect(plugins(denied)).toBeUndefined();
+  });
+});

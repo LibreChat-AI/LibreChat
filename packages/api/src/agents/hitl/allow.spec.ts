@@ -264,6 +264,25 @@ describe('collectToolApprovalAllows', () => {
 });
 
 describe('buildEffectiveToolApprovalPolicy', () => {
+  describe('for the two names of an action', () => {
+    const older = 'getStock_action_aHR0cHM6Ly';
+    const present = 'getStock_action_YXBpLmV4YW';
+    it.each([
+      [older, present],
+      [present, older],
+    ])('a permission remembered for %s holds for that name only', async (name, other) => {
+      const aliases = [
+        { name, aliasName: other, present },
+        { name: other, aliasName: name, present },
+      ];
+      const policy = buildEffectiveToolApprovalPolicy(enabled(), aliases, [name]);
+      expect(await decide(policy, name)).toBe('allow');
+      expect(await decide(policy, other)).toBe('ask');
+      const denied = buildEffectiveToolApprovalPolicy(enabled({ deny: [other] }), aliases, [name]);
+      expect(await decide(denied, name)).toBe('deny');
+    });
+  });
+
   const alias = { name: GITHUB_SEARCH, aliasName: 'legacy_search_mcp_github' };
 
   it('heals ask rules before folding remembered tools, so a healed ask still wins', async () => {

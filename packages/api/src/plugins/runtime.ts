@@ -13,6 +13,7 @@ import type {
   PluginAnswer,
   GuardFailure,
 } from '~/agents/hooks';
+import type { ToolNames } from '~/agents/hitl/names';
 import type { PluginHookOnceStore } from './once';
 import type { LoadedPlugin } from './types';
 import {
@@ -167,6 +168,7 @@ export interface RegisterDeploymentPluginHooksOptions {
    * `deny`, since an un-resumable interrupt would strand the run.
    */
   askDecisionSupported?: boolean;
+  names?: ToolNames;
 }
 
 /**
@@ -229,6 +231,7 @@ export function registerDeploymentPluginHooks(
          * executor separately runs each process from that directory.
          */
         context: options.context,
+        names: options.names,
         onGuardFailure,
         handles: isRunEvent,
       });

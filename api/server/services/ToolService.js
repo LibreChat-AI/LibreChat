@@ -938,6 +938,7 @@ async function loadToolDefinitionsWrapper({
           description: sig.description,
           parameters: sig.parameters,
           oauth: action.metadata.auth?.type === AuthTypeEnum.OAuth,
+          names: { present: toolName, older: legacyToolName },
         });
       }
     }

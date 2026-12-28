@@ -346,6 +346,8 @@ export function createConfig(
             ...(stored ? ['guardedStock_action_*'] : []),
             ...(bounded ? ['create_agent', 'update_agent'] : []),
           ],
+          /* The name that `127.0.0.1` has in the tools of an action. */
+          ...(stored && { deny: ['deniedStock_action_MTI3LjAuMC'] }),
           ...(rare && { agentModes: true, allow: ['create_agent', 'update_agent'] }),
           ...(hook && {
             hooks: [

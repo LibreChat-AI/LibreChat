@@ -99,6 +99,8 @@ export interface ActionToolDefinition {
   /** True when the action authenticates via OAuth — its calls may block on an
    *  interactive login prompt, so it must never be dispatched in the background. */
   oauth?: boolean;
+  /** Both names of the tool, of which `name` is the one that the agent lists. */
+  names?: { present: string; older: string };
 }
 
 export interface LoadToolDefinitionsDeps {
@@ -121,7 +123,7 @@ export interface LoadToolDefinitionsResult {
   toolDefinitions: (ToolDefinition | LCTool)[];
   toolRegistry: LCToolRegistry;
   hasDeferredTools: boolean;
-  /** Both-direction identity aliases for MCP tools whose key spelling changed */
+  /** Both-direction identity aliases for MCP tools whose key spelling changed, and for actions */
   mcpToolAliases: MCPToolAlias[];
   mcpResolution: {
     expectedToolCount: number;
@@ -550,9 +552,15 @@ export async function loadToolDefinitions(
   }
 
   const oauthActionToolNames: string[] = [];
+  const actionAliases: MCPToolAlias[] = [];
   const actionToolDefs: ToolDefinition[] = fetchedActionDefs.map((def) => {
     if (def.oauth === true) {
       oauthActionToolNames.push(def.name);
+    }
+    if (def.names != null && def.names.present !== def.names.older) {
+      const { present, older } = def.names;
+      const aliasName = def.name === present ? older : present;
+      actionAliases.push({ name: def.name, aliasName, present });
     }
     return {
       name: def.name,
@@ -633,7 +641,7 @@ export async function loadToolDefinitions(
     toolDefinitions: allDefinitions,
     toolRegistry,
     hasDeferredTools,
-    mcpToolAliases: classificationResult.mcpToolAliases,
+    mcpToolAliases: [...classificationResult.mcpToolAliases, ...actionAliases],
     mcpResolution: {
       expectedToolCount: expectedMCPToolCount,
       resolvedToolCount: resolvedMCPToolCount,
