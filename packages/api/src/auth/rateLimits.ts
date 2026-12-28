@@ -1,8 +1,10 @@
 import { ErrorTypes, ViolationTypes } from 'librechat-data-provider';
 import type { RateLimitRequestHandler } from 'express-rate-limit';
 import type { Request, Response, RequestHandler } from 'express';
-import type { LimiterDependencies as Dependencies, RangePolicy } from '../middleware/limiter';
-import { createLimiter, createRangeLimiter, createAddressLimiter } from '../middleware/limiter';
+import type { LimiterDependencies as Dependencies } from '../middleware/limiter';
+import type { RangePolicy } from '../middleware/range';
+import { createLimiter, createAddressLimiter } from '../middleware/limiter';
+import { createRangeLimiter } from '../middleware/range';
 import { emailChangeSubmissionKey } from './email';
 
 const loginBudget = (env: NodeJS.ProcessEnv): RangePolicy => ({
@@ -16,9 +18,7 @@ const loginBudget = (env: NodeJS.ProcessEnv): RangePolicy => ({
  * Failed password sign-ins per IPv6 range. Mounted after `loginLimiter` on the routes that check a
  * password (local and LDAP) only: that limiter also serves OAuth navigations, which guess nothing.
  */
-export function createLoginRangeLimiter(
-  deps: Omit<Dependencies, 'logViolation'>,
-): RateLimitRequestHandler {
+export function createLoginRangeLimiter(deps: Omit<Dependencies, 'logViolation'>): RequestHandler {
   return createRangeLimiter(deps, { ...loginBudget(deps.env), onlyFailed: true });
 }
 

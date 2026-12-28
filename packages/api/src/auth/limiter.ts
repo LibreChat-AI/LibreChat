@@ -5,7 +5,7 @@ import { ViolationTypes } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import type { Store } from 'express-rate-limit';
 import type { TwoFactorTempRequest } from './tempuser';
-import { createRangeLimiter } from '../middleware/limiter';
+import { createRangeLimiter } from '../middleware/range';
 
 type ViolationMessage = {
   type: ViolationTypes;

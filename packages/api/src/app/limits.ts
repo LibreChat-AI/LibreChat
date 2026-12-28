@@ -10,6 +10,12 @@ const agentRunEnvVars = [
   ['concurrentLeaseInSeconds', 'AGENT_RUN_CONCURRENT_LEASE'],
 ] as const;
 
+const ipv6RangeEnvVars = [
+  ['prefix', 'IPV6_RANGE_PREFIX'],
+  ['signInFactor', 'IPV6_RANGE_SIGN_IN_FACTOR'],
+  ['accountFactor', 'IPV6_RANGE_ACCOUNT_FACTOR'],
+] as const;
+
 /**
  *
  * @param rateLimits
@@ -37,8 +43,17 @@ export const handleRateLimits = (rateLimits?: TCustomConfig['rateLimits']): void
     }
   });
 
-  if (rateLimits.ipv6RangeFactor !== undefined) {
-    process.env.IPV6_RANGE_LIMIT_FACTOR = rateLimits.ipv6RangeFactor.toString();
+  const { ipv6Range } = rateLimits;
+  const ranges = ipv6Range || {
+    prefix: undefined,
+    signInFactor: ipv6Range,
+    accountFactor: ipv6Range,
+  };
+  for (const [field, envVar] of ipv6RangeEnvVars) {
+    const value = ranges[field];
+    if (value !== undefined) {
+      process.env[envVar] = value.toString();
+    }
   }
 
   const runs = rateLimits.agentRuns;

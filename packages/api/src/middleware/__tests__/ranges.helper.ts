@@ -2,6 +2,7 @@
 import express from 'express';
 import request from 'supertest';
 import { once } from 'node:events';
+import { logger } from '@librechat/data-schemas';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { Server } from 'node:http';
 import type { LimiterDependencies } from '../limiter';
@@ -26,8 +27,8 @@ export const inRange = (n: number, range = '2001:db8:1:2'): string =>
 
 const hex = (n: number): string => n.toString(16);
 
-const forwarded = (app: Server, ip: string, status: number) =>
-  request(app).post('/').set('X-Forwarded-For', ip).send({ status });
+export const forwarded = (app: Server, ip: string, status: number, delay = 0) =>
+  request(app).post('/').set('X-Forwarded-For', ip).send({ status, delay });
 
 /** Sends one request per address, twenty at a time, and returns the statuses in order. */
 async function send(app: Server, addresses: string[], status: number): Promise<number[]> {
@@ -54,7 +55,12 @@ export async function createApp(...limiters: RequestHandler[]): Promise<Server> 
   app.set('trust proxy', 1);
   app.use(express.json());
   app.post('/', ...limiters, (req: Request, res: Response) => {
-    res.status(req.body.status).json({});
+    const answer = () => res.status(req.body.status).json({});
+    if (req.body.delay) {
+      setTimeout(answer, req.body.delay);
+      return;
+    }
+    answer();
   });
   const server = app.listen(0);
   servers.push(server);
@@ -87,8 +93,15 @@ export function describeRanges(name: string, stores: () => Stores): void {
       return createApp(createLoginLimiter(deps), createLoginRangeLimiter(deps));
     };
 
-    beforeEach(() => logViolation.mockClear());
-    afterEach(closeApps);
+    let warn: jest.SpyInstance;
+    beforeEach(() => {
+      logViolation.mockClear();
+      warn = jest.spyOn(logger, 'warn').mockReturnValue(logger);
+    });
+    afterEach(() => {
+      warn.mockRestore();
+      closeApps();
+    });
 
     it('lets 200 people of one range sign in', async () => {
       const statuses = await send(await createLogin(), addresses(200), 200);
@@ -144,6 +157,9 @@ export function describeRanges(name: string, stores: () => Stores): void {
       ['mapped, dotted', (n: number) => `::ffff:198.51.100.${n}`],
       ['mapped, hexadecimal', (n: number) => `::ffff:c633:64${hex(n).padStart(2, '0')}`],
       ['translated', (n: number) => `64:ff9b::c633:64${hex(n).padStart(2, '0')}`],
+      ['translated, dotted', (n: number) => `64:ff9b::198.51.100.${n}`],
+      ['translated, local use', (n: number) => `64:ff9b:1::c633:64${hex(n).padStart(2, '0')}`],
+      ['translated, local use, subnet', (n: number) => `64:ff9b:1:abcd::198.51.100.${n}`],
     ])('gives IPv4 no range (%s)', async (_form, address) => {
       const app = await createLogin();
       const statuses = await send(app, addresses(100, address), 404);
@@ -155,6 +171,58 @@ export function describeRanges(name: string, stores: () => Stores): void {
         404,
       );
       expect(count(single, 404)).toBe(6);
+    });
+
+    it.each([
+      ['dotted tail', (n: number) => `2001:db8:1:200::10.0.0.${n}`],
+      ['upper case', (n: number) => `2001:DB8:1:2${hex(n).padStart(2, '0').toUpperCase()}::1`],
+      ['long', (n: number) => `2001:0db8:0001:0200:0000:0000:0000:${hex(n + 1).padStart(4, '0')}`],
+    ])('counts an address by its value, however it is written (%s)', async (_form, address) => {
+      const app = await createLogin();
+      expect(count(await send(app, addresses(40), 404), 404)).toBe(40);
+      expect(count(await send(app, addresses(40, address), 404), 404)).toBe(30);
+    });
+
+    it('counts a sign-in until its password has been checked', async () => {
+      const app = await createLogin();
+      const people = addresses(100).map((ip) => forwarded(app, ip, 200, 500));
+      const statuses = (await Promise.all(people)).map((response) => response.status);
+      expect(count(statuses, 200)).toBe(70);
+      expect(count(statuses, 429)).toBe(30);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      /** The 30 refused tries stay counted; the 70 successful ones do not. */
+      expect(count(await send(app, addresses(45), 404), 404)).toBe(40);
+    });
+
+    it('logs a refused range once per window, without an address', async () => {
+      const app = await createLogin({ LOGIN_WINDOW: '0.05' });
+      const refuse = async () => expect(count(await send(app, addresses(80), 404), 429)).toBe(10);
+      await refuse();
+      expect(warn).toHaveBeenCalledTimes(1);
+      const [line] = warn.mock.calls[0];
+      expect(line).toMatch(
+        /^\[login_limiter\] IPv6 range 2001:db8:1:200::\/56 is refused until \S+Z: over its limit of 70$/,
+      );
+
+      await send(
+        app,
+        addresses(80, (n) => inRange(n, '2001:db8:1:3')),
+        404,
+      );
+      expect(warn).toHaveBeenCalledTimes(2);
+
+      await new Promise((resolve) => setTimeout(resolve, 3200));
+      await refuse();
+      expect(warn).toHaveBeenCalledTimes(3);
+    }, 20000);
+
+    it('logs a range once when it fills up again in the same window', async () => {
+      const app = await createLogin();
+      await Promise.all(addresses(71).map((ip) => forwarded(app, ip, 200, 300)));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(count(await send(app, addresses(80), 404), 404)).toBe(69);
+      expect(warn).toHaveBeenCalledTimes(1);
     });
 
     it('does not count server errors as failed tries', async () => {
@@ -170,8 +238,11 @@ export function describeRanges(name: string, stores: () => Stores): void {
       ['verification request', createVerifyEmailLimiter, 20],
       ['verification', createVerifyEmailSubmissionLimiter, 20],
       ['email change confirmation', createEmailChangeSubmissionIpLimiter, 200],
-    ])('counts every %s of a range', async (_name, create, max) => {
-      const app = await createApp(create(createDeps()));
+    ])('counts every %s of a range once a factor is set', async (_name, create, max) => {
+      const open = await createApp(create(createDeps()));
+      expect(count(await send(open, addresses(max + 10), 200), 200)).toBe(max + 10);
+
+      const app = await createApp(create(createDeps({ IPV6_RANGE_ACCOUNT_FACTOR: '10' })));
       const statuses = await send(app, addresses(max + 10), 200);
       expect(count(statuses, 200)).toBe(max);
       expect(count(statuses, 429)).toBe(10);
@@ -202,22 +273,66 @@ export function describeRanges(name: string, stores: () => Stores): void {
       });
     });
 
-    it.each([
-      ['2', 14],
-      ['', 70],
-      ['0', 70],
-      ['many', 70],
-    ])('reads the factor %j as a limit of %i', async (factor, max) => {
-      const app = await createLogin({ IPV6_RANGE_LIMIT_FACTOR: factor });
-      const statuses = await send(app, addresses(max + 5), 404);
-      expect(count(statuses, 404)).toBe(max);
+    it('counts only failed steps of a two-factor setup, while the user is not known', async () => {
+      const { twoFactorSetupLimiter } = createTwoFactorLimiters(createDeps());
+      const app = await createApp(twoFactorSetupLimiter);
+      expect(count(await send(app, addresses(210), 200), 200)).toBe(210);
+      const failed = await send(
+        app,
+        addresses(210, (n) => inRange(n + 300)),
+        401,
+      );
+      expect(count(failed, 401)).toBe(200);
     });
 
-    it('follows a factor that is set after the limiter was built', async () => {
-      const env: NodeJS.ProcessEnv = {};
-      const app = await createLogin(env);
-      env.IPV6_RANGE_LIMIT_FACTOR = '2';
-      expect(count(await send(app, addresses(20), 404), 404)).toBe(14);
+    it.each([
+      ['2', 14],
+      ['1', 7],
+      ['', 70],
+      ['0.5', 70],
+      ['-1', 70],
+      ['many', 70],
+      ['0', 80],
+      ['false', 80],
+    ])('with a sign-in factor of %j lets %i of 80 failed sign-ins through', async (factor, max) => {
+      const app = await createLogin({ IPV6_RANGE_SIGN_IN_FACTOR: factor });
+      expect(count(await send(app, addresses(80), 404), 404)).toBe(max);
     });
+
+    it('keeps the limit of an address while the range is off', async () => {
+      const app = await createLogin({ IPV6_RANGE_SIGN_IN_FACTOR: '0' });
+      const statuses = await send(
+        app,
+        addresses(10, () => inRange(0)),
+        404,
+      );
+      expect(count(statuses, 404)).toBe(7);
+      expect(logViolation).toHaveBeenCalledTimes(3);
+    });
+
+    it.each([
+      ['64', '2001:db8:1:200::', '2001:db8:1:201::'],
+      ['60', '2001:db8:1:20f::', '2001:db8:1:210::'],
+      ['56', '2001:db8:1:2ff::', '2001:db8:1:300::'],
+      ['48', '2001:db8:1:ffff::', '2001:db8:2::'],
+      ['', '2001:db8:1:2ff::', '2001:db8:1:300::'],
+      ['47', '2001:db8:1:2ff::', '2001:db8:1:300::'],
+      ['65', '2001:db8:1:2ff::', '2001:db8:1:300::'],
+    ])(
+      'with a prefix of %j joins the first and separates the second',
+      async (prefix, same, other) => {
+        const app = await createLogin({
+          IPV6_RANGE_PREFIX: prefix,
+          IPV6_RANGE_SIGN_IN_FACTOR: '1',
+        });
+        await send(
+          app,
+          addresses(7, (n) => `2001:db8:1:200::${hex(n + 1)}`),
+          404,
+        );
+        expect((await forwarded(app, `${same}ff`, 200)).status).toBe(429);
+        expect((await forwarded(app, `${other}ff`, 200)).status).toBe(200);
+      },
+    );
   });
 }
