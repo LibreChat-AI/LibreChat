@@ -103,7 +103,7 @@ const failed = (
 
 /** A web process; `answer` throws what the chat route refuses a run with. */
 function server(
-  answer: (id: string) => void,
+  answer: (id: string, signal?: AbortSignal) => void | Promise<void>,
   {
     minutes = 60,
     concurrency = 5,
@@ -126,10 +126,10 @@ function server(
       } as AgentTriggerDeliveryStore,
       now: () => new Date(clock),
       random,
-      dispatch: async (envelope) => {
+      dispatch: async (envelope, context) => {
         const { id } = (envelope as { event: { id: string } }).event;
         tried.push({ id, at: clock });
-        answer(id);
+        await answer(id, context?.signal);
         return { mode: 'fire', status: 'started', conversationId: `chat-${id}` };
       },
     },
@@ -137,6 +137,7 @@ function server(
   );
   return {
     tried,
+    engine,
     /** Lets time go by, with a look at the queue every second. */
     pass: async (ms: number, step = SECOND) => {
       await engine.runTick();
@@ -351,6 +352,46 @@ describe('a run that no run process takes', () => {
     expect(dead).toMatchObject({ status: 'dead', attempts: 8, lastError: { status: 503 } });
     expect(dead.away).toBeUndefined();
     expect(tried).toHaveLength(8);
+  });
+});
+
+describe('a run whose try is cut short', () => {
+  it('is not put back to wait when its owner is being deleted', async () => {
+    const key = await queue('event-1');
+    const { engine, tried } = server(() => {
+      void engine.cancelUser(owner);
+      throw notTaken();
+    });
+    await engine.runTick();
+    expect(tried).toHaveLength(1);
+    const found = await row(key);
+    expect(found).toMatchObject({ status: 'pending', attempts: 0 });
+    expect(found.away).toBeUndefined();
+  });
+
+  it('is not called missed when its owner is being deleted at the end of its time', async () => {
+    const key = await queue('event-1');
+    const { engine, pass } = server(() => {
+      if (clock >= NOON + 60 * MINUTE) void engine.cancelUser(owner);
+      throw notTaken();
+    });
+    await pass(61 * MINUTE, 5 * SECOND);
+    const found = await row(key);
+    expect(found).toMatchObject({ status: 'pending', attempts: 0 });
+    expect(found.lastError).toBeUndefined();
+  });
+
+  it('does not begin to wait because this server stops', async () => {
+    const key = await queue('event-1');
+    const { engine } = server(async (_id, signal) => {
+      void engine.stop();
+      expect(signal?.aborted).toBe(true);
+      throw failed('ambiguous', { code: 'NETWORK_ERROR' });
+    });
+    await engine.runTick();
+    const found = await row(key);
+    expect(found).toMatchObject({ status: 'pending', attempts: 1 });
+    expect(found.away).toBeUndefined();
   });
 });
 

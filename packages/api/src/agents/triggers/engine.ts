@@ -794,14 +794,15 @@ export function createAgentTriggerDeliveryEngine(
         absence.over();
       } catch (error) {
         const attemptedAt = now();
+        const deletionCancelled = controller.signal.aborted && cancelledUsers.has(userId);
         if (
+          !deletionCancelled &&
           error instanceof AgentTriggerExecutionError &&
           error.notTaken &&
           (await waitForReturn(delivery, attempt, attemptedAt, { inDoubt: doubt, ...kept() }))
         ) {
           return;
         }
-        const deletionCancelled = controller.signal.aborted && cancelledUsers.has(userId);
         const deletionRejected = isAccountDeletionDeferral(error);
         const runtimeNotReady = isRuntimeReadinessDeferral(error);
         if (

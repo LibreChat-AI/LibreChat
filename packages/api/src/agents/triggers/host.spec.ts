@@ -467,6 +467,21 @@ describe('createAgentTriggerExecutionHost fire adapter', () => {
     },
   );
 
+  it('does not know that no run process took a run whose request it cut off itself', async () => {
+    const controller = new AbortController();
+    const fetcher = fetchMock(
+      (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+          controller.abort();
+        }),
+    );
+    const host = createAgentTriggerExecutionHost(deps(fetcher));
+    await expect(
+      host.dispatch(createFireEnvelope(), { signal: controller.signal }),
+    ).rejects.toMatchObject({ notTaken: false, certainty: 'ambiguous' });
+  });
+
   it('does not mark an authorization rejection retryable', async () => {
     expect.hasAssertions();
     const fetcher = fetchMock(async () => response({ code: 'FORBIDDEN' }, { status: 403 }));
