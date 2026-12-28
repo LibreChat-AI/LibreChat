@@ -2541,6 +2541,44 @@ describe('applyConfigTombstones', () => {
 });
 
 describe('getConfigFieldIssues', () => {
+  it('attributes conflicting image options to either write and allows switching in one patch', () => {
+    const keep = 'fileConfig.imageGeneration.keepOriginal';
+    const mark = 'fileConfig.imageGeneration.watermark.enabled';
+    const original = { fileConfig: { imageGeneration: { keepOriginal: true } } };
+    const labelled = { fileConfig: { imageGeneration: { watermark: { enabled: true } } } };
+    for (const [field, other, floor] of [
+      [keep, mark, labelled],
+      [mark, keep, original],
+    ] as const) {
+      const base = fakeConfig(floor, 0, [], BASE_CONFIG_PRINCIPAL_ID);
+      for (const config of [floor, resolveRawConfig({}, [base])]) {
+        expect(getConfigFieldIssues({ [field]: true }, config)).toContainEqual(
+          expect.objectContaining({ path: field }),
+        );
+        expect(getConfigFieldIssues({ [field]: true, [other]: false }, config)).toEqual([]);
+      }
+      expect(getConfigFieldIssues({ [field]: true }, {}, { overrides: floor })).toContainEqual(
+        expect.objectContaining({ path: field }),
+      );
+    }
+    expect(getConfigFieldIssues({ [keep]: true, [mark]: true }).map((issue) => issue.path)).toEqual(
+      expect.arrayContaining([keep, mark]),
+    );
+  });
+
+  it('keeps both stored options for the tool-specific watermark decision', () => {
+    const original = { fileConfig: { imageGeneration: { keepOriginal: true } } };
+    const labelled = { fileConfig: { imageGeneration: { watermark: { enabled: true } } } };
+    for (const [floor, layer] of [
+      [original, labelled],
+      [labelled, original],
+    ]) {
+      expect(
+        resolveRawConfig(floor, [fakeConfig(layer, 1)]).fileConfig?.imageGeneration,
+      ).toMatchObject({ keepOriginal: true, watermark: { enabled: true } });
+    }
+  });
+
   it('checks each written path the way the stored override would hold it', () => {
     expect(getConfigFieldIssues({ 'registration.oauthStateTtlMs': 120_000 })).toEqual([]);
     expect(

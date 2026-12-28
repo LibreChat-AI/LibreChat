@@ -950,6 +950,11 @@ interface ConfigLifecycleOptions extends ConfigWriteOptions {
 }
 
 export interface AdminConfigDeps {
+  withImageConfigLock?: <T>(
+    tenantId: string | undefined,
+    write: (fence: () => Promise<void>) => Promise<T>,
+  ) => Promise<T>;
+  getImageConfigPeers?: (type: PrincipalType, id: string) => Promise<ConfigOverrideLayer[][]>;
   /** Whether prompt sync is available when a Base change is tracked. Defaults to false. */
   isLangfusePromptSyncAvailable?: () => boolean;
   listAllConfigs: (filter?: { isActive?: boolean }, session?: NoSession) => Promise<ConfigRecord[]>;
@@ -1539,10 +1544,10 @@ type RemovalStop =
 /** What a removal plans instead of a write: a stop, or nothing to change (`status: 200`). */
 type RemovalResult = RemovalStop | { status: 200 };
 
-/** A planned write stopped because it leaves `${NAME}` references without a paired address. */
-class ConfigDestinationError extends Error {
+/** A planned write that fails validation across layers. */
+export class ConfigValidationError extends Error {
   constructor(readonly issues: ConfigOverrideIssue[]) {
-    super('Config write uses a variable at an address it is not paired with');
+    super('Invalid config override');
   }
 }
 
@@ -2671,6 +2676,98 @@ function getEnteredChangeSecrets(changes: readonly PreparedChange[]): Set<string
 
 // ── Handler factory ──────────────────────────────────────────────────
 
+export type ImageConfigDeps = Pick<
+  AdminConfigDeps,
+  'withImageConfigLock' | 'getImageConfigPeers' | 'getAppConfig' | 'findConfigByPrincipal'
+>;
+
+function imageConflict(keptOriginal: boolean): ConfigValidationError {
+  const field = keptOriginal ? 'watermark.enabled' : 'keepOriginal';
+  const path = 'fileConfig.imageGeneration.' + field;
+  return new ConfigValidationError([
+    {
+      path,
+      segments: path.split('.'),
+      code: 'custom',
+      params: { reason: 'watermark_conflicts_with_keep_original' },
+    },
+  ]);
+}
+
+/** A profile may overlap several different combinations of role, group and user
+ * settings. Check the actual merge order, including disabled fields and tombstones. */
+export async function withImageValidation<T>(
+  deps: ImageConfigDeps,
+  stored: ConfigRecord | null,
+  draft: ConfigDraft,
+  principal: Pick<ConfigRecord, 'principalType' | 'principalId' | 'tenantId'>,
+  write: () => Promise<T>,
+): Promise<T> {
+  const { getImageConfigPeers, withImageConfigLock } = deps;
+  if (!getImageConfigPeers || !withImageConfigLock) return write();
+  const { principalType, principalId, tenantId } = principal;
+  const settings = (record: ConfigDraft | null) => {
+    const image = record?.overrides?.fileConfig?.imageGeneration;
+    const hidden =
+      record?.tombstones?.filter((path) =>
+        /^fileConfig(?:\.imageGeneration(?:\.|$)|$)/.test(path),
+      ) ?? [];
+    if (image?.keepOriginal == null && image?.watermark?.enabled == null && !hidden.length) return;
+    return [
+      image?.keepOriginal,
+      image?.watermark?.enabled,
+      hidden,
+      record?.priority,
+      record?.isActive,
+    ];
+  };
+  if (isSameConfigValue(settings(stored), settings(draft))) return write();
+  // A field patch can repeat an inherited value. Its other issue already
+  // existed on the floor, but the document now owns both flags itself.
+  const image = draft.overrides?.fileConfig?.imageGeneration;
+  const previous = stored?.overrides?.fileConfig?.imageGeneration;
+  if (
+    image?.keepOriginal &&
+    image.watermark?.enabled &&
+    !(previous?.keepOriginal && previous.watermark?.enabled)
+  ) {
+    throw imageConflict(previous?.keepOriginal === true);
+  }
+  return withImageConfigLock(tenantId, async (fence) => {
+    const [config, base, peers] = await Promise.all([
+      deps.getAppConfig?.({ tenantId, baseOnly: true }),
+      isBaseConfigPrincipal(principal)
+        ? null
+        : runInPartition(tenantId, () =>
+            deps.findConfigByPrincipal(PrincipalType.ROLE, BASE_CONFIG_PRINCIPAL_ID),
+          ),
+      runInPartition(tenantId, () => getImageConfigPeers(principalType, principalId)),
+    ]);
+    const candidate = { ...principal, ...draft, _id: stored?._id ?? 'new' };
+    const floor = { fileConfig: config?.config?.fileConfig };
+    // Roles can also apply to people with no individual or group overrides.
+    const sets = principalType === PrincipalType.ROLE || !peers.length ? [[], ...peers] : peers;
+    for (const profiles of sets) {
+      const layers = base ? [base, ...profiles] : profiles;
+      const effective = resolveRawConfig(floor, draft.isActive ? [...layers, candidate] : layers)
+        .fileConfig?.imageGeneration;
+      if (!effective?.keepOriginal || !effective.watermark?.enabled) continue;
+      const before = resolveRawConfig(floor, stored?.isActive ? [...layers, stored] : layers)
+        .fileConfig?.imageGeneration;
+      // An unrelated member's legacy conflict need not block an entire role.
+      if (
+        (principalType !== PrincipalType.USER || !draft.isActive || !settings(draft)) &&
+        before?.keepOriginal &&
+        before.watermark?.enabled
+      )
+        continue;
+      throw imageConflict(before?.keepOriginal === true);
+    }
+    await fence();
+    return write();
+  });
+}
+
 export function createAdminConfigHandlers(deps: AdminConfigDeps): {
   listConfigs: (req: ServerRequest, res: Response) => Promise<Response>;
   getConfigMeta: (req: ServerRequest, res: Response) => Promise<Response>;
@@ -2787,6 +2884,33 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
     return [...saved].some((section) => section in stored.overrides && !stamped.has(section));
   }
 
+  /** A person's role or other groups can override the YAML/Base floor. Check
+   * each affected member's effective settings just before the write. */
+  function floorIssues(type: PrincipalType, issues: ConfigOverrideIssue[]) {
+    if (type === PrincipalType.ROLE || !deps.getImageConfigPeers || !deps.withImageConfigLock)
+      return issues;
+    const other = issues.filter(
+      (issue) => issue.params?.reason !== 'watermark_conflicts_with_keep_original',
+    );
+    // Both paths implicated means the document itself contains the forbidden pair.
+    return issues.length - other.length === 1 ? other : issues;
+  }
+
+  async function changeImageProfile<T>(
+    principalType: PrincipalType,
+    principalId: string,
+    expected: ConfigRevision | undefined,
+    change: { isActive: boolean } | { priority: number } | null,
+    write: (revision?: ConfigRevision) => Promise<T>,
+  ): Promise<T> {
+    if (!change || !deps.getImageConfigPeers) return write(expected);
+    const stored = await readStoredConfig(principalType, principalId);
+    if (!stored || (expected && expected !== getConfigRevision(stored))) return write(expected);
+    return withImageValidation(deps, stored, { ...stored, ...change }, stored, () =>
+      write(getConfigRevision(stored)),
+    );
+  }
+
   /**
    * Stops a planned write that leaves a `${NAME}` reference, its own or one whose platform stamp
    * it takes away, without an address the name is paired with. Judged on librechat.yaml and the
@@ -2847,7 +2971,7 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
       known: stored ? judge(stored) : [],
     });
     if (issues.length > 0) {
-      throw new ConfigDestinationError(issues);
+      throw new ConfigValidationError(issues);
     }
   }
 
@@ -2992,7 +3116,7 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
     if (isConfigPathError(error)) {
       return invalidPathResponse(res, error);
     }
-    if (error instanceof ConfigDestinationError) {
+    if (error instanceof ConfigValidationError) {
       return invalidOverrideResponse(res, error.issues);
     }
     throw error;
@@ -3037,19 +3161,26 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
           return current;
         },
         write: (draft, revision) =>
-          writeConfigDocument(
-            principalType,
-            principalId,
-            stampSections(
-              current,
-              draft,
-              platform,
-              principalType,
-              principalId,
-              scope.tenantId,
-              revision,
-            ),
-            revision,
+          withImageValidation(
+            deps,
+            current,
+            draft,
+            { principalType, principalId, tenantId: scope.tenantId },
+            () =>
+              writeConfigDocument(
+                principalType,
+                principalId,
+                stampSections(
+                  current,
+                  draft,
+                  platform,
+                  principalType,
+                  principalId,
+                  scope.tenantId,
+                  revision,
+                ),
+                revision,
+              ),
           ),
       },
       async (stored) => {
@@ -3448,20 +3579,27 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
           return stored;
         },
         write: (draft, revision) =>
-          writeConfigDocument(
-            principalType,
-            principalId,
-            stampSections(
-              attempt.stored,
-              draft,
-              platform,
-              principalType,
-              principalId,
-              scope.tenantId,
-              revision,
-              saved,
-            ),
-            revision,
+          withImageValidation(
+            deps,
+            attempt.stored,
+            draft,
+            { principalType, principalId, tenantId: scope.tenantId },
+            () =>
+              writeConfigDocument(
+                principalType,
+                principalId,
+                stampSections(
+                  attempt.stored,
+                  draft,
+                  platform,
+                  principalType,
+                  principalId,
+                  scope.tenantId,
+                  revision,
+                  saved,
+                ),
+                revision,
+              ),
           ),
       },
       async (stored) => {
@@ -3921,10 +4059,13 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
               toConfigOverrideState(stored),
               toEntryRenames(renames.renames),
             );
-            const issues = getConfigOverrideIssues(
-              preserved,
-              applyConfigTombstones(floor, storedState.tombstones),
-              getWriteDerivation(yaml),
+            const issues = floorIssues(
+              principalType,
+              getConfigOverrideIssues(
+                preserved,
+                applyConfigTombstones(floor, storedState.tombstones),
+                getWriteDerivation(yaml),
+              ),
             );
             if (issues.length > 0) {
               return { draft: null, result: { status: 400, issues } };
@@ -4298,15 +4439,24 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
             const writes = toStepWrites(steps);
             /** A renamed custom endpoint's keyed tombstones move to its new name. */
             const entryRenames = toEntryRenames(renames.renames);
-            const fieldIssues = hasResets
-              ? getPatchStepIssues(steps, floor, stored, entryRenames, getWriteDerivation(baseYaml))
-              : getConfigFieldIssues(
-                  writes,
-                  floor,
-                  stored,
-                  entryRenames,
-                  getWriteDerivation(baseYaml),
-                );
+            const fieldIssues = floorIssues(
+              principalType,
+              hasResets
+                ? getPatchStepIssues(
+                    steps,
+                    floor,
+                    stored,
+                    entryRenames,
+                    getWriteDerivation(baseYaml),
+                  )
+                : getConfigFieldIssues(
+                    writes,
+                    floor,
+                    stored,
+                    entryRenames,
+                    getWriteDerivation(baseYaml),
+                  ),
+            );
             if (fieldIssues.length > 0) {
               return { draft: null, result: { status: 400, issues: fieldIssues } };
             }
@@ -4706,7 +4856,10 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
           const stored = await readStoredConfig(principalType, principalId);
           return stored?.platformSections?.[target.segments[0]] != null;
         };
-        if (target.entry || isBoundRemoval(target) || (await isStamped())) {
+        const imageSetting =
+          target.segments[0] === 'fileConfig' &&
+          (target.segments.length === 1 || target.segments[1] === 'imageGeneration');
+        if (imageSetting || target.entry || isBoundRemoval(target) || (await isStamped())) {
           const outcome = await removeConfigPath(
             principalType,
             principalId,
@@ -5060,13 +5213,16 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
            * and which must not be blamed on the removal.
            */
           const attributable = written.filter((segments) => isAcceptedOverrideSection(segments[0]));
-          const issues = getConfigChangeIssues(
-            state,
-            floor,
-            stored,
-            attributable,
-            [],
-            getWriteDerivation(baseYaml),
+          const issues = floorIssues(
+            principalType,
+            getConfigChangeIssues(
+              state,
+              floor,
+              stored,
+              attributable,
+              [],
+              getWriteDerivation(baseYaml),
+            ),
           );
           if (issues.length > 0) {
             return { draft: null, result: { stop: { kind: 'issues', issues } } };
@@ -5119,6 +5275,7 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
         if (dryRun) {
           const principal = { principalType, principalId, tenantId: scope.tenantId };
           assertDestinations({ stored, draft, base, baseConfig, principal, platform, saved });
+          await withImageValidation(deps, stored, draft, principal, async () => undefined);
           return { draft: null, result: { report: { ...report, planned } } };
         }
         return { draft, result: { report } };
@@ -5257,10 +5414,17 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
 
       let config: ConfigRecord | null;
       try {
-        config = await deleteConfig(principalType, principalId, undefined, {
-          expectEmpty: !hasBroadManage,
-          expectedRevision: expected.value,
-        });
+        config = await changeImageProfile(
+          principalType,
+          principalId,
+          expected.value,
+          hasBroadManage ? { isActive: false } : null,
+          (expectedRevision) =>
+            deleteConfig(principalType, principalId, undefined, {
+              expectEmpty: !hasBroadManage,
+              expectedRevision,
+            }),
+        );
       } catch (error) {
         return await writeFailureResponse(res, error, principalType, principalId);
       }
@@ -5343,9 +5507,14 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
 
       let updated: ConfigWriteOutcome | null;
       try {
-        updated = await setConfigPriority(principalType, principalId, priority, {
-          expectedRevision: expected.value,
-        });
+        updated = await changeImageProfile(
+          principalType,
+          principalId,
+          expected.value,
+          { priority },
+          (expectedRevision) =>
+            setConfigPriority(principalType, principalId, priority, { expectedRevision }),
+        );
       } catch (error) {
         return await writeFailureResponse(res, error, principalType, principalId);
       }
@@ -5509,10 +5678,17 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
 
       let toggled: { config: ConfigRecord; changed: boolean } | null;
       try {
-        toggled = await toggleConfigActiveTracked(principalType, principalId, isActive, {
-          expectEmpty: !hasBroadManage,
-          expectedRevision: expected.value,
-        });
+        toggled = await changeImageProfile(
+          principalType,
+          principalId,
+          expected.value,
+          hasBroadManage ? { isActive } : null,
+          (expectedRevision) =>
+            toggleConfigActiveTracked(principalType, principalId, isActive, {
+              expectEmpty: !hasBroadManage,
+              expectedRevision,
+            }),
+        );
       } catch (error) {
         return await writeFailureResponse(res, error, principalType, principalId);
       }

@@ -1745,7 +1745,11 @@ function stripInvalidOverrides(
   let stripped: unknown = combineStoredFoldedItems(config.overrides, principal, sink != null);
   const getIssues = (normalized?: AnyObject) =>
     collectOverrideIssues(stripped, base, derivation, normalized).filter(
-      (issue) => !WRITE_ONLY_DERIVED_ISSUES.has(issue.code),
+      // Keep both legacy values until the image tool is known. Excluded MCP tools
+      // still need keepOriginal, while eligible tools must apply the watermark.
+      (issue) =>
+        !WRITE_ONLY_DERIVED_ISSUES.has(issue.code) &&
+        issue.params?.reason !== 'watermark_conflicts_with_keep_original',
     );
   /**
    * Removing a field can make a related field it supplies fail, so check again while

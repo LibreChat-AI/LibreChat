@@ -9,6 +9,7 @@ import {
   AGENT_BACKGROUND_COMPLETION_RESULT_MAX_CHARS_DEFAULT,
   CODE_ENVIRONMENT_READ_FILE_DEFAULT_LINES,
   CODE_ENVIRONMENT_READ_FILE_HARD_MAX_LINES,
+  ImageDelivery,
   hasActivePiiFields,
   hasActivePiiPatterns,
   hasToolCallErrorPrefix,
@@ -81,6 +82,7 @@ import type { ToolProgressEmitter } from './progress';
 import type { SkillCallRecord } from './aggregation';
 import type { CodeApiUploadRegistry } from '~/utils';
 import type { TurnUsage } from '~/insights/record';
+import type { BackgroundTask } from './background';
 import type { CallTrack } from '~/insights/tools';
 import type { ServerRequest } from '~/types';
 import type { SkillScope } from './skills';
@@ -112,6 +114,7 @@ import {
   LIST_WORKSPACE_FILES_TOOL_NAME,
   MODEL_ONLY_ARTIFACT_KEY,
   SEARCH_WORKSPACE_TOOL_NAME,
+  isModelOnlyArtifact,
   isCodeFileToolName,
   isCodeSessionToolName,
   isFileResourceToolName,
@@ -211,6 +214,7 @@ import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities'
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { RunFileAccessError, RunFileExpiredError } from './files/members';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
+import { imageSaveFailure, withImageNotice } from '~/files/feedback';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { DEFAULT_SKILL_IMPORT_LIMITS } from '~/skills/limits';
@@ -228,11 +232,13 @@ import { applyHostTextEdits } from './files/processing';
 import { deleteSkillWithRetry } from '~/skills/cleanup';
 import { createToolProgressReporter } from './progress';
 import { checkBackgroundTask } from './backgroundWait';
+import { isMcpImageToolName } from '~/files/watermark';
 import { createToolPreparation } from './preparation';
 import { resolveDownloadPath } from '~/storage/path';
 import { isMCPTool } from '~/tools/classification';
 import { getShutdownSignal } from '~/app/shutdown';
 import { TOOL_NOT_SELECTED } from '~/tools/scope';
+import { isRemoteImageUrl } from '~/mcp/parsers';
 import { HostEditError } from './files/matching';
 import { AuthoredSkillState } from './authored';
 import { cleanCodeToolOutput } from './cleanup';
@@ -242,6 +248,8 @@ import { markSandboxReady } from './prewarm';
 import { normalizeEditArgs } from './edits';
 
 export interface ToolEndCallbackData {
+  /** Set by the host after execution if some generated images could not be delivered. */
+  imageSaveError?: string;
   /** The executed call's arguments. The stream-consumer tool-end path cannot
    * reconstruct these, so the execution handler — which owns both halves —
    * must supply them for consumers that fence on the input (the event-actor
@@ -5985,6 +5993,40 @@ function createSkillFilesHandoff(
   };
 }
 
+/** Inline images are only saved on a live poll. A receipt can outlive that
+ * process and must never promise the viewer received the pending attachment. */
+function hasPendingImage(name: string, artifact: unknown): boolean {
+  if (!artifact || typeof artifact !== 'object' || isModelOnlyArtifact(artifact)) return false;
+  const attachments = 'imageAttachments' in artifact ? artifact.imageAttachments : undefined;
+  const content = attachments ?? ('content' in artifact ? artifact.content : undefined);
+  return (
+    Array.isArray(content) &&
+    content.some(
+      (part) =>
+        part?.type === 'image_url' &&
+        !(isMcpImageToolName(name) && isRemoteImageUrl(part.image_url?.url ?? '')),
+    )
+  );
+}
+
+/** Concurrent polls must observe the outcome of the single claimed save. */
+const deliveries = new WeakMap<BackgroundTask, Promise<string | undefined>>();
+
+function imageResult(tc: ToolCallRequest, failure: string, failed: boolean): ToolExecuteResult {
+  if (!failed) return successResult(tc, failure);
+  // The SDK adds its own error prefix and otherwise asks the model to fix the call.
+  return { ...errorResult(tc, failure.slice('Error: '.length)), errorKind: 'environment' };
+}
+
+async function deliverToolOutput(
+  callback: ToolEndCallback,
+  data: ToolEndCallbackData,
+  metadata: ToolEndCallbackMetadata,
+): Promise<string | undefined> {
+  await callback(data, metadata);
+  return data.imageSaveError;
+}
+
 function getToolFailureFeedback(content: ToolExecuteResult['content']): string {
   if (typeof content === 'string') return content;
   const messages: string[] = [];
@@ -7321,10 +7363,14 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                      *  artifactPromises are already awaited and the stream is
                      *  closed, so that push would be silently dropped. The poll
                      *  turn delivers it live in `check_background_task`. */
+                    const pendingImage =
+                      !harvestEnabled && hasPendingImage(tc.name, result.artifact);
                     if (
                       !(await persistDetachedTerminal({
                         status: 'succeeded',
-                        result: content,
+                        result: pendingImage
+                          ? withImageNotice(ImageDelivery.pending, tc.name, content)
+                          : content,
                       }))
                     ) {
                       return;
@@ -7367,11 +7413,32 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       task.id,
                       { content, artifact: result.artifact, harvestStarted: harvestEnabled },
                     );
+                    // The registry can drop an image that exceeds its per-task or
+                    // aggregate memory budget before the poll gets a chance to save it.
+                    if (pendingImage && task.artifact == null) {
+                      const failure = imageSaveFailure();
+                      deliveries.set(task, Promise.resolve(failure));
+                      backgroundTaskRegistry.blockArtifact(
+                        backgroundUserId,
+                        backgroundConversationId,
+                        task.id,
+                        failure,
+                        { keepResult: isMcpImageToolName(tc.name) },
+                      );
+                      await persistSettledBackgroundResult({
+                        output: withImageNotice(failure, tc.name, storedContent),
+                        status: 'error',
+                      });
+                      await wakeDetachedActor();
+                      return;
+                    }
                     await persistSettledBackgroundResult({
                       /** Use the registry's canonical bounded serialization so
                        * structured content cannot leave the durable card on its
                        * synthetic running handle. */
-                      output: storedContent,
+                      output: pendingImage
+                        ? withImageNotice(ImageDelivery.pending, tc.name, storedContent)
+                        : storedContent,
                       artifact: result.artifact,
                       status: 'completed',
                     });
@@ -7674,6 +7741,27 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       toolEndCallback != null ||
                       isCodeSessionAwareToolCall(pendingTask.toolName, mergedConfigurable),
                   });
+                  const task =
+                    taskSnapshot &&
+                    backgroundTaskRegistry.get(
+                      backgroundUserId,
+                      backgroundConversationId,
+                      taskSnapshot.id,
+                    );
+                  // Only attach the text inspected by this poll's output filter.
+                  const failedImage = (notice: string) => {
+                    const content = taskSnapshot
+                      ? withImageNotice(notice, taskSnapshot.toolName, taskSnapshot.result)
+                      : notice;
+                    return reportResult(successResult(tc, content));
+                  };
+                  if (task && !pending) {
+                    const saving = deliveries.get(task);
+                    if (saving) {
+                      const failure = await saving;
+                      if (failure) return failedImage(failure);
+                    }
+                  }
                   if (pending) {
                     const isCodeTask = isCodeSessionAwareToolCall(
                       pending.toolName,
@@ -7688,7 +7776,8 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     if (toolEndCallback && !(isCodeTask && pending.harvestStarted === true)) {
                       try {
                         onResultAdmissionStart?.(tc.id);
-                        await toolEndCallback(
+                        const saving = deliverToolOutput(
+                          toolEndCallback,
                           {
                             input: tc.args,
                             backgroundDelivery: true,
@@ -7705,6 +7794,22 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                             stepId: tc.stepId,
                           } as ToolEndCallbackMetadata,
                         );
+                        if (task)
+                          deliveries.set(
+                            task,
+                            saving.catch(() => undefined),
+                          );
+                        const failure = await saving;
+                        if (failure) {
+                          backgroundTaskRegistry.blockArtifact(
+                            backgroundUserId,
+                            backgroundConversationId,
+                            pending.taskId,
+                            failure,
+                            { keepResult: isMcpImageToolName(pending.toolName) },
+                          );
+                          return failedImage(failure);
+                        }
                       } catch (callbackError) {
                         if (isContentFilterError(callbackError)) {
                           backgroundTaskRegistry.blockArtifact(
@@ -7728,11 +7833,8 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                             }),
                           });
                         }
-                        /** Only synchronous callback throws land here (e.g. a
-                         *  malformed artifact shape); the callback's downstream
-                         *  persistence is fire-and-forget, so a storage failure
-                         *  is at-most-once — the same semantics as a foreground
-                         *  artifact. */
+                        /** Restore on callback exceptions. An image save failure
+                         *  above is terminal and does not repeat the action. */
                         restoreBackgroundArtifact({
                           userId: backgroundUserId,
                           conversationId: backgroundConversationId,
@@ -8136,7 +8238,8 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     if (toolEndCallback && noticedHandlerResult.artifact) {
                       try {
                         onResultAdmissionStart?.(tc.id);
-                        await toolEndCallback(
+                        const failure = await deliverToolOutput(
+                          toolEndCallback,
                           {
                             input: tc.args,
                             output: {
@@ -8159,6 +8262,8 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                             codeExecutionContext,
                           },
                         );
+                        if (failure)
+                          return imageResult(tc, failure, noticedHandlerResult.status === 'error');
                       } catch (callbackError) {
                         if (callbackError instanceof ContentFilterError) {
                           logger.warn(
@@ -8457,7 +8562,8 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
 
                     if (toolEndCallback) {
                       onResultAdmissionStart?.(tc.id);
-                      await toolEndCallback(
+                      const failure = await deliverToolOutput(
+                        toolEndCallback,
                         {
                           input: tc.args,
                           output: {
@@ -8480,6 +8586,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           codeExecutionContext,
                         },
                       );
+                      if (failure) return imageResult(tc, failure, result.status === 'error');
                     }
 
                     return {

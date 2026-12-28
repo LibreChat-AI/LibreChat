@@ -1981,23 +1981,31 @@ export class BackgroundTaskRegistryClass {
     }
   }
 
-  /** Permanently removes a policy-rejected artifact and exposes only the raw-free policy error. */
-  blockArtifact(userId: string, conversationId: string, taskId: string, error: string): void {
+  /** Policy blocks discard all output. A failed image save can retain the
+   * admitted result separately so list queries never expose it as an error. */
+  blockArtifact(
+    userId: string,
+    conversationId: string,
+    taskId: string,
+    error: string,
+    options?: { keepResult: boolean },
+  ): void {
     const task = this.buckets.get(this.key(userId, conversationId))?.tasks.get(taskId);
     if (task == null) {
       return;
     }
+    const result = options?.keepResult ? task.result : undefined;
     const storedError = truncateMiddle(error, MAX_RESULT_CHARS);
     const hasRetainedCapacity = this.makeRetainedRoom(
       userId,
       task,
-      Math.max(0, storedError.length - this.payloadChars(task)),
+      Math.max(0, storedError.length + (result?.length ?? 0) - this.payloadChars(task)),
     );
     const retainedError = hasRetainedCapacity ? storedError : undefined;
     const updated = this.update(userId, conversationId, taskId, {
       status: 'error',
       error: retainedError,
-      result: undefined,
+      result,
       artifact: undefined,
       attachments: undefined,
       harvestStarted: undefined,
@@ -2007,7 +2015,7 @@ export class BackgroundTaskRegistryClass {
     });
     if (updated) {
       this.retainedUsage.set(task, {
-        result: 0,
+        result: result?.length ?? 0,
         artifact: 0,
         attachments: 0,
         error: retainedError?.length ?? 0,
