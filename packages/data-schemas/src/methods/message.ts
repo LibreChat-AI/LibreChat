@@ -21,7 +21,11 @@ import type {
   Types,
   UpdateQuery,
 } from 'mongoose';
-import type { ToolRating, UserSubmittedMessageFieldPath } from 'librechat-data-provider';
+import type {
+  PluginNote,
+  ToolRating,
+  UserSubmittedMessageFieldPath,
+} from 'librechat-data-provider';
 import type { SearchParams } from 'meilisearch';
 import type {
   PlaygroundHistory,
@@ -1182,6 +1186,13 @@ export interface MessageMethods {
     batchId?: string;
     kind: 'manual' | 'wakeup';
     claimId: string;
+  }): Promise<boolean>;
+  /** Adds text of plugins to a stored message of a person. False where there is no such message. */
+  addPluginNotes(params: {
+    user: string;
+    conversationId: string;
+    messageId: string;
+    notes: readonly PluginNote[];
   }): Promise<boolean>;
   updateMessage(
     userId: string,
@@ -3464,6 +3475,18 @@ export function createMessageMethods(
       { $push: { content: { type: ContentTypes.ERROR, [ContentTypes.ERROR]: error } } },
     );
     return result.modifiedCount === 1;
+  }
+
+  async function addPluginNotes({
+    notes,
+    ...target
+  }: Parameters<MessageMethods['addPluginNotes']>[0]): Promise<boolean> {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const result = await Message.updateOne(
+      { ...target, isCreatedByUser: true },
+      { $push: { pluginContext: { $each: [...notes] } } },
+    );
+    return result.matchedCount === 1;
   }
 
   /**
@@ -5936,6 +5959,7 @@ export function createMessageMethods(
     claimBackgroundToolResults,
     confirmBackgroundToolResultClaim,
     releaseBackgroundToolResultClaims,
+    addPluginNotes,
     updateMessage,
     recordSubagentTaskControlReceipt,
     getSubagentTaskControlReceipt,

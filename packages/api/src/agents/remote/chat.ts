@@ -370,7 +370,14 @@ export async function runRemoteChat(
       }
       const { agent, runtime, codeEnvironmentDecision } = admission.value;
       const asked = await admitRemoteMessage(
-        { messages: request.messages, userId: principal.userId, sessionId: conversationId },
+        {
+          messages: request.messages,
+          userId: principal.userId,
+          sessionId: conversationId,
+          isDue: async () =>
+            request.conversation_id == null ||
+            deps.db.claimSessionStart(principal.userId, conversationId),
+        },
         { filters: appConfig?.filters, messageFilter: { pii: legacyPii } },
       );
       if (!asked.ok) {

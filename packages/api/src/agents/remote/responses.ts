@@ -529,7 +529,14 @@ export async function runRemoteResponse(
       const asked = isResume
         ? ({ ok: true } as const)
         : await admitRemoteMessage(
-            { messages: inputMessages, userId: principal.userId, sessionId: conversationId },
+            {
+              messages: inputMessages,
+              userId: principal.userId,
+              sessionId: conversationId,
+              isDue: async () =>
+                request.previous_response_id == null ||
+                deps.db.claimSessionStart(principal.userId, conversationId),
+            },
             filterConfig,
           );
       if (!asked.ok) {

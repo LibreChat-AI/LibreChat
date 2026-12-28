@@ -257,8 +257,8 @@ export interface Setup {
   bounded?: boolean;
   /** MCP servers that are programs, which note their starts in this file. */
   programs?: string;
-  /** The packages in `plugins` are installed, and their programs may run. */
-  plugins?: boolean;
+  /** The packages in `plugins`, or in `portable`, are installed, and their programs may run. */
+  plugins?: boolean | 'portable';
   /** Nothing runs without every guard that they declare. */
   guarded?: boolean;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
@@ -416,7 +416,10 @@ export class Server {
       ...(this.setup.programs && SPLIT),
       ...(this.setup.plugins && {
         DEPLOYMENT_PLUGIN_HOOKS: 'true',
-        DEPLOYMENT_PLUGINS_DIR: path.join(import.meta.dirname, 'plugins'),
+        DEPLOYMENT_PLUGINS_DIR: path.join(
+          import.meta.dirname,
+          this.setup.plugins === 'portable' ? 'portable' : 'plugins',
+        ),
         DEPLOYMENT_PLUGIN_DATA_DIR: this.pluginData,
       }),
     };

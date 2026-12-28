@@ -1,0 +1,62 @@
+import type { SessionStart } from '../hooks/source';
+import { admitRemoteMessage, withNotes } from './message';
+import { setPluginHookSource } from '../hooks/source';
+
+const START = { plugin: 'Style', text: 'Be short.' };
+const NOTE = { plugin: 'Calendar', text: 'It ships on Friday.' };
+const person = { role: 'user', content: 'When do we ship?' };
+const answer = { role: 'assistant', content: 'Soon.' };
+
+const checkSubmission = jest.fn();
+const startSession = jest.fn(async ({ isDue }: SessionStart) => ((await isDue()) ? [START] : []));
+
+const admit = (messages: (typeof person)[], due: boolean) =>
+  admitRemoteMessage(
+    { messages, userId: 'user-1', sessionId: 'chat-1', isDue: async () => due },
+    undefined,
+  );
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  checkSubmission.mockResolvedValue({ ok: true, context: [NOTE] });
+  setPluginHookSource({
+    hasHooks: () => true,
+    register: () => 0,
+    checkSubmission,
+    submissionPlugins: () => ({ limitMs: 5_000, unanswered: [], onGuardFailure: undefined }),
+    startSession,
+  });
+});
+afterEach(() => setPluginHookSource(undefined));
+
+describe('admitRemoteMessage', () => {
+  it('puts what plugins say as a conversation starts before what they say about the message', async () => {
+    expect(await admit([person], true)).toEqual({ ok: true, pluginContext: [START, NOTE] });
+    expect(await admit([person], false)).toMatchObject({ ok: true, pluginContext: [NOTE] });
+  });
+
+  it('starts nothing with a message that is refused', async () => {
+    checkSubmission.mockResolvedValue({ ok: false, code: 'prompt_refused', plugin: 'a' });
+    expect(await admit([person], true)).toMatchObject({ ok: false });
+    expect(startSession).not.toHaveBeenCalled();
+  });
+
+  it('starts a conversation without a message of a person', async () => {
+    const admission = await admit([answer], true);
+    expect(admission).toEqual({ ok: true, pluginContext: [START] });
+    expect(checkSubmission).not.toHaveBeenCalled();
+    expect(withNotes([answer], [START])).toEqual([{ ...answer, pluginContext: [START] }]);
+  });
+});
+
+describe('withNotes', () => {
+  it('keeps them with the newest message of the person', () => {
+    expect(withNotes([person, answer, person, answer], [NOTE])).toEqual([
+      person,
+      answer,
+      { ...person, pluginContext: [NOTE] },
+      answer,
+    ]);
+    expect(withNotes([person], undefined)).toEqual([person]);
+  });
+});

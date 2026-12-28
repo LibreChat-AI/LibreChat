@@ -101,6 +101,8 @@ describe('the guards that plugins declare', () => {
   });
 
   const latest = { $schema: pluginSchemaId('plugin', '1.1.0') };
+  const portable = (events: Record<string, unknown>) =>
+    JSON.stringify({ $schema: pluginSchemaId('hooks', '1.1.0'), hooks: events });
   it.each<[string, Record<string, string>, Record<string, unknown> | null, boolean, number]>([
     ['hooks are switched off', { [HOOKS]: guard('Bash') }, {}, false, 2],
     ['its tool does not exist here', { [HOOKS]: guard('Glob') }, {}, true, 2],
@@ -130,8 +132,15 @@ describe('the guards that plugins declare', () => {
       1,
     ],
     [
-      'it is portable',
-      { 'hooks.json': hooks({ PreToolUse: [{ command: 'check' }] }) },
+      'it is portable and hooks are switched off',
+      { 'hooks.json': portable({ PreToolUse: [{ command: 'check' }] }) },
+      latest,
+      false,
+      1,
+    ],
+    [
+      'its portable document has a mistake',
+      { 'hooks.json': portable({ PreToolUse: [{ command: 'check', timeout: 5 }] }) },
       latest,
       true,
       1,
@@ -160,6 +169,11 @@ describe('the guards that plugins declare', () => {
 
   it.each<[string, Record<string, string>, Record<string, unknown>]>([
     ['all are ready', { [HOOKS]: guard('Bash|mcp__github__.*') }, {}],
+    [
+      'all portable ones are ready',
+      { 'hooks.json': portable({ PreToolUse: [{ command: 'check' }] }) },
+      latest,
+    ],
     ['there is none', {}, {}],
     [
       'only a hook that refuses nothing is missing',

@@ -54,6 +54,7 @@ cache: true
 #   requireGuards: false # `true`: LibreChat does not start when a guard that a plugin declares will
 #                        # not run, for example because DEPLOYMENT_PLUGIN_HOOKS is off or its matcher
 #                        # names a tool that LibreChat does not have. The log says which and why.
+#   hookTimeoutMs: 60000 # How long one hook of a plugin's hooks.json may run, in milliseconds.
 
 # Browser telemetry and session recording are independent opt-ins. Collector URL,
 # authentication and service settings remain in .env. YAML flags override .env;

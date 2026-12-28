@@ -471,6 +471,7 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
     getVersionedAgent: createMarketplaceAwareAgentLoader(db.getAgentWithVersionCount),
     db: {
       getConvo: db.getConvo,
+      claimSessionStart: db.claimSessionStart,
       getMessages: db.getMessages,
       saveConvo: db.saveConvo,
       saveMessage: db.saveMessage,

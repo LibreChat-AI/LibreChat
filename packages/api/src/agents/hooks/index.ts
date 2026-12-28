@@ -2,6 +2,7 @@ export * from './guard';
 export * from './names';
 export * from './schema';
 export * from './source';
+export * from './start';
 export * from './runtime';
 export * from './executor';
 export * from './portable';

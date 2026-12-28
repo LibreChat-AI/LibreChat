@@ -7855,3 +7855,24 @@ describe('disconnect snapshot writes', () => {
     expect(await Message.findOne({ messageId: partial.messageId })).toMatchObject(terminal);
   });
 });
+
+describe('addPluginNotes', () => {
+  const target = { user: 'user-notes', conversationId: uuidv4() };
+  const notes = [{ plugin: 'Style', text: 'Be short.' }];
+
+  it('goes behind what plugins said about the message before', async () => {
+    const { addPluginNotes } = createMessageMethods(mongoose);
+    const earlier = { plugin: 'Calendar', text: 'It ships on Friday.' };
+    await Message.create([
+      { ...target, messageId: 'question', isCreatedByUser: true, pluginContext: [earlier] },
+      { ...target, messageId: 'answer', isCreatedByUser: false },
+    ]);
+    expect(await addPluginNotes({ ...target, messageId: 'question', notes })).toBe(true);
+    expect(await addPluginNotes({ ...target, messageId: 'answer', notes })).toBe(false);
+    expect(await addPluginNotes({ ...target, user: 'x', messageId: 'question', notes })).toBe(
+      false,
+    );
+    const [question] = await Message.find({ messageId: 'question' }).lean();
+    expect(question.pluginContext).toEqual([earlier, ...notes]);
+  });
+});

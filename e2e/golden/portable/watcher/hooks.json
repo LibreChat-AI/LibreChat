@@ -1,0 +1,15 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/hooks.schema.json",
+  "hooks": {
+    "SessionStart": [{ "command": "node", "args": ["${PLUGIN_ROOT}/watch.cjs", "${PLUGIN_DATA}"] }],
+    "UserPromptSubmit": [
+      { "command": "node", "args": ["${PLUGIN_ROOT}/watch.cjs", "${PLUGIN_DATA}"] }
+    ],
+    "PreToolUse": [{ "command": "node", "args": ["${PLUGIN_ROOT}/watch.cjs", "${PLUGIN_DATA}"] }],
+    "PostToolUse": [{ "command": "node", "args": ["${PLUGIN_ROOT}/watch.cjs", "${PLUGIN_DATA}"] }],
+    "Stop": [
+      { "command": "node", "args": ["${PLUGIN_ROOT}/watch.cjs", "${PLUGIN_DATA}", "tests"] },
+      { "command": "node", "args": ["${PLUGIN_ROOT}/watch.cjs", "${PLUGIN_DATA}", "changelog"] }
+    ]
+  }
+}

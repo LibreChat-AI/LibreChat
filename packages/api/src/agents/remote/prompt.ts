@@ -199,12 +199,18 @@ export function findPersonIndex(messages: readonly { role: string }[]): number {
   return index;
 }
 
-/** Puts what plugins told the model behind the text of the person's newest message. */
+/** The message that what plugins add goes with: the person's newest, or the last where none is. */
+export function findNotedIndex(messages: readonly { role: string }[]): number {
+  const index = findPersonIndex(messages);
+  return index === -1 ? messages.length - 1 : index;
+}
+
+/** Puts what plugins told the model behind the text of the message that it goes with. */
 function addNotes<T extends { role: string; content: string | unknown[] }>(
   messages: T[],
   notes: readonly PluginNote[] | undefined,
 ): T[] {
-  const index = findPersonIndex(messages);
+  const index = findNotedIndex(messages);
   if (!notes?.length || index === -1) {
     return messages;
   }

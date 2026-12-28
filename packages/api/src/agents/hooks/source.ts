@@ -1,5 +1,6 @@
 import type { PluginGuardFailure, PluginNote } from 'librechat-data-provider';
 import type { HookRegistry } from '@librechat/agents';
+import type { ContinuationMessage } from './continuation';
 import type { PluginHookRuntimeContext } from './runtime';
 import type { ToolNames } from '~/agents/hitl/names';
 
@@ -67,6 +68,15 @@ export interface PluginHookSourceOptions {
   /** Whether the run can raise resumable `ask` interrupts (HITL wiring attached). */
   askDecisionSupported?: boolean;
   names?: ToolNames;
+  /** For a run that goes on after a pause: what it said and was told before. */
+  readEarlier?: () => Promise<readonly ContinuationMessage[]>;
+}
+
+/** A chat that is about to ask the model for the first time. */
+export interface SessionStart {
+  sessionId: string;
+  /** Asked only where a plugin wants to know. Whether nobody has told the plugins yet. */
+  isDue: () => Promise<boolean>;
 }
 
 /**
@@ -88,6 +98,8 @@ export interface PluginHookSource {
   submissionPlugins?(): SubmissionPlugins | undefined;
   /** Asks them, in this process. */
   checkSubmission?: SubmissionChecker;
+  /** Tells plugins that a chat starts, and gives back what they tell the model. */
+  startSession?(start: SessionStart): Promise<PluginNote[]>;
 }
 
 let source: PluginHookSource | undefined;

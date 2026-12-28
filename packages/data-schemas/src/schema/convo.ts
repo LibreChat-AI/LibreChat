@@ -103,6 +103,8 @@ const convoSchema: Schema<IConversation> = new Schema(
     fixedScheduleClaim: { type: String, select: false },
     messageHistoryRevision: { type: String },
     sessionStarted: { type: Boolean, select: false },
+    /** The chat has history but no turn of its own yet, so plugins have not seen it start. */
+    startDue: { type: Boolean, select: false },
     messageDeletionInProgress: { type: String, select: false },
     user: {
       type: String,

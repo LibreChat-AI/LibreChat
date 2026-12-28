@@ -56,6 +56,9 @@ async function countDeclared(file: string): Promise<number> {
   }
 }
 
+const countPortable = ({ portableHooks }: LoadedPlugin): number =>
+  (portableHooks?.PreToolUse?.length ?? 0) + (portableHooks?.UserPromptSubmit?.length ?? 0);
+
 const countReady = ({ hooks, dataDirectory }: LoadedPlugin): number =>
   dataDirectory === undefined
     ? 0
@@ -80,13 +83,13 @@ export async function findMissingGuards(
       /** A package of version 1.0.0 can have a file of this name that means something else. */
       const hasPortable =
         plugin === undefined || pluginSchemaVersion('plugin', plugin.manifest.$schema) !== '1.0.0';
-      const [declared, unsupported] = await Promise.all([
+      const [declared, declaredPortable] = await Promise.all([
         countDeclared(own),
         hasPortable ? countDeclared(portable) : 0,
       ]);
       return [
         { location: own, count: declared - (plugin ? countReady(plugin) : 0) },
-        { location: portable, count: unsupported },
+        { location: portable, count: declaredPortable - (plugin ? countPortable(plugin) : 0) },
       ];
     }),
   );
