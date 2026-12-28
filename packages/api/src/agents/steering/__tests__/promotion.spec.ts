@@ -739,6 +739,22 @@ describe('promoteDrainedSteers', () => {
     });
   });
 
+  it('hands over the mode of a steer with the time the steer was sent', async () => {
+    const { job } = await acceptSteer({ codeApprovalMode: 'fullAccess' });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const claim = await endRunUnapplied(job.createdAt);
+    await promoteDrainedSteers(
+      { claim, conversationId, user: { id: userId }, responseMessageId, completed: true },
+      deps,
+    );
+    await publishFinal(claim);
+    await expect(prepare(envelopes[0])).resolves.toMatchObject({
+      status: 'ready',
+      codeApprovalMode: 'fullAccess',
+      codeApprovalModeSentAt: claim.drainedSteers[0].createdAt,
+    });
+  });
+
   it('leaves a steer sent under an unreadable approval mode on the legacy path', async () => {
     const { job, steerId } = await acceptSteer({ codeApprovalMode: 'yolo' });
     const claim = await endRunUnapplied(job.createdAt);

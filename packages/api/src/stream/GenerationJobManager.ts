@@ -3716,6 +3716,7 @@ class GenerationJobManagerClass {
         eventProject: jobData.eventProject,
         ephemeralRun: jobData.ephemeralRun,
         codeApprovalMode: jobData.codeApprovalMode,
+        codeApprovalModeSentAt: jobData.codeApprovalModeSentAt,
         userSubmittedPaths: jobData.userSubmittedPaths,
         userSubmittedMessageFieldPaths: jobData.userSubmittedMessageFieldPaths,
         sender: jobData.sender,

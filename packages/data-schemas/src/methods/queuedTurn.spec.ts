@@ -444,8 +444,10 @@ describe('agent queued turn methods', () => {
   });
 
   it('keeps the selected approval mode on queued, claimed, and retried turns', async () => {
+    const sentAt = new Date(START.getTime() - 5_000);
     const input = enqueueInput({
       codeApprovalMode: 'fullAccess',
+      codeApprovalModeSentAt: sentAt,
       reasoningOverride: { key: 'reasoning_effort', value: ReasoningEffort.high },
       deliveryReservation: { queuedTurnId: '507f191e810c19729de860ea', deliveryKey: 'v2-key' },
     });
@@ -470,6 +472,8 @@ describe('agent queued turn methods', () => {
     ).resolves.toMatchObject({ outcome: 'already_reserved' });
 
     expect((await methods.enqueueAgentQueuedTurn(input)).replayed).toBe(true);
+    const later = { ...input, codeApprovalModeSentAt: START };
+    expect((await methods.enqueueAgentQueuedTurn(later)).replayed).toBe(true);
     await expect(
       methods.enqueueAgentQueuedTurn({ ...input, codeApprovalMode: 'ask' }),
     ).rejects.toBeInstanceOf(AgentQueuedTurnConflictError);
@@ -484,6 +488,7 @@ describe('agent queued turn methods', () => {
     if (claimed.outcome === 'acquired') {
       expect(claimed.claim).toMatchObject({
         codeApprovalMode: 'fullAccess',
+        codeApprovalModeSentAt: sentAt,
         reasoningOverride: { key: 'reasoning_effort', value: ReasoningEffort.high },
       });
     }

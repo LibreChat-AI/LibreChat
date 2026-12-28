@@ -139,6 +139,8 @@ export interface EnqueueAgentQueuedTurnInput extends AgentQueuedTurnConversation
   pluginContext?: readonly PluginNote[];
   manualSkills?: readonly string[];
   codeApprovalMode?: CodeApprovalMode;
+  /** When the mode was sent, for a turn that is written later than its message was sent. */
+  codeApprovalModeSentAt?: Date;
   /** Internal publication fence, committed with approval-bearing and promoted rows. */
   deliveryReservation?: { queuedTurnId: string; deliveryKey: string };
   reasoningOverride?: TReasoningOverride;
@@ -702,6 +704,9 @@ function normalizeEnqueue(input: EnqueueAgentQueuedTurnInput) {
     ...(input.codeApprovalMode != null && {
       codeApprovalMode: requireCodeApprovalMode(input.codeApprovalMode),
     }),
+    ...(input.codeApprovalModeSentAt != null && {
+      codeApprovalModeSentAt: input.codeApprovalModeSentAt,
+    }),
     reasoningOverride: normalizeReasoningOverride(input.reasoningOverride),
     expectedPredecessorCreatedAt: normalizePredecessor(input.expectedPredecessorCreatedAt),
     priority: input.priority === true,
@@ -717,8 +722,13 @@ function normalizeEnqueue(input: EnqueueAgentQueuedTurnInput) {
 
 function fingerprint(payload: ReturnType<typeof normalizeEnqueue>): string {
   /** Display metadata is not user intent; retries must survive mixed-version replicas. */
-  /** The run settings are the server's snapshot, not what the user asked for. */
-  const { ephemeralRun: _run, pluginContext: _notes, ...intent } = payload;
+  /** The run settings, the notes and the time are the server's, not what the user asked for. */
+  const {
+    ephemeralRun: _run,
+    pluginContext: _notes,
+    codeApprovalModeSentAt: _sentAt,
+    ...intent
+  } = payload;
   const stableIntent = {
     ...intent,
     files: payload.files?.map(
@@ -795,6 +805,9 @@ function toRecord(turn: IAgentQueuedTurn): AgentQueuedTurnRecord {
     ...(turn.pluginContext != null && { pluginContext: turn.pluginContext }),
     ...(turn.manualSkills != null && { manualSkills: turn.manualSkills }),
     ...(turn.codeApprovalMode != null && { codeApprovalMode: turn.codeApprovalMode }),
+    ...(turn.codeApprovalModeSentAt != null && {
+      codeApprovalModeSentAt: turn.codeApprovalModeSentAt,
+    }),
     ...(turn.reasoningOverride != null && { reasoningOverride: turn.reasoningOverride }),
     ...(turn.expectedPredecessorCreatedAt != null && {
       expectedPredecessorCreatedAt: turn.expectedPredecessorCreatedAt,

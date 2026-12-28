@@ -608,8 +608,11 @@ describe('background tool completion wakeups', () => {
       getGenerationJob: async () => null,
     });
     const delivery = await envelope();
+    const before = Date.now();
     const first = await resolve(delivery, { idempotencyKey: 'delivery-1' });
     expect(first?.status === 'ready' && first.codeApprovalMode).toBe('fullAccess');
+    const readAt = first?.status === 'ready' ? first.codeApprovalModeSentAt : undefined;
+    expect(readAt).toBeGreaterThanOrEqual(before);
 
     methods.getConvo.mockResolvedValue({ tenantId: 'tenant-1', codeApprovalMode: 'ask' });
     const retry = await resolve(delivery, { idempotencyKey: 'delivery-1' });
