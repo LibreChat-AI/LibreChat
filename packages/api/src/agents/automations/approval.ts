@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   SUBSCRIBE,
   scheduleReason,
@@ -208,6 +209,36 @@ async function reviewFollow(
   };
 }
 
+type FollowProposals = Map<string, Record<string, unknown>>;
+
+type ToolInput = Parameters<HookCallback<'PreToolUse'>>[0];
+
+const callKey = ({ runId, executingAgentId, executionContext, toolUseId }: ToolInput) =>
+  JSON.stringify([
+    runId,
+    executingAgentId,
+    getToolApprovalExecutionScope(executionContext),
+    toolUseId,
+  ]);
+
+/** The SDK applies the last host rewrite after all ordinary hooks have run in parallel.
+ * Its final phase can refuse a changed proposal but cannot replace its arguments. */
+export function createFollowCheck(proposals: FollowProposals): HookCallback<'PreToolUse'> {
+  return (call) => {
+    if (call.toolName !== SUBSCRIBE) return {};
+    const key = callKey(call);
+    const proposed = proposals.get(key);
+    if (!proposed) return {};
+    proposals.delete(key);
+    if (isDeepStrictEqual(call.toolInput, proposed)) return {};
+    return {
+      decision: 'deny',
+      reason:
+        'A tool rule changed the follow after its details were checked. Nothing was followed.',
+    };
+  };
+}
+
 /**
  * Words the question for a new automation, or undefined for a run that asks about none: it names
  * the agent that will run and an end that the server adds, which the call's arguments do not. It
@@ -223,13 +254,12 @@ export function createAutomationReview(
   preview?: PreviewFollow,
   conversationId?: string,
   replay?: ReadonlyMap<string, ToolApprovalGrantBinding | undefined>,
+  proposals?: FollowProposals,
 ): HookCallback<'PreToolUse'> | undefined {
   const families = FAMILIES.filter((family) => asks.includes(family.asks));
   if (families.length === 0 && !preview) return undefined;
-  return (
-    { toolName, toolInput: input, executingAgentId, toolUseId, executionContext },
-    signal,
-  ) => {
+  return (call, signal) => {
+    const { toolName, toolInput: input, executingAgentId, toolUseId, executionContext } = call;
     const family = families.find((candidate) => candidate.asks === toolName);
     if (family == null) {
       // A new call under a remembered or configured allow needs no past approval.
@@ -276,7 +306,12 @@ export function createAutomationReview(
           signal,
         },
         Boolean(replay?.size),
-      );
+      ).then((result) => {
+        if ('updatedInput' in result && result.updatedInput) {
+          proposals?.set(callKey(call), structuredClone(result.updatedInput));
+        }
+        return result;
+      });
     }
     return ask(name && family.reason?.(name, { input, config, limits }));
   };

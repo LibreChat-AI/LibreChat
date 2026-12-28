@@ -13,7 +13,12 @@ import {
 } from 'librechat-data-provider';
 import type { TToolApprovalPolicy } from 'librechat-data-provider';
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
-import { resolveRunApproval, createAutomationReview, removeRunTools } from './approval';
+import {
+  createFollowCheck,
+  resolveRunApproval,
+  createAutomationReview,
+  removeRunTools,
+} from './approval';
 import { registerSubscribeTools } from '~/agents/events/subscribe';
 import { buildHITLRunWiring } from '~/agents/hitl/runtime';
 import { registerScheduleTools } from '~/schedules/tools';
@@ -138,6 +143,47 @@ describe('subscribe beside schedule', () => {
     expect(allowed.asks).toEqual([CREATE_SCHEDULE]);
     expect(allowed.removed).not.toContain(SUBSCRIBE);
   });
+
+  it.each([
+    [false, 'ask'],
+    [true, 'deny'],
+  ] as const)(
+    'checks the final follow against the preview (rewrite: %s)',
+    async (rewrite, decision) => {
+      const agent = await both();
+      const item = 'acme/widget#42';
+      const proposals = new Map<string, Record<string, unknown>>();
+      const review = createAutomationReview(
+        [SUBSCRIBE],
+        () => agent,
+        undefined,
+        async ({ args }) => ({ terms: { days: args.days, actors: 'write', bots: false } }),
+        'chat',
+        undefined,
+        proposals,
+      );
+      const wiring = buildHITLRunWiring(
+        { enabled: true },
+        {},
+        [],
+        rewrite ? [{ hook: () => ({ updatedInput: { item, days: 5 } }) }] : [],
+        undefined,
+        review,
+      );
+      wiring!.hooks.register('PreToolUse', { final: true, hooks: [createFollowCheck(proposals)] });
+      const result = await executeHooks({
+        registry: wiring!.hooks,
+        input: {
+          hook_event_name: 'PreToolUse',
+          runId: 'run-1',
+          toolName: SUBSCRIBE,
+          toolUseId: 'new',
+          toolInput: { item, days: 2 },
+        },
+      });
+      expect(result).toMatchObject({ decision });
+    },
+  );
 
   it('drops a copied approval key when a new follow is explicitly allowed', async () => {
     const policy = { enabled: true, allow: [SUBSCRIBE] };

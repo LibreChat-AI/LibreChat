@@ -17,6 +17,7 @@ import {
   KnownEndpoints,
   EModelEndpoint,
   FIND_SUBSCRIPTIONS,
+  SUBSCRIBE,
   ReasoningEffort,
   MAX_SUBAGENT_DEPTH,
   MAX_SUBAGENT_RUN_CONFIGS,
@@ -210,6 +211,12 @@ import {
   isSteerTerminalContinuationSupported,
 } from '~/agents/steering/runtime';
 import {
+  removeRunTools,
+  resolveRunApproval,
+  createFollowCheck,
+  createAutomationReview,
+} from '~/agents/automations/approval';
+import {
   assertCalculatorSurface,
   createCalculatorProtection,
   protectCalculatorHandler,
@@ -234,11 +241,6 @@ import {
   ASK_USER_QUESTION_TOOL_NAME,
   createAskUserQuestionTool,
 } from '~/agents/hitl/askUserQuestionTool';
-import {
-  removeRunTools,
-  resolveRunApproval,
-  createAutomationReview,
-} from '~/agents/automations/approval';
 import {
   createRunFileTools,
   eventOnlyRunFileTools,
@@ -4393,6 +4395,9 @@ export async function createRun({
     allows: toolApprovalAllows,
   });
   removeRunTools([...codeFileAgents.values()], runApproval.removed);
+  const proposals = runApproval.asks.includes(SUBSCRIBE)
+    ? new Map<string, Record<string, unknown>>()
+    : undefined;
   const followReplay =
     reviewedToolApprovals &&
     new Map(
@@ -4408,6 +4413,7 @@ export async function createRun({
     previewFollow,
     conversationId ?? requestBody?.conversationId,
     followReplay,
+    proposals,
   );
 
   const preparedCodeFileAgents = new WeakSet(codeFileAgents.values());
@@ -4580,11 +4586,12 @@ export async function createRun({
 
     // Direct graph tools do not emit PostToolBatch. Once the model starts another
     // turn its calls are new proposals, even if the previous batch was all direct.
-    if (followReplay?.size && automationReview) {
+    // Team identity includes model callbacks, so the set must match before and after a pause.
+    if (proposals) {
       const completed: RunModelCallback = {
         name: 'librechat-follow-replay',
         handleChatModelStart(_model, _messages, _id, _parent, _extra, _tags, metadata) {
-          if (metadata?.summarization !== true) followReplay.clear();
+          if (metadata?.summarization !== true) followReplay?.clear();
         },
       };
       agentCallbacks = [...(agentCallbacks ?? []), completed];
@@ -5258,7 +5265,13 @@ export async function createRun({
       : undefined,
     (input) => signInTools.covers(input),
   );
-  if (followReplay?.size && automationReview) {
+  if (proposals) {
+    approvalWiring?.hooks.register('PreToolUse', {
+      final: true,
+      hooks: [createFollowCheck(proposals)],
+    });
+  }
+  if (followReplay?.size && proposals) {
     // Direct calls finish before event tools are previewed in the same model turn.
     const completed = ({ toolUseId }: { toolUseId: string }) => {
       followReplay.delete(toolUseId);
