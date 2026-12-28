@@ -1,8 +1,9 @@
-/** A hook that an admin could configure: it denies one value, and fails at another. */
+/** A hook that an admin could configure: it denies one value or command, and fails at another. */
 module.exports =
   () =>
   () =>
   async ({ toolInput }) => {
-    if (toolInput.value === 'hook fails') throw new Error('broken');
-    return toolInput.value === 'hook denies' ? { decision: 'deny' } : {};
+    const said = toolInput.value ?? toolInput.command;
+    if (said === 'hook fails') throw new Error('broken');
+    return said === 'hook denies' ? { decision: 'deny' } : {};
   };

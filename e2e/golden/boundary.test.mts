@@ -45,6 +45,7 @@ const STARTS: Start[] = [
   { way: 'responses', place: 'first' },
   { way: 'background responses', place: 'first' },
   { way: 'Slack', place: 'first' },
+  { way: 'Discord', place: 'first' },
   { way: 'schedule', place: 'first' },
   { way: 'event', place: 'first' },
   { way: 'A2A', place: 'first' },

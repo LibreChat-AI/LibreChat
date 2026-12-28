@@ -92,6 +92,9 @@ const REDACTED = {
 /** MCP servers that a person signs in to. */
 const SIGNED_IN = new Set(['locked', 'renewed']);
 
+/** Computers that a person connects, and whether a command on one needs an approval. */
+export const MACHINES = { open: 'allow', strict: 'ask' } as const;
+
 /** Agents of this runtime answer on another system. */
 export const PARTNER = 'partner';
 
@@ -103,6 +106,7 @@ export function createConfig(
     partner?: string;
     identity?: { issuer: string };
     service?: { issuer: string };
+    machine?: string;
   },
   {
     approvalSeconds,
@@ -129,6 +133,7 @@ export function createConfig(
     granted,
     rare,
     bounded,
+    personal,
     priced,
     programs,
   }: Setup,
@@ -180,7 +185,12 @@ export function createConfig(
     /* And more in a minute than a person may. */
     ...(shown && { rateLimits: { fileUploads: { ipMax: 10_000, userMax: 10_000 } } }),
     ...(limited && { balance: { enabled: true, startBalance: 10_000_000 } }),
-    ...(bounded && { memory: { personalize: true } }),
+    ...(bounded && {
+      memory: {
+        personalize: true,
+        ...(personal && { agent: { enabled: true, provider: PROVIDER, model: MODELS.other } }),
+      },
+    }),
     ...(filtered && {
       memory: { personalize: true },
       filters: {
@@ -298,7 +308,8 @@ export function createConfig(
           'skills',
           ...(labelled ? ['tool_intents'] : []),
           ...(filtered || bounded ? ['memory'] : []),
-          ...(code ? ['execute_code'] : []),
+          ...(code || personal ? ['execute_code'] : []),
+          ...(personal ? ['stateful_code_sessions'] : []),
           ...(rare || bounded ? ['agent_builder'] : []),
           ...(bounded ? ['schedule'] : []),
         ],
@@ -316,6 +327,23 @@ export function createConfig(
           sessionReads: true,
         }),
         fileSharing: { enabled: true },
+        ...(urls.machine && {
+          statefulCodeSessions: {
+            allowedEnvironments: ['conversation'],
+            environments: Object.entries(MACHINES).map(([id, commands]) => ({
+              id,
+              name: id,
+              type: 'attached',
+              baseURL: urls.machine,
+              ...(id === 'open' && { default: true }),
+              owner: 'deployment',
+              pairing: { workerId: id, tokenEnv: 'GOLDEN_MACHINE_TOKEN' },
+              configSchema: {
+                permissions: { commandExecution: { allowed: ['allow', 'ask'], default: commands } },
+              },
+            })),
+          },
+        }),
         ...(urls.partner && {
           sdkRuntimes: {
             [PARTNER]: {
