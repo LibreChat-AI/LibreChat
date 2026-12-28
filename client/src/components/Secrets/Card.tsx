@@ -45,7 +45,7 @@ export default function Card({
           <KeyRound
             className={cn(
               'mt-0.5 size-4 shrink-0 max-sm:hidden',
-              secret.saved ? 'text-text-secondary' : 'text-status-error',
+              secret.saved || isOff ? 'text-text-secondary' : 'text-status-error',
             )}
             aria-hidden="true"
           />
@@ -97,7 +97,7 @@ export default function Card({
                 )}
               </span>
             </div>
-            <Details secret={secret} />
+            <Details secret={secret} isOff={isOff} />
             {!isOff && !open && coding && (
               <span className="mt-2 flex flex-wrap gap-1.5">
                 <Chip tone="surface">{localize('com_ui_run_code')}</Chip>

@@ -239,7 +239,7 @@ describe('the secrets of an agent', () => {
 
   it('only removes them where the operator turned secrets off', async () => {
     list.mockResolvedValue({
-      secrets: [secret],
+      secrets: [secret, { ...secret, name: 'LOST_KEY', saved: false }],
       audience: { public: false, users: 12, groups: 2, roles: 0 },
       limits: { maxPerAgent: 3, maxNoteLength: 300 },
     });
@@ -249,7 +249,9 @@ describe('the secrets of an agent', () => {
     expect(screen.getByText(/^Secrets are turned off here/)).toBeInTheDocument();
     expect(screen.getAllByRole('button')).toEqual([
       row.getByRole('button', { name: 'Remove SHOP_TOKEN' }),
+      screen.getByRole('button', { name: 'Remove LOST_KEY' }),
     ]);
+    expect(screen.queryByText(/Add it/)).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Remove SHOP_TOKEN' }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }));
     await waitFor(() =>
