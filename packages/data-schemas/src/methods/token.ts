@@ -21,7 +21,11 @@ export function createTokenMethods(mongoose: typeof import('mongoose')): {
     expectedToken: string | null,
     tokenData: TokenCreateData,
   ) => Promise<boolean>;
-  updateToken: (query: TokenQuery, updateData: TokenUpdateData) => Promise<IToken | null>;
+  updateToken: (
+    query: TokenQuery,
+    updateData: TokenUpdateData,
+    options?: { returnDocument: 'before' | 'after' },
+  ) => Promise<IToken | null>;
   deleteTokens: (query: TokenQuery) => Promise<TokenDeleteResult>;
 } {
   const ensureIndexes = createIndexGate(() => mongoose.models.Token);
@@ -120,6 +124,7 @@ export function createTokenMethods(mongoose: typeof import('mongoose')): {
   async function updateToken(
     query: TokenQuery,
     updateData: TokenUpdateData,
+    options?: { returnDocument: 'before' | 'after' },
   ): Promise<IToken | null> {
     try {
       const Token = mongoose.models.Token;
@@ -134,7 +139,9 @@ export function createTokenMethods(mongoose: typeof import('mongoose')): {
         dataToUpdate.expiresAt = new Date(Date.now() + updateData.expiresIn * 1000);
       }
 
-      return await Token.findOneAndUpdate(dbQuery, dataToUpdate, { returnDocument: 'after' });
+      return await Token.findOneAndUpdate(dbQuery, dataToUpdate, {
+        returnDocument: options?.returnDocument ?? 'after',
+      });
     } catch (error) {
       logger.debug('An error occurred while updating token', {
         type: error instanceof Error ? error.name : typeof error,

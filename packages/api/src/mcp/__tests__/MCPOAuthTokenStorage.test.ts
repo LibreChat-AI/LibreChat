@@ -14,7 +14,9 @@ import type { TokenMethods } from '@librechat/data-schemas';
 import type { MCPOAuthTokens } from '~/mcp/oauth';
 import type { FlowLease } from '~/flow/manager';
 import {
+  MCPTokenStore,
   MCPTokenStorage,
+  MCPRefreshState,
   MCPTokenRefreshUnavailableError,
   MCPTokenStorageUnavailableError,
   ReauthenticationRequiredError,
@@ -4494,6 +4496,63 @@ describe('MCPTokenStorage against the token collection', () => {
     const records = await mongoose.models.Token.find(access).lean();
     expect(records.map((record) => record.token)).toEqual(['replacement']);
   });
+
+  it.each([true, false])(
+    'preserves a concurrent spent mark after failed sign-in (new refresh: %s)',
+    async (replace) => {
+      const storage = {
+        ...methods,
+        userId: new mongoose.Types.ObjectId().toString(),
+        serverName: 'sign-in-rollback',
+        clientInfo: { client_id: 'client' },
+        metadata: storedBindingMetadata,
+      };
+      await MCPTokenStorage.storeTokens({
+        ...storage,
+        tokens: {
+          access_token: 'old',
+          refresh_token: 'spent',
+          token_type: 'Bearer',
+          credential_set_id: credentialSetId,
+        },
+      });
+      await expect(
+        MCPTokenStorage.storeTokens({
+          ...storage,
+          tokens: {
+            access_token: 'new',
+            refresh_token: replace ? 'replacement' : undefined,
+            token_type: 'Bearer',
+            credential_set_id: 'replacement',
+          },
+          onStorePreparing: async () => {
+            const peer = new MCPTokenStore(new MCPRefreshState());
+            await expect(
+              peer.forceRefreshTokens({
+                ...storage,
+                flowManager: {
+                  getLeaseGeneration: async () => 1,
+                  acquireLease: async () => null,
+                },
+                refreshTokens: async () => ({
+                  access_token: 'renewed',
+                  refresh_token: 'rotated',
+                  token_type: 'Bearer',
+                  obtained_at: Date.now(),
+                }),
+              }),
+            ).resolves.toBeNull();
+          },
+          onStoreCommitted: async () => {
+            throw new Error('completion rejected');
+          },
+        }),
+      ).rejects.toThrow('completion rejected');
+      const restored = await MCPTokenStorage.getTokens(storage);
+      expect(restored?.access_token).toBe('old');
+      expect(restored?.refresh_token).toBeUndefined();
+    },
+  );
 
   it('keeps the earlier grant whole when completing a sign-in without a refresh token fails', async () => {
     const userId = new mongoose.Types.ObjectId().toString();
