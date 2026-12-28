@@ -552,12 +552,7 @@ router.post('/oauth/cancel/:serverName', requireJwtAuth, async (req, res) => {
       });
     }
 
-    await MCPOAuthHandler.failFlowAndDeleteStateMapping(
-      flowId,
-      flowState,
-      flowManager,
-      'User cancelled OAuth flow',
-    );
+    await MCPOAuthHandler.cancelFlow(flowId, flowState, flowManager, 'User cancelled OAuth flow');
 
     logger.info(`[MCP OAuth Cancel] Successfully cancelled OAuth flow for ${serverName}`);
 
@@ -612,6 +607,7 @@ router.post(
     oauthHandlingTimeout: mcpSettings.OAUTH_HANDLING_TIMEOUT,
     getOAuthFlowId: (userId, serverName) =>
       MCPOAuthHandler.generateFlowId(userId, serverName, getTenantId()),
+    getFlowManager,
     getMCPManager,
     getMCPServersRegistry,
     resolveConfigServers,

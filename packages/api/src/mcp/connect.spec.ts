@@ -1,3 +1,4 @@
+import { Keyv } from 'keyv';
 import express from 'express';
 import request from 'supertest';
 import { EventEmitter } from 'events';
@@ -8,6 +9,7 @@ import { createOpenIDRefreshOwnershipError } from '~/auth/openid/errors';
 import { OboTokenResolutionError, resolveOboToken } from './oauth/obo';
 import { createMCPReinitializeHandler } from './connect';
 import { ErrorController } from '~/middleware/error';
+import { FlowStateManager } from '~/flow/manager';
 
 type TokenProvider = ReturnType<MCPReinitializeDependencies['createOpenIDSessionTokenProvider']>;
 
@@ -22,6 +24,11 @@ function setup(provider: TokenProvider = async () => null) {
   const disconnect = jest.fn().mockResolvedValue(undefined);
   const release = jest.fn();
   const beginRefresh = jest.fn(() => release);
+  const flows = new FlowStateManager<null>(new Keyv(), {
+    ttl: 600_000,
+    ci: true,
+    retainedFailureTypes: ['mcp_oauth'],
+  });
   const dependencies: MCPReinitializeDependencies = {
     oauthHandlingTimeout: 12345,
     getOAuthFlowId: (userId, serverName) => `injected-${userId}-${serverName}`,
@@ -37,6 +44,7 @@ function setup(provider: TokenProvider = async () => null) {
         requiresOAuth: false,
       }),
     }),
+    getFlowManager: () => flows,
     resolveConfigServers: async () => undefined,
     invalidateCachedTools: invalidate,
     db: { findPluginAuthsByKeys: jest.fn().mockResolvedValue([]) },
@@ -55,7 +63,7 @@ function setup(provider: TokenProvider = async () => null) {
     ErrorController(err, req, res, next);
   };
   app.use(onError);
-  return { app, dependencies, reinitialize, invalidate, disconnect, beginRefresh, release };
+  return { app, dependencies, reinitialize, invalidate, disconnect, beginRefresh, release, flows };
 }
 
 const originalSecret = process.env.JWT_SECRET;
@@ -102,6 +110,28 @@ describe('Connect response ownership', () => {
     fixture.reinitialize.mockRejectedValueOnce(new Error('boom'));
     await request(fixture.app).post('/server/reinitialize').expect(500);
     expect(fixture.release).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    ['ends a cancelled', true, 'FAILED'],
+    ['keeps a waiting', false, 'PENDING'],
+  ])('%s sign-in before the reconnect takes its turn', async (_case, cancelled, status) => {
+    const fixture = setup();
+    const flowId = 'injected-user-server';
+    await fixture.flows.initFlow(flowId, 'mcp_oauth', { state: 'first' });
+    if (cancelled) {
+      const { createdAt } = (await fixture.flows.getFlowState(flowId, 'mcp_oauth'))!;
+      await fixture.flows.cancelFlowIfCurrent(flowId, 'mcp_oauth', createdAt, 'first', {
+        at: Date.now() + 10_000,
+        error: 'cancelled',
+      });
+    }
+    let seen: string | undefined;
+    fixture.reinitialize.mockImplementationOnce(async () => {
+      seen = (await fixture.flows.getFlowState(flowId, 'mcp_oauth'))?.status;
+      return { success: true, message: 'Connected', serverName: 'server', oauthRequired: false };
+    });
+    await request(fixture.app).post('/server/reinitialize').expect(200);
+    expect(seen).toBe(status);
   });
   it('returns confirmed failure without treating the HTTP 200 as successful Connect', async () => {
     const fixture = setup();

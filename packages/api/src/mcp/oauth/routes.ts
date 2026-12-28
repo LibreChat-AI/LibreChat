@@ -9,11 +9,11 @@ import type { MCPOAuthTargetDeps } from './target';
 import type { ServerRequest } from '~/types/http';
 import type { MCPOAuthHandler } from './handler';
 import { getSafeOAuthErrorCode, normalizeOAuthErrorCode } from './errors';
+import { PENDING_STALE_MS, isFlowCancelled } from '~/flow/manager';
 import { IssuerError, getIssuerPolicy } from './issuer';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { setMCPOAuthCsrfCookie } from './callback';
 import { getMCPServerGeneration } from './cleanup';
-import { PENDING_STALE_MS } from '~/flow/manager';
 import { resolveMCPOAuthTarget } from './target';
 import { getBasePath } from '~/utils/path';
 
@@ -99,7 +99,10 @@ export function createMCPOAuthInitiateHandler(
       }
 
       const pendingAge = flowState.createdAt ? Date.now() - flowState.createdAt : Infinity;
-      const isFreshPendingFlow = flowState.status === 'PENDING' && pendingAge < PENDING_STALE_MS;
+      const isFreshPendingFlow =
+        flowState.status === 'PENDING' &&
+        pendingAge < PENDING_STALE_MS &&
+        !isFlowCancelled(flowState);
       if (!isFreshPendingFlow) {
         logger.error('[MCP OAuth] Flow is not active for initiation', {
           flowId,
@@ -262,12 +265,14 @@ export function createMCPOAuthCallbackHandler(
       const callback = await claimCallback(req, serverName, state, flowManager, oauth);
       if (providerError !== null) {
         if (callback.status === 'claimed') {
+          /** A claim refuses later cancels, so one on the record was made before this answer. */
+          const flow = await flowManager.getFlowState(callback.flowId, 'mcp_oauth');
           await flowManager.failFlowIfCurrent(
             callback.flowId,
             'mcp_oauth',
             callback.attempt.createdAt,
             callback.attempt.state,
-            providerError,
+            flow?.cancel?.error ?? providerError,
           );
         }
         return res.redirect(`${basePath}/oauth/error?error=${encodeURIComponent(providerError)}`);

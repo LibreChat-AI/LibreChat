@@ -5,8 +5,8 @@ const {
   sendEvent,
   resolveMCPConnectionStatus,
   createMCPToolApprovalMetadata,
-  PENDING_STALE_MS,
   MCPOAuthHandler,
+  getMCPOAuthFlowStatus,
   isMCPDomainAllowed,
   splitMCPToolKey,
   normalizeServerName,
@@ -1419,49 +1419,7 @@ async function checkOAuthFlowStatus(userId, serverName, tenantId = getTenantId()
 
   try {
     const flowState = await flowManager.getFlowState(flowId, 'mcp_oauth');
-    if (!flowState) {
-      return { hasActiveFlow: false, hasFailedFlow: false };
-    }
-
-    const flowAge = Date.now() - flowState.createdAt;
-    // Report active only while the flow is still usable (the handling/reuse window),
-    // not for the full Keyv retention TTL — otherwise the UI shows "connecting" for a
-    // flow the initiate/callback paths already reject, hiding the connect button.
-    const flowTTL = flowState.ttl || PENDING_STALE_MS;
-
-    if (flowState.status === 'FAILED' || (flowState.status === 'PENDING' && flowAge > flowTTL)) {
-      const wasCancelled = /abort|cancel/i.test(flowState.error ?? '');
-
-      if (wasCancelled) {
-        logger.debug(`[MCP Connection Status] Found cancelled OAuth flow for ${serverName}`, {
-          flowId,
-          status: flowState.status,
-          error: flowState.error,
-        });
-        return { hasActiveFlow: false, hasFailedFlow: false };
-      } else {
-        logger.debug(`[MCP Connection Status] Found failed OAuth flow for ${serverName}`, {
-          flowId,
-          status: flowState.status,
-          flowAge,
-          flowTTL,
-          timedOut: flowAge > flowTTL,
-          error: flowState.error,
-        });
-        return { hasActiveFlow: false, hasFailedFlow: true };
-      }
-    }
-
-    if (flowState.status === 'PENDING') {
-      logger.debug(`[MCP Connection Status] Found active OAuth flow for ${serverName}`, {
-        flowId,
-        flowAge,
-        flowTTL,
-      });
-      return { hasActiveFlow: true, hasFailedFlow: false };
-    }
-
-    return { hasActiveFlow: false, hasFailedFlow: false };
+    return getMCPOAuthFlowStatus(flowState, { flowId, serverName });
   } catch (error) {
     logger.error(`[MCP Connection Status] Error checking OAuth flows for ${serverName}:`, error);
     return { hasActiveFlow: false, hasFailedFlow: false };
