@@ -285,7 +285,7 @@ export async function consumeAdminPkceChallenge(
   state: unknown,
   provider: string,
 ): Promise<string | undefined> {
-  if (typeof state !== 'string' || !PKCE_CHALLENGE_PATTERN.test(state)) return;
+  if (typeof state !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(state)) return;
   const challenge = (await consumeCacheEntry<string>(cache, `pkce:${provider}:${state}`))?.value;
   if (typeof challenge === 'string' && PKCE_CHALLENGE_PATTERN.test(challenge)) return challenge;
 }

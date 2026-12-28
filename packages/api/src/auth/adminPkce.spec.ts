@@ -265,6 +265,14 @@ describe('storeAndStripChallenge', () => {
     await expect(consumeAdminPkceChallenge(cache, state, 'google')).resolves.toBeUndefined();
   });
 
+  it('accepts the signed RelayState format used by admin SAML', async () => {
+    const cache = new Keyv();
+    const state = `abc123.${'b'.repeat(22)}.${'c'.repeat(43)}`;
+    const req = makeReq({ query: { code_challenge: challenge } });
+    expect(await storeAndStripChallenge(cache, req, state, 'saml')).toBe(true);
+    await expect(consumeAdminPkceChallenge(cache, state, 'saml')).resolves.toBe(challenge);
+  });
+
   it('reads code_challenge before stripping (ordering guarantee)', async () => {
     const cache = new Keyv();
     const setSpy = jest.spyOn(cache, 'set');

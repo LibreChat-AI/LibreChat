@@ -213,7 +213,12 @@ function adminStateCookie(req, provider) {
   const secure = req.secure;
   return {
     name: `${secure ? '__Host-' : ''}librechat_admin_oauth_${provider}`,
-    options: { path: '/', httpOnly: true, secure, sameSite: secure ? 'none' : 'lax' },
+    options: {
+      path: '/',
+      httpOnly: true,
+      secure,
+      sameSite: secure && provider === 'apple' ? 'none' : 'lax',
+    },
   };
 }
 
@@ -227,9 +232,13 @@ function requirePkceChallenge(provider) {
   return async (req, res, next) => {
     const fail = () =>
       res.redirect(`${getAdminPanelUrl()}/auth/${provider}/callback?error=auth_failed`);
-    const { name, options } = adminStateCookie(req, provider);
-    if (!req.oauthState || req.cookies?.[name] !== req.oauthState) return fail();
-    res.clearCookie(name, options);
+    if (!req.oauthState) return fail();
+    // SAML already verifies its signed browser relay before this middleware.
+    if (provider !== 'saml') {
+      const { name, options } = adminStateCookie(req, provider);
+      if (req.cookies?.[name] !== req.oauthState) return fail();
+      res.clearCookie(name, options);
+    }
     try {
       const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
       const challenge = await consumeAdminPkceChallenge(cache, req.oauthState, provider);
@@ -314,7 +323,6 @@ router.get(
       );
     }
 
-    bindAdminOAuthState(req, res, 'saml', state);
     return passport.authenticate('samlAdmin', {
       session: false,
       additionalParams: { RelayState: state },
