@@ -165,24 +165,30 @@ describe('subscribe beside schedule', () => {
     expect(names(agent)).toEqual(expect.arrayContaining([CREATE_SCHEDULE, UNSUBSCRIBE]));
   });
 
-  it('replays a pending question once even if the account now needs a refresh', async () => {
+  it('rebuilds only the reviewed questions when a refused sibling becomes viable', async () => {
     const agent = await both();
+    const replay = new Map([['pending', undefined]]);
     const review = createAutomationReview(
       [SUBSCRIBE],
       () => agent,
       undefined,
-      async () => ({ error: { code: 'refresh_needed', message: 'Refresh' } }),
+      async ({ args }) =>
+        args.item === 'pending'
+          ? { error: { code: 'refresh_needed', message: 'Refresh' } }
+          : { terms: { actors: 'write', bots: false, days: 2 } },
       'chat',
-      { decisions: [{ tool_call_id: 'pending', decision: 'approve' }] },
+      replay,
     );
     const run = (toolUseId: string) =>
       review?.(
-        { toolName: SUBSCRIBE, toolUseId, toolInput: {} } as never,
+        { toolName: SUBSCRIBE, toolUseId, toolInput: { item: toolUseId } } as never,
         new AbortController().signal,
       );
-    expect(await run('new')).toMatchObject({ decision: 'deny' });
     expect(await run('pending')).toMatchObject({ decision: 'ask' });
+    expect(await run('new')).toMatchObject({ decision: 'deny' });
+    replay.clear();
     expect(await run('pending')).toMatchObject({ decision: 'deny' });
+    expect(await run('new')).toMatchObject({ decision: 'ask' });
   });
 
   it('asks only after checking the follow and names the terms', async () => {

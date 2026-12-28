@@ -489,6 +489,15 @@ describe('subscribe', () => {
       decision: 'ask',
       reason: expect.stringContaining('Actors: any. Bots: yes'),
     });
+    await change({ events: ['github.pull_request.closed'] });
+    expect(await preview()).toMatchObject({
+      decision: 'ask',
+      reason: expect.stringContaining('Events: github.pull_request.closed'),
+    });
+    expect(await preview({ events: ['github.issue_comment.created'] })).toMatchObject({
+      decision: 'deny',
+      reason: expect.stringContaining('invalid_events'),
+    });
   });
 
   it('runs every item of one connection under the same trigger', async () => {

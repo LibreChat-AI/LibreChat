@@ -11,12 +11,11 @@ import type {
   TAgentsEndpoint,
   TAutomationLimits,
   TToolApprovalPolicy,
+  ToolApprovalGrantBinding,
 } from 'librechat-data-provider';
 import type { HookCallback, LCTool, PreToolUseHookOutput } from '@librechat/agents';
-import type { ReviewedToolApprovals } from '~/agents/hitl/modes';
 import type { AgentBuilderRunApproval } from '~/agents/builder';
 import type { ToolHolder } from '~/agents/holders';
-import type { Reply } from './toolkit';
 import {
   removeAgentBuilderTools,
   getAgentBuilderWriteApproval,
@@ -159,7 +158,7 @@ export type PreviewFollow = (input: {
   args: Record<string, unknown>;
   limits?: TAutomationLimits;
   signal: AbortSignal;
-}) => Promise<Reply | null>;
+}) => Promise<object | null>;
 
 const ask = (reason?: string): PreToolUseHookOutput => ({
   decision: 'ask',
@@ -171,12 +170,19 @@ async function reviewFollow(
   preview: PreviewFollow,
   agent: string,
   input: Parameters<PreviewFollow>[0],
+  resuming: boolean,
 ) {
   try {
     const reply = await preview(input);
     const terms = followTermsSchema.safeParse(reply && 'terms' in reply && reply.terms);
-    if (terms.success) return ask(subscribeReason(agent, terms.data));
-    if (reply?.error != null || (reply && 'following' in reply)) {
+    if (terms.success) {
+      // Adding a newly viable call would invalidate every reviewed proposal in this batch.
+      if (resuming) {
+        return { decision: 'deny' as const, reason: 'This follow was not reviewed. Ask again.' };
+      }
+      return ask(subscribeReason(agent, terms.data));
+    }
+    if (reply && ('error' in reply || 'following' in reply)) {
       return { decision: 'deny' as const, reason: JSON.stringify(reply) };
     }
   } catch {
@@ -202,11 +208,10 @@ export function createAutomationReview(
   config?: RunApprovalInput['config'],
   preview?: PreviewFollow,
   conversationId?: string,
-  reviewed?: ReviewedToolApprovals,
+  replay?: ReadonlyMap<string, ToolApprovalGrantBinding | undefined>,
 ): HookCallback<'PreToolUse'> | undefined {
   const families = FAMILIES.filter((family) => asks.includes(family.asks));
   if (families.length === 0) return undefined;
-  const replay = new Set(reviewed?.decisions.map((answer) => answer.tool_call_id));
   return (
     { toolName, toolInput: input, executingAgentId, toolUseId, executionContext },
     signal,
@@ -222,24 +227,28 @@ export function createAutomationReview(
       }
       // Resume rebuilds the interrupt to consume the person's answer. Keep it an ask,
       // including for rejection. Execution rechecks access and can refresh a sign-in.
-      const binding = reviewed?.bindings?.[toolUseId];
+      const binding = replay?.get(toolUseId);
       if (
-        replay.has(toolUseId) &&
+        replay?.has(toolUseId) &&
         (!binding ||
           (binding.agentId === agent.id &&
             binding.toolName === toolName &&
             binding.executionScope === getToolApprovalExecutionScope(executionContext)))
       ) {
-        replay.delete(toolUseId);
         return ask();
       }
-      return reviewFollow(preview, name || agent.id, {
-        agentId: agent.id,
-        conversationId,
-        args: input,
-        limits,
-        signal,
-      });
+      return reviewFollow(
+        preview,
+        name || agent.id,
+        {
+          agentId: agent.id,
+          conversationId,
+          args: input,
+          limits,
+          signal,
+        },
+        Boolean(replay?.size),
+      );
     }
     return ask(name && family.reason?.(name, { input, config, limits }));
   };

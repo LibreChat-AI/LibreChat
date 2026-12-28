@@ -4393,13 +4393,21 @@ export async function createRun({
     allows: toolApprovalAllows,
   });
   removeRunTools([...codeFileAgents.values()], runApproval.removed);
+  const followReplay =
+    reviewedToolApprovals &&
+    new Map(
+      reviewedToolApprovals.decisions.map(({ tool_call_id: id }) => [
+        id,
+        reviewedToolApprovals.bindings?.[id],
+      ]),
+    );
   const automationReview = createAutomationReview(
     runApproval.asks,
     (id) => codeFileAgents.get(id ?? agents[0].id),
     appConfig?.endpoints?.[EModelEndpoint.agents],
     previewFollow,
     conversationId ?? requestBody?.conversationId,
-    reviewedToolApprovals,
+    followReplay,
   );
 
   const preparedCodeFileAgents = new WeakSet(codeFileAgents.values());
@@ -5238,6 +5246,16 @@ export async function createRun({
       : undefined,
     (input) => signInTools.covers(input),
   );
+  if (followReplay?.size && automationReview) {
+    approvalWiring?.hooks.register('PostToolBatch', {
+      hooks: [
+        ({ entries }) => {
+          if (entries.some(({ toolUseId }) => followReplay.has(toolUseId))) followReplay.clear();
+          return {};
+        },
+      ],
+    });
+  }
   approvalWiring?.hooks.register('PostToolUse', { hooks: [agentApprovalSession.rememberHook] });
   if (skillLearning) {
     /** Any untrusted result, success or failure, stops later edits from applying unreviewed. */
