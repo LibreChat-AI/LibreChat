@@ -2148,6 +2148,38 @@ export class MCPTokenStore {
     }
   }
 
+  /** Read the teardown snapshot without renewing. Even a spent refresh token can be revoked. */
+  async getRevocationTokens({
+    userId,
+    serverName,
+    findToken,
+  }: Pick<GetTokensParams, 'userId' | 'serverName' | 'findToken'>): Promise<{
+    credential_set_id: string;
+    access_token?: string;
+    refresh_token?: string;
+  } | null> {
+    const identifier = `mcp:${serverName}`;
+    const access = await findToken({ userId, type: 'mcp_oauth', identifier });
+    const refresh = await findToken({
+      userId,
+      type: 'mcp_oauth_refresh',
+      identifier: `${identifier}:refresh`,
+    });
+    const credentialSetId = getCredentialSetId(access ?? refresh);
+    if (!credentialSetId || (refresh && getCredentialSetId(refresh) !== credentialSetId)) {
+      return null;
+    }
+
+    return {
+      credential_set_id: credentialSetId,
+      access_token:
+        access?.token && (!access.expiresAt || access.expiresAt > new Date())
+          ? await decryptV2(access.token)
+          : undefined,
+      refresh_token: refresh?.token ? await decryptV2(refresh.token) : undefined,
+    };
+  }
+
   /**
    * Retrieves OAuth tokens for an MCP server
    */
