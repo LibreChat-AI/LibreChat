@@ -493,6 +493,17 @@ describe('stampSteerPartMedia', () => {
     expect(collectSteerStampTargets(quoted, false)).toHaveLength(1);
   });
 
+  it('collects what plugins added only when asked to, so a copy for memory goes without it', () => {
+    const pluginContext = [{ plugin: 'Notes', text: 'It ships on Friday.' }];
+    const noted = [
+      { role: 'assistant', content: [{ type: 'steer', steer: 's', quotes: ['q'], pluginContext }] },
+    ];
+    expect(collectSteerStampTargets(noted, false)).toMatchObject([{ quotes: ['q'], notes: [] }]);
+    expect(collectSteerStampTargets(noted, false, { config: undefined })).toMatchObject([
+      { quotes: ['q'], notes: pluginContext },
+    ]);
+  });
+
   it('consumes pre-collected targets without re-scanning the payload', async () => {
     const getFiles: SteerFileFetcher = jest.fn(async () => []);
     const steerPart = { type: 'steer', steer: 'quoted turn', steerId: 's8', quotes: ['kept'] };

@@ -13,6 +13,8 @@ export interface PluginHookOnceStore {
   touch(scope: string): void | Promise<void>;
   /** Records the key within the scope; resolves true only the first time. */
   markOnce(scope: string, key: string): boolean | Promise<boolean>;
+  /** Whether the key is recorded, for a hook that counts as asked only once its answer was used. */
+  has(scope: string, key: string): boolean | Promise<boolean>;
 }
 
 /**
@@ -55,6 +57,9 @@ export function createMemoryOnceStore(
       }
       keys.add(key);
       return true;
+    },
+    has(scope: string, key: string): boolean {
+      return scopes.get(scope)?.has(key) === true;
     },
   };
 }

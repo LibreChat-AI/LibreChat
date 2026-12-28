@@ -1501,6 +1501,36 @@ describe('Share Methods', () => {
       expect(attachment).not.toHaveProperty('metadata');
     });
 
+    test('leaves out what plugins added, beside a message and inside an answer', async () => {
+      const user = new mongoose.Types.ObjectId().toString();
+      const conversationId = `conv_${nanoid()}`;
+      const shareId = `share_${nanoid()}`;
+      const pluginContext = [{ plugin: 'Notes', text: 'only for the model' }];
+      const base = { conversationId, user };
+      const rows = await Message.create([
+        {
+          ...base,
+          messageId: `msg_${nanoid()}`,
+          text: 'Hello',
+          isCreatedByUser: true,
+          pluginContext,
+        },
+        {
+          ...base,
+          messageId: `msg_${nanoid()}`,
+          text: '',
+          isCreatedByUser: false,
+          content: [{ type: 'steer', steer: 'and this', steerId: 'steer-1', pluginContext }],
+        },
+      ]);
+      await SharedLink.create({ shareId, conversationId, user, messages: rows.map((r) => r._id) });
+
+      const result = await shareMethods.getSharedMessages(shareId);
+      expect(result?.messages).toHaveLength(2);
+      expect(JSON.stringify(result)).toContain('and this');
+      expect(JSON.stringify(result)).not.toContain('only for the model');
+    });
+
     test('strips steer-part files from content when the link excludes files', async () => {
       const userId = new mongoose.Types.ObjectId().toString();
       const conversationId = `conv_${nanoid()}`;

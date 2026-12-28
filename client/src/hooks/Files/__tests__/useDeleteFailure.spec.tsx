@@ -29,3 +29,12 @@ it('names the latest time and points to an admin where only an admin can help', 
   });
   expect(message).toBe(`com_files_locked_admin com_files_locked_until(${date})`);
 });
+
+it('says an admin has to finish the setup when the server is not set up to delete', () => {
+  const { result } = renderHook(() => useDeleteFailure());
+
+  expect(result.current([], true)).toBe('com_files_delete_setup');
+  expect(result.current([{ file_id: 'a' }], true)).toBe(
+    'com_files_locked_admin com_files_delete_setup',
+  );
+});

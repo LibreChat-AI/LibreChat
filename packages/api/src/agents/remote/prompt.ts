@@ -2,6 +2,7 @@ import { callerMay } from 'librechat-data-provider';
 import { formatAgentMessages as defaultFormatAgentMessages } from '@librechat/agents';
 import type { FiltersConfig, MessageFilterConfig } from 'librechat-data-provider';
 import type { CompactionSemanticIndex } from '@librechat/agents';
+import type { PluginNote } from 'librechat-data-provider';
 import type { Logger } from 'winston';
 import type { AgentContentInput, FileContentInput } from '~/protection/adapters/submissions';
 import type { InjectSkillPrimesParams, SkillInstructionLocationAgent } from '../skills';
@@ -42,6 +43,7 @@ import { createHistoryContextNote, dateTurnMessages, getTurnSentAt } from '../co
 import { addYouTubeVideos, getYouTubeVideoParts } from '~/endpoints/google/youtube';
 import { collectLoadedAgents, completeInstructions } from '../instructions/run';
 import { fitRemotePages, resolveRemoteInputFiles } from './documents';
+import { appendPluginNotes, prependContextText } from '../client';
 import { hasResponseReasoning } from '../responses/reasoning';
 import { replayChatToolHistory } from '../openai/toolHistory';
 import { dedupeDocumentNames } from '~/files/encode/document';
@@ -51,7 +53,6 @@ import { shouldReplayReasoningContent } from '../run';
 import { restoreWebMessages } from './webHistory';
 import { formatTranscript } from '../transcript';
 import { readAgentFiles } from '../attachments';
-import { prependContextText } from '../client';
 
 type ModelBoundFilesAgent = Parameters<typeof defaultCollectModelBoundAgentFiles>[0][number];
 type FileAgents = Parameters<typeof readAgentFiles>[0];
@@ -104,6 +105,8 @@ export interface PrepareOpenAIRunPromptParams {
   handoffAgents: Iterable<RemotePromptAgent>;
   /** Whether a model of the run wants the reasoning before earlier tool calls back. */
   replaysReasoning?: boolean;
+  /** What plugins tell the model along with the person's newest message. */
+  pluginContext?: readonly PluginNote[];
   appConfig?: PrepareResponseRunPromptParams['appConfig'];
   logger?: Pick<Logger, 'warn'>;
 }
@@ -181,7 +184,7 @@ function shareMessages<T extends { role: string; content?: unknown }>(
 }
 
 /** What the person wrote in a message, without the files that came with it. */
-function readTypedText(content: unknown): string {
+export function readTypedText(content: unknown): string {
   if (!Array.isArray(content)) {
     return typeof content === 'string' ? content : '';
   }
@@ -190,10 +193,24 @@ function readTypedText(content: unknown): string {
     .join('\n');
 }
 
-function findPersonIndex(messages: readonly { role: string }[]): number {
+export function findPersonIndex(messages: readonly { role: string }[]): number {
   let index = messages.length - 1;
   while (index >= 0 && messages[index].role !== 'user') index--;
   return index;
+}
+
+/** Puts what plugins told the model behind the text of the person's newest message. */
+function addNotes<T extends { role: string; content: string | unknown[] }>(
+  messages: T[],
+  notes: readonly PluginNote[] | undefined,
+): T[] {
+  const index = findPersonIndex(messages);
+  if (!notes?.length || index === -1) {
+    return messages;
+  }
+  const noted = { ...messages[index] };
+  appendPluginNotes(noted as Parameters<typeof appendPluginNotes>[0], notes);
+  return messages.map((message, i) => (i === index ? noted : message));
 }
 
 interface VideoPolicy {
@@ -254,6 +271,7 @@ export function prepareOpenAIRunPrompt(
     appConfig,
     logger,
     onSkillPrimed,
+    pluginContext,
     replaysReasoning,
   }: PrepareOpenAIRunPromptParams,
   deps: PrepareOpenAIRunPromptDeps = {},
@@ -272,7 +290,8 @@ export function prepareOpenAIRunPrompt(
     primaryConfig,
     { appConfig, assertModelBoundContent: deps.assertModelBoundContent },
   );
-  const convertedMessages = allowed ? turns : turns.map(readAsPerson);
+  const noted = addNotes(turns, pluginContext);
+  const convertedMessages = allowed ? noted : noted.map(readAsPerson);
   const openaiMessages = shareMessages(convertedMessages, [primaryConfig, ...handoffList]);
 
   const { formatted, indexTokenCountMap } = formatTranscript(
@@ -343,7 +362,7 @@ function stateSentTimes(
   return note ? rows.map(note) : [];
 }
 
-function addNotes(
+function prependNotes(
   messages: InternalMessage[],
   read: (index: number) => string | undefined,
 ): InternalMessage[] {
@@ -447,7 +466,7 @@ export function prepareResponseRunPrompt(
   const sent = notes
     ? undefined
     : stateSentTimes(turns, previousMessages.length, [primaryConfig, ...handoffList], clock);
-  const dated = addNotes(turns, (i) => (notes ? notes.get(i) : sent?.[i]));
+  const dated = prependNotes(turns, (i) => (notes ? notes.get(i) : sent?.[i]));
   const rawMessages = allowed ? dated : dated.map(readAsPerson);
   const allMessages = shareMessages(rawMessages, [primaryConfig, ...handoffList]);
 
@@ -546,6 +565,8 @@ export async function prepareRemoteResponsePrompt<
     input: string | InputItem[];
     chain: T[];
     store?: boolean;
+    /** What plugins tell the model along with the person's newest message. */
+    pluginContext?: readonly PluginNote[];
     background: boolean;
     conversationId: string;
   },
@@ -568,10 +589,13 @@ export async function prepareRemoteResponsePrompt<
   const history = await restoreWebMessages(turn.previousMessages, deps.files, turn.files);
   let previousMessages = history.messages;
   /** Under the ids they are stored with: a summary names the first message it leaves out. */
-  const submitted = turn.submitted.map((message, i) => ({
-    ...message,
-    messageId: params.chain[i]?.messageId,
-  }));
+  const submitted = addNotes(
+    turn.submitted.map((message, i) => ({
+      ...message,
+      messageId: params.chain[i]?.messageId,
+    })),
+    params.pluginContext,
+  );
   /** Those of API callers have names of their own already, but not beside the ones of web chat. */
   if (history.files.length) {
     previousMessages = previousMessages.map((message) => ({ ...message }));

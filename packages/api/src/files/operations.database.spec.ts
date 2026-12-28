@@ -905,7 +905,7 @@ describe('deleting a file whose search upload failed without a clear outcome', (
               {
                 deleteFiles: methods.deleteFiles,
                 removeAgentResourceFilesFromAllAgents: jest.fn(),
-                logger: { error: jest.fn() },
+                logger: { error: jest.fn(), warn: jest.fn() },
               },
             );
             finish();

@@ -1183,6 +1183,48 @@ it.each([
   expect(privateReason(shared, 'Acme')).toBeUndefined();
 });
 
+it('tells the sender alone what a plugin said about a refused message', () => {
+  const refused = run();
+  refused.snapshot = {
+    status: 'failed',
+    responseId: 'resp_1',
+    failureCode: 'plugin_refused',
+    failureReason: 'Ask <!channel> about *this*.',
+    text: '',
+    elapsedMs: 500,
+  };
+  const publicText = () =>
+    durableSlackMessage(makeSlackPlan(refused).parts[0], rendererVersion).text;
+  refused.admission.externalChannelId = 'C1';
+  expect(publicText()).toMatch(/^Something went wrong.*so I send it privately\.$/);
+  expect(privateReason(refused, 'Acme')).toEqual({
+    text: expect.stringContaining('Ask &lt;!channel&gt; about *this*.'),
+    blocks: [
+      {
+        type: 'section',
+        text: { type: 'plain_text', text: expect.stringContaining('Ask <!channel> about *this*.') },
+      },
+    ],
+  });
+  refused.admission.externalChannelId = 'D1';
+  expect(publicText()).not.toContain('<!channel>');
+  expect(publicText()).toContain('about');
+});
+
+it('says that a plugin could not check a message', () => {
+  const failed = run();
+  failed.admission.externalChannelId = 'D1';
+  failed.snapshot = {
+    status: 'failed',
+    responseId: 'resp_1',
+    failureCode: 'plugin_check_failed',
+    text: '',
+    elapsedMs: 500,
+  };
+  const message = durableSlackMessage(makeSlackPlan(failed).parts[0], rendererVersion);
+  expect(message.text).toContain('A plugin could not check this message.');
+});
+
 it('handles background_sign_in_required like other personal reasons in channels and direct chats', () => {
   const url = 'https://chat.example/background-sign-in';
   for (const channel of ['C1', 'G1']) {

@@ -73,6 +73,10 @@ export type TOptions = {
   overrideExpectedPredecessorCreatedAt?: number;
   /** Client-only exact queue position restored if admission is rejected. */
   overrideQueuedMessageOrigin?: unknown;
+  /** The person sends the message although a plugin could not check it. */
+  sendUnchecked?: boolean;
+  /** The message this one is an edited version of. */
+  editOf?: string;
 };
 
 export type TAskFunction = (props: TAskProps, options?: TOptions) => false | void;
@@ -85,7 +89,7 @@ export type RegenerateTarget = Partial<
 /** Re-runs the response to a message; see `ChatSubmissionContract.regenerate`. */
 export type TRegenerateFunction = (
   target: RegenerateTarget,
-  options?: { addedConvo?: TConversation | null },
+  options?: { addedConvo?: TConversation | null; sendUnchecked?: boolean },
 ) => false | void;
 
 /** The body a stream handler receives with a turn's messages. */

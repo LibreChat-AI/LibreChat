@@ -14,6 +14,7 @@ import MessageTimestamp from './MessageTimestamp';
 import { getMessageRowWidthClass } from './width';
 import { NAV_CLEARANCE } from '../parts/rows';
 import HeaderLabel from './HeaderLabel';
+import PluginNotes from './PluginNotes';
 import MessageFiles from './Files';
 
 type MessageRowProps = {
@@ -229,6 +230,12 @@ export default function MessageRow({
               >
                 {children}
               </div>
+            )}
+            {isUserSide && !isEditing && (
+              <PluginNotes
+                notes={message?.pluginContext}
+                className={cn('print:hidden', NAV_CLEARANCE.pad)}
+              />
             )}
             <div
               className={cn(

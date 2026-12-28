@@ -2,6 +2,7 @@ import type {
   ChatCreatedTurn,
   TPromotedSteer,
   TPendingSteer,
+  PluginNote,
   TImageEdit,
 } from 'librechat-data-provider';
 
@@ -26,6 +27,8 @@ export type CreatedEvent = {
     /** Quoted excerpts referenced on this turn, carried through resumable job
      *  metadata so reconstructed user messages keep their `MessageQuotes`. */
     quotes?: string[];
+    /** What plugins told the model along with the message. */
+    pluginContext?: PluginNote[];
     /** The image area of the turn, so a paused run applies it again. */
     imageEdit?: TImageEdit;
   };

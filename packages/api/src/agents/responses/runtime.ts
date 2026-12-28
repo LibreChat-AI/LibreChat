@@ -82,6 +82,7 @@ import { getChatProjectContextKey } from '~/projects/context';
 import { buildPendingBackgroundResponse } from './background';
 import { resolveSkillLearningRun } from '~/skills/learning';
 import { resolveResponseContinuation } from './persistence';
+import { SubmissionRefusedError } from '../hooks/refusal';
 import { captureRunPendingAction } from '../hitl/capture';
 import { cleanupResponseCheckpoint } from './checkpoint';
 import { createAnswerPreview } from '../remote/preview';
@@ -255,6 +256,8 @@ export function backgroundFailure(error: unknown, message: string): ResponseErro
       message,
     };
   }
+  if (error instanceof SubmissionRefusedError)
+    return { type: 'invalid_request', code: error.body.code, message };
   if (isNothingToSendError(error))
     return { type: 'invalid_request', code: ErrorTypes.EMPTY_MESSAGES, message };
   return { type: 'server_error', code: 'execution_failed', message };

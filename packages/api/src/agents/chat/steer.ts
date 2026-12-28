@@ -176,6 +176,7 @@ export async function applySteer(
     ...(item.files?.length && { files: item.files }),
     /* Kept apart from the text, as `message.quotes` is, so replay merges them per turn. */
     ...(item.quotes?.length && { quotes: item.quotes }),
+    ...(item.pluginContext?.length && { pluginContext: item.pluginContext }),
   };
   client.contentParts.push(part);
   client.steerOffsetState.offset += 1;

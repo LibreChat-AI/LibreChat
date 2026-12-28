@@ -52,6 +52,8 @@ const {
   orderHistory,
   selectReusedUserMessage,
   stampMessageTrigger,
+  pluginNoteFields,
+  assertAnswer,
   readChatTurnState,
 } = require('@librechat/api');
 const {
@@ -476,6 +478,7 @@ class BaseClient {
       this.skipSaveUserMessage,
     );
     this.currentMessages = (await this.loadHistory(conversationId, head, reusedUserMessage)) ?? [];
+    assertAnswer(isEdited, this.currentMessages);
     this.conversationId = conversationId;
     this.reusedUserMessage = reusedUserMessage;
 
@@ -638,6 +641,7 @@ class BaseClient {
         skipSaveUserMessage: this.skipSaveUserMessage,
       }),
       imageAreaMessageFields(this.options.req, opts),
+      pluginNoteFields(this.options.req, opts),
       persistedReasoningOverrideFields({
         rawReasoningOverride: this.options.req?.body?.reasoningOverride,
         isEdited: opts.isEdited,

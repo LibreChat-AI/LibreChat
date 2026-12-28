@@ -80,7 +80,7 @@ export const useGetConversationByIdQuery = (
 
 export const useUpdateMessageMutation = (
   id: string,
-): UseMutationResult<unknown, unknown, t.TUpdateMessageRequest, unknown> => {
+): UseMutationResult<t.TUpdatedMessage, unknown, t.TUpdateMessageRequest, unknown> => {
   const queryClient = useQueryClient();
   return useMutation((payload: t.TUpdateMessageRequest) => dataService.updateMessage(payload), {
     onSuccess: () => {
@@ -91,7 +91,7 @@ export const useUpdateMessageMutation = (
 
 export const useUpdateMessageContentMutation = (
   conversationId: string,
-): UseMutationResult<unknown, unknown, t.TUpdateMessageContent, unknown> => {
+): UseMutationResult<t.TUpdatedMessage, unknown, t.TUpdateMessageContent, unknown> => {
   const queryClient = useQueryClient();
   return useMutation(
     (payload: t.TUpdateMessageContent) => dataService.updateMessageContent(payload),

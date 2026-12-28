@@ -21,6 +21,7 @@ import type {
   ScheduledMCPIdentity,
 } from 'librechat-data-provider';
 import type { RunStep, StandardGraph } from '@librechat/agents';
+import type { PluginNote } from 'librechat-data-provider';
 import type { ResolvedAskUserQuestion, ResolvedToolApproval } from '~/agents/hitl/resume';
 import type { AgentEventDetachedTerminalEvidence } from '~/agents/triggers/types';
 import type { EarlyBufferOverflowState } from '../../types/earlyBufferRecovery';
@@ -207,6 +208,8 @@ export interface SerializableJobData {
     /** Quoted excerpts referenced on this turn, carried so resumable/aborted
      *  reconstructions of the user message keep their `MessageQuotes`. */
     quotes?: string[];
+    /** What plugins tell the model along with the message. */
+    pluginContext?: PluginNote[];
     /** The area of an image the turn asks to change, so a resumed tool call edits the same one. */
     imageEdit?: TImageEdit;
     /** Skill selections, carried so a HITL-resumed turn's requestMessage keeps its pills. */
@@ -724,6 +727,10 @@ export interface SteerQueueItem {
    *  (`getReferencedQuotes`). Kept separate from `text` so the persisted
    *  steer part stays clean; merged into the model-bound turn at injection. */
   quotes?: string[];
+  /** Plugins read the message when it came in, so a turn made of it later is not read again. */
+  pluginsAsked?: true;
+  /** What they tell the model along with it. */
+  pluginContext?: PluginNote[];
   /** The steer asked to seal the live model stream at the next provider-safe
    *  boundary instead of waiting for a tool step. Durable so a parked,
    *  claimed, or replayed chip keeps its "interrupting" label. */

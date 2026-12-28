@@ -7,6 +7,7 @@ import type { Located, LocateQuestion } from '../events/locate';
 import type { CodeBridgeWorkerStatus } from '~/code/bridge';
 import type { AutomationCall } from '../automations/call';
 import type { MCPOAuthTokens } from '~/mcp/oauth/types';
+import type { MessageReaders } from '../hooks/source';
 import type { WorkerQuestion } from '~/code/worker';
 
 /** The generation a chat turn began, or the one it answered. */
@@ -175,6 +176,7 @@ interface RunContext {
   secrets?: RunSecrets;
   report?: RunViolationReport;
   grant?: RunGrant;
+  readers?: MessageReaders;
 }
 
 const runs = new AsyncLocalStorage<RunContext>();
@@ -199,11 +201,16 @@ export function getRunGrant(): RunGrant | undefined {
   return runs.getStore()?.grant;
 }
 
+/** The plugins that the web process has read messages with. Undefined where it has none. */
+export function getMessageReaders(): MessageReaders | undefined {
+  return runs.getStore()?.readers;
+}
+
 /** Runs `work`, and everything it starts, as part of the run the ticket was issued for. */
 export function withRunTicket<T>(
   ticket: string,
   work: () => T,
-  lent: Pick<RunContext, 'secrets' | 'report' | 'grant'> = {},
+  lent: Pick<RunContext, 'secrets' | 'report' | 'grant' | 'readers'> = {},
 ): T {
   return runs.run({ ticket, ...lent }, work);
 }

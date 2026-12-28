@@ -352,6 +352,10 @@ function isSteerPartWithFiles(part: unknown): part is SteerLikePart {
   );
 }
 
+function hasPluginNotes(part: unknown): part is SteerLikePart & { pluginContext: unknown } {
+  return part != null && typeof part === 'object' && 'pluginContext' in part;
+}
+
 /** Collect `file_id`s carried by steer parts inside a message's content array. */
 function collectSteerFileIds(content: unknown, target: Set<string>): void {
   if (!Array.isArray(content)) {
@@ -835,7 +839,14 @@ export function anonymizeSharedContent(
   }
 
   for (let i = 0; i < content.length; i++) {
-    const part = result?.[i] ?? content[i];
+    let part = result?.[i] ?? content[i];
+    if (hasPluginNotes(part)) {
+      /** For the model and the owner of the chat, as on a message itself. */
+      const { pluginContext: _notes, ...shown } = part;
+      part = shown;
+      result ??= [...content];
+      result[i] = shown;
+    }
     if (!isSteerPartWithFiles(part)) {
       continue;
     }

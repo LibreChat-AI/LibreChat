@@ -5,6 +5,7 @@ import type { RunHandover, RunHandoverProtocol, RunHandoverRequest } from './han
 import type { BackgroundResponseWorkerAuthDependencies } from '../responses/worker';
 import type { RunBalanceTerms, RunSignIn, RunTicketClaims } from './ticket';
 import type { EventRow, RunGrant, TurnGeneration } from './context';
+import type { MessageReaders } from '../hooks/source';
 import type { ApprovalJobs } from './approvals';
 import type { RunHostTarget } from './client';
 import type { TicketLedger } from './ledger';
@@ -41,6 +42,8 @@ export interface RunIngressDependencies {
   readGrant: (owner: RunOwner) => Promise<RunStart>;
   /** Tells which event run a chat turn belongs to. */
   readEventRow?: (req: RunHandoverRequest) => Promise<EventRow | undefined>;
+  /** The plugins that have to read messages, which the process that runs them must have too. */
+  listReaders?: () => MessageReaders | undefined;
   /** The paused turns, which tell what their person approved for later calls. */
   jobs?: ApprovalJobs;
   /** Told what became of a run, which may ask for stored credentials until it has ended. */
@@ -76,6 +79,7 @@ export function createRunIngress({
   readTurnSignIn,
   readGrant,
   readEventRow,
+  listReaders,
   jobs,
   tickets = createTicketLedger(),
 }: RunIngressDependencies): RunIngress {
@@ -101,7 +105,8 @@ export function createRunIngress({
         logger.warn('[agent host] The end of a run was not noted', getSafeErrorMetadata(error));
       });
     const hasTokens = run.signIn?.kind === 'person' ? true : undefined;
-    const handover = createRunHandover(req, { ...input, requestId, ticket, hasTokens });
+    const readers = listReaders?.();
+    const handover = createRunHandover(req, { ...input, requestId, ticket, hasTokens, readers });
     /** The run decides about its private text there. Whoever asks here is refused, not kept waiting. */
     rejectPrivateTextAdmission(req);
     if (run.queued) return sendRun(to, handover, res);

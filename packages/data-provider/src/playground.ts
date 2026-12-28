@@ -8,6 +8,8 @@ export const playgroundChange = z
     revision: z.string().nullable(),
     role: z.enum(['user', 'assistant']),
     text: z.string().trim().min(1).max(MAX_AGENT_QUEUED_TURN_TEXT_LENGTH),
+    /** The sender knows that a plugin could not check the text and saves it all the same. */
+    sendUnchecked: z.boolean().optional(),
     action: z.literal('insert'),
     selection: z
       .object({

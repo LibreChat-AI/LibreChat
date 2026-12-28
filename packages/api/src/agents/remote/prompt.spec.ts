@@ -554,6 +554,52 @@ describe('prepareResponseRunPrompt', () => {
   });
 });
 
+it('puts what is new before the words of the person, and what plugins added behind them', async () => {
+  const primaryConfig = { id: 'agent', provider: Providers.OPENAI };
+  const submitted: InternalMessage[] = [{ role: 'user', content: 'When?' }];
+  const formatResponseMessages = jest.fn().mockReturnValue({ messages: [] });
+  await prepareRemoteResponsePrompt(
+    {
+      input: 'When?',
+      submitted,
+      chain: [],
+      primaryConfig,
+      handoffAgents: [],
+      background: false,
+      inputMessages: submitted,
+      previousMessages: [
+        { messageId: 'q', role: 'user', content: 'Hello' },
+        { messageId: 'a', role: 'assistant', content: 'Hi' },
+      ],
+      conversationId: 'conversation',
+      modelBoundAgents: [primaryConfig],
+      notes: new Map([[2, 'Memory changed.']]),
+      pluginContext: [{ plugin: 'Notes', text: 'It ships on Friday.' }],
+    },
+    {
+      formatResponseMessages,
+      buildRunToolSet: () => new Set(),
+      files: {
+        primaryConfig,
+        req: { config: {} } as ServerRequest,
+        principal: { userId: 'owner' },
+        recipients: [primaryConfig],
+        getOwnedFiles: jest.fn(),
+        getOwnedFileContents: jest.fn(),
+        getStrategyFunctions: jest.fn(),
+      },
+    },
+  );
+  const [messages] = formatResponseMessages.mock.calls[0];
+  expect(messages.map(({ content }: InternalMessage) => content)).toEqual([
+    'Hello',
+    'Hi',
+    expect.stringMatching(
+      /^Memory changed\.\n\nWhen\?\s+\[Added by the plugin "Notes"\]\nIt ships on Friday\.$/,
+    ),
+  ]);
+});
+
 describe('PDF pages in one request', () => {
   const pdf = (name: string, pages: number) => ({
     filename: `${name}.pdf`,

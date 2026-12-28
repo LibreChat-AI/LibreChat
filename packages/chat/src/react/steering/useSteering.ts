@@ -11,6 +11,7 @@ import type {
   QueuedMessageContext,
   QueuedMessageOrigin,
   PendingSteer,
+  QueuedMessage,
   DuringRunAction,
 } from '../../core';
 import type { ComposerFile, ComposerFileSetter } from './types';
@@ -28,6 +29,7 @@ import {
 } from '../steer/atoms';
 import {
   isStoppedRun,
+  releaseRefused,
   hasLiveRunPause,
   carriedSteerContext,
   selectLiveMessageState,
@@ -133,6 +135,8 @@ export interface SteeringControls {
   reorderQueued: QueueRows['reorderQueued'];
   restoreQueuedOrder: QueueRows['restoreQueuedOrder'];
   sendQueuedNow: QueuedSend['sendQueuedNow'];
+  /** Sends a row a plugin could not check once more, on request without that check. */
+  resendQueued: (message: QueuedMessage, options?: { sendUnchecked?: boolean }) => void;
   interruptAndSend: DuringRunActions['interruptAndSend'];
   interruptSteer: DuringRunActions['interruptSteer'];
 }
@@ -425,6 +429,30 @@ export default function useSteering<File extends ComposerFile = ComposerFile>({
     rows,
     discardQueued,
   });
+  const resendQueued = useCallback(
+    (message: QueuedMessage, options?: { sendUnchecked?: boolean }) => {
+      const item = releaseRefused(message, options?.sendUnchecked);
+      if (!duringRunActive) {
+        updateQueuedMessage(item.id, () => item);
+        sendQueuedNow(item);
+        return;
+      }
+      removeQueued(item.id);
+      enqueue(item.text, {
+        id: item.id,
+        createdAt: item.createdAt,
+        files: item.files,
+        quotes: item.quotes,
+        manualSkills: item.manualSkills,
+        reasoningOverride: item.reasoningOverride,
+        front: item.priority,
+        afterStop: item.afterStop,
+        sendUnchecked: item.sendUnchecked,
+        skipUsageMark: true,
+      });
+    },
+    [duringRunActive, updateQueuedMessage, sendQueuedNow, removeQueued, enqueue],
+  );
   const {
     steerFromComposer,
     queueFromComposer,
@@ -482,6 +510,7 @@ export default function useSteering<File extends ComposerFile = ComposerFile>({
       reorderQueued,
       restoreQueuedOrder,
       sendQueuedNow,
+      resendQueued,
       interruptAndSend,
       interruptSteer,
     }),
@@ -516,6 +545,7 @@ export default function useSteering<File extends ComposerFile = ComposerFile>({
       reorderQueued,
       restoreQueuedOrder,
       sendQueuedNow,
+      resendQueued,
       interruptAndSend,
       interruptSteer,
     ],

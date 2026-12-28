@@ -15,6 +15,7 @@ import type {
   TEndpointsConfig,
   TModelsConfig,
   EModelEndpoint,
+  PluginNote,
   PlaygroundAuthor,
   PlaygroundChange,
   PlaygroundResult,
@@ -23,6 +24,7 @@ import type {
 import type { AppConfig } from '@librechat/data-schemas';
 import type { NextFunction, Response } from 'express';
 import type { ForcedRetentionStore } from '../conversations/retention';
+import type { SubmissionAdmission } from '../agents/hooks/submission';
 import type { CheckAccessParams } from '../middleware/access';
 import type { LeaseDeps } from '../admin/lease';
 import {
@@ -35,6 +37,7 @@ import {
 } from '../protection/messageMutations';
 import { isContentFilterError } from '../middleware/contentFilter';
 import { applyForcedRetention } from '../conversations/retention';
+import { admitSubmission } from '../agents/hooks/submission';
 import { getSafeErrorMetadata } from '../utils/errors';
 import { findModelSpecByName } from '../modelSpecs';
 import { withConversationHistory } from './remove';
@@ -45,7 +48,7 @@ type Scope = { user: string; conversationId: string };
 type Request = {
   params: { conversationId: string };
   user: { id: string; role?: string; tenantId?: string };
-  config?: Pick<AppConfig, 'interfaceConfig' | 'filters' | 'modelSpecs'>;
+  config?: Pick<AppConfig, 'interfaceConfig' | 'filters' | 'messageFilter' | 'modelSpecs'>;
   body?: unknown;
 };
 
@@ -59,7 +62,7 @@ type Dependencies = {
   getPlayground: (scope: Scope) => Promise<PlaygroundState | null>;
   changePlayground: (
     scope: Scope,
-    change: PlaygroundChange,
+    change: PlaygroundChange & { pluginContext?: PluginNote[] },
     tokenCount: number,
     fence: () => Promise<void>,
     retain?: (proposed: Date) => Promise<Date | undefined>,
@@ -104,7 +107,7 @@ export function playgroundHandler(
       }
       const parsed = playgroundChange.safeParse(req.body);
       if (!parsed.success) return res.sendStatus(400);
-      const change = parsed.data;
+      const { sendUnchecked, ...change } = parsed.data;
       assertStoredMessageMutationAllowed(req.config.filters, {
         text: change.text,
         role: change.role,
@@ -113,6 +116,23 @@ export function playgroundHandler(
       const selection = change.role === 'assistant' ? change.selection : undefined;
       const author = selection ? await deps.resolveAuthor(req, selection) : undefined;
       if (author === null) return res.sendStatus(403);
+      const admission: SubmissionAdmission =
+        change.role === 'user'
+          ? await admitSubmission(
+              {
+                sendUnchecked,
+                canAsk: true,
+                text: change.text,
+                quotes: undefined,
+                userId: scope.user,
+                sessionId: scope.conversationId,
+              },
+              req.config,
+            )
+          : { ok: true };
+      if (!admission.ok) return res.status(admission.status).json(admission.body);
+      const notes = admission.pluginContext?.length ? admission.pluginContext : undefined;
+      const noted = notes ? { ...change, pluginContext: notes } : change;
       const tokenCount = await countTokens(change.text);
       const result = await withConversationHistory(
         deps.lease,
@@ -130,7 +150,7 @@ export function playgroundHandler(
                   proposed,
                 })
             : undefined;
-          return deps.changePlayground(scope, change, tokenCount, fence, retain, author, config);
+          return deps.changePlayground(scope, noted, tokenCount, fence, retain, author, config);
         },
       );
       if (!result) return res.sendStatus(404);

@@ -9,6 +9,7 @@ import UserKeyError from './UserKeyError';
 import BalanceError from './BalanceError';
 import ContextError from './ContextError';
 import FilterError from './FilterError';
+import PluginError from './PluginError';
 import ModelError from './ModelError';
 import LimitError from './LimitError';
 import AgentError from './AgentError';
@@ -56,6 +57,8 @@ function errorRenderers(): Record<string, ErrorRenderer> {
     [ViolationTypes.TTS_LIMIT]: LimitError,
     [ViolationTypes.STT_LIMIT]: LimitError,
     [ErrorTypes.CONTENT_FILTER_BLOCK]: FilterError,
+    plugin_refused: PluginError,
+    plugin_check_failed: PluginError,
   };
   return renderers;
 }

@@ -915,6 +915,7 @@ function createAgentQueuedTurnResolver({
       }),
       ...(claim.files != null && { files: claim.files }),
       ...(claim.quotes != null && { quotes: claim.quotes }),
+      ...(claim.pluginContext != null && { pluginContext: claim.pluginContext }),
       ...(claim.manualSkills != null && { manualSkills: claim.manualSkills }),
       ...(codeApprovalMode != null && { codeApprovalMode }),
       ...(claim.reasoningOverride != null && { reasoningOverride: claim.reasoningOverride }),
