@@ -17,7 +17,12 @@ import {
   GeneratedToolLabelContext,
   toolPanelSpacingClassName,
 } from '../../react/parts/disclosure';
-import { isError, firstErrorLine, hasRenderableOutput } from '../../core/parts/output';
+import {
+  isError,
+  imageVerdict,
+  firstErrorLine,
+  hasRenderableOutput,
+} from '../../core/parts/output';
 import useLazyCollapseBody from '../../react/parts/useLazyCollapseBody';
 import { resolveToolCallPhase } from '../../core/parts/toolCallPhase';
 import { isToolCallPreparing } from '../../core/parts/preparation';
@@ -421,11 +426,12 @@ export default function ToolCall({
   /** A failed row spends its subtitle on the error's first line: what went
    *  wrong is the fact the reader needs from that slot, ahead of which server
    *  the call went through. */
+  const verdict = imageVerdict(output, localize);
   const subtitle = useMemo(() => {
     if (title != null) {
       return ownSubtitle;
     }
-    const errorLine = phase === 'failed' ? firstErrorLine(output, localize) : '';
+    const errorLine = phase === 'failed' ? firstErrorLine(output) : '';
     if (errorLine.length > 0) {
       return errorLine;
     }
@@ -566,7 +572,8 @@ export default function ToolCall({
                 : undefined
             }
             finishedText={finishedText}
-            subtitle={progressText || subtitle}
+            subtitle={verdict ? undefined : progressText || subtitle}
+            verdict={verdict}
             durationMs={runStepDurationMs}
             toolPreparationDurationMs={toolPreparationDurationMs}
             toolExecutionDurationMs={toolExecutionDurationMs}

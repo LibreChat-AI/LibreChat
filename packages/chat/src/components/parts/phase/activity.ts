@@ -21,8 +21,8 @@ import { hasPendingApprovalInPart, hasPendingAuthInPart } from '../../../core/pe
 import { getToolDisplayLabel, parseToolName } from '../../../core/parts/toolLabels';
 import { boundIntentLabel, getToolCallIntent } from '../../../react/parts/intent';
 import { artifactLine, isArtifactWriter } from '../../../core/parts/exhibit';
+import { firstErrorLine, imageVerdict } from '../../../core/parts/output';
 import { getSubmittedAskAnswer } from '../../../core/parts/questions';
-import { firstErrorLine } from '../../../core/parts/output';
 import { ASK_USER_QUESTION } from '../../../core/ask';
 
 /** How often a live fold's header may repaint. A streamed intent moves the
@@ -554,7 +554,10 @@ export function getFailedLines(
       (meta.background != null || toolCall.backgrounded ? undefined : toolCall.runStepClosedAt);
     lines.push({
       text: subject ? localize('com_ui_failed_subject', { 0: subject }) : localize('com_ui_failed'),
-      detail: toolCall.name === A2A_STEP_TOOL ? '' : firstErrorLine(toolCall.output, localize),
+      detail:
+        toolCall.name === A2A_STEP_TOOL
+          ? ''
+          : (imageVerdict(toolCall.output, localize) ?? firstErrorLine(toolCall.output)),
       iconName: meta.iconName,
       ...(failedAt != null && { failedAt }),
     });

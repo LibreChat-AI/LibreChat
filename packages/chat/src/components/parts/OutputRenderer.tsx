@@ -43,24 +43,14 @@ export default function OutputRenderer({
   const terminal = variant === 'terminal';
   const extracted = useMemo(() => {
     if (variant === 'terminal') return extractText(text, variant);
-    if (text === ImageDelivery.pending) {
-      return {
-        text: localize('com_ui_image_save_pending'),
-        error: false,
-        rawError: '',
-        isJson: false,
-      };
-    }
+    const pending = text === ImageDelivery.pending;
     const partial = text.startsWith(ImageDelivery.partial);
-    if (partial || text.startsWith(ImageDelivery.failed)) {
-      return {
-        text: localize(partial ? 'com_ui_image_save_partial' : 'com_ui_image_save_failed'),
-        error: true,
-        rawError: '',
-        isJson: false,
-      };
-    }
-    return extractText(text, variant);
+    if (!pending && !partial && !text.startsWith(ImageDelivery.failed))
+      return extractText(text, variant);
+    const message = pending
+      ? localize('com_ui_image_save_pending')
+      : localize(partial ? 'com_ui_image_save_partial' : 'com_ui_image_save_failed');
+    return { text: message, error: !pending, rawError: '', isJson: false };
   }, [text, variant, localize]);
   const { text: displayText, rawError, isJson } = extracted;
   const error = extracted.error || forceError;
