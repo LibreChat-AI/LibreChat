@@ -47,7 +47,7 @@ function create(
     );
     return { body: sent, res, next };
   }
-  return { redaction, send, read };
+  return { redaction, send, read, store };
 }
 
 const markers = (value: unknown): string[] => JSON.stringify(value).match(MARKER) ?? [];
@@ -192,12 +192,18 @@ it('leaves the request of a Slack connection to the filters, as its message reco
 
 describe('where a value cannot be replaced', () => {
   const long = 'x'.repeat(100);
+  const withDamagedKey = () => {
+    const made = create();
+    made.read.mockResolvedValue('v1:damaged');
+    return made;
+  };
 
   it.each([
-    ['without a key', create(redacting(), { key: 'no key' })],
-    ['over the limit', create(redacting({ maxCharacters: 50 }))],
-    ['with too many values', create(redacting({ maxMatches: 1 }))],
-  ])('refuses the request %s, with none of it changed', async (_name, { redaction, send }) => {
+    ['whose stored key does not open', withDamagedKey],
+    ['over the limit', () => create(redacting({ maxCharacters: 50 }))],
+    ['with too many values', () => create(redacting({ maxMatches: 1 }))],
+  ])('refuses the request %s, with none of it changed', async (_name, make) => {
+    const { redaction, send } = make();
     const input = [ADA, `${BOB} ${long}`].map((content) => ({ role: 'user', content }));
     const responses = await send(redaction.responses, { input });
     expect(responses.next).not.toHaveBeenCalled();
@@ -220,6 +226,32 @@ describe('where a value cannot be replaced', () => {
     const event = await send(redaction.events, { input: `${ADA} ${BOB} ${long}` });
     expect(event.next).toHaveBeenCalledWith();
     expect(event.res.json).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a key cannot be read', 'getUserTextKey'],
+    ['a key cannot be stored', 'addUserTextKey'],
+    ['the deployment key is not valid', undefined],
+  ] as const)('asks to try again while %s', async (_name, failing) => {
+    const { redaction, send, store } = create(redacting(), failing ? {} : { key: 'no key' });
+    if (failing) jest.spyOn(store, failing).mockRejectedValue(new Error('no primary'));
+    const input = `Write to ${ADA}`;
+    const messages = [{ role: 'user', content: input }];
+    const req = { user: { id: 'ada' } } as unknown as Request;
+    for (const answer of [
+      send(redaction.completions, { messages }),
+      send(redaction.responses, { input }),
+      send(redaction.events, { input }),
+      redaction.message(req, input),
+    ]) {
+      await expect(answer).rejects.toMatchObject({
+        name: 'TextUnavailable',
+        statusCode: 503,
+        body: { error: { type: 'server_error', code: 'service_unavailable' } },
+      });
+    }
+    const { next } = await send(redaction.responses, { input: 'Hello' });
+    expect(next).toHaveBeenCalledWith();
   });
 
   it('lets a long history pass that holds nothing to replace', async () => {
