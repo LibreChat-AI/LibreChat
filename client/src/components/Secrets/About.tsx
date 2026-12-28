@@ -5,7 +5,7 @@ import { Name } from './parts';
 import { cn } from '~/utils';
 
 /** Where a secret is sent and who saved its value. */
-export function Details({ secret }: { secret: AgentSecret }) {
+export function Details({ secret, isOff }: { secret: AgentSecret; isOff?: boolean }) {
   const localize = useLocalize();
   const savedLine = useSavedLine();
   return (
@@ -15,11 +15,17 @@ export function Details({ secret }: { secret: AgentSecret }) {
           {localize('com_ui_secret_sent_to', { 0: secret.hosts.join(', ') })}
         </span>
       )}
-      <span
-        className={cn('block text-xs', secret.saved ? 'text-text-secondary' : 'text-status-error')}
-      >
-        {savedLine(secret)}
-      </span>
+      {/* Without a value the line asks to add one, which nobody can while secrets are off. */}
+      {(secret.saved || !isOff) && (
+        <span
+          className={cn(
+            'block text-xs',
+            secret.saved ? 'text-text-secondary' : 'text-status-error',
+          )}
+        >
+          {savedLine(secret)}
+        </span>
+      )}
     </>
   );
 }

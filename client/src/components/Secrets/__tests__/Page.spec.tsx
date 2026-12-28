@@ -354,6 +354,7 @@ describe('the secrets of an agent', () => {
   it('only removes them where the operator turned secrets off', async () => {
     list.mockResolvedValue({
       secrets: [
+        { ...secret, name: 'LOST_KEY', saved: false },
         { ...secret, uses: { coding: true, fields: [{ tool: 'mcp_files', field: 'KEY' }] } },
       ],
       tools: [
@@ -372,8 +373,10 @@ describe('the secrets of an agent', () => {
     expect(row.getByText('Harbor Files')).toBeInTheDocument();
     expect(row.queryByText('Run code')).toBeNull();
     expect(screen.getAllByRole('button')).toEqual([
+      screen.getByRole('button', { name: 'Remove LOST_KEY' }),
       row.getByRole('button', { name: 'Remove SHOP_TOKEN' }),
     ]);
+    expect(screen.queryByText(/Add it/)).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Remove SHOP_TOKEN' }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }));
     await waitFor(() =>
