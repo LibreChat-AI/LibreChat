@@ -232,9 +232,10 @@ import { applyHostTextEdits } from './files/processing';
 import { deleteSkillWithRetry } from '~/skills/cleanup';
 import { createToolProgressReporter } from './progress';
 import { checkBackgroundTask } from './backgroundWait';
-import { createToolPreparation } from './preparation';
 import { isMcpImageToolName } from '~/files/watermark';
+import { createToolPreparation } from './preparation';
 import { resolveDownloadPath } from '~/storage/path';
+import { withImageNotice } from '~/files/delivery';
 import { isMCPTool } from '~/tools/classification';
 import { getShutdownSignal } from '~/app/shutdown';
 import { TOOL_NOT_SELECTED } from '~/tools/scope';
@@ -7364,13 +7365,13 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                      *  closed, so that push would be silently dropped. The poll
                      *  turn delivers it live in `check_background_task`. */
                     const pendingImage =
-                      !harvestEnabled && hasPendingImage(tc.name, result.artifact)
-                        ? ImageDelivery.pending
-                        : undefined;
+                      !harvestEnabled && hasPendingImage(tc.name, result.artifact);
                     if (
                       !(await persistDetachedTerminal({
                         status: 'succeeded',
-                        result: pendingImage ?? content,
+                        result: pendingImage
+                          ? withImageNotice(ImageDelivery.pending, tc.name, content)
+                          : content,
                       }))
                     ) {
                       return;
@@ -7417,13 +7418,18 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     // aggregate memory budget before the poll gets a chance to save it.
                     if (pendingImage && task.artifact == null) {
                       const failure = imageSaveFailure();
+                      deliveries.set(task, Promise.resolve(failure));
                       backgroundTaskRegistry.blockArtifact(
                         backgroundUserId,
                         backgroundConversationId,
                         task.id,
                         failure,
+                        { keepResult: isMcpImageToolName(tc.name) },
                       );
-                      await persistSettledBackgroundResult({ output: failure, status: 'error' });
+                      await persistSettledBackgroundResult({
+                        output: withImageNotice(failure, tc.name, storedContent),
+                        status: 'error',
+                      });
                       await wakeDetachedActor();
                       return;
                     }
@@ -7431,7 +7437,9 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       /** Use the registry's canonical bounded serialization so
                        * structured content cannot leave the durable card on its
                        * synthetic running handle. */
-                      output: pendingImage ?? storedContent,
+                      output: pendingImage
+                        ? withImageNotice(ImageDelivery.pending, tc.name, storedContent)
+                        : storedContent,
                       artifact: result.artifact,
                       status: 'completed',
                     });
@@ -7741,11 +7749,18 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       backgroundConversationId,
                       taskSnapshot.id,
                     );
+                  // Only attach the text inspected by this poll's output filter.
+                  const failedImage = (notice: string) => {
+                    const content = taskSnapshot
+                      ? withImageNotice(notice, taskSnapshot.toolName, taskSnapshot.result)
+                      : notice;
+                    return reportResult(successResult(tc, content));
+                  };
                   if (task && !pending) {
                     const saving = deliveries.get(task);
                     if (saving) {
                       const failure = await saving;
-                      if (failure) return reportResult(successResult(tc, failure));
+                      if (failure) return failedImage(failure);
                     }
                   }
                   if (pending) {
@@ -7792,8 +7807,9 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                             backgroundConversationId,
                             pending.taskId,
                             failure,
+                            { keepResult: isMcpImageToolName(pending.toolName) },
                           );
-                          return reportResult(successResult(tc, failure));
+                          return failedImage(failure);
                         }
                       } catch (callbackError) {
                         if (isContentFilterError(callbackError)) {

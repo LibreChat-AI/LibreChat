@@ -44,11 +44,14 @@ describe('OutputRenderer', () => {
     [ImageDelivery.failed, 'com_ui_image_not_saved', /No image was shown/],
     [ImageDelivery.partial, 'com_ui_image_partial_save', /Some images could not be saved/],
   ])('localizes the row and detail for %s without model instructions', (prefix, key, detail) => {
-    const output = prefix + 'Do not retry the tool automatically.';
+    const output =
+      prefix +
+      'Do not retry the tool automatically.\ngenerated_image_id: id\n\nTicket 123 created\n\nOpen';
     expect(imageVerdict(output, (name) => name)).toBe(key);
     render(<OutputRenderer text={output} />);
     expect(screen.getByText(detail)).toBeVisible();
-    expect(screen.queryByText(/Do not retry/)).not.toBeInTheDocument();
+    expect(screen.getByText('Ticket 123 created Open')).toBeVisible();
+    expect(screen.queryByText(/Do not retry|generated_image_id/)).not.toBeInTheDocument();
   });
 
   it('pins the copy control to the top corner and keeps text clear of it', () => {

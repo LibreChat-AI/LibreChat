@@ -41,17 +41,25 @@ export default function OutputRenderer({
 }: OutputRendererProps): React.JSX.Element | null {
   const localize = useLocalize();
   const terminal = variant === 'terminal';
-  const extracted = useMemo(() => {
-    if (variant === 'terminal') return extractText(text, variant);
-    const pending = text === ImageDelivery.pending;
+  const { extracted, notice } = useMemo(() => {
+    const pending =
+      text === ImageDelivery.pending || text.startsWith(ImageDelivery.pending + '\n\n');
     const partial = text.startsWith(ImageDelivery.partial);
-    if (!pending && !partial && !text.startsWith(ImageDelivery.failed))
-      return extractText(text, variant);
+    if (terminal || (!pending && !partial && !text.startsWith(ImageDelivery.failed))) {
+      return { extracted: extractText(text, variant) };
+    }
     const message = pending
       ? localize('com_ui_image_save_pending')
       : localize(partial ? 'com_ui_image_save_partial' : 'com_ui_image_save_failed');
-    return { text: message, error: !pending, rawError: '', isJson: false };
-  }, [text, variant, localize]);
+    // Keep model guidance and saved IDs in the first paragraph out of chat.
+    // The following MCP result can be successful even when its image failed.
+    const boundary = text.indexOf('\n\n');
+    const result = boundary < 0 ? '' : text.slice(boundary + 2);
+    if (result.trim()) {
+      return { extracted: extractText(result, 'data'), notice: { message, pending } };
+    }
+    return { extracted: { text: message, error: !pending, rawError: '', isJson: false } };
+  }, [text, variant, terminal, localize]);
   const { text: displayText, rawError, isJson } = extracted;
   const error = extracted.error || forceError;
   const [showErrorDetails, setShowErrorDetails] = useState(false);
@@ -80,9 +88,10 @@ export default function OutputRenderer({
       return;
     }
     setIsCopied(true);
-    copy(copyText ?? displayText, { format: 'text/plain' });
+    const value = notice ? notice.message + '\n\n' + displayText : (copyText ?? displayText);
+    copy(value, { format: 'text/plain' });
     setTimeout(() => setIsCopied(false), 3000);
-  }, [contentPending, copyText, displayText]);
+  }, [contentPending, copyText, displayText, notice]);
 
   if (!displayText) {
     return null;
@@ -94,6 +103,16 @@ export default function OutputRenderer({
   return (
     <div className={NAV_CLEARANCE.pad}>
       <div className="group/copy relative">
+        {notice && (
+          <p
+            className={cn(
+              'mb-2 pe-6 text-xs',
+              notice.pending ? 'text-text-secondary' : 'text-status-error',
+            )}
+          >
+            {notice.message}
+          </p>
+        )}
         {isJson ? (
           <pre dir="ltr" className="max-h-[18.75rem] overflow-auto rounded pe-6 text-xs">
             <code className="hljs language-json !break-words !whitespace-pre-wrap">

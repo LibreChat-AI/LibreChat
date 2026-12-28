@@ -13,6 +13,20 @@ import { isRemoteImageUrl } from '~/mcp/parsers';
 import { isMcpImageToolName } from './watermark';
 import { getEditSource } from './area/artifact';
 
+/** A blank line separates the host notice (including any saved IDs) from
+ * the MCP result already admitted by the tool output filter. */
+export function withImageNotice(notice: string, name: string, content: unknown): string {
+  if (!isMcpImageToolName(name)) return notice;
+  let text = typeof content === 'string' ? content : '';
+  if (Array.isArray(content)) {
+    text = content
+      .filter((part) => part?.type === 'text' && typeof part.text === 'string')
+      .map((part) => part.text)
+      .join('\n');
+  }
+  return text ? notice + '\n\n' + text : notice;
+}
+
 /** Wait only for this call's images. A failed save must replace the tool's claim
  * that the user saw the picture before the model gets its next turn. */
 export async function deliverImages({
@@ -28,6 +42,7 @@ export async function deliverImages({
   data: {
     output: { name: string; tool_call_id: string; content: unknown; artifact?: Artifacts };
     imageSaveError?: string;
+    backgroundDelivery?: boolean;
   };
   req: SaveBase64ImageParams['req'];
   metadata: ToolEndCallbackMetadata & { provider?: string };
@@ -81,12 +96,17 @@ export async function deliverImages({
   if (!saves.length) return;
   const files = await Promise.all(saves);
   if (!files.includes(null)) return;
-  data.imageSaveError = imageSaveFailure(files.some(Boolean));
+  let notice = imageSaveFailure(files.some(Boolean));
   for (const file of files) {
     if (file && isUUID.safeParse(file.file_id).success) {
-      data.imageSaveError += '\n' + 'generated_image_id: "' + file.file_id + '"';
+      notice += '\n' + 'generated_image_id: "' + file.file_id + '"';
     }
   }
+  // Polls re-check the stored result against the current filter. Share only
+  // the notice between simultaneous polls, never the first poll's text.
+  data.imageSaveError = data.backgroundDelivery
+    ? notice
+    : withImageNotice(notice, name, output.content);
   output.content = data.imageSaveError;
   output.artifact = undefined;
 }

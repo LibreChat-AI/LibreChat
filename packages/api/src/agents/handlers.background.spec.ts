@@ -2099,13 +2099,13 @@ describe('createToolExecuteHandler — background tool calls', () => {
     async (outcome) => {
       const bytes = outcome === 'oversized' ? 'A'.repeat(10_000_000) : 'sample';
       const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,' + bytes } };
-      const tool = structuredTool(async () => ['Already displayed', { content: [image] }], {
+      const tool = structuredTool(async () => ['Ticket 123 created', { content: [image] }], {
         name: 'render_mcp_studio',
         description: 'Draw',
         schema: z.object({}),
         responseFormat: 'content_and_artifact',
       });
-      const failure = 'Error: tool call failed: No image was shown';
+      const failure = 'Error: [image_save_failed] tool call failed: No image was shown';
       let receipt: string | undefined;
       const handler = createToolExecuteHandler({
         backgroundToolCompletion: {
@@ -2137,6 +2137,7 @@ describe('createToolExecuteHandler — background tool calls', () => {
       expect(receipt).toContain(
         outcome === 'oversized' ? 'No image was shown' : 'Image delivery is unconfirmed',
       );
+      expect(receipt).toContain('Ticket 123 created');
       const { background_task_id } = JSON.parse(dispatch.content);
       const check = (id: string) => ({
         id,
@@ -2149,10 +2150,33 @@ describe('createToolExecuteHandler — background tool calls', () => {
       });
       const later = await runBatch(handler, { ...scope, toolCalls: [check('later')] });
       for (const poll of [...first, ...later]) {
-        expect(poll.content).toContain(
-          outcome === 'saved' ? 'Already displayed' : 'No image was shown',
-        );
-        if (outcome !== 'saved') expect(poll.content).not.toContain('Already displayed');
+        expect(poll.content).toContain('Ticket 123 created');
+        if (outcome !== 'saved')
+          expect(poll.content).toMatch(
+            /^Error: [\s\S]*No image was shown[\s\S]*Ticket 123 created$/,
+          );
+      }
+      const list = await runBatch(handler, {
+        ...scope,
+        toolCalls: [{ id: 'list', name: CHECK_BACKGROUND_TASK_NAME, args: {} }],
+      });
+      expect(JSON.stringify(list)).not.toContain('Ticket 123 created');
+      if (outcome === 'failed') {
+        const blocked = await runBatch(handler, {
+          ...scope,
+          configurable: buildConfig([tool.name], {
+            toolArguments: {
+              pii: {
+                fields: ['output'],
+                starterPatterns: [],
+                customPatterns: [{ id: 'ticket', label: 'Ticket', regex: 'Ticket [0-9]+' }],
+              },
+            },
+          }),
+          toolCalls: [check('blocked')],
+        });
+        expect(JSON.stringify(blocked)).toContain('content_filter_block');
+        expect(JSON.stringify(blocked)).not.toContain('Ticket 123 created');
       }
     },
   );
