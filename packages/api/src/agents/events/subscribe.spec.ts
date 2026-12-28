@@ -188,7 +188,7 @@ async function open(setup: Setup = {}) {
             ...setup.web?.role,
           },
         },
-      } as never,
+      },
     ],
     people: { see, linked: async () => 'linked' },
     providers: {

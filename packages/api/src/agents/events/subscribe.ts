@@ -14,7 +14,7 @@ import type {
   Connections,
   AppConfig,
   Watches,
-  RoleMethods,
+  IRole,
 } from '@librechat/data-schemas';
 import type { AgentEventProvider, Subscription, Connection, Watch } from 'librechat-data-provider';
 import type {
@@ -99,7 +99,7 @@ export interface SubscribeToolDeps {
   providers: Pick<Providers, 'refer' | 'list'>;
   people: Pick<People, 'see' | 'linked'>;
   connections: Pick<Connections, 'list'>;
-  findRolesByNames: RoleMethods['findRolesByNames'];
+  findRolesByNames: (names: string[]) => Promise<Pick<IRole, 'name' | 'permissions'>[]>;
   subscriptions: Pick<Subscriptions, 'adopt' | 'get' | 'list'>;
   watches: Pick<Watches, 'add' | 'list' | 'remove'>;
   /** Whether the person may use a connection: one not shared with them follows nothing. */
