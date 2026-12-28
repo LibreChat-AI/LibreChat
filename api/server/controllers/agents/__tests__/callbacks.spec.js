@@ -52,7 +52,7 @@ jest.mock('@librechat/api', () => ({
   priceUsageEvent: jest.requireActual('@librechat/api').priceUsageEvent,
   recordContextUsage: jest.requireActual('@librechat/api').recordContextUsage,
   getProviderImage: jest.requireActual('@librechat/api').getProviderImage,
-  getImageAttachmentContent: jest.requireActual('@librechat/api').getImageAttachmentContent,
+  deliverImages: jest.requireActual('@librechat/api').deliverImages,
   enqueueMCPFileArtifacts: (...args) =>
     jest.requireActual('@librechat/api').enqueueMCPFileArtifacts(...args),
   createMCPStreamAttachmentEmitter: (...args) =>
@@ -905,6 +905,67 @@ describe('createToolEndCallback', () => {
       const [saved, owner] = queueGeneratedFile.mock.calls[0];
       expect(owner).toBe(metadata);
       await expect(saved).resolves.toMatchObject({ file_id: 'generated-image' });
+    },
+  );
+
+  it.each(['createToolEndCallback', 'createResponsesToolEndCallback'])(
+    '%s reports failed image delivery without repeating the action or dropping saved siblings',
+    async (factoryName) => {
+      const { createToolExecuteHandler } = jest.requireActual('@librechat/api');
+      const { isFailedToolOutput } = require('librechat-data-provider');
+      const { saveBase64Image } = require('~/server/services/Files/process');
+      const toolEndCallback = require('../callbacks')[factoryName]({ req, res, artifactPromises });
+      const reference = {
+        name: 'render_mcp_studio',
+        tool_call_id: 'chart',
+        content: 'Chart ready',
+        artifact: {
+          content: [{ type: 'image_url', image_url: { url: 'https://example.com/chart.png' } }],
+        },
+      };
+      await toolEndCallback({ output: reference }, {});
+      expect(reference.content).toBe('Chart ready');
+      const saved = '26874ff7-c8a1-4d34-a1b0-7ba2374b3b69';
+      for (const partial of [false, true]) {
+        const name = partial ? 'render_mcp_studio' : 'image_gen_oai';
+        const images = partial ? ['good', 'broken'] : ['broken'];
+        saveBase64Image.mockImplementation(async (url) => {
+          if (url.endsWith('broken')) throw new Error('ENOSPC /private/provider-key');
+          return { file_id: saved };
+        });
+        const tool = {
+          name,
+          invoke: async () => ({
+            content: 'Already displayed',
+            artifact: {
+              content: images.map((value) => ({
+                type: 'image_url',
+                image_url: { url: 'data:image/png;base64,' + value },
+              })),
+            },
+          }),
+        };
+        const handler = createToolExecuteHandler({
+          loadTools: async () => ({ loadedTools: [tool], configurable: {} }),
+          toolEndCallback,
+        });
+        const [result] = await new Promise((resolve, reject) =>
+          handler.handle('on_tool_execute', {
+            toolCalls: [{ id: 'call', name, args: {} }],
+            agentId: 'child',
+            resolve,
+            reject,
+          }),
+        );
+        expect(result.status).toBe('success');
+        expect(isFailedToolOutput(result.content)).toBe(true);
+        if (partial) expect(result.content).toContain(saved);
+        expect(result.content).toMatch(partial ? /some images/i : /no image was shown/i);
+        expect(JSON.stringify(result)).not.toMatch(/provider-key|private|Already displayed|broken/);
+      }
+      expect(await Promise.all(artifactPromises)).toContainEqual(
+        expect.objectContaining({ file_id: saved }),
+      );
     },
   );
 

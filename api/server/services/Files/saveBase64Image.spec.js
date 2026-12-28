@@ -317,16 +317,20 @@ describe('saveBase64Image and uploadImageBuffer with imageGeneration.watermark',
     expect(await cornerMean(lastSavedBuffer(), 'bottom-right')).toBeGreaterThan(234);
   });
 
-  it('rejects keepOriginal enabled together with watermark.enabled at runtime', async () => {
-    const png = await lightPng(256, 256);
-
-    await expect(
-      saveWith(
-        { keepOriginal: true, watermark: { enabled: true } },
-        dataUrl('image/png', png),
-        'image_gen_oai',
-      ),
-    ).rejects.toThrow(/keepOriginal.*watermark\.enabled/i);
+  it('labels conflicting stored settings only where the watermark applies', async () => {
+    const png = await lightPng(512, 512);
+    const url = dataUrl('image/png', png);
+    const settings = { keepOriginal: true, watermark: { enabled: true } };
+    await saveWith(settings, url, 'image_gen_oai');
+    expect(await cornerMean(lastSavedBuffer(), 'bottom-right')).toBeLessThan(225);
+    await saveWith(settings, url, 'render_mcp_studio');
+    expect(lastSavedBuffer().equals(png)).toBe(true);
+    await saveWith(
+      { keepOriginal: true, watermark: { enabled: true, includeMcp: true } },
+      url,
+      'render_mcp_studio',
+    );
+    expect(await cornerMean(lastSavedBuffer(), 'bottom-right')).toBeLessThan(225);
   });
 
   it('watermarks Stable Diffusion uploads in image_generation context but never avatar uploads', async () => {

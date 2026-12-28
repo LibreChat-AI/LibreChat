@@ -152,6 +152,16 @@ export function isCodeArtifactToolOutput(output: { name: string; artifact?: unkn
   );
 }
 
+/** Safe feedback for an executed tool whose attachment could not reach the user. */
+export function imageSaveFailure(partial = false): string {
+  const message = partial
+    ? 'Partial save\nSome images could not be saved or shown'
+    : 'Not saved\nNo image was shown';
+  return (
+    'Error: tool call failed: ' + message + '. The tool already ran. Do not retry it automatically.'
+  );
+}
+
 /** Reading a file gives the model its content; only deliberate outputs become chat attachments. */
 export function isModelOnlyArtifact(artifact: unknown): boolean {
   return (
