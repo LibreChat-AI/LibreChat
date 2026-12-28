@@ -1,5 +1,5 @@
-import { FileSources } from 'librechat-data-provider';
 import { getTenantId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
+import { FileSources, resolvePublicImageWatermarkConfig } from 'librechat-data-provider';
 import type { TThemeDefinitionConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import {
@@ -9,6 +9,8 @@ import {
   buildSharedLinkStartupPayload,
   createSharedLinkConfigMiddleware,
 } from './config';
+
+const defaultWatermark = resolvePublicImageWatermarkConfig(undefined);
 
 const appConfig = (overrides: Partial<AppConfig> = {}): AppConfig => ({
   config: {},
@@ -161,7 +163,11 @@ describe('buildSharedLinkStartupPayload', () => {
           }),
           {},
         ),
-      ).toEqual({ appTitle: 'LibreChat', interface: { codeHighlightThrottleMs } });
+      ).toEqual({
+        appTitle: 'LibreChat',
+        interface: { codeHighlightThrottleMs },
+        watermark: defaultWatermark,
+      });
     },
   );
 
@@ -193,6 +199,7 @@ describe('buildSharedLinkStartupPayload', () => {
         privacyPolicy: { externalUrl: 'https://example.com/privacy' },
         termsOfService: { externalUrl: 'https://example.com/tos' },
       },
+      watermark: defaultWatermark,
     });
   });
 
@@ -223,6 +230,7 @@ describe('buildSharedLinkStartupPayload', () => {
         privacyPolicy: {},
         termsOfService: { externalUrl: 'https://example.com/tos', openNewTab: true },
       },
+      watermark: defaultWatermark,
     });
   });
 
@@ -242,7 +250,11 @@ describe('buildSharedLinkStartupPayload', () => {
       {},
     );
 
-    expect(payload).toEqual({ appTitle: 'LibreChat', interface: { theme } });
+    expect(payload).toEqual({
+      appTitle: 'LibreChat',
+      interface: { theme },
+      watermark: defaultWatermark,
+    });
   });
 
   it('omits a theme that does not match the deployment theme schema', () => {
@@ -251,7 +263,7 @@ describe('buildSharedLinkStartupPayload', () => {
       {},
     );
 
-    expect(payload).toEqual({ appTitle: 'LibreChat' });
+    expect(payload).toEqual({ appTitle: 'LibreChat', watermark: defaultWatermark });
   });
 
   it('serves the share tenant theme rather than the viewer tenant theme', async () => {
@@ -276,6 +288,7 @@ describe('buildSharedLinkStartupPayload', () => {
       appTitle: 'LibreChat',
       analyticsGtmId: 'GTM-XYZ',
       interface: { analyticsConsent: false },
+      watermark: defaultWatermark,
     });
   });
 
@@ -285,6 +298,31 @@ describe('buildSharedLinkStartupPayload', () => {
       {},
     );
 
-    expect(payload).toEqual({ appTitle: 'LibreChat' });
+    expect(payload).toEqual({ appTitle: 'LibreChat', watermark: defaultWatermark });
+  });
+
+  it('includes the public watermark slice for shared-chat image labels', () => {
+    const payload = buildSharedLinkStartupPayload(
+      appConfig({
+        fileConfig: {
+          imageGeneration: {
+            watermark: {
+              enabled: true,
+              userConfigurable: true,
+              text: { en: '{{0}} Generated', nl: 'Gemaakt met {{0}}' },
+            },
+          },
+        },
+      }),
+      {},
+    );
+
+    expect(payload.watermark).toEqual(
+      expect.objectContaining({
+        enabled: true,
+        userConfigurable: true,
+        languages: ['en', 'nl'],
+      }),
+    );
   });
 });

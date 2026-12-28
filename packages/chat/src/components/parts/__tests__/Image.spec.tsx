@@ -2,9 +2,19 @@
  * @jest-environment jsdom
  */
 import React from 'react';
+import { FileContext, QueryKeys } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { MediaBaseContext } from '../../../react/parts/media';
 import Image, { _resetImageCaches } from '../Image';
+
+function withQueryClient(ui: React.ReactElement, client = new QueryClient()) {
+  return <QueryClientProvider client={client}>{ui}</QueryClientProvider>;
+}
+
+function renderImage(ui: React.ReactElement, client?: QueryClient) {
+  return render(withQueryClient(ui, client));
+}
 
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
@@ -26,11 +36,14 @@ jest.mock('@librechat/client', () => ({
   Skeleton: ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
     <div data-testid="skeleton" className={className} {...props} />
   ),
-  useLocalize: () => (key: string, values?: { 0?: string }) => {
+  useLocalize: () => (key: string, values?: { 0?: string; 1?: string }) => {
     const labels: Record<string, string> = {
       com_ui_image_unavailable: 'Image unavailable',
       com_ui_download: 'Download',
       com_ui_view_image_in_dialog: `View ${values?.[0]} in dialog`,
+      com_ui_view_labeled_image_in_dialog: `View ${values?.[0]} in dialog, ${values?.[1]}`,
+      com_ui_labeled_image_alt: `${values?.[0]}, ${values?.[1]}`,
+      com_ui_watermark: 'Generated',
     };
     return labels[key] ?? key;
   },
@@ -67,31 +80,31 @@ describe('Image', () => {
 
   describe('rendering without dimensions', () => {
     it('renders with max-h-[45vh] height constraint', () => {
-      render(<Image {...defaultProps} />);
+      renderImage(<Image {...defaultProps} />);
       const img = screen.getByRole('img');
       expect(img.className).toContain('max-h-[45vh]');
     });
 
     it('renders with max-w-full to prevent landscape clipping', () => {
-      render(<Image {...defaultProps} />);
+      renderImage(<Image {...defaultProps} />);
       const img = screen.getByRole('img');
       expect(img.className).toContain('max-w-full');
     });
 
     it('renders with w-auto and h-auto for natural aspect ratio', () => {
-      render(<Image {...defaultProps} />);
+      renderImage(<Image {...defaultProps} />);
       const img = screen.getByRole('img');
       expect(img.className).toContain('w-auto');
       expect(img.className).toContain('h-auto');
     });
 
     it('does not show skeleton without dimensions', () => {
-      render(<Image {...defaultProps} />);
+      renderImage(<Image {...defaultProps} />);
       expect(screen.queryByTestId('skeleton')).not.toBeInTheDocument();
     });
 
     it('reserves no box without dimensions', () => {
-      render(<Image {...defaultProps} />);
+      renderImage(<Image {...defaultProps} />);
       const button = screen.getByRole('button');
       expect(button).not.toHaveClass('chat-image-sized');
       expect(button.style.getPropertyValue('--chat-image-ratio')).toBe('');
@@ -100,45 +113,47 @@ describe('Image', () => {
 
   describe('rendering with dimensions', () => {
     it('shows skeleton behind image', () => {
-      render(<Image {...defaultProps} width={1024} height={1792} />);
+      renderImage(<Image {...defaultProps} width={1024} height={1792} />);
       expect(screen.getByTestId('skeleton')).toBeInTheDocument();
     });
 
     it('reserves the box from the image’s height over its width', () => {
-      render(<Image {...defaultProps} width={1024} height={1792} />);
+      renderImage(<Image {...defaultProps} width={1024} height={1792} />);
       const button = screen.getByRole('button');
       expect(button).toHaveClass('chat-image-sized');
       expect(button.style.getPropertyValue('--chat-image-ratio')).toBe('1.75');
     });
 
     it('sizes a right-aligned frame itself, since its column is only as wide as its content', () => {
-      const { rerender } = render(<Image {...defaultProps} width={768} height={1024} alignRight />);
+      const { rerender } = renderImage(
+        <Image {...defaultProps} width={768} height={1024} alignRight />,
+      );
       const button = screen.getByRole('button');
       expect(button).toHaveClass('chat-image-sized', 'chat-image-fit', 'max-w-full');
       expect(button).not.toHaveClass('w-full');
       expect(button.parentElement).toHaveClass('max-w-full');
 
-      rerender(<Image {...defaultProps} width={768} height={1024} />);
+      rerender(withQueryClient(<Image {...defaultProps} width={768} height={1024} />));
       expect(button).toHaveClass('chat-image-sized', 'w-full');
       expect(button).not.toHaveClass('chat-image-fit');
     });
 
     it('uses size-full object-contain on image when dimensions provided', () => {
-      render(<Image {...defaultProps} width={768} height={916} />);
+      renderImage(<Image {...defaultProps} width={768} height={916} />);
       const img = screen.getByRole('img');
       expect(img.className).toContain('size-full');
       expect(img.className).toContain('object-contain');
     });
 
     it('skeleton is absolute inset-0', () => {
-      render(<Image {...defaultProps} width={512} height={512} />);
+      renderImage(<Image {...defaultProps} width={512} height={512} />);
       const skeleton = screen.getByTestId('skeleton');
       expect(skeleton.className).toContain('absolute');
       expect(skeleton.className).toContain('inset-0');
     });
 
     it('marks URL as painted on load, removes skeleton immediately, and caches natural dimensions for remount', () => {
-      const { unmount } = render(<Image {...defaultProps} width={512} height={512} />);
+      const { unmount } = renderImage(<Image {...defaultProps} width={512} height={512} />);
       const img = screen.getByRole('img');
 
       expect(screen.getByTestId('skeleton')).toBeInTheDocument();
@@ -151,7 +166,7 @@ describe('Image', () => {
       unmount();
 
       // Remount without explicit dims — cached natural dimensions reserve aspect ratio and skip skeleton
-      render(<Image {...defaultProps} />);
+      renderImage(<Image {...defaultProps} />);
       const remountBtn = screen.getByRole('button');
       expect(remountBtn).toHaveClass('chat-image-sized');
       expect(remountBtn.style.getPropertyValue('--chat-image-ratio')).toBe('0.5');
@@ -166,7 +181,7 @@ describe('Image', () => {
       ['NaN', Number.NaN, 400],
       ['Infinity', Number.POSITIVE_INFINITY, 400],
     ])('rejects corrupted metadata (%s) instead of reserving a broken box', (_label, w, h) => {
-      render(<Image {...defaultProps} width={w} height={h} />);
+      renderImage(<Image {...defaultProps} width={w} height={h} />);
       const button = screen.getByRole('button');
       expect(button).not.toHaveClass('chat-image-sized');
       expect(button.style.getPropertyValue('--chat-image-ratio')).toBe('');
@@ -176,7 +191,7 @@ describe('Image', () => {
 
   describe('load failure fallback', () => {
     it('replaces broken image and skeleton with a semantic fallback preserving alt text and download button', () => {
-      const { rerender } = render(
+      const { rerender } = renderImage(
         <Image
           imagePath="/images/missing.png"
           altText="Quarterly diagram"
@@ -201,12 +216,14 @@ describe('Image', () => {
 
       // Changing imagePath clears the error state for the new image
       rerender(
-        <Image
-          imagePath="/images/recovered.png"
-          altText="Quarterly diagram"
-          width={800}
-          height={600}
-        />,
+        withQueryClient(
+          <Image
+            imagePath="/images/recovered.png"
+            altText="Quarterly diagram"
+            width={800}
+            height={600}
+          />,
+        ),
       );
       expect(screen.queryByTestId('image-error-fallback')).not.toBeInTheDocument();
       expect(screen.getByRole('img', { name: 'Quarterly diagram' })).toHaveAttribute(
@@ -216,7 +233,7 @@ describe('Image', () => {
     });
 
     it('draws the fallback path in the same box, and gives up only once that fails too', () => {
-      render(
+      renderImage(
         <Image
           imagePath="blob:dropped"
           fallbackPath="/images/stored.png"
@@ -242,28 +259,28 @@ describe('Image', () => {
 
   describe('common behavior', () => {
     it('aligns only explicitly marked images to the right', () => {
-      const { rerender } = render(<Image {...defaultProps} />);
+      const { rerender } = renderImage(<Image {...defaultProps} />);
       const wrapper = screen.getByRole('button').parentElement;
       expect(wrapper).not.toHaveClass('ms-auto');
 
-      rerender(<Image {...defaultProps} alignRight />);
+      rerender(withQueryClient(<Image {...defaultProps} alignRight />));
       expect(wrapper).toHaveClass('ms-auto');
     });
 
     it('applies custom className to the button wrapper', () => {
-      render(<Image {...defaultProps} className="mb-4" />);
+      renderImage(<Image {...defaultProps} className="mb-4" />);
       const button = screen.getByRole('button');
       expect(button.className).toContain('mb-4');
     });
 
     it('sets correct alt text', () => {
-      render(<Image {...defaultProps} />);
+      renderImage(<Image {...defaultProps} />);
       const img = screen.getByRole('img');
       expect(img).toHaveAttribute('alt', 'Test image');
     });
 
     it('has correct accessibility attributes on button', () => {
-      render(<Image {...defaultProps} />);
+      renderImage(<Image {...defaultProps} />);
       const button = screen.getByRole('button');
       expect(button).toHaveAttribute('aria-label', 'View Test image in dialog');
       expect(button).toHaveAttribute('aria-haspopup', 'dialog');
@@ -272,7 +289,7 @@ describe('Image', () => {
 
   describe('dialog interaction', () => {
     it('opens dialog on button click', () => {
-      render(<Image {...defaultProps} />);
+      renderImage(<Image {...defaultProps} />);
       expect(screen.queryByTestId('dialog-image')).not.toBeInTheDocument();
 
       const button = screen.getByRole('button');
@@ -282,7 +299,7 @@ describe('Image', () => {
     });
 
     it('dialog is always mounted (not gated by load state)', () => {
-      render(<Image {...defaultProps} />);
+      renderImage(<Image {...defaultProps} />);
       // DialogImage mock returns null when isOpen=false, but the component is in the tree
       // Clicking should immediately show it
       fireEvent.click(screen.getByRole('button'));
@@ -314,7 +331,7 @@ describe('Image', () => {
         saved.push(this.download);
       });
 
-      render(<Image {...defaultProps} altText={altText} />);
+      renderImage(<Image {...defaultProps} altText={altText} />);
       fireEvent.click(screen.getByRole('button'));
       fireEvent.click(screen.getByText('Save'));
 
@@ -326,7 +343,7 @@ describe('Image', () => {
     it.each(['/images/test.png', '/sub/images/test.png'])(
       'resolves %s against the media base exactly once',
       (imagePath) => {
-        render(
+        renderImage(
           <MediaBaseContext.Provider value="/sub">
             <Image {...defaultProps} imagePath={imagePath} />
           </MediaBaseContext.Provider>,
@@ -336,21 +353,322 @@ describe('Image', () => {
     );
 
     it('passes absolute http URLs through unchanged', () => {
-      render(<Image {...defaultProps} imagePath="https://example.com/photo.jpg" />);
+      renderImage(<Image {...defaultProps} imagePath="https://example.com/photo.jpg" />);
       const img = screen.getByRole('img');
       expect(img).toHaveAttribute('src', 'https://example.com/photo.jpg');
     });
 
     it('passes data URIs through unchanged', () => {
-      render(<Image {...defaultProps} imagePath="data:image/png;base64,abc" />);
+      renderImage(<Image {...defaultProps} imagePath="data:image/png;base64,abc" />);
       const img = screen.getByRole('img');
       expect(img).toHaveAttribute('src', 'data:image/png;base64,abc');
     });
 
     it('passes non-/images/ paths through unchanged', () => {
-      render(<Image {...defaultProps} imagePath="/other/path.png" />);
+      renderImage(<Image {...defaultProps} imagePath="/other/path.png" />);
       const img = screen.getByRole('img');
       expect(img).toHaveAttribute('src', '/other/path.png');
+    });
+  });
+
+  describe('AI label overlay', () => {
+    beforeEach(() => {
+      global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/config')) {
+          return {
+            ok: true,
+            json: async () => ({
+              watermark: {
+                enabled: true,
+                userConfigurable: true,
+                defaultEnabled: true,
+                languages: ['en'],
+                text: '{{0}} Generated',
+                position: 'bottom-right',
+                size: 'large',
+                language: 'en',
+                color: 'whiteTransparent',
+                includeMcp: false,
+              },
+            }),
+          } as Response;
+        }
+        if (url.includes('/labeled')) {
+          return {
+            ok: true,
+            blob: async () => new Blob(['labeled'], { type: 'image/png' }),
+          } as Response;
+        }
+        return { ok: false, status: 404 } as Response;
+      }) as typeof fetch;
+    });
+
+    it('reads watermark config from the loaded startup config', async () => {
+      const client = new QueryClient();
+      client.setQueryData([QueryKeys.startupConfig, true, 'default'], {
+        watermark: {
+          enabled: true,
+          userConfigurable: true,
+          defaultEnabled: true,
+          languages: ['en'],
+          text: 'AI-generated',
+          position: 'bottom-right',
+          size: 'large',
+          language: 'en',
+          color: 'blackTransparent',
+          includeMcp: false,
+        },
+      });
+      global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/labeled')) {
+          return {
+            ok: true,
+            blob: async () => new Blob(['labeled'], { type: 'image/png' }),
+          } as Response;
+        }
+        return { ok: false, status: 404 } as Response;
+      }) as typeof fetch;
+
+      renderImage(
+        <Image
+          {...defaultProps}
+          fileId="file-1"
+          context={FileContext.image_generation}
+          imagePath="/images/generated.png"
+        />,
+        client,
+      );
+      expect(await screen.findByTestId('watermark-badge')).toBeInTheDocument();
+      expect(global.fetch).not.toHaveBeenCalledWith(
+        expect.stringContaining('/api/config'),
+        expect.anything(),
+      );
+    });
+
+    it('shows the AI label badge on a generated image when the watermark is user-configurable', async () => {
+      renderImage(
+        <Image
+          {...defaultProps}
+          fileId="file-1"
+          context={FileContext.image_generation}
+          imagePath="/images/generated.png"
+        />,
+      );
+      expect(await screen.findByTestId('watermark-badge')).toBeInTheDocument();
+    });
+
+    it('keeps the overlay on the original image after the labeled file loads', async () => {
+      renderImage(
+        <Image
+          {...defaultProps}
+          fileId="file-1"
+          context={FileContext.image_generation}
+          imagePath="/images/generated.png"
+        />,
+      );
+      expect(await screen.findByTestId('watermark-badge')).toBeInTheDocument();
+      await waitFor(() => {
+        expect(global.fetch).toHaveBeenCalled();
+      });
+      expect(screen.getByTestId('watermark-badge')).toBeInTheDocument();
+      expect(screen.getByRole('img')).toHaveAttribute('src', '/images/generated.png');
+      expect(global.fetch).not.toHaveBeenCalledWith(
+        expect.stringContaining('/labeled'),
+        expect.anything(),
+      );
+    });
+
+    it('includes the AI label in the image alt and the view-button name', async () => {
+      renderImage(
+        <Image
+          {...defaultProps}
+          fileId="file-1"
+          context={FileContext.image_generation}
+          imagePath="/images/generated.png"
+        />,
+      );
+      expect(await screen.findByTestId('watermark-badge')).toBeInTheDocument();
+      expect(screen.getByRole('img')).toHaveAttribute('alt', 'Test image, Generated');
+      expect(
+        screen.getByRole('button', { name: 'View Test image in dialog, Generated' }),
+      ).toBeInTheDocument();
+    });
+
+    it('announces a locked burned label without drawing an overlay', async () => {
+      global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/config')) {
+          return {
+            ok: true,
+            json: async () => ({
+              watermark: {
+                enabled: true,
+                userConfigurable: false,
+                defaultEnabled: true,
+                languages: ['en'],
+                text: 'AI-generated',
+                position: 'bottom-right',
+                size: 'large',
+                language: 'en',
+                color: 'blackTransparent',
+                includeMcp: false,
+              },
+            }),
+          } as Response;
+        }
+        return { ok: false, status: 404 } as Response;
+      }) as typeof fetch;
+
+      renderImage(
+        <Image
+          {...defaultProps}
+          fileId="file-1"
+          context={FileContext.image_generation}
+          imagePath="/images/generated.png"
+        />,
+      );
+      await waitFor(() => {
+        expect(screen.getByRole('img')).toHaveAttribute('alt', 'Test image, AI-generated');
+      });
+      expect(screen.queryByTestId('watermark-badge')).not.toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: 'View Test image in dialog, AI-generated' }),
+      ).toBeInTheDocument();
+    });
+
+    it('does not show the label while watermark config is still loading', async () => {
+      global.fetch = jest.fn(() => new Promise(() => undefined)) as typeof fetch;
+      renderImage(
+        <Image
+          {...defaultProps}
+          fileId="file-1"
+          context={FileContext.image_generation}
+          imagePath="/images/generated.png"
+        />,
+      );
+      expect(screen.queryByTestId('watermark-badge')).not.toBeInTheDocument();
+    });
+
+    it('does not show the label when watermark config fails to load', async () => {
+      global.fetch = jest.fn(async () => ({ ok: false, status: 500 }) as Response) as typeof fetch;
+      renderImage(
+        <Image
+          {...defaultProps}
+          fileId="file-1"
+          context={FileContext.image_generation}
+          imagePath="/images/generated.png"
+        />,
+      );
+      await waitFor(() => {
+        expect(global.fetch).toHaveBeenCalled();
+      });
+      expect(screen.queryByTestId('watermark-badge')).not.toBeInTheDocument();
+    });
+
+    it('uses the chat language for the overlay label', async () => {
+      const { initEnglish } = await import('../../../__fixtures__/i18n');
+      const i18n = (await import('i18next')).default;
+      await initEnglish();
+      i18n.addResourceBundle('nl', 'translation', {}, true, true);
+      await i18n.changeLanguage('nl');
+      Object.defineProperty(window.navigator, 'language', { value: 'en-US', configurable: true });
+      global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/config')) {
+          return {
+            ok: true,
+            json: async () => ({
+              watermark: {
+                enabled: true,
+                userConfigurable: true,
+                defaultEnabled: true,
+                languages: ['en', 'nl'],
+                text: { en: 'AI-generated', nl: 'Gemaakt met AI' },
+                position: 'bottom-right',
+                size: 'large',
+                language: 'auto',
+                color: 'blackTransparent',
+                includeMcp: false,
+              },
+            }),
+          } as Response;
+        }
+        if (url.includes('/labeled')) {
+          return { ok: false, status: 500 } as Response;
+        }
+        return { ok: false, status: 404 } as Response;
+      }) as typeof fetch;
+
+      renderImage(
+        <Image
+          {...defaultProps}
+          fileId="file-1"
+          context={FileContext.image_generation}
+          imagePath="/images/generated.png"
+        />,
+      );
+      expect(await screen.findByText('Gemaakt met AI')).toBeInTheDocument();
+      await i18n.changeLanguage('en');
+    });
+
+    it('does not download the unlabeled original when labeled download fails', async () => {
+      global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/config')) {
+          return {
+            ok: true,
+            json: async () => ({
+              watermark: {
+                enabled: true,
+                userConfigurable: true,
+                defaultEnabled: true,
+                languages: ['en'],
+                text: 'AI-generated',
+                position: 'bottom-right',
+                size: 'large',
+                language: 'en',
+                color: 'whiteTransparent',
+                includeMcp: false,
+              },
+            }),
+          } as Response;
+        }
+        if (url.includes('/labeled')) {
+          return { ok: false, status: 500 } as Response;
+        }
+        return {
+          ok: true,
+          blob: async () => new Blob(['original'], { type: 'image/png' }),
+        } as Response;
+      }) as typeof fetch;
+      const saved: string[] = [];
+      jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+        this: HTMLAnchorElement,
+      ) {
+        saved.push(this.href);
+      });
+
+      renderImage(
+        <Image
+          {...defaultProps}
+          fileId="file-1"
+          context={FileContext.image_generation}
+          imagePath="/images/generated.png"
+        />,
+      );
+      expect(await screen.findByTestId('watermark-badge')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button'));
+      fireEvent.click(screen.getByText('Save'));
+
+      await waitFor(() => {
+        expect(global.fetch).toHaveBeenCalledWith(
+          expect.stringContaining('/labeled'),
+          expect.anything(),
+        );
+      });
+      expect(saved).toEqual([]);
     });
   });
 });

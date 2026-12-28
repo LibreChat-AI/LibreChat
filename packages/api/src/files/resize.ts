@@ -1,7 +1,7 @@
 import sharp from 'sharp';
 import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
-import { FileContext } from 'librechat-data-provider';
+import { FileContext, isImageWatermarkUserConfigurable } from 'librechat-data-provider';
 import type { TImageCredentialsConfig, TImageWatermarkConfig } from 'librechat-data-provider';
 import type { Metadata, ResizeOptions } from 'sharp';
 import type { Artifacts, FormattedContent } from '~/mcp/types';
@@ -10,7 +10,7 @@ import type { RemoteFileDownloader } from '~/storage/url';
 import type { ProviderImage } from './credentials';
 import {
   applyImageWatermark,
-  shouldWatermarkImageTool,
+  shouldBurnGeneratedImageWatermark,
   supportsExifOutputFormat,
 } from './watermark';
 import { shouldSignImageTool, signImage, warnUnsigned } from './credentials';
@@ -188,14 +188,15 @@ export type PreparedImageBuffer = {
 };
 
 const KEEP_ORIGINAL_WATERMARK_CONFLICT_MESSAGE =
-  'fileConfig.imageGeneration.keepOriginal cannot be enabled together with watermark.enabled because watermarking re-encodes the image and drops signed provenance metadata (such as C2PA).';
+  'fileConfig.imageGeneration.keepOriginal cannot be enabled together with watermark.enabled unless the watermark is user-configurable, because burn-at-save re-encodes the image and drops signed provenance metadata (such as C2PA).';
 
 function assertNoKeepOriginalWatermarkConflict(setting?: ImageGenerationSetting): void {
   if (
     setting &&
     typeof setting === 'object' &&
     setting.keepOriginal === true &&
-    setting.watermark?.enabled === true
+    setting.watermark?.enabled === true &&
+    !isImageWatermarkUserConfigurable(setting.watermark?.userConfigurable)
   ) {
     throw new Error(KEEP_ORIGINAL_WATERMARK_CONFLICT_MESSAGE);
   }
@@ -235,7 +236,11 @@ export function resolveImageGenerationOutput(
   const effectiveWatermark = watermark ?? configuredWatermark;
   const effectiveKeepOriginal = keepOriginal === true;
 
-  if (effectiveKeepOriginal && effectiveWatermark?.enabled === true) {
+  if (
+    effectiveKeepOriginal &&
+    effectiveWatermark?.enabled === true &&
+    !isImageWatermarkUserConfigurable(effectiveWatermark.userConfigurable)
+  ) {
     throw new Error(KEEP_ORIGINAL_WATERMARK_CONFLICT_MESSAGE);
   }
 
@@ -563,7 +568,7 @@ export async function prepareGeneratedImage(
   },
 ): Promise<PreparedImageBuffer> {
   const output = resolveImageGenerationOutput(options.setting, options.configuredSetting);
-  const watermarkActive = shouldWatermarkImageTool(options.toolName, output.watermark);
+  const watermarkActive = shouldBurnGeneratedImageWatermark(options.toolName, output.watermark);
 
   if (output.keepOriginal) {
     const described = await describeImageBuffer(inputBuffer);
@@ -609,7 +614,7 @@ export async function maybeWatermarkGeneratedImage(
   },
 ): Promise<PreparedImageBuffer | null> {
   const output = resolveImageGenerationOutput(options.setting);
-  if (!shouldWatermarkImageTool(options.toolName, output.watermark)) {
+  if (!shouldBurnGeneratedImageWatermark(options.toolName, output.watermark)) {
     return null;
   }
   return applyImageWatermark(inputBuffer, output.watermark);
@@ -653,7 +658,8 @@ export function shouldBufferGeneratedImageUrl(
 ): boolean {
   const output = resolveImageGenerationOutput(setting);
   return (
-    shouldWatermarkImageTool(toolName, output.watermark) || shouldSignImageTool(toolName, setting)
+    shouldBurnGeneratedImageWatermark(toolName, output.watermark) ||
+    shouldSignImageTool(toolName, setting)
   );
 }
 
@@ -760,7 +766,7 @@ async function readDirectImage<TResult>(
     return null;
   }
   const { watermark } = resolveImageGenerationOutput(imageGeneration);
-  const labelled = shouldWatermarkImageTool(toolName, watermark);
+  const labelled = shouldBurnGeneratedImageWatermark(toolName, watermark);
   try {
     if (!options.uploadImageBuffer || !readRemoteFileBuffer) {
       throw new Error(

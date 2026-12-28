@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import React from 'react';
+import { FileContext } from 'librechat-data-provider';
 import { render, screen } from '@testing-library/react';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import ImageGen from '../ImageGen';
@@ -202,6 +203,28 @@ describe('ImageGen - dimension pass-through', () => {
 
     expect(mockImageRender).toHaveBeenCalledWith(
       expect.objectContaining({ width: undefined, height: undefined }),
+    );
+  });
+
+  it('marks the generated picture with image-generation context', () => {
+    render(
+      <ImageGen
+        initialProgress={1}
+        isSubmitting={false}
+        toolName="image_gen_oai"
+        args="{}"
+        attachments={[
+          {
+            file_id: 'f4',
+            filename: 'gen.png',
+            filepath: '/images/gen.png',
+          } as unknown as NonNullable<React.ComponentProps<typeof ImageGen>['attachments']>[number],
+        ]}
+      />,
+    );
+
+    expect(mockImageRender).toHaveBeenCalledWith(
+      expect.objectContaining({ context: FileContext.image_generation }),
     );
   });
 });

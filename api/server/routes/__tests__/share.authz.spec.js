@@ -86,6 +86,7 @@ const GATED_ROUTES = [
   ['post', '/:shareId/fork', '/api/share/s1/fork'],
   ['get', '/:shareId/files/:file_id/preview', '/api/share/s1/files/f1/preview'],
   ['get', '/:shareId/files/:file_id/download', '/api/share/s1/files/f1/download'],
+  ['get', '/:shareId/files/:file_id/labeled', '/api/share/s1/files/f1/labeled'],
   ['get', '/:shareId/files/:file_id', '/api/share/s1/files/f1'],
 ];
 

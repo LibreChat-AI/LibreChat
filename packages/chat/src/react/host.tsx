@@ -12,6 +12,7 @@ import type {
   ToolCallPartResponse,
   StoredContentPart,
   TSkillAppliedStamp,
+  TSavedImageWatermark,
 } from 'librechat-data-provider';
 import type { Dispatch, ElementType, ReactNode, RefObject, SetStateAction } from 'react';
 import type { UseQueryOptions, QueryObserverResult } from '@tanstack/react-query';
@@ -218,6 +219,9 @@ export type MessagePartsImageProps = {
   height?: number;
   /** The stored file the picture is, which lets its window offer to edit an area of it. */
   fileId?: string;
+  watermark?: TSavedImageWatermark | null;
+  context?: string | null;
+  fileType?: string;
 };
 
 /** A link to a file the run produced, which a markdown `/mnt/data/...` reference resolved to. */

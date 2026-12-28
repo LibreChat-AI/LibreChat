@@ -34,6 +34,54 @@ beforeAll(initEnglish);
  *  stylesheet default (150) would paint behind its overlay. */
 const LIGHTBOX_Z_INDEX = 250;
 
+describe('DialogImage watermark controls', () => {
+  it('places the watermark controls in a panel instead of the centered image row', () => {
+    render(
+      <DialogImage
+        isOpen
+        onOpenChange={jest.fn()}
+        src="/media.png"
+        downloadImage={jest.fn()}
+        showWatermarkControls
+        canEditWatermark
+        onWatermarkChange={jest.fn()}
+        watermarkConfig={{
+          enabled: true,
+          userConfigurable: true,
+          defaultEnabled: true,
+          languages: ['en', 'nl'],
+          text: { en: 'AI-generated', nl: 'Gemaakt met AI' },
+          position: 'bottom-right',
+          size: 'large',
+          language: 'auto',
+          color: 'blackTransparent',
+          includeMcp: false,
+        }}
+      />,
+    );
+
+    const controls = screen.getByTestId('watermark-controls');
+    expect(controls.parentElement).toHaveAttribute('data-testid', 'watermark-controls-panel');
+  });
+
+  it('keeps the overlay and names the labeled image for assistive tech', () => {
+    render(
+      <DialogImage
+        isOpen
+        onOpenChange={jest.fn()}
+        src="/media.png"
+        downloadImage={jest.fn()}
+        title="generated.png"
+        showOverlay
+        labelText="AI-generated"
+      />,
+    );
+
+    expect(screen.getByTestId('watermark-badge')).toBeInTheDocument();
+    expect(screen.getByRole('img')).toHaveAttribute('alt', 'generated.png, AI-generated');
+  });
+});
+
 describe('DialogImage tooltips', () => {
   it('layers the close tooltip above the lightbox', async () => {
     render(

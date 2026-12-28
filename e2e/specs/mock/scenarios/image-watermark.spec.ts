@@ -95,3 +95,20 @@ test('watermark gates MCP outputs behind includeMcp and rejects keepOriginal con
   });
   expect(conflict.success).toBe(false);
 });
+
+test('user-configurable watermark leaves keepOriginal bytes unlabeled at save @scenario:watermark-user-configurable-keep-original', async () => {
+  const input = await lightPng(512, 512);
+  const overlayConfig = fileConfigSchema.parse({
+    imageGeneration: {
+      keepOriginal: true,
+      watermark: { enabled: true, userConfigurable: true, text: 'AI-generated' },
+    },
+  });
+  const overlayResult = await prepareGeneratedImage(input, {
+    setting: overlayConfig.imageGeneration,
+    endpoint: 'openAI',
+    toolName: 'image_gen_oai',
+    resize: resizeStub,
+  });
+  expect(await cornerMean(overlayResult.buffer, 'bottom-right')).toBeGreaterThan(234);
+});

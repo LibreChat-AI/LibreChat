@@ -3,7 +3,12 @@ import {
   fileConfigSchema,
   mergeFileConfig,
   convertStringsToRegex,
+  getWatermarkLanguages,
+  resolveWatermarkText,
   setFileConfigRegexCompiler,
+  shouldBurnWatermarkAtSave,
+  resolvePublicImageWatermarkConfig,
+  splitWatermarkLabel,
 } from './file-config';
 import { configSchema } from './config';
 
@@ -187,5 +192,158 @@ describe('imageGeneration config validation', () => {
         imageGeneration: { watermark: { enabled: true, position: 'center' } },
       }).success,
     ).toBe(false);
+  });
+
+  it('accepts a language map of watermark texts that includes English', () => {
+    const text = {
+      en: '{{0}} Generated',
+      nl: 'Gemaakt met {{0}}',
+      es: 'Generado con {{0}}',
+    };
+    expect(
+      fileConfigSchema.parse({
+        imageGeneration: { watermark: { enabled: true, userConfigurable: true, text } },
+      }),
+    ).toEqual({
+      imageGeneration: { watermark: { enabled: true, userConfigurable: true, text } },
+    });
+  });
+
+  it('rejects a watermark text map without English', () => {
+    expect(
+      fileConfigSchema.safeParse({
+        imageGeneration: { watermark: { enabled: true, text: { nl: 'Gemaakt met {{0}}' } } },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('rejects watermark language keys that are not ISO 639-1 codes', () => {
+    expect(
+      fileConfigSchema.safeParse({
+        imageGeneration: {
+          watermark: { enabled: true, text: { en: 'AI-generated', english: 'AI-generated' } },
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('accepts user-configurable watermark defaults for size, color, and language', () => {
+    expect(
+      fileConfigSchema.parse({
+        imageGeneration: {
+          watermark: {
+            enabled: true,
+            userConfigurable: true,
+            size: 'small',
+            color: 'blackTransparent',
+            language: 'auto',
+          },
+        },
+      }),
+    ).toEqual({
+      imageGeneration: {
+        watermark: {
+          enabled: true,
+          userConfigurable: true,
+          size: 'small',
+          color: 'blackTransparent',
+          language: 'auto',
+        },
+      },
+    });
+  });
+
+  it('allows keepOriginal when the watermark is user-configurable', () => {
+    expect(
+      fileConfigSchema.parse({
+        imageGeneration: {
+          keepOriginal: true,
+          watermark: { enabled: true, userConfigurable: true },
+        },
+      }),
+    ).toEqual({
+      imageGeneration: {
+        keepOriginal: true,
+        watermark: { enabled: true, userConfigurable: true },
+      },
+    });
+    expect(
+      fileConfigSchema.parse({
+        imageGeneration: {
+          keepOriginal: true,
+          watermark: { enabled: true, userConfigurable: 'optional' },
+        },
+      }),
+    ).toEqual({
+      imageGeneration: {
+        keepOriginal: true,
+        watermark: { enabled: true, userConfigurable: 'optional' },
+      },
+    });
+  });
+
+  it('treats missing watermark text as English-only', () => {
+    expect(getWatermarkLanguages(undefined)).toEqual(['en']);
+    expect(getWatermarkLanguages('AI-generated')).toEqual(['en']);
+    expect(getWatermarkLanguages({ en: 'AI-generated', nl: 'AI-gegenereerd' })).toEqual([
+      'en',
+      'nl',
+    ]);
+  });
+
+  it('resolves localized watermark text with English fallback', () => {
+    const text = { en: '{{0}} Generated', nl: 'Gemaakt met {{0}}' };
+    expect(resolveWatermarkText(text, 'nl')).toBe('Gemaakt met {{0}}');
+    expect(resolveWatermarkText(text, 'fr')).toBe('{{0}} Generated');
+    expect(resolveWatermarkText('AI-generated', 'nl')).toBe('AI-generated');
+  });
+
+  it('splits the watermark icon token from the label text', () => {
+    expect(splitWatermarkLabel('{{0}} Generated')).toEqual({
+      text: 'Generated',
+      iconAtEnd: false,
+      hasIcon: true,
+    });
+    expect(splitWatermarkLabel('Gemaakt met {{0}}')).toEqual({
+      text: 'Gemaakt met',
+      iconAtEnd: true,
+      hasIcon: true,
+    });
+    expect(splitWatermarkLabel('AI-generated')).toEqual({
+      text: 'AI-generated',
+      iconAtEnd: false,
+      hasIcon: false,
+    });
+    expect(splitWatermarkLabel('{{0}} Generated {{0}}')).toEqual({
+      text: 'Generated',
+      iconAtEnd: true,
+      hasIcon: true,
+    });
+  });
+
+  it('publishes user-configurable watermark defaults and skips burn-at-save', () => {
+    expect(
+      resolvePublicImageWatermarkConfig({ enabled: true, userConfigurable: 'optional' }),
+    ).toEqual(
+      expect.objectContaining({
+        enabled: true,
+        userConfigurable: true,
+        defaultEnabled: false,
+      }),
+    );
+    expect(shouldBurnWatermarkAtSave({ enabled: true, userConfigurable: 'optional' })).toBe(false);
+    expect(shouldBurnWatermarkAtSave({ enabled: true })).toBe(true);
+    expect(resolvePublicImageWatermarkConfig({ enabled: true, userConfigurable: true })).toEqual(
+      expect.objectContaining({
+        userConfigurable: true,
+        defaultEnabled: true,
+      }),
+    );
+  });
+
+  it('defaults an omitted watermark color to the black pill', () => {
+    expect(resolvePublicImageWatermarkConfig({ enabled: true, userConfigurable: true }).color).toBe(
+      'blackTransparent',
+    );
   });
 });

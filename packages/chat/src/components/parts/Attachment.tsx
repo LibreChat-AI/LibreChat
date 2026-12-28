@@ -559,6 +559,9 @@ const ImageAttachment = memo(({ attachment }: { attachment: TAttachment }) => {
         height,
         className: 'mb-4',
         fileId: (attachment as TFile & TAttachmentMetadata).file_id,
+        watermark: (attachment as TFile & TAttachmentMetadata).watermark,
+        context: (attachment as TFile & { context?: string }).context,
+        fileType: (attachment as TFile).type,
       })}
     </div>
   );

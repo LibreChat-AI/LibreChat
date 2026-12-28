@@ -4,6 +4,7 @@ import {
   Tools,
   Constants,
   ContentTypes,
+  FileContext,
   FileSources,
   A2A_STEP_TOOL,
   artifactShownBy,
@@ -277,6 +278,10 @@ function sanitizeSharedFile(value: unknown): t.SharedFile | null {
   const result: t.SharedFile = {};
   for (const [key, fieldValue] of Object.entries(value as Record<string, unknown>)) {
     if (!SENSITIVE_SHARED_FILE_FIELDS.has(key)) {
+      result[key] = fieldValue;
+      continue;
+    }
+    if (key === 'context' && fieldValue === FileContext.image_generation) {
       result[key] = fieldValue;
     }
   }

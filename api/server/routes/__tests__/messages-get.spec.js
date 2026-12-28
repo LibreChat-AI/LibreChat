@@ -62,6 +62,7 @@ jest.mock('@librechat/api', () => {
     createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
     createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),
     createAcceptRatingHandler: jest.fn(() => (_req, res) => res.status(404).end()),
+    createUpdateMessageWatermarkHandler: jest.fn(() => (_req, res) => res.status(404).end()),
     rejectToolCallPreviewWrites: (_req, _res, next) => next(),
     withMessageToolCallPreviews: (_req, message) => message,
     /** The real helper, without loading the rest of the package this suite mocks around. */

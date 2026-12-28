@@ -91,6 +91,7 @@ import { ComponentTypes, SettingTypes, OptionTypes } from './generate';
 import { STATEFUL_CODE_ENVIRONMENTS } from './stateful-code';
 import { specsConfigSchema, TSpecsConfig } from './models';
 import { fileConfigSchema, supportedMimeTypesSchema } from './file-config';
+import type { TPublicImageWatermarkConfig } from './file-config';
 import { clientLimitsSchema } from './clientLimits';
 import type { TClientLimits } from './clientLimits';
 import {
@@ -6153,6 +6154,7 @@ export type TStartupConfig = {
   };
   fileUploadSseEnabled?: boolean;
   endpointsDropParamsMap?: EndpointsDropParamsMap;
+  watermark?: TPublicImageWatermarkConfig;
 };
 
 export type TSharedLinkStartupInterface = Pick<
@@ -6168,7 +6170,7 @@ export type TSharedLinkStartupInterface = Pick<
 export type TSharedLinkStartupConfig = Pick<TStartupConfig, 'appTitle'> &
   Pick<
     Partial<TStartupConfig>,
-    'analyticsGtmId' | 'bundlerURL' | 'customFooter' | 'staticBundlerURL'
+    'analyticsGtmId' | 'bundlerURL' | 'customFooter' | 'staticBundlerURL' | 'watermark'
   > & {
     interface?: TSharedLinkStartupInterface;
   };

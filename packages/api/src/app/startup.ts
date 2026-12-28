@@ -3,6 +3,7 @@ import {
   defaultSocialLogins,
   resolveMCPAppsPolicy,
   DEFAULT_MCP_APP_CSP_LIMITS,
+  resolvePublicImageWatermarkConfig,
 } from 'librechat-data-provider';
 import type { TStartupConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
@@ -145,5 +146,6 @@ export function buildStartupSettings(
     fileUploadSseEnabled: isEnabled(env.FILE_UPLOAD_SSE_ENABLED),
     endpointsDropParamsMap: getEndpointsDropParamsMap(config.endpoints),
     ...resolveWebSearch(config),
+    watermark: resolvePublicImageWatermarkConfig(config.fileConfig?.imageGeneration?.watermark),
   };
 }

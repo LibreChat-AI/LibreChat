@@ -36,6 +36,7 @@ const {
   prepareToolCallPreviews,
   createToolCallPartHandler,
   createSubagentAttachmentCallsHandler,
+  createUpdateMessageWatermarkHandler,
   rejectToolCallPreviewWrites,
   resolveMessagesPageSize,
   awaitPageSize,
@@ -570,6 +571,17 @@ router.put(
   '/:conversationId/:messageId/rating',
   messageMutationMiddleware,
   createAcceptRatingHandler({ acceptToolRating: db.acceptToolRating, retentionStore }),
+);
+
+router.put(
+  '/:conversationId/:messageId/watermark',
+  validateMessageReq,
+  configMiddleware,
+  createUpdateMessageWatermarkHandler({
+    getMessages: db.getMessages,
+    updateMessage: db.updateMessage,
+    applyForcedRetention: (args) => applyForcedRetention(retentionStore, args),
+  }),
 );
 
 router.put(

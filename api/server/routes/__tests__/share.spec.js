@@ -121,6 +121,8 @@ jest.mock('@librechat/api', () => ({
       error?.code === 'content_filter_block' || error?.code === 'content_filter_uninspectable',
   ),
   isConversationImportError: jest.fn((error) => error?.name === 'ConversationImportError'),
+  createLabeledImageHandler: jest.fn(() => (_req, res) => res.status(404).end()),
+  createLabeledImageReadFile: jest.fn(() => jest.fn()),
 }));
 
 jest.mock('@librechat/data-schemas', () => ({

@@ -1,5 +1,5 @@
-import { deploymentThemeSchema } from 'librechat-data-provider';
 import { tenantStorage, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
+import { deploymentThemeSchema, resolvePublicImageWatermarkConfig } from 'librechat-data-provider';
 import type { TSharedLinkStartupConfig } from 'librechat-data-provider';
 import type { Request, Response, NextFunction } from 'express';
 import type { AppConfig } from '@librechat/data-schemas';
@@ -137,6 +137,10 @@ export function buildSharedLinkStartupPayload(
       ...(analyticsConsent === false ? { analyticsConsent } : {}),
     };
   }
+
+  payload.watermark = resolvePublicImageWatermarkConfig(
+    appConfig?.fileConfig?.imageGeneration?.watermark,
+  );
 
   return payload;
 }

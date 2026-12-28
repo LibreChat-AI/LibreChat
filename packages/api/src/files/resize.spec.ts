@@ -240,6 +240,19 @@ describe('resolveImageGenerationOutput', () => {
       watermark: { enabled: true },
     });
   });
+
+  it('allows keepOriginal when the watermark is user-configurable', () => {
+    expect(
+      resolveImageGenerationOutput({
+        keepOriginal: true,
+        watermark: { enabled: true, userConfigurable: true },
+      }),
+    ).toEqual({
+      keepOriginal: true,
+      resolution: 'high',
+      watermark: { enabled: true, userConfigurable: true },
+    });
+  });
 });
 
 describe('describeImageBuffer and prepareGeneratedImage', () => {
@@ -473,6 +486,14 @@ describe('describeImageBuffer and prepareGeneratedImage', () => {
       resize,
     });
     expect(mcpIncluded.buffer.equals(png)).toBe(false);
+
+    const overlayOnly = await prepareGeneratedImage(png, {
+      setting: { watermark: { enabled: true, userConfigurable: true } },
+      endpoint: 'openAI',
+      toolName: 'image_gen_oai',
+      resize,
+    });
+    expect(overlayOnly.buffer).toBe(png);
   });
 
   it('writes legacy Stable Diffusion files atomically with optional watermarking', async () => {

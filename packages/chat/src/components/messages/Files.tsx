@@ -1,6 +1,6 @@
 import { Fragment, memo, useMemo, useRef, useState, useCallback } from 'react';
 import { useLocalize } from '@librechat/client';
-import type { TFile, TMessage } from 'librechat-data-provider';
+import type { TFile, TMessage, TSavedImageWatermark } from 'librechat-data-provider';
 import type { MouseEvent, NamedExoticComponent } from 'react';
 import { hydrateFileDeliveryMetadata, usesImagePreview } from '../../core/files';
 import { renderImage as defaultRenderImage } from '../renderers';
@@ -79,6 +79,10 @@ const MessageFiles: NamedExoticComponent<FilesProps> = memo(function MessageFile
               width: dims?.width,
               altText: file.filename ?? localize('com_ui_attached_image'),
               fileId: file.file_id,
+              context: file.context,
+              fileType: file.type,
+              watermark: (file as Partial<TFile> & { watermark?: TSavedImageWatermark | null })
+                .watermark,
             })}
           </Fragment>
         );

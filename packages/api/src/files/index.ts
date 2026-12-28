@@ -46,6 +46,7 @@ export * from './rag/upload';
 export * from './regexEngine';
 export * from './resize';
 export * from './watermark';
+export * from './labeled';
 export * from './retention';
 export * from './serve';
 export * from './speech';

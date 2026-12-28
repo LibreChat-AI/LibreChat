@@ -41,6 +41,8 @@ const {
   pipeDownload,
   pipeToResponse,
   getClientFileConfig,
+  createLabeledImageHandler,
+  createLabeledImageReadFile,
 } = require('@librechat/api');
 const {
   isUUID,
@@ -519,6 +521,13 @@ router.get('/:file_id/preview', fileAccess, async (req, res) => {
       .json({ error: 'Internal Server Error', message: 'Failed to fetch preview status' });
   }
 });
+
+const labeledImageHandler = createLabeledImageHandler({
+  readFile: createLabeledImageReadFile({ getStrategyFunctions, resolveDownloadPath }),
+  getContentDisposition,
+});
+
+router.get('/:file_id/labeled', fileAccess, labeledImageHandler);
 
 const fileDownload = createFileDownload({
   cleanFileName,

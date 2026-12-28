@@ -25,6 +25,9 @@ const {
   isValidSharedLinksCursor,
   MAX_SHARED_LINK_SEARCH_LENGTH,
   createSharedLinkConfigMiddleware,
+  createLabeledImageHandler,
+  createLabeledImageReadFile,
+  resolveDownloadPath,
   createSharedLangfuseSessionResolver,
   recordShareLinkRejection,
   traceIdForMessage,
@@ -413,6 +416,32 @@ if (allowSharedLinks) {
           return res.status(500).send('Error downloading file');
         }
         res.destroy();
+      }
+    },
+  );
+
+  const labeledImageHandler = createLabeledImageHandler({
+    readFile: createLabeledImageReadFile({ getStrategyFunctions, resolveDownloadPath }),
+    getContentDisposition,
+  });
+
+  router.get(
+    '/:shareId/files/:file_id/labeled',
+    optionalJwtAuth,
+    optionalShareFileAuth,
+    canAccessSharedLink,
+    sharedLinkConfigMiddleware,
+    resolveShareFile,
+    enforceSharedFileContentPolicy,
+    async (req, res) => {
+      try {
+        req.fileAccess = { file: req.shareFile };
+        await runWithTenant(req.shareFile.tenantId, () => labeledImageHandler(req, res));
+      } catch (error) {
+        logger.error('[shareFileAccess] Error serving labeled shared file:', error);
+        if (!res.headersSent) {
+          return res.status(500).json({ message: 'Error serving labeled file' });
+        }
       }
     },
   );

@@ -26,6 +26,8 @@ jest.mock('@librechat/api', () => ({
   resolveUploadErrorMessage: jest.fn(),
   verifyAgentUploadPermission: jest.fn(),
   canReadFile: jest.requireActual('@librechat/api').canReadFile,
+  createLabeledImageHandler: jest.fn(() => (_req, res) => res.status(404).end()),
+  createLabeledImageReadFile: jest.fn(() => jest.fn()),
 }));
 
 const mockFindFileById = jest.fn();

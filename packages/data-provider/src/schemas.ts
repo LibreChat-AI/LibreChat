@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { AgentSubagentGraph, SdkRuntimeBinding } from './types/agents';
+import type { TSavedImageWatermark } from './file-config';
 import type { StoredContentPart } from './types/content';
 import type { SearchResultData } from './types/web';
 import type { A2ADroppedFileReason } from './a2a';
@@ -1358,6 +1359,7 @@ export type TAttachmentMetadata = {
   [Tools.ui_resources]?: UIResource[];
   [Tools.web_search]?: SearchResultData;
   [Tools.file_search]?: SearchResultData;
+  watermark?: TSavedImageWatermark;
 };
 
 export type TAttachment =

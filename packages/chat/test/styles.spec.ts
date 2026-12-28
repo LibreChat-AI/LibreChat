@@ -82,6 +82,8 @@ describe('the stylesheets behind the package’s classes', () => {
       'code-analyze-block',
       'chat-image-sized',
       'chat-image-fit',
+      'watermark-badge',
+      'watermark-icon',
     ]) {
       expect(classesIn(read(require.resolve('@librechat/chat/style.css')))).toContain(name);
       expect(app).not.toContain(name);

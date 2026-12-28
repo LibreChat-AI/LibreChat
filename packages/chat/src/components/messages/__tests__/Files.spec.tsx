@@ -1,6 +1,7 @@
 /**
  * @jest-environment jsdom
  */
+import { FileContext } from 'librechat-data-provider';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { TFile, TMessage } from 'librechat-data-provider';
 import type { MessagePartsImageProps, MessagePartsFilePreviewProps } from '../../../react/host';
@@ -58,10 +59,14 @@ describe('MessageFiles', () => {
       alignRight: true,
       className: 'border-surface-user-message mt-0 shadow-none',
       imagePath: image.preview,
+      fallbackPath: undefined,
       width: image.width,
       height: image.height,
       altText: image.filename,
       fileId: image.file_id,
+      context: undefined,
+      fileType: image.type,
+      watermark: undefined,
     });
   });
 
@@ -107,13 +112,32 @@ describe('MessageFiles', () => {
         alignRight: true,
         className: 'border-surface-user-message mt-0 shadow-none',
         imagePath: image.preview,
+        fallbackPath: undefined,
         width: undefined,
         height: undefined,
         altText: image.filename,
         fileId: image.file_id,
+        context: undefined,
+        fileType: image.type,
+        watermark: undefined,
       });
     },
   );
+
+  it('passes generated image context so the card can show an AI label', () => {
+    const { renderImage } = renderFiles([{ ...image, context: FileContext.image_generation }]);
+    expect(renderImage).toHaveBeenCalledWith(
+      expect.objectContaining({ fileId: image.file_id, context: FileContext.image_generation }),
+    );
+  });
+
+  it('passes a saved watermark so the card can restore the chosen label', () => {
+    const watermark = { enabled: true, color: 'black', size: 'small' };
+    const { renderImage } = renderFiles([
+      { ...image, context: FileContext.image_generation, watermark } as TFile,
+    ]);
+    expect(renderImage).toHaveBeenCalledWith(expect.objectContaining({ watermark }));
+  });
 
   it('opens and closes extracted-image previews hydrated from the owner cache', () => {
     const { renderImage } = renderFiles([image], {

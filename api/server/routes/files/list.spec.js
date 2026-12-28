@@ -21,6 +21,8 @@ jest.mock('@librechat/api', () => ({
   refreshS3FileUrls: (...args) => mockRefreshS3FileUrls(...args),
   resolveUploadErrorMessage: jest.fn(),
   verifyAgentUploadPermission: jest.fn(),
+  createLabeledImageHandler: jest.fn(() => (_req, res) => res.status(404).end()),
+  createLabeledImageReadFile: jest.fn(() => jest.fn()),
 }));
 
 jest.mock('~/models', () => ({

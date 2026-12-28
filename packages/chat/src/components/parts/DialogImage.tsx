@@ -13,9 +13,19 @@ import {
   useDialogEscape,
   usePortalContainer,
 } from '@librechat/client';
+import type {
+  ImageWatermarkColor,
+  ImageWatermarkOverlayPosition,
+  ImageWatermarkSize,
+} from 'librechat-data-provider';
+import type { TPublicImageWatermarkConfig, TSavedImageWatermark } from 'librechat-data-provider';
+import type { WatermarkState } from './watermark';
 import { PICTURE, STAGE, HEADER, FOOTER, WINDOW, useStageFit } from './area/stage';
 import { DetailsButton, DetailsPanel } from './Details';
 import AreaWindow, { AreaButton } from './area/Window';
+import { watermarkAccessibleText } from './watermark';
+import WatermarkControls from './WatermarkControls';
+import WatermarkBadge from './WatermarkBadge';
 
 /** The lightbox is z-250 and not an OGDialogContent, so its tooltips would keep the default 150 and sit behind it. */
 const TOOLTIP_Z_INDEX = 300;
@@ -57,6 +67,17 @@ export default function DialogImage({
   showDetails = true,
   title,
   fileId,
+  watermark,
+  watermarkConfig,
+  uiLanguage,
+  showWatermarkControls = false,
+  canEditWatermark = false,
+  onWatermarkChange,
+  labelText,
+  labelColor,
+  labelSize,
+  labelPosition,
+  showOverlay = false,
 }: {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
@@ -75,6 +96,17 @@ export default function DialogImage({
   title?: string;
   /** The stored file the picture is, which lets the window offer to edit an area of it. */
   fileId?: string;
+  watermark?: TSavedImageWatermark | null;
+  watermarkConfig?: TPublicImageWatermarkConfig | null;
+  uiLanguage?: string | null;
+  showWatermarkControls?: boolean;
+  canEditWatermark?: boolean;
+  onWatermarkChange?: (next: WatermarkState) => void;
+  labelText?: string;
+  labelColor?: ImageWatermarkColor;
+  labelSize?: ImageWatermarkSize;
+  labelPosition?: ImageWatermarkOverlayPosition;
+  showOverlay?: boolean;
 }): React.ReactElement | null {
   const localize = useLocalize();
   const portals = usePortalContainer();
@@ -602,6 +634,13 @@ export default function DialogImage({
   });
 
   const accessibleTitle = title || localize('com_ui_preview');
+  const imageAlt =
+    showOverlay && labelText
+      ? localize('com_ui_labeled_image_alt', {
+          0: accessibleTitle,
+          1: watermarkAccessibleText(labelText, labelText),
+        })
+      : accessibleTitle;
   const unavailableText = localize('com_ui_image_unavailable');
 
   // Reserve the side panel's width (w-80 = 20rem) only when it sits beside the image
@@ -782,7 +821,7 @@ export default function DialogImage({
                         <img
                           ref={imageRef}
                           src={src}
-                          alt={accessibleTitle}
+                          alt={imageAlt}
                           decoding="async"
                           onLoad={fit.onLoad}
                           onError={() => {
@@ -804,6 +843,14 @@ export default function DialogImage({
                           }}
                           draggable={false}
                         />
+                        {showOverlay && labelText && (
+                          <WatermarkBadge
+                            label={labelText}
+                            color={labelColor}
+                            size={labelSize}
+                            position={labelPosition}
+                          />
+                        )}
                       </div>
                     </div>
                   )}
@@ -819,6 +866,20 @@ export default function DialogImage({
                   beside={detailsBeside}
                   onOpenChange={setIsPromptOpen}
                 />
+              )}
+              {showWatermarkControls && onWatermarkChange && (
+                <div
+                  className="border-border-light bg-surface-dialog pointer-events-auto absolute bottom-4 left-1/2 z-10 w-[min(24rem,calc(100vw-2rem))] -translate-x-1/2 rounded-lg border shadow-lg"
+                  data-testid="watermark-controls-panel"
+                >
+                  <WatermarkControls
+                    watermark={watermark}
+                    watermarkConfig={watermarkConfig}
+                    uiLanguage={uiLanguage}
+                    canEdit={canEditWatermark}
+                    onChange={onWatermarkChange}
+                  />
+                </div>
               )}
             </>
           )}

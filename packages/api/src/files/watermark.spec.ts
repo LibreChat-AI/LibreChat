@@ -7,6 +7,7 @@ import {
   buildWatermarkOverlay,
   sanitizeWatermarkText,
   shouldWatermarkImageTool,
+  shouldBurnGeneratedImageWatermark,
 } from './watermark';
 
 async function solidImage(
@@ -79,6 +80,30 @@ describe('shouldWatermarkImageTool', () => {
   });
 });
 
+describe('shouldBurnGeneratedImageWatermark', () => {
+  it('does not burn when users can configure the label', () => {
+    expect(
+      shouldBurnGeneratedImageWatermark('image_gen_oai', {
+        enabled: true,
+        userConfigurable: true,
+      }),
+    ).toBe(false);
+  });
+
+  it('does not burn when the label is optional', () => {
+    expect(
+      shouldBurnGeneratedImageWatermark('image_gen_oai', {
+        enabled: true,
+        userConfigurable: 'optional',
+      }),
+    ).toBe(false);
+  });
+
+  it('burns when enabled and locked', () => {
+    expect(shouldBurnGeneratedImageWatermark('image_gen_oai', { enabled: true })).toBe(true);
+  });
+});
+
 describe('sanitizeWatermarkText and escapeSvgText', () => {
   it('falls back to AI-generated for missing, empty, or invisible-only input', () => {
     expect(sanitizeWatermarkText(undefined)).toBe('AI-generated');
@@ -102,8 +127,8 @@ describe('sanitizeWatermarkText and escapeSvgText', () => {
 describe('buildWatermarkOverlay', () => {
   it.each(['top-left', 'top-right', 'bottom-left', 'bottom-right'] as const)(
     'places and bounds the pill inside the %s corner',
-    (position) => {
-      const overlay = buildWatermarkOverlay({
+    async (position) => {
+      const overlay = await buildWatermarkOverlay({
         width: 768,
         height: 512,
         text: '<AI & "Co">',
@@ -129,6 +154,50 @@ describe('buildWatermarkOverlay', () => {
     },
   );
 
+  it('renders a centered black pill by default', async () => {
+    const overlay = await buildWatermarkOverlay({
+      width: 768,
+      height: 512,
+      text: 'AI-generated',
+      position: 'bottom-right',
+    });
+    expect(overlay.text).toBe('AI-generated');
+    expect(overlay.svg).toContain('text-anchor="middle"');
+    expect(overlay.svg).toContain('fill-opacity="0.62"');
+    expect(overlay.svg).not.toContain('<path');
+    expect(overlay.svg).not.toContain('AI-GENERATED');
+  });
+
+  it('applies the configured color to the pill', async () => {
+    const overlay = await buildWatermarkOverlay({
+      width: 768,
+      height: 512,
+      text: 'AI-generated',
+      position: 'bottom-right',
+      color: 'whiteTransparent',
+    });
+    expect(overlay.text).toBe('AI-generated');
+    expect(overlay.svg).toContain('text-anchor="middle"');
+    expect(overlay.svg).toContain('fill="rgb(255, 255, 255)"');
+    expect(overlay.svg).toContain('fill-opacity="0.72"');
+    expect(overlay.svg).not.toContain('AI-GENERATED');
+  });
+
+  it('replaces the icon token with the AI mark', async () => {
+    const overlay = await buildWatermarkOverlay({
+      width: 768,
+      height: 512,
+      text: '{{0}} Generated',
+      position: 'bottom-right',
+      color: 'whiteTransparent',
+      size: 'large',
+    });
+    expect(overlay.svg).toContain('<path');
+    expect(overlay.svg).toContain('Generated');
+    expect(overlay.svg).not.toContain('GENERATED');
+    expect(overlay.text).toBe('Generated');
+  });
+
   it.each([
     [1, 1],
     [8, 8],
@@ -136,8 +205,8 @@ describe('buildWatermarkOverlay', () => {
     [2000, 16],
     [16, 2000],
     [64, 48],
-  ])('always fits within extreme %ix%i dimensions', (width, height) => {
-    const overlay = buildWatermarkOverlay({
+  ])('always fits within extreme %ix%i dimensions', async (width, height) => {
+    const overlay = await buildWatermarkOverlay({
       width,
       height,
       text: 'A very long watermark label that exceeds narrow image widths easily',
@@ -171,6 +240,21 @@ describe('applyImageWatermark', () => {
     });
     expect(await cornerMean(topLeft.buffer, 'top-left')).toBeLessThan(225);
     expect(await cornerMean(topLeft.buffer, 'bottom-right')).toBeGreaterThan(234);
+  });
+
+  it('composites a configured color and language label', async () => {
+    const input = await solidImage(512, 512);
+    const labeled = await applyImageWatermark(input, {
+      enabled: true,
+      userConfigurable: true,
+      text: { en: '{{0}} Generated', nl: 'Gemaakt met {{0}}' },
+      language: 'en',
+      color: 'blackTransparent',
+      size: 'large',
+      position: 'bottom-right',
+    });
+    expect(await cornerMean(labeled.buffer, 'bottom-right')).toBeLessThan(230);
+    expect(labeled.type).toBe('image/png');
   });
 
   it('normalizes EXIF orientation and preserves plain EXIF metadata on JPEG and PNG', async () => {

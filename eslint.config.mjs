@@ -547,6 +547,9 @@ export default [
             // The box a chat image of known dimensions reserves before it loads.
             'chat-image-sized',
             'chat-image-fit',
+            // Overlay pill on a generated image, sized from the rendered picture.
+            'watermark-badge',
+            'watermark-icon',
             // Sizes the code and logs of a code-interpreter card; an e2e spec queries it too.
             'code-analyze-block',
           ],

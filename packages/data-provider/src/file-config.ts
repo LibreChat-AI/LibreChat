@@ -803,6 +803,78 @@ export const DEFAULT_IMAGE_WATERMARK_TEXT = 'AI-generated';
 export const DEFAULT_IMAGE_WATERMARK_POSITION: ImageWatermarkPosition = 'bottom-right';
 export const MAX_IMAGE_WATERMARK_TEXT_LENGTH = 64;
 
+export const IMAGE_WATERMARK_LANGUAGE_CODE = /^[a-z]{2}$/;
+export type ImageWatermarkLanguage = 'auto' | string;
+
+export function isWatermarkLanguageCode(value: unknown): value is string {
+  return typeof value === 'string' && IMAGE_WATERMARK_LANGUAGE_CODE.test(value);
+}
+
+export const IMAGE_WATERMARK_COLORS = [
+  'black',
+  'blackTransparent',
+  'white',
+  'whiteTransparent',
+] as const;
+
+export const IMAGE_WATERMARK_SIZES = ['small', 'large'] as const;
+
+export const IMAGE_WATERMARK_OVERLAY_POSITIONS = [
+  'topLeft',
+  'topRight',
+  'bottomLeft',
+  'bottomRight',
+] as const;
+
+export type ImageWatermarkColor = (typeof IMAGE_WATERMARK_COLORS)[number];
+export type ImageWatermarkSize = (typeof IMAGE_WATERMARK_SIZES)[number];
+export type ImageWatermarkOverlayPosition = (typeof IMAGE_WATERMARK_OVERLAY_POSITIONS)[number];
+export type ImageWatermarkLabelLanguage = string;
+
+export const DEFAULT_IMAGE_WATERMARK_COLOR: ImageWatermarkColor = 'blackTransparent';
+export const DEFAULT_IMAGE_WATERMARK_SIZE: ImageWatermarkSize = 'large';
+export const DEFAULT_IMAGE_WATERMARK_OVERLAY_POSITION: ImageWatermarkOverlayPosition =
+  'bottomRight';
+
+export const IMAGE_WATERMARK_FONT_RATIO = 0.0175;
+export const IMAGE_WATERMARK_MARGIN_RATIO = 0.015;
+export const IMAGE_WATERMARK_MIN_FONT_PX = 10;
+export const IMAGE_WATERMARK_MIN_MARGIN_PX = 6;
+export const IMAGE_WATERMARK_ICON_ASPECT = 22 / 16;
+export const IMAGE_WATERMARK_ICON_TOKEN = '{{0}}';
+
+export type TSavedImageWatermark = {
+  enabled: boolean;
+  color?: string;
+  size?: string;
+  position?: string;
+  language?: string;
+};
+
+export function splitWatermarkLabel(label: string): {
+  text: string;
+  iconAtEnd: boolean;
+  hasIcon: boolean;
+} {
+  return {
+    text: label.split(IMAGE_WATERMARK_ICON_TOKEN).join('').replace(/\s+/g, ' ').trim(),
+    iconAtEnd: label.trimEnd().endsWith(IMAGE_WATERMARK_ICON_TOKEN),
+    hasIcon: label.includes(IMAGE_WATERMARK_ICON_TOKEN),
+  };
+}
+
+export type ImageWatermarkColorStyle = {
+  background: string;
+  foreground: string;
+};
+
+export const IMAGE_WATERMARK_COLOR_STYLES: Record<ImageWatermarkColor, ImageWatermarkColorStyle> = {
+  black: { background: 'rgba(0, 0, 0, 1)', foreground: '#ffffff' },
+  blackTransparent: { background: 'rgba(0, 0, 0, 0.72)', foreground: '#ffffff' },
+  white: { background: 'rgba(255, 255, 255, 1)', foreground: '#000000' },
+  whiteTransparent: { background: 'rgba(255, 255, 255, 0.72)', foreground: '#000000' },
+};
+
 /** Rejects XML 1.0 forbidden code points and unpaired UTF-16 surrogates. */
 export function hasXmlInvalidChars(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
@@ -833,27 +905,179 @@ export function hasVisibleWatermarkText(value: string): boolean {
   return /[^\p{White_Space}\p{Cf}\p{Mn}\p{Mc}\p{Me}]/u.test(value);
 }
 
+const watermarkTextValueSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(MAX_IMAGE_WATERMARK_TEXT_LENGTH)
+  .refine((value) => !hasXmlInvalidChars(value), {
+    message: 'Watermark text must not contain control or XML-invalid characters.',
+    params: { reason: 'xml_invalid_characters' },
+  })
+  .refine((value) => hasVisibleWatermarkText(value), {
+    message: 'Watermark text must contain at least one visible character.',
+    params: { reason: 'invisible_watermark_text' },
+  });
+
+const watermarkLanguageCodeSchema = z.string().regex(IMAGE_WATERMARK_LANGUAGE_CODE, {
+  message: 'Watermark language keys must be ISO 639-1 codes.',
+});
+
+const watermarkTextMapSchema = z
+  .object({
+    en: watermarkTextValueSchema,
+  })
+  .catchall(watermarkTextValueSchema)
+  .superRefine((value, ctx) => {
+    for (const key of Object.keys(value)) {
+      if (!isWatermarkLanguageCode(key)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [key],
+          message: 'Watermark language keys must be ISO 639-1 codes.',
+        });
+      }
+    }
+  });
+
 export const imageWatermarkSchema = z.object({
   enabled: z.boolean().optional(),
-  text: z
-    .string()
-    .trim()
-    .min(1)
-    .max(MAX_IMAGE_WATERMARK_TEXT_LENGTH)
-    .refine((value) => !hasXmlInvalidChars(value), {
-      message: 'Watermark text must not contain control or XML-invalid characters.',
-      params: { reason: 'xml_invalid_characters' },
-    })
-    .refine((value) => hasVisibleWatermarkText(value), {
-      message: 'Watermark text must contain at least one visible character.',
-      params: { reason: 'invisible_watermark_text' },
-    })
-    .optional(),
+  text: z.union([watermarkTextValueSchema, watermarkTextMapSchema]).optional(),
   position: z.enum(IMAGE_WATERMARK_POSITIONS).optional(),
   includeMcp: z.boolean().optional(),
+  /** True lets users restyle or toggle the label, on by default. `"optional"` is the same, but labels start off. */
+  userConfigurable: z.union([z.boolean(), z.literal('optional')]).optional(),
+  size: z.enum(IMAGE_WATERMARK_SIZES).optional(),
+  language: z.union([z.literal('auto'), watermarkLanguageCodeSchema]).optional(),
+  color: z.enum(IMAGE_WATERMARK_COLORS).optional(),
 });
 
 export type TImageWatermarkConfig = z.infer<typeof imageWatermarkSchema>;
+
+export type TPublicImageWatermarkConfig = {
+  enabled: boolean;
+  userConfigurable: boolean;
+  defaultEnabled?: boolean;
+  languages: string[];
+  text: string | ({ en: string } & Record<string, string>);
+  position: ImageWatermarkPosition;
+  size: ImageWatermarkSize;
+  language: ImageWatermarkLanguage;
+  color: ImageWatermarkColor;
+  includeMcp: boolean;
+};
+
+export function getWatermarkLanguages(text?: TImageWatermarkConfig['text']): string[] {
+  if (text == null || typeof text === 'string') {
+    return ['en'];
+  }
+  const languages: string[] = [];
+  if (typeof text.en === 'string' && text.en.trim()) {
+    languages.push('en');
+  }
+  for (const [code, value] of Object.entries(text)) {
+    if (code === 'en' || !isWatermarkLanguageCode(code)) {
+      continue;
+    }
+    if (typeof value === 'string' && value.trim()) {
+      languages.push(code);
+    }
+  }
+  return languages.length > 0 ? languages : ['en'];
+}
+
+export function resolveWatermarkText(
+  text: TImageWatermarkConfig['text'] | undefined,
+  language?: string | null,
+): string {
+  if (text == null) {
+    return DEFAULT_IMAGE_WATERMARK_TEXT;
+  }
+  if (typeof text === 'string') {
+    return text;
+  }
+  if (language && language !== 'en') {
+    const localized = text[language];
+    if (typeof localized === 'string' && localized.trim()) {
+      return localized;
+    }
+  }
+  return text.en;
+}
+
+export function toWatermarkPosition(position?: string | null): ImageWatermarkPosition {
+  switch (position) {
+    case 'topLeft':
+    case 'top-left':
+      return 'top-left';
+    case 'topRight':
+    case 'top-right':
+      return 'top-right';
+    case 'bottomLeft':
+    case 'bottom-left':
+      return 'bottom-left';
+    case 'bottomRight':
+    case 'bottom-right':
+    default:
+      return DEFAULT_IMAGE_WATERMARK_POSITION;
+  }
+}
+
+export function toImageWatermarkOverlayPosition(
+  position?: string | null,
+): ImageWatermarkOverlayPosition {
+  switch (toWatermarkPosition(position)) {
+    case 'top-left':
+      return 'topLeft';
+    case 'top-right':
+      return 'topRight';
+    case 'bottom-left':
+      return 'bottomLeft';
+    default:
+      return 'bottomRight';
+  }
+}
+
+export function isImageWatermarkUserConfigurable(
+  userConfigurable?: TImageWatermarkConfig['userConfigurable'] | null,
+): boolean {
+  return userConfigurable === true || userConfigurable === 'optional';
+}
+
+export function resolvePublicImageWatermarkConfig(
+  watermark?: TImageWatermarkConfig | null,
+): TPublicImageWatermarkConfig {
+  const languages = getWatermarkLanguages(watermark?.text);
+  let language: ImageWatermarkLanguage = 'en';
+  if (languages.length > 1) {
+    language = 'auto';
+    if (
+      watermark?.language &&
+      watermark.language !== 'auto' &&
+      languages.includes(watermark.language)
+    ) {
+      language = watermark.language;
+    }
+  }
+  return {
+    enabled: watermark?.enabled === true,
+    userConfigurable: isImageWatermarkUserConfigurable(watermark?.userConfigurable),
+    defaultEnabled: watermark?.userConfigurable !== 'optional',
+    languages,
+    text: watermark?.text ?? DEFAULT_IMAGE_WATERMARK_TEXT,
+    position: watermark?.position ?? DEFAULT_IMAGE_WATERMARK_POSITION,
+    size: watermark?.size ?? DEFAULT_IMAGE_WATERMARK_SIZE,
+    language,
+    color: watermark?.color ?? DEFAULT_IMAGE_WATERMARK_COLOR,
+    includeMcp: watermark?.includeMcp === true,
+  };
+}
+
+export function shouldBurnWatermarkAtSave(watermark?: TImageWatermarkConfig | null): boolean {
+  return (
+    watermark?.enabled === true && !isImageWatermarkUserConfigurable(watermark.userConfigurable)
+  );
+}
 
 export const imageCredentialsSchema = z.object({
   /** Sign generated images with C2PA Content Credentials. Needs a key and certificate from
@@ -891,21 +1115,25 @@ export const imageGenerationConfigSchema = z
      * Credentials) survives. Takes precedence over `percentage` and `px`. */
     keepOriginal: z.boolean().optional(),
     /** Burn a visible text pill onto generated images before storage. Off by default.
-     * Cannot be combined with `keepOriginal: true`, because watermarking re-encodes the
-     * image and drops signed provenance metadata (such as C2PA Content Credentials). */
+     * Cannot be combined with `keepOriginal: true` unless the watermark is user-configurable,
+     * because burn-at-save re-encodes the image and drops signed provenance metadata. */
     watermark: imageWatermarkSchema.optional(),
     /** Sign the finished image as the last step before storage. Has no effect with
      * `keepOriginal: true`, which stores the bytes untouched. */
     contentCredentials: imageCredentialsSchema.optional(),
   })
   .superRefine((value, ctx) => {
-    if (value.keepOriginal === true && value.watermark?.enabled === true) {
+    if (
+      value.keepOriginal === true &&
+      value.watermark?.enabled === true &&
+      !isImageWatermarkUserConfigurable(value.watermark?.userConfigurable)
+    ) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['watermark', 'enabled'],
         params: { reason: 'watermark_conflicts_with_keep_original' },
         message:
-          'fileConfig.imageGeneration.keepOriginal cannot be enabled together with watermark.enabled because watermarking re-encodes the image and drops signed provenance metadata (such as C2PA).',
+          'fileConfig.imageGeneration.keepOriginal cannot be enabled together with watermark.enabled unless the watermark is user-configurable, because burn-at-save re-encodes the image and drops signed provenance metadata (such as C2PA).',
       });
     }
   });

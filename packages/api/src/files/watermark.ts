@@ -1,12 +1,23 @@
 import sharp from 'sharp';
 import {
   Constants,
+  IMAGE_WATERMARK_COLOR_STYLES,
+  IMAGE_WATERMARK_ICON_ASPECT,
   hasVisibleWatermarkText,
+  resolveWatermarkText,
+  shouldBurnWatermarkAtSave,
+  splitWatermarkLabel,
+  toWatermarkPosition,
   DEFAULT_IMAGE_WATERMARK_TEXT,
   MAX_IMAGE_WATERMARK_TEXT_LENGTH,
   DEFAULT_IMAGE_WATERMARK_POSITION,
 } from 'librechat-data-provider';
-import type { ImageWatermarkPosition, TImageWatermarkConfig } from 'librechat-data-provider';
+import type {
+  ImageWatermarkColor,
+  ImageWatermarkSize,
+  ImageWatermarkPosition,
+  TImageWatermarkConfig,
+} from 'librechat-data-provider';
 import {
   IMAGE_GEN_OAI_TOOL,
   IMAGE_EDIT_OAI_TOOL,
@@ -43,6 +54,11 @@ const MAX_FONT_SIZE = 40;
 const PILL_HEIGHT_RATIO = 1.85;
 const PILL_HORIZONTAL_PADDING_EM = 1.6;
 
+const AI_MARK_PATHS = [
+  'M0.465125 15.9998C0.346729 15.9998 0.239207 15.95 0.143766 15.8518C0.0471167 15.7522 0 15.6428 0 15.5209C0 15.445 0.00725149 15.3766 0.0217489 15.3157L5.23838 0.643243C5.28308 0.475324 5.3749 0.327308 5.51625 0.197948C5.65639 0.0685879 5.85331 0.00390625 6.1046 0.00390625H9.38946C9.64075 0.00390625 9.83646 0.0685879 9.97781 0.197948C10.118 0.327308 10.211 0.476568 10.2557 0.643243L15.4494 15.3157C15.4784 15.3766 15.4941 15.445 15.4941 15.5209C15.4941 15.6428 15.4457 15.7535 15.3503 15.8518C15.2536 15.9513 15.1389 15.9998 15.006 15.9998H12.2756C12.0534 15.9998 11.8866 15.9426 11.7767 15.8281C11.6655 15.7137 11.5955 15.6104 11.5653 15.5196L10.6991 13.1887H4.77205L3.92879 15.5196C3.89859 15.6104 3.83214 15.7137 3.72945 15.8281C3.62555 15.9426 3.44796 15.9998 3.19667 15.9998H0.466334H0.465125ZM5.68176 9.89746H9.8111L7.72468 3.86356L5.68297 9.89746H5.68176Z',
+  'M17.8008 15.9996C17.6375 15.9996 17.5046 15.9461 17.4006 15.8391C17.2966 15.7322 17.2446 15.5953 17.2446 15.4274V0.57217C17.2446 0.404251 17.2966 0.267428 17.4006 0.160457C17.5046 0.0534865 17.6375 0 17.8008 0H20.7772C20.9404 0 21.0734 0.0534865 21.1774 0.160457C21.2814 0.267428 21.3334 0.404251 21.3334 0.57217V15.4274C21.3334 15.5953 21.2814 15.7322 21.1774 15.8391C21.0734 15.9461 20.9404 15.9996 20.7772 15.9996H17.8008Z',
+];
+
 export type WatermarkOverlay = {
   svg: string;
   width: number;
@@ -58,6 +74,10 @@ export type WatermarkedImageBuffer = {
   width: number;
   height: number;
   type: string | undefined;
+};
+
+export type ApplyImageWatermarkOptions = TImageWatermarkConfig & {
+  language?: string;
 };
 
 /** Whether sharp can retain plain EXIF metadata when encoding `format`. */
@@ -92,6 +112,13 @@ export function shouldWatermarkImageTool(
     return true;
   }
   return false;
+}
+
+export function shouldBurnGeneratedImageWatermark(
+  toolName: string | undefined,
+  watermark?: TImageWatermarkConfig,
+): boolean {
+  return shouldBurnWatermarkAtSave(watermark) && shouldWatermarkImageTool(toolName, watermark);
 }
 
 /**
@@ -207,6 +234,53 @@ function resolveCornerCoords(
   };
 }
 
+function parseCssColor(color: string): { fill: string; opacity: number } {
+  const rgba = color.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)$/i);
+  if (!rgba) {
+    return { fill: color, opacity: 1 };
+  }
+  const [, r, g, b, a] = rgba;
+  return {
+    fill: `rgb(${r}, ${g}, ${b})`,
+    opacity: a == null ? 1 : Number(a),
+  };
+}
+
+function aiMarkSvg(x: number, y: number, width: number, height: number, fill: string): string {
+  const sx = width / 22;
+  const sy = height / 16;
+  return (
+    `<g transform="translate(${x} ${y}) scale(${sx} ${sy})" fill="${fill}">` +
+    AI_MARK_PATHS.map((d) => `<path d="${d}"/>`).join('') +
+    `</g>`
+  );
+}
+
+function resolveWatermarkPaint(color?: ImageWatermarkColor): {
+  fill: string;
+  opacity: number;
+  foreground: string;
+  textOpacity: number;
+} {
+  if (!color) {
+    return { fill: '#000000', opacity: 0.62, foreground: '#ffffff', textOpacity: 0.96 };
+  }
+  const { background, foreground } = IMAGE_WATERMARK_COLOR_STYLES[color];
+  const parsed = parseCssColor(background);
+  return { fill: parsed.fill, opacity: parsed.opacity, foreground, textOpacity: 1 };
+}
+
+function iconWidthFor(fontSize: number, hasIcon: boolean): number {
+  return hasIcon ? Math.round(fontSize * IMAGE_WATERMARK_ICON_ASPECT) : 0;
+}
+
+function contentWidthEm(label: string, hasIcon: boolean): number {
+  const textEm = label ? estimateTextEmWidth(label) : 0;
+  const iconEm = hasIcon ? IMAGE_WATERMARK_ICON_ASPECT : 0;
+  const gapEm = hasIcon && label ? 0.35 : 0;
+  return textEm + iconEm + gapEm;
+}
+
 /**
  * Builds an SVG pill overlay sized and clamped strictly within `width x height`.
  * On images too small to render legible 8px text, falls back to a dark translucent corner badge
@@ -216,20 +290,18 @@ export function buildWatermarkOverlay(options: {
   width: number;
   height: number;
   text?: string;
-  position?: ImageWatermarkPosition;
+  position?: ImageWatermarkPosition | string;
+  color?: ImageWatermarkColor;
+  size?: ImageWatermarkSize;
 }): WatermarkOverlay {
   const { width, height } = options;
   if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) {
     throw new Error('Cannot build watermark overlay for invalid image dimensions');
   }
 
-  const position: ImageWatermarkPosition =
-    options.position === 'top-left' ||
-    options.position === 'top-right' ||
-    options.position === 'bottom-left' ||
-    options.position === 'bottom-right'
-      ? options.position
-      : DEFAULT_IMAGE_WATERMARK_POSITION;
+  const position = toWatermarkPosition(options.position ?? DEFAULT_IMAGE_WATERMARK_POSITION);
+  const paint = resolveWatermarkPaint(options.color);
+  const sizeScale = options.size === 'small' ? 0.75 : 1;
 
   const margin =
     width < 12 || height < 12
@@ -238,10 +310,12 @@ export function buildWatermarkOverlay(options: {
   const maxPillWidth = Math.max(1, width - 2 * margin);
   const maxPillHeight = Math.max(1, height - 2 * margin);
 
-  const baseFontSize = Math.max(10, Math.min(MAX_FONT_SIZE, Math.round(width * 0.024)));
+  const baseFontSize = Math.max(10, Math.min(MAX_FONT_SIZE, Math.round(width * 0.024 * sizeScale)));
   const maxFontForHeight = Math.floor(maxPillHeight / PILL_HEIGHT_RATIO);
   let fontSize = Math.min(baseFontSize, maxFontForHeight);
   let label: string | null = null;
+  let hasIcon = false;
+  let iconAtEnd = false;
 
   if (
     width >= MIN_TEXT_CANVAS_WIDTH &&
@@ -249,19 +323,23 @@ export function buildWatermarkOverlay(options: {
     fontSize >= MIN_FONT_SIZE
   ) {
     const sanitized = sanitizeWatermarkText(options.text);
-    const neededEm = estimateTextEmWidth(sanitized) + PILL_HORIZONTAL_PADDING_EM;
+    const parts = splitWatermarkLabel(sanitized);
+    hasIcon = parts.hasIcon;
+    iconAtEnd = parts.iconAtEnd;
+    const candidate = parts.hasIcon ? parts.text : sanitized;
+    const neededEm = contentWidthEm(candidate, hasIcon) + PILL_HORIZONTAL_PADDING_EM;
     if (fontSize * neededEm > maxPillWidth) {
       fontSize = Math.max(MIN_FONT_SIZE, Math.floor(maxPillWidth / neededEm));
     }
-    if (fontSize * neededEm <= maxPillWidth) {
-      label = sanitized;
+    if (fontSize * neededEm <= maxPillWidth || (hasIcon && !candidate)) {
+      label = candidate;
     } else {
-      label = truncateTextToFit(sanitized, MIN_FONT_SIZE, maxPillWidth);
+      label = truncateTextToFit(candidate, MIN_FONT_SIZE, maxPillWidth);
       fontSize = MIN_FONT_SIZE;
     }
   }
 
-  if (!label) {
+  if (label == null && !hasIcon) {
     const pillWidth = Math.min(maxPillWidth, Math.max(1, Math.min(24, Math.floor(width / 3))));
     const pillHeight = Math.min(maxPillHeight, Math.max(1, Math.min(12, Math.floor(height / 3))));
     const rx = Math.floor(Math.min(pillWidth, pillHeight) / 2);
@@ -275,34 +353,68 @@ export function buildWatermarkOverlay(options: {
     );
     const svg =
       `<svg xmlns="http://www.w3.org/2000/svg" width="${pillWidth}" height="${pillHeight}">` +
-      `<rect x="0" y="0" width="${pillWidth}" height="${pillHeight}" rx="${rx}" fill="#000000" fill-opacity="0.62"/>` +
+      `<rect x="0" y="0" width="${pillWidth}" height="${pillHeight}" rx="${rx}" fill="${paint.fill}" fill-opacity="${paint.opacity}"/>` +
       `</svg>`;
     return { svg, width: pillWidth, height: pillHeight, left, top, text: null };
   }
 
+  const displayLabel = label ?? '';
   const pillWidth = Math.min(
     maxPillWidth,
-    Math.ceil(fontSize * (estimateTextEmWidth(label) + PILL_HORIZONTAL_PADDING_EM)),
+    Math.ceil(fontSize * (contentWidthEm(displayLabel, hasIcon) + PILL_HORIZONTAL_PADDING_EM)),
   );
   const pillHeight = Math.min(maxPillHeight, Math.ceil(fontSize * PILL_HEIGHT_RATIO));
   const rx = Math.floor(pillHeight / 2);
   const { left, top } = resolveCornerCoords(width, height, pillWidth, pillHeight, margin, position);
-  const textX = Math.round(pillWidth / 2);
   const textY = Math.round(pillHeight / 2 + fontSize * 0.35);
-  const escaped = escapeSvgText(label);
+  const iconWidth = iconWidthFor(fontSize, hasIcon);
+  const iconHeight = hasIcon ? fontSize : 0;
+  const gap = hasIcon && displayLabel ? Math.round(fontSize * 0.35) : 0;
+  const textWidth = displayLabel ? fontSize * estimateTextEmWidth(displayLabel) : 0;
+  const contentWidth = iconWidth + gap + textWidth;
+  let cursor = Math.round((pillWidth - contentWidth) / 2);
+  const iconY = (pillHeight - iconHeight) / 2;
+  let content = '';
+  const drawIcon = () => {
+    content += aiMarkSvg(cursor, iconY, iconWidth, iconHeight, paint.foreground);
+    cursor += iconWidth;
+  };
+  const drawText = (anchor: 'middle' | 'start', x: number) => {
+    if (!displayLabel) {
+      return;
+    }
+    content +=
+      `<text x="${x}" y="${textY}" text-anchor="${anchor}" ` +
+      `font-family="DejaVu Sans, Liberation Sans, Arial, Helvetica, sans-serif" ` +
+      `font-size="${fontSize}" font-weight="600" fill="${paint.foreground}" fill-opacity="${paint.textOpacity}">${escapeSvgText(displayLabel)}</text>`;
+  };
+
+  if (!hasIcon) {
+    drawText('middle', Math.round(pillWidth / 2));
+  } else if (!iconAtEnd) {
+    drawIcon();
+    if (displayLabel) {
+      cursor += gap;
+    }
+    drawText('start', cursor);
+  } else {
+    drawText('start', cursor);
+    if (displayLabel) {
+      cursor += textWidth + gap;
+    }
+    drawIcon();
+  }
 
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${pillWidth}" height="${pillHeight}">` +
     `<defs><clipPath id="p"><rect x="0" y="0" width="${pillWidth}" height="${pillHeight}" rx="${rx}"/></clipPath></defs>` +
     `<g clip-path="url(#p)">` +
     `<rect x="0.5" y="0.5" width="${Math.max(1, pillWidth - 1)}" height="${Math.max(1, pillHeight - 1)}" rx="${rx}" ` +
-    `fill="#000000" fill-opacity="0.62" stroke="#ffffff" stroke-opacity="0.24" stroke-width="1"/>` +
-    `<text x="${textX}" y="${textY}" text-anchor="middle" ` +
-    `font-family="DejaVu Sans, Liberation Sans, Arial, Helvetica, sans-serif" ` +
-    `font-size="${fontSize}" font-weight="600" fill="#ffffff" fill-opacity="0.96">${escaped}</text>` +
+    `fill="${paint.fill}" fill-opacity="${paint.opacity}" stroke="#ffffff" stroke-opacity="0.24" stroke-width="1"/>` +
+    content +
     `</g></svg>`;
 
-  return { svg, width: pillWidth, height: pillHeight, left, top, text: label };
+  return { svg, width: pillWidth, height: pillHeight, left, top, text: displayLabel || null };
 }
 
 /**
@@ -311,9 +423,24 @@ export function buildWatermarkOverlay(options: {
  * and preserves plain EXIF metadata when sharp supports EXIF output for the image format.
  * Re-encoding drops signed provenance metadata such as C2PA Content Credentials.
  */
+function resolveApplyOptions(watermark?: ApplyImageWatermarkOptions): {
+  text: string;
+  position: ImageWatermarkPosition;
+  color?: ImageWatermarkColor;
+  size?: ImageWatermarkSize;
+} {
+  const language = watermark?.language === 'auto' ? 'en' : watermark?.language;
+  return {
+    text: sanitizeWatermarkText(resolveWatermarkText(watermark?.text, language)),
+    position: toWatermarkPosition(watermark?.position),
+    color: watermark?.color,
+    size: watermark?.size,
+  };
+}
+
 export async function applyImageWatermark(
   inputBuffer: Buffer,
-  watermark?: TImageWatermarkConfig,
+  watermark?: ApplyImageWatermarkOptions,
 ): Promise<WatermarkedImageBuffer> {
   const metadata = await sharp(inputBuffer).metadata();
   const width = metadata.autoOrient?.width ?? metadata.width;
@@ -322,16 +449,25 @@ export async function applyImageWatermark(
     throw new Error('Cannot apply watermark to image without valid dimensions');
   }
 
+  const resolved = resolveApplyOptions(watermark);
   const overlay = buildWatermarkOverlay({
     width,
     height,
-    text: watermark?.text,
-    position: watermark?.position,
+    text: resolved.text,
+    position: resolved.position,
+    color: resolved.color,
+    size: resolved.size,
   });
 
   let pipeline = sharp(inputBuffer)
     .rotate()
-    .composite([{ input: Buffer.from(overlay.svg), left: overlay.left, top: overlay.top }]);
+    .composite([
+      {
+        input: Buffer.from(overlay.svg),
+        left: Math.round(overlay.left),
+        top: Math.round(overlay.top),
+      },
+    ]);
 
   if (supportsExifOutputFormat(metadata.format)) {
     pipeline = pipeline.keepExif();

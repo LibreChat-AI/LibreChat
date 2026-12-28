@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { FileContext } from 'librechat-data-provider';
 import { PixelCard, useLocalize } from '@librechat/client';
 import type {
   TAttachment,
@@ -299,6 +300,8 @@ export default function ImageGen({
                 height={imageDims?.height}
                 args={parsedArgs}
                 fileId={(attachment as TFile | undefined)?.file_id}
+                context={FileContext.image_generation}
+                watermark={(attachment as TAttachment | undefined)?.watermark}
               />
             )}
           </div>

@@ -1501,6 +1501,52 @@ describe('Share Methods', () => {
       expect(attachment).not.toHaveProperty('metadata');
     });
 
+    test('keeps image_generation context so shared generated images can still be labeled', async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const conversationId = `conv_${nanoid()}`;
+      const shareId = `share_${nanoid()}`;
+
+      const message = await Message.create({
+        messageId: `msg_${nanoid()}`,
+        conversationId,
+        user: userId,
+        sender: 'assistant',
+        isCreatedByUser: false,
+        text: 'generated',
+        attachments: [
+          {
+            file_id: 'gen-1',
+            filename: 'gen.png',
+            type: 'image/png',
+            context: 'image_generation',
+            watermark: { enabled: true },
+          },
+          {
+            file_id: 'upload-1',
+            filename: 'upload.png',
+            type: 'image/png',
+            context: 'message_attachment',
+          },
+        ],
+      });
+
+      await SharedLink.create({
+        shareId,
+        conversationId,
+        user: userId,
+        messages: [message._id],
+      });
+
+      const result = await shareMethods.getSharedMessages(shareId);
+      const attachments = result?.messages[0]?.attachments ?? [];
+      expect(attachments[0]).toMatchObject({
+        file_id: 'gen-1',
+        context: 'image_generation',
+        watermark: { enabled: true },
+      });
+      expect(attachments[1]).not.toHaveProperty('context');
+    });
+
     test('strips steer-part files from content when the link excludes files', async () => {
       const userId = new mongoose.Types.ObjectId().toString();
       const conversationId = `conv_${nanoid()}`;
