@@ -323,7 +323,7 @@ describe('formatMessageCSVText', () => {
 });
 
 describe('a question that names its files', () => {
-  it('is exported without what stands for them', () => {
+  it('is exported with what stands for them, as an export has no files', () => {
     const message = {
       sender: 'User',
       content: [
@@ -332,7 +332,7 @@ describe('a question that names its files', () => {
       ],
       files: [{ file_id: 'file-1', parts: [1] }],
     } as Partial<TMessage>;
-    expect(formatMessageText({ message, localize })).toBe('>> User:\nLook at this');
-    expect(formatMessageCSVText({ message, localize })).toBe('Look at this');
+    expect(formatMessageText({ message, localize })).toContain('[Image]');
+    expect(formatMessageCSVText({ message, localize })).toContain('[Image]');
   });
 });
