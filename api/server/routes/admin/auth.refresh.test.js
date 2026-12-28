@@ -614,6 +614,16 @@ describe('admin auth social route availability', () => {
     },
   );
 
+  it('rejects an unrecognized callback before invoking the provider strategy', async () => {
+    passport._strategy.mockReturnValue({ name: 'googleAdmin' });
+
+    const response = await request(app).get('/api/admin/oauth/google/callback?state=invalid');
+
+    expect(response.status).toBe(302);
+    expect(response.headers.location).toContain('/auth/google/callback?error=auth_failed');
+    expect(passport.authenticate).not.toHaveBeenCalled();
+  });
+
   it('starts admin login when the strategy is registered', async () => {
     passport._strategy.mockReturnValue({ name: 'googleAdmin' });
     storeAndStripChallenge.mockResolvedValue(true);
