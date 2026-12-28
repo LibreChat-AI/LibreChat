@@ -614,7 +614,8 @@ function lookupOwn(map: Readonly<Record<string, string>>, key: string): string |
 /**
  * Infers the MIME type from a file's extension when the browser reports no type or only the
  * generic `application/octet-stream`, and normalizes known non-standard MIME type aliases to
- * their canonical forms.
+ * their canonical forms. Reported types are reduced to a lowercase base type without parameters
+ * so upload allowlists can match them.
  * @param fileName - The file name including its extension
  * @param currentType - The MIME type reported by the browser (may be empty string)
  * @returns The normalized or inferred MIME type; empty string if unresolvable
@@ -622,7 +623,7 @@ function lookupOwn(map: Readonly<Record<string, string>>, key: string): string |
 export function inferMimeType(fileName: string, currentType: string): string {
   const raw = currentType ?? '';
   const base = raw.split(';')[0].trim().toLowerCase();
-  const normalized = base ? (lookupOwn(mimeTypeAliases, base) ?? raw) : raw;
+  const normalized = base ? (lookupOwn(mimeTypeAliases, base) ?? base) : raw;
 
   if (base && base !== 'application/octet-stream') {
     return normalized;

@@ -83,6 +83,27 @@ describe('inferMimeType', () => {
     expect(inferMimeType('doc.pdf', 'application/pdf')).toBe('application/pdf');
   });
 
+  it.each([
+    ['notes.txt', 'text/plain; charset=utf-8', 'text/plain'],
+    ['notes.txt', 'TEXT/PLAIN; charset=UTF-8', 'text/plain'],
+    ['doc.pdf', 'Application/PDF', 'application/pdf'],
+    ['photo.jpg', 'IMAGE/JPEG', 'image/jpeg'],
+    ['photo.jpg', 'image/jpeg; charset=binary', 'image/jpeg'],
+    [
+      'sheet.xlsx',
+      'APPLICATION/VND.OPENXMLFORMATS-OFFICEDOCUMENT.SPREADSHEETML.SHEET',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    ],
+  ])(
+    'should canonicalize %s reported as %s to %s so upload checks accept it',
+    (fileName, browserType, expected) => {
+      const inferred = inferMimeType(fileName, browserType);
+      expect(inferred).toBe(expected);
+      expect(baseFileConfig.checkType(inferred)).toBe(true);
+      expect(baseFileConfig.checkType(browserType)).toBe(false);
+    },
+  );
+
   it('should infer from extension when browser type is empty', () => {
     expect(inferMimeType('test.py', '')).toBe('text/x-python');
     expect(inferMimeType('code.js', '')).toBe('text/javascript');
