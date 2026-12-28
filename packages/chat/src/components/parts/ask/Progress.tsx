@@ -71,7 +71,9 @@ export default function AskUserQuestionProgress({
         <Shimmer>{preparationText ?? localize('com_ui_asking')}</Shimmer>
       </div>
       {question.length > 0 ? (
-        <p className="text-text-primary text-sm font-medium [overflow-wrap:anywhere]">{question}</p>
+        <p className="text-text-primary text-sm font-medium [overflow-wrap:anywhere] whitespace-pre-wrap">
+          {question}
+        </p>
       ) : (
         <div className="bg-surface-tertiary h-4 w-2/5 animate-pulse rounded" aria-hidden="true" />
       )}
