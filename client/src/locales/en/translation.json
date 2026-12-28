@@ -5650,6 +5650,7 @@
   "com_ui_tool_input_range_between": "Enter a number from {{0}} to {{1}}.",
   "com_ui_tool_input_range_max": "Enter a number up to {{0}}.",
   "com_ui_tool_input_range_min": "Enter a number from {{0}}.",
+  "com_ui_tool_input_refused": "Your answer was not sent.",
   "com_ui_tool_input_required": "(required)",
   "com_ui_tool_input_send": "Send",
   "com_ui_tool_input_sending": "Sending to {{0}}",

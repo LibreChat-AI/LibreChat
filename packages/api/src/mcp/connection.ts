@@ -3541,16 +3541,16 @@ export class MCPConnection extends EventEmitter {
     }
   }
 
-  /**
-   * Sends one request to the server and reads its answer. Lists go through here too: the client's
-   * own `listTools()` and its like read every page by themselves, past the limits set here.
-   */
   /** Also gives back a question of the server, which ended the call, in place of its result. */
   async request(
     request: MCPRequest<'tools/call'>,
     options: RequestOptions & { allowInputRequired: true },
   ): Promise<MCPResult<'tools/call'> | InputRequiredResult>;
 
+  /**
+   * Sends one request to the server and reads its answer. Lists go through here too: the client's
+   * own `listTools()` and its like read every page by themselves, past the limits set here.
+   */
   async request<M extends MCPMethod>(
     request: MCPRequest<M>,
     options?: RequestOptions,

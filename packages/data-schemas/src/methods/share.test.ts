@@ -1975,6 +1975,67 @@ describe('Share Methods', () => {
       });
     });
 
+    test('keeps the questions a tool asked, their answers and links with the author', async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const conversationId = `conv_${nanoid()}`;
+      const shareId = `share_${nanoid()}`;
+      const booking = {
+        type: 'tool_call',
+        tool_call: {
+          id: 'call_book',
+          name: 'book_room_mcp_calendar',
+          args: '{"room":"Blue"}',
+          output: 'Booked',
+          inputs: [
+            {
+              actionId: 'action',
+              form: {
+                server: 'calendar',
+                questions: [
+                  { key: 'who', kind: 'form', message: 'ASKED', fields: [] },
+                  { key: 'pay', kind: 'url', message: 'ASKED', url: 'https://pay.example/LINK' },
+                ],
+              },
+              answer: { replies: { who: { action: 'accept', content: { name: 'ANSWERED' } } } },
+            },
+          ],
+        },
+      };
+      const { inputs: _inputs, ...shown } = booking.tool_call;
+      const subagent = {
+        type: 'tool_call',
+        tool_call: { id: 'call_subagent', name: 'subagent', subagent_content: [booking] },
+      };
+      const message = await Message.create({
+        messageId: `msg_${nanoid()}`,
+        conversationId,
+        user: userId,
+        text: '',
+        isCreatedByUser: false,
+        content: [booking, subagent],
+      });
+      await SharedLink.create({ shareId, conversationId, user: userId, messages: [message._id] });
+
+      const shared = await shareMethods.getSharedMessages(shareId);
+      const fork = await shareMethods.getSharedForkSnapshot(shareId);
+      for (const view of [shared, fork?.share]) {
+        expect(view?.messages[0]?.content).toEqual([
+          { type: 'tool_call', tool_call: shown },
+          {
+            type: 'tool_call',
+            tool_call: {
+              id: 'call_subagent',
+              name: 'subagent',
+              subagent_content: [{ type: 'tool_call', tool_call: shown }],
+            },
+          },
+        ]);
+        expect(JSON.stringify(view)).not.toMatch(/ASKED|ANSWERED|LINK/);
+      }
+      const stored = await Message.findById(message._id).lean();
+      expect(JSON.stringify(stored?.content)).toContain('ANSWERED');
+    });
+
     test('leaves safe non-steer content untouched (same array reference)', () => {
       const plainContent = [
         { type: 'text', text: 'no steers here' },

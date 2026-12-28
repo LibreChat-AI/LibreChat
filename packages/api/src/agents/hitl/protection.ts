@@ -41,6 +41,7 @@ import type {
 import type { LocatorTraversalReporter } from '../../protection/diagnostics';
 import type { TextContentFragment } from '~/protection/types';
 import type { CheckAccessParams } from '~/middleware/access';
+import type { ToolInputResumeValue } from './input';
 import type { MemoryReader } from '../chat/state';
 import {
   assertModelBoundContent,
@@ -147,7 +148,7 @@ interface ResumeEndpointOption
   };
 }
 
-type ResumeValue = ToolApprovalDecisionMap | AskUserQuestionResolution;
+type ResumeValue = ToolApprovalDecisionMap | AskUserQuestionResolution | ToolInputResumeValue;
 
 interface ResumeProtectionUser extends IUser {
   readonly id: IUser['id'];
@@ -461,7 +462,7 @@ function assertResumeToolContentAllowed(
     },
     false,
   );
-  if ('answer' in (resumeValue ?? {}) && typeof resumeValue?.answer === 'string') {
+  if (resumeValue != null && 'answer' in resumeValue && typeof resumeValue.answer === 'string') {
     fragments.push({
       id: 'resume.answer',
       path: '/answer',

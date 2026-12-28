@@ -148,6 +148,34 @@ describe('the question of a tool', () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    [
+      'a built-in rule',
+      { error: 'content_filter_block', rule: 'email_address', message: 'Submitted content…' },
+      'Your answer was not sent. Found: email address. Remove it and try again.',
+    ],
+    [
+      'the older filter',
+      { error: 'message_filter_pii_block', message: 'Message contains a key. Remove it.' },
+      'Your answer was not sent. Message contains a key. Remove it.',
+    ],
+    [
+      'another failure',
+      { error: 'Resume failed', message: 'Internal detail' },
+      'Your answer could not be sent. Please try again.',
+    ],
+  ])('says why an answer was not taken: %s', async (_name, data, text) => {
+    show({ one: event });
+    await userEvent.type(screen.getByLabelText(/^Title/), 'ann@example.com{Enter}');
+    settle(({ onError }) => onError({ response: { status: 400, data } }));
+    expect(screen.getByRole('alert').textContent).toBe(text);
+    expect(screen.getByLabelText(/^Title/)).toHaveValue('ann@example.com');
+    await press('Send');
+    expect(screen.queryByRole('alert')).toBeNull();
+    settle(({ onError }) => onError(new Error('offline')));
+    expect(screen.getByRole('alert')).toHaveTextContent(/^Your answer could not be sent/);
+  });
+
   it('says when the question is over', async () => {
     show({ one: event });
     await press('Decline');

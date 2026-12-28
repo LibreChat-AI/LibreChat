@@ -1,10 +1,13 @@
 import { useCallback, useMemo } from 'react';
+import { ErrorTypes } from 'librechat-data-provider';
 import { atom, useAtomValue, useSetAtom } from 'jotai';
 import type { Agents, ToolInputAnswer, ToolInputReply } from 'librechat-data-provider';
 import type { PrimitiveAtom, useStore } from 'jotai';
 import type { FieldDraft } from '../../core/parts/inputs';
 import type { IsAnswered } from '../../core/steer/pause';
+import type { ErrorPayload } from '../../core/errors';
 import { readAnswer } from '../../core/parts/inputs';
+import { readString } from '../../core/errors';
 
 /** One question of a tool while the reader works on it. */
 export interface QuestionDraft {
@@ -79,6 +82,30 @@ export function keepSentToolInputs(
   answers: Record<string, ToolInputAnswer>,
 ): void {
   store.set(sentToolInputsAtom, (sent) => ({ ...sent, [actionId]: answers }));
+}
+
+/** Why the server did not take an answer, by action: what its content protection found. */
+const refusedToolInputsAtom: PrimitiveAtom<Record<string, ErrorPayload | undefined>> = atom<
+  Record<string, ErrorPayload | undefined>
+>({});
+
+/** Keeps the refusal in a failed response, if it is one. Without an error it forgets the last. */
+export function keepToolInputRefusal(
+  store: ReturnType<typeof useStore>,
+  actionId: string,
+  error?: unknown,
+): void {
+  const data = (error as { response?: { data?: ErrorPayload } } | undefined)?.response?.data;
+  const code = readString(data, 'error');
+  const refused =
+    code === ErrorTypes.CONTENT_FILTER_BLOCK || code === 'message_filter_pii_block'
+      ? data
+      : undefined;
+  store.set(refusedToolInputsAtom, (all) => ({ ...all, [actionId]: refused }));
+}
+
+export function useToolInputRefusal(actionId: string): ErrorPayload | undefined {
+  return useAtomValue(refusedToolInputsAtom)[actionId];
 }
 
 /** Tells whether the questions of an action were answered from here. */

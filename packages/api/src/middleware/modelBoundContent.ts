@@ -56,6 +56,7 @@ import {
   getSafeUserSubmittedPathSegments,
   getUserSubmittedMessageFieldPathState,
   getUserSubmittedPathState,
+  withToolInputAnswers,
 } from '../protection/provenance';
 import {
   extractAgentContent,
@@ -3680,7 +3681,10 @@ function inspectModelBoundContent(
       maxMaterializedCharacters: storedMessageTraversalBudget.maxMaterializedCharacters,
     };
     const submittedPathState = getUserSubmittedPathState(message);
-    const submittedMessageFieldState = getUserSubmittedMessageFieldPathState(message);
+    const submittedMessageFieldState = withToolInputAnswers(
+      getUserSubmittedMessageFieldPathState(message),
+      message.content,
+    );
     const semanticUserSubmittedPaths = submittedMessageFieldState.entries.map(
       (entry) => entry.path as JsonPointer,
     );

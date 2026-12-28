@@ -13,7 +13,12 @@ import type { Agents } from 'librechat-data-provider';
 import type { Context, ReactNode } from 'react';
 import type { ApprovalResumeHost } from '../../react/approval';
 import type { AskAnswerStatus } from '../../react/parts/ask';
-import { collectToolInputs, keepSentToolInputs, releaseToolInputs } from '../../react/parts/inputs';
+import {
+  collectToolInputs,
+  releaseToolInputs,
+  keepSentToolInputs,
+  keepToolInputRefusal,
+} from '../../react/parts/inputs';
 import { pendingApprovalActionFamily, useApprovalResumeHost } from '../../react/approval';
 import { resolveAskUserQuestionPart } from '../../core/parts/questions';
 import { takePauseCardText } from '../../react/parts/unsent';
@@ -586,6 +591,7 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
       const inputs = collectToolInputs(jotaiStore, actionId, pending.payload);
       if (!inputs) return;
       setAskStatus(actionId, 'submitting');
+      keepToolInputRefusal(jotaiStore, actionId);
       sendToolInputs(
         { ...fields, actionId, inputs },
         {
@@ -599,6 +605,7 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
           },
           onError: (error: unknown) => {
             releaseToolInputs(jotaiStore, actionId, true);
+            keepToolInputRefusal(jotaiStore, actionId, error);
             setAskStatus(actionId, getFailedStatus(error));
           },
         },

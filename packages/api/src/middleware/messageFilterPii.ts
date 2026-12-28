@@ -217,6 +217,7 @@ export function createMessageFilterPii(options: CreateMessageFilterPiiOptions): 
       const inputs = getToolInputTexts(req.body.inputs);
       fragments.push(
         ...extractMessageContent(inputs.map((content) => ({ role: 'user', content }))),
+        ...inputs.flatMap((answer) => extractChatContent({ answer })),
       );
     }
     for (const file of hydratedFiles) {
