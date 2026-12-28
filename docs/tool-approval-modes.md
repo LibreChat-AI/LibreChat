@@ -54,7 +54,7 @@ and neither is one whose check fails or whose arguments a hook would change.
 Some providers search the web themselves while they answer. The server never sees such a search as a
 call, so only a rule that denies can hold for it: with `web_search` under `deny` the search is left
 out of the request, however it was switched on (a parameter, a preset, `addParams`, OpenRouter's
-plugin), and out of requests for titles and labels too. `url_context` does the same for Google's
+plugin), and out of requests for titles, labels and summaries too. `url_context` does the same for Google's
 reader of addresses. The mode `dontAsk` leaves out both unless `allow` lists them. A rule that asks,
 a hook and a plugin's guard do not reach a search of the provider. To have people asked, switch the
 provider's search off and use LibreChat's own `web_search`.

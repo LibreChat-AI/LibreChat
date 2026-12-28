@@ -285,6 +285,7 @@ import { usesVertexAI } from '~/endpoints/anthropic/vertex';
 import { getPluginHookSource } from '~/agents/hooks/source';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { isSkillPrimeCall, skillPrimeBody } from './skills';
+import { removeDeniedProviderTools } from '~/agents/search';
 import { createMCPSignInToolTracker } from './hitl/signin';
 import { createStepBudgetHook } from '~/agents/stepBudget';
 import { buildHITLRunWiring } from '~/agents/hitl/runtime';
@@ -2243,11 +2244,7 @@ function resolveSummarizationProvider(
      * that the main agent relied on. `proxy` is forwarded so outbound proxy
      * dispatchers (`PROXY` env var) apply to cross-endpoint summarization.
      */
-    const {
-      llmConfig,
-      configOptions,
-      provider: detectedProvider,
-    } = getOpenAIConfig(
+    const options = getOpenAIConfig(
       apiKey,
       {
         reverseProxyUrl: baseURL,
@@ -2266,6 +2263,8 @@ function resolveSummarizationProvider(
       },
       rawProvider,
     );
+    removeDeniedProviderTools(appConfig.endpoints?.[EModelEndpoint.agents]?.toolApproval, options);
+    const { llmConfig, configOptions, provider: detectedProvider } = options;
     const { apiKey: resolvedApiKey, ...llmConfigOverrides } = llmConfig;
     const clientOverrides: SummarizationClientOverrides = { ...llmConfigOverrides };
     if (typeof resolvedApiKey === 'string') {
