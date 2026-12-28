@@ -1,8 +1,9 @@
 import React, { memo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { Constants, hasConfiguredFooter } from 'librechat-data-provider';
-import type { TStartupConfig } from 'librechat-data-provider';
+import type { LocalizedStringInput, TStartupConfig } from 'librechat-data-provider';
 import { useGetStartupConfig } from '~/data-provider';
+import { useLocale } from '~/Providers/LocaleContext';
 import { policyUrls } from '~/utils/policies';
 import { useLocalize } from '~/hooks';
 
@@ -19,7 +20,10 @@ type FooterProps = {
 };
 
 type FooterStartupConfig = Pick<Partial<TStartupConfig>, 'customFooter'> & {
-  interface?: Pick<NonNullable<TStartupConfig['interface']>, 'privacyPolicy' | 'termsOfService'>;
+  interface?: {
+    privacyPolicy?: { externalUrl?: LocalizedStringInput; openNewTab?: boolean };
+    termsOfService?: { externalUrl?: LocalizedStringInput; openNewTab?: boolean };
+  };
 };
 
 /**
@@ -74,10 +78,14 @@ function Footer({ className, startupConfig, configuredOnly = false }: FooterProp
   const { data: fetchedConfig } = useGetStartupConfig({ enabled: shouldFetchConfig });
   const config = shouldFetchConfig ? fetchedConfig : startupConfig;
   const localize = useLocalize();
+  const lang = useLocale();
 
   /** The same reading the consent and the auth footer use: a blank url is not
    *  a published policy. */
-  const { privacyPolicyUrl, termsOfServiceUrl } = policyUrls(configuredOnly ? undefined : config);
+  const { privacyPolicyUrl, termsOfServiceUrl } = policyUrls(
+    configuredOnly ? undefined : config,
+    lang,
+  );
 
   const privacyPolicyRender = privacyPolicyUrl != null && (
     <a className="text-text-muted underline" href={privacyPolicyUrl} rel="noreferrer">

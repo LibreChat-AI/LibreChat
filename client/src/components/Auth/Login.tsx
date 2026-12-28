@@ -14,11 +14,12 @@ import {
 import type { TLoginLayoutContext } from '~/common';
 import type { TranslationKeys } from '~/hooks';
 import MarkdownLite from '~/components/Chat/Messages/Content/MarkdownLite';
+import { hasPublishedPolicies, resolvePolicyText } from '~/utils/policies';
 import { getLoginError, persistRedirectToSession } from '~/utils';
 import { ErrorMessage } from '~/components/Auth/ErrorMessage';
 import { useResendVerificationEmail } from '~/data-provider';
 import SocialButton from '~/components/Auth/SocialButton';
-import { hasPublishedPolicies } from '~/utils/policies';
+import { useLocale } from '~/Providers/LocaleContext';
 import { useAuthContext } from '~/hooks/AuthContext';
 import AuthStatus, { AuthSkeleton } from './Status';
 import SocialLoginRender from './SocialLoginRender';
@@ -65,6 +66,7 @@ const oauthErrorKeys: Record<string, TranslationKeys> = {
 
 function Login() {
   const localize = useLocalize();
+  const lang = useLocale();
   const { showToast } = useToastContext();
   const { error, setError, login } = useAuthContext();
   const { startupConfig, isFetching } = useOutletContext<TLoginLayoutContext>();
@@ -143,7 +145,8 @@ function Login() {
 
   const terms = startupConfig?.interface?.termsOfService;
   const requiresConsent =
-    shouldAutoRedirect && (terms?.modalAcceptance === true || hasPublishedPolicies(startupConfig));
+    shouldAutoRedirect &&
+    (terms?.modalAcceptance === true || hasPublishedPolicies(startupConfig, lang));
 
   useEffect(() => {
     if (shouldAutoRedirect && !requiresConsent) {
@@ -185,7 +188,8 @@ function Login() {
   }
 
   const content = terms?.modalAcceptance === true ? terms.modalContent : undefined;
-  const termsText = Array.isArray(content) ? content.join('\n') : content;
+  const termsText = resolvePolicyText(content, lang);
+  const termsTitle = resolvePolicyText(terms?.modalTitle, lang);
 
   const notice = () => {
     if (error == null) {
@@ -251,7 +255,7 @@ function Login() {
             size="roomy"
             title={
               termsText
-                ? terms?.modalTitle || localize('com_ui_terms_of_service')
+                ? termsTitle || localize('com_ui_terms_of_service')
                 : localize('com_auth_sign_in')
             }
             className="max-w-md"
@@ -269,7 +273,7 @@ function Login() {
                   <section
                     className="text-text-secondary max-h-50 overflow-y-auto mask-b-from-75% pb-4 text-sm leading-5.25"
                     tabIndex={0}
-                    aria-label={terms?.modalTitle || localize('com_ui_terms_of_service')}
+                    aria-label={termsTitle || localize('com_ui_terms_of_service')}
                   >
                     <MarkdownLite content={termsText} />
                   </section>

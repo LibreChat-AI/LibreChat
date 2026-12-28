@@ -1,6 +1,7 @@
 import { Trans } from 'react-i18next';
 import type { TStartupConfig } from 'librechat-data-provider';
 import { hasPublishedPolicies, policyUrls } from '~/utils/policies';
+import { useLocale } from '~/Providers/LocaleContext';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -37,12 +38,13 @@ function LegalConsent({
   className?: string;
 }) {
   const localize = useLocalize();
-  const { privacyPolicyUrl, termsOfServiceUrl } = policyUrls(startupConfig);
+  const lang = useLocale();
+  const { privacyPolicyUrl, termsOfServiceUrl } = policyUrls(startupConfig, lang);
 
   /** The same answer the layout uses to drop its footer bar, so the two cannot
    *  both be on the screen: it is false with nothing published, and on a
    *  deployment that collects an explicit acceptance of its own. */
-  if (!hasPublishedPolicies(startupConfig)) {
+  if (!hasPublishedPolicies(startupConfig, lang)) {
     return null;
   }
 

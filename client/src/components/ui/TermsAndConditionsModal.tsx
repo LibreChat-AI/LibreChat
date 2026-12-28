@@ -3,6 +3,8 @@ import { OGDialog, Button, OGDialogTemplate, useToastContext } from '@librechat/
 import type { TTermsOfService } from 'librechat-data-provider';
 import MarkdownLite from '~/components/Chat/Messages/Content/MarkdownLite';
 import { useAcceptTermsMutation } from '~/data-provider';
+import { useLocale } from '~/Providers/LocaleContext';
+import { resolvePolicyText } from '~/utils/policies';
 import { useLocalize } from '~/hooks';
 
 const TermsAndConditionsModal = ({
@@ -17,11 +19,14 @@ const TermsAndConditionsModal = ({
   onOpenChange: (isOpen: boolean) => void;
   onAccept: () => void;
   onDecline: () => void;
-  title?: string;
+  title?: TTermsOfService['modalTitle'];
   contentUrl?: string;
   modalContent?: TTermsOfService['modalContent'];
 }) => {
   const localize = useLocalize();
+  const lang = useLocale();
+  const resolvedTitle = resolvePolicyText(title, lang);
+  const resolvedContent = resolvePolicyText(modalContent, lang);
   const { showToast } = useToastContext();
   const acceptTermsMutation = useAcceptTermsMutation({
     onSuccess: () => {
@@ -49,22 +54,12 @@ const TermsAndConditionsModal = ({
     onOpenChange(isOpen);
   };
 
-  const content = useMemo(() => {
-    if (typeof modalContent === 'string') {
-      return modalContent;
-    }
-
-    if (Array.isArray(modalContent)) {
-      return modalContent.join('\n');
-    }
-
-    return '';
-  }, [modalContent]);
+  const content = useMemo(() => resolvedContent ?? '', [resolvedContent]);
 
   return (
     <OGDialog open={open} onOpenChange={handleOpenChange}>
       <OGDialogTemplate
-        title={title ?? localize('com_ui_terms_and_conditions')}
+        title={resolvedTitle ?? localize('com_ui_terms_and_conditions')}
         className="w-11/12 max-w-3xl sm:w-3/4 md:w-1/2 lg:w-2/5"
         showCloseButton={false}
         showCancelButton={false}
