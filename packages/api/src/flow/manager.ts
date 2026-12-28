@@ -959,7 +959,7 @@ export class FlowStateManager<T = unknown> {
     let existingState = await this.read(flowKey);
     if (existingState) {
       logger.debug(`[${flowKey}] Flow already exists`);
-      return this.monitorFlow(flowKey, type, signal, true, existingState.createdAt);
+      return this.monitorFlow(flowKey, type, signal, true, existingState);
     }
 
     await new Promise((resolve) => setTimeout(resolve, 250));
@@ -967,7 +967,7 @@ export class FlowStateManager<T = unknown> {
     existingState = await this.read(flowKey);
     if (existingState) {
       logger.debug(`[${flowKey}] Flow exists on 2nd check`);
-      return this.monitorFlow(flowKey, type, signal, true, existingState.createdAt);
+      return this.monitorFlow(flowKey, type, signal, true, existingState);
     }
 
     if (!createIfMissing) {
@@ -983,7 +983,7 @@ export class FlowStateManager<T = unknown> {
 
     logger.debug(`[${flowKey}] Creating initial flow state`);
     await this.write(flowKey, initialState, this.ttl);
-    return this.monitorFlow(flowKey, type, signal, true, initialState.createdAt);
+    return this.monitorFlow(flowKey, type, signal, true, initialState);
   }
 
   /**
@@ -993,13 +993,15 @@ export class FlowStateManager<T = unknown> {
   private monitorFlow(
     flowKey: string,
     type: string,
-    signal?: AbortSignal,
-    ownsFlow = true,
-    /** `createdAt` of the attempt waited on. */
-    attempt?: number,
+    signal: AbortSignal | undefined,
+    ownsFlow: boolean,
+    /** The attempt waited on. */
+    attempt: FlowState,
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const flowId = flowKey.slice(type.length + 1);
+      /** A replacement can share the attempt's `createdAt`, so its state tells them apart. */
+      const waited = typeof attempt.metadata?.state === 'string' ? attempt.metadata.state : '';
       const checkInterval = 2000;
       let isCleanedUp = false;
       let intervalId: NodeJS.Timeout | null = null;
@@ -1083,7 +1085,10 @@ export class FlowStateManager<T = unknown> {
           }
 
           /** A new connect replaced a cancelled attempt: its outcome is not this wait's. */
-          if (flowState.replaced && flowState.createdAt !== attempt) {
+          if (
+            flowState.replaced &&
+            !FlowStateManager.isCurrentAttempt(flowState, attempt.createdAt, waited)
+          ) {
             cleanup();
             reject(new Error(flowState.replaced));
             return;
@@ -1376,7 +1381,7 @@ export class FlowStateManager<T = unknown> {
       return Promise.resolve(existingState.result as T);
     }
     logger.debug(`[${flowKey}] Flow already exists with valid token`);
-    return this.monitorFlow(flowKey, type, signal, false, existingState.createdAt);
+    return this.monitorFlow(flowKey, type, signal, false, existingState);
   }
 
   /** Redis and the default in-memory store install an attempt atomically; other stores cannot. */

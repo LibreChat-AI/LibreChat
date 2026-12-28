@@ -220,6 +220,7 @@ describe('cancelling an MCP sign-in', () => {
   it.each([
     ['after the waiter saw the cancel', 2_000],
     ['before the waiter looked again', 1],
+    ['within the same millisecond', 0],
   ])('ends the old wait when a new connect replaces it %s', async (_when, delay) => {
     const waiting = wait();
     await cancel();
