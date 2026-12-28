@@ -6,7 +6,9 @@ import type { HookOutput } from '@librechat/agents';
 import { createCommandExecutor } from './executor';
 import { PluginHookFailure } from './guard';
 
-jest.setTimeout(60_000);
+/** PowerShell reads every module on the machine to look for a program that is not there. */
+const LIMIT = 110_000;
+jest.setTimeout(LIMIT + 10_000);
 
 const windows = process.platform === 'win32';
 /** Bash and PowerShell read it the same way. */
@@ -42,7 +44,7 @@ describe('the exit status of a hook', () => {
         },
         payload: { hook_event_name: 'PreToolUse', session_id: 'chat-1', run_id: 'run-1' },
       },
-      AbortSignal.timeout(50_000),
+      AbortSignal.timeout(LIMIT),
     );
 
   it.each([
@@ -88,6 +90,11 @@ describe('the exit status of a hook', () => {
       ['writes an error', 'Write-Error "no"', 1],
       ['fails in a named block', 'end { cat no-such-file }', 1],
       ['fails in a catch', 'try { throw 1 } catch { cat no-such-file }', 1],
+      [
+        'fails where PowerShell looks for no modules',
+        "$global:PSModuleAutoLoadingPreference = 'None'; cat no-such-file",
+        1,
+      ],
     );
   }
   it.each(failing)('is an error when the last command %s', async (_name, command, status) => {
