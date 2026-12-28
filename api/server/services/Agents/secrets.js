@@ -20,6 +20,8 @@ module.exports = {
   hasCapability,
   grantPermission,
   getEffectivePermissions,
+  authorizeBinding: (...key) =>
+    require('~/server/services/ChannelAuthority').authorizeChannelResponseKeySource(...key),
   adopt: (...connection) => require('~/server/services/Events/sharing').adopt(...connection),
   readValue: createToolValueReader(db),
   readWorker: createWorkerStatusReader(getAppConfig),

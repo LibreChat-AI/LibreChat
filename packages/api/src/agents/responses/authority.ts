@@ -10,6 +10,14 @@ import type {
 import { isTwoFactorEnrollmentRequired } from '~/auth/twoFactor';
 import { responseTenantId, isResponseTenantId } from './scope';
 
+/** Whether a key that was made for one piece of work may still run an agent for its owner. */
+export type AuthorizeBinding = (
+  binding: AgentApiKeyBinding,
+  keyId: string,
+  owner: ResponseOwner,
+  agentId: string,
+) => Promise<boolean>;
+
 export interface BackgroundResponseAuthorityDependencies {
   enrollmentRequired?: typeof isTwoFactorEnrollmentRequired;
   findUser: (userId: string) => Promise<IUser | null>;
@@ -17,12 +25,7 @@ export interface BackgroundResponseAuthorityDependencies {
     keyId: string,
     userId: string,
   ) => Promise<{ expiresAt?: Date; binding?: AgentApiKeyBinding } | null>;
-  authorizeBinding?: (
-    binding: AgentApiKeyBinding,
-    keyId: string,
-    owner: ResponseOwner,
-    agentId: string,
-  ) => Promise<boolean>;
+  authorizeBinding?: AuthorizeBinding;
   getRole: (role: string) => Promise<IRole | null>;
   getConfig: (user: IUser) => Promise<AppConfig>;
   getAgentPermissions: (
