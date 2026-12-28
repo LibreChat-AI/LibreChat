@@ -5101,6 +5101,7 @@ describe('endpoints.agents.host', () => {
       programIdleMs: 45_000,
       chargeAwayMs: 180_000,
       chargeFailedMs: 30_000,
+      startWithinMinutes: 60,
     });
   });
 

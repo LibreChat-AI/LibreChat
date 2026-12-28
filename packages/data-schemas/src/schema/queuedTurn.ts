@@ -161,6 +161,7 @@ const queuedTurnSchema: Schema<IAgentQueuedTurnDocument> = new Schema(
     reconciliationClaimUntil: { type: Date },
     reconciliationAttempts: { type: Number, min: 0 },
     terminalReceipt: { type: terminalReceiptSchema },
+    waiting: { type: Boolean },
   },
   { timestamps: true },
 );

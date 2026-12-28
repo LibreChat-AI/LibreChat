@@ -405,6 +405,27 @@ describe('fireSchedule', () => {
     expect(reservation.deliveryKey).toBe(getAgentTriggerIdempotencyKey(envelope));
   });
 
+  it('gives a due run its latest start, and one that a person asked for none', async () => {
+    const enqueueTrigger = jest.fn<
+      ReturnType<ScheduleEngineDeps['enqueueTrigger']>,
+      Parameters<ScheduleEngineDeps['enqueueTrigger']>
+    >(async () => undefined);
+    const fire = async (options?: { manual: true }) =>
+      fireSchedule(
+        makeDeps(makeMethods().methods, { enqueueTrigger }),
+        makeSchedule(),
+        LIMITS,
+        dueAt(),
+        options,
+      );
+    await fire();
+    await fire({ manual: true });
+    const [due, manual] = enqueueTrigger.mock.calls.map(([, options]) => options);
+    expect(due).toMatchObject({ startBy: expect.any(Date) });
+    expect(manual).toEqual(expect.objectContaining({ orderingKey: expect.any(String) }));
+    expect(manual).not.toHaveProperty('startBy');
+  });
+
   it.each([
     ['a due occurrence', undefined],
     ['a Run Now', { manual: true }],

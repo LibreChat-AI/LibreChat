@@ -234,7 +234,7 @@ async function exposeScheduleTick() {
   };
 
   const tickServer = http.createServer(async (req, res) => {
-    if (req.method !== 'POST' || req.url !== '/tick') {
+    if (req.method !== 'POST' || (req.url !== '/tick' && req.url !== '/reconcile')) {
       res.writeHead(404).end();
       return;
     }
@@ -243,7 +243,7 @@ async function exposeScheduleTick() {
       return;
     }
     try {
-      await engine.runTick();
+      await (req.url === '/tick' ? engine.runTick() : engine.reconcile());
       res.writeHead(204).end();
     } catch (error) {
       console.error('[e2e] Schedule tick failed:', error);

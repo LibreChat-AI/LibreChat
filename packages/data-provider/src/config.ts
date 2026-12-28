@@ -2920,6 +2920,12 @@ export const agentsEndpointSchema = baseEndpointSchema
            * end of the answer waits for this.
            */
           chargeFailedMs: z.number().int().min(1000).max(300000).default(30000),
+          /**
+           * How long a scheduled run, an event's run, a queued message or a background response
+           * waits while no run process takes it, such as during a restart. It is certain then that
+           * it has not started. After that it counts as missed. 0 gives up after a few seconds.
+           */
+          startWithinMinutes: z.number().int().min(0).max(720).default(60),
         })
         .strict()
         .optional(),

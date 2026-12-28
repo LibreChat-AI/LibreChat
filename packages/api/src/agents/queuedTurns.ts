@@ -522,6 +522,8 @@ function releaseClaim(
   methods: AgentQueuedTurnMethods,
   envelope: AgentContinueTriggerEnvelope,
   claim: AgentQueuedTurnClaim,
+  /** The turn waits for a run process, which its sender is shown. */
+  waiting?: true,
 ): Promise<unknown> {
   return methods.releaseAgentQueuedTurn({
     user: claim.user,
@@ -532,6 +534,7 @@ function releaseClaim(
     claimBy: claim.claimBy,
     disposition: 'retry',
     availableAt: new Date(),
+    ...(waiting && { waiting }),
   });
 }
 
@@ -943,6 +946,9 @@ function createAgentQueuedTurnResolver({
           return;
         }
         await releaseClaim(methods, envelope, claim);
+      },
+      releaseWhileWaiting: async () => {
+        await releaseClaim(methods, envelope, claim, true);
       },
       settleOnAdmission: async (result) => {
         const settled = await methods.markAgentQueuedTurnAdmitted({

@@ -248,12 +248,16 @@ export type TUpdateSchedule = z.infer<typeof updateSchedulePayloadSchema>;
 export const runMissedReasons = ['no_capacity', 'not_started'] as const;
 export type RunMissedReason = (typeof runMissedReasons)[number];
 
-/** Why an occurrence did not run: missed, or skipped because the one before it still waited. */
-export type RunPassedReason = RunMissedReason | 'previous_waiting';
+/** Why a run was refused as it started: its agent is gone, or its owner may not use it anymore. */
+export const runRefusedReasons = ['no_access'] as const;
+export type RunRefusedReason = (typeof runRefusedReasons)[number];
+
+/** Why an occurrence did not run: missed, refused, or skipped because the one before it still waited. */
+export type RunPassedReason = RunMissedReason | RunRefusedReason | 'previous_waiting';
 
 export type TScheduleLastRun = {
-  /** Set on a missed run. */
-  reason?: RunMissedReason;
+  /** Set on a missed run, and on one refused as it started. */
+  reason?: RunMissedReason | RunRefusedReason;
   /** Set on an interrupted run that a person stopped. */
   stopped?: true;
   conversationId?: string;
@@ -348,8 +352,10 @@ export type TScheduledChat = {
 /** One fired run in an owner's history across their schedules. */
 export type TScheduleRunEntry = Omit<TScheduleRun, 'mcp' | 'droppedFileIds' | 'error'> & {
   id: string;
-  /** Set on a missed run, and on one skipped because the one before it still waited. */
+  /** Set on a missed or refused run, and on one skipped because the one before it still waited. */
   reason?: RunPassedReason;
+  /** Set on a started run while no process has taken it yet. */
+  waiting?: true;
   /** Set on an interrupted run that a person stopped. */
   stopped?: true;
 };
@@ -527,6 +533,7 @@ export interface ScheduleMCPReceiptProjection {
   status:
     | 'success'
     | 'error'
+    | 'missed'
     | 'requires_action'
     | 'interrupted'
     | 'skipped_balance'

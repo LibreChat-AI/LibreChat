@@ -22,7 +22,7 @@ import { abstainFromLeadership } from '~/cluster';
 import { RUN_HANDOVER_PATHS } from './handover';
 import { requireServiceToken } from './intake';
 import { createMetrics } from '~/app/metrics';
-import { refuseUnavailable } from './client';
+import { refuseNotTaken } from './client';
 
 const DEFAULT_PORT = 3081;
 const DEFAULT_ADDRESS = 'localhost';
@@ -89,7 +89,7 @@ async function serve(deps: RunHostDependencies): Promise<Server> {
   /* The web process does not ask `/readyz` before it sends a run. */
   app.use((req, res, next) => {
     if (ready) return next();
-    refuseUnavailable(res, protocolOf(req.path));
+    refuseNotTaken(res, protocolOf(req.path));
   });
   deps.mount(app, config);
 

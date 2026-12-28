@@ -30,6 +30,7 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').createSessionStartAuthorization,
   isEnabled: jest.requireActual('@librechat/api').isEnabled,
   bindEventRunSettings: jest.fn(() => jest.fn()),
+  bindHostWait: jest.fn(() => jest.fn()),
   createAgentTriggerService: (...args) => mockCreateAgentTriggerService(...args),
   createManualActivity: jest.fn(() => jest.fn()),
   createTriggerText: jest.fn(() => mockTriggerText),

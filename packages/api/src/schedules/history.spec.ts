@@ -38,8 +38,10 @@ function request(query: Record<string, string> = {}): ServerRequest {
 function handlers(
   listScheduleRunHistory: jest.Mock,
   history: { pageSize: number; maxPageSize: number } | undefined = DEFAULT_RUN_HISTORY_PAGE,
+  listAwayDeliveries?: jest.Mock,
 ) {
   return createSchedulesHandlers({
+    listAwayDeliveries,
     methods: { listScheduleRunHistory },
     getLimits: jest.fn().mockResolvedValue({ history }),
   } as unknown as SchedulesHandlersDeps);
@@ -70,6 +72,69 @@ describe('schedule run history', () => {
       { stopped: undefined, reason: undefined },
       { stopped: undefined, reason: 'previous_waiting' },
     ]);
+  });
+
+  it('says which started runs still wait for a process, with one read', async () => {
+    const started = { status: 'started', conversationId: undefined };
+    const rows = [
+      { ...row(ID_A, 3), ...started, deliveryKey: 'key-3' },
+      { ...row(ID_A, 2), ...started, deliveryKey: 'key-2' },
+      { ...row(ID_A, 1), deliveryKey: 'key-1' },
+    ];
+    const listAwayDeliveries = jest.fn().mockResolvedValue([{ deliveryKey: 'key-3', attempts: 0 }]);
+    const { res, captured } = respond();
+    await handlers(jest.fn().mockResolvedValue(rows), undefined, listAwayDeliveries).listRunHistory(
+      request(),
+      res,
+    );
+    expect(listAwayDeliveries).toHaveBeenCalledTimes(1);
+    expect(listAwayDeliveries).toHaveBeenCalledWith(['key-3', 'key-2']);
+    const { runs } = captured.body as { runs: Array<Record<string, unknown>> };
+    expect(runs.map(({ waiting }) => waiting)).toEqual([true, undefined, undefined]);
+    expect(JSON.stringify(runs)).not.toContain('key-');
+  });
+
+  it.each([
+    ['ended without an answer', { certainty: 'ambiguous' }, undefined],
+    ['answered with an error of the server', { certainty: 'definite', status: 500 }, undefined],
+    ['was surely refused', { certainty: 'definite', status: 429 }, true],
+  ])('tells a run apart that waited and whose next try %s', async (_name, error, waiting) => {
+    const listAwayDeliveries = jest.fn().mockResolvedValue([
+      {
+        deliveryKey: 'key-1',
+        attempts: 1,
+        history: [{ attempt: 1, outcome: 'retry', at: new Date(), error }],
+      },
+    ]);
+    const list = jest
+      .fn()
+      .mockResolvedValue([{ ...row(ID_A, 1), status: 'started', deliveryKey: 'key-1' }]);
+    const { res, captured } = respond();
+    await handlers(list, undefined, listAwayDeliveries).listRunHistory(request(), res);
+    const { runs } = captured.body as { runs: Array<Record<string, unknown>> };
+    expect(runs[0].conversationId).toBe('convo-1');
+    expect(runs[0].waiting).toBe(waiting);
+  });
+
+  it('reads no deliveries without a started run, and shows the runs when that read fails', async () => {
+    const listAwayDeliveries = jest.fn().mockRejectedValue(new Error('away'));
+    const list = jest.fn().mockResolvedValue([{ ...row(ID_A, 1), deliveryKey: 'key-1' }]);
+    await handlers(list, undefined, listAwayDeliveries).listRunHistory(request(), respond().res);
+    expect(listAwayDeliveries).not.toHaveBeenCalled();
+
+    list.mockResolvedValue([{ ...row(ID_A, 1), status: 'started', deliveryKey: 'key-1' }]);
+    const { res, captured } = respond();
+    await handlers(list, undefined, listAwayDeliveries).listRunHistory(request(), res);
+    expect(captured.body).toMatchObject({ runs: [{ id: ID_A, status: 'started' }] });
+  });
+
+  it('says that a run was refused for lack of access, and not how', async () => {
+    const list = jest
+      .fn()
+      .mockResolvedValue([{ ...row(ID_A, 1), status: 'error', error: 'no_access' }]);
+    const { res, captured } = respond();
+    await handlers(list).listRunHistory(request(), res);
+    expect(captured.body).toMatchObject({ runs: [{ status: 'error', reason: 'no_access' }] });
   });
 
   it('reads the caller’s runs and hands back a cursor after a full page', async () => {

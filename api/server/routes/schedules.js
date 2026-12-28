@@ -42,6 +42,7 @@ const handlers = createSchedulesHandlers({
   ...scheduleWrites,
   fireNow: fireScheduleNow,
   wake: wakeSchedules,
+  listAwayDeliveries: methods.listAwayAgentTriggerDeliveries,
   // Quiesce-then-erase delete: stops new claims, settles provably job-less runs
   // synchronously, aborts live ones, and reports honestly (see ScheduleDeleteResult);
   // a delivered abort erases on the generation's own outcome write, in any topology.

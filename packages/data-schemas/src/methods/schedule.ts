@@ -161,7 +161,13 @@ export interface RecordRunOutcomeParams {
   scheduledFor: Date;
   status: Extract<
     ScheduleRunStatus,
-    'success' | 'error' | 'requires_action' | 'interrupted' | 'skipped_balance' | 'skipped_overlap'
+    | 'success'
+    | 'error'
+    | 'missed'
+    | 'requires_action'
+    | 'interrupted'
+    | 'skipped_balance'
+    | 'skipped_overlap'
   >;
   conversationId?: string;
   checkpointNamespace?: string;
@@ -2684,7 +2690,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       );
     }
     // Before the policy below: a schedule whose last run failed is over, not switched off.
-    await finishSchedule(params.scheduleId);
+    await finishSchedule(params.scheduleId, params.status === 'missed' ? 'missed' : undefined);
     // Auto-disable is a POLICY re-evaluated on EVERY call (idempotent), NOT gated
     // on the count guard — so if a crash landed the $inc but not the disable, the
     // reconciler's replay still disables. Reads current state after the count.
@@ -3109,6 +3115,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
             'success',
             'error',
             'interrupted',
+            'missed',
             'skipped_balance',
             'skipped_overlap',
             'skipped_mcp',
@@ -3277,7 +3284,9 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       .find(filter)
       .sort({ firedAt: -1, _id: -1 })
       .limit(page.limit)
-      .select('scheduleId scheduledFor firedAt status error abortSource conversationId durationMs')
+      .select(
+        'scheduleId scheduledFor firedAt status error abortSource conversationId durationMs deliveryKey',
+      )
       .lean<IScheduleRun[]>();
   }
 
@@ -3558,18 +3567,20 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         { $or: [{ leaseUntil: { $exists: false } }, { leaseUntil: { $lte: now } }] },
       ],
     };
-    const row = await Schedule().findOne(over).select('claimToken').lean<ISchedule>();
+    const row = await Schedule().findOne(over).select('claimToken cadence').lean<ISchedule>();
     if (
       row == null ||
       (await ScheduleRun().exists({ scheduleId: id, status: { $in: ACTIVE_RUN_STATUSES } }))
     ) {
       return false;
     }
+    /** A repeating schedule that is over had its runs, whatever became of the last one. */
+    const only = reason && row.cadence != null && 'at' in row.cadence;
     const result = await Schedule().updateOne(
       // A run that began since the read above has rotated the token.
       { ...over, claimToken: row.claimToken ?? { $exists: false } },
       {
-        $set: { enabled: false, finishedAt: now, ...(reason && { disabledReason: reason }) },
+        $set: { enabled: false, finishedAt: now, ...(only && { disabledReason: reason }) },
         $unset: { slot: 1, 'origin.place': 1, nextRunAt: 1, leaseUntil: 1, leaseBy: 1 },
       },
     );
