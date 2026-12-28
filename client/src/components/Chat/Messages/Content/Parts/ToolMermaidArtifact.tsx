@@ -135,26 +135,15 @@ const ToolMermaidArtifact = memo(({ attachment, text }: ToolMermaidArtifactProps
       )}
       {/* `id` is optional on Mermaid; pass only when we have a real file_id
           so the component generates a unique render target on its own. */}
-      {file.file_id ? (
-        <Mermaid
-          id={file.file_id}
-          artifact={registeredArtifact ?? undefined}
-          onDownload={attachment.filepath ? handleDownload : undefined}
-          onRowModeChange={setIsRowMode}
-          rowTitle={attachment.filename ? visibleFilename : undefined}
-        >
-          {text}
-        </Mermaid>
-      ) : (
-        <Mermaid
-          artifact={registeredArtifact ?? undefined}
-          onDownload={attachment.filepath ? handleDownload : undefined}
-          onRowModeChange={setIsRowMode}
-          rowTitle={attachment.filename ? visibleFilename : undefined}
-        >
-          {text}
-        </Mermaid>
-      )}
+      <Mermaid
+        {...(file.file_id ? { id: file.file_id } : {})}
+        artifact={registeredArtifact ?? undefined}
+        onDownload={attachment.filepath ? handleDownload : undefined}
+        onRowModeChange={setIsRowMode}
+        rowTitle={attachment.filename ? visibleFilename : undefined}
+      >
+        {text}
+      </Mermaid>
     </div>
   );
 });
