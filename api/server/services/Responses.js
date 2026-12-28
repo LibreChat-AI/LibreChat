@@ -3,6 +3,7 @@ const {
   createInteractiveResponsesHost,
   cancelPausedA2ATasks,
   createKeyAuthority,
+  createLostKeyRunEnder,
   createBindingAuthority,
   createPrivateTextCipher,
   readTextKey,
@@ -21,6 +22,7 @@ const { createResponseStorage, logger } = require('@librechat/data-schemas');
 const { getEffectivePermissions } = require('./PermissionService');
 const { handOverWorker } = require('./Agents/host');
 const balance = require('./Agents/balance');
+const presence = require('./Agents/presence');
 const { getAppConfig } = require('./Config');
 const db = require('~/models');
 
@@ -75,6 +77,8 @@ const dependencies = {
   onError: (error) =>
     logger.error('[Responses background] Operation failed', getSafeErrorMetadata(error)),
   cancelPausedA2A: cancelPausedA2ATasks,
+  presence,
+  claimKeyRun: db.claimPausedKeyRun,
 };
 const host = createInteractiveResponsesHost({
   ...dependencies,
@@ -97,6 +101,17 @@ const host = createInteractiveResponsesHost({
     openActionMetadata,
   },
 });
+
+// After the host, so that a lost run's response has ended before its key run record does.
+presence.onGone(
+  createLostKeyRunEnder({
+    listProcessKeyRuns: db.listProcessKeyRuns,
+    closeProcessKeyRun: db.closeProcessKeyRun,
+    readResponse: dependencies.storage.read,
+    isProcessGone: presence.isGone,
+    onError: dependencies.onError,
+  }),
+);
 
 module.exports = {
   authorizeKey: (...args) => createKeyAuthority(dependencies)(...args),

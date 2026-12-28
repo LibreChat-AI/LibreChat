@@ -33,6 +33,8 @@ jest.mock('@librechat/api', () => ({
     '../../../packages/api/src/agents/responses/interactive',
   ).createInteractiveResponsesHost,
   createRunIngress: mockActualApi.createRunIngress,
+  createProcessPresence: mockActualApi.createProcessPresence,
+  createLostKeyRunEnder: mockActualApi.createLostKeyRunEnder,
   createTurnSignInReader: () => jest.fn(),
   createQueuedSessionReader: () => jest.fn(),
   createRunGrantReader: () => jest.fn(),
@@ -55,7 +57,7 @@ jest.mock('@librechat/api', () => ({
 }));
 jest.mock('@librechat/data-schemas', () => ({
   ...mockActualSchemas,
-  createResponseStorage: jest.fn(),
+  createResponseStorage: jest.fn(() => ({})),
   logger: {},
 }));
 jest.mock('./PermissionService', () => ({

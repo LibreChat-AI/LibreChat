@@ -472,6 +472,7 @@ export function createResponseExecutionRuntime(
               status,
               responseJSON: JSON.stringify({ ...buildPendingBackgroundResponse(record), status }),
               generationCreatedAt: execution.createdAt,
+              ...(admission.processId && { processId: admission.processId }),
             });
           const cancelled = current.cancellationRequestedAt != null;
           if (cancelled) execution.abort();
