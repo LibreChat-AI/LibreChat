@@ -98,9 +98,7 @@ export default function Card({
             <Details secret={secret} />
             {!open && (secret.uses.coding || used.length > 0) && (
               <span className="mt-2 flex flex-wrap gap-1.5">
-                {secret.uses.coding && (
-                  <Chip tone="surface">{localize('com_ui_secret_coding')}</Chip>
-                )}
+                {secret.uses.coding && <Chip tone="surface">{localize('com_ui_run_code')}</Chip>}
                 {used.map((tool) => (
                   <Chip key={tool.tool} tone="surface">
                     {toolName(tool)}

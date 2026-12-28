@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { Tools } from 'librechat-data-provider';
 import { Button, Switch } from '@librechat/client';
-import { Globe, Server, SquareTerminal, Wrench } from 'lucide-react';
+import { Globe, Server, Code, Wrench } from 'lucide-react';
 import type { AgentSecret, AgentSecretTool } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { Uses } from './uses';
@@ -206,8 +206,8 @@ export default function Who({
     <div className="border-border-light border-t px-3 pb-2 sm:ps-10">
       <h3 className="pt-3 text-sm font-medium">{localize('com_ui_secret_who')}</h3>
       <Row
-        glyph={<Glyph icon={SquareTerminal} />}
-        title={localize('com_ui_secret_coding')}
+        glyph={<Glyph icon={Code} />}
+        title={localize('com_ui_run_code')}
         detail={
           hasHost
             ? localize('com_ui_secret_used_as', { 0: secret.name })

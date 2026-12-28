@@ -119,7 +119,7 @@ describe('the secrets of an agent', () => {
     await user.type(dialog.getByLabelText('Name'), 'SHOP_TOKEN');
     await user.type(dialog.getByLabelText('Value'), 'made-up-value');
     await user.click(dialog.getByRole('button', { name: 'Save' }));
-    expect(dialog.getByText(/^Add a host, or turn off coding tools/)).toBeInTheDocument();
+    expect(dialog.getByText(/^Add a host, or turn off Run code/)).toBeInTheDocument();
     expect(dialog.getByLabelText('Allowed hosts')).toHaveFocus();
     expect(create).not.toHaveBeenCalled();
 
@@ -129,7 +129,7 @@ describe('the secrets of an agent', () => {
     expect(create).not.toHaveBeenCalled();
 
     await user.clear(dialog.getByLabelText('Allowed hosts'));
-    await user.click(dialog.getByRole('switch', { name: 'Coding tools' }));
+    await user.click(dialog.getByRole('switch', { name: 'Run code' }));
     await user.click(dialog.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(create).toHaveBeenCalled());
     expect(create.mock.calls[0][0]).toMatchObject({ hosts: [], uses: { coding: false } });
@@ -197,7 +197,7 @@ describe('the secrets of an agent', () => {
   it('switches the coding tools off, and on again only with the value of somebody else', async () => {
     const user = show([byOther]);
     await user.click((await card()).getByRole('button', { name: 'Who may use SHOP_TOKEN' }));
-    await user.click(screen.getByRole('switch', { name: 'Coding tools' }));
+    await user.click(screen.getByRole('switch', { name: 'Run code' }));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
     expect(update.mock.calls[0][0]).toMatchObject({ uses: { coding: false } });
   });
@@ -205,11 +205,9 @@ describe('the secrets of an agent', () => {
   it('opens the form where switching on takes the value', async () => {
     const user = show([{ ...byOther, uses: { coding: false } }]);
     await user.click((await card()).getByRole('button', { name: 'Who may use SHOP_TOKEN' }));
-    await user.click(screen.getByRole('switch', { name: 'Coding tools' }));
+    await user.click(screen.getByRole('switch', { name: 'Run code' }));
     const dialog = within(await screen.findByRole('dialog'));
-    expect(
-      dialog.getByText(/To let Coding tools use it, enter the value again/),
-    ).toBeInTheDocument();
+    expect(dialog.getByText(/To let Run code use it, enter the value again/)).toBeInTheDocument();
     expect(update).not.toHaveBeenCalled();
   });
 
@@ -317,7 +315,7 @@ describe('the secrets of an agent', () => {
   it('has no switch to use without a host', async () => {
     const user = show([{ ...secret, hosts: [], uses: { coding: false } }]);
     await user.click((await card()).getByRole('button', { name: 'Who may use SHOP_TOKEN' }));
-    expect(screen.getByRole('switch', { name: 'Coding tools' })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'Run code' })).toBeDisabled();
     expect(screen.getByText('Needs an allowed host')).toBeInTheDocument();
   });
 

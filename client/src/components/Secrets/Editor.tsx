@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { KeyRound, SquareTerminal } from 'lucide-react';
+import { KeyRound, Code } from 'lucide-react';
 import {
   Alert,
   Button,
@@ -211,7 +211,7 @@ export default function Editor({
             ? localize('com_ui_secret_again_host', { 0: by })
             : localize('com_ui_secret_again_tool', {
                 0: by,
-                1: addedTool ? toolName(addedTool) : localize('com_ui_secret_coding'),
+                1: addedTool ? toolName(addedTool) : localize('com_ui_run_code'),
               })}
         </Alert>
       )}
@@ -256,10 +256,10 @@ export default function Editor({
       )}
       <div className="border-border-light flex flex-col gap-2 rounded-xl border p-3">
         <div className="flex items-center gap-2.5">
-          <Glyph icon={SquareTerminal} />
+          <Glyph icon={Code} />
           <span className="min-w-0 flex-1">
             <span id={`${id}-coding`} className="block text-sm font-medium">
-              {localize('com_ui_secret_coding')}
+              {localize('com_ui_run_code')}
             </span>
             <span className="text-text-secondary block text-xs">
               {localize('com_ui_secret_coding_info')}
