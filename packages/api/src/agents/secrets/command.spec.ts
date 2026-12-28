@@ -150,6 +150,19 @@ describe('the values for a command', () => {
     });
   });
 
+  it('leave out what one command has no room for, and name it', async () => {
+    const value = await encryptCredential('v'.repeat(8192));
+    const names = Array.from({ length: 9 }, (_, index) => `LONG_${index}`);
+    const secrets = names.map((name) => ({ name, hosts, setBy: 'editor', value }));
+    findCodingSecrets.mockResolvedValue({ secrets, own: [] });
+    const answer = await seal('person');
+    expect(open(answer.sealed).secrets.map(({ name }: { name: string }) => name)).toEqual(
+      names.slice(0, 7),
+    );
+    expect(answer).toMatchObject({ own: [], unavailable: names.slice(7) });
+    await expect(seal('editor', personal)).resolves.toMatchObject({ own: names.slice(7) });
+  });
+
   it('are missing where the account that saved them was deleted', async () => {
     const secrets = [{ name: 'SHOP', hosts, lost: 'account_deleted' as const }];
     findCodingSecrets.mockResolvedValue({ secrets, own: [] });

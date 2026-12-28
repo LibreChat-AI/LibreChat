@@ -5,7 +5,7 @@ import {
   sealCommandSecrets,
   COMMAND_SECRETS_MAX_COUNT,
 } from '@librechat/code/secrets';
-import type { CommandSecret, CommandSecretsRequest } from '@librechat/code/secrets';
+import type { CommandSecretsRequest } from '@librechat/code/secrets';
 import type { AllMethods, AppConfig } from '@librechat/data-schemas';
 import type { CodeEnvironmentConfig, CodeExecutionContext } from '~/agents/execution';
 import type { CommandSecretName, SealAnswer, SealQuestion } from './types';
@@ -14,6 +14,7 @@ import { decryptCredential } from '~/crypto/credentials';
 import { getRunSecrets } from '~/agents/host/context';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { allowsSecrets } from './refusal';
+import { takeFitting } from './size';
 
 /** By when a command has to have started. It covers the longest wait for a busy computer. */
 const SEAL_LIFETIME_MS = 60 * 60 * 1000;
@@ -75,7 +76,8 @@ export async function sealAgentSecrets(
       return [{ name, hosts: allowed, value: await decryptCredential(stored) }];
     }),
   );
-  const values: CommandSecret[] = opened.flat();
+  const { fit: values, left } = takeFitting(opened.flat());
+  (owner === 'person' ? answer.own : answer.unavailable).push(...left);
   if (values.length === 0) return answer;
   if (!areCommandSecrets(values)) throw new Error('A saved secret cannot be used by a command');
   const expiresAt = Date.now() + SEAL_LIFETIME_MS;

@@ -31,6 +31,7 @@ const FIELD_OF = {
   name_taken: 'name',
   invalid_value: 'value',
   value_needed: 'value',
+  values_too_long: 'value',
   invalid_hosts: 'hosts',
   hosts_needed: 'hosts',
   note_too_long: 'note',

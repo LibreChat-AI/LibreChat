@@ -6802,6 +6802,7 @@
   "com_ui_secret_error_remove": "It could not be removed. Try again.",
   "com_ui_secret_error_save": "It could not be saved. Try again.",
   "com_ui_secret_error_taken": "This agent already has a secret with this name.",
+  "com_ui_secret_error_together": "The values saved for this agent are too long together. Use a shorter one, or remove one first.",
   "com_ui_secret_error_tool": "This tool can't use a secret there.",
   "com_ui_secret_error_value": "Enter 8 to 8192 plain characters, without a line break or a space at either end.",
   "com_ui_secret_error_value_needed": "Enter the value again.",

@@ -1408,6 +1408,7 @@ export type AgentSecretRefusal =
   | 'note_too_long'
   | 'name_taken'
   | 'too_many_secrets'
+  | 'values_too_long'
   | 'value_needed'
   | 'internal_error';
 

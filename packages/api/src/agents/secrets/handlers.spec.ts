@@ -234,6 +234,26 @@ describe('the secrets of an agent, for its editors', () => {
     expect((await list()).limits).toEqual({ maxPerAgent: 1, maxNoteLength: 0 });
   });
 
+  it('fit into one command together, and can always be made shorter', async () => {
+    const long = 'v'.repeat(8192);
+    const names = Array.from({ length: 7 }, (_, index) => `LONG_${index}`);
+    for (const name of names) expect((await create({ name, value: long })).status).toBe(201);
+    const over = await create({ value: long, uses: { coding: false } });
+    expect(over).toMatchObject({ status: 400, body: { code: 'values_too_long' } });
+    expect((await create()).status).toBe(201);
+    expect((await update({ value: long })).body.code).toBe('values_too_long');
+    expect((await update({ value: 'v'.repeat(70_000) })).body.code).toBe('invalid_value');
+    expect((await update({ value: 'made-up-value' }, names[0])).status).toBe(200);
+    expect((await update({ value: long })).status).toBe(200);
+  });
+
+  it('can be replaced where a saved value cannot be read any more', async () => {
+    await create();
+    await mongoose.models.AgentSecret.updateOne({ name: 'SHOP_TOKEN' }, { value: 'unreadable' });
+    expect((await update({ value: 'made-up-value' })).status).toBe(200);
+    await expect(storedValue()).resolves.toBe('made-up-value');
+  });
+
   it('are taken back where the agent was deleted, or the limit reached, during the save', async () => {
     config = { endpoints: { agents: { secrets: { maxPerAgent: 1, maxNoteLength: 9 } } } } as never;
     beforeSave = () =>
@@ -524,6 +544,21 @@ describe('the values of a person for the secrets of agents', () => {
     beforeSave = () => db.deleteAgentSecret({ agentId: AGENT, name: 'SHOP_TOKEN' });
     expect((await save()).body.code).toBe('secret_not_found');
     await expect(db.listOwnAgentSecrets({ userId: actor })).resolves.toEqual([]);
+  });
+
+  it('fit into one command together', async () => {
+    const long = 'v'.repeat(8192);
+    const person = actor;
+    const saveAs = (name: string) => send('PUT', `/mine/${AGENT}/${name}`, { value: long, hosts });
+    for (let index = 0; index < 8; index += 1) {
+      actor = editor;
+      await create({ name: `LONG_${index}` });
+      actor = person;
+      const { status, body: answer } = await saveAs(`LONG_${index}`);
+      expect([status, answer.code]).toEqual(
+        index < 7 ? [200, undefined] : [400, 'values_too_long'],
+      );
+    }
   });
 
   it('stay listed without the name of an agent the person can no longer open', async () => {
