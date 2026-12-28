@@ -1,20 +1,28 @@
 import { logger } from '@librechat/data-schemas';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { ChannelRunAudience } from '@librechat/data-schemas';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 /** What a run may do with the access of the person it acts for. */
 export interface OwnAccessRules {
   /** Whether the run may use it. A run told no is stopped and marked by then. */
   allow: () => Promise<boolean>;
-  /** Whether others than the person can read the answer. */
-  isPublic?: () => Promise<boolean>;
+  /** Who can read the answer in a channel; undefined for a run that is in no channel. */
+  findAudience?: () => Promise<ChannelRunAudience | undefined>;
   /** The stored MCP servers the person has not only for themselves. */
   findSharedServers?: () => Promise<ReadonlySet<string>>;
 }
 
+/**
+ * What a resumed channel run does about a checkout other than its own: `legacy` goes on in the one
+ * from before the update, `unrecorded` ends instead of going on without the files of the pause.
+ */
+export type ResumeCheckoutMode = 'legacy' | 'unrecorded';
+
 interface Scope extends OwnAccessRules {
   allowed?: Promise<boolean>;
-  public?: Promise<boolean>;
+  audience?: { value: ChannelRunAudience | undefined };
+  resumeCheckout?: ResumeCheckoutMode;
   sharedServers?: Promise<ReadonlySet<string>>;
   refused?: boolean;
   unchecked?: OwnAccessUncheckedError;
@@ -83,11 +91,29 @@ export function onOwnAccessRefused(stop: (failure?: OwnAccessUncheckedError) => 
   if (current.refused || current.unchecked) stop(current.unchecked);
 }
 
+/** Reads once who can read the answer of this run. A failed lookup throws, and the next asks again. */
+export async function loadRunAudience(): Promise<ChannelRunAudience | undefined> {
+  const current = scope.getStore();
+  if (!current?.findAudience) return undefined;
+  current.audience ??= { value: await current.findAudience() };
+  return current.audience.value;
+}
+
+/**
+ * Who can read the answer of this run in a channel, undefined when it is in none. For code that
+ * cannot wait: it throws when the lookup of `loadRunAudience` failed, so that a run is never taken
+ * for one outside of a channel by mistake.
+ */
+export function getRunAudience(): ChannelRunAudience | undefined {
+  const current = scope.getStore();
+  if (!current?.findAudience) return undefined;
+  if (!current.audience) throw new Error('The audience of this run is not known');
+  return current.audience.value;
+}
+
 /** Whether this is a channel run that others than its person can read. A failed lookup throws. */
 export async function isPublicChannelRun(): Promise<boolean> {
-  const current = scope.getStore();
-  if (!current?.isPublic) return false;
-  return (current.public ??= current.isPublic());
+  return (await loadRunAudience()) === 'everyone';
 }
 
 /** Whether a stored MCP server is the person's alone, asked only in the runs of an API key. */
@@ -106,6 +132,17 @@ export async function isOwnServer(id: string | undefined): Promise<boolean> {
 /** Whether this run has to ask before it uses its person's access. */
 export function isAccessChecked(): boolean {
   return scope.getStore() != null;
+}
+
+/** Records how a resumed channel run resolves its paused checkout. */
+export function setResumeCheckout(mode: ResumeCheckoutMode): void {
+  const current = scope.getStore();
+  if (current) current.resumeCheckout = mode;
+}
+
+/** How this resumed channel run resolves its paused checkout, if set. */
+export function getResumeCheckout(): ResumeCheckoutMode | undefined {
+  return scope.getStore()?.resumeCheckout;
 }
 
 /** Runs `next` with everything it starts asking `rules` before it uses the person's access. */

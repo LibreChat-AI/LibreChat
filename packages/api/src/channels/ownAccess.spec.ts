@@ -46,6 +46,8 @@ interface World {
   /** Stored servers the person has together with others. */
   shared?: string[];
   capabilities?: string[];
+  /** The spaces the admin allows; all of them when not set. */
+  allowedEnvironments?: string[];
   webSearch?: object;
   exhibits?: object;
   /** What the role of the person may not use. */
@@ -71,7 +73,11 @@ const loadAuthValues =
     }
     return values;
   };
-function check(world: World, overrides: Partial<OwnAccessDependencies> = {}) {
+function check(
+  world: World,
+  overrides: Partial<OwnAccessDependencies> = {},
+  conversationId?: string,
+) {
   const nodes = [{ id: 'main', ...world.agent }, ...(world.others ?? [])].map(
     (node) => ({ provider: 'openAI', model: 'model', tools: [], ...node }) as AgentGraphNode,
   );
@@ -86,9 +92,11 @@ function check(world: World, overrides: Partial<OwnAccessDependencies> = {}) {
           AgentCapabilities.secrets,
         ],
         statefulCodeSessions: {
+          allowedEnvironments: world.allowedEnvironments,
           environments: [
             { id: 'shared', owner: 'deployment', default: true },
             { id: 'laptop', owner: 'principal' },
+            { id: 'workstation', owner: 'deployment', type: 'attached' },
           ],
         },
       },
@@ -118,7 +126,7 @@ function check(world: World, overrides: Partial<OwnAccessDependencies> = {}) {
     getAgentGraphNodes: async (ids) => nodes.filter(({ id }) => ids.includes(id)),
     resolveAgentGraphAccess: async () => ({ unrestricted: true }) as never,
     ...overrides,
-  })(run);
+  })(run, conversationId);
 }
 const mail = (name = 'send_mcp_mail') => ({ tools: [name] });
 const search = {
@@ -191,8 +199,40 @@ describe('whether a run uses the access of its person', () => {
     ['a tool nobody decided about', { agent: { tools: ['brand_new_tool'] } }],
     ['a computer they connected', { agent: code({ code_environment_id: 'laptop' }) }],
     [
-      'a code workspace that outlasts the chat',
-      { agent: code({ stateful_code_environment: 'user' }) },
+      'a code workspace that outlasts the chat, where the admin allows none per conversation',
+      {
+        agent: code({ stateful_code_environment: 'user' }),
+        allowedEnvironments: ['user', 'agent-user'],
+      },
+    ],
+    [
+      'an agent saved with conversation when the admin disallows conversation',
+      {
+        agent: code({ stateful_code_environment: 'conversation' }),
+        allowedEnvironments: ['user'],
+      },
+    ],
+    [
+      'an attached operator computer whose checkout isolation is not confirmed',
+      {
+        agent: code({
+          stateful_code_environment: 'conversation',
+          code_environment_id: 'workstation',
+        }),
+      },
+    ],
+    [
+      'a code workspace that outlasts the chat on an attached computer',
+      {
+        agent: code({ stateful_code_environment: 'user', code_environment_id: 'workstation' }),
+      },
+    ],
+    [
+      'a code workspace of the thread next to a server they sign in to',
+      {
+        agent: code({ tools: [Tools.execute_code, 'send_mcp_mail'] }),
+        servers: { mail: server({ requiresOAuth: true }) },
+      },
     ],
     [
       'an agent it hands over to',
@@ -271,13 +311,26 @@ describe('whether a run uses the access of its person', () => {
     ['an action without a sign-in', { agent: { tools: ['send_action_mail'] } }],
     ['a tool nobody saved a key for', { agent: { tools: ['open_weather'] }, saved: ['OTHER'] }],
     ['a saved key of a tool the agent lacks', { saved: ['WEATHER_KEY'] }],
-    ['code that ends with the chat', { agent: code({}) }],
     [
       'a lasting workspace while the operator has them off',
       { agent: code({ stateful_code_environment: 'user' }), capabilities: [] },
     ],
   ])('says no for %s', async (_name, world) => {
     await expect(check(world)).resolves.toBe(false);
+  });
+
+  it.each<[string, World]>([
+    ['is set to one workspace per person', { agent: code({ stateful_code_environment: 'user' }) }],
+    ['is set to one per conversation', { agent: code({}) }],
+    [
+      'hands over to one with a lasting workspace',
+      {
+        agent: { edges: [{ from: 'main', to: 'second', edgeType: 'handoff' }] },
+        others: [{ id: 'second', ...code({ stateful_code_environment: 'agent-user' }) }],
+      },
+    ],
+  ])('gives the thread a workspace of its own when the agent %s', async (_name, world) => {
+    await expect(check(world)).resolves.toBe('thread');
   });
 
   it('prefers the key of the operator over a saved one, as the tool does', async () => {
@@ -336,6 +389,102 @@ describe('whether a run uses the access of its person', () => {
       servers: { mail: server({ source: 'user', dbId: 'stored' }) },
     };
     await expect(check(stored, { findAccessibleResources: down })).rejects.toThrow('database down');
+  });
+
+  it('checks fresh worker isolation for attached operator computers including subagents', async () => {
+    process.env.TEST_WORKSTATION_TOKEN = 'ws-token';
+    const workstation = {
+      id: 'workstation',
+      owner: 'deployment' as const,
+      type: 'attached' as const,
+      baseURL: 'https://bridge.example',
+      pairing: { workerId: 'ws-1', tokenEnv: 'TEST_WORKSTATION_TOKEN' },
+    };
+    const appCfg = {
+      endpoints: {
+        agents: {
+          capabilities: [...defaultAgentCapabilities, AgentCapabilities.stateful_code_sessions],
+          statefulCodeSessions: { environments: [workstation] },
+        },
+      },
+    } as unknown as AppConfig;
+    const mockWorker = (workspaceInstances?: ['git_worktree']) =>
+      jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            protocolVersion: 1,
+            workerId: 'ws-1',
+            online: true,
+            ready: true,
+            leaseExpiresInMs: 45_000,
+            capabilities: {
+              statefulWorkspace: true,
+              sandboxProfile: 'anthropic-srt',
+              runtimes: ['bash'],
+              workspaceTools: {
+                protocolVersion: 1,
+                operations: ['read_file', 'write_file', 'execute_command'],
+                workspaces: [
+                  {
+                    id: 'repo',
+                    operations: ['read_file', 'write_file', 'execute_command'],
+                    ...(workspaceInstances ? { workspaceInstances } : {}),
+                  },
+                ],
+              },
+            },
+          }),
+        ),
+      );
+    const withSubagent: World = {
+      agent: { subagents: { enabled: true, agent_ids: ['sub'] } },
+      others: [
+        {
+          id: 'sub',
+          ...code({
+            stateful_code_environment: 'conversation',
+            code_environment_id: 'workstation',
+          }),
+        },
+      ],
+    };
+    const deps: Partial<OwnAccessDependencies> = {
+      getConfig: async () => appCfg,
+      getAppConfig: async () => appCfg,
+    };
+
+    mockWorker(undefined);
+    await expect(check(withSubagent, deps)).resolves.toBe(true);
+
+    mockWorker(['git_worktree']);
+    await expect(
+      check(
+        withSubagent,
+        {
+          ...deps,
+          getConversationWorkspaces: async () => [
+            { environmentId: 'workstation', workspaceId: 'repo', checkout: 'source' },
+          ],
+        },
+        'convo-1',
+      ),
+    ).resolves.toBe(true);
+
+    mockWorker(['git_worktree']);
+    await expect(
+      check(
+        withSubagent,
+        {
+          ...deps,
+          getConversationWorkspaces: async () => [
+            { environmentId: 'workstation', workspaceId: 'repo' },
+          ],
+        },
+        'convo-1',
+      ),
+    ).resolves.toBe('thread');
+    delete process.env.TEST_WORKSTATION_TOKEN;
+    jest.restoreAllMocks();
   });
 });
 

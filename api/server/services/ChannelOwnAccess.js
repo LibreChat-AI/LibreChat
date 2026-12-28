@@ -2,6 +2,7 @@ const { createOwnAccessCheck } = require('@librechat/api');
 const { findAccessibleResources } = require('~/server/services/PermissionService');
 const { loadAuthValues } = require('~/server/services/Tools/credentials');
 const { manifestToolMap } = require('~/app/clients/tools/manifest');
+const { getAppConfig } = require('./Config');
 const { policy } = require('./ChannelAuthority');
 const db = require('~/models');
 
@@ -20,4 +21,7 @@ module.exports = createOwnAccessCheck({
   findAccessibleResources,
   getAgentGraphNodes: db.getAgentGraphNodes,
   resolveAgentGraphAccess: db.resolveAgentGraphAccess,
+  getAppConfig,
+  getConversationWorkspaces: async (userId, conversationId) =>
+    (await db.readAdmittedConvoCodeEnvironmentDecision(userId, conversationId))?.codeWorkspaces,
 });

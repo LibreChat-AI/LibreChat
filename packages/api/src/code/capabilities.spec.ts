@@ -9,6 +9,7 @@ import {
   resolveCodeExecutionWorkspaceContext,
   supportsProgrammaticCodeExecution,
 } from './capabilities';
+import { OwnAccessRefusedError, loadRunAudience, withOwnAccessCheck } from '~/agents/ownAccess';
 import { requiresCodeWorkspaceCapabilities } from '~/agents/tools';
 import { withRunTicket } from '~/agents/host/context';
 
@@ -1178,5 +1179,115 @@ describe('resolveCodeExecutionWorkspaceContext', () => {
         reason: 'worker_unavailable',
       }),
     );
+  });
+
+  it('requires own access in public channel runs when an attached checkout is not isolated', async () => {
+    process.env.TEST_CODE_CAPABILITY_TOKEN = 'token-channel-isolation';
+    const deploymentEnv: CodeEnvironmentConfig = {
+      ...environments[1],
+      pairing: {
+        allowPrincipalWorkers: false,
+        workerId: 'worker',
+        tokenEnv: 'TEST_CODE_CAPABILITY_TOKEN',
+      },
+      configSchema: { workspaces: { allowCheckoutSelection: true } },
+    };
+    const deploymentContext = {
+      ...context,
+      environmentId: deploymentEnv.id,
+      bridgeWorkerId: 'worker',
+      conversationWorkspaceInstanceId: 'inst-public',
+      codeEnvironmentConfigSchema: deploymentEnv.configSchema,
+    };
+    const cfg = async () =>
+      ({
+        endpoints: { agents: { statefulCodeSessions: { environments: [deploymentEnv] } } },
+      }) as AppConfig;
+    const mockStatus = (workspaceInstances?: ['git_worktree']) =>
+      jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            protocolVersion: 1,
+            workerId: 'worker',
+            online: true,
+            ready: true,
+            leaseExpiresInMs: 45_000,
+            capabilities: {
+              statefulWorkspace: true,
+              sandboxProfile: 'anthropic-srt',
+              runtimes: ['bash'],
+              workspaceTools: {
+                protocolVersion: 1,
+                operations: ['read_file', 'write_file', 'execute_command'],
+                workspaces: [
+                  {
+                    id: 'project-a',
+                    operations: ['read_file', 'write_file', 'execute_command'],
+                    ...(workspaceInstances ? { workspaceInstances } : {}),
+                  },
+                ],
+              },
+            },
+          }),
+        ),
+      );
+    const runAs = <T>(allow: boolean, audience: 'everyone' | 'person', fn: () => Promise<T>) =>
+      new Promise<T>((resolve, reject) =>
+        withOwnAccessCheck({ allow: async () => allow, findAudience: async () => audience }, () =>
+          loadRunAudience().then(fn).then(resolve, reject),
+        ),
+      );
+
+    mockStatus(undefined);
+    await expect(
+      runAs(false, 'everyone', () =>
+        resolveCodeExecutionWorkspaceContext({
+          context: deploymentContext,
+          persistedSelections: [{ environmentId: deploymentEnv.id, workspaceId: 'project-a' }],
+          environments: [deploymentEnv],
+          getAppConfig: cfg,
+          verifyAllRoots: true,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(OwnAccessRefusedError);
+
+    mockStatus(undefined);
+    const priv = await runAs(true, 'person', () =>
+      resolveCodeExecutionWorkspaceContext({
+        context: deploymentContext,
+        persistedSelections: [{ environmentId: deploymentEnv.id, workspaceId: 'project-a' }],
+        environments: [deploymentEnv],
+        getAppConfig: cfg,
+        verifyAllRoots: true,
+      }),
+    );
+    expect(priv.codeWorkspace?.workspaceInstanceId).toBeUndefined();
+
+    mockStatus(['git_worktree']);
+    await expect(
+      runAs(false, 'everyone', () =>
+        resolveCodeExecutionWorkspaceContext({
+          context: deploymentContext,
+          persistedSelections: [
+            { environmentId: deploymentEnv.id, workspaceId: 'project-a', checkout: 'source' },
+          ],
+          environments: [deploymentEnv],
+          getAppConfig: cfg,
+          verifyAllRoots: true,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(OwnAccessRefusedError);
+
+    mockStatus(['git_worktree']);
+    const isolated = await runAs(false, 'everyone', () =>
+      resolveCodeExecutionWorkspaceContext({
+        context: deploymentContext,
+        persistedSelections: [{ environmentId: deploymentEnv.id, workspaceId: 'project-a' }],
+        environments: [deploymentEnv],
+        getAppConfig: cfg,
+        verifyAllRoots: true,
+      }),
+    );
+    expect(isolated.codeWorkspace?.workspaceInstanceId).toBe('inst-public');
   });
 });

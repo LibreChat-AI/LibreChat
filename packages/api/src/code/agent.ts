@@ -1,4 +1,4 @@
-import { Tools } from 'librechat-data-provider';
+import { Tools, resolveAllowedStatefulCodeEnvironments } from 'librechat-data-provider';
 import type { Agent, StatefulCodeEnvironment } from 'librechat-data-provider';
 import type { IConversation } from '@librechat/data-schemas';
 import type { CodeEnvironmentConfig, CodeExecutionContext } from '~/agents/execution';
@@ -8,8 +8,10 @@ import {
   resolveCodeExecutionContext,
   normalizeStatefulCodeEnvironment,
   resolveCodeExecutionWorkspaceSelections,
+  ChannelCheckoutUpdateError,
 } from '~/agents/execution';
 import { createStatefulCodeEnvironmentPolicyError } from '~/agents/errors';
+import { getRunAudience, getResumeCheckout } from '~/agents/ownAccess';
 import { isImplicitStatefulCodeRouteAvailable } from './config';
 
 /** The saved agent fields that decide where an agent runs code. */
@@ -57,6 +59,42 @@ export function optsOutOfAttachedCodeEnvironment(
   );
 }
 
+/** Told to an agent whose code runs in the space of a channel thread. */
+export const OTHER_CHAT_FILES_WITHHELD =
+  "The files you keep here belong to this thread. Files from the person's other chats are not available in it: they are in LibreChat or in a direct message with you. If the person asks for a file that you cannot find, say this in plain words.";
+
+/**
+ * Where code of an agent runs in a channel: in a space of its conversation instead of one that keeps
+ * what the other chats of the person left in it. It stays as the agent is set where the admin does
+ * not allow a space per conversation, and on a computer that is attached. Both the check before a
+ * run and the opening of the space ask here, so that a run is only public with a space of its own.
+ */
+export function resolveChannelCodeEnvironment(
+  agent: AgentCodeRouteAgent | null | undefined,
+  {
+    environments,
+    allowedEnvironments,
+  }: {
+    environments?: ReadonlyArray<Pick<CodeEnvironmentConfig, 'id' | 'type' | 'owner' | 'default'>>;
+    allowedEnvironments?: readonly StatefulCodeEnvironment[];
+  } = {},
+): StatefulCodeEnvironment {
+  const saved = normalizeStatefulCodeEnvironment(agent?.stateful_code_environment);
+  if (!resolveAllowedStatefulCodeEnvironments(allowedEnvironments).includes('conversation'))
+    return saved;
+  const chosen = [agent?.code_environment_id, ...(agent?.code_environment_ids ?? [])].filter(
+    Boolean,
+  );
+  const used = chosen.length
+    ? chosen.map((id) => environments?.find((environment) => environment.id === id))
+    : (environments?.filter((environment) => environment.default === true) ?? []);
+  const isShared = used.every(
+    (environment) =>
+      environment != null && environment.type !== 'attached' && environment.owner !== 'principal',
+  );
+  return isShared ? 'conversation' : saved;
+}
+
 export interface AgentCodeFlagsParams {
   /** The executing agent; a missing agent runs no agent-scoped code. */
   agent?: AgentCodeRouteAgent | null;
@@ -70,6 +108,8 @@ export interface AgentCodeFlagsParams {
   environments?: readonly CodeEnvironmentConfig[];
   /** Enforced when present: a stateful agent outside this list is refused. */
   allowedStatefulCodeEnvironments?: readonly StatefulCodeEnvironment[];
+  /** The same list where the caller does not enforce it: a run in a channel still follows it. */
+  configuredStatefulCodeEnvironments?: readonly StatefulCodeEnvironment[];
   /** Whether the deployment's versioned implicit stateful route is live. */
   implicitStatefulRouteAvailable?: boolean;
   /**
@@ -113,9 +153,24 @@ export function resolveAgentCodeFlags(params: AgentCodeFlagsParams): AgentCodeFl
     !attachedEnvironmentOptOut;
   const statefulSessions =
     codeEnvAvailable && params.statefulSessionsAvailable && agent?.stateful_code_sessions === true;
-  const statefulCodeEnvironment = normalizeStatefulCodeEnvironment(
-    agent?.stateful_code_environment,
-  );
+  const inChannel = statefulSessions && getRunAudience() != null;
+  /** A private run that was approved before channel threads had spaces of their own goes on there. */
+  const approved = inChannel && getResumeCheckout() === 'legacy';
+  const allowedEnvironments =
+    params.allowedStatefulCodeEnvironments ?? params.configuredStatefulCodeEnvironments;
+  const statefulCodeEnvironment =
+    inChannel && !approved
+      ? resolveChannelCodeEnvironment(agent, {
+          environments: params.environments,
+          allowedEnvironments,
+        })
+      : normalizeStatefulCodeEnvironment(agent?.stateful_code_environment);
+  if (
+    approved &&
+    !resolveAllowedStatefulCodeEnvironments(allowedEnvironments).includes(statefulCodeEnvironment)
+  ) {
+    throw new ChannelCheckoutUpdateError();
+  }
   if (
     statefulSessions &&
     params.allowedStatefulCodeEnvironments != null &&
@@ -181,6 +236,7 @@ export type RequestAgentCodeExecutionParams = Omit<
   | 'inheritedEnvironments'
   | 'environments'
   | 'implicitStatefulRouteAvailable'
+  | 'configuredStatefulCodeEnvironments'
 > & {
   /** The authenticated request whose admitted conversation, config and principal apply. */
   req: Pick<
@@ -206,6 +262,7 @@ export function withRequestCodeInputs({
     allowEnvironmentSelection: statefulCodeSessions?.allowEnvironmentSelection,
     inheritedEnvironments: req.codeWorkspaceInheritance,
     environments: statefulCodeSessions?.environments,
+    configuredStatefulCodeEnvironments: statefulCodeSessions?.allowedEnvironments,
     userId: params.userId ?? req.user?.id,
     implicitStatefulRouteAvailable: isImplicitStatefulCodeRouteAvailable(
       process.env.CODE_ENVIRONMENT_DECISION_VERSION,

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { isPublicRun } from 'librechat-data-provider';
+import { isPublicRun, CHANNEL_FILE_NAMES, sanitizeChannelFileName } from 'librechat-data-provider';
 import type {
   ChannelRunAdmission,
   ChannelRunPrincipal,
@@ -69,17 +69,30 @@ export function laneKey(scope: ChannelLaneScope): string {
   });
 }
 /**
- * A private run is stored under a thread ID that no lane has, so that a server from before private
- * runs leaves it alone: it would write the answer where everybody reads it. `laneOf` finds the lane.
+ * A private run, and one that keeps its files in a space of its thread, is stored under a thread ID
+ * that no lane has, so that a server from before leaves it alone: it would write the answer where
+ * everybody reads it, or open the space of the person. `laneOf` finds the lane.
  */
-const PRIVATE_LANE = 'held:';
-export const privateLane = (laneId: string): string => `${PRIVATE_LANE}${laneOf(laneId)}`;
+const HELD_LANE = 'held:';
+export const heldLane = (laneId: string): string => `${HELD_LANE}${laneOf(laneId)}`;
+export const isHeldLane = (laneId: string): boolean => laneId.startsWith(HELD_LANE);
 export const laneOf = (laneId: string): string =>
-  laneId.startsWith(PRIVATE_LANE) ? laneId.slice(PRIVATE_LANE.length) : laneId;
+  isHeldLane(laneId) ? laneId.slice(HELD_LANE.length) : laneId;
 /** Both IDs that the runs of a lane can have. */
 export const laneRuns = (laneId: string): { $in: string[] } => ({
-  $in: [laneOf(laneId), privateLane(laneId)],
+  $in: [laneOf(laneId), heldLane(laneId)],
 });
+
+/**
+ * The kinds of key a run of a channel can have. A server from before the second one refuses it
+ * wherever it checks a key, so it neither starts nor resumes a run that is held back from it.
+ */
+const RUN_KEY = 'channel_run';
+const HELD_RUN_KEY = 'channel_run_held';
+export const channelKeyKind = (run: Pick<ChannelRunRecord, 'laneId'>): string =>
+  isHeldLane(run.laneId) ? HELD_RUN_KEY : RUN_KEY;
+export const isChannelKeyKind = (kind: string | undefined): boolean =>
+  kind === RUN_KEY || kind === HELD_RUN_KEY;
 
 /** Every step that writes where others read asks this first, whatever it writes. */
 export function assertPublic(run: ChannelRunRecord): void {
@@ -315,11 +328,32 @@ function sanitizeInlineLabel(value: string): string {
     .slice(0, 120);
 }
 
+const FILE_NAMES = new RegExp(`\\[${CHANNEL_FILE_NAMES}: ([^\\]\\n]*)(\\]?)`, 'g');
+
+/** Whether the thread names a file that did not come with the message itself, by whole name and count. */
+function namesUnopenedFile(context: string, attached: ReadonlyArray<{ filename: string }>) {
+  const counts = new Map<string, number>();
+  for (const { filename } of attached) {
+    const clean = sanitizeChannelFileName(filename);
+    if (clean) counts.set(clean, (counts.get(clean) ?? 0) + 1);
+  }
+  for (const [, raw, close] of context.matchAll(FILE_NAMES)) {
+    if (close !== ']') return true;
+    const name = sanitizeChannelFileName(raw);
+    if (!name) continue;
+    const remaining = counts.get(name) ?? 0;
+    if (remaining <= 0) return true;
+    counts.set(name, remaining - 1);
+  }
+  return false;
+}
+
 /** Deterministic prompt assembly shared by preparation, request authorization, and response binding. */
 export function buildChannelResponseInput(
   run: Pick<ChannelRunRecord, 'admission' | 'execution' | 'inboundFiles'>,
 ): ChannelResponseInput {
   const sections: string[] = [];
+  const ingested = run.inboundFiles?.ingested ?? [];
   if (run.execution?.viewedChannelId) {
     sections.push(
       `[Slack Assistant context: the user currently has Slack channel ${run.execution.viewedChannelId} open beside this thread. Channel messages are not attached automatically.]`,
@@ -331,8 +365,11 @@ export function buildChannelResponseInput(
   }
   if (run.execution?.threadContext) {
     sections.push(run.execution.threadContext);
+    if (namesUnopenedFile(run.execution.threadContext, ingested))
+      sections.push(
+        `[Of the files named above as "${CHANNEL_FILE_NAMES}" you only have the names. If the user asks about one of them, say: "I can see the name of that file but cannot open it. Attach it to your message."]`,
+      );
   }
-  const ingested = run.inboundFiles?.ingested ?? [];
   for (const file of ingested) {
     if (file.kind === 'text' && file.inlineText) {
       sections.push(file.inlineText);

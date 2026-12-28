@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Tools } from 'librechat-data-provider';
+import type { StatefulCodeEnvironment } from 'librechat-data-provider';
 import type { CodeEnvironmentConfig } from '~/agents/execution';
+import type { OwnAccessRules } from '~/agents/ownAccess';
 import type { AgentCodeRouteAgent } from './agent';
 import {
   withRequestCodeInputs,
@@ -9,6 +11,7 @@ import {
   resolveAgentCodeExecution,
   optsOutOfAttachedCodeEnvironment,
 } from './agent';
+import { loadRunAudience, withOwnAccessCheck } from '~/agents/ownAccess';
 import { resolveCodeExecutionWorkspaceContext } from './capabilities';
 import { CodeWorkspaceSelectionError } from './errors';
 
@@ -48,6 +51,93 @@ const baseParams = {
   userId: 'user-1',
   conversationId: 'eb29d36a-1224-57ec-979b-5ec7d3475fa5',
 };
+
+describe('the space of a run in a channel', () => {
+  type Audience = Awaited<ReturnType<NonNullable<OwnAccessRules['findAudience']>>>;
+  const keeper: AgentCodeRouteAgent = {
+    id: 'agent_keeper',
+    tools: [Tools.execute_code],
+    stateful_code_sessions: true,
+    stateful_code_environment: 'user',
+    code_environment_id: 'managed',
+  };
+  const open = (settings: Partial<Parameters<typeof resolveAgentCodeExecution>[0]> = {}) =>
+    resolveAgentCodeExecution({ ...baseParams, agent: keeper, ...settings }).context;
+  /** Opens the space the way a run does that `audience` can read. */
+  const openFor = (audience: Audience, settings: Parameters<typeof open>[0] = {}) =>
+    new Promise<ReturnType<typeof open>>((resolve, reject) =>
+      withOwnAccessCheck({ allow: async () => true, findAudience: async () => audience }, () => {
+        loadRunAudience()
+          .then(() => open(settings))
+          .then(resolve, reject);
+      }),
+    );
+  const nameOf = async (...run: Parameters<typeof openFor>) =>
+    (await openFor(...run)).runtimeSessionHint;
+
+  it('is the same for the next message and different for each person and each thread', async () => {
+    const ada = await nameOf('everyone');
+    expect(await nameOf('everyone')).toBe(ada);
+    const others = [
+      await nameOf('everyone', { userId: 'user-2' }),
+      await nameOf('everyone', { conversationId: 'another-thread' }),
+    ];
+    expect(new Set([ada, ...others]).size).toBe(3);
+  });
+
+  it.each(['user', 'agent-user', 'conversation'] as const)(
+    'shares nothing with the private chats of an agent set to %s, nor a public run with a private one',
+    async (stateful_code_environment) => {
+      const agent = { ...keeper, stateful_code_environment };
+      const names = [
+        open({ agent }).runtimeSessionHint,
+        await nameOf('everyone', { agent }),
+        await nameOf('person', { agent }),
+      ];
+      expect(new Set(names).size).toBe(3);
+    },
+  );
+
+  it('keeps public and private channel checkouts on an operator computer separate from the chat', async () => {
+    const checkout = async (audience: Audience) =>
+      (await openFor(audience, { agent: terra })).conversationWorkspaceInstanceId;
+    const chat = open({ agent: terra }).conversationWorkspaceInstanceId;
+    expect(chat).toBeDefined();
+    expect(new Set([chat, await checkout('everyone'), await checkout('person')]).size).toBe(3);
+  });
+
+  it('is the one of the chat in a direct message', async () => {
+    expect(await nameOf(undefined)).toBe(open().runtimeSessionHint);
+  });
+
+  it.each<[string, { allowed?: StatefulCodeEnvironment[]; agent?: AgentCodeRouteAgent }]>([
+    ['the admin allows no space per conversation', { allowed: ['user'] }],
+    ['the agent runs on a computer that is attached', { agent: { code_environment_id: SKYNET } }],
+  ])('stays the one the agent is set to when %s', async (_name, { allowed, agent }) => {
+    for (const list of ['allowed', 'configured'] as const) {
+      const settings = {
+        agent: { ...keeper, ...agent },
+        [`${list}StatefulCodeEnvironments`]: allowed,
+      };
+      expect(await nameOf('everyone', settings)).toBe(open(settings).runtimeSessionHint);
+    }
+  });
+
+  it('is not opened when nobody could say who reads the run', async () => {
+    const opened = new Promise((resolve, reject) =>
+      withOwnAccessCheck(
+        { allow: async () => true, findAudience: () => Promise.reject(new Error('database down')) },
+        () => {
+          loadRunAudience()
+            .catch(() => undefined)
+            .then(() => open())
+            .then(resolve, reject);
+        },
+      ),
+    );
+    await expect(opened).rejects.toThrow('audience');
+  });
+});
 
 describe('resolveAgentCodeExecution', () => {
   it('runs an attached-default agent on the managed default route in a no-workspace conversation', async () => {

@@ -1084,6 +1084,8 @@ const FAILURE_CODE_MESSAGES: Record<ChannelRunFailureCode, string> = {
   tool_denied:
     'You may not use a tool server this agent needs. An administrator can allow it for your role.',
   tool_unavailable: 'A tool server of this agent did not respond. Try again in a moment.',
+  update_interrupted:
+    'This answer was stopped while LibreChat was being updated. Some steps may already be done. Send your message again if you still need an answer.',
   access_unchecked: 'Could not check what this run may use. Please try again.',
   inbound_files_missing_scope:
     'I couldn’t read the attached Slack file because this Slack app is missing the files:read permission. Reconnect the Slack app to enable file reading.',

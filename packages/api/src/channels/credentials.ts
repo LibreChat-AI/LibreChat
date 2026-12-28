@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { Constants } from 'librechat-data-provider';
-import { buildChannelResponseInput, channelResponseInputsEqual } from '@librechat/data-schemas';
+import {
+  channelKeyKind,
+  isChannelKeyKind,
+  buildChannelResponseInput,
+  channelResponseInputsEqual,
+} from '@librechat/data-schemas';
 import type {
   AgentApiKeyBinding,
   AgentApiKeyListItem,
@@ -71,7 +76,7 @@ const requestSchema = z
   })
   .strict();
 const bindingFor = (run: ChannelRunRecord): AgentApiKeyBinding => ({
-  kind: 'channel_run',
+  kind: channelKeyKind(run),
   id: `${run.channelId}/${run.runId}`,
 });
 const previousResponse = (run: ChannelRunRecord) =>
@@ -88,7 +93,7 @@ export function createChannelResponseCredentials(deps: ChannelResponseCredential
     owner: ResponseOwner,
     agentId?: string,
   ) {
-    if (binding.kind !== 'channel_run' || !keyId) return null;
+    if (!isChannelKeyKind(binding.kind) || !keyId) return null;
     const [channelId, runId, extra] = binding.id.split('/');
     if (!channelId || !runId || extra != null) return null;
     const run = await deps.storage.read(owner.tenantId || '_', channelId, runId);
@@ -111,20 +116,23 @@ export function createChannelResponseCredentials(deps: ChannelResponseCredential
     // A key read early must still be unexpired after the independent policy lookup finishes.
     return authorized && eligibleKey(run, key) ? run : null;
   }
-  function eligibleKey(run: ChannelRunRecord, key: AgentApiKeyListItem | null): boolean {
+  /** Either channel kind will do: a run keeps the key it began with when it is classed or turns
+   *  private later, since the kind only tells an older server which runs to leave alone. */
+  function validKeyRecord(run: ChannelRunRecord, key: AgentApiKeyListItem | null): boolean {
     const execution = run.execution;
-    if (!execution?.apiKeyId || execution.protocol !== 'responses' || !execution.encryptedApiKey)
-      return false;
-    const binding = bindingFor(run);
+    if (!execution?.apiKeyId || execution.protocol !== 'responses') return false;
     return Boolean(
       key &&
         key.id === execution.apiKeyId &&
-        key.binding?.kind === binding.kind &&
-        key.binding.id === binding.id &&
+        isChannelKeyKind(key.binding?.kind) &&
+        key.binding?.id === bindingFor(run).id &&
         (key.expiresAt == null ||
           (Number.isFinite(new Date(key.expiresAt).getTime()) &&
             new Date(key.expiresAt).getTime() > now())),
     );
+  }
+  function eligibleKey(run: ChannelRunRecord, key: AgentApiKeyListItem | null): boolean {
+    return Boolean(run.execution?.encryptedApiKey && validKeyRecord(run, key));
   }
   async function isCurrent(run: ChannelRunRecord): Promise<boolean> {
     const execution = run.execution;

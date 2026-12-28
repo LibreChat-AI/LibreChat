@@ -1,14 +1,19 @@
+import { isChannelKeyKind } from '@librechat/data-schemas';
 import type { AllMethods } from '@librechat/data-schemas';
 import { getBackgroundResponseWorkerRecord } from './worker';
 
 export type RunKeyReader = Pick<AllMethods, 'getAgentApiKeyById'>;
 
 /**
- * Whether an API run answers a message of a channel, by the name the server gives such a run. Any
+ * Whether a response answers a message of a channel, by the name the server gives such a run. Any
  * caller can choose a name like it, so this may only take something from a run.
  */
+export function isChannelResponse(record: { requestKey?: string } | undefined): boolean {
+  return record?.requestKey?.startsWith('channel:') === true;
+}
+
 export function hasChannelName(req: object): boolean {
-  return getBackgroundResponseWorkerRecord(req)?.requestKey?.startsWith('channel:') === true;
+  return isChannelResponse(getBackgroundResponseWorkerRecord(req));
 }
 
 const answers = new WeakMap<object, Promise<boolean>>();
@@ -17,7 +22,7 @@ async function read(req: object, db: RunKeyReader): Promise<boolean> {
   const record = getBackgroundResponseWorkerRecord(req);
   if (!record?.sourceKeyId || !hasChannelName(req)) return false;
   const key = await db.getAgentApiKeyById(record.sourceKeyId, record.userId);
-  return key?.binding?.kind === 'channel_run';
+  return isChannelKeyKind(key?.binding?.kind);
 }
 
 /**

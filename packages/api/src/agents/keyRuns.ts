@@ -30,17 +30,18 @@ import {
   createTriggerExecutionContext,
 } from './authority/context';
 import { getBackgroundResponseWorkerRecord } from './responses/worker';
+import { loadRunAudience, withOwnAccessCheck } from './ownAccess';
 import { responseProcessId } from './responses/scope';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getMCPLoad } from './authority/readiness';
 import { readResumeJob } from '~/schedules/resume';
 import { isTriggered } from '~/agents/chat/origin';
-import { withOwnAccessCheck } from './ownAccess';
 
 type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0];
 
 /** A request that may be a run an API key started. */
 export type KeyRunRequest = TriggerRequest & {
+  method?: string;
   apiKeyId?: string;
   config?: { endpoints?: { [EModelEndpoint.agents]?: Pick<TAgentsEndpoint, 'remoteApi'> } };
 };
@@ -140,7 +141,7 @@ export function createKeyRunResume(
 }
 
 export interface OwnAccessContextDeps
-  extends Pick<ChannelRunStorage, 'allowOwnAccess' | 'isPublicRun'> {
+  extends Pick<ChannelRunStorage, 'allowOwnAccess' | 'findAudience'> {
   /** What a person can see, without what was given to them alone when `shared` is set. */
   findAccessibleResources: (params: {
     userId: string;
@@ -168,8 +169,8 @@ export async function findSharedServers(
 
 /**
  * Lets a run of an API key use its person's own access only where the channel run it belongs to
- * allows it. Place it after the middleware above that marks the run, on every route that runs an
- * agent.
+ * allows it, and tells it who can read its answer. Place it after the middleware above that marks
+ * the run, on every route that runs an agent.
  */
 export function createOwnAccessContext(deps: OwnAccessContextDeps) {
   return (req: KeyRunRequest, _res: Reply, next: NextFunction): void => {
@@ -182,10 +183,17 @@ export function createOwnAccessContext(deps: OwnAccessContextDeps) {
     withOwnAccessCheck(
       {
         allow: () => deps.allowOwnAccess(key, Date.now()),
-        isPublic: () => deps.isPublicRun(key),
+        findAudience: () => deps.findAudience(key),
         findSharedServers: () => findSharedServers(req.user, deps),
       },
-      () => next(),
+      () => {
+        // A request that only reads runs no agent.
+        if (req.method === 'GET') return next();
+        // Whoever needs a failed answer throws; everything else goes on without it.
+        void loadRunAudience()
+          .catch(() => undefined)
+          .then(() => next());
+      },
     );
   };
 }

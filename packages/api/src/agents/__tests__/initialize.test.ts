@@ -2,6 +2,7 @@ import { Types } from 'mongoose';
 import { HumanMessage } from '@langchain/core/messages';
 import { injectSkillPrimes, OWN_SKILLS_WITHHELD } from '../skills';
 import { modelSpecAgentId, loadModelSpecHandoff } from '../specs';
+import { OTHER_CHAT_FILES_WITHHELD } from '~/code/agent';
 import { createTurnUsage } from '~/insights/record';
 import { inPublicRun } from './helpers/publicRun';
 /**
@@ -73,6 +74,7 @@ import type {
   AgentBuilderField,
   FiltersConfig,
   AgentInstructionsPrompt,
+  StatefulCodeEnvironment,
 } from 'librechat-data-provider';
 import type {
   RequestBody,
@@ -4846,12 +4848,21 @@ describe('initializeAgent — execute_code capability expansion', () => {
   });
 
   it.each([
-    ['a workspace that outlasts the chat', 'user', undefined, false],
-    ['a computer the user connected', 'conversation', 'laptop', false],
-    ['a workspace of the chat', 'conversation', 'managed-code', true],
-  ] as const)(
+    ['a workspace per user', 'user', undefined, undefined, true],
+    ['a workspace per user the admin insists on', 'user', undefined, ['user'], false],
+    ['a computer the user connected', 'conversation', 'laptop', undefined, false],
+    ['a workspace of the chat', 'conversation', 'managed-code', undefined, true],
+  ] satisfies Array<
+    [
+      string,
+      StatefulCodeEnvironment,
+      string | undefined,
+      StatefulCodeEnvironment[] | undefined,
+      boolean,
+    ]
+  >)(
     'in a run that others can read, starts a late agent with %s only if nothing personal is in it',
-    async (_name, workspace, environmentId, starts) => {
+    async (_name, workspace, environmentId, allowedEnvironments, starts) => {
       const { agent, req, res, loadTools, db } = createMocks();
       agent.tools = [Tools.execute_code];
       agent.stateful_code_sessions = true;
@@ -4862,6 +4873,7 @@ describe('initializeAgent — execute_code capability expansion', () => {
         endpoints: {
           [EModelEndpoint.agents]: {
             statefulCodeSessions: {
+              allowedEnvironments,
               environments: [
                 { ...environment, id: 'managed-code', name: 'Managed code', default: true },
                 { ...environment, id: 'laptop', name: 'Laptop', owner: 'principal' },
@@ -4888,7 +4900,11 @@ describe('initializeAgent — execute_code capability expansion', () => {
           db,
         ),
       );
-      if (starts) await expect(started).resolves.toMatchObject({ codeEnvAvailable: true });
+      if (starts)
+        await expect(started).resolves.toMatchObject({
+          statefulCodeEnvironment: 'conversation',
+          additional_instructions: expect.stringContaining(OTHER_CHAT_FILES_WITHHELD),
+        });
       else await expect(started).rejects.toMatchObject({ code: 'own_access_refused' });
     },
   );

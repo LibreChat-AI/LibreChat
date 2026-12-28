@@ -179,6 +179,7 @@ import { getPromptTime, isDatedByConversation, isStableContextEnabled } from './
 import { getGoogleInputTokenLimit, getGoogleOutputReserve } from '~/endpoints/google/llm';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
+import { OTHER_CHAT_FILES_WITHHELD, resolveAgentCodeExecution } from '~/code/agent';
 import { registerAgentBuilderTools, resolveAgentBuilderWrites } from './builder';
 import { registerMCPSignInTools, unattendedMCPSignIns } from '~/mcp/signin';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
@@ -199,6 +200,7 @@ import { registerArtifactTools } from '~/exhibit/tools/register';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
 import { createRequestAgentExecutionContext } from './runtime';
+import { getRunAudience, requireOwnAccess } from './ownAccess';
 import { resolveTurnDeliveryRouting } from './files/delivery';
 import { filterFilesByEndpointRuntimeConfig } from '~/files';
 import { isTemporaryTurn } from '~/conversations/retention';
@@ -209,7 +211,6 @@ import { assertToolOptionsWithinLimits } from './options';
 import { hasActiveFilePolicy } from '../protection/files';
 import { registerScheduleTools } from '~/schedules/tools';
 import { limitToolSurfaceForModel } from '~/tools/clamp';
-import { resolveAgentCodeExecution } from '~/code/agent';
 import { hasActiveFileFieldPolicy } from '~/protection';
 import { applyBackgroundToolCalls } from './background';
 import { admitCurrentFileBudget } from './files/budget';
@@ -228,7 +229,6 @@ import { getAgentInferencePolicy } from './input';
 import { nameRunProject } from './host/context';
 import { resolveA2ATools } from './a2a/context';
 import { getProviderConfig } from '~/endpoints';
-import { requireOwnAccess } from './ownAccess';
 import { hasOwnTools } from '~/tools/access';
 import { primeResources } from './resources';
 import { pinAgentModel } from './pin';
@@ -1840,16 +1840,22 @@ export async function initializeAgent(
     userId: requestFileOwnerId,
     conversationId,
   });
+  const selections = runtime.resolvedConversation?.codeWorkspaces ?? requestBody?.codeWorkspaces;
   if (
     effectiveStatefulSessions &&
-    usesOwnCode(
-      {
-        stateful_code_sessions: true,
-        stateful_code_environment: statefulCodeEnvironment,
-        code_environment_id: codeExecutionContext.environmentId,
-      },
-      { environments: configuredCodeEnvironments },
-    )
+    ((codeExecutionContext.environmentType === 'attached' &&
+      Array.isArray(selections) &&
+      selections.some(
+        (s) => s?.environmentId === codeExecutionContext.environmentId && s.checkout === 'source',
+      )) ||
+      usesOwnCode(
+        {
+          stateful_code_sessions: true,
+          stateful_code_environment: statefulCodeEnvironment,
+          code_environment_id: codeExecutionContext.environmentId,
+        },
+        { environments: configuredCodeEnvironments },
+      ))
   )
     await requireOwnAccess();
   const attachedWorkspaceTools =
@@ -3150,16 +3156,26 @@ export async function initializeAgent(
     recordCapabilityToolNames(AgentCapabilities.skills, skillResult.toolNames);
   }
 
+  /** What a run in a channel goes without, so that the agent can say so when it is asked. */
+  const channelNotes: string[] = [];
   if (
     params.ownSkillsWithheld === true &&
     resolveAgentSkillsScope(agent.skills, agent.skills_enabled, agent.skills_scope) ===
       SkillsScope.all
-  ) {
-    recordConfiguredInstructions(agent, OWN_SKILLS_WITHHELD);
+  )
+    channelNotes.push(OWN_SKILLS_WITHHELD);
+  if (
+    effectiveStatefulSessions &&
+    statefulCodeEnvironment === 'conversation' &&
+    getRunAudience() != null
+  )
+    channelNotes.push(OTHER_CHAT_FILES_WITHHELD);
+  if (channelNotes.length > 0) {
+    recordConfiguredInstructions(agent, channelNotes.join('\n\n'));
     contributeContext(
       agent,
       ContextPartKeys.skills,
-      [(agent as ContextAgent).contextParts?.[ContextPartKeys.skills], OWN_SKILLS_WITHHELD]
+      [(agent as ContextAgent).contextParts?.[ContextPartKeys.skills], ...channelNotes]
         .filter(Boolean)
         .join('\n\n'),
     );

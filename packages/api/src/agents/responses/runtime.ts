@@ -61,6 +61,12 @@ import {
   LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
 } from '../checkpointer';
 import {
+  getRunAudience,
+  getResumeCheckout,
+  setResumeCheckout,
+  OwnAccessUncheckedError,
+} from '../ownAccess';
+import {
   getRunDiscoveredTools,
   getRunMCPToolAliases,
   extractInvokedSkillsFromPayload,
@@ -87,7 +93,6 @@ import { captureRunPendingAction } from '../hitl/capture';
 import { cleanupResponseCheckpoint } from './checkpoint';
 import { createAnswerPreview } from '../remote/preview';
 import { createResponseRetirement } from './retirement';
-import { OwnAccessUncheckedError } from '../ownAccess';
 import { isNothingToSendError } from '../remote/empty';
 import { collectReachableAgents } from '../traversal';
 import { copySubagentBuffers } from '../aggregation';
@@ -817,6 +822,24 @@ export function createResponseExecutionRuntime(
       const present = action.resumeContext?.responseHadInstructions;
       // Before this flag the graph used a pointer even with instructions.
       responseHadInstructions = typeof present === 'boolean' ? present : 'legacy';
+      let audience: ReturnType<typeof getRunAudience>;
+      try {
+        audience = getRunAudience();
+      } catch {
+        audience = undefined;
+      }
+      /** A pause of a channel run records its checkout. One without the record is from before the
+       *  update: a private run goes on in it only when the approval names it, and a run that others
+       *  read never does, because it was the person's own. */
+      if (audience != null) {
+        const saved = action?.resumeContext?.channelCheckout;
+        if (saved == null) {
+          const approved = audience === 'person' && action?.codeExecutionBinding != null;
+          setResumeCheckout(approved ? 'legacy' : 'unrecorded');
+        } else if (saved === 'legacy' && audience === 'person') {
+          setResumeCheckout(saved);
+        }
+      }
       // The pause stored the reply, with the files the run had made by then.
       return { messages: [], parentMessageId: parent, lastStoredId: admission.record.responseId };
     },
@@ -1064,6 +1087,13 @@ export function createResponseExecutionRuntime(
                     },
                   )
                 : interrupt.payload;
+            let audience: ReturnType<typeof getRunAudience>;
+            try {
+              audience = getRunAudience();
+            } catch {
+              audience = undefined;
+            }
+            const checkout = audience === 'person' ? getResumeCheckout() : undefined;
             return captureRunPendingAction({
               run: input.run,
               payload,
@@ -1090,6 +1120,9 @@ export function createResponseExecutionRuntime(
                   authoredSkills: captureAuthoredSkills(toolHandler),
                   responseParentMessageId,
                   responseHadInstructions,
+                  ...(audience != null && {
+                    channelCheckout: checkout === 'legacy' ? 'legacy' : audience,
+                  }),
                 },
                 heldCredits: readChatTurnState(request).heldCredits,
               },

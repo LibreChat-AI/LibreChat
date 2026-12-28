@@ -70,11 +70,14 @@ beforeEach(async () => {
   });
 });
 
-async function reserve(principal: ResponseOwner = owner): Promise<StoredResponseRecord> {
+async function reserve(
+  principal: ResponseOwner = owner,
+  requestKey = 'key',
+): Promise<StoredResponseRecord> {
   const result = await storage.reserve({
     ...principal,
     responseId: 'resp_queue',
-    requestKey: 'key',
+    requestKey,
     fingerprint: 'request',
     agentId: 'agent',
     sourceKeyId: 'original-api-key',
@@ -206,8 +209,8 @@ it('rejects a tampered source envelope and revoked original authority before exe
     expect(execute).not.toHaveBeenCalled();
   }));
 
-async function reserveDecision(): Promise<StoredResponseRecord> {
-  await reserve();
+async function reserveDecision(requestKey?: string): Promise<StoredResponseRecord> {
+  await reserve(owner, requestKey);
   await storage.publish(owner, 'resp_queue', 0, {
     status: 'in_progress',
     generationCreatedAt: 100,
@@ -307,6 +310,51 @@ it('deduplicates saved decisions in the existing queue and excludes old Response
     expect(claimed).not.toBeNull();
     expect(fetcher).not.toHaveBeenCalled();
   }));
+
+it.each(['the start', 'the resume'])(
+  'lets only a server that knows the spaces of a channel take %s of its response',
+  (step) =>
+    scope(async () => {
+      service = createAgentTriggerService({ methods: persistence(), fetch: jest.fn() });
+      await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3088 } });
+      const deps = {
+        storage,
+        refuse: async () => {},
+        authorize: async () => true,
+        enqueue: (...args: Parameters<AgentTriggerService['enqueue']>) => service!.enqueue(...args),
+      };
+      const never = async () => {
+        throw new Error('Nothing runs here');
+      };
+      if (step === 'the start') {
+        const queue = createBackgroundResponseQueue({ ...deps, execute: never });
+        const reserved = await reserve(owner, 'channel:run');
+        const { responseId } = reserved;
+        const attached = await storage.attachDelivery(
+          owner,
+          responseId,
+          queue.deliveryKey(reserved),
+        );
+        if (!attached.ok) throw new Error('Attach failed');
+        await queue.enqueue(attached.record);
+      } else {
+        const queue = createResponseResumeQueue({ ...deps, resume: never });
+        await queue.enqueue(await reserveDecision('channel:run'));
+      }
+      const take = (version: string) =>
+        runAsSystem(() =>
+          methods.claimNextAgentTriggerDelivery({
+            workerId: version,
+            claimToken: version,
+            now: new Date(),
+            leaseUntil: new Date(Date.now() + 1000),
+            workerCapabilities: [`responses_background_${version}`, `responses_resume_${version}`],
+          }),
+        );
+      expect(await take('v1')).toBeNull();
+      expect(await take('v2')).not.toBeNull();
+    }),
+);
 
 it('rechecks exact saved decision and source grant before dispatching the resume checkpoint', () =>
   scope(async () => {

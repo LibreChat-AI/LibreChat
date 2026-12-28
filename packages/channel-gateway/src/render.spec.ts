@@ -1141,6 +1141,11 @@ it.each([
   ['model_unavailable', 'C1', /owner or an editor of the agent can change it\. \(code 89abcdef\)$/],
   ['model_busy', 'C1', /busy or not reachable\. Try again in a moment\.$/],
   ['tool_missing', 'C1', /owner or an editor of the agent has to remove or replace it\.$/],
+  [
+    'update_interrupted',
+    'C1',
+    /^This answer was stopped while LibreChat was being updated\. Some steps may already be done\. Send your message again if you still need an answer\.$/,
+  ],
   ['user_key', 'D1', /^Your API key for this agent’s AI provider/],
   ['user_key', 'C1', /^Something went wrong.*so I send it privately\.$/],
   ['insufficient_quota', 'C1', /^Something went wrong.*so I send it privately\.$/],

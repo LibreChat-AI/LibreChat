@@ -9,18 +9,21 @@ import {
   tenantStorage,
   createResponseStorage,
   runAsSystem,
+  channelKeyKind,
   createChannelRunStorage,
+} from '@librechat/data-schemas';
+import type {
+  ChannelRunRecord,
+  ChannelRunAccess,
+  ChannelRunStorage,
+  AgentChannelRecord,
+  AgentApiKeyListItem,
 } from '@librechat/data-schemas';
 import type {
   ChannelRunFence,
   ChannelRunSnapshot,
   ChannelDeliveryPart,
 } from 'librechat-data-provider';
-import type {
-  ChannelRunRecord,
-  ChannelRunStorage,
-  AgentChannelRecord,
-} from '@librechat/data-schemas';
 import type { NextFunction, Request, Response } from 'express';
 import type { ChannelArtifactService } from './artifacts';
 import type { KeyRunRequest } from '~/agents/keyRuns';
@@ -28,6 +31,9 @@ import { createBackgroundResponseService } from '~/agents/responses/background';
 import { OwnAccessRefusedError, requireOwnAccess } from '~/agents/ownAccess';
 import { createOwnAccessContext, keyRunContext } from '~/agents/keyRuns';
 import { createPrivateTextCipher } from '~/protection/private/crypto';
+import { createChannelResponseCredentials } from './credentials';
+import { createChannelResponseRetirement } from './responses';
+import { createChannelExecutionAdapter } from './execution';
 import { createAgentRunEnvelope } from '~/agents/envelope';
 import { createChannelRunHandlers } from './runs';
 
@@ -54,7 +60,9 @@ let storage: ChannelRunStorage;
 let app: express.Express;
 let clock: number;
 let linked: Set<string>;
-const usesOwnAccess = jest.fn<Promise<boolean>, [ChannelRunRecord]>();
+let keys: Map<string, AgentApiKeyListItem>;
+let credentials: ReturnType<typeof createChannelResponseCredentials>;
+const usesOwnAccess = jest.fn<Promise<ChannelRunAccess>, [ChannelRunRecord]>();
 const warn = jest.fn();
 const advance = jest.fn();
 const missing = jest.fn();
@@ -87,10 +95,48 @@ beforeEach(async () => {
   });
   clock = Date.now();
   linked = new Set(['U1', 'U2']);
+  keys = new Map();
   warn.mockReset();
+  advance.mockReset().mockImplementation(async (run: ChannelRunRecord) => ({
+    snapshot: {
+      responseId: run.execution!.responseId,
+      status: 'in_progress',
+      text: '',
+      elapsedMs: 1,
+    },
+  }));
   usesOwnAccess.mockReset().mockResolvedValue(true);
   credential = undefined;
   missing.mockReset().mockResolvedValue([]);
+  const resolvePrincipal: Parameters<
+    typeof createChannelRunHandlers
+  >[0]['resolvePrincipal'] = async (_channel, { externalUserId }) =>
+    linked.has(externalUserId) ? { userId: `user-${externalUserId}`, channelRevision: 'v1' } : null;
+  credentials = createChannelResponseCredentials({
+    encrypt: async (v) => `enc:${v}`,
+    decrypt: async (v) => v.replace(/^enc:/, ''),
+    storage,
+    responses: { read: async () => null },
+    getChannel: async () => channel,
+    resolvePrincipal,
+    createKey: async ({ userId, name, expiresAt, binding }) => {
+      const id = `key-${keys.size + 1}`;
+      keys.set(id, {
+        id,
+        name,
+        keyPrefix: 'sk_test',
+        userId,
+        createdAt: new Date(clock),
+        expiresAt,
+        binding,
+      } as AgentApiKeyListItem);
+      return { id, key: `secret-${id}` };
+    },
+    getKey: async (id) => keys.get(id) ?? null,
+    deleteKey: async (id) => keys.delete(id),
+    lifetimeMs: async () => 172_800_000,
+    now: () => clock,
+  });
   const handlers = createChannelRunHandlers({
     storage,
     usesOwnAccess,
@@ -100,27 +146,37 @@ beforeEach(async () => {
     guard: (handler) => (req, res, next) => {
       handler(req, res, channel, channelConfigSchema.parse({ enabled: true })).catch(next);
     },
-    resolvePrincipal: async (_channel, { externalUserId }) =>
-      linked.has(externalUserId)
-        ? { userId: `user-${externalUserId}`, channelRevision: 'v1' }
-        : null,
+    resolvePrincipal,
     responseCredential: async () => {
       if (!credential) throw new Error('A run must not start here');
       return credential;
     },
+    publicBaseUrl: 'https://chat.example',
     advance,
     artifacts: { missing } as unknown as ChannelArtifactService,
-    retireForAuthorityLoss: async () => 'stopped',
+    retireForAuthorityLoss: createChannelExecutionAdapter({
+      responseRetirement: createChannelResponseRetirement({
+        storage: { readCleanupIdentity: async () => null },
+        recovery: storage,
+        isCredentialCurrent: credentials.isCurrent,
+        retireResponse: async () => 'stopped',
+        now: () => clock,
+      }),
+      responseProjection: advance,
+    }).retireForAuthorityLoss,
   });
   app = express();
   app.use(express.json());
   app.post('/runs', handlers.admit);
   app.post('/claim', handlers.claim);
+  app.post('/:runId/review', handlers.review);
+  app.post('/:runId/review/decision', handlers.submitReview);
   app.post('/:runId/advance', handlers.advance);
   app.post('/:runId/tell', handlers.tell);
   app.post('/:runId/post', handlers.post);
   app.post('/:runId/plan', handlers.plan);
   app.post('/:runId/yield', handlers.yieldLease);
+  app.post('/:runId/renew', handlers.renew);
   app.post('/:runId/shown', handlers.shown);
   app.post('/:runId/prepare', handlers.prepareResponse);
   app.post('/:runId/bind', handlers.bindResponse);
@@ -158,13 +214,13 @@ async function start(eventId: string, { user = 'U1', place = 'C1' } = {}) {
 async function execute(fence: ChannelRunFence) {
   const { runId } = fence;
   await storage.prepareExecution(tenantId, fence, clock);
-  await runs().updateOne({ runId }, { $set: { 'execution.apiKeyId': `key-${runId}` } });
+  await credentials.provision((await stored(runId))!);
   const run = (await stored(runId))!;
-  const { conversationId, parentMessageId } = run.execution!;
+  const { conversationId, parentMessageId, apiKeyId } = run.execution!;
   const root = parentMessageId === '00000000-0000-0000-0000-000000000000';
   await mongoose.models.StoredResponse.create({
     tenantId,
-    sourceKeyId: `key-${runId}`,
+    sourceKeyId: apiKeyId,
     userId: run.principal.userId,
     responseId: `answer-${runId}`,
     requestKey: `channel:${runId}`,
@@ -199,6 +255,7 @@ async function answer(
   fence: ChannelRunFence,
   status: ChannelRunSnapshot['status'] = 'completed',
   files: ChannelDeliveryPart[] = [],
+  notes: ChannelDeliveryPart[] = [],
   run: (held: ChannelRunFence) => Promise<string> = execute,
 ) {
   const responseId = await run(fence);
@@ -217,7 +274,7 @@ async function answer(
   );
   await post(`/${fence.runId}/plan`, {
     fence,
-    plan: { ...plan, parts: [...plan.parts, ...files] },
+    plan: { ...plan, parts: [...plan.parts, ...files, ...notes] },
   }).expect(200);
 }
 async function show(eventId: string) {
@@ -382,6 +439,26 @@ it(
 );
 
 it(
+  'keeps a public run with a space of its thread, and its key, away from a server that knows none',
+  scoped(async () => {
+    const seen: Array<[boolean, string]> = [];
+    for (const [index, needs] of ([false, 'thread'] as const).entries()) {
+      usesOwnAccess.mockResolvedValue(needs);
+      const { runId } = await start(`Ev${index}`, { place: `C${index}` });
+      const run = (await stored(runId))!;
+      expect(run.privacy).toEqual({ private: false });
+      // Such a server looks for runs under the ID of their thread, and takes one kind of key.
+      const found = await lanes().exists({ laneId: run.laneId });
+      seen.push([found != null, channelKeyKind(run)]);
+    }
+    expect(seen).toEqual([
+      [true, 'channel_run'],
+      [false, 'channel_run_held'],
+    ]);
+  }),
+);
+
+it(
   'gives the gateway nothing of what a private run writes or does before its answer',
   scoped(async () => {
     advance.mockResolvedValue({
@@ -483,7 +560,7 @@ describe('a private answer to a message with a file', () => {
         clock,
       );
 
-      await answer(fence, 'completed', [], respond);
+      await answer(fence, 'completed', [], [], respond);
       const { runId } = fence;
       await post(`/${runId}/delivery/begin`, { fence, operationId: 'part-1' }).expect(409);
       await post(`/${runId}/shown`, { fence, delivered: true }).expect(200);
@@ -594,10 +671,11 @@ describe('Post here', () => {
 
 describe('a public run that turns out to use the access of its person', () => {
   /** Runs `work` the way a request with the key of the run does. */
-  const underKey = <T>(runId: string, work: () => Promise<T>) =>
-    new Promise<T>((resolve, reject) => {
+  const underKey = async <T>(runId: string, work: () => Promise<T>) => {
+    const apiKeyId = (await stored(runId))?.execution?.apiKeyId ?? 'a-key-of-no-run';
+    return new Promise<T>((resolve, reject) => {
       const req = {
-        apiKeyId: `key-${runId}`,
+        apiKeyId,
         user: { id: 'user-U1', tenantId },
       } as unknown as KeyRunRequest;
       keyRunContext(req, { statusCode: 200 }, () =>
@@ -608,6 +686,7 @@ describe('a public run that turns out to use the access of its person', () => {
         ),
       );
     });
+  };
 
   it(
     'refuses the access, with run and thread private before the person can be told',

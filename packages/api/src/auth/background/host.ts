@@ -1,4 +1,4 @@
-import { logger, tenantStorage } from '@librechat/data-schemas';
+import { logger, tenantStorage, isChannelKeyKind } from '@librechat/data-schemas';
 import { backgroundSignInSchema, Permissions, PermissionTypes } from 'librechat-data-provider';
 import type {
   AgentApiKeyBinding,
@@ -218,7 +218,7 @@ export function createBackgroundSignInHost({
     /** A key that is gone by now starts nothing. One that ends later stops nothing. */
     if (!key) return null;
     if (!key.binding) return { run: 'apiKeys' };
-    if (key.binding.kind !== 'channel_run') return null;
+    if (!isChannelKeyKind(key.binding.kind)) return null;
     const [channelId, runId] = key.binding.id.split('/');
     const actorOf = async ({ tenantId }: Channel) => {
       const run = await readChannelRun(tenantId || '_', channelId, runId);

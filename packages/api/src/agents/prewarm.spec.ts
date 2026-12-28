@@ -6,6 +6,7 @@ import {
   resetSandboxStateForTests,
   shouldSignalSandboxStart,
 } from './prewarm';
+import { loadRunAudience, withOwnAccessCheck } from './ownAccess';
 
 type PrewarmParams = Parameters<typeof maybePrewarmCodeSandbox>[0];
 
@@ -388,6 +389,42 @@ describe('shouldSignalSandboxStart / markSandboxReady', () => {
     await flushAsync();
     process.env.CODE_SANDBOX_PREWARM = 'false';
     await expect(shouldSignalSandboxStart('convo-1')).resolves.toBe(false);
+    fetchMock.mockRestore();
+  });
+
+  it('never prewarms personal code spaces of described subagents during a public channel run', async () => {
+    const fetchMock = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(mockResponse({ ok: true, status: 200 }));
+    const parent: TestAgent = {
+      id: 'agent_parent',
+      statefulCodeSessions: true,
+      statefulCodeEnvironment: 'conversation',
+      lazySubagentConfigs: [
+        {
+          id: 'agent_lazy_user',
+          statefulCodeSessions: true,
+          statefulCodeEnvironment: 'user',
+        },
+      ],
+    };
+    await new Promise<void>((resolve, reject) =>
+      withOwnAccessCheck({ allow: async () => false, findAudience: async () => 'everyone' }, () => {
+        loadRunAudience()
+          .then(async () => {
+            maybePrewarmCodeSandbox({
+              req,
+              conversationId: 'convo-public',
+              agents: agents(parent),
+            });
+            await flushAsync();
+          })
+          .then(resolve, reject);
+      }),
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body ?? '{}'));
+    expect(body.runtime_session_hint).toContain(':channel-everyone:');
     fetchMock.mockRestore();
   });
 });

@@ -895,10 +895,10 @@ it('registers distinct initial/resume workers and dispatches saved intent throug
   const validate = jest.fn(async () => true);
   const f = await fixture(undefined, { validate, admitResume });
   expect([...f.host.sourceDispatchers.keys()].sort()).toEqual(['responses', 'responses.resume']);
-  expect(f.host.sourceDispatchers.get('responses')?.workerCapability).toBe(
+  expect(f.host.sourceDispatchers.get('responses')?.workerCapabilities).toContain(
     AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
   );
-  expect(f.host.sourceDispatchers.get('responses.resume')?.workerCapability).toBe(
+  expect(f.host.sourceDispatchers.get('responses.resume')?.workerCapabilities).toContain(
     AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
   );
   const { id, action, owner } = await ownerPause(f.credential.id);
@@ -1792,7 +1792,7 @@ describe('a channel run whose access cannot be checked', () => {
       allowOwnAccess: async () => {
         throw new Error('not authorized on the database');
       },
-      isPublicRun: async () => true,
+      findAudience: async () => 'everyone',
       findAccessibleResources: async () => [],
     });
     f.setWorkerGate((req, res, next) => {

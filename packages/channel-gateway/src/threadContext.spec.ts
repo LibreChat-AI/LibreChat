@@ -56,6 +56,31 @@ describe('Slack thread context hydration and speaker attribution', () => {
     expect(result.messages[1].author).toBe('Ops Agent (bot)');
     expect(result.messages[1].text).toContain('@Alice /slack_thread_context');
 
+    const multi = await fetchThreadMessages(
+      {
+        listThreadReplies: async () => ({
+          messages: [
+            {
+              ts: '100.000001',
+              user: 'U_ALICE',
+              text: 'Check <@U_BOB>',
+              fileNames: ['a, b.csv', 'doc <@U_BOB> [v2].pdf'],
+            },
+          ],
+          hasMore: false,
+        }),
+        getUserInfo: async (_tok, id) => users[id] ?? { ok: false, reason: 'not_found' },
+      },
+      'xoxb-tok',
+      { channel: 'C1', threadTs: '100.000001', botUserId: 'U_BOT', botName: 'Ops Agent' },
+    );
+    expect(multi.ok).toBe(true);
+    if (multi.ok) {
+      expect(multi.messages[0].text).toBe(
+        'Check @Bob Lee\n[Attached in Slack: a, b.csv]\n[Attached in Slack: doc @U_BOB v2 .pdf]',
+      );
+    }
+
     const transcript = formatThreadTranscript(result.messages, result.truncated);
     expect(transcript.match(/<\/slack_thread_context>/g)).toHaveLength(1);
     expect(transcript).not.toContain('U_ALICE');
