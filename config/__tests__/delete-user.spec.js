@@ -62,7 +62,6 @@ jest.mock('@librechat/data-schemas', () => ({
   createFixedScheduleHold: () => ({ claim: jest.fn() }),
   runAsSystem: (operation) => operation(),
   tenantStorage: mockTenantStorage,
-  createConnections: () => ({ withdrawAdded: mockWithdrawConnections }),
   createSubscriptions: () => ({ purge: mockPurgeSubscriptions }),
 }));
 /** The copy the script under test loaded, so that its error classes match. */
@@ -83,6 +82,9 @@ jest.mock('@librechat/api', () => ({
   initializeFileStorage: (...args) => mockInitializeFileStorage(...args),
   openCheckpointDeletion: mockOpenCheckpointDeletion,
   deleteAllSharedLinksWithCleanup: mockDeleteAllSharedLinksWithCleanup,
+}));
+jest.mock('~/server/services/Events/tokens', () => ({
+  removal: { erase: mockWithdrawConnections },
 }));
 jest.mock('~/cache/getLogStores', () => jest.fn());
 jest.mock('~/server/services/Config/loadCustomConfig', () => mockLoadCustomConfig);

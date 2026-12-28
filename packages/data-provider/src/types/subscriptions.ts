@@ -394,13 +394,14 @@ export type SubscriptionCreate = z.infer<typeof subscriptionCreateSchema>;
 export type SubscriptionCreateInput = z.input<typeof subscriptionCreateSchema>;
 
 /**
- * An edit. A subscription stays on the connection and agent it was created for. `null`
+ * An edit keeps the agent. Only a removed connection can be replaced. `null`
  * clears a field that may be left out, and the deployment's value then applies.
  */
 export const subscriptionUpdateSchema = partialWithoutDefaults(
   subscriptionCreateSchema.omit({ connection: true, agentId: true, authorization: true }),
 )
   .extend({
+    replacement: subscriptionCreateSchema.shape.connection.optional(),
     filters: subscriptionFiltersSchema.nullable().optional(),
     when: subscriptionWhenSchema.nullable().optional(),
     /** `null` clears it: every event then starts a conversation of its own. */
@@ -444,6 +445,8 @@ export interface Subscription {
   tenantId?: string;
   /** The connection whose deliveries it listens to. */
   connection: string;
+  /** Derived for an owner listing, never accepted on write. */
+  connectionRemoved?: boolean;
   agentId: string;
   events: string[];
   filters?: SubscriptionFilters;

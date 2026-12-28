@@ -351,6 +351,36 @@ describe('the secrets of an agent', () => {
     );
   });
 
+  it('only removes them where the operator turned secrets off', async () => {
+    list.mockResolvedValue({
+      secrets: [
+        { ...secret, uses: { coding: true, fields: [{ tool: 'mcp_files', field: 'KEY' }] } },
+      ],
+      tools: [
+        {
+          ...{ tool: 'mcp_files', kind: 'mcp', name: 'Harbor Files', attached: true },
+          ...{ combines: true, fields: [] },
+        },
+      ],
+      audience: { public: false, users: 12, groups: 2, roles: 0 },
+      limits: { maxPerAgent: 3, maxNoteLength: 300 },
+    });
+    const user = userEvent.setup();
+    render(<Page agentId="agent_1" isOff />);
+    const row = await card();
+    expect(screen.getByText(/^Secrets are turned off here/)).toBeInTheDocument();
+    expect(row.getByText('Harbor Files')).toBeInTheDocument();
+    expect(row.queryByText('Run code')).toBeNull();
+    expect(screen.getAllByRole('button')).toEqual([
+      row.getByRole('button', { name: 'Remove SHOP_TOKEN' }),
+    ]);
+    await user.click(screen.getByRole('button', { name: 'Remove SHOP_TOKEN' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }));
+    await waitFor(() =>
+      expect(remove).toHaveBeenCalledWith({ agentId: 'agent_1', name: 'SHOP_TOKEN' }),
+    );
+  });
+
   it('adds no more than an agent can have', async () => {
     show(['A_TOKEN', 'B_TOKEN', 'C_TOKEN'].map((name) => ({ ...secret, name })));
     expect(await screen.findByText(/has 3 secrets, the most/)).toBeInTheDocument();

@@ -111,7 +111,9 @@ export default function Detail({
   const github = provider === 'github';
   const words = WORDS[provider];
   const setup = provider === 'github' || provider === 'linear' ? provider : null;
-  const connections = (list.data?.connections ?? []).filter((one) => one.provider === setup);
+  const connections = (list.data?.connections ?? []).filter(
+    (one) => one.provider === setup && !one.removing,
+  );
   const app = setups(list.data).find((one) => one.provider === setup)?.configured === true;
   const canManage = access?.manage === true;
   const installable = canManage && app;
@@ -124,13 +126,13 @@ export default function Detail({
     githubProvider?.features.filter((one) => one === 'pulls' || (one === 'events' && addable)) ??
     [];
   const [includePrivate, setIncludePrivate] = useState(false);
-  const optionalPrivate =
-    github && githubProvider?.client === 'oauth_app' && features.includes('pulls');
+  const optionalPrivate = github && githubProvider?.client === 'oauth_app' && features.length > 0;
   const signIn = useIntegrationSignIn(optionalPrivate && includePrivate);
   const signsIn = github && features.length > 0;
   const accounts = github
     ? (integrations.data?.accounts ?? []).filter((one) => one.provider === 'github')
     : [];
+  const pending = accounts.some((one) => one.disconnecting);
   const accountLine = useAccountLine(accounts.filter((one) => one.features.pulls).length > 1);
   const backing = new Map(
     connections.flatMap((one) =>
@@ -280,6 +282,7 @@ export default function Detail({
   const chosen = accounts.find((one) => one.defaults.pulls);
   const followed =
     follows &&
+    !chosen?.disconnecting &&
     (pull || pullsHere) &&
     list.data != null &&
     !list.isError &&
@@ -296,6 +299,7 @@ export default function Detail({
   }
 
   const asks = pull || pullsHere || accounts.some((one) => one.features.pulls);
+  const about = asks && words.account ? words.account : 'com_ui_integrations_organizations_about';
   return (
     <OGDialog open={open} onOpenChange={onOpenChange} triggerRef={triggerRef}>
       <OGDialogContent
@@ -330,6 +334,12 @@ export default function Detail({
           {failure != null && (
             <Alert variant="error">{setupErrorText(localize, failure, title)}</Alert>
           )}
+          {github && accounts.some((one) => one.disconnectFailed) && (
+            <Alert variant="error">{localize('com_ui_integrations_disconnect_unchanged')}</Alert>
+          )}
+          {github && integrations.data?.cleanupFailed && (
+            <Alert variant="warning">{localize('com_ui_integrations_cleanup_failed')}</Alert>
+          )}
           {blocked && <Alert variant="error">{localize('com_ui_events_error')}</Alert>}
           {signIn.error != null && <Alert variant="error">{localize(signIn.error)}</Alert>}
           {words.account != null &&
@@ -341,9 +351,9 @@ export default function Detail({
                     ? 'com_ui_integrations_your_accounts'
                     : 'com_ui_integrations_your_account',
                 )}
-                about={localize(asks ? words.account : 'com_ui_integrations_organizations_about')}
+                about={localize(pending ? 'com_ui_integrations_close_pending' : about)}
                 action={
-                  signsIn && !vacant ? (
+                  signsIn && !vacant && !pending ? (
                     <Button
                       id={`${id}-add-account`}
                       type="button"
@@ -379,7 +389,7 @@ export default function Detail({
                 {accounts.length > 0 && (
                   <ul className="flex flex-col gap-2">
                     {accounts.map((one) => {
-                      const backed = backing.get(one.id);
+                      const backed = one.disconnecting ? undefined : backing.get(one.id);
                       const line = accountLine(one);
                       const labelId = `${id}-${backed?.id ?? one.id}`;
                       const action = (
@@ -403,7 +413,7 @@ export default function Detail({
                     })}
                   </ul>
                 )}
-                {optionalPrivate && (
+                {optionalPrivate && !pending && (
                   <label className="text-text-secondary flex items-center gap-2 text-sm">
                     <Switch
                       checked={includePrivate}

@@ -68,6 +68,7 @@ import { pruneAgentModelParameters, resolveAgentParameterSettings } from './para
 import { WorkspaceActions, useWorkspace } from '~/components/Workspace/presentation';
 import { useSelectAgent, useLocalize, useAuthContext, useHasAccess } from '~/hooks';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
+import { allowsSecrets, isStoredAgent } from '~/components/Secrets/shown';
 import { useResourcePermissions } from '~/hooks/useResourcePermissions';
 import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import { resolveCapabilityTools } from './Tools/items/capabilities';
@@ -76,7 +77,6 @@ import { useModelCatalog } from '~/data-provider/Endpoints/models';
 import ResetApprovals from '~/components/Agents/ResetApprovals';
 import { canWriteAccountStorage } from '~/utils/storageOwner';
 import { Section } from '~/components/Workspace/Page/Section';
-import { canHaveSecrets } from '~/components/Secrets/shown';
 import BackButton from '~/components/SidePanel/BackButton';
 import Failed from '~/components/Workspace/Page/Failed';
 import { LoadError } from './InstructionsPromptFields';
@@ -1216,10 +1216,17 @@ export default function AgentPanel() {
 
   /** The secrets are a page of their own, for a stored agent and those who edit it. The form
    *  stays as it is behind it, with its edits, so to the form the builder is still open. */
-  const mayOpenSecrets = hasEditorAccess && canHaveSecrets(current_agent_id, agentsConfig);
+  const mayOpenSecrets = hasEditorAccess && agentsConfig != null && isStoredAgent(current_agent_id);
   const secretsOpen = chosenPanel === Panel.secrets && mayOpenSecrets && selectionReady;
   const activePanel = chosenPanel === Panel.secrets ? Panel.builder : chosenPanel;
   const closeSecrets = () => setActivePanel(Panel.builder);
+  const secretsPage = secretsOpen && current_agent_id && (
+    <SecretsPage
+      key={current_agent_id}
+      agentId={current_agent_id}
+      isOff={!allowsSecrets(agentsConfig)}
+    />
+  );
 
   const showChannels =
     (activePanel === Panel.builder || workspace) &&
@@ -1486,9 +1493,9 @@ export default function AgentPanel() {
               }}
             />
           )}
-          {secretsOpen && current_agent_id && (
+          {secretsPage && (
             <div className="min-h-0 flex-1 overflow-y-auto px-(--page-gutter) py-4">
-              <SecretsPage key={current_agent_id} agentId={current_agent_id} />
+              {secretsPage}
             </div>
           )}
           <div data-page-panes="" className={secretsOpen ? 'hidden!' : undefined}>
@@ -1598,11 +1605,11 @@ export default function AgentPanel() {
   return (
     <FormProvider {...methods}>
       <Leaving onSaveAndLeave={saveThen} />
-      {secretsOpen && current_agent_id && (
+      {secretsPage && (
         <PanelTransition id={Panel.secrets}>
           <div className="px-3 pt-2 pb-3">
             <BackButton onClick={closeSecrets} />
-            <SecretsPage key={current_agent_id} agentId={current_agent_id} />
+            {secretsPage}
           </div>
         </PanelTransition>
       )}

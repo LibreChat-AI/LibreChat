@@ -1,8 +1,9 @@
 import { createRef } from 'react';
-import { dataService } from 'librechat-data-provider';
+import { dataService, PermissionBits } from 'librechat-data-provider';
 import { act, render, screen, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { EventSources } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import Webhooks from '../Webhooks';
 
 jest.mock('librechat-data-provider', () => ({
@@ -19,10 +20,8 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useCopyToClipboard: () => jest.fn(),
 }));
-jest.mock('~/components/Events/Share', () => ({
-  __esModule: true,
-  default: () => null,
-  Owner: () => null,
+jest.mock('~/components/Sharing', () => ({
+  GenericGrantAccessDialog: ({ children }: { children: ReactNode }) => children,
 }));
 
 const sources = {
@@ -55,6 +54,28 @@ describe('Webhooks', () => {
     );
     fireEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
     expect(await screen.findByRole('button', { name: 'Deploy events' })).toBeInTheDocument();
+  });
+
+  it('labels Share in the endpoint dialog, which has no row to reveal it', async () => {
+    const access = { resourceId: 'r1', permissions: PermissionBits.SHARE };
+    jest.mocked(dataService.getAgentEventSources).mockResolvedValue({
+      ...sources,
+      sources: [{ ...sources.sources[0], access }],
+    } as EventSources);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Webhooks
+          open
+          access={{ read: true, manage: true, use: true }}
+          onOpenChange={() => {}}
+          triggerRef={createRef()}
+        />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Deploy events' }));
+    expect(
+      await screen.findByRole('button', { name: 'com_ui_events_connection_share' }),
+    ).toHaveTextContent('com_ui_share');
   });
 
   it('returns focus to the row that opened an endpoint when it closes', async () => {

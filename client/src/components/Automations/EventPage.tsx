@@ -490,8 +490,8 @@ function EventPageBody({
                     <RowHead id={`${id}-active-label`} label={localize('com_ui_schedule_enabled')}>
                       <Switch
                         id={`${id}-active`}
-                        checked={current.enabled}
-                        disabled={readOnly || removed || f.toggling || f.isSaving}
+                        checked={!f.replacing && current.enabled}
+                        disabled={readOnly || removed || f.replacing || f.toggling || f.isSaving}
                         aria-busy={f.toggling}
                         aria-labelledby={`${id}-active-label`}
                         onCheckedChange={f.toggleEnabled}

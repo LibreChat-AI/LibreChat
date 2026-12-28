@@ -16,7 +16,7 @@ let mockFileEntries: {
   codeFiles: unknown[];
 } = { contextFiles: [], knowledgeFiles: [], codeFiles: [] };
 const mockSetValue = jest.fn();
-let mockSecrets: { uses: { coding: boolean } }[] = [];
+let mockSecrets: { uses: { coding: boolean; fields?: { tool: string }[] } }[] = [];
 let mockCapabilities: string[] = [];
 let mockActivePanel = 'builder';
 let mockFormValues: Record<string, unknown> = {};
@@ -517,12 +517,26 @@ describe('the secrets of the agent', () => {
     );
   });
 
-  test('are left out for a new agent, and where the operator has them off', () => {
+  test('are left out for a new agent, and where there are none and the operator has them off', () => {
     const { rerender } = render(<ToolsSection agentId="" />);
     expect(screen.queryByTestId('secrets')).toBeNull();
     mockCapabilities = ['skills'];
+    mockSecrets = [];
     rerender(<ToolsSection agentId="agent_1" />);
     expect(screen.queryByTestId('secrets')).toBeNull();
+  });
+
+  test('stay within reach where the operator turned them off after they were saved', () => {
+    mockCapabilities = ['skills'];
+    mockSecrets = [{ uses: { coding: true, fields: [{ tool: 'file_search' }] } }];
+    render(<ToolsSection agentId="agent_1" />);
+    expect(screen.getByTestId('secrets')).toHaveTextContent('1');
+    expect(screen.getByRole('button', { name: 'remove-execute_code' })).not.toHaveTextContent(
+      'com_ui_secret',
+    );
+    expect(screen.getByRole('button', { name: 'remove-file_search' })).toHaveTextContent(
+      'com_ui_secret_line_off',
+    );
   });
 
   test('close the dialog that led to their page', () => {

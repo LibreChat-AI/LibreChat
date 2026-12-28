@@ -10,13 +10,22 @@ export interface SecretLine {
   alert?: boolean;
 }
 
-/** What a tool of the agent uses, in a few words for its line in the list. */
+/**
+ * What a tool of the agent uses, in a few words for its line in the list. Where the operator
+ * turned secrets off, a tool that uses one does not run until the secret is removed.
+ */
 export function useSecretLine(
   data?: AgentSecretsResponse,
+  isOff = false,
 ): (key: string) => SecretLine | undefined {
   const localize = useLocalize();
   return useCallback(
     (key) => {
+      if (isOff) {
+        return data?.secrets.some(({ uses }) => uses.fields?.some((use) => use.tool === key))
+          ? { alert: true, text: localize('com_ui_secret_line_off') }
+          : undefined;
+      }
       const tool = data?.tools.find((item) => item.tool === key);
       if (data == null || tool == null) return undefined;
       const { secrets } = data;
@@ -54,6 +63,6 @@ export function useSecretLine(
           : localize('com_ui_secret_count_used', { count: names.size });
       return { text };
     },
-    [data, localize],
+    [data, isOff, localize],
   );
 }

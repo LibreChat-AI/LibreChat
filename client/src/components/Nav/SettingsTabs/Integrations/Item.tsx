@@ -128,7 +128,7 @@ export function Item({
                     {localize('com_ui_remove')}
                   </Button>
                 )}
-                <Share access={connection.access} name={name} canManage={canManage} />
+                <Share access={connection.access} name={name} canManage={canManage} footer />
               </>
             }
             buttons={

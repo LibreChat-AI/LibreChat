@@ -155,6 +155,14 @@ const OAuthOptionsBaseSchema = z.object({
    * user-managed servers.
    */
   skip_offline_access_consent_prompt: z.boolean().optional(),
+  /**
+   * With `protocol: auto`, a sign-in is refused if its provider cannot be confirmed: its metadata
+   * names another issuer that does not list the same addresses, or the callback does not name the
+   * expected one. `true` excepts a server whose provider the admin trusts. Default: `false`.
+   *
+   * Only for `librechat.yaml` and the admin's configuration; rejected from user-managed servers.
+   */
+  skip_issuer_check: z.boolean().optional(),
   /** OAuth revocation endpoint (optional - can be auto-discovered) */
   revocation_endpoint: z
     .string()
@@ -193,6 +201,7 @@ const UserOAuthOptionsSchema = OAuthOptionsBaseSchema.omit({
   forward_audience_on_refresh: true,
   send_resource_parameter: true,
   skip_offline_access_consent_prompt: true,
+  skip_issuer_check: true,
   client_secretPreview: true,
 })
   .extend({
@@ -204,6 +213,7 @@ const UserOAuthOptionsSchema = OAuthOptionsBaseSchema.omit({
     forward_audience_on_refresh: z.never().optional(),
     send_resource_parameter: z.never().optional(),
     skip_offline_access_consent_prompt: z.never().optional(),
+    skip_issuer_check: z.never().optional(),
   })
   .superRefine(validateOAuthClientCredentials);
 

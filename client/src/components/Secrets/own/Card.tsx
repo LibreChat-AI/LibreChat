@@ -5,17 +5,23 @@ import { Button } from '@librechat/client';
 import type { OwnAgentSecret } from 'librechat-data-provider';
 import type { Needed } from './find';
 import { useOwnAgentSecretsQuery } from '~/data-provider';
+import useLoadFailure from '~/hooks/useLoadFailure';
+import { isTransientError } from '~/utils/errors';
+import { LoadError } from '~/components/ui';
 import { mainTextareaId } from '~/common';
 import { useLocalize } from '~/hooks';
 import Dialog from './Dialog';
 
 /**
  * Under a reply whose commands had to do without a value of this person. The server says whether
- * it is still missing, so the card goes away once the value is there.
+ * it is still missing, so the card goes away once the value is there. Where the server could not
+ * say, the person can ask again, unless the agent is out of their reach.
  */
 export default function Card({ agentId, names }: Needed) {
   const localize = useLocalize();
-  const { data } = useOwnAgentSecretsQuery(agentId);
+  const query = useOwnAgentSecretsQuery(agentId);
+  const failure = useLoadFailure(query);
+  const { data } = query;
   const buttonRef = useRef<HTMLButtonElement>(null);
   const openedRef = useRef(false);
   const [asked, setAsked] = useState<OwnAgentSecret | null>(null);
@@ -34,6 +40,16 @@ export default function Card({ agentId, names }: Needed) {
     });
     return () => clearTimeout(timer);
   }, [isAnswered]);
+  if (failure != null && isTransientError(failure.error)) {
+    return (
+      <LoadError
+        beside
+        className="my-2"
+        title={localize('com_ui_own_secret_check_error')}
+        failure={failure}
+      />
+    );
+  }
   if (missing == null) return null;
   return (
     <div

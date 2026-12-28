@@ -347,6 +347,32 @@ describe('EventPanelEditor', () => {
     });
   });
 
+  it('waits for an explicit choice before saving a replacement for a removed connection', async () => {
+    const user = userEvent.setup();
+    const subscription = { ...existingSub, connectionRemoved: true };
+    service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [subscription] });
+    renderEditor({
+      subscription,
+      connections: [{ ...githubConnection, kind: 'github_token', id: 'conn-new' }],
+    });
+    expect(screen.queryByText('Listening for events')).not.toBeInTheDocument();
+    const save = screen.getByRole('button', { name: 'Save' });
+    expect(save).toBeDisabled();
+    await user.click(screen.getByText('Choose a connection'));
+    await user.click(await screen.findByText(/acme-org/));
+    await waitFor(() => expect(save).toBeEnabled());
+    await user.click(save);
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith(
+        existingSub.id,
+        expect.objectContaining({
+          replacement: 'conn-new',
+          expectedRevision: existingSub.revision,
+        }),
+      ),
+    );
+  });
+
   it('edits multi-event subscription losslessly, toggles Active, opens real Tool access/Test, expands, and deletes via AlertDialog', async () => {
     service.getAgentEventSubscriptionGrant.mockResolvedValue(makeGrant('changed'));
     const { onBack } = renderEditor();

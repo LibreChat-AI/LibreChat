@@ -35,6 +35,7 @@ import {
   useSkillsInfiniteQuery,
 } from '~/data-provider';
 import { setSubagentsEnabled, removeHandoffs } from './items/orchestration';
+import { allowsSecrets, isStoredAgent } from '~/components/Secrets/shown';
 import { AddButton, RowHead } from '~/components/Workspace/Page/Section';
 import { compareMCPServerNames } from '~/components/MCP/mcpServerUtils';
 import { useWorkspace } from '~/components/Workspace/presentation';
@@ -42,7 +43,6 @@ import { requiresFileManagerRemoval } from './items/capabilities';
 import { getMemoryChoice, getMemoryLabel } from './items/memory';
 import { useRemoveMCPTool, useVisibleTools } from '~/hooks/MCP';
 import ToolsMarketplaceDialog from './ToolsMarketplaceDialog';
-import { canHaveSecrets } from '~/components/Secrets/shown';
 import { KIND_ORDER, mcpAllToken } from './items/selectors';
 import { useSecretLine } from '~/components/Secrets/line';
 import { computeToggleAction } from './items/mutations';
@@ -75,10 +75,15 @@ export default function ToolsSection({ agentId }: Props) {
   const { control, getValues, setValue } = useFormContext<AgentForm>();
   const { activePanel, agentsConfig, regularTools, mcpServersMap, catalogFailure } =
     useAgentPanelContext();
-  const hasSecrets = canHaveSecrets(agentId, agentsConfig);
-  const { data: secretsData } = useAgentSecretsQuery(agentId, hasSecrets);
-  const codingSecrets = secretsData?.secrets.filter(({ uses }) => uses.coding).length ?? 0;
-  const secretLine = useSecretLine(secretsData);
+  const isStored = isStoredAgent(agentId);
+  const mayUseSecrets = allowsSecrets(agentsConfig);
+  const { data: secretsData } = useAgentSecretsQuery(agentId, isStored && agentsConfig != null);
+  /** Where the operator turned secrets off, the way to those saved before stays, to remove them. */
+  const showsSecrets = isStored && (mayUseSecrets || (secretsData?.secrets.length ?? 0) > 0);
+  const codingSecrets = mayUseSecrets
+    ? (secretsData?.secrets.filter(({ uses }) => uses.coding).length ?? 0)
+    : 0;
+  const secretLine = useSecretLine(secretsData, !mayUseSecrets);
   const secretsOf = (item: AgentItem): SecretLine | undefined => {
     if (item.kind === 'mcp') {
       return secretLine(`${Constants.mcp_prefix}${item.server.serverName}`);
@@ -355,7 +360,7 @@ export default function ToolsSection({ agentId }: Props) {
         onRemove={handleQuickRemove}
         secretsOf={secretsOf}
       />
-      {hasSecrets && <Secrets secrets={secretsData?.secrets} />}
+      {showsSecrets && <Secrets secrets={secretsData?.secrets} isOff={!mayUseSecrets} />}
       {showSkills && (
         <SkillsSection
           items={skillItems}

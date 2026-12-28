@@ -54,7 +54,7 @@ export function createIntegrationHandlers(deps: {
   getUser: (userId: string) => Promise<AppConfigUserLike | null>;
   env: Env;
   /** Ends what a disconnected account backed, such as its event connections. */
-  onDisconnect?: (userId: string, accountId: string) => Promise<unknown>;
+  onDisconnect?: (userId: string, accountId: string) => Promise<TIntegrationDisconnect | null>;
 }) {
   /** `integrations` is operator configuration, so it is read from the base config only. */
   async function configFor(
@@ -118,7 +118,15 @@ export function createIntegrationHandlers(deps: {
         const gh = await configFor(req.user);
         const features = integrationFeatures.filter((f) => gh?.features[f]);
         const providers = gh ? [{ provider: 'github' as const, ...pick(gh), features }] : [];
-        const body: TIntegrationList = { providers, accounts: await deps.service.list(userId, gh) };
+        const [accounts, failed] = await Promise.all([
+          deps.service.list(userId, gh),
+          deps.service.hasNotice(userId),
+        ]);
+        const body: TIntegrationList = {
+          providers,
+          accounts,
+          ...(failed && { cleanupFailed: true }),
+        };
         res.status(200).json(body);
       } catch (error) {
         logger.error('[Integrations] Could not list accounts', getSafeErrorMetadata(error));
@@ -219,16 +227,19 @@ export function createIntegrationHandlers(deps: {
       const userId = req.user?.id;
       if (!userId) return void unauthorized(res);
       try {
-        const gh = await configFor(req.user).catch(() => null);
-        // Keep the account available for another attempt if withdrawal fails.
-        await deps.onDisconnect?.(userId, idOf(req));
-        const result = await deps.service.disconnect(userId, idOf(req), gh);
+        const result = deps.onDisconnect
+          ? await deps.onDisconnect(userId, idOf(req))
+          : await deps.service.disconnect(
+              userId,
+              idOf(req),
+              await configFor(req.user).catch(() => null),
+            );
         if (result == null) {
           res.status(404).json({ error: 'Account not found', code: 'NOT_FOUND' });
           return;
         }
         const body: TIntegrationDisconnect = result;
-        res.status(200).json(body);
+        res.status(body.pending ? 202 : 200).json(body);
       } catch (error) {
         logger.error('[Integrations] Could not disconnect', getSafeErrorMetadata(error));
         res.status(500).json({ error: 'Failed to disconnect', code: 'DISCONNECT_FAILED' });
@@ -239,10 +250,7 @@ export function createIntegrationHandlers(deps: {
 
 type ServiceDeps = {
   accounts: IntegrationAccounts;
-  store: Pick<
-    PullRequestOAuthStore,
-    'findToken' | 'deleteTokens' | 'isAgentTriggerPrincipalActive'
-  >;
+  store: PullRequestOAuthStore;
   fetchFn: PullRequestFetch;
   env: Env;
 };
@@ -277,7 +285,7 @@ export function createIntegrationRouter(deps: {
   requireJwtAuth: RequestHandler;
   markNavigation: RequestHandler;
   callbackLimiter: RequestHandler;
-  onDisconnect?: (userId: string, accountId: string) => Promise<unknown>;
+  onDisconnect?: (userId: string, accountId: string) => Promise<TIntegrationDisconnect | null>;
 }): Router {
   const router = express.Router();
   const { service } = deps;

@@ -18,8 +18,11 @@ type Asked =
   | { kind: 'edit'; secret?: AgentSecret; uses?: Uses }
   | { kind: 'remove'; secret: AgentSecret };
 
-/** The secrets of an agent: a list, where each opens to who may use it. */
-export default function Page({ agentId }: { agentId: string }) {
+/**
+ * The secrets of an agent: a list, where each opens to who may use it. Where the operator turned
+ * secrets off, the saved ones can only be removed.
+ */
+export default function Page({ agentId, isOff = false }: { agentId: string; isOff?: boolean }) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const query = useAgentSecretsQuery(agentId);
@@ -67,22 +70,26 @@ export default function Page({ agentId }: { agentId: string }) {
           >
             {localize('com_ui_secrets')}
           </h1>
-          <p className="text-text-secondary mt-1 text-sm">{localize('com_ui_secrets_info')}</p>
-          {isFull && (
+          <p className="text-text-secondary mt-1 text-sm">
+            {localize(isOff ? 'com_ui_secrets_off' : 'com_ui_secrets_info')}
+          </p>
+          {!isOff && isFull && (
             <p className="text-text-secondary mt-1 text-xs">
               {localize('com_ui_secrets_full', { 0: data.limits.maxPerAgent })}
             </p>
           )}
         </div>
-        <Button
-          variant="submit"
-          size="sm"
-          disabled={data == null || isFull}
-          onClick={(event) => ask({ kind: 'edit' }, event.currentTarget)}
-        >
-          <Plus className="size-4" aria-hidden="true" />
-          {localize('com_ui_secret_add')}
-        </Button>
+        {!isOff && (
+          <Button
+            variant="submit"
+            size="sm"
+            disabled={data == null || isFull}
+            onClick={(event) => ask({ kind: 'edit' }, event.currentTarget)}
+          >
+            <Plus className="size-4" aria-hidden="true" />
+            {localize('com_ui_secret_add')}
+          </Button>
+        )}
       </header>
       {data == null && failure == null && (
         <div className="flex flex-col gap-2.5" role="status">
@@ -102,7 +109,7 @@ export default function Page({ agentId }: { agentId: string }) {
           <EmptyState
             icon={KeyRound}
             title={localize('com_ui_secrets_empty')}
-            description={localize('com_ui_secrets_empty_info')}
+            description={isOff ? undefined : localize('com_ui_secrets_empty_info')}
           />
         </div>
       )}
@@ -115,6 +122,7 @@ export default function Page({ agentId }: { agentId: string }) {
                 secret={secret}
                 secrets={data.secrets}
                 tools={data.tools}
+                isOff={isOff}
                 saving={saving?.name === secret.name ? saving.uses : undefined}
                 onUses={(uses, from) => change(secret, uses, from)}
                 onEdit={(from) => ask({ kind: 'edit', secret }, from)}
@@ -122,9 +130,11 @@ export default function Page({ agentId }: { agentId: string }) {
               />
             ))}
           </ul>
-          <div className="mt-4">
-            <Audience audience={data.audience} />
-          </div>
+          {!isOff && (
+            <div className="mt-4">
+              <Audience audience={data.audience} />
+            </div>
+          )}
         </>
       )}
       {asked?.kind === 'edit' && data != null && (

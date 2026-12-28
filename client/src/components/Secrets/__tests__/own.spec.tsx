@@ -1,3 +1,4 @@
+import { AxiosError, AxiosHeaders } from 'axios';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AgentSecretError, ContentTypes, dataService } from 'librechat-data-provider';
@@ -130,6 +131,35 @@ describe('the card under a reply', () => {
     render(<Card agentId="agent_1" names={['SHOP_TOKEN']} />);
     await waitFor(() => expect(list).toHaveBeenCalledWith('agent_1'));
     expect(screen.queryByText('Your own value is needed')).toBeNull();
+  });
+
+  const failed = (status: number) =>
+    new AxiosError('refused', undefined, undefined, undefined, {
+      data: {},
+      status,
+      statusText: '',
+      headers: {},
+      config: { headers: new AxiosHeaders() },
+    });
+
+  it('offers another try where the server could not say what is missing', async () => {
+    list.mockRejectedValue(failed(408));
+    const user = userEvent.setup();
+    render(<Card agentId="agent_1" names={['SHOP_TOKEN']} />);
+    expect(await screen.findByText(/^Could not check whether this agent needs/)).toBeVisible();
+    list.mockResolvedValue({ secrets: [missing] });
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('button', { name: 'Add my value' })).toBeInTheDocument();
+    expect(screen.queryByText(/^Could not check/)).toBeNull();
+  });
+
+  it('stays away for an agent that is out of reach', async () => {
+    list.mockRejectedValue(failed(404));
+    const { container } = render(<Card agentId="agent_1" names={['SHOP_TOKEN']} />);
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    await list.mock.results[0].value.catch(() => undefined);
+    await waitFor(() => expect(container.querySelector('button')).toBeNull());
+    expect(screen.queryByText(/^Could not check/)).toBeNull();
   });
 
   it.each([

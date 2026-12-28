@@ -444,10 +444,10 @@ function Endpoint({
               >
                 {localize('com_ui_delete')}
               </Button>
-              <Share access={source.access} name={source.name} canManage={canManage} />
+              <Share access={source.access} name={source.name} canManage={canManage} footer />
             </>
           ) : (
-            <Share access={source.access} name={source.name} canManage={canManage} />
+            <Share access={source.access} name={source.name} canManage={canManage} footer />
           )
         }
         buttons={

@@ -151,7 +151,10 @@ export type {
   StoredToken,
   LinkedIntegration,
 } from './methods/connection';
-export { createIntegrationAccounts } from './methods/integrationAccount';
+export {
+  createIntegrationAccounts,
+  UnreadableIntegrationToken,
+} from './methods/integrationAccount';
 export type {
   IntegrationAccounts,
   IntegrationAccountRef,

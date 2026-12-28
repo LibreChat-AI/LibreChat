@@ -8,7 +8,6 @@ const {
   createModels,
   runAsSystem,
   tenantStorage,
-  createConnections,
   createSubscriptions,
 } = require('@librechat/data-schemas');
 const { User } = createModels(mongoose);
@@ -243,7 +242,8 @@ async function gracefulExit(code = 0) {
           openCheckpointDeletion,
           deleteSharedLinks: (id) => deleteAllSharedLinksWithCleanup(id, { awaitCleanup: true }),
           deleteSubscriptions: (id) => createSubscriptions(mongoose).purge(id),
-          withdrawTokenConnections: (id) => createConnections(mongoose).withdrawAdded(id),
+          withdrawTokenConnections: (id) =>
+            require('~/server/services/Events/tokens').removal.erase(id),
           deleteStoredFiles: (files) =>
             runInUserTenant(async () => processDeleteRequest({ req: fileRequest, files })),
           deleteAvatar: () =>

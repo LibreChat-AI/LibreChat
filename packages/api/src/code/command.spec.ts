@@ -2516,19 +2516,37 @@ describe('the secrets of an agent for a command', () => {
 
   test('are named after the verdict where the command did without them', async () => {
     const answer = { sealed: null, own: ['SHOP_TOKEN', 'CRM_KEY'], unavailable: ['OLD_KEY'] };
-    const run = async (command: string, exitCode: number) => {
-      const fetchImpl = jest.fn(async () => commandResponse({ exitCode }));
+    const run = async (command: string, result: Record<string, unknown>) => {
+      const fetchImpl = jest.fn(async () => commandResponse(result));
       return parseCommandOutput(
         await createBash(fetchImpl, async () => answer).invoke({ command }),
       );
     };
-    expect(await run('npm run deploy', 1)).toMatchObject({
+    const stderr = 'Error: SHOP_TOKEN is not set, and neither is OLD_KEY';
+    expect(await run('npm run deploy', { exitCode: 1, stderr })).toMatchObject({
       exitCode: 1,
-      ownSecrets: ['SHOP_TOKEN', 'CRM_KEY'],
+      ownSecrets: ['SHOP_TOKEN'],
       trailer: expect.stringContaining('[secrets not available: OLD_KEY.'),
     });
-    expect((await run('curl -H "X-Key: $CRM_KEY" x', 0))?.ownSecrets).toEqual(['CRM_KEY']);
-    expect((await run('ls', 0))?.trailer).toBe('[exit code: 0]');
+    const stdout = "KeyError: 'CRM_KEY'";
+    expect((await run('python a.py | tail', { stdout }))?.ownSecrets).toEqual(['CRM_KEY']);
+    for (const command of ['curl -H "X-Key: $CRM_KEY" x', 'echo "${CRM_KEY}"']) {
+      expect((await run(command, {}))?.ownSecrets).toEqual(['CRM_KEY']);
+    }
+  });
+
+  test.each([
+    ['a search without a match', 'grep -rn needle src', { exitCode: 1 }],
+    ['a failing test', 'npm test', { exitCode: 1, stdout: '1 failed', stderr: 'expected 2' }],
+    ['a longer name', 'echo $MY_SHOP_TOKEN', { exitCode: 1, stderr: 'CRM_KEYS and OLD_KEY2' }],
+    ['a command that needs none', 'ls', { exitCode: 0 }],
+  ])('are not named for %s', async (_name, command, result) => {
+    const answer = { sealed: null, own: ['SHOP_TOKEN', 'CRM_KEY'], unavailable: ['OLD_KEY'] };
+    const fetchImpl = jest.fn(async () => commandResponse(result));
+    const output = await createBash(fetchImpl, async () => answer).invoke({ command });
+    const parsed = parseCommandOutput(output);
+    expect(parsed?.trailer).toBe(`[exit code: ${result.exitCode}]`);
+    expect(parsed?.ownSecrets ?? []).toEqual([]);
   });
 
   test('are described by name and host, or as unusable on this computer', () => {
