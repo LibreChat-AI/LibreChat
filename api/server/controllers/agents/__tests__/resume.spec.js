@@ -311,6 +311,29 @@ function makeAskUserBatchJob(overrides = {}) {
   return job;
 }
 
+const toolInputForm = {
+  server: 'calendar',
+  questions: [
+    {
+      key: 'day',
+      kind: 'form',
+      message: 'Which day?',
+      fields: [{ name: 'day', label: 'Day', kind: 'text', required: true }],
+    },
+  ],
+};
+
+/** A live job paused because a tool asked the person something. */
+function makeToolInputJob(overrides = {}) {
+  const job = makeToolApprovalJob(overrides);
+  job.metadata.pendingAction.payload = {
+    type: 'tool_input',
+    id: 'pause-1',
+    requests: [{ tool_call_id: 'tc1', name: 'book', arguments: {}, request: toolInputForm }],
+  };
+  return job;
+}
+
 /** A mock reconstructed client for the post-ACK path. */
 function makeClient(overrides = {}) {
   return {
@@ -3374,7 +3397,10 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(mockFinalizeScheduleResumeClaim).toHaveBeenCalled();
       expect(mockGenerationJobManager.completeJob).toHaveBeenCalledWith(
         CONVO_ID,
-        'Project context changed before approval could be resumed',
+        JSON.stringify({
+          type: 'host_error',
+          message: 'Project context changed before approval could be resumed',
+        }),
         1000,
       );
       expect(mockRecordScheduleOutcome).toHaveBeenCalledWith({
@@ -3471,7 +3497,10 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(res.status).toBe(200);
       expect(mockGenerationJobManager.completeJob).not.toHaveBeenCalledWith(
         CONVO_ID,
-        'Project context changed before approval could be resumed',
+        JSON.stringify({
+          type: 'host_error',
+          message: 'Project context changed before approval could be resumed',
+        }),
         expect.anything(),
       );
       expect(mockInitializeClient).toHaveBeenCalled();
@@ -3827,6 +3856,21 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       });
       expect(res.status).toBe(400);
       expect(res.body.error).toMatch(/maximum length/i);
+      expect(mockGenerationJobManager.approvals.resolve).not.toHaveBeenCalled();
+    });
+
+    it('400 when what a tool asked is not answered as it asked', async () => {
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolInputJob());
+      const body = { conversationId: CONVO_ID, actionId: ACTION_ID, agent_id: AGENT_ID };
+      const missing = await post({ ...body, endpoint: 'agents' });
+      expect(missing.status).toBe(400);
+      const invalid = await post({
+        ...body,
+        endpoint: 'agents',
+        inputs: { tc1: { replies: { day: { action: 'accept', content: {} } } } },
+      });
+      expect(invalid.status).toBe(400);
+      expect(invalid.body.invalid).toEqual(['tc1']);
       expect(mockGenerationJobManager.approvals.resolve).not.toHaveBeenCalled();
     });
 
@@ -5293,6 +5337,47 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       );
     });
 
+    it('resumes a tool that asked something, and keeps the answer on its call', async () => {
+      const answer = { replies: { day: { action: 'accept', content: { day: 'Friday' } } } };
+      const record = { actionId: ACTION_ID, form: toolInputForm, answer };
+      const job = makeToolInputJob();
+      mockGenerationJobManager.getJob.mockResolvedValue(job);
+      mockJobStore.getJob.mockResolvedValue({
+        createdAt: 1000,
+        resolvedToolInputs: [{ toolCallId: 'tc1', input: record }],
+      });
+      mockInitializeClient.mockResolvedValue({
+        client: makeClient({
+          contentParts: [makeToolCallContent({ id: 'tc1', name: 'book', output: 'booked' })],
+        }),
+        userMCPAuthMap: {},
+      });
+      const res = await post({
+        conversationId: CONVO_ID,
+        actionId: ACTION_ID,
+        agent_id: AGENT_ID,
+        endpoint: 'agents',
+        inputs: { tc1: answer },
+      });
+      expect(res.status).toBe(200);
+      await settled;
+      await flush();
+      const client = await mockInitializeClient.mock.results[0].value.then((r) => r.client);
+      expect(client.resumeCompletion).toHaveBeenCalledWith(
+        expect.objectContaining({
+          resumeValue: { type: 'tool_input', id: 'pause-1', answers: { tc1: answer } },
+        }),
+      );
+      expect(mockGenerationJobManager.approvals.resolve).toHaveBeenCalledWith(
+        CONVO_ID,
+        ACTION_ID,
+        expect.objectContaining({ toolInputs: { tc1: answer } }),
+        1000,
+      );
+      const [, saved] = mockSaveMessage.mock.calls[0];
+      expect(saved.content[0].tool_call.inputs).toEqual([record]);
+    });
+
     it('retains an ID-less answer when earlier text exists but the ask part is missing', async () => {
       mockGenerationJobManager.getJob.mockResolvedValue(makeAskUserJob());
       mockGenerationJobManager.getResumeState.mockResolvedValue({
@@ -5951,7 +6036,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(mockGenerationJobManager.emitError).not.toHaveBeenCalled();
       expect(mockGenerationJobManager.completeJob).toHaveBeenCalledWith(
         CONVO_ID,
-        'Resume failed',
+        '{"type":"host_error","message":"Resume failed"}',
         1000,
       );
       expect(JSON.stringify(mockGenerationJobManager.completeJob.mock.calls)).not.toContain(

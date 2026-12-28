@@ -9,10 +9,11 @@ import { at, text } from './json.mts';
 import { Chat } from './chat.mts';
 
 /**
- * A chat that began in the browser goes on through the Responses API. The model reads the earlier
- * messages as it does when the chat goes on in the browser: with their files and quotes.
+ * A chat that began in the browser goes on through the Responses API, or the other way round. The
+ * model reads the earlier messages as it does when the whole chat is held in the browser: with
+ * their text, files and quotes.
  */
-const harness = setup({ replicated: true });
+const harness = setup({ replicated: true, labelled: true });
 const chat = new Chat(harness);
 const remote = new Remote(harness);
 const timeout = 120_000;
@@ -144,3 +145,115 @@ for (const [name, { turn, reads }] of Object.entries(cases)) {
     assert.ok(text(body, 'id'));
   });
 }
+
+/** The part of an API request that names an uploaded file. */
+const part = ({ file_id, type }: Json): Json => ({
+  type: String(type).startsWith('image/') ? 'input_image' : 'input_file',
+  file_id,
+});
+/** What stands for a file in a stored API question. */
+const STAND_IN = /^\[(Image|File: .*)\]$/;
+
+/** The text and the files of the only question so far, without what stands for the file. */
+function question(): { words: string; files: unknown[] } {
+  const [{ content }] = earlier();
+  const parts =
+    typeof content === 'string' ? [{ type: 'text', text: content }] : (content as Json[]);
+  const texts = parts.filter(({ type }) => type === 'text').map((entry) => text(entry, 'text'));
+  return {
+    words: texts
+      .flatMap((value) => value.split('\n'))
+      .filter((line) => !STAND_IN.test(line))
+      .join('\n'),
+    files: parts.filter(({ type }) => type !== 'text'),
+  };
+}
+
+for (const [name, { turn, reads }] of Object.entries(cases)) {
+  if (name === 'a quote') continue;
+  test(`${name} of an earlier API message, in the browser`, { timeout }, async () => {
+    const seen: Record<string, unknown> = {};
+    for (const begun of ['web', 'API']) {
+      harness.provider.clear();
+      const run = new Case(harness);
+      const agent = await run.agent('main');
+      run.script('main', { text: ['Read'] }, { text: ['Web'] });
+      const files = (await turn(agent)).files as Json[];
+      let last: Json;
+      if (begun === 'web') {
+        const { started } = await chat.run(chat.turn(agent, 'Look at this', { files }));
+        const { conversation } = started;
+        last = {
+          conversationId: conversation,
+          parentMessageId: (await chat.last(conversation)).reply,
+        };
+      } else {
+        const content = [{ type: 'input_text', text: 'Look at this' }, ...files.map(part)];
+        const sent = { model: agent, store: true, input: [{ role: 'user', content }] };
+        const { status, body } = await remote.post('responses', sent);
+        assert.equal(status, 200, JSON.stringify(body));
+        const messageId = text(body, 'id');
+        const row = await harness.store.db.collection('messages').findOne({ messageId });
+        last = { conversationId: text(row, 'conversationId'), parentMessageId: messageId };
+      }
+      await chat.run(chat.turn(agent, 'And now?', last));
+      assert.match(JSON.stringify(earlier()), reads);
+      seen[begun] = question();
+    }
+    assert.match(JSON.stringify(seen.API), /Look at this/);
+    assert.deepEqual(seen.API, seen.web);
+  });
+}
+
+/** The hints that the model was given with its one request for a summary. */
+function hints(): string {
+  const found = harness.provider.attempts.flatMap(
+    ({ messages }) =>
+      text(messages.at(-1) as Json, 'content').match(
+        /<compaction-semantic-index>[^]*<\/compaction-semantic-index>/,
+      ) ?? [],
+  );
+  assert.equal(found.length, 1, 'one summary, with hints');
+  return found[0];
+}
+
+test('a summary of it knows what each tool call was for', { timeout }, async () => {
+  harness.provider.clear();
+  const run = new Case(harness);
+  const agent = await run.agent('main', {
+    tools: ['echo_mcp_plain'],
+    tool_options: { echo_mcp_plain: { describe_intent: true } },
+  });
+  const call = { value: 'May', intent: 'Look up the sales of May' };
+  run.script(
+    'main',
+    { text: ['One'] },
+    { tools: [{ name: 'echo_mcp_plain', args: call }] },
+    { text: ['Two'] },
+    { text: ['Three'] },
+  );
+  const questions = [`Costs? ${'More words. '.repeat(1000)}`, 'Sales?', 'Staff?'];
+  let conversationId: string | undefined;
+  let reply: string | undefined;
+  for (const question of questions) {
+    const extra = conversationId && { conversationId, parentMessageId: reply };
+    const { started } = await chat.run(chat.turn(agent, question, extra || {}));
+    conversationId = started.conversation;
+    ({ reply } = await chat.last(conversationId));
+  }
+  await run.change(agent, { model_parameters: { maxContextTokens: 2800 } });
+  const turns = [{ text: ['A summary'] }, { text: ['Done'] }];
+
+  harness.provider.clear();
+  run.script('main', ...turns);
+  const next = ask('responses', agent, 'And now?', { store: true, previous_response_id: reply });
+  const { status, body } = await remote.post('responses', next);
+  assert.equal(status, 200, JSON.stringify(body));
+  const api = hints();
+  assert.match(api, /Look up the sales of May/);
+
+  harness.provider.clear();
+  run.script('main', ...turns);
+  await chat.run(chat.turn(agent, 'And now?', { conversationId, parentMessageId: reply }));
+  assert.equal(api, hints());
+});

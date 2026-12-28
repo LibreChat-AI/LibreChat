@@ -10,6 +10,7 @@ import {
   WORKSPACE_HOME_ACTION_IDS,
   buildAgentPickerResponse,
   buildAppHomeView,
+  noAgentMessage,
   parseSelectedChannelId,
 } from '../home';
 import {
@@ -25,6 +26,7 @@ import { ingressReaders, resolveGatewayConfig } from '../config';
 import { GatewayApp, interactionSchema } from '../app';
 import { Answers, sendNotice, told } from '../notice';
 import { recorded, ignoredReason } from '../record';
+import { unavailableReview } from '../review';
 import { ServiceError } from '../transport';
 import { WorkspaceClient } from './client';
 import { slackRouteLookup } from './route';
@@ -440,10 +442,22 @@ export class SharedGatewayApp {
           const routeMessage =
             route.kind === 'retired_thread'
               ? 'This thread’s agent connection is no longer available. Start a new thread after an administrator updates the connection.'
-              : `No agent is configured for this Slack conversation. Ask your ${config.APP_TITLE} administrator to connect one under Settings, Integrations, Slack.`;
+              : noAgentMessage(config.APP_TITLE);
           const { botToken } = route;
-          const tell = (channel: string, user: string, thread?: string) =>
-            sendNotice(slack, botToken, { channel, user, text: routeMessage, thread }, log, signal);
+          const tell = (channel: string, user: string, thread?: string, channelThread?: string) =>
+            sendNotice(
+              slack,
+              botToken,
+              {
+                channel,
+                user,
+                text: routeMessage,
+                thread,
+                channelThread,
+              },
+              log,
+              signal,
+            );
           if (request.kind === 'event') {
             const event = adapter
               ? adapter.normalize(request.envelope, route.workspace.botUserId)
@@ -479,14 +493,33 @@ export class SharedGatewayApp {
                 },
               };
             }
+            const callback = parsedShortcut.data;
             if (
-              parsedShortcut.success &&
-              parsedShortcut.data.type === 'message_action' &&
-              parsedShortcut.data.channel?.id
+              callback?.type === 'view_submission' &&
+              callback.view?.callback_id === 'channel_native_review'
             ) {
-              const { channel, user, message } = parsedShortcut.data;
-              const thread = message?.thread_ts ?? message?.ts;
-              record.decide(await told(tell(channel.id, user.id, thread), decision));
+              record.decide(decision);
+              return { status: 200, body: unavailableReview(routeMessage) };
+            }
+            const channel = callback?.container?.channel_id ?? callback?.channel?.id;
+            if (
+              channel &&
+              (callback?.type === 'message_action' || callback?.type === 'block_actions')
+            ) {
+              const { user, message, container } = callback;
+              // A root timestamp can start a DM thread, but Slack hides a channel
+              // ephemeral in an empty thread. Only an explicit parent is safe there.
+              const parent = message?.thread_ts ?? container?.thread_ts;
+              const timestamp = message?.ts ?? container?.message_ts;
+              const thread = parent ?? timestamp;
+              const channelThread = parent !== timestamp ? parent : undefined;
+              const click =
+                callback.trigger_id ?? callback.actions?.[0]?.action_ts ?? callback.action_ts;
+              const send = () => told(tell(channel, user.id, thread, channelThread), decision);
+              const sent = click
+                ? await answers.once(`${appId}:${lookup.teamId}:click:${user.id}:${click}`, send)
+                : await send();
+              record.decide(sent ?? 'already_answered');
             } else {
               record.decide(decision);
             }

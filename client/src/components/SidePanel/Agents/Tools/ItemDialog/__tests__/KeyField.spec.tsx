@@ -11,6 +11,11 @@ jest.mock('~/hooks', () => ({
   useGetAgentsConfig: () => ({ agentsConfig: undefined }),
   useAgentCapabilities: () => ({ backgroundToolsEnabled: false }),
 }));
+jest.mock('~/components/Secrets/Choices', () => ({
+  __esModule: true,
+  default: ({ toolKey }: { toolKey: string }) => <div data-testid="choices">{toolKey}</div>,
+  useToolSecrets: () => ({ isUsed: false }),
+}));
 jest.mock('librechat-data-provider/react-query', () => ({
   useUpdateUserPluginsMutation: () => ({ mutate: jest.fn(), isLoading: false }),
 }));
@@ -20,7 +25,9 @@ jest.mock('@librechat/client', () => ({
 }));
 jest.mock('../ItemDialogBody', () => ({
   __esModule: true,
-  default: ({ item }: React.ComponentProps<typeof ToolSection>) => <ToolSection item={item} />,
+  default: ({ item }: React.ComponentProps<typeof ToolSection>) => (
+    <ToolSection item={item} agentId="agent_1" />
+  ),
 }));
 
 const library = 'Tool Library';

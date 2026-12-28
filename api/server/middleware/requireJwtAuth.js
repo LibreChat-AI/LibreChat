@@ -4,6 +4,7 @@ const { logger } = require('@librechat/data-schemas');
 const {
   isEnabled,
   isTokenRetired,
+  continueAfterAccountCheck,
   createRequiredTwoFactorGate,
   clearCloudFrontCookies,
   tenantContextMiddleware,
@@ -20,6 +21,7 @@ const {
 } = require('@librechat/api');
 const { getAppConfig } = require('~/server/services/Config');
 const { getUserById } = require('~/models');
+const checkBan = require('./checkBan');
 
 const hasPassportStrategy = (strategy) =>
   typeof passport._strategy === 'function' && passport._strategy(strategy) != null;
@@ -99,7 +101,7 @@ const requireTermsAcceptanceOnRead = createTermsRouteGate({ getAppConfig });
  * `tenantContextMiddleware` to propagate request context into AsyncLocalStorage
  * for downstream Mongoose tenant isolation and structured logging.
  */
-const requireJwtAuth = (req, res, next) => {
+const requireJwtAuth = (req, res, next, { deferBan = false } = {}) => {
   const {
     tokenProvider,
     tokenSource,
@@ -216,7 +218,14 @@ const requireJwtAuth = (req, res, next) => {
           if (tenantErr) {
             return next(tenantErr);
           }
-          afterTermsGate(requireJwtTermsAcceptance, refreshCloudFrontCookies)(req, res, next);
+          continueAfterAccountCheck(
+            req,
+            res,
+            next,
+            checkBan,
+            afterTermsGate(requireJwtTermsAcceptance, refreshCloudFrontCookies),
+            deferBan,
+          );
         });
       });
     })(req, res, next);

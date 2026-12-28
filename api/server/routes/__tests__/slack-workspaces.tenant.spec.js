@@ -2,9 +2,16 @@ const express = require('express');
 const request = require('supertest');
 const { getTenantId } = require('@librechat/data-schemas');
 
+jest.mock('passport', () => ({
+  authenticate: (_strategy, _options, done) => () => done(null, { id: 'owner', role: 'USER' }),
+}));
+jest.mock('~/server/services/Config', () => ({ getAppConfig: async () => ({}) }));
+jest.mock(
+  '~/server/middleware/checkBan',
+  () => (req, res, next) => (req.headers['x-banned'] ? res.sendStatus(403) : next()),
+);
 jest.mock('~/server/middleware', () => ({
-  checkBan: (req, res, next) => (req.headers['x-banned'] ? res.sendStatus(403) : next()),
-  requireJwtAuth: (_req, _res, next) => next(),
+  requireJwtAuth: require('~/server/middleware/requireJwtAuth'),
   requireSameOrigin: (_req, _res, next) => next(),
 }));
 jest.mock('~/server/middleware/limiters', () => ({

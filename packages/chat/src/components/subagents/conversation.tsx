@@ -30,6 +30,7 @@ import { hasTerminalOutcome } from '../../react/subagents/outcome';
 import MinimalHoverButtons from '../messages/MinimalHoverButtons';
 import { standardContent } from '../../react/subagents/adapters';
 import { ErrorSourceProvider } from '../../react/messages/error';
+import { ReplyMemoriesContext } from '../../react/parts/memory';
 import { useChatSurface } from '../../react/subagents/surface';
 import { useSubagentsHost } from '../../react/subagents/host';
 import ResumeAuthorHeader from '../parts/ResumeAuthorHeader';
@@ -378,17 +379,20 @@ function ChildMessage({
               underHeaderIcon
               onCancelControl={onCancelControl}
             />
-            {outcomeContent != null &&
-              (host.renderContentParts ?? renderContentParts)({
-                content: outcomeContent,
-                messageId: message.messageId,
-                conversationId: conversationId ?? null,
-                isCreatedByUser: false,
-                isSubmitting: false,
-                isLast: true,
-                isLatestMessage: false,
-                showThinking: false,
-              })}
+            {outcomeContent != null && (
+              <ReplyMemoriesContext.Provider value={null}>
+                {(host.renderContentParts ?? renderContentParts)({
+                  content: outcomeContent,
+                  messageId: message.messageId,
+                  conversationId: conversationId ?? null,
+                  isCreatedByUser: false,
+                  isSubmitting: false,
+                  isLast: true,
+                  isLatestMessage: false,
+                  showThinking: false,
+                })}
+              </ReplyMemoriesContext.Provider>
+            )}
           </ErrorSourceProvider>
         </SubagentCallerContext.Provider>
       </AuthorContext.Provider>

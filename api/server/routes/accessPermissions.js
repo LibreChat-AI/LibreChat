@@ -21,7 +21,6 @@ const {
 } = require('~/server/middleware/checkSharePublicAccess');
 const {
   requireJwtAuth,
-  checkBan,
   uaParser,
   canAccessResource,
   configMiddleware,
@@ -36,7 +35,6 @@ const router = express.Router();
 
 // Apply common middleware
 router.use(requireJwtAuth);
-router.use(checkBan);
 router.use(uaParser);
 /** Every route that names the Slack bot type is for Slack administrators, reading too. */
 router.param('resourceType', slackSharing.gate);

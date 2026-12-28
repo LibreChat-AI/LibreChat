@@ -159,6 +159,8 @@ export interface ToolApprovalAdmissionInput {
   readonly resolvedProgrammaticHooks?: readonly ResolvedToolApprovalHook[];
   readonly pluginHookSource?: PluginHookSource;
   readonly askUserQuestionAdminDisabled?: boolean;
+  /** A tool of the run may ask the person something (`mayToolsAsk`). */
+  readonly toolsAsk?: boolean;
   /** Tools the conversation remembers; folded in exactly as `createRun` folds them. */
   readonly toolApprovalAllows?: readonly string[];
 }
@@ -377,7 +379,9 @@ export function canAgentGraphPause({
   pluginHookSource,
   askUserQuestionAdminDisabled = false,
   toolApprovalAllows,
+  toolsAsk = false,
 }: ToolApprovalAdmissionInput): boolean {
+  if (toolsAsk) return true;
   const asksUserQuestion =
     !askUserQuestionAdminDisabled &&
     !isToolDeniedByApprovalPolicy(policy, ASK_USER_QUESTION_TOOL_NAME) &&
@@ -470,7 +474,7 @@ export function canAgentGraphPause({
     if (isToolBlockedByApprovalPolicy(effectivePolicy, toolName)) return false;
     if (reviewGatedTools.has(toolName)) return true;
     const matcherNames = [toolName, ...(aliasesByToolName.get(toolName) ?? [])];
-    const pluginHookCanAsk = pluginHookSource?.hasToolApprovalHooks?.([toolName]) === true;
+    const pluginHookCanAsk = pluginHookSource?.hasToolApprovalHooks?.(matcherNames) === true;
     return Array.from(agentIds).some((agentId) => {
       const requestHookCanAsk = resolvedToolApprovalHooksCanMatch(
         resolvedProgrammaticHooks,
@@ -668,11 +672,13 @@ export function agentRunUsesCheckpointer({
   policy,
   agents,
   askUserQuestionAdminDisabled = false,
+  toolsAsk = false,
 }: Pick<
   ToolApprovalAdmissionInput,
-  'policy' | 'agents' | 'askUserQuestionAdminDisabled'
+  'policy' | 'agents' | 'askUserQuestionAdminDisabled' | 'toolsAsk'
 >): boolean {
   return (
+    toolsAsk ||
     isHITLEnabled(policy) ||
     (!askUserQuestionAdminDisabled &&
       agents.some((agent) => agent != null && agentHasTool(agent, ASK_USER_QUESTION_TOOL_NAME)))

@@ -16,4 +16,5 @@ export * from './outcome';
 export * from './service';
 export * from './suspension';
 export * from './engine';
+export * from './text';
 export * from './turn';

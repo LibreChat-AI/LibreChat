@@ -1044,8 +1044,9 @@ describe('pickResumeContext / applyResumeContext', () => {
       conversationId: 'c',
       codeApprovalMode: 'acceptEdits',
     };
-    applyResumeContext(restored, { endpoint: 'agents', codeApprovalMode: 'ask' });
-    expect(restored.codeApprovalMode).toBe('ask');
+    const paused = { endpoint: 'agents', codeApprovalMode: 'ask', codeApprovalModeSentAt: 5 };
+    applyResumeContext(restored, pickResumeContext(paused));
+    expect(restored).toMatchObject({ codeApprovalMode: 'ask', codeApprovalModeSentAt: 5 });
 
     const injected: Record<string, unknown> = {
       conversationId: 'c',
@@ -1369,4 +1370,27 @@ test.each([
   expect(isToolBlockedByApprovalPolicy(policy, 'query_mcp_db')).toBe(result.decision === 'deny');
   if (result.decision === 'deny')
     expect(isToolApprovalPauseCapable(policy, true, ['query_mcp_db'])).toBe(false);
+});
+
+describe('healToolApprovalPolicy for the two names of an action', () => {
+  const older = 'getStock_action_aHR0cHM6Ly';
+  const present = 'getStock_action_YXBpLmV4YW';
+  it.each([
+    ['older', older, present],
+    ['present', present, older],
+  ])(
+    'shares deny and ask, never allow, with a tool listed by its %s name',
+    (_kind, name, other) => {
+      const rules = { deny: [other], ask: [other], allow: [other] };
+      const healed = healToolApprovalPolicy({ enabled: true, ...rules }, [
+        { name, aliasName: other, present },
+      ]);
+      expect(healed).toEqual({
+        enabled: true,
+        deny: [other, name],
+        ask: [other, name],
+        allow: [other],
+      });
+    },
+  );
 });

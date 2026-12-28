@@ -23,6 +23,8 @@ import {
   CirclePlay,
   CirclePause,
   ScrollText,
+  ShieldAlert,
+  ShieldX,
   GripVertical,
   TriangleAlert,
   MessageSquarePlus,
@@ -45,6 +47,7 @@ import {
 import { queuedMessagesByConvoId } from '../../../react/steer/queue';
 import { useQueuedTurnPortal } from './QueuedTurnPortal';
 import EscalateNowButton from '../EscalateNowButton';
+import { getUnsentText } from '../../errors/unsent';
 
 const DRAG_TYPE = 'queued-message';
 const EMPTY_QUEUE: QueuedMessage[] = [];
@@ -511,6 +514,9 @@ function QueueRow({
    *  exactly when cutting the reply short is wanted, and the epoch window is
    *  short enough that appearing and vanishing again just reads as a flicker. */
   const showEscalate = !isRecovered && (steering.pausedOnApproval || steering.duringRunActive);
+  const { refusal } = message;
+  const RefusalIcon = refusal?.failed === true ? ShieldAlert : ShieldX;
+  const resendDisabled = actionPending || (isRecovered && steering.duringRunActive);
   let sendTitle: string | undefined;
   if (steering.stopping) {
     sendTitle = localize('com_ui_send_now_stopping');
@@ -704,16 +710,27 @@ function QueueRow({
             aria-hidden="true"
           />
         </IconButton>
-        <QueuedIcon
-          warning={isRejected || isUnconfirmed || isIndeterminate}
-          hint={
-            steering.duringRunActive && !steering.stopping
-              ? localize('com_ui_steer_queued_info')
-              : undefined
-          }
-        />
-        <span className="text-text-primary min-w-0 flex-1 truncate" title={message.text}>
-          {message.text}
+        {refusal == null ? (
+          <QueuedIcon
+            warning={isRejected || isUnconfirmed || isIndeterminate}
+            hint={
+              steering.duringRunActive && !steering.stopping
+                ? localize('com_ui_steer_queued_info')
+                : undefined
+            }
+          />
+        ) : (
+          <RefusalIcon className="text-text-destructive size-4 shrink-0" aria-hidden="true" />
+        )}
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="text-text-primary truncate" title={message.text}>
+            {message.text}
+          </span>
+          {refusal != null && (
+            <span role="status" className="text-text-destructive text-xs wrap-anywhere">
+              {getUnsentText(localize, refusal)}
+            </span>
+          )}
         </span>
         {quoteCount > 0 && (
           <span className="text-text-secondary flex shrink-0 items-center gap-0.5 text-xs">
@@ -756,12 +773,52 @@ function QueueRow({
             {localize('com_ui_queue_held')}
           </span>
         )}
-        {revealed && (
+        {(revealed || message.server?.waiting) && (
           <span className="text-text-secondary shrink-0 text-xs">
-            {localize('com_ui_queued_turn_starting')}
+            {localize(
+              message.server?.waiting
+                ? 'com_ui_queued_turn_waiting'
+                : 'com_ui_queued_turn_starting',
+            )}
           </span>
         )}
-        {!revealed && (
+        {refusal != null && !refusal.failed && (
+          <Button
+            variant="outline"
+            size="xs"
+            shape="theme"
+            disabled={actionPending}
+            onClick={() => void editToComposer()}
+            className="shrink-0"
+          >
+            {localize('com_ui_edit')}
+          </Button>
+        )}
+        {refusal?.failed === true && (
+          <Button
+            variant="outline"
+            size="xs"
+            shape="theme"
+            disabled={resendDisabled}
+            onClick={() => steering.resendQueued(message)}
+            className="shrink-0"
+          >
+            {localize('com_ui_try_again')}
+          </Button>
+        )}
+        {refusal?.canSend === true && (
+          <Button
+            variant="outline"
+            size="xs"
+            shape="theme"
+            disabled={resendDisabled}
+            onClick={() => steering.resendQueued(message, { sendUnchecked: true })}
+            className="shrink-0"
+          >
+            {localize('com_ui_plugin_send_anyway')}
+          </Button>
+        )}
+        {!revealed && refusal == null && (
           <>
             <Button
               variant="outline"

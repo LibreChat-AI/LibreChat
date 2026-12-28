@@ -23,8 +23,10 @@ import type {
   ChannelConfig,
 } from 'librechat-data-provider';
 import type { ChannelIdentityDependencies, ChannelResolveOptions } from './identity';
+import type { SlackProfileReader } from './slackProfile';
 import { isTwoFactorEnrollmentRequired } from '~/auth/twoFactor';
 import { createChannelIdentityService } from './identity';
+import { isSameEmail } from '~/auth/email';
 import { allowsEvent } from './threadText';
 
 export interface ChannelAuthorityDependencies {
@@ -40,6 +42,8 @@ export interface ChannelAuthorityDependencies {
     externalUserId: string,
     userId: string,
   ) => Promise<void>;
+  readSlackProfile?: SlackProfileReader;
+  requireSlackLinkEmailMatch?: () => Promise<boolean>;
   findUser: (userId: string) => Promise<IUser | null>;
   getRole: (role: string) => Promise<IRole | null>;
   isPrincipalActive: (userId: string) => Promise<boolean>;
@@ -206,6 +210,16 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
         isEligible(role, config, active) &&
         (permissions & PermissionBits.VIEW) === PermissionBits.VIEW
       );
+    },
+    verifyLinkAccount: async (actor, userId) => {
+      if (!(await deps.requireSlackLinkEmailMatch?.())) return true;
+      const user = await loadEligibleUser(actor.tenantId, userId);
+      if (!user?.emailVerified || !user.email) return false;
+      const profile = await deps.readSlackProfile?.(
+        { channelId: actor.channelId, revision: actor.channelRevision },
+        actor.externalUserId,
+      );
+      return isSameEmail(profile?.email, user.email);
     },
     isWorkspaceUserEligible: async (tenantId, userId) =>
       Boolean(await resolveEligibleUser(tenantId, userId)),

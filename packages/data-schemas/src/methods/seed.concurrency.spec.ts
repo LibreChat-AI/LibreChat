@@ -376,7 +376,7 @@ describe('concurrent startup seeding', () => {
       duplicateKey: (doc) => [doc.name ?? null, doc.tenantId ?? null],
       describeGroup: (doc) => `role "${String(doc.name ?? '')}"`,
       buildWaitMs: 30,
-      startupWaitMs: 500,
+      startupWaitMs: 10_000,
     });
 
     const result = await recoveringGate.ensureSeedIndexes();
@@ -405,11 +405,16 @@ describe('concurrent startup seeding', () => {
   it('handles DocumentDB single-index-build 40333 contention lasting longer than buildWaitMs', async () => {
     const Role = mongoose.models.Role;
     const realCreateIndex = Role.collection.createIndex.bind(Role.collection);
-    const unblockAt = Date.now() + 90;
+    const buildWaitMs = 30;
     let attempts = 0;
+    let refusedAt = 0;
+    let heldMs = 0;
     jest.spyOn(Role.collection, 'createIndex').mockImplementation(async (...args) => {
       attempts += 1;
-      if (Date.now() < unblockAt) {
+      /** Measured between refusals: a slow machine can neither skip the contention nor cut it short. */
+      if (heldMs <= 3 * buildWaitMs) {
+        refusedAt ||= Date.now();
+        heldMs = Date.now() - refusedAt;
         const err = Object.assign(new Error('Index build in progress'), { code: 40333 });
         throw err;
       }
@@ -421,8 +426,8 @@ describe('concurrent startup seeding', () => {
       uniqueKeys: { name: 1, tenantId: 1 },
       duplicateKey: (doc) => [doc.name ?? null, doc.tenantId ?? null],
       describeGroup: (doc) => `role "${String(doc.name ?? '')}"`,
-      buildWaitMs: 30,
-      startupWaitMs: 1_000,
+      buildWaitMs,
+      startupWaitMs: 10_000,
       indexBuild: { peerBuildPollMs: 15 },
     });
 

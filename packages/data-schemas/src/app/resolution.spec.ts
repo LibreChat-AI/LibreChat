@@ -1878,6 +1878,31 @@ describe('getConfigOverrideIssues', () => {
     ).toEqual(['registration.oauthStateTtlMs', 'balance.enabled', 'interface.contextCost']);
   });
 
+  it('validates HTTP fields on a server that inherits its transport from the URL', () => {
+    const base = {
+      mcpServers: { demo: { url: 'https://mcp.example.com/mcp' } },
+    } as Partial<TCustomConfig>;
+    const proxy = 'ftp://proxy.example.com:3128';
+    const field = 'mcpServers.demo.proxy';
+    expect(paths(getConfigOverrideIssues({ mcpServers: { demo: { proxy } } }, base))).toEqual([
+      field,
+    ]);
+    expect(
+      paths(
+        getConfigFieldIssues({ [field]: proxy, 'mcpServers.demo.headers': { Accept: 3 } }, base),
+      ),
+    ).toEqual(['mcpServers.demo.headers.Accept', field]);
+    expect(getConfigFieldIssues({ [field]: 'https://proxy.example.com' }, base)).toEqual([]);
+    expect(paths(getConfigFieldIssues({ [field]: proxy }))).toEqual([field]);
+    expect(paths(getConfigFieldIssues({ 'mcpServers.demo.type': 'sse', [field]: proxy }))).toEqual([
+      field,
+    ]);
+    expect(getConfigFieldIssues({ 'mcpServers.demo.title': 123 }, base)[0]?.params).toEqual({
+      expected: 'string',
+      received: 'number',
+    });
+  });
+
   it('judges a union by the branch the value was written for', () => {
     expect(paths(getConfigOverrideIssues({ memory: { agent: { id: 5 } } }))).toEqual([
       'memory.agent.id',
@@ -2516,6 +2541,44 @@ describe('applyConfigTombstones', () => {
 });
 
 describe('getConfigFieldIssues', () => {
+  it('attributes conflicting image options to either write and allows switching in one patch', () => {
+    const keep = 'fileConfig.imageGeneration.keepOriginal';
+    const mark = 'fileConfig.imageGeneration.watermark.enabled';
+    const original = { fileConfig: { imageGeneration: { keepOriginal: true } } };
+    const labelled = { fileConfig: { imageGeneration: { watermark: { enabled: true } } } };
+    for (const [field, other, floor] of [
+      [keep, mark, labelled],
+      [mark, keep, original],
+    ] as const) {
+      const base = fakeConfig(floor, 0, [], BASE_CONFIG_PRINCIPAL_ID);
+      for (const config of [floor, resolveRawConfig({}, [base])]) {
+        expect(getConfigFieldIssues({ [field]: true }, config)).toContainEqual(
+          expect.objectContaining({ path: field }),
+        );
+        expect(getConfigFieldIssues({ [field]: true, [other]: false }, config)).toEqual([]);
+      }
+      expect(getConfigFieldIssues({ [field]: true }, {}, { overrides: floor })).toContainEqual(
+        expect.objectContaining({ path: field }),
+      );
+    }
+    expect(getConfigFieldIssues({ [keep]: true, [mark]: true }).map((issue) => issue.path)).toEqual(
+      expect.arrayContaining([keep, mark]),
+    );
+  });
+
+  it('keeps both stored options for the tool-specific watermark decision', () => {
+    const original = { fileConfig: { imageGeneration: { keepOriginal: true } } };
+    const labelled = { fileConfig: { imageGeneration: { watermark: { enabled: true } } } };
+    for (const [floor, layer] of [
+      [original, labelled],
+      [labelled, original],
+    ]) {
+      expect(
+        resolveRawConfig(floor, [fakeConfig(layer, 1)]).fileConfig?.imageGeneration,
+      ).toMatchObject({ keepOriginal: true, watermark: { enabled: true } });
+    }
+  });
+
   it('checks each written path the way the stored override would hold it', () => {
     expect(getConfigFieldIssues({ 'registration.oauthStateTtlMs': 120_000 })).toEqual([]);
     expect(

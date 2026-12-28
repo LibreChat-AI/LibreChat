@@ -256,6 +256,8 @@ interface TurnContextParams {
   /** The other agents of the run. */
   agents?: Iterable<RunAgent>;
   messages: readonly TurnContextMessage[];
+  /** The place of the message that tells what has changed. The last one by default. */
+  index?: number;
   opts?: { isEdited?: boolean; isCompaction?: boolean; isRegenerate?: boolean } | null;
   reusedUserMessage?: ReusedUserMessage;
   /** The memories read at the start of the turn. */
@@ -363,6 +365,7 @@ async function planTurn({
   agent,
   agents = [],
   messages,
+  index = messages.length - 1,
   opts,
   reusedUserMessage,
   memories: memoriesPromise,
@@ -382,8 +385,7 @@ async function planTurn({
     sampleToolGroups(agent, resolveMCPConfig, readers, req.user),
   ]);
 
-  const lastIndex = messages.length - 1;
-  const current = messages[lastIndex];
+  const current = messages[index];
   const regenerates = opts?.isRegenerate === true || req.body?.isRegenerate === true;
   /** A regeneration rebuilds the user message it repeats; the stored row keeps its updates. */
   const repeated =
@@ -420,8 +422,9 @@ async function planTurn({
     current.messageId === reusedUserMessage.id &&
     current.contextAnchor == null
       ? [
-          ...messages.slice(0, lastIndex),
+          ...messages.slice(0, index),
           { ...current, contextAnchor: reusedUserMessage.contextAnchor },
+          ...messages.slice(index + 1),
         ]
       : messages;
   const segment = findSegment(resolvedMessages);
@@ -429,7 +432,7 @@ async function planTurn({
     segment.carrier >= 0 ? resolvedMessages[segment.carrier].contextAnchor : conversationAnchor;
   await hydrateMissingMCPAccess(storedAnchor, toolGroups, resolveMCPConfig, readers, req.user);
 
-  const currentIndex = plansCurrent ? lastIndex : undefined;
+  const currentIndex = plansCurrent ? index : undefined;
   const plan = planTurnContext({
     messages: resolvedMessages,
     segment,
@@ -466,7 +469,7 @@ async function planTurn({
       setRetrievedContext: plan.setRetrievedContext,
       previewLines: (message, i) =>
         plan.previewLines(
-          i === lastIndex && repeated != null ? { ...message, contextUpdates: repeated } : message,
+          i === index && repeated != null ? { ...message, contextUpdates: repeated } : message,
           i,
         ),
       setTokenCounts: (counts) => {
@@ -493,7 +496,7 @@ async function planTurn({
       },
       lines: (message, i) => {
         const lines = plan.lines(
-          i === lastIndex && repeated != null ? { ...message, contextUpdates: repeated } : message,
+          i === index && repeated != null ? { ...message, contextUpdates: repeated } : message,
           i,
         );
         if (plan.hasMemoryUpdates) {

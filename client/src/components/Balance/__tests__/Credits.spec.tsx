@@ -345,6 +345,90 @@ describe('sidebar credits', () => {
     },
   );
 
+  const due = '2026-06-01T00:00:00.000Z';
+  const next = 'With your next message';
+  it.each([
+    [
+      'nothing left',
+      { tokenCredits: 0 },
+      'Out of credits · +5,000,000 with your next message',
+      next,
+    ],
+    [
+      'a debt',
+      { tokenCredits: -1_000 },
+      'Out of credits · +5,000,000 with your next message',
+      next,
+    ],
+    [
+      'a debt as large as the refill',
+      { tokenCredits: -5_000_000 },
+      'Out of credits · Your next refill only covers what you owe',
+      next,
+    ],
+    ['little left', { tokenCredits: 10 }, '+5,000,000 when you run out', 'When you run out'],
+    [
+      'nothing left before the refill is due',
+      { tokenCredits: 0, lastRefill: balance.lastRefill },
+      'Out of credits · +5,000,000 available in 3 days',
+      new Date('2026-07-08T00:00:00.000Z').toLocaleString('en'),
+    ],
+    [
+      'nothing left in reset mode',
+      { tokenCredits: 0, refillMode: 'reset' as const },
+      'Out of credits · Resets to 5,000,000 on your next request',
+      new Date('2026-06-08T00:00:00.000Z').toLocaleString('en'),
+    ],
+  ])('says when the refill comes, with %s', async (_, over, line, row) => {
+    harness.getBalance.mockResolvedValue(response({ ...balance, lastRefill: due, ...over }));
+    renderCredits();
+    const card = await openCard();
+    expect(await within(card).findByTestId('balance-refill')).toHaveTextContent(line);
+    const settings = render(
+      <>
+        <TokenCredits />
+        <AutoRefill />
+      </>,
+      { wrapper: harness.Wrapper },
+    );
+    expect(await within(settings.container).findByTestId('balance-refill')).toHaveTextContent(line);
+    expect(within(settings.container).getByRole('note')).toHaveTextContent(row);
+  });
+
+  it('says the refill is ready without amounts in percent mode', async () => {
+    harness.getConfig.mockResolvedValue(response(config({ display: 'percent' })));
+    harness.getBalance.mockResolvedValue(
+      response({ ...balance, tokenCredits: 0, lastRefill: due }),
+    );
+    renderCredits();
+    const card = await openCard();
+    expect(await within(card).findByTestId('balance-refill')).toHaveTextContent(
+      'Out of credits · Refills with your next message',
+    );
+  });
+
+  it('names the refill once it comes due while Settings is open', async () => {
+    harness.getBalance.mockResolvedValue(response({ ...balance, tokenCredits: 0 }));
+    jest.setSystemTime(Date.parse('2026-07-07T23:59:30.000Z'));
+    render(<AutoRefill />, { wrapper: harness.Wrapper });
+    expect(await screen.findByRole('note')).toHaveTextContent(
+      new Date('2026-07-08T00:00:00.000Z').toLocaleString('en'),
+    );
+    act(() => jest.advanceTimersByTime(60_000));
+    expect(screen.getByRole('note')).toHaveTextContent(next);
+  });
+
+  it('describes the labeled card with its refill line', async () => {
+    harness.getBalance.mockResolvedValue(
+      response({ ...balance, tokenCredits: 0, lastRefill: due }),
+    );
+    render(<Credits labels />, { wrapper: harness.Wrapper });
+    const card = await screen.findByTestId('account-usage-button');
+    await waitFor(() =>
+      expect(card).toHaveAccessibleDescription('+5,000,000 with your next message'),
+    );
+  });
+
   it('agrees with Settings when the refill amount is not positive', async () => {
     harness.getBalance.mockResolvedValue(response({ ...balance, refillAmount: 0 }));
     renderCredits();

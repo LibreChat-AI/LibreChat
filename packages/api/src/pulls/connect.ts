@@ -241,9 +241,9 @@ type ConnectionToken = ((
 
 /** The lookups' view of a connection: the user's token, or none, and its invalidation. */
 export function createPullRequestUserToken(oauth: PullRequestOAuth, env: Env): ConnectionToken {
-  const read = async (userId: string, settings: ConnectionSettings) => {
+  const read = async (userId: string, settings: ConnectionSettings, preview?: boolean) => {
     const config = resolvePullRequestOAuth(settings, env);
-    return config == null ? null : oauth.token(userId, config);
+    return config == null ? null : oauth.token(userId, config, preview);
   };
   return Object.assign(read, {
     reject: async (userId: string, settings: ConnectionSettings, token: string) => {

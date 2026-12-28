@@ -14,6 +14,7 @@ import { createResponseAccountingCollector } from './accounting';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { restoreTextCitations } from './annotations';
 import { selectStoredResponse } from './persistence';
+import { restoreReportedSettings } from './settings';
 import { getLimitedKeyId } from '~/apiKeys/chats';
 import { isSkillPrimeCall } from '../skills';
 
@@ -78,6 +79,7 @@ function readTools(json?: string) {
 }
 const receiptSchema = z.object({
   toolsJson: z.string().optional().catch(undefined),
+  settings: z.unknown().optional(),
   status: z
     .enum(['queued', 'in_progress', 'completed', 'failed', 'incomplete', 'cancelled'])
     .optional(),
@@ -118,6 +120,7 @@ const receiptSchema = z.object({
         privateReasoning: z.boolean().optional(),
         encryptedContent: z.string().max(1024000).optional(),
         callId: z.string().optional(),
+        forwarded: z.literal(true).optional().catch(undefined),
         textParts: count.optional(),
         citations: z.unknown().optional(),
         status: z.literal('incomplete').optional().catch(undefined),
@@ -147,6 +150,10 @@ const toolPart = z.object({
     id: z.string().min(1),
     name: z.unknown(),
     args: z.unknown().optional(),
+    dispatched: z
+      .object({ name: z.string(), args: z.union([z.string(), z.record(z.string(), z.unknown())]) })
+      .optional()
+      .catch(undefined),
     output: z.unknown().optional(),
     clientToolCall: z.unknown().optional(),
   }),
@@ -178,7 +185,12 @@ export interface StoredForegroundResponseDependencies {
 }
 
 /** Project canonical message content rather than retaining an unredacted duplicate response body. */
-function output(message: SavedMessage, pending: ReadonlySet<string>): OutputItem[] {
+function output(
+  message: SavedMessage,
+  pending: ReadonlySet<string>,
+  layout: readonly Pick<StoredResponseOutputLayout, 'callId' | 'forwarded'>[] = [],
+): OutputItem[] {
+  const forwarded = new Set(layout.flatMap((entry) => (entry.forwarded ? [entry.callId] : [])));
   const items: OutputItem[] = [];
   for (const [index, part] of (message.content ?? []).entries()) {
     const text = textPart.safeParse(part);
@@ -197,12 +209,16 @@ function output(message: SavedMessage, pending: ReadonlySet<string>): OutputItem
     const call = parsed.data.tool_call;
     if (typeof call.name !== 'string' || isSkillPrimeCall(call.id)) continue;
     if (call.output == null && !pending.has(call.id)) continue;
+    const shown = (forwarded.has(call.id) && call.dispatched) || {
+      name: call.name,
+      args: call.args,
+    };
     items.push({
       type: 'function_call',
       id: `fc_${message.messageId}_${index}`,
       call_id: call.id,
-      name: call.name,
-      arguments: typeof call.args === 'string' ? call.args : JSON.stringify(call.args ?? {}),
+      name: shown.name,
+      arguments: typeof shown.args === 'string' ? shown.args : JSON.stringify(shown.args ?? {}),
       status: 'completed',
     });
     if (call.output == null) continue;
@@ -384,13 +400,15 @@ export function createStoredForegroundResponseReader(
         },
         message.messageId,
       );
-      if (receipt.success) context.tools = readTools(receipt.data.toolsJson);
+      if (receipt.success) {
+        context.tools = readTools(receipt.data.toolsJson);
+        context.settings = restoreReportedSettings(receipt.data.settings);
+      }
       context.stored = true;
       const response: Response = buildAggregatedResponse(context, createResponseAggregator());
-      response.output = restoreOutputIdentity(
-        output(message, new Set(storedClientToolCalls(message)?.map((call) => call.call_id))),
-        receipt.success ? receipt.data.outputLayout : undefined,
-      );
+      const layout = receipt.success ? receipt.data.outputLayout : undefined;
+      const pending = new Set(storedClientToolCalls(message)?.map((call) => call.call_id));
+      response.output = restoreOutputIdentity(output(message, pending, layout), layout);
       const legacyTokens = count.safeParse(message.tokenCount);
       response.usage = null;
       if (receipt.success) response.usage = receipt.data.usage;

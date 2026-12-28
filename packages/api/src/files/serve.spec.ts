@@ -100,6 +100,32 @@ describe('createFileResponder', () => {
     expect((await request(app(served, direct, strategy)).get('/')).status).toBe(200);
   });
 
+  it('names a WebP record stored as photo.png as photo.webp', async () => {
+    const res = await request(app({ type: 'image/webp' }, { disposition: 'inline' })).get('/');
+    expect(res.headers['content-disposition']).toBe('inline; filename="photo.webp"');
+  });
+
+  it('keeps the name of a record whose type fits its ending', async () => {
+    const served = { filename: 'photo.jpg', type: 'image/jpeg' };
+    const res = await request(app(served, { disposition: 'inline' })).get('/');
+    expect(res.headers['content-disposition']).toBe('inline; filename="photo.jpg"');
+  });
+
+  it('names a direct storage URL with the download name', async () => {
+    const getDownloadURL = jest.fn(async () => 'https://storage.example/signed');
+    const strategy = { getDownloadURL, getDownloadStream: async () => Readable.from(['abc']) };
+    await request(
+      app(
+        { source: FileSources.s3, type: 'image/webp' },
+        { disposition: 'inline', direct: true },
+        strategy,
+      ),
+    ).get('/');
+    expect(getDownloadURL).toHaveBeenCalledWith(
+      expect.objectContaining({ customFilename: 'photo.webp', contentType: 'image/webp' }),
+    );
+  });
+
   it('answers 501 for storage that cannot be read', async () => {
     expect((await request(app({}, { disposition: 'inline' }, {})).get('/')).status).toBe(501);
   });

@@ -23,6 +23,12 @@ html[data-input-modality='pointer'] .lc-field:not([aria-invalid='true']):focus-v
   border-color: rgb(var(--border-light) / var(--border-light-alpha, 1));
 }
 
+/* `border-light` has the color of a tray's own fill in dark, where the field would vanish. */
+html[data-input-modality='pointer'] .lc-field-tray:not([aria-invalid='true']):focus,
+html[data-input-modality='pointer'] .lc-field-tray:not([aria-invalid='true']):focus-visible {
+  border-color: rgb(var(--border-medium) / var(--border-medium-alpha, 1));
+}
+
 @container style(--theme-field-focus-style: border) {
   html[data-input-modality='pointer'] .lc-field:not([aria-invalid='true']):is(:root *):focus,
   html[data-input-modality='pointer']

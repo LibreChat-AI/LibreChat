@@ -155,7 +155,7 @@ export interface ChannelRunStorage {
     tenantId: string,
     fence: ChannelRunFence,
     now: number,
-    refusal?: ChannelRunRefusal,
+    refusal?: ChannelRunRefusal | 'content_blocked',
   ): Promise<ChannelRunRecord>;
   recordInboundFile(
     tenantId: string,
@@ -653,13 +653,10 @@ export function createChannelRunStorage(
       previous_response_id?: string;
       background?: boolean;
       store?: boolean;
-      stream?: boolean;
     } = JSON.parse(response.requestJSON);
     const previous =
       run.execution.parentMessageId === NO_PARENT ? undefined : run.execution.parentMessageId;
     const expectedInput = buildChannelResponseInput(run);
-    const expectedPrevious =
-      run.execution.responseId == null ? previous : request.previous_response_id;
     const isSealedFileInput =
       Array.isArray(expectedInput) &&
       request.input != null &&
@@ -668,15 +665,10 @@ export function createChannelRunStorage(
       Object.keys(request.input).length === 1 &&
       typeof (request.input as { sealedFileInput?: unknown }).sealedFileInput === 'string' &&
       (request.input as { sealedFileInput: string }).sealedFileInput.length > 0;
+    /* Only the input of a stored request is sealed and the fingerprint covers the request as
+     * sent, so every other field is taken from the record rather than listed again here. */
     const inputMatches = isSealedFileInput
-      ? digest({
-          model: run.agentId,
-          input: expectedInput,
-          background: true,
-          store: true,
-          ...(expectedPrevious === undefined ? {} : { previous_response_id: expectedPrevious }),
-          ...(request.stream === false ? { stream: false } : {}),
-        }) === response.fingerprint
+      ? digest({ ...request, input: expectedInput }) === response.fingerprint
       : channelResponseInputsEqual(request.input, expectedInput);
     if (
       request.model !== run.agentId ||

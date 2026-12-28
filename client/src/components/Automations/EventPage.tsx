@@ -430,7 +430,11 @@ function EventPageBody({
                       aria-describedby={`${id}-prompt-note`}
                     />
                     <p id={`${id}-prompt-note`} className="text-text-secondary text-xs">
-                      {localize('com_ui_events_prompt_note')}
+                      {localize(
+                        current?.madeBy === 'agent'
+                          ? 'com_ui_events_prompt_note_followed'
+                          : 'com_ui_events_prompt_note',
+                      )}
                     </p>
                     {placeholders && (
                       <Placeholders
@@ -486,8 +490,8 @@ function EventPageBody({
                     <RowHead id={`${id}-active-label`} label={localize('com_ui_schedule_enabled')}>
                       <Switch
                         id={`${id}-active`}
-                        checked={current.enabled}
-                        disabled={readOnly || removed || f.toggling || f.isSaving}
+                        checked={!f.replacing && current.enabled}
+                        disabled={readOnly || removed || f.replacing || f.toggling || f.isSaving}
                         aria-busy={f.toggling}
                         aria-labelledby={`${id}-active-label`}
                         onCheckedChange={f.toggleEnabled}

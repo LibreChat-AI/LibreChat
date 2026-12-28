@@ -32,6 +32,7 @@ import { ARTIFACT_ROW_NAV_SPACING, NAV_CLEARANCE, ROW_GLYPH_SLOT, TOOL_ROW_CLASS
 import { renderImage as defaultRenderImage } from '../renderers';
 import FileContainer from '../composer/files/FileContainer';
 import { attachmentFileKey } from '../../core/attachments';
+import { usePanelChoice } from '../../react/parts/panel';
 import { useMessagePartsHost } from '../../react/host';
 import useExpandCollapse from './useExpandCollapse';
 import { useFilesHost } from '../../react/files';
@@ -199,6 +200,7 @@ const PreviewPlaceholderRow = memo(
       fileId: file.file_id,
       user: file.user,
       source: file.source,
+      type: file.type,
     });
     const visibleFilename = displayFilename(attachment.filename);
     const subtitleText =
@@ -261,6 +263,7 @@ const FileAttachment = memo(({ attachment }: { attachment: Partial<TAttachment> 
     fileId: file.file_id,
     user: file.user,
     source: file.source,
+    type: file.type,
   });
   const extension = attachment.filename?.split('.').pop();
   /* Bridge the deferred-preview lifecycle: poll the backend for the
@@ -307,10 +310,15 @@ const FileAttachment = memo(({ attachment }: { attachment: Partial<TAttachment> 
   );
 });
 
+/** Names a file's panel by its call too, as two calls of one reply can hold the same file. */
+const panelFile = (attachment: TAttachment | undefined): string =>
+  attachment == null ? '' : `${attachment.toolCallId}:${attachmentFileKey(attachment)}`;
+
 const FileAttachmentGroup = memo(({ attachments }: { attachments: TAttachment[] }) => {
   const localize = useLocalize();
   const panelId = useId();
-  const [isExpanded, setIsExpanded] = useState(false);
+  /** By the first file: the row only ever grows behind it. */
+  const [isExpanded, setIsExpanded] = usePanelChoice(`files:${panelFile(attachments[0])}`, true);
   const { ref: expandRef } = useExpandCollapse(isExpanded);
   const visibleAttachments = useMemo(() => {
     // Same file identity can arrive twice (e.g. two tool calls touching one
@@ -379,7 +387,7 @@ const FileAttachmentGroup = memo(({ attachments }: { attachments: TAttachment[] 
         aria-expanded={isExpanded}
         aria-controls={panelId}
         aria-label={buttonLabel}
-        onClick={() => setIsExpanded((prev) => !prev)}
+        onClick={() => setIsExpanded(!isExpanded)}
         className={classes(
           'text-text-secondary hover:text-text-primary focus-visible:ring-focus-subtle inline-flex w-full max-w-full items-center gap-2 rounded-lg py-1 pe-2 text-sm transition-colors focus-visible:ring-2 focus-visible:outline-hidden',
           NAV_CLEARANCE.pad,
@@ -445,7 +453,10 @@ const TextAttachment = memo(
     const preId = useId();
     const preRef = useRef<HTMLPreElement>(null);
     const settleProps = useAttachmentSettle();
-    const [expanded, setExpanded] = useState(false);
+    const [expanded, setExpanded] = usePanelChoice(
+      `text:${panelFile(attachment as TAttachment)}`,
+      true,
+    );
     const [overflowed, setOverflowed] = useState(false);
     const file = attachment as TFile & TAttachmentMetadata;
     const handleDownload = useFilesHost().useAttachmentDownload({
@@ -454,6 +465,7 @@ const TextAttachment = memo(
       fileId: file.file_id,
       user: file.user,
       source: file.source,
+      type: file.type,
     });
     const extension = attachment.filename?.split('.').pop();
     const text = file.text ?? '';
@@ -528,7 +540,7 @@ const TextAttachment = memo(
             {overflowed && (
               <button
                 type="button"
-                onClick={() => setExpanded((prev) => !prev)}
+                onClick={() => setExpanded(!expanded)}
                 aria-expanded={expanded}
                 aria-controls={preId}
                 className="text-text-secondary hover:text-text-primary focus-visible:ring-focus-subtle mt-2 text-xs transition-colors focus-visible:ring-2 focus-visible:outline-hidden print:hidden"

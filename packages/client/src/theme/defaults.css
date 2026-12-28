@@ -114,7 +114,7 @@ html {
   --button-neutral-text: 64 65 79;
   --button-neutral-hover: var(--gray-20);
   --link-inline: 0 102 204;
-  --toast-edge: 67 90 111;
+  --toast-edge: 0 0 0;
   --stroke-ink: var(--black);
   --stroke-ink-alpha: 0.1;
   --link-visited: 147 51 234;

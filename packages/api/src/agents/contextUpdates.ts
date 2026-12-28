@@ -227,6 +227,35 @@ export function getTurnSentAt(
   return start && new Date(start.getTime() + index);
 }
 
+/**
+ * The messages of an API turn as its prompt dates them. Those from `current` on were sent with this
+ * turn and are not stored yet.
+ */
+export function dateTurnMessages<T extends { role: string }>(
+  messages: readonly T[],
+  current: number,
+  req: TurnTimestampRequest,
+): (T & Pick<ContextUpdateMessage, 'createdAt' | 'isCreatedByUser'>)[] {
+  return messages.map((message, i) =>
+    i < current
+      ? message
+      : {
+          ...message,
+          isCreatedByUser: message.role === 'user',
+          createdAt: getTurnSentAt(req, i - current),
+        },
+  );
+}
+
+/** The context changes that the message with this id announced, to be stored with it. */
+export function getContextUpdates(
+  req: TurnTimestampRequest | null | undefined,
+  messageId: string,
+): IContextEntry[] | undefined {
+  const updates = req?.turnContextUpdates;
+  return updates?.messageId === messageId ? updates.entries : undefined;
+}
+
 /** Attribute the persisted input without adding a model to the live turn or replacing a known one. */
 export function withInputModel<T extends { model?: string; isCreatedByUser?: boolean }>(
   message: T,

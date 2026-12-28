@@ -219,6 +219,13 @@ describe('reconcileServerQueuedTurns', () => {
     },
   );
 
+  it('says that a row waits only while its receipt does', () => {
+    const waiting = reconcileServerQueuedTurns([], [receipt('a', { waiting: true })], settled([]));
+    expect(waiting[0].server).toMatchObject({ status: 'queued', waiting: true });
+    const taken = reconcileServerQueuedTurns(waiting, [receipt('a')], settled([]));
+    expect(taken[0].server).not.toHaveProperty('waiting');
+  });
+
   it('drops rows whose admission or cancellation is already settled', () => {
     const next = reconcileServerQueuedTurns(
       [],

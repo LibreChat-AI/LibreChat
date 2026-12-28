@@ -23,16 +23,19 @@ export function isEmailDomainAllowed(email: string, allowedDomains?: string[] | 
     return true;
   }
 
-  /** If restrictions exist, validate email format */
-  if (!email) {
+  // A quoted local part can contain @. Only the final separator can introduce the domain.
+  if (typeof email !== 'string' || /[\r\n]/.test(email)) {
     return false;
   }
-
-  const domain = email.split('@')[1]?.toLowerCase();
-
-  if (!domain) {
+  const separator = email.lastIndexOf('@');
+  if (separator <= 0 || separator === email.length - 1) {
     return false;
   }
+  const localPart = email.slice(0, separator);
+  if (!/^(?:[^@\s"]+|"(?:[^"\\]|\\.)*")$/.test(localPart)) {
+    return false;
+  }
+  const domain = email.slice(separator + 1).toLowerCase();
 
   return allowedDomains.some((allowedDomain) => allowedDomain?.toLowerCase() === domain);
 }

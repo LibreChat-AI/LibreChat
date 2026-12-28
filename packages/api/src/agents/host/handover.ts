@@ -1,8 +1,13 @@
 import { z } from 'zod';
-import { PRODUCT_SESSION_HEADER, PRODUCT_SUBMISSION_HEADER } from 'librechat-data-provider';
+import {
+  PRODUCT_SESSION_HEADER,
+  pluginGuardFailureSchema,
+  PRODUCT_SUBMISSION_HEADER,
+} from 'librechat-data-provider';
 import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
 import type { ContextRequest } from '~/middleware/tenant';
 import type { WorkerClaims } from '../responses/worker';
+import type { MessageReaders } from '../hooks/source';
 import type { RunGrant, RunKeys } from './context';
 import type { ServerRequest } from '~/types/http';
 import type { ChatTurnRecord } from './turn';
@@ -15,6 +20,16 @@ import { FIXED_STOP_HEADER } from '~/schedules/private';
 
 /** Raised when a receiver of the previous version could no longer run the record as intended. */
 export const RUN_HANDOVER_VERSION = 1;
+/**
+ * Of a turn whose private text is under its writer's own key, and of no other. A receiver that knows
+ * version 1 only would leave that key out, so it has to refuse the turn before it starts.
+ */
+const OWN_KEY_VERSION = 2;
+/**
+ * Of a run whose messages plugins have to read, and of no other, whatever key its private text is
+ * under. An older receiver would run it without comparing its own plugins, so it has to refuse.
+ */
+const READERS_VERSION = 3;
 
 /** The protocols that can be handed over, each at the address its callers already use. */
 export const RUN_HANDOVER_PATHS = {
@@ -79,7 +94,7 @@ export interface RunCaller extends Pick<ApiKeyAuthRequest, KeyFact> {
 
 /** One run as the web process hands it over. It holds the caller's rights, so it is never logged. */
 export interface RunHandover {
-  version: typeof RUN_HANDOVER_VERSION;
+  version: typeof RUN_HANDOVER_VERSION | typeof OWN_KEY_VERSION | typeof READERS_VERSION;
   protocol: RunHandoverProtocol;
   requestId: string;
   ip?: string;
@@ -93,6 +108,8 @@ export interface RunHandover {
   worker?: WorkerClaims;
   /** What the chat route's ingress established. Every turn has one, and no API run. */
   turn?: ChatTurnRecord;
+  /** The plugins that have to read the run's messages. Left out where the web process has none. */
+  readers?: MessageReaders;
   grant: RunGrantRecord;
 }
 
@@ -137,8 +154,17 @@ const callerSchema: z.ZodType<RunCaller> = keyFacts.extend({
     .optional(),
 });
 
+const readersSchema: z.ZodType<MessageReaders> = z.object({
+  hooks: z
+    .array(z.object({ plugin: z.string(), demand: pluginGuardFailureSchema.optional() }))
+    .min(1),
+  onGuardFailure: pluginGuardFailureSchema.optional(),
+});
+
+const VERSIONS = [RUN_HANDOVER_VERSION, OWN_KEY_VERSION, READERS_VERSION] as const;
+
 const handoverSchema: z.ZodType<RunHandover> = z.object({
-  version: z.literal(RUN_HANDOVER_VERSION),
+  version: z.literal(VERSIONS),
   protocol: z.enum(['chat.completions', 'responses', 'chat', 'handoff']),
   requestId: z.string().min(1),
   ip: z.string().optional(),
@@ -151,6 +177,7 @@ const handoverSchema: z.ZodType<RunHandover> = z.object({
   caller: callerSchema.optional(),
   worker: workerClaimsSchema.optional(),
   turn: turnSchema.optional(),
+  readers: readersSchema.optional(),
   grant: grantSchema,
 });
 
@@ -203,16 +230,22 @@ function readCaller(req: RunHandoverRequest, turn: boolean): RunHandover['caller
   };
 }
 
+const versionOf = ({ turn, readers }: Pick<RunHandover, 'turn' | 'readers'>) => {
+  if (readers) return READERS_VERSION;
+  return turn?.privateText?.key == null ? RUN_HANDOVER_VERSION : OWN_KEY_VERSION;
+};
+
 /** Collects what the rest of the route needs and cannot read again in the other process. */
 export function createRunHandover(
   req: RunHandoverRequest,
-  input: Pick<RunHandover, 'protocol' | 'requestId' | 'ticket' | 'worker' | 'grant'> &
+  input: Pick<RunHandover, 'protocol' | 'requestId' | 'ticket' | 'worker' | 'readers' | 'grant'> &
     Pick<ChatTurnRecord, 'hasTokens'>,
 ): RunHandover {
   const parameters = takeParameters(req);
-  const turn = isTurn(input.protocol);
+  const turn = isTurn(input.protocol) ? createTurnRecord(req, input.hasTokens) : undefined;
+  const { readers } = input;
   return {
-    version: RUN_HANDOVER_VERSION,
+    version: versionOf({ turn, readers }),
     protocol: input.protocol,
     requestId: input.requestId,
     ticket: input.ticket,
@@ -220,8 +253,9 @@ export function createRunHandover(
     body: isObject(req.body) ? req.body : {},
     ...(req.ip ? { ip: req.ip } : {}),
     ...(parameters?.length ? { parameters } : {}),
-    ...(input.worker ? { worker: input.worker } : { caller: readCaller(req, turn) }),
-    ...(turn ? { turn: createTurnRecord(req, input.hasTokens) } : {}),
+    ...(input.worker ? { worker: input.worker } : { caller: readCaller(req, turn != null) }),
+    ...(turn ? { turn } : {}),
+    ...(readers ? { readers } : {}),
     grant: input.grant,
   };
 }
@@ -231,14 +265,15 @@ export function parseRunHandover(value: unknown): RunHandoverResult {
   if (!isObject(value) || typeof value.version !== 'number') {
     return { ok: false, error: { code: 'invalid_run_handover' } };
   }
-  if (value.version !== RUN_HANDOVER_VERSION) {
+  if (!VERSIONS.some((version) => version === value.version)) {
     return { ok: false, error: { code: 'unsupported_run_handover' } };
   }
   const parsed = handoverSchema.safeParse(value);
   if (
     !parsed.success ||
     (parsed.data.caller == null) === (parsed.data.worker == null) ||
-    isTurn(parsed.data.protocol) !== (parsed.data.turn != null)
+    isTurn(parsed.data.protocol) !== (parsed.data.turn != null) ||
+    versionOf(parsed.data) !== parsed.data.version
   ) {
     return { ok: false, error: { code: 'invalid_run_handover' } };
   }

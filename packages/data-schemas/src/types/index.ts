@@ -10,6 +10,7 @@ export * from './token';
 export * from './refreshTokenBridge';
 export * from './openidRefreshFlight';
 export * from './resourceLock';
+export * from './processPresence';
 export * from './convo';
 export * from './chatProject';
 export * from './session';
@@ -28,6 +29,7 @@ export * from './action';
 export * from './file';
 export * from './share';
 export * from './pluginAuth';
+export * from './agentSecret';
 /* Memories */
 export * from './memory';
 export * from './favorite';

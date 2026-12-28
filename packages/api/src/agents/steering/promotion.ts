@@ -276,6 +276,7 @@ async function promoteOne(
     ...(files != null && { files }),
     ...(item.quotes != null && item.quotes.length > 0 && { quotes: item.quotes }),
     ...(item.codeApprovalMode != null && { codeApprovalMode: item.codeApprovalMode }),
+    codeApprovalModeSentAt: new Date(item.createdAt),
     priority: false,
     ...(target.expectedPredecessorCreatedAt != null && {
       expectedPredecessorCreatedAt: target.expectedPredecessorCreatedAt,
@@ -293,6 +294,7 @@ async function promoteOne(
      * replica that predates the ownership check can neither publish this row
      * nor run it, even if this process dies before scheduling it. */
     deliveryReservation: createQueuedTurnDeliveryReservation(enqueueInput),
+    ...(item.pluginsAsked && { pluginContext: item.pluginContext ?? [] }),
   });
   const promoted = (): PromotionAttempt => ({
     kind: 'promoted',

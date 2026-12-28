@@ -218,7 +218,7 @@ export const isCodeInterpreterUpload = (value?: boolean | string | null): boolea
   value === true || value === 'true';
 
 /**
- * The name a file carries inside the code sandbox.
+ * The name a file carries inside the code sandbox, and the name it is downloaded under.
  *
  * Image uploads are converted to the configured output type while the record keeps the
  * original filename, so the extension has to follow the stored bytes or the sandbox
@@ -900,13 +900,16 @@ export const imageGenerationConfigSchema = z
   })
   .superRefine((value, ctx) => {
     if (value.keepOriginal === true && value.watermark?.enabled === true) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['watermark', 'enabled'],
-        params: { reason: 'watermark_conflicts_with_keep_original' },
-        message:
-          'fileConfig.imageGeneration.keepOriginal cannot be enabled together with watermark.enabled because watermarking re-encodes the image and drops signed provenance metadata (such as C2PA).',
-      });
+      // An override can supply either side. Validation attributes only paths it wrote.
+      for (const path of [['keepOriginal'], ['watermark', 'enabled']]) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path,
+          params: { reason: 'watermark_conflicts_with_keep_original' },
+          message:
+            'fileConfig.imageGeneration.keepOriginal cannot be enabled together with watermark.enabled because watermarking re-encodes the image and drops signed provenance metadata (such as C2PA).',
+        });
+      }
     }
   });
 

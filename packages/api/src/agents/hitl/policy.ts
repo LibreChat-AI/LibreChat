@@ -345,7 +345,8 @@ export function isToolBlockedByApprovalPolicy(
  * naming reach legacy-named instances retained by unedited agents. Healing
  * is list-level (literal names appended, patterns never rewritten), so
  * `deny`/`ask`/`allow` precedence semantics are unchanged, and a name
- * already matched by its own list is skipped.
+ * already matched by its own list is skipped. The two names of an action's
+ * tool share `deny` and `ask` only.
  */
 export function healToolApprovalPolicy(
   policy: TToolApprovalPolicy | undefined,
@@ -359,7 +360,8 @@ export function healToolApprovalPolicy(
       return patterns;
     }
     const appended: string[] = [];
-    for (const { name, aliasName } of aliases) {
+    for (const { name, aliasName, present } of aliases) {
+      if (grant && present != null) continue;
       if (name === aliasName || matchesToolApprovalPatterns(patterns, name, grant)) {
         continue;
       }
@@ -546,6 +548,8 @@ export const RESUME_CONTEXT_KEYS = [
   'promptPrefix',
   'ephemeralAgent',
   'codeApprovalMode',
+  // A choice of the owner that is newer than the mode outlives the turn, also past a pause.
+  'codeApprovalModeSentAt',
   'codeEnvironmentMode',
   // The selected attached workspace determines the code tools' execution root and
   // operation ceiling. Pin it across every pause type so a reload or crafted resume

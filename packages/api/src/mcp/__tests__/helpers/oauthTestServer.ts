@@ -73,6 +73,9 @@ export interface OAuthTestServerOptions {
   requiredScopes?: string[];
   /** Scopes advertised by OAuth Protected Resource Metadata and authorization server metadata. */
   scopesSupported?: string[];
+  /** Override the resource list independently of the issuer. */
+  resourceScopes?: string[];
+  rejectOfflineAccess?: 'registration' | 'exchange';
   /** When true, /authorize and /token reject requests that omit the MCP resource parameter. */
   requireResourceParameter?: boolean;
   /** Number of refresh-grant access tokens the MCP resource should reject after issuance. */
@@ -109,7 +112,7 @@ export interface OAuthTestServer {
   tokenTTL: number;
   tokenIssueTimes: Map<string, number>;
   issuedRefreshTokens: Map<string, string>;
-  registeredClients: Map<string, { client_id: string; client_secret?: string }>;
+  registeredClients: Map<string, { client_id: string; client_secret?: string; scope?: string }>;
   tokenRequests: OAuthTokenRequestRecord[];
   getAuthCode: () => Promise<string>;
   notifyToolsChanged: () => Promise<void>;
@@ -158,6 +161,7 @@ export async function createOAuthMCPServer(
     tokenScopes = [],
     requiredScopes = [],
     scopesSupported = [...new Set([...tokenScopes, ...requiredScopes])],
+    resourceScopes = scopesSupported,
     requireResourceParameter = false,
     rejectRefreshTokens = 0,
     echoHandler,
@@ -287,7 +291,7 @@ export async function createOAuthMCPServer(
         JSON.stringify({
           resource: getResourceUrl(),
           authorization_servers: [getBaseUrl()],
-          scopes_supported: scopesSupported,
+          scopes_supported: resourceScopes,
           bearer_methods_supported: ['header'],
         }),
       );
@@ -298,8 +302,16 @@ export async function createOAuthMCPServer(
       const body = await readRequestBody(req);
       const data = JSON.parse(body) as {
         redirect_uris?: string[];
+        scope?: string;
         token_endpoint_auth_method?: string;
       };
+      if (
+        options.rejectOfflineAccess === 'registration' &&
+        parseScopes(data.scope).includes('offline_access')
+      ) {
+        writeJson(res, 400, { error: 'invalid_scope' });
+        return;
+      }
       if (publicRegistrationOnly && data.token_endpoint_auth_method !== 'none') {
         writeJson(res, 400, { error: 'invalid_client_metadata' });
         return;
@@ -308,7 +320,7 @@ export async function createOAuthMCPServer(
       const client = publicRegistrationOnly
         ? { client_id: clientId, token_endpoint_auth_method: 'none' }
         : { client_id: clientId, client_secret: `secret-${randomUUID()}` };
-      registeredClients.set(clientId, client);
+      registeredClients.set(clientId, { ...client, scope: data.scope });
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
@@ -416,6 +428,10 @@ export async function createOAuthMCPServer(
 
         const accessToken = randomUUID();
         const scopes = parseScopes(codeData.scope);
+        if (options.rejectOfflineAccess === 'exchange' && scopes.includes('offline_access')) {
+          writeJson(res, 400, { error: 'invalid_scope' });
+          return;
+        }
         issuedTokens.add(accessToken);
         tokenIssueTimes.set(accessToken, Date.now());
         accessTokenScopes.set(accessToken, scopes);

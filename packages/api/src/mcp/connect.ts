@@ -7,6 +7,8 @@ import type { MCPServerCatalogRecoveryPolicy } from './catalog/recovery';
 import type { MCPServersRegistry } from './registry/MCPServersRegistry';
 import type { AuthIdentityContext } from '~/utils/identity';
 import type { UpstreamTokenProvider } from './oauth/obo';
+import type { FlowStateManager } from '~/flow/manager';
+import type { MCPOAuthTokens } from './oauth/types';
 import type { ParsedServerConfig } from './types';
 import {
   toOpenIDReauthError,
@@ -30,6 +32,10 @@ type ReinitializeRequest = Request<{ serverName: string }> & {
 export interface MCPReinitializeDependencies {
   oauthHandlingTimeout: number;
   getOAuthFlowId: (userId: string, serverName: string) => string;
+  getFlowManager: () => Pick<
+    FlowStateManager<MCPOAuthTokens | null>,
+    'getFlowState' | 'endCancelledFlow'
+  >;
   getMCPManager: () => {
     disconnectUserConnection: (
       userId: string,
@@ -89,6 +95,7 @@ export function createMCPReinitializeHandler(deps: MCPReinitializeDependencies):
   const {
     oauthHandlingTimeout,
     getOAuthFlowId,
+    getFlowManager,
     getMCPManager,
     getMCPServersRegistry,
     resolveConfigServers,
@@ -135,6 +142,15 @@ export function createMCPReinitializeHandler(deps: MCPReinitializeDependencies):
         });
         return;
       }
+
+      /** A connection still waiting on a cancelled sign-in holds this one's turn until it ends. */
+      const flows = getFlowManager();
+      const signInId = getOAuthFlowId(user.id, serverName);
+      const signIn = await flows.getFlowState(signInId, 'mcp_oauth');
+      if (signIn) {
+        await flows.endCancelledFlow(signInId, 'mcp_oauth', signIn);
+      }
+      if (isClosed()) return;
 
       /** Held until the new connection has republished its catalog, so a catalog read on this
        *  process waits for it instead of opening a connection of its own. */

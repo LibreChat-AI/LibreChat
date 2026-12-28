@@ -43,6 +43,7 @@ import type { ReadWaitSettings, WaitSettings } from './wait';
 import type { KeyAuthority } from '../responses/authority';
 import type { AgentTriggerEnvelope } from './envelope';
 import type { BoundAddress } from '../../app/origin';
+import type { TriggerText } from './text';
 import {
   waits,
   MAX_WAITING_DEFAULT,
@@ -61,10 +62,10 @@ import { BACKGROUND_TOOL_COMPLETION_SOURCE } from '../backgroundCompletionWakeup
 import { isShutdownInProgress, registerShutdownTask } from '../../app/shutdown';
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from '../recovery';
 import { SUBAGENT_COMPLETION_SOURCE } from '../subagentCompletionWakeup';
+import { fingerprintOf, prepareAgentTriggerDelivery } from './delivery';
 import { withDetachedTelemetry } from '~/protection/detached';
 import { SUBSCRIPTION_SOURCE } from '../authority/context';
 import { AGENT_QUEUED_TURN_SOURCE } from '../chat/origin';
-import { prepareAgentTriggerDelivery } from './delivery';
 import { selfOriginFromAddress } from '../../app/origin';
 import { parseAgentTriggerEnvelope } from './envelope';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -158,6 +159,8 @@ export interface AgentTriggerServiceDeps {
   recordManualActivity?: (envelope: AgentTriggerEnvelope) => Promise<void>;
   /** Source-owned live authority recheck immediately before queued dispatch. */
   authorizeSource?: (envelope: AgentTriggerEnvelope) => Promise<void>;
+  /** Seals the text of schedules and subscriptions in its row where their owner's policy asks for it. */
+  text?: TriggerText;
   fetch?: AgentTriggerExecutionHostDeps['fetch'];
   getTimezone?: AgentTriggerExecutionHostDeps['getTimezone'];
   prepareContinue?: AgentTriggerExecutionHostDeps['prepareContinue'];
@@ -180,6 +183,8 @@ export interface AgentTriggerServiceDeps {
   subscribePlaceFreed?: (listener: PlaceFreedListener) => () => void;
   /** `endpoints.agents.events.runs`: how long an event's run waits to start, and how many may. */
   getEventRuns?: ReadWaitSettings;
+  /** `endpoints.agents.host.startWithinMinutes`: how long a run waits for a run process. */
+  getHostWaitMinutes?: () => Promise<number>;
   /** Whether an API key still holds. An event is checked against its key when its run starts. */
   authorizeKey?: (
     owner: { userId: string; tenantId?: string },
@@ -495,6 +500,9 @@ function requireDeliveryOrigin(boundOrigin: string | undefined): void {
   }
 }
 
+const inactivePrincipal = (): AgentTriggerServiceUnavailableError =>
+  new AgentTriggerServiceUnavailableError('Agent trigger delivery principal is no longer active');
+
 /** Production composition for trusted, in-process trigger producers. */
 export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): AgentTriggerService {
   const userDrainTimeoutMs = deps.userDrainTimeoutMs ?? DEFAULT_USER_DRAIN_TIMEOUT_MS;
@@ -587,10 +595,64 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
 
   const requireActivePrincipal = async (userId: string): Promise<void> => {
     if (isPrincipalActive != null && !(await runAsSystem(async () => isPrincipalActive(userId)))) {
-      throw new AgentTriggerServiceUnavailableError(
-        'Agent trigger delivery principal is no longer active',
-      );
+      throw inactivePrincipal();
     }
+  };
+
+  type Write = <T>(
+    delivery: PreparedAgentTriggerDelivery,
+    write: (delivery: PreparedAgentTriggerDelivery) => Promise<T>,
+  ) => Promise<T>;
+  const writeOnce: Write = (delivery, write) => write(delivery);
+
+  /**
+   * A repeated delivery can be stored with markers and come again without, or the other way round:
+   * the policy changed, or a server of another release stored it. It is the same delivery if the
+   * texts are the same.
+   */
+  const sameText =
+    (text: TriggerText, fingerprint: string): Write =>
+    async (delivery, write) => {
+      try {
+        return await write(delivery);
+      } catch (error) {
+        if (!(error instanceof Error) || error.name !== 'AgentTriggerDeliveryConflictError') {
+          throw error;
+        }
+        const held = await requireMethods().getAgentTriggerDelivery(delivery.deliveryKey);
+        if (held == null) throw error;
+        const opened = await text.open(held.envelope).catch(() => null);
+        if (opened == null || fingerprintOf(parseAgentTriggerEnvelope(opened)) !== fingerprint) {
+          throw error;
+        }
+        return write({ ...delivery, fingerprint: held.fingerprint });
+      }
+    };
+
+  /**
+   * The delivery to store for a person who may still start runs. The text of its owner is kept
+   * with markers where their policy replaces something in it.
+   */
+  const prepare = async (envelope: unknown, options?: AgentTriggerEnqueueOptions) => {
+    const plain = prepareAgentTriggerDelivery(envelope, options);
+    const { text } = deps;
+    if (text == null || !text.isOwned(plain.envelope)) {
+      await requireActivePrincipal(plain.user);
+      return { prepared: plain, same: writeOnce };
+    }
+    const policy = await text.readPolicy(plain.user);
+    if (policy == null) throw inactivePrincipal();
+    const sealed = await text.seal(plain.envelope, policy);
+    const same = sameText(text, plain.fingerprint);
+    if (sealed == null) return { prepared: plain, same };
+    const kept = prepareAgentTriggerDelivery(sealed.envelope, options);
+    const { sealedInput } = sealed;
+    const prepared: PreparedAgentTriggerDelivery = {
+      ...kept,
+      envelope: { ...kept.envelope, sealedInput },
+      envelopeBytes: kept.envelopeBytes + Buffer.byteLength(sealedInput),
+    };
+    return { prepared, same };
   };
 
   /** An event is checked against its API key when its run starts. */
@@ -620,6 +682,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       signal?: AbortSignal;
       attempt?: number;
       requeued?: boolean;
+      inDoubt?: boolean;
       maxAttempts?: number;
       deliveryClaimToken?: string;
       completionSettleUntil?: Date;
@@ -1066,12 +1129,14 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
               ],
             ),
             dispatch: dispatchForActivePrincipal,
+            ...(deps.text && { open: deps.text.open }),
             settleSourceBeforeDeadLetter: settleSource,
             onParked: () => lineLoop?.hint(new Date(Date.now() + LINE_PASS_INTERVAL_MS)),
           },
           {
             ...deps.deliveryOptions,
             startWithinMs,
+            awayWithinMs: async () => ((await deps.getHostWaitMinutes?.()) ?? 0) * 60_000,
             ...(options.deadLetterRetentionDays != null && {
               deadLetterRetentionMs: options.deadLetterRetentionDays * 24 * 60 * 60_000,
             }),
@@ -1118,7 +1183,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     enqueue: async (envelope, options) => {
       if (producer != null) return producer.enqueue(envelope, options);
       const methods = requireMethods();
-      const prepared = prepareAgentTriggerDelivery(envelope, options);
+      const { prepared, same } = await prepare(envelope, options);
       const awaitTerminalHandling =
         prepared.envelope.mode === 'continue' &&
         prepared.envelope.target.bindingId != null &&
@@ -1134,11 +1199,12 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
             },
           }),
       };
-      await requireActivePrincipal(String(prepared.user));
       const queued = await runAsSystem(async () =>
-        durableDelivery.wait != null
-          ? enqueueWaiting(durableDelivery)
-          : maintained(() => methods.enqueueAgentTriggerDelivery(durableDelivery)),
+        same(durableDelivery, (delivery) =>
+          delivery.wait != null
+            ? enqueueWaiting(delivery)
+            : maintained(() => methods.enqueueAgentTriggerDelivery(delivery)),
+        ),
       );
       try {
         await requireActivePrincipal(String(prepared.user));
@@ -1176,9 +1242,10 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       // A store without join-only admission joins nothing: the caller routes the event as before.
       if (methods.joinAgentTriggerBatch == null) return { joined: false };
       const join = methods.joinAgentTriggerBatch;
-      const prepared = prepareAgentTriggerDelivery(envelope, options);
-      await requireActivePrincipal(String(prepared.user));
-      const result = await runAsSystem(async () => maintained(() => join(prepared)));
+      const { prepared, same } = await prepare(envelope, options);
+      const result = await runAsSystem(async () =>
+        same(prepared, (delivery) => maintained(() => join(delivery))),
+      );
       return result.joined
         ? { joined: true, replayed: result.replayed, deliveryKey: result.delivery.deliveryKey }
         : { joined: false };

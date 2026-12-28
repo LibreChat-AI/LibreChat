@@ -1,7 +1,7 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { readRunHostSettings } from './settings';
+import { bindHostWait, readRunHostSettings } from './settings';
 
 const folder = mkdtempSync(join(tmpdir(), 'run-host-'));
 const tokenFile = join(folder, 'token');
@@ -17,6 +17,7 @@ const host = {
   programIdleMs: 45000,
   chargeAwayMs: 8000,
   chargeFailedMs: 9000,
+  startWithinMinutes: 60,
 };
 
 const env = { AGENT_SIGNING_KEY: 'signing-key-'.repeat(4), JWT_SECRET: 'login-key-'.repeat(4) };
@@ -27,6 +28,17 @@ const read = (
 ) => readRunHostSettings(agents, sharedStreams, { ...env, ...changed });
 
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
+
+describe('bindHostWait', () => {
+  it.each([
+    ['the setting', { host }, 60],
+    ['nothing where runs execute in the web process', {}, 0],
+  ])('answers %s', async (_name, agents, minutes) => {
+    const getAppConfig = jest.fn(async () => ({ endpoints: { agents } }) as never);
+    await expect(bindHostWait(getAppConfig)()).resolves.toBe(minutes);
+    expect(getAppConfig).toHaveBeenCalledWith({ baseOnly: true });
+  });
+});
 
 describe('readRunHostSettings', () => {
   it('changes nothing for a deployment that sets no host', () => {

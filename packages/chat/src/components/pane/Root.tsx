@@ -10,6 +10,7 @@ import { PortalProvider, ThemeProvider, resolveDeploymentTheme } from '@librecha
 import type { ThemeDefinition } from 'librechat-data-provider';
 import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend } from '../../core/transport/backend';
+import { ReplyMemoriesProvider } from '../../react/parts/memory';
 import { FilePreviews } from './FilePreviews';
 import { useChatInterface } from './config';
 import { Results } from './Results';
@@ -107,19 +108,21 @@ function Scope({
   return (
     <Provider store={resources.store}>
       <QueryClientProvider client={resources.query}>
-        <DndProvider manager={manager}>
-          <I18nextProvider i18n={resources.i18n}>
-            <DeploymentTheme root={root} theme={theme} mode={mode} backend={backend}>
-              <PortalProvider container={root}>
-                <Results backend={backend} sessionKey={sessionKey}>
-                  <FilePreviews backend={backend} sessionKey={sessionKey}>
-                    {children}
-                  </FilePreviews>
-                </Results>
-              </PortalProvider>
-            </DeploymentTheme>
-          </I18nextProvider>
-        </DndProvider>
+        <ReplyMemoriesProvider>
+          <DndProvider manager={manager}>
+            <I18nextProvider i18n={resources.i18n}>
+              <DeploymentTheme root={root} theme={theme} mode={mode} backend={backend}>
+                <PortalProvider container={root}>
+                  <Results backend={backend} sessionKey={sessionKey}>
+                    <FilePreviews backend={backend} sessionKey={sessionKey}>
+                      {children}
+                    </FilePreviews>
+                  </Results>
+                </PortalProvider>
+              </DeploymentTheme>
+            </I18nextProvider>
+          </DndProvider>
+        </ReplyMemoriesProvider>
       </QueryClientProvider>
     </Provider>
   );

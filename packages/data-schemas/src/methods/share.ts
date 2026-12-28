@@ -352,6 +352,10 @@ function isSteerPartWithFiles(part: unknown): part is SteerLikePart {
   );
 }
 
+function hasPluginNotes(part: unknown): part is SteerLikePart & { pluginContext: unknown } {
+  return part != null && typeof part === 'object' && 'pluginContext' in part;
+}
+
 /** Collect `file_id`s carried by steer parts inside a message's content array. */
 function collectSteerFileIds(content: unknown, target: Set<string>): void {
   if (!Array.isArray(content)) {
@@ -752,7 +756,8 @@ function shownArtifacts(messages: readonly t.IMessage[]): ArtifactVersionRef[] {
  * Calls as everyone with the link may see them. A skill call's `skillId` names a record in the
  * author's library, which a shared view never opens, so a link (and a copy continued from it)
  * carries only the output the call recorded. The step of a remote agent does not say where that
- * agent runs. For artifacts see `toPublicArtifactCall`.
+ * agent runs. The questions a tool asked its author stay with their answers and links in the
+ * author's own chat. For artifacts see `toPublicArtifactCall`.
  * Subagent transcripts nest calls of their own. Returns the same array when nothing changes.
  */
 function toPublicCalls(content: unknown[], included?: ReadonlySet<string>): unknown[] {
@@ -768,6 +773,7 @@ function toPublicCalls(content: unknown[], included?: ReadonlySet<string>): unkn
       skillLearning,
       subagent_content: transcript,
       rating,
+      inputs,
       ...rest
     } = call as Record<string, unknown>;
     if (holdsArtifactContent(rest.name)) {
@@ -785,6 +791,7 @@ function toPublicCalls(content: unknown[], included?: ReadonlySet<string>): unkn
       skillId === undefined &&
       skillLearning === undefined &&
       rating === undefined &&
+      inputs === undefined &&
       nested === transcript
     ) {
       continue;
@@ -835,7 +842,14 @@ export function anonymizeSharedContent(
   }
 
   for (let i = 0; i < content.length; i++) {
-    const part = result?.[i] ?? content[i];
+    let part = result?.[i] ?? content[i];
+    if (hasPluginNotes(part)) {
+      /** For the model and the owner of the chat, as on a message itself. */
+      const { pluginContext: _notes, ...shown } = part;
+      part = shown;
+      result ??= [...content];
+      result[i] = shown;
+    }
     if (!isSteerPartWithFiles(part)) {
       continue;
     }

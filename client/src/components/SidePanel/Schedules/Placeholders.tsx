@@ -1,10 +1,9 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { MenuButton } from '@ariakit/react';
 import { Button, DropdownPopup } from '@librechat/client';
 import { SCHEDULE_PLACEHOLDERS } from 'librechat-data-provider';
 import type { SchedulePlaceholder } from 'librechat-data-provider';
-import type { KeyboardEvent } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { useLocalize } from '~/hooks';
 
@@ -20,8 +19,16 @@ const labels: Record<SchedulePlaceholder, TranslationKeys> = {
  * date, time and weekday in the schedule's timezone, or its name. The same menu the event
  * dialog offers for an event's fields.
  */
-export default function Placeholders({ onInsert }: { onInsert: (placeholder: string) => void }) {
+export default function Placeholders({
+  onInsert,
+  placement,
+}: {
+  onInsert: (placeholder: string) => void;
+  /** Where the menu opens from; a trigger at the end of its row aligns the menu to that end. */
+  placement?: 'bottom-end';
+}) {
   const localize = useLocalize();
+  const menuId = useId();
   const [open, setOpen] = useState(false);
   const items = SCHEDULE_PLACEHOLDERS.map((name) => ({
     label: `${localize(labels[name])} {{${name}}}`,
@@ -30,18 +37,13 @@ export default function Placeholders({ onInsert }: { onInsert: (placeholder: str
       setOpen(false);
     },
   }));
-  // The host dialog handles Escape first, so close the inline menu here too.
   return (
-    <div
-      className="shrink-0"
-      onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
-        if (event.key === 'Escape' && open) setOpen(false);
-      }}
-    >
+    <div className="shrink-0">
       <DropdownPopup
-        menuId="schedule-fields"
-        portal={false}
+        menuId={menuId}
+        portal
         focusLoop
+        placement={placement}
         unmountOnHide
         isOpen={open}
         setIsOpen={setOpen}

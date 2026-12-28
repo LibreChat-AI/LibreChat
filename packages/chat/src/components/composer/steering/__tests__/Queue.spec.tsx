@@ -221,6 +221,31 @@ describe('Queue', () => {
     expect(screen.queryByTestId('queued-compaction-row')).not.toBeInTheDocument();
   });
 
+  it('gives a message that a plugin refused back to the box', async () => {
+    const onEditToComposer = jest.fn().mockReturnValue(true);
+    const refusal = { plugin: 'Guard', failed: false, reason: 'No version.', canSend: false };
+    renderQueue([queued({ refusal, needsExplicitSend: true })], steering, { onEditToComposer });
+    expect(screen.getByText('Not sent. Guard: No version.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Send anyway' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0]);
+    await waitFor(() => expect(onEditToComposer).toHaveBeenCalled());
+  });
+
+  it('sends a message whose check failed again, with or without the check', () => {
+    const resendQueued = jest.fn();
+    const message = queued({
+      needsExplicitSend: true,
+      refusal: { plugin: 'Guard', failed: true, canSend: true },
+    });
+    renderQueue([message], steeringWith({ resendQueued }));
+    expect(screen.getByText("Not sent. Guard couldn't check it.")).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(resendQueued).toHaveBeenLastCalledWith(message);
+    fireEvent.click(screen.getByRole('button', { name: 'Send anyway' }));
+    expect(resendQueued).toHaveBeenLastCalledWith(message, { sendUnchecked: true });
+  });
+
   it('renders the compaction notice on its own when steering is disabled', () => {
     renderQueue([queued()], steeringWith({ enabled: false }), { compactionQueued: true });
     expect(screen.getByTestId('queued-compaction-row')).toBeVisible();
@@ -405,6 +430,15 @@ describe('Queue', () => {
 
     fireEvent.keyDown(grips[1], { key: 'ArrowUp' });
     expect(mockReorderQueued).toHaveBeenCalledWith('q2', 0);
+  });
+
+  it('says that a message waits for a run process, and lets it be removed', async () => {
+    renderQueue([queued({ server: { id: 'server-q1', status: 'queued', waiting: true } })]);
+    expect(screen.getByText('Waiting until agents are available')).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText('Remove message'));
+    });
+    expect(mockDiscardQueued).toHaveBeenCalled();
   });
 
   it('refuses to reorder across an acknowledged server-owned row', () => {

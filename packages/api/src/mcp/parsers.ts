@@ -81,7 +81,7 @@ function estimateBase64ImageBytes(data: string): number {
   return Math.max(0, Math.floor((data.length * 3) / 4) - padding);
 }
 
-function isRemoteImageUrl(data: string): boolean {
+export function isRemoteImageUrl(data: string): boolean {
   return data.startsWith('http://') || data.startsWith('https://');
 }
 

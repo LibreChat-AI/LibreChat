@@ -1,14 +1,9 @@
 import { coveredByCompaction, isRetiredEndpoint } from 'librechat-data-provider';
-import type {
-  PlaygroundAuthor,
-  PlaygroundChange,
-  PlaygroundResult,
-  PlaygroundState,
-} from 'librechat-data-provider';
+import type { PlaygroundAuthor, PlaygroundResult, PlaygroundState } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
+import type { ForcedRetention, NotedChange } from './playgroundChange';
 import type { AppConfig, IConversation, IMessage } from '~/types';
 import type { FixedScheduleWrites } from './fixedSchedule';
-import type { ForcedRetention } from './playgroundChange';
 import { activeExpirationFilter } from '~/utils/retention';
 import { startPlaygroundRepair } from './playgroundRepair';
 import { playgroundHistory } from './playgroundHistory';
@@ -24,7 +19,7 @@ export interface PlaygroundMethods {
   readPlaygroundMessage: ReturnType<typeof playgroundHistory>['readMessage'];
   changePlayground(
     scope: PlaygroundScope,
-    change: PlaygroundChange,
+    change: NotedChange,
     tokenCount: number,
     fence: () => Promise<void>,
     retain?: ForcedRetention,

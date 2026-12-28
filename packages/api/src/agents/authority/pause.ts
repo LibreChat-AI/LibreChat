@@ -1,6 +1,14 @@
 import type { ScheduledPause } from '~/agents/hitl/admission';
+import type { GenerationJobMetadata } from '~/types/stream';
 import type { A2AParent } from '~/agents/a2a/child';
-import { isTriggered, readTurnKind, readScheduled, isChannelMessage } from '~/agents/chat/origin';
+import {
+  isTriggered,
+  readTurnKind,
+  readScheduled,
+  isOwnQueuedTurn,
+  isChannelMessage,
+} from '~/agents/chat/origin';
+import { getStartedCodeApprovalMode } from '~/agents/hitl/byom';
 import { resolveScheduledPause } from '~/agents/hitl/admission';
 import { createTriggerExecutionContext } from './context';
 import { findMCPRequestContext } from '~/mcp/request';
@@ -45,13 +53,39 @@ export function waitsUnattended(req?: TriggerRequest): boolean {
  * schedule's or a subscription's run waits for an owner who is not watching, so it is not.
  */
 export function showsApprovalCard(req?: TriggerRequest): boolean {
+  return req != null && !isTriggered(req) && isOwnersTurn(req);
+}
+
+/** Whether no schedule, subscription or grant is behind this request's run. */
+function isOwnersTurn(req: TriggerRequest): boolean {
   return (
-    req != null &&
-    !isTriggered(req) &&
     !waitsUnattended(req) &&
     subscribed(req) == null &&
     grantExecution(findMCPRequestContext(req)) == null
   );
+}
+
+/**
+ * Whether this request's run works under the approval mode its owner chose last in the chat: a
+ * chat turn, or a message they queued. A schedule's, an event's and an agent's message keep the
+ * mode they started with.
+ */
+export function followsModeChoice(req?: TriggerRequest): boolean {
+  if (req == null) return false;
+  return showsApprovalCard(req) || (isOwnQueuedTurn(req) && isOwnersTurn(req));
+}
+
+/** What the job of this request's run records of its mode, for clients and for a resume. */
+export function getStartedCodeApproval(
+  req: TriggerRequest,
+): Pick<GenerationJobMetadata, 'codeApprovalMode' | 'codeApprovalModeSentAt'> {
+  const { codeApprovalMode, codeApprovalModeSentAt: sentAt } = req.body ?? {};
+  return {
+    codeApprovalMode: getStartedCodeApprovalMode(codeApprovalMode),
+    ...(typeof sentAt === 'number' &&
+      isTriggered(req) &&
+      followsModeChoice(req) && { codeApprovalModeSentAt: sentAt }),
+  };
 }
 
 /**

@@ -8,6 +8,7 @@ import type {
 import type { FiltersConfig, MessageFilterPiiConfig } from 'librechat-data-provider';
 import type { ProtectionFinding, TextContentFragment } from '../protection/types';
 import type { LocatorTraversalReporter } from '../protection/diagnostics';
+import type { FoundRule } from '../protection/label';
 import {
   contentFilterUninspectableResponse,
   getBlockedOpaqueFileField,
@@ -26,9 +27,9 @@ import {
 } from '../protection/adapters/nested';
 import { createConfiguredContentInspector } from '../protection/runtime';
 import { extractFileContent } from '../protection/adapters/submissions';
-import { withArticle } from '../protection/label';
+import { foundRule, withArticle } from '../protection/label';
 
-export interface ContentFilterBlockResponse {
+export interface ContentFilterBlockResponse extends FoundRule {
   readonly error: ErrorTypes.CONTENT_FILTER_BLOCK;
   readonly message: string;
   readonly source: ProtectionFinding['source'];
@@ -41,6 +42,7 @@ export function contentFilterBlockResponse(finding: ProtectionFinding): ContentF
     message: `Submitted content contains ${withArticle(finding.label)}. Remove it and try again.`,
     source: finding.source,
     field: finding.field,
+    ...foundRule(finding),
   };
 }
 

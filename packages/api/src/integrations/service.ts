@@ -1,7 +1,7 @@
 import jwt from 'jsonwebtoken';
-import { decryptV2, logger } from '@librechat/data-schemas';
-import { integrationFeatures } from 'librechat-data-provider';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { decryptV2, logger, UnreadableIntegrationToken } from '@librechat/data-schemas';
+import { integrationFeatures, DEFAULT_INTEGRATION_RETENTION_DAYS } from 'librechat-data-provider';
 import type {
   IntegrationAccountReason,
   IntegrationAccountStatus,
@@ -28,7 +28,7 @@ import {
 } from './github';
 import { authorizationScopes, formatScopeParam, missingScopes, requiredScopes } from './scopes';
 import { PULL_REQUEST_OAUTH_GENERATION_TYPE, PULL_REQUEST_OAUTH_TYPE } from '~/pulls/oauth';
-import { pullRequestGrants, oauthEndpoints } from '~/pulls/oauth';
+import { createPullRequestOAuth, pullRequestGrants, oauthEndpoints } from '~/pulls/oauth';
 import { getSafeErrorMetadata } from '~/utils';
 import { isRecord } from '~/pulls/shared';
 
@@ -64,12 +64,9 @@ export interface ConnectOptions {
   accountId?: string;
 }
 
+type TokenMode = 'preview' | 'cleanup';
 type Stored = PullRequestStoredGrant;
 type Held = { account: IntegrationAccount; credential: IntegrationCredentialRef };
-type LegacyStore = Pick<
-  PullRequestOAuthStore,
-  'findToken' | 'deleteTokens' | 'isAgentTriggerPrincipalActive'
->;
 
 const fail = (code: IntegrationFailureCode): IntegrationTokenResult => ({
   ok: false,
@@ -144,7 +141,7 @@ export function createIntegrationService({
   now = Date.now,
 }: {
   accounts: IntegrationAccounts;
-  store: LegacyStore;
+  store: PullRequestOAuthStore;
   fetchFn: PullRequestFetch;
   /** Signs the state and derives the PKCE verifier. Without it nobody can connect an account. */
   secret?: string;
@@ -221,15 +218,18 @@ export function createIntegrationService({
     userId: string,
     id: string,
     gh: GitHubIntegration,
+    mode?: TokenMode,
     attempt = 0,
   ): Promise<IntegrationTokenResult> {
     const held = await accounts.credential(userId, id);
-    if (held == null) return fail('not_connected');
+    if (held == null || (held.account.disconnecting && mode !== 'cleanup'))
+      return fail('not_connected');
+    const preview = mode === 'preview';
     const { account, credential } = held;
     if (configMismatch(account, gh) != null) return fail('reconnect');
     const row = await accounts.readToken(userId, id, new Date(now()));
     if (row == null) {
-      await mark(userId, held, 'expired', 'revoked');
+      if (!preview) await mark(userId, held, 'expired', 'revoked');
       return fail('expired');
     }
     const record = pullRequestGrants.parse(row.token);
@@ -242,10 +242,14 @@ export function createIntegrationService({
     const shared = credential.type === PULL_REQUEST_OAUTH_TYPE;
     if (shared && record.generation !== (await legacyGeneration(userId))) return fail('reconnect');
     if (pullRequestGrants.isRefused(record)) {
-      await mark(userId, held, 'expired', 'invalid_grant');
+      if (!preview) await mark(userId, held, 'expired', 'invalid_grant');
       return fail('expired');
     }
     const grant = record;
+    if (preview) {
+      if (isLive(grant, 0)) return { ok: true, account, token: grant.accessToken };
+      return fail(grant.refreshToken == null ? 'expired' : 'pending');
+    }
     if (isLive(grant, grant.refreshToken == null ? 0 : REFRESH_SKEW_MS)) {
       await extend(userId, id, row, grant, gh);
       return { ok: true, account, token: grant.accessToken };
@@ -265,7 +269,7 @@ export function createIntegrationService({
       row.raw,
     );
     if (claimed == null)
-      return attempt < 2 ? resolve(userId, id, gh, attempt + 1) : fail('pending');
+      return attempt < 2 ? resolve(userId, id, gh, mode, attempt + 1) : fail('pending');
     let issued;
     try {
       issued = await requestGitHubGrant(
@@ -279,7 +283,7 @@ export function createIntegrationService({
         const ended = await write(userId, id, pullRequestGrants.refusalOf(grant), gh, claimed);
         /** A sign-in that replaced the claimed grant meanwhile stands: answer from it instead. */
         if (ended == null)
-          return attempt < 2 ? resolve(userId, id, gh, attempt + 1) : fail('pending');
+          return attempt < 2 ? resolve(userId, id, gh, mode, attempt + 1) : fail('pending');
         await mark(userId, held, 'expired', 'invalid_grant');
         return fail('expired');
       }
@@ -330,7 +334,7 @@ export function createIntegrationService({
   }
 
   /** The user's live `pr_oauth` grant on the configured host, as the pull request flow reads it. */
-  async function legacyGrant(userId: string, gh: GitHubIntegration) {
+  async function legacyGrant(userId: string, gh: Pick<GitHubIntegration, 'host'>) {
     const scope = `${PULL_REQUEST_OAUTH_TYPE}:${userId}:github:${gh.host}`;
     const row = await store.findToken({ scope });
     if (row == null) return null;
@@ -339,7 +343,7 @@ export function createIntegrationService({
     if (pullRequestGrants.isRefused(record)) return null;
     if (record.refreshToken == null && !isLive(record, 0)) return null;
     if (record.generation !== (await legacyGeneration(userId))) return null;
-    return { scope, record };
+    return { scope, record, raw: row.token };
   }
 
   /** Refresh can rotate the ciphertext without replacing the sign-in. Never follow a new lineage. */
@@ -355,6 +359,52 @@ export function createIntegrationService({
       token = current.token;
     }
     throw new Error('The pull request grant changed during disconnect');
+  }
+
+  // Compare immutable GitHub ids when this sign-in predates the lineage pin or
+  // a newer sign-in replaced it. A failed lookup must leave both grants alone.
+  async function previous(
+    user: string,
+    { account, credential }: Held,
+    gh: GitHubIntegration | null,
+  ) {
+    if (credential.type !== 'integration_oauth') return null;
+    let prior = await legacyGrant(user, account);
+    if (!prior || prior.record.clientId !== account.clientId) return null;
+    if (credential.legacyLineage === prior.record.lineage) return prior;
+    // Another account already owns this sign-in, even if its access token expired.
+    if (await accounts.linked(user, prior.record.lineage)) return null;
+    // With the integration off there is nothing to ask GitHub with, now or later. The older
+    // sign-in is left alone and listed as its own, so only the account asked about goes.
+    if (gh == null) return null;
+    if (gh.host !== account.host || gh.clientId !== prior.record.clientId) {
+      throw new Error('Cannot identify the previous GitHub sign-in');
+    }
+    if (prior.record.refreshToken && !isLive(prior.record, 0)) {
+      // Only the pull request flow may rotate its grant. Check the generation again
+      // before using the refreshed token to identify this particular sign-in.
+      const pulls = createPullRequestOAuth({
+        store,
+        fetchFn,
+        secret: requireSecret(),
+        redirectUri,
+        now,
+      });
+      const access = await pulls.token(user, { ...gh, requestTimeoutSeconds: gh.requestSeconds });
+      const fresh = await legacyGrant(user, account);
+      if (fresh == null || fresh.record.lineage !== prior.record.lineage) return null;
+      if (!access || fresh.record.accessToken !== access)
+        throw new Error('Previous sign-in changed');
+      prior = fresh;
+    }
+    try {
+      const profile = await fetchGitHubProfile(fetchFn, gh, prior.record.accessToken);
+      return profile.account.id === account.account.id ? prior : null;
+    } catch (error) {
+      // GitHub has rejected this token and there is no way for it to become live again.
+      if (error instanceof TokenRejectedError && !prior.record.refreshToken) return null;
+      throw error;
+    }
   }
 
   /** Links the pull request grant without copying it (same row, pinned lineage), unless the same
@@ -384,6 +434,7 @@ export function createIntegrationService({
           scope,
           identifier: `github:${gh.host}`,
           lineage: record.lineage,
+          generation: record.generation,
         },
         scopes: scopes ?? [],
         features: { pulls: true },
@@ -420,7 +471,10 @@ export function createIntegrationService({
     userId: string,
     id: string,
     gh: GitHubIntegration,
+    mode?: TokenMode,
   ): Promise<IntegrationTokenResult> {
+    // Neither a read-only preview nor a removal can share a normal refresh in flight.
+    if (mode != null) return resolve(userId, id, gh, mode);
     const key = `${userId}\0${id}`;
     const pending = reading.get(key);
     if (pending != null) return pending;
@@ -434,6 +488,9 @@ export function createIntegrationService({
   }
 
   return {
+    hasNotice(user: string): Promise<boolean> {
+      return accounts.hasNotice(user);
+    },
     async authorizationUrl(
       user: { id: string; tenantId?: string },
       gh: GitHubIntegration,
@@ -442,7 +499,8 @@ export function createIntegrationService({
       const features = options.features.filter((f) => gh.features[f]);
       if (features.length === 0) return null;
       const target = options.accountId ? await accounts.get(user.id, options.accountId) : null;
-      if (options.accountId && (target == null || target.host !== gh.host)) return null;
+      if (options.accountId && (target == null || target.disconnecting || target.host !== gh.host))
+        return null;
       const nonce = randomBytes(16).toString('base64url');
       const state = jwt.sign(
         {
@@ -524,6 +582,10 @@ export function createIntegrationService({
     ): Promise<IntegrationAccount> {
       const { userId } = state;
       if (!(await store.isAgentTriggerPrincipalActive(userId))) throw new Error('Inactive user');
+      if (state.accountId) {
+        const target = await accounts.get(userId, state.accountId);
+        if (!target || target.disconnecting) throw new Error('The account is no longer connected');
+      }
       const issued = await requestGitHubGrant(
         fetchFn,
         gh,
@@ -542,7 +604,17 @@ export function createIntegrationService({
         accountId: profile.account.id,
       });
       /** A re-consent whose account was disconnected meanwhile must not bring it back. */
-      if (state.accountId != null && existing?.id !== state.accountId) {
+      if (
+        existing?.disconnecting ||
+        (state.accountId != null && existing?.id !== state.accountId)
+      ) {
+        // Only this uncommitted token belongs to the rejected callback.
+        await revokeGitHubGrant(fetchFn, gh, issued.accessToken, true).catch((error: unknown) =>
+          logger.warn(
+            '[Integrations] Rejected consent could not be revoked',
+            getSafeErrorMetadata(error),
+          ),
+        );
         throw new Error('The account to re-consent is no longer connected');
       }
       const prior = existing ? await accounts.credential(userId, existing.id) : null;
@@ -615,8 +687,13 @@ export function createIntegrationService({
       return account;
     },
 
-    token(userId: string, id: string, gh: GitHubIntegration): Promise<IntegrationTokenResult> {
-      return token(userId, id, gh);
+    token(
+      userId: string,
+      id: string,
+      gh: GitHubIntegration,
+      mode?: TokenMode,
+    ): Promise<IntegrationTokenResult> {
+      return token(userId, id, gh, mode);
     },
 
     /** The token of the account that serves `feature` by default; `not_connected` without one. */
@@ -624,10 +701,12 @@ export function createIntegrationService({
       userId: string,
       feature: IntegrationFeature,
       gh: GitHubIntegration,
+      preview = false,
     ): Promise<IntegrationTokenResult> {
       if (!gh.features[feature]) return fail('not_connected');
       const account = await accounts.getDefault(userId, 'github', gh.host, feature);
-      return account == null ? fail('not_connected') : token(userId, account.id, gh);
+      if (account == null) return fail('not_connected');
+      return token(userId, account.id, gh, preview ? 'preview' : undefined);
     },
 
     /** A refused access token can still be renewed. Only end a grant that cannot refresh. */
@@ -673,12 +752,16 @@ export function createIntegrationService({
         const lineage = legacy.record.lineage;
         /** Keyed by token too: a rejected token that is later refreshed gets another try. */
         const tag = createHash('sha256').update(legacy.record.accessToken).digest('base64url');
-        const key = `${userId}\0${lineage}\0${tag}`;
+        // A matching account can disappear on another server while Settings polls.
+        const ids = held.map(({ account }) => account.id).join(',');
+        const key = `${userId}\0${lineage}\0${tag}\0${ids}`;
         /** An expired token is linked once the pull request flow has refreshed it. */
         const ready = isLive(legacy.record, 0) && !unlinked.has(key);
         if (ready && !held.some((h) => h.credential.lineage === lineage)) {
           const outcome = await link(userId, gh, held, legacy).catch((error: unknown) => {
             if (error instanceof TokenRejectedError) return 'same' as const;
+            if (held.some(({ account }) => account.disconnecting || account.disconnectFailed))
+              return 'limit' as const;
             throw error;
           });
           if (typeof outcome === 'object') linked = outcome.id;
@@ -695,7 +778,7 @@ export function createIntegrationService({
       const flows = new Map<string, string>();
       await Promise.all(
         held.map(async ({ account, credential }) => {
-          if (credential.type === PULL_REQUEST_OAUTH_TYPE) return;
+          if (account.disconnecting || credential.type === PULL_REQUEST_OAUTH_TYPE) return;
           const row = await accounts.readToken(userId, account.id, at);
           if (row == null) {
             gone.add(account.id);
@@ -724,21 +807,100 @@ export function createIntegrationService({
       });
     },
 
+    async prepareRemoval(
+      user: string,
+      id: string,
+      gh: GitHubIntegration | null,
+      until: Date,
+    ): Promise<boolean> {
+      const held = await accounts.credential(user, id);
+      if (held == null) return false;
+      let prior;
+      try {
+        prior = await previous(user, held, gh);
+      } catch (error) {
+        logger.warn('[Integrations] Previous sign-in not confirmed', getSafeErrorMetadata(error));
+        await accounts.prepareRemoval(user, id, until, { ok: false });
+        return false;
+      }
+      return accounts.prepareRemoval(user, id, until, { ok: true, lineage: prior?.record.lineage });
+    },
+
     /** Revokes at GitHub when this client made it, removes token and account, and hands its
      *  defaults to another account. Null for an account the user does not hold. */
     async disconnect(
       userId: string,
       id: string,
       gh: GitHubIntegration | null,
+      cleanup?: { hooksRemoved: boolean; erasing: boolean },
     ): Promise<{ revoked: boolean } | null> {
       const held = await accounts.credential(userId, id);
       if (held == null) return null;
       const { account, credential } = held;
-      /** A failed read propagates: removing the account without its grant would orphan it. */
-      const row = await accounts.readToken(userId, id, new Date(now()));
-      const record = row != null ? pullRequestGrants.parse(row.token) : null;
+      const read = async () => {
+        const row = await accounts.readToken(userId, id, new Date(now()));
+        try {
+          return { row, record: row != null ? pullRequestGrants.parse(row.token) : null };
+        } catch {
+          throw new UnreadableIntegrationToken();
+        }
+      };
+      // Query failures leave the durable job and its token for recovery. Only a
+      // persistently undecodable credential can finish without a successful read.
+      const grant = async () => {
+        try {
+          return await read();
+        } catch (error) {
+          if (!cleanup || !(error instanceof UnreadableIntegrationToken)) throw error;
+          if (!cleanup.erasing && (await accounts.deferUnreadable(userId, id))) throw error;
+          logger.warn('[Integrations] Grant unavailable on removal', getSafeErrorMetadata(error));
+          return 'unreadable' as const;
+        }
+      };
+      let result = await grant();
+      let record = result === 'unreadable' ? null : result.record;
+      // A pulls-only account may have no hooks to refresh an idle GitHub App grant.
+      if (
+        gh?.revoke &&
+        record &&
+        !pullRequestGrants.isRefused(record) &&
+        record.refreshToken &&
+        !isLive(record, 0)
+      ) {
+        await token(userId, id, gh, 'cleanup').catch((error: unknown) =>
+          logger.warn(
+            '[Integrations] Could not renew before revocation',
+            getSafeErrorMetadata(error),
+          ),
+        );
+        result = await grant();
+        record = result === 'unreadable' ? null : result.record;
+      }
+      const row = result === 'unreadable' ? null : result.row;
       /** A shared `pr_oauth` row that now holds another sign-in is not this account's to end. */
       const ours = credential.lineage == null || record?.lineage === credential.lineage;
+      // An integration consent can supersede a linked pulls sign-in without
+      // replacing its token. Leaving it behind would link the account on the next read.
+      let confirmed = result !== 'unreadable';
+      let superseded: string | undefined;
+      if (credential.type === 'integration_oauth') {
+        try {
+          const prior =
+            cleanup && !cleanup.erasing
+              ? await legacyGrant(userId, account)
+              : await previous(userId, held, gh);
+          if (
+            prior &&
+            (!cleanup || cleanup.erasing || credential.legacyLineage === prior.record.lineage)
+          ) {
+            await unlink(prior.scope, prior.record.lineage, prior.raw);
+            superseded = prior.record.accessToken;
+          }
+        } catch (error) {
+          confirmed = false;
+          logger.warn('[Integrations] Previous sign-in not confirmed', getSafeErrorMetadata(error));
+        }
+      }
       let revoked = false;
       if (
         gh?.revoke === true &&
@@ -749,10 +911,40 @@ export function createIntegrationService({
         configMismatch(account, gh) == null
       ) {
         try {
-          revoked = await revokeGitHubGrant(fetchFn, gh, record.accessToken);
+          // Fail conservatively if the database cannot establish exclusivity.
+          // Links created before the generation field still identify this exact
+          // sign-in by lineage. A later sign-in in the same slot must be protected.
+          const departing =
+            credential.type === PULL_REQUEST_OAUTH_TYPE &&
+            record.generation &&
+            credential.lineage === record.lineage
+              ? { scope: credential.scope, generation: record.generation }
+              : undefined;
+          const shared = await accounts.shared(account, departing).catch((error: unknown) => {
+            logger.warn(
+              '[Integrations] Grant ownership not confirmed',
+              getSafeErrorMetadata(error),
+            );
+            return 'unknown' as const;
+          });
+          if (shared === 'unknown') confirmed = false;
+          revoked = await revokeGitHubGrant(fetchFn, gh, record.accessToken, shared !== false);
+          if (shared !== false && superseded && superseded !== record.accessToken) {
+            if (!(await revokeGitHubGrant(fetchFn, gh, superseded, true))) confirmed = false;
+          }
         } catch (error) {
           logger.warn('[Integrations] Grant not revoked at GitHub', getSafeErrorMetadata(error));
         }
+      }
+      if (
+        cleanup &&
+        !cleanup.erasing &&
+        (!confirmed || !cleanup.hooksRemoved || (!revoked && gh?.revoke !== false))
+      ) {
+        await accounts.notice(
+          userId,
+          new Date(now() + (gh?.retentionDays ?? DEFAULT_INTEGRATION_RETENTION_DAYS) * 86_400_000),
+        );
       }
       if (credential.type === PULL_REQUEST_OAUTH_TYPE && ours && row != null && record != null) {
         await unlink(credential.scope, record.lineage, row.raw);
@@ -762,7 +954,7 @@ export function createIntegrationService({
       const rest = await accounts.list(userId, { provider: account.provider, host: account.host });
       for (const feature of integrationFeatures) {
         if (!account.defaults[feature]) continue;
-        const next = rest.find((a) => a.features[feature]);
+        const next = rest.find((a) => !a.disconnecting && a.features[feature]);
         if (next != null) await accounts.setDefault(userId, next.id, feature);
       }
       return { revoked };

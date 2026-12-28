@@ -129,6 +129,8 @@ export const CHANNEL_RUN_REFUSALS = [
   'start_refused',
 ] as const;
 export type ChannelRunRefusal = (typeof CHANNEL_RUN_REFUSALS)[number];
+/** The most a plugin may say to the sender about a message it refused. */
+export const CHANNEL_REFUSAL_REASON_MAX_CHARS = 500;
 
 /**
  * Why a run that had started failed, chosen by LibreChat where the failure happens and worded by
@@ -147,6 +149,8 @@ export const CHANNEL_RUN_FAILURES = [
   'tool_missing',
   'tool_denied',
   'tool_unavailable',
+  'plugin_refused',
+  'plugin_check_failed',
 ] as const;
 export type ChannelRunFailure = (typeof CHANNEL_RUN_FAILURES)[number];
 
@@ -169,6 +173,8 @@ export interface ChannelRunAdmission {
   actor: ChannelRunActor;
   /** May be empty only when `files` is non-empty. */
   input: string;
+  /** Set by LibreChat where `input` could not be protected, so the run is refused without it. */
+  withheld?: true;
   files?: ChannelInboundFileRef[];
   /** Count of additional files dropped at ingress beyond `CHANNEL_INBOUND_MAX_FILES`. */
   overflowFiles?: number;
@@ -239,6 +245,8 @@ export interface ChannelRunSnapshot {
   status: 'running' | 'requires_action' | 'completed' | 'failed' | 'cancelled';
   /** Stable machine-readable failure code mapped to user-safe copy by the channel renderer. */
   failureCode?: ChannelRunFailureCode;
+  /** What a plugin said about a message it refused. For its sender alone, and always shown as text. */
+  failureReason?: string;
   /** The answer was written without tools that did not load, for this reason. */
   toolsLeftOut?: ChannelRunFailureCode;
   incomplete?: ChannelRunIncomplete;

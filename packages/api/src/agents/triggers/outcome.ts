@@ -14,6 +14,8 @@ import type { SerializableJobData } from '~/stream';
 import { matchesExpectedAction, parseAgentExpectedActionArguments } from './expectedAction';
 import { cancelAgentEventActor, createAgentEventActorActionAdmissionId } from './actor';
 import { parseAgentEventDetachedTerminalEvidence } from './detachedAction';
+import { isBlockedToolOutput } from '../hitl/blocked';
+import { getPlainErrorText } from '../failures/host';
 
 export type { AgentEventAppliedAction } from './types';
 export { matchesExpectedAction } from './expectedAction';
@@ -105,6 +107,7 @@ function toolEvidence(
     if ('function' in call) {
       if (
         call.function.output == null ||
+        isBlockedToolOutput(call.function.output) ||
         isBackgroundNonExecutionReceipt(call.function.output, call.function.arguments)
       ) {
         return [];
@@ -117,7 +120,11 @@ function toolEvidence(
         },
       ];
     }
-    if (call.output == null || isBackgroundNonExecutionReceipt(call.output, call.args)) {
+    if (
+      call.output == null ||
+      isBlockedToolOutput(call.output) ||
+      isBackgroundNonExecutionReceipt(call.output, call.args)
+    ) {
       return [];
     }
     return [
@@ -345,7 +352,7 @@ export function createAgentEventTerminalHandler(
     const settledAt = new Date(job.completedAt ?? Date.now());
     const settleCompletionDelivery = async (
       completionOutcome: AgentEventRunOutcome,
-      failureError = receivedJob.error ?? 'Generation failed',
+      failureError = getPlainErrorText(receivedJob.error ?? 'Generation failed'),
     ): Promise<void> => {
       if (completionDeliveryKey == null) {
         return;
@@ -1096,7 +1103,7 @@ export function createAgentEventTerminalHandler(
         settlementOutcome,
         compensated
           ? 'Applied event actor action was explicitly compensated'
-          : (detachedTerminalFailure ?? receivedJob.error ?? 'Generation failed'),
+          : getPlainErrorText(detachedTerminalFailure ?? receivedJob.error ?? 'Generation failed'),
       );
       return;
     }
@@ -1109,7 +1116,7 @@ export function createAgentEventTerminalHandler(
       ...(settlementOutcome.status === 'failed' && {
         error: compensated
           ? 'Applied event actor action was explicitly compensated'
-          : (detachedTerminalFailure ?? job.error ?? 'Generation failed'),
+          : getPlainErrorText(detachedTerminalFailure ?? job.error ?? 'Generation failed'),
       }),
       ...(settlementOutcome.action != null && { action: settlementOutcome.action }),
     });
@@ -1120,7 +1127,7 @@ export function createAgentEventTerminalHandler(
       settlementOutcome,
       compensated
         ? 'Applied event actor action was explicitly compensated'
-        : (detachedTerminalFailure ?? receivedJob.error ?? 'Generation failed'),
+        : getPlainErrorText(detachedTerminalFailure ?? receivedJob.error ?? 'Generation failed'),
     );
   };
 }

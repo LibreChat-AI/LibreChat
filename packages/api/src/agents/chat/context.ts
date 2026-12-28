@@ -49,6 +49,8 @@ interface ResumeContextInput
   getMCPRegistry?: () => MCPAccessSource;
   /** The turn's files, for a chat whose prompt carried the text found in them. */
   search?: ResumeSearch;
+  /** Whether the run may read memories, if its entry point has a rule of its own. */
+  mayRemember?: () => Promise<boolean>;
   /** Client target whose `pendingContextAnchor` tracks the resumed segment anchor. */
   target?: Pick<TurnContextHolder, 'pendingContextAnchor'>;
 }
@@ -75,8 +77,9 @@ async function loadMemories({
   primary,
   getRoleByName,
   getFormattedMemories,
+  mayRemember = () => canUseMemories({ req, getRoleByName }),
 }: ResumeContextInput): Promise<FormattedMemoriesResult | undefined> {
-  if (!(await canUseMemories({ req, getRoleByName })) || !req.user) return undefined;
+  if (!(await mayRemember()) || !req.user) return undefined;
   try {
     const agentId = getMemoryAgentId(primary);
     return await getRequestMemories({ req, userId: req.user.id, agentId, getFormattedMemories });
@@ -151,6 +154,7 @@ export function createResumeContext(input: ResumeContextInput): ChatContext['adm
     getConvoContextAnchor,
     getMessages,
     getRoleByName,
+    mayRemember = () => canUseMemories({ req, getRoleByName }),
     target,
   } = input;
   const convoAgents = conversationAgents && new Set(conversationAgents);
@@ -174,7 +178,7 @@ export function createResumeContext(input: ResumeContextInput): ChatContext['adm
       db: { getConvoContextAnchor, getMessages },
       resolveMCPConfig,
       readers: { mcpManager, mcpRegistry: input.mcpRegistry, getMCPRegistry: input.getMCPRegistry },
-      canUseMemories: async () => !withdrawn && (await canUseMemories({ req, getRoleByName })),
+      canUseMemories: async () => !withdrawn && (await mayRemember()),
       onTraversalFailure: reportLocatorTraversalFailure,
     });
   /** Awaited when applying to the primary agent; avoid unhandled rejections before then. */

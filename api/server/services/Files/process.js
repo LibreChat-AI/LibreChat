@@ -24,6 +24,7 @@ const {
 } = require('librechat-data-provider');
 const { logger, runAsSystem } = require('@librechat/data-schemas');
 const {
+  isRagEnabled,
   sanitizeFilename,
   getSafeErrorMetadata,
   isMissingStorageError,
@@ -212,6 +213,8 @@ const resolveUploadDeleteFile = (source) =>
 const processDeleteRequest = async ({ req, files }) => {
   const resolvedFileIds = new Set();
   const failedFileIds = new Set();
+  const removedFileIds = new Set();
+  const ragEnabled = isRagEnabled(process.env.RAG_API_URL);
   const deletionMethods = {};
   const promises = [];
 
@@ -235,6 +238,8 @@ const processDeleteRequest = async ({ req, files }) => {
         isFileStorageClean: db.isFileStorageClean,
         fileStorage: getFileStorage(),
         logger,
+        ragEnabled,
+        onRemoval: () => removedFileIds.add(file.file_id),
       }),
       promises,
       resolvedFileIds,
@@ -247,15 +252,19 @@ const processDeleteRequest = async ({ req, files }) => {
     {
       deletedFileIds: [...resolvedFileIds],
       failedFileIds: [...failedFileIds],
+      removedFileIds,
       files,
       userId: req.user.id,
       tenantId: req.user.tenantId,
       settleHours: req.config?.fileConfig?.vectorUploadSettleHours,
+      fileConfig: req.config?.fileConfig,
+      ragEnabled,
     },
     {
       deleteFiles: db.deleteFiles,
       getClaimedFiles: db.getClaimedFiles,
       removeAgentResourceFilesFromAllAgents: db.removeAgentResourceFilesFromAllAgents,
+      failTrashedFiles: db.failTrashedFiles,
       logger,
     },
   );

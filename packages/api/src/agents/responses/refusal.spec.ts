@@ -3,6 +3,7 @@ import type { StoredResponseRecord } from '@librechat/data-schemas';
 import type { AgentTriggerDeliveryFailure } from '../triggers/engine';
 import type { ResponseRefusalDependencies } from './refusal';
 import { createResponseRefusal, refusalError } from './refusal';
+import { SubmissionRefusedError } from '../hooks/refusal';
 import { RESPONSE_WORKER_TOKEN_EXPIRED } from './worker';
 import { backgroundFailure } from './runtime';
 import { SdkAgentRuntimeError } from '../sdk';
@@ -43,6 +44,7 @@ describe('refusalError', () => {
     [401, 'invalid_response_worker', 'invalid_request', 'response_authority_changed'],
     [401, RESPONSE_WORKER_TOKEN_EXPIRED, 'server_error', 'execution_failed'],
     [503, 'its_code', 'server_error', 'execution_failed'],
+    [503, 'START_EXPIRED', 'server_error', 'not_started_in_time'],
     [undefined, 'its_code', 'server_error', 'execution_failed'],
   ])('answers %s %s as %s %s', (status, given, type, code) => {
     const error = refusalError(failure(status, given));
@@ -78,7 +80,16 @@ describe('backgroundFailure', () => {
       'server_error',
       'sdk_runtime_unavailable',
     ],
-  ])('keeps the typed A2A/SDK failure code (%s -> %s %s)', (error, type, code) => {
+    [
+      new SubmissionRefusedError({
+        code: ErrorTypes.PLUGIN_REFUSED,
+        plugin: 'Guard',
+        message: 'Refused.',
+      }),
+      'invalid_request',
+      ErrorTypes.PLUGIN_REFUSED,
+    ],
+  ])('keeps the typed failure code (%s -> %s %s)', (error, type, code) => {
     expect(backgroundFailure(error, error.message)).toEqual({
       type,
       code,

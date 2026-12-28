@@ -21,7 +21,13 @@ import type {
 } from 'librechat-data-provider';
 import type { ButtonHTMLAttributes, ComponentProps, RefObject } from 'react';
 import type { TranslationKeys } from '~/hooks';
-import { AccountActions, NoAccount, useAccountLine, useIntegrationSignIn } from './Accounts';
+import {
+  useIntegrationSignIn,
+  AccountActions,
+  useAccountLine,
+  NoAccount,
+  signInUse,
+} from './Accounts';
 import ConnectedAccounts, { PROVIDERS } from '~/components/Nav/Settings/ConnectedAccounts';
 import { useEventSetupMutations, useEventSetupConnections } from '~/data-provider/Events';
 import { Blank, Line, Part } from '~/components/Nav/Settings/Place';
@@ -124,14 +130,25 @@ export default function Detail({
     githubProvider?.features.filter((one) => one === 'pulls' || (one === 'events' && addable)) ??
     [];
   const [includePrivate, setIncludePrivate] = useState(false);
-  const optionalPrivate =
-    github && githubProvider?.client === 'oauth_app' && features.includes('pulls');
+  const optionalPrivate = github && githubProvider?.client === 'oauth_app' && features.length > 0;
   const signIn = useIntegrationSignIn(optionalPrivate && includePrivate);
   const signsIn = github && features.length > 0;
   const accounts = github
     ? (integrations.data?.accounts ?? []).filter((one) => one.provider === 'github')
     : [];
-  const accountLine = useAccountLine(accounts.filter((one) => one.features.pulls).length > 1);
+  const pending = accounts.some((one) => one.disconnecting);
+  const pullsHere = features.includes('pulls');
+  const { lookups, used } = signInUse(
+    features,
+    accounts,
+    pull && status.data?.configured !== false,
+  );
+  /** Only the older sign-in still works, listed on its own, so no stored account is in use. */
+  const stray = lookups && integrations.data != null && githubProvider == null;
+  const accountLine = useAccountLine(
+    pullsHere && accounts.filter((one) => one.features.pulls).length > 1,
+    stray,
+  );
   const backing = new Map(
     connections.flatMap((one) =>
       one.kind === 'github_token' && one.integration != null
@@ -145,7 +162,6 @@ export default function Detail({
   );
   /** Where users sign in to GitHub, a pull request sign-in is listed as the account the server
    *  linked it to; until then only a connected one is listed, so it can still be disconnected. */
-  const pullsHere = features.includes('pulls');
   const legacy = pull && !(pullsHere && accounts.some((one) => one.linked));
   const legacyShown = legacy && (!pullsHere || status.data?.connected === true);
   const vacant = signsIn && accounts.length === 0 && !legacyShown;
@@ -277,10 +293,26 @@ export default function Detail({
   }
 
   /** What the last line needs to know. Without all of it nothing is claimed. */
-  const chosen = accounts.find((one) => one.defaults.pulls);
+  const chosen = pullsHere
+    ? accounts.find((one) => one.defaults.pulls && one.reason !== 'host_changed')
+    : undefined;
+  const lapsed = new Set(
+    accounts
+      .filter((one) => one.status === 'expired' || one.status === 'reconnect')
+      .map((one) => one.id),
+  );
+  /** A connection an account backs sends nothing once the server stops offering events through
+   *  sign-ins, and one whose account is being disconnected is on its way out, not paused. */
+  const backs = githubProvider?.features.includes('events') === true;
+  const sends = connections.filter(
+    (one) =>
+      one.integration == null ||
+      (backs && !accounts.some((acct) => acct.disconnecting && acct.id === one.integration)),
+  );
   const followed =
     follows &&
-    (pull || pullsHere) &&
+    !chosen?.disconnecting &&
+    lookups &&
     list.data != null &&
     !list.isError &&
     !integrations.isError &&
@@ -295,7 +327,12 @@ export default function Detail({
     account = 'ended';
   }
 
-  const asks = pull || pullsHere || accounts.some((one) => one.features.pulls);
+  let about: TranslationKeys = 'com_ui_integrations_organizations_about';
+  if (lookups && words.account) {
+    about = words.account;
+  } else if (!used && (accounts.length > 0 || legacyShown)) {
+    about = 'com_ui_integrations_account_unused';
+  }
   return (
     <OGDialog open={open} onOpenChange={onOpenChange} triggerRef={triggerRef}>
       <OGDialogContent
@@ -330,6 +367,12 @@ export default function Detail({
           {failure != null && (
             <Alert variant="error">{setupErrorText(localize, failure, title)}</Alert>
           )}
+          {github && accounts.some((one) => one.disconnectFailed) && (
+            <Alert variant="error">{localize('com_ui_integrations_disconnect_unchanged')}</Alert>
+          )}
+          {github && integrations.data?.cleanupFailed && (
+            <Alert variant="warning">{localize('com_ui_integrations_cleanup_failed')}</Alert>
+          )}
           {blocked && <Alert variant="error">{localize('com_ui_events_error')}</Alert>}
           {signIn.error != null && <Alert variant="error">{localize(signIn.error)}</Alert>}
           {words.account != null &&
@@ -341,9 +384,9 @@ export default function Detail({
                     ? 'com_ui_integrations_your_accounts'
                     : 'com_ui_integrations_your_account',
                 )}
-                about={localize(asks ? words.account : 'com_ui_integrations_organizations_about')}
+                about={localize(pending ? 'com_ui_integrations_close_pending' : about)}
                 action={
-                  signsIn && !vacant ? (
+                  signsIn && !vacant && !pending ? (
                     <Button
                       id={`${id}-add-account`}
                       type="button"
@@ -379,7 +422,7 @@ export default function Detail({
                 {accounts.length > 0 && (
                   <ul className="flex flex-col gap-2">
                     {accounts.map((one) => {
-                      const backed = backing.get(one.id);
+                      const backed = one.disconnecting ? undefined : backing.get(one.id);
                       const line = accountLine(one);
                       const labelId = `${id}-${backed?.id ?? one.id}`;
                       const action = (
@@ -403,7 +446,7 @@ export default function Detail({
                     })}
                   </ul>
                 )}
-                {optionalPrivate && (
+                {optionalPrivate && !pending && (
                   <label className="text-text-secondary flex items-center gap-2 text-sm">
                     <Switch
                       checked={includePrivate}
@@ -510,7 +553,15 @@ export default function Detail({
             )}
           {followed && (
             <Follow
-              state={{ account, connections, canManage, installable, app, tokens: addable }}
+              state={{
+                account,
+                connections: sends,
+                canManage,
+                installable,
+                app,
+                tokens: addable,
+                lapsed,
+              }}
             />
           )}
         </div>

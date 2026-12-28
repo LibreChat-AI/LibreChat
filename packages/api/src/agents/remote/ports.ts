@@ -40,12 +40,12 @@ import type { DiscoverConnectedAgentsDeps, DiscoverConnectedAgentsResult } from 
 import type { AgentTokenContextLike, RecordUsageDeps, TokenConfigStore } from '../usage';
 import type { ChatRunFileBindings, createChatRunFileBindings } from '../files/binding';
 import type { ResponseTracker, StreamHandlerConfig } from '../responses/handlers';
+import type { SkillHost, ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { createResponseAccountingSnapshot } from '../responses/accounting';
 import type { resolveAdmittedCodeEnvironmentDecision } from '~/code/decision';
 import type { ResponseTitle, ResponseTitleParams } from '../responses/title';
 import type { ResolveChatProjectContextDeps } from '~/projects/context';
 import type { GetRemoteAgentPermissionsDeps } from '~/apiKeys/service';
-import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { BalanceReservation } from '~/middleware/checkBalance';
 import type { createChatCompletionOutput } from '../openai/output';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
@@ -63,6 +63,7 @@ import type { TextKey } from '~/protection/private/crypto';
 import type { maybePrewarmCodeSandbox } from '../prewarm';
 import type { ProjectGrantDeps } from '~/projects/access';
 import type { PreparedTools, ToolBatch } from '../batch';
+import type { openRunContext } from '../turnContext/run';
 import type { AgentExecutionContext } from '../runtime';
 import type { SkillAccessDeps } from '~/skills/access';
 import type { AgentExecutionConnection } from './host';
@@ -184,7 +185,7 @@ export interface RemoteRunFileTurn {
 
 /** What a run uses of the database, beside the agent initializer's own reads. */
 export interface RemoteRunDb
-  extends Pick<ResolveChatProjectContextDeps, 'getConvo' | 'getProjectFiles'>,
+  extends Pick<ResolveChatProjectContextDeps, 'getProjectFiles'>,
     Pick<LoadSkillStatesParams, 'getUserById'>,
     Pick<CheckAccessParams, 'getRoleByName'>,
     Pick<UserMethods, 'isSubagentOwnerAdmissible'>,
@@ -198,6 +199,12 @@ export interface RemoteRunDb
     Pick<ResponsePricing, 'getValueKey'>,
     PricingFns,
     ProjectGrantDeps {
+  getConvo(
+    ...args: [
+      ...Parameters<ResolveChatProjectContextDeps['getConvo']>,
+      options?: { contextAnchor?: boolean },
+    ]
+  ): ReturnType<ResolveChatProjectContextDeps['getConvo']>;
   recordItemUsage?: UsageWriter;
   bulkInsertTransactions: BulkWriteDeps['insertMany'];
   updateBalance: BulkWriteDeps['updateBalance'];
@@ -224,7 +231,7 @@ export interface RemoteAgentDeps
   initializerDb: Omit<InitializeAgentDbMethods, keyof SkillMethods>;
   getSkillMethods(): SkillMethods;
   /** What the skill tools use when the model calls one. */
-  getSkillToolDeps(): Partial<ToolExecuteOptions>;
+  getSkillToolDeps(): SkillHost & Partial<ToolExecuteOptions>;
   buildAgentToolContext(params: { agent: Agent; config: InitializedAgent }): RemoteToolContext;
   /** Whether the deployment, the caller's role and the caller's own setting allow memories. */
   resolveMemoryAvailability(params: {
@@ -300,6 +307,7 @@ export interface RemoteAgentServices
       | 'signal'
       | 'skillNames'
       | 'resolvedSkills'
+      | 'agentId'
       | 'accessibleSkillIds'
       | 'executionProfiles'
     >,
@@ -335,6 +343,10 @@ export interface RemoteAgentServices
   openMemories(
     params: WithoutHttp<Parameters<typeof openRemoteMemories>[0]>,
   ): ReturnType<typeof openRemoteMemories>;
+  /** Plans what a turn of a stored conversation tells the model, as web chat does. */
+  openTurnContext(
+    params: WithoutHttp<Parameters<typeof openRunContext>[0]>,
+  ): ReturnType<typeof openRunContext>;
   applyContext(
     apply: PreparedOpenAIRunPrompt['applyContext'],
     params: WithoutHttp<OpenAIRunContextParams>,

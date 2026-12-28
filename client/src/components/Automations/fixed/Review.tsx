@@ -393,6 +393,9 @@ function Controls({ pause }: { pause: TFixedSchedulePause }) {
       />
     );
   }
+  if (payload.type === 'tool_input') {
+    return <Alert variant="error">{localize('com_ui_approval_unavailable')}</Alert>;
+  }
   const configs = new Map(payload.review_configs.map((config) => [config.tool_call_id, config]));
   const requests = payload.action_requests;
   if (!requests.length || requests.some((request) => !configs.has(request.tool_call_id))) {

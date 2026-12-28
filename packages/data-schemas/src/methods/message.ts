@@ -73,6 +73,7 @@ import { missingDefaults } from '~/utils/defaults';
 import { createAclEntryMethods } from './aclEntry';
 import { durableWrite } from '~/utils/durability';
 import { historyLeaseKey } from '~/utils/lease';
+import { readNamedFiles } from './namedFiles';
 import logger from '~/config/winston';
 
 /** Simple UUID v4 regex to replace zod validation */
@@ -935,6 +936,9 @@ export interface PrivateTextRead {
 
 interface MessageSaveMetadata {
   responseFileReplay?: string;
+  /** Stored files that a message of an API request names. Those that its sender owns are saved as
+   *  the `files` of the message. */
+  namedFileIds?: string[];
   chatCompletionReceipt?: Record<string, unknown>;
   chatPublicationRow?: string;
   /** A filled `chatPublicationRow` gets no `expiredAt` field unless retention sets one. */
@@ -1759,6 +1763,11 @@ export function createMessageMethods(
       } else if (isTemporary === false) {
         update.isTemporary = false;
         update.expiredAt = null;
+      }
+
+      if (metadata?.namedFileIds?.length && params.isCreatedByUser === true) {
+        const files = await readNamedFiles(mongoose, metadata.namedFileIds, holdScope(userId));
+        if (files.length) update.files = files;
       }
 
       /** Uploads this message references are made safe before it is saved, so a file sweep that
@@ -3337,19 +3346,7 @@ export function createMessageMethods(
     kind,
     claimId,
     batchId,
-  }: {
-    userId: string;
-    conversationId: string;
-    messageId: string;
-    taskIds?: string[];
-    /** Receipt-backed results can precede the message projection. */
-    allowMissingMessage?: true;
-    /** Manual rollback must not erase a committed receipt handoff. */
-    onlyIfUnreconciled?: true;
-    batchId?: string;
-    kind: 'manual' | 'wakeup';
-    claimId: string;
-  }): Promise<boolean> {
+  }: Parameters<MessageMethods['releaseBackgroundToolResultClaims']>[0]): Promise<boolean> {
     if (onlyIfUnreconciled === true && kind !== 'manual')
       throw new TypeError('Unreconciled rollback requires a manual claim');
     if (taskIds?.length === 0) {

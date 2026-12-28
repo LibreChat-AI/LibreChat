@@ -5,6 +5,7 @@ import {
   CallToolRequestSchema,
   CancelledNotificationSchema,
 } from '@modelcontextprotocol/sdk/types.js';
+import type { ProgressCallback } from '@modelcontextprotocol/client';
 import type { IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'net';
 import type { FlowStateManager } from '~/flow/manager';
@@ -114,6 +115,7 @@ describe('MCPManager.callTool with a slow tool (real MCP SDK)', () => {
   const call = (
     toolArguments: { ms: number; every?: number },
     settings: Partial<ParsedServerConfig> = {},
+    onprogress?: ProgressCallback,
   ) => {
     const serverConfig: ParsedServerConfig = {
       type: 'streamable-http',
@@ -130,6 +132,7 @@ describe('MCPManager.callTool with a slow tool (real MCP SDK)', () => {
       toolName: 'work',
       provider: 'openai',
       toolArguments,
+      options: { onprogress },
       flowManager: {} as FlowStateManager<MCPOAuthTokens | null>,
     });
   };
@@ -138,6 +141,15 @@ describe('MCPManager.callTool with a slow tool (real MCP SDK)', () => {
     const [text] = await call({ ms: 2 * TIMEOUT, every: 100 });
     expect(text).toBe('finished');
     expect(server.cancelled).toEqual([]);
+  });
+
+  it('passes on what the tool reports, and still waits for it', async () => {
+    const reports: unknown[] = [];
+    const [text] = await call({ ms: 2 * TIMEOUT, every: 200 }, {}, (report) =>
+      reports.push(report),
+    );
+    expect(text).toBe('finished');
+    expect(reports.slice(0, 2)).toEqual([{ progress: 1 }, { progress: 2 }]);
   });
 
   it('ends a tool that reports nothing at the timeout', async () => {

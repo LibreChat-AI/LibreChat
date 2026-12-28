@@ -368,6 +368,59 @@ describe('GenerationJobManager Integration Tests', () => {
       }
     });
 
+    test('returns the sign-in prompt of an action on another Redis replica until it is done', async () => {
+      const manager = createRedisManager();
+      const peer = createRedisManager();
+      const streamId = `action-prompt-${Date.now()}`;
+      const call = { id: 'call-stock', name: 'readStock_action_shop' };
+      const prompt = (auth: string) => ({
+        event: 'on_run_step_delta',
+        data: {
+          id: 'step-stock',
+          delta: {
+            type: 'tool_calls',
+            tool_calls: [{ id: call.id, turn: 0, args: '' }],
+            auth,
+            ...(auth && { expires_at: Date.now() + 60_000 }),
+          },
+        },
+      });
+      try {
+        const job = await manager.createJob(streamId, 'action-user', streamId);
+        const ownership = { expectedCreatedAt: job.createdAt, durable: true };
+        await manager.emitChunk(
+          streamId,
+          {
+            event: 'on_run_step',
+            data: {
+              id: 'step-stock',
+              runId: 'response',
+              index: 0,
+              type: 'tool_calls',
+              stepDetails: { type: 'tool_calls', tool_calls: [{ ...call, args: '{}' }] },
+            },
+          },
+          ownership,
+        );
+        await manager.emitChunk(streamId, prompt('https://shop.example.com/authorize'), ownership);
+        const open = await peer.getResumeState(streamId, job.createdAt);
+        expect(open?.pendingOAuthPrompts).toEqual([
+          expect.objectContaining({
+            stepId: 'step-stock',
+            toolCallId: call.id,
+            toolName: call.name,
+          }),
+        ]);
+        await manager.emitChunk(streamId, prompt(''), ownership);
+        const done = await peer.getResumeState(streamId, job.createdAt);
+        expect(done?.pendingOAuthPrompts).toBeUndefined();
+        expect(JSON.stringify(done?.aggregatedContent)).not.toContain('authorize');
+      } finally {
+        await peer.destroy();
+        await manager.destroy();
+      }
+    });
+
     test('should create and manage jobs via Redis', async () => {
       // Create Redis services
       const services = createStreamServices({

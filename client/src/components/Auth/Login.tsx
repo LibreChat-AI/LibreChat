@@ -13,8 +13,8 @@ import {
 } from '@librechat/client';
 import type { TLoginLayoutContext } from '~/common';
 import type { TranslationKeys } from '~/hooks';
+import { getLoginError, isLogoutPending, persistRedirectToSession } from '~/utils';
 import MarkdownLite from '~/components/Chat/Messages/Content/MarkdownLite';
-import { getLoginError, persistRedirectToSession } from '~/utils';
 import { ErrorMessage } from '~/components/Auth/ErrorMessage';
 import { useResendVerificationEmail } from '~/data-provider';
 import SocialButton from '~/components/Auth/SocialButton';
@@ -73,7 +73,10 @@ function Login() {
   const location = useLocation();
   const disableAutoRedirect = searchParams.get('redirect') === 'false';
 
-  const [isAutoRedirectDisabled, setIsAutoRedirectDisabled] = useState(disableAutoRedirect);
+  /** Leaving for OpenID would cancel the request that returns the provider's sign-out URL. */
+  const [isAutoRedirectDisabled, setIsAutoRedirectDisabled] = useState(
+    () => disableAutoRedirect || isLogoutPending(),
+  );
 
   useEffect(() => {
     const redirectTo = searchParams.get('redirect_to');

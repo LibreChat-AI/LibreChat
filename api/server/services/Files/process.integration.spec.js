@@ -25,22 +25,6 @@ jest.mock('@librechat/data-schemas', () => {
   };
 });
 
-jest.mock('@librechat/agents', () => ({
-  EnvVar: { CODE_API_KEY: 'CODE_API_KEY' },
-}));
-
-jest.mock('@librechat/api', () => ({
-  createToolValueReader: () => jest.fn(),
-  ...jest.requireActual('../../../../packages/api/src/agents/chat/state'),
-  ...jest.requireActual('../../../../packages/api/src/files/owner'),
-  ...jest.requireActual('../../../../packages/api/src/files/finalize'),
-  ...jest.requireActual('../../../../packages/api/src/files/mistral/auth'),
-  sanitizeFilename: jest.fn((n) => n),
-  parseText: jest.fn().mockResolvedValue({ text: '', bytes: 0 }),
-  processAudioFile: jest.fn(),
-  createCodeApiUploadRegistry: () => ({ scopes: new Map() }),
-}));
-
 jest.mock('~/server/services/Tools/credentials', () => ({
   loadAuthValues: jest.fn(),
 }));

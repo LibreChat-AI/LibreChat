@@ -26,6 +26,7 @@ export const createRegenerate =
           { text: parentMessage.text, parentMessageId: Constants.NO_PARENT as string },
           {
             addedConvo: options?.addedConvo ?? undefined,
+            sendUnchecked: options?.sendUnchecked,
             /** Everything comes from the message, so nothing staged for the next one is spent. */
             overrideFiles: parentMessage.files ?? [],
             overrideQuotes: parentMessage.quotes ?? [],
@@ -40,6 +41,7 @@ export const createRegenerate =
         {
           isRegenerate: true,
           addedConvo: options?.addedConvo ?? undefined,
+          sendUnchecked: options?.sendUnchecked,
           targetResponseMessageId,
           /** Carry the original user message's manual skill picks forward
            *  so the regenerated response is primed with the same skills.

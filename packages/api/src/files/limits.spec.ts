@@ -7,6 +7,7 @@ import type { ServerRequest, StrategyFunctions } from '~/types';
 import { encodeAndFormatDocuments } from './encode/document';
 import { encodeAndFormatImages } from './encode/image';
 import { createValidPdf } from './encode/pdf.fixture';
+import { validateImage } from './validation';
 
 const MB = 1024 * 1024;
 
@@ -71,6 +72,11 @@ function sendImage(fileConfig?: object) {
 }
 
 describe('provider attachment limits alongside fileConfig', () => {
+  const onVertex = {
+    body: {},
+    config: { endpoints: { anthropic: { vertexConfig: { enabled: true } } } },
+  } as unknown as ServerRequest;
+
   it.each([
     ['no fileConfig', undefined],
     ['a fileConfig without a fileSizeLimit', unrelated],
@@ -79,9 +85,7 @@ describe('provider attachment limits alongside fileConfig', () => {
     await expect(sendPdf(Providers.OPENAI, 'openAI', fileConfig)).rejects.toThrow(
       'PDF file size (51MB) exceeds the 50MB limit',
     );
-    await expect(sendImage(fileConfig)).rejects.toThrow(
-      'Image file size (8.0MB) exceeds the 7.5MB limit',
-    );
+    await expect(sendImage(fileConfig)).rejects.toThrow('is over the 7.5 MB limit');
   });
 
   it.each([
@@ -97,12 +101,36 @@ describe('provider attachment limits alongside fileConfig', () => {
     ).resolves.toHaveProperty('image_urls.length', 1);
   });
 
+  it('applies the smaller Claude limit on Vertex but only written limits on named gateways', async () => {
+    const content = png.subarray(0, 6 * MB);
+    const send = (endpoint: string, req = reqWith(unrelated)) =>
+      encodeAndFormatImages(
+        req,
+        [createFile('image/png', 'scan.png', content.length)],
+        { provider: Providers.ANTHROPIC, endpoint },
+        { getStrategyFunctions: strategyFor(content), httpClient: { get: jest.fn() } },
+        VisionModes.agents,
+      );
+
+    await expect(send('anthropic')).resolves.toHaveProperty('image_urls.length', 1);
+    await expect(send('anthropic', onVertex)).rejects.toThrow('is over the 5 MB limit');
+    await expect(send('Gateway')).resolves.toHaveProperty('image_urls.length', 1);
+    const configured = reqWith({ endpoints: { Gateway: { fileSizeLimit: 4 } } });
+    await expect(send('Gateway', configured)).rejects.toThrow('is over the 4 MB limit');
+  });
+
+  it('treats zero as no admin cap while preserving provider image limits', async () => {
+    await expect(validateImage(png, png.length, Providers.OPENAI, 0)).resolves.toMatchObject({
+      isValid: true,
+    });
+    await expect(validateImage(png, png.length, Providers.ANTHROPIC, 0)).resolves.toMatchObject({
+      isValid: false,
+      limit: 7.5 * MB,
+    });
+  });
+
   it('holds Anthropic on Vertex AI to its smaller request', async () => {
     const content = padded(createValidPdf(1), 40 * MB);
-    const onVertex = {
-      body: {},
-      config: { endpoints: { anthropic: { vertexConfig: { enabled: true } } } },
-    } as unknown as ServerRequest;
 
     await expect(
       sendPdf(Providers.ANTHROPIC, 'anthropic', unrelated, content),

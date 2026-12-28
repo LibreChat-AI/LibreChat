@@ -7,6 +7,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import {
   scheduleReason,
   SUBSCRIBE_AGENT_LABEL,
+  subscribeReason,
   SCHEDULE_APPROVAL_REASON,
 } from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
@@ -562,7 +563,10 @@ describe('reviewing a schedule', () => {
 });
 
 describe('reviewing a subscription', () => {
-  const review = async (args: Record<string, unknown>) => {
+  const review = async (
+    args: Record<string, unknown>,
+    description = `${SUBSCRIBE_AGENT_LABEL}Release helper`,
+  ) => {
     const action: Agents.PendingAction = {
       ...pendingAction,
       payload: {
@@ -571,7 +575,7 @@ describe('reviewing a subscription', () => {
           {
             name: 'subscribe',
             tool_call_id: 'call-1',
-            description: `${SUBSCRIBE_AGENT_LABEL}Release helper`,
+            description,
             arguments: { item: 'acme/widget#42', ...args },
           },
         ],
@@ -599,6 +603,25 @@ describe('reviewing a subscription', () => {
     );
     return within(await screen.findByTestId('approval-subscribe')).getAllByRole('definition');
   };
+
+  test('shows the trigger restrictions and the effective duration', async () => {
+    const [, events, from, until] = await review(
+      { days: 10, approvalKey: 'a'.repeat(64) },
+      subscribeReason('Helper', { days: 2, actors: 'write', bots: false, checks: true }),
+    );
+    expect(events).toHaveTextContent('com_ui_approval_subscribe_checks');
+    expect(from).toHaveTextContent('com_ui_approval_subscribe_people_write');
+    expect(until).toHaveTextContent('com_ui_approval_subscribe_days 2');
+  });
+
+  test('names an unrestricted audience, except for checks without a sender', async () => {
+    const [, events, from] = await review(
+      {},
+      subscribeReason('Helper', { days: 2, actors: 'any', bots: true, checks: true }),
+    );
+    expect(events).toHaveTextContent('com_ui_approval_subscribe_checks');
+    expect(from).toHaveTextContent('com_ui_approval_subscribe_anyone');
+  });
 
   test('says what the chat follows, for how long, and what the agent may do', async () => {
     const [agent, events, until, where, may] = await review({ instructions: 'Tell me why' });

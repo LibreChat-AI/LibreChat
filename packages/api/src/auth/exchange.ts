@@ -1,7 +1,10 @@
 import crypto from 'crypto';
 import { Keyv } from 'keyv';
 import { logger } from '@librechat/data-schemas';
+import type { Request, RequestHandler } from 'express';
 import type { IUser } from '@librechat/data-schemas';
+import type { OAuthStateStoreOptions } from '~/oauth/state';
+import { createOAuthStateStore } from '~/oauth/state';
 import { consumeCacheEntry } from '../cache/consume';
 
 /** Default admin panel URL for local development */
@@ -255,7 +258,7 @@ export function stripCodeChallenge(req: PkceStrippableRequest): void {
  * @param req - The Express request to read and mutate.
  * @param state - The OAuth state value (cache key).
  * @param provider - Provider name for logging.
- * @returns True if stored (or no challenge provided); false on cache failure.
+ * @returns True only when a valid challenge was persisted.
  */
 export async function storeAndStripChallenge(
   cache: Keyv,
@@ -265,17 +268,100 @@ export async function storeAndStripChallenge(
 ): Promise<boolean> {
   const { code_challenge: codeChallenge } = req.query;
   if (typeof codeChallenge !== 'string' || !PKCE_CHALLENGE_PATTERN.test(codeChallenge)) {
-    stripCodeChallenge(req);
-    return true;
+    return false;
   }
   try {
-    await cache.set(`pkce:${state}`, codeChallenge, PKCE_CHALLENGE_TTL);
+    if (!(await cache.set(`pkce:${provider}:${state}`, codeChallenge, PKCE_CHALLENGE_TTL))) {
+      return false;
+    }
     stripCodeChallenge(req);
     return true;
   } catch (err) {
     logger.error(`[admin/oauth/${provider}] Failed to store PKCE challenge:`, err);
     return false;
   }
+}
+
+/** Consumes the authorization attempt for this callback provider exactly once. */
+export async function consumeAdminPkceChallenge(
+  cache: Keyv,
+  state: unknown,
+  provider: string,
+): Promise<string | undefined> {
+  if (typeof state !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(state)) return;
+  const challenge = (await consumeCacheEntry<string>(cache, `pkce:${provider}:${state}`))?.value;
+  if (typeof challenge === 'string' && PKCE_CHALLENGE_PATTERN.test(challenge)) return challenge;
+}
+
+type AdminOAuthStateOptions = Pick<OAuthStateStoreOptions, 'secret' | 'secureCookie'>;
+
+function adminOAuthStateStore(req: Request, provider: string, options: AdminOAuthStateOptions) {
+  return createOAuthStateStore({
+    provider: `admin_${provider}`,
+    secret: options.secret,
+    secureCookie: req.secure || options.secureCookie,
+    crossSiteCallback: provider === 'apple',
+    maxAgeMs: PKCE_CHALLENGE_TTL,
+  });
+}
+
+export async function createAdminOAuthState(
+  req: Request,
+  provider: string,
+  options: AdminOAuthStateOptions,
+): Promise<string | undefined> {
+  try {
+    return await new Promise<string | undefined>((resolve, reject) => {
+      adminOAuthStateStore(req, provider, options).store(req, (error, state) => {
+        if (error) return reject(error);
+        resolve(state);
+      });
+    });
+  } catch (error) {
+    logger.error(`[admin/oauth/${provider}] Failed to establish browser state:`, error);
+  }
+}
+
+type AdminOAuthRequest = Request & { oauthState?: string; pkceChallenge?: string };
+
+/** Requires the provider-bound PKCE challenge associated with the authorization start. */
+export function createRequireAdminPkceChallenge({
+  getCache,
+  getAdminPanelUrl,
+  getStateOptions,
+}: {
+  getCache: () => Keyv;
+  getStateOptions: () => AdminOAuthStateOptions;
+  getAdminPanelUrl: () => string;
+}): (provider: string) => RequestHandler {
+  return (provider) => async (req: AdminOAuthRequest, res, next) => {
+    const fail = () =>
+      res.redirect(`${getAdminPanelUrl()}/auth/${provider}/callback?error=auth_failed`);
+    if (!req.oauthState) return fail();
+    try {
+      // SAML already verifies its signed browser relay before this middleware.
+      if (provider !== 'saml') {
+        const verified = await new Promise<boolean>((resolve, reject) => {
+          adminOAuthStateStore(req, provider, getStateOptions()).verify(
+            req,
+            req.oauthState,
+            (error, valid) => {
+              if (error) return reject(error);
+              resolve(valid);
+            },
+          );
+        });
+        if (!verified) return fail();
+      }
+      const challenge = await consumeAdminPkceChallenge(getCache(), req.oauthState, provider);
+      if (!challenge) return fail();
+      req.pkceChallenge = challenge;
+    } catch (err) {
+      logger.error(`[admin/oauth/${provider}/callback] Failed to retrieve PKCE challenge:`, err);
+      return fail();
+    }
+    next();
+  };
 }
 
 /** The part of an `openid-client` configuration's server metadata that reports PKCE support. */
@@ -289,7 +375,7 @@ export interface PkceSupportMetadata {
  * openid-client's Passport Strategy replaces the `state` it is given with a random one when the
  * IdP's discovery metadata does not list S256 in `code_challenge_methods_supported` (Azure Entra
  * ID omits it) and the request carries no `nonce`. The admin panel's PKCE challenge is cached
- * under `pkce:<state>`, so a replaced state leaves the callback unable to find it. With a nonce,
+ * under `pkce:<provider>:<state>`, so a replaced state leaves the callback unable to find it. With a nonce,
  * openid-client keeps the state and checks the nonce against the ID token on the callback.
  */
 export function preserveAdminOAuthState(

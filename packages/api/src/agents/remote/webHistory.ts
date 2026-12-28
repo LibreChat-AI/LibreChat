@@ -24,6 +24,7 @@ import { extractFileContext } from '~/files/context';
 import { addMessageExtras } from '../historyPrompt';
 import { sortMessageFiles } from '../files/media';
 import { countTokens } from '~/utils/tokenizer';
+import { readTextPolicy } from '../policy';
 
 /** The agent that answers, with what its setup settled about the files of earlier turns. */
 export type WebHistoryAgent = DocumentRecipient & {
@@ -45,8 +46,8 @@ export interface WebHistoryHost {
   getStrategyFunctions: (source: string) => StrategyFunctions;
 }
 
-function hasExtras({ files, quotes, trigger }: WebMessageExtras): boolean {
-  return Boolean(files?.length || quotes?.length || trigger);
+function hasExtras({ files, quotes, trigger, pluginContext }: WebMessageExtras): boolean {
+  return Boolean(files?.length || quotes?.length || trigger || pluginContext?.length);
 }
 
 /** The files that each message sends again. One attached several times goes with the first. */
@@ -169,7 +170,8 @@ export async function restoreWebMessages<T extends InternalMessage & WebMessageE
       const message = formatMessage({
         message: { role: row.role, content: row.content, documents: media },
       }) as PromptRow;
-      addMessageExtras(message, { ...row, ...context }, row.files);
+      const { config } = host.req;
+      addMessageExtras(message, { ...row, ...context }, row.files, readTextPolicy(config), config);
       return { ...row, content: message.content };
     }),
   );

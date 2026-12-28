@@ -32,6 +32,7 @@ import type {
 import type { AgentGitIdentity, AgentToolOptions } from 'librechat-data-provider';
 import type { CodeEnvironmentConfig, CodeExecutionContext } from '~/agents/execution';
 import type { CodeCapabilityConfigLoader } from '~/code/capabilities';
+import type { MCPToolAlias } from '~/agents/hitl/names';
 import { supportsProgrammaticCodeExecution } from '~/code/capabilities';
 import { createContextProgrammaticBashTool } from '~/code/command';
 import { sanitizeGeminiSchema } from '~/mcp/zod';
@@ -52,11 +53,7 @@ export interface ToolDefinition {
   currentToolName?: string;
 }
 
-/** An MCP tool name plus its OTHER spelling (legacy for stripped instances, current for legacy-named ones). */
-export interface MCPToolAlias {
-  name: string;
-  aliasName: string;
-}
+export type { MCPToolAlias };
 
 /**
  * Collects both directions of identity aliases from MCP tool definitions, so
@@ -121,7 +118,8 @@ export function aliasMCPToolOptions(
   if (!agentToolOptions || Object.keys(agentToolOptions).length === 0) {
     return;
   }
-  for (const { name, aliasName } of aliases) {
+  for (const { name, aliasName, present } of aliases) {
+    if (present != null) continue;
     if (agentToolOptions[name] == null && agentToolOptions[aliasName] != null) {
       capturePersistedToolOptions(agentToolOptions);
       agentToolOptions[name] = agentToolOptions[aliasName];

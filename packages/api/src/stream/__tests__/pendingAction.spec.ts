@@ -203,6 +203,44 @@ describe('ApprovalLifecycle via GenerationJobManager.approvals (in-memory)', () 
       ]);
     });
 
+    test('a later pause keeps what a tool asked and got, and a rebuilt reply gets it back', async () => {
+      const streamId = 'stream-repause-retains-input';
+      await manager.createJob(streamId, 'user-1');
+      const form = {
+        server: 'pay',
+        questions: [
+          { key: 'pay', kind: 'link' as const, message: '', url: 'https://pay.example/' },
+        ],
+      };
+      const action = buildAction(streamId, {
+        payload: {
+          type: 'tool_input',
+          id: 'pause-1',
+          requests: [
+            { tool_call_id: 'call_abc', name: 'pay', arguments: {}, request: form, round: 1 },
+          ],
+        },
+      });
+      const answer = { replies: { pay: { action: 'accept' as const } } };
+      expect(await manager.approvals.pause(streamId, action)).toBe(true);
+      expect(
+        await manager.approvals.resolve(streamId, action.actionId, {
+          toolInputs: { call_abc: answer },
+        }),
+      ).toBe(true);
+      expect(await manager.approvals.pause(streamId, buildAction(streamId))).toBe(true);
+
+      const call = { id: 'call_abc', name: 'pay', args: '{}', output: 'done' };
+      manager.setContentParts(streamId, [{ type: 'tool_call', tool_call: call }]);
+      const state = await manager.getResumeState(streamId);
+      expect(state?.aggregatedContent).toEqual([
+        {
+          type: 'tool_call',
+          tool_call: { ...call, inputs: [{ actionId: action.actionId, form, answer }] },
+        },
+      ]);
+    });
+
     test('a later tool approval retains a legacy answer for cross-replica reconstruction', async () => {
       const streamId = 'stream-repause-retains-legacy-answer';
       await manager.createJob(streamId, 'user-1');

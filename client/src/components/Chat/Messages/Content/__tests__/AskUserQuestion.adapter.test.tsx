@@ -12,6 +12,7 @@ jest.mock('~/data-provider', () => ({
   useCachedMessages: () => ({ data: null }),
   useSubmitToolApprovalMutation: () => ({ mutate: jest.fn() }),
   useSubmitAskAnswerMutation: () => ({ mutate: mockMutate }),
+  useSubmitToolInputsMutation: () => ({ mutate: jest.fn() }),
 }));
 
 const conversation = {

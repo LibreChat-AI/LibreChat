@@ -50,6 +50,7 @@ import Workspaces from '~/components/Channels/Workspaces';
 import SettingsRow from '~/components/Nav/Settings/Row';
 import Letters from '~/components/Events/Letters';
 import { ErrorCard } from '~/components/ui';
+import { signInUse } from './Accounts';
 import { setups } from './setups';
 import Webhooks from './Webhooks';
 import Detail from './Detail';
@@ -180,9 +181,38 @@ export default function Integrations() {
         ...named('github').map((one) => one.name ?? one.account.name),
       ]),
     ).join(', ') || undefined;
+  const sharedOnly =
+    named('github').length > 0 &&
+    githubAccounts.length === 0 &&
+    !integrations.isError &&
+    integrations.data != null &&
+    !pull.isError &&
+    (pullProvider !== 'github' || (pull.data != null && !pullConnected));
+  const canConnect = signsIn || (pullShown && pullProvider === 'github');
+  const githubGrant = pullProvider === 'github' && pull.data?.connected === true;
+  const eventsHere = canList && list.data?.tokens === true;
+  const { used } = signInUse(
+    (integrations.data?.providers.find((one) => one.provider === 'github')?.features ?? []).filter(
+      (one) => one !== 'events' || eventsHere,
+    ),
+    githubAccounts,
+    pullProvider === 'github' && pullShown && pull.data?.configured !== false,
+  );
+  /** The person's own sign-in is all there is, and this server does nothing with it now. */
+  const idle =
+    integrations.data != null &&
+    !access.isInitialLoading &&
+    !(canList && list.isLoading) &&
+    !used &&
+    (githubGrant || githubAccounts.length > 0) &&
+    named('github').every((one) => githubAccounts.some((acct) => acct.id === one.integration));
   const githubAttention =
+    (githubAccounts.some((one) => one.disconnecting)
+      ? localize('com_ui_pr_account_disconnecting')
+      : undefined) ??
+    (idle ? localize('com_ui_pr_account_not_in_use') : undefined) ??
     attention('github') ??
-    (githubAccounts.some((one) => one.status !== 'active')
+    (signsIn && githubAccounts.some((one) => one.status !== 'active')
       ? localize('com_ui_integrations_account_reconnect_needed')
       : undefined) ??
     (pullProvider === 'github' ? pullAttention : undefined);
@@ -208,13 +238,21 @@ export default function Integrations() {
     (canList && githubOffered) ||
     (pullShown && pullProvider === 'github') ||
     signsIn ||
+    integrations.data?.cleanupFailed ||
     githubAccounts.length > 0
   ) {
     entries.push({
       key: 'github',
       name: localize('com_ui_pr_provider_github'),
       icon: <Mark Icon={GithubIcon} />,
-      detail: githubNames,
+      detail: sharedOnly
+        ? localize(
+            canConnect
+              ? 'com_ui_integrations_github_shared_connect'
+              : 'com_ui_integrations_github_shared',
+            { names: githubNames },
+          )
+        : githubNames,
       connected:
         named('github').length > 0 ||
         githubAccounts.length > 0 ||

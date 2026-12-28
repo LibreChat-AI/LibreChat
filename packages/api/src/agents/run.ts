@@ -17,6 +17,7 @@ import {
   KnownEndpoints,
   EModelEndpoint,
   FIND_SUBSCRIPTIONS,
+  SUBSCRIBE,
   ReasoningEffort,
   MAX_SUBAGENT_DEPTH,
   MAX_SUBAGENT_RUN_CONFIGS,
@@ -104,7 +105,9 @@ import type { ProvisionState } from '~/agents/resources';
 import type { SdkModelHost } from './remoteSdk/builder';
 import type { SessionSend } from './sessions/contract';
 import type { RunFileSession } from './files/session';
+import type { RunFileMembers } from './files/members';
 import type { SessionTools } from './sessions/tools';
+import type { ToolNames } from '~/agents/hitl/names';
 import type { PromptClock } from './contextUpdates';
 import type { GoogleServiceKey } from '~/utils/key';
 import type { SdkAgentRuntimeLoader } from './sdk';
@@ -209,6 +212,12 @@ import {
   isSteerTerminalContinuationSupported,
 } from '~/agents/steering/runtime';
 import {
+  removeRunTools,
+  resolveRunApproval,
+  createFollowCheck,
+  createAutomationReview,
+} from '~/agents/automations/approval';
+import {
   assertCalculatorSurface,
   createCalculatorProtection,
   protectCalculatorHandler,
@@ -234,15 +243,14 @@ import {
   createAskUserQuestionTool,
 } from '~/agents/hitl/askUserQuestionTool';
 import {
-  removeRunTools,
-  resolveRunApproval,
-  createAutomationReview,
-} from '~/agents/automations/approval';
-import {
   createRunFileTools,
   eventOnlyRunFileTools,
   isRunFileSharingSupported,
 } from './files/runtime';
+import {
+  redactSubagentFailures,
+  reportSubagentResolutionFailure,
+} from '~/agents/failures/subagent';
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
 import { buildPromptCacheKey, PROMPT_CACHE_MARKER_FIELDS } from '~/endpoints/openai/promptCache';
 import { getAzureModelConfig, getOpenAIEndpointParameters } from '~/endpoints/openai/parameters';
@@ -259,13 +267,13 @@ import { createSafeUser, createSafeAgent, toSendableParameters } from '~/utils/e
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { assembleSystemPrompt, sdkCachesConversationBlock } from './systemParts';
 import { hasModelBoundContentProtection } from '../middleware/modelBoundContent';
-import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { getWithheldCredential, sendsOperatorCredential } from './withheld';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
 import { getGoogleReverseProxyUrl } from '~/endpoints/google/initialize';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
 import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
+import { createToolNames, withPresentName } from '~/agents/hitl/names';
 import { supportsQueuedCompaction } from '~/agents/queuedCompaction';
 import { isObjectOption, isTransportOption } from '~/app/rebinding';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
@@ -276,6 +284,8 @@ import { getReasoningReplayTarget } from './reasoningReplay';
 import { usesVertexAI } from '~/endpoints/anthropic/vertex';
 import { getPluginHookSource } from '~/agents/hooks/source';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
+import { isSkillPrimeCall, skillPrimeBody } from './skills';
+import { removeDeniedProviderTools } from '~/agents/search';
 import { createMCPSignInToolTracker } from './hitl/signin';
 import { createStepBudgetHook } from '~/agents/stepBudget';
 import { buildHITLRunWiring } from '~/agents/hitl/runtime';
@@ -287,17 +297,20 @@ import { limitToolSurfaceForModel } from '~/tools/clamp';
 import { isSubscribeTool } from '~/agents/events/names';
 import { getProviderAddress } from '~/app/destinations';
 import { buildLangfuseConfig } from '~/langfuse/config';
+import { getMaxQuestionRounds } from '~/mcp/questions';
+import { createRunFileMembers } from './files/members';
 import { getCustomEndpointConfig } from '~/app/config';
 import { isStableContextEnabled } from './promptCache';
+import { applyRulesToCode } from '~/agents/hitl/code';
 import { getToolDispatch } from './turnContext/tools';
 import { applySessionSpend } from './sessions/budget';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { applyTestRunHook } from '~/agents/testHook';
 import { frameDynamicInstructions } from './tail';
+import { askingToolHandler } from './hitl/input';
 import { getToolNameAliases } from '~/mcp/alias';
 import { reportCauses } from '~/insights/tools';
 import { getRunSecrets } from './host/context';
-import { skillPrimeBody } from './skills';
 
 /** Expected shape of JSON tool search results */
 interface ToolSearchJsonResult {
@@ -426,10 +439,12 @@ export function getRunDiscoveredTools(run: RunDiscoverySnapshot): string[] {
  * Works with TPayload (raw message objects) so it can run before formatAgentMessages.
  *
  * @param payload - The raw conversation message payload
+ * @param picked - Collects user-picked names during the same pass.
  * @returns Set of skill names that were previously invoked
  */
 export function extractInvokedSkillsFromPayload(
   payload: Array<Partial<{ role: string; content: unknown }>>,
+  picked?: Set<string>,
 ): Set<string> {
   const invokedSkills = new Set<string>();
 
@@ -451,7 +466,8 @@ export function extractInvokedSkillsFromPayload(
       ) {
         continue;
       }
-      const toolCall = (part as { tool_call?: { name?: string; args?: unknown } }).tool_call;
+      const toolCall = (part as { tool_call?: { id?: string; name?: string; args?: unknown } })
+        .tool_call;
       if (toolCall?.name !== Constants.SKILL_TOOL) {
         continue;
       }
@@ -469,6 +485,9 @@ export function extractInvokedSkillsFromPayload(
       const skillName = args?.skillName;
       if (typeof skillName === 'string' && skillName.length > 0) {
         invokedSkills.add(skillName);
+        if (picked && isSkillPrimeCall(toolCall.id ?? '')) {
+          picked.add(skillName);
+        }
       }
     }
   }
@@ -2227,11 +2246,7 @@ function resolveSummarizationProvider(
      * that the main agent relied on. `proxy` is forwarded so outbound proxy
      * dispatchers (`PROXY` env var) apply to cross-endpoint summarization.
      */
-    const {
-      llmConfig,
-      configOptions,
-      provider: detectedProvider,
-    } = getOpenAIConfig(
+    const options = getOpenAIConfig(
       apiKey,
       {
         reverseProxyUrl: baseURL,
@@ -2250,6 +2265,8 @@ function resolveSummarizationProvider(
       },
       rawProvider,
     );
+    removeDeniedProviderTools(appConfig.endpoints?.[EModelEndpoint.agents]?.toolApproval, options);
+    const { llmConfig, configOptions, provider: detectedProvider } = options;
     const { apiKey: resolvedApiKey, ...llmConfigOverrides } = llmConfig;
     const clientOverrides: SummarizationClientOverrides = { ...llmConfigOverrides };
     if (typeof resolvedApiKey === 'string') {
@@ -2971,7 +2988,7 @@ type CallbackClientOptions = {
 
 type RunModelCallback =
   | {
-      name: 'librechat-skill-usage';
+      name: 'librechat-skill-usage' | 'librechat-follow-replay';
       handleChatModelStart: ModelBoundChatModelCallback['handleChatModelStart'];
     }
   | ModelBoundChatModelCallback
@@ -3029,6 +3046,8 @@ const SELF_SUBAGENT_TYPE = 'self';
 interface SubagentBuildState {
   configCount: number;
   rootAgentIds: string[];
+  /** Set for a run that shares files. */
+  members?: RunFileMembers;
 }
 
 function countSubagentConfig(state: SubagentBuildState): void {
@@ -3074,6 +3093,7 @@ function createLazySubagentConfig(
   depth: number,
   prebuiltGraphInputs?: ReadonlyMap<string, AgentInputs>,
   onResolvedAgent?: (agent: RunAgent) => void,
+  members?: RunFileMembers,
 ): SubagentConfig {
   const resolveInputs = async (context: SubagentResolveContext): Promise<AgentInputs> => {
     if (context.signal.aborted) {
@@ -3097,6 +3117,7 @@ function createLazySubagentConfig(
     const resolutionState: SubagentBuildState = {
       configCount: 1,
       rootAgentIds: [resolvedChild.id],
+      members,
     };
     const grandchildConfigs = buildSubagentConfigs(
       resolvedChild,
@@ -3663,7 +3684,7 @@ function buildSubagentConfigs(
       onResolvedAgent,
     );
     sealSubagentInputs(childInputs, grandchildConfigs);
-    configs.push({
+    const config: SubagentConfig = {
       type: child.id,
       name: child.name ?? child.id,
       description:
@@ -3674,7 +3695,9 @@ function buildSubagentConfigs(
       allowNested: true,
       /** Honor each child agent's own resolved recursion limit. */
       maxTurns: resolveSubagentMaxTurns(agentsEConfig, child),
-    });
+    };
+    state.members?.list(agent.id, config, [child.codeExecutionContext]);
+    configs.push(config);
   }
 
   for (const child of agent.lazySubagentConfigs ?? []) {
@@ -3684,17 +3707,18 @@ function buildSubagentConfigs(
     const childDepth = depth + 1;
     assertSubagentDepth(childDepth, child.id);
     countSubagentConfig(state);
-    configs.push(
-      createLazySubagentConfig(
-        child,
-        toInput,
-        agentsEConfig,
-        nextAncestors,
-        childDepth,
-        prebuiltGraphInputs,
-        onResolvedAgent,
-      ),
+    const config = createLazySubagentConfig(
+      child,
+      toInput,
+      agentsEConfig,
+      nextAncestors,
+      childDepth,
+      prebuiltGraphInputs,
+      onResolvedAgent,
+      state.members,
     );
+    state.members?.list(agent.id, config, [child.codeExecutionContext]);
+    configs.push(config);
   }
 
   for (const { definition, memberConfigs } of agent.subagents.graphsEnabled !== false
@@ -3707,7 +3731,7 @@ function buildSubagentConfigs(
     const maxTurns = Math.min(
       ...memberConfigs.map((member) => resolveSubagentMaxTurns(agentsEConfig, member)),
     );
-    configs.push({
+    const config: SubagentConfigEntry = {
       kind: 'graph',
       type: definition.type,
       configId: getTeamConfigId(definition, memberConfigs),
@@ -3743,7 +3767,14 @@ function buildSubagentConfigs(
       entryAgentId: definition.entry_agent_id,
       resultAgentId: definition.result_agent_id,
       maxTurns,
-    });
+    };
+    state.members?.list(
+      agent.id,
+      config,
+      memberConfigs.map((member) => member.codeExecutionContext),
+      true,
+    );
+    configs.push(config);
   }
 
   const delegates = configs.filter((config) => config !== selfConfig);
@@ -3770,6 +3801,9 @@ function buildSubagentConfigs(
     selfConfig.description += nests
       ? ' The copy can delegate to the same subagents.'
       : ' The copy cannot delegate to subagents; give a subtask that needs one to that subagent directly.';
+  }
+  if (selfConfig != null) {
+    state.members?.list(agent.id, selfConfig, [agent.codeExecutionContext]);
   }
   if (selfConfig?.agentInputs != null) {
     /** Sealed last: whether the copy nests decides the delegation tool its prefix carries. */
@@ -3820,10 +3854,12 @@ function registerPluginHooks(
   hooks: HookRegistry | undefined,
   {
     agent,
+    names,
     askDecisionSupported,
     ...context
   }: {
     agent: RunAgent | undefined;
+    names?: ToolNames;
     askDecisionSupported: boolean;
     sessionId?: string;
     userId?: string;
@@ -3834,6 +3870,7 @@ function registerPluginHooks(
   if (source?.hasHooks() !== true) return hooks;
   const registry = hooks ?? new HookRegistry();
   source.register({
+    names,
     registry,
     askDecisionSupported,
     context: {
@@ -3893,11 +3930,13 @@ export async function createRun({
   activityPhase,
   eventActorCheckpointing = false,
   hitlCapable = false,
+  toolsAsk = false,
   approvalCard = false,
   pauseGap,
   resolvedToolApprovalHooks,
   skillLearning,
   toolApprovalStorage,
+  previewFollow,
   reviewedToolApprovals,
   grantExecution,
   granted = false,
@@ -4078,6 +4117,8 @@ export async function createRun({
    * blocks `ask` decisions rather than pausing a run with no resume surface.
    */
   hitlCapable?: boolean;
+  /** A tool of this run may ask the person something (`mayToolsAsk`). Only with `hitlCapable`. */
+  toolsAsk?: boolean;
   /**
    * Whether a person follows this run and sees its approval cards (`showsApprovalCard`).
    * Builder write tools that ask are offered only then, and only with `hitlCapable`.
@@ -4100,6 +4141,7 @@ export async function createRun({
   /** Skill learning gate for this request (`resolveSkillLearningRun`); absent when disabled. */
   skillLearning?: SkillLearningRun;
   toolApprovalStorage?: ToolApprovalGrantStorage;
+  previewFollow?: Parameters<typeof createAutomationReview>[3];
   reviewedToolApprovals?: ReviewedToolApprovals;
   grantExecution?: RunGrantExecution<RunGrantIdentity>;
   /**
@@ -4369,10 +4411,25 @@ export async function createRun({
     allows: toolApprovalAllows,
   });
   removeRunTools([...codeFileAgents.values()], runApproval.removed);
+  const proposals = runApproval.asks.includes(SUBSCRIBE)
+    ? new Map<string, Record<string, unknown>>()
+    : undefined;
+  const followReplay =
+    reviewedToolApprovals &&
+    new Map(
+      reviewedToolApprovals.decisions.map(({ tool_call_id: id }) => [
+        id,
+        reviewedToolApprovals.bindings?.[id],
+      ]),
+    );
   const automationReview = createAutomationReview(
     runApproval.asks,
     (id) => codeFileAgents.get(id ?? agents[0].id),
     appConfig?.endpoints?.[EModelEndpoint.agents],
+    previewFollow,
+    conversationId ?? requestBody?.conversationId,
+    followReplay,
+    proposals,
   );
 
   const preparedCodeFileAgents = new WeakSet(codeFileAgents.values());
@@ -4542,6 +4599,19 @@ export async function createRun({
           },
         }
       : shapedSummarization;
+
+    // Direct graph tools do not emit PostToolBatch. Once the model starts another
+    // turn its calls are new proposals, even if the previous batch was all direct.
+    // Team identity includes model callbacks, so the set must match before and after a pause.
+    if (proposals) {
+      const completed: RunModelCallback = {
+        name: 'librechat-follow-replay',
+        handleChatModelStart(_model, _messages, _id, _parent, _extra, _tags, metadata) {
+          if (metadata?.summarization !== true) followReplay?.clear();
+        },
+      };
+      agentCallbacks = [...(agentCallbacks ?? []), completed];
+    }
 
     // Isolated children receive their own skill instructions. Graph construction alone
     // does not mean a member ran, so count them on its first non-summary model call.
@@ -5000,9 +5070,13 @@ export async function createRun({
   // capture this indirection now and report their aliases when they resolve.
   let registerResolvedMCPToolAliases: (agent: RunAgent) => void = () => undefined;
   const agentInputs: AgentInputs[] = [];
+  /** Only where there is one to list: a `PreToolUse` hook also turns eager tool execution off. */
+  const fileMembers =
+    runFilesActive && attachedCodeEnvironmentAgentIds.size > 0 ? createRunFileMembers() : undefined;
   const subagentBuildState: SubagentBuildState = {
     configCount: 0,
     rootAgentIds: agents.map((agent) => agent.id),
+    members: fileMembers,
   };
   const prebuiltGraphInputs = new Map<string, AgentInputs>();
   const visitedConfigIds = new Set<string>();
@@ -5138,6 +5212,7 @@ export async function createRun({
    *  agent, including explicit and graph subagents. Lazy subagents report
    *  theirs through `registerResolvedMCPToolAliases` below. */
   const mcpToolAliases = collectRunMCPToolAliases(agents);
+  const names = createToolNames(mcpToolAliases);
   const mcpToolAliasKeys = new Set(
     mcpToolAliases.map(({ name, aliasName }) => `${name}\u0000${aliasName}`),
   );
@@ -5190,7 +5265,10 @@ export async function createRun({
     mcpToolAliases,
     [
       { hook: agentApprovalSession.hook },
-      ...(resolvedToolApprovalHooks ?? buildToolApprovalHooks(approvalContext)),
+      ...(resolvedToolApprovalHooks ?? buildToolApprovalHooks(approvalContext)).map((entry) => ({
+        ...entry,
+        hook: withPresentName(entry.hook, names),
+      })),
       ...(attachedHook ? [{ hook: attachedHook }] : []),
       /** Last, so its `allowedDecisions` (no `edit`) is the one the fold keeps. */
       ...(skillLearning ? [{ hook: skillLearning.hook(hitlCapable === true) }] : []),
@@ -5201,12 +5279,38 @@ export async function createRun({
           const found = sessionTools.find(
             ({ entry }) => (entry.name ?? SEND_MESSAGE) === input.toolName,
           );
+          // Session writes pause separately before event tools. A rejected write has no
+          // completion hook, so consume its replay marker here for every decision.
+          if (found) followReplay?.delete(input.toolUseId);
           const reads = isSessionReadTool(input.toolName) ? sessionReadHook : undefined;
           return (found?.hook ?? reads ?? automationReview)?.(input, signal) ?? {};
         }
       : undefined,
     (input) => signInTools.covers(input),
   );
+  if (proposals) {
+    approvalWiring?.hooks.register('PreToolUse', {
+      final: true,
+      hooks: [createFollowCheck(proposals)],
+    });
+  }
+  if (followReplay?.size && proposals) {
+    // Direct calls finish before event tools are previewed in the same model turn.
+    const completed = ({ toolUseId }: { toolUseId: string }) => {
+      followReplay.delete(toolUseId);
+      return {};
+    };
+    approvalWiring?.hooks.register('PostToolUse', { hooks: [completed] });
+    approvalWiring?.hooks.register('PostToolUseFailure', { hooks: [completed] });
+    approvalWiring?.hooks.register('PostToolBatch', {
+      hooks: [
+        ({ entries }) => {
+          if (entries.some(({ toolUseId }) => followReplay.has(toolUseId))) followReplay.clear();
+          return {};
+        },
+      ],
+    });
+  }
   approvalWiring?.hooks.register('PostToolUse', { hooks: [agentApprovalSession.rememberHook] });
   if (skillLearning) {
     /** Any untrusted result, success or failure, stops later edits from applying unreviewed. */
@@ -5301,6 +5405,14 @@ export async function createRun({
    * this guard is defense in depth).
    */
   let hooks = approvalWiring?.hooks;
+  if (fileMembers) {
+    hooks ??= new HookRegistry();
+    hooks.register('PreToolUse', {
+      pattern: String(Constants.SUBAGENT),
+      hooks: [fileMembers.hook],
+      internal: true,
+    });
+  }
   if (grantPolicy) {
     hooks ??= new HookRegistry();
     hooks.register('PreToolUse', { hooks: [grantPolicy.hook, grantPolicy.receipt] });
@@ -5371,6 +5483,7 @@ export async function createRun({
    * "session", giving SessionStart its once-per-conversation scope.
    */
   hooks = registerPluginHooks(hooks, {
+    names,
     agent: agents[0],
     userId: user?.id,
     sessionStartSource,
@@ -5384,7 +5497,8 @@ export async function createRun({
   /** A remote subagent asks through its own graph, which waits only in a run that can. */
   const childrenAsk =
     hitlCapable && pauseGap == null && canA2AChildAsk(agents, askToolAdminDisabled);
-  if (hitl || asksUserQuestions || childrenAsk || eventActorCheckpointing) {
+  const inputs = hitlCapable && pauseGap == null && toolsAsk;
+  if (hitl || asksUserQuestions || childrenAsk || inputs || eventActorCheckpointing) {
     const checkpointer = await getAgentCheckpointer(
       agentsEndpointConfig?.checkpointer,
       conversationId ?? requestBody?.conversationId,
@@ -5423,6 +5537,14 @@ export async function createRun({
     };
   }
 
+  const batchHandler = runHandlers?.[GraphEvents.ON_TOOL_EXECUTE];
+  if (inputs && batchHandler) {
+    runHandlers = {
+      ...runHandlers,
+      [GraphEvents.ON_TOOL_EXECUTE]: askingToolHandler(batchHandler),
+    };
+  }
+
   if (agentUsage && !summarizeOnly && messages?.length) {
     runHandlers = {
       ...runHandlers,
@@ -5432,6 +5554,8 @@ export async function createRun({
     };
   }
   runHandlers = reportCauses(runHandlers, toolHandler, signal, sessionSpend ? undefined : rater);
+  runHandlers = redactSubagentFailures(runHandlers);
+  runHandlers = applyRulesToCode(runHandlers, hooks, hitl != null || a2aChildHost.canAsk);
   if (protection != null) {
     runHandlers = {
       ...runHandlers,
@@ -5592,9 +5716,15 @@ export async function createRun({
     // The steer-drain hook rides the same registry but independently of the approval
     // policy: a PostToolBatch-only registry keeps the SDK's eager execution fast paths
     // (it gates on result-altering hooks, not registry presence).
-    ...(hitl && { humanInTheLoop: hitl.humanInTheLoop }),
+    ...((hitl || inputs) && {
+      humanInTheLoop: {
+        ...hitl?.humanInTheLoop,
+        enabled: true,
+        ...(inputs && { maxToolInputRounds: getMaxQuestionRounds(appConfig?.mcpSettings) }),
+      },
+    }),
     /** Keeps the checkpoint of a child. Without a policy hook it asks for no approval. */
-    ...(!hitl && a2aChildHost.canAsk && { humanInTheLoop: { enabled: true } }),
+    ...(!hitl && !inputs && a2aChildHost.canAsk && { humanInTheLoop: { enabled: true } }),
     ...(hooks && { hooks }),
     // Preemption is observation-only like the boundary hooks: the poll never
     // mutates and the SDK refuses to seal unless a PreemptBoundary matcher is

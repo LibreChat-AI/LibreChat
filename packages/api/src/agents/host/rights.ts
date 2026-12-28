@@ -40,6 +40,7 @@ export const RUN_RIGHTS: Readonly<Record<string, readonly Right[]>> = {
   generationWriteFences: [...WRITE, 'listIndexes'],
   resourcelocks: [...WRITE, 'listIndexes'],
   resourceLockClocks: APPEND,
+  processpresences: WRITE,
   agentkeyruns: APPEND,
   storedresponses: ['find', 'update', 'remove'],
   responsescopes: APPEND,

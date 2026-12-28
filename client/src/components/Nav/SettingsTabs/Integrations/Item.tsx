@@ -53,6 +53,7 @@ export function Item({
   const [open, setOpen] = useState(false);
   const [removing, setRemoving] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const removeRef = useRef<HTMLButtonElement | null>(null);
   const name = connection.name ?? connection.account.name;
   const token = connection.kind === 'github_token';
   const active = connection.status === 'active';
@@ -124,11 +125,16 @@ export function Item({
             leftButtons={
               <>
                 {canManage && !token && (
-                  <Button type="button" variant="destructive" onClick={() => setRemoving(true)}>
+                  <Button
+                    ref={removeRef}
+                    type="button"
+                    variant="destructive"
+                    onClick={() => setRemoving(true)}
+                  >
                     {localize('com_ui_remove')}
                   </Button>
                 )}
-                <Share access={connection.access} name={name} canManage={canManage} />
+                <Share access={connection.access} name={name} canManage={canManage} footer />
               </>
             }
             buttons={
@@ -151,6 +157,7 @@ export function Item({
           />
           <Confirm
             open={removing}
+            triggerRef={removeRef}
             connection={connection.id}
             title={localize('com_ui_events_connection_remove')}
             action={localize('com_ui_remove')}
@@ -184,6 +191,7 @@ export function Disconnect({
   const localize = useLocalize();
   const { remove } = useEventTokenMutations();
   const [confirming, setConfirming] = useState(false);
+  const disconnectRef = useRef<HTMLButtonElement | null>(null);
   const name = connection.name ?? connection.account.name;
   const removable =
     canManage || ((connection.access?.permissions ?? 0) & PermissionBits.DELETE) !== 0;
@@ -193,6 +201,7 @@ export function Disconnect({
   return (
     <>
       <Button
+        ref={disconnectRef}
         type="button"
         variant="outline"
         size="sm"
@@ -203,6 +212,7 @@ export function Disconnect({
       </Button>
       <Confirm
         open={confirming}
+        triggerRef={disconnectRef}
         connection={connection.id}
         title={localize('com_ui_pr_account_disconnect_title', { 0: name })}
         action={localize('com_ui_pr_account_disconnect')}

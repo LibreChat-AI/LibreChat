@@ -33,6 +33,7 @@ import type { SteerRequestUser } from './steering/refs';
 import { buildOwnerFilter, collectFileIds, toSteerFileRef } from './steering/refs';
 import { createQueuedTurnDeliveryReservation } from './queuedTurns';
 import { sanitizeFileForTransmit } from '../utils/message';
+import { admitSubmission } from './hooks/submission';
 import { sealQueuedSession } from './queuedSession';
 import { getReferencedQuotes } from '~/utils';
 
@@ -52,6 +53,8 @@ interface QueuedTurnHttpMethods extends AgentQueuedTurnMethods {
 }
 
 export interface AgentQueuedTurnHttpDeps {
+  /** The content rules, for text that plugins add. */
+  config?: Parameters<typeof admitSubmission>[1];
   /** Internal-only exact target captured by the session approval. */
   sessionTarget?: Parameters<AgentQueuedTurnMethods['enqueueAgentQueuedTurn']>[0]['sessionTarget'];
   getKey?: () => string | undefined;
@@ -130,6 +133,8 @@ export function toQueuedTurnReceipt(
     ...(turn.terminalReceipt?.outcome === 'admitted' &&
       turn.terminalReceipt.rootPredecessor === true && { rootPredecessor: true as const }),
     status: turn.status,
+    /** A claimed turn is being tried, and that try may have started its run. */
+    ...(turn.waiting === true && turn.status === 'queued' && { waiting: true as const }),
     ...(position != null && { position }),
     ...(turn.steerSource != null && {
       steer: {
@@ -415,6 +420,22 @@ export async function handleAgentQueuedTurnEnqueue(
   if (resolvedFiles.error != null) {
     return resolvedFiles.error;
   }
+  /** An agent that sends a message into another chat cannot be asked. */
+  const canAsk = deps.sessionTarget == null;
+  const admission = await admitSubmission(
+    {
+      text,
+      quotes,
+      canAsk,
+      userId: user.id,
+      sessionId: input.conversationId,
+      sendUnchecked: canAsk && input.sendUnchecked === true,
+    },
+    deps.config,
+  );
+  if (!admission.ok) {
+    return { status: admission.status, body: { ...admission.body } };
+  }
   try {
     const enqueueInput = {
       ...scope,
@@ -438,6 +459,7 @@ export async function handleAgentQueuedTurnEnqueue(
     const queued = await deps.methods.enqueueAgentQueuedTurn({
       ...enqueueInput,
       ...(input.afterStop === true && { afterStop: true }),
+      ...(admission.pluginContext && { pluginContext: admission.pluginContext }),
       openidSession: deps.sealSession?.(input.conversationId, input.clientRequestId),
       ...((input.codeApprovalMode != null ||
         ephemeralRun != null ||

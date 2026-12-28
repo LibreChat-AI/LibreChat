@@ -1,5 +1,5 @@
 import jwt from 'jsonwebtoken';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { MAX_MCP_OAUTH_PERSISTENCE_WAIT_MS } from 'librechat-data-provider';
 import { logger, encryptV2, decryptV2, getTenantId } from '@librechat/data-schemas';
 import type {
@@ -253,7 +253,16 @@ export interface StoredAuthorization {
   signInEnded: boolean;
 }
 
-export class MCPTokenStorage {
+export class MCPRefreshState {
+  /** Different binding scopes may still be reading the same grant when rotation finishes. */
+  readonly readers: Map<string, { count: number; generation: number }> = new Map();
+  /** Block reuse immediately, but only report a lost sign-in if persistence fails. */
+  readonly spent: Map<string, { fingerprint: string; pending: boolean }> = new Map();
+}
+
+export class MCPTokenStore {
+  constructor(private readonly renewal: MCPRefreshState) {}
+
   /**
    * Process-local in-flight refresh-token redemptions, keyed by
    * `tenantId:userId:serverName:bindingScope`. Every code path that redeems a refresh token
@@ -270,12 +279,26 @@ export class MCPTokenStorage {
    * refresh flight in `beginRefreshFlight`, because a `Map` in pod A says nothing
    * about what pod B is redeeming.
    */
-  private static inflightRefreshes = new Map<string, Promise<MCPOAuthTokens | null>>();
-  private static inflightRefreshControllers = new Map<string, AbortController>();
+  private inflightRefreshes = new Map<string, Promise<MCPOAuthTokens | null>>();
+  private inflightRefreshControllers = new Map<string, AbortController>();
   /** Resolves once the provider has issued the tokens of an in-flight redemption. */
-  private static inflightRefreshIssued = new Map<string, Promise<void>>();
-  private static inflightRefreshOwners = new Map<string, string>();
-  private static refreshTeardownCounts = new Map<string, number>();
+  private inflightRefreshIssued = new Map<string, Promise<void>>();
+  private inflightRefreshOwners = new Map<string, string>();
+  private fingerprint(record: IToken): string {
+    return createHash('sha256')
+      .update(JSON.stringify([getCredentialSetId(record), record.token]))
+      .digest('hex');
+  }
+
+  private rotation(owner: string, record: IToken) {
+    if (getTokenMetadata(record).refresh_spent === true) {
+      return { pending: false };
+    }
+    const entry = this.renewal.spent.get(owner);
+    return entry && entry.fingerprint === this.fingerprint(record) ? entry : undefined;
+  }
+
+  private refreshTeardownCounts = new Map<string, number>();
 
   /**
    * How long an in-flight redemption may run before it is aborted. Generous
@@ -284,7 +307,7 @@ export class MCPTokenStorage {
    * is freed when the aborted execution settles — never while it might still
    * reach the token endpoint with the old refresh token.
    */
-  static readonly INFLIGHT_REFRESH_STALE_MS = 60_000;
+  readonly INFLIGHT_REFRESH_STALE_MS = 60_000;
 
   /**
    * How long the cross-replica refresh flight is held: deliberately longer than the stale window
@@ -302,8 +325,7 @@ export class MCPTokenStorage {
    * Expiry remains the only recovery from a dead holder, which is why there is no renewal
    * heartbeat: nothing has to keep running for the flight to be reclaimed.
    */
-  private static readonly REFRESH_FLIGHT_LEASE_MS: number =
-    MCPTokenStorage.INFLIGHT_REFRESH_STALE_MS * 2;
+  private readonly REFRESH_FLIGHT_LEASE_MS: number = this.INFLIGHT_REFRESH_STALE_MS * 2;
 
   /**
    * How long a replica waits on a flight another replica holds before failing the attempt as
@@ -311,39 +333,38 @@ export class MCPTokenStorage {
    * against how long a caller blocks. A contended wait normally ends within a second, when the
    * holder's rotation lands and is adopted; this governs the holder that died.
    */
-  static readonly DEFAULT_REFRESH_FLIGHT_WAIT_MS = 15_000;
+  readonly DEFAULT_REFRESH_FLIGHT_WAIT_MS = 15_000;
 
   /**
    * Ceiling for a configured wait: half the stale window, because the wait runs *inside* the
    * redemption whose stale timer aborts it, and the other half is what remains to redeem once the
    * flight is acquired. A larger value would hand the outcome to that abort instead of the wait.
    */
-  static readonly MAX_REFRESH_FLIGHT_WAIT_MS: number =
-    MCPTokenStorage.INFLIGHT_REFRESH_STALE_MS / 2;
+  readonly MAX_REFRESH_FLIGHT_WAIT_MS: number = this.INFLIGHT_REFRESH_STALE_MS / 2;
 
   /** Interval between checks for a peer's rotation landing, or for its flight coming free. */
-  private static readonly REFRESH_FLIGHT_POLL_MS = 250;
+  private readonly REFRESH_FLIGHT_POLL_MS = 250;
 
   /** Clamps a server's `oauthRefreshWaitTimeout` into the window the stale abort allows. */
-  private static resolveRefreshFlightWaitMs(configured?: number): number {
+  private resolveRefreshFlightWaitMs(configured?: number): number {
     if (configured == null || !Number.isFinite(configured) || configured <= 0) {
       return this.DEFAULT_REFRESH_FLIGHT_WAIT_MS;
     }
     return Math.min(configured, this.MAX_REFRESH_FLIGHT_WAIT_MS);
   }
 
-  private static resolvePersistenceWaitMs(configured?: number): number {
+  private resolvePersistenceWaitMs(configured?: number): number {
     if (configured == null || !Number.isFinite(configured) || configured <= 0) return 15_000;
     return Math.min(configured, MAX_MCP_OAUTH_PERSISTENCE_WAIT_MS);
   }
 
-  static getLogPrefix(userId: string, serverName: string): string {
+  getLogPrefix(userId: string, serverName: string): string {
     return isSystemUserId(userId)
       ? `[MCP][${serverName}]`
       : `[MCP][User: ${userId}][${serverName}]`;
   }
 
-  private static getRefreshOwnerKey(
+  private getRefreshOwnerKey(
     userId: string,
     serverName: string,
     tenantId: string | undefined = getTenantId(),
@@ -351,7 +372,7 @@ export class MCPTokenStorage {
     return JSON.stringify([tenantId ?? '', userId, serverName]);
   }
 
-  static isRefreshTeardownActive(
+  isRefreshTeardownActive(
     userId: string,
     serverName: string,
     tenantId: string | undefined = getTenantId(),
@@ -361,7 +382,7 @@ export class MCPTokenStorage {
 
   /** Holds a per-user/server gate, then aborts and joins every process-local refresh that entered
    * before it. The returned release keeps successor refreshes out until teardown finishes. */
-  static async beginRefreshTeardown(userId: string, serverName: string): Promise<() => void> {
+  async beginRefreshTeardown(userId: string, serverName: string): Promise<() => void> {
     const ownerKey = this.getRefreshOwnerKey(userId, serverName);
     this.refreshTeardownCounts.set(ownerKey, (this.refreshTeardownCounts.get(ownerKey) ?? 0) + 1);
     const refreshes: Promise<MCPOAuthTokens | null>[] = [];
@@ -389,7 +410,7 @@ export class MCPTokenStorage {
   }
 
   /** Records upstream rejection without invalidating a newer refresh or interactive authorization. */
-  static async markAuthorizationRejected({
+  async markAuthorizationRejected({
     userId,
     serverName,
     credentialSetId,
@@ -445,7 +466,7 @@ export class MCPTokenStorage {
    * the token records, which the TTL index removes. It is false while the answer is unknown: a
    * failed read, or records of two generations, as in the middle of a renewal.
    */
-  static async hasStoredAuthorization({
+  async hasStoredAuthorization({
     userId,
     serverName,
     findToken,
@@ -495,6 +516,9 @@ export class MCPTokenStorage {
           signInEnded = !clientInfoData;
         }
         hasUsableAuthorization =
+          !!refreshTokenData &&
+          this.rotation(getMCPOAuthLeaseId(userId, serverName), refreshTokenData)?.pending !==
+            false &&
           !!refreshCredentialSetId &&
           refreshCredentialSetId === clientCredentialSetId &&
           (!accessCredentialSetId || refreshCredentialSetId === accessCredentialSetId) &&
@@ -533,7 +557,7 @@ export class MCPTokenStorage {
    * Confirms a flow-cached access token is still the token in persistent storage. This prevents
    * an old `mcp_get_tokens` result from being paired with newer client-binding metadata.
    */
-  static async isCurrentAccessToken({
+  async isCurrentAccessToken({
     userId,
     serverName,
     accessToken,
@@ -569,7 +593,7 @@ export class MCPTokenStorage {
   }
 
   /** Fails closed when separately stored OAuth records are not from the same authorization. */
-  static assertCredentialSetBinding(
+  assertCredentialSetBinding(
     serverName: string,
     tokenCredentialSetId: string | undefined,
     clientMetadata: Partial<OAuthStoredClientMetadata> | Record<string, unknown> | undefined,
@@ -591,7 +615,7 @@ export class MCPTokenStorage {
    * @param params.existingTokens - Optional: Pass existing token state to avoid duplicate DB calls.
    * This is useful when refreshing tokens, as getTokens() already has the token state.
    */
-  static async storeTokens(params: StoreTokensParams): Promise<MCPOAuthTokens> {
+  async storeTokens(params: StoreTokensParams): Promise<MCPOAuthTokens> {
     const lease = params.flowManager
       ? await params.flowManager.acquireLease(
           getMCPOAuthLeaseId(params.userId, params.serverName),
@@ -612,7 +636,7 @@ export class MCPTokenStorage {
     }
   }
 
-  private static async storeTokensUnderLease({
+  private async storeTokensUnderLease({
     userId,
     serverName,
     tokens,
@@ -627,7 +651,10 @@ export class MCPTokenStorage {
     signal,
     onStoreCommitted,
     onStorePreparing,
-  }: StoreTokensParams): Promise<MCPOAuthTokens> {
+    redemption,
+  }: StoreTokensParams & {
+    redemption?: { clientToken: string; rotated: boolean };
+  }): Promise<MCPOAuthTokens> {
     const logPrefix = this.getLogPrefix(userId, serverName);
     const rollbackWrites: Array<() => Promise<void>> = [];
 
@@ -701,7 +728,11 @@ export class MCPTokenStorage {
       }
 
       if (expectedCredentialSetId) {
-        if (!existingRefreshToken || !existingClientInfo) {
+        if (
+          !existingRefreshToken ||
+          !existingClientInfo ||
+          (redemption && existingClientInfo.token !== redemption.clientToken)
+        ) {
           throw new ReauthenticationRequiredError(serverName, 'binding');
         }
         // Only a verified refresh can inherit consent from storage.
@@ -740,6 +771,27 @@ export class MCPTokenStorage {
         credential_set_id: credentialSetId,
         authorization_id: authorizationId,
       };
+      const deleteOnRollback = (type: string, recordIdentifier: string, token: string) => {
+        if (!deleteTokens) {
+          return;
+        }
+        rollbackWrites.push(async () => {
+          const result = await deleteTokens({
+            userId,
+            type,
+            identifier: recordIdentifier,
+            token,
+            metadataCredentialSetId: credentialSetId,
+          });
+          if (result.deletedCount === 0) {
+            logger.warn(
+              `${logPrefix} Skipped OAuth rollback for ${type}; the record was superseded`,
+            );
+          }
+        });
+      };
+
+      let recoverAccess = false;
       const updateIfCurrent = async (
         existingToken: IToken,
         type: string,
@@ -747,6 +799,38 @@ export class MCPTokenStorage {
         tokenData: TokenUpdateData,
       ): Promise<void> => {
         const existingCredentialSetId = getCredentialSetId(existingToken);
+        const replacingRefresh = !redemption && type === 'mcp_oauth_refresh';
+        let marked = false;
+        const rollback = async () => {
+          const written = {
+            userId,
+            type,
+            identifier: recordIdentifier,
+            token: tokenData.token ?? existingToken.token,
+            metadataCredentialSetId: credentialSetId,
+          };
+          const spent = redemption?.rotated && type === 'mcp_oauth_refresh';
+          if (spent && !this.isRefreshTeardownActive(userId, serverName)) {
+            await deleteTokens?.(written);
+            return;
+          }
+          const restored = await updateToken!(written, {
+            token: existingToken.token,
+            expiresAt: existingToken.expiresAt,
+            metadata:
+              spent || marked
+                ? { ...getTokenMetadata(existingToken), refresh_spent: true }
+                : cloneTokenMetadata(existingToken),
+          });
+          if (!restored) {
+            logger.warn(
+              `${logPrefix} Skipped OAuth rollback for ${type}; the record was superseded`,
+            );
+          }
+        };
+        // A refresh owns a fresh random generation. Journal before I/O so an applied
+        // write with a lost acknowledgement can be undone by that generation alone.
+        if (redemption) rollbackWrites.push(rollback);
         const updated = await updateToken!(
           {
             userId,
@@ -756,33 +840,29 @@ export class MCPTokenStorage {
             metadataCredentialSetId: existingCredentialSetId ?? null,
           },
           tokenData,
+          replacingRefresh ? { returnDocument: 'before' } : undefined,
         );
         if (!updated) {
+          if (redemption) rollbackWrites.pop();
+          // TTL can remove expired access between the read and this update.
+          // Claim refresh before inserting access, keeping client as the commit marker.
+          if (
+            redemption &&
+            type === 'mcp_oauth' &&
+            existingToken.expiresAt?.getTime() <= Date.now() &&
+            findToken &&
+            !(await findToken({ userId, type, identifier: recordIdentifier }))
+          ) {
+            recoverAccess = true;
+            return;
+          }
           throw new ReauthenticationRequiredError(serverName, 'binding');
         }
-        const postWriteToken = tokenData.token ?? existingToken.token;
-        const previousMetadata = cloneTokenMetadata(existingToken);
-        rollbackWrites.push(async () => {
-          const restored = await updateToken!(
-            {
-              userId,
-              type,
-              identifier: recordIdentifier,
-              token: postWriteToken,
-              metadataCredentialSetId: credentialSetId,
-            },
-            {
-              token: existingToken.token,
-              expiresAt: existingToken.expiresAt,
-              metadata: previousMetadata,
-            },
-          );
-          if (!restored) {
-            logger.warn(
-              `${logPrefix} Skipped OAuth rollback for ${type}; the record was superseded`,
-            );
-          }
-        });
+        if (!redemption) {
+          // A renewal without the lease can mark the original between our read and write.
+          marked = replacingRefresh && getTokenMetadata(updated).refresh_spent === true;
+          rollbackWrites.push(rollback);
+        }
       };
 
       const createWithRollback = async (
@@ -790,24 +870,19 @@ export class MCPTokenStorage {
         recordIdentifier: string,
         tokenData: TokenCreateData,
       ): Promise<void> => {
-        await createToken(tokenData);
-        if (!deleteTokens) {
-          return;
-        }
-        rollbackWrites.push(async () => {
-          const result = await deleteTokens({
-            userId,
-            type,
-            identifier: recordIdentifier,
-            token: tokenData.token,
-            metadataCredentialSetId: credentialSetId,
-          });
-          if (result.deletedCount === 0) {
-            logger.warn(
-              `${logPrefix} Skipped OAuth create rollback for ${type}; the record was superseded`,
-            );
+        if (redemption && type === 'mcp_oauth') {
+          deleteOnRollback(type, recordIdentifier, tokenData.token);
+          const inserted = await createToken(tokenData, { ifAbsent: true });
+          if (
+            inserted.token !== tokenData.token ||
+            getCredentialSetId(inserted) !== credentialSetId
+          ) {
+            throw new ReauthenticationRequiredError(serverName, 'binding');
           }
-        });
+        } else {
+          await createToken(tokenData);
+          deleteOnRollback(type, recordIdentifier, tokenData.token);
+        }
       };
 
       interface PlannedTokenWrite {
@@ -1004,7 +1079,12 @@ export class MCPTokenStorage {
             write.identifier,
             write.updateData,
           );
-          logger.debug(`${logPrefix} Updated existing ${write.description}`);
+          if (recoverAccess && write.type === 'mcp_oauth_refresh') {
+            if (signal?.aborted) {
+              throw new Error('Token storage aborted by OAuth teardown');
+            }
+            await createWithRollback('mcp_oauth', identifier, accessTokenData);
+          }
         } else if (write.createData) {
           await createWithRollback(write.type, write.identifier, write.createData);
           logger.debug(`${logPrefix} Created ${write.description}`);
@@ -1024,12 +1104,10 @@ export class MCPTokenStorage {
             : Date.now(),
         expires_at: accessTokenExpiry.getTime(),
       };
-      /**
-       * An interactive response without a refresh token must never bind an older refresh
-       * secret to the new client. Remove that stale record after the committed writes. This
-       * cleanup is best-effort and fully scoped; reads already omit it if a crash or transient
-       * database error leaves it behind.
-       */
+      await onStoreCommitted?.(storedTokens);
+
+      // Until sign-in commits the original grant must remain available for rollback,
+      // including any spent mark a concurrent redemption wrote after preflight.
       if (
         !expectedCredentialSetId &&
         !tokens.refresh_token &&
@@ -1037,39 +1115,6 @@ export class MCPTokenStorage {
         getCredentialSetId(existingRefreshToken) !== credentialSetId &&
         deleteTokens
       ) {
-        /** Journaled before the delete, so one that applied and then failed is undone too. */
-        let alreadyGone = false;
-        rollbackWrites.push(async () => {
-          if (alreadyGone) {
-            return;
-          }
-          const remainingMs = existingRefreshToken.expiresAt.getTime() - Date.now();
-          const [current, owned] = await Promise.all([
-            findToken!({
-              userId,
-              type: 'mcp_oauth_refresh',
-              identifier: `${identifier}:refresh`,
-            }),
-            findToken!({
-              userId,
-              type: 'mcp_oauth',
-              identifier,
-              metadataCredentialSetId: credentialSetId,
-            }),
-          ]);
-          /** Not over a newer record, nor for a grant that was superseded or removed. */
-          if (current || !owned || remainingMs <= 0) {
-            return;
-          }
-          await createToken({
-            userId,
-            type: 'mcp_oauth_refresh',
-            identifier: `${identifier}:refresh`,
-            token: existingRefreshToken.token,
-            expiresIn: remainingMs / 1000,
-            metadata: cloneTokenMetadata(existingRefreshToken),
-          });
-        });
         try {
           const result = await deleteTokens({
             userId,
@@ -1079,8 +1124,6 @@ export class MCPTokenStorage {
             metadataCredentialSetId: getCredentialSetId(existingRefreshToken) ?? null,
           });
           if (result.deletedCount === 0) {
-            /** Someone else removed it, for their own reason: it stays removed. */
-            alreadyGone = true;
             logger.debug(`${logPrefix} Stale refresh token was already superseded`);
           }
         } catch (cleanupError) {
@@ -1090,7 +1133,17 @@ export class MCPTokenStorage {
         }
       }
 
-      await onStoreCommitted?.(storedTokens);
+      if (!redemption && existingRefreshToken) {
+        const owner = getMCPOAuthLeaseId(userId, serverName);
+        const entry = this.renewal.spent.get(owner);
+        if (
+          entry &&
+          !entry.pending &&
+          entry.fingerprint === this.fingerprint(existingRefreshToken)
+        ) {
+          this.renewal.spent.delete(owner);
+        }
+      }
 
       logger.debug(`${logPrefix} Stored OAuth tokens`, {
         client_id: clientInfo?.client_id,
@@ -1128,7 +1181,7 @@ export class MCPTokenStorage {
    * token stored, no refresh callback, etc.). Throws `ReauthenticationRequiredError`
    * when the refresh server response indicates the client registration is stale.
    */
-  static async forceRefreshTokens(
+  async forceRefreshTokens(
     params: GetTokensParams & {
       existingAccessToken?: IToken | null;
     },
@@ -1200,6 +1253,9 @@ export class MCPTokenStorage {
      * who joined. Cancellation is waiter-specific via `raceWithAbort`; the
      * execution itself is bounded by the internal stale-abort controller below.
      */
+    const readers = this.renewal.readers.get(leaseId) ?? { count: 0, generation: 0 };
+    readers.count++;
+    this.renewal.readers.set(leaseId, readers);
     const executionController = new AbortController();
     const staleTimerRef: { current?: NodeJS.Timeout } = {};
     let markIssued = () => {};
@@ -1227,6 +1283,7 @@ export class MCPTokenStorage {
         if (executionController.signal.aborted) return null;
       }
       /** Serialize with the redemptions other replicas may be running for this credential. */
+      const observed = readers.generation;
       let flight: MCPRefreshFlight | null = null;
       if (flowManager && params.coordinateRefresh === true) {
         try {
@@ -1298,6 +1355,8 @@ export class MCPTokenStorage {
         }
         return await this.executeTokenRefresh({
           ...params,
+          readers,
+          observed,
           refreshTokens: async (...args) => {
             const tokens = await refreshTokens(...args);
             markIssued();
@@ -1326,6 +1385,9 @@ export class MCPTokenStorage {
         throw new MCPTokenRefreshUnavailableError(serverName, error);
       })
       .finally(() => {
+        if (--readers.count === 0) {
+          this.renewal.readers.delete(leaseId);
+        }
         if (staleTimerRef.current) {
           clearTimeout(staleTimerRef.current);
         }
@@ -1358,11 +1420,11 @@ export class MCPTokenStorage {
     staleTimerRef.current = setTimeout(() => {
       if (this.inflightRefreshes.get(refreshKey) === refreshPromise) {
         logger.warn(
-          `${logPrefix} Aborting stalled in-flight token refresh after ${MCPTokenStorage.INFLIGHT_REFRESH_STALE_MS}ms`,
+          `${logPrefix} Aborting stalled in-flight token refresh after ${this.INFLIGHT_REFRESH_STALE_MS}ms`,
         );
         executionController.abort();
       }
-    }, MCPTokenStorage.INFLIGHT_REFRESH_STALE_MS);
+    }, this.INFLIGHT_REFRESH_STALE_MS);
     staleTimerRef.current.unref?.();
     this.inflightRefreshes.set(refreshKey, refreshPromise);
     this.inflightRefreshControllers.set(refreshKey, executionController);
@@ -1372,7 +1434,7 @@ export class MCPTokenStorage {
   }
 
   /** Records rejection inside the common refresh lifetime, without blocking entry-point coalescing. */
-  private static async recordRefreshRejection(params: GetTokensParams): Promise<void> {
+  private async recordRefreshRejection(params: GetTokensParams): Promise<void> {
     if (!params.rejectedCredentialSetId || !params.updateToken) return;
     try {
       await this.markAuthorizationRejected({
@@ -1413,7 +1475,7 @@ export class MCPTokenStorage {
    * the wait would be correct but pointless: it burns a second rotation on a credential
    * that was just replaced.
    */
-  private static async beginRefreshFlight({
+  private async beginRefreshFlight({
     userId,
     serverName,
     findToken,
@@ -1438,7 +1500,7 @@ export class MCPTokenStorage {
     logPrefix: string;
   }): Promise<MCPRefreshFlight> {
     const flightLeaseId = getMCPOAuthRefreshFlightLeaseId(userId, serverName);
-    const leaseMs = MCPTokenStorage.REFRESH_FLIGHT_LEASE_MS;
+    const leaseMs = this.REFRESH_FLIGHT_LEASE_MS;
 
     /**
      * Baseline for recognizing a peer's rotation: the stored credential changing under us, rather
@@ -1505,7 +1567,7 @@ export class MCPTokenStorage {
         announcedWait = true;
         logger.debug(`${logPrefix} Waiting for a token refresh held by another replica`);
       }
-      await new Promise((resolve) => setTimeout(resolve, MCPTokenStorage.REFRESH_FLIGHT_POLL_MS));
+      await new Promise((resolve) => setTimeout(resolve, this.REFRESH_FLIGHT_POLL_MS));
     }
     return { lease: null, aborted: true };
   }
@@ -1523,7 +1585,7 @@ export class MCPTokenStorage {
    * rotated, the credential the redemption submits. Reading it once under the flight is what keeps
    * the fence off the serial-read budget the auth and startup paths are measured against.
    */
-  private static async resolveAcquiredFlight({
+  private async resolveAcquiredFlight({
     userId,
     serverName,
     findToken,
@@ -1572,7 +1634,7 @@ export class MCPTokenStorage {
   }
 
   /** Releases a flight lease without letting a release failure mask the caller's outcome. */
-  private static async releaseRefreshFlight(lease: FlowLease, logPrefix: string): Promise<void> {
+  private async releaseRefreshFlight(lease: FlowLease, logPrefix: string): Promise<void> {
     try {
       await lease.release();
     } catch (releaseError) {
@@ -1582,7 +1644,7 @@ export class MCPTokenStorage {
     }
   }
 
-  private static readRefreshTokenRecord({
+  private readRefreshTokenRecord({
     userId,
     serverName,
     findToken,
@@ -1609,7 +1671,7 @@ export class MCPTokenStorage {
    * because `forceRefreshTokens` is also the 401 path: there the resource server — not
    * `expiresAt` — is the authority, and returning the token it just rejected would loop.
    */
-  private static async adoptRotatedTokens({
+  private async adoptRotatedTokens({
     userId,
     serverName,
     findToken,
@@ -1677,7 +1739,7 @@ export class MCPTokenStorage {
    * `signal` aborts first, that waiter receives `null` (matching the prior
    * abort contract) while the shared execution continues for other callers.
    */
-  private static raceWithAbort(
+  private raceWithAbort(
     promise: Promise<MCPOAuthTokens | null>,
     signal?: AbortSignal,
   ): Promise<MCPOAuthTokens | null> {
@@ -1711,7 +1773,7 @@ export class MCPTokenStorage {
    * replaying the consumed one (which RFC 9700 reuse detection punishes by
    * revoking the whole grant family).
    */
-  private static async executeTokenRefresh({
+  private async executeTokenRefresh({
     userId,
     serverName,
     findToken,
@@ -1727,7 +1789,11 @@ export class MCPTokenStorage {
     flowManager,
     leaseId,
     leaseGeneration,
+    readers,
+    observed,
   }: GetTokensParams & {
+    readers: { generation: number };
+    observed: number;
     existingAccessToken?: IToken | null;
     /**
      * The refresh record already read under the flight this redemption holds. Reused rather than
@@ -1809,6 +1875,7 @@ export class MCPTokenStorage {
       }
 
       if (
+        !clientInfoData ||
         !clientInfo?.client_id ||
         !storedTokenEndpoint ||
         !storedServerUrl ||
@@ -1850,6 +1917,13 @@ export class MCPTokenStorage {
         throw new Error('Token refresh aborted before reaching the token endpoint');
       }
 
+      const prior = this.rotation(leaseId, refreshTokenData);
+      if (prior?.pending || readers.generation !== observed) {
+        throw new MCPTokenRefreshUnavailableError(serverName, new Error('Concurrent rotation'));
+      }
+      if (prior) {
+        throw new ReauthenticationRequiredError(serverName, 'binding');
+      }
       let newTokens: MCPOAuthTokens;
       try {
         newTokens = await refreshTokens(decryptedRefreshToken, metadata, signal);
@@ -1877,25 +1951,34 @@ export class MCPTokenStorage {
         expires_at: newTokens.expires_at,
       });
 
-      if (signal.aborted) {
-        throw new Error('Token refresh aborted before storing refreshed credentials');
+      const rotated =
+        !!newTokens.refresh_token && newTokens.refresh_token !== decryptedRefreshToken;
+      const rotation = rotated
+        ? { fingerprint: this.fingerprint(refreshTokenData), pending: true }
+        : undefined;
+      if (rotation) {
+        this.renewal.spent.set(leaseId, rotation);
       }
-
+      let committed = false;
       let persistenceLease: FlowLease | null = null;
-      if (flowManager && leaseGeneration !== undefined) {
-        persistenceLease = await flowManager.acquireLease(leaseId, {
-          expectedGeneration: leaseGeneration,
-        });
-        if (!persistenceLease) {
-          logger.debug(`${logPrefix} Discarding refresh response superseded by OAuth teardown`);
-          return null;
-        }
-      }
-
-      // Store the refreshed tokens (handles both create and update)
-      // Pass existing token state to avoid duplicate DB calls
       let storedTokens: MCPOAuthTokens;
       try {
+        if (signal.aborted) {
+          throw new Error('Token refresh aborted before storing refreshed credentials');
+        }
+
+        if (flowManager && leaseGeneration !== undefined) {
+          persistenceLease = await flowManager.acquireLease(leaseId, {
+            expectedGeneration: leaseGeneration,
+          });
+          if (!persistenceLease) {
+            logger.debug(`${logPrefix} Discarding refresh response superseded by OAuth teardown`);
+            return null;
+          }
+        }
+
+        // Store the refreshed tokens (handles both create and update)
+        // Pass existing token state to avoid duplicate DB calls
         let preparedRefreshCommit: ((tokens?: MCPOAuthTokens) => Promise<void>) | undefined;
         storedTokens = await this.storeTokensUnderLease({
           userId,
@@ -1913,6 +1996,7 @@ export class MCPTokenStorage {
           },
           metadata: storedClientMetadata,
           expectedCredentialSetId: refreshCredentialSetId,
+          redemption: { clientToken: clientInfoData.token, rotated },
           signal,
           onStorePreparing:
             onRefreshPreparing == null
@@ -1928,7 +2012,46 @@ export class MCPTokenStorage {
             }
           },
         });
+        committed = true;
       } finally {
+        if (rotation && committed) {
+          if (this.renewal.spent.get(leaseId) === rotation) {
+            this.renewal.spent.delete(leaseId);
+          }
+        } else if (rotation) {
+          rotation.pending = false;
+          try {
+            const spent = {
+              userId,
+              type: 'mcp_oauth_refresh',
+              identifier: `${identifier}:refresh`,
+              token: refreshTokenData.token,
+              metadataCredentialSetId: refreshCredentialSetId,
+            };
+            // Disconnect needs the original value for revocation. A sign-in holding
+            // the lease also needs it for its conditional write and may roll it back.
+            const lostLease = flowManager != null && !persistenceLease;
+            const invalidated =
+              lostLease || this.isRefreshTeardownActive(userId, serverName)
+                ? await updateToken?.(spent, {
+                    metadata: { ...getTokenMetadata(refreshTokenData), refresh_spent: true },
+                  })
+                : (await deleteTokens?.(spent))?.deletedCount;
+            const retained = lostLease || (!invalidated && (await findToken(spent)));
+            if (!retained && this.renewal.spent.get(leaseId) === rotation) {
+              this.renewal.spent.delete(leaseId);
+            }
+          } catch (error) {
+            logger.warn(
+              `${logPrefix} Failed to remove spent refresh token`,
+              getSafeErrorMetadata(error),
+            );
+          }
+        }
+        if (rotation) {
+          // A reader that started before the save settled can still hold the old ciphertext.
+          readers.generation++;
+        }
         try {
           await persistenceLease?.release();
         } catch (releaseError) {
@@ -1990,7 +2113,7 @@ export class MCPTokenStorage {
           );
           const publishPreparedCleanup = await onRefreshPreparing?.();
           const results = await Promise.allSettled([
-            MCPTokenStorage.deleteClientRegistration({
+            this.deleteClientRegistration({
               userId,
               serverName,
               deleteTokens,
@@ -2025,10 +2148,55 @@ export class MCPTokenStorage {
     }
   }
 
+  /** Read the teardown snapshot without renewing. Even a spent refresh token can be revoked. */
+  async getRevocationTokens({
+    userId,
+    serverName,
+    findToken,
+  }: Pick<GetTokensParams, 'userId' | 'serverName' | 'findToken'>): Promise<{
+    credential_set_id: string;
+    access_token?: string;
+    refresh_token?: string;
+  } | null> {
+    const identifier = `mcp:${serverName}`;
+    const access = await findToken({ userId, type: 'mcp_oauth', identifier });
+    const refresh = await findToken({
+      userId,
+      type: 'mcp_oauth_refresh',
+      identifier: `${identifier}:refresh`,
+    });
+    const credentialSetId = getCredentialSetId(access ?? refresh);
+    if (!credentialSetId || (refresh && getCredentialSetId(refresh) !== credentialSetId)) {
+      return null;
+    }
+
+    // An unreadable record should not prevent revocation of the other token.
+    const decrypt = async (record: IToken | null) => {
+      if (!record?.token) {
+        return undefined;
+      }
+      try {
+        return await decryptV2(record.token);
+      } catch (error) {
+        logger.warn('[MCP] Unable to read a token for revocation', getSafeErrorMetadata(error));
+        return undefined;
+      }
+    };
+    const [accessToken, refreshToken] = await Promise.all([
+      access?.expiresAt && access.expiresAt <= new Date() ? undefined : decrypt(access),
+      decrypt(refresh),
+    ]);
+    return {
+      credential_set_id: credentialSetId,
+      access_token: accessToken,
+      refresh_token: refreshToken,
+    };
+  }
+
   /**
    * Retrieves OAuth tokens for an MCP server
    */
-  static async getTokens({
+  async getTokens({
     userId,
     serverName,
     findToken,
@@ -2138,7 +2306,7 @@ export class MCPTokenStorage {
    * Throws `ReauthenticationRequiredError('binding')` when the access record carries no
    * credential set or its client metadata no longer agrees with it.
    */
-  private static async readStoredTokens({
+  private async readStoredTokens({
     userId,
     serverName,
     findToken,
@@ -2186,16 +2354,21 @@ export class MCPTokenStorage {
       expires_at: accessTokenData.expiresAt?.getTime(),
     };
 
-    if (refreshTokenData && getCredentialSetId(refreshTokenData) === credentialSetId) {
+    if (
+      refreshTokenData &&
+      getCredentialSetId(refreshTokenData) === credentialSetId &&
+      (this.isRefreshTeardownActive(userId, serverName) ||
+        this.rotation(getMCPOAuthLeaseId(userId, serverName), refreshTokenData)?.pending !== false)
+    ) {
       tokens.refresh_token = await decryptV2(refreshTokenData.token);
     } else if (refreshTokenData) {
-      logger.warn(`${logPrefix} Ignoring refresh token from a different OAuth credential set`);
+      logger.warn(`${logPrefix} Ignoring spent or mismatched OAuth refresh token`);
     }
 
     return tokens;
   }
 
-  static async getClientInfoAndMetadata({
+  async getClientInfoAndMetadata({
     userId,
     serverName,
     findToken,
@@ -2230,7 +2403,7 @@ export class MCPTokenStorage {
   }
 
   /** Deletes only the stored client registration for a specific user and server */
-  static async deleteClientRegistration({
+  async deleteClientRegistration({
     userId,
     serverName,
     deleteTokens,
@@ -2255,7 +2428,7 @@ export class MCPTokenStorage {
   /**
    * Deletes all OAuth-related tokens for a specific user and server
    */
-  static async deleteUserTokens({
+  async deleteUserTokens({
     userId,
     serverName,
     deleteToken,
@@ -2288,3 +2461,6 @@ export class MCPTokenStorage {
     });
   }
 }
+
+/** The application shares one store across callbacks, status checks and connections. */
+export const MCPTokenStorage: MCPTokenStore = new MCPTokenStore(new MCPRefreshState());

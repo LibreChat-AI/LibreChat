@@ -257,7 +257,10 @@ export interface MCPOAuthCleanupDependencies {
   >;
   tokenStorage: Pick<
     typeof MCPTokenStorage,
-    'deleteUserTokens' | 'getClientInfoAndMetadata' | 'getTokens' | 'assertCredentialSetBinding'
+    | 'deleteUserTokens'
+    | 'getClientInfoAndMetadata'
+    | 'getRevocationTokens'
+    | 'assertCredentialSetBinding'
   > &
     Partial<Pick<typeof MCPTokenStorage, 'beginRefreshTeardown'>>;
   findToken: TokenMethods['findToken'];
@@ -580,7 +583,7 @@ async function cleanupMCPServerOAuthWithFenceHeld({
     }
     if (clientTokenData) {
       try {
-        tokens = await dependencies.tokenStorage.getTokens({
+        tokens = await dependencies.tokenStorage.getRevocationTokens({
           userId,
           serverName,
           findToken: findSnapshottedToken,

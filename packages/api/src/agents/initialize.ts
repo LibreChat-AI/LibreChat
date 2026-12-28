@@ -7,7 +7,6 @@ import {
   Constants,
   ErrorTypes,
   EModelEndpoint,
-  skillItem,
   EToolResources,
   canToolResourceConsume,
   paramEndpoints,
@@ -60,6 +59,7 @@ import type {
   ResolvedSkillCatalog,
   TListSkillsByAccess,
   TGetSkillByName,
+  SkillScope,
 } from './skills';
 import type {
   ServerRequest,
@@ -107,6 +107,14 @@ import {
   workspaceFileOperation,
 } from './tools';
 import {
+  getToolName,
+  hasGoogleSearchTool,
+  hasProviderWebSearch,
+  stripWebSearchPlugin,
+  isProviderWebSearchTool,
+  removeDeniedProviderTools,
+} from './search';
+import {
   resolveAttachedWorkspaceCommandTimeoutMax,
   resolveAttachedWorkspaceCommandTimeoutDefault,
   workspaceTargetParameter,
@@ -136,6 +144,12 @@ import {
   normalizeAgentToolKeys,
 } from '~/mcp/utils';
 import {
+  grantedSkillIds,
+  withholdSkills,
+  narrowGrantedTools,
+  omittedSignInServers,
+} from '~/agents/authority/execution';
+import {
   resolveAgentInferenceParameters,
   restoreAgentInferenceInput,
   retainAgentInferenceInput,
@@ -148,11 +162,6 @@ import {
   formatChatProjectInstructions,
   hydrateChatProjectContextResources,
 } from '../projects/context';
-import {
-  withholdSkills,
-  narrowGrantedTools,
-  omittedSignInServers,
-} from '~/agents/authority/execution';
 import {
   CodeInterpreterSpreadsheetUnavailableError,
   isFatalAgentInitializationError,
@@ -203,6 +212,7 @@ import { admitCurrentFileBudget } from './files/budget';
 import { keepsSkillReferences } from '~/skills/codeEnv';
 import { deferByDefault } from './automations/settings';
 import { allowsFileResource } from '~/files/consumers';
+import { getKeyedServers } from './credentials/server';
 import { applyDeferredToolLoading } from './deferral';
 import { shouldGuideSkill } from '~/skills/learning';
 import { applyTurnDelivery } from './files/delivery';
@@ -557,97 +567,8 @@ export function resolveResendToolResources({
   return toolResourceSet;
 }
 
-function getToolName(tool: unknown): string | undefined {
-  if (tool == null || typeof tool !== 'object') {
-    return undefined;
-  }
-  const { name } = tool as { name?: unknown };
-  return typeof name === 'string' ? name : undefined;
-}
-
 function hasToolDefinition(toolDefinitions: LCTool[] | undefined, name: string): boolean {
   return toolDefinitions?.some((toolDefinition) => toolDefinition.name === name) === true;
-}
-
-function hasGoogleSearchTool(tool: unknown): boolean {
-  if (tool == null || typeof tool !== 'object') {
-    return false;
-  }
-  return 'googleSearch' in tool || 'googleSearchRetrieval' in tool;
-}
-
-/**
- * Whether a provider-built tool is that provider's own web search.
- *
- * Each provider spells it differently — OpenAI `{ type: 'web_search' }`, Anthropic
- * `{ type: 'web_search_20250305', name: 'web_search' }`, Google `{ googleSearch: {} }` —
- * and the tool is already built by the time it reaches here, so the shape is what
- * identifies it rather than the parameter that asked for it.
- */
-function isProviderWebSearchTool(tool: unknown): boolean {
-  if (tool == null || typeof tool !== 'object') {
-    return false;
-  }
-  if (hasGoogleSearchTool(tool)) {
-    return true;
-  }
-  if (getToolName(tool) === Tools.web_search) {
-    return true;
-  }
-  const { type } = tool as { type?: unknown };
-  return typeof type === 'string' && type.startsWith(Tools.web_search);
-}
-
-/**
- * Removes OpenRouter's web-search plugin from a built LLM config.
- *
- * OpenRouter does not receive web search as a tool — `getOpenAIConfig` encodes it
- * as `modelKwargs.plugins: [{ id: 'web' }]` and pushes no tool at all — so the
- * provider-tool filter has nothing to strip on that path and the plugin would
- * still reach the provider for a role that was denied.
- */
-function stripWebSearchPlugin(llmConfig: Record<string, unknown>): number {
-  const modelKwargs = llmConfig.modelKwargs as { plugins?: unknown } | undefined;
-  if (modelKwargs == null || !Array.isArray(modelKwargs.plugins)) {
-    return 0;
-  }
-  const plugins = modelKwargs.plugins as Array<{ id?: unknown }>;
-  const remaining = plugins.filter((plugin) => !isWebSearchPlugin(plugin));
-  const removed = plugins.length - remaining.length;
-  if (removed === 0) {
-    return 0;
-  }
-  if (remaining.length > 0) {
-    modelKwargs.plugins = remaining;
-  } else {
-    delete modelKwargs.plugins;
-  }
-  return removed;
-}
-
-function isWebSearchPlugin(plugin: unknown): boolean {
-  return (plugin as { id?: unknown } | null)?.id === 'web';
-}
-
-/**
- * Whether a built provider config turns native web search on, as a tool or as
- * OpenRouter's plugin.
- *
- * Read from the builder's output rather than from `model_parameters.web_search`:
- * the parameter is one of several inputs — an endpoint's `defaultParams`,
- * `customParams` defaults and `addParams` all reach the same switch, and
- * `addParams` is applied last — so the output is the only place every route
- * has already converged.
- */
-function hasProviderWebSearch(
-  tools: unknown[] | undefined,
-  llmConfig: Record<string, unknown>,
-): boolean {
-  if (tools?.some(isProviderWebSearchTool) === true) {
-    return true;
-  }
-  const plugins = (llmConfig.modelKwargs as { plugins?: unknown } | undefined)?.plugins;
-  return Array.isArray(plugins) && plugins.some(isWebSearchPlugin);
 }
 
 /**
@@ -959,6 +880,10 @@ export type InitializedAgent = Agent & {
    * that should be routed to the bash fallback) without an extra DB lookup.
    */
   activeSkillNames?: Set<string>;
+  /** Carried to the tool handlers, which decide at each call whether a skill may be used. */
+  skillScope?: SkillScope;
+  /** The skills the catalog showed the model. */
+  shownSkillIds?: string[];
   /** Number of skills in the catalog (used to determine if SkillTool should be registered) */
   skillCount?: number;
   /**
@@ -1039,6 +964,9 @@ export interface InitializeAgentParams {
   requestBody?: RequestBody;
   /** Request files */
   requestFiles?: IMongoFile[];
+  /** Stored files that the messages of this turn name and whose content the caller gives the model
+   *  itself. As with files of earlier turns, the tools of the agent can use them. */
+  namedFileIds?: string[];
   /** Host-authorized, hydrated inputs for an isolated execution. Suppresses parent history reads. */
   authorizedRunFiles?: readonly TFile[];
   /** Function to load agent tools */
@@ -1049,6 +977,8 @@ export interface InitializeAgentParams {
     actions?: string[];
     model: string | null;
     tool_options: AgentToolOptions | undefined;
+    /** The tools and servers that use one of the agent's secrets, and then no other key. */
+    secret_tools: string[] | undefined;
     tool_resources: AgentToolResources | undefined;
     /** The agent's saved preference; `off` lets the loader skip reading the instructions. */
     repositoryInstructions?: RepositoryInstructionMode;
@@ -1325,6 +1255,7 @@ export async function initializeAgent(
     agent: suppliedAgent,
     loadTools,
     requestFiles = [],
+    namedFileIds = [],
     authorizedRunFiles,
     conversationId,
     endpointOption,
@@ -1371,23 +1302,12 @@ export async function initializeAgent(
    * tool is not registered, so the model is not offered what it would only be refused.
    */
   const { accessibleSkillIds: usableSkillIds = [] } = params;
-  const skillsGranted =
-    narrowGrantedTools(params.req, inputAgent.id, [AgentCapabilities.skills]).length > 0;
-  const grantedSkills = new Set(
-    skillsGranted
-      ? []
-      : narrowGrantedTools(
-          params.req,
-          inputAgent.id,
-          usableSkillIds.map((id) => skillItem(String(id))),
-        ),
-  );
-  if (!skillsGranted && grantedSkills.size === 0 && usableSkillIds.length > 0)
+  const granted = grantedSkillIds(params.req, inputAgent.id, usableSkillIds);
+  const skillsGranted = granted == null;
+  if (granted?.length === 0 && usableSkillIds.length > 0) {
     withholdSkills(params.req);
-  /** All of them, or the ones the grant names. */
-  const accessibleSkillIds = skillsGranted
-    ? params.accessibleSkillIds
-    : usableSkillIds.filter((id) => grantedSkills.has(skillItem(String(id))));
+  }
+  const accessibleSkillIds = granted ?? params.accessibleSkillIds;
   /** Decided here from the agent being set up, so one agent's picks never reach another. */
   const selectedByAgent = hasSelectedSkills(agent);
   const { user, appConfig } = runtime;
@@ -1673,9 +1593,7 @@ export async function initializeAgent(
       [
         ...(manualSkillPrimes ?? []),
         ...(alwaysApplySkillPrimes ?? []),
-        ...(resolvedSkillCatalog?.activeSkills.filter(
-          (skill) => skill.disableModelInvocation !== true,
-        ) ?? []),
+        ...(resolvedSkillCatalog?.listedSkills ?? []),
       ],
       appConfig?.filters,
     );
@@ -1809,6 +1727,15 @@ export async function initializeAgent(
         });
 
   const llmConfig = options.llmConfig as Record<string, unknown>;
+  const denied = removeDeniedProviderTools(
+    appConfig?.endpoints?.[EModelEndpoint.agents]?.toolApproval,
+    options,
+  );
+  if (denied > 0) {
+    logger.info(
+      `[initializeAgent] Left out ${denied} tool(s) of the provider that the rules for tools deny`,
+    );
+  }
   const webSearchDenied =
     hasProviderWebSearch(options.tools, llmConfig) &&
     !(await resolveWebSearchGrant({
@@ -2014,7 +1941,10 @@ export async function initializeAgent(
     ]);
     const included = (ids: string[]): string[] =>
       leftOut.size === 0 ? ids : ids.filter((fileId) => !leftOut.has(fileId));
-    const fileIds = included(convoFileIds ?? []);
+    const named = included(namedFileIds);
+    const withNamed = (ids: string[]): string[] =>
+      named.length === 0 ? ids : [...new Set([...ids, ...named])];
+    const fileIds = withNamed(included(convoFileIds ?? []));
 
     /** Walk the parent chain and collect file_ids referenced by
      *  any message in the thread (`messages.files[].file_id` +
@@ -2023,8 +1953,8 @@ export async function initializeAgent(
      *  `getUserCodeFiles` — message ids no longer needed at
      *  this layer. */
     const threadFileIds =
-      threadMessages && threadMessages.length > 0
-        ? included(getThreadData(threadMessages, threadAnchor).fileIds)
+      (threadMessages && threadMessages.length > 0) || named.length > 0
+        ? withNamed(included(getThreadData(threadMessages ?? [], threadAnchor).fileIds))
         : undefined;
 
     /* Linear continuation APIs supply no anchor: the Responses API always continues via
@@ -2544,6 +2474,7 @@ export async function initializeAgent(
       actions: agent.actions,
       model: agent.model,
       tool_options: agent.tool_options,
+      secret_tools: agent.secret_tools,
       tool_resources: runtimeToolResources,
       repositoryInstructions: agent.repositoryInstructions,
       prefetchRepositoryInstructions,
@@ -2675,6 +2606,12 @@ export async function initializeAgent(
           trustedCodeExecutionContext.codeEnvironmentConfigSchema,
         )
       : undefined;
+  const workspaceSecrets = {
+    names: trustedCodeExecutionContext.commandSecrets,
+    supported: trustedCodeExecutionContext.codeWorkspace?.commandSecrets === true,
+    disabled:
+      trustedCodeExecutionContext.codeEnvironmentConfigSchema?.workspaces?.commandSecrets === false,
+  };
   let toolDefinitions = loadedToolDefinitions;
   let toolRegistry = loadedToolRegistry;
   let hasDeferredTools = loadedHasDeferredTools;
@@ -2760,6 +2697,7 @@ export async function initializeAgent(
       workspaceLinkedWorktrees: trustedCodeExecutionContext.codeWorkspace?.linkedWorktrees,
       workspaceNativeSandbox: trustedCodeExecutionContext.codeWorkspace?.nativeSandbox,
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
+      workspaceSecrets,
     });
     toolDefinitions = codeExecResult.toolDefinitions;
     const names = [...codeExecResult.toolNames];
@@ -2935,7 +2873,9 @@ export async function initializeAgent(
     /** Tool names embed `normalizeServerName(server)` (see MCP.js tool keys)
      *  while `mcpConfig` keys the original name, so index the ephemeral
      *  servers by their normalized form. */
-    const ephemeralServerNames = new Set<string>();
+    /** One that the agent uses with a key of its own is reached over the run's connection too. */
+    const keyedServerNames = getKeyedServers(agent).map(normalizeServerName);
+    const ephemeralServerNames = new Set(keyedServerNames);
     for (const [serverName, serverConfig] of Object.entries(appConfig?.mcpConfig ?? {})) {
       if (serverConfig != null && requiresEphemeralUserConnection(serverConfig)) {
         ephemeralServerNames.add(normalizeServerName(serverName));
@@ -2944,7 +2884,10 @@ export async function initializeAgent(
     /** Resolve the boundary against every configured server, not just the
      *  ephemeral subset: a non-ephemeral name ending in an ephemeral one would
      *  otherwise be misread as ephemeral. */
-    const allServerNames = Object.keys(appConfig?.mcpConfig ?? {}).map(normalizeServerName);
+    const allServerNames = [
+      ...Object.keys(appConfig?.mcpConfig ?? {}).map(normalizeServerName),
+      ...keyedServerNames,
+    ];
     const oauthActionNames = new Set(oauthActionToolNames ?? []);
     const backgroundResult = applyBackgroundToolCalls({
       toolDefinitions,
@@ -3140,6 +3083,7 @@ export async function initializeAgent(
    */
   let executableSkillIds = accessibleSkillIds;
   let activeSkillNames: Set<string> | undefined;
+  let shownSkillIds: string[] | undefined;
   /**
    * Authoring runs go through catalog injection even with nothing accessible:
    * `injectSkillCatalog` owns the `skill` tool registration, and a model that
@@ -3169,6 +3113,7 @@ export async function initializeAgent(
       workspaceLinkedWorktrees: trustedCodeExecutionContext.codeWorkspace?.linkedWorktrees,
       workspaceNativeSandbox: trustedCodeExecutionContext.codeWorkspace?.nativeSandbox,
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
+      workspaceSecrets,
       skillStates: params.skillStates,
       defaultActiveOnShare: params.defaultActiveOnShare,
       selectedByAgent,
@@ -3180,6 +3125,7 @@ export async function initializeAgent(
     skillCount = skillResult.skillCount;
     executableSkillIds = skillResult.activeSkillIds;
     activeSkillNames = skillResult.activeSkillNames;
+    shownSkillIds = skillResult.shownSkillIds;
     recordCapabilityToolNames(AgentCapabilities.skills, skillResult.toolNames);
   }
 
@@ -3523,6 +3469,8 @@ export async function initializeAgent(
     skillCount,
     accessibleSkillIds: executableSkillIds,
     activeSkillNames,
+    skillScope: { ids: accessibleSkillIds?.map(String) ?? [], selectedByAgent },
+    shownSkillIds,
     manualSkillPrimes: guidePrimes(tagStoredReferences(tagPrimeLocation(manualSkillPrimes))),
     alwaysApplySkillPrimes: guidePrimes(
       tagStoredReferences(tagPrimeLocation(alwaysApplySkillPrimes)),

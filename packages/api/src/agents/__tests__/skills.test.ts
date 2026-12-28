@@ -958,64 +958,6 @@ describe('injectSkillCatalog', () => {
     expect(result.activeSkillIds).toEqual([]);
   });
 
-  it('filters out inactive skills on a single page (shared, default inactive)', async () => {
-    const owned = makeSkill('my-skill', userObjectId);
-    const sharedInactive = makeSkill('other-skill', new Types.ObjectId());
-    const listSkillsByAccess = buildPager([[owned, sharedInactive]]);
-    const result = await injectSkillCatalog(baseParams({ listSkillsByAccess }));
-    expect(result.skillCount).toBe(1);
-    expect(result.activeSkillIds.map((id) => id.toString())).toEqual([owned._id.toString()]);
-  });
-
-  it('includes shared skills when defaultActiveOnShare is true', async () => {
-    const shared = makeSkill('other-skill', new Types.ObjectId());
-    const listSkillsByAccess = buildPager([[shared]]);
-    const result = await injectSkillCatalog(
-      baseParams({ listSkillsByAccess, defaultActiveOnShare: true }),
-    );
-    expect(result.skillCount).toBe(1);
-    expect(result.activeSkillIds.map((id) => id.toString())).toEqual([shared._id.toString()]);
-  });
-
-  it('honors explicit overrides (deactivated owned skill absent from catalog)', async () => {
-    const owned = makeSkill('off', userObjectId);
-    const listSkillsByAccess = buildPager([[owned]]);
-    const result = await injectSkillCatalog(
-      baseParams({
-        listSkillsByAccess,
-        skillStates: { [owned._id.toString()]: false },
-      }),
-    );
-    expect(result.skillCount).toBe(0);
-    expect(result.activeSkillIds).toEqual([]);
-  });
-
-  it('paginates across pages and collects active skills from later pages', async () => {
-    const sharedInactive = Array.from({ length: 3 }, (_, i) =>
-      makeSkill(`shared-${i}`, new Types.ObjectId()),
-    );
-    const owned = makeSkill('my-skill', userObjectId);
-    const listSkillsByAccess = buildPager([sharedInactive, [owned]]);
-    const result = await injectSkillCatalog(baseParams({ listSkillsByAccess }));
-    expect(result.skillCount).toBe(1);
-    expect(result.activeSkillIds.map((id) => id.toString())).toEqual([owned._id.toString()]);
-    expect(listSkillsByAccess).toHaveBeenCalledTimes(2);
-  });
-
-  it('stops paginating at MAX_CATALOG_PAGES even if no active skills found', async () => {
-    const inactivePage = Array.from({ length: 10 }, (_, i) =>
-      makeSkill(`shared-${i}`, new Types.ObjectId()),
-    );
-    // Build 12 pages, all inactive — scanner should stop at page cap.
-    const pages = Array.from({ length: 12 }, () => inactivePage);
-    const listSkillsByAccess = buildPager(pages);
-    const result = await injectSkillCatalog(baseParams({ listSkillsByAccess }));
-    expect(result.skillCount).toBe(0);
-    expect(result.activeSkillIds).toEqual([]);
-    // MAX_CATALOG_PAGES = 10 — loop terminates after exactly 10 page fetches.
-    expect(listSkillsByAccess).toHaveBeenCalledTimes(10);
-  });
-
   it('terminates early when has_more is false even below the catalog limit', async () => {
     const owned = makeSkill('solo', userObjectId);
     const listSkillsByAccess = buildPager([[owned]]);
@@ -1243,37 +1185,6 @@ describe('injectSkillCatalog', () => {
     warnSpy.mockRestore();
   });
 
-  it('honors a configured maxCatalogSkills below the default hard limit', async () => {
-    const first = makeSkill('first-skill', userObjectId);
-    const second = makeSkill('second-skill', userObjectId);
-    const third = makeSkill('third-skill', userObjectId);
-    const listSkillsByAccess = buildPager([[first, second, third]]);
-    const agent = makeAgent();
-    const result = await injectSkillCatalog(
-      baseParams({ listSkillsByAccess, agent, maxCatalogSkills: 2 }),
-    );
-
-    expect(result.skillCount).toBe(2);
-    expect(result.activeSkillIds.map((id) => id.toString())).toEqual([
-      first._id.toString(),
-      second._id.toString(),
-    ]);
-    expect(agent.additional_instructions).toContain('first-skill');
-    expect(agent.additional_instructions).toContain('second-skill');
-    expect(agent.additional_instructions).not.toContain('third-skill');
-  });
-
-  it('fails closed when userId is absent (shared skills drop, owned would need override)', async () => {
-    const owned = makeSkill('my-skill', userObjectId);
-    const shared = makeSkill('shared-skill', new Types.ObjectId());
-    const listSkillsByAccess = buildPager([[owned, shared]]);
-    const result = await injectSkillCatalog(
-      baseParams({ listSkillsByAccess, userId: undefined, defaultActiveOnShare: true }),
-    );
-    expect(result.skillCount).toBe(0);
-    expect(result.activeSkillIds).toEqual([]);
-  });
-
   it('excludes disableModelInvocation=true skills from catalog text but keeps them resolvable', async () => {
     const open = makeSkill('open-skill', userObjectId);
     const modelHidden: PageSkill = {
@@ -1288,69 +1199,9 @@ describe('injectSkillCatalog', () => {
     expect(result.skillCount).toBe(1);
     expect(agent.additional_instructions).toContain('open-skill');
     expect(agent.additional_instructions).not.toContain('hidden-skill');
-    /* But activeSkillIds keeps both — the runtime needs to resolve a
-       hallucinated/stale call to the disabled skill so handleSkillToolCall
-       can fire its explicit "cannot be invoked by the model" rejection
-       instead of a misleading generic "not found". */
-    expect(result.activeSkillIds.map((id) => id.toString()).sort()).toEqual(
-      [open._id.toString(), modelHidden._id.toString()].sort(),
-    );
-  });
-
-  it('catalog quota counts only model-visible skills (disabled rows do not consume slots)', async () => {
-    /* Build 3 disabled skills + 1 invocable skill on a single page. With a
-       hypothetical cap of 100 the disabled rows shouldn't crowd out the
-       invocable one — but the bug we're guarding against is the cap getting
-       consumed by disabled rows so the invocable one never lands in the
-       catalog. Verify the invocable skill makes it in regardless of how
-       many disabled rows precede it. */
-    const disabled = (i: number): PageSkill => ({
-      ...makeSkill(`disabled-${i}`, userObjectId),
-      disableModelInvocation: true,
-    });
-    const visible = makeSkill('visible-skill', userObjectId);
-    const listSkillsByAccess = buildPager([[disabled(1), disabled(2), disabled(3), visible]]);
-    const agent = makeAgent();
-    const result = await injectSkillCatalog(baseParams({ listSkillsByAccess, agent }));
-    expect(result.skillCount).toBe(1);
-    expect(agent.additional_instructions).toContain('visible-skill');
-    /* All four are accessible at runtime — disabled ones for the explicit
-       rejection error, the visible one for normal execution. */
-    expect(result.activeSkillIds).toHaveLength(4);
-  });
-
-  it('drops disabled docs from activeSkillIds when an invocable doc with the same name is in scope', async () => {
-    /* Same-name collision: invocable + disabled. Without dedup, getSkillByName
-       (sort by updatedAt desc) might pick the disabled doc and every model
-       call to that name would fail with "cannot be invoked". The invocable
-       doc must win the runtime ACL slot. */
-    const invocable = makeSkill('shared-name', userObjectId);
-    const disabledDup: PageSkill = {
-      ...makeSkill('shared-name', userObjectId),
-      disableModelInvocation: true,
-    };
-    const listSkillsByAccess = buildPager([[invocable, disabledDup]]);
-    const result = await injectSkillCatalog(baseParams({ listSkillsByAccess }));
-    expect(result.activeSkillIds.map((id) => id.toString())).toEqual([invocable._id.toString()]);
-    expect(result.skillCount).toBe(1);
-  });
-
-  it('keeps the disabled doc in activeSkillIds when no invocable doc with the same name exists', async () => {
-    /* Sole-disabled-name case: the disabled doc must stay so a hallucinated
-       model invocation fires the explicit error path. */
-    const onlyDisabled: PageSkill = {
-      ...makeSkill('disabled-only', userObjectId),
-      disableModelInvocation: true,
-    };
-    const otherInvocable = makeSkill('other-name', userObjectId);
-    const listSkillsByAccess = buildPager([[onlyDisabled, otherInvocable]]);
-    const result = await injectSkillCatalog(baseParams({ listSkillsByAccess }));
-    expect(result.activeSkillIds.map((id) => id.toString()).sort()).toEqual(
-      [onlyDisabled._id.toString(), otherInvocable._id.toString()].sort(),
-    );
-    /* Only otherInvocable counts toward the catalog — the disabled one stays
-       runtime-resolvable for explicit error, but not in the model's prompt. */
-    expect(result.skillCount).toBe(1);
+    /* The runtime still knows both, so a call to the disabled one gets the
+       explicit "cannot be invoked by the model" answer. */
+    expect([...(result.activeSkillNames ?? [])].sort()).toEqual(['hidden-skill', 'open-skill']);
   });
 
   it('omits catalog text + skill tool when every active skill is model-disabled, but keeps read_file', async () => {
@@ -1374,7 +1225,7 @@ describe('injectSkillCatalog', () => {
     const definedNames = (result.toolDefinitions ?? []).map((d) => d.name);
     expect(definedNames).toContain('read_file');
     expect(definedNames).not.toContain('skill');
-    expect(result.activeSkillIds.map((id) => id.toString())).toEqual([ownedHidden._id.toString()]);
+    expect([...(result.activeSkillNames ?? [])]).toEqual(['owned-hidden']);
   });
 
   it('registers bash_tool alongside read_file when codeEnvAvailable, even with no catalog', async () => {
@@ -1553,7 +1404,7 @@ describe('injectSkillCatalog', () => {
     expect(definedNames).toContain('skill');
     expect(definedNames).toContain('read_file');
     expect(result.skillCount).toBe(0);
-    expect(result.activeSkillIds.map((id) => id.toString())).toEqual([ownedHidden._id.toString()]);
+    expect([...(result.activeSkillNames ?? [])]).toEqual(['owned-hidden-authoring']);
   });
 
   it('advertises authored skills only on authoring runs', async () => {

@@ -15,7 +15,9 @@ const {
 } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 
 const sessions = new Map();
-const accessToken = 'e2e-approved-access-token';
+let accessToken = 'e2e-approved-access-token';
+let refreshToken = 'e2e-refresh-token';
+let issued = 0;
 
 const PORT = Number(process.env.E2E_MCP_OAUTH_PORT || 8767);
 const HOST = '127.0.0.1';
@@ -26,6 +28,15 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     res.end('ok');
+    return;
+  }
+
+  /** Ends the current sign-in: its access token, and with `refresh` the way to renew it. */
+  if (url.pathname === '/__e2e/expire' && req.method === 'POST') {
+    issued += 1;
+    accessToken = `e2e-access-token-${issued}`;
+    if (url.searchParams.has('refresh')) refreshToken = `e2e-refresh-token-${issued}`;
+    res.writeHead(204).end();
     return;
   }
 
@@ -55,23 +66,21 @@ const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = new URLSearchParams(Buffer.concat(chunks).toString());
-    if (
-      body.get('code') === 'e2e-approved-code' ||
-      body.get('refresh_token') === 'e2e-refresh-token'
-    ) {
+    if (body.get('code') === 'e2e-approved-code' || body.get('refresh_token') === refreshToken) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
           access_token: accessToken,
           token_type: 'Bearer',
           expires_in: 3600,
-          refresh_token: 'e2e-refresh-token',
+          refresh_token: refreshToken,
         }),
       );
       return;
     }
     res.writeHead(400, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'authorization_pending' }));
+    const renewal = body.get('grant_type') === 'refresh_token';
+    res.end(JSON.stringify({ error: renewal ? 'invalid_grant' : 'authorization_pending' }));
     return;
   }
 

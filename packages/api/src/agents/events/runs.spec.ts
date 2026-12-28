@@ -60,6 +60,7 @@ describe('runReason', () => {
     ].map((outcome) => runReason(outcome.error));
     expect(reasons).toEqual(['stopped', 'preempted', 'step_limit', 'error_response']);
     expect(runReason('Request aborted during initialization')).toBe('initialization_aborted');
+    expect(runReason('no_access')).toBe('rbac_denied');
   });
 
   it('reduces any other text to a generic code, and no text to none', () => {

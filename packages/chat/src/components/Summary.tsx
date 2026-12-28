@@ -15,6 +15,7 @@ import type { MouseEvent, FocusEvent, NamedExoticComponent } from 'react';
 import type { SummaryContentPart } from 'librechat-data-provider';
 import { withoutCitations, withoutUnfinishedCitation } from '../core/markdown/citations';
 import { renderMarkdown as defaultRenderMarkdown } from './renderers';
+import { usePanelChoice } from '../react/parts/panel';
 import { useMessagePartsHost } from '../react/host';
 import { NAV_CLEARANCE } from './parts/rows';
 
@@ -239,9 +240,9 @@ const Summary: NamedExoticComponent<SummaryProps> = memo(
   ({ content, model, provider, tokenCount, summarizing, failed, initiatedBy }: SummaryProps) => {
     const contentId = useId();
     const localize = useLocalize();
-    const [isExpanded, setIsExpanded] = useState(false);
+    const [isExpanded, setIsExpanded] = usePanelChoice('summary');
     /** Markdown is parsed from the first expand on, not for every closed summary in a thread. */
-    const [hasExpanded, setHasExpanded] = useState(false);
+    const [hasExpanded, setHasExpanded] = useState(isExpanded);
     const [isBarVisible, setIsBarVisible] = useState(false);
     const containerRef = useRef<HTMLDivElement>(null);
     const { useMessage } = useMessagePartsHost();
@@ -256,11 +257,14 @@ const Summary: NamedExoticComponent<SummaryProps> = memo(
     );
     const { isCopied, handleCopy } = useCopyToClipboard(text);
 
-    const handleClick = useCallback((e: MouseEvent<HTMLButtonElement>) => {
-      e.preventDefault();
-      setHasExpanded(true);
-      setIsExpanded((prev) => !prev);
-    }, []);
+    const handleClick = useCallback(
+      (e: MouseEvent<HTMLButtonElement>) => {
+        e.preventDefault();
+        setHasExpanded(true);
+        setIsExpanded(!isExpanded);
+      },
+      [isExpanded, setIsExpanded],
+    );
 
     const handleFocus = useCallback(() => setIsBarVisible(true), []);
     const handleBlur = useCallback((e: FocusEvent) => {

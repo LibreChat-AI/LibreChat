@@ -23,6 +23,7 @@ export * from './PullRequest';
 export * from './Tools';
 export * from './Traces';
 export * from './connection';
+export * from './fetching';
 export * from './Favorites';
 export * from './CodeEnvironments';
 export * from './mutations';

@@ -5,7 +5,11 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useResumeSubmit as resumeWithHost } from '@librechat/chat/components';
 import { activeGenerationCreatedAtByConvoId, liveApprovalModeFamily } from '@librechat/chat/react';
 import type { ApprovalResumeHost } from '@librechat/chat/react';
-import { useSubmitAskAnswerMutation, useSubmitToolApprovalMutation } from '~/data-provider';
+import {
+  useSubmitAskAnswerMutation,
+  useSubmitToolInputsMutation,
+  useSubmitToolApprovalMutation,
+} from '~/data-provider';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { readPendingApproval } from '~/utils/draftApproval';
 import { ChatContext } from '~/Providers/ChatContext';
@@ -32,6 +36,7 @@ export function useChatApprovalHost(): ApprovalResumeHost {
   const { getEphemeralAgent } = useChatSettings();
   const approvalMutation = useSubmitToolApprovalMutation();
   const askMutation = useSubmitAskAnswerMutation();
+  const inputMutation = useSubmitToolInputsMutation();
   const conversationId = chatContext?.conversation?.conversationId ?? Constants.NEW_CONVO;
   const activeGenerationCreatedAt = useAtomValue(
     activeGenerationCreatedAtByConvoId(conversationId),
@@ -41,6 +46,7 @@ export function useChatApprovalHost(): ApprovalResumeHost {
     getEphemeralAgent,
     approvalMutation,
     askMutation,
+    inputMutation,
     activeGenerationCreatedAt,
   });
   latest.current = {
@@ -48,6 +54,7 @@ export function useChatApprovalHost(): ApprovalResumeHost {
     getEphemeralAgent,
     approvalMutation,
     askMutation,
+    inputMutation,
     activeGenerationCreatedAt,
   };
 
@@ -92,6 +99,9 @@ export function useChatApprovalHost(): ApprovalResumeHost {
       },
       submitAskAnswer: (body, callbacks) => {
         latest.current.askMutation.mutate(body, callbacks);
+      },
+      submitToolInputs: (body, callbacks) => {
+        latest.current.inputMutation.mutate(body, callbacks);
       },
       readMessages: () => {
         const chat = latest.current.chatContext;

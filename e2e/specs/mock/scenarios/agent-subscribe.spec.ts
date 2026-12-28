@@ -78,7 +78,8 @@ test.describe('subscriptions an agent makes in a chat', () => {
     await expect(panel).toContainText('Say what the reviewer wants.');
     const terms = panel.getByTestId('approval-subscribe');
     await expect(terms).toContainText(agent.name);
-    await expect(terms).toContainText('Everything about it');
+    await expect(terms).toContainText('All event types');
+    await expect(terms).toContainText('People with write access only, no bots');
     await expect(terms).toContainText('3 days at most');
     await expect(terms).toContainText('It can use no tools for them');
     expect((await listSubscriptions(page.request, token, agent.id)).subscriptions).toEqual([]);
@@ -116,8 +117,9 @@ test.describe('subscriptions an agent makes in a chat', () => {
     const followed = editor.getByTestId('event-followed');
     await expect(followed.getByRole('listitem')).toHaveCount(1);
     await expect(followed.getByRole('link', { name: item, exact: true })).toBeVisible();
+    /** The link names the chat, so two follows of one item can be told apart. */
     await expect(
-      followed.getByRole('link', { name: `Open the chat that follows ${item}` }),
+      followed.getByRole('link', { name: new RegExp(`^Open .+, the chat that follows ${item}$`) }),
     ).toHaveAttribute('href', new RegExp(`${chat}$`));
     await followed.getByRole('button', { name: `Stop watching ${item}` }).click();
     await expect(followed).toContainText('Nothing is followed at the moment');
@@ -133,16 +135,14 @@ test.describe('subscriptions an agent makes in a chat', () => {
     const { agent, token } = staged;
     await openChat(page, staged);
     await sendMessage(page, callTool('subscribe', { item }));
-    await expect(composerApprovalPanel(page)).toBeVisible({ timeout: 30_000 });
-    await answer(page, 'Approve');
     await expect(reply(page, 'subscribe')).toContainText('"unlinked"', { timeout: 30_000 });
+    await expect(composerApprovalPanel(page)).toHaveCount(0);
 
     undo.push(await connectAccount(page, token));
     await openChat(page, staged);
     await sendMessage(page, callTool('subscribe', { item: `${REPO}#404` }));
-    await expect(composerApprovalPanel(page)).toBeVisible({ timeout: 30_000 });
-    await answer(page, 'Approve');
     await expect(reply(page, 'subscribe')).toContainText('"hidden"', { timeout: 30_000 });
+    await expect(composerApprovalPanel(page)).toHaveCount(0);
     expect((await listSubscriptions(page.request, token, agent.id)).subscriptions).toEqual([]);
   });
 

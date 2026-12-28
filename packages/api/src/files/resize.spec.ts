@@ -224,16 +224,14 @@ describe('resolveImageGenerationOutput', () => {
     });
   });
 
-  it('rejects keepOriginal together with watermark.enabled across direct or configured overrides', () => {
-    expect(() =>
-      resolveImageGenerationOutput({ keepOriginal: true, watermark: { enabled: true } }),
-    ).toThrow(/keepOriginal.*watermark\.enabled/i);
-    expect(() =>
-      resolveImageGenerationOutput('low', { keepOriginal: true, watermark: { enabled: true } }),
-    ).toThrow(/keepOriginal.*watermark\.enabled/i);
-    expect(() =>
-      resolveImageGenerationOutput({ keepOriginal: true }, { watermark: { enabled: true } }),
-    ).toThrow(/keepOriginal.*watermark\.enabled/i);
+  it('honors a configured label over an explicit keepOriginal option', () => {
+    expect(
+      resolveImageGenerationOutput(
+        { keepOriginal: true },
+        { watermark: { enabled: true } },
+        'flux',
+      ),
+    ).toMatchObject({ keepOriginal: false, watermark: { enabled: true } });
     expect(resolveImageGenerationOutput('low', { watermark: { enabled: true } })).toEqual({
       keepOriginal: false,
       resolution: 'low',
@@ -292,6 +290,23 @@ describe('describeImageBuffer and prepareGeneratedImage', () => {
 
     expect(await describeImageBuffer(svg)).toBeNull();
     expect(await describeImageBuffer(tiff)).toBeNull();
+  });
+
+  it('does not store a truncated MCP image just because its header is readable', async () => {
+    const png = await sharp(randomRawBuffer(64, 64, 3), {
+      raw: { width: 64, height: 64, channels: 3 },
+    })
+      .png()
+      .toBuffer();
+    await expect(
+      prepareGeneratedImage(png.subarray(0, png.length / 2), {
+        setting: { keepOriginal: true },
+        toolName: 'render_mcp_studio',
+        resize: async () => {
+          throw new Error('Invalid image');
+        },
+      }),
+    ).rejects.toThrow();
   });
 
   it('verifyImageBuffer decodes completely once, preserves bytes on matching format, converts once when asked, and rejects truncated PNG/JPEG', async () => {
@@ -508,13 +523,13 @@ describe('describeImageBuffer and prepareGeneratedImage', () => {
     }
   });
 
-  it('buffers direct URL image outputs only when watermarking applies and rejects keepOriginal conflict', () => {
+  it('buffers direct URL image outputs only when watermarking applies', () => {
     expect(shouldBufferGeneratedImageUrl(undefined, 'flux')).toBe(false);
     expect(shouldBufferGeneratedImageUrl({ watermark: { enabled: false } }, 'flux')).toBe(false);
     expect(shouldBufferGeneratedImageUrl({ watermark: { enabled: true } }, 'flux')).toBe(true);
-    expect(() =>
+    expect(
       shouldBufferGeneratedImageUrl({ keepOriginal: true, watermark: { enabled: true } }, 'flux'),
-    ).toThrow(/keepOriginal.*watermark\.enabled/i);
+    ).toBe(true);
 
     const directReq = buildDirectImageUploadRequest({
       userId: 'user-1',

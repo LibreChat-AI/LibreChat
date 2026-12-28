@@ -45,7 +45,6 @@ import { getMessageClipboardSource, hasCopyableText } from '../../core/clipboard
 import useMessageScrolling from '../../react/messages/useMessageScrolling';
 import { shouldShowUnfinishedNotice } from '../../core/parts/unfinished';
 import { DisclosureReportContext } from '../../react/parts/disclosure';
-import { partAgentId, partToolCallId } from '../../core/parts/owners';
 import { ConversationFilesProvider } from '../../react/parts/media';
 import useClipboardCopy from '../../react/messages/clipboard';
 import { UnfinishedMessage } from '../messages/MessageBody';
@@ -59,6 +58,7 @@ import ScrollButton from '../messages/ScrollButton';
 import { hasParallelLanes } from '../../core/lanes';
 import { useChatInterface } from '../pane/config';
 import { LoadingSpinner } from '../pane/ChatPane';
+import { partKeys } from '../../core/parts/keys';
 import { useListedAgent } from '../pane/Agents';
 import ContentRow from '../messages/ContentRow';
 import { scroller } from '../messages/scroller';
@@ -121,15 +121,12 @@ function toolOf({ content }: TMessage, disclosure: Disclosure): string | undefin
     const names = toolNames(disclosure.parts);
     return names.length === 1 ? names[0] : undefined;
   }
-  /* The call's agent, its id and its place in the reply: an id alone can name two calls. */
+  /* An id alone can name two calls, so the call is found by the key its card reports. */
+  const keys = partKeys(content);
   const call = content?.find(
     (part, index) =>
       part?.type === ContentTypes.TOOL_CALL &&
-      JSON.stringify([
-        partAgentId(part) ?? '',
-        partToolCallId(part),
-        getPartKeyIndex(part, index),
-      ]) === disclosure.key,
+      keys.get(getPartKeyIndex(part, index)) === disclosure.key,
   );
   return toolNames([call])[0];
 }

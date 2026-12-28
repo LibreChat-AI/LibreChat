@@ -522,6 +522,8 @@ function releaseClaim(
   methods: AgentQueuedTurnMethods,
   envelope: AgentContinueTriggerEnvelope,
   claim: AgentQueuedTurnClaim,
+  /** The turn waits for a run process, which its sender is shown. */
+  waiting?: true,
 ): Promise<unknown> {
   return methods.releaseAgentQueuedTurn({
     user: claim.user,
@@ -532,6 +534,7 @@ function releaseClaim(
     claimBy: claim.claimBy,
     disposition: 'retry',
     availableAt: new Date(),
+    ...(waiting && { waiting }),
   });
 }
 
@@ -678,6 +681,7 @@ function createAgentQueuedTurnResolver({
     }
 
     const userId = envelope.principal.userId;
+    const conversationReadAt = now();
     const conversation = await methods.getConvo(userId, envelope.target.conversationId);
     if (
       conversation == null ||
@@ -902,6 +906,10 @@ function createAgentQueuedTurnResolver({
       claim.sessionTarget != null
         ? (conversation.codeApprovalMode ?? 'ask')
         : claim.codeApprovalMode;
+    const codeApprovalModeSentAt =
+      claim.sessionTarget != null
+        ? conversationReadAt
+        : (claim.codeApprovalModeSentAt ?? claim.createdAt).getTime();
 
     return {
       status: 'ready',
@@ -912,8 +920,10 @@ function createAgentQueuedTurnResolver({
       }),
       ...(claim.files != null && { files: claim.files }),
       ...(claim.quotes != null && { quotes: claim.quotes }),
+      ...(claim.pluginContext != null && { pluginContext: claim.pluginContext }),
       ...(claim.manualSkills != null && { manualSkills: claim.manualSkills }),
       ...(codeApprovalMode != null && { codeApprovalMode }),
+      codeApprovalModeSentAt,
       ...(claim.reasoningOverride != null && { reasoningOverride: claim.reasoningOverride }),
       ...(claim.ephemeralRun != null && { ephemeral: toEphemeralRequest(claim.ephemeralRun) }),
       ...(claim.sessionTarget && { sessionRecipient: true as const }),
@@ -943,6 +953,9 @@ function createAgentQueuedTurnResolver({
           return;
         }
         await releaseClaim(methods, envelope, claim);
+      },
+      releaseWhileWaiting: async () => {
+        await releaseClaim(methods, envelope, claim, true);
       },
       settleOnAdmission: async (result) => {
         const settled = await methods.markAgentQueuedTurnAdmitted({

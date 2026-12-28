@@ -1,6 +1,6 @@
 # Used by `npm run b:shared`. Bun keeps one copy of each package on the machine and links it into
-# every checkout and worktree. On Windows this needs Git 2.54 or newer: older versions follow those
-# links in `git worktree remove` and delete the shared files.
+# every checkout and worktree. On Windows, Git before 2.54 follows those links in `git worktree remove`
+# and deletes the shared files, so delete `node_modules` first (see the worktree-installs skill).
 [install]
 linker = "isolated"
 globalStore = true

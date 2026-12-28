@@ -239,7 +239,7 @@
     {
       "messages": [
         {
-          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-picked-background: About picked\n- golden-always-background: About always",
+          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-always-background: About always\n- golden-picked-background: About picked",
           "role": "system"
         },
         {
@@ -275,7 +275,7 @@
     {
       "messages": [
         {
-          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-picked-background: About picked\n- golden-always-background: About always",
+          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-always-background: About always\n- golden-picked-background: About picked",
           "role": "system"
         },
         {
@@ -569,6 +569,40 @@
         "langfuseSampled": true,
         "messageId": "<resp:1>",
         "metadata": {
+          "contextUsage": {
+            "agentId": "<agent child>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 30400,
+              "messageCount": 7,
+              "messageTokens": 0,
+              "summaryTokens": 0,
+              "systemMessageTokens": "<estimate>",
+              "toolCount": 5,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": "<estimate>",
+              "toolTokenCounts": {
+                "create_file": "<estimate>",
+                "echo_mcp_plain": "<estimate>",
+                "edit_file": "<estimate>",
+                "read_file": "<estimate>",
+                "skill": "<estimate>"
+              }
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 202,
+            "contextBudget": 28880,
+            "effectiveInstructionTokens": "<estimate>",
+            "model": "golden-child",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "openAI",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<resp:1>"
+          },
           "responseReceipt": {
             "accounting": {
               "calls": [
@@ -682,6 +716,12 @@
               },
               "total_tokens": 5212
             }
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 4606,
+            "output": 606
           }
         },
         "model": "<agent main>",

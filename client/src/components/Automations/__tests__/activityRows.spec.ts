@@ -130,6 +130,29 @@ describe('activityRows', () => {
     });
   });
 
+  it('shows a run that no process has taken yet as waiting, without a chat', () => {
+    const [waiting, refused] = buildActivityRows({
+      scheduleRuns: [
+        { ...scheduleRuns[0], id: 'run-waits', status: 'started', waiting: true },
+        { ...scheduleRuns[1], id: 'run-refused', reason: 'no_access' },
+      ],
+      schedulesById,
+      eventEntries: [],
+      nameOf: () => 'Agent',
+      localize,
+    });
+    expect(waiting).toMatchObject({
+      statusLabel: 'com_ui_automations_result_waiting',
+      bucket: 'progress',
+      waits: true,
+      conversationId: undefined,
+    });
+    expect(refused).toMatchObject({
+      bucket: 'failed',
+      extraNote: 'com_ui_automations_refused_no_access',
+    });
+  });
+
   it('labels manual activity without a provider and distinguishes an unconfirmed start', () => {
     const [row] = buildActivityRows({
       scheduleRuns: [],
@@ -253,6 +276,43 @@ describe('a skipped run', () => {
           bucket: 'skipped',
         });
       }
+    },
+  );
+});
+
+describe('an event that got no run', () => {
+  const rowFor = (overrides: Partial<EventActivity>) =>
+    buildActivityRows({
+      scheduleRuns: [],
+      schedulesById,
+      eventEntries: [{ ...eventEntries[0], run: undefined, ...overrides }],
+      nameOf: () => undefined,
+      localize,
+    })[0];
+
+  it.each(['unfollowed', 'condition', 'watched', 'own', 'queue_full'])(
+    'says why in words, not with the code (%s)',
+    (reason) => {
+      expect(rowFor({ outcome: 'skipped', reason }).extraNote).toBe(`com_ui_events_skip_${reason}`);
+    },
+  );
+
+  it('does not call an event it gave up on "not queued"', () => {
+    expect(rowFor({ outcome: 'failed', reason: 'gave_up' })).toMatchObject({
+      statusLabel: 'com_ui_events_activity_run_refused',
+      bucket: 'failed',
+    });
+  });
+
+  it.each(['access_lost', 'account_unlinked', 'account_unset'])(
+    'reads as skipped, with why, where its follow is paused (%s)',
+    (reason) => {
+      expect(rowFor({ outcome: 'queued', run: { status: 'refused', reason } })).toMatchObject({
+        statusLabel: 'com_ui_automations_result_skipped',
+        extraNote: `com_ui_events_reason_${reason}`,
+        bucket: 'skipped',
+        waits: false,
+      });
     },
   );
 });

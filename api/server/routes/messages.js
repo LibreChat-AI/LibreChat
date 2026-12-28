@@ -29,7 +29,8 @@ const {
   mergeUserSubmittedPaths,
   mergeUserSubmittedMessageFieldPaths,
   isContentFilterError,
-  withoutServerRecords,
+  admitSubmission,
+  handleMessageSave,
   createPrivateTextView,
   stripPrivateMessageFields,
   applyForcedRetention,
@@ -135,6 +136,7 @@ router.post(
   createPrivateTextView({
     read: db.getPrivateMessageTexts,
     getKey: () => process.env.CREDS_KEY ?? '',
+    store: db,
   }),
 );
 
@@ -480,52 +482,16 @@ router.get('/:conversationId', prepareMessageRequestValidation, async (req, res)
   }
 });
 
-router.post('/:conversationId', storedMessageMutationMiddleware, async (req, res) => {
-  try {
-    if (await rejectConversationWrite(req, res, req.params.conversationId)) {
-      return;
-    }
-    /** Trace sampling and what started a turn are records only the server writes. */
-    const message = withoutServerRecords({
-      ...req.body,
-      conversationId: req.params.conversationId,
-    });
-    delete message.isUserSubmitted;
-    delete message.userSubmittedPaths;
-    delete message.userSubmittedMessageFieldPaths;
-    /** Server-private run state: a client-authored row must never seed a run's
-     * calibration or fading tiers, so the field only ever comes from the server. */
-    delete message.contextMeta;
-    const reqCtx = {
-      userId: req?.user?.id,
-      isTemporary: req.resolvedConversation?.isTemporary ?? req?.body?.isTemporary,
-      expiredAt: req.resolvedConversation?.expiredAt,
-      interfaceConfig: req?.config?.interfaceConfig,
-    };
-    const savedMessage = await db.saveMessage(
-      reqCtx,
-      { ...message, user: req.user.id, isUserSubmitted: true },
-      { context: 'POST /api/messages/:conversationId' },
-    );
-    if (!savedMessage) {
-      return res.status(400).json({ error: 'Message not saved' });
-    }
-    const conversationUpdate = {
-      conversationId: savedMessage.conversationId,
-      ...(message.endpoint !== undefined && { endpoint: savedMessage.endpoint }),
-      ...(message.model !== undefined && { model: savedMessage.model }),
-      ...(message.iconURL !== undefined && { iconURL: savedMessage.iconURL }),
-    };
-    await db.saveConvo(reqCtx, conversationUpdate, {
-      context: 'POST /api/messages/:conversationId',
-      ...(savedMessage._id != null ? { appendMessageIds: [savedMessage._id] } : {}),
-    });
-    res.status(201).json(toClientMessage(savedMessage));
-  } catch (error) {
-    logger.error('Error saving message:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+router.post('/:conversationId', storedMessageMutationMiddleware, (req, res) =>
+  handleMessageSave(req, res, {
+    logger,
+    admitSubmission,
+    toClientMessage,
+    saveConvo: db.saveConvo,
+    saveMessage: db.saveMessage,
+    rejectConversationWrite,
+  }),
+);
 
 router.get('/:conversationId/:messageId', validateMessageReq, async (req, res) => {
   try {
@@ -551,6 +517,7 @@ const messageEditDeps = {
   getMessages: db.getMessages,
   updateMessage: db.updateMessage,
   countTokens,
+  admitSubmission,
   mergeQuotedTextForCount,
   assertStoredMessageMutationAllowed,
   assertChatMutationAllowed,

@@ -10,7 +10,8 @@ import './Field.css';
  *  inside it and lifts on focus. `flush` draws no border or ring because the surrounding frame owns
  *  the indicator, and `embedded` fills a list or popover row edge to edge. `seated` leaves room at
  *  its end for one icon Button drawn inside the field, which a phone draws larger. `tray` keeps the
- *  outline visible on a tray's secondary fill. */
+ *  outline visible on a tray's secondary fill. `code` sets a name a machine reads, such as a
+ *  variable. */
 export const INPUT_VARIANTS: Record<
   | 'default'
   | 'inline'
@@ -20,7 +21,8 @@ export const INPUT_VARIANTS: Record<
   | 'flush'
   | 'embedded'
   | 'seated'
-  | 'tray',
+  | 'tray'
+  | 'code',
   string
 > = {
   default: '',
@@ -33,7 +35,8 @@ export const INPUT_VARIANTS: Record<
   seated: 'pe-10 max-md:pe-12',
   /* The stock dark palette draws `border-control` in the tray's own secondary fill; `border-medium`
    * stays visible there, and high contrast palettes hold it to 3:1 on that fill too. */
-  tray: 'border-border-medium',
+  tray: 'lc-field-tray border-border-medium',
+  code: 'font-mono',
 };
 
 export type InputProps = React.InputHTMLAttributes<HTMLInputElement> & {

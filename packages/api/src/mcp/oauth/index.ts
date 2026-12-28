@@ -16,3 +16,4 @@ export * from './publication';
 export * from './durable';
 export * from './callback';
 export * from './errors';
+export * from './status';

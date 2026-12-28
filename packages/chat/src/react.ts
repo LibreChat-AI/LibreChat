@@ -97,8 +97,14 @@ export {
   pendingQueuedTurnEnqueueIdsByConvoId,
 } from './react/steer/queue';
 export { recoveryDispositionsFamily } from './react/steer/recovery';
+export { heldSendFamily, returnedDraftFamily } from './react/held';
 export { ComposerRestoreProvider, useComposerRestoreHost } from './react/steer/restore';
-export type { RestoreToComposer, RewakeDrain, ComposerRestoreHost } from './react/steer/restore';
+export type {
+  RewakeDrain,
+  SubmitComposer,
+  RestoreToComposer,
+  ComposerRestoreHost,
+} from './react/steer/restore';
 export {
   getReasoningStateKey,
   replyDraftsByConvoId,
@@ -323,6 +329,8 @@ export {
   toolPanelSpacingClassName,
   ReasoningDisclosureContext,
 } from './react/parts/disclosure';
+export { usePanelChoice, usePanelState } from './react/parts/panel';
+export { ReplyMemoriesProvider } from './react/parts/memory';
 export type {
   ToolDisclosures,
   ToolContentQuery,

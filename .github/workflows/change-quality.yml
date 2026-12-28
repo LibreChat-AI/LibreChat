@@ -113,7 +113,19 @@ jobs:
         with:
           node-version: '24.24.0'
           cache: npm
-      - run: npm ci
+      - name: Restore node_modules cache
+        id: cache-node-modules
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            node_modules
+            api/node_modules
+            packages/api/node_modules
+            packages/data-provider/node_modules
+            packages/data-schemas/node_modules
+          key: node-modules-backend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
+      - if: steps.cache-node-modules.outputs.cache-hit != 'true'
+        run: npm ci
       - name: Check reporter types
         run: >-
           npx --no-install tsc --noEmit --target ES2023 --module NodeNext
@@ -196,7 +208,19 @@ jobs:
         with:
           node-version: '24.24.0'
           cache: npm
-      - run: npm ci
+      - name: Restore node_modules cache
+        id: cache-node-modules
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            node_modules
+            api/node_modules
+            packages/api/node_modules
+            packages/data-provider/node_modules
+            packages/data-schemas/node_modules
+          key: node-modules-backend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
+      - if: steps.cache-node-modules.outputs.cache-hit != 'true'
+        run: npm ci
       - run: npm run build:data-provider && npm run build:data-schemas && npm run build:api
       - uses: ./.github/actions/mongodb-binary
       - run: npm run test:postgres --workspace packages/data-schemas
@@ -287,7 +311,34 @@ jobs:
         if: matrix.workspace == 'api'
         timeout-minutes: 8
         uses: ./tooling/.github/actions/redis-binaries
-      - run: npm ci
+      # Restore the read-only backend node_modules baseline for source/ only; tooling/ keeps its
+      # own isolated install below. The archive paths are workspace-root relative, so a hit is
+      # moved into source/ where all relative workspace symlinks resolve against source/.
+      - name: Restore source node_modules cache
+        id: cache-node-modules
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            node_modules
+            api/node_modules
+            packages/api/node_modules
+            packages/data-provider/node_modules
+            packages/data-schemas/node_modules
+          key: node-modules-backend-${{ runner.os }}-24.24.0-${{ hashFiles('source/package-lock.json') }}
+      - name: Place restored node_modules into source
+        if: steps.cache-node-modules.outputs.cache-hit == 'true'
+        working-directory: .
+        run: |
+          for dir in node_modules api/node_modules packages/api/node_modules packages/data-provider/node_modules packages/data-schemas/node_modules; do
+            if [ -d "$dir" ]; then
+              rm -rf "source/$dir"
+              mkdir -p "source/$(dirname "$dir")"
+              mv "$dir" "source/$dir"
+            fi
+          done
+          rm -rf api packages
+      - if: steps.cache-node-modules.outputs.cache-hit != 'true'
+        run: npm ci
       - name: Install quality tooling
         working-directory: tooling
         run: npm ci --ignore-scripts --workspaces=false

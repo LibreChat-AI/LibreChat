@@ -48,6 +48,29 @@ describe('createServerToolLister', () => {
     ]);
   });
 
+  it('asks with the key of the agent, whatever state the values of the person are in', async () => {
+    const connect = jest.fn(async () => ({
+      fetchToolsSnapshot: async () => ({ complete: true, tools: [tool('read')] }) as Snapshot,
+    }));
+    const findPluginAuthsByKeys = jest.fn(() => Promise.reject(new Error('unreadable')));
+    const list = createServerToolLister({
+      connect,
+      findPluginAuthsByKeys,
+      getCachedTools: async () => null,
+      readServerKey: async () => ({ KEY: 'made-up-agent-key' }),
+    });
+    const asking = { ...config, customUserVars: { KEY: { title: 'Key', description: '' } } };
+    const keyed = { ...asking, agentKey: { agentId: 'agent_1', allowed: true } };
+    await expect(list(user, 'orders', keyed as ParsedServerConfig)).resolves.toEqual([
+      'read_mcp_orders',
+    ]);
+    expect(findPluginAuthsByKeys).not.toHaveBeenCalled();
+    expect(connect).toHaveBeenCalledWith(
+      expect.objectContaining({ customUserVars: { KEY: 'made-up-agent-key' } }),
+    );
+    await expect(list(user, 'orders', asking as ParsedServerConfig)).rejects.toThrow();
+  });
+
   it('answers nothing for a part of the tools, a refused sign-in or one still to be made', async () => {
     expect(await lister({ complete: false })(user, 'orders', config)).toBeNull();
     expect(
@@ -219,6 +242,34 @@ describe('expandGroups', () => {
     );
     expect(selections).toEqual([{ agentId: 'root', tools: ['read_mcp_orders'] }]);
     expect(groups.unread).toEqual([{ agentId: 'root', tools: [whole('a')] }]);
+  });
+
+  it('gives each agent the tools that its own key lists, also where another key fails', async () => {
+    const nodes = ['reader', 'writer', 'broken', 'person'].map((id) => ({
+      id,
+      secret_tools: id === 'person' ? [] : ['mcp_orders'],
+    }));
+    const lists: Record<string, string[]> = { reader: ['read'], writer: ['write'], person: ['me'] };
+    const { selections, groups } = await expandGroups(
+      {
+        user,
+        agents: new Map(nodes.map((node) => [node.id, node as unknown as AgentGraphNode])),
+        selections: nodes.map(({ id }) => ({ agentId: id, tools: [whole('orders')] })),
+        serverNames: ['orders'],
+        ...reached,
+      },
+      {
+        listTools: async (_user, name, { agentKey }) =>
+          lists[agentKey?.agentId ?? 'person']?.map((tool) => `${tool}_mcp_${name}`) ?? null,
+        listSkills: async () => ({ byAgent: new Map(), names: new Map() }),
+      },
+    );
+    expect(selections).toEqual([
+      { agentId: 'reader', tools: ['read_mcp_orders'] },
+      { agentId: 'writer', tools: ['write_mcp_orders'] },
+      { agentId: 'person', tools: ['me_mcp_orders'] },
+    ]);
+    expect(groups.unread).toEqual([{ agentId: 'broken', tools: [whole('orders')] }]);
   });
 
   it('offers no tool that is named like the whole server', async () => {

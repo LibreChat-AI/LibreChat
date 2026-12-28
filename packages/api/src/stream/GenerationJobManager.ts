@@ -141,7 +141,7 @@ import { filterPersistableAbortContent } from './abortContent';
 import { toClientPendingAction } from '~/agents/hitl/policy';
 import { markAbortedCompactionContent } from '~/agents/compaction';
 import { ApprovalLifecycle, pausePersistenceActionId } from './ApprovalLifecycle';
-import { projectPendingMCPOAuthPrompts } from '~/mcp/oauth/resume';
+import { getActionPromptCallId, projectPendingMCPOAuthPrompts } from '~/mcp/oauth/resume';
 import { isPrivateScheduleStream } from '~/schedules/private';
 import { sanitizeJobMetadata, isListedChatJob, partialAssistantFields } from './metadata';
 
@@ -621,7 +621,9 @@ function getReplayStepId(event: t.ServerSentEvent): unknown {
   }
 
   if (event.event === 'on_run_step' || event.event === 'on_run_step_delta') {
-    return 'id' in event.data ? event.data.id : undefined;
+    const stepId = 'id' in event.data ? event.data.id : undefined;
+    const actionCallId = getActionPromptCallId(event);
+    return actionCallId == null ? stepId : `${stepId}:${actionCallId}`;
   }
 
   if (event.event === 'on_run_step_completed') {
@@ -686,11 +688,10 @@ function isOAuthReplayEvent(event: t.ServerSentEvent): boolean {
     if (delta == null || typeof delta !== 'object') {
       return false;
     }
-    if (!('tool_calls' in delta) || !hasOAuthToolCall(delta.tool_calls)) {
-      return false;
-    }
-
-    return true;
+    return (
+      ('tool_calls' in delta && hasOAuthToolCall(delta.tool_calls)) ||
+      getActionPromptCallId(event) != null
+    );
   }
 
   if (event.event === 'on_run_step_completed') {
@@ -3715,6 +3716,7 @@ class GenerationJobManagerClass {
         eventProject: jobData.eventProject,
         ephemeralRun: jobData.ephemeralRun,
         codeApprovalMode: jobData.codeApprovalMode,
+        codeApprovalModeSentAt: jobData.codeApprovalModeSentAt,
         userSubmittedPaths: jobData.userSubmittedPaths,
         userSubmittedMessageFieldPaths: jobData.userSubmittedMessageFieldPaths,
         sender: jobData.sender,
@@ -5904,6 +5906,7 @@ class GenerationJobManagerClass {
               conversationId: jobData.conversationId,
               text: jobData.userMessage.text ?? '',
               quotes: jobData.userMessage.quotes,
+              pluginContext: jobData.userMessage.pluginContext,
               imageEdit: jobData.userMessage.imageEdit,
               privacyRevision: jobData.userMessage.privacyRevision,
               isCreatedByUser: true,
@@ -9442,6 +9445,7 @@ class GenerationJobManagerClass {
         conversationId: message.conversationId,
         text: message.text,
         quotes: message.quotes,
+        pluginContext: message.pluginContext,
         privacyRevision: message.privacyRevision,
         /** A turn paused for approval applies the same image area when it resumes. */
         ...(message.imageEdit != null && { imageEdit: message.imageEdit }),
@@ -10892,7 +10896,9 @@ class GenerationJobManagerClass {
       iconURL: jobData.iconURL,
       model: jobData.model,
       titleEvent,
-      replayEvents,
+      /** An action's prompt leaves only as a pending one: replayed onto a finished call, its
+       *  event would drop the output. */
+      replayEvents: replayEvents?.filter((event) => getActionPromptCallId(event) == null),
       pendingOAuthPrompts: projectPendingMCPOAuthPrompts(replayEvents, effectiveRunSteps),
       collectedUsage,
       contextUsage,

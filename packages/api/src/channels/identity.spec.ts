@@ -79,6 +79,7 @@ beforeEach(async () => {
     storage: createChannelIdentityStorage(mongoose),
     channelIsCurrent: async (actor) => actor.channelRevision === currentRevision,
     canUse: async (_actor, userId) => allowed && allowedUsers.has(userId),
+    verifyLinkAccount: async () => true,
     publicBaseUrl: 'http://127.0.0.1:3088',
     ticketLifetimeMs: 60_000,
     linkLifetimeMs: 600_000,
@@ -94,6 +95,34 @@ async function accept() {
   const accepted = value(await service.accept(principal, secret, preview.revision));
   return { issued, secret, preview, accepted };
 }
+
+it(
+  'requires proof of account ownership at browser acceptance and Slack confirmation',
+  scoped(async () => {
+    const verifyLinkAccount = jest.fn().mockResolvedValue(false);
+    service = createChannelIdentityService({ ...dependencies, verifyLinkAccount });
+    const issued = value(await service.issue(identity));
+    const secret = new URL(issued.url).hash.slice(1);
+    const pending = value(await service.preview(principal, secret));
+
+    expect(await service.accept(principal, secret, pending.revision)).toEqual({
+      ok: false,
+      error: { code: 'forbidden' },
+    });
+
+    verifyLinkAccount.mockResolvedValueOnce(true);
+    const accepted = value(await service.accept(principal, secret, pending.revision));
+    expect(await service.confirm(identity, accepted.linkId, accepted.revision)).toEqual({
+      ok: false,
+      error: { code: 'forbidden' },
+    });
+
+    verifyLinkAccount.mockResolvedValueOnce(true);
+    expect(
+      value(await service.confirm(identity, accepted.linkId, accepted.revision)),
+    ).toBeDefined();
+  }),
+);
 
 it(
   'resolves current configured ticket/link lifetimes at issue and confirmation',

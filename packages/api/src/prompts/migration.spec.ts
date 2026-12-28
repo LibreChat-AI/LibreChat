@@ -10,6 +10,7 @@ import {
 import type { IPromptGroupDocument } from '@librechat/data-schemas';
 import type { Model } from 'mongoose';
 import { checkPromptPermissionsMigration } from './migration';
+import { ensureCollectionExists } from '../db/utils';
 
 let mongo: MongoMemoryServer;
 let methods: ReturnType<typeof createMethods>;
@@ -39,6 +40,31 @@ function runCheck() {
 }
 
 describe('checkPromptPermissionsMigration', () => {
+  it('creates required collections when the database cannot list them', async () => {
+    const db = mongoose.connection.db!;
+    const name = 'migration_test';
+    const listing = jest.spyOn(db, 'listCollections').mockImplementation(() => {
+      throw new Error('Listing unavailable');
+    });
+    try {
+      await ensureCollectionExists(db, name);
+      const create = jest
+        .spyOn(db, 'createCollection')
+        .mockRejectedValue(new Error('Creation failed'));
+      try {
+        await ensureCollectionExists(db, name);
+        await expect(ensureCollectionExists(db, 'another_collection')).rejects.toThrow(
+          'Creation failed',
+        );
+      } finally {
+        create.mockRestore();
+      }
+    } finally {
+      listing.mockRestore();
+    }
+    expect(await db.listCollections({ name }).toArray()).toHaveLength(1);
+  });
+
   it('counts a native group without a USER ACL entry', async () => {
     const group = await PromptGroupModel.create({
       name: 'Native group',

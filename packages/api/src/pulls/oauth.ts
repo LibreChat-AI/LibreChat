@@ -9,6 +9,9 @@ import { getOAuthCallbackUrl } from '~/oauth/url';
 import { getSafeErrorMetadata } from '~/utils';
 import { fetchProfile } from './profile';
 
+/* A preview can use a live grant, but must leave rotation to a regular account read. */
+export class RefreshNeeded extends Error {}
+
 export const PULL_REQUEST_OAUTH_TYPE = 'pr_oauth';
 /** One row per user: the connection generation a disconnect replaces, which every flow binds to. */
 export const PULL_REQUEST_OAUTH_GENERATION_TYPE = 'pr_oauth_generation';
@@ -299,7 +302,7 @@ export type PullRequestOAuth = {
   /** The user's access token, refreshed when it is about to expire; null when not connected.
    *  Rejects when it cannot be known: an outage, a grant that cannot be read, or a refusal that
    *  another replica's refresh may still overtake. */
-  token(userId: string, config: PullRequestOAuthConfig): Promise<string | null>;
+  token(userId: string, config: PullRequestOAuthConfig, preview?: boolean): Promise<string | null>;
   connected(userId: string, config: PullRequestOAuthConfig): Promise<boolean>;
   /** `connected`, with the sign-in that made the connection and who signed in. The first read of
    *  a sign-in asks the provider for that name in the background and never waits for it. */
@@ -617,6 +620,7 @@ export function createPullRequestOAuth({
     userId: string,
     config: PullRequestOAuthConfig,
     generation: string,
+    preview = false,
   ): Promise<{ row: PullRequestOAuthRow; record: Stored } | null> {
     const row = await store.findToken({ scope: scopeOf(userId, config) });
     if (row == null) return null;
@@ -641,7 +645,7 @@ export function createPullRequestOAuth({
      *  Awaited, and a failure propagates: the caller hears there is no connection only once the
      *  credential is actually gone. */
     if (typeof parsed.usedAt === 'number' && parsed.usedAt + retentionOf(config) * 1000 <= now()) {
-      await store.deleteTokens({ scope: scopeOf(userId, config), token: row.token });
+      if (!preview) await store.deleteTokens({ scope: scopeOf(userId, config), token: row.token });
       return null;
     }
     return { row, record: parsed };
@@ -989,7 +993,16 @@ export function createPullRequestOAuth({
       }
     },
 
-    token: sharedToken,
+    async token(userId, config, preview) {
+      if (!preview) return sharedToken(userId, config);
+      const generation = await generationOf(userId);
+      const current = await read(userId, config, generation, true);
+      if (current == null || isRefused(current.record)) return null;
+      if ((await generationOf(userId)) !== generation) return null;
+      if (isLive(current.record, 0)) return current.record.accessToken;
+      if (current.record.refreshToken == null) return null;
+      throw new RefreshNeeded();
+    },
 
     async connected(userId, config) {
       return (await statusOf(userId, config)).status.connected;

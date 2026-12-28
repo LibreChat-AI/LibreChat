@@ -56,11 +56,21 @@ import {
 import {
   responseCauses,
   responseRatings,
+  responseForwards,
   responseSummary,
   responseSubagents,
   responseSignatures,
+  responseUsageRecord,
+  responseCacheReset,
   responseContextMeta,
 } from '../responses/types';
+import {
+  createRemoteRun,
+  createRemoteRater,
+  createRemoteToolOptions,
+  createRemoteUsageSettlement,
+  createRemoteMeter,
+} from './run';
 import {
   buildResponse,
   emitResponseCreated,
@@ -72,12 +82,6 @@ import {
   bindStoredClientResults,
   loadForegroundResponseHistory,
 } from '../responses/foreground';
-import {
-  createRemoteRun,
-  createRemoteRater,
-  createRemoteToolOptions,
-  createRemoteUsageSettlement,
-} from './run';
 import {
   assertModelBoundContent,
   hasModelBoundContentProtection,
@@ -101,7 +105,6 @@ import { resolveA2ARequestTurn, toA2ARequestMessages } from '../a2a';
 import { createRemoteExecutionContext } from '../authority/context';
 import { formatResponseMessages } from '../responses/continuation';
 import { buildResponseInputChain } from '../responses/persistence';
-import { stripActivityLabelParts } from '../activityLabels/wiring';
 import { collectModelBoundAgentFiles } from '../hitl/inspection';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { createRemoteRunFailure } from '../failures/remote';
@@ -109,7 +112,10 @@ import { createMCPRuntimeRequestBody } from '~/mcp/request';
 import { incompleteResponse } from '../responses/segments';
 import { stripUnusableSummaryParts } from '../compaction';
 import { waitForAgentExecutionWrites } from './lifecycle';
+import { SubmissionRefusedError } from '../hooks/refusal';
+import { admitRemoteMessage, withNotes } from './message';
 import { announceReply } from '~/conversations/announce';
+import { isStableContextEnabled } from '../promptCache';
 import { CHILD_THREAD_READ_ONLY_ERROR } from '../guard';
 import { createResponseTurn } from '../responses/turn';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -155,7 +161,6 @@ export interface RemoteResponseHelpers {
   buildAggregatedResponse: typeof buildAggregatedResponse;
   createClientToolHandoff: typeof createClientToolHandoff;
   createRemoteToolOptions: typeof createRemoteToolOptions;
-  stripActivityLabelParts: typeof stripActivityLabelParts;
   buildInitialToolSessions: typeof buildInitialToolSessions;
   createResponseAggregator: typeof createResponseAggregator;
   createToolExecuteHandler: typeof createToolExecuteHandler;
@@ -349,7 +354,6 @@ export async function runRemoteResponse(
     buildAggregatedResponse,
     createClientToolHandoff,
     createRemoteToolOptions,
-    stripActivityLabelParts,
     buildInitialToolSessions,
     createResponseAggregator,
     createToolExecuteHandler,
@@ -521,6 +525,16 @@ export async function runRemoteResponse(
       }
       const { agent, runtime, codeEnvironmentDecision } = admission.value;
       const isResume = turn.hooks.resume != null;
+      /** A resumed run goes on with a message that plugins have read. */
+      const asked = isResume
+        ? ({ ok: true } as const)
+        : await admitRemoteMessage(
+            { messages: inputMessages, userId: principal.userId, sessionId: conversationId },
+            filterConfig,
+          );
+      if (!asked.ok) {
+        throw new SubmissionRefusedError(asked.body);
+      }
 
       if (!callerMay(agent, 'instructions')) {
         context.instructions = undefined;
@@ -548,6 +562,7 @@ export async function runRemoteResponse(
               userId: principal.userId,
               previousResponseId: previousMessageId,
               ownBranch,
+              withContext: isStableContextEnabled(appConfig),
             },
             { getMessages: deps.db.getMessages },
           )
@@ -556,7 +571,11 @@ export async function runRemoteResponse(
         instructions: request.instructions,
         messages: [...toA2ARequestMessages(previousMessages), ...inputMessages],
       });
-      const submitted = bindStoredClientResults(inputMessages, previousMessages, previousMessageId);
+      const pluginContext = 'pluginContext' in asked ? asked.pluginContext : undefined;
+      const submitted = withNotes(
+        bindStoredClientResults(inputMessages, previousMessages, previousMessageId),
+        pluginContext,
+      );
       const inputChain = responseRuntime.inputChain(
         buildResponseInputChain(submitted, previousMessageId, previousMessages),
       );
@@ -602,7 +621,7 @@ export async function runRemoteResponse(
       );
       const {
         primaryConfig,
-        readMemories,
+        memories,
         accessibleSkillIds,
         modelBoundAgents,
         agentToolContexts,
@@ -640,6 +659,7 @@ export async function runRemoteResponse(
         skillNames: [...skillNames, ...responseRuntime.pausedSkills()],
         payload: previousMessages,
         signal: execution.signal,
+        agentId: primaryConfig.id,
         accessibleSkillIds,
         executionProfiles: collectCodeExecutionProfileRoutes(runAgents, {
           userId: principal.userId,
@@ -655,11 +675,36 @@ export async function runRemoteResponse(
       const configServers: OpenAIRunContextParams['configServers'] =
         await services.getConfigServers();
 
+      const clock = keepsConversation
+        ? {
+            config: appConfig,
+            turnStartedAt: runtime.turnStartedAt,
+            conversationCreatedAt: runtime.conversationCreatedAt,
+            body: runtime.requestBody,
+          }
+        : undefined;
+      /** Without a stored conversation there is no later turn that has to read the same. */
+      const turnContext =
+        clock &&
+        (await services.openTurnContext({
+          clock,
+          memories,
+          mcpManager,
+          configServers,
+          conversationId,
+          primary: primaryConfig,
+          handoffs: handoffAgentConfigs.values(),
+          messages: [...previousMessages, ...inputChain.messages],
+          stored: previousMessages.length,
+          paused: isResume ? { pin: execution.turnContextPin } : undefined,
+        }));
+
       await services.applyContext(
         applyRemoteAgentContext,
         {
+          turnContext,
           runAgents: modelBoundAgents,
-          readMemories,
+          readMemories: memories.read,
           mcpManager,
           configServers,
           user: services.user,
@@ -709,16 +754,11 @@ export async function runRemoteResponse(
           skills: primedSkills.skills,
           input: request.input,
           instructions: request.instructions,
-          ...(keepsConversation && {
-            clock: {
-              config: appConfig,
-              turnStartedAt: runtime.turnStartedAt,
-              conversationCreatedAt: runtime.conversationCreatedAt,
-              body: runtime.requestBody,
-            },
-          }),
+          clock,
+          notes: turnContext?.notes,
           chain: inputChain.messages,
           store: request.store,
+          pluginContext,
           background,
           conversationId,
           inputMessages,
@@ -743,7 +783,6 @@ export async function runRemoteResponse(
           },
           buildRunToolSet: helpers.buildRunToolSet,
           formatResponseMessages,
-          stripActivityLabelParts: helpers.stripActivityLabelParts,
           stripUnusableSummaryParts: helpers.stripUnusableSummaryParts,
           injectSkillPrimes: helpers.injectSkillPrimes,
           collectModelBoundAgentFiles,
@@ -757,11 +796,13 @@ export async function runRemoteResponse(
         formattedMessages,
         initialSummary,
         indexTokenCountMap,
+        compactionSemanticIndex,
         modelBoundFiles,
         storedMessages,
         inputChainMessages,
         reasonState,
       } = prepareResponseReasoningPrompt(prompt, {
+        checkpointInstructions: responseRuntime.checkpointInstructions,
         principal,
         primaryConfig,
         runAgents,
@@ -786,6 +827,7 @@ export async function runRemoteResponse(
         codeEnvironmentDecision,
         messages: inputChainMessages,
         parentMessageId,
+        turnContext,
         ...(primaryConfig.manualSkillPrimes?.length && {
           skillCards: buildSkillPrimeContentParts(primaryConfig.manualSkillPrimes, {
             runId: responseId,
@@ -827,10 +869,15 @@ export async function runRemoteResponse(
           ...turnInput,
           clientToolNames: clientTools.clientToolNames,
           mcpServerNames: aggregator?.mcpServerNames,
-          written: () =>
-            aggregator
-              ? helpers.buildAggregatedResponse(context, aggregator)
-              : buildResponse(context, tracker),
+          written: () => {
+            const usage = (aggregator ?? tracker).readUsage?.();
+            return {
+              ...(aggregator
+                ? helpers.buildAggregatedResponse(context, aggregator)
+                : buildResponse(context, tracker)),
+              ...(usage && { [responseUsageRecord]: usage }),
+            };
+          },
         },
         {
           ...turnStorage,
@@ -840,6 +887,7 @@ export async function runRemoteResponse(
       );
 
       const collectedUsage: UsageMetadata[] = [];
+      const meter = createRemoteMeter(request, setup, services, deps);
       const snapshotAccounting = createResponseAccountingSnapshot({
         collectedUsage,
         emittedUsage: [],
@@ -914,7 +962,9 @@ export async function runRemoteResponse(
               const usage = getModelEndUsage(data?.output);
               if (usage) {
                 const agentContext = graph?.getAgentContext?.(metadata);
-                collectedUsage.push(deps.contextualizeModelUsage(usage, metadata, agentContext));
+                const used = deps.contextualizeModelUsage(usage, metadata, agentContext);
+                collectedUsage.push(used);
+                meter?.add(used, { output: data?.output, runId: responseId });
               }
             },
           },
@@ -938,6 +988,7 @@ export async function runRemoteResponse(
             history: previousMessages,
             indexTokenCountMap,
             initialSummary,
+            compactionSemanticIndex,
             initialSessions,
             handlers,
             modelCallbacks: createApiModelCallbacks({
@@ -959,6 +1010,7 @@ export async function runRemoteResponse(
             ...(request.store === true && { rater: createRemoteRater(step, services, deps) }),
             preview: responseRuntime.answerPreview?.(execution),
             ...(request.store === true && { subagents }),
+            meter,
             contextMeta:
               responseRuntime.pausedContextMeta() ??
               previousMessages[previousMessages.length - 1]?.contextMeta,
@@ -966,12 +1018,14 @@ export async function runRemoteResponse(
           services,
         );
         isSpent = answer.isSpent;
+        (aggregator ?? tracker).readUsage = answer.readUsage;
         const ending = await execute();
         return {
           run,
           ending,
           causes: answer.readCauses(),
           ratings: answer.readRatings(),
+          forwards: answer.readForwards(),
           signatures: answer.readSignatures(),
           summary: answer.readSummary(),
           contextMeta: answer.readContextMeta(),
@@ -984,15 +1038,17 @@ export async function runRemoteResponse(
           run,
           causes,
           ratings,
+          forwards,
           summary,
           signatures,
           contextMeta,
         }: Awaited<ReturnType<typeof runGraph>>,
         response: Response,
-        { usage, mcpServerNames, subagents }: ResponseTracker | ResponseAggregator,
+        { usage, mcpServerNames, subagents, readUsage }: ResponseTracker | ResponseAggregator,
         transport: ReturnType<RemoteResponsesOutput['transport']>,
-      ) =>
-        turn.stage(
+      ) => {
+        const usageRecord = readUsage?.();
+        return turn.stage(
           {
             ...turnInput,
             run,
@@ -1001,9 +1057,14 @@ export async function runRemoteResponse(
               ...response,
               ...(causes.size > 0 && { [responseCauses]: causes }),
               ...(ratings.size > 0 && { [responseRatings]: ratings }),
+              ...(forwards.size > 0 && { [responseForwards]: forwards }),
               ...(summary && { [responseSummary]: summary }),
               ...(contextMeta && { [responseContextMeta]: contextMeta }),
+              ...(turnContext?.promptCacheReset && {
+                [responseCacheReset]: turnContext.promptCacheReset,
+              }),
               ...(signatures && { [responseSignatures]: signatures }),
+              ...(usageRecord && { [responseUsageRecord]: usageRecord }),
               ...(subagents.size > 0 && { [responseSubagents]: copySubagentBuffers(subagents) }),
             },
             visibleOutputTokens: usage.outputTokens,
@@ -1013,6 +1074,7 @@ export async function runRemoteResponse(
           },
           turnStorage,
         );
+      };
 
       if (aggregator == null) {
         output.beginStream();

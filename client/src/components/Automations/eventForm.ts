@@ -251,6 +251,25 @@ export function replyNote(offered: boolean, across: boolean): TranslationKeys {
   return across ? 'com_ui_events_reply_group_window' : 'com_ui_events_reply_note';
 }
 
+/** What stands under "only add to chats that already follow it", where something needs saying. */
+export function followOnlyNote({
+  followable,
+  only,
+  watch,
+  agentEntry,
+}: {
+  followable: boolean;
+  only: boolean;
+  watch: boolean;
+  agentEntry: boolean;
+}): TranslationKeys | undefined {
+  if (!followable) {
+    return only ? 'com_ui_events_group_only_stuck' : 'com_ui_events_group_only_unavailable';
+  }
+  if (only) return watch ? undefined : 'com_ui_events_group_only_watch_off';
+  return agentEntry ? 'com_ui_events_group_only_off_note' : undefined;
+}
+
 export function eventLabelOf(type: string, localize: LocalizeFunction): string {
   return type in eventLabels ? localize(eventLabels[type as AgentEventType]) : type;
 }
@@ -347,13 +366,16 @@ export function useEventForm({
     >((best, entry) => (best == null || entry.revision >= best.revision ? entry : best), undefined);
   const isNew = subscription == null;
 
+  const replacing = current?.connectionRemoved === true;
   const availableConnections = useMemo(() => {
+    if (replacing)
+      return connections.filter((item) => item.kind === 'github_token' && item.status === 'active');
     if (!isNew || initialProvider == null) {
       return connections;
     }
     const matching = connections.filter((choice) => choice.provider === initialProvider);
     return matching.length > 0 ? matching : connections;
-  }, [isNew, initialProvider, connections]);
+  }, [isNew, initialProvider, connections, replacing]);
 
   const [initialAgent] = useState(() => subscription?.agentId ?? initialAgentId ?? '');
   const [initialConnection] = useState(() => {
@@ -455,7 +477,11 @@ export function useEventForm({
   const when = conditional ? whenFrom(conditions, events) : (subscription?.when ?? null);
 
   const groups = shape.groups;
-  const group = groupFrom(groups, by, only, subscription);
+  /** No chat can follow this connection's events, so the tick is offered only to take it away
+   *  from a subscription saved with it, and one made on another connection is not saved. */
+  const onlyOffered = shape.watch || subscription?.group?.only === true;
+  const followOnly = only && onlyOffered;
+  const group = groupFrom(groups, by, followOnly, subscription);
   const canGather = shape.groupWindow === true && supportsGroupWindow(group?.by);
   const groupWindow = canGather && across && interval != null && interval.ms > 0;
   const span: SubscriptionWindow | null | undefined = useMemo(
@@ -514,10 +540,13 @@ export function useEventForm({
     [subscription, syncedWorkspaces],
   );
 
-  const patch = useMemo(
-    () => (baseline != null && nextFields != null ? changes(baseline, nextFields) : null),
-    [baseline, nextFields],
-  );
+  const patch = useMemo(() => {
+    if (baseline == null || nextFields == null) return null;
+    const fields = changes(baseline, nextFields);
+    return replacing && connection !== baseline.connection
+      ? { ...fields, replacement: connection }
+      : fields;
+  }, [baseline, nextFields, replacing, connection]);
 
   const hasFilterInput = useMemo(
     () => shape.filters.some((key) => (filters[key] ?? '').trim() !== ''),
@@ -563,7 +592,7 @@ export function useEventForm({
       project != null ||
       workspaces != null ||
       reply ||
-      only ||
+      followOnly ||
       picked != null ||
       by != null ||
       (offer.data != null && !tools.pristine)
@@ -586,7 +615,7 @@ export function useEventForm({
     project,
     workspaces,
     reply,
-    only,
+    followOnly,
     picked,
     by,
     offer.data,
@@ -595,6 +624,7 @@ export function useEventForm({
 
   const valid =
     connection !== '' &&
+    (!replacing || availableConnections.some((item) => item.id === connection)) &&
     agentId !== '' &&
     events.length > 0 &&
     prompt.trim() !== '' &&
@@ -840,6 +870,7 @@ export function useEventForm({
 
   return {
     isNew,
+    replacing,
     current,
     agentId,
     setAgentId: pickAgent,
@@ -886,7 +917,8 @@ export function useEventForm({
     groups,
     group,
     setBy,
-    only,
+    only: followOnly,
+    onlyOffered,
     setOnly,
     reply,
     setReply,

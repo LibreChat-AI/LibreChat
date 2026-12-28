@@ -21,6 +21,7 @@ import type {
   ScheduledMCPIdentity,
 } from 'librechat-data-provider';
 import type { RunStep, StandardGraph } from '@librechat/agents';
+import type { PluginNote } from 'librechat-data-provider';
 import type { ResolvedAskUserQuestion, ResolvedToolApproval } from '~/agents/hitl/resume';
 import type { AgentEventDetachedTerminalEvidence } from '~/agents/triggers/types';
 import type { EarlyBufferOverflowState } from '../../types/earlyBufferRecovery';
@@ -33,6 +34,7 @@ import type { TurnContextPin } from '~/agents/turnContext/pin';
 import type { ProviderLease } from '../internal/providerLease';
 import type { RecoveredSteerPayload } from '../SteerRecovery';
 import type { AuthoredSkillBinding } from '~/agents/authored';
+import type { ResolvedToolInput } from '~/agents/hitl/input';
 import type { RunTrigger } from '~/agents/authority/trigger';
 import type { EventProjectBinding } from '~/types/stream';
 import type { MCPRuntimeRequestBody } from '~/mcp/types';
@@ -207,6 +209,8 @@ export interface SerializableJobData {
     /** Quoted excerpts referenced on this turn, carried so resumable/aborted
      *  reconstructions of the user message keep their `MessageQuotes`. */
     quotes?: string[];
+    /** What plugins tell the model along with the message. */
+    pluginContext?: PluginNote[];
     /** The area of an image the turn asks to change, so a resumed tool call edits the same one. */
     imageEdit?: TImageEdit;
     /** Skill selections, carried so a HITL-resumed turn's requestMessage keeps its pills. */
@@ -238,6 +242,8 @@ export interface SerializableJobData {
   ephemeralRun?: AgentQueuedTurnEphemeralRun;
   /** The code approval mode the run was started or last resumed under. */
   codeApprovalMode?: CodeApprovalMode;
+  /** Epoch ms that mode was sent, only on the run of a message its owner queued. */
+  codeApprovalModeSentAt?: number;
   eventProject?: EventProjectBinding;
   /** Exact assistant-message fields authored by the user during this running job. */
   userSubmittedPaths?: string[];
@@ -482,6 +488,9 @@ export interface SerializableJobData {
    * rebuilds the content from it takes the `approval` records from here. */
   resolvedToolApprovals?: ResolvedToolApproval[];
 
+  /** Accepted answers to questions of tools, kept for the same reason. */
+  resolvedToolInputs?: ResolvedToolInput[];
+
   /**
    * Flat mirror of `pendingAction.actionId`, kept as a top-level field so an
    * atomic status transition can guard on it (a nested JSON field can't be
@@ -611,6 +620,7 @@ export type JobMetadataPatch = Partial<
     | 'mcpRequestBody'
     | 'ephemeralRun'
     | 'codeApprovalMode'
+    | 'codeApprovalModeSentAt'
     | 'eventProject'
     | 'userSubmittedPaths'
     | 'userSubmittedMessageFieldPaths'
@@ -678,6 +688,7 @@ export type JobMetadataPatch = Partial<
     | 'generationProtocolVersion'
     | 'resolvedAskUserQuestions'
     | 'resolvedToolApprovals'
+    | 'resolvedToolInputs'
     | 'a2aPausedTasks'
   >
 >;
@@ -724,6 +735,10 @@ export interface SteerQueueItem {
    *  (`getReferencedQuotes`). Kept separate from `text` so the persisted
    *  steer part stays clean; merged into the model-bound turn at injection. */
   quotes?: string[];
+  /** Plugins read the message when it came in, so a turn made of it later is not read again. */
+  pluginsAsked?: true;
+  /** What they tell the model along with it. */
+  pluginContext?: PluginNote[];
   /** The steer asked to seal the live model stream at the next provider-safe
    *  boundary instead of waiting for a tool step. Durable so a parked,
    *  claimed, or replayed chip keeps its "interrupting" label. */

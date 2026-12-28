@@ -8,7 +8,7 @@ let mongo: MongoMemoryServer;
 let File: mongoose.Model<IMongoFile>;
 let Agent: mongoose.Model<IAgent>;
 let methods: ReturnType<typeof createMethods>;
-const logger = { error: jest.fn() };
+const logger = { error: jest.fn(), warn: jest.fn() };
 
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create();

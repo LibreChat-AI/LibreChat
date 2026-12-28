@@ -2,6 +2,7 @@ import type { InitialModelBoundAdmissionCallback } from '../../middleware/modelB
 import type { getPrivateTextAdmission } from './submission';
 import { getPrivateTextAdmission as getAdmission, rejectPrivateTextAdmission } from './submission';
 import { ContentFilterError } from '../../middleware/contentFilter';
+import { UNPROTECTED } from '../label';
 
 type ModelContext = {
   runId?: string;
@@ -16,8 +17,7 @@ export interface ProtectedInitialAdmission extends InitialModelBoundAdmissionCal
 function blocked(): ContentFilterError {
   return new ContentFilterError({
     detectorId: 'pii-pattern',
-    ruleId: 'private-text',
-    label: 'private value that could not be protected',
+    ...UNPROTECTED,
     source: 'message',
     field: 'text',
     provenance: 'user',

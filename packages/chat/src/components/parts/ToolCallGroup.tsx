@@ -17,6 +17,7 @@ import { getBatchActivityLabelPart, getActivityLabelText } from '../../core/part
 import { scheduleMessageContentLayoutReconcile } from '../../react/messages/messageLayout';
 import { FailedRevealContext, useFailedReveal, useFailedRevealTrigger } from './reveal';
 import { hasPendingApprovalInPart, hasPendingAuthInPart } from '../../core/pending';
+import { memberKeys, ReplyContext, useKeptFocus } from '../../react/parts/memory';
 import { getToolDisplayLabel, parseToolName } from '../../core/parts/toolLabels';
 import { getOutcomeStatus, summarizeSpan } from '../../core/parts/outcome';
 import { getSubmittedAskAnswer } from '../../core/parts/questions';
@@ -130,7 +131,6 @@ export default function ToolCallGroup({
   const phaseSole = useContext(SoleToolContext);
   const parentActionSlot = useContext(HeaderActionSlotContext);
   const [actionSlot, setActionSlot] = useState<HTMLSpanElement | null>(null);
-  const flattenGroup = generatedPhaseLabel && count === 1;
   /** Approval state is read from the RAW parts, not `toolMetadata`: a pending
    *  call can be nested inside a subagent's content, which never surfaces as
    *  a tool entry here. */
@@ -360,11 +360,29 @@ export default function ToolCallGroup({
     (!isSubmitting || labelSettled || followedByAnswer) &&
     (count >= 1 || activityLabelText.length > 0);
   const suppressAutoExpand = withinActivityPhase && !hasPendingApproval;
-  const initialState = initialExpansionState?.userOverride === true ? initialExpansionState : null;
-  const [isExpanded, setIsExpanded] = useState(
-    initialState?.isExpanded ?? (autoExpand || (!autoCollapse && !suppressAutoExpand)),
+  const reply = useContext(ReplyContext);
+  const keysOf = useCallback(
+    (items: PartWithIndex[]) =>
+      reply == null
+        ? []
+        : memberKeys(
+            reply,
+            items.map(({ part }) => part),
+            items.map(({ idx }) => idx),
+          ),
+    [reply],
   );
-  const [userOverride, setUserOverride] = useState(initialState != null);
+  /** What the reader chose for this group, or left open inside it. */
+  const chosen = reply?.memory.chosen('group', keysOf(parts));
+  const recalled =
+    chosen ??
+    (initialExpansionState?.userOverride === true ? initialExpansionState.isExpanded : undefined);
+  const [isExpanded, setIsExpanded] = useState(
+    recalled ?? (autoExpand || (!autoCollapse && !suppressAutoExpand)),
+  );
+  const [userOverride, setUserOverride] = useState(recalled != null);
+  /** A sole call's title replaces the group's header, unless the reader closed the group. */
+  const flattenGroup = generatedPhaseLabel && count === 1 && !(userOverride && !isExpanded);
   const [shouldRenderBody, setShouldRenderBody] = useState(isExpanded);
   useFoldPath(rootRef, shouldRenderBody);
   const previousIsExpandedRef = useRef(isExpanded);
@@ -389,8 +407,18 @@ export default function ToolCallGroup({
     }
   }, [isExpanded, notifyLayoutChange]);
 
+  const chosenRef = useRef(chosen);
+  chosenRef.current = chosen;
+  /** A call the reader had opened joins this group: it stays in sight. */
   useEffect(() => {
-    if (autoCollapse && !userOverride) {
+    if (chosen === true && !userOverride) {
+      setShouldRenderBody(true);
+      setIsExpanded(true);
+    }
+  }, [chosen, userOverride]);
+
+  useEffect(() => {
+    if (autoCollapse && !userOverride && chosenRef.current !== true) {
       /** A row that held focus goes inert with the collapse, so focus moves to
        *  the header first rather than falling to the document. */
       const header = headerRef.current?.querySelector<HTMLElement>('button');
@@ -409,9 +437,10 @@ export default function ToolCallGroup({
   }, [autoCollapse, userOverride]);
 
   const report = useContext(DisclosureReportContext);
-  /** Read when told, so the rows inside keep the same `onToolExpand` while the group opens. */
-  const held = useRef({ parts, isExpanded });
-  held.current = { parts, isExpanded };
+  /** Read when told, so the rows inside keep the same `onToolExpand` while the group opens and
+   *  while a run streams: every update of the message passes a new `onExpansionChange`. */
+  const held = useRef({ parts, isExpanded, onExpansionChange });
+  held.current = { parts, isExpanded, onExpansionChange };
   const handleToggle = useCallback(() => {
     const nextExpanded = !isExpanded;
     setUserOverride(true);
@@ -419,13 +448,14 @@ export default function ToolCallGroup({
       setShouldRenderBody(true);
     }
     setIsExpanded(nextExpanded);
-    onExpansionChange?.({ isExpanded: nextExpanded, userOverride: true });
+    reply?.memory.choose('group', keysOf(held.current.parts), nextExpanded);
+    held.current.onExpansionChange?.({ isExpanded: nextExpanded, userOverride: true });
     report?.({
       kind: 'group',
       open: nextExpanded,
       parts: held.current.parts.map(({ part }) => part),
     });
-  }, [isExpanded, onExpansionChange, report]);
+  }, [isExpanded, report, reply, keysOf]);
 
   /** The rail stays drawn while the panel animates shut, so a second click on
    *  it must not reopen what the first one closed. */
@@ -441,11 +471,12 @@ export default function ToolCallGroup({
     setUserOverride(true);
     setShouldRenderBody(true);
     setIsExpanded(true);
-    onExpansionChange?.({ isExpanded: true, userOverride: true });
+    reply?.memory.choose('group', keysOf(held.current.parts), true);
+    held.current.onExpansionChange?.({ isExpanded: true, userOverride: true });
     if (!held.current.isExpanded) {
       report?.({ kind: 'group', open: true, parts: held.current.parts.map(({ part }) => part) });
     }
-  }, [onExpansionChange, report]);
+  }, [report, reply, keysOf]);
 
   /** The group relays a request for its failures: from the pill beside its
    *  own header when it stands alone, or from a phase above. Either way it
@@ -698,9 +729,14 @@ export default function ToolCallGroup({
     }
   }, [hasActiveToolCall, userOverride, suppressAutoExpand]);
 
+  const [firstKey] = keysOf(parts.slice(0, 1));
+  const setRoot = useKeptFocus(firstKey == null ? undefined : `group:${firstKey}`, rootRef, () =>
+    keysOf(held.current.parts),
+  );
+
   return (
     <HeaderActionSlotContext.Provider value={flattenGroup ? parentActionSlot : actionSlot}>
-      <div className="mt-1 mb-2" ref={rootRef} data-fold-root={flattenGroup ? undefined : ''}>
+      <div className="mt-1 mb-2" ref={setRoot} data-fold-root={flattenGroup ? undefined : ''}>
         <ToolGroupHeader
           label={groupLabel}
           detail={visibleGroupDetail}

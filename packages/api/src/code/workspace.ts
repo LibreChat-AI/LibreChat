@@ -15,6 +15,7 @@ import {
   CODE_ENVIRONMENT_REQUEST_TIMEOUT_HARD_MAX_MS,
 } from 'librechat-data-provider';
 import type { CodeEnvironmentUserConfigSchema } from 'librechat-data-provider';
+import type { SealedCommandSecrets } from '@librechat/code/secrets';
 import type { WorkspaceEditMatch, WorkspaceEditMatching } from './edits';
 import type { WorkspaceCommandResources } from './resources';
 import type { WorkspaceCommandFailure } from './failure';
@@ -202,6 +203,8 @@ export interface WorkspaceExecuteCommandRequest {
   timeoutMs?: number;
   maxOutputBytes?: number;
   environmentAction?: { name: string; fingerprint: string };
+  /** Values that only the worker can open. Sent only to one that advertises `commandSecrets`. */
+  secrets?: SealedCommandSecrets;
   /** Runs without holding its worktree. Sent only to a worker that advertises the `detached`
    *  command feature, because older workers reject the field; never with `environmentAction`. */
   detached?: true;
@@ -566,6 +569,7 @@ const DURABLE_ERROR_STATUS: Readonly<Record<string, number>> = {
   ASSIGNMENT_NOT_FOUND: 409,
   REQUEST_CONFLICT: 409,
   FILE_EXISTS: 409,
+  SECRETS_UNAVAILABLE: 409,
   EDIT_CONFLICT: 409,
   SEARCH_TIMEOUT: 504,
   LIST_TIMEOUT: 504,
@@ -1595,8 +1599,13 @@ export async function executeWorkspaceTool({
   requestId,
   resumeRequestId,
   synchronousCommandFallback,
+  sealSecrets,
 }: {
   baseURL: string;
+  /** Seals the values for a command as it is sent, after its lane is known. */
+  sealSecrets?: (
+    request: WorkspaceExecuteCommandRequest & { worktree?: string },
+  ) => Promise<SealedCommandSecrets | null>;
   /** Fresh idempotency key. Use resumeRequestId for a previously accepted invocation. */
   requestId?: string;
   resumeRequestId?: string;
@@ -1663,6 +1672,11 @@ export async function executeWorkspaceTool({
   const policy = parsedPolicy.data;
   const lane = linkedWorktrees === true ? toLinkedWorktreeRequest(request) : undefined;
   let wireRequest: WorkspaceToolRequest = lane?.request ?? request;
+  /** Once for all attempts: they carry the same request, and a worker accepts one form for each. */
+  if (sealSecrets && wireRequest.operation === 'execute_command' && resumeRequestId === undefined) {
+    const secrets = await sealSecrets(wireRequest);
+    if (secrets) wireRequest = { ...wireRequest, secrets };
+  }
   const resultFeatureHeaders =
     wireRequest.operation === 'execute_command' ? COMMAND_RESULT_FEATURE_HEADERS : {};
   let executionBudgetMs = getWorkspaceExecutionBudgetMs(wireRequest);

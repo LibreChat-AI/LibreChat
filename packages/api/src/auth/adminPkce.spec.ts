@@ -1,4 +1,5 @@
 import { Keyv } from 'keyv';
+import type { Request, Response } from 'express';
 
 jest.mock(
   '@librechat/data-schemas',
@@ -12,7 +13,14 @@ jest.mock(
   { virtual: true },
 );
 
-import { stripCodeChallenge, storeAndStripChallenge, preserveAdminOAuthState } from './exchange';
+import {
+  stripCodeChallenge,
+  storeAndStripChallenge,
+  preserveAdminOAuthState,
+  consumeAdminPkceChallenge,
+  createAdminOAuthState,
+  createRequireAdminPkceChallenge,
+} from './exchange';
 import type { PkceStrippableRequest, PkceSupportMetadata } from './exchange';
 
 function makeReq(overrides: Partial<PkceStrippableRequest> = {}): PkceStrippableRequest {
@@ -186,14 +194,14 @@ describe('storeAndStripChallenge', () => {
     const result = await storeAndStripChallenge(cache, req, 'test-state', 'openid');
 
     expect(result).toBe(true);
-    expect(setSpy).toHaveBeenCalledWith(`pkce:test-state`, challenge, expect.any(Number));
+    expect(setSpy).toHaveBeenCalledWith(`pkce:openid:test-state`, challenge, expect.any(Number));
     expect(req.query.code_challenge).toBeUndefined();
     expect(req.query.redirect_uri).toBeUndefined();
     expect(req.originalUrl).toBe('/oauth/openid');
     expect(req.url).toBe('/oauth/openid');
   });
 
-  it('strips and returns true when no code_challenge is present', async () => {
+  it('fails closed when no code_challenge is present', async () => {
     const cache = new Keyv();
     const setSpy = jest.spyOn(cache, 'set');
     const req = makeReq({
@@ -204,13 +212,11 @@ describe('storeAndStripChallenge', () => {
 
     const result = await storeAndStripChallenge(cache, req, 'test-state', 'openid');
 
-    expect(result).toBe(true);
+    expect(result).toBe(false);
     expect(setSpy).not.toHaveBeenCalled();
-    expect(req.originalUrl).toBe('/oauth/openid');
-    expect(req.url).toBe('/oauth/openid');
   });
 
-  it('strips and returns true when code_challenge is invalid (not 64 hex)', async () => {
+  it('fails closed when code_challenge is invalid', async () => {
     const cache = new Keyv();
     const setSpy = jest.spyOn(cache, 'set');
     const url = `/oauth/openid?code_challenge=too-short&redirect_uri=${encodedCallbackUrl}`;
@@ -225,12 +231,8 @@ describe('storeAndStripChallenge', () => {
 
     const result = await storeAndStripChallenge(cache, req, 'test-state', 'openid');
 
-    expect(result).toBe(true);
+    expect(result).toBe(false);
     expect(setSpy).not.toHaveBeenCalled();
-    expect(req.query.code_challenge).toBeUndefined();
-    expect(req.query.redirect_uri).toBeUndefined();
-    expect(req.originalUrl).toBe('/oauth/openid');
-    expect(req.url).toBe('/oauth/openid');
   });
 
   it('returns false and does not strip on cache failure', async () => {
@@ -255,6 +257,25 @@ describe('storeAndStripChallenge', () => {
     expect(req.url).toBe(url);
   });
 
+  it('requires the correct provider and consumes the challenge only once', async () => {
+    const cache = new Keyv();
+    const state = 'b'.repeat(64);
+    const req = makeReq({ query: { code_challenge: challenge } });
+    expect(await storeAndStripChallenge(cache, req, state, 'google')).toBe(true);
+    await expect(consumeAdminPkceChallenge(cache, state, 'github')).resolves.toBeUndefined();
+    await expect(consumeAdminPkceChallenge(cache, undefined, 'google')).resolves.toBeUndefined();
+    await expect(consumeAdminPkceChallenge(cache, state, 'google')).resolves.toBe(challenge);
+    await expect(consumeAdminPkceChallenge(cache, state, 'google')).resolves.toBeUndefined();
+  });
+
+  it('accepts the signed RelayState format used by admin SAML', async () => {
+    const cache = new Keyv();
+    const state = `abc123.${'b'.repeat(22)}.${'c'.repeat(43)}`;
+    const req = makeReq({ query: { code_challenge: challenge } });
+    expect(await storeAndStripChallenge(cache, req, state, 'saml')).toBe(true);
+    await expect(consumeAdminPkceChallenge(cache, state, 'saml')).resolves.toBe(challenge);
+  });
+
   it('reads code_challenge before stripping (ordering guarantee)', async () => {
     const cache = new Keyv();
     const setSpy = jest.spyOn(cache, 'set');
@@ -268,6 +289,71 @@ describe('storeAndStripChallenge', () => {
 
     const storedValue = setSpy.mock.calls[0][1];
     expect(storedValue).toBe(challenge);
+  });
+});
+
+describe('admin OAuth browser binding', () => {
+  const stateOptions = { secret: 'admin-oauth-test', secureCookie: false };
+
+  function browserStart() {
+    const cookie = jest.fn<void, [string, string, object]>();
+    const req = { secure: false, cookies: {}, res: { cookie } } as unknown as Request;
+    return { req, cookie };
+  }
+
+  it('keeps both outstanding starts valid and consumes each challenge once', async () => {
+    const cache = new Keyv();
+    const first = browserStart();
+    const second = browserStart();
+    // Both requests began before the browser received either state cookie.
+    const firstState = (await createAdminOAuthState(first.req, 'google', stateOptions))!;
+    const secondState = (await createAdminOAuthState(second.req, 'google', stateOptions))!;
+    const [firstName, firstBinding] = first.cookie.mock.calls[0];
+    const [secondName, secondBinding] = second.cookie.mock.calls[0];
+    expect(firstName).not.toBe(secondName);
+    const cookies = { [firstName]: firstBinding, [secondName]: secondBinding };
+    const challenge = 'a'.repeat(64);
+    await storeAndStripChallenge(
+      cache,
+      makeReq({ query: { code_challenge: challenge } }),
+      firstState,
+      'google',
+    );
+    await storeAndStripChallenge(
+      cache,
+      makeReq({ query: { code_challenge: challenge } }),
+      secondState,
+      'google',
+    );
+
+    const callback = createRequireAdminPkceChallenge({
+      getCache: () => cache,
+      getStateOptions: () => stateOptions,
+      getAdminPanelUrl: () => 'https://admin.example.com',
+    })('google');
+    const next = jest.fn();
+    const redirect = jest.fn();
+    const res = { redirect } as unknown as Response;
+    const firstRequest = { secure: false, cookies, oauthState: firstState } as unknown as Request;
+    const secondRequest = { secure: false, cookies, oauthState: secondState } as unknown as Request;
+    await callback(firstRequest, res, next);
+    await callback(secondRequest, res, next);
+    expect(next).toHaveBeenCalledTimes(2);
+    await callback(firstRequest, res, next);
+    expect(next).toHaveBeenCalledTimes(2);
+    expect(redirect).toHaveBeenCalledWith(
+      'https://admin.example.com/auth/google/callback?error=auth_failed',
+    );
+  });
+
+  it('sets a secure cross-site Apple cookie when Express receives HTTP', async () => {
+    const { req, cookie } = browserStart();
+    expect(await createAdminOAuthState(req, 'apple', stateOptions)).toBeDefined();
+    expect(cookie).toHaveBeenCalledWith(
+      expect.stringMatching(/^__Host-oauth_state_admin_apple\./),
+      expect.any(String),
+      expect.objectContaining({ sameSite: 'none', secure: true, httpOnly: true, path: '/' }),
+    );
   });
 });
 

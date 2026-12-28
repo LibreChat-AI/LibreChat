@@ -4,17 +4,13 @@ import type { ScheduledTokenContext } from '~/schedules/context';
 import type { Delivery, RunTrigger } from './trigger';
 import type { ExecutionPrincipal } from './principal';
 import type { AgentRunProtocol } from '../envelope';
+import { isTriggered, SUBSCRIPTION_SOURCE } from '~/agents/chat/origin';
 import { readScheduleFireContext } from '~/schedules/trigger';
 import { readChatTurnState } from '~/agents/chat/state';
 import { toDelivery, readRunTrigger } from './trigger';
 import { toDetail, toNotice } from '../events/turn';
-import { isTriggered } from '~/agents/chat/origin';
 
-/**
- * The source type of a delivery an event subscription matched. Only code inside the server
- * enqueues one: the public event route stamps every delivery it takes with the API key.
- */
-export const SUBSCRIPTION_SOURCE = 'subscription';
+export { SUBSCRIPTION_SOURCE };
 export { MANUAL_SUBSCRIPTION_EVENT } from 'librechat-data-provider';
 
 export type { ExecutionPrincipal } from './principal';

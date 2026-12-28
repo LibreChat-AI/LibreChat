@@ -78,6 +78,12 @@ to agents outside the parent's configured subagent roster.
 
 ## Through the API
 
+The code, file search and image tools of an agent can use the caller's stored files that a user
+message names by `file_id`, as they can use a file attached in the web chat. This needs neither of
+the two settings. A stored response keeps such a file with its question, so later turns can use it
+and the web chat shows it. A document sent inside the request (`file_data`) or by URL is not
+stored: the model reads it, but no tool can open it.
+
 Runs of `/api/agents/v1/chat/completions` and `/api/agents/v1/responses` share files in the same
 way, under the same two settings. A child receives the caller's own stored files that the current
 input names by `file_id`. A document sent inline or by URL is not stored, so only the agent it was

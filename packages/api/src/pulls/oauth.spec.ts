@@ -1073,7 +1073,9 @@ describe('who signed in', () => {
   }
 
   it('signs in without asking, then asks once and keeps the answer', async () => {
-    const { oauth, fetchFn } = setup([issued, () => json(profile)]);
+    let answer: (response: Response) => void = () => undefined;
+    const answered = new Promise<Response>((resolve) => (answer = resolve));
+    const { oauth, fetchFn } = setup([issued, () => answered]);
     const user = userId();
     await connect(oauth, user, gitlab);
     expect(fetchFn).toHaveBeenCalledTimes(1);
@@ -1081,6 +1083,8 @@ describe('who signed in', () => {
     /** Several readers at once, as several tabs opening Settings are, still ask once. */
     const first = await Promise.all([1, 2, 3].map(() => oauth.status(user, gitlab)));
     for (const status of first) expect(status).toMatchObject({ connected: true, naming: true });
+    /** Not earlier: a slow reader would find the account already named. */
+    answer(json(profile));
     await expect(named(oauth, user)).resolves.toEqual({
       connected: true,
       flowId: expect.any(String),

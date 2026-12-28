@@ -9,8 +9,8 @@ import type { CodeWorkspaceSelection } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { CodeEnvironmentConfig, CodeExecutionContext } from '~/agents/execution';
 import type { createAppConfigService } from '~/app/service';
-import type { WorkerQuestion } from '~/agents/host/context';
 import type { CodeBridgeWorkerStatus } from './bridge';
+import type { WorkerQuestion } from './worker';
 import { resolveCodeExecutionContext } from '~/agents/execution';
 import { getRunSecrets } from '~/agents/host/context';
 export type { CodeWorkspaceSelectionErrorReason } from 'librechat-data-provider';
@@ -245,6 +245,10 @@ export async function resolveCodeExecutionWorkspaceContext({
       ...(status.commandFeatures?.includes('detached') === true &&
       context.codeEnvironmentConfigSchema?.workspaces?.detachedCommands !== false
         ? { detachedCommands: true }
+        : {}),
+      ...(status.commandSecrets != null &&
+      context.codeEnvironmentConfigSchema?.workspaces?.commandSecrets !== false
+        ? { commandSecrets: true }
         : {}),
       ...(workspace.instructions ? { instructions: workspace.instructions } : {}),
       ...(workspace.environment ? { environment: workspace.environment } : {}),

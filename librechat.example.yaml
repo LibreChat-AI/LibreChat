@@ -47,6 +47,10 @@ cache: true
 # agentPlugins:
 #   maxLinkedFiles: 10000 # Files and folders the skills of one plugin may read through symlinks.
 #                         # A symlink that needs more is left out with a warning.
+#   onGuardFailure: ask # What happens to a tool call when a plugin's guard crashes, gives no usable
+#                       # answer or takes too long: `ask` the person (refused where nobody can be
+#                       # asked), `deny` or `allow`. A plugin can demand more for its guard, never less.
+#                       # A guard whose shell cannot start is refused under every setting.
 
 # Browser telemetry and session recording are independent opt-ins. Collector URL,
 # authentication and service settings remain in .env. YAML flags override .env;
@@ -1092,6 +1096,10 @@ actions:
 #   # New MCP Apps require explicit opt-in. If omitted, legacy inline HTML remains enabled;
 #   # false disables both MCP Apps and legacy inline HTML.
 #   apps: true
+#   # A server with `protocol: auto` can ask the person in the chat for details, or to open a page,
+#   # while one of its tools runs. maxRounds is how often one call may ask; 0 refuses every question.
+#   questions:
+#     maxRounds: 5
 #   # Opt-in transfer of standard embedded MCP binary resources (resource.blob) to file storage
 #   # and the code execution environment. Disabled by default. Individual servers can disable or
 #   # narrow allowedMimeTypes via mcpServers.<server>.fileTransfer.
@@ -1153,6 +1161,17 @@ actions:
 #     # (optional) A tool that reports progress may take longer than `timeout`: each report starts it
 #     # again. This is the longest such a call may take in total, in ms. Default: 600000 (10 minutes).
 #     # maxTimeout: 600000
+#     # (optional) With `protocol: auto`, a server may ask for a tool call to be sent again without
+#     # asking the person anything. max is how often that is done, delay the wait before each, in ms.
+#     # resend:
+#     #   max: 5
+#     #   delay: 1000
+#     # (optional) Which revisions of the MCP protocol are used, for `streamable-http` and `stdio`.
+#     # legacy (default): those before 2026-07-28. auto: the server is asked first, and 2026-07-28 is
+#     # used if it speaks that. A `stdio` program may be started twice for the question.
+#     # With auto, a sign-in is also refused if its provider cannot be confirmed. If that stops a
+#     # provider you trust, set `skip_issuer_check: true` under `oauth` of this server.
+#     # protocol: auto
 #     # (optional) Limit which tools this server exposes to the model to save context tokens or security.
 #     # `include` (allowlist) is applied first, then `exclude` removes matches from the result.
 #     # Each entry is an exact tool name or a regex pattern `{ regex: "..." }`. Omit to expose all.
@@ -1299,6 +1318,9 @@ endpoints:
   #     # How long the second one tries to record what an answer cost, at most 300000 each:
   #     # chargeAwayMs: 180000          # while the web process does not answer (a restart)
   #     # chargeFailedMs: 30000         # once it answered that it could not
+  #     # How long schedules, events, queued messages and background responses wait while no
+  #     # second process takes their runs, at most 720. Later they count as missed. 0: no waiting.
+  #     # startWithinMinutes: 60
   #   # Limits across all client function tool parameter schemas in one Responses request.
   #   # Deployment-only. maxValues is capped at 100000 and maxDepth at 96.
   #   responsesToolSchemaLimits:
@@ -1539,10 +1561,15 @@ endpoints:
   #   # (optional) Agent Capabilities available to all users. Omit the ones you wish to exclude. Defaults to list below.
   #   # web_search controls only LibreChat's external pipeline, not provider-native search.
   #   # Both require WEB_SEARCH.USE, seeded by interface.webSearch. See UPGRADING.md.
-  #   capabilities: ["deferred_tools", "execute_code", "file_search", "web_search", "artifacts", "subagents", "actions", "context", "skills", "memory", "ask_user_question", "tools", "ocr"]
+  #   capabilities: ["deferred_tools", "execute_code", "file_search", "web_search", "artifacts", "subagents", "actions", "context", "skills", "memory", "ask_user_question", "tools", "ocr", "secrets"]
   #   # The following capabilities are opt-in and must be added explicitly:
   #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs", "agent_builder", "artifact_tools", "schedule", "subscribe"
   #   # "stateful_code_sessions" is highly experimental and may change substantially.
+  #   # (optional) Limits for the secrets that editors save for an agent ("secrets" capability).
+  #   # Commands on connected computers use them without reading them.
+  #   secrets:
+  #     maxPerAgent: 20       # Secrets of one agent, at most 20 (default: 20)
+  #     maxNoteLength: 300    # Characters in the note for people who enter a value (default: 300)
   #   # (optional) Limits for agents that create schedules from a chat ("schedule" capability,
   #   # which also needs `interface.schedules`). An agent's own limits can only be stricter, and
   #   # the limits under `interface.schedules` apply on top.
@@ -1946,6 +1973,10 @@ endpoints:
   #     allow: ["mcp:trusted-server:read_*"]
   #     deny: ["mcp:*:delete_*"] # Deny rules always take precedence
   #     ask: ["mcp:*:*"]
+  #     # These rules also apply to tools that code calls (programmatic_tools). Code cannot wait
+  #     # for an answer, so a tool that would ask is refused there: put it in `allow` instead.
+  #     # A provider's own web search is not a call that can wait: `web_search` in `deny` leaves it
+  #     # out of the request, `ask` does not reach it.
   #     # Automatic memory has nobody to ask, so it never makes a change these rules or a hook
   #     # would ask about. To keep it working when every tool asks, allow its tools:
   #     # allow: ["set_memory", "delete_memory"]
@@ -2509,6 +2540,13 @@ endpoints:
 # fileTrashBatchSize: 100
 
 # fileConfig:
+#   # Needed before files in File Search or the Code Interpreter can be deleted, and before the
+#   # accounts that own them can be. Off by default. Read "Deleting files from File Search and the
+#   # Code Interpreter" in UPGRADING.md before setting either key.
+#   # Turn on once every server, and every version you might roll back to, is v0.8.9 or newer.
+#   retainedFileCleanup: true
+#   # File Search files also need this: a UTC time from which every server has been v0.8.9 or newer.
+#   vectorOwnershipTrackingStart: '2027-01-15T00:00:00Z'
 #   # Responses file_url requires an exact public HTTPS origin. Omit to disable downloads.
 #   # remoteDocumentOrigins: [https://documents.example.org]
 #   skills:
@@ -2861,9 +2899,13 @@ endpoints:
 #   block   (default) refuse it; the sender is told which kind of value it holds
 #   audit   accept it and write a report to the server log: rule, label, source, field,
 #           number of occurrences and request id, never the content. Use it to try a policy.
-#   redact  replace each match by a marker such as [EMAIL_1], in one place only: the text of
-#           a new chat message that is only text. Everywhere else `redact` blocks, and the
-#           server says so at start-up for each source where it can only block.
+#   redact  replace each match by a marker such as [EMAIL_1]: in a new chat message that is only
+#           text, in the prompt of a scheduled run or an event subscription, in what the model
+#           reads of the event that a subscription matched, in a message sent in Slack and the
+#           thread around it, in a question asked in Discord, in the `user` messages of an API
+#           request, in the `input` of an event sent to the API and in a message of another agent
+#           (A2A). Everywhere else `redact` blocks, and the server says so at start-up for each
+#           source where it can only block. Events are stored as they came.
 # Omit `starterPatterns` to enable the full starter catalog; set it to `[]`
 # to disable starters while retaining any configured custom patterns.
 # Enabling or changing this policy does not rewrite or delete stored records.
@@ -2889,10 +2931,15 @@ endpoints:
 #     pii:
 #       action: audit # `block` (default), `audit`, or opt-in `redact`
 #       # `redact` needs the field `text` and a valid CREDS_KEY. A match in an edit, a file, a quote,
-#       # an API request, a scheduled run or another field is blocked. The sender keeps seeing the
-#       # original, which is stored encrypted with CREDS_KEY and deleted with the message; changing
-#       # that key makes stored originals unreadable. The model, shares and exports get the marker.
-#       # maxCharacters: 65536 # bounded total inspected text per transformation session
+#       # instructions, tool arguments or results or another field is blocked. In the chat, also in
+#       # that of a scheduled run, an event subscription or a Discord question, the sender keeps
+#       # seeing the original, which is stored encrypted and deleted with the message. Every user has
+#       # a key of their own for it, itself encrypted with CREDS_KEY: changing CREDS_KEY makes stored
+#       # originals unreadable until the old value is back. The model, shares and exports get the
+#       # marker. An API caller learns from the header X-LibreChat-Redactions how many values were
+#       # replaced; their originals are not stored.
+#       # maxCharacters: 65536 # total text per message, or of all user messages in an API request;
+#       #   above it a request with a match is blocked (maximum 262144)
 #       # maxMatches: 256 # bounded matches per transformation session
 #       # Custom patterns may set category: email, phone, name, payment_card, bank_account,
 #       # government_id, credential, or custom.

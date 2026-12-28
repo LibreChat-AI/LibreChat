@@ -26,6 +26,7 @@ import {
 } from '~/utils/redirect';
 import { clearLogoutPending, waitForLogoutRetry } from '~/utils/logout';
 import { useRegisterPasskeyMutation } from '~/data-provider';
+import { claimLocalStorage } from '~/utils/localStorage';
 import { importWithRecovery } from '~/lib/assets/lazy';
 import useLocalize from '~/hooks/useLocalize';
 
@@ -145,6 +146,7 @@ export function usePasskeySignIn({ enabled }: { enabled: boolean }) {
         return;
       }
       clearLogoutPending();
+      claimLocalStorage(result.user?.id, { signIn: true });
       window.location.href = resolvePostLoginHref();
     },
     [navigate],

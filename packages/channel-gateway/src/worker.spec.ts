@@ -270,11 +270,18 @@ function fixture() {
       return json(snapshot());
     },
   );
+  let streamMode: string | undefined;
   const slackTransport = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>(
     async (input, init) => {
       const method = new URL(String(input)).pathname.split('/').at(-1) ?? '';
       const body = new URLSearchParams(String(init?.body));
       slackRequests.push({ method, body });
+      if (method.endsWith('Stream')) {
+        const modes = ['chunks', 'markdown_text'].filter((key) => body.has(key));
+        if (method === 'chat.startStream') streamMode = modes[0];
+        if (modes.some((mode) => mode !== streamMode))
+          return json({ ok: false, error: 'streaming_mode_mismatch' });
+      }
       if (hooks.slack) return hooks.slack(method, body, init?.signal);
       if (method === 'files.getUploadURLExternal')
         return slackOK({ file_id: 'F1', upload_url: 'http://127.0.0.1:8080/upload' });
@@ -1863,7 +1870,11 @@ describe('streamed preview of the answer so far', () => {
         statusIntervalMs: 10_000,
       },
     };
+    // Each advance represents one poll. A timer firing a millisecond early must
+    // not push the last append into the final stopStream call.
+    const start = Date.now();
     let poll = 0;
+    jest.spyOn(Date, 'now').mockImplementation(() => start + poll * 1000);
     f.hooks.advance = () => {
       const text = texts[poll++];
       if (text === undefined) {
@@ -1890,6 +1901,7 @@ describe('streamed preview of the answer so far', () => {
   test('starts one stream, adds only new text, stops it, then replaces it with the final answer', async () => {
     const f = fixture();
     writes(f, ['Hello', 'Hello wor', 'Hello world']);
+    f.bundle.delivery.preview!.taskDisplayMode = 'off';
     f.hooks.slack = async (method) =>
       method === 'chat.startStream'
         ? slackOK({ channel: 'C1', ts: '555.001' })
@@ -2063,6 +2075,7 @@ describe('streamed preview of the answer so far', () => {
   test('updates a stream less often while another answer of the workspace is growing', async () => {
     const f = fixture();
     writes(f, ['Hello', 'Hello a', 'Hello a b', 'Hello a b c'], 'Hello a b c d');
+    f.bundle.delivery.preview!.taskDisplayMode = 'off';
     f.bundle.delivery.preview!.appendsPerMinute = 80;
     f.hooks.slack = async (method) =>
       slackOK({ channel: 'C1', ts: method.endsWith('Stream') ? '555.001' : '123.800' });
@@ -2181,7 +2194,9 @@ describe('streamed preview of the answer so far', () => {
     const stops = calls(f, 'chat.stopStream');
     expect(stops).toHaveLength(1);
     expect(stops[0].body.get('ts')).toBe('555.001');
-    expect(stops[0].body.get('markdown_text')).toBe('!');
+    expect(JSON.parse(stops[0].body.get('chunks') ?? '[]')).toEqual([
+      { type: 'markdown_text', text: '!' },
+    ]);
     expect(stops[0].body.get('session_status')).toBe('active');
     const blocks = JSON.parse(stops[0].body.get('blocks') ?? '[]');
     expect(blocks.map((block: { type: string }) => block.type)).toEqual([
@@ -2220,6 +2235,7 @@ describe('streamed preview of the answer so far', () => {
       const f = fixture();
       f.bundle.gateway.nativeSessions = true;
       writes(f, [answer], answer);
+      f.bundle.delivery.preview!.taskDisplayMode = 'off';
       f.hooks.slack = async (method) =>
         method === 'chat.startStream' || method === 'chat.stopStream'
           ? slackOK({ channel: 'C1', ts: '555.001' })
@@ -2253,18 +2269,42 @@ describe('streamed preview of the answer so far', () => {
     expect(f.state.state).toBe('delivered');
   }, 20_000);
 
-  test('delivers the answer as a message when the stream ends as too long', async () => {
+  test.each(['msg_too_long', 'streaming_mode_mismatch', 'invalid_chunks'])(
+    'delivers one normal answer when Slack rejects finalization with %s',
+    async (error) => {
+      const f = fixture();
+      writes(f, ['Hello', 'Hello world'], 'Hello world!');
+      f.hooks.slack = async (method, body) => {
+        if (method === 'chat.startStream') return slackOK({ channel: 'C1', ts: '555.001' });
+        if (method === 'chat.stopStream' && body.has('chunks')) return json({ ok: false, error });
+        return slackOK({ channel: 'C1', ts: '123.800' });
+      };
+      await f.execute();
+      expect(f.log.warn).toHaveBeenCalledWith(`slack_api_call_failed:chat.stopStream:200:${error}`);
+      const answers = calls(f, 'chat.postMessage').filter(({ body }) =>
+        body.get('text')?.includes('Hello world!'),
+      );
+      expect(answers).toHaveLength(1);
+      expect(calls(f, 'chat.delete').map(({ body }) => body.get('ts'))).toContain('555.001');
+      expect(f.state.state).toBe('delivered');
+    },
+    20_000,
+  );
+
+  test('holds an uncertain final write without posting the answer again', async () => {
     const f = fixture();
-    writes(f, ['Hello', 'Hello world'], 'Hello world!');
+    writes(f, ['Hello'], 'Hello world!');
     f.hooks.slack = async (method) => {
-      if (method === 'chat.startStream') return slackOK({ channel: 'C1', ts: '555.001' });
-      if (method === 'chat.stopStream') return json({ ok: false, error: 'msg_too_long' });
-      return slackOK({ channel: 'C1', ts: '123.800' });
+      if (method === 'chat.stopStream') throw new Error('Connection reset');
+      return slackOK({ channel: 'C1', ts: method === 'chat.startStream' ? '555.001' : '123.800' });
     };
-    await f.execute();
-    expect(calls(f, 'chat.postMessage').at(-1)?.body.get('text')).toContain('Hello world!');
-    expect(f.state.state).toBe('delivered');
-  }, 20_000);
+    await expect(f.execute()).rejects.toThrow('not confirmed');
+    await expect(f.execute()).rejects.toThrow('reconciliation');
+    expect(f.state.receipts[0]).toMatchObject({ outcome: 'unknown', attempts: 1 });
+    expect(
+      calls(f, 'chat.postMessage').some(({ body }) => body.get('text')?.includes('Hello world!')),
+    ).toBe(false);
+  });
 
   test('falls back to postMessage for multi-part replies and deletes the preview', async () => {
     const f = fixture();
@@ -2388,66 +2428,39 @@ describe('streamed preview of the answer so far', () => {
     expect(f.state.state).toBe('delivered');
   }, 20_000);
 
-  test('falls back to plain markdown_text streaming when Slack rejects task chunks', async () => {
-    const f = fixture();
-    f.bundle.delivery.preview = {
-      mode: 'auto',
-      taskDisplayMode: 'timeline',
-      intervalMs: 250,
-      appendsPerMinute: 60,
-      startsPerMinute: 10,
-      statusIntervalMs: 10_000,
-    };
-    let step = 0;
-    f.hooks.advance = () => {
-      step++;
-      if (step === 1) {
-        f.state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs: 100 };
-        f.state.live = {
-          text: 'Hello',
-          length: 5,
-          activity: 'tools',
-          tasks: [{ id: 'tc-1', name: 'search_docs', status: 'in_progress' }],
-        };
-      } else if (step === 2) {
-        f.state.snapshot = {
-          status: 'running',
-          text: '',
-          responseId: 'resp_test',
-          elapsedMs: 1200,
-        };
-        f.state.live = {
-          text: 'Hello world',
-          length: 11,
-          activity: 'writing',
-          tasks: [{ id: 'tc-1', name: 'search_docs', status: 'complete' }],
-        };
-      } else {
-        f.state.state = 'delivering';
-        delete f.state.live;
-        f.state.snapshot = {
-          status: 'completed',
-          text: 'Hello world!',
-          responseId: 'resp_test',
-          elapsedMs: 2200,
-        };
-      }
-    };
-    f.hooks.slack = async (method, body) => {
-      if (method === 'chat.startStream' && body.get('chunks'))
-        return json({ ok: false, error: 'invalid_arg_name' });
-      if (method === 'chat.startStream' || method === 'chat.stopStream')
-        return slackOK({ channel: 'C1', ts: '555.001' });
-      return slackOK({ channel: 'C1', ts: '123.800' });
-    };
-    await f.execute();
-    const starts = calls(f, 'chat.startStream');
-    expect(starts).toHaveLength(2);
-    expect(starts[0].body.get('chunks')).toBeTruthy();
-    expect(starts[1].body.get('chunks')).toBeNull();
-    expect(starts[1].body.get('markdown_text')).toBe('Hello world');
-    expect(f.state.state).toBe('delivered');
-  }, 20_000);
+  test.each(['invalid_arg_name', 'invalid_chunks'])(
+    'falls back to plain markdown_text streaming after %s',
+    async (error) => {
+      const f = fixture();
+      writes(f, ['Hello', 'Hello world', 'Hello world again'], 'Hello world again!');
+      const advance = f.hooks.advance;
+      f.hooks.advance = () => {
+        advance?.();
+        if (f.state.live)
+          f.state.live.tasks = [
+            {
+              id: 'tc-1',
+              name: 'search_docs',
+              status: f.state.live.text === 'Hello' ? 'in_progress' : 'complete',
+            },
+          ];
+      };
+      f.hooks.slack = async (method, body) => {
+        if (method === 'chat.startStream' && body.get('chunks')) return json({ ok: false, error });
+        if (method === 'chat.startStream' || method === 'chat.stopStream')
+          return slackOK({ channel: 'C1', ts: '555.001' });
+        return slackOK({ channel: 'C1', ts: '123.800' });
+      };
+      await f.execute();
+      const starts = calls(f, 'chat.startStream');
+      expect(starts[0].body.get('chunks')).toBeTruthy();
+      expect(starts[1].body.get('markdown_text')).toBe('Hello world');
+      expect(calls(f, 'chat.appendStream')[0].body.get('markdown_text')).toBe(' again');
+      expect(calls(f, 'chat.stopStream')[0].body.get('markdown_text')).toBe('!');
+      expect(f.state.state).toBe('delivered');
+    },
+    20_000,
+  );
 
   test('appends task_update chunks when a stream starts with text preamble before calling a tool', async () => {
     const f = fixture();
@@ -2495,7 +2508,9 @@ describe('streamed preview of the answer so far', () => {
         ? slackOK({ channel: 'C1', ts: '555.001' })
         : slackOK({ channel: 'C1', ts: '123.800' });
     await f.execute();
-    expect(calls(f, 'chat.startStream')[0].body.get('markdown_text')).toBe('Checking docs...');
+    expect(JSON.parse(calls(f, 'chat.startStream')[0].body.get('chunks') ?? '[]')).toEqual([
+      { type: 'markdown_text', text: 'Checking docs...' },
+    ]);
     const appendChunks = JSON.parse(
       calls(f, 'chat.appendStream')[0].body.get('chunks') ?? '[]',
     ) as Array<Record<string, unknown>>;
@@ -2511,6 +2526,35 @@ describe('streamed preview of the answer so far', () => {
     ]);
     expect(f.state.state).toBe('delivered');
   }, 20_000);
+
+  test.each(['timeline', 'plan'] as const)(
+    'keeps %s chunks for text-only append and stop after the last task update',
+    async (mode) => {
+      const f = fixture();
+      writes(f, ['', 'Found it'], 'Found it!');
+      f.bundle.delivery.preview!.taskDisplayMode = mode;
+      const advance = f.hooks.advance;
+      f.hooks.advance = () => {
+        advance?.();
+        if (f.state.live)
+          f.state.live.tasks = [{ id: 'tc-1', name: 'search_docs', status: 'complete' }];
+      };
+      f.hooks.slack = async (method) =>
+        slackOK({ channel: 'C1', ts: method.endsWith('Stream') ? '555.001' : '123.800' });
+      await f.execute();
+      expect(
+        ['chat.appendStream', 'chat.stopStream'].map((method) =>
+          JSON.parse(calls(f, method)[0].body.get('chunks') ?? '[]'),
+        ),
+      ).toEqual([
+        [{ type: 'markdown_text', text: 'Found it' }],
+        [{ type: 'markdown_text', text: '!' }],
+      ]);
+      expect(f.state.receipts[0].externalMessageKey).toBe('C1:555.001');
+      expect(f.state.state).toBe('delivered');
+    },
+    20_000,
+  );
 
   test('preserves failed tool outcomes on stream finalization when the agent recovers between polls', async () => {
     const f = fixture();

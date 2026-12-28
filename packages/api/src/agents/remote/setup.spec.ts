@@ -1,5 +1,6 @@
 import type { RemoteAgentDeps, RemoteAgentServices } from './ports';
 import type { GraphSubagentHostConfig } from '../discovery';
+import type { ResponsesRunEnvelope } from '../envelope';
 import type { initializeAgent } from '../initialize';
 import type { RemoteSetupParams } from './setup';
 import { createRemoteExecutionContext } from '../authority/context';
@@ -17,11 +18,15 @@ function createRun({
   capabilities = [],
   runAgents = [{ id: 'agent-1' }],
   prepareGrant,
+  input = 'Hi',
+  fileConfig,
   ...params
 }: {
   capabilities?: string[];
   runAgents?: object[];
   prepareGrant?: RemoteAgentServices['prepareGrant'];
+  input?: ResponsesRunEnvelope['payload']['input'];
+  fileConfig?: object;
 } & Pick<Partial<RemoteSetupParams>, 'job'> = {}) {
   const steps: string[] = [];
   const step = <T>(name: string, value: T) =>
@@ -31,7 +36,7 @@ function createRun({
     });
   const services = {
     user: { id: 'user-1' },
-    appConfig: { endpoints: { agents: { capabilities } } },
+    appConfig: { endpoints: { agents: { capabilities } }, fileConfig },
     prepareGrant: prepareGrant ?? step('grant', undefined),
     resolveMCPStrict: step('strict', false),
     resolveToolRoleGrants: step('roles', {
@@ -43,7 +48,12 @@ function createRun({
     canCreateSkill: step('skills', true),
     loadToolDefinitions: step('tools', { tools: [] }),
     discoverConnectedAgents: step('handoffs', { agentConfigs: new Map(), edges: [] }),
-    openMemories: () => async () => ({ contents: [] }),
+    openMemories: () => ({
+      load: async () => undefined,
+      read: async () => ({ contents: [] }),
+      rights: async () => ({ allowed: false, reader: 'key' }),
+    }),
+    openTurnContext: async () => undefined,
     resolveSubagents: step('subagents', { runAgents, agentToolContexts: new Map() }),
   } as unknown as jest.Mocked<RemoteAgentServices>;
   const deps = {
@@ -71,7 +81,7 @@ function createRun({
         requestId: 'request-1',
         receivedAt: 1,
         principal,
-        payload: { model: 'agent-1', input: 'Hi' },
+        payload: { model: 'agent-1', input },
       },
       executionContext: createRemoteExecutionContext({
         principal,
@@ -136,6 +146,24 @@ describe('setUpRemoteAgentRun', () => {
     );
   });
 
+  it('tells the agent and its handoffs which files the messages name, within the limit', async () => {
+    const content = ['one', 'two'].map((file_id) => ({ type: 'input_file' as const, file_id }));
+    const input = [{ type: 'message' as const, role: 'user' as const, content }];
+    const named = async (fileLimit: number) => {
+      const fileConfig = { endpoints: { openAI: { fileLimit } } };
+      const { run, services, initialize } = createRun({ input, fileConfig });
+      await run;
+      const [[agent]] = initialize.mock.calls as unknown as [[object]];
+      return [agent, services.discoverConnectedAgents.mock.calls[0][0]];
+    };
+    const files = { requestFiles: [], namedFileIds: ['one', 'two'] };
+    expect(await named(2)).toEqual([
+      expect.objectContaining(files),
+      expect.objectContaining(files),
+    ]);
+    expect((await named(1))[0]).toMatchObject({ namedFileIds: [] });
+  });
+
   it.each([
     [undefined, { streamId: null, jobCreatedAt: undefined, unattended: true }],
     [
@@ -185,6 +213,7 @@ describe('setUpRemoteAgentRun', () => {
       actions,
       model: 'gpt-4o',
       tool_options: undefined,
+      secret_tools: undefined,
       tool_resources: undefined,
       codeExecutionContext: {} as never,
     });

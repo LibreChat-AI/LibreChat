@@ -1,4 +1,5 @@
 import type { ChatMessage, ConvertedChatMessage, OpenAITextContentPart, ToolCall } from './types';
+import { readSentReasoning } from './sentReasoning';
 
 function isTextPart(part: unknown): part is OpenAITextContentPart {
   return (
@@ -73,10 +74,12 @@ export function readChatToolHistory(messages: ChatMessage[]): Map<number, Exchan
   return exchanges;
 }
 
-/** The SDK formats paired tool content on an assistant message into AI and tool messages. */
+/** The SDK formats paired tool content on an assistant message into AI and tool messages, with the
+ *  reasoning before them if a model of the run wants that back (`reasoning`). */
 export function replayChatToolHistory(
   original: ChatMessage[],
   converted: ConvertedChatMessage[],
+  { reasoning = false }: { reasoning?: boolean } = {},
 ): ConvertedChatMessage[] {
   const exchanges = readChatToolHistory(original);
   if (typeof exchanges === 'string') throw new Error(exchanges);
@@ -86,6 +89,8 @@ export function replayChatToolHistory(
     const exchange = exchanges.get(index);
     if (!exchange) return [message];
     const content = Array.isArray(message.content) ? [...message.content] : [];
+    const think = reasoning ? readSentReasoning(original[index]) : undefined;
+    if (think) content.unshift({ type: 'think', think });
     if (typeof message.content === 'string' && message.content.length > 0) {
       content.push({ type: 'text', text: message.content });
     }

@@ -3,6 +3,7 @@ const { createResponseTasks, logger } = require('@librechat/data-schemas');
 const { createA2AServer, GenerationJobManager, getSafeErrorMetadata } = require('@librechat/api');
 const { backgroundResponses, submitInteractiveReview } = require('./Responses');
 const { getEffectivePermissions } = require('./PermissionService');
+const redaction = require('./Agents/redaction');
 const { getAppConfig } = require('./Config');
 const db = require('~/models');
 
@@ -14,6 +15,7 @@ module.exports = createA2AServer({
   responses: { ...backgroundResponses, submit: submitInteractiveReview },
   getEffectivePermissions,
   getAgent: db.getAgent,
+  redact: redaction.message,
   getBaseConfig: () => getAppConfig({ baseOnly: true }),
   onError: (error) => logger.error('[A2A server] Request failed', getSafeErrorMetadata(error)),
 });

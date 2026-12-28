@@ -1,7 +1,8 @@
 import { memo, useLayoutEffect, useRef, useState } from 'react';
-import { Info, Settings, X } from 'lucide-react';
 import { resolveAppUrl } from 'librechat-data-provider';
 import { Button, TooltipAnchor } from '@librechat/client';
+import { Info, KeyRound, Settings, X } from 'lucide-react';
+import type { SecretLine } from '~/components/Secrets/line';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentItem } from './items/types';
 import { isTextTruncated } from '~/components/MCP/mcpServerUtils';
@@ -15,6 +16,8 @@ interface Props {
   onInfo: (item: AgentItem) => void;
   /** Left out for an item that is always listed. */
   onRemove?: (item: AgentItem) => void;
+  /** Which secrets of the agent it uses, in a few words. */
+  secrets?: SecretLine;
 }
 
 function getSuffix(item: AgentItem): string | null {
@@ -59,14 +62,15 @@ function RowIcon({ item }: { item: AgentItem }) {
   );
 }
 
-function ToolRowImpl({ item, onInfo, onRemove }: Props) {
+function ToolRowImpl({ item, onInfo, onRemove, secrets }: Props) {
   const localize = useLocalize();
   const descriptionRef = useRef<HTMLParagraphElement>(null);
   const [isDescriptionTruncated, setIsDescriptionTruncated] = useState(false);
   const suffix = getSuffix(item);
   const displayName = item.kind === 'builtin' ? localize(item.name as TranslationKeys) : item.name;
   const description = getDescription(item, localize);
-  const configurable = hasConfigurableSettings(item);
+  /** A tool that takes secrets has settings to choose them in. */
+  const configurable = hasConfigurableSettings(item) || secrets != null;
   const DetailIcon = configurable ? Settings : Info;
 
   useLayoutEffect(() => {
@@ -104,7 +108,10 @@ function ToolRowImpl({ item, onInfo, onRemove }: Props) {
   return (
     <div className="group hover:bg-surface-secondary relative flex w-full items-center gap-2 rounded-lg px-2 py-1.5">
       <div
-        className={cn('flex min-w-0 flex-1 gap-2.5', description ? 'items-start' : 'items-center')}
+        className={cn(
+          'flex min-w-0 flex-1 gap-2.5',
+          description || secrets ? 'items-start' : 'items-center',
+        )}
       >
         <RowIcon item={item} />
         <div className="flex min-w-0 flex-1 flex-col">
@@ -131,6 +138,17 @@ function ToolRowImpl({ item, onInfo, onRemove }: Props) {
                 </p>
               }
             />
+          )}
+          {secrets?.text && (
+            <span
+              className={cn(
+                'flex items-center gap-1 text-xs',
+                secrets.alert ? 'text-status-error' : 'text-text-secondary',
+              )}
+            >
+              <KeyRound className="size-3 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 truncate">{secrets.text}</span>
+            </span>
           )}
         </div>
       </div>

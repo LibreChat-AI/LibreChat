@@ -38,6 +38,8 @@ const router = express.Router();
 const requireAdminAccess = requireCapability(SystemCapabilities.ACCESS_ADMIN);
 
 const handlers = createAdminConfigHandlers({
+  withImageConfigLock: db.withImageConfigLock,
+  getImageConfigPeers: db.getImageConfigPeers,
   listAllConfigs: db.listAllConfigs,
   findConfigByPrincipal: db.findConfigByPrincipal,
   writeConfigDocument: db.writeConfigDocument,

@@ -1,5 +1,6 @@
 import { useRef, useState, useMemo, useCallback, useLayoutEffect } from 'react';
 import copy from 'copy-to-clipboard';
+import { ImageDelivery } from 'librechat-data-provider';
 import { cn, Button, useLocalize } from '@librechat/client';
 import type { UIEvent } from 'react';
 import type { OutputVariant } from '../../core/parts/output';
@@ -11,6 +12,7 @@ import {
 } from '../../core/parts/output';
 import { useToolContentPending } from '../../react/parts/disclosure';
 import { NAV_CLEARANCE, PANE_COPY_REVEAL } from './rows';
+import { usePanelChoice } from '../../react/parts/panel';
 import CopyButton from './CopyButton';
 
 export interface OutputSegment {
@@ -29,6 +31,8 @@ export interface OutputRendererProps {
   /** Terminal output split into styled runs whose texts join to `text` (for example stdout,
    *  stderr and an exit trailer). Rendered in place of the plain text. */
   segments?: OutputSegment[];
+  /** Tells apart the outputs one card draws, so each keeps its own error details open. */
+  name?: string;
 }
 
 export default function OutputRenderer({
@@ -37,13 +41,32 @@ export default function OutputRenderer({
   error: forceError = false,
   variant = 'default',
   segments,
+  name = '',
 }: OutputRendererProps): React.JSX.Element | null {
   const localize = useLocalize();
   const terminal = variant === 'terminal';
-  const extracted = useMemo(() => extractText(text, variant), [text, variant]);
+  const { extracted, notice } = useMemo(() => {
+    const pending =
+      text === ImageDelivery.pending || text.startsWith(ImageDelivery.pending + '\n\n');
+    const partial = text.startsWith(ImageDelivery.partial);
+    if (terminal || (!pending && !partial && !text.startsWith(ImageDelivery.failed))) {
+      return { extracted: extractText(text, variant) };
+    }
+    const message = pending
+      ? localize('com_ui_image_save_pending')
+      : localize(partial ? 'com_ui_image_save_partial' : 'com_ui_image_save_failed');
+    // Keep model guidance and saved IDs in the first paragraph out of chat.
+    // The following MCP result can be successful even when its image failed.
+    const boundary = text.indexOf('\n\n');
+    const result = boundary < 0 ? '' : text.slice(boundary + 2);
+    if (result.trim()) {
+      return { extracted: extractText(result, 'data'), notice: { message, pending } };
+    }
+    return { extracted: { text: message, error: !pending, rawError: '', isJson: false } };
+  }, [text, variant, terminal, localize]);
   const { text: displayText, rawError, isJson } = extracted;
   const error = extracted.error || forceError;
-  const [showErrorDetails, setShowErrorDetails] = useState(false);
+  const [showErrorDetails, setShowErrorDetails] = usePanelChoice(`output:${name}`);
   const [isCopied, setIsCopied] = useState(false);
   const outputRef = useRef<HTMLPreElement>(null);
   /** Whether the reader is at the bottom of the box; scrolling up stops the follow. */
@@ -69,9 +92,10 @@ export default function OutputRenderer({
       return;
     }
     setIsCopied(true);
-    copy(copyText ?? displayText, { format: 'text/plain' });
+    const value = notice ? notice.message + '\n\n' + displayText : (copyText ?? displayText);
+    copy(value, { format: 'text/plain' });
     setTimeout(() => setIsCopied(false), 3000);
-  }, [contentPending, copyText, displayText]);
+  }, [contentPending, copyText, displayText, notice]);
 
   if (!displayText) {
     return null;
@@ -83,6 +107,16 @@ export default function OutputRenderer({
   return (
     <div className={NAV_CLEARANCE.pad}>
       <div className="group/copy relative">
+        {notice && (
+          <p
+            className={cn(
+              'mb-2 pe-6 text-xs',
+              notice.pending ? 'text-text-secondary' : 'text-status-error',
+            )}
+          >
+            {notice.message}
+          </p>
+        )}
         {isJson ? (
           <pre dir="ltr" className="max-h-[18.75rem] overflow-auto rounded pe-6 text-xs">
             <code className="hljs language-json !break-words !whitespace-pre-wrap">
@@ -130,7 +164,7 @@ export default function OutputRenderer({
           variant="link"
           size="bare"
           className="text-text-secondary mt-1 block text-xs underline"
-          onClick={() => setShowErrorDetails((prev) => !prev)}
+          onClick={() => setShowErrorDetails(!showErrorDetails)}
         >
           {localize('com_ui_details')}
         </Button>

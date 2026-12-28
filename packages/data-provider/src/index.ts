@@ -17,11 +17,13 @@ export * from './resolve-llm-delivery-path';
 export * from './messages';
 export * from './previews';
 export * from './command';
+export * from './secret';
 export * from './errors';
 /* run steps */
 export * from './runSteps';
 /* ui parts */
 export * from './parts';
+export * from './input';
 export * from './a2a';
 export * from './reasoning';
 export * from './toolTiming';

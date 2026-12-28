@@ -3,6 +3,8 @@ const {
   createInteractiveResponsesHost,
   cancelPausedA2ATasks,
   createKeyAuthority,
+  createLostKeyRunEnder,
+  createBindingAuthority,
   createPrivateTextCipher,
   readTextKey,
   createAgentTriggerProducerBinding,
@@ -20,6 +22,7 @@ const { createResponseStorage, logger } = require('@librechat/data-schemas');
 const { getEffectivePermissions } = require('./PermissionService');
 const { handOverWorker } = require('./Agents/host');
 const balance = require('./Agents/balance');
+const presence = require('./Agents/presence');
 const { getAppConfig } = require('./Config');
 const db = require('~/models');
 
@@ -35,8 +38,9 @@ const dependencies = {
   publicBaseURL: process.env.DOMAIN_CLIENT,
   findUser: async (userId) => withSourceIdentity(await db.findUser({ _id: userId })),
   getKey: db.getAgentApiKeyById,
-  authorizeBinding: (...args) =>
+  authorizeBinding: createBindingAuthority((...args) =>
     require('./ChannelAuthority').authorizeChannelResponseKeySource(...args),
+  ),
   // Required on first use: the limiters read `rateLimits` once librechat.yaml has loaded.
   runs: {
     transfer: (...args) =>
@@ -73,6 +77,8 @@ const dependencies = {
   onError: (error) =>
     logger.error('[Responses background] Operation failed', getSafeErrorMetadata(error)),
   cancelPausedA2A: cancelPausedA2ATasks,
+  presence,
+  claimKeyRun: db.claimPausedKeyRun,
 };
 const host = createInteractiveResponsesHost({
   ...dependencies,
@@ -95,6 +101,17 @@ const host = createInteractiveResponsesHost({
     openActionMetadata,
   },
 });
+
+// After the host, so that a lost run's response has ended before its key run record does.
+presence.onGone(
+  createLostKeyRunEnder({
+    listProcessKeyRuns: db.listProcessKeyRuns,
+    closeProcessKeyRun: db.closeProcessKeyRun,
+    readResponse: dependencies.storage.read,
+    isProcessGone: presence.isGone,
+    onError: dependencies.onError,
+  }),
+);
 
 module.exports = {
   authorizeKey: (...args) => createKeyAuthority(dependencies)(...args),

@@ -861,6 +861,74 @@ describe('side frames', () => {
     });
   });
 
+  it('draws the sign-in link of an action on the call it belongs to, until its result arrives', () => {
+    const { applyEvent } = createEventApplier();
+    const { context, read } = createList();
+    const steps = ['a', 'b'].map((id, index) => ({
+      id: `step-${id}`,
+      runId: 'resp-1',
+      index,
+      type: StepTypes.TOOL_CALLS,
+      stepDetails: {
+        type: StepTypes.TOOL_CALLS,
+        tool_calls: [{ id, name: 'readStock_action_shop', args: '{}', type: 'tool_call' }],
+      },
+      usage: null,
+    }));
+    const prompts = snapshot('', {
+      runSteps: steps as never,
+      aggregatedContent: steps.map(({ stepDetails }) => ({
+        type: ContentTypes.TOOL_CALL,
+        tool_call: stepDetails.tool_calls[0],
+      })) as never,
+      pendingOAuthPrompts: steps.map(({ id, index, stepDetails }) => ({
+        stepId: id,
+        runId: 'resp-1',
+        index,
+        toolCallId: stepDetails.tool_calls[0].id,
+        toolName: 'readStock_action_shop',
+        authURL: `https://shop.example.test/${id}`,
+      })),
+    });
+
+    applyEvent(prompts, context);
+
+    expect(parts(read())).toEqual(
+      ['a', 'b'].map((id) =>
+        expect.objectContaining({
+          tool_call: expect.objectContaining({
+            id,
+            args: '{}',
+            auth: `https://shop.example.test/step-${id}`,
+          }),
+        }),
+      ),
+    );
+
+    applyEvent(
+      {
+        type: 'step',
+        data: {
+          event: StepEvents.ON_RUN_STEP_DELTA,
+          data: {
+            id: 'step-a',
+            delta: {
+              type: StepTypes.TOOL_CALLS,
+              tool_calls: [{ id: 'a', args: '' }],
+              auth: '',
+            },
+          },
+        },
+      } as ChatEvent,
+      context,
+    );
+
+    expect(parts(read())[0]).toMatchObject({ tool_call: { id: 'a', args: '{}', auth: '' } });
+    expect(parts(read())[1]).toMatchObject({
+      tool_call: { id: 'b', auth: 'https://shop.example.test/step-b' },
+    });
+  });
+
   it('keeps the live sign-in link over one a replayed step event still carries', () => {
     const { applyEvent } = createEventApplier();
     const { context, read } = createList();

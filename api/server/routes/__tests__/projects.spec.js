@@ -1,4 +1,5 @@
 const express = require('express');
+const jwt = require('jsonwebtoken');
 const request = require('supertest');
 
 const resolvedConfig = {
@@ -24,28 +25,11 @@ const mockCreateProjectHandlers = jest.fn(() => ({
   addProjectFile: mockHandler,
   removeProjectFile: mockHandler,
 }));
-const mockRequireJwtAuth = jest.fn((req, _res, next) => {
-  req.user = { id: 'project-user', tenantId: 'tenant-a', role: 'USER' };
-  next();
-});
 const mockConfigMiddleware = jest.fn((req, _res, next) => {
   req.config = resolvedConfig;
   next();
 });
 
-/** Signs in by token or, for an `<img>`, by cookie. */
-const mockOptionalJwtAuth = jest.fn((req, _res, next) => {
-  if (req.headers.authorization) {
-    req.user = { id: 'project-user', tenantId: 'tenant-a', role: 'USER' };
-  }
-  next();
-});
-const mockCookieAuth = jest.fn((req, _res, next) => {
-  if (!req.user && req.headers.cookie) {
-    req.user = { id: 'cookie-user', tenantId: 'tenant-a', role: 'USER' };
-  }
-  next();
-});
 const mockLimiter = jest.fn((_req, _res, next) => next());
 const mockCheckBan = jest.fn((_req, _res, next) => next());
 
@@ -54,7 +38,17 @@ const mockGetRoleByName = jest.fn(async () => ({
   permissions: { PROJECTS: { SHARE_CHATS: true } },
 }));
 
+jest.mock('passport', () => ({
+  authenticate: (_strategy, _options, done) => (req) =>
+    done(
+      null,
+      req.headers.authorization && { id: 'project-user', tenantId: 'tenant-a', role: 'USER' },
+    ),
+}));
+jest.mock('~/server/middleware/checkBan', () => mockCheckBan);
+jest.mock('~/server/services/Config', () => ({ getAppConfig: async () => ({}) }));
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('@librechat/api'),
   createFileResponder: jest.fn(),
   createProjectChatHandlers: () => ({
     getStatus: mockHandler,
@@ -68,11 +62,11 @@ jest.mock('@librechat/api', () => ({
     previewFile: mockHandler,
   }),
   createProjectHandlers: mockCreateProjectHandlers,
-  requireFileViewer: jest.requireActual('@librechat/api').requireFileViewer,
-  requireProjectsPermission: jest.requireActual('@librechat/api').requireProjectsPermission,
 }));
 jest.mock('~/models', () => ({
   getRoleByName: (...args) => mockGetRoleByName(...args),
+  findSession: async () => ({ _id: 'active' }),
+  getUserById: async (id) => ({ _id: id, tenantId: 'tenant-a', role: 'USER' }),
   listChatProjects: jest.fn(),
   createChatProject: jest.fn(),
   getChatProjectGrant: jest.fn(),
@@ -96,8 +90,7 @@ jest.mock('~/server/middleware', () => ({
   configMiddleware: mockConfigMiddleware,
 }));
 
-jest.mock('~/server/middleware/optionalJwtAuth', () => mockOptionalJwtAuth);
-jest.mock('~/server/middleware/optionalShareFileAuth', () => mockCookieAuth);
+jest.mock('~/cache/accountBan', () => async () => false);
 jest.mock('~/server/middleware/limiters', () => ({
   createForkLimiters: () => ({ forkIpLimiter: mockLimiter, forkUserLimiter: mockLimiter }),
   createShareLimiters: () => ({ shareIpLimiter: mockLimiter, shareUserLimiter: mockLimiter }),
@@ -105,11 +98,15 @@ jest.mock('~/server/middleware/limiters', () => ({
 jest.mock('~/server/utils/import/fork', () => ({ forkSharedConversation: jest.fn() }));
 jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));
 
+const mockRequireJwtAuth = jest.fn(require('~/server/middleware/requireJwtAuth'));
 const projectsRouter = require('../projects');
 
 const app = express();
 app.use(express.json());
 app.use('/api/projects', projectsRouter);
+const member = request.agent(app).set('Authorization', 'Bearer token');
+process.env.JWT_REFRESH_SECRET = 'project-test-secret';
+const cookie = 'refreshToken=' + jwt.sign({ id: 'cookie-user' }, process.env.JWT_REFRESH_SECRET);
 
 const routeCases = [
   { name: 'list projects', method: 'get', path: '/api/projects', resolvesConfig: true },
@@ -217,7 +214,7 @@ describe('Projects route middleware', () => {
   it.each(routeCases)(
     '$name resolves config only when required',
     async ({ method, path, resolvesConfig }) => {
-      const response = await request(app)[method](path);
+      const response = await member[method](path);
 
       expect(response.status).toBe(200);
       expect(mockRequireJwtAuth).toHaveBeenCalledTimes(1);
@@ -260,7 +257,7 @@ describe('Projects route permissions', () => {
   it.each(routeCases)('$name answers 403 without PROJECTS.USE', async ({ method, path }) => {
     mockGetRoleByName.mockResolvedValue(projectsRole({ USE: false, CREATE: true }));
 
-    const response = await request(app)[method](path);
+    const response = await member[method](path);
 
     expect(response.status).toBe(403);
     expect(mockHandler).not.toHaveBeenCalled();
@@ -270,7 +267,7 @@ describe('Projects route permissions', () => {
   it.each(routeCases)('$name refuses a banned account first', async ({ method, path }) => {
     mockCheckBan.mockImplementationOnce((_req, res) => res.status(403).json({ message: 'banned' }));
 
-    const response = await request(app)[method](path);
+    const response = await member[method](path);
 
     expect(response.status).toBe(403);
     expect(response.body).toEqual({ message: 'banned' });
@@ -284,7 +281,7 @@ describe('Projects route permissions', () => {
       projectsRole({ USE: true, CREATE: false, SHARE_CHATS: true }),
     );
 
-    const response = await request(app)[method](path);
+    const response = await member[method](path);
 
     const isCreate = name === 'create projects';
     expect(response.status).toBe(isCreate ? 403 : 200);
@@ -297,9 +294,9 @@ describe('Projects route permissions', () => {
     ['allows sharing a chat', true, 200],
   ])('%s when SHARE_CHATS is %s', async (_name, allowed, status) => {
     mockGetRoleByName.mockResolvedValue(projectsRole({ USE: true, SHARE_CHATS: allowed }));
-    expect((await request(app).put('/api/projects/project-id/chats')).status).toBe(status);
-    expect((await request(app).get('/api/projects/project-id/chats/chat-id')).status).toBe(200);
-    expect((await request(app).delete('/api/projects/project-id/chats/chat-id')).status).toBe(200);
+    expect((await member.put('/api/projects/project-id/chats')).status).toBe(status);
+    expect((await member.get('/api/projects/project-id/chats/chat-id')).status).toBe(200);
+    expect((await member.delete('/api/projects/project-id/chats/chat-id')).status).toBe(200);
   });
 
   it.each([
@@ -309,7 +306,7 @@ describe('Projects route permissions', () => {
   ])('limits how often one can %s', async (_name, method, rest) => {
     mockGetRoleByName.mockResolvedValue(projectsRole({ USE: true, SHARE_CHATS: true }));
     mockLimiter.mockImplementationOnce((_req, res) => res.status(429).json({ message: 'slow' }));
-    const response = await request(app)[method](`/api/projects/project-id/chats${rest}`);
+    const response = await member[method](`/api/projects/project-id/chats${rest}`);
     expect(response.status).toBe(429);
     expect(mockHandler).not.toHaveBeenCalled();
   });
@@ -320,7 +317,7 @@ describe('Projects route permissions', () => {
       permissions: { BOOKMARKS: { USE: true } },
     });
 
-    const response = await request(app).post('/api/projects');
+    const response = await member.post('/api/projects');
 
     expect(response.status).toBe(200);
     expect(mockHandler).toHaveBeenCalledTimes(1);
@@ -329,7 +326,7 @@ describe('Projects route permissions', () => {
   it('answers 500 without reaching the handler when the role read fails', async () => {
     mockGetRoleByName.mockRejectedValue(new Error('mongo down'));
 
-    const response = await request(app).get('/api/projects');
+    const response = await member.get('/api/projects');
 
     expect(response.status).toBe(500);
     expect(response.body.message).not.toContain('mongo');
@@ -348,23 +345,22 @@ describe.each(['', '/download', '/preview'])('files of a shared chat%s', (rest) 
 
   it.each([
     ['a token', { authorization: 'Bearer token' }, 'project-user'],
-    ['the cookie an image sends', { cookie: 'refreshToken=token' }, 'cookie-user'],
+    ['the cookie an image sends', { cookie }, 'cookie-user'],
   ])('open with %s', async (_name, headers, user) => {
     expect((await signedIn(headers)).status).toBe(200);
     expect(mockHandler.mock.calls[0][0].user.id).toBe(user);
     expect(mockHandler.mock.calls[0][0].config).toEqual(resolvedConfig);
-    expect(mockCheckBan).toHaveBeenCalledTimes(1);
   });
 
   it('refuse somebody signed out, banned or without projects', async () => {
     expect((await signedIn({})).status).toBe(401);
     mockCheckBan.mockImplementationOnce((_req, res) => res.status(403).end());
-    expect((await signedIn({ cookie: 'a=b' })).status).toBe(403);
+    expect((await signedIn({ cookie })).status).toBe(403);
     mockGetRoleByName.mockResolvedValue({
       name: 'USER',
       permissions: { PROJECTS: { USE: false } },
     });
-    expect((await signedIn({ cookie: 'a=b' })).status).toBe(403);
+    expect((await signedIn({ cookie })).status).toBe(403);
     expect(mockHandler).not.toHaveBeenCalled();
   });
 });

@@ -184,7 +184,10 @@ export default function useSteerConvert(): (
                     ...(steer.clientSteerId && { recoveryClientSteerId: steer.clientSteerId }),
                   }
                 : {};
-            const explicitSend = needsExplicitSend === true ? { needsExplicitSend: true } : {};
+            const explicitSend = {
+              ...(needsExplicitSend === true && { needsExplicitSend: true }),
+              ...(local?.refusal != null && { needsExplicitSend: true, refusal: local.refusal }),
+            };
             const item =
               queuedOrigin != null
                 ? {

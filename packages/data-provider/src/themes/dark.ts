@@ -167,7 +167,7 @@ export const darkTheme: IThemeRGB = {
   'rgb-button-neutral-text': '255 255 240', // #fffff0
   'rgb-button-neutral-hover': '66 66 66', // #424242 (gray-600)
   'rgb-link-inline': '82 160 255', // #52a0ff
-  'rgb-toast-edge': '67 90 111', // #435a6f
+  'rgb-toast-edge': '0 0 0', // #000000
   'rgb-stroke-ink': '255 255 255', // #ffffff at 30%
   'rgb-file-document': '255 85 136', // #ff5588
   'rgb-file-sheet': '16 163 127', // #10a37f

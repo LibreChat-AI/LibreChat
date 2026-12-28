@@ -13,15 +13,18 @@ import type { RunGrantService } from '~/agents/authority/service';
 import type { RunGrantOfferDeps } from '~/agents/authority/offer';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { ApiKeyAuthRequest } from './middleware';
-import { getBackgroundResponseWorkerRecord } from '~/agents/responses/worker';
+import {
+  getBackgroundResponseWorkerRecord,
+  getBackgroundResponseWorkerAdmission,
+} from '~/agents/responses/worker';
+import { createRunGrantExecution, grantExecution } from '~/agents/authority/execution';
+import { findMCPRequestContext, getMCPRequestContext } from '~/mcp/request';
 import { createRunGrantTargetResolver } from '~/agents/authority/offer';
-import { createRunGrantExecution } from '~/agents/authority/execution';
 import { createRunGrantHandlers } from '~/agents/authority/handlers';
 import { createRunGrantService } from '~/agents/authority/service';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { getSourceKey } from '~/agents/authority/context';
-import { getMCPRequestContext } from '~/mcp/request';
 import { placeRun } from '~/agents/authority/host';
 import { checkRemoteAgentAccess } from './service';
 import { checkAccess } from '~/middleware/access';
@@ -55,9 +58,28 @@ export function resolveRemoteIntegrations(appConfig?: AppConfig): RemoteIntegrat
  * background Responses worker, the one its admitted record was created with. A key issued to
  * an integration is not the owner's personal key and holds no grants.
  */
-export function getRemoteRunKeyId(req: ApiKeyAuthRequest): string | undefined {
+export function getRemoteRunKeyId(
+  req: Pick<ApiKeyAuthRequest, 'apiKeyId' | 'apiKeyBound'>,
+): string | undefined {
   if (req.apiKeyBound === true) return undefined;
   return req.apiKeyId ?? getBackgroundResponseWorkerRecord(req)?.sourceKeyId ?? undefined;
+}
+
+/**
+ * Whether a run is limited to what an API key was granted: one under a key's grant, however the
+ * key started it, or one that names a personal key where the operator delegates to keys. A key the
+ * server made for an integration holds no grants and is not one of them.
+ */
+export function isDelegatedKeyRun(
+  req: Parameters<typeof getRemoteRunKeyId>[0],
+  appConfig?: AppConfig,
+): boolean {
+  const identity = grantExecution(findMCPRequestContext(req))?.identity;
+  if (identity != null && 'keyId' in identity) return true;
+  if (getBackgroundResponseWorkerAdmission(req)?.sourceKeyBound) return false;
+  return (
+    getRemoteRunKeyId(req) != null && resolveRemoteIntegrations(appConfig).mode === 'delegated'
+  );
 }
 
 export interface KeyInput extends SubjectInput {

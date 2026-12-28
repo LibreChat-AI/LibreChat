@@ -13,6 +13,8 @@ jest.mock('./run', () => ({
   extractInvokedSkillsFromPayload: (...args: unknown[]) => mockExtract(...args),
 }));
 
+import { executionFixture } from './authority/execution.helper';
+import { getMCPRequestContext } from '~/mcp/request';
 import { Readable } from 'stream';
 import { Types } from 'mongoose';
 import { logger } from '@librechat/data-schemas';
@@ -45,6 +47,7 @@ function makeDeps(overrides: Partial<PrimeInvokedSkillsDeps> = {}): PrimeInvoked
     uploadRegistry,
     payload: [{ role: 'assistant', content: [] }],
     accessibleSkillIds: [SKILL_ID],
+    checkSkillUse: () => ({ user: async () => null, accept: async () => true }),
     codeEnvAvailable: true,
     getSkillByName: jest.fn().mockResolvedValue({
       _id: SKILL_ID,
@@ -81,13 +84,29 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
     expect(deps.batchUploadCodeEnvFiles).not.toHaveBeenCalled();
   });
 
+  it('restores no earlier skills when the run grant omits skills', async () => {
+    const deps = makeDeps({ skillNames: ['brand-guidelines'] });
+    const grant = await executionFixture();
+    await grant.factory.attach(getMCPRequestContext(deps.req)!, grant.identity, 'invoke');
+    const result = await primeInvokedSkillsForProfiles({
+      ...deps,
+      agentId: grant.identity.agentId,
+      executionProfiles: [],
+    });
+    expect(result.skills?.size ?? 0).toBe(0);
+  });
+
   it('resolves explicit actor-head names without scanning message history', async () => {
     mockExtract.mockReturnValue(new Set());
     const deps = makeDeps({ payload: undefined, skillNames: ['brand-guidelines'] });
 
     const result = await primeInvokedSkills(deps);
 
-    expect(deps.getSkillByName).toHaveBeenCalledWith('brand-guidelines', [SKILL_ID]);
+    expect(deps.getSkillByName).toHaveBeenCalledWith(
+      'brand-guidelines',
+      [SKILL_ID],
+      expect.anything(),
+    );
     expect(result.skillManifest).toEqual([
       {
         id: SKILL_ID.toString(),
@@ -119,7 +138,11 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
 
       await primeInvokedSkills(deps);
 
-      expect(deps.getSkillByName).toHaveBeenCalledWith('brand-guidelines', [SKILL_ID]);
+      expect(deps.getSkillByName).toHaveBeenCalledWith(
+        'brand-guidelines',
+        [SKILL_ID],
+        expect.anything(),
+      );
     });
 
     it('ignores a record the caller has no access to', async () => {
@@ -129,7 +152,11 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
 
       await primeInvokedSkills(deps);
 
-      expect(deps.getSkillByName).toHaveBeenCalledWith('brand-guidelines', [other]);
+      expect(deps.getSkillByName).toHaveBeenCalledWith(
+        'brand-guidelines',
+        [other],
+        expect.anything(),
+      );
     });
   });
 
@@ -922,6 +949,7 @@ describe('primeInvokedSkillsForProfiles', () => {
     const secondStatefulKey = 'execute_code:stateful:v2:user:def';
     const deps: PrimeInvokedSkillsForProfilesDeps = {
       ...baseDeps,
+      agentId: 'root',
       executionProfiles: [
         {
           codeExecutionContext: {
@@ -1034,6 +1062,7 @@ describe('primeInvokedSkillsForProfiles', () => {
 
     const result = await primeInvokedSkillsForProfiles({
       ...baseDeps,
+      agentId: 'root',
       executionProfiles: [
         {
           codeExecutionContext: {
@@ -1081,6 +1110,7 @@ describe('primeInvokedSkillsForProfiles', () => {
     });
     const deps: PrimeInvokedSkillsForProfilesDeps = {
       ...baseDeps,
+      agentId: 'root',
       executionProfiles: [
         {
           codeExecutionContext: {
@@ -1131,6 +1161,7 @@ describe('primeInvokedSkillsForProfiles', () => {
     });
     const result = await primeInvokedSkillsForProfiles({
       ...baseDeps,
+      agentId: 'root',
       executionProfiles: [
         {
           codeExecutionContext: {
@@ -1192,10 +1223,12 @@ describe('primeInvokedSkillsForProfiles', () => {
 
     const attachedFirst = await primeInvokedSkillsForProfiles({
       ...baseDeps,
+      agentId: 'root',
       executionProfiles: [attachedProfile, sandboxProfile],
     });
     const sandboxFirst = await primeInvokedSkillsForProfiles({
       ...baseDeps,
+      agentId: 'root',
       executionProfiles: [sandboxProfile, attachedProfile],
     });
 

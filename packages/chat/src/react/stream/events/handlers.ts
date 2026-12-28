@@ -47,7 +47,7 @@ export type EventHandlers = Pick<
   | 'flushPendingDeltas'
 > &
   Pick<TurnHandlers, 'messageHandler' | 'syncHandler' | 'createdHandler' | 'titleHandler'> &
-  Pick<AbortHandlers, 'errorHandler'> & {
+  Pick<AbortHandlers, 'errorHandler' | 'refusedHandler'> & {
     finalHandler: FinalHandler;
     attachmentHandler: AttachmentHandler;
   };
@@ -254,13 +254,14 @@ export function useEventHandlers({
   };
   const { messageHandler, syncHandler, createdHandler, titleHandler } = useTurnHandlers(ctx);
   const finalHandler = useFinalHandler(ctx);
-  const { errorHandler } = useAbortHandlers(ctx);
+  const { errorHandler, refusedHandler } = useAbortHandlers(ctx);
 
   return {
     stepHandler,
     syncHandler,
     finalHandler,
     errorHandler,
+    refusedHandler,
     clearStepMaps,
     messageHandler,
     createdHandler,

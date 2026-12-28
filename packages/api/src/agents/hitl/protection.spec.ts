@@ -14,6 +14,7 @@ import {
   AgentAttachmentLimitError,
   isModelBoundAttachmentFile,
 } from '../attachments';
+import { PreflightError, getMCPFailureText } from '~/agents/authority/readiness';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { RunRefusal } from '~/agents/events/subject';
 
@@ -1080,8 +1081,16 @@ describe('getUserFacingResumeError', () => {
   it('tells an ordinary failure in its own words, and in the generic sentence where text is withheld', () => {
     const error = new Error('checkpoint could not be read');
     expect(getUserFacingResumeError(error, open)).toBe('checkpoint could not be read');
-    expect(getUserFacingResumeError(error, guarded)).toBe('Resume failed');
-    expect(getUserFacingResumeError(null, open)).toBe('Resume failed');
+    const generic = '{"type":"host_error","message":"Resume failed"}';
+    expect(getUserFacingResumeError(error, guarded)).toBe(generic);
+    expect(getUserFacingResumeError(null, open)).toBe(generic);
+  });
+
+  it('removes keys from the text of a failure', () => {
+    const error = new Error('401 Invalid key AIzaMADEUP-0000000000000 for gemini-pro');
+    expect(getUserFacingResumeError(error, open)).toBe(
+      '401 Invalid key AIza[REDACTED] for gemini-pro',
+    );
   });
 
   it.each(['ended', 'binding_mismatch', 'provider_missing', 'rbac_denied', 'blocked'] as const)(
@@ -1100,8 +1109,24 @@ describe('getUserFacingResumeError', () => {
 
   it("tells the same grant failure in its own words when it is a schedule's or an MCP server's", () => {
     const error = new RunGrantPolicyError('binding_mismatch', 'server-a', 'agent_1');
-    expect(getUserFacingResumeError(error, open)).toBe(error.message);
-    expect(getUserFacingResumeError(error, guarded)).toBe('Resume failed');
+    expect(JSON.parse(getUserFacingResumeError(error, open))).toEqual({
+      type: ErrorTypes.HOST_ERROR,
+      code: 'mcp_reauth_required',
+      message: 'mcp_reauth_required',
+    });
+    expect(getUserFacingResumeError(error, guarded)).toBe(
+      '{"type":"host_error","message":"Resume failed"}',
+    );
+  });
+
+  it('tells a resume refused over an MCP sign-in as that card, also under a content policy', () => {
+    const error = new PreflightError([
+      { server: 'calendar', status: 'mcp_reauth_required', signInRefused: true },
+    ]);
+    const told = getMCPFailureText(error);
+    expect(told).toContain('"type":"mcp_sign_in_refused","servers":["calendar"]');
+    expect(getUserFacingResumeError(error, open)).toBe(told);
+    expect(getUserFacingResumeError(error, guarded)).toBe(told);
   });
 
   it('does not take an error that only borrows the name for a refusal', () => {

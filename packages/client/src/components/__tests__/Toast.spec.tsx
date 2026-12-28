@@ -266,3 +266,114 @@ describe('Announcements', () => {
     expect(region('polite')).toHaveTextContent('Memory restored');
   });
 });
+
+describe('Toast buttons', () => {
+  const pressed = jest.fn();
+  beforeEach(() => pressed.mockClear());
+
+  test('runs the action once and closes the toast', () => {
+    setup();
+    request({ message: 'Archived', action: { label: 'Undo', onClick: pressed } });
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+
+    expect(pressed).toHaveBeenCalledTimes(1);
+    expect(cards()).toEqual([]);
+  });
+
+  test('closes when the mouse slips a little during the click', () => {
+    setup();
+    request({ message: 'Archived', action: { label: 'Undo', onClick: pressed } });
+    const undo = screen.getByRole('button', { name: 'Undo' });
+    /** jsdom has neither pointer capture nor pointer coordinates. */
+    Object.assign(undo, {
+      setPointerCapture: () => undefined,
+      hasPointerCapture: () => false,
+    });
+    const pointer = (type: string, clientX: number) =>
+      fireEvent(undo, new MouseEvent(type, { bubbles: true, cancelable: true, clientX }));
+    pointer('pointerdown', 0);
+    pointer('pointermove', 5);
+    pointer('pointerup', 5);
+    fireEvent.click(undo);
+
+    expect(pressed).toHaveBeenCalledTimes(1);
+    expect(cards()).toEqual([]);
+  });
+
+  test('keeps an action for every chat, even when both toasts say the same', () => {
+    setup();
+    const undone: string[] = [];
+    for (const chat of ['first', 'second']) {
+      request({
+        message: 'Archived',
+        action: { label: 'Undo', onClick: () => undone.push(chat) },
+      });
+    }
+    screen.getAllByRole('button', { name: 'Undo' }).forEach((button) => fireEvent.click(button));
+
+    expect(undone.sort()).toEqual(['first', 'second']);
+  });
+
+  test('stays longer with a button, so there is time to press it', () => {
+    setup();
+    request({ message: 'Archived', action: { label: 'Undo', onClick: pressed } });
+    advance(9000);
+    expect(cards()).toHaveLength(1);
+    advance(1100);
+    expect(cards()).toEqual([]);
+  });
+
+  test('leaves an error up twice as long as a confirmation', () => {
+    setup();
+    request({ message: 'Archived', status: 'success' });
+    request({ message: 'Not renamed', status: 'error' });
+    advance(3200);
+    expect(cards()).toHaveLength(1);
+    expect(cards()[0]).toHaveTextContent('Not renamed');
+    advance(3000);
+    expect(cards()).toEqual([]);
+  });
+
+  test('closes without running anything on Escape', () => {
+    setup();
+    request({
+      message: 'Uploading',
+      status: 'loading',
+      cancel: { label: 'Cancel', onClick: pressed },
+    });
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+
+    expect(cards()).toEqual([]);
+    expect(pressed).not.toHaveBeenCalled();
+  });
+
+  test('gives focus back when the pressed button goes away with an update', () => {
+    setup();
+    act(() => screen.getByText('Composer').focus());
+    request({ id: 'up', message: 'Uploading', status: 'loading', cancel: { label: 'Cancel' } });
+    act(() => screen.getByRole('button', { name: 'Cancel' }).focus());
+    request({ id: 'up', message: 'Uploaded', status: 'success' });
+
+    expect(screen.getByText('Composer')).toHaveFocus();
+  });
+
+  test('gives focus back when a button is pressed while another toast stays, which then closes', () => {
+    setup();
+    act(() => screen.getByText('Composer').focus());
+    request({ message: 'Saved' });
+    request({ message: 'Archived', action: { label: 'Undo' } });
+    act(() => screen.getByRole('button', { name: 'Undo' }).focus());
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+
+    expect(screen.getByText('Composer')).toHaveFocus();
+    advance(10000);
+    expect(messages()).toEqual([]);
+  });
+
+  test('reads out the description and what the buttons offer', () => {
+    setup();
+    request({ message: 'Archived', description: 'It is in Settings.', action: { label: 'Undo' } });
+    advance(300);
+    expect(region('polite')).toHaveTextContent('Archived It is in Settings. Undo');
+  });
+});

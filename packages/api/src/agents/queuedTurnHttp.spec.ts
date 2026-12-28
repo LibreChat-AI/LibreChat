@@ -8,12 +8,14 @@ import type {
 } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { AgentQueuedTurnHttpDeps } from './queuedTurnHttp';
+import type { SubmissionCheck } from './hooks/source';
 import {
   createAgentQueuedTurnEnqueueHandlers,
   handleAgentQueuedTurnCancel,
   handleAgentQueuedTurnEnqueue,
   handleAgentQueuedTurnList,
 } from './queuedTurnHttp';
+import { setPluginHookSource } from './hooks/source';
 
 const USER_ID = '507f191e810c19729de860ea';
 
@@ -79,6 +81,53 @@ describe('Agent queued-turn HTTP admission receipts', () => {
       expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ parentMessageId }));
     },
   );
+
+  it('queues nothing that a plugin refuses, and keeps apart what one adds', async () => {
+    const enqueue = jest.fn(async () => ({ turn: turn('queued'), replayed: false }));
+    const deps = {
+      methods: {
+        getConvo: jest.fn(async () => ({ agent_id: 'agent_1', endpoint: 'agents' })),
+        getAgentQueuedTurnByClientRequestId: jest.fn(async () => null),
+        enqueueAgentQueuedTurn: enqueue,
+        listActiveAgentQueuedTurns: jest.fn(async () => []),
+      } as unknown as AgentQueuedTurnHttpDeps['methods'],
+      checkAgentAccess: jest.fn(async () => true),
+      lifecycle: { schedule: jest.fn(), cancel: jest.fn() },
+    } satisfies AgentQueuedTurnHttpDeps;
+    const note = { plugin: 'Guard', text: 'It ships on Friday.' };
+    const seen: SubmissionCheck[] = [];
+    setPluginHookSource({
+      hasHooks: () => true,
+      register: () => 0,
+      submissionPlugins: () => ({ limitMs: 5_000, unanswered: [], onGuardFailure: undefined }),
+      checkSubmission: async (check) => {
+        seen.push(check);
+        return check.prompt === 'follow up'
+          ? { ok: true, context: [note] }
+          : { ok: false, code: 'prompt_refused', plugin: 'Guard', reason: 'No.' };
+      },
+    });
+    try {
+      const refused = { ...requestBody(), text: 'forbidden', sendUnchecked: true };
+      await expect(
+        handleAgentQueuedTurnEnqueue({ id: USER_ID }, refused, deps),
+      ).resolves.toMatchObject({ status: 400, body: { code: 'plugin_refused', reason: 'No.' } });
+      expect(enqueue).not.toHaveBeenCalled();
+      await handleAgentQueuedTurnEnqueue({ id: USER_ID }, requestBody(), deps);
+      expect(enqueue).toHaveBeenCalledWith(
+        expect.objectContaining({ text: 'follow up', pluginContext: [note] }),
+      );
+      expect(seen[0]).toEqual({
+        prompt: 'forbidden',
+        userId: USER_ID,
+        sessionId: 'conversation-1',
+        canAsk: true,
+        sendUnchecked: true,
+      });
+    } finally {
+      setPluginHookSource(undefined);
+    }
+  });
 
   it('stores and returns that a turn was sent after a stop, and replays it without the field', async () => {
     const saved = { ...turn('queued'), afterStop: true };
@@ -565,6 +614,29 @@ describe('Agent queued-turn HTTP admission receipts', () => {
         ],
       },
     });
+  });
+
+  it('calls a turn waiting only between two tries, as a try may have started its run', async () => {
+    const methods = {
+      getConvo: jest.fn(async () => ({ agent_id: 'agent_1', endpoint: 'agents' })),
+      listAgentQueuedTurnReceipts: jest.fn(async () => [
+        { ...turn('queued'), waiting: true },
+        { ...turn('claimed'), waiting: true },
+      ]),
+    };
+    const deps = {
+      methods: methods as unknown as AgentQueuedTurnMethods & {
+        getConvo: typeof methods.getConvo;
+      },
+      lifecycle: { schedule: jest.fn(), cancel: jest.fn() },
+      checkAgentAccess: jest.fn(async () => true),
+    } satisfies AgentQueuedTurnHttpDeps;
+
+    const { body } = await handleAgentQueuedTurnList({ id: USER_ID }, 'conversation-1', deps);
+    expect(body).toMatchObject({
+      queuedTurns: [{ status: 'queued', waiting: true }, { status: 'claimed' }],
+    });
+    expect(JSON.stringify(body).match(/"waiting"/g)).toHaveLength(1);
   });
 
   it('retires a cancelled source after its published delivery receipt expires', async () => {

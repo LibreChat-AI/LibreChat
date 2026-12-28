@@ -43,11 +43,16 @@ import {
   completeOpenAIToolCalls,
 } from '../openai/handlers';
 import {
+  createRemoteRun,
+  createRemoteMeter,
+  createRemoteToolOptions,
+  createRemoteUsageSettlement,
+} from './run';
+import {
   assertModelBoundContent,
   hasModelBoundContentProtection,
 } from '~/middleware/modelBoundContent';
 import { buildInitialToolSessions, collectCodeExecutionProfileRoutes } from '../codeFilesSession';
-import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
 import { createOwnedToolEndHandler, createToolExecuteHandler } from '../handlers';
 import { createApiModelCallbacks, getMessageFilterPii } from '../policy';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
@@ -58,9 +63,11 @@ import { extractManualSkills, injectSkillPrimes } from '../skills';
 import { collectModelBoundAgentFiles } from '../hitl/inspection';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { resolveChatConversationId } from '../openai/output';
+import { showSentReasoning } from '../openai/sentReasoning';
 import { createRemoteRunFailure } from '../failures/remote';
 import { createMCPRuntimeRequestBody } from '~/mcp/request';
 import { waitForAgentExecutionWrites } from './lifecycle';
+import { shouldReplayReasoningContent } from '../run';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { convertMessages } from '../openai/service';
 import { prepareRemoteChatPrompt } from './prompt';
@@ -68,6 +75,7 @@ import { collectTurnSkills } from '../skillFiles';
 import { admitRemoteAgentRun } from './admission';
 import { withArticle } from '~/protection/label';
 import { applyContextToAgent } from '../context';
+import { admitRemoteMessage } from './message';
 import { resolveA2ARequestTurn } from '../a2a';
 import { setUpRemoteAgentRun } from './setup';
 import { getModelEndUsage } from '../usage';
@@ -361,6 +369,14 @@ export async function runRemoteChat(
         );
       }
       const { agent, runtime, codeEnvironmentDecision } = admission.value;
+      const asked = await admitRemoteMessage(
+        { messages: request.messages, userId: principal.userId, sessionId: conversationId },
+        { filters: appConfig?.filters, messageFilter: { pii: legacyPii } },
+      );
+      if (!asked.ok) {
+        const { message, code } = asked.body;
+        return output.error(asked.status, message, 'invalid_request_error', code);
+      }
       const a2aTurn = resolveA2ARequestTurn(agent, appConfig?.endpoints?.agents, request);
 
       const parentMessageId = request.parent_message_id ?? null;
@@ -418,7 +434,7 @@ export async function runRemoteChat(
       );
       const {
         primaryConfig,
-        readMemories,
+        memories,
         modelBoundAgents,
         agentToolContexts,
         handoffAgentConfigs,
@@ -428,11 +444,15 @@ export async function runRemoteChat(
       } = setup;
       failureAgents = modelBoundAgents;
       const modelBoundFiles = collectModelBoundAgentFiles(modelBoundAgents);
+      const replaysReasoning = modelBoundAgents.some(shouldReplayReasoningContent);
+      const submittedMessages = replaysReasoning
+        ? showSentReasoning(request.messages)
+        : request.messages;
       helpers.assertModelBoundContent({
         onTraversalFailure: reportLocatorTraversalFailure,
         filters: appConfig?.filters,
         legacyPii,
-        submittedMessages: request.messages,
+        submittedMessages,
         agents: modelBoundAgents,
         skills: [
           ...(primaryConfig.manualSkillPrimes ?? []),
@@ -447,7 +467,7 @@ export async function runRemoteChat(
         user: principal.userId,
         appConfig,
         agent: primaryConfig,
-        prompt: request.messages,
+        prompt: submittedMessages,
       });
 
       sdkFiles = services.openSdkFiles(agent);
@@ -456,6 +476,8 @@ export async function runRemoteChat(
         await prepareRemoteChatPrompt(
           {
             messages: request.messages,
+            pluginContext: asked.pluginContext,
+            replaysReasoning,
             onSkillPrimed: setup.turnUsage?.skill,
             primaryConfig,
             handoffAgents: handoffAgentConfigs.values(),
@@ -490,7 +512,7 @@ export async function runRemoteChat(
         applyContext,
         {
           runAgents,
-          readMemories,
+          readMemories: memories.read,
           mcpManager,
           configServers,
           user: services.user,
@@ -532,6 +554,7 @@ export async function runRemoteChat(
       }
 
       const collectedUsage: UsageMetadata[] = [];
+      const meter = createRemoteMeter(request, setup, services, deps);
       const runFiles = runFileTurn?.bind({
         contexts: agentToolContexts,
         createdAt: execution.createdAt,
@@ -602,7 +625,9 @@ export async function runRemoteChat(
             const usage = getModelEndUsage(data?.output);
             if (usage) {
               const agentContext = graph?.getAgentContext?.(metadata);
-              collectedUsage.push(deps.contextualizeModelUsage(usage, metadata, agentContext));
+              const used = deps.contextualizeModelUsage(usage, metadata, agentContext);
+              collectedUsage.push(used);
+              meter?.add(used, { output: data?.output, runId: responseId });
             }
           },
         },
@@ -620,6 +645,7 @@ export async function runRemoteChat(
       const turnSkills = await services.primeSkills({
         ...collectTurnSkills(primaryConfig),
         signal: execution.signal,
+        agentId: primaryConfig.id,
         accessibleSkillIds,
         executionProfiles: collectCodeExecutionProfileRoutes(runAgents, {
           userId: principal.userId,
@@ -646,6 +672,7 @@ export async function runRemoteChat(
             resolvedFiles: modelBoundFiles,
           }),
           collectedUsage,
+          meter,
           options: { ...projection.runOptions, a2aTurn },
           sdkFiles: sdkFiles?.session,
           settleUsage: helpers.createRemoteUsageSettlement(step, services, deps),
@@ -659,7 +686,7 @@ export async function runRemoteChat(
 
       const usage = helpers.buildCompletionUsage(collectedUsage);
 
-      const result = await completion.complete(usage, finish);
+      const result = await completion.complete(usage, finish, run.readUsage());
 
       // Finalize response
       const duration = Date.now() - receivedAt;

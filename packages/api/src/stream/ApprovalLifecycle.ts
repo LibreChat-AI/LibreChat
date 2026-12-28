@@ -11,6 +11,7 @@ import type {
   SteerQueueItem,
 } from '~/stream/interfaces/IJobStore';
 import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
+import type { ToolInputResumeValue } from '~/agents/hitl/input';
 import type { TurnContextPin } from '~/agents/turnContext/pin';
 import type { AuthoredSkillBinding } from '~/agents/authored';
 import type { DecisionAuditor } from '~/agents/hitl/audit';
@@ -24,6 +25,7 @@ import {
 } from '~/stream/interfaces/IJobStore';
 import { appendResolvedToolApprovals } from '~/agents/hitl/resume';
 import { generationWriteEpoch } from './internal/providerLease';
+import { appendResolvedToolInputs } from '~/agents/hitl/input';
 
 export interface ApprovalLifecycleCallbacks {
   revokePausedWrites?: (job: SerializableJobData, epoch: number) => Promise<boolean>;
@@ -442,13 +444,14 @@ export class ApprovalLifecycle {
    * A durable dispatcher may reconcile its own preselected provider identity after
    * a lost acknowledgement, but must still win that segment's provider-start CAS.
    * `expectedProviderExecutionId` fences the paused segment as well as the action/epoch.
-   * `toolDecisions` are added to the job's approval records in the same write.
+   * `toolDecisions` and `toolInputs` are added to the job's records in the same write.
    */
   async resolve(
     streamId: string,
     expectedActionId?: string,
     resumePatch?: JobMetadataPatch & {
       toolDecisions?: readonly Agents.ToolApprovalResolution[];
+      toolInputs?: ToolInputResumeValue['answers'];
     },
     expectedCreatedAt?: number,
     expectedProviderExecutionId?: string,
@@ -515,15 +518,21 @@ export class ApprovalLifecycle {
         return false;
       if (!(await this.callbacks.revokePausedWrites?.(job, epoch))) return false;
     }
-    const { steerQuotesCapable, toolDecisions, ...ownerPatch } = resumePatch ?? {};
+    const { steerQuotesCapable, toolDecisions, toolInputs, ...ownerPatch } = resumePatch ?? {};
     const resolvedToolApprovals = appendResolvedToolApprovals(
       job.resolvedToolApprovals,
       job.pendingAction,
       toolDecisions,
     );
+    const resolvedToolInputs = appendResolvedToolInputs(
+      job.resolvedToolInputs,
+      job.pendingAction,
+      toolInputs,
+    );
     const boundPatch = {
       ...ownerPatch,
       ...(resolvedToolApprovals && { resolvedToolApprovals }),
+      ...(resolvedToolInputs && { resolvedToolInputs }),
       preResumeProvenance: {
         userSubmittedPaths: job.userSubmittedPaths ?? [],
         userSubmittedMessageFieldPaths: job.userSubmittedMessageFieldPaths ?? [],

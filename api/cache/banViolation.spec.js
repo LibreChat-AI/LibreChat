@@ -209,10 +209,7 @@ describe('banViolation', () => {
 
   it('fails closed when the authoritative Mongo ban read rejects', async () => {
     const err = new Error('database unavailable');
-    const get = jest.spyOn(keyvMongo, 'get').mockImplementation(async (key) => {
-      if (key.includes('ban-cache-v2')) return undefined;
-      throw err;
-    });
+    const get = jest.spyOn(keyvMongo, 'getMany').mockRejectedValueOnce(err);
     const next = jest.fn();
     try {
       await checkBan({ ...req, user: { id: errorMessage.user_id } }, res, next);

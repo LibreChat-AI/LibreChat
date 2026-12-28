@@ -4,6 +4,8 @@ import type { Agents, TCheckpointerConfig } from 'librechat-data-provider';
 import type { RunInterruptResult } from '@librechat/agents';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
+import type { ReviewInterrupt } from '../hitl/interrupt';
+import type { TurnContextPin } from '../turnContext/pin';
 import type { GenerationJob } from '~/types/stream';
 import type { Response } from './types';
 import { hasDurableAgentInterruptCheckpoint, resolveCheckpointerConfig } from '../checkpointer';
@@ -11,13 +13,14 @@ import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { captureResponseProjectionState } from './projectionState';
 import { buildPendingBackgroundResponse } from './background';
 import { stoppedOutput, stoppedResponse } from './segments';
+import { isReviewInterrupt } from '../hitl/interrupt';
 import { responseTenantId } from './scope';
 
 export interface ResponsePauseDependencies {
   storage: ResponseStorage;
   jobs: Pick<GenerationJobManagerClass, 'getJob'>;
   /** Capture the host's existing graph/project/code/MCP approval bindings; never caller body data. */
-  buildAction: (interrupt: RunInterruptResult, job: GenerationJob) => Promise<Agents.PendingAction>;
+  buildAction: (interrupt: ReviewInterrupt, job: GenerationJob) => Promise<Agents.PendingAction>;
   /** Save the ordinary unfinished assistant turn, with existing content/privacy filtering. */
   persistUnfinished: (response: Response, action: Agents.PendingAction) => Promise<void>;
   /** Describes the saved turn as it ends if it is stopped now: nobody runs it by then. */
@@ -33,16 +36,14 @@ export async function pauseResponseForReview(
     partial: Response;
     visibleOutputTokens?: number;
     checkpointer?: TCheckpointerConfig;
+    /** Kept with the paused run, as in web chat, so that it goes on with the same prompt. */
+    turnContextPin?: TurnContextPin;
   },
   deps: ResponsePauseDependencies,
 ): Promise<boolean> {
   const interrupt = input.run.getInterrupt();
   if (!interrupt) return false;
-  if (
-    !interrupt.payload ||
-    !['ask_user_question', 'tool_approval'].includes(interrupt.payload.type)
-  )
-    throw new Error('Unsupported response interrupt');
+  if (!isReviewInterrupt(interrupt)) throw new Error('Unsupported response interrupt');
   const { record, execution } = input;
   const job = await deps.jobs.getJob(record.responseId);
   const namespace = job?.metadata.checkpointNamespace;
@@ -95,7 +96,7 @@ export async function pauseResponseForReview(
     !Number.isSafeInteger(expiresAt)
   )
     throw new Error('Response review action identity changed');
-  return execution.pauseForReview(action, async () => {
+  const persist = async () => {
     await deps.persistUnfinished(input.partial, action);
     const stoppedTurnJSON = await deps.prepareStopped?.(
       stoppedResponse(input.partial, stoppedOutput(input.partial.output)),
@@ -144,5 +145,9 @@ export async function pauseResponseForReview(
       published = await deps.storage.publishReview(...publication);
     }
     if (!published.ok) throw new Error('Response pause journal publication failed');
-  });
+  };
+  const { turnContextPin } = input;
+  return turnContextPin
+    ? execution.pauseForReview(action, persist, { turnContextPin })
+    : execution.pauseForReview(action, persist);
 }

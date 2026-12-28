@@ -26,8 +26,8 @@ import type {
   SubagentConfig,
   AgentInputs,
 } from '@librechat/agents';
+import type { TEndpoint, SummarizationConfig, TToolApprovalPolicy } from 'librechat-data-provider';
 import type { AppConfig, ConfigOverrideLayer, IUser } from '@librechat/data-schemas';
-import type { SummarizationConfig, TEndpoint } from 'librechat-data-provider';
 import type { BaseMessage } from '@langchain/core/messages';
 import type { ModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
 import type { OpenAIConfiguration, AzureOptions } from '~/types';
@@ -1352,6 +1352,34 @@ describe('summarization reasoning effort', () => {
     expect(summaryConfig.parameters).toMatchObject({ reasoning: { effort: 'low' } });
     expect(summaryConfig.parameters).not.toHaveProperty('reasoning_effort');
   });
+
+  const denied: TToolApprovalPolicy = { enabled: true, mode: 'bypass', deny: ['web_search'] };
+  it.each([
+    { addParams: { web_search: true }, searches: true },
+    { addParams: { web_search: true }, toolApproval: denied, searches: false },
+    { addParams: { plugins: [{ id: 'web' }] }, searches: true },
+    { addParams: { plugins: [{ id: 'web' }] }, toolApproval: denied, searches: false },
+  ])(
+    'lets a summary search the web only while no rule denies it: %j',
+    async ({ addParams, toolApproval, searches }) => {
+      const appConfig = makeAppConfig([
+        { name: 'Router', baseURL: 'https://openrouter.ai/api/v1', apiKey: 'key', addParams },
+      ]);
+      const agents = await callAndCapture({
+        summarizationConfig: { provider: 'Router', model: OPENROUTER_MODEL },
+        appConfig: {
+          ...appConfig,
+          endpoints: { ...appConfig.endpoints, [EModelEndpoint.agents]: { toolApproval } },
+        } as AppConfig,
+      });
+      const { provider, parameters } = agents[0].summarizationConfig as SummarizationConfig;
+      expect(provider).toBe(Providers.OPENROUTER);
+      const plugins = expect.objectContaining({ plugins: [{ id: 'web' }] });
+      expect(parameters?.modelKwargs).toEqual(
+        searches ? plugins : expect.not.objectContaining({ plugins: expect.anything() }),
+      );
+    },
+  );
 
   it('leaves parameters untouched for providers with no reasoning_effort concept', async () => {
     const agents = await callAndCapture({

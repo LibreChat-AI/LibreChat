@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { logger } from '@librechat/data-schemas';
 import type { StoredDataNoRaw } from 'keyv';
 import type { FlowSeal, FlowState, FlowMetadata, FlowManagerOptions } from './types';
+import { PRESERVE_EMPTY_ARRAYS_LUA } from '../mcp/registry/cache/preserveEmptyArraysLua';
 import { registerShutdownTask } from '../app/shutdown';
 import { math } from '~/utils/math';
 
@@ -57,63 +58,65 @@ redis.call('DEL', KEYS[1])
 return 1
 `;
 
-const GUARDED_FAIL_FLOW = `
+const GUARDED_FLOW = `
+${PRESERVE_EMPTY_ARRAYS_LUA}
 local raw = redis.call('GET', KEYS[1])
 if not raw then return 0 end
-local data = cjson.decode(raw)
+-- Include the expected state, result or error message, and optional error name.
+local sentinel = emptyArraySentinel(raw, ARGV[2], ARGV[3], ARGV[6])
+local data = cjson.decode(protectEmptyArrays(raw, sentinel))
 local flow = data.value
 if flow.createdAt ~= tonumber(ARGV[1]) then return -1 end
 local state = flow.metadata and flow.metadata.state or ''
 if state ~= ARGV[2] then return -1 end
-if flow.status ~= 'PENDING' then return -1 end
+`;
+
+const SAVE_FLOW = `
+data.expires = tonumber(ARGV[4]) + tonumber(ARGV[5])
+redis.call('SET', KEYS[1], restoreEmptyArrays(cjson.encode(data), sentinel), 'PX', ARGV[5])
+return 1
+`;
+
+const GUARDED_FAIL_FLOW = `
+${GUARDED_FLOW}
+if flow.status ~= 'PENDING' or (ARGV[7] == '1' and flow.callbackClaimed) then return -1 end
 flow.status = 'FAILED'
 flow.error = ARGV[3]
 flow.errorName = ARGV[6]
 flow.failedAt = tonumber(ARGV[4])
-data.expires = tonumber(ARGV[4]) + tonumber(ARGV[5])
-redis.call('SET', KEYS[1], cjson.encode(data), 'PX', ARGV[5])
+${SAVE_FLOW}
+`;
+
+const GUARDED_CANCEL_FLOW = `
+${GUARDED_FLOW}
+if flow.status ~= 'PENDING' or flow.callbackClaimed or flow.cancel then return -1 end
+flow.cancel = { at = tonumber(ARGV[4]), error = ARGV[3] }
+redis.call('SET', KEYS[1], restoreEmptyArrays(cjson.encode(data), sentinel), 'KEEPTTL')
 return 1
 `;
 
-const GUARDED_COMPLETE_FLOW = `
-local raw = redis.call('GET', KEYS[1])
-if not raw then return 0 end
-local data = cjson.decode(raw)
-local flow = data.value
-if flow.createdAt ~= tonumber(ARGV[1]) then return -1 end
-local state = flow.metadata and flow.metadata.state or ''
-if state ~= ARGV[2] then return -1 end
-if flow.status ~= 'PENDING' then return -1 end
+const COMPLETE_FLOW = `
 flow.status = 'COMPLETED'
-flow.result = cjson.decode(ARGV[3])
+flow.result = cjson.decode(protectEmptyArrays(ARGV[3], sentinel))
 flow.completedAt = tonumber(ARGV[4])
-data.expires = tonumber(ARGV[4]) + tonumber(ARGV[5])
-redis.call('SET', KEYS[1], cjson.encode(data), 'PX', ARGV[5])
-return 1
+${SAVE_FLOW}
+`;
+
+const GUARDED_COMPLETE_FLOW = `
+${GUARDED_FLOW}
+if flow.status ~= 'PENDING' then return -1 end
+${COMPLETE_FLOW}
 `;
 
 /** Replaces either a pending or completed result for the exact observed attempt. This is used
  * when a fresher durable credential must win a race with the handler that loaded the old one. */
-const GUARDED_SETTLE_FLOW = `
-local raw = redis.call('GET', KEYS[1])
-if not raw then return 0 end
-local data = cjson.decode(raw)
-local flow = data.value
-if flow.createdAt ~= tonumber(ARGV[1]) then return -1 end
-local state = flow.metadata and flow.metadata.state or ''
-if state ~= ARGV[2] then return -1 end
-flow.status = 'COMPLETED'
-flow.result = cjson.decode(ARGV[3])
-flow.completedAt = tonumber(ARGV[4])
-data.expires = tonumber(ARGV[4]) + tonumber(ARGV[5])
-redis.call('SET', KEYS[1], cjson.encode(data), 'PX', ARGV[5])
-return 1
-`;
+const GUARDED_SETTLE_FLOW = `${GUARDED_FLOW}${COMPLETE_FLOW}`;
 
 /** Installs a new attempt only while the key is absent or still holds the attempt the caller
  * observed and decided to replace, so concurrent replacements run a single handler. The status
  * is part of the match because a replacement created in the same millisecond as the failure it
- * replaces shares its `createdAt`. */
+ * replaces shares its `createdAt`. A cancel made since the read refuses the replacement, and an
+ * attempt observed as cancelled may have ended meanwhile. */
 const CLAIM_FLOW = `
 local raw = redis.call('GET', KEYS[1])
 if raw then
@@ -122,8 +125,9 @@ if raw then
   if flow.createdAt ~= tonumber(ARGV[3]) then return 0 end
   local state = flow.metadata and flow.metadata.state or ''
   if state ~= ARGV[4] then return 0 end
-  if flow.status ~= ARGV[5] then return 0 end
+  if flow.status ~= ARGV[5] and not (ARGV[8] == '1' and flow.status == 'FAILED') then return 0 end
   if (flow.callbackClaimed == true) ~= (ARGV[6] == '1') then return 0 end
+  if (flow.cancel ~= nil) ~= (ARGV[7] == '1') then return 0 end
 end
 redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
 return 1
@@ -138,8 +142,14 @@ local flow = data.value
 if flow.createdAt ~= tonumber(ARGV[1]) or not flow.metadata or flow.metadata.state ~= ARGV[2] then return 0 end
 if flow.status == 'COMPLETED' then return 2 end
 if flow.status ~= 'PENDING' or flow.callbackClaimed or flow.createdAt <= tonumber(ARGV[3]) then return 0 end
+if flow.cancel and flow.cancel.at <= tonumber(ARGV[5]) then return 0 end
 local expires = data.expires and ',"expires":' .. cjson.encode(data.expires) or ''
-redis.call('SET', KEYS[1], '{"value":' .. ARGV[4] .. expires .. '}', 'KEEPTTL')
+local value = ARGV[4]
+-- A cancel recorded after the caller read the attempt stays on the record.
+if flow.cancel and ARGV[6] == '0' then
+  value = string.sub(value, 1, -2) .. ',"cancel":' .. cjson.encode(flow.cancel) .. '}'
+end
+redis.call('SET', KEYS[1], '{"value":' .. value .. expires .. '}', 'KEEPTTL')
 return 1
 `;
 
@@ -215,6 +225,16 @@ const SECONDS_THRESHOLD = 1e10;
  */
 export function normalizeExpiresAt(timestamp: number): number {
   return timestamp < SECONDS_THRESHOLD ? timestamp * 1000 : timestamp;
+}
+
+/**
+ * Whether a cancel was asked for and no callback has claimed the attempt. Nothing new joins or
+ * replays such an attempt, though its callback can still claim it until the cancel falls due.
+ */
+export function isFlowCancelled(
+  flow: (Pick<FlowState, 'cancel' | 'callbackClaimed'> & { status: string }) | null | undefined,
+): boolean {
+  return flow?.status === 'PENDING' && flow.cancel != null && !flow.callbackClaimed;
 }
 
 export class FlowStateManager<T = unknown> {
@@ -547,7 +567,10 @@ export class FlowStateManager<T = unknown> {
     return (await this.keyv.delete(flowKey)) ? 'updated' : 'missing';
   }
 
-  /** Fails a flow only while it still represents the caller's observed attempt. */
+  /**
+   * Fails a flow only while it still represents the caller's observed attempt. With `unclaimed`,
+   * an attempt a callback has claimed is left to finish.
+   */
   async failFlowIfCurrent(
     flowId: string,
     type: string,
@@ -555,6 +578,7 @@ export class FlowStateManager<T = unknown> {
     expectedState: string,
     error: Error | string,
     ttl: number = this.ttl,
+    unclaimed = false,
   ): Promise<GuardedMutationResult> {
     const flowKey = this.getFlowKey(flowId, type);
     const message = error instanceof Error ? error.message : error;
@@ -569,6 +593,7 @@ export class FlowStateManager<T = unknown> {
         String(failedAt),
         String(ttl),
         errorName,
+        unclaimed ? '1' : '0',
       ]);
       return FlowStateManager.guardedResult(result);
     }
@@ -579,7 +604,7 @@ export class FlowStateManager<T = unknown> {
       if (!FlowStateManager.isCurrentAttempt(current, expectedCreatedAt, expectedState)) {
         return 'stale';
       }
-      if (current.status !== 'PENDING') {
+      if (current.status !== 'PENDING' || (unclaimed && current.callbackClaimed)) {
         return 'stale';
       }
       memoryEntry.envelope.value = {
@@ -601,7 +626,7 @@ export class FlowStateManager<T = unknown> {
     if (!FlowStateManager.isCurrentAttempt(current, expectedCreatedAt, expectedState)) {
       return 'stale';
     }
-    if (current.status !== 'PENDING') {
+    if (current.status !== 'PENDING' || (unclaimed && current.callbackClaimed)) {
       return 'stale';
     }
     const updatedState: FlowState<T> = {
@@ -612,6 +637,52 @@ export class FlowStateManager<T = unknown> {
       failedAt,
     };
     await this.write(flowKey, updatedState, ttl);
+    return 'updated';
+  }
+
+  /**
+   * Asks a pending, unclaimed attempt to end at `cancel.at`, keeping the first such request.
+   * Once due it is ended by whoever waits on or reads the flow, so no timer has to survive in any
+   * one process.
+   */
+  async cancelFlowIfCurrent(
+    flowId: string,
+    type: string,
+    expectedCreatedAt: number,
+    expectedState: string,
+    cancel: NonNullable<FlowState['cancel']>,
+  ): Promise<GuardedMutationResult> {
+    const flowKey = this.getFlowKey(flowId, type);
+    const redisKey = this.getRedisKey(flowKey);
+    if (redisKey) {
+      const result = await this.evalRedisScript(GUARDED_CANCEL_FLOW, redisKey, [
+        String(expectedCreatedAt),
+        expectedState,
+        cancel.error,
+        String(cancel.at),
+      ]);
+      return FlowStateManager.guardedResult(result);
+    }
+
+    const memoryEntry = this.getInMemoryEntry(flowKey);
+    const current = memoryEntry ? memoryEntry.envelope.value : await this.read(flowKey);
+    if (!current) {
+      return 'missing';
+    }
+    if (
+      !FlowStateManager.isCurrentAttempt(current, expectedCreatedAt, expectedState) ||
+      current.status !== 'PENDING' ||
+      current.callbackClaimed ||
+      current.cancel
+    ) {
+      return 'stale';
+    }
+    if (memoryEntry) {
+      memoryEntry.envelope.value = { ...current, cancel };
+      memoryEntry.store.set(memoryEntry.key, JSON.stringify(memoryEntry.envelope));
+      return 'updated';
+    }
+    await this.write(flowKey, { ...current, cancel }, this.ttl);
     return 'updated';
   }
 
@@ -804,6 +875,32 @@ export class FlowStateManager<T = unknown> {
     return true;
   }
 
+  /** Ends a cancelled attempt ahead of its deadline, unless a callback has claimed it. */
+  async endCancelledFlow(flowId: string, type: string, flow: FlowState<T>): Promise<void> {
+    if (!isFlowCancelled(flow)) {
+      return;
+    }
+    const state = flow.metadata?.state;
+    await this.failFlowIfCurrent(
+      flowId,
+      type,
+      flow.createdAt,
+      typeof state === 'string' ? state : '',
+      flow.cancel!.error,
+      this.ttl,
+      true,
+    );
+  }
+
+  /** Ends a cancelled attempt once its deadline passes; true when it was due. */
+  private async endDueCancel(flowId: string, type: string, flow: FlowState<T>): Promise<boolean> {
+    if (!isFlowCancelled(flow) || flow.cancel!.at > Date.now()) {
+      return false;
+    }
+    await this.endCancelledFlow(flowId, type, flow);
+    return true;
+  }
+
   /** Claims the exact pending attempt without extending its deadline. */
   async claimCallback(flowId: string, observed: FlowState<T>): Promise<CallbackClaim> {
     const { type, createdAt, metadata } = observed;
@@ -812,15 +909,19 @@ export class FlowStateManager<T = unknown> {
       return 'unavailable';
     }
     const flowKey = this.getFlowKey(flowId, type);
-    const cutoff = Date.now() - PENDING_STALE_MS;
+    const now = Date.now();
+    const cutoff = now - PENDING_STALE_MS;
     const redisKey = this.getRedisKey(flowKey);
     if (redisKey) {
       const claimed: FlowState = { ...observed, callbackClaimed: true };
+      const stored = this.seal ? await this.seal.seal(claimed) : claimed;
       const result = await this.evalRedisScript(CLAIM_CALLBACK, redisKey, [
         String(createdAt),
         state,
         String(cutoff),
-        JSON.stringify(this.seal ? await this.seal.seal(claimed) : claimed),
+        JSON.stringify(stored),
+        String(Date.now()),
+        observed.cancel ? '1' : '0',
       ]);
       if (result === 1) return 'claimed';
       return result === 2 ? 'completed' : 'unavailable';
@@ -834,7 +935,8 @@ export class FlowStateManager<T = unknown> {
     if (current.status === 'COMPLETED') {
       return 'completed';
     }
-    if (current.status !== 'PENDING' || current.callbackClaimed || createdAt <= cutoff) {
+    const due = current.cancel != null && current.cancel.at <= now;
+    if (current.status !== 'PENDING' || current.callbackClaimed || createdAt <= cutoff || due) {
       return 'unavailable';
     }
     current.callbackClaimed = true;
@@ -857,7 +959,7 @@ export class FlowStateManager<T = unknown> {
     let existingState = await this.read(flowKey);
     if (existingState) {
       logger.debug(`[${flowKey}] Flow already exists`);
-      return this.monitorFlow(flowKey, type, signal);
+      return this.monitorFlow(flowKey, type, signal, true, existingState);
     }
 
     await new Promise((resolve) => setTimeout(resolve, 250));
@@ -865,7 +967,7 @@ export class FlowStateManager<T = unknown> {
     existingState = await this.read(flowKey);
     if (existingState) {
       logger.debug(`[${flowKey}] Flow exists on 2nd check`);
-      return this.monitorFlow(flowKey, type, signal);
+      return this.monitorFlow(flowKey, type, signal, true, existingState);
     }
 
     if (!createIfMissing) {
@@ -881,7 +983,7 @@ export class FlowStateManager<T = unknown> {
 
     logger.debug(`[${flowKey}] Creating initial flow state`);
     await this.write(flowKey, initialState, this.ttl);
-    return this.monitorFlow(flowKey, type, signal);
+    return this.monitorFlow(flowKey, type, signal, true, initialState);
   }
 
   /**
@@ -891,11 +993,15 @@ export class FlowStateManager<T = unknown> {
   private monitorFlow(
     flowKey: string,
     type: string,
-    signal?: AbortSignal,
-    ownsFlow = true,
+    signal: AbortSignal | undefined,
+    ownsFlow: boolean,
+    /** The attempt waited on. */
+    attempt: FlowState,
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const flowId = flowKey.slice(type.length + 1);
+      /** A replacement can share the attempt's `createdAt`, so its state tells them apart. */
+      const waited = typeof attempt.metadata?.state === 'string' ? attempt.metadata.state : '';
       const checkInterval = 2000;
       let isCleanedUp = false;
       let intervalId: NodeJS.Timeout | null = null;
@@ -978,6 +1084,21 @@ export class FlowStateManager<T = unknown> {
             return;
           }
 
+          /** A new connect replaced a cancelled attempt: its outcome is not this wait's. */
+          if (
+            flowState.replaced &&
+            !FlowStateManager.isCurrentAttempt(flowState, attempt.createdAt, waited)
+          ) {
+            cleanup();
+            reject(new Error(flowState.replaced));
+            return;
+          }
+
+          /** The next check reads how a cancelled flow ended. */
+          if (await this.endDueCancel(flowId, type, flowState)) {
+            return;
+          }
+
           if (flowState.status !== 'PENDING') {
             cleanup();
             logger.debug(`[${flowKey}] Flow completed`);
@@ -1001,7 +1122,9 @@ export class FlowStateManager<T = unknown> {
             logger.error(
               `[${flowKey}] Flow timed out | Elapsed time: ${elapsedTime} | Timeout: ${this.monitorTimeout}`,
             );
-            const message = `${type} flow timed out`;
+            const message = isFlowCancelled(flowState)
+              ? flowState.cancel!.error
+              : `${type} flow timed out`;
             if (this.retainedFailureTypes.has(type)) {
               const remainingTtl = Math.max(1, this.ttl - elapsedTime);
               const state = flowState.metadata?.state;
@@ -1156,7 +1279,11 @@ export class FlowStateManager<T = unknown> {
    */
   async getFlowState(flowId: string, type: string): Promise<StoredDataNoRaw<FlowState<T>> | null> {
     const flowKey = this.getFlowKey(flowId, type);
-    return this.read(flowKey);
+    const flow = await this.read(flowKey);
+    if (flow && (await this.endDueCancel(flowId, type, flow))) {
+      return this.read(flowKey);
+    }
+    return flow;
   }
 
   /**
@@ -1254,7 +1381,7 @@ export class FlowStateManager<T = unknown> {
       return Promise.resolve(existingState.result as T);
     }
     logger.debug(`[${flowKey}] Flow already exists with valid token`);
-    return this.monitorFlow(flowKey, type, signal, false);
+    return this.monitorFlow(flowKey, type, signal, false, existingState);
   }
 
   /** Redis and the default in-memory store install an attempt atomically; other stores cannot. */
@@ -1277,8 +1404,10 @@ export class FlowStateManager<T = unknown> {
   ): Promise<boolean> {
     const observedState =
       typeof observed?.metadata?.state === 'string' ? observed.metadata.state : '';
+    const replaced = observed?.callbackClaimed ? undefined : observed?.cancel?.error;
+    const next: FlowState = replaced ? { ...initialState, replaced } : initialState;
     const envelope = JSON.stringify({
-      value: this.seal ? await this.seal.seal(initialState) : initialState,
+      value: this.seal ? await this.seal.seal(next) : next,
       expires: initialState.createdAt + this.ttl,
     });
     const redisKey = this.getRedisKey(flowKey);
@@ -1290,22 +1419,23 @@ export class FlowStateManager<T = unknown> {
         observedState,
         observed?.status ?? '',
         observed?.callbackClaimed ? '1' : '0',
+        observed?.cancel ? '1' : '0',
+        isFlowCancelled(observed) ? '1' : '0',
       ]);
       return Number(claimed) === 1;
     }
 
     if (this.keyv instanceof Keyv && this.keyv.store instanceof Map) {
       const current = this.getInMemoryEntry(flowKey);
+      const held = current?.envelope.value;
       if (
-        current &&
+        held &&
         (!observed ||
-          current.envelope.value.status !== observed.status ||
-          Boolean(current.envelope.value.callbackClaimed) !== Boolean(observed.callbackClaimed) ||
-          !FlowStateManager.isCurrentAttempt(
-            current.envelope.value,
-            observed.createdAt,
-            observedState,
-          ))
+          (held.status !== observed.status &&
+            !(isFlowCancelled(observed) && held.status === 'FAILED')) ||
+          Boolean(held.callbackClaimed) !== Boolean(observed.callbackClaimed) ||
+          Boolean(held.cancel) !== Boolean(observed.cancel) ||
+          !FlowStateManager.isCurrentAttempt(held, observed.createdAt, observedState))
       ) {
         return false;
       }
@@ -1314,7 +1444,7 @@ export class FlowStateManager<T = unknown> {
       return true;
     }
 
-    await this.write(flowKey, initialState, this.ttl);
+    await this.write(flowKey, next, this.ttl);
     return true;
   }
 

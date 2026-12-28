@@ -14,6 +14,7 @@ import { projectResponseInputContent } from './persistence';
 import { readBackgroundFileRequest } from './fileRequest';
 import { convertInputToMessages } from './service';
 import { storedFinishReason } from './segments';
+import { submittedFileIds } from './replayItem';
 
 function isServerNameMap(value: unknown): value is Record<string, string> {
   if (value == null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -58,7 +59,8 @@ export function projectCanonicalResponseTurn(
       !layout.messageId ||
       !layout.parentMessageId ||
       (index > 0 && layout.parentMessageId !== intent.inputs[index - 1].messageId) ||
-      (layout.mcpServerNames !== undefined && !isServerNameMap(layout.mcpServerNames))
+      (layout.mcpServerNames !== undefined && !isServerNameMap(layout.mcpServerNames)) ||
+      (layout.contextUpdates !== undefined && !Array.isArray(layout.contextUpdates))
     )
       throw new Error('Response input ancestry changed');
     const message: InternalMessage = inputs[index];
@@ -73,8 +75,10 @@ export function projectCanonicalResponseTurn(
     return {
       messageId: layout.messageId,
       ...(layout.sentAt && { createdAt: new Date(layout.sentAt) }),
+      ...(layout.contextUpdates && { contextUpdates: layout.contextUpdates }),
       ...(intent.version === 3 &&
         layout.responseFileReplay && { responseFileReplay: layout.responseFileReplay }),
+      ...(message[submittedFileIds] && { namedFileIds: message[submittedFileIds] }),
       parentMessageId: layout.parentMessageId,
       conversationId: record.conversationId,
       isCreatedByUser: message.role === 'user',

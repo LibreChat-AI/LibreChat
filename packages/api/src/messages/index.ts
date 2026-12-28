@@ -6,5 +6,6 @@ export * from './skills';
 export * from './remove';
 export * from './playground';
 export * from './edit';
+export * from './save';
 export * from './rating';
 export * from './search';

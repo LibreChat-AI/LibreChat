@@ -444,8 +444,10 @@ describe('agent queued turn methods', () => {
   });
 
   it('keeps the selected approval mode on queued, claimed, and retried turns', async () => {
+    const sentAt = new Date(START.getTime() - 5_000);
     const input = enqueueInput({
       codeApprovalMode: 'fullAccess',
+      codeApprovalModeSentAt: sentAt,
       reasoningOverride: { key: 'reasoning_effort', value: ReasoningEffort.high },
       deliveryReservation: { queuedTurnId: '507f191e810c19729de860ea', deliveryKey: 'v2-key' },
     });
@@ -470,6 +472,8 @@ describe('agent queued turn methods', () => {
     ).resolves.toMatchObject({ outcome: 'already_reserved' });
 
     expect((await methods.enqueueAgentQueuedTurn(input)).replayed).toBe(true);
+    const later = { ...input, codeApprovalModeSentAt: START };
+    expect((await methods.enqueueAgentQueuedTurn(later)).replayed).toBe(true);
     await expect(
       methods.enqueueAgentQueuedTurn({ ...input, codeApprovalMode: 'ask' }),
     ).rejects.toBeInstanceOf(AgentQueuedTurnConflictError);
@@ -484,6 +488,7 @@ describe('agent queued turn methods', () => {
     if (claimed.outcome === 'acquired') {
       expect(claimed.claim).toMatchObject({
         codeApprovalMode: 'fullAccess',
+        codeApprovalModeSentAt: sentAt,
         reasoningOverride: { key: 'reasoning_effort', value: ReasoningEffort.high },
       });
     }
@@ -1243,6 +1248,49 @@ describe('agent queued turn methods', () => {
         queuedTurnId: admitting.turn.queuedTurnId,
       }),
     ).resolves.toMatchObject({ outcome: 'not_cancellable' });
+  });
+
+  it('says that a message waits, and lets it be cancelled between two tries', async () => {
+    const { turn } = await methods.enqueueAgentQueuedTurn(enqueueInput());
+    const scope = {
+      user,
+      tenantId: 'tenant-1',
+      conversationId: 'conversation-1',
+      queuedTurnId: turn.queuedTurnId,
+    };
+    const delivery = { ...scope, deliveryKey: 'admission-wait' };
+    await methods.reserveAgentQueuedTurnDelivery(delivery);
+    await methods.markQueuedTurnScheduled({ ...delivery, scheduledAt: START });
+    const attempt = async () => {
+      await methods.claimNextAgentQueuedTurn(claimInput(turn.queuedTurnId));
+      await methods.beginAgentQueuedTurnAdmission({
+        ...claimInput(turn.queuedTurnId),
+        admissionId: 'admission-wait',
+        startedAt: START,
+      });
+    };
+    const release = (waiting?: true) =>
+      methods.releaseAgentQueuedTurn({
+        ...claimInput(turn.queuedTurnId),
+        disposition: 'retry',
+        availableAt: START,
+        ...(waiting && { waiting }),
+      });
+
+    await attempt();
+    await expect(release(true)).resolves.toMatchObject({
+      outcome: 'released',
+      turn: { status: 'queued', waiting: true },
+    });
+    await attempt();
+    const other = await release();
+    expect(other).toMatchObject({ outcome: 'released', turn: { status: 'queued' } });
+    expect(other.turn).not.toHaveProperty('waiting');
+    await attempt();
+    await release(true);
+    await expect(
+      methods.cancelAgentQueuedTurn({ ...scope, settledAt: START }),
+    ).resolves.toMatchObject({ outcome: 'cancelled', turn: { status: 'cancelled' } });
   });
 
   it('retries, dead-letters, and admits only through the exact claim fence', async () => {

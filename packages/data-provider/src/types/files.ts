@@ -441,11 +441,13 @@ export type TrashedFile = Pick<
 > & {
   trashedAt: string;
   purgeAfter: string;
+  /** Set once deleting for good has started: still running, or failed. Neither can be restored. */
+  deletion?: 'running' | 'failed';
 };
 
 /** Why an account was kept: some of its files could not be removed. */
 export type AccountFilesFailure = {
-  code: 'ACCOUNT_FILES_LOCKED' | 'ACCOUNT_FILES_NOT_DELETED';
+  code: 'ACCOUNT_FILES_LOCKED' | 'ACCOUNT_FILES_NOT_DELETED' | 'ACCOUNT_FILES_BLOCKED';
   /** All affected files; `filenames` lists only the first few. */
   count: number;
   filenames: string[];
@@ -460,7 +462,12 @@ export type DeleteFilesResponse = {
   failedFileIds?: string[];
   /** The failed files that an upload still holds. */
   lockedFiles?: FileLock[];
+  /** The failed files this server is not set up to delete. An administrator has to act. */
+  blockedFileIds?: string[];
 };
+
+/** Why a file in Trash was not deleted, when only an administrator can change that. */
+export type TrashPurgeFailure = { code: 'FILE_CLEANUP_BLOCKED' };
 
 /** A file that is kept because an upload still holds it. */
 export type FileLock = {

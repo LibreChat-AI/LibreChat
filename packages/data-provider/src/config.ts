@@ -214,6 +214,9 @@ export const BASE_ONLY_CONFIG_PATHS = [
  * it fetches). Each is both an override path and an AppConfig path: its section keeps its name. */
 export const DERIVED_CONFIG_PATHS = ['endpoints.anthropic.vertexConfig'] as const;
 
+/** How often one MCP tool call may ask the person something before it fails. */
+export const DEFAULT_MCP_QUESTION_ROUNDS = 5;
+
 /** How long the admin config catalog reuses a scope's model lists unless
  * `endpoints.catalogModelsTtlMs` sets it: the two minutes a provider's model list is cached for. */
 export const DEFAULT_CATALOG_MODELS_TTL_MS = 120_000;
@@ -1061,6 +1064,9 @@ export enum AgentCapabilities {
    * in `endpoints.agents.capabilities`. Also needs `endpoints.agents.events`. Limits:
    * `endpoints.agents.subscribe`. */
   subscribe = 'subscribe',
+  /** Lets an agent's editors save secrets that its commands use without reading them. Without it,
+   * none is saved or used. Limits: `endpoints.agents.secrets`. */
+  secrets = 'secrets',
 }
 
 /**
@@ -1267,6 +1273,7 @@ export const defaultAgentCapabilities = [
   AgentCapabilities.ask_user_question,
   AgentCapabilities.tools,
   AgentCapabilities.ocr,
+  AgentCapabilities.secrets,
 ];
 
 const LOCAL_REMOTE_OIDC_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -1761,6 +1768,8 @@ export const channelConfigSchema = channelStorageConfigSchema.extend({
     .strict()
     .prefault({}),
   enabled: z.boolean().default(false),
+  /** Require a matching verified Slack email before a new account link can be activated. */
+  requireSlackLinkEmailMatch: z.boolean().default(false),
   /** Assert one non-overlapping API process, including during restarts. Ignored with Redis streams. */
   singleProcess: z.boolean().default(false),
   transport: channelGatewayPolicySchema.shape.transport.default(
@@ -2352,6 +2361,9 @@ export const codeEnvironmentUserConfigSchema = z
          * commands, so it stops holding its worktree while it runs. Omission allows it;
          * `false` keeps every command holding its worktree until it ends. */
         detachedCommands: z.boolean().optional(),
+        /** Send the secrets of an agent with its commands when the worker advertises them. Omission
+         * allows it; `false` keeps every secret away from this environment. */
+        commandSecrets: z.boolean().optional(),
         /** Permit explicit per-conversation checkout choices after every API replica supports
          * them. Omission preserves automatic worker isolation and hides the selector. */
         allowCheckoutSelection: z.boolean().optional().default(false),
@@ -2657,6 +2669,18 @@ export const subscribeToolsConfigSchema = automationLimitsSchema
   });
 export type TSubscribeToolsConfig = z.infer<typeof subscribeToolsConfigSchema>;
 
+/** Limits for the secrets of an agent when the operator sets none. */
+export const AGENT_SECRET_LIMITS = { maxPerAgent: 20, maxNoteLength: 300 } as const;
+
+/** `endpoints.agents.secrets`: limits for the secrets that editors save for an agent. */
+export const agentSecretsConfigSchema = z.object({
+  /** Secrets of one agent. A connected computer takes at most 20 for one command. */
+  maxPerAgent: z.number().int().min(1).max(20).default(AGENT_SECRET_LIMITS.maxPerAgent),
+  /** Characters in the note that people see where they enter a value of their own. */
+  maxNoteLength: z.number().int().min(0).max(2000).default(AGENT_SECRET_LIMITS.maxNoteLength),
+});
+export type TAgentSecretsConfig = z.infer<typeof agentSecretsConfigSchema>;
+
 /** Deployment ceilings keep recursive parsing and hashing bounded even when tuned. */
 export const responsesToolSchemaLimitsSchema = z.object({
   maxValues: z.number().int().min(1).max(100_000).default(50_000),
@@ -2899,6 +2923,12 @@ export const agentsEndpointSchema = baseEndpointSchema
            * end of the answer waits for this.
            */
           chargeFailedMs: z.number().int().min(1000).max(300000).default(30000),
+          /**
+           * How long a scheduled run, an event's run, a queued message or a background response
+           * waits while no run process takes it, such as during a restart. It is certain then that
+           * it has not started. After that it counts as missed. 0 gives up after a few seconds.
+           */
+          startWithinMinutes: z.number().int().min(0).max(720).default(60),
         })
         .strict()
         .optional(),
@@ -3309,6 +3339,7 @@ export const agentsEndpointSchema = baseEndpointSchema
       builder: agentBuilderConfigSchema.optional(),
       schedule: scheduleToolsConfigSchema.optional(),
       subscribe: subscribeToolsConfigSchema.optional(),
+      secrets: agentSecretsConfigSchema.optional(),
       /** Controls which workspace-sharing scopes users may select for stateful code sessions.
        *  Omit this block to preserve the legacy behavior of allowing every scope. */
       statefulCodeSessions: z
@@ -7034,11 +7065,20 @@ export type TToolCallPreviewsConfig = z.infer<typeof toolCallPreviewsConfigSchem
 
 export const DEFAULT_PLUGIN_MAX_LINKED_FILES = 10_000;
 
+/** What a plugin guard that crashed, gave no usable answer or ran out of time means for the call. */
+export const pluginGuardFailureSchema = z.enum(['allow', 'ask', 'deny']);
+
+export type PluginGuardFailure = z.infer<typeof pluginGuardFailureSchema>;
+
+export const DEFAULT_PLUGIN_GUARD_FAILURE: PluginGuardFailure = 'ask';
+
 /** The Agent Plugins packages an operator installs in `DEPLOYMENT_PLUGINS_DIR`. */
 export const agentPluginsConfigSchema = z
   .object({
     /** Files and folders the skills of one plugin may read through symlinks inside the package. */
     maxLinkedFiles: z.number().int().min(0).max(1_000_000).default(DEFAULT_PLUGIN_MAX_LINKED_FILES),
+    /** `ask` refuses the call where nobody can be asked. A plugin may demand more, never less. */
+    onGuardFailure: pluginGuardFailureSchema.default(DEFAULT_PLUGIN_GUARD_FAILURE),
   })
   .strict();
 
@@ -7744,6 +7784,13 @@ export const configSchema = z.object({
         })
         .prefault({}),
       apps: z.boolean().optional(),
+      /** Questions a server puts to the person while one of its tools runs. */
+      questions: z
+        .object({
+          /** How often one call may ask before it fails. `0` refuses every question. */
+          maxRounds: z.number().int().nonnegative().max(20).default(DEFAULT_MCP_QUESTION_ROUNDS),
+        })
+        .optional(),
       fileTransfer: z
         .object({
           enabled: z.boolean().default(false),
@@ -8512,6 +8559,10 @@ export enum ErrorTypes {
    * Submitted content blocked by a content filter.
    */
   CONTENT_FILTER_BLOCK = 'content_filter_block',
+  /** A plugin read the message and refused it. */
+  PLUGIN_REFUSED = 'plugin_refused',
+  /** A plugin could not check the message. */
+  PLUGIN_CHECK_FAILED = 'plugin_check_failed',
   /**
    * No User-provided Key.
    */
@@ -8548,6 +8599,11 @@ export enum ErrorTypes {
    * The same, when the only reason was the code environment's rate limit.
    */
   CODE_FILES_RATE_LIMITED = 'code_files_rate_limited',
+  /**
+   * A failure LibreChat raised itself, so no model provider is named for it. The payload carries
+   * the failure's `code` and `message` where they may be shown.
+   */
+  HOST_ERROR = 'host_error',
   /**
    * The server that was writing the answer is gone.
    */
@@ -8716,6 +8772,10 @@ export enum ErrorTypes {
    * Provider refuses tools on Chat Completions while the model reasons
    */
   REASONING_TOOLS_REFUSED = 'reasoning_tools_refused',
+  /**
+   * An agent got none of its MCP tools, and the sign-in of the servers in `servers` was refused
+   */
+  MCP_SIGN_IN_REFUSED = 'mcp_sign_in_refused',
   /**
    * An agent model provider failed and the run could not recover.
    */

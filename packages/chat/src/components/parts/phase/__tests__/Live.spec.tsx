@@ -53,6 +53,16 @@ describe('LivePhaseHeader', () => {
     expect(screen.queryByTestId('fold-rail-knob')).toBeNull();
   });
 
+  test('shows how far the tool is beside a line that keeps its own width', () => {
+    const { update } = renderHeader({ progress: '5 of 12 · Reading', progressId: 'progress' });
+    expect(screen.getByTestId('live-phase-progress')).toHaveTextContent('5 of 12 · Reading');
+    expect(screen.getByTestId('live-phase-progress')).toHaveAttribute('id', 'progress');
+    expect(screen.getByTitle('Reading the roadmap')).not.toHaveClass('flex-1');
+    update({ progress: '' });
+    expect(screen.queryByTestId('live-phase-progress')).toBeNull();
+    expect(screen.getByTitle('Reading the roadmap')).toHaveClass('flex-1');
+  });
+
   test.each([
     ['×3', false, 'sr-only'],
     ['· 3 checks', true, 'text-text-secondary'],

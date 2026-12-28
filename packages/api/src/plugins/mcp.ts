@@ -7,6 +7,7 @@ import {
   pluginSchemaVersion,
   AGENT_PLUGINS_VERSIONS,
 } from './constants';
+import { isPlainObject, readStringArray, resolveCommand } from './values';
 import { isPluginRelativePath, resolveWithinRoot } from './paths';
 import { MCP_PLUGIN_SOURCE } from '~/utils/env';
 
@@ -53,10 +54,6 @@ export interface PluginMcpResult {
   diagnostics: PluginDiagnostic[];
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /**
  * Agent Plugins §9.2: one non-recursive pass replacing every exact occurrence.
  * A function replacement keeps `$`-bearing paths literal and prevents text
@@ -90,13 +87,6 @@ function hasForeignFields(server: Record<string, unknown>, allowed: Set<string>)
   return null;
 }
 
-function readStringArray(value: unknown): string[] | null {
-  if (!Array.isArray(value)) {
-    return null;
-  }
-  return value.every((entry) => typeof entry === 'string') ? (value as string[]) : null;
-}
-
 function readStringRecord(value: unknown): Record<string, string> | null {
   if (!isPlainObject(value)) {
     return null;
@@ -109,33 +99,6 @@ function readStringRecord(value: unknown): Record<string, string> | null {
     record[key] = entry;
   }
   return record;
-}
-
-/**
- * §7.2.1: `command` is a single executable token — a bare name resolved by the
- * platform, or a plugin-relative path. Shell strings and absolute paths are
- * rejected, and no placeholder expansion applies.
- */
-async function resolveCommand(
-  command: string,
-  realRoot: string,
-): Promise<{ command: string } | { error: string }> {
-  if (isPluginRelativePath(command)) {
-    const resolved = await resolveWithinRoot(realRoot, command);
-    if (resolved === null) {
-      return { error: `"command" resolves outside the plugin root: ${command}` };
-    }
-    return { command: resolved };
-  }
-  if (/[\\/]/.test(command)) {
-    return {
-      error: `"command" must be a bare executable name or a "./" plugin-relative path: ${command}`,
-    };
-  }
-  if (/\s/.test(command)) {
-    return { error: `"command" must be a single executable token, not a shell string: ${command}` };
-  }
-  return { command };
 }
 
 /**

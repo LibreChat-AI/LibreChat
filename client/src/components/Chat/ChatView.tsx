@@ -4,7 +4,7 @@ import { useRecoilValue } from 'recoil';
 import { useForm } from 'react-hook-form';
 import { Constants } from 'librechat-data-provider';
 import { useParams, useSearchParams } from 'react-router-dom';
-import { ChatScreen, QueuedTurnPortalProvider } from '@librechat/chat/components';
+import { HeldSend, ChatScreen, QueuedTurnPortalProvider } from '@librechat/chat/components';
 import {
   submissionByIndex,
   useBranchRecall,
@@ -161,6 +161,7 @@ function ChatViewScreen({
         /* Typing a first message is the cue that the list is next. */
         <div className="contents" onFocusCapture={warmMessages}>
           {!isLanding && <Watching conversationId={conversationId} isSubmitting={isSubmitting} />}
+          {isLanding && <HeldSend conversationId={conversationId} index={index} />}
           <ChatForm
             index={index}
             routePending={routePending}

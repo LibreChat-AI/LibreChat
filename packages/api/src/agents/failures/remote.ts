@@ -20,11 +20,12 @@ import {
 import { createTerminalRunErrorObserver, isAgentRunCancellation } from './terminal';
 import { isNothingToSendError, NOTHING_TO_SEND_MESSAGE } from '../remote/empty';
 import { isGoogleInvalidArgumentError } from '~/endpoints/google/errors';
+import { isProviderRateLimit, getProviderSentence } from './sentence';
 import { getSafeErrorText, getProviderStatus } from '~/utils/errors';
 import { getContentFilterError } from '~/middleware/contentFilter';
+import { SubmissionRefusedError } from '../hooks/refusal';
 import { PreflightError } from '../authority/readiness';
 import { isOutputTruncationError } from '../truncation';
-import { isProviderRateLimit } from './sentence';
 import { getRunFailureReason } from './reason';
 import { SdkAgentRuntimeError } from '../sdk';
 import { getHostErrorMessage } from './host';
@@ -128,7 +129,13 @@ function getDisclosableText(
 ): string | undefined {
   const limit = Math.min(maxChars, MAX_DISCLOSED_CHARS);
   const text = getProviderErrorMessage(error, limit + DISCLOSURE_LOOKAHEAD);
-  if (text == null || redactMessage(getSafeErrorText(text)) !== text) return undefined;
+  if (text == null) return undefined;
+  /** A sentence that had a key removed is as undisclosable as one that still needs cleaning.
+   *  Read whole, because the cut above can split the mark that says so. */
+  const raw = read(error, 'message');
+  const whole = getProviderSentence(typeof raw === 'string' ? raw : text);
+  if (whole?.includes('[REDACTED]')) return undefined;
+  if (redactMessage(getSafeErrorText(text)) !== text) return undefined;
   if (ADDRESSES.some((address) => address.test(text))) return undefined;
   const lower = text.toLowerCase();
   if ([...hosts].some((host) => namesHost(lower, host))) return undefined;
@@ -186,6 +193,7 @@ export function createRemoteRunFailure({
     if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
       return error.message;
     }
+    if (error instanceof SubmissionRefusedError) return error.message;
     if (error instanceof ModelNoAnswerError) return error.message;
     if (error instanceof A2ARunError || error instanceof SdkAgentRuntimeError) return error.message;
     if (error instanceof PreflightError) return MCP_NOT_READY_MESSAGE;

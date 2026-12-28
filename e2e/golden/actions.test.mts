@@ -144,6 +144,27 @@ test('an action function that is listed under its older name is offered by it, a
   assert.match(told('main')[0], RAN);
 });
 
+test('an action function that a rule denies does not run, by neither of its names', async () => {
+  const { origin } = new URL(text(harness.server.config, 'endpoints', 'custom', 0, 'baseURL'));
+  const older = `deniedStock_action_${Buffer.from(origin).toString('base64').slice(0, 10)}`;
+  for (const old of [false, true]) {
+    const run = begin();
+    const agent = await run.agent('main');
+    const { tools } = await addStock(harness, agent, AUTHOR, { names: ['deniedStock'] });
+    assert.equal(tools[0], 'deniedStock_action_MTI3LjAuMC');
+    if (old) {
+      await harness.store.db
+        .collection('agents')
+        .updateOne({ id: agent }, { $set: { tools: [older] } });
+    }
+    run.script('main', { tools: [use(old ? older : tools[0])] }, { text: ['Done'] });
+
+    await ways['web chat'](agent);
+
+    finished(0);
+  }
+});
+
 test('an action function that a search finds runs, and one that is not in the list does not', async () => {
   const run = begin();
   const agent = await run.agent('main');

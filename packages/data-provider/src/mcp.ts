@@ -2,6 +2,9 @@ import { z } from 'zod';
 import { TokenExchangeMethodEnum } from './types/agents';
 import { extractEnvVariable } from './utils';
 
+export const DEFAULT_MCP_RESENDS = 5;
+export const DEFAULT_MCP_RESEND_DELAY_MS = 1_000;
+
 /**
  * Upper bound on a stored MCP `iconPath` (URL or data URI). Enforced by
  * `sanitizeMcpIconPath`, not a schema `.max()`, so re-submitting a server whose
@@ -155,6 +158,14 @@ const OAuthOptionsBaseSchema = z.object({
    * user-managed servers.
    */
   skip_offline_access_consent_prompt: z.boolean().optional(),
+  /**
+   * With `protocol: auto`, a sign-in is refused if its provider cannot be confirmed: its metadata
+   * names another issuer that does not list the same addresses, or the callback does not name the
+   * expected one. `true` excepts a server whose provider the admin trusts. Default: `false`.
+   *
+   * Only for `librechat.yaml` and the admin's configuration; rejected from user-managed servers.
+   */
+  skip_issuer_check: z.boolean().optional(),
   /** OAuth revocation endpoint (optional - can be auto-discovered) */
   revocation_endpoint: z
     .string()
@@ -193,6 +204,7 @@ const UserOAuthOptionsSchema = OAuthOptionsBaseSchema.omit({
   forward_audience_on_refresh: true,
   send_resource_parameter: true,
   skip_offline_access_consent_prompt: true,
+  skip_issuer_check: true,
   client_secretPreview: true,
 })
   .extend({
@@ -204,6 +216,7 @@ const UserOAuthOptionsSchema = OAuthOptionsBaseSchema.omit({
     forward_audience_on_refresh: z.never().optional(),
     send_resource_parameter: z.never().optional(),
     skip_offline_access_consent_prompt: z.never().optional(),
+    skip_issuer_check: z.never().optional(),
   })
   .superRefine(validateOAuthClientCredentials);
 
@@ -318,6 +331,13 @@ const BaseOptionsSchema = z.object({
    */
   startup: z.boolean().optional(),
   iconPath: z.string().optional(),
+  /**
+   * Which revisions of the MCP protocol are used with a `streamable-http` or `stdio` server.
+   * - legacy (default): those before 2026-07-28
+   * - auto: the server is asked first. 2026-07-28 if it speaks that, otherwise as with `legacy`.
+   *   A `stdio` program may be started twice for the question.
+   */
+  protocol: z.enum(['legacy', 'auto']).optional(),
   /** How long (ms) a request waits for an answer. A progress report starts it again. Default: 60_000. */
   timeout: z.number().int().nonnegative().optional(),
   /**
@@ -329,6 +349,18 @@ const BaseOptionsSchema = z.object({
     .int()
     .positive()
     .max(24 * 60 * 60_000)
+    .optional(),
+  /**
+   * With `protocol: auto`, a server may answer a tool call with "send it again", without a question
+   * for the person. All of it counts towards `maxTimeout`.
+   */
+  resend: z
+    .object({
+      /** How often one answer to a call is followed this way. `0` never sends it again. */
+      max: z.number().int().nonnegative().max(1_000).default(DEFAULT_MCP_RESENDS),
+      /** How long (ms) to wait before each time. */
+      delay: z.number().int().min(100).max(60_000).default(DEFAULT_MCP_RESEND_DELAY_MS),
+    })
     .optional(),
   /** Timeout (ms) for the long-lived SSE GET stream body before undici aborts it. Default: 300_000 (5 min). */
   sseReadTimeout: z.number().int().positive().optional(),
@@ -701,8 +733,10 @@ export type MCPOptions = z.infer<typeof MCPOptionsSchema>;
 const omitServerManagedFields = <T extends z.ZodObject<z.ZodRawShape>>(schema: T) =>
   schema.omit({
     startup: true,
+    protocol: true,
     timeout: true,
     maxTimeout: true,
+    resend: true,
     sseReadTimeout: true,
     initTimeout: true,
     oauthRefreshWaitTimeout: true,

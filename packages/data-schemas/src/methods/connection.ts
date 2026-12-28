@@ -210,7 +210,7 @@ export type Connections = {
    * `github_token`. Like a source, it stands in both of an install's places itself and is
    * addressed by its own id; its token and its webhooks' secret are stored encrypted.
    */
-  token: (draft: TokenDraft) => Promise<Connection>;
+  token: (draft: TokenDraft) => Promise<Connection & { reused?: true }>;
   /**
    * The token connection an id names, with its token and webhooks, whichever tenant holds it;
    * `null` when no token connection has that id. For the trusted callers that ask GitHub with it.
@@ -234,6 +234,8 @@ export type Connections = {
    * for an account being deleted. Answers how many; one already withdrawn is left as it is.
    */
   withdrawAdded: (userId: string) => Promise<number>;
+  /** Only the departing person's withdrawn token connections, including legacy rows. */
+  withdrawnBy: (userId: string) => Promise<Connection[]>;
   /**
    * Withdraws, as `withdraw` does, the caller's token connections a user backed with one of their
    * `IntegrationAccount`s, for that account being disconnected. Includes prior withdrawals for retry.
@@ -242,7 +244,7 @@ export type Connections = {
   /** Move an unavailable grant behind other work without overwriting concurrent hook changes. */
   deferHooks: (id: string) => Promise<void>;
   /** A disconnect may start while GitHub is listing the target. */
-  canChangeHooks: (id: string) => Promise<boolean>;
+  canChangeHooks: (id: string, creating?: string) => Promise<boolean>;
   /** Checks the owner and disconnect fence on the primary after inserting a connection. */
   acceptsEvents: (userId: string, integrationId: string, accountId: string) => Promise<boolean>;
   /**
@@ -807,7 +809,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     };
   }
 
-  async function token(draft: TokenDraft): Promise<Connection> {
+  async function token(draft: TokenDraft): Promise<Connection & { reused?: true }> {
     if (getTenantId() === SYSTEM_TENANT_ID) {
       throw new Error('Adding a token connection requires a tenant scope');
     }
@@ -835,7 +837,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
           };
     if (linked != null) {
       const existing = await Model.findOne(linked).read('primary').lean<ConnectionRecord>();
-      if (existing != null) return view(existing);
+      if (existing != null) return { ...view(existing), reused: true };
     }
     const id = `conn_${randomUUID()}`;
     const data = {
@@ -859,7 +861,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
       if (linked == null || (error as { code?: number }).code !== DUPLICATE_KEY) throw error;
       const existing = await Model.findOne(linked).read('primary').lean<ConnectionRecord>();
       if (existing == null) throw error;
-      return view(existing);
+      return { ...view(existing), reused: true };
     }
   }
 
@@ -959,6 +961,13 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     );
   }
 
+  // The account worker owns every target until it records the final cleanup outcome.
+  // A normal pass must not discard the only copy of those targets while a lease expires.
+  async function independent() {
+    const ids = await AccountModel.distinct('id', { disconnecting: true }).read('primary');
+    return ids.length ? { integration: { $nin: ids } } : {};
+  }
+
   async function pending(limit: number, refreshMs?: number, graceMs = 0): Promise<string[]> {
     if (limit < 1) return [];
     const stale = refreshMs == null ? [] : [{ hooksAt: { $lt: new Date(Date.now() - refreshMs) } }];
@@ -966,6 +975,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
       Model.find(
         {
           kind: 'github_token',
+          ...(await independent()),
           // A suspended one waits until it is resumed, unless it is being removed.
           $or: [
             // A tombstone waits out its grace before it is swept again.
@@ -997,7 +1007,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
   async function withdrawn(limit: number): Promise<Withdrawn[]> {
     if (limit < 1) return [];
     const rows = await runAsSystem(async () =>
-      Model.find({ kind: 'github_token', removing: true })
+      Model.find({ kind: 'github_token', removing: true, ...(await independent()) })
         .sort({ hooksAt: 1 })
         .limit(limit)
         .lean<ConnectionRecord[]>(),
@@ -1208,22 +1218,36 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     bump,
     withdraw,
     withdrawAdded,
+    withdrawnBy: (userId) =>
+      runAsSystem(async () => {
+        const rows = await Model.find({ createdBy: userId, kind: 'github_token', removing: true })
+          .read('primary')
+          .lean<ConnectionRecord[]>();
+        return rows.map(view);
+      }),
     withdrawIntegration,
     async deferHooks(id) {
       await runAsSystem(async () => {
         await Model.updateOne({ id, kind: 'github_token' }, { $set: { hooksAt: new Date() } });
       });
     },
-    async canChangeHooks(id) {
-      return runAsSystem(
-        async () =>
-          (await Model.exists({
-            id,
-            kind: 'github_token',
-            status: 'active',
-            removing: { $ne: true },
-          }).read('primary')) != null,
-      );
+    async canChangeHooks(id, creating) {
+      return runAsSystem(async () => {
+        const active = {
+          id,
+          kind: 'github_token' as const,
+          status: 'active' as const,
+          removing: { $ne: true },
+        };
+        if (creating == null) return (await Model.exists(active).read('primary')) != null;
+        // Fence the POST and record it in the same write, including a recreation
+        // of a previously active hook that was deleted outside LibreChat.
+        const result = await Model.updateOne(
+          { ...active, 'hooks.target': creating },
+          { $set: { 'hooks.$.status': 'pending' } },
+        );
+        return result.matchedCount === 1;
+      });
     },
     async acceptsEvents(userId, integrationId, accountId) {
       return (

@@ -10,6 +10,7 @@ const nothing: ApprovalResumeHost = {
   readFields: () => null,
   submitToolApproval: (_request, { onError }) => onError(new Error('No approval is pending')),
   submitAskAnswer: (_request, { onError }) => onError(new Error('No question is pending')),
+  submitToolInputs: (_request, { onError }) => onError(new Error('No question is pending')),
   readMessages: () => null,
 };
 
@@ -51,6 +52,9 @@ export function Approvals({ chat, children }: { chat?: Chat; children: ReactNode
         void chat
           .addToolOutput({ toolCallId: pending.payload.tool_call_id ?? actionId, output })
           .then(callbacks.onSuccess, callbacks.onError);
+      },
+      submitToolInputs({ actionId, inputs }, callbacks) {
+        void chat.submitToolInputs(actionId, inputs).then(callbacks.onSuccess, callbacks.onError);
       },
       readMessages: () => ({
         messages: chat.messages,

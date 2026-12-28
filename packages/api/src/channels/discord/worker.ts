@@ -304,7 +304,24 @@ export function createDiscordCommandWorker(deps: {
               at >= cutoffAt,
               event.attachmentLimit,
             );
-            if (!answer) {
+            if (!answer || 'input' in answer) {
+              let saved: string | undefined;
+              if (answer && !receipt.inputShown) {
+                if (!(await confirmOrDeliver(answer.input))) return true;
+                // Keep the original generation and owner across restarts. A second pause
+                // points at the same conversation, so its link needs no further edit.
+                const generation = {
+                  ...receipt,
+                  responseMessageId: answer.responseMessageId,
+                  inputShown: true,
+                };
+                saved = seal(JSON.stringify({ generation, askOwner: owner }));
+              }
+              if (answer && now() >= cutoffAt) {
+                decide('discarded', 'expired');
+                await discard();
+                return true;
+              }
               decide('deferred', 'generation_pending');
               // Long runs are checked less often: a tenth of their age, up to five seconds, and
               // never more often than the configured poll.
@@ -312,7 +329,9 @@ export function createDiscordCommandWorker(deps: {
                 timing.workerPollMs,
                 Math.min(5000, Math.floor(view.lagMs / 10)),
               );
-              await effects.defer(job, new Date(Math.min(at + pause, cutoffAt)), false, false);
+              await fenced(
+                deps.effects.poll(job, new Date(Math.min(now() + pause, cutoffAt)), saved),
+              );
               return true;
             }
             prepared = answer;
