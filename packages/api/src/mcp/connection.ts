@@ -3599,7 +3599,7 @@ export class MCPConnection extends EventEmitter {
 
   /**
    * What a call must carry so that the server may ask the person something. Nothing for a server
-   * of an older revision, where a question does not end the call.
+   * of an older revision, which knows no such note for one call.
    */
   get questionMeta(): ReturnType<typeof withQuestions> | undefined {
     return this.revision === 'new' ? withQuestions(this.capabilities) : undefined;
