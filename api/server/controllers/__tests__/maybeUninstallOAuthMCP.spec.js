@@ -51,7 +51,7 @@ jest.mock('@librechat/api', () => {
     isOAuthServer: (config) =>
       config.requiresOAuth !== false && (config.requiresOAuth || config.oauth != null),
     MCPTokenStorage: {
-      getTokens: (...args) => mockGetTokens(...args),
+      getRevocationTokens: (...args) => mockGetTokens(...args),
       getClientInfoAndMetadata: (...args) => mockGetClientInfoAndMetadata(...args),
       assertCredentialSetBinding: (...args) => mockAssertCredentialSetBinding(...args),
       deleteUserTokens: (...args) => mockDeleteUserTokens(...args),

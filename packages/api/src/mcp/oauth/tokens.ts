@@ -2148,6 +2148,51 @@ export class MCPTokenStore {
     }
   }
 
+  /** Read the teardown snapshot without renewing. Even a spent refresh token can be revoked. */
+  async getRevocationTokens({
+    userId,
+    serverName,
+    findToken,
+  }: Pick<GetTokensParams, 'userId' | 'serverName' | 'findToken'>): Promise<{
+    credential_set_id: string;
+    access_token?: string;
+    refresh_token?: string;
+  } | null> {
+    const identifier = `mcp:${serverName}`;
+    const access = await findToken({ userId, type: 'mcp_oauth', identifier });
+    const refresh = await findToken({
+      userId,
+      type: 'mcp_oauth_refresh',
+      identifier: `${identifier}:refresh`,
+    });
+    const credentialSetId = getCredentialSetId(access ?? refresh);
+    if (!credentialSetId || (refresh && getCredentialSetId(refresh) !== credentialSetId)) {
+      return null;
+    }
+
+    // An unreadable record should not prevent revocation of the other token.
+    const decrypt = async (record: IToken | null) => {
+      if (!record?.token) {
+        return undefined;
+      }
+      try {
+        return await decryptV2(record.token);
+      } catch (error) {
+        logger.warn('[MCP] Unable to read a token for revocation', getSafeErrorMetadata(error));
+        return undefined;
+      }
+    };
+    const [accessToken, refreshToken] = await Promise.all([
+      access?.expiresAt && access.expiresAt <= new Date() ? undefined : decrypt(access),
+      decrypt(refresh),
+    ]);
+    return {
+      credential_set_id: credentialSetId,
+      access_token: accessToken,
+      refresh_token: refreshToken,
+    };
+  }
+
   /**
    * Retrieves OAuth tokens for an MCP server
    */

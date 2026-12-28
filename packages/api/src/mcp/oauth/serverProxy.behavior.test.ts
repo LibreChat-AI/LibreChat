@@ -192,7 +192,11 @@ describe("OAuth requests of a server with its own proxy, next to the environment
         tokenStorage: {
           deleteUserTokens: jest.fn(),
           assertCredentialSetBinding: MCPTokenStorage.assertCredentialSetBinding,
-          getTokens: async () => ({ ...TOKENS, credential_set_id: 'set', obtained_at: 1 }),
+          getRevocationTokens: async () => ({
+            ...TOKENS,
+            credential_set_id: 'set',
+            obtained_at: 1,
+          }),
           getClientInfoAndMetadata: async () => ({
             clientInfo: { client_id: 'registered' },
             clientMetadata: {
