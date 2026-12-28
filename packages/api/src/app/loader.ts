@@ -237,6 +237,32 @@ function isFetchTimeout(error: unknown): boolean {
   );
 }
 
+/**
+ * Where and why reading, parsing or fetching librechat.yaml failed, without its content. Never log
+ * the error itself: a parser error quotes the file and keeps all of it on `mark.buffer`, and an
+ * HTTP error carries the response body.
+ */
+function describeSourceError(error: unknown): string | undefined {
+  if (!(error instanceof Error)) {
+    return undefined;
+  }
+  const { name, reason, mark, code, response } = error as Error & {
+    reason?: unknown;
+    mark?: { line: number; column: number };
+    code?: unknown;
+    response?: { status?: number };
+  };
+  if (name === 'YAMLException') {
+    /* A reason can name a tag or alias from the file: in quotes, in `!<>` or after `: `. */
+    const why = String(reason).replace(/ ?(?:!<.*>|".*")|: .*/, '');
+    return mark ? `line ${mark.line + 1}, column ${mark.column + 1}: ${why}` : why;
+  }
+  if (response?.status != null) {
+    return `HTTP ${response.status}`;
+  }
+  return typeof code === 'string' ? code : undefined;
+}
+
 /** Creates one process-local custom-config reader. */
 export function createCustomConfigLoader({
   defaultConfigPath,
@@ -264,6 +290,8 @@ export function createCustomConfigLoader({
       cause?: unknown,
       startupLogLevel: 'error' | 'info' = 'error',
     ): null => {
+      const detail = describeSourceError(cause);
+      const summary = detail == null ? message : `${message}, ${detail}`;
       if (
         options.storageSelection &&
         !(
@@ -273,24 +301,15 @@ export function createCustomConfigLoader({
           !process.env.CONFIG_PATH
         )
       ) {
-        throw new ConfigReloadError('Deployment config unavailable for storage selection');
+        const unavailable = 'Deployment config unavailable for storage selection';
+        throw new ConfigReloadError(detail == null ? unavailable : `${unavailable}. ${summary}`);
       }
       if (mode === 'reload') {
-        if (cause == null) {
-          logger.error(message);
-        } else {
-          logger.error(message, cause);
-        }
-        throw new ConfigReloadError(message, cause);
+        logger.error(summary);
+        throw new ConfigReloadError(summary);
       }
       if (!hasLoggedSourceFailure) {
-        if (startupLogLevel === 'error') {
-          logger.error(message, cause);
-        } else if (cause == null) {
-          logger.info(message);
-        } else {
-          logger.info(message, cause);
-        }
+        logger[startupLogLevel](summary);
         hasLoggedSourceFailure = true;
       }
       return null;
@@ -327,7 +346,7 @@ export function createCustomConfigLoader({
             loadedConfig != null &&
             ('reason' in loadedConfig || 'stack' in loadedConfig))
         ) {
-          return failSourceLoad('Config file YAML format is invalid:', loadedConfig);
+          return failSourceLoad(`Config file YAML format is invalid: ${configPath}`, loadedConfig);
         }
       }
 

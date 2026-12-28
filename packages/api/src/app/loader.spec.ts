@@ -1,4 +1,5 @@
 import path from 'path';
+import { inspect } from 'util';
 import { logger } from '@librechat/data-schemas';
 import { setPiiRegexProgramSizer } from 'librechat-data-provider';
 import type { TCustomConfig } from 'librechat-data-provider';
@@ -520,6 +521,58 @@ describe('createCustomConfigLoader remote fetch failures', () => {
   it('keeps returning null for other remote fetch failures', async () => {
     const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
     await expect(loaderFor(refused)()).resolves.toBeNull();
+  });
+});
+
+describe('createCustomConfigLoader source errors', () => {
+  const originalConfigPath = process.env.CONFIG_PATH;
+  const secret = 'opaque-config-credential-canary';
+  const address = 'https://config.example/librechat.yaml';
+
+  beforeEach(() => {
+    process.env.CONFIG_PATH = address;
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    if (originalConfigPath === undefined) delete process.env.CONFIG_PATH;
+    else process.env.CONFIG_PATH = originalConfigPath;
+  });
+
+  it.each([
+    [
+      'a line that does not parse',
+      async () => `cache: true\napiKey: '${secret}' x\nversion: 1.3.0\n`,
+      `Failed to parse the YAML config from ${address}, line 2, column 43: bad indentation of a mapping entry`,
+    ],
+    [
+      'a reason that names part of a value',
+      async () => `cache: true\napiKey: *${secret}\n`,
+      `Failed to parse the YAML config from ${address}, line 2, column 41: unidentified alias`,
+    ],
+    [
+      'an HTTP error that returns the file',
+      async () => {
+        throw Object.assign(new Error('Request failed with status code 500'), {
+          response: { status: 500, data: `apiKey: ${secret}` },
+        });
+      },
+      `Failed to fetch the remote config file from ${address}, HTTP 500`,
+    ],
+  ])('says where and why without the content for %s', async (_case, fetchRemote, expected) => {
+    const error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+    const load = createCustomConfigLoader({
+      loadLocal: loadYaml,
+      defaultConfigPath: fixture('valid'),
+      fetchRemote,
+    });
+
+    const failure = await load(true, { mode: 'reload' }).catch((cause: unknown) => cause);
+
+    expect(failure).toBeInstanceOf(ConfigReloadError);
+    expect(failure).toMatchObject({ message: expected });
+    expect(error).toHaveBeenCalledWith(expected);
+    expect(inspect([failure, error.mock.calls], { depth: Infinity })).not.toContain(secret);
   });
 });
 
