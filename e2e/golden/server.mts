@@ -28,6 +28,8 @@ const MONGO_MS = 60_000;
 /** What the child may keep of this process's environment: never a developer's credentials. */
 const KEPT = ['PATH', 'HOME', 'TEMP', 'TMP', 'TMPDIR', 'SYSTEMROOT', 'USERPROFILE', 'LOCALAPPDATA'];
 
+/** What the gateway of a Slack connection shows for itself. */
+export const CHANNEL_TOKEN = 'golden-channel-service-token-golden';
 export const REDIS_URI = process.env.GOLDEN_REDIS_URI ?? 'redis://127.0.0.1:6379/15';
 /** `E2E_REQUIRE_REDIS_STREAMS` stops a server that would fall back to memory. */
 const REDIS = {
@@ -101,6 +103,7 @@ const LOGIN = {
   JWT_REFRESH_SECRET: undefined,
   RAG_JWT_SECRET: undefined,
   CODEAPI_JWT_PRIVATE_KEY: undefined,
+  CHANNEL_SERVICE_TOKEN: undefined,
   GOLDEN_SPLIT: undefined,
 };
 /** The settings of the OpenID sign-in, which is the web process's as well. */
@@ -166,6 +169,8 @@ export interface Setup {
   host?: boolean;
   /** Prompts stay the same from turn to turn (`promptCache.stableContext`). */
   stable?: boolean;
+  /** Models may say with a call what it is for (the `tool_intents` capability). */
+  labelled?: boolean;
   /** Prompts state when each message of the person was sent (`promptMessageTimestamps`). */
   timed?: boolean;
   /** How long a run waits for an approval. */
@@ -198,6 +203,12 @@ export interface Setup {
   filtered?: boolean;
   /** `REPORTED` in messages, files and what goes to and comes from tools is reported, not refused. */
   reported?: boolean;
+  /** Addresses in a person's own text are replaced before anything reads it. */
+  redacted?: boolean;
+  /** A schedule may write into a chat that exists. */
+  fixed?: boolean;
+  /** Agents can be asked in Slack, whose gateway a test plays (`slack.mts`). */
+  slack?: boolean;
   /** Decisions on tool calls are recorded in the audit log. */
   audited?: boolean;
   /** Another checkout whose build this server runs, such as the one before a change. */
@@ -377,6 +388,7 @@ export class Server {
       }),
       ...(this.setup.rare && { USER_PRINCIPALS_CACHE_TTL_MS: '0' }),
       ...(this.setup.counted && COUNTED.env),
+      ...(this.setup.slack && { CHANNEL_SERVICE_TOKEN: CHANNEL_TOKEN }),
       ...(this.setup.programs && SPLIT),
     };
     this.boot = this.setup.root
@@ -390,21 +402,25 @@ export class Server {
   }
 
   /** Starts the process that executes API runs, at the address the server knows. */
-  private async launchHost(): Promise<boolean> {
+  private async launchHost(outdated = false): Promise<boolean> {
     if (!this.limited) await this.createLogin();
     const { port } = new URL(this.host);
     const shared = Object.entries(this.env).filter(([name]) => !signsIn(name));
     const own = { ...LOGIN, PORT: port, GOLDEN_ENTRY: 'agent-host' };
     this.hostEnv = { ...Object.fromEntries(shared), ...own };
     Object.assign(this.hostEnv, this.limited && { MONGO_URI: this.limited });
+    if (outdated) this.hostEnv.GOLDEN_OUTDATED = 'true';
     this.runner = this.run(this.hostEnv);
     return this.bound(this.runner, this.host, 'Agent host listening on port');
   }
 
-  /** Starts it again after `killHost`. The server knows its address, so the port has to be free. */
-  async startHost(): Promise<void> {
+  /**
+   * Starts it again after `killHost`. The server knows its address, so the port has to be free.
+   * `outdated`: as one of another release, which does not know the version of the hand-overs.
+   */
+  async startHost(outdated = false): Promise<void> {
     this.restarted = fs.statSync(this.log).size;
-    if (!(await this.launchHost())) throw new Error(`Its port was taken:\n${this.tail()}`);
+    if (!(await this.launchHost(outdated))) throw new Error(`Its port was taken:\n${this.tail()}`);
   }
 
   /** The process that serves the app, and the one that executes runs where there is one. */

@@ -309,6 +309,25 @@ describe('missing history on an already selected route', () => {
     });
   }
 
+  it('checks a history failure from an active submission only after the submission ends', async () => {
+    const { client } = setup();
+    const store = getDefaultStore();
+    act(() => {
+      store.set(submissionByIndex(0), { conversation: { conversationId: id } } as TSubmission);
+    });
+    await failHistory(client);
+    await verifyHistory();
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+    expect(client.getQueryData(['streamStatus', id])).toBeUndefined();
+
+    act(() => {
+      store.set(submissionByIndex(0), null);
+    });
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeVisible();
+    await verifyHistory();
+    expect(client.getQueryData(['streamStatus', id])).toEqual({ active: false });
+  });
+
   it('offers retry and replaces a route only after confirming the record and history are missing', async () => {
     const { client } = setup();
     await failHistory(client);

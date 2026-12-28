@@ -60,6 +60,22 @@ if (process.env.GOLDEN_FORGETS === 'true') {
   };
 }
 
+/** The process of another release: the version of every hand-over is one it does not know. */
+if (process.env.GOLDEN_OUTDATED === 'true') {
+  const api = require('@librechat/api');
+  const { createRunIntake } = api;
+  api.createRunIntake = (dependencies) => {
+    const intake = createRunIntake(dependencies);
+    return (protocol) => {
+      const receive = intake(protocol);
+      return (req, res, next) => {
+        req.body.version = 1000;
+        return receive(req, res, next);
+      };
+    };
+  };
+}
+
 if (isHost) {
   require('./reads.cjs').noteMissing(path.join(process.cwd(), 'missing'));
   require('./refusals.cjs').noteRefusals(path.join(process.cwd(), 'refused'));

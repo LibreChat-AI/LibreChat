@@ -50,7 +50,16 @@ export function formatResponseMessages(
   preserveReasoningContent = false,
   preserveTextContent = false,
   /** The skills of earlier `skill` calls, except those whose instructions this turn adds itself. */
-  { bodies, fresh }: { bodies?: Map<string, string>; fresh?: Set<string> } = {},
+  {
+    bodies,
+    fresh,
+    intents,
+  }: {
+    bodies?: Map<string, string>;
+    fresh?: Set<string>;
+    /** Tools whose stated intents may guide a later summary. */
+    intents?: ReadonlySet<string>;
+  } = {},
 ): ReturnType<typeof formatAgentMessages> {
   const aliases = new Map<string, { name: string; itemId?: string }>();
   let prefix: string | undefined;
@@ -88,8 +97,13 @@ export function formatResponseMessages(
     return content ? { ...message, content } : message;
   });
   const options =
-    preserveReasoningContent || preserveTextContent || fresh?.size
-      ? { preserveReasoningContent, preserveTextContent, skipSkillBodyNames: fresh }
+    preserveReasoningContent || preserveTextContent || fresh?.size || intents
+      ? {
+          preserveReasoningContent,
+          preserveTextContent,
+          skipSkillBodyNames: fresh,
+          ...(intents && { compactionSemanticIndex: { intentToolNames: intents } }),
+        }
       : undefined;
   if (!aliases.size && !itemSources.size)
     return formatAgentMessages(rounds, {}, tools, bodies, options);

@@ -76,6 +76,7 @@ import type { CodeExecutionContext } from './execution';
 import type { TextContentFragment } from '~/protection';
 import type { AuthoredSkillBinding } from './authored';
 import type { RunFileSession } from './files/session';
+import type { ToolProgressEmitter } from './progress';
 import type { SkillCallRecord } from './aggregation';
 import type { CodeApiUploadRegistry } from '~/utils';
 import type { TurnUsage } from '~/insights/record';
@@ -221,8 +222,10 @@ import { observeToolExecution } from '~/telemetry/tools';
 import { MCP_TOOL_NOT_SELECTED } from '~/mcp/selection';
 import { applyHostTextEdits } from './files/processing';
 import { deleteSkillWithRetry } from '~/skills/cleanup';
+import { createToolProgressReporter } from './progress';
 import { checkBackgroundTask } from './backgroundWait';
 import { resolveDownloadPath } from '~/storage/path';
+import { isMCPTool } from '~/tools/classification';
 import { getShutdownSignal } from '~/app/shutdown';
 import { TOOL_NOT_SELECTED } from '~/tools/scope';
 import { HostEditError } from './files/matching';
@@ -468,6 +471,8 @@ export interface ToolExecuteOptions {
    * instrumentation.
    */
   emitPtcProgress?: (event: PtcToolCallEvent) => void;
+  /** Sends what a running tool says about how far it is. Unset where nobody can show it. */
+  emitToolProgress?: ToolProgressEmitter;
   /**
    * Loads a skill by name with ACL constraint (returns full body for injection).
    *
@@ -5935,6 +5940,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
     backgroundToolCompletion,
     emitAttachment,
     emitPtcProgress,
+    emitToolProgress,
     subagentTasks,
     runFiles,
     ordinaryToolCancellation = false,
@@ -8213,6 +8219,24 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       return filtered;
                     }
                     calls.start(tc.id);
+                    const progress =
+                      emitToolProgress && isMCPTool(tool)
+                        ? createToolProgressReporter({
+                            toolCallId: tc.id,
+                            runId: (metadata as Record<string, unknown>)?.run_id as
+                              | string
+                              | undefined,
+                            mayShow: (message) =>
+                              filteredToolOutputResult(
+                                tc,
+                                mergedConfigurable?.req as ServerRequest | undefined,
+                                { content: message },
+                              ) == null,
+                            emit: emitToolProgress,
+                          })
+                        : undefined;
+                    /** Other tools may send this object to the browser, so they get no function. */
+                    if (progress) toolCallConfig.onProgress = progress.report;
                     const result = await observeToolExecution(
                       toolTelemetryIdentity(tc, 'foreground'),
                       () =>
@@ -8229,7 +8253,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           ...(runSignal != null && { signal: runSignal }),
                         } as Record<string, unknown>),
                       { signal: runSignal },
-                    );
+                    ).finally(() => progress?.stop());
 
                     if (runSignal?.reason instanceof SteerToolInterrupt) {
                       return interruptedToolResult(tc.id);

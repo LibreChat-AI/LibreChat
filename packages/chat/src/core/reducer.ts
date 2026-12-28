@@ -305,6 +305,15 @@ export function reduceStep(state: StreamState, event: StepEvent, ctx: StepContex
     return effects;
   }
 
+  if (event.event === StepEvents.ON_TOOL_PROGRESS) {
+    effects.push({
+      type: 'tool-progress',
+      event: event.data,
+      messageId: resolveResponseId(submission, event.data.runId),
+    });
+    return effects;
+  }
+
   if (event.event === StepEvents.ON_ARTIFACT_VERSION) {
     effects.push({ type: 'artifact-version', event: event.data });
     return effects;

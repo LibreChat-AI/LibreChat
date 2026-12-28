@@ -2,10 +2,12 @@
  * @jest-environment jsdom
  */
 import React from 'react';
+import { Provider, createStore } from 'jotai';
 import { useLocalize } from '@librechat/client';
 import { Tools, Constants } from 'librechat-data-provider';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import type { ToolInfo, ToolInfoMatch, ToolInfoProps } from '../../partTypes';
+import type { ToolProgress } from '../../../core/parts/progress';
 import type { ToolCallChrome } from '../../../react/host';
 import {
   LoneGroupContext,
@@ -13,8 +15,10 @@ import {
   GeneratedToolLabelContext,
 } from '../../../react/parts/disclosure';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
+import { toolProgressFamily } from '../../../react/stream/progress';
 import { MessagePartsHostProvider } from '../../../react/host';
 import { initEnglish } from '../../../__fixtures__/i18n';
+import { ptcTraceKey } from '../../../react/stream/ptc';
 import { ToolAuthWarningContext } from '../auth';
 import ToolCall from '../ToolCall';
 
@@ -78,15 +82,18 @@ const chrome: Omit<ToolCallChrome, 'localize'> = {
 
 function Host({
   children,
+  messageId = '',
   autoExpand = false,
 }: {
   children: React.ReactNode;
+  messageId?: string;
   autoExpand?: boolean;
 }): React.ReactElement {
   const localize = useLocalize();
   return (
     <MessagePartsHostProvider
       host={createMessagePartsHost({
+        useMessage: () => ({ messageId }),
         useAutoExpandTools: () => autoExpand,
         useToolCallChrome: () => ({ ...chrome, localize }),
       })}
@@ -111,6 +118,50 @@ describe('ToolCall', () => {
     jest.clearAllMocks();
     bindMCPOAuth.mockResolvedValue({ success: true });
     bindActionOAuth.mockResolvedValue({ success: true });
+  });
+
+  describe('progress of a running tool', () => {
+    const d = Constants.mcp_delimiter;
+    const key = ptcTraceKey('reply', 'call-1');
+    const renderCall = (props: { isSubmitting: boolean; output?: string }) => {
+      const store = createStore();
+      render(
+        <Provider store={store}>
+          <Host messageId="reply">
+            <ToolCall
+              args=""
+              name={`import${d}sales`}
+              toolCallId="call-1"
+              initialProgress={props.isSubmitting ? 0.1 : 1}
+              {...props}
+            />
+          </Host>
+        </Provider>,
+      );
+      return (value: ToolProgress | null) => act(() => store.set(toolProgressFamily(key), value));
+    };
+
+    it('shows it on the line in place of the server, and whole in the opened card', () => {
+      const report = renderCall({ isSubmitting: true });
+      expect(screen.getByTestId('subtitle')).toHaveTextContent('in sales');
+
+      report({ progress: 5, total: 12, message: 'Reading **a** <b>file</b>' });
+      const text = '5 of 12 · Reading **a** <b>file</b>';
+      expect(screen.getByTestId('subtitle').textContent).toBe(text);
+
+      fireEvent.click(screen.getByTestId('progress-text'));
+      expect(screen.getAllByText(text)).toHaveLength(2);
+
+      report({ progress: 6 });
+      expect(screen.getByTestId('subtitle')).toHaveTextContent('in sales');
+    });
+
+    it('shows nothing of it once the tool has finished', () => {
+      const report = renderCall({ isSubmitting: false, output: 'done' });
+      report({ progress: 5, total: 12, message: 'Reading' });
+      expect(screen.getByTestId('subtitle')).toHaveTextContent('in sales');
+      expect(screen.queryByText(/5 of 12/)).not.toBeInTheDocument();
+    });
   });
 
   describe('client tool handoff', () => {

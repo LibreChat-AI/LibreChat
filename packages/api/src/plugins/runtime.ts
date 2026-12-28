@@ -12,6 +12,7 @@ import type {
 import type { LoadedPlugin } from './types';
 import {
   commandExecutorCapabilities,
+  createGuardFailureRule,
   createCommandExecutor,
   getCommandShellIssue,
   registerPluginHooks,
@@ -167,6 +168,10 @@ export function registerDeploymentPluginHooks(
       touched.catch((error) => logger.warn('[pluginHooks] Once-store touch failed', error));
     }
   }
+  const onGuardFailure = createGuardFailureRule({
+    onGuardFailure: getDeploymentPluginRegistry().onGuardFailure,
+    canAsk: options.askDecisionSupported === true,
+  });
   let registered = 0;
   for (const plugin of getExecutableHookPlugins()) {
     const document = plugin.hooks?.document;
@@ -201,6 +206,7 @@ export function registerDeploymentPluginHooks(
          * executor separately runs each process from that directory.
          */
         context: options.context,
+        onGuardFailure,
       });
       registered += registration.registered;
     } catch (error) {

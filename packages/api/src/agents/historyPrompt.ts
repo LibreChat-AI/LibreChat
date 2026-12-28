@@ -2,6 +2,7 @@ import { formatMessage } from '@librechat/agents';
 import type { MessageContentComplex } from '@librechat/agents';
 import type { TMessage } from 'librechat-data-provider';
 import type { HistoryContextInput, HistoryLedger } from './contextUpdates';
+import type { TextPolicy } from '~/protection/private/redact';
 import type { countFormattedMessageTokens } from './client';
 import type { EventTrigger } from './events/turn';
 import {
@@ -15,6 +16,7 @@ import { dropUnresolvedToolCallParts, stripUnresolvedToolCallParts } from './tru
 import { createHistoryContextNote } from './contextUpdates';
 import { dropUnusableSummaryParts } from './compaction';
 import { isStableContextEnabled } from './promptCache';
+import { readTextPolicy } from './policy';
 
 type HistoryRow = Parameters<typeof formatMessage>[0]['message'] &
   Pick<TMessage, 'tokenCount' | 'files' | 'quotes' | 'trigger'> & {
@@ -37,10 +39,11 @@ export function addMessageExtras(
   message: PromptRow,
   row: Pick<HistoryRow, 'fileContext' | 'quotes'> & { trigger?: EventTrigger },
   files: TMessage['files'],
+  policy: TextPolicy,
 ): ReturnType<typeof appendEvent> {
   if (row.fileContext) prependFileContext(message, row.fileContext);
   if (Array.isArray(row.quotes) && row.quotes.length > 0) prependQuotes(message, row.quotes);
-  const event = appendEvent(message, row.trigger);
+  const event = appendEvent(message, row.trigger, policy);
   applyAttachmentOnlyText(message, files);
   return event;
 }
@@ -61,6 +64,7 @@ export function createHistoryPrompt({
   assistantName,
   isVisionModel,
 }: Omit<HistoryContextInput, 'messages'> & {
+  req: { config?: Parameters<typeof readTextPolicy>[0] };
   messages: readonly HistoryRow[];
   encoding: Parameters<typeof countFormattedMessageTokens>[1];
   countTokens: typeof countFormattedMessageTokens;
@@ -87,6 +91,7 @@ export function createHistoryPrompt({
     lateLedger?: HistoryLedger,
   ) => number;
 } {
+  const policy = readTextPolicy(req?.config);
   const deferAll = ledger == null && isStableContextEnabled(req?.config);
   const note = deferAll ? undefined : createHistoryContextNote({ req, messages, agents, ledger });
   const deferred = ledger?.deferredIndex;
@@ -115,7 +120,7 @@ export function createHistoryPrompt({
       const message = base(row);
       const hasFile = Boolean(row.fileContext);
       const hasQuotes = Array.isArray(row.quotes) && row.quotes.length > 0;
-      const event = addMessageExtras(message, row, files);
+      const event = addMessageExtras(message, row, files, policy);
 
       const isDeferred = deferAll ? row.isCreatedByUser === true : i === deferred;
       if (isDeferred) {

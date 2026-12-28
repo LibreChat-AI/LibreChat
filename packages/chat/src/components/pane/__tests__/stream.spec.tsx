@@ -280,6 +280,36 @@ describe('a streaming reply in ChatPanel', () => {
     ]);
   });
 
+  it('shows how far a running tool is, until the stream ends', async () => {
+    await start();
+    await write(
+      {
+        event: 'on_run_step',
+        data: {
+          id: 'export',
+          runId: live,
+          index: 1,
+          type: 'tool_calls',
+          stepDetails: {
+            type: 'tool_calls',
+            tool_calls: [{ id: 'call-export', name: 'export_mcp_reports', args: '{}' }],
+          },
+          usage: null,
+        },
+      },
+      {
+        event: 'on_tool_progress',
+        data: { tool_call_id: 'call-export', runId: live, progress: 1, message: 'Reading sales' },
+      },
+    );
+    await frame();
+    await waitFor(() => expect(row()).toHaveTextContent('Reading sales'));
+    await act(async () => {
+      Stream.opened[0].dispatchEvent(new Event('error'));
+    });
+    await waitFor(() => expect(row()).not.toHaveTextContent('Reading sales'));
+  });
+
   it('keeps the words that were waiting on a frame when the stream drops', async () => {
     await start();
     await write(delta(' far'));

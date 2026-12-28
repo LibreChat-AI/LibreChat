@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { Button, TooltipAnchor } from '@librechat/client';
+import { Button, useLanguage, TooltipAnchor } from '@librechat/client';
 import {
   Constants,
   actionDelimiter,
@@ -22,6 +22,8 @@ import useLazyCollapseBody from '../../react/parts/useLazyCollapseBody';
 import { resolveToolCallPhase } from '../../core/parts/toolCallPhase';
 import { isToolCallPreparing } from '../../core/parts/preparation';
 import { getToolDisplayLabel } from '../../core/parts/toolLabels';
+import { useToolProgress } from '../../react/stream/progress';
+import { describeProgress } from '../../core/parts/progress';
 import { useToolCallIntent } from '../../react/parts/intent';
 import useProgress from '../../react/parts/useProgress';
 import { hasToolParams } from '../../core/parts/params';
@@ -99,6 +101,7 @@ export default function ToolCall({
   info,
   matchInfo,
 }: ToolCallProps): ReactNode {
+  const host = useMessagePartsHost();
   const {
     localize,
     mcpServerNames,
@@ -109,7 +112,10 @@ export default function ToolCall({
     openUrl,
     logError,
     renderAttachments,
-  } = useMessagePartsHost().useToolCallChrome();
+  } = host.useToolCallChrome();
+  const { messageId } = host.useMessage();
+  const language = useLanguage();
+  const progress = useToolProgress(messageId, toolCallId ?? '');
   const [oauthError, setOAuthError] = useState<string | null>(null);
   const [oauthBinding, setOAuthBinding] = useState<'pending' | 'bound' | 'failed'>('pending');
 
@@ -300,6 +306,8 @@ export default function ToolCall({
     hasError,
   });
   const showOAuth = Boolean(auth) && phase === 'running';
+  const progressText = phase === 'running' ? describeProgress(progress, localize, language) : '';
+  const canOpen = hasInfo || progressText !== '';
 
   const [expandedInfo, setShowInfo] = useToolExpansion(
     soleTool ? hasInfo : (output?.length ?? 0) > 0,
@@ -558,7 +566,7 @@ export default function ToolCall({
                 : undefined
             }
             finishedText={finishedText}
-            subtitle={subtitle}
+            subtitle={progressText || subtitle}
             durationMs={runStepDurationMs}
             toolPreparationDurationMs={toolPreparationDurationMs}
             toolExecutionDurationMs={toolExecutionDurationMs}
@@ -571,7 +579,7 @@ export default function ToolCall({
                 isAnimating={phase === 'running'}
               />
             }
-            hasInput={hasInfo}
+            hasInput={canOpen}
             isExpanded={showInfo}
           />
         </div>
@@ -590,8 +598,12 @@ export default function ToolCall({
         data-tool-call-output-id={toolCallId}
       >
         <div className="min-h-0 overflow-hidden" ref={expandRef}>
-          {hasInfo && shouldRenderBody && (
+          {canOpen && shouldRenderBody && (
             <div className={INFO_PANEL_CLASS}>
+              {/* The row cuts a long text off. Here it is whole. */}
+              {progressText && (
+                <p className="text-text-primary px-3 pt-3 text-xs break-words">{progressText}</p>
+              )}
               {Info ? (
                 <Info
                   name={name}

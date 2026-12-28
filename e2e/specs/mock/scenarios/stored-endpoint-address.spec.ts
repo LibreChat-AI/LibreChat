@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext } from '@playwright/test';
 import { getPrimaryE2EUser } from '../../../setup/users.mock';
@@ -19,7 +20,8 @@ const user = {
   name: 'Stored Address',
   password: 'securepassword789',
 };
-const conversationId = `stored-address-${Date.now()}`;
+/** The server stores a failed turn only under a UUID, and the page shows what is stored. */
+const conversationId = randomUUID();
 
 const custom = (baseURL: string) => [
   { name: ENDPOINT, apiKey: 'local-key', baseURL, models: { default: ['llama3'] } },

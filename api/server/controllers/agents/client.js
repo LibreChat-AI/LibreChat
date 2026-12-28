@@ -217,6 +217,7 @@ const {
   isInteractiveAssistantRequest,
   assertResumeRuntimeContentAllowed,
   collectReachableAgents,
+  collectSemanticIntentToolNames,
   stampMcpServerIdentities,
   attachSubagentContent,
   getDynamicToolContexts,
@@ -4057,19 +4058,6 @@ class AgentClient extends BaseClient {
         ...(needsReasoningContentFormat ? { preserveReasoningContent: true } : {}),
         ...(useLegacyContent ? { legacyContent: true } : {}),
       };
-      const semanticIntentToolNames = new Set();
-      const semanticIntentBlockedToolNames = new Set();
-      for (const agent of reachableAgents) {
-        for (const toolName of agent.semanticIntentToolNames ?? []) {
-          semanticIntentToolNames.add(toolName);
-        }
-        for (const toolName of agent.semanticIntentBlockedToolNames ?? []) {
-          semanticIntentBlockedToolNames.add(toolName);
-        }
-      }
-      for (const toolName of semanticIntentBlockedToolNames) {
-        semanticIntentToolNames.delete(toolName);
-      }
       const formatOptions = {
         ...messageFormatOptions,
         ...getReasoningReplayFormatOptions(this.options.req?.config, this.options.agent),
@@ -4077,7 +4065,7 @@ class AgentClient extends BaseClient {
           ...(this.eventActorContinuation === 'warm' && this.compactionSemanticIndexSnapshot != null
             ? { baseSnapshot: this.compactionSemanticIndexSnapshot }
             : {}),
-          intentToolNames: semanticIntentToolNames,
+          intentToolNames: collectSemanticIntentToolNames(reachableAgents),
         },
       };
       /** The payload reached here already free of unusable summary parts:
