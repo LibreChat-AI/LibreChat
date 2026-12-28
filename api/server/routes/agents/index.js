@@ -162,7 +162,8 @@ router.use('/v1/conversations', conversations);
 router.use('/v1', openai);
 
 router.use('/chat', protectChatReplayTelemetry);
-router.use(requireJwtAuth);
+// The chat denial can save a turn, so checkBan runs after privateTextIngress below.
+router.use((req, res, next) => requireJwtAuth(req, res, next, { deferBan: true }));
 // Capture the short-lived trigger identity immediately after authentication. Downstream
 // middleware reads this stable decision instead of re-verifying an expired token.
 router.use((req, _res, next) => {

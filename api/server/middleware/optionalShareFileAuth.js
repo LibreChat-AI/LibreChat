@@ -8,8 +8,10 @@ const {
   isEnabled,
 } = require('@librechat/api');
 const { getUserById, findSession } = require('~/models');
+const isBanned = require('~/cache/accountBan');
 
 module.exports = createOptionalShareFileAuth({
+  isBanned,
   parseCookie: cookie.parse,
   getUserById,
   findSession,

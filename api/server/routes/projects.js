@@ -72,7 +72,7 @@ const openSharedFile = [
   optionalJwtAuth,
   optionalShareFileAuth,
   requireFileViewer,
-  checkBan,
+  (req, res, next) => checkBan(req, res, next, null),
   checkProjectsUse,
   configMiddleware,
 ];
@@ -81,7 +81,6 @@ router.get('/:projectId/chats/:chatId/files/:fileId/download', openSharedFile, c
 router.get('/:projectId/chats/:chatId/files/:fileId', openSharedFile, chats.openFile);
 
 router.use(requireJwtAuth);
-router.use(checkBan);
 router.use(checkProjectsUse);
 router.get('/', configMiddleware, handlers.listProjects);
 router.post('/', checkProjectsCreate, configMiddleware, handlers.createProject);

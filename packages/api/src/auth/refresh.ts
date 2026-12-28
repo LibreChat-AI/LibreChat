@@ -11,8 +11,8 @@ import {
   getIssuerBoundConditions,
 } from '~/auth/openid';
 import { serializeUserForExchange } from '~/auth/exchange';
-
-const SAFE_USER_PROJECTION = '-password -__v -totpSecret -backupCodes';
+import { isAuthUserDeletionFenced } from './userDocCache';
+import { JWT_USER_PROJECTION } from './jwt';
 
 interface AdminRefreshClaims {
   sub?: string;
@@ -157,7 +157,7 @@ async function findLatestAdminUser(
   for (const baseFilter of filters) {
     const [user] = await deps.findUsers(
       applyTenantFilter(baseFilter, tenantId),
-      SAFE_USER_PROJECTION,
+      JWT_USER_PROJECTION,
       {
         sort: { updatedAt: -1 },
         limit: 1,
@@ -181,7 +181,7 @@ async function resolveAdminUser(
   const expectedTenantId = options.tenantId;
 
   if (options.userId && Types.ObjectId.isValid(options.userId)) {
-    const direct = await deps.getUserById(options.userId as string, SAFE_USER_PROJECTION);
+    const direct = await deps.getUserById(options.userId as string, JWT_USER_PROJECTION);
     if (direct) {
       if (direct.openidId !== openidId) {
         throw new AdminRefreshError(
@@ -277,7 +277,7 @@ export async function applyAdminRefresh(
   }
 
   const user = await resolveAdminUser(deps, openidId, expected, options);
-  if (!user) {
+  if (!user || isAuthUserDeletionFenced(user)) {
     throw new AdminRefreshError('USER_NOT_FOUND', 401, 'No user found for the refreshed identity');
   }
 

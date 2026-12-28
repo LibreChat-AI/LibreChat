@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const { createHash } = require('node:crypto');
 const createValidateImageRequest = require('~/server/middleware/validateImageRequest');
+jest.mock('~/cache/accountBan', () => async () => false);
 
 // Mock only isEnabled, keep getBasePath real so it reads process.env.DOMAIN_CLIENT
 jest.mock('@librechat/api', () => ({

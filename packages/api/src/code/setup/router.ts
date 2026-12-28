@@ -43,7 +43,6 @@ interface SetupRouterDependencies {
   registry: () => SetupRegistry;
   requireJwtAuth: RequestHandler;
   requireSameOrigin: RequestHandler;
-  checkBan: RequestHandler;
   banStore: BanLookup;
 }
 
@@ -264,7 +263,7 @@ export function createCodeSetupRouter(deps: SetupRouterDependencies): Router {
   }
 
   const browser = Router();
-  browser.use(deps.requireJwtAuth, deps.checkBan);
+  browser.use(deps.requireJwtAuth);
   async function browserSession(
     req: Request,
   ): Promise<{ session: BrowserSetupSession; userId: string }> {

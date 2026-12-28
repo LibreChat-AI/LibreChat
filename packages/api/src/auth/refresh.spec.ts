@@ -151,7 +151,7 @@ describe('applyAdminRefresh', () => {
 
       expect(deps.findUsers).toHaveBeenCalledWith(
         { openidId: SUB },
-        '-password -__v -totpSecret -backupCodes',
+        '-password -__v -totpSecret -backupCodes +agentTriggerDeletionStartedAt',
         { sort: { updatedAt: -1 }, limit: 1 },
       );
       expect(deps.getUserById).not.toHaveBeenCalled();
@@ -178,7 +178,7 @@ describe('applyAdminRefresh', () => {
 
       expect(deps.getUserById).toHaveBeenCalledWith(
         id.toString(),
-        '-password -__v -totpSecret -backupCodes',
+        '-password -__v -totpSecret -backupCodes +agentTriggerDeletionStartedAt',
       );
       expect(deps.findUsers).not.toHaveBeenCalled();
     });
@@ -200,10 +200,13 @@ describe('applyAdminRefresh', () => {
 
       await applyAdminRefresh(makeTokenset(), deps, { userId: id });
 
-      expect(deps.getUserById).toHaveBeenCalledWith(id, '-password -__v -totpSecret -backupCodes');
+      expect(deps.getUserById).toHaveBeenCalledWith(
+        id,
+        '-password -__v -totpSecret -backupCodes +agentTriggerDeletionStartedAt',
+      );
       expect(deps.findUsers).toHaveBeenCalledWith(
         { openidId: SUB },
-        '-password -__v -totpSecret -backupCodes',
+        '-password -__v -totpSecret -backupCodes +agentTriggerDeletionStartedAt',
         { sort: { updatedAt: -1 }, limit: 1 },
       );
     });
@@ -263,6 +266,14 @@ describe('applyAdminRefresh', () => {
       });
     });
 
+    it('refuses OpenID admin refresh during account deletion', async () => {
+      const deps = makeDeps(makeUser({ agentTriggerDeletionStartedAt: new Date() }));
+      await expect(applyAdminRefresh(makeTokenset(), deps)).rejects.toMatchObject({
+        code: 'USER_NOT_FOUND',
+        status: 401,
+      });
+    });
+
     it('throws USER_NOT_FOUND when no user matches the refreshed identity', async () => {
       const deps = makeDeps(undefined);
 
@@ -317,7 +328,7 @@ describe('applyAdminRefresh', () => {
 
       expect(deps.findUsers).toHaveBeenCalledWith(
         { openidId: SUB },
-        '-password -__v -totpSecret -backupCodes',
+        '-password -__v -totpSecret -backupCodes +agentTriggerDeletionStartedAt',
         { sort: { updatedAt: -1 }, limit: 1 },
       );
     });
@@ -523,7 +534,7 @@ describe('applyAdminRefresh', () => {
       expect(result.user.email).toBe('a@example.com');
       expect(findUsers).toHaveBeenCalledWith(
         { openidId: SUB, tenantId: 'tenant-a' },
-        '-password -__v -totpSecret -backupCodes',
+        '-password -__v -totpSecret -backupCodes +agentTriggerDeletionStartedAt',
         { sort: { updatedAt: -1 }, limit: 1 },
       );
     });

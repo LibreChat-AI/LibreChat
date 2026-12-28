@@ -18,13 +18,18 @@ jest.mock('~/models', () => ({
 }));
 jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/server/services/PermissionService', () => ({ findAccessibleResources: jest.fn() }));
-jest.mock('~/server/middleware', () => ({
-  checkBan: (req, res, next) =>
+jest.mock('passport', () => ({
+  authenticate: (_strategy, _options, done) => () =>
+    done(null, { id: 'owner', role: 'USER', tenantId: 'tenant' }),
+}));
+jest.mock('~/server/services/Config', () => ({ getAppConfig: async () => ({}) }));
+jest.mock(
+  '~/server/middleware/checkBan',
+  () => (req, res, next) =>
     req.user.id === 'owner' && req.get('x-test-ban') ? res.sendStatus(403) : next(),
-  requireJwtAuth: (req, _res, next) => {
-    req.user = { id: 'owner', role: 'USER', tenantId: 'tenant' };
-    next();
-  },
+);
+jest.mock('~/server/middleware', () => ({
+  requireJwtAuth: require('~/server/middleware/requireJwtAuth'),
 }));
 
 const { getAppConfig } = require('~/server/services/Config/app');

@@ -236,7 +236,6 @@ describeCompatibility(
               Object.assign(req, { user: { id: userId } });
               next();
             },
-            checkBan: (_req, _res, next) => next(),
             requireSameOrigin: createSameOriginGuard({ trustedOrigins: [instance] }),
             banStore: { get: async () => undefined },
           });
