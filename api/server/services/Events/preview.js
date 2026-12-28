@@ -1,10 +1,9 @@
 const { createFollowPreview } = require('@librechat/api');
-const { getAppConfig } = require('~/server/services/Config/app');
-const { getRoleByName } = require('~/models');
 
-module.exports = (req) =>
+// Load event dependencies only for a follow, including on remote runs.
+module.exports = (req) => (input) =>
   createFollowPreview(req, {
-    getRoleByName,
-    getAppConfig,
+    getRoleByName: require('~/models').getRoleByName,
+    getAppConfig: require('~/server/services/Config/app').getAppConfig,
     getDeps: () => require('./subscribe'),
-  });
+  })(input);
