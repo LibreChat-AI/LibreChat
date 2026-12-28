@@ -1,4 +1,4 @@
-import { ContentTypes, parseCommandOutput } from 'librechat-data-provider';
+import { ContentTypes, parseCommandOutput, stripAgentIdSuffix } from 'librechat-data-provider';
 import type { StoredContentPart } from 'librechat-data-provider';
 
 const MARK = '[own secrets needed: ';
@@ -22,7 +22,8 @@ export function findNeeded(
       if (part?.type !== ContentTypes.TOOL_CALL) continue;
       const call = part[ContentTypes.TOOL_CALL];
       if (call == null || !('name' in call)) continue;
-      const runner = part.agentId ?? owner;
+      /** An agent that answers beside another one has a number after its saved id. */
+      const runner = stripAgentIdSuffix(part.agentId ?? owner);
       if ('subagent_content' in call && Array.isArray(call.subagent_content)) {
         visit(call.subagent_content, call.subagentIdentity?.subagentAgentId ?? runner);
       }

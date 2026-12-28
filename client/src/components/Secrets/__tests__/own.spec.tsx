@@ -78,6 +78,19 @@ describe('findNeeded', () => {
     ]);
   });
 
+  it('knows an agent that ran beside another one by its saved id', () => {
+    const task = command('', {
+      executor: undefined,
+      subagentIdentity: { subagentAgentId: 'agent_2____1' },
+      subagent_content: [command(output)],
+    });
+    const beside = command(output, {}, { agentId: 'agent_1____1' });
+    expect(findNeeded([command(output), beside, task], 'agent_1')).toEqual([
+      { agentId: 'agent_1', names },
+      { agentId: 'agent_2', names },
+    ]);
+  });
+
   it('finds none in other output', () => {
     const elsewhere = command(output, { executor: undefined });
     const printed = command(`stdout:\n${line}\n\n[exit code: 0]`);
