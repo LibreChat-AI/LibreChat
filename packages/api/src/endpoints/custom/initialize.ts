@@ -72,6 +72,18 @@ export function getTokenConfigKey(
   return tenantScope ? getScopedTokenConfigKey('tenant', [tenantScope, endpoint]) : endpoint;
 }
 
+/**
+ * Whether requests to a custom endpoint use the token config fetched with its
+ * model list: always for OpenRouter and Helicone, and for any endpoint that
+ * sets `models.fetchTokenConfig`.
+ */
+export function usesFetchedTokenConfig(endpoint: string, config: Partial<TEndpoint>): boolean {
+  return (
+    FetchTokenConfig[endpoint.toLowerCase() as keyof typeof FetchTokenConfig] != null ||
+    config.models?.fetchTokenConfig === true
+  );
+}
+
 const FREE_TOKEN_RATES = {
   prompt: 0,
   completion: 0,
@@ -336,6 +348,7 @@ export async function initializeCustom(
 
   const cache = tokenConfigCache();
   const hasTokenConfig = endpointConfig.tokenConfig != null;
+  const fetchesTokenConfig = usesFetchedTokenConfig(endpoint, endpointConfig);
   const tokenKey = getTokenConfigKey(endpointConfig, endpoint, userId, tenantId);
 
   if (hasTokenConfig) {
@@ -347,17 +360,14 @@ export async function initializeCustom(
       endpointConfig.tokenConfig as Record<string, Record<string, number>>,
     );
   } else {
-    const cachedConfig =
-      FetchTokenConfig[endpoint.toLowerCase() as keyof typeof FetchTokenConfig] &&
-      (await cache.get(tokenKey));
+    const cachedConfig = fetchesTokenConfig && (await cache.get(tokenKey));
     endpointTokenConfig = (cachedConfig as EndpointTokenConfig) || undefined;
   }
 
   /** A recent failed fetch is not retried on every turn; a success fills `tokenKey` itself. */
   const failureKey = `${tokenKey}:failed`;
   if (
-    FetchTokenConfig[endpoint.toLowerCase() as keyof typeof FetchTokenConfig] &&
-    endpointConfig &&
+    fetchesTokenConfig &&
     endpointConfig.models?.fetch &&
     !endpointTokenConfig &&
     !(await cache.get(failureKey))
@@ -381,6 +391,7 @@ export async function initializeCustom(
       // and leak the user's identity token to a destination the user controls.
       headers: userProvidesURL ? undefined : endpointConfig.headers,
       timeout: endpointConfig.models.fetchTimeoutMs,
+      reportedContext: endpointConfig.models.fetchTokenConfig === true,
       // Note: when both `headers` and `userObject` are supplied below, the
       // MODEL_QUERIES cache inside `fetchModels` is automatically skipped,
       // which prevents a per-user filtered model list from leaking across
