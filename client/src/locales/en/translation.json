@@ -4674,6 +4674,7 @@
   "com_ui_approval_subscribe_people_write": "People with write access only, no bots",
   "com_ui_approval_subscribe_linked": "Linked accounts and bots",
   "com_ui_approval_subscribe_people_linked": "Linked accounts only, no bots",
+  "com_ui_approval_subscribe_anyone": "Anyone, including bots",
   "com_ui_approval_subscribe_people": "People only, no bots",
   "com_ui_approval_subscribe_until": "For",
   "com_ui_approval_subscribe_days_one": "{{count}} day at most",

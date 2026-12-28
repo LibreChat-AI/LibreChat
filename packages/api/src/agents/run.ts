@@ -5259,6 +5259,13 @@ export async function createRun({
     (input) => signInTools.covers(input),
   );
   if (followReplay?.size && automationReview) {
+    // Direct calls finish before event tools are previewed in the same model turn.
+    const completed = ({ toolUseId }: { toolUseId: string }) => {
+      followReplay.delete(toolUseId);
+      return {};
+    };
+    approvalWiring?.hooks.register('PostToolUse', { hooks: [completed] });
+    approvalWiring?.hooks.register('PostToolUseFailure', { hooks: [completed] });
     approvalWiring?.hooks.register('PostToolBatch', {
       hooks: [
         ({ entries }) => {

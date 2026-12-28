@@ -203,8 +203,11 @@ function SubscribeTerms({
     from = bots ? 'com_ui_approval_subscribe_write' : 'com_ui_approval_subscribe_people_write';
   } else if (actors === 'linked') {
     from = bots ? 'com_ui_approval_subscribe_linked' : 'com_ui_approval_subscribe_people_linked';
-  } else if (bots === false) {
-    from = 'com_ui_approval_subscribe_people';
+  } else if (
+    actors === 'any' &&
+    !(checks && events?.every((type) => type === 'github.check_suite.completed'))
+  ) {
+    from = bots ? 'com_ui_approval_subscribe_anyone' : 'com_ui_approval_subscribe_people';
   }
   const types = events?.map((type) =>
     Object.prototype.hasOwnProperty.call(EVENT_LABELS, type) ? localize(EVENT_LABELS[type]) : type,
@@ -220,7 +223,7 @@ function SubscribeTerms({
           [
             types == null ? localize('com_ui_approval_subscribe_events_all') : types.join(' · '),
             ...(conditions ? [localize('com_ui_approval_subscribe_conditions')] : []),
-            ...(checks && from ? [localize('com_ui_approval_subscribe_checks')] : []),
+            ...(checks ? [localize('com_ui_approval_subscribe_checks')] : []),
           ].join(' · '),
         ],
         ...(from ? [['com_ui_approval_subscribe_from', localize(from)] as const] : []),
