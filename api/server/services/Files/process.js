@@ -14,7 +14,6 @@ const {
   removeNullishValues,
   getEndpointFileConfig,
   resolveUploadLLMDeliveryPath,
-  isNativelyReadableText,
   resolveSandboxFilename,
   canToolResourceConsume,
   isMessageFileUpload,
@@ -32,8 +31,10 @@ const {
   finalizeFileDeletion,
   parseText,
   processAudioFile,
+  extractContextText,
   extractDocumentText,
   extractInspectableFileText,
+  assertUsableExtractedText,
   assertExtractedTextInspectable,
   getFileExtractionLogDetails,
   getUploadExtractedTextPlan,
@@ -718,6 +719,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
           text,
         });
       }
+      assertUsableExtractedText(text);
       const textBytes = Buffer.byteLength(text, 'utf8');
       if (textBytes > MAX_STORED_EXTRACTED_TEXT_BYTES) {
         throw new Error(
@@ -890,52 +892,25 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
       throw new Error(`File type ${file.mimetype} is not supported for text parsing.`);
     }
 
-    /**
-     * A document type the admin routed to configured text extraction: prefer RAG `/text`, but fall
-     * back to the built-in document parser (not raw native text) when RAG is unavailable, so a
-     * transient outage doesn't degrade a docx/pdf to unreadable bytes. Only the RAG extraction is
-     * inside the fallback catch: a downstream persistence failure (size guard, DB, agent-resource
-     * mutation) must surface as itself, not trigger a second extraction attempt.
-     */
-    if (shouldUseConfiguredText) {
-      let configuredText;
-      try {
-        configuredText = await parseText({ req, file, file_id, allowNativeFallback: false });
-      } catch (err) {
-        const { errorMetadata } = getExtractionLogDetails(err);
-        logger.warn(
-          `[processAgentFileUpload] Configured RAG text extraction unavailable for ${extractionFileLabel}, using built-in document parser:`,
-          errorMetadata,
-        );
-        const documentText = await extractInspectableFileText({
-          filters: appConfig?.filters,
-          extract: resolveDocumentText,
-        });
-        if (!documentText) {
-          throw new Error(
-            `Unable to extract text from "${file.originalname}". RAG text extraction was unavailable and the built-in parser produced no result.`,
-          );
-        }
-        const { text } = documentText;
-        return await createTextFile({ text });
-      }
-      return await createTextFile({ text: configuredText.text });
-    }
-
-    /* The native reader decodes whatever bytes it is given as UTF-8, which is meaningful
-     * only for types that are already text. For anything else, a raster image on a
-     * deployment without OCR being the case in point, it would store mojibake as the
-     * file's text, so a real extractor is required and its absence surfaces as an error
-     * rather than as nonsense content. */
-    const { text } = await extractInspectableFileText({
+    const { text } = await extractContextText({
+      mimeType: file.mimetype,
+      filename: file.originalname,
+      fileLabel: extractionFileLabel,
+      shouldUseConfiguredText,
       filters: appConfig?.filters,
-      extract: () =>
+      parseText: (allowNativeFallback) =>
         parseText({
           req,
           file,
           file_id,
-          allowNativeFallback: isNativelyReadableText(file.mimetype),
+          allowNativeFallback,
+          ragApiUrl: process.env.RAG_API_URL,
+          allowWindows1252: fileConfig.text?.allowWindows1252Fallback ?? true,
         }),
+      resolveDocumentText,
+      extractInspectable: extractInspectableFileText,
+      log: logger,
+      details: getExtractionLogDetails,
     });
     return await createTextFile({ text });
   }

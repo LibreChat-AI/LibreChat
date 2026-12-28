@@ -1,12 +1,15 @@
 import type { FiltersConfig } from 'librechat-data-provider';
 import {
   assertExtractedTextInspectable,
+  assertUsableExtractedText,
+  extractContextText,
   extractInspectableFileText,
   getFileExtractionLogDetails,
+  hasUsableExtractedText,
 } from './extract';
+import { EmptyExtractedTextError, SpreadsheetBusyError } from './upload/errors';
 import { SpreadsheetLimitError } from './documents/workbook';
 import { UninspectableFileError } from '~/protection/files';
-import { SpreadsheetBusyError } from './upload/errors';
 
 const strictExtractedTextFilters = {
   files: {
@@ -161,5 +164,58 @@ describe('extracted file text inspection boundary', () => {
         text: 'inspectable text',
       }),
     ).not.toThrow();
+  });
+
+  it('routes empty configured RAG extraction to document_parser for documents, native fallback for text, and EmptyExtractedTextError otherwise', async () => {
+    expect(hasUsableExtractedText('hello')).toBe(true);
+    expect(hasUsableExtractedText('')).toBe(false);
+    expect(hasUsableExtractedText(' \t\n\uFEFF ')).toBe(false);
+    expect(() => assertUsableExtractedText('   ')).toThrow(EmptyExtractedTextError);
+
+    const log = { warn: jest.fn() };
+    const details = (error: unknown) => ({ errorMetadata: error });
+
+    const docResult = await extractContextText({
+      mimeType: 'application/pdf',
+      filename: 'report.pdf',
+      fileLabel: '"report.pdf"',
+      shouldUseConfiguredText: true,
+      parseText: async () => ({ text: '' }),
+      resolveDocumentText: async () => ({ text: 'parsed pdf text' }),
+      log,
+      details,
+    });
+    expect(docResult).toEqual({ text: 'parsed pdf text' });
+
+    const resolveDocForTxt = jest.fn();
+    const txtResult = await extractContextText({
+      mimeType: 'text/plain',
+      filename: 'probe.txt',
+      fileLabel: '"probe.txt"',
+      shouldUseConfiguredText: true,
+      parseText: async (allowNativeFallback) => ({
+        text: allowNativeFallback ? 'native probe text' : '',
+      }),
+      resolveDocumentText: resolveDocForTxt,
+      log,
+      details,
+    });
+    expect(txtResult).toEqual({ text: 'native probe text' });
+    expect(resolveDocForTxt).not.toHaveBeenCalled();
+
+    await expect(
+      extractContextText({
+        mimeType: 'application/x-rag-document',
+        filename: 'opaque.bin',
+        fileLabel: '"opaque.bin"',
+        shouldUseConfiguredText: true,
+        parseText: async () => {
+          throw new EmptyExtractedTextError();
+        },
+        resolveDocumentText: resolveDocForTxt,
+        log,
+        details,
+      }),
+    ).rejects.toBeInstanceOf(EmptyExtractedTextError);
   });
 });

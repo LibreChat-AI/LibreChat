@@ -1,4 +1,5 @@
 import {
+  EmptyExtractedTextError,
   CodeUploadsNotConfiguredError,
   UnsupportedProviderFileError,
   UnsupportedProviderAudioError,
@@ -532,6 +533,14 @@ describe('resolveUploadErrorMessage', () => {
       expect(
         resolveUploadErrorMessage(new UnsupportedTextEncodingError('UTF-32'), undefined, redact),
       ).toBe('com_error_files_unsupported_text_encoding');
+    },
+  );
+  it.each([false, true])(
+    'preserves the localized empty extracted text error (redaction=%s)',
+    (redact) => {
+      expect(
+        resolveUploadErrorMessage(new EmptyExtractedTextError('blank'), undefined, redact),
+      ).toBe('com_error_files_no_readable_text');
     },
   );
   it.each([false, true])(
