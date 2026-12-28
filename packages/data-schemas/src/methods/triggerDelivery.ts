@@ -18,6 +18,7 @@ import type {
   AgentTriggerOrderingBlock,
   AgentTriggerLaneTail,
   AgentTriggerAway,
+  AwayAgentTriggerDelivery,
   AgentTriggerWait,
   IAgentTriggerDelivery,
   IAgentTriggerDeliveryDocument,
@@ -541,10 +542,13 @@ export interface AgentTriggerDeliveryMethods {
     },
   ) => Promise<boolean | 'expedited'>;
   /**
-   * Which of these deliveries wait for a run process that takes their run. One whose time ran out
-   * counts until its source has recorded that: no run began, so nothing of it is running.
+   * Those of these deliveries that wait for a run process, with what tells whether an earlier
+   * attempt may have started their run. One whose time ran out counts until its source has
+   * recorded that: no run began, so nothing of it is running.
    */
-  listAwayAgentTriggerDeliveries: (deliveryKeys: readonly string[]) => Promise<string[]>;
+  listAwayAgentTriggerDeliveries: (
+    deliveryKeys: readonly string[],
+  ) => Promise<AwayAgentTriggerDelivery[]>;
   /**
    * How many deliveries wait to start a run, for the owner and for one source of theirs. A
    * delivery gathered into another's turn is not one of them. Counted no further than `limit`.
@@ -2661,7 +2665,7 @@ export function createAgentTriggerDeliveryMethods(
 
   async function listAwayAgentTriggerDeliveries(
     deliveryKeys: readonly string[],
-  ): Promise<string[]> {
+  ): Promise<AwayAgentTriggerDelivery[]> {
     if (deliveryKeys.length === 0) return [];
     const rows = await Delivery()
       .find({
@@ -2676,9 +2680,51 @@ export function createAgentTriggerDeliveryMethods(
           { 'lastError.code': START_EXPIRED },
         ],
       })
-      .select('deliveryKey away requeueCount')
-      .lean<Array<Pick<IAgentTriggerDelivery, 'deliveryKey' | 'away' | 'requeueCount'>>>();
-    return rows.flatMap((row) => (currentAway(row) == null ? [] : [row.deliveryKey]));
+      .select({
+        deliveryKey: 1,
+        status: 1,
+        attempts: 1,
+        away: 1,
+        wait: 1,
+        requeueCount: 1,
+        'lastError.code': 1,
+        history: { $slice: -1 },
+      })
+      .lean<
+        Array<
+          Pick<
+            IAgentTriggerDelivery,
+            | 'deliveryKey'
+            | 'status'
+            | 'attempts'
+            | 'away'
+            | 'wait'
+            | 'requeueCount'
+            | 'lastError'
+            | 'history'
+          >
+        >
+      >();
+    return rows.flatMap((row) => {
+      if (currentAway(row) == null) return [];
+      const wait = currentWait(row);
+      let { attempts } = row;
+      if (row.lastError?.code === START_EXPIRED) {
+        /** Only a run that surely never started is given up for its time. */
+        attempts = 0;
+      } else if (row.status === 'leased' || row.status === 'capability_leased') {
+        /** A try that is under way is counted already, but has no outcome yet. */
+        attempts = row.history?.[0]?.attempt ?? 0;
+      }
+      return [
+        {
+          deliveryKey: row.deliveryKey,
+          attempts,
+          ...(row.history != null && { history: row.history }),
+          ...(wait != null && { wait }),
+        },
+      ];
+    });
   }
 
   async function countWaitingAgentTriggerDeliveries({

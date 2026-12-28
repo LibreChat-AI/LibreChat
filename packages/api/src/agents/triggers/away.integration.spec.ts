@@ -6,6 +6,7 @@ import { createAgentTriggerDeliveryEngine } from './engine';
 import { prepareAgentTriggerDelivery } from './delivery';
 import { createAgentTriggerEnvelope } from './envelope';
 import { AgentTriggerExecutionError } from './host';
+import { mayHaveStarted } from './away';
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
@@ -71,6 +72,12 @@ const row = async (key: string) => {
   const found = await runAsSystem(async () => methods.getAgentTriggerDelivery(key));
   if (found == null) throw new Error('The delivery is gone');
   return found;
+};
+
+/** Whether the run history shows the run of a delivery as waiting. */
+const waits = async (key: string) => {
+  const away = await runAsSystem(async () => methods.listAwayAgentTriggerDeliveries([key]));
+  return away.some((delivery) => !mayHaveStarted(delivery));
 };
 
 const notTaken = () =>
@@ -152,9 +159,7 @@ describe('a run that no run process takes', () => {
     const waiting = await row(key);
     expect(waiting).toMatchObject({ status: 'pending', attempts: 0 });
     expect(waiting.away?.since).toEqual(new Date(NOON));
-    expect(await runAsSystem(async () => methods.listAwayAgentTriggerDeliveries([key]))).toEqual([
-      key,
-    ]);
+    expect(await waits(key)).toBe(true);
     const tries = tried.length;
     expect(tries).toBeGreaterThan(10);
 
@@ -164,9 +169,7 @@ describe('a run that no run process takes', () => {
     expect(started).toMatchObject({ status: 'succeeded', attempts: 1 });
     expect(started.away).toBeUndefined();
     expect(tried).toHaveLength(tries + 1);
-    expect(await runAsSystem(async () => methods.listAwayAgentTriggerDeliveries([key]))).toEqual(
-      [],
-    );
+    expect(await waits(key)).toBe(false);
   });
 
   it('is tried soon at first and at most once or twice a minute later', async () => {
@@ -191,7 +194,7 @@ describe('a run that no run process takes', () => {
     const { pass, tried } = server(() => {
       throw notTaken();
     });
-    await pass(60 * MINUTE - SECOND);
+    await pass(60 * MINUTE - SECOND, 5 * SECOND);
     expect(await row(key)).toMatchObject({ status: 'pending' });
     await pass(2 * SECOND);
     expect(tried[tried.length - 1].at).toBe(NOON + 60 * MINUTE);
@@ -199,9 +202,7 @@ describe('a run that no run process takes', () => {
       status: 'dead',
       lastError: { code: 'START_EXPIRED' },
     });
-    expect(await runAsSystem(async () => methods.listAwayAgentTriggerDeliveries([key]))).toEqual([
-      key,
-    ]);
+    expect(await waits(key)).toBe(true);
     const tries = tried.length;
     await pass(5 * MINUTE);
     expect(tried).toHaveLength(tries);
@@ -212,7 +213,7 @@ describe('a run that no run process takes', () => {
     const { pass } = server(() => {
       if (clock < NOON + 60 * MINUTE) throw notTaken();
     });
-    await pass(61 * MINUTE);
+    await pass(61 * MINUTE, 5 * SECOND);
     expect(await row(key)).toMatchObject({ status: 'succeeded', attempts: 1 });
   });
 
@@ -234,9 +235,64 @@ describe('a run that no run process takes', () => {
     const refuse = () => {
       throw notTaken();
     };
-    await server(refuse).pass(40 * MINUTE);
+    await server(refuse).pass(40 * MINUTE, 5 * SECOND);
     await server(refuse).pass(21 * MINUTE);
     expect(await row(key)).toMatchObject({ status: 'dead', lastError: { code: 'START_EXPIRED' } });
+  });
+
+  it('does not start hours late when the web process was away as well', async () => {
+    const key = await queue('event-1');
+    await server(() => {
+      throw notTaken();
+    }).pass(10 * MINUTE);
+    clock = NOON + 3 * 60 * MINUTE;
+    const { pass, tried } = server(() => undefined);
+    await pass(MINUTE);
+    expect(tried).toHaveLength(0);
+    expect(await row(key)).toMatchObject({ status: 'dead', lastError: { code: 'START_EXPIRED' } });
+  });
+
+  it('starts a few minutes late after a short restart at the end of its time', async () => {
+    const key = await queue('event-1');
+    await server(() => {
+      throw notTaken();
+    }).pass(59 * MINUTE, 5 * SECOND);
+    clock = NOON + 63 * MINUTE;
+    await server(() => undefined).pass(MINUTE);
+    expect(await row(key)).toMatchObject({ status: 'succeeded', attempts: 1 });
+  });
+
+  it('is not given up for its time once a run process answered and its chat is busy', async () => {
+    const key = await queue('event-1');
+    const { pass } = server(() => {
+      if (clock < NOON + 58 * MINUTE) throw notTaken();
+      if (clock < NOON + 68 * MINUTE) {
+        throw new AgentTriggerExecutionError('Busy', {
+          mode: 'fire',
+          certainty: 'definite',
+          code: 'CONVERSATION_ACTIVE',
+          status: 409,
+          retryable: true,
+          deferWithoutAttempt: true,
+        });
+      }
+    });
+    await pass(70 * MINUTE, 5 * SECOND);
+    expect(await row(key)).toMatchObject({ status: 'succeeded', attempts: 1 });
+  });
+
+  it('is not shown as waiting once a later try may have started it', async () => {
+    const key = await queue('event-1');
+    let away = true;
+    const { pass } = server(() => {
+      throw away ? notTaken() : failed('ambiguous', { code: 'NETWORK_ERROR' });
+    });
+    await pass(2 * MINUTE);
+    expect(await waits(key)).toBe(true);
+    away = false;
+    await pass(MINUTE);
+    expect(await row(key)).toMatchObject({ status: 'pending' });
+    expect(await waits(key)).toBe(false);
   });
 
   it('does not give each message of a line the whole time', async () => {
@@ -246,7 +302,7 @@ describe('a run that no run process takes', () => {
     const { pass } = server(() => {
       throw notTaken();
     });
-    await pass(62 * MINUTE);
+    await pass(62 * MINUTE, 5 * SECOND);
     for (const key of keys) {
       expect(await row(key)).toMatchObject({
         status: 'dead',
@@ -328,7 +384,7 @@ describe('a run that may have started', () => {
       }
       throw notTaken();
     });
-    await pass(90 * MINUTE);
+    await pass(90 * MINUTE, 5 * SECOND);
     const dead = await row(key);
     expect(dead).toMatchObject({ status: 'dead', attempts: 8 });
     expect(dead.lastError?.code).not.toBe('START_EXPIRED');

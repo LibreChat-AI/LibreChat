@@ -166,6 +166,12 @@ export interface AgentTriggerWait {
   parkedUntil?: Date;
 }
 
+/** A delivery that waits for a run process, with its last settled attempt. */
+export type AwayAgentTriggerDelivery = Pick<
+  AgentTriggerDeliveryRecord,
+  'deliveryKey' | 'attempts' | 'history' | 'wait'
+>;
+
 /**
  * Since when no run process took the run of a delivery. Like `wait` it is written by the worker
  * that holds the delivery, and speaks for one requeue generation.

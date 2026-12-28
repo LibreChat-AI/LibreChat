@@ -130,8 +130,8 @@ export function toQueuedTurnReceipt(
     ...(turn.terminalReceipt?.outcome === 'admitted' &&
       turn.terminalReceipt.rootPredecessor === true && { rootPredecessor: true as const }),
     status: turn.status,
-    ...(turn.waiting === true &&
-      (turn.status === 'queued' || turn.status === 'claimed') && { waiting: true as const }),
+    /** A claimed turn is being tried, and that try may have started its run. */
+    ...(turn.waiting === true && turn.status === 'queued' && { waiting: true as const }),
     ...(position != null && { position }),
     ...(turn.steerSource != null && {
       steer: {

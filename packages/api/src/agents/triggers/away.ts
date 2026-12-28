@@ -1,6 +1,6 @@
 import type { AgentTriggerAway } from '@librechat/data-schemas';
 import type { Waiting } from './wait';
-import { inDoubt } from './wait';
+import { inDoubt, UNTRIED_GRACE_MS } from './wait';
 
 /** The soonest and the latest that a waiting run is tried again. */
 const FIRST_TRY_MS = 5_000;
@@ -61,6 +61,21 @@ export function awayUntil(delivery: Delivery, away: AgentTriggerAway, withinMs: 
 }
 
 /**
+ * Whether the time of a waiting run was over long before this try, as after a stop of all web
+ * processes. The next try of a run that waits is always due within its time. One that was held up
+ * for another reason since then is due later, and is left to the rules of that reason.
+ */
+export function overdue(
+  delivery: Delivery & { away: AgentTriggerAway; availableAt: Date },
+  now: Date,
+  withinMs: number,
+): boolean {
+  if (delivery.wait?.refusedAt != null || mayHaveStarted(delivery)) return false;
+  const until = awayUntil(delivery, delivery.away, withinMs).getTime();
+  return delivery.availableAt.getTime() <= until && until + UNTRIED_GRACE_MS <= now.getTime();
+}
+
+/**
  * When the run is tried again: after about as long as it waited already, within the two bounds, and
  * at the end of its time once more. No two runs wait equally long, so they do not all start in the
  * moment the run process is back.
@@ -80,7 +95,7 @@ export function nextTry(
  * Whether an earlier try may have started the run: it ended without an answer, or with one that a
  * server gives also for a run it has accepted. Such a run is never called missed.
  */
-export function mayHaveStarted(delivery: Delivery): boolean {
+export function mayHaveStarted(delivery: Waiting): boolean {
   if (delivery.attempts === 0) return false;
   const status = delivery.history?.[delivery.history.length - 1]?.error?.status ?? 0;
   return inDoubt(delivery) || status >= 500 || status === 408 || status === 409;

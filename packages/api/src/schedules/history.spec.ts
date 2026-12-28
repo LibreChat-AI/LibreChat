@@ -81,7 +81,7 @@ describe('schedule run history', () => {
       { ...row(ID_A, 2), ...started, deliveryKey: 'key-2' },
       { ...row(ID_A, 1), deliveryKey: 'key-1' },
     ];
-    const listAwayDeliveries = jest.fn().mockResolvedValue(['key-3']);
+    const listAwayDeliveries = jest.fn().mockResolvedValue([{ deliveryKey: 'key-3', attempts: 0 }]);
     const { res, captured } = respond();
     await handlers(jest.fn().mockResolvedValue(rows), undefined, listAwayDeliveries).listRunHistory(
       request(),
@@ -92,6 +92,28 @@ describe('schedule run history', () => {
     const { runs } = captured.body as { runs: Array<Record<string, unknown>> };
     expect(runs.map(({ waiting }) => waiting)).toEqual([true, undefined, undefined]);
     expect(JSON.stringify(runs)).not.toContain('key-');
+  });
+
+  it.each([
+    ['ended without an answer', { certainty: 'ambiguous' }, undefined],
+    ['answered with an error of the server', { certainty: 'definite', status: 500 }, undefined],
+    ['was surely refused', { certainty: 'definite', status: 429 }, true],
+  ])('tells a run apart that waited and whose next try %s', async (_name, error, waiting) => {
+    const listAwayDeliveries = jest.fn().mockResolvedValue([
+      {
+        deliveryKey: 'key-1',
+        attempts: 1,
+        history: [{ attempt: 1, outcome: 'retry', at: new Date(), error }],
+      },
+    ]);
+    const list = jest
+      .fn()
+      .mockResolvedValue([{ ...row(ID_A, 1), status: 'started', deliveryKey: 'key-1' }]);
+    const { res, captured } = respond();
+    await handlers(list, undefined, listAwayDeliveries).listRunHistory(request(), res);
+    const { runs } = captured.body as { runs: Array<Record<string, unknown>> };
+    expect(runs[0].conversationId).toBe('convo-1');
+    expect(runs[0].waiting).toBe(waiting);
   });
 
   it('reads no deliveries without a started run, and shows the runs when that read fails', async () => {

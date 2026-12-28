@@ -39,7 +39,7 @@ export type StartGivenUp = typeof START_NO_CAPACITY | typeof START_EXPIRED;
 export const STARTS_GIVEN_UP: ReadonlySet<string> = new Set([START_NO_CAPACITY, START_EXPIRED]);
 
 /** How late a delivery that was never refused may still be tried, as after a server was away. */
-const UNTRIED_GRACE_MS = 5 * 60_000;
+export const UNTRIED_GRACE_MS: number = 5 * 60_000;
 
 /** Whether an outside system's event starts the run: one a key posted or a subscription matched. */
 export function fromOutside(event: unknown): boolean {

@@ -222,6 +222,8 @@ a minute later, and start when a run process takes them. Meanwhile the chat and 
   as failed with the code `not_started_in_time`. An earlier latest start of a schedule or of
   events applies as well. With 0 nothing waits, and a run is given up after a few seconds.
 - A run whose connection broke after it was sent may have started. It does not wait in this way.
+- If the web process was stopped too, a run whose time ended more than five minutes ago is given up
+  when it is back, and does not start late.
 - While it waits, a scheduled run keeps its place among the runs that may go at the same time.
 
 **When you update from a release without this setting,** queued runs wait for up to 60 minutes instead

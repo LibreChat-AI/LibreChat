@@ -16,7 +16,12 @@ import type {
   ScheduledMCPIdentity,
   ScheduledMCPEnrollment,
 } from 'librechat-data-provider';
-import type { ISchedule, IScheduleRun, UpdateScheduleOptions } from '@librechat/data-schemas';
+import type {
+  ISchedule,
+  IScheduleRun,
+  UpdateScheduleOptions,
+  AwayAgentTriggerDelivery,
+} from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type {
   ScheduleDeleteResult,
@@ -41,6 +46,7 @@ import { hasEnd, onceAt, readCadence, storeCadence, computeNextRunAt } from './c
 import { resolveScheduleProjectId, DEFAULT_RUN_HISTORY_PAGE } from './types';
 import { grantLength, RunGrantError } from '~/agents/authority/service';
 import { preflightCode } from '~/agents/authority/preflight';
+import { mayHaveStarted } from '~/agents/triggers/away';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 export { computeCreateDigest } from './write';
@@ -66,7 +72,7 @@ export interface SchedulesHandlersDeps extends ScheduleWriteDeps {
   /** Looks for due runs at once, where this process is the one that starts them. */
   wake?: () => void;
   /** Which of these deliveries wait for a process that takes their run. */
-  listAwayDeliveries?: (deliveryKeys: readonly string[]) => Promise<string[]>;
+  listAwayDeliveries?: (deliveryKeys: readonly string[]) => Promise<AwayAgentTriggerDelivery[]>;
   /**
    * Soft-deletes a schedule with quiescing: stops new claims, aborts in-flight
    * runs, and erases once drained. See ScheduleDeleteResult for the honest states.
@@ -963,7 +969,10 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     );
     if (keys.length === 0 || deps.listAwayDeliveries == null) return new Set();
     try {
-      return new Set(await deps.listAwayDeliveries(keys));
+      const away = await deps.listAwayDeliveries(keys);
+      return new Set(
+        away.flatMap((delivery) => (mayHaveStarted(delivery) ? [] : [delivery.deliveryKey])),
+      );
     } catch (error) {
       logger.warn('[schedules] could not tell which runs wait', getSafeErrorMetadata(error));
       return new Set();

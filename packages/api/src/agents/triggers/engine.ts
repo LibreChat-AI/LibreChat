@@ -19,7 +19,7 @@ import {
   STARTS_GIVEN_UP,
   START_NO_CAPACITY,
 } from './wait';
-import { awayOf, awayUntil, createAbsence, mayHaveStarted, nextTry } from './away';
+import { awayOf, awayUntil, createAbsence, mayHaveStarted, nextTry, overdue } from './away';
 import { withDetachedTelemetry } from '~/protection/detached';
 import { createAgentTriggerBatchEnvelope } from './batch';
 import { AgentTriggerDispatchError } from './dispatch';
@@ -48,6 +48,10 @@ const KEPT_RESULTS: ReadonlySet<string> = new Set([
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
 ]);
+const isKept = ({
+  requiredWorkerCapability,
+}: Pick<AgentTriggerDeliveryRecord, 'requiredWorkerCapability'>): boolean =>
+  requiredWorkerCapability != null && KEPT_RESULTS.has(requiredWorkerCapability);
 const MAX_FAILURE_CODE_LENGTH = 128;
 const MAX_FAILURE_MESSAGE_LENGTH = 2048;
 
@@ -602,6 +606,14 @@ export function createAgentTriggerDeliveryEngine(
     });
   };
 
+  /** Whether nobody tried a waiting run in its time. A background result has no such end. */
+  const isOverdue = async (delivery: AgentTriggerDeliveryRecord): Promise<boolean> => {
+    const { away } = delivery;
+    if (away == null || isKept(delivery)) return false;
+    const withinMs = (await awayWithinMs?.()) ?? 0;
+    return withinMs > 0 && overdue({ ...delivery, away }, now(), withinMs);
+  };
+
   /**
    * Keeps a run that no run process took until one does, without using up an attempt. Answers
    * whether that was decided here: a run that an earlier attempt may have started is not called
@@ -619,7 +631,7 @@ export function createAgentTriggerDeliveryEngine(
     const away = awayOf(delivery, absence.refused(at), at);
     const until = awayUntil(delivery, away, withinMs);
     if (until.getTime() <= at.getTime()) {
-      if (inDoubt || KEPT_RESULTS.has(delivery.requiredWorkerCapability ?? '')) return false;
+      if (inDoubt || isKept(delivery)) return false;
       await giveUp(delivery, attempt, wait, START_EXPIRED);
       return true;
     }
@@ -678,6 +690,10 @@ export function createAgentTriggerDeliveryEngine(
     const code = windowMs == null ? undefined : expired(delivery, now().getTime());
     if (code != null) {
       await giveUp(delivery, delivery.attempts, kept().wait, code);
+      return;
+    }
+    if (await isOverdue(delivery)) {
+      await giveUp(delivery, delivery.attempts, kept().wait, START_EXPIRED);
       return;
     }
 
