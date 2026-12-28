@@ -49,6 +49,12 @@ describe('OAuthError', () => {
     expect(screen.getByText('com_ui_oauth_error_invalid_state')).toBeInTheDocument();
   });
 
+  it('names the server where the redirect does', () => {
+    renderAt('/oauth/error?error=issuer_mismatch&serverName=databricks');
+    expect(screen.getByText('databricks')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_oauth_error_issuer_mismatch')).toBeInTheDocument();
+  });
+
   it.each([
     ['csrf_validation_failed', 'com_ui_oauth_error_session_required'],
     ['access_denied', 'com_ui_oauth_error_access_denied'],

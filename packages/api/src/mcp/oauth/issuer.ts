@@ -60,12 +60,16 @@ function namesItself(issuer: string | undefined, address: URL): boolean {
   return name === trim(address.href) || name === address.origin;
 }
 
+/** For whoever reads the log, since the person who signs in cannot change it. */
+const WAY_OUT =
+  'If you trust this provider, set `oauth.skip_issuer_check: true` for the server in librechat.yaml or the admin configuration.';
+
 function warn(serverName: string, what: string): void {
   logger.warn(`[MCPOAuth] ${what} The sign-in goes on.`, { serverName });
 }
 
 function refuse(serverName: string, what: string): IssuerError {
-  logger.warn(`[MCPOAuth] ${what} The sign-in is refused.`, { serverName });
+  logger.warn(`[MCPOAuth] ${what} The sign-in is refused. ${WAY_OUT}`, { serverName });
   return new IssuerError(serverName);
 }
 

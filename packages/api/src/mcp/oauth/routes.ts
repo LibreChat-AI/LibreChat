@@ -330,13 +330,15 @@ export function createMCPOAuthCallbackHandler(
       res.redirect(title ? `${redirectUrl}&${new URLSearchParams({ title })}` : redirectUrl);
     } catch (error) {
       const errorCode = getSafeOAuthErrorCode(error);
-      const safeCode = error instanceof IssuerError ? error.code : (errorCode ?? 'callback_failed');
+      const isRefused = error instanceof IssuerError;
+      const safeCode = isRefused ? error.code : (errorCode ?? 'callback_failed');
       logger.error(`[MCP OAuth] OAuth callback error for ${safeServerName}: ${safeCode}`, {
         ...getSafeErrorMetadata(error),
         serverName: safeServerName,
         error: safeCode,
       });
-      res.redirect(`${basePath}/oauth/error?error=${safeCode}`);
+      const failure = new URLSearchParams({ error: safeCode, ...(isRefused && { serverName }) });
+      res.redirect(`${basePath}/oauth/error?${failure}`);
     }
   };
 }

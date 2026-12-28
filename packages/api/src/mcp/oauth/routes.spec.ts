@@ -165,10 +165,15 @@ describe('createMCPOAuthCallbackHandler', () => {
       'invalid_scope',
     ],
     ['direct SDK invalid_grant', new InvalidGrantError('sentinel-grant-detail'), 'invalid_grant'],
-    ['an issuer that was not confirmed', new IssuerError('databricks'), 'issuer_mismatch'],
+    [
+      'an issuer that was not confirmed',
+      new IssuerError('databricks'),
+      'issuer_mismatch',
+      '&serverName=databricks',
+    ],
   ])(
     'logs and redirects safe code when token exchange fails (%s)',
-    async (_label, error, expectedCode) => {
+    async (_label, error, expectedCode, rest = '') => {
       const claimCallback = jest.fn().mockResolvedValue(claimedResult);
       const handler = createMCPOAuthCallbackHandler({
         getFlowManager: () => flowManager,
@@ -192,7 +197,7 @@ describe('createMCPOAuthCallbackHandler', () => {
           error: expectedCode,
         },
       );
-      expect(redirect).toHaveBeenCalledWith(`/oauth/error?error=${expectedCode}`);
+      expect(redirect).toHaveBeenCalledWith(`/oauth/error?error=${expectedCode}${rest}`);
       const serialized = inspect([jest.mocked(logger.error).mock.calls, redirect.mock.calls], {
         depth: null,
       });
