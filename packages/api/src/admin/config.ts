@@ -1545,7 +1545,7 @@ type RemovalStop =
 type RemovalResult = RemovalStop | { status: 200 };
 
 /** A planned write that fails validation across layers. */
-class ConfigValidationError extends Error {
+export class ConfigValidationError extends Error {
   constructor(readonly issues: ConfigOverrideIssue[]) {
     super('Invalid config override');
   }
@@ -2676,6 +2676,83 @@ function getEnteredChangeSecrets(changes: readonly PreparedChange[]): Set<string
 
 // ── Handler factory ──────────────────────────────────────────────────
 
+export type ImageConfigDeps = Pick<
+  AdminConfigDeps,
+  'withImageConfigLock' | 'getImageConfigPeers' | 'getAppConfig' | 'findConfigByPrincipal'
+>;
+
+/** A profile may overlap several different combinations of role, group and user
+ * settings. Check the actual merge order, including disabled fields and tombstones. */
+export async function withImageValidation<T>(
+  deps: ImageConfigDeps,
+  stored: ConfigRecord | null,
+  draft: ConfigDraft,
+  principal: Pick<ConfigRecord, 'principalType' | 'principalId' | 'tenantId'>,
+  write: () => Promise<T>,
+): Promise<T> {
+  const { getImageConfigPeers, withImageConfigLock } = deps;
+  if (!getImageConfigPeers || !withImageConfigLock) return write();
+  const { principalType, principalId, tenantId } = principal;
+  const settings = (record: ConfigDraft | null) => {
+    const image = record?.overrides?.fileConfig?.imageGeneration;
+    const hidden =
+      record?.tombstones?.filter((path) =>
+        /^fileConfig(?:\.imageGeneration(?:\.|$)|$)/.test(path),
+      ) ?? [];
+    if (image?.keepOriginal == null && image?.watermark?.enabled == null && !hidden.length) return;
+    return [
+      image?.keepOriginal,
+      image?.watermark?.enabled,
+      hidden,
+      record?.priority,
+      record?.isActive,
+    ];
+  };
+  if (isSameConfigValue(settings(stored), settings(draft))) return write();
+  return withImageConfigLock(tenantId, async (fence) => {
+    const [config, base, peers] = await Promise.all([
+      deps.getAppConfig?.({ tenantId, baseOnly: true }),
+      isBaseConfigPrincipal(principal)
+        ? null
+        : runInPartition(tenantId, () =>
+            deps.findConfigByPrincipal(PrincipalType.ROLE, BASE_CONFIG_PRINCIPAL_ID),
+          ),
+      runInPartition(tenantId, () => getImageConfigPeers(principalType, principalId)),
+    ]);
+    const candidate = { ...principal, ...draft, _id: stored?._id ?? 'new' };
+    const floor = { fileConfig: config?.config?.fileConfig };
+    // Roles can also apply to people with no individual or group overrides.
+    const sets = principalType === PrincipalType.ROLE || !peers.length ? [[], ...peers] : peers;
+    for (const profiles of sets) {
+      const layers = base ? [base, ...profiles] : profiles;
+      const effective = resolveRawConfig(floor, draft.isActive ? [...layers, candidate] : layers)
+        .fileConfig?.imageGeneration;
+      if (!effective?.keepOriginal || !effective.watermark?.enabled) continue;
+      const before = resolveRawConfig(floor, stored?.isActive ? [...layers, stored] : layers)
+        .fileConfig?.imageGeneration;
+      // An unrelated member's legacy conflict need not block an entire role.
+      if (
+        (principalType !== PrincipalType.USER || !draft.isActive || !settings(draft)) &&
+        before?.keepOriginal &&
+        before.watermark?.enabled
+      )
+        continue;
+      const field = before?.keepOriginal ? 'watermark.enabled' : 'keepOriginal';
+      const path = 'fileConfig.imageGeneration.' + field;
+      throw new ConfigValidationError([
+        {
+          path,
+          segments: path.split('.'),
+          code: 'custom',
+          params: { reason: 'watermark_conflicts_with_keep_original' },
+        },
+      ]);
+    }
+    await fence();
+    return write();
+  });
+}
+
 export function createAdminConfigHandlers(deps: AdminConfigDeps): {
   listConfigs: (req: ServerRequest, res: Response) => Promise<Response>;
   getConfigMeta: (req: ServerRequest, res: Response) => Promise<Response>;
@@ -2792,74 +2869,6 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
     return [...saved].some((section) => section in stored.overrides && !stamped.has(section));
   }
 
-  /** A profile may overlap several different combinations of role, group and user
-   * settings. Check the actual merge order, including disabled fields and tombstones. */
-  async function withImageValidation<T>(
-    stored: ConfigRecord | null,
-    draft: ConfigDraft,
-    principal: Pick<ConfigRecord, 'principalType' | 'principalId' | 'tenantId'>,
-    write: () => Promise<T>,
-  ): Promise<T> {
-    const { getImageConfigPeers, withImageConfigLock } = deps;
-    if (!getImageConfigPeers || !withImageConfigLock) return write();
-    const { principalType, principalId, tenantId } = principal;
-    const settings = (record: ConfigDraft | null) => {
-      const image = record?.overrides?.fileConfig?.imageGeneration;
-      const hidden =
-        record?.tombstones?.filter((path) =>
-          /^fileConfig(?:\.imageGeneration(?:\.|$)|$)/.test(path),
-        ) ?? [];
-      if (image?.keepOriginal == null && image?.watermark?.enabled == null && !hidden.length)
-        return;
-      return [
-        image?.keepOriginal,
-        image?.watermark?.enabled,
-        hidden,
-        record?.priority,
-        record?.isActive,
-      ];
-    };
-    if (isSameConfigValue(settings(stored), settings(draft))) return write();
-    return withImageConfigLock(tenantId, async (fence) => {
-      const [config, base, peers] = await Promise.all([
-        getBaseAppConfig(tenantId),
-        isBaseConfigPrincipal(principal) ? null : readActiveBase(tenantId),
-        runInPartition(tenantId, () => getImageConfigPeers(principalType, principalId)),
-      ]);
-      const candidate = { ...principal, ...draft, _id: stored?._id ?? 'new' };
-      const floor = { fileConfig: config?.config?.fileConfig };
-      // Roles can also apply to people with no individual or group overrides.
-      const sets = principalType === PrincipalType.ROLE || !peers.length ? [[], ...peers] : peers;
-      for (const profiles of sets) {
-        const layers = base ? [base, ...profiles] : profiles;
-        const effective = resolveRawConfig(floor, draft.isActive ? [...layers, candidate] : layers)
-          .fileConfig?.imageGeneration;
-        if (!effective?.keepOriginal || !effective.watermark?.enabled) continue;
-        const before = resolveRawConfig(floor, stored?.isActive ? [...layers, stored] : layers)
-          .fileConfig?.imageGeneration;
-        // An unrelated member's legacy conflict need not block an entire role.
-        if (
-          (principalType !== PrincipalType.USER || !draft.isActive || !settings(draft)) &&
-          before?.keepOriginal &&
-          before.watermark?.enabled
-        )
-          continue;
-        const field = before?.keepOriginal ? 'watermark.enabled' : 'keepOriginal';
-        const path = 'fileConfig.imageGeneration.' + field;
-        throw new ConfigValidationError([
-          {
-            path,
-            segments: path.split('.'),
-            code: 'custom',
-            params: { reason: 'watermark_conflicts_with_keep_original' },
-          },
-        ]);
-      }
-      await fence();
-      return write();
-    });
-  }
-
   /** A person's role or other groups can override the YAML/Base floor. Check
    * each affected member's effective settings just before the write. */
   function floorIssues(type: PrincipalType, issues: ConfigOverrideIssue[]) {
@@ -2882,7 +2891,7 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
     if (!change || !deps.getImageConfigPeers) return write(expected);
     const stored = await readStoredConfig(principalType, principalId);
     if (!stored || (expected && expected !== getConfigRevision(stored))) return write(expected);
-    return withImageValidation(stored, { ...stored, ...change }, stored, () =>
+    return withImageValidation(deps, stored, { ...stored, ...change }, stored, () =>
       write(getConfigRevision(stored)),
     );
   }
@@ -3138,6 +3147,7 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
         },
         write: (draft, revision) =>
           withImageValidation(
+            deps,
             current,
             draft,
             { principalType, principalId, tenantId: scope.tenantId },
@@ -3555,6 +3565,7 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
         },
         write: (draft, revision) =>
           withImageValidation(
+            deps,
             attempt.stored,
             draft,
             { principalType, principalId, tenantId: scope.tenantId },
@@ -5249,7 +5260,7 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
         if (dryRun) {
           const principal = { principalType, principalId, tenantId: scope.tenantId };
           assertDestinations({ stored, draft, base, baseConfig, principal, platform, saved });
-          await withImageValidation(stored, draft, principal, async () => undefined);
+          await withImageValidation(deps, stored, draft, principal, async () => undefined);
           return { draft: null, result: { report: { ...report, planned } } };
         }
         return { draft, result: { report } };
