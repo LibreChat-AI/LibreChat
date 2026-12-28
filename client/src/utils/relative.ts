@@ -9,7 +9,14 @@ const UNITS: Array<[Intl.RelativeTimeFormatUnit, number]> = [
 
 /** "3 days ago" in the reader's language: the largest whole unit since `date`, or "now". */
 export function formatTimeAgo(date: Date, now: number, locale?: string): string {
-  const format = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+  return formatRelativeTime(date, now, new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }));
+}
+
+export function formatRelativeTime(
+  date: Date,
+  now: number,
+  format: Intl.RelativeTimeFormat,
+): string {
   const elapsed = now - date.getTime();
   for (const [unit, size] of UNITS) {
     if (Math.abs(elapsed) >= size) {
