@@ -11,10 +11,12 @@ import {
 import type { DiscordPrivateReply } from './webhook';
 import { createDiscordDeploymentKeys, discordInboxScope } from './keys';
 import { AgentTriggerExecutionError } from '~/agents/triggers/host';
+import { createDiscordAskGeneration } from './generation';
 import { encryptCredential } from '~/crypto/credentials';
 import { createDiscordWebhookClient } from './webhook';
 import { createDiscordCommandWorker } from './worker';
 import { createDiscordTelemetry } from './telemetry';
+import copy from './locales/en.json';
 
 jest.mock('@librechat/data-schemas', () => {
   process.env.CREDS_KEY ??= 'ab'.repeat(32);
@@ -355,6 +357,54 @@ describe.each(['standalone', 'replica set'])(
         } finally {
           wallOffset = 0;
         }
+      },
+    );
+
+    it.each(['tool_approval', 'ask_user_question'])(
+      'replaces a delivered %s link when stopped after job cleanup',
+      async (type) => {
+        const job = jest.fn().mockResolvedValue({
+          status: 'requires_action',
+          createdAt: receipt.generationCreatedAt,
+          metadata: { tenantId, userId: owner.userId, pendingAction: { type } },
+        });
+        const generation = createDiscordAskGeneration({
+          dispatch: jest.fn(),
+          resume: jest.fn(),
+          stop: jest.fn(),
+          job,
+          message: async () => ({
+            conversationId: receipt.conversationId,
+            isCreatedByUser: false,
+            unfinished: true,
+            metadata: { stopped: true },
+          }),
+        });
+        ask.authorize.mockResolvedValue(owner);
+        ask.generation.start.mockResolvedValue({ ...receipt, responseMessageId: 'reply' });
+        ask.generation.answer.mockImplementation(generation.answer);
+        const edits: string[] = [];
+        request.mockImplementation(async (_url, init) => {
+          if (init?.method === 'PATCH') edits.push(JSON.parse(String(init.body)).content);
+          return Response.json({ id: '55' });
+        });
+        await submit('65', 'ask');
+        await scoped(() => mark(applicationId, '65'));
+        await work();
+        await work();
+        const link = 'Respond in LibreChat: <https://chat.test/c/' + receipt.conversationId + '>';
+        expect(edits).toEqual([link]);
+        const poll = async () => {
+          await db.models.DiscordInbox.collection.updateOne(
+            { eventId: '65' },
+            { $unset: { availableAt: '' } },
+          );
+          await work();
+        };
+        await poll();
+        job.mockResolvedValue(undefined);
+        await poll();
+        expect(edits).toEqual([link, copy.stoppedAnswer]);
       },
     );
 
