@@ -407,18 +407,9 @@ async function subscribe(
     const link = subscriptionLink(deps, subscription.id);
     return refuse('turned_off', `Following from chats is turned off for you. To allow it: ${link}`);
   }
-  const requested = events.types ?? known;
-  const types =
-    subscription == null
-      ? requested
-      : requested.filter((event) => subscription.events.some((type) => type === event));
-  if (types.length === 0) {
-    return refuse(
-      'invalid_events',
-      'This trigger listens to none of these events. Check its event types in Automations.',
-    );
-  }
   if (run.preview || subscription == null || !found) {
+    // Explicit watches route by their own event selection, independent of the trigger's list.
+    const types = events.types ?? known;
     const { actors, bots } = subscription ?? draft;
     const actorless = types.filter((type) => service.actorless?.some((event) => event === type));
     const onlyChecks = actorless.length === types.length;
@@ -429,7 +420,6 @@ async function subscribe(
         actors: onlyChecks ? 'any' : actors,
         bots: onlyChecks || bots,
         ...(subscription?.when && { conditions: true }),
-        ...(types.length < requested.length && { events: types }),
         ...(actorless.includes('github.check_suite.completed') && { checks: true }),
       },
     };

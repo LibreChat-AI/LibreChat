@@ -491,15 +491,16 @@ describe('subscribe', () => {
       decision: 'ask',
       reason: expect.stringContaining('Actors: any. Bots: yes'),
     });
+    // An explicit chat watch uses its own event types, even under a narrower trigger.
     await change({ events: ['github.pull_request.closed'] });
-    expect(await preview()).toMatchObject({
-      decision: 'ask',
-      reason: expect.stringContaining('Events: github.pull_request.closed'),
-    });
-    expect(await preview({ events: ['github.issue_comment.created'] })).toMatchObject({
-      decision: 'deny',
-      reason: expect.stringContaining('invalid_events'),
-    });
+    const all = await preview();
+    expect(all.decision).toBe('ask');
+    expect(all.reason).toContain('Checks exempt.');
+    expect(all.updatedInput?.events).toBeUndefined();
+    const events = ['github.issue_comment.created'];
+    const comments = await preview({ events });
+    expect(comments.decision).toBe('ask');
+    expect((await subscribe(comments.updatedInput)).subscribed?.events).toEqual(events);
   });
 
   it('runs every item of one connection under the same trigger', async () => {
