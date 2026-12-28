@@ -1,9 +1,14 @@
 import { logger } from '@librechat/data-schemas';
-import { SubagentResolutionError, getSubagentResolutionFailureMessage } from '@librechat/agents';
+import {
+  GraphEvents,
+  SubagentResolutionError,
+  getSubagentResolutionFailureMessage,
+} from '@librechat/agents';
 import type { SubagentResolutionDiagnostic } from '@librechat/agents';
 import {
   describeErrorCauses,
   describeStackFrames,
+  redactSubagentFailures,
   findMCPAuthenticationFailure,
   reportSubagentResolutionFailure,
 } from './subagent';
@@ -291,5 +296,57 @@ describe('reportSubagentResolutionFailure', () => {
         ),
       ).toBeUndefined();
     });
+  });
+});
+
+describe('redactSubagentFailures', () => {
+  const said = '401 Invalid key AIzaMADEUP-0000000000000';
+  const safe = '401 Invalid key AIza[REDACTED]';
+
+  async function relay(event: string, data: object): Promise<unknown> {
+    const received: unknown[] = [];
+    const handlers = redactSubagentFailures({
+      [event]: {
+        handle: (_name, seen) => {
+          received.push(seen);
+        },
+      },
+    });
+    await handlers?.[event].handle(event, data as never);
+    return received[0];
+  }
+
+  it('removes keys from the update that ends a failed subagent', async () => {
+    const seen = await relay(GraphEvents.ON_SUBAGENT_UPDATE, {
+      phase: 'error',
+      label: `Subagent "reader" errored: ${said}`,
+      data: { message: said },
+    });
+
+    expect(seen).toEqual({
+      phase: 'error',
+      label: `Subagent "reader" errored: ${safe}`,
+      data: { message: safe },
+    });
+  });
+
+  it("removes keys from a nested subagent's result as the child's update carries it", async () => {
+    const step = (output: string) => ({
+      phase: 'run_step_completed',
+      data: { result: { id: 'step', tool_call: { output } } },
+    });
+
+    expect(await relay(GraphEvents.ON_SUBAGENT_UPDATE, step(`Subagent error: ${said}`))).toEqual(
+      step(`Subagent error: ${safe}`),
+    );
+  });
+
+  it('removes keys from the result the parent keeps, and leaves other results alone', async () => {
+    const step = (output: string) => ({ result: { id: 'step', tool_call: { output } } });
+
+    expect(await relay(GraphEvents.ON_RUN_STEP_COMPLETED, step(`Subagent error: ${said}`))).toEqual(
+      step(`Subagent error: ${safe}`),
+    );
+    expect(await relay(GraphEvents.ON_RUN_STEP_COMPLETED, step(said))).toEqual(step(said));
   });
 });

@@ -14113,7 +14113,7 @@ describe('AgentClient - resumeCompletion content protection', () => {
   it.each([undefined, 24, 3000])(
     'keeps the provider explanation with limit %s on a terminal resumed model failure',
     async (maxProviderErrorChars) => {
-      const explanation = '400 Request rejected: this prompt cannot be masked safely';
+      const explanation = 'Request rejected: this prompt cannot be masked safely';
       const trackTerminalProviderError = (providerError) => {
         mockCreateRun.mockImplementation(async (options) => {
           const tracker = options.modelCallbacks.find(
@@ -14129,7 +14129,8 @@ describe('AgentClient - resumeCompletion content protection', () => {
         });
       };
 
-      trackTerminalProviderError(Object.assign(new Error(explanation), { status: 400 }));
+      /** The library opens its message with the status, which the payload already carries. */
+      trackTerminalProviderError(Object.assign(new Error(`400 ${explanation}`), { status: 400 }));
       const context = makeContext(undefined);
       context.options.req.config.endpoints = { agents: { maxProviderErrorChars } };
 

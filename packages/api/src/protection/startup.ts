@@ -3,8 +3,8 @@ import { hasActivePiiPatterns, filterPiiStarterPatternSchema } from 'librechat-d
 import type { FiltersConfig } from 'librechat-data-provider';
 
 /**
- * Says at start-up where `redact` cannot replace text: everywhere but in the text of a new chat
- * message. Such a rule blocks what it finds, which its operator should know. It changes nothing.
+ * Says at start-up where `redact` cannot replace text: everywhere but in a new chat message and in
+ * what a caller of the API or another agent says. Such a rule blocks what it finds, which its operator should know. It changes nothing.
  */
 export function checkFilterActions(filters: FiltersConfig | null | undefined): void {
   for (const [source, filter] of Object.entries(filters ?? {})) {
@@ -15,7 +15,7 @@ export function checkFilterActions(filters: FiltersConfig | null | undefined): v
     const fields: readonly string[] | undefined = pii.fields;
     if (source === 'messages' && (fields == null || fields.includes('text'))) {
       logger.info(
-        '[filters] `filters.messages.pii` replaces what it finds in a new chat message that is only text. It blocks a match in an edit, a file, a quote, an API request or a scheduled run.',
+        '[filters] `filters.messages.pii` replaces what it finds in a new chat message that is only text, in the user messages of an API request, in the input of an event and in a message of another agent. It blocks a match in an edit, a file, a quote, instructions, tool arguments and results, the payload of an event or a scheduled run.',
       );
       continue;
     }

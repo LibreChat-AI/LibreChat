@@ -126,8 +126,6 @@ export const CHANNEL_RUN_REFUSALS = [
   'content_policy_violation',
   'TWO_FACTOR_ENROLLMENT_REQUIRED',
   'background_sign_in_required',
-  'plugin_refused',
-  'plugin_check_failed',
   'start_refused',
 ] as const;
 export type ChannelRunRefusal = (typeof CHANNEL_RUN_REFUSALS)[number];
@@ -151,6 +149,8 @@ export const CHANNEL_RUN_FAILURES = [
   'tool_missing',
   'tool_denied',
   'tool_unavailable',
+  'plugin_refused',
+  'plugin_check_failed',
 ] as const;
 export type ChannelRunFailure = (typeof CHANNEL_RUN_FAILURES)[number];
 

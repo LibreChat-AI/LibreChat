@@ -1,6 +1,6 @@
 import type { SubmissionChecker } from '~/agents/hooks/submission';
 import type { ChatTurnOrigin } from './origin';
-import { SubmissionRefusedError } from '~/agents/hooks/submission';
+import { SubmissionRefusedError } from '~/agents/hooks/refusal';
 import { setPluginHookSource } from '~/agents/hooks/source';
 import { restoreChatTurnOrigin } from './origin';
 import { readChatTurnState } from './state';

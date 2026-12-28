@@ -567,6 +567,12 @@ describe('resolveUploadErrorMessage', () => {
     );
   });
 
+  test('removes a key from the details it preserves', () => {
+    expect(
+      resolveUploadErrorMessage({ message: 'file_ids refused for AIzaMADEUP-0000000000000' }),
+    ).toBe('Error processing file: file_ids refused for AIza[REDACTED]');
+  });
+
   test('maps file_ids errors to a fixed message when redaction is enabled', () => {
     const rawMessage = 'max file_ids reached for PRIVATE-UPLOAD';
     const result = resolveUploadErrorMessage({ message: rawMessage }, undefined, true);

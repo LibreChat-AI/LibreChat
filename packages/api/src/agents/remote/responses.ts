@@ -111,6 +111,7 @@ import { createMCPRuntimeRequestBody } from '~/mcp/request';
 import { incompleteResponse } from '../responses/segments';
 import { stripUnusableSummaryParts } from '../compaction';
 import { waitForAgentExecutionWrites } from './lifecycle';
+import { SubmissionRefusedError } from '../hooks/refusal';
 import { admitRemoteMessage, withNotes } from './message';
 import { announceReply } from '~/conversations/announce';
 import { CHILD_THREAD_READ_ONLY_ERROR } from '../guard';
@@ -532,8 +533,7 @@ export async function runRemoteResponse(
             filterConfig,
           );
       if (!asked.ok) {
-        const { message, code } = asked.body;
-        return output.error(asked.status, message, 'invalid_request', code);
+        throw new SubmissionRefusedError(asked.body);
       }
 
       if (!callerMay(agent, 'instructions')) {

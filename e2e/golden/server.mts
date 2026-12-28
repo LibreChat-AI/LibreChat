@@ -236,6 +236,8 @@ export interface Setup {
   bounded?: boolean;
   /** MCP servers that are programs, which note their starts in this file. */
   programs?: string;
+  /** The packages in `plugins` are installed, and their programs may run. */
+  plugins?: boolean;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
   counted?: boolean;
   /** Picks the port to serve on, in place of `freePort`. */
@@ -380,6 +382,11 @@ export class Server {
       ...(this.setup.rare && { USER_PRINCIPALS_CACHE_TTL_MS: '0' }),
       ...(this.setup.counted && COUNTED.env),
       ...(this.setup.programs && SPLIT),
+      ...(this.setup.plugins && {
+        DEPLOYMENT_PLUGIN_HOOKS: 'true',
+        DEPLOYMENT_PLUGINS_DIR: path.join(import.meta.dirname, 'plugins'),
+        DEPLOYMENT_PLUGIN_DATA_DIR: this.pluginData,
+      }),
     };
     this.boot = this.setup.root
       ? path.join(path.resolve(this.setup.root), 'e2e', 'golden', 'boot.cjs')
@@ -411,6 +418,11 @@ export class Server {
   async startHost(outdated = false): Promise<void> {
     this.restarted = fs.statSync(this.log).size;
     if (!(await this.launchHost(outdated))) throw new Error(`Its port was taken:\n${this.tail()}`);
+  }
+
+  /** With `plugins`: where their programs may write. */
+  get pluginData(): string {
+    return path.join(this.home, 'plugin-data');
   }
 
   /** The process that serves the app, and the one that executes runs where there is one. */

@@ -2,7 +2,6 @@ import {
   CHANNEL_RUN_REFUSALS,
   CHANNEL_SIGN_IN_REQUIRED,
   CHANNEL_RUN_MAX_JSON_BYTES,
-  CHANNEL_REFUSAL_REASON_MAX_CHARS,
 } from 'librechat-data-provider';
 import type { ChannelRunRefusal } from 'librechat-data-provider';
 
@@ -12,8 +11,6 @@ export class ServiceError extends Error {
     readonly code = '',
     /** Where the user can fix the failure. Untrusted: check it before showing it. */
     readonly url?: string,
-    /** What a plugin said about the message it refused. Untrusted: shown to its sender as text. */
-    readonly reason?: string,
   ) {
     super(`Channel service returned HTTP ${status}`);
   }
@@ -138,14 +135,9 @@ export class ServiceClient {
     if (!response.ok) {
       let code = '';
       let url: string | undefined;
-      let reason: string | undefined;
       try {
-        const {
-          error,
-          url: link,
-        }: { error?: string | { code?: string; message?: unknown }; url?: unknown } = JSON.parse(
-          bytes.toString(),
-        );
+        const { error, url: link }: { error?: string | { code?: string }; url?: unknown } =
+          JSON.parse(bytes.toString());
         const name = (typeof error === 'object' ? error.code : error) ?? '';
         if (
           (response.status === 403 && name === 'channel_link_required') ||
@@ -164,18 +156,10 @@ export class ServiceClient {
           code = name;
           url = link;
         }
-        if (
-          (name === 'plugin_refused' || name === 'plugin_check_failed') &&
-          typeof error === 'object' &&
-          typeof error.message === 'string'
-        ) {
-          code = name;
-          reason = error.message.slice(0, CHANNEL_REFUSAL_REASON_MAX_CHARS);
-        }
       } catch {
         /* Untrusted error bodies are never exposed. */
       }
-      throw new ServiceError(response.status, code, url, reason);
+      throw new ServiceError(response.status, code, url);
     }
     try {
       const value: T = JSON.parse(bytes.toString());

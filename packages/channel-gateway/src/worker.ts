@@ -558,10 +558,7 @@ export class ChannelWorker {
       const refused = lastingRefusal(error);
       if (refused) {
         // An older LibreChat does not take the refusal.
-        const refusedReason = error instanceof ServiceError ? error.reason : undefined;
-        const ended = await this.client
-          .prepare(fence, signal, { refused, refusedReason })
-          .catch(() => null);
+        const ended = await this.client.prepare(fence, signal, { refused }).catch(() => null);
         if (ended?.settled || ended?.responseId) return ended;
       }
       const limited = error instanceof ServiceError && error.status === 429;

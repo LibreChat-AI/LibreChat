@@ -10,6 +10,7 @@ import type {
   SubmissionVerdict,
 } from './source';
 import type { TextContentFragment } from '~/protection/types';
+import type { SubmissionRefusal } from './refusal';
 import { createConfiguredContentInspector } from '~/protection/runtime';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getMessageFilterPii } from '../policy';
@@ -128,19 +129,6 @@ export function filterPluginNotes(
   });
 }
 
-/** What the sender is told. Nothing of the message is kept. */
-export interface SubmissionRefusal {
-  code: ErrorTypes.PLUGIN_REFUSED | ErrorTypes.PLUGIN_CHECK_FAILED;
-  plugin: string;
-  /** For readers of plain text, such as programs. */
-  message: string;
-  /** The plugin's own words. */
-  reason?: string;
-  canSend?: boolean;
-  /** The check ran out of its time. */
-  slow?: boolean;
-}
-
 export type SubmissionAdmission =
   /** No `pluginContext`: no plugin was there to read the message. */
   { ok: true; pluginContext?: PluginNote[] } | { ok: false; status: 400; body: SubmissionRefusal };
@@ -182,14 +170,4 @@ export async function admitSubmission(
     return { ok: false, status: 400, body: toRefusal(verdict) };
   }
   return { ok: true, pluginContext: filterPluginNotes(verdict.context, config) };
-}
-
-/** A turn that a plugin did not let in. */
-export class SubmissionRefusedError extends Error {
-  readonly name = 'SubmissionRefusedError';
-  readonly status = 400;
-
-  constructor(readonly body: SubmissionRefusal) {
-    super(body.message);
-  }
 }

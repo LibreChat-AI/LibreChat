@@ -356,12 +356,7 @@ export class ChannelClient extends ServiceClient {
   async prepare(
     fence: ChannelRunFence,
     signal?: AbortSignal,
-    options?: {
-      threadContext?: string;
-      ownThreadText?: boolean;
-      refused?: ChannelRunRefusal;
-      refusedReason?: string;
-    },
+    options?: { threadContext?: string; ownThreadText?: boolean; refused?: ChannelRunRefusal },
   ): Promise<ResponsePreparation> {
     const result = await this.runs<ResponsePreparation>(
       `/${encodeURIComponent(fence.runId)}/response/prepare`,
@@ -370,7 +365,6 @@ export class ChannelClient extends ServiceClient {
         ...(options?.threadContext ? { threadContext: options.threadContext } : {}),
         ...(options?.ownThreadText ? { ownThreadText: true } : {}),
         ...(options?.refused ? { refused: options.refused } : {}),
-        ...(options?.refusedReason ? { refusedReason: options.refusedReason } : {}),
       },
       signal,
     );

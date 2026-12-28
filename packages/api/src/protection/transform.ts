@@ -39,9 +39,18 @@ export class PiiTransformationError extends Error {
   }
 }
 
+/** One value that a session has replaced, under the marker it gave out for it. */
+export interface PiiReplacement {
+  readonly type: PiiPlaceholderType;
+  readonly index: number;
+  readonly value: string;
+}
+
 export interface PiiTransformationSession {
   /** Applies this rule to selected text fields; the caller must still enforce all other policies. */
   transform(fragment: TextContentFragment): PiiTransformationResult;
+  /** What a marker of this session stands for; `undefined` for one the text came with. */
+  replaced(marker: string): PiiReplacement | undefined;
 }
 
 function readLimit(value: number | undefined, fallback: number, maximum: number): number {
@@ -79,7 +88,8 @@ function mergedMatches(matches: readonly PatternTextMatch[]): PatternTextMatch[]
  * A session owns only ephemeral, bounded mappings; never log or persist it.
  */
 export function createPiiTextTransformer(config: PiiRedactionConfig): {
-  createSession(): PiiTransformationSession;
+  /** `texts` are those the session is for, so that it gives out no marker that one of them holds. */
+  createSession(texts?: readonly string[]): PiiTransformationSession;
 } {
   if (config.action !== 'redact') {
     throw new PatternConfigurationError('PII transformation requires the redact action');
@@ -107,14 +117,15 @@ export function createPiiTextTransformer(config: PiiRedactionConfig): {
   const inspector = createPatternContentInspector(config, { linearTime: true });
 
   return {
-    createSession() {
+    createSession(texts = []) {
       const placeholders = new Map<string, string>();
-      const issued = new Set<string>();
-      const reserved = new Set<string>();
+      const issued = new Map<string, PiiReplacement>();
+      const reserved = new Set(texts.flatMap((text) => text.match(marker) ?? []));
       const nextByCategory = new Map<PiiPlaceholderType, number>();
       let remainingCharacters = maxCharacters;
       let remainingMatches = maxMatches;
       return {
+        replaced: (found) => issued.get(found),
         transform(fragment) {
           let matches: readonly PatternTextMatch[];
           try {
@@ -165,7 +176,7 @@ export function createPiiTextTransformer(config: PiiRedactionConfig): {
               } while (reserved.has(placeholder) || issued.has(placeholder));
               nextByCategory.set(type, next);
               placeholders.set(key, placeholder);
-              issued.add(placeholder);
+              issued.set(placeholder, { type, index: next, value });
             }
             categories.set(type, (categories.get(type) ?? 0) + 1);
             parts.push(fragment.text.slice(offset, start), placeholder);

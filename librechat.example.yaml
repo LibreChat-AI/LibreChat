@@ -2864,9 +2864,10 @@ endpoints:
 #   block   (default) refuse it; the sender is told which kind of value it holds
 #   audit   accept it and write a report to the server log: rule, label, source, field,
 #           number of occurrences and request id, never the content. Use it to try a policy.
-#   redact  replace each match by a marker such as [EMAIL_1], in one place only: the text of
-#           a new chat message that is only text. Everywhere else `redact` blocks, and the
-#           server says so at start-up for each source where it can only block.
+#   redact  replace each match by a marker such as [EMAIL_1]: in a new chat message that is only
+#           text, in the `user` messages of an API request, in the `input` of an event and in a
+#           message of another agent (A2A). Everywhere else `redact` blocks, and the server says
+#           so at start-up for each source where it can only block.
 # Omit `starterPatterns` to enable the full starter catalog; set it to `[]`
 # to disable starters while retaining any configured custom patterns.
 # Enabling or changing this policy does not rewrite or delete stored records.
@@ -2892,11 +2893,14 @@ endpoints:
 #     pii:
 #       action: audit # `block` (default), `audit`, or opt-in `redact`
 #       # `redact` needs the field `text` and a valid CREDS_KEY. A match in an edit, a file, a quote,
-#       # an API request, a scheduled run or another field is blocked. The sender keeps seeing the
-#       # original, which is stored encrypted and deleted with the message. Every user has a key of
-#       # their own for it, itself encrypted with CREDS_KEY: changing CREDS_KEY makes stored originals
-#       # unreadable until the old value is back. The model, shares and exports get the marker.
-#       # maxCharacters: 65536 # bounded total inspected text per transformation session
+#       # instructions, tool arguments or results, a scheduled run or another field is blocked. In the
+#       # chat the sender keeps seeing the original, which is stored encrypted and deleted with the
+#       # message. Every user has a key of their own for it, itself encrypted with CREDS_KEY: changing
+#       # CREDS_KEY makes stored originals unreadable until the old value is back. The model, shares
+#       # and exports get the marker. An API caller learns from the header X-LibreChat-Redactions how
+#       # many values were replaced; their originals are not stored.
+#       # maxCharacters: 65536 # total text per message, or of all user messages in an API request;
+#       #   above it a request with a match is blocked (maximum 262144)
 #       # maxMatches: 256 # bounded matches per transformation session
 #       # Custom patterns may set category: email, phone, name, payment_card, bank_account,
 #       # government_id, credential, or custom.
