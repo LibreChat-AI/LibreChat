@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import { phrase } from './texts';
 
 const headers = { Authorization: 'Bearer fixture-token', 'X-Tenant': 'fixture-tenant' };
 const fixture = async (page: Page, action: 'reset' | 'finish' | 'branch') =>
@@ -8,7 +9,7 @@ const fixture = async (page: Page, action: 'reset' | 'finish' | 'branch') =>
   ).toBe(true);
 
 async function send(page: Page, text: string) {
-  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  const field = page.getByRole('textbox', { name: phrase('com_ui_message_input') });
   await field.fill(text);
   await field.press('Enter');
 }
@@ -118,8 +119,8 @@ test('a chat whose agent is gone waits for another choice, which is remembered',
   await page.getByRole('button', { name: 'Old notes' }).click();
   await expect(page.getByText('Stored answer about Old notes')).toBeVisible();
   await expect(page.getByTestId('status')).toHaveText('ready unavailable');
-  await page.getByRole('textbox', { name: 'Saisie du message' }).fill('hello');
-  const button = page.getByRole('button', { name: 'Envoyer un message' });
+  await page.getByRole('textbox', { name: phrase('com_ui_message_input') }).fill('hello');
+  const button = page.getByRole('button', { name: phrase('com_nav_send_message') });
   await expect(button).toBeDisabled();
   await page.getByTestId('chat-agent-picker').click();
   await expect(page.getByRole('menuitemradio')).toHaveText([/General help/, /Sales analyst/]);
@@ -192,7 +193,7 @@ test('the host hears how a reply ended after the reader left its chat', async ({
 test('a suggestion fills the composer, and unsent text survives the frame and a reload', async ({
   page,
 }) => {
-  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  const field = page.getByRole('textbox', { name: phrase('com_ui_message_input') });
   const suggestion = page.getByRole('button', { name: 'Suggest pricing' });
   await suggestion.click();
   await expect(field).toHaveValue('pricing in May');
@@ -215,11 +216,11 @@ test('the composer takes the focus of a button that goes away', async ({ page })
   await fill(page);
   await page.getByRole('button', { name: 'Open analysis' }).click();
   await expect(page.getByText('Row 11.')).toBeInViewport();
-  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  const field = page.getByRole('textbox', { name: phrase('com_ui_message_input') });
   const column = page.locator('[data-chat-panel] .scrollbar-gutter-stable');
   await column.hover();
   await page.mouse.wheel(0, -600);
-  const control = page.getByRole('button', { name: 'Aller en bas' });
+  const control = page.getByRole('button', { name: phrase('com_ui_scroll_to_bottom') });
   await expect(control).toBeEnabled();
   await control.focus();
   await page.keyboard.press('Enter');
@@ -258,14 +259,16 @@ test('after a click in the messages, the arrow and page keys scroll them', async
   expect(await press('ArrowUp')).toBeLessThan(0);
   expect(await press('ArrowDown')).toBeGreaterThan(0);
 
-  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  const field = page.getByRole('textbox', { name: phrase('com_ui_message_input') });
   await field.click();
   for (const key of ['ArrowUp', 'PageUp']) expect(await press(key)).toBe(0);
 
   const prompt = page.locator('#row-10');
   await prompt.hover();
-  await prompt.getByRole('button', { name: 'Modifier', exact: true }).click();
-  const editor = page.getByRole('region', { name: 'Modifier le message' }).getByRole('textbox');
+  await prompt.getByRole('button', { name: phrase('com_ui_edit'), exact: true }).click();
+  const editor = page
+    .getByRole('region', { name: phrase('com_ui_edit_message') })
+    .getByRole('textbox');
   await editor.fill('One\nTwo\nThree');
   /* The messages make room for the editor. */
   await page.waitForTimeout(400);
@@ -280,8 +283,8 @@ test('after a click in the messages, the arrow and page keys scroll them', async
 
   const reply = page.locator('#row-11');
   await reply.hover();
-  await reply.getByRole('button', { name: 'Plus d’options' }).click();
-  await expect(page.getByRole('menuitem', { name: 'Créer une branche' })).toBeVisible();
+  await reply.getByRole('button', { name: phrase('com_ui_more_options') }).click();
+  await expect(page.getByRole('menuitem', { name: phrase('com_ui_fork') })).toBeVisible();
   for (const key of ['ArrowDown', 'ArrowUp', 'PageUp', 'PageDown']) {
     expect(await press(key)).toBe(0);
   }
@@ -298,8 +301,8 @@ test('an edited prompt the server refuses stays open and in view', async ({ page
   await expect(page.getByText('Row 11.')).toBeInViewport();
   const prompt = page.locator('#row-0');
   await prompt.hover();
-  await prompt.getByRole('button', { name: 'Modifier', exact: true }).click();
-  const editor = page.getByRole('region', { name: 'Modifier le message' });
+  await prompt.getByRole('button', { name: phrase('com_ui_edit'), exact: true }).click();
+  const editor = page.getByRole('region', { name: phrase('com_ui_edit_message') });
   const field = editor.getByRole('textbox');
   await field.fill('Only the last quarter');
   await field.press('Control+Enter');
@@ -343,7 +346,7 @@ test("the toolbar takes a button of the host's, and forks the chat into a new on
   await reply.hover();
   /* The toolbar's buttons are laid out differently on a wide and a narrow page. */
   const own = reply.getByRole('button', { name: 'Open in report' });
-  const copy = reply.getByRole('button', { name: 'Copier dans le presse-papiers' });
+  const copy = reply.getByRole('button', { name: phrase('com_ui_copy_to_clipboard') });
   for (const width of [1280, 900]) {
     await page.setViewportSize({ width, height: 720 });
     const size = await copy.boundingBox();
@@ -357,9 +360,9 @@ test("the toolbar takes a button of the host's, and forks the chat into a new on
     'copy embed-analysis-2, report embed-analysis embed-analysis-2',
   );
 
-  await reply.getByRole('button', { name: 'Plus d’options' }).press('Enter');
-  const row = page.getByRole('menuitem', { name: 'Créer une branche' });
-  const panel = page.getByRole('menu', { name: 'Créer une branche' });
+  await reply.getByRole('button', { name: phrase('com_ui_more_options') }).press('Enter');
+  const row = page.getByRole('menuitem', { name: phrase('com_ui_fork') });
+  const panel = page.getByRole('menu', { name: phrase('com_ui_fork') });
   /* The menu takes focus as it opens, and would take it back from a row pressed before that. */
   await expect(page.getByRole('menu')).toBeFocused();
   await row.press('ArrowRight');
@@ -369,17 +372,17 @@ test("the toolbar takes a button of the host's, and forks the chat into a new on
   await expect(panel).toHaveCount(0);
   await expect(row).toBeFocused();
   await row.press('Enter');
-  await panel.getByRole('button', { name: 'Créer une branche', exact: true }).click();
+  await panel.getByRole('button', { name: phrase('com_ui_fork'), exact: true }).click();
   await expect(page.getByTestId('chat-id')).toHaveText('embed-analysis-fork');
-  await expect(page.getByRole('status').getByText(/créée avec succès/)).toBeVisible();
+  await expect(page.getByRole('status').getByText(phrase('com_ui_fork_success'))).toBeVisible();
   await expect(page.getByRole('button', { name: 'Quarterly analysis, forked' })).toHaveAttribute(
     'aria-current',
     'true',
   );
-  await expect(page.getByRole('textbox', { name: 'Saisie du message' })).toBeFocused();
+  await expect(page.getByRole('textbox', { name: phrase('com_ui_message_input') })).toBeFocused();
   await expect(page.getByTestId('events')).toHaveText(/conversation:forked$/);
   /* The notice leaves by itself, and never covers the host's page. */
-  await expect(page.getByText(/créée avec succès/)).toHaveCount(0);
+  await expect(page.getByText(phrase('com_ui_fork_success'))).toHaveCount(0);
 });
 
 test("an agent in the picker carries the host's line about it", async ({ page }) => {
@@ -411,7 +414,7 @@ for (const { name, css, rail, left } of layouts) {
   test(`the panel fills the width it is left in ${name}`, async ({ page }) => {
     const frame = page.getByRole('complementary', { name: 'Docked chat' });
     const panel = frame.locator('[data-chat-panel]');
-    const field = panel.getByRole('textbox', { name: 'Saisie du message' });
+    const field = panel.getByRole('textbox', { name: phrase('com_ui_message_input') });
     await expect(field).toBeAttached();
     await frame.evaluate(
       (host, { css, rail }) => {
@@ -441,7 +444,7 @@ test("a part keeps its width in a column of the host's own", async ({ page }) =>
 test("the host's hint is shown whole in a narrow panel and leaves the field's name alone", async ({
   page,
 }) => {
-  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  const field = page.getByRole('textbox', { name: phrase('com_ui_message_input') });
   await expect(field).toHaveAttribute('placeholder', 'Ask anything, use @ for context');
 
   /** The empty field beside the same field with one letter in it, which takes one line. */
@@ -467,7 +470,7 @@ test("the host's hint is shown whole in a narrow panel and leaves the field's na
 test("an @ in the message offers the host's own records and writes the one picked", async ({
   page,
 }) => {
-  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  const field = page.getByRole('textbox', { name: phrase('com_ui_message_input') });
   await field.click();
   await page.keyboard.type('compare  now');
   for (let step = 0; step < ' now'.length; step += 1) await page.keyboard.press('ArrowLeft');
@@ -505,7 +508,7 @@ for (const hold of [true, false]) {
     page.on('request', (request) => {
       if (request.url().endsWith('/api/agents/chat/abort')) stops.push(request.url());
     });
-    await page.getByRole('textbox', { name: 'Saisie du message' }).click();
+    await page.getByRole('textbox', { name: phrase('com_ui_message_input') }).click();
     await page.keyboard.type('why is @timestamp');
     await page.getByTestId('composer-send-button').hover();
     await page.keyboard.press('Enter');
@@ -534,7 +537,9 @@ const five = 'q1 a1 q2 a2 q3 a3 q4 a4 q5 a5';
 async function branch(page: Page) {
   await fixture(page, 'branch');
   await page.reload();
-  await page.getByRole('button', { name: 'Branches', exact: true }).click();
+  await page
+    .getByRole('button', { name: phrase('com_ui_fork_mode_branches'), exact: true })
+    .click();
   const newest = page.locator('.message-render').filter({ hasText: 'Answer b1' });
   await newest.hover();
   await newest.getByRole('navigation').getByRole('button').first().click();
@@ -548,7 +553,7 @@ type Painted = { rows: string; top: number };
 async function rerun(page: Page): Promise<() => Promise<Painted[]>> {
   const answer = page.locator('.message-render').filter({ hasText: 'Answer a1' });
   await answer.hover();
-  const button = answer.getByRole('button', { name: 'Régénérer' });
+  const button = answer.getByRole('button', { name: phrase('com_ui_regenerate') });
   await button.scrollIntoViewIfNeeded();
   await page.evaluate(() => {
     const painted: Painted[] = [];
@@ -616,7 +621,7 @@ test('Stop before the server has answered ends the reply there and shows what it
   });
   await rerun(page);
   await running;
-  await page.getByRole('button', { name: /^Arrêter/ }).click();
+  await page.getByRole('button', { name: phrase('com_nav_stop_generating') }).click();
   await expect(page.getByText('Answer 1 from Sales analyst')).toBeVisible();
   await expect(page.getByText('Answer a5')).toHaveCount(0);
   await expect(page.getByTestId('status')).toHaveText('ready ready');

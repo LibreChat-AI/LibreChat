@@ -36,6 +36,7 @@ try {
     'embed.tsx',
     'host.spec.ts',
     'embed.spec.ts',
+    'texts.ts',
     'server.mjs',
     'workspace.mjs',
     'playwright.config.ts',
