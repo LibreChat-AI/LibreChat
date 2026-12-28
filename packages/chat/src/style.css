@@ -384,6 +384,13 @@
   color: var(--watermark-fg, inherit);
 }
 
+.watermark-badge[data-size='small'] {
+  width: var(--watermark-diameter);
+  height: var(--watermark-diameter);
+  padding: 0;
+  gap: 0;
+}
+
 .watermark-icon {
   width: var(--watermark-icon-w, auto);
   height: var(--watermark-icon-h, auto);

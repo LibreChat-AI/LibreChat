@@ -20,7 +20,7 @@ describe('parseWatermarkPatch', () => {
         enabled: true,
         color: 'whiteTransparent',
         size: 'large',
-        position: 'topLeft',
+        position: 'top-left',
         language: 'nl',
       }),
     ).toEqual({
@@ -29,7 +29,7 @@ describe('parseWatermarkPatch', () => {
         enabled: true,
         color: 'whiteTransparent',
         size: 'large',
-        position: 'topLeft',
+        position: 'top-left',
         language: 'nl',
       },
     });

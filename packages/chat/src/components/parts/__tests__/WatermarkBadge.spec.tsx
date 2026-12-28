@@ -22,9 +22,13 @@ describe('WatermarkBadge', () => {
     expect(screen.getByText('AI-generated')).toBeInTheDocument();
   });
 
-  it('keeps the label text on the small overlay pill', () => {
-    render(<WatermarkBadge label="AI-generated" size="small" />);
-    expect(screen.getByText('AI-generated')).toBeInTheDocument();
+  it('renders the small overlay as a round icon badge', () => {
+    render(<WatermarkBadge label="{{0}} Generated" size="small" />);
+    const badge = screen.getByTestId('watermark-badge');
+    expect(screen.queryByText('Generated')).not.toBeInTheDocument();
+    expect(badge.querySelector('svg')).toBeInTheDocument();
+    expect(badge).toHaveAttribute('data-size', 'small');
+    expect(badge.style.getPropertyValue('--watermark-diameter')).not.toBe('');
   });
 
   it('sizes the overlay from the same ratios as the composited pill', () => {
@@ -33,6 +37,9 @@ describe('WatermarkBadge', () => {
     expect(large.margin).toBe(Math.max(2, Math.min(32, Math.round(512 * 0.025))));
 
     const small = resolveWatermarkMetrics(768, 512, 'small');
-    expect(small.fontSize).toBe(Math.max(10, Math.min(40, Math.round(768 * 0.024 * 0.75))));
+    expect(small.smallDiameter).toBe(
+      Math.max(small.iconWidth, small.iconHeight) + small.badgePadX * 2,
+    );
+    expect(small.smallDiameter).toBe(large.smallDiameter);
   });
 });

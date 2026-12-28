@@ -86,8 +86,9 @@ const Image = ({
   const { updateWatermark } = useUpdateWatermark(conversationId);
   const [localWatermark, setLocalWatermark] = useState<ImageProps['watermark']>(watermark);
   const { i18n } = useTranslation();
-  const uiLanguage = i18n.language || 'en';
+  const uiLanguage = i18n.resolvedLanguage || i18n.language || 'en';
   const [isOpen, setIsOpen] = useState(false);
+  const [openDetails, setOpenDetails] = useState(false);
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const [lostPath, setLostPath] = useState<string | null>(null);
@@ -328,7 +329,10 @@ const Image = ({
         type="button"
         aria-label={viewLabel}
         aria-haspopup="dialog"
-        onClick={() => setIsOpen(true)}
+        onClick={() => {
+          setOpenDetails(false);
+          setIsOpen(true);
+        }}
         className={cn(
           'border-border-light text-text-secondary-alt relative mt-1 max-w-lg cursor-pointer overflow-hidden rounded-lg border shadow-md transition-shadow',
           'focus-visible:ring-text-primary focus-visible:ring-offset-surface-primary focus:outline-hidden focus-visible:ring-2 focus-visible:ring-offset-2',
@@ -366,14 +370,22 @@ const Image = ({
           size="icon"
           className="mt-1 shrink-0"
           aria-label={localize('com_ui_watermark_settings')}
-          onClick={() => setIsOpen(true)}
+          onClick={() => {
+            setOpenDetails(true);
+            setIsOpen(true);
+          }}
         >
           <SlidersHorizontal className="size-5" aria-hidden="true" />
         </Button>
       )}
       <DialogImage
         isOpen={isOpen}
-        onOpenChange={setIsOpen}
+        onOpenChange={(open) => {
+          setIsOpen(open);
+          if (!open) {
+            setOpenDetails(false);
+          }
+        }}
         src={absoluteImageUrl}
         downloadImage={downloadImage}
         args={args}
@@ -395,6 +407,7 @@ const Image = ({
         labelSize={resolvedLabel.size}
         labelPosition={resolvedLabel.position}
         showOverlay={labelVisible}
+        openDetails={openDetails}
       />
     </div>
   );

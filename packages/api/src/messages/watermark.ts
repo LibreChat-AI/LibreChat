@@ -2,14 +2,16 @@ import { logger } from '@librechat/data-schemas';
 import {
   IMAGE_WATERMARK_COLORS,
   IMAGE_WATERMARK_OVERLAY_POSITIONS,
+  IMAGE_WATERMARK_POSITIONS,
   IMAGE_WATERMARK_SIZES,
   getWatermarkLanguages,
   isImageWatermarkUserConfigurable,
   isWatermarkLanguageCode,
+  toWatermarkPosition,
 } from 'librechat-data-provider';
 import type {
   ImageWatermarkColor,
-  ImageWatermarkOverlayPosition,
+  ImageWatermarkPosition,
   ImageWatermarkSize,
   TImageWatermarkConfig,
 } from 'librechat-data-provider';
@@ -19,7 +21,7 @@ export type WatermarkPatch = {
   enabled: boolean;
   color?: ImageWatermarkColor;
   size?: ImageWatermarkSize;
-  position?: ImageWatermarkOverlayPosition;
+  position?: ImageWatermarkPosition;
   language?: string;
 };
 
@@ -62,11 +64,12 @@ export function parseWatermarkPatch(body: unknown): ParseWatermarkPatchResult {
   if (position !== undefined) {
     if (
       typeof position !== 'string' ||
-      !(IMAGE_WATERMARK_OVERLAY_POSITIONS as readonly string[]).includes(position)
+      (!(IMAGE_WATERMARK_POSITIONS as readonly string[]).includes(position) &&
+        !(IMAGE_WATERMARK_OVERLAY_POSITIONS as readonly string[]).includes(position))
     ) {
       return { ok: false, error: 'invalid' };
     }
-    next.position = position as ImageWatermarkOverlayPosition;
+    next.position = toWatermarkPosition(position);
   }
   if (language !== undefined) {
     if (!isWatermarkLanguageCode(language)) {

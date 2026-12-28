@@ -183,6 +183,21 @@ describe('buildWatermarkOverlay', () => {
     expect(overlay.svg).not.toContain('AI-GENERATED');
   });
 
+  it('draws a round icon badge when size is small', async () => {
+    const overlay = await buildWatermarkOverlay({
+      width: 768,
+      height: 512,
+      text: '{{0}} Generated',
+      position: 'bottom-right',
+      size: 'small',
+    });
+    expect(overlay.width).toBe(overlay.height);
+    expect(overlay.svg).toContain('<circle');
+    expect(overlay.svg).toContain('<path');
+    expect(overlay.svg).not.toContain('Generated');
+    expect(overlay.text).toBeNull();
+  });
+
   it('replaces the icon token with the AI mark', async () => {
     const overlay = await buildWatermarkOverlay({
       width: 768,

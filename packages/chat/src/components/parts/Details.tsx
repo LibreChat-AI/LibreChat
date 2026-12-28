@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { PanelLeftOpen, PanelLeftClose } from 'lucide';
 import { cn, Button, MorphIcon, TooltipAnchor, useLocalize } from '@librechat/client';
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 
 /** The image window is z-250, so its tooltips have to sit above it. */
 const TOOLTIP_Z_INDEX = 300;
@@ -91,6 +91,7 @@ export function DetailsPanel({
   open,
   beside,
   onOpenChange,
+  children,
 }: {
   src?: string;
   args?: { prompt?: unknown; size?: unknown; quality?: unknown };
@@ -98,6 +99,7 @@ export function DetailsPanel({
   /** Whether the panel takes its own room next to the picture instead of covering it. */
   beside: boolean;
   onOpenChange: (open: boolean) => void;
+  children?: ReactNode;
 }): ReactElement {
   const localize = useLocalize();
   const [read, setRead] = useState<{ src: string; size: string | null }>();
@@ -169,6 +171,7 @@ export function DetailsPanel({
         <div className="bg-border-medium mb-4 h-px"></div>
 
         <div className="space-y-6">
+          {children}
           {/* Prompt Section */}
           <div>
             <h4 className="text-text-primary mb-2 text-sm font-medium">

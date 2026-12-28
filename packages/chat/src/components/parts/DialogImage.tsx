@@ -15,7 +15,7 @@ import {
 } from '@librechat/client';
 import type {
   ImageWatermarkColor,
-  ImageWatermarkOverlayPosition,
+  ImageWatermarkPosition,
   ImageWatermarkSize,
 } from 'librechat-data-provider';
 import type { TPublicImageWatermarkConfig, TSavedImageWatermark } from 'librechat-data-provider';
@@ -78,6 +78,7 @@ export default function DialogImage({
   labelSize,
   labelPosition,
   showOverlay = false,
+  openDetails = false,
 }: {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
@@ -105,8 +106,10 @@ export default function DialogImage({
   labelText?: string;
   labelColor?: ImageWatermarkColor;
   labelSize?: ImageWatermarkSize;
-  labelPosition?: ImageWatermarkOverlayPosition;
+  labelPosition?: ImageWatermarkPosition;
   showOverlay?: boolean;
+  /** Open the details panel with the dialog, so image settings are visible at once. */
+  openDetails?: boolean;
 }): React.ReactElement | null {
   const localize = useLocalize();
   const portals = usePortalContainer();
@@ -582,6 +585,9 @@ export default function DialogImage({
     if (isOpen && src) {
       setFailedSrc(null);
       resetZoom();
+      if (openDetails) {
+        setIsPromptOpen(true);
+      }
       return undefined;
     }
     if (!isOpen) {
@@ -589,7 +595,7 @@ export default function DialogImage({
       setIsEditing(false);
     }
     return undefined;
-  }, [isOpen, src, resetZoom, finishInteraction]);
+  }, [isOpen, src, resetZoom, finishInteraction, openDetails]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -865,21 +871,17 @@ export default function DialogImage({
                   open={isPromptOpen}
                   beside={detailsBeside}
                   onOpenChange={setIsPromptOpen}
-                />
-              )}
-              {showWatermarkControls && onWatermarkChange && (
-                <div
-                  className="border-border-light bg-surface-dialog pointer-events-auto absolute bottom-4 left-1/2 z-10 w-[min(24rem,calc(100vw-2rem))] -translate-x-1/2 rounded-lg border shadow-lg"
-                  data-testid="watermark-controls-panel"
                 >
-                  <WatermarkControls
-                    watermark={watermark}
-                    watermarkConfig={watermarkConfig}
-                    uiLanguage={uiLanguage}
-                    canEdit={canEditWatermark}
-                    onChange={onWatermarkChange}
-                  />
-                </div>
+                  {showWatermarkControls && onWatermarkChange && (
+                    <WatermarkControls
+                      watermark={watermark}
+                      watermarkConfig={watermarkConfig}
+                      uiLanguage={uiLanguage}
+                      canEdit={canEditWatermark}
+                      onChange={onWatermarkChange}
+                    />
+                  )}
+                </DetailsPanel>
               )}
             </>
           )}

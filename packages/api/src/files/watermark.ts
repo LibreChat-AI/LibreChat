@@ -301,7 +301,6 @@ export function buildWatermarkOverlay(options: {
 
   const position = toWatermarkPosition(options.position ?? DEFAULT_IMAGE_WATERMARK_POSITION);
   const paint = resolveWatermarkPaint(options.color);
-  const sizeScale = options.size === 'small' ? 0.75 : 1;
 
   const margin =
     width < 12 || height < 12
@@ -310,7 +309,32 @@ export function buildWatermarkOverlay(options: {
   const maxPillWidth = Math.max(1, width - 2 * margin);
   const maxPillHeight = Math.max(1, height - 2 * margin);
 
-  const baseFontSize = Math.max(10, Math.min(MAX_FONT_SIZE, Math.round(width * 0.024 * sizeScale)));
+  if (options.size === 'small') {
+    const fontSize = Math.max(10, Math.min(MAX_FONT_SIZE, Math.round(width * 0.024)));
+    const iconHeight = fontSize;
+    const iconWidth = Math.round(iconHeight * IMAGE_WATERMARK_ICON_ASPECT);
+    const badgePadX = Math.round(fontSize * 0.8);
+    const diameter = Math.min(
+      maxPillWidth,
+      maxPillHeight,
+      Math.max(iconWidth, iconHeight) + badgePadX * 2,
+    );
+    const { left, top } = resolveCornerCoords(width, height, diameter, diameter, margin, position);
+    const svg =
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${diameter}" height="${diameter}">` +
+      `<circle cx="${diameter / 2}" cy="${diameter / 2}" r="${diameter / 2}" fill="${paint.fill}" fill-opacity="${paint.opacity}"/>` +
+      aiMarkSvg(
+        (diameter - iconWidth) / 2,
+        (diameter - iconHeight) / 2,
+        iconWidth,
+        iconHeight,
+        paint.foreground,
+      ) +
+      `</svg>`;
+    return { svg, width: diameter, height: diameter, left, top, text: null };
+  }
+
+  const baseFontSize = Math.max(10, Math.min(MAX_FONT_SIZE, Math.round(width * 0.024)));
   const maxFontForHeight = Math.floor(maxPillHeight / PILL_HEIGHT_RATIO);
   let fontSize = Math.min(baseFontSize, maxFontForHeight);
   let label: string | null = null;

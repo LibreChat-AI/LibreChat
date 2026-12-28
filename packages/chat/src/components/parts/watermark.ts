@@ -3,24 +3,24 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   IMAGE_WATERMARK_COLORS,
   DEFAULT_IMAGE_WATERMARK_COLOR,
-  DEFAULT_IMAGE_WATERMARK_OVERLAY_POSITION,
+  DEFAULT_IMAGE_WATERMARK_POSITION,
   DEFAULT_IMAGE_WATERMARK_SIZE,
   IMAGE_WATERMARK_ICON_ASPECT,
-  IMAGE_WATERMARK_OVERLAY_POSITIONS,
+  IMAGE_WATERMARK_POSITIONS,
   IMAGE_WATERMARK_SIZES,
   FileContext,
   QueryKeys,
   apiBaseUrl,
   imageGenTools,
+  request,
   resolveWatermarkText,
   splitWatermarkLabel,
-  toImageWatermarkOverlayPosition,
   toWatermarkPosition,
 } from 'librechat-data-provider';
 import type {
   ImageWatermarkColor,
   ImageWatermarkLabelLanguage,
-  ImageWatermarkOverlayPosition,
+  ImageWatermarkPosition,
   ImageWatermarkSize,
   TMessage,
   TPublicImageWatermarkConfig,
@@ -33,14 +33,14 @@ export type WatermarkState = {
   enabled: boolean;
   color?: ImageWatermarkColor;
   size?: ImageWatermarkSize;
-  position?: ImageWatermarkOverlayPosition;
+  position?: ImageWatermarkPosition;
   language?: ImageWatermarkLabelLanguage;
 };
 
 export type ResolvedWatermarkOptions = {
   color: ImageWatermarkColor;
   size: ImageWatermarkSize;
-  position: ImageWatermarkOverlayPosition;
+  position: ImageWatermarkPosition;
   language: ImageWatermarkLabelLanguage;
 };
 
@@ -80,10 +80,9 @@ export type WatermarkMetrics = {
 export function resolveWatermarkMetrics(
   width: number,
   height: number,
-  size: ImageWatermarkSize = DEFAULT_IMAGE_WATERMARK_SIZE,
+  _size: ImageWatermarkSize = DEFAULT_IMAGE_WATERMARK_SIZE,
 ): WatermarkMetrics {
-  const sizeScale = size === 'small' ? 0.75 : 1;
-  const fontSize = Math.max(10, Math.min(40, Math.round(width * 0.024 * sizeScale)));
+  const fontSize = Math.max(10, Math.min(40, Math.round(width * 0.024)));
   const margin =
     width < 12 || height < 12
       ? 0
@@ -175,11 +174,9 @@ export function resolveWatermarkOptions(
       watermark?.size ?? DEFAULT_IMAGE_WATERMARK_SIZE,
     ),
     position: pickOption(
-      saved?.position,
-      IMAGE_WATERMARK_OVERLAY_POSITIONS,
-      watermark
-        ? toImageWatermarkOverlayPosition(watermark.position)
-        : DEFAULT_IMAGE_WATERMARK_OVERLAY_POSITION,
+      saved?.position != null ? toWatermarkPosition(saved.position) : undefined,
+      IMAGE_WATERMARK_POSITIONS,
+      watermark ? toWatermarkPosition(watermark.position) : DEFAULT_IMAGE_WATERMARK_POSITION,
     ),
     language,
   };
@@ -209,17 +206,17 @@ export function isLockedImageWatermark(
 }
 
 export function resolveWatermarkCornerInsets(
-  position: ImageWatermarkOverlayPosition,
+  position: ImageWatermarkPosition | string,
   margin: number,
 ): WatermarkCornerInsets {
-  switch (position) {
-    case 'topLeft':
+  switch (toWatermarkPosition(position)) {
+    case 'top-left':
       return { top: margin, left: margin };
-    case 'topRight':
+    case 'top-right':
       return { top: margin, right: margin };
-    case 'bottomLeft':
+    case 'bottom-left':
       return { bottom: margin, left: margin };
-    case 'bottomRight':
+    case 'bottom-right':
     default:
       return { bottom: margin, right: margin };
   }
@@ -373,7 +370,7 @@ export function useUpdateWatermark(conversationId?: string | null): {
       if (!conversationId) {
         throw new Error('Missing conversationId');
       }
-      const response = await fetch(
+      const response = await request.authenticatedFetch(
         `${apiBaseUrl()}/api/messages/${encodeURIComponent(conversationId)}/${encodeURIComponent(messageId)}/watermark`,
         {
           method: 'PUT',
@@ -417,7 +414,7 @@ export async function loadLabeledImageBlob({
   shareId?: string;
   color: ImageWatermarkColor;
   size: ImageWatermarkSize;
-  position: ImageWatermarkOverlayPosition;
+  position: ImageWatermarkPosition;
   language: string;
   download?: boolean;
 }): Promise<Blob> {
@@ -433,9 +430,12 @@ export async function loadLabeledImageBlob({
   const labeledPath = shareId
     ? `/api/share/${encodeURIComponent(shareId)}/files/${encodeURIComponent(fileId)}/labeled`
     : `/api/files/${encodeURIComponent(fileId)}/labeled`;
-  const response = await fetch(`${apiBaseUrl()}${labeledPath}?${params.toString()}`, {
-    credentials: 'include',
-  });
+  const response = await request.authenticatedFetch(
+    `${apiBaseUrl()}${labeledPath}?${params.toString()}`,
+    {
+      credentials: 'include',
+    },
+  );
   if (!response.ok) {
     throw new Error('Failed to fetch labeled image');
   }

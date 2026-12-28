@@ -1,13 +1,13 @@
 import React from 'react';
-import { useLocalize } from '@librechat/client';
+import { Switch, useLocalize } from '@librechat/client';
 import {
   IMAGE_WATERMARK_COLORS,
-  IMAGE_WATERMARK_OVERLAY_POSITIONS,
+  IMAGE_WATERMARK_POSITIONS,
   IMAGE_WATERMARK_SIZES,
 } from 'librechat-data-provider';
 import type {
   ImageWatermarkColor,
-  ImageWatermarkOverlayPosition,
+  ImageWatermarkPosition,
   ImageWatermarkSize,
 } from 'librechat-data-provider';
 import type { TPublicImageWatermarkConfig, TSavedImageWatermark } from 'librechat-data-provider';
@@ -40,16 +40,43 @@ const SIZE_LABELS: Record<
 };
 
 const POSITION_LABELS: Record<
-  ImageWatermarkOverlayPosition,
+  ImageWatermarkPosition,
   | 'com_ui_watermark_position_top_left'
   | 'com_ui_watermark_position_top_right'
   | 'com_ui_watermark_position_bottom_left'
   | 'com_ui_watermark_position_bottom_right'
 > = {
-  topLeft: 'com_ui_watermark_position_top_left',
-  topRight: 'com_ui_watermark_position_top_right',
-  bottomLeft: 'com_ui_watermark_position_bottom_left',
-  bottomRight: 'com_ui_watermark_position_bottom_right',
+  'top-left': 'com_ui_watermark_position_top_left',
+  'top-right': 'com_ui_watermark_position_top_right',
+  'bottom-left': 'com_ui_watermark_position_bottom_left',
+  'bottom-right': 'com_ui_watermark_position_bottom_right',
+};
+
+const LANGUAGE_LABELS: Record<string, string> = {
+  en: 'com_nav_lang_english',
+  nl: 'com_nav_lang_dutch',
+  de: 'com_nav_lang_german',
+  fr: 'com_nav_lang_french',
+  es: 'com_nav_lang_spanish',
+  it: 'com_nav_lang_italian',
+  pt: 'com_nav_lang_portuguese',
+  pl: 'com_nav_lang_polish',
+  ru: 'com_nav_lang_russian',
+  zh: 'com_nav_lang_chinese',
+  ja: 'com_nav_lang_japanese',
+  ko: 'com_nav_lang_korean',
+  ar: 'com_nav_lang_arabic',
+  tr: 'com_nav_lang_turkish',
+  sv: 'com_nav_lang_swedish',
+  da: 'com_nav_lang_danish',
+  fi: 'com_nav_lang_finnish',
+  cs: 'com_nav_lang_czech',
+  hu: 'com_nav_lang_hungarian',
+  uk: 'com_nav_lang_ukrainian',
+  vi: 'com_nav_lang_vietnamese',
+  th: 'com_nav_lang_thai',
+  id: 'com_nav_lang_indonesia',
+  hi: 'com_nav_lang_hindi',
 };
 
 type WatermarkControlsProps = {
@@ -84,16 +111,21 @@ export default function WatermarkControls({
   };
 
   return (
-    <div className="flex flex-col gap-3 p-3" data-testid="watermark-controls">
-      <label className="text-text-primary flex items-center gap-2 text-sm">
-        <input
-          type="checkbox"
+    <div className="flex flex-col gap-3" data-testid="watermark-controls">
+      <h4 className="text-text-primary text-sm font-medium">
+        {localize('com_ui_watermark_settings')}
+      </h4>
+      <div className="flex items-center justify-between gap-3">
+        <span id="watermark-add-label" className="text-text-primary text-sm">
+          {localize('com_ui_watermark_add')}
+        </span>
+        <Switch
           checked={enabled}
           disabled={!canEdit}
-          onChange={(event) => update({ enabled: event.target.checked })}
+          onCheckedChange={(checked) => update({ enabled: checked })}
+          aria-labelledby="watermark-add-label"
         />
-        {localize('com_ui_watermark_add')}
-      </label>
+      </div>
       <fieldset disabled={!canEdit || !enabled} className="flex flex-col gap-2">
         <legend className="text-text-primary text-sm font-medium">
           {localize('com_ui_watermark_color')}
@@ -130,13 +162,13 @@ export default function WatermarkControls({
         <legend className="text-text-primary text-sm font-medium">
           {localize('com_ui_watermark_position')}
         </legend>
-        {IMAGE_WATERMARK_OVERLAY_POSITIONS.map((position) => (
+        {IMAGE_WATERMARK_POSITIONS.map((position) => (
           <label key={position} className="text-text-secondary flex items-center gap-2 text-sm">
             <input
               type="radio"
               name="watermark-position"
               checked={resolved.position === position}
-              onChange={() => update({ position: position as ImageWatermarkOverlayPosition })}
+              onChange={() => update({ position: position as ImageWatermarkPosition })}
             />
             {localize(POSITION_LABELS[position])}
           </label>
@@ -155,7 +187,9 @@ export default function WatermarkControls({
                 checked={resolved.language === language}
                 onChange={() => update({ language })}
               />
-              {language.toUpperCase()}
+              {LANGUAGE_LABELS[language]
+                ? localize(LANGUAGE_LABELS[language])
+                : language.toUpperCase()}
             </label>
           ))}
         </fieldset>

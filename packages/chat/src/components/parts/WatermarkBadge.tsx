@@ -3,12 +3,12 @@ import { cn } from '@librechat/client';
 import {
   IMAGE_WATERMARK_COLOR_STYLES,
   DEFAULT_IMAGE_WATERMARK_COLOR,
-  DEFAULT_IMAGE_WATERMARK_OVERLAY_POSITION,
+  DEFAULT_IMAGE_WATERMARK_POSITION,
   DEFAULT_IMAGE_WATERMARK_SIZE,
 } from 'librechat-data-provider';
 import type {
   ImageWatermarkColor,
-  ImageWatermarkOverlayPosition,
+  ImageWatermarkPosition,
   ImageWatermarkSize,
 } from 'librechat-data-provider';
 import type { CSSProperties } from 'react';
@@ -57,7 +57,7 @@ type WatermarkBadgeProps = {
   label: string;
   color?: ImageWatermarkColor;
   size?: ImageWatermarkSize;
-  position?: ImageWatermarkOverlayPosition;
+  position?: ImageWatermarkPosition;
   className?: string;
 };
 
@@ -69,13 +69,14 @@ export default function WatermarkBadge({
   label,
   color = DEFAULT_IMAGE_WATERMARK_COLOR,
   size = DEFAULT_IMAGE_WATERMARK_SIZE,
-  position = DEFAULT_IMAGE_WATERMARK_OVERLAY_POSITION,
+  position = DEFAULT_IMAGE_WATERMARK_POSITION,
   className,
 }: WatermarkBadgeProps): React.JSX.Element {
   const badgeRef = useRef<HTMLSpanElement>(null);
   const [metrics, setMetrics] = useState<WatermarkMetrics>(() =>
     resolveWatermarkMetrics(320, 320, size),
   );
+  const isSmall = size === 'small';
   const segments = splitWatermarkText(label);
   const { background, foreground } = IMAGE_WATERMARK_COLOR_STYLES[color];
   const insets = resolveWatermarkCornerInsets(position, metrics.margin);
@@ -123,6 +124,7 @@ export default function WatermarkBadge({
     '--watermark-font': px(metrics.fontSize),
     '--watermark-icon-h': px(metrics.iconHeight),
     '--watermark-icon-w': px(metrics.iconWidth),
+    '--watermark-diameter': px(metrics.smallDiameter),
   } as CSSProperties;
 
   return (
@@ -138,12 +140,16 @@ export default function WatermarkBadge({
       data-size={size}
       data-position={position}
     >
-      {segments.map((segment, index) =>
-        segment.kind === 'icon' ? (
-          <AiMarkIcon key="icon" className="watermark-icon text-current" />
-        ) : (
-          <span key={`text-${index}`}>{segment.value}</span>
-        ),
+      {isSmall ? (
+        <AiMarkIcon className="watermark-icon text-current" />
+      ) : (
+        segments.map((segment, index) =>
+          segment.kind === 'icon' ? (
+            <AiMarkIcon key="icon" className="watermark-icon text-current" />
+          ) : (
+            <span key={`text-${index}`}>{segment.value}</span>
+          ),
+        )
       )}
     </span>
   );

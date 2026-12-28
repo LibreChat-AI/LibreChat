@@ -7,7 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { ContentTypes } from 'librechat-data-provider';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { OGDialog, OGDialogContent, OGDialogTitle } from '@librechat/client';
-import type { TAttachment, TMessage } from 'librechat-data-provider';
+import type { TAttachment, TMessage, TPublicImageWatermarkConfig } from 'librechat-data-provider';
 import type { ImageArea } from '../../../react/area';
 import { areaDraftKey, areaDraftsAtom, EMPTY_AREA_DRAFT } from '../../../react/area';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
@@ -35,7 +35,7 @@ beforeAll(initEnglish);
 const LIGHTBOX_Z_INDEX = 250;
 
 describe('DialogImage watermark controls', () => {
-  it('places the watermark controls in a panel instead of the centered image row', () => {
+  it('places the watermark controls in the image details panel', () => {
     render(
       <DialogImage
         isOpen
@@ -61,7 +61,40 @@ describe('DialogImage watermark controls', () => {
     );
 
     const controls = screen.getByTestId('watermark-controls');
-    expect(controls.parentElement).toHaveAttribute('data-testid', 'watermark-controls-panel');
+    expect(controls.closest('[data-side-panel]')).not.toBeNull();
+    expect(screen.queryByTestId('watermark-controls-panel')).not.toBeInTheDocument();
+  });
+
+  it('opens the details panel when asked to show image settings', () => {
+    render(
+      <DialogImage
+        isOpen
+        onOpenChange={jest.fn()}
+        src="/media.png"
+        downloadImage={jest.fn()}
+        showWatermarkControls
+        canEditWatermark
+        openDetails
+        onWatermarkChange={jest.fn()}
+        watermarkConfig={{
+          enabled: true,
+          userConfigurable: true,
+          defaultEnabled: true,
+          languages: ['en', 'nl'],
+          text: { en: 'AI-generated', nl: 'Gemaakt met AI' },
+          position: 'bottom-right',
+          size: 'large',
+          language: 'auto',
+          color: 'blackTransparent',
+          includeMcp: false,
+        }}
+      />,
+    );
+
+    expect(screen.getAllByRole('button', { name: 'Hide image details' }).length).toBeGreaterThan(0);
+    expect(screen.getByTestId('watermark-controls').closest('[data-side-panel]')).toHaveClass(
+      'translate-x-0',
+    );
   });
 
   it('keeps the overlay and names the labeled image for assistive tech', () => {
@@ -79,6 +112,100 @@ describe('DialogImage watermark controls', () => {
 
     expect(screen.getByTestId('watermark-badge')).toBeInTheDocument();
     expect(screen.getByRole('img')).toHaveAttribute('alt', 'generated.png, AI-generated');
+  });
+
+  const configurableWatermark: TPublicImageWatermarkConfig = {
+    enabled: true,
+    userConfigurable: true,
+    defaultEnabled: true,
+    languages: ['en', 'nl'],
+    text: { en: 'AI-generated', nl: 'Gemaakt met AI' },
+    position: 'bottom-right',
+    size: 'large',
+    language: 'auto',
+    color: 'blackTransparent',
+    includeMcp: false,
+  };
+
+  it('puts image settings above the prompt in the details panel', () => {
+    render(
+      <DialogImage
+        isOpen
+        onOpenChange={jest.fn()}
+        src="/media.png"
+        downloadImage={jest.fn()}
+        showWatermarkControls
+        canEditWatermark
+        onWatermarkChange={jest.fn()}
+        watermarkConfig={configurableWatermark}
+      />,
+    );
+
+    const panel = screen.getByTestId('watermark-controls').closest('[data-side-panel]');
+    const headings = [...(panel?.querySelectorAll('h4') ?? [])].map(
+      (heading) => heading.textContent,
+    );
+    expect(headings.indexOf('Image settings')).toBeGreaterThanOrEqual(0);
+    expect(headings.indexOf('Image settings')).toBeLessThan(headings.indexOf('Prompt'));
+  });
+
+  it('uses a switch for adding the AI label', () => {
+    render(
+      <DialogImage
+        isOpen
+        onOpenChange={jest.fn()}
+        src="/media.png"
+        downloadImage={jest.fn()}
+        showWatermarkControls
+        canEditWatermark
+        onWatermarkChange={jest.fn()}
+        watermarkConfig={configurableWatermark}
+      />,
+    );
+
+    expect(screen.getByRole('switch', { name: 'Add AI label' })).toBeChecked();
+    expect(screen.queryByRole('checkbox', { name: 'Add AI label' })).not.toBeInTheDocument();
+  });
+
+  it('saves AI label position with the upstream position values', () => {
+    const onWatermarkChange = jest.fn();
+    render(
+      <DialogImage
+        isOpen
+        onOpenChange={jest.fn()}
+        src="/media.png"
+        downloadImage={jest.fn()}
+        showWatermarkControls
+        canEditWatermark
+        onWatermarkChange={onWatermarkChange}
+        watermarkConfig={configurableWatermark}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Top left' }));
+    expect(onWatermarkChange).toHaveBeenCalledWith(
+      expect.objectContaining({ position: 'top-left' }),
+    );
+  });
+
+  it('names label languages the same way as the language switcher', () => {
+    render(
+      <DialogImage
+        isOpen
+        onOpenChange={jest.fn()}
+        src="/media.png"
+        downloadImage={jest.fn()}
+        showWatermarkControls
+        canEditWatermark
+        uiLanguage="nl-NL"
+        onWatermarkChange={jest.fn()}
+        watermarkConfig={configurableWatermark}
+      />,
+    );
+
+    expect(screen.getByRole('radio', { name: 'English' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Nederlands' })).toBeChecked();
+    expect(screen.queryByRole('radio', { name: 'EN' })).not.toBeInTheDocument();
   });
 });
 
