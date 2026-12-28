@@ -3307,5 +3307,6 @@
   "com_ui_workspace_changes": "Çalışma alanı değişiklikleri",
   "com_ui_you_answered": "Şu yanıtı verdiniz:",
   "com_ui_your_answer": "Cevabınızı yazın…",
-  "com_ui_share_everyone": "Herkesle paylaş"
+  "com_ui_share_everyone": "Herkesle paylaş",
+  "com_ui_langfuse_save_error": "Langfuse bağlantısı kaydedilemedi"
 }

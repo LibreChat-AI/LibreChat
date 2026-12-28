@@ -77,6 +77,7 @@ interface Setup {
   permissions?: Partial<Record<Permissions, boolean>>;
   capability?: boolean;
   request?: object;
+  delegatedIntegrations?: boolean;
   locals?: Record<string, string>;
   deps?: Partial<ScheduleWriteDeps>;
   conversationId?: string;
@@ -113,7 +114,15 @@ async function open(setup: Setup = {}) {
   const getRoleByName = jest.fn(async () => role as never);
   const config = {
     interfaceConfig: { schedules: true },
-    endpoints: { agents: { schedule: setup.schedule, toolApproval: setup.toolApproval } },
+    endpoints: {
+      agents: {
+        schedule: setup.schedule,
+        toolApproval: setup.toolApproval,
+        ...(setup.delegatedIntegrations && {
+          remoteApi: { integrations: { mode: 'delegated' } },
+        }),
+      },
+    },
   } as unknown as AppConfig;
   const req = {
     config,
@@ -226,6 +235,34 @@ async function open(setup: Setup = {}) {
     stored: (): Promise<ISchedule[]> => methods.getSchedulesByUser(userId),
   };
 }
+
+it.each(['request', 'worker'] as const)(
+  'keeps a delegated API key from creating a schedule under its owner (%s)',
+  async (source) => {
+    const record = jest.mocked(getBackgroundResponseWorkerRecord);
+    if (source === 'worker') {
+      record.mockReturnValue({ sourceKeyId: 'delegated-key' } as ReturnType<typeof record>);
+    }
+    try {
+      const { toolNames, call, resolve, stored } = await open({
+        request: source === 'request' ? { apiKeyId: 'delegated-key' } : undefined,
+        delegatedIntegrations: true,
+        schedule: { unattended: true },
+        toolApproval: { allow: [CREATE_SCHEDULE] },
+      });
+
+      expect(toolNames).toContain(LIST_SCHEDULES);
+      expect(toolNames).not.toContain(CREATE_SCHEDULE);
+      expect(resolve(CREATE_SCHEDULE)).toBeNull();
+      expect(await call(LIST_SCHEDULES, {})).toMatchObject({
+        cannot_create: { code: 'delegated_api_key' },
+      });
+      expect(await stored()).toEqual([]);
+    } finally {
+      record.mockReset();
+    }
+  },
+);
 
 describe('a run that was handed over', () => {
   it('has the web process create, list and cancel, with what its request says', async () => {

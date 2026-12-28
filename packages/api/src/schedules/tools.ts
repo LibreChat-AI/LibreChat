@@ -376,6 +376,7 @@ const tools: AutomationTools<ScheduleToolDeps> = createAutomationTools<
   limits: (config, agent) => resolveScheduleToolLimits(config?.endpoints?.agents?.schedule, agent),
   words: {
     unattended: 'A scheduled or event-started run may create no schedules.',
+    delegated: 'A delegated API key may not create schedules. Create the schedule in Automations.',
     blocked: 'Creating a schedule needs approval, and approvals are turned off on this server.',
     role: "The person's role may not create schedules.",
     nobody:

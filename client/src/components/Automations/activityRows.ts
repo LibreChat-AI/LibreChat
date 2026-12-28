@@ -205,7 +205,7 @@ export function buildActivityRows({
       automationKey: `schedule:${run.scheduleId}`,
       rawId: run.scheduleId,
       ...(schedule?.target === 'fixed' &&
-        (run.status === 'requires_action' || run.status === 'started') && {
+        (run.status === 'requires_action' || (run.status === 'started' && !run.waiting)) && {
           fixedPauseRunId: run.id,
         }),
       kind: 'schedule',
@@ -216,8 +216,11 @@ export function buildActivityRows({
       tone,
       bucket,
       at,
+      ...(run.waiting && { waits: true }),
       conversationId:
-        run.conversationId != null && CHAT_RUNS.has(run.status) ? run.conversationId : undefined,
+        run.conversationId != null && CHAT_RUNS.has(run.status) && !run.waiting
+          ? run.conversationId
+          : undefined,
     });
   }
 

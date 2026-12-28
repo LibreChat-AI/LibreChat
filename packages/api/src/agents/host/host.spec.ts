@@ -1,4 +1,5 @@
 import express from 'express';
+import { Socket } from 'node:net';
 import { createServer } from 'node:http';
 import type { ErrorRequestHandler, Request, RequestHandler, Response } from 'express';
 import type { IUser } from '@librechat/data-schemas';
@@ -607,6 +608,36 @@ describe('a chat turn on a host', () => {
       expect(await response.text()).toBe(typeof body === 'string' ? body : JSON.stringify(body));
     });
 
+    it.each([
+      ['a chat turn', turnPath],
+      ['an API run', chatPath],
+    ])('tells the queue that %s was not taken', async (_name, path) => {
+      const other: RequestHandler = (_req, res) =>
+        void res.status(503).json({ error: { code: 'unsupported_run_handover' } });
+      const url = await listen(express().use(other));
+      const target = { url, token };
+      const origin = await (path === chatPath ? web(target) : chatWeb(target, typed));
+      const response = await post(origin, { text: 'Hi', clientRequestId: 'request-1' }, {}, path);
+      expect(response.status).toBe(503);
+      expect(response.headers.get('x-lc-run-not-taken')).toBe('1');
+    });
+
+    it('passes on that a run process was not ready, and does not believe it of another answer', async () => {
+      for (const [status, told] of [
+        [503, '1'],
+        [500, null],
+      ] as const) {
+        const url = await host(
+          (_req, res) =>
+            void res.status(status).set('x-lc-run-not-taken', '1').json({ code: 'any' }),
+        );
+        const origin = await chatWeb({ url, token }, typed);
+        const response = await post(origin, { text: 'Hi', clientRequestId: 'r-1' }, {}, turnPath);
+        expect(response.status).toBe(status);
+        expect(response.headers.get('x-lc-run-not-taken')).toBe(told);
+      }
+    });
+
     it('cuts off a refusal whose connection breaks', async () => {
       const url = await host((_req, res) => {
         res.writeHead(503, { 'content-length': '200' }).write('{"error":');
@@ -628,6 +659,8 @@ describe('a chat turn on a host', () => {
     });
     const response = await post(origin, body, {}, '/api/agents/chat/resume');
     expect(response.status).toBe(status);
+    /** It may have started, so queued work does not wait for another process with it. */
+    expect(response.headers.get('x-lc-run-not-taken')).toBeNull();
     expect(await response.json()).toMatchObject({ code });
   });
 });
@@ -913,9 +946,30 @@ describe('a run on a host', () => {
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).toBe('1');
     expect(response.headers.get('x-should-retry')).toBeNull();
+    expect(response.headers.get('x-lc-run-not-taken')).toBe('1');
     expect(await response.json()).toMatchObject({ error: { code: 'agent_host_unavailable' } });
     expect(local).not.toHaveBeenCalled();
   });
+
+  it('says the same of a machine that is gone, whose connection never opens', async () => {
+    const port = 9;
+    const connect = Socket.prototype.connect;
+    const silent = jest.spyOn(Socket.prototype, 'connect').mockImplementation(function (
+      this: Socket,
+      ...args: unknown[]
+    ) {
+      if (JSON.stringify(args).includes(`"port":"${port}"`)) return this;
+      return Reflect.apply(connect, this, args);
+    });
+    try {
+      const origin = await web({ url: `http://127.0.0.1:${port}`, token });
+      const response = await post(origin, {});
+      expect(response.status).toBe(503);
+      expect(response.headers.get('x-lc-run-not-taken')).toBe('1');
+    } finally {
+      silent.mockRestore();
+    }
+  }, 15_000);
 
   it('sends a run once and says that its outcome is unknown when the connection breaks', async () => {
     const run = jest.fn<void, Parameters<RequestHandler>>((req) => {
@@ -924,6 +978,7 @@ describe('a run on a host', () => {
     const response = await post(await web({ url: await host(run), token }), {});
     expect(response.status).toBe(502);
     expect(response.headers.get('x-should-retry')).toBe('false');
+    expect(response.headers.get('x-lc-run-not-taken')).toBeNull();
     expect(await response.json()).toMatchObject({ error: { code: 'agent_run_outcome_unknown' } });
     expect(run).toHaveBeenCalledTimes(1);
   });

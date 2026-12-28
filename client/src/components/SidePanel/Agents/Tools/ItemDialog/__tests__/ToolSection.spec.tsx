@@ -12,6 +12,12 @@ jest.mock('~/hooks', () => ({
   useGetAgentsConfig: () => ({ agentsConfig: undefined }),
   useAgentCapabilities: () => ({ backgroundToolsEnabled: true }),
 }));
+let mockUsed = false;
+jest.mock('~/components/Secrets/Choices', () => ({
+  __esModule: true,
+  default: ({ toolKey }: { toolKey: string }) => <div data-testid="choices">{toolKey}</div>,
+  useToolSecrets: () => ({ isUsed: mockUsed }),
+}));
 jest.mock('librechat-data-provider/react-query', () => ({
   useUpdateUserPluginsMutation: () => ({ mutate: jest.fn(), isLoading: false }),
 }));
@@ -21,7 +27,7 @@ jest.mock('@librechat/client', () => ({
 }));
 jest.mock('~/components/Plugins/Store/PluginAuthForm', () => ({
   __esModule: true,
-  default: () => <div />,
+  default: () => <div data-testid="key-form" />,
 }));
 
 function toolItem(id: string): ToolItem {
@@ -41,7 +47,7 @@ function renderSection(item: ToolItem) {
     return <FormProvider {...methods}>{children}</FormProvider>;
   }
 
-  return render(<ToolSection item={item} />, { wrapper: Wrapper });
+  return render(<ToolSection item={item} agentId="agent_1" />, { wrapper: Wrapper });
 }
 
 describe('ToolSection background switch', () => {
@@ -56,5 +62,29 @@ describe('ToolSection background switch', () => {
 
     renderSection(toolItem('image_gen_oai'));
     expect(screen.queryByTestId('tool-background')).toBeNull();
+  });
+});
+
+describe('ToolSection secrets', () => {
+  const withKey: ToolItem = {
+    ...toolItem('weather'),
+    plugin: {
+      name: 'Weather',
+      pluginKey: 'weather',
+      authConfig: [{ authField: 'WEATHER_API_KEY', label: 'Key', description: '' }],
+    } as TPlugin,
+  };
+  afterEach(() => {
+    mockUsed = false;
+  });
+
+  test("asks for a person's own key only while no secret of the agent is chosen", () => {
+    const { unmount } = renderSection(withKey);
+    expect(screen.getByTestId('choices')).toHaveTextContent('weather');
+    expect(screen.getByTestId('key-form')).toBeInTheDocument();
+    unmount();
+    mockUsed = true;
+    renderSection(withKey);
+    expect(screen.queryByTestId('key-form')).toBeNull();
   });
 });

@@ -1,4 +1,9 @@
-import { parseRefillAnchor, getNextRefillDate, getGrantedAllotment } from 'librechat-data-provider';
+import {
+  parseRefillAnchor,
+  getNextRefillDate,
+  getGrantedAllotment,
+  isBalanceRefillDue,
+} from 'librechat-data-provider';
 import type { BalanceDisplay, BalanceRefillMode, TBalanceResponse } from 'librechat-data-provider';
 
 /** Share of the allotment spent at which the balance reads as running low. */
@@ -27,6 +32,8 @@ export interface BalanceSummary {
   nextRefill: Date | null;
   /** Periods fall on fixed calendar boundaries, so the reset reads as a date, not a countdown. */
   anchored: boolean;
+  /** What the server decides a refill by. Read at render: a period can end while a view is open. */
+  schedule: Parameters<typeof isBalanceRefillDue>[0];
 }
 
 interface SummaryOptions {
@@ -79,7 +86,22 @@ export function summarizeBalance(
     refillMode: balance.refillMode ?? 'add',
     nextRefill: balance.autoRefillEnabled ? getNextRefillDate(balance) : null,
     anchored: balance.autoRefillEnabled === true && parseRefillAnchor(balance.refillAnchor) != null,
+    schedule: balance,
   };
+}
+
+/**
+ * What a due `add` refill still waits for: the credits to run out, or the next message once they
+ * have. Null while the period runs, and in reset mode, where reading the balance refills it.
+ */
+export function refillTrigger(
+  { credits, refillMode, schedule }: BalanceSummary,
+  now: Date,
+): 'empty' | 'message' | null {
+  if (refillMode === 'reset' || !isBalanceRefillDue(schedule, now)) {
+    return null;
+  }
+  return credits <= 0 ? 'message' : 'empty';
 }
 
 import { formatBalanceAmount } from '@librechat/chat';

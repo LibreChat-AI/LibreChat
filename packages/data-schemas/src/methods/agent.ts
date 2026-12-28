@@ -337,6 +337,8 @@ export const RESTORE_PROTECTED_FIELDS = [
   'tenantId',
   'favoriteCount',
   'favoriteRaisedAt',
+  /** Follows the secrets, which a version does not contain. */
+  'secret_tools',
 ] as const;
 
 export const RESTORE_UNSET_FIELDS = [
@@ -1023,6 +1025,8 @@ export interface AgentGraphNode {
   skills?: IAgent['skills'];
   skills_enabled?: IAgent['skills_enabled'];
   skills_scope?: IAgent['skills_scope'];
+  /** The tools and servers that use a secret of the agent. */
+  secret_tools?: IAgent['secret_tools'];
 }
 
 export interface AgentGraphAccess {
@@ -1363,6 +1367,7 @@ function toVersionState(agent: Record<string, unknown>): Record<string, unknown>
     versions: _versions,
     author: _author,
     marketplace: _marketplace,
+    secret_tools: _secretTools,
     ...state
   } = agent;
   return state;
@@ -1856,6 +1861,7 @@ export function createAgentMethods(
         skills: 1,
         skills_enabled: 1,
         skills_scope: 1,
+        secret_tools: 1,
       },
     ).lean<
       Array<
@@ -1873,6 +1879,7 @@ export function createAgentMethods(
           | 'skills'
           | 'skills_enabled'
           | 'skills_scope'
+          | 'secret_tools'
         >
       >
     >();
@@ -1901,6 +1908,7 @@ export function createAgentMethods(
         skills,
         skills_enabled,
         skills_scope,
+        secret_tools,
       }) => ({
         id,
         provider,
@@ -1913,6 +1921,7 @@ export function createAgentMethods(
         ...(skills_enabled != null && { skills_enabled }),
         ...(skills_scope != null && { skills_scope }),
         ...(skills != null && skills.length > 0 && { skills }),
+        ...(secret_tools != null && secret_tools.length > 0 && { secret_tools }),
       }),
     );
   }

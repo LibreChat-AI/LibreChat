@@ -432,6 +432,15 @@ describe('Queue', () => {
     expect(mockReorderQueued).toHaveBeenCalledWith('q2', 0);
   });
 
+  it('says that a message waits for a run process, and lets it be removed', async () => {
+    renderQueue([queued({ server: { id: 'server-q1', status: 'queued', waiting: true } })]);
+    expect(screen.getByText('Waiting until agents are available')).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText('Remove message'));
+    });
+    expect(mockDiscardQueued).toHaveBeenCalled();
+  });
+
   it('refuses to reorder across an acknowledged server-owned row', () => {
     renderQueue([
       queued({ id: 'q1' }),

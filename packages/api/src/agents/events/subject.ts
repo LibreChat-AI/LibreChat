@@ -86,6 +86,8 @@ import { getAppConfigOptionsFromUser } from '~/app/service';
 import { manualIdentity, manualRevision } from './manual';
 import { createDeadlineAbortSignal } from '~/mcp/utils';
 import { getA2AFailureCode } from '~/agents/a2a/errors';
+import { lostAccess } from '~/agents/triggers/refused';
+import { AGENT_GONE } from '~/agents/authority/settle';
 import { getRunSecrets } from '~/agents/host/context';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { mapWithConcurrency } from '~/utils/promise';
@@ -183,9 +185,6 @@ export type SubscriptionPreflight = (
   options: Omit<PreflightOptions<SubscriptionIdentity>, 'identity'> & { subscriptionId: string },
 ) => Promise<ScheduleMCPOutcome[]>;
 
-/** The codes of a chat route's refusal that named none itself, as its access checks do. */
-const UNNAMED_REFUSALS: readonly string[] = ['FIRE_REJECTED', 'CONTINUE_REJECTED'];
-
 type StartFailure = Pick<AgentTriggerDeliveryFailure, 'code' | 'status'>;
 interface Unrun {
   status: 'refused' | 'missed';
@@ -217,10 +216,9 @@ const NO_RUN: ReadonlySet<ScheduleRunStatus> = new Set([
   'missed',
 ]);
 
-function unrunOf({ code, status }: StartFailure): Unrun {
-  if (UNRUN[code] != null) return UNRUN[code];
-  const denied = UNNAMED_REFUSALS.includes(code) && (status === 403 || status === 404);
-  return { status: 'refused', error: denied ? 'rbac_denied' : 'not_started' };
+function unrunOf(failure: StartFailure): Unrun {
+  if (UNRUN[failure.code] != null) return UNRUN[failure.code];
+  return { status: 'refused', error: lostAccess(failure) ? 'rbac_denied' : 'not_started' };
 }
 
 /** The grant failure each refusal by the run record reads as to the run host. */
@@ -296,6 +294,7 @@ function counted(status: string): { failed: boolean } | undefined {
  * the row is read by the owner, and an error's own words may carry what it was given.
  */
 const REASONS: Readonly<Record<string, string>> = {
+  [AGENT_GONE]: 'rbac_denied',
   'Scheduled run was stopped': 'stopped',
   'Scheduled run was interrupted before completion': 'preempted',
   'Scheduled run reached its tool call limit before completion': 'step_limit',

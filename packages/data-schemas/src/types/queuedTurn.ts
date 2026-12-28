@@ -117,6 +117,8 @@ export interface IAgentQueuedTurn {
   reconciliationClaimUntil?: Date;
   reconciliationAttempts?: number;
   terminalReceipt?: AgentQueuedTurnTerminalReceipt;
+  /** Set while no run process took the turn, which is queued again until one does. */
+  waiting?: boolean;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -214,6 +216,7 @@ export type AgentQueuedTurnActiveRecord = Pick<
   | 'createdAt'
   | 'updatedAt'
   | 'terminalReceipt'
+  | 'waiting'
 >;
 
 export interface AgentQueuedTurnClaim extends AgentQueuedTurnRecord {

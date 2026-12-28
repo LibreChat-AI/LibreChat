@@ -2,6 +2,7 @@ import { ErrorTypes, ViolationTypes } from 'librechat-data-provider';
 import type { ComponentType } from 'react';
 import type { ErrorRendererProps } from './parts';
 import { ProviderErrorCodes } from '../../core/errors';
+import ServerSignInError from './ServerSignInError';
 import ReasoningError from './ReasoningError';
 import ProviderError from './ProviderError';
 import UserKeyError from './UserKeyError';
@@ -37,6 +38,7 @@ function errorRenderers(): Record<string, ErrorRenderer> {
     [ErrorTypes.UPSTREAM_MODEL_ERROR]: ModelError,
     [ErrorTypes.CODE_WORKSPACE_UNAVAILABLE]: ModelError,
     [ErrorTypes.REASONING_TOOLS_REFUSED]: ReasoningError,
+    [ErrorTypes.MCP_SIGN_IN_REFUSED]: ServerSignInError,
     [ViolationTypes.ILLEGAL_MODEL_REQUEST]: ModelError,
     [ErrorTypes.REFUSAL]: ProviderError,
     [ErrorTypes.GOOGLE_ERROR]: ProviderError,

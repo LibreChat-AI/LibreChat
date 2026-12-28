@@ -7,6 +7,7 @@ import {
   COMMAND_SECRET_MAX_HOSTS,
 } from '@librechat/code/secrets';
 import type {
+  AgentSecretFieldUse,
   AgentSecretRecord,
   AgentSecretSettings,
   AllMethods,
@@ -18,6 +19,7 @@ import type {
   AgentSecretsResponse,
 } from 'librechat-data-provider';
 import type { AgentSecretHandler, AgentSecretRequestContext } from './refusal';
+import type { SecretToolDeps, SecretTools } from './tools';
 import type { RecordAuditEntry } from '~/admin/audit';
 import {
   getSecretLimits,
@@ -27,6 +29,7 @@ import {
   SecretRefusal,
 } from './refusal';
 import { encryptCredential } from '~/crypto/credentials';
+import { isServerTool, loadSecretTools } from './tools';
 import { createAdminAuditEmitter } from '~/admin/audit';
 import { requireRoom } from './size';
 
@@ -43,6 +46,8 @@ export interface AgentSecretHandlerDeps {
     | 'replaceAgentSecret'
     | 'findEntriesByResource'
   >;
+  /** What built-in tools and MCP servers ask for. */
+  tools: SecretToolDeps;
   recordAuditEntry?: RecordAuditEntry;
 }
 
@@ -53,15 +58,22 @@ export interface AgentSecretHandlers {
   remove: AgentSecretHandler;
 }
 
+const fieldBody = z
+  .object({ tool: z.string(), field: z.string(), renew: z.literal(true).optional() })
+  .strict();
 const settingsBody = z
   .object({
     hosts: z.array(z.string()),
-    uses: z.object({ coding: z.boolean() }).strict(),
+    uses: z
+      .object({ coding: z.boolean(), fields: z.array(fieldBody).max(100).optional() })
+      .strict(),
     note: z.string().optional(),
     value: z.string().optional(),
   })
   .strict();
 const createBody = settingsBody.extend({ name: z.string(), value: z.string() });
+
+const toText = ({ tool, field }: AgentSecretFieldUse): string => `${tool}:${field}`;
 
 function countAudience(entries: IAclEntry[]): AgentSecretAudience {
   const seen = new Set<string>();
@@ -78,13 +90,24 @@ function countAudience(entries: IAclEntry[]): AgentSecretAudience {
   return audience;
 }
 
-function toSecret(row: AgentSecretRecord, names: Map<string, string>): AgentSecret {
+function toSecret(
+  row: AgentSecretRecord,
+  names: Map<string, string>,
+  tools: SecretTools,
+): AgentSecret {
   const { name, hosts, uses, note, setBy, setAt, lost } = row;
   const by = setBy && names.get(setBy);
   return {
     name,
     hosts,
-    uses: { coding: uses.coding },
+    uses: {
+      coding: uses.coding,
+      fields: (uses.fields ?? []).map(({ tool, field, target }) => {
+        const current = tools.getTarget(tool);
+        const isChanged = current != null && current !== target;
+        return { tool, field, ...(isChanged && { changed: true as const }) };
+      }),
+    },
     saved: setBy != null,
     ...(note && { note }),
     ...(lost && { lost }),
@@ -99,6 +122,7 @@ function toSecret(row: AgentSecretRecord, names: Map<string, string>): AgentSecr
  */
 export function createAgentSecretHandlers({
   db,
+  tools: toolDeps,
   recordAuditEntry,
 }: AgentSecretHandlerDeps): AgentSecretHandlers {
   const audit = createAdminAuditEmitter({ recordAuditEntry, logPrefix: '[agentSecrets]' });
@@ -107,6 +131,7 @@ export function createAgentSecretHandlers({
   function readSettings(
     req: AgentSecretRequestContext,
     { hosts, uses, note }: z.infer<typeof settingsBody>,
+    fields: AgentSecretFieldUse[],
   ): AgentSecretSettings {
     const unique = [...new Set(hosts)];
     if (unique.length > COMMAND_SECRET_MAX_HOSTS || !unique.every(isCommandSecretHost)) {
@@ -117,8 +142,40 @@ export function createAgentSecretHandlers({
     if (text && text.length > getSecretLimits(req).maxNoteLength) {
       throw new SecretRefusal('note_too_long');
     }
-    return { hosts: unique, uses, ...(text && { note: text }) };
+    return {
+      hosts: unique,
+      uses: { coding: uses.coding, fields },
+      ...(text && { note: text }),
+    };
   }
+
+  /**
+   * The fields that a secret is to fill. One that it filled before stays tied to where the server
+   * was then, unless the editor allows the new place or enters the value again.
+   */
+  function readFields(
+    tools: SecretTools,
+    { uses, value }: z.infer<typeof settingsBody>,
+    before: AgentSecretFieldUse[] = [],
+  ): AgentSecretFieldUse[] {
+    if (uses.fields == null) return before;
+    const chosen = new Map(uses.fields.map((use) => [`${use.tool}\n${use.field}`, use]));
+    return [...chosen.values()].map(({ tool, field, renew }) => {
+      const known = before.find((use) => use.tool === tool && use.field === field);
+      const isFound = tools.find(tool, field) != null;
+      if (known && (!isFound || (!renew && value == null))) return known;
+      if (!isFound) throw new SecretRefusal('invalid_tool');
+      const target = tools.getTarget(tool);
+      return { tool, field, ...(target && { target }) };
+    });
+  }
+
+  const loadTools = (
+    req: AgentSecretRequestContext,
+    named: readonly string[] = [],
+  ): Promise<SecretTools> => loadSecretTools(toolDeps, req, named.some(isServerTool));
+  const getUsed = (rows: AgentSecretRecord[]): string[] =>
+    rows.flatMap(({ uses }) => uses.fields?.map(({ tool }) => tool) ?? []);
 
   const seal = (req: AgentSecretRequestContext, value: string): Promise<string> => {
     if (!isCommandSecretValue(value)) throw new SecretRefusal('invalid_value');
@@ -133,19 +190,24 @@ export function createAgentSecretHandlers({
   async function record(
     req: AgentSecretRequestContext,
     action: 'agent_secret.set' | 'agent_secret.removed',
-    { name, hosts }: { name: string; hosts?: string[] },
+    { name, hosts, uses }: { name: string } & Partial<AgentSecretSettings>,
   ): Promise<void> {
+    const used = [...(uses?.coding ? ['coding'] : []), ...(uses?.fields?.map(toText) ?? [])];
     const agent = requireStoredAgent(req);
     await audit(req, {
       action,
       severity: 'warning',
       target: { type: 'agent_secret', id: `${agent.id}:${name}`, name: agent.name ?? agent.id },
-      metadata: { secret: name, ...(hosts && { hosts: hosts.join(',') }) },
+      metadata: {
+        secret: name,
+        ...(hosts && { hosts: hosts.join(',') }),
+        ...(uses && { uses: used.join(',') }),
+      },
     });
   }
 
-  async function answer(row: AgentSecretRecord): Promise<AgentSecret> {
-    return toSecret(row, await db.getUserNames(row.setBy ? [row.setBy] : []));
+  async function answer(row: AgentSecretRecord, tools: SecretTools): Promise<AgentSecret> {
+    return toSecret(row, await db.getUserNames(row.setBy ? [row.setBy] : []), tools);
   }
 
   const list = handleSecrets(async (req, res) => {
@@ -155,10 +217,17 @@ export function createAgentSecretHandlers({
       db.findEntriesByResource(ResourceType.AGENT, String(agent._id)),
       db.findEntriesByResource(ResourceType.REMOTE_AGENT, String(agent._id)),
     ]);
-    const names = await db.getUserNames([...new Set(rows.flatMap(({ setBy }) => setBy ?? []))]);
+    /** One that is about to be added to the agent can be asked for by its key. */
+    const { tool } = req.query;
+    const used = [...getUsed(rows), ...(typeof tool === 'string' ? [tool] : [])];
+    const [names, tools] = await Promise.all([
+      db.getUserNames([...new Set(rows.flatMap(({ setBy }) => setBy ?? []))]),
+      loadTools(req, [...(agent.tools ?? []), ...used]),
+    ]);
     const { maxPerAgent, maxNoteLength } = getSecretLimits(req);
     const body: AgentSecretsResponse = {
-      secrets: rows.map((row) => toSecret(row, names)),
+      secrets: rows.map((row) => toSecret(row, names, tools)),
+      tools: tools.list(agent, used),
       audience: countAudience([...chatEntries, ...apiEntries]),
       limits: { maxPerAgent, maxNoteLength },
     };
@@ -173,11 +242,15 @@ export function createAgentSecretHandlers({
     if (!parsed.success) throw new SecretRefusal('invalid_request');
     const { name } = parsed.data;
     if (!isCommandSecretName(name)) throw new SecretRefusal('invalid_name');
-    const settings = readSettings(req, parsed.data);
-    const [value, before] = await Promise.all([
+    const [value, before, tools] = await Promise.all([
       seal(req, parsed.data.value),
       db.listAgentSecrets([agent.id]),
+      loadTools(
+        req,
+        parsed.data.uses.fields?.map(({ tool }) => tool),
+      ),
     ]);
+    const settings = readSettings(req, parsed.data, readFields(tools, parsed.data));
     if (before.some((row) => row.name === name)) throw new SecretRefusal('name_taken');
     const { maxPerAgent } = getSecretLimits(req);
     if (before.length >= maxPerAgent) throw new SecretRefusal('too_many_secrets');
@@ -198,7 +271,7 @@ export function createAgentSecretHandlers({
       throw new SecretRefusal(current == null ? 'agent_not_found' : 'too_many_secrets');
     }
     await record(req, 'agent_secret.set', row);
-    return res.status(201).json(await answer(row));
+    return res.status(201).json(await answer(row, tools));
   });
 
   const update = handleSecrets(async (req, res) => {
@@ -207,9 +280,15 @@ export function createAgentSecretHandlers({
     const actor = requireActor(req);
     const parsed = settingsBody.safeParse(req.body);
     if (!parsed.success) throw new SecretRefusal('invalid_request');
-    const settings = readSettings(req, parsed.data);
     const key = { agentId: agent.id, name: req.params.name };
-    const { value } = parsed.data;
+    const { value, uses } = parsed.data;
+    const rows = await db.listAgentSecrets([agent.id]);
+    const before = rows.find(({ name }) => name === key.name);
+    if (before == null) throw new SecretRefusal('secret_not_found');
+    const named = [...(uses.fields ?? []), ...(before.uses.fields ?? [])].map(({ tool }) => tool);
+    const tools = await loadTools(req, named);
+    const fields = readFields(tools, parsed.data, before.uses.fields);
+    const settings = readSettings(req, parsed.data, fields);
     const replace = async (entered: string) => {
       const sealed = await seal(req, entered);
       const next = { name: key.name, hosts: settings.hosts, value: entered };
@@ -220,12 +299,12 @@ export function createAgentSecretHandlers({
       ? db.changeAgentSecret({ ...settings, ...key, actor })
       : replace(value));
     if (row == null) {
-      const rows = await db.listAgentSecrets([agent.id]);
-      const exists = rows.some(({ name }) => name === key.name);
+      const current = await db.listAgentSecrets([agent.id]);
+      const exists = current.some(({ name }) => name === key.name);
       throw new SecretRefusal(exists ? 'value_needed' : 'secret_not_found');
     }
     await record(req, 'agent_secret.set', row);
-    return res.status(200).json(await answer(row));
+    return res.status(200).json(await answer(row, tools));
   });
 
   const remove = handleSecrets(async (req, res) => {

@@ -47,6 +47,8 @@ export interface AgentTriggerEnqueueOptions {
   requiredWorkerCapability?: string;
   /** Private liveness lease for process-owned work behind a capability fence. */
   producerLeaseUntil?: Date;
+  /** When its run should have started at the latest, should it have to wait for a run process. */
+  startBy?: Date;
 }
 
 export interface PreparedAgentTriggerDelivery {
@@ -66,6 +68,7 @@ export interface PreparedAgentTriggerDelivery {
   awaitTerminalHandling?: boolean;
   requiredWorkerCapability?: string;
   producerLeaseUntil?: Date;
+  startBy?: Date;
   /** How long its run may wait to start, for a delivery that waits for a free place. */
   wait?: AgentTriggerWait;
 }
@@ -257,6 +260,7 @@ export function prepareAgentTriggerDelivery(
 
   const requestedAvailableAt = requireAvailableAt(options.availableAt);
   const producerLeaseUntil = optionalDate(options.producerLeaseUntil, 'producerLeaseUntil');
+  const startBy = optionalDate(options.startBy, 'startBy');
   if (producerLeaseUntil != null && options.requiredWorkerCapability == null) {
     throw new AgentTriggerDeliveryError('producerLeaseUntil requires a capability-fenced delivery');
   }
@@ -300,6 +304,7 @@ export function prepareAgentTriggerDelivery(
     envelopeBytes: bytes,
     ...(requiredWorkerCapability == null ? {} : { requiredWorkerCapability }),
     ...(producerLeaseUntil == null ? {} : { producerLeaseUntil }),
+    ...(startBy == null ? {} : { startBy }),
     ...(coalesceKey != null &&
       coalesceUntil != null && {
         coalesceKey,

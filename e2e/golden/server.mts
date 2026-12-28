@@ -177,6 +177,8 @@ export interface Setup {
   redis?: boolean;
   /** Runs of the agents API execute in a process of their own, which needs `redis`. */
   host?: boolean;
+  /** With `host`: the minutes that queued runs wait for that process (`startWithinMinutes`). */
+  waits?: number;
   /** Prompts stay the same from turn to turn (`promptCache.stableContext`). */
   stable?: boolean;
   /** Models may say with a call what it is for (the `tool_intents` capability). */
@@ -341,7 +343,15 @@ export class Server {
     const settings = createConfig(
       urls,
       this.setup,
-      host ? { url: this.link?.url ?? host, webUrl: origin, tokenFile, ticketGraceMs } : undefined,
+      host
+        ? {
+            url: this.link?.url ?? host,
+            webUrl: origin,
+            tokenFile,
+            ticketGraceMs,
+            ...(this.setup.waits != null && { startWithinMinutes: this.setup.waits }),
+          }
+        : undefined,
     );
     const config = path.join(this.home, 'librechat.yaml');
     fs.writeFileSync(config, JSON.stringify(settings, null, 2));

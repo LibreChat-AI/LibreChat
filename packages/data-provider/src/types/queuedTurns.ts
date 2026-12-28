@@ -92,6 +92,8 @@ export const agentQueuedTurnReceiptSchema = enqueueAgentQueuedTurnSchema
         message: z.string().max(2048).optional(),
       })
       .optional(),
+    /** Set on an unsettled turn that nothing could run yet. It is tried again by itself. */
+    waiting: z.literal(true).optional(),
     /** Present on a turn promoted from a steer its run accepted but never
      * applied. It names the steer by both of its ids, so any pane can retire
      * its own copy of that steer from the receipt list alone. `owned` is set

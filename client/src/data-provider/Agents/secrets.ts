@@ -14,10 +14,10 @@ import type { UseMutationResult } from '@tanstack/react-query';
 import { retryTransientQuery } from '../retry';
 
 /** The secrets of an agent, for its editors. No answer holds a value. */
-export const useAgentSecretsQuery = (agentId: string, enabled = true) =>
+export const useAgentSecretsQuery = (agentId: string, enabled = true, tool?: string) =>
   useQuery<AgentSecretsResponse>(
-    [QueryKeys.agentSecrets, agentId],
-    () => dataService.getAgentSecrets(agentId),
+    [QueryKeys.agentSecrets, agentId, ...(tool == null ? [] : [tool])],
+    () => dataService.getAgentSecrets(agentId, tool),
     { enabled: enabled && agentId !== '', retry: retryTransientQuery },
   );
 

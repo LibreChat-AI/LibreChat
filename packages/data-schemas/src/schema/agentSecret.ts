@@ -1,5 +1,5 @@
 import { Schema } from 'mongoose';
-import type { IAgentSecret, IOwnAgentSecret } from '~/types/agentSecret';
+import type { IAgentSecret, IOwnAgentSecret, AgentSecretFieldUse } from '~/types/agentSecret';
 
 const agentSecretSchema: Schema<IAgentSecret> = new Schema(
   {
@@ -8,7 +8,23 @@ const agentSecretSchema: Schema<IAgentSecret> = new Schema(
     /** Read only by the lookup that is about to use the value. */
     value: { type: String, select: false },
     hosts: { type: [String], default: [] },
-    uses: { coding: { type: Boolean, default: false } },
+    uses: {
+      coding: { type: Boolean, default: false },
+      fields: {
+        type: [
+          new Schema<AgentSecretFieldUse>(
+            {
+              tool: { type: String, required: true },
+              field: { type: String, required: true },
+              target: { type: String },
+              rank: { type: Number },
+            },
+            { _id: false },
+          ),
+        ],
+        default: undefined,
+      },
+    },
     note: { type: String },
     setBy: { type: String, index: true },
     setAt: { type: Date },

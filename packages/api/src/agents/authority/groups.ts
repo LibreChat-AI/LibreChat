@@ -15,7 +15,7 @@ import {
   createGrantItemReader,
   MAX_RUN_GRANT_ITEM_LENGTH,
 } from 'librechat-data-provider';
-import type { AgentGraphNode, IUser } from '@librechat/data-schemas';
+import type { AgentGraphNode, AppConfig, IUser } from '@librechat/data-schemas';
 import type { RunGrantToolSelection } from 'librechat-data-provider';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { SkillAccessDeps } from '~/skills/access';
@@ -32,7 +32,9 @@ import { formatMCPServerTools } from '~/mcp/tools';
 import { checkAccess } from '~/middleware/access';
 import { detachOnAbort } from '~/utils/promises';
 import { getPluginAuthMap } from '~/agents/auth';
+import { loadAgentServerKey } from '~/mcp/auth';
 import { grantItemKey } from './policy';
+import { splitByKey } from './units';
 
 /** How long a server may take to say which tools it has, where the deployment sets nothing. */
 export const LIST_TIMEOUT_MS = 3_000;
@@ -76,7 +78,7 @@ export interface GroupDeps {
  * lends the server the sign-in the owner stored for runs: nothing is allowed yet.
  */
 export function createServerToolLister(
-  deps: Pick<PreflightDeps, 'connect' | 'findPluginAuthsByKeys'> & {
+  deps: Pick<PreflightDeps, 'connect' | 'findPluginAuthsByKeys' | 'readServerKey'> & {
     getCachedTools: (
       userId: string,
       serverName: string,
@@ -86,13 +88,19 @@ export function createServerToolLister(
 ): ListServerTools {
   const connect: ListServerTools = async (user, serverName, serverConfig, signal) => {
     const key = `${Constants.mcp_prefix}${serverName}`;
-    const auth = await getPluginAuthMap({
-      userId: user.id,
-      pluginKeys: [key],
-      throwError: true,
-      findPluginAuthsByKeys: deps.findPluginAuthsByKeys,
-    });
-    const customUserVars = auth[key];
+    const readOwn = async (): Promise<Record<string, string> | undefined> => {
+      const auth = await getPluginAuthMap({
+        userId: user.id,
+        pluginKeys: [key],
+        throwError: true,
+        findPluginAuthsByKeys: deps.findPluginAuthsByKeys,
+      });
+      return auth[key];
+    };
+    const { readServerKey } = deps;
+    const customUserVars = serverConfig.agentKey
+      ? await loadAgentServerKey({ serverName, server: serverConfig, readServerKey, readOwn })
+      : await readOwn();
     if (getMissingCustomUserVars(serverConfig, customUserVars).length > 0) return null;
     const context = createMCPRequestContext();
     // Nobody is asked to sign in, nor is a sign-in made ready for them.
@@ -252,6 +260,8 @@ export async function expandGroups(
     serverNames: readonly string[];
     /** How long each server may take to answer, in milliseconds. */
     timeoutMs?: number;
+    /** Whether agents may use keys of their own is read from here. */
+    config?: Pick<AppConfig, 'endpoints'> | null;
     /** What the operator wrote for one server, inspected. Empty where the registry has it. */
     inspect: (name: string) => Promise<Record<string, ParsedServerConfig>>;
     /** The owner's servers as a run would use them, given the ones inspected. */
@@ -303,7 +313,8 @@ export async function expandGroups(
       return null;
     }
   };
-  const listed = new Map<string, { items: string[]; unclear: string[] } | null>();
+  /** What each server listed, by its name and then by the agent it was asked for. */
+  const listed = new Map<string, Map<string, { items: string[]; unclear: string[] }>>();
   const readServers = async (): Promise<void> => {
     const { listTools } = deps;
     const names = [...new Set(servers.values())];
@@ -324,20 +335,38 @@ export async function expandGroups(
     await mapWithConcurrency(ready, LIST_CONCURRENCY, async (name) => {
       const config = configs?.[name];
       if (!config) return;
-      const tools = await answer(
-        (signal) => listTools(user, name, config, signal),
-        'An MCP server did not list its tools',
+      /** An agent with a key of its own may be given other tools than the person. */
+      const owners = new Set(
+        selections.flatMap(({ agentId, tools }) =>
+          tools.some((key) => servers.get(key) === name) ? [agentId] : [],
+        ),
       );
-      if (!tools) return;
-      // A tool may be named like the marker of the whole server, which would allow every tool.
-      const own = tools.filter((key) => {
-        const item = read(key);
-        return item.kind === 'mcp' && item.tool !== Constants.mcp_server;
-      });
-      listed.set(name, {
-        items: own.flatMap((key) => nameTool(key, name) ?? []),
-        unclear: own.filter((key) => nameTool(key, name) == null),
-      });
+      const units = splitByKey(
+        { server: name, serverConfig: config, required: [], owners, tools: new Map() },
+        agents,
+        input.config,
+      );
+      const byAgent = new Map<string, { items: string[]; unclear: string[] }>();
+      listed.set(name, byAgent);
+      await Promise.all(
+        units.map(async (unit) => {
+          const tools = await answer(
+            (signal) => listTools(user, name, unit.serverConfig ?? config, signal),
+            'An MCP server did not list its tools',
+          );
+          if (!tools) return;
+          // A tool may be named like the marker of the whole server, which would allow every tool.
+          const own = tools.filter((key) => {
+            const item = read(key);
+            return item.kind === 'mcp' && item.tool !== Constants.mcp_server;
+          });
+          const list = {
+            items: own.flatMap((key) => nameTool(key, name) ?? []),
+            unclear: own.filter((key) => nameTool(key, name) == null),
+          };
+          for (const owner of unit.owners) byAgent.set(owner, list);
+        }),
+      );
     });
   };
   const skilled = selections
@@ -372,7 +401,7 @@ export async function expandGroups(
         const ids = skills?.byAgent.get(agentId);
         items = ids === null ? null : (ids ?? []).map(skillItem);
       } else {
-        const answered = listed.get(servers.get(group)!);
+        const answered = listed.get(servers.get(group)!)?.get(agentId);
         items = answered?.items ?? null;
         for (const key of answered?.unclear ?? []) left.add(key);
       }

@@ -200,6 +200,7 @@ export function reconcileServerQueuedTurns(
           id: receipt.queuedTurnId,
           status,
           revision: receipt.revision,
+          ...(receipt.waiting === true && { waiting: true }),
           ...(boundaryPending && {
             uncertainSince: optimistic?.server?.uncertainSince ?? Date.now(),
           }),

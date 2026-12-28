@@ -26,7 +26,8 @@ const {
   hasImageEditResourceTool,
   buildToolClassification,
   getCodeFileLocation,
-  getMissingCustomUserVars,
+  createServerKeyReader,
+  createAgentServerLoader,
   getCodeApiAuthHeaders,
   openActionMetadata,
   getReplayablePendingMCPOAuthStart,
@@ -133,6 +134,7 @@ const { getMCPRequestContext } = require('~/server/services/MCPRequestContext');
 const { loadTools } = require('~/app/clients/tools/util');
 const {
   findPluginAuthsByKeys,
+  findToolSecrets,
   getRoleByName,
   setConvoLaneGit,
   getConvoLaneContext,
@@ -734,6 +736,29 @@ async function loadToolDefinitionsWrapper({
    *  spellings itself (direct identity first, alias fallback), so this
    *  closure must look up EXACTLY the name it is given. */
   const approvalMetadata = createMCPToolApprovalMetadata();
+  const agentServers = createAgentServerLoader({
+    load,
+    agent,
+    config: appConfig,
+    userMCPAuthMap,
+    readServerKey: createServerKeyReader({ findToolSecrets }),
+    findConfig: (serverName) =>
+      getMCPServersRegistry().getServerConfig(
+        serverName,
+        req.user.id,
+        configServers,
+        req.user?.role,
+        { idOnTheSource: req.user?.idOnTheSource },
+      ),
+    onServer: ({ serverName, serverConfig, customUserVars }) =>
+      approvalMetadata.capture({
+        serverName,
+        config: serverConfig,
+        user: req.user,
+        body: runtimeRequestBody,
+        customUserVars,
+      }),
+  });
   const signInAttended = canSignInDuringRun({ req, res, streamId, unattended });
   const oauthDeferral = createMCPOAuthDeferral({
     tools: defsFilteredTools,
@@ -762,47 +787,11 @@ async function loadToolDefinitionsWrapper({
       return true;
     };
 
-    let serverConfig;
-    try {
-      serverConfig = await getMCPServersRegistry().getServerConfig(
-        serverName,
-        userId,
-        configServers,
-        req.user?.role,
-        { idOnTheSource: req.user?.idOnTheSource },
-      );
-    } catch (error) {
-      logger.warn(
-        '[Tool Definitions] MCP registry unavailable; skipping tool exposure for one server',
-      );
-      load.failed(serverName, error);
+    const server = await agentServers.find(serverName);
+    if (!server) {
       return null;
     }
-
-    if (!serverConfig) {
-      logger.warn(
-        '[Tool Definitions] Skipping one MCP server because its configuration is unavailable',
-      );
-      load.unconfigured(serverName);
-      return null;
-    }
-
-    const customUserVars = userMCPAuthMap?.[`${Constants.mcp_prefix}${serverName}`];
-    approvalMetadata.capture({
-      serverName,
-      config: serverConfig,
-      user: req.user,
-      body: runtimeRequestBody,
-      customUserVars,
-    });
-    const missingUserVars = getMissingCustomUserVars(serverConfig, customUserVars);
-    if (missingUserVars.length > 0) {
-      logger.warn('[Tool Definitions] Skipping one MCP server with missing user configuration', {
-        missingVariableCount: missingUserVars.length,
-      });
-      load.incomplete(serverName);
-      return null;
-    }
+    const { serverConfig, connection } = server;
 
     if (mcpAvailableTools[serverName]) {
       return mcpAvailableTools[serverName];
@@ -841,7 +830,7 @@ async function loadToolDefinitionsWrapper({
       flowManager,
       serverName,
       configServers,
-      userMCPAuthMap,
+      ...connection,
       requestBody: runtimeRequestBody,
       requestScopedConnections,
       upstreamTokenProvider,
@@ -858,6 +847,10 @@ async function loadToolDefinitionsWrapper({
 
   const refreshMCPServerTools = async (_userId, serverName) => {
     if (oauthDeferral.hasSignInDecision(serverName)) {
+      return null;
+    }
+    const connection = await agentServers.reconnect(serverName);
+    if (!connection) {
       return null;
     }
 
@@ -878,7 +871,7 @@ async function loadToolDefinitionsWrapper({
       flowManager,
       serverName,
       configServers,
-      userMCPAuthMap,
+      ...connection,
       requestBody: runtimeRequestBody,
       requestScopedConnections,
       upstreamTokenProvider,

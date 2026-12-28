@@ -6,7 +6,7 @@ import type {
   PendingMissedRun,
   PassedOccurrence,
 } from '@librechat/data-schemas';
-import type { RunMissedReason } from 'librechat-data-provider';
+import type { RunMissedReason, RunRefusedReason } from 'librechat-data-provider';
 import type { ScheduleEngineDeps, ScheduleLimits, JobState } from './types';
 import type { Waiting } from '~/agents/limits/turn';
 import { hasEnd, onceAt, isPastEnd, computeNextRunAt, SCHEDULE_JITTER_WINDOW_MS } from './cadence';
@@ -15,7 +15,10 @@ import { isShutdownInProgress, registerShutdownTask } from '~/app/shutdown';
 import { fireSchedule, BALANCE_SKIP_DISABLE_THRESHOLD } from './fire';
 import { withDetachedTelemetry } from '~/protection/detached';
 import { cancelUnstartedFixedOccurrence } from './occurrence';
+import { lostAccess } from '~/agents/triggers/refused';
+import { START_EXPIRED } from '~/agents/triggers/wait';
 import { byTurn } from '~/agents/limits/turn';
+import { ON_TIME_MS } from './wait';
 
 const TICK_MS = 30_000;
 const TICK_JITTER_MS = 2_000;
@@ -36,8 +39,6 @@ const PASSED_OVER_LIMIT = 12;
 // How long after a full deployment was seen the waiting is taken to have gone on: passes come
 // every TICK_MS, so a longer silence means that nothing was watching.
 const WAIT_SIGHTING_MS = 3 * TICK_MS;
-// How long after its moment a tick may pick a one-time schedule up without it being late.
-const ON_TIME_MS = 2 * 60_000;
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 
@@ -169,7 +170,13 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
             // All transitions go through recordRunOutcome so the schedule's lastRun
             // (and the card's status chip) tracks the run, including the pause.
             const finalize = async (
-              status: 'success' | 'interrupted' | 'error' | 'requires_action' | 'skipped_balance',
+              status:
+                | 'success'
+                | 'interrupted'
+                | 'error'
+                | 'missed'
+                | 'requires_action'
+                | 'skipped_balance',
               error?: string,
               opts?: { omitConversationId?: boolean },
             ) => {
@@ -372,10 +379,21 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
                 // Definitively failed before a generation ever existed. Record the error
                 // PROMPTLY from the durable lastError and release capacity through the
                 // ordinary outcome path — no need to wait the 30-minute orphan age.
-                await finalize(
-                  'error',
-                  delivery?.lastError?.message ?? 'Scheduled delivery failed before running',
-                );
+                const failure = delivery?.lastError;
+                /** The chat of a run that never began was only reserved. */
+                const unstarted = { omitConversationId: run.fixedScheduleTarget == null };
+                if (failure?.code === START_EXPIRED) {
+                  const reason: RunMissedReason = 'not_started';
+                  await finalize('missed', reason, unstarted);
+                } else if (failure != null && lostAccess(failure)) {
+                  const reason: RunRefusedReason = 'no_access';
+                  await finalize('error', reason, unstarted);
+                } else {
+                  await finalize(
+                    'error',
+                    failure?.message ?? 'Scheduled delivery failed before running',
+                  );
+                }
                 continue;
               }
               // `succeeded` (a generation ran; its own job/outcome evidence is the
@@ -429,6 +447,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
                 | 'success'
                 | 'error'
                 | 'interrupted'
+                | 'missed'
                 | 'skipped_balance'
                 | 'skipped_overlap'
                 | 'skipped_mcp',

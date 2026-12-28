@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { KeyRound, Plus } from 'lucide-react';
 import { Button, EmptyState, Skeleton, useToastContext } from '@librechat/client';
 import type { AgentSecret } from 'librechat-data-provider';
-import { useSaveAgentSecret, useAgentSecretsQuery, useDeleteAgentSecret } from '~/data-provider';
+import type { Uses } from './uses';
+import { useAgentSecretsQuery, useDeleteAgentSecret } from '~/data-provider';
 import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
-import { useAuthContext, useLocalize } from '~/hooks';
 import { LoadError } from '~/components/ui';
-import { REFUSAL_TEXT } from './text';
+import { useLocalize } from '~/hooks';
+import { useSaveUses } from './uses';
 import { HEADING_ID } from './shown';
 import Audience from './Audience';
 import Editor from './Editor';
@@ -14,7 +15,7 @@ import Remove from './Remove';
 import Card from './Card';
 
 type Asked =
-  | { kind: 'edit'; secret?: AgentSecret; coding?: boolean }
+  | { kind: 'edit'; secret?: AgentSecret; uses?: Uses }
   | { kind: 'remove'; secret: AgentSecret };
 
 /**
@@ -23,12 +24,10 @@ type Asked =
  */
 export default function Page({ agentId, isOff = false }: { agentId: string; isOff?: boolean }) {
   const localize = useLocalize();
-  const { user } = useAuthContext();
   const { showToast } = useToastContext();
   const query = useAgentSecretsQuery(agentId);
   const failure = useLoadFailure(query);
   const stale = useStaleFailure(query);
-  const save = useSaveAgentSecret();
   const remove = useDeleteAgentSecret();
   const [asked, setAsked] = useState<Asked | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -36,26 +35,13 @@ export default function Page({ agentId, isOff = false }: { agentId: string; isOf
 
   useEffect(() => headingRef.current?.focus(), []);
 
-  const ask = (next: Asked, from: HTMLElement) => {
+  const ask = (next: Asked, from: HTMLElement | null) => {
     openerRef.current = from;
     setAsked(next);
   };
-  const setCoding = (secret: AgentSecret, coding: boolean, from: HTMLElement) => {
-    if (coding && secret.setBy?.id !== user?.id) {
-      ask({ kind: 'edit', secret, coding }, from);
-      return;
-    }
-    const { name, hosts, note } = secret;
-    save.mutate(
-      { agentId, name, hosts, uses: { coding }, ...(note && { note }) },
-      {
-        onError: ({ code }) =>
-          code === 'value_needed'
-            ? ask({ kind: 'edit', secret, coding }, from)
-            : showToast({ message: localize(REFUSAL_TEXT[code]), status: 'error' }),
-      },
-    );
-  };
+  const { change, saving } = useSaveUses(agentId, (secret, uses, from) =>
+    ask({ kind: 'edit', secret, uses }, from),
+  );
   const confirmRemoval = (name: string) =>
     remove.mutate(
       { agentId, name },
@@ -134,13 +120,11 @@ export default function Page({ agentId, isOff = false }: { agentId: string; isOf
               <Card
                 key={secret.name}
                 secret={secret}
+                secrets={data.secrets}
+                tools={data.tools}
                 isOff={isOff}
-                saving={
-                  save.isLoading && save.variables?.name === secret.name
-                    ? save.variables.uses.coding
-                    : undefined
-                }
-                onCoding={(on, from) => setCoding(secret, on, from)}
+                saving={saving?.name === secret.name ? saving.uses : undefined}
+                onUses={(uses, from) => change(secret, uses, from)}
                 onEdit={(from) => ask({ kind: 'edit', secret }, from)}
                 onRemove={(from) => ask({ kind: 'remove', secret }, from)}
               />
@@ -157,7 +141,8 @@ export default function Page({ agentId, isOff = false }: { agentId: string; isOf
         <Editor
           agentId={agentId}
           secret={asked.secret}
-          coding={asked.coding}
+          uses={asked.uses}
+          tools={data.tools}
           audience={data.audience}
           maxNoteLength={data.limits.maxNoteLength}
           triggerRef={openerRef}

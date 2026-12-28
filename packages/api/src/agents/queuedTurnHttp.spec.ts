@@ -616,6 +616,29 @@ describe('Agent queued-turn HTTP admission receipts', () => {
     });
   });
 
+  it('calls a turn waiting only between two tries, as a try may have started its run', async () => {
+    const methods = {
+      getConvo: jest.fn(async () => ({ agent_id: 'agent_1', endpoint: 'agents' })),
+      listAgentQueuedTurnReceipts: jest.fn(async () => [
+        { ...turn('queued'), waiting: true },
+        { ...turn('claimed'), waiting: true },
+      ]),
+    };
+    const deps = {
+      methods: methods as unknown as AgentQueuedTurnMethods & {
+        getConvo: typeof methods.getConvo;
+      },
+      lifecycle: { schedule: jest.fn(), cancel: jest.fn() },
+      checkAgentAccess: jest.fn(async () => true),
+    } satisfies AgentQueuedTurnHttpDeps;
+
+    const { body } = await handleAgentQueuedTurnList({ id: USER_ID }, 'conversation-1', deps);
+    expect(body).toMatchObject({
+      queuedTurns: [{ status: 'queued', waiting: true }, { status: 'claimed' }],
+    });
+    expect(JSON.stringify(body).match(/"waiting"/g)).toHaveLength(1);
+  });
+
   it('retires a cancelled source after its published delivery receipt expires', async () => {
     const cancelled = {
       ...turn('cancelled'),

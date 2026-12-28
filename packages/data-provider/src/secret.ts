@@ -9,6 +9,7 @@ const REFUSALS: Record<AgentSecretRefusal, true> = {
   invalid_name: true,
   invalid_value: true,
   invalid_hosts: true,
+  invalid_tool: true,
   hosts_needed: true,
   note_too_long: true,
   name_taken: true,

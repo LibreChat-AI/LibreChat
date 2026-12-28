@@ -1,43 +1,52 @@
-import { useId, useState } from 'react';
-import { ChevronDown, KeyRound, Code, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+import { ChevronDown, KeyRound, Trash2 } from 'lucide-react';
 import {
   Button,
   Chip,
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
-  Switch,
   disclosureChevronVariants,
 } from '@librechat/client';
-import type { AgentSecret } from 'librechat-data-provider';
+import type { AgentSecret, AgentSecretTool } from 'librechat-data-provider';
+import type { Uses } from './uses';
 import { useLocalize } from '~/hooks';
-import { Glyph, Name } from './parts';
+import { useToolName } from './text';
 import { Details } from './About';
+import { Name } from './parts';
 import { cn } from '~/utils';
+import Who from './Who';
 
 /** One secret of the agent. It opens to the list of who may use it. */
 export default function Card({
   secret,
+  secrets,
+  tools,
   isOff,
   saving,
-  onCoding,
+  onUses,
   onEdit,
   onRemove,
 }: {
   secret: AgentSecret;
+  /** All of the agent's, as another one can fill a field already. */
+  secrets: AgentSecret[];
+  tools: AgentSecretTool[];
   /** The operator turned secrets off: it can be removed, and nothing else. */
   isOff?: boolean;
-  /** The state a switch is on its way to, while it is saved. */
-  saving?: boolean;
-  onCoding: (on: boolean, from: HTMLElement) => void;
+  /** What the switches are on their way to, while it is saved. */
+  saving?: Uses;
+  onUses: (uses: Uses, from: HTMLElement | null) => void;
   onEdit: (from: HTMLElement) => void;
   onRemove: (from: HTMLElement) => void;
 }) {
-  const id = useId();
   const localize = useLocalize();
+  const toolName = useToolName();
   const [open, setOpen] = useState(false);
-  const coding = saving ?? secret.uses.coding;
-  const hasHost = secret.hosts.length > 0;
+  const used = tools.filter(({ tool }) =>
+    secret.uses.fields?.some((use) => use.tool === tool && !use.changed),
+  );
+  const isCoding = !isOff && secret.uses.coding;
   return (
     <Collapsible open={open} onOpenChange={setOpen} asChild>
       <li className="border-border-light rounded-xl border">
@@ -98,43 +107,20 @@ export default function Card({
               </span>
             </div>
             <Details secret={secret} isOff={isOff} />
-            {!isOff && !open && coding && (
+            {!open && (isCoding || used.length > 0) && (
               <span className="mt-2 flex flex-wrap gap-1.5">
-                <Chip tone="surface">{localize('com_ui_run_code')}</Chip>
+                {isCoding && <Chip tone="surface">{localize('com_ui_run_code')}</Chip>}
+                {used.map((tool) => (
+                  <Chip key={tool.tool} tone="surface">
+                    {toolName(tool)}
+                  </Chip>
+                ))}
               </span>
             )}
           </div>
         </div>
         <CollapsibleContent motion="height">
-          <div className="border-border-light border-t px-3 pb-2 sm:ps-10">
-            <h3 className="pt-3 text-sm font-medium">{localize('com_ui_secret_who')}</h3>
-            <div className="flex min-h-11 items-center gap-2.5 py-1.5">
-              <Glyph icon={Code} />
-              <span className="min-w-0 flex-1">
-                <span id={`${id}-coding`} className="block text-sm font-medium">
-                  {localize('com_ui_run_code')}
-                </span>
-                <span
-                  id={`${id}-detail`}
-                  className="text-text-secondary block text-xs wrap-anywhere"
-                >
-                  {hasHost
-                    ? localize('com_ui_secret_used_as', { 0: secret.name })
-                    : localize('com_ui_secret_needs_host')}
-                </span>
-              </span>
-              <Switch
-                aria-labelledby={`${id}-coding`}
-                aria-describedby={`${id}-detail`}
-                checked={coding}
-                disabled={saving != null || (!hasHost && !coding)}
-                onCheckedChange={(on) => {
-                  const from = document.activeElement;
-                  if (from instanceof HTMLElement) onCoding(on, from);
-                }}
-              />
-            </div>
-          </div>
+          <Who secret={secret} secrets={secrets} tools={tools} saving={saving} onChange={onUses} />
         </CollapsibleContent>
       </li>
     </Collapsible>

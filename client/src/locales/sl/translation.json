@@ -2109,5 +2109,6 @@
   "com_ui_zoom_level": "Stopnja povečave",
   "com_ui_zoom_out": "Pomanjšaj prikaz",
   "com_user_message": "Ti",
-  "com_ui_share_everyone": "Delite z vsemi"
+  "com_ui_share_everyone": "Delite z vsemi",
+  "com_ui_langfuse_save_error": "Shranjevanje povezave Langfuse ni uspelo"
 }

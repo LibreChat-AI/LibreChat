@@ -326,6 +326,11 @@ async function change(flags: Flags, loaded: Loaded, deps: CodeSetupDependencies)
   const written = ready?.agents;
   const sessions = written?.statefulCodeSessions;
   const choices = await choose(flags, sessions, deps);
+  if (replacedAddress(sessions, choices.baseURL) != null) {
+    throw new SetupInputError(
+      'To change the Code API address, update the address and configure a different pairing secret in librechat.yaml before running setup.',
+    );
+  }
   const next = planSessions(sessions, choices);
   const added = missingCapabilities(written?.capabilities);
   const capabilities = planCapabilities(written?.capabilities);
@@ -365,12 +370,6 @@ async function change(flags: Flags, loaded: Loaded, deps: CodeSetupDependencies)
   if (added.includes(AgentCapabilities.stateful_code_sessions)) {
     write('This also lets agents keep a workspace between messages (stateful_code_sessions),');
     write('which connected computers need. LibreChat still marks it as experimental.');
-    write('');
-  }
-  const replaced = replacedAddress(sessions, choices.baseURL);
-  if (replaced != null) {
-    write(`People have to remove computers they connected through ${replaced} before this change,`);
-    write('and connect them again after it.');
     write('');
   }
   const approved =

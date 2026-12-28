@@ -144,6 +144,7 @@ const toolLoad = {
   model: 'gpt-test',
   tools: ['web_search'],
   tool_options: undefined,
+  secret_tools: undefined,
   tool_resources: undefined,
   codeExecutionContext: makeConfig(makeAgent(PRIMARY_ID)).codeExecutionContext,
 };

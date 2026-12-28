@@ -130,7 +130,7 @@ export type TriggerRunBinding = {
 /** A status a run ends in. */
 export type TriggerRunEnd = Extract<
   ScheduleRunStatus,
-  'success' | 'error' | 'interrupted' | 'skipped_balance' | 'skipped_overlap'
+  'success' | 'error' | 'missed' | 'interrupted' | 'skipped_balance' | 'skipped_overlap'
 >;
 
 /**

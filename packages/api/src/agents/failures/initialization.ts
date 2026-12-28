@@ -1,7 +1,9 @@
 import { ErrorTypes } from 'librechat-data-provider';
 import { redactKeys } from '@librechat/data-schemas';
+import type { MCPSignInFailure } from '../authority/readiness';
 import type { SubmissionRefusal } from '../hooks/refusal';
 import { getCodeWorkspaceSelectionErrorDetails } from '~/code/errors';
+import { getMCPSignInFailure } from '../authority/readiness';
 import { getChatProjectTurnFailure } from '~/projects/turn';
 import { SubmissionRefusedError } from '../hooks/refusal';
 import { getAgentErrorMetadata } from '../errors';
@@ -15,8 +17,9 @@ type InitializationError = {
 type InitializationFailure =
   | (SubmissionRefusal & { status: number; error: string })
   | NonNullable<ReturnType<typeof getChatProjectTurnFailure>>
-  | (NonNullable<ReturnType<typeof getAgentErrorMetadata>> &
-      ReturnType<typeof getCodeWorkspaceSelectionErrorDetails> & { error: string });
+  | (Omit<NonNullable<ReturnType<typeof getAgentErrorMetadata>>, 'type'> &
+      ReturnType<typeof getCodeWorkspaceSelectionErrorDetails> &
+      Partial<Pick<MCPSignInFailure, 'servers'>> & { type?: string; error: string });
 
 /**
  * What a generation that failed before it started answers with and saves, or `null` for a failure
@@ -48,6 +51,7 @@ export function getInitializationFailure(error: unknown): InitializationFailure 
   return {
     ...metadata,
     ...getCodeWorkspaceSelectionErrorDetails(thrown),
+    ...getMCPSignInFailure(error),
     error: redactKeys(thrown?.message || 'Failed to start generation'),
   };
 }

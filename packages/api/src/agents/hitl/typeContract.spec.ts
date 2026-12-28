@@ -1,9 +1,9 @@
 import type {
-  HumanInterruptPayload as SdkHumanInterruptPayload,
   ToolApprovalRequest as SdkToolApprovalRequest,
   ToolApprovalDecisionType as SdkToolApprovalDecisionType,
 } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
+import type { ReviewInterrupt } from './interrupt';
 
 /**
  * Compile-time contract between the SDK's HITL wire types and LibreChat's
@@ -22,8 +22,9 @@ describe('HITL type contract: @librechat/agents ↔ librechat-data-provider', ()
     // Direction that matters most: `Run.getInterrupt()` returns the SDK payload,
     // which `approvals.pause()` persists as `Agents.PendingAction.payload`.
     // Losing a field here = silent data loss across the pause/resume boundary.
+    // `ReviewInterrupt` leaves out `tool_input`, which LibreChat cannot resume yet.
     const acceptLcPayload = (p: Agents.HumanInterruptPayload): Agents.HumanInterruptType => p.type;
-    const fromSdk = (p: SdkHumanInterruptPayload) => acceptLcPayload(p);
+    const fromSdk = (p: ReviewInterrupt['payload']) => acceptLcPayload(p);
     expect(typeof fromSdk).toBe('function');
   });
 

@@ -1393,8 +1393,9 @@ export const getModelSpecHandoffs = (): Promise<ag.ModelSpecHandoffTarget[]> =>
 export const getA2AAgent = (id: string): Promise<ag.A2AAgentSummary> =>
   request.get(endpoints.agents({ path: `a2a/${encodeURIComponent(id)}` }));
 
-export const getAgentSecrets = (agentId: string): Promise<ag.AgentSecretsResponse> =>
-  request.get(endpoints.agentSecrets(agentId));
+/** With `tool`, also what one asks for that the agent does not have yet. */
+export const getAgentSecrets = (agentId: string, tool?: string): Promise<ag.AgentSecretsResponse> =>
+  request.get(endpoints.agentSecrets(agentId), { params: { tool } });
 
 export const createAgentSecret = ({
   agentId,

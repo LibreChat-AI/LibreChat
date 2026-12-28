@@ -5,6 +5,7 @@ const {
   isEnabled,
   onPlaceFreed,
   bindEventRunSettings,
+  bindHostWait,
   createManualActivity,
   createDeadLetters,
   createCheckpointDeletionReclaimer,
@@ -148,6 +149,9 @@ service = createAgentTriggerService({
   authorizeKey: (...args) => require('../Responses').authorizeKey(...args),
   subscribePlaceFreed: (listener) => onPlaceFreed(listener),
   getEventRuns: bindEventRunSettings((options) =>
+    require('~/server/services/Config/app').getAppConfig(options),
+  ),
+  getHostWaitMinutes: bindHostWait((options) =>
     require('~/server/services/Config/app').getAppConfig(options),
   ),
   reclaimCheckpointDeletions: createCheckpointDeletionReclaimer((userId, tenantId) =>

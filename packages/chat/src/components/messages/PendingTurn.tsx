@@ -9,6 +9,7 @@ import { getHeaderPrefixForScreenReader, getMessageAriaLabel } from './labels';
 import { useQueuedTurnPortal } from '../composer/steering/QueuedTurnPortal';
 import { renderMarkdown as defaultRenderMarkdown } from '../renderers';
 import { revealedQueuedTurnFamily } from '../../react/steer/rows';
+import { queuedMessagesByConvoId } from '../../react/steer/queue';
 import { useMessagesHost } from '../../react/messages/host';
 import { useChatContext } from '../../react/chat/context';
 import { useMessagePartsHost } from '../../react/host';
@@ -52,6 +53,7 @@ export default function PendingTurn({
   const user = useUser();
   const { usernameDisplay, enableUserMsgMarkdown } = useUserTextPreferences();
   const reveal = useAtomValue(revealedQueuedTurnFamily(conversationId));
+  const queued = useAtomValue(queuedMessagesByConvoId(conversationId));
   const setPortalTarget = useQueuedTurnPortal()?.setTarget;
   const clientRequestId = reveal?.clientRequestId;
   const rowRef = useRef<HTMLDivElement | null>(null);
@@ -101,6 +103,9 @@ export default function PendingTurn({
     return null;
   }
 
+  const waiting = queued.some(
+    (item) => item.clientRequestId === clientRequestId && item.server?.waiting === true,
+  );
   const label = usernameDisplay
     ? (user?.name ?? '') || (user?.username ?? '')
     : localize('com_user_message');
@@ -142,7 +147,7 @@ export default function PendingTurn({
               )}
             >
               <span className="text-text-secondary text-xs" role="status">
-                {localize('com_ui_queued_turn_starting')}
+                {localize(waiting ? 'com_ui_queued_turn_waiting' : 'com_ui_queued_turn_starting')}
               </span>
               <span ref={setActionsTarget} className="flex items-center gap-1" />
             </SubRow>

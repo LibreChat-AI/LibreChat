@@ -2,6 +2,7 @@ import { memo, useLayoutEffect, useRef, useState } from 'react';
 import { resolveAppUrl } from 'librechat-data-provider';
 import { Button, TooltipAnchor } from '@librechat/client';
 import { Info, KeyRound, Settings, X } from 'lucide-react';
+import type { SecretLine } from '~/components/Secrets/line';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentItem } from './items/types';
 import { isTextTruncated } from '~/components/MCP/mcpServerUtils';
@@ -16,7 +17,7 @@ interface Props {
   /** Left out for an item that is always listed. */
   onRemove?: (item: AgentItem) => void;
   /** Which secrets of the agent it uses, in a few words. */
-  secrets?: string;
+  secrets?: SecretLine;
 }
 
 function getSuffix(item: AgentItem): string | null {
@@ -68,7 +69,8 @@ function ToolRowImpl({ item, onInfo, onRemove, secrets }: Props) {
   const suffix = getSuffix(item);
   const displayName = item.kind === 'builtin' ? localize(item.name as TranslationKeys) : item.name;
   const description = getDescription(item, localize);
-  const configurable = hasConfigurableSettings(item);
+  /** A tool that takes secrets has settings to choose them in. */
+  const configurable = hasConfigurableSettings(item) || secrets != null;
   const DetailIcon = configurable ? Settings : Info;
 
   useLayoutEffect(() => {
@@ -137,10 +139,15 @@ function ToolRowImpl({ item, onInfo, onRemove, secrets }: Props) {
               }
             />
           )}
-          {secrets && (
-            <span className="text-text-secondary flex items-center gap-1 text-xs">
+          {secrets?.text && (
+            <span
+              className={cn(
+                'flex items-center gap-1 text-xs',
+                secrets.alert ? 'text-status-error' : 'text-text-secondary',
+              )}
+            >
               <KeyRound className="size-3 shrink-0" aria-hidden="true" />
-              {secrets}
+              <span className="min-w-0 truncate">{secrets.text}</span>
             </span>
           )}
         </div>

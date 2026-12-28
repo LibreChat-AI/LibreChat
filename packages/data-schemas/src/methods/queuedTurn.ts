@@ -352,7 +352,7 @@ export interface AgentQueuedTurnMethods {
   releaseAgentQueuedTurn: (
     input: AgentQueuedTurnClaimFence &
       (
-        | { disposition: 'retry'; availableAt: Date }
+        | { disposition: 'retry'; availableAt: Date; waiting?: true }
         | {
             disposition: 'dead';
             settledAt: Date;
@@ -839,6 +839,7 @@ function toRecord(turn: IAgentQueuedTurn): AgentQueuedTurnRecord {
     ...(turn.terminalReceipt != null && {
       terminalReceipt: turn.terminalReceipt,
     }),
+    ...(turn.waiting === true && { waiting: true as const }),
     createdAt: turn.createdAt,
     ...(turn.updatedAt != null && { updatedAt: turn.updatedAt }),
   };
@@ -875,6 +876,7 @@ function toActiveRecord(turn: IAgentQueuedTurn): AgentQueuedTurnActiveRecord {
     createdAt: record.createdAt,
     ...(record.updatedAt != null && { updatedAt: record.updatedAt }),
     ...(record.terminalReceipt != null && { terminalReceipt: record.terminalReceipt }),
+    ...(record.waiting === true && { waiting: true }),
   };
 }
 
@@ -2314,7 +2316,7 @@ export function createAgentQueuedTurnMethods(
   async function releaseAgentQueuedTurn(
     input: AgentQueuedTurnClaimFence &
       (
-        | { disposition: 'retry'; availableAt: Date }
+        | { disposition: 'retry'; availableAt: Date; waiting?: true }
         | {
             disposition: 'dead';
             settledAt: Date;
@@ -2332,8 +2334,13 @@ export function createAgentQueuedTurnMethods(
     const update =
       input.disposition === 'retry'
         ? {
-            $set: { status: 'queued', availableAt: input.availableAt },
+            $set: {
+              status: 'queued',
+              availableAt: input.availableAt,
+              ...(input.waiting && { waiting: true }),
+            },
             $unset: {
+              ...(!input.waiting && { waiting: 1 }),
               claimId: 1,
               claimBy: 1,
               claimUntil: 1,
