@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import type { Locator, Page } from '@playwright/test';
+import type { Browser, Locator, Page } from '@playwright/test';
 import type { UploadedFile } from '../helpers';
 import {
   RAG_API_BASE,
@@ -149,39 +149,13 @@ test('an account with a file that cannot be deleted yet keeps its chats and says
   baseURL,
 }, testInfo) => {
   test.setTimeout(150000);
-  const email = `stuck-${randomUUID()}@example.com`;
-  const password = 'Stuck-Account-1!';
-  const context = await browser.newContext({
-    baseURL,
-    serviceWorkers: 'block',
-    storageState: undefined,
-  });
+  const { context, page, register } = await newPerson(browser, baseURL);
   try {
-    const page = await context.newPage();
-    const registered = await page.request.post('/api/auth/register', {
-      data: { email, name: 'Stuck Account', password, confirm_password: password },
-    });
-    expect(registered.ok()).toBeTruthy();
-    const login = await page.request.post('/api/auth/login', { data: { email, password } });
-    expect(login.ok()).toBeTruthy();
     const { name, fileId } = await failIndexing(page, 'drop');
-    const user = await withMongo((db) => db.collection('users').findOne({ email }));
-    const owned = () =>
-      withMongo(async (db) => ({
-        users: await db.collection('users').countDocuments({ email }),
-        chats: await db.collection('conversations').countDocuments({ user: String(user?._id) }),
-        files: await db.collection('files').countDocuments({ user: user?._id }),
-      }));
+    const owned = await register.owned();
     expect(await owned()).toEqual({ users: 1, chats: 1, files: 1 });
 
-    await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
-    await page.getByTestId('nav-user').click();
-    await page.getByRole('menuitem', { name: 'Settings' }).click();
-    await page.getByRole('tab', { name: 'Account' }).click();
-    await page.getByRole('button', { name: 'Delete account' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Delete account - are you sure?' });
-    await dialog.getByLabel('Please enter your account email').fill(email);
-    const confirm = dialog.getByRole('button', { name: 'Permanently delete my account' });
+    const { dialog, confirm } = await openAccountDeletion(page, register.email);
     await confirm.click();
     const alert = dialog.getByRole('alert');
     await expect(alert).toContainText(name, { timeout: 30000 });
@@ -206,6 +180,47 @@ test('an account with a file that cannot be deleted yet keeps its chats and says
   }
 });
 
+/** Signs in a person of their own, whose account a scenario may try to delete. */
+async function newPerson(browser: Browser, baseURL: string | undefined) {
+  const email = `stuck-${randomUUID()}@example.com`;
+  const password = 'Stuck-Account-1!';
+  const context = await browser.newContext({
+    baseURL,
+    serviceWorkers: 'block',
+    storageState: undefined,
+  });
+  const page = await context.newPage();
+  const registered = await page.request.post('/api/auth/register', {
+    data: { email, name: 'Stuck Account', password, confirm_password: password },
+  });
+  expect(registered.ok()).toBeTruthy();
+  const login = await page.request.post('/api/auth/login', { data: { email, password } });
+  expect(login.ok()).toBeTruthy();
+  /** A counter of what the person still owns. */
+  const owned = async () => {
+    const user = await withMongo((db) => db.collection('users').findOne({ email }));
+    return () =>
+      withMongo(async (db) => ({
+        users: await db.collection('users').countDocuments({ email }),
+        chats: await db.collection('conversations').countDocuments({ user: String(user?._id) }),
+        files: await db.collection('files').countDocuments({ user: user?._id }),
+      }));
+  };
+  return { context, page, register: { email, owned } };
+}
+
+async function openAccountDeletion(page: Page, email: string) {
+  await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
+  await page.getByTestId('nav-user').click();
+  await page.getByRole('menuitem', { name: 'Settings' }).click();
+  await page.getByRole('tab', { name: 'Account' }).click();
+  await page.getByRole('button', { name: 'Delete account' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Delete account - are you sure?' });
+  await dialog.getByLabel('Please enter your account email').fill(email);
+  const confirm = dialog.getByRole('button', { name: 'Permanently delete my account' });
+  return { dialog, confirm };
+}
+
 /** Opens the Trash of the file library the dialog is showing. */
 async function showTrash(dialog: Locator) {
   await dialog.getByRole('radio', { name: 'Trash', exact: true }).click();
@@ -228,7 +243,7 @@ test('a file that cannot be deleted for good stays in Trash and can be restored 
     .getByRole('button', { name: 'Delete permanently' })
     .click();
 
-  await expect(dialog.getByRole('alert')).toContainText('Some files could not be updated');
+  await expect(dialog.getByRole('alert')).toContainText("file deletion isn't fully set up");
   await expect(dialog.getByRole('listitem').filter({ hasText: name })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('refused-kept.png') });
   await dialog.getByRole('button', { name: `Actions: ${name}` }).click();
@@ -277,4 +292,31 @@ test('a half deleted file is listed in Trash without Restore and can be deleted 
     .getByRole('button', { name: 'Delete permanently' })
     .click();
   await expect.poll(() => readFile(fileId), { timeout: 15000 }).toBeNull();
+});
+
+test('an account is kept and says an administrator has to finish the setup @scenario:account-deletion-setup-needed', async ({
+  browser,
+  baseURL,
+}, testInfo) => {
+  test.setTimeout(150000);
+  const { context, page, register } = await newPerson(browser, baseURL);
+  try {
+    const { name, fileId } = await uploadForFileSearch(page);
+    await sendMessage(page, `E2E_FILE_SEARCH:${uniqueName('search')}`);
+    await expect
+      .poll(async () => (await readFile(fileId))?.embedded, { timeout: 30000 })
+      .toBe(true);
+    const owned = await register.owned();
+
+    const { dialog, confirm } = await openAccountDeletion(page, register.email);
+    await confirm.click();
+
+    const alert = dialog.getByRole('alert');
+    await expect(alert).toContainText("file deletion isn't fully set up", { timeout: 30000 });
+    await expect(alert).toContainText(name);
+    await page.screenshot({ path: testInfo.outputPath('account-setup.png') });
+    expect(await owned()).toEqual({ users: 1, chats: 1, files: 1 });
+  } finally {
+    await context.close();
+  }
 });
