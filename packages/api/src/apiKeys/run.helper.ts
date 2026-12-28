@@ -33,8 +33,13 @@ const storage: RunGrantStorage<AgentKeyMCPIdentity> = {
  * Puts a request under the API key it runs for, as its entry point does before any tool is
  * loaded: the Agents API for a request or a queued response, the chat route for an event that a
  * key posted. The request's own config says whether keys are limited to what was granted to them.
+ * `getKey` finds the stored key; without it, every key is a personal one.
  */
-export async function startKeyRun(req: KeyRunRequest, agentId: string): Promise<void> {
+export async function startKeyRun(
+  req: KeyRunRequest,
+  agentId: string,
+  getKey: Parameters<typeof createAgentKeyMCPGrantHost>[0]['getKey'] = async () => ({}),
+): Promise<void> {
   const { user, config } = req;
   if (!user?.id) throw new Error('A run needs a user');
   const run = Object.assign(req, { user: { ...user, id: user.id } });
@@ -45,7 +50,7 @@ export async function startKeyRun(req: KeyRunRequest, agentId: string): Promise<
     getRoleByName: async () => null,
     getAgent: async () => null,
     getEffectivePermissions: async () => 0,
-    getKey: async () => ({}),
+    getKey,
     enrollment: {
       getAppConfig,
       getNodes: async () => [],

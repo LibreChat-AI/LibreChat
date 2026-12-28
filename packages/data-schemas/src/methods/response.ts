@@ -45,6 +45,7 @@ export interface ResponseReservation extends ResponseOwner {
   fingerprint: string;
   agentId: string;
   sourceKeyId?: string;
+  sourceKeyBound?: true;
   requestJSON: string;
   conversationId: string;
   parentMessageId: string;
