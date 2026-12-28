@@ -69,7 +69,8 @@ describe('registerPluginHooks', () => {
     });
 
     expect(registration.registered).toBe(1);
-    expect(registry.getMatchers('PreToolUse')[0].timeout).toBe(5_000);
+    /** The guard answers for itself after 5 seconds; the SDK's own limit comes later. */
+    expect(registry.getMatchers('PreToolUse')[0].timeout).toBe(10_000);
     expect(registry.getMatchers('PreToolUse')[0].once).toBeUndefined();
 
     const result = await executeHooks({
