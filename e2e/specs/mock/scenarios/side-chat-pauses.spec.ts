@@ -133,6 +133,10 @@ test.describe('a pause inside a side chat', () => {
       /** The question is drawn in the side chat, where its conversation is. */
       const question = `Which environment should Bombadil use for ${label}?`;
       await expect(sideChat).toContainText(question, { timeout: 30_000 });
+      /** Once: the card that takes the answer replaces the one that says the agent is asking. */
+      await expect(sideChat.getByRole('button', { name: 'Submit', exact: true })).toBeVisible();
+      await expect(sideChat.getByText(question)).toHaveCount(1);
+      await expect(sideChat.getByText('Asking', { exact: true })).toHaveCount(0);
       /** No hand-off to the main chat's message box is offered from here. */
       await expect(
         sideChat.getByRole('button', { name: 'Answer from the message box' }),

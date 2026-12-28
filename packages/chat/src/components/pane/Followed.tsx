@@ -9,6 +9,7 @@ import type { ChatScreenMessagesSlots } from './messages';
 import type { FollowedChat } from '../../react/follow';
 import { useMessagesHost, inertSeenSource, MessagesHostProvider } from '../../react/messages/host';
 import { ChatContext, ResumePendingContext, useChatContext } from '../../react/chat/context';
+import { LiveAskPausesContext, useDrawnAskPauses } from '../../react/parts/ask';
 import { UserTurnAuthorContext } from '../../react/messages/author';
 import { useFollowedContract } from '../../react/chat/followed';
 import Thread from '../messages/thread/Thread';
@@ -76,7 +77,7 @@ function useFollowedMessagesHost(own: boolean): MessagesHost {
 /**
  * A conversation that is not the page's main one, drawn by main chat's own message list: the
  * same thread, rows, parts and scrolling, reading the chat contract it is given. The hosts those
- * rows read come from the tree it is mounted in, except the three that would act on main chat.
+ * rows read come from the tree it is mounted in, except the ones that would act on main chat.
  * It leaves the page-wide end marker and screenshot target to the main list.
  */
 export function ContractThread({
@@ -116,17 +117,21 @@ export function ContractThread({
     [own, slots, hasEarlier, isLoadingEarlier, isEarlierError, loadEarlier],
   );
   const messagesHost = useFollowedMessagesHost(own);
+  /** The questions open here; the host's are main chat's. */
+  const pauses = useDrawnAskPauses(messages);
   return (
     <ResumePendingContext.Provider value={false}>
       <ChatContext.Provider value={contract}>
         <MessagesHostProvider host={messagesHost}>
           <UserTurnAuthorContext.Provider value={userAuthor}>
-            <ScreenMessages
-              messagesTree={messagesTree}
-              messages={messages}
-              slots={listSlots}
-              primary={false}
-            />
+            <LiveAskPausesContext.Provider value={pauses}>
+              <ScreenMessages
+                messagesTree={messagesTree}
+                messages={messages}
+                slots={listSlots}
+                primary={false}
+              />
+            </LiveAskPausesContext.Provider>
           </UserTurnAuthorContext.Provider>
         </MessagesHostProvider>
       </ChatContext.Provider>
