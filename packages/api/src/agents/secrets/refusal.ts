@@ -36,7 +36,7 @@ const REFUSALS: Record<AgentSecretRefusal, { status: number; error: string }> = 
   invalid_name: { status: 400, error: 'This name cannot be used' },
   invalid_value: { status: 400, error: 'This value cannot be sent in a header' },
   invalid_hosts: { status: 400, error: 'An allowed host is not valid' },
-  hosts_needed: { status: 400, error: 'Coding tools need at least one allowed host' },
+  hosts_needed: { status: 400, error: 'Running code needs at least one allowed host' },
   note_too_long: { status: 400, error: 'The note is too long' },
   name_taken: { status: 409, error: 'This agent has a secret of this name' },
   too_many_secrets: { status: 400, error: 'This agent has too many secrets' },

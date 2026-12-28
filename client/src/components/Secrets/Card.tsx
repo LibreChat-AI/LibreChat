@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { ChevronDown, KeyRound, SquareTerminal, Trash2 } from 'lucide-react';
+import { ChevronDown, KeyRound, Code, Trash2 } from 'lucide-react';
 import {
   Button,
   Chip,
@@ -90,7 +90,7 @@ export default function Card({
             <Details secret={secret} />
             {!open && coding && (
               <span className="mt-2 flex flex-wrap gap-1.5">
-                <Chip tone="surface">{localize('com_ui_secret_coding')}</Chip>
+                <Chip tone="surface">{localize('com_ui_run_code')}</Chip>
               </span>
             )}
           </div>
@@ -99,10 +99,10 @@ export default function Card({
           <div className="border-border-light border-t px-3 pb-2 sm:ps-10">
             <h3 className="pt-3 text-sm font-medium">{localize('com_ui_secret_who')}</h3>
             <div className="flex min-h-11 items-center gap-2.5 py-1.5">
-              <Glyph icon={SquareTerminal} />
+              <Glyph icon={Code} />
               <span className="min-w-0 flex-1">
                 <span id={`${id}-coding`} className="block text-sm font-medium">
-                  {localize('com_ui_secret_coding')}
+                  {localize('com_ui_run_code')}
                 </span>
                 <span
                   id={`${id}-detail`}
