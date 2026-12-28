@@ -5,6 +5,7 @@ import type { PluginAuthMethods, TokenMethods } from '@librechat/data-schemas';
 import type { Request, RequestHandler, Response } from 'express';
 import type { IncomingMessage, ServerResponse } from 'http';
 import type { MCPAppAllowlists, MCPAppsProxyManager, AuthenticatedMCPAppUser } from '../apps';
+import type { CheckTool, ToolRequest } from '~/exhibit/live/approve';
 import type { UpstreamTokenProvider } from '../oauth/obo';
 import type { SafeErrorMetadata } from '~/utils/errors';
 import type { FlowStateManager } from '~/flow/manager';
@@ -69,6 +70,12 @@ export interface MCPAppsControllerDependencies {
   getOperationBudget: () => MCPAppOperationBudget;
   getFlowManager: () => FlowStateManager<MCPOAuthTokens | null>;
   getAppConfig: (request: MCPAppsRequest) => Promise<MCPAppsConfig | undefined>;
+  /** What the deployment's rules say of a tool that a view calls. */
+  checkTool: (
+    request: MCPAppsRequest,
+    call: ToolRequest,
+    signal: AbortSignal,
+  ) => ReturnType<CheckTool>;
   getSandboxCspLimits: () => Promise<MCPAppCspLimits>;
   ensureConfigServers: (
     mcpConfig: Record<string, t.MCPOptions>,
@@ -109,7 +116,14 @@ type AppProxy = (
   manager: MCPAppsProxyManager,
   context: Awaited<ReturnType<typeof resolveAppRequestContext>>,
   body: MCPAppsBody,
+  call: { request: MCPAppsRequest; signal: AbortSignal },
 ) => Promise<unknown>;
+
+/** The deployment's rules do not let the tool run. */
+class ToolRefusedError extends Error {}
+
+const isArguments = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 interface AppProxyOptions {
   label: string;
@@ -212,6 +226,10 @@ export function createMCPAppsController(dependencies: MCPAppsControllerDependenc
     if (!canWriteResponse(response)) {
       return;
     }
+    if (error instanceof ToolRefusedError) {
+      response.status(403).json({ error: 'tool_not_allowed', message: error.message });
+      return;
+    }
     const { status, body } = buildAppProxyErrorResponse(error, options.fallback);
     response.status(status).json(body);
   };
@@ -275,6 +293,7 @@ export function createMCPAppsController(dependencies: MCPAppsControllerDependenc
                 }),
               },
               body,
+              { request, signal },
             );
             signal.throwIfAborted();
             assertMCPAppResultFits(result, limits);
@@ -370,7 +389,18 @@ export function createMCPAppsController(dependencies: MCPAppsControllerDependenc
     label: 'appToolCall',
     fallback: 'Failed to execute tool',
     logExpectedErrors: true,
-    proxy: (manager, context, body) => callAppTool(manager, context, body.toolName, body.arguments),
+    /** The person has already confirmed this call in the app's view, so a rule that asks is met. */
+    proxy: async (manager, context, body, { request, signal }) => {
+      const { toolName, arguments: input } = body;
+      const args = input ?? {};
+      if (typeof toolName === 'string' && isArguments(args)) {
+        const call = { server: context.serverName, tool: toolName, args };
+        if ((await dependencies.checkTool(request, call, signal)) === 'deny') {
+          throw new ToolRefusedError('The rules of this server do not allow this tool.');
+        }
+      }
+      return callAppTool(manager, context, toolName, input);
+    },
   });
 
   const serveMCPSandbox: RequestHandler = async (request, response): Promise<void> => {
