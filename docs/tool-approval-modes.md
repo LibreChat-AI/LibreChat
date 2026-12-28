@@ -54,6 +54,27 @@ A tool that an MCP App calls follows the endpoint's rules and hooks. The person 
 these calls in the App's view, so a rule that asks is already met. A denied tool is not called,
 and neither is one whose check fails or whose arguments a hook would change.
 
+## Tools that the provider runs
+
+Some providers search the web themselves while they answer. The server never sees such a search as a
+call, so only a rule that denies can hold for it: with `web_search` under `deny` the search is left
+out of the request, however it was switched on (a parameter, a preset, `addParams`, OpenRouter's
+plugin), and out of requests for titles, labels and summaries too. `url_context` does the same for Google's
+reader of addresses. The mode `dontAsk` leaves out both unless `allow` lists them. A rule that asks,
+a hook and a plugin's guard do not reach a search of the provider. To have people asked, switch the
+provider's search off and use LibreChat's own `web_search`.
+
+A rule does not change the model. Models that always search, such as OpenRouter's `:online`
+variants, search anyway, and so do fields in the provider's own format, such as
+`web_search_options`, that `addParams` sends. Leave them out of the configuration.
+
+## Tools of actions
+
+A function of an action can have two names, because older agents keep the name it was saved with.
+`deny` and `ask` hold for both names, whichever of them the rule uses, and so does the matcher of a
+hook. A hook is called once and is told the present name. `allow`, and an answer that is remembered,
+hold only for the name they were given for.
+
 ## Compatibility and rollback
 
 Existing agents inherit policy. Disabling `agentModes` disables authoring and remembered grants;

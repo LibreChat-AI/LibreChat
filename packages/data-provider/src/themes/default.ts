@@ -155,7 +155,7 @@ export const defaultTheme: IThemeRGB = {
   'rgb-button-neutral-text': '64 65 79', // #40414f
   'rgb-button-neutral-hover': '236 236 241', // #ececf1 (gray-20)
   'rgb-link-inline': '0 102 204', // #0066cc
-  'rgb-toast-edge': '67 90 111', // #435a6f
+  'rgb-toast-edge': '0 0 0', // #000000
   'rgb-stroke-ink': '0 0 0', // #000000 at 10%
   'rgb-file-document': '255 85 136', // #ff5588
   'rgb-file-sheet': '16 163 127', // #10a37f

@@ -1,6 +1,7 @@
 import type { PluginGuardFailure, PluginNote } from 'librechat-data-provider';
 import type { HookRegistry } from '@librechat/agents';
 import type { PluginHookRuntimeContext } from './runtime';
+import type { ToolNames } from '~/agents/hitl/names';
 
 /** A message on its way in, after filters and moderation. Plugins get its text and the ids only. */
 export interface SubmissionCheck {
@@ -65,6 +66,7 @@ export interface PluginHookSourceOptions {
   context?: PluginHookRuntimeContext;
   /** Whether the run can raise resumable `ask` interrupts (HITL wiring attached). */
   askDecisionSupported?: boolean;
+  names?: ToolNames;
 }
 
 /**

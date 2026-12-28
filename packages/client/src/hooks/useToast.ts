@@ -8,6 +8,10 @@ import { toastsAtom } from '~/store';
 type Toasts = readonly ToastState[];
 
 const DEFAULT_DURATION = 3000;
+/** An error says what went wrong, so it is read more closely than a confirmation. */
+const ERROR_DURATION = 6000;
+/** A button needs time to be read, reached and pressed. */
+const BUTTON_DURATION = 10000;
 
 /** Numbers every request in the page, so its caller can take it back. */
 let calls = 0;
@@ -16,7 +20,7 @@ let arrivals = 0;
 /** Requests that have not appeared yet, page-wide so an update replaces one from any caller. */
 const waiting = new Map<number, { id?: string; timer: number }>();
 
-function cancel(call: number): boolean {
+function withdraw(call: number): boolean {
   window.clearTimeout(waiting.get(call)?.timer);
   return waiting.delete(call);
 }
@@ -41,8 +45,16 @@ function present(
   const { id, duration } = owner;
   const others = ({ owners }: ToastState) =>
     id == null ? owners : owners.filter((entry) => entry.id !== id);
+  /** Buttons belong to one call: two chats archived in a row each keep their own Undo. */
+  const plain = (toast: Pick<ToastState, 'action' | 'cancel'>) =>
+    toast.action == null && toast.cancel == null;
   const repeats = (toast: ToastState) =>
-    toast.open && toast.message === next.message && toast.severity === next.severity;
+    toast.open &&
+    plain(toast) &&
+    plain(next) &&
+    toast.message === next.message &&
+    toast.description === next.description &&
+    toast.severity === next.severity;
 
   const named = toasts.find((toast) => toast.open && others(toast).length < toast.owners.length);
   const renamed = named != null && others(named).length === 0 ? named : undefined;
@@ -71,6 +83,19 @@ function dismiss(toasts: Toasts, call: number): Toasts {
   });
 }
 
+function lasts({ duration, action, cancel }: TShowToast, severity: NotificationSeverity): number {
+  if (duration != null) {
+    return duration > 0 ? duration : Infinity;
+  }
+  if (severity === NotificationSeverity.LOADING) {
+    return Infinity;
+  }
+  if (action != null || cancel != null) {
+    return BUTTON_DURATION;
+  }
+  return severity === NotificationSeverity.ERROR ? ERROR_DURATION : DEFAULT_DURATION;
+}
+
 export default function useToast(showDelay = 100): {
   showToast: (options: TShowToast) => (() => void) | undefined;
 } {
@@ -79,26 +104,19 @@ export default function useToast(showDelay = 100): {
 
   useEffect(() => {
     const mine = requested.current;
-    return () => mine.forEach(cancel);
+    return () => mine.forEach(withdraw);
   }, []);
 
   const showToast = useCallback(
-    ({
-      id,
-      message,
-      status,
-      severity = NotificationSeverity.SUCCESS,
-      showIcon = true,
-      duration,
-    }: TShowToast): (() => void) => {
-      const nextSeverity = (status as NotificationSeverity) ?? severity;
-      const wanted =
-        duration ?? (nextSeverity === NotificationSeverity.LOADING ? Infinity : DEFAULT_DURATION);
+    (toast: TShowToast): (() => void) => {
+      const { id, message, description, action, cancel, showIcon = true } = toast;
+      const severity =
+        (toast.status as NotificationSeverity) ?? toast.severity ?? NotificationSeverity.SUCCESS;
       const call = ++calls;
-      const owner = { call, id, duration: wanted > 0 ? wanted : Infinity };
+      const owner = { call, id, duration: lasts(toast, severity) };
 
       if (id != null) {
-        waiting.forEach((request, earlier) => request.id === id && cancel(earlier));
+        waiting.forEach((request, earlier) => request.id === id && withdraw(earlier));
       }
 
       const timer = window.setTimeout(() => {
@@ -106,14 +124,22 @@ export default function useToast(showDelay = 100): {
         requested.current.delete(call);
         const shown = ++arrivals;
         setToasts((toasts) =>
-          present(toasts, owner, { shown, message, showIcon, severity: nextSeverity }),
+          present(toasts, owner, {
+            shown,
+            message,
+            description,
+            action,
+            cancel,
+            showIcon,
+            severity,
+          }),
         );
       }, showDelay);
       waiting.set(call, { id, timer });
       requested.current.add(call);
 
       return () => {
-        if (!cancel(call)) {
+        if (!withdraw(call)) {
           setToasts((toasts) => dismiss(toasts, call));
         }
       };

@@ -1,6 +1,7 @@
 import { Constants, ContentTypes } from 'librechat-data-provider';
 import type { TMessage, SubagentUpdateEvent } from 'librechat-data-provider';
 import type { StreamState, StepEffect } from './state';
+import { hasPendingApprovalInPart } from '../pending';
 import { subagentProgressKey } from './state';
 
 const resolveSubagentInvocationKey = (
@@ -70,6 +71,9 @@ export function claimSubagentUpdate(
 export function syncStreamMessage(state: StreamState, message: TMessage): StepEffect[] {
   if (!message?.messageId) return [];
   state.messages.set(message.messageId, { ...message });
+  if (message.content?.some((part) => part && hasPendingApprovalInPart(part))) {
+    state.awaitingDecision.add(message.messageId);
+  }
   const effects: StepEffect[] = [];
   const ready = [...state.pendingSubagents.entries()].filter(
     ([, pending]) => pending.parentMessageId === message.messageId,

@@ -492,6 +492,42 @@ const markApprovalIn = (
   return next;
 };
 
+const collectApprovals = (
+  parts: StoredContentPart[],
+  found: Map<string, Map<string, Agents.ToolApprovalResolution>>,
+): void => {
+  for (const part of parts) {
+    if (part?.type !== ContentTypes.TOOL_CALL) {
+      continue;
+    }
+    const call = part.tool_call as NestedToolCall | undefined;
+    if (Array.isArray(call?.subagent_content)) {
+      collectApprovals(call.subagent_content, found);
+    }
+    if (!call?.id || !call.approval?.decision) {
+      continue;
+    }
+    const { actionId, decision, reason } = call.approval;
+    const decisions = found.get(actionId) ?? new Map<string, Agents.ToolApprovalResolution>();
+    decisions.set(call.id, { tool_call_id: call.id, decision, reason });
+    found.set(actionId, decisions);
+  }
+};
+
+/** Copies the decisions in `decided` onto the same calls of `parts`, or nothing without any. */
+export const takeApprovals = (
+  parts: StoredContentPart[],
+  decided: StoredContentPart[],
+): StoredContentPart[] | undefined => {
+  const found = new Map<string, Map<string, Agents.ToolApprovalResolution>>();
+  collectApprovals(decided, found);
+  let next: StoredContentPart[] | undefined;
+  for (const [actionId, decisions] of found) {
+    next = markApprovalIn(next ?? parts, actionId, decisions) ?? next;
+  }
+  return next;
+};
+
 /** Writes the batch onto calls tagged for this action. */
 export const markApproval = (
   messages: TMessage[],
