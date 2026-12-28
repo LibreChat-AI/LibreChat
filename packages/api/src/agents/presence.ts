@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type { ProcessPresenceMethods } from '@librechat/data-schemas';
-import { isShutdownInProgress } from '~/app/shutdown';
 
 /**
  * How long a renewal lasts: longer than a database failover or a stalled event loop. A process is
@@ -15,6 +14,8 @@ export type LostWorkEnder = (processId: string) => Promise<boolean>;
 
 export interface ProcessPresenceDependencies extends ProcessPresenceMethods {
   onError: (error: unknown) => void;
+  /** True while this process drains its own runs before it exits: it then only renews. */
+  isDraining?: () => boolean;
   ttlMs?: number;
   beatMs?: number;
 }
@@ -42,6 +43,7 @@ export function createProcessPresence({
   ttlMs = TTL_MS,
   beatMs = BEAT_MS,
   onError,
+  isDraining = () => false,
   ...store
 }: ProcessPresenceDependencies): ProcessPresence {
   const own = randomUUID();
@@ -113,7 +115,7 @@ export function createProcessPresence({
   }
 
   /* While a long sweep runs, and while this server drains its own runs, the ticks only renew. */
-  const tick = () => void (sweeping || isShutdownInProgress() ? beat() : sweep()).catch(onError);
+  const tick = () => void (sweeping || isDraining() ? beat() : sweep()).catch(onError);
 
   function start(): void {
     if (timer) return;

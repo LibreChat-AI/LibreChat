@@ -2575,6 +2575,34 @@ it('renews a record that has run out before a new run names it', async () => {
   expect(await db.isProcessGone(id, 0)).toBe(false);
 });
 
+it('ends nothing that a gone server left while it drains its own runs', async () => {
+  let draining = true;
+  const ended: string[] = [];
+  const presence = createProcessPresence({
+    renewProcessPresence: db.renewProcessPresence,
+    isProcessGone: db.isProcessGone,
+    listGoneProcesses: db.listGoneProcesses,
+    removeGoneProcess: db.removeGoneProcess,
+    onError: () => {},
+    isDraining: () => draining,
+    ttlMs: 500,
+    beatMs: 50,
+  });
+  cleanup.push(async () => presence.stop());
+  presence.onGone(async (processId) => {
+    ended.push(processId);
+    return false;
+  });
+  await db.renewProcessPresence('left-while-draining', -3_600_000);
+  presence.start();
+  await settle(900);
+  expect(ended).not.toContain('left-while-draining');
+
+  draining = false;
+
+  while (!ended.includes('left-while-draining')) await settle(50);
+});
+
 it('does not call a server gone when the database failed while it was asked', async () => {
   let away = false;
   let failing = false;
