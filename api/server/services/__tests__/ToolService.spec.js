@@ -3026,7 +3026,7 @@ describe('ToolService - Action Capability Gating', () => {
     const actionToolName = `get_weather${actionDelimiter}api_example_com`;
     const regularTool = Tools.web_search;
 
-    describe('tool preparation failures', () => {
+    describe('tool preparation', () => {
       const capabilities = [
         AgentCapabilities.tools,
         AgentCapabilities.actions,
@@ -3049,6 +3049,26 @@ describe('ToolService - Action Capability Gating', () => {
           loadedTools: tools.map((name) => ({ name })),
         }));
       });
+
+      it.each(['allowed', 'role revoked', 'capability disabled'])(
+        'checks code for a side-by-side agent without shared files (%s)',
+        async (access) => {
+          if (access === 'role revoked') {
+            mockGetRoleByName.mockResolvedValue(buildRole({ RUN_CODE: { USE: false } }));
+          } else if (access === 'capability disabled') {
+            mockGetEndpointsConfig.mockResolvedValue(
+              createEndpointsConfig([AgentCapabilities.tools]),
+            );
+          }
+
+          const result = await load([Tools.execute_code], {
+            agent: { id: 'agent_added', tools: [] },
+            provisionContext: { codeEnvAvailable: true },
+          });
+          const expected = access === 'allowed' ? [Tools.execute_code, 'lookup'] : ['lookup'];
+          expect(result.loadedTools.map((tool) => tool.name)).toEqual(expected);
+        },
+      );
 
       it.each([
         'worker',
