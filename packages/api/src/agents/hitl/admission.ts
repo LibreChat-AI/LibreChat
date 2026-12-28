@@ -470,7 +470,7 @@ export function canAgentGraphPause({
     if (isToolBlockedByApprovalPolicy(effectivePolicy, toolName)) return false;
     if (reviewGatedTools.has(toolName)) return true;
     const matcherNames = [toolName, ...(aliasesByToolName.get(toolName) ?? [])];
-    const pluginHookCanAsk = pluginHookSource?.hasToolApprovalHooks?.([toolName]) === true;
+    const pluginHookCanAsk = pluginHookSource?.hasToolApprovalHooks?.(matcherNames) === true;
     return Array.from(agentIds).some((agentId) => {
       const requestHookCanAsk = resolvedToolApprovalHooksCanMatch(
         resolvedProgrammaticHooks,

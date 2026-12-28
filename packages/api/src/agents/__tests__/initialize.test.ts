@@ -7260,6 +7260,38 @@ describe('initializeAgent — provider-native web search role gate', () => {
     },
   );
 
+  it.each([
+    ['OpenAI', Providers.OPENAI, OPENAI_SEARCH, 'web_search'],
+    [
+      'Anthropic',
+      Providers.ANTHROPIC,
+      { type: 'web_search_20250305', name: 'web_search' },
+      'web_search',
+    ],
+    ['Google', Providers.GOOGLE, { googleSearch: {} }, 'web_search'],
+    ["Google's address reader", Providers.GOOGLE, { urlContext: {} }, 'url_context'],
+  ])('leaves out the native tool of %s that a rule denies', async (_l, provider, tool, name) => {
+    const req = (rules: object) =>
+      ({
+        ...roleGatedReq(),
+        config: { endpoints: { agents: { toolApproval: { enabled: true, ...rules } } } },
+      }) as unknown as ServerRequest;
+    const setup = (rules: object) =>
+      run({
+        provider,
+        providerTools: [tool],
+        getRoleByName: roleWithWebSearch(true),
+        params: { req: req({ mode: 'bypass', ...rules }) },
+      });
+    expect((await setup({ ask: [name] })).tools).toContainEqual(tool);
+    expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('Left out'));
+    expect((await setup({ deny: [name] })).tools).not.toContainEqual(tool);
+    const lines = jest
+      .mocked(logger.info)
+      .mock.calls.filter(([line]) => /Left out 1/.test(`${line}`));
+    expect(lines).toHaveLength(1);
+  });
+
   /** An agent that stores `web_search: false` still gets native search when its
    *  endpoint's `addParams` turns it on, so the stored value cannot short-circuit
    *  the gate. */

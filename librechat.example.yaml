@@ -1961,6 +1961,8 @@ endpoints:
   #     ask: ["mcp:*:*"]
   #     # These rules also apply to tools that code calls (programmatic_tools). Code cannot wait
   #     # for an answer, so a tool that would ask is refused there: put it in `allow` instead.
+  #     # A provider's own web search is not a call that can wait: `web_search` in `deny` leaves it
+  #     # out of the request, `ask` does not reach it.
   #     # Automatic memory has nobody to ask, so it never makes a change these rules or a hook
   #     # would ask about. To keep it working when every tool asks, allow its tools:
   #     # allow: ["set_memory", "delete_memory"]

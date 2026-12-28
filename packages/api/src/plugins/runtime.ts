@@ -9,6 +9,7 @@ import type {
   PluginHookExecutor,
   PluginHookHandler,
 } from '~/agents/hooks';
+import type { ToolNames } from '~/agents/hitl/names';
 import type { LoadedPlugin } from './types';
 import {
   commandExecutorCapabilities,
@@ -144,6 +145,7 @@ export interface RegisterDeploymentPluginHooksOptions {
    * `deny`, since an un-resumable interrupt would strand the run.
    */
   askDecisionSupported?: boolean;
+  names?: ToolNames;
 }
 
 /**
@@ -206,6 +208,7 @@ export function registerDeploymentPluginHooks(
          * executor separately runs each process from that directory.
          */
         context: options.context,
+        names: options.names,
         onGuardFailure,
       });
       registered += registration.registered;

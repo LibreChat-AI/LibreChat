@@ -52,10 +52,19 @@ export interface ToolDefinition {
   currentToolName?: string;
 }
 
-/** An MCP tool name plus its OTHER spelling (legacy for stripped instances, current for legacy-named ones). */
+/**
+ * A tool name plus its OTHER spelling (legacy for stripped instances, current for legacy-named
+ * ones). Tools of actions have two as well.
+ */
 export interface MCPToolAlias {
   name: string;
   aliasName: string;
+  /**
+   * Set for the tool of an action: which of the two is its name today. The older one says little
+   * about the server, so other actions can share it. `deny` and `ask` hold for both names, while a
+   * permission or an option holds only for the name it was given to.
+   */
+  present?: string;
 }
 
 /**
@@ -121,7 +130,8 @@ export function aliasMCPToolOptions(
   if (!agentToolOptions || Object.keys(agentToolOptions).length === 0) {
     return;
   }
-  for (const { name, aliasName } of aliases) {
+  for (const { name, aliasName, present } of aliases) {
+    if (present != null) continue;
     if (agentToolOptions[name] == null && agentToolOptions[aliasName] != null) {
       capturePersistedToolOptions(agentToolOptions);
       agentToolOptions[name] = agentToolOptions[aliasName];

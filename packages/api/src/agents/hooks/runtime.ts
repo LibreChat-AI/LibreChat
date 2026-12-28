@@ -10,6 +10,7 @@ import type {
 } from '@librechat/agents';
 import type { PluginHookCapabilities, PluginHookPlan } from './compatibility';
 import type { PluginHookHandler, PluginHooksDocument } from './schema';
+import type { ToolNames } from '~/agents/hitl/names';
 import type { GuardFailureRule } from './guard';
 import { createGuardFailureRule, PluginHookFailure } from './guard';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -121,6 +122,29 @@ export interface RegisterPluginHooksOptions {
   context?: PluginHookRuntimeContext;
   /** What a failed `PreToolUse` hook means for the call; without it, the call is refused. */
   onGuardFailure?: GuardFailureRule;
+  /** The names of the run's tools: a matcher fits any name of a tool, a hook is told the present one. */
+  names?: ToolNames;
+}
+
+const TOOL_EVENTS: ReadonlySet<HookEvent> = new Set<HookEvent>([
+  'PreToolUse',
+  'PostToolUse',
+  'PostToolUseFailure',
+  'PermissionDenied',
+]);
+
+function withPresentNames(input: HookInput, names: ToolNames | undefined): HookInput {
+  if (names == null) return input;
+  if (input.hook_event_name === 'PostToolBatch') {
+    const entries = input.entries.map((entry) => ({
+      ...entry,
+      toolName: names.present(entry.toolName),
+    }));
+    return { ...input, entries };
+  }
+  if (!('toolName' in input)) return input;
+  const toolName = names.present(input.toolName);
+  return toolName === input.toolName ? input : { ...input, toolName };
 }
 
 export interface PluginHookRegistration {
@@ -390,7 +414,7 @@ function guard(
 }
 
 export function registerPluginHooks(options: RegisterPluginHooksOptions): PluginHookRegistration {
-  const { pluginId, registry, document, executor, context = {} } = options;
+  const { pluginId, registry, document, executor, names, context = {} } = options;
   const onGuardFailure =
     options.onGuardFailure ?? createGuardFailureRule({ onGuardFailure: 'deny', canAsk: false });
   const plan = options.plan ?? planPluginHooks(document, executor.capabilities);
@@ -464,7 +488,8 @@ export function registerPluginHooks(options: RegisterPluginHooksOptions): Plugin
                 })
               : toolInput;
     const isGuard = targetEvent === 'PreToolUse';
-    const fire: HookCallback<HookEvent> = (input, signal) => {
+    const fire: HookCallback<HookEvent> = (event, signal) => {
+      const input = withPresentNames(event, names);
       const sessionId = getSessionId(input, context);
       const compactTrigger = compactTriggers.get(sessionId);
       if (entry.sourceEvent === 'SessionStart') {
@@ -526,7 +551,7 @@ export function registerPluginHooks(options: RegisterPluginHooksOptions): Plugin
       if (firedSessionIds?.has(sessionId) === true) {
         return {};
       }
-      const handlersForInput = executedHandlers.get(input);
+      const handlersForInput = executedHandlers.get(event);
       if (handlersForInput?.has(handlerIdentity) === true) {
         firedSessionIds?.add(sessionId);
         return {};
@@ -556,7 +581,7 @@ export function registerPluginHooks(options: RegisterPluginHooksOptions): Plugin
         if (handlersForInput) {
           handlersForInput.add(handlerIdentity);
         } else {
-          executedHandlers.set(input, new Set([handlerIdentity]));
+          executedHandlers.set(event, new Set([handlerIdentity]));
         }
         firedSessionIds?.add(sessionId);
         return executor.execute(request, signal);
@@ -593,9 +618,15 @@ export function registerPluginHooks(options: RegisterPluginHooksOptions): Plugin
             return {};
           }
         };
+    const byName = names != null && entry.matcher !== undefined && TOOL_EVENTS.has(targetEvent);
+    const named: HookCallback<HookEvent> = (input, signal) => {
+      if (!byName || !('toolName' in input)) return hook(input, signal);
+      const fits = names.all(input.toolName).some((name) => matchesQuery(entry.matcher, name));
+      return fits ? hook(input, signal) : {};
+    };
     const matcher: HookMatcher<HookEvent> = {
-      hooks: [hook],
-      ...(!runtimeFiltered && entry.matcher !== undefined && { pattern: entry.matcher }),
+      hooks: [byName ? named : hook],
+      ...(!runtimeFiltered && !byName && entry.matcher !== undefined && { pattern: entry.matcher }),
       ...(isGuard && { timeout: limitMs + SETTLE_MS }),
       ...(!isGuard && timeoutMs !== undefined && { timeout: timeoutMs }),
     };

@@ -1,11 +1,13 @@
 import type { HookRegistry } from '@librechat/agents';
 import type { PluginHookRuntimeContext } from './runtime';
+import type { ToolNames } from '~/agents/hitl/names';
 
 export interface PluginHookSourceOptions {
   registry: HookRegistry;
   context?: PluginHookRuntimeContext;
   /** Whether the run can raise resumable `ask` interrupts (HITL wiring attached). */
   askDecisionSupported?: boolean;
+  names?: ToolNames;
 }
 
 /**

@@ -107,6 +107,7 @@ import type { SessionSend } from './sessions/contract';
 import type { RunFileSession } from './files/session';
 import type { RunFileMembers } from './files/members';
 import type { SessionTools } from './sessions/tools';
+import type { ToolNames } from '~/agents/hitl/names';
 import type { PromptClock } from './contextUpdates';
 import type { GoogleServiceKey } from '~/utils/key';
 import type { SdkAgentRuntimeLoader } from './sdk';
@@ -272,6 +273,7 @@ import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
 import { getGoogleReverseProxyUrl } from '~/endpoints/google/initialize';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
 import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
+import { createToolNames, withPresentName } from '~/agents/hitl/names';
 import { supportsQueuedCompaction } from '~/agents/queuedCompaction';
 import { isObjectOption, isTransportOption } from '~/app/rebinding';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
@@ -3851,10 +3853,12 @@ function registerPluginHooks(
   hooks: HookRegistry | undefined,
   {
     agent,
+    names,
     askDecisionSupported,
     ...context
   }: {
     agent: RunAgent | undefined;
+    names?: ToolNames;
     askDecisionSupported: boolean;
     sessionId?: string;
     userId?: string;
@@ -3865,6 +3869,7 @@ function registerPluginHooks(
   if (source?.hasHooks() !== true) return hooks;
   const registry = hooks ?? new HookRegistry();
   source.register({
+    names,
     registry,
     askDecisionSupported,
     context: {
@@ -5203,6 +5208,7 @@ export async function createRun({
    *  agent, including explicit and graph subagents. Lazy subagents report
    *  theirs through `registerResolvedMCPToolAliases` below. */
   const mcpToolAliases = collectRunMCPToolAliases(agents);
+  const names = createToolNames(mcpToolAliases);
   const mcpToolAliasKeys = new Set(
     mcpToolAliases.map(({ name, aliasName }) => `${name}\u0000${aliasName}`),
   );
@@ -5255,7 +5261,10 @@ export async function createRun({
     mcpToolAliases,
     [
       { hook: agentApprovalSession.hook },
-      ...(resolvedToolApprovalHooks ?? buildToolApprovalHooks(approvalContext)),
+      ...(resolvedToolApprovalHooks ?? buildToolApprovalHooks(approvalContext)).map((entry) => ({
+        ...entry,
+        hook: withPresentName(entry.hook, names),
+      })),
       ...(attachedHook ? [{ hook: attachedHook }] : []),
       /** Last, so its `allowedDecisions` (no `edit`) is the one the fold keeps. */
       ...(skillLearning ? [{ hook: skillLearning.hook(hitlCapable === true) }] : []),
@@ -5470,6 +5479,7 @@ export async function createRun({
    * "session", giving SessionStart its once-per-conversation scope.
    */
   hooks = registerPluginHooks(hooks, {
+    names,
     agent: agents[0],
     userId: user?.id,
     sessionStartSource,
