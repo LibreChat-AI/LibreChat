@@ -184,19 +184,22 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
       const maxPosition = await ConversationTag.findOne({ user }).sort('-position').lean();
       const position = (maxPosition?.position || 0) + 1;
 
-      const chat = addToConversation && conversationId ? { user, conversationId } : null;
-      const listed = chat ? await Conversation.exists({ ...chat, tags: tag }) : null;
+      /* Only a chat that exists is counted. The bookmark is written before the chat carries it,
+       * so an overlapping removal has a count to lower. */
+      const chat =
+        addToConversation && conversationId
+          ? await Conversation.exists({ user, conversationId })
+          : null;
 
-      /* The bookmark exists before the chat carries it, so an overlapping removal has a count to
-       * lower. */
       const newTag = await ConversationTag.findOneAndUpdate(
         { tag, user },
         {
           tag,
           user,
+          count: chat ? 1 : 0,
           position,
           description,
-          $setOnInsert: { createdAt: new Date(), count: listed ? 1 : 0 },
+          $setOnInsert: { createdAt: new Date() },
         },
         {
           returnDocument: 'after',
@@ -204,24 +207,16 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
           lean: true,
         },
       );
-      if (!chat || listed) {
-        return newTag;
+
+      if (chat) {
+        await Conversation.findOneAndUpdate(
+          { user, conversationId },
+          { $addToSet: { tags: tag } },
+          { returnDocument: 'after' },
+        );
       }
 
-      const previous = await Conversation.findOneAndUpdate(
-        chat,
-        { $addToSet: { tags: tag } },
-        { returnDocument: 'before', projection: { tags: 1 }, lean: true },
-      );
-      if (!previous || previous.tags?.includes(tag)) {
-        return newTag;
-      }
-
-      return await ConversationTag.findOneAndUpdate(
-        { tag, user },
-        { $inc: { count: 1 } },
-        { returnDocument: 'after', lean: true },
-      );
+      return newTag;
     } catch (error) {
       logger.error('[createConversationTag] Error creating conversation tag', error);
       throw new Error('Error creating conversation tag');

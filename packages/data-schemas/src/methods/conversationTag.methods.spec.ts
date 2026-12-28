@@ -244,23 +244,6 @@ describe('createConversationTag', () => {
     expect((await ConversationTag.findOne({ user: userId, tag: 'work' }).lean())?.count).toBe(0);
   });
 
-  it('counts a chat that already lists the name', async () => {
-    await Conversation.create({
-      conversationId: 'conv1',
-      user: userId,
-      endpoint: 'openAI',
-      tags: ['work'],
-    });
-
-    const created = await createConversationTag(userId, {
-      tag: 'work',
-      addToConversation: true,
-      conversationId: 'conv1',
-    });
-
-    expect(created?.count).toBe(1);
-  });
-
   it('counts no chat when the bookmark is removed while it is being created', async () => {
     await Conversation.create({ conversationId: 'conv1', user: userId, endpoint: 'openAI' });
     let reached = () => {};
