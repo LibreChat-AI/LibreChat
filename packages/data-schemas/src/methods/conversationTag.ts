@@ -358,10 +358,11 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
 
       /* The write hands back the tags it replaced, so requests that overlap each count only the
        * change their own write made. */
+      const written = new Date();
       const previous = await Conversation.findOneAndUpdate(
         { user, conversationId },
-        { $set: { tags: [...newTags] } },
-        { returnDocument: 'before', projection: { tags: 1 } },
+        { $set: { tags: [...newTags], updatedAt: written } },
+        { returnDocument: 'before', projection: { tags: 1 }, timestamps: false },
       ).lean<{ tags?: string[] }>();
       if (!previous) {
         throw new Error('Conversation not found');
@@ -403,10 +404,10 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
         try {
           await tenantSafeBulkWrite(ConversationTag, bulkOps);
         } catch (error) {
-          /* A retry counts only what differs from the chat, so the chat gets its old list back
-           * unless another request has changed it since. */
+          /* A retry counts only what differs from the chat, so the chat gets its old list back.
+           * Not after a later write: that one may have succeeded on the list saved here. */
           await Conversation.updateOne(
-            { user, conversationId, tags: [...newTags] },
+            { user, conversationId, updatedAt: written },
             { $set: { tags: previous.tags ?? [] } },
           ).catch((restore) =>
             logger.error('[updateTagsForConversation] Error restoring tags', restore),

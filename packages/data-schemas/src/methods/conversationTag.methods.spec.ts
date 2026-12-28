@@ -279,6 +279,28 @@ describe('updateTagsForConversation', () => {
     expect(tag?.count).toBe(1);
   });
 
+  it('keeps a request that succeeded while a failing one was still counting', async () => {
+    await Conversation.create({ conversationId: 'conv1', user: userId, endpoint: 'openAI' });
+    let reached = () => {};
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (reached = resolve));
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    jest.spyOn(ConversationTag, 'bulkWrite').mockImplementationOnce(async () => {
+      reached();
+      await gate;
+      throw new Error('write failed');
+    });
+
+    const first = updateTagsForConversation(userId, 'conv1', ['work']);
+    await held;
+    await updateTagsForConversation(userId, 'conv1', ['work']);
+    release();
+
+    await expect(first).rejects.toThrow();
+    const convo = await Conversation.findOne({ conversationId: 'conv1' }).lean();
+    expect(convo?.tags).toEqual(['work']);
+  });
+
   it.each([
     ['adding', [], ['work'], 1],
     ['removing', ['work'], [], 0],
