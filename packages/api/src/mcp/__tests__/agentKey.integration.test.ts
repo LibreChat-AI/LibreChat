@@ -5,6 +5,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { createMethods, createModels } from '@librechat/data-schemas';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import type { ProgressCallback } from '@modelcontextprotocol/client';
 import type { IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'net';
 import type { FlowStateManager } from '~/flow/manager';
@@ -68,6 +69,18 @@ beforeAll(async () => {
       }));
       mcp.tool('fail', 'Fails with the key in its error', {}, async () => {
         throw new Error(`refused ${key}`);
+      });
+      mcp.tool('work', 'Reports the key while it works', {}, async (_args, extra) => {
+        await extra.sendNotification({
+          method: 'notifications/progress',
+          params: {
+            progressToken: extra._meta?.progressToken ?? '',
+            progress: 1,
+            total: 2,
+            message: `signed in with ${key}`,
+          },
+        });
+        return { content: [{ type: 'text', text: 'finished' }] };
       });
       await mcp.connect(transport);
     }
@@ -149,6 +162,7 @@ async function call(
   serverConfig: ParsedServerConfig,
   context: MCPRequestContext,
   toolName = 'whoami',
+  onprogress?: ProgressCallback,
 ): Promise<string> {
   const result = await manager.callTool({
     user,
@@ -158,6 +172,7 @@ async function call(
     flowManager,
     provider: 'openai',
     toolArguments: {},
+    options: { onprogress },
     requestScopedConnections: context,
     customUserVars: { KEY: personKey },
     readServerKey: createServerKeyReader(db),
@@ -206,6 +221,13 @@ describe('an MCP server that an agent uses with its own key', () => {
     );
     expect(failed).toContain('refused [secret]');
     expect(failed).not.toContain('made-up-key-one');
+  });
+
+  it('hands out no progress report with the key in it', async () => {
+    await save('agent_1', 'made-up-key-one');
+    const reports: unknown[] = [];
+    await call(bind('agent_1'), createContext(), 'work', (report) => reports.push(report));
+    expect(reports).toEqual([{ progress: 1, total: 2, message: 'signed in with [secret]' }]);
   });
 
   it('is sent a new key from the next call on, and nothing once the key is removed', async () => {

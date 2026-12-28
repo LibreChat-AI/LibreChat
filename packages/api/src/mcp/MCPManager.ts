@@ -1934,6 +1934,14 @@ export class MCPManager extends UserConnectionManager {
       let disposeAfterCall = false;
       /** Takes the values of the agent out of everything this call hands out. */
       let redact: Redactor | undefined;
+      /** A report may name them too, and this is the last place that knows them. */
+      const report = options?.onprogress;
+      const onprogress: typeof report =
+        report &&
+        ((progress) => {
+          redact?.(progress);
+          report(progress);
+        });
       const retainConnectionLease = () => {
         if (!connection || connectionRetained) {
           return;
@@ -2404,7 +2412,7 @@ export class MCPManager extends UserConnectionManager {
                       timeout: connection!.timeout,
                       ...options,
                       ...limits,
-                      onprogress: options?.onprogress ?? limits.onprogress,
+                      onprogress: onprogress ?? limits.onprogress,
                     },
                   ),
                 ),
