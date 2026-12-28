@@ -4,6 +4,7 @@ import type { PluginNote } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type {
   PluginAnswer,
+  MessageReaders,
   SubmissionHost,
   SubmissionCheck,
   SubmissionPlugins,
@@ -14,6 +15,7 @@ import type { TextContentFragment } from '~/protection/types';
 import type { SubmissionRefusal } from './refusal';
 import { createConfiguredContentInspector } from '~/protection/runtime';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { getMessageReaders } from '../host/context';
 import { getMessageFilterPii } from '../policy';
 import { getPluginHookSource } from './source';
 import { tightenGuardFailure } from './guard';
@@ -22,6 +24,7 @@ export type {
   SubmissionHost,
   SubmissionCheck,
   PluginAnswer,
+  MessageReaders,
   SubmissionVerdict,
   SubmissionChecker,
   SubmissionPlugins,
@@ -73,6 +76,51 @@ export function judgeSubmission(
 const nameHooks = (plugins: SubmissionPlugins | undefined): string[] =>
   (plugins?.unanswered ?? []).flatMap(({ plugin, failures }) => failures.map(() => plugin)).sort();
 
+/** What a process that hands a run over says about its hooks. Nothing where it has none. */
+export function listMessageReaders(): MessageReaders | undefined {
+  const plugins = getPluginHookSource()?.submissionPlugins?.();
+  const hooks = (plugins?.unanswered ?? []).flatMap(({ plugin, failures }) =>
+    failures.map(({ demand }) => ({ plugin, ...(demand && { demand }) })),
+  );
+  if (hooks.length === 0) {
+    return undefined;
+  }
+  const { onGuardFailure } = plugins ?? {};
+  return { hooks, ...(onGuardFailure && { onGuardFailure }) };
+}
+
+/**
+ * What it means for a message that this process lacks hooks which the one that took it expects, as
+ * during an update. `undefined` when it has them all, or may go on without.
+ */
+function judgeMissing(
+  check: SubmissionCheck,
+  plugins: SubmissionPlugins | undefined,
+): SubmissionVerdict | undefined {
+  const readers = getMessageReaders();
+  if (readers === undefined) {
+    return undefined;
+  }
+  const known = nameHooks(plugins);
+  /** Nothing tells which hook of a plugin is missing, so the strictest rule of them all counts. */
+  const missing = [...new Set(readers.hooks.map(({ plugin }) => plugin))].flatMap(
+    (plugin): PluginAnswer[] => {
+      const failures = readers.hooks.filter((hook) => hook.plugin === plugin);
+      const here = known.filter((name) => name === plugin);
+      return here.length < failures.length ? [{ plugin, failures, notes: [] }] : [];
+    },
+  );
+  if (missing.length === 0) {
+    return undefined;
+  }
+  logger.warn('[pluginHooks] This process lacks plugins that read messages', {
+    plugins: missing.map(({ plugin }) => plugin),
+  });
+  const { onGuardFailure } = readers;
+  const verdict = judgeSubmission(missing, { ...check, onGuardFailure });
+  return verdict.ok ? undefined : verdict;
+}
+
 let remote: SubmissionHost | undefined;
 
 /** Has messages checked in another process from now on, or in this one again. */
@@ -101,6 +149,10 @@ async function checkSubmission(check: SubmissionCheck): Promise<SubmissionVerdic
   const source = getPluginHookSource();
   const plugins = source?.submissionPlugins?.();
   const here = source?.checkSubmission;
+  const missing = judgeMissing(check, plugins);
+  if (missing !== undefined) {
+    return missing;
+  }
   if (plugins === undefined || (remote ?? here) === undefined) {
     return undefined;
   }

@@ -189,12 +189,12 @@ describe('plugins that read messages', () => {
     await writePlugin('guard', { once: true, stuck: true });
     await load();
     const left = new AbortController();
-    const first = await expect(check('first', 'chat-1', left.signal)).rejects.toThrow();
+    const first = check('first', 'chat-1', left.signal);
     while ((await seen().catch(() => [])).length === 0) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     left.abort();
-    await first;
+    await expect(first).rejects.toThrow();
     await expect(check('second')).resolves.toMatchObject({ ok: true });
     expect(await seen()).toHaveLength(2);
     await expect(check('third')).resolves.toMatchObject({ ok: true });

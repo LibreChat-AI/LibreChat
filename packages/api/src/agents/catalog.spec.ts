@@ -21,8 +21,10 @@ import {
 } from '~/skills/deployment';
 import { createSkillLearningDeps, resolveSkillLearningRun } from '~/skills/learning';
 import { buildSkillPrimeContentParts, injectSkillCatalog } from './skills';
+import { loadPluginsFromDirectory } from '~/plugins/deployment';
 import { createToolExecuteHandler } from './handlers';
 import { createSkillUseCheck } from '~/skills/access';
+import { pluginSchemaId } from '~/plugins/constants';
 import { primeInvokedSkills } from './skillFiles';
 
 let mongo: MongoMemoryServer;
@@ -448,39 +450,39 @@ describe('the skill list', () => {
   });
 });
 
+/** A call the model made, as a message stores it. */
+const called = (skillName: string) => ({
+  type: 'tool_call',
+  tool_call: { id: `toolu_${skillName}`, name: Constants.SKILL_TOOL, args: { skillName } },
+});
+/** The cards of the skills the person picked with `$`. */
+const picked = (...names: string[]) =>
+  buildSkillPrimeContentParts(
+    names.map((name) => ({ name, body: `${name} body` })),
+    { runId: 'message' },
+  );
+
+async function reload(
+  ids: Types.ObjectId[],
+  content: unknown[],
+  skillNames: string[] = [],
+): Promise<string[]> {
+  const skills = createDeploymentSkillMethods({
+    getSkillByName: methods.getSkillByName,
+  } as Parameters<typeof createDeploymentSkillMethods>[0]);
+  const result = await primeInvokedSkills({
+    req: { user: { id: userId.toString(), role: 'USER' }, config: {} },
+    payload: [{ role: 'assistant', content }],
+    accessibleSkillIds: ids,
+    skillNames,
+    checkSkillUse: skillCheck(),
+    codeEnvAvailable: false,
+    getSkillByName: skills.getSkillByName,
+  } as unknown as PrimeInvokedSkillsDeps);
+  return [...(result.skills?.keys() ?? [])].sort();
+}
+
 describe('a skill of an earlier turn comes back only while the person may use it', () => {
-  /** A call the model made, as a message stores it. */
-  const called = (skillName: string) => ({
-    type: 'tool_call',
-    tool_call: { id: `toolu_${skillName}`, name: Constants.SKILL_TOOL, args: { skillName } },
-  });
-  /** The cards of the skills the person picked with `$`. */
-  const picked = (...names: string[]) =>
-    buildSkillPrimeContentParts(
-      names.map((name) => ({ name, body: `${name} body` })),
-      { runId: 'message' },
-    );
-
-  async function reload(
-    ids: Types.ObjectId[],
-    content: unknown[],
-    skillNames: string[] = [],
-  ): Promise<string[]> {
-    const skills = createDeploymentSkillMethods({
-      getSkillByName: methods.getSkillByName,
-    } as Parameters<typeof createDeploymentSkillMethods>[0]);
-    const result = await primeInvokedSkills({
-      req: { user: { id: userId.toString(), role: 'USER' }, config: {} },
-      payload: [{ role: 'assistant', content }],
-      accessibleSkillIds: ids,
-      skillNames,
-      checkSkillUse: skillCheck(),
-      codeEnvAvailable: false,
-      getSkillByName: skills.getSkillByName,
-    } as unknown as PrimeInvokedSkillsDeps);
-    return [...(result.skills?.keys() ?? [])].sort();
-  }
-
   it('keeps what the person picked and what the model may still call, nothing else', async () => {
     const lent = await createSkill('lent', { author: otherId });
     const personOnly = await createSkill('person-only', { disabled: true });
@@ -576,5 +578,70 @@ describe('a stored skill named like a deployment skill', () => {
     expect((await off.skill('shadowed')).errorMessage).toBe(
       'Skill "shadowed" not found or not accessible',
     );
+  });
+});
+
+describe('the skills of plugins', () => {
+  let root: string;
+
+  beforeEach(async () => {
+    root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'plugin-skills-'));
+    for (const name of ['alpha', 'beta']) {
+      const folder = path.join(root, 'plugin', name);
+      const skill = path.join(folder, 'skills', 'release');
+      await fs.promises.mkdir(skill, { recursive: true });
+      await fs.promises.writeFile(
+        path.join(folder, 'plugin.json'),
+        JSON.stringify({ $schema: pluginSchemaId('plugin', '1.0.0'), name }),
+      );
+      await fs.promises.writeFile(
+        path.join(skill, 'SKILL.md'),
+        `---\nname: release\ndescription: How ${name} releases\n---\n\nSteps of ${name}`,
+      );
+      await fs.promises.writeFile(path.join(skill, 'dates.md'), `Dates of ${name}`);
+    }
+    const plugins = await loadPluginsFromDirectory(path.join(root, 'plugin'), {
+      projectRoot: root,
+      env: {},
+    });
+    await initializeDeploymentSkills({
+      projectRoot: root,
+      env: {},
+      additionalSkills: plugins.skills(),
+    });
+  });
+
+  afterEach(async () => {
+    await fs.promises.rm(root, { recursive: true, force: true });
+    await initializeDeploymentSkills({ projectRoot: root, env: {} });
+  });
+
+  it('are listed, used and read by the names they have here', async () => {
+    const stored = await createSkill('release');
+    const agent = await run([...mergeDeploymentSkillIds([stored]), await createSkill('plain')]);
+
+    expect(agent.listed).toEqual(['beta-release', 'plain', 'release']);
+    expect((await agent.skill('release')).injectedMessages?.[0].content).toContain(
+      'Steps of alpha',
+    );
+    expect((await agent.skill('beta-release')).injectedMessages?.[0].content).toContain(
+      'Steps of beta',
+    );
+    expect((await agent.read('skills/beta-release/dates.md')).content).toContain('Dates of beta');
+  });
+
+  it('come back in later turns until the person switches one off', async () => {
+    const ids = mergeDeploymentSkillIds([]);
+    const content = [called('beta-release'), ...picked('release')];
+    expect(await reload(ids, content)).toEqual(['beta-release', 'release']);
+
+    const off = getDeploymentSkillIdByName('beta-release') ?? '';
+    const skillStates = { [off]: false };
+    await setUser({ skillStates });
+
+    expect(await reload(ids, content)).toEqual(['release']);
+    const agent = await run(ids, { skillStates });
+    expect(agent.listed).toEqual(['release']);
+    expect((await agent.ways('beta-release')).skill).toBe(refused('beta-release').skill);
   });
 });

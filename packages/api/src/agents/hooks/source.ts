@@ -51,6 +51,15 @@ export interface SubmissionPlugins {
   limitMs: number;
 }
 
+/**
+ * The hooks that have to read the messages of a run, as the process that took its request knows
+ * them, and what it means when the process that runs it does not have one of them.
+ */
+export interface MessageReaders {
+  hooks: Array<{ plugin: string; demand?: PluginGuardFailure }>;
+  onGuardFailure?: PluginGuardFailure;
+}
+
 export interface PluginHookSourceOptions {
   registry: HookRegistry;
   context?: PluginHookRuntimeContext;

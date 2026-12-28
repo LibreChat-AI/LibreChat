@@ -257,7 +257,7 @@ test(
   'an agent host without the plugin lets nothing through',
   { timeout, skip: !HOSTED },
   async () => {
-    const agent = await agentThatSays('Fine');
+    const agent = await agentThatSays();
     await harness.server.killHost();
     await harness.server.startHost(false, { DEPLOYMENT_PLUGIN_HOOKS: 'false' });
     const before = reads().length;
@@ -267,5 +267,14 @@ test(
     assert.equal(at(reply.body, 'canSend'), true);
     assert.equal(reads().length, before);
     await assertGone('Hello there');
+    for (const [name, way] of Object.entries(ways)) {
+      const words = `Hello by ${name}`;
+      await way
+        .start(agent, words)
+        .then((begun) => begun.ends())
+        .catch(() => undefined);
+      await harness.store.settled(() => chat.idle());
+      await assertGone(words);
+    }
   },
 );

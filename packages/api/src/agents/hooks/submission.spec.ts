@@ -1,6 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import type {
   PluginAnswer,
+  MessageReaders,
   SubmissionHost,
   SubmissionChecker,
   SubmissionPlugins,
@@ -10,7 +11,9 @@ import {
   admitSubmission,
   setSubmissionHost,
   filterPluginNotes,
+  listMessageReaders,
 } from './submission';
+import { withRunTicket } from '../host/context';
 import { setPluginHookSource } from './source';
 
 const said = (plugin: string, rest: Partial<PluginAnswer> = {}): PluginAnswer => ({
@@ -202,6 +205,107 @@ describe('admitSubmission', () => {
     });
     expect(here).not.toHaveBeenCalled();
     expect(host.mock.calls[0][0]).toEqual({ ...check, prompt: 'hello', hooks: ['Release guard'] });
+  });
+});
+
+describe('a run that another process handed over', () => {
+  const passes: SubmissionChecker = async () => ({
+    ok: true,
+    context: [{ plugin: 'Release guard', text: 'note' }],
+  });
+  const send = (readers: MessageReaders | undefined, extra: Partial<typeof check> = {}) =>
+    withRunTicket(
+      'ticket',
+      () => admitSubmission({ ...check, ...extra, text: 'hello' }, undefined),
+      { readers },
+    );
+  const audit = { hooks: [{ plugin: 'Release guard' }, { plugin: 'Audit' }] };
+
+  it('says which hooks read messages, with their rules, and nothing where none does', () => {
+    expect(listMessageReaders()).toBeUndefined();
+    install(passes, { unanswered: [] });
+    expect(listMessageReaders()).toBeUndefined();
+    install(passes, {
+      unanswered: [crashed, said('Audit', { failures: [{ demand: 'deny' }, {}] })],
+      onGuardFailure: 'allow',
+    });
+    expect(listMessageReaders()).toEqual({
+      hooks: [
+        { plugin: 'Release guard' },
+        { plugin: 'Audit', demand: 'deny' },
+        { plugin: 'Audit' },
+      ],
+      onGuardFailure: 'allow',
+    });
+  });
+
+  it('is read by the plugins here when none is missing', async () => {
+    install(passes);
+    const readers = listMessageReaders();
+    await expect(send(readers)).resolves.toEqual({
+      ok: true,
+      pluginContext: [{ plugin: 'Release guard', text: 'note' }],
+    });
+    await expect(send(undefined)).resolves.toMatchObject({ ok: true });
+  });
+
+  it('counts a missing plugin as a failed check, also where no plugin is left', async () => {
+    const failed = { ok: false, body: { code: 'plugin_check_failed', canSend: true } };
+    await expect(send(audit)).resolves.toMatchObject(failed);
+    install(passes);
+    await expect(send(audit)).resolves.toMatchObject({
+      ...failed,
+      body: { plugin: 'Audit', canSend: true },
+    });
+    await expect(send(audit, { canAsk: false })).resolves.toMatchObject({
+      ok: false,
+      body: { plugin: 'Audit', canSend: false },
+    });
+    const twice = { hooks: [{ plugin: 'Release guard' }, { plugin: 'Release guard' }] };
+    await expect(send(twice)).resolves.toMatchObject(failed);
+  });
+
+  it.each([
+    ['deny', undefined],
+    [undefined, 'deny'],
+  ] as const)(
+    'takes the strictest rule of a plugin that lacks a hook: %s, %s',
+    async (...rules) => {
+      install(passes);
+      const hooks = rules.map((demand) => ({ plugin: 'Release guard', ...(demand && { demand }) }));
+      await expect(send({ hooks })).resolves.toMatchObject({
+        ok: false,
+        body: { plugin: 'Release guard', canSend: false },
+      });
+    },
+  );
+
+  it('follows the rule of the process that took the message', async () => {
+    install(passes, { onGuardFailure: 'deny' });
+    await expect(send({ ...audit, onGuardFailure: 'allow' })).resolves.toMatchObject({ ok: true });
+    const strict = { hooks: [{ plugin: 'Audit', demand: 'deny' as const }] };
+    await expect(
+      withRunTicket(
+        'ticket',
+        () => admitSubmission({ ...check, text: 'hello', sendUnchecked: true }, undefined),
+        { readers: strict },
+      ),
+    ).resolves.toMatchObject({ ok: false, body: { plugin: 'Audit', canSend: false } });
+  });
+
+  it('is still read by the plugins that are here when its sender goes on without one', async () => {
+    const checker = jest.fn<ReturnType<SubmissionChecker>, Parameters<SubmissionChecker>>(
+      async () => ({ ok: false, code: 'prompt_refused', plugin: 'Release guard', reason: 'No.' }),
+    );
+    install(checker);
+    await expect(
+      withRunTicket(
+        'ticket',
+        () => admitSubmission({ ...check, text: 'hello', sendUnchecked: true }, undefined),
+        { readers: audit },
+      ),
+    ).resolves.toMatchObject({ ok: false, body: { code: 'plugin_refused' } });
+    expect(checker).toHaveBeenCalledTimes(1);
   });
 });
 

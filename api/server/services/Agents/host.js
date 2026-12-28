@@ -1,6 +1,7 @@
 const {
   createRunIngress,
   setSubmissionHost,
+  listMessageReaders,
   createSubmissionAsker,
   buildRunHostStorage,
   readRunHostSettings,
@@ -29,6 +30,7 @@ const ingress = createRunIngress({
   signingSecret,
   readGrant,
   readEventRow: createEventRowReader(GenerationJobManager),
+  listReaders: listMessageReaders,
   jobs: GenerationJobManager,
   readTurnSignIn: createTurnSignInReader({
     readQueuedSession: createQueuedSessionReader({
