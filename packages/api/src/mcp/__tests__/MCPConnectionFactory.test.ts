@@ -19,6 +19,7 @@ import { PENDING_STALE_MS, FlowStateNotFoundError } from '~/flow/manager';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { getMCPServerGeneration } from '~/mcp/oauth/cleanup';
 import { preProcessGraphTokens } from '~/utils/graph';
+import { IssuerError } from '~/mcp/oauth/issuer';
 import { MCPConnection } from '~/mcp/connection';
 import { processMCPEnv } from '~/utils';
 
@@ -1608,6 +1609,46 @@ describe('MCPConnectionFactory', () => {
       mockConnectionInstance.connect.mockRejectedValue(new Error('OAuth authentication required'));
     });
 
+    it.each([true, false])(
+      'fails with the refusal of a sign-in, not with the answer of the server (returnOnOAuth: %s)',
+      async (returnOnOAuth) => {
+        const refusal = new IssuerError('test-server');
+        const serverConfig: t.MCPOptions = { type: 'sse', url: 'https://api.example.com' };
+        mockProcessMCPEnv.mockReturnValue(serverConfig);
+        const oauthStart = jest.fn();
+        mockMCPOAuthHandler.initiateOAuthFlow.mockRejectedValue(refusal);
+        mockConnectionInstance.isConnected.mockResolvedValue(false);
+        let askForSignIn: (data: { serverUrl: string }) => Promise<void> = async () => undefined;
+        mockConnectionInstance.on.mockImplementation((event, handler) => {
+          if (event === 'oauthRequired') askForSignIn = handler as typeof askForSignIn;
+          return mockConnectionInstance;
+        });
+        mockConnectionInstance.connect.mockImplementation(async () => {
+          await askForSignIn({ serverUrl: 'https://api.example.com' });
+          throw new Error('OAuth authentication required');
+        });
+
+        await expect(
+          MCPConnectionFactory.create(
+            {
+              serverName: 'test-server',
+              serverConfig,
+              dbSourced: false,
+              useSSRFProtection: false,
+            },
+            {
+              useOAuth: true,
+              user: mockUser,
+              flowManager: mockFlowManager,
+              returnOnOAuth,
+              oauthStart,
+            },
+          ),
+        ).rejects.toBe(refusal);
+        expect(oauthStart).not.toHaveBeenCalled();
+      },
+    );
+
     it.each(['current', 'missing', 'expired', 'superseded', 'cancelled'])(
       'publishes only the exact stored fresh-flow deadline when the flow is %s',
       async (state) => {
@@ -1762,6 +1803,7 @@ describe('MCPConnectionFactory', () => {
         'test-tenant',
         { proxyUrl: 'http://proxy.example.com:8080' },
         false,
+        'evidence',
       );
 
       // initFlow must be awaited BEFORE the redirect to guarantee state is stored

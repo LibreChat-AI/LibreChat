@@ -15,6 +15,7 @@ export default function Back({
   onLeave,
   onSaveAndLeave,
   description,
+  within,
 }: {
   /** What the list is called, shown beside the arrow. */
   parent: string;
@@ -28,6 +29,8 @@ export default function Back({
   onSaveAndLeave: (leave: () => void, onCancel?: () => void) => void;
   /** What is lost by leaving, when it is not an agent's edits. */
   description?: string;
+  /** A page inside the item. The way back leads to the item, whose edits stay as they are. */
+  within?: { name: string; backLabel: string; onBack: () => void };
 }) {
   useUnloadGuard(unsaved);
   const [asking, setAsking] = useState(false);
@@ -44,15 +47,23 @@ export default function Back({
   return (
     <>
       <WorkspaceSearch>
-        <nav data-workspace-back="" aria-label={parent} className="flex min-w-0 items-center gap-2">
+        <nav
+          data-workspace-back=""
+          aria-label={within ? name : parent}
+          className="flex min-w-0 items-center gap-2"
+        >
           <Button
             ref={backRef}
             type="button"
             variant="ghost"
             size="sm"
             className="shrink-0"
-            aria-label={backLabel}
+            aria-label={within?.backLabel ?? backLabel}
             onClick={() => {
+              if (within != null) {
+                within.onBack();
+                return;
+              }
               setTarget(null);
               if (unsaved) {
                 setAsking(true);
@@ -62,7 +73,7 @@ export default function Back({
             }}
           >
             <ChevronLeft className="size-4 rtl:-scale-x-100" aria-hidden="true" />
-            <span className="max-md:sr-only">{parent}</span>
+            <span className="max-w-48 truncate max-md:sr-only">{within ? name : parent}</span>
           </Button>
           <span className="text-text-secondary max-md:hidden" aria-hidden="true">
             /
@@ -71,7 +82,7 @@ export default function Back({
             aria-current="page"
             className="text-text-secondary max-md:text-text-primary truncate text-sm font-medium max-md:text-base max-md:font-semibold"
           >
-            {name}
+            {within?.name ?? name}
           </span>
         </nav>
       </WorkspaceSearch>

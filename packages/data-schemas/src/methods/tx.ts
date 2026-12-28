@@ -778,25 +778,80 @@ type CacheType = 'write' | 'read' | 'write1h' | 'write12h';
 export const ONE_HOUR_CACHE_WRITE_FACTOR = 2;
 
 /**
- * Resolves a model's override entry from `endpointTokenConfig`, falling back
- * to the wildcard (`'*'`) entry when the model is not explicitly listed.
+ * OpenRouter's routing suffixes change which provider serves a model, not the model, and its
+ * price list leaves them out. https://openrouter.ai/docs/guides/routing/model-variants/overview
+ */
+const ROUTING_SUFFIXES = /(?::(?:nitro|floor|exacto|online))+$/;
+
+/**
+ * A fetched price list keeps the prices of a long-input tier as `<rate>@<threshold>` keys beside
+ * the listed ones. The highest threshold the prompt is above replaces the rates it states.
+ */
+function applyInputTier<T extends Record<string, number>>(
+  entry: T,
+  inputTokenCount?: number | null,
+): T {
+  if (inputTokenCount == null) {
+    return entry;
+  }
+  let threshold: number | undefined;
+  for (const key in entry) {
+    const at = key.indexOf('@');
+    if (at === -1) {
+      continue;
+    }
+    const value = Number(key.slice(at + 1));
+    if (inputTokenCount > value && (threshold == null || value > threshold)) {
+      threshold = value;
+    }
+  }
+  if (threshold == null) {
+    return entry;
+  }
+  const suffix = `@${threshold}`;
+  const tiered: Record<string, number> = { ...entry };
+  for (const key in entry) {
+    if (key.endsWith(suffix)) {
+      tiered[key.slice(0, -suffix.length)] = entry[key];
+    }
+  }
+  return tiered as T;
+}
+
+function getOwnEntry<T>(config: Record<string, T>, key: string): T | undefined {
+  return Object.prototype.hasOwnProperty.call(config, key) ? config[key] : undefined;
+}
+
+/**
+ * The entry of the model a routing suffix is on, when it comes from a fetched price list, which
+ * marks its entries `listed`. An admin's prices apply to the names they are written for.
+ */
+function getRoutedEntry<T extends Record<string, number>>(
+  config: Record<string, T>,
+  model: string,
+): T | undefined {
+  const entry = getOwnEntry(config, model.replace(ROUTING_SUFFIXES, ''));
+  return entry?.listed ? entry : undefined;
+}
+
+/**
+ * Resolves a model's override entry from `endpointTokenConfig`: its own, else the wildcard (`'*'`)
+ * entry, else the listed one of the model a routing suffix is on. Given the prompt's size, the
+ * entry states the rates of the tier that size falls in.
  */
 export function getEndpointTokenConfigEntry<T extends Record<string, number>>(
   endpointTokenConfig?: Record<string, T>,
   model?: string,
+  inputTokenCount?: number | null,
 ): T | undefined {
   if (!endpointTokenConfig || !model) {
     return undefined;
   }
-  if (Object.prototype.hasOwnProperty.call(endpointTokenConfig, model)) {
-    const exact = endpointTokenConfig[model];
-    if (exact != null) {
-      return exact;
-    }
-  }
-  return Object.prototype.hasOwnProperty.call(endpointTokenConfig, '*')
-    ? endpointTokenConfig['*']
-    : undefined;
+  const entry =
+    getOwnEntry(endpointTokenConfig, model) ??
+    getOwnEntry(endpointTokenConfig, '*') ??
+    getRoutedEntry(endpointTokenConfig, model);
+  return entry == null ? undefined : applyInputTier(entry, inputTokenCount);
 }
 
 export function createTxMethods(
@@ -940,7 +995,7 @@ export function createTxMethods(
     inputTokenCount?: number;
     endpointTokenConfig?: Record<string, Record<string, number>>;
   }): number {
-    const modelConfig = getEndpointTokenConfigEntry(endpointTokenConfig, model);
+    const modelConfig = getEndpointTokenConfigEntry(endpointTokenConfig, model, inputTokenCount);
     /** A partial override only prices the models it lists; a wildcard (`*`)
      *  supplies fallback rates for unlisted models. Otherwise fall through
      *  to the standard tables so billing matches the advertised token config
@@ -1017,7 +1072,7 @@ export function createTxMethods(
     inputTokenCount?: number | null;
   }): number | null {
     if (cacheType === 'write12h') {
-      const override = getEndpointTokenConfigEntry(endpointTokenConfig, model);
+      const override = getEndpointTokenConfigEntry(endpointTokenConfig, model, inputTokenCount);
       if (override != null && (override.write12h != null || override.prompt != null)) {
         return override.write12h ?? null;
       }
@@ -1028,7 +1083,7 @@ export function createTxMethods(
     }
 
     if (cacheType === 'write1h') {
-      const override = getEndpointTokenConfigEntry(endpointTokenConfig, model);
+      const override = getEndpointTokenConfigEntry(endpointTokenConfig, model, inputTokenCount);
       if (override?.write1h != null) {
         return override.write1h;
       }
@@ -1046,7 +1101,7 @@ export function createTxMethods(
       return promptRate * ONE_HOUR_CACHE_WRITE_FACTOR;
     }
 
-    const modelConfig = getEndpointTokenConfigEntry(endpointTokenConfig, model);
+    const modelConfig = getEndpointTokenConfigEntry(endpointTokenConfig, model, inputTokenCount);
     /** Models absent from a partial override fall through to standard cache
      *  rates unless a wildcard (`*`) supplies fallback rates. So does an entry
      *  with neither this cache price nor an input price. */

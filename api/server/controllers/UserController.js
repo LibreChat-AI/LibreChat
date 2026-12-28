@@ -3,7 +3,6 @@ const {
   logger,
   runAsSystem,
   tenantStorage,
-  createConnections,
   createSubscriptions,
 } = require('@librechat/data-schemas');
 const {
@@ -443,7 +442,8 @@ const deleteUserController = async (req, res) => {
         openCheckpointDeletion,
         deleteSharedLinks: (id) => deleteAllSharedLinksWithCleanup(id, { awaitCleanup: true }),
         deleteSubscriptions: (id) => createSubscriptions(mongoose).purge(id),
-        withdrawTokenConnections: (id) => createConnections(mongoose).withdrawAdded(id),
+        withdrawTokenConnections: (id) =>
+          require('~/server/services/Events/tokens').removal.erase(id),
         deleteStoredFiles: (files) =>
           processDeleteRequest({
             req: Object.assign(Object.create(req), { body: {}, config: appConfig }),

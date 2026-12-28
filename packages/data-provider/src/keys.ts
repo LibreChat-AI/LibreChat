@@ -58,6 +58,8 @@ export enum QueryKeys {
   insightsConversations = 'insightsConversations',
   agents = 'agents',
   agent = 'agent',
+  agentSecrets = 'agentSecrets',
+  ownAgentSecrets = 'ownAgentSecrets',
   agentChannels = 'agentChannels',
   handoffReceipt = 'handoffReceipt',
   responseReview = 'responseReview',

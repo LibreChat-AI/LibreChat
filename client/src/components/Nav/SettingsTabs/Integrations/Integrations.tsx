@@ -137,7 +137,7 @@ export default function Integrations() {
   const langfuseRef = useRef<HTMLDivElement>(null);
   const triggers = useRef(new Map<Key, HTMLButtonElement | null>());
 
-  const connections = list.data?.connections ?? [];
+  const connections = (list.data?.connections ?? []).filter((one) => !one.removing);
   const named = (provider: 'github' | 'linear') =>
     connections.filter((one) => one.provider === provider);
   const suspended = (provider: 'github' | 'linear') =>
@@ -189,6 +189,9 @@ export default function Integrations() {
     (pullProvider !== 'github' || (pull.data != null && !pullConnected));
   const canConnect = signsIn || (pullShown && pullProvider === 'github');
   const githubAttention =
+    (githubAccounts.some((one) => one.disconnecting)
+      ? localize('com_ui_pr_account_disconnecting')
+      : undefined) ??
     attention('github') ??
     (githubAccounts.some((one) => one.status !== 'active')
       ? localize('com_ui_integrations_account_reconnect_needed')
@@ -216,6 +219,7 @@ export default function Integrations() {
     (canList && githubOffered) ||
     (pullShown && pullProvider === 'github') ||
     signsIn ||
+    integrations.data?.cleanupFailed ||
     githubAccounts.length > 0
   ) {
     entries.push({

@@ -1,6 +1,5 @@
 const fs = require('fs');
 const path = require('path');
-const { Calculator } = require('@librechat/agents');
 const { logger } = require('@librechat/data-schemas');
 const { Tool } = require('@librechat/agents/langchain/tools');
 const { Tools, ImageVisionTool } = require('librechat-data-provider');
@@ -12,6 +11,7 @@ const {
   isToolModuleFile,
   oaiToolkit,
   geminiToolkit,
+  BoundedCalculator,
   createAskUserQuestionTool,
   toToolParameters,
 } = require('@librechat/api');
@@ -90,7 +90,7 @@ function loadAndFormatTools({ directory, adminFilter = [], adminIncluded = [] })
   }
 
   const basicToolInstances = [
-    new Calculator(),
+    new BoundedCalculator(),
     createAskUserQuestionTool(),
     ...Object.values(oaiToolkit),
     ...Object.values(geminiToolkit),

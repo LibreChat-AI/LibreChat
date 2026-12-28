@@ -73,6 +73,15 @@ describe('isEmailDomainAllowed', () => {
     expect(result).toBe(false);
   });
 
+  it.each([
+    ['"name@trusted.example"@external.example', false],
+    ['"name@external.example"@TRUSTED.EXAMPLE', true],
+    ['name@external.example@trusted.example', false],
+    ['@trusted.example', false],
+  ])('uses the mailbox domain in %s for the allowlist', (email, expected) => {
+    expect(isEmailDomainAllowed(email, ['trusted.example'])).toBe(expected);
+  });
+
   describe('case-insensitive domain matching', () => {
     it('should match domains case-insensitively when email has uppercase domain', () => {
       const email = 'user@DOMAIN1.COM';

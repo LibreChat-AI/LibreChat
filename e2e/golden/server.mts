@@ -361,7 +361,7 @@ export class Server {
       E2E_RUNTIME_ENV_PATH: path.join(this.home, 'runtime.json'),
       E2E_SCHEDULE_TICK: 'true',
       ...(this.setup.redis && { ...REDIS, REDIS_KEY_PREFIX: this.prefix }),
-      ...(this.setup.host && SIGNING),
+      ...(this.setup.host && { ...SIGNING, GOLDEN_JOINS: urls.provider }),
       ...(urls.code && {
         LIBRECHAT_CODE_BASEURL: urls.code,
         LIBRECHAT_CODE_API_KEY: 'golden-code-key',

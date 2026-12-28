@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { History } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
+  Alert,
   EmptyState,
   Button,
   Checkbox,
@@ -66,7 +67,7 @@ export function EventConnectionField({
     [f.connectionItems],
   );
 
-  if (!f.isNew) {
+  if (!f.isNew && !f.replacing) {
     const status = f.choice?.status;
     return (
       <div className="border-border-light bg-surface-secondary flex items-center gap-2 rounded-lg border px-3 py-2">
@@ -86,28 +87,38 @@ export function EventConnectionField({
     );
   }
 
+  const hint = f.current?.enabled
+    ? 'com_ui_events_replace_connection'
+    : 'com_ui_events_replace_paused';
   return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={`${id}-connection`} variant="secondary">
-        {localize('com_ui_events_connection')}
-      </Label>
-      <ControlCombobox
-        selectedValue={f.connection}
-        displayValue={items.find((item) => item.value === f.connection)?.label ?? ''}
-        selectPlaceholder={localize('com_ui_events_connection_pick')}
-        searchPlaceholder={localize('com_ui_events_connection_pick')}
-        setValue={f.setConnection}
-        items={items}
-        ariaLabel={localize('com_ui_events_connection')}
-        selectId={`${id}-connection`}
-        isCollapsed={false}
-        showCarat={true}
-        placement="bottom-start"
-        portal={portal}
-        matchTriggerWidth={true}
-        variant="field"
-      />
-    </div>
+    <>
+      {f.replacing && (
+        <Alert variant="warning">
+          {localize(items.length === 0 ? 'com_ui_events_connect_first' : hint)}
+        </Alert>
+      )}
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={`${id}-connection`} variant="secondary">
+          {localize('com_ui_events_connection')}
+        </Label>
+        <ControlCombobox
+          selectedValue={f.replacing && f.choice == null ? '' : f.connection}
+          displayValue={items.find((item) => item.value === f.connection)?.label ?? ''}
+          selectPlaceholder={localize('com_ui_events_connection_pick')}
+          searchPlaceholder={localize('com_ui_events_connection_pick')}
+          setValue={f.setConnection}
+          items={items}
+          ariaLabel={localize('com_ui_events_connection')}
+          selectId={`${id}-connection`}
+          isCollapsed={false}
+          showCarat={true}
+          placement="bottom-start"
+          portal={portal}
+          matchTriggerWidth={true}
+          variant="field"
+        />
+      </div>
+    </>
   );
 }
 
@@ -211,7 +222,13 @@ export function EventConditionsFields({
             {localize('com_ui_events_filters')}
           </legend>
           {f.shape.filters.map((key) => {
-            const note: TranslationKeys | undefined = filterNotes[key];
+            const note: TranslationKeys | undefined =
+              key === 'repositories' &&
+              f.choice?.kind === 'github_token' &&
+              f.actors === 'write' &&
+              f.filters[key]?.includes('/*')
+                ? 'com_ui_events_private_organization'
+                : filterNotes[key];
             return (
               <div key={key} className="space-y-1">
                 <Label htmlFor={`${id}-${key}`} variant="secondary">

@@ -4773,7 +4773,7 @@ describe('ResumableAgentController resume metadata', () => {
         expect(client.sendMessage).toHaveBeenCalledTimes(1);
         expect(mockGenerationJobManager.completeJob).toHaveBeenCalledWith(
           conversationId,
-          rejection.message,
+          JSON.stringify({ ...rejection.body, started: true }),
           1000,
           expect.objectContaining({ beforeErrorPublication: expect.any(Function) }),
         );

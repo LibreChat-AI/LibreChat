@@ -128,7 +128,7 @@ export interface ListingInstallMethods {
     attempts?: number;
     /** The reviewed dependency versions this attempt installs; `null` clears an earlier attempt's map. */
     dependencies?: Record<string, string> | null;
-    error?: { code: string };
+    error?: IInstall['error'];
   }) => Promise<InstallRow | null>;
   withInstallGrant: (
     targetId: Id,

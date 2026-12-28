@@ -168,6 +168,23 @@ describe('PromptPage', () => {
     expect(screen.getByTestId('settings')).toBeInTheDocument();
   });
 
+  it('keeps the local timestamp and refreshes the age even beside a malformed date', () => {
+    const date = new Date('2026-11-02T18:24:37Z');
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(date.getTime());
+    mockPrompts = [
+      version('p2', 'New text', date.toISOString()),
+      version('p1', 'Older text', 'invalid'),
+    ];
+    mount();
+    const title = date.toLocaleString(undefined, { hour12: false });
+    expect(screen.getByTitle(title)).toHaveTextContent('now');
+    expect(screen.getByTitle('Invalid Date')).toHaveTextContent('now');
+
+    clock.mockReturnValue(date.getTime() + 120_000);
+    act(() => mockReaders.forEach((redraw) => redraw()));
+    expect(screen.getByTitle(title)).toHaveTextContent('2 minutes ago');
+  });
+
   it('puts the version history in its own pane and toggles inert/history state', async () => {
     localStorage.removeItem('promptHistoryOpen');
     mount();

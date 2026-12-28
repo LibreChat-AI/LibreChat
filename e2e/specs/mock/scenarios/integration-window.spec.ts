@@ -245,13 +245,18 @@ test.describe('the GitHub window', () => {
     ]);
 
     /** The token form opens over the menu, and closing it leads back to the entry it came from. */
+    const token = page.getByRole('menuitem', { name: 'Use a token' });
+    await expect(
+      page.getByRole('menuitem', { name: 'Install on another organization' }),
+    ).toBeFocused();
     await page.keyboard.press('End');
+    await expect(token).toBeFocused();
     await page.keyboard.press('Enter');
     const form = page.getByRole('dialog', { name: 'Connect GitHub with a token' });
     await expect(form).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(form).toBeHidden();
-    await expect(page.getByRole('menuitem', { name: 'Use a token' })).toBeFocused();
+    await expect(token).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(github).toBeVisible();
     await expect(add).toBeFocused();

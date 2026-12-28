@@ -39,7 +39,7 @@ const ASKING = ['AUTH_REQUIRED', 'INPUT_REQUIRED'];
 /** What the runs of one harness have been given as ids so far. */
 let begun = 0;
 
-async function until<T>(what: string, find: () => Promise<T | undefined>): Promise<T> {
+export async function until<T>(what: string, find: () => Promise<T | undefined>): Promise<T> {
   const deadline = Date.now() + 30_000;
   for (;;) {
     const found = await find();
@@ -86,7 +86,18 @@ export function createWays(harness: Harness) {
       const accepted = await send(agent, words);
       assert.equal(accepted.status, 202, JSON.stringify(accepted.body));
       const id = text(accepted.body, 'id');
-      const ends = async () => void (await remote.poll(id));
+      /* A final response is readable just before its chat publication ticket is removed.
+       * Wait for this response alone so the next database comparison still checks every row. */
+      const published = () =>
+        until(`publication of ${id}`, async () => {
+          const tickets = harness.store.db.collection('chatpublicationrepairs');
+          const ticket = await tickets.findOne({ 'response.responseId': id });
+          return ticket ? undefined : true;
+        });
+      const ends = async () => {
+        await remote.poll(id);
+        await published();
+      };
       return {
         started: accepted.body,
         response: id,
@@ -94,7 +105,10 @@ export function createWays(harness: Harness) {
         rests: async () => {
           const ready = (body: unknown) => at(body, 'required_action') != null || over(body);
           const { body } = await remote.poll(id, ready);
-          if (at(body, 'required_action') == null) return undefined;
+          if (at(body, 'required_action') == null) {
+            await published();
+            return undefined;
+          }
           return (await client.send(`/api/agents/responses/${id}/review`, own())).body;
         },
         cancel: async () => {

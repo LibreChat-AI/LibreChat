@@ -12,7 +12,13 @@ jest.mock('~/server/services/Config', () => ({
 
 const mongoose = require('mongoose');
 const { actionDelimiter } = require('librechat-data-provider');
-const { agentSchema, actionSchema, fileSchema } = require('@librechat/data-schemas');
+const {
+  agentSchema,
+  agentSecretSchema,
+  actionSchema,
+  fileSchema,
+  ownAgentSecretSchema,
+} = require('@librechat/data-schemas');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { duplicateAgent } = require('../v1');
 
@@ -29,6 +35,10 @@ beforeAll(async () => {
   }
   if (!mongoose.models.File) {
     mongoose.model('File', fileSchema);
+  }
+  if (!mongoose.models.AgentSecret) {
+    mongoose.model('AgentSecret', agentSecretSchema);
+    mongoose.model('OwnAgentSecret', ownAgentSecretSchema);
   }
   await mongoose.connect(mongoUri);
 }, 20000);
@@ -688,5 +698,41 @@ describe('duplicateAgentHandler - tool_resources preservation', () => {
 
     expect(newAgent.tool_resources.execute_code.file_ids).toEqual(['hydrated-code-1']);
     expect(newAgent.tool_resources.execute_code.files).toBeUndefined();
+  });
+});
+
+describe('duplicateAgentHandler — secrets', () => {
+  it('copies which secrets there are, without a value', async () => {
+    const db = require('~/models');
+    const userId = new mongoose.Types.ObjectId();
+    await mongoose.models.Agent.create({
+      id: 'agent_original',
+      name: 'Test Agent',
+      author: userId.toString(),
+      provider: 'openai',
+      model: 'gpt-4',
+      tools: [],
+    });
+    const secret = {
+      agentId: 'agent_original',
+      name: 'SHOP_TOKEN',
+      hosts: ['api.example.com'],
+      uses: { coding: true },
+    };
+    await db.createAgentSecret({ ...secret, value: 'sealed', setBy: userId.toString() });
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+
+    await duplicateAgent(
+      { params: { id: 'agent_original' }, user: { id: userId.toString() } },
+      res,
+    );
+
+    const { agent } = res.json.mock.calls[0][0];
+    const { secrets } = await db.findCodingSecrets({ agentId: agent.id, userId: 'person' });
+    expect(secrets).toEqual([
+      expect.objectContaining({ name: 'SHOP_TOKEN', hosts: ['api.example.com'] }),
+    ]);
+    expect(secrets[0]).not.toHaveProperty('value');
+    expect(secrets[0]).not.toHaveProperty('setBy');
   });
 });

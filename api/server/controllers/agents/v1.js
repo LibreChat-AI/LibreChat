@@ -60,6 +60,7 @@ const {
   removeStagedUpload,
   supportsImageArea,
   settleAll,
+  copySecretsToAgent,
 } = require('@librechat/api');
 const {
   Tools,
@@ -706,6 +707,7 @@ const duplicateAgentHandler = async (req, res) => {
       });
       throw error;
     }
+    await copySecretsToAgent(db, id, newAgentId);
 
     try {
       await Promise.all([

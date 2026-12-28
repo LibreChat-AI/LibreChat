@@ -151,6 +151,7 @@ import { TOOL_CALL_PREVIEWS_PARAM, TOOL_CALL_PREVIEWS_VERSION } from './previews
 import * as permissions from './accessPermissions';
 import { setClientLimits } from './clientLimits';
 import { legacyFileListPage } from './file-list';
+import { failSecretRequest } from './secret';
 import * as endpoints from './api-endpoints';
 import { uploadEventStream } from './upload';
 import * as mcp from './types/mcpServers';
@@ -1391,6 +1392,38 @@ export const getModelSpecHandoffs = (): Promise<ag.ModelSpecHandoffTarget[]> =>
 
 export const getA2AAgent = (id: string): Promise<ag.A2AAgentSummary> =>
   request.get(endpoints.agents({ path: `a2a/${encodeURIComponent(id)}` }));
+
+export const getAgentSecrets = (agentId: string): Promise<ag.AgentSecretsResponse> =>
+  request.get(endpoints.agentSecrets(agentId));
+
+export const createAgentSecret = ({
+  agentId,
+  ...secret
+}: ag.SaveAgentSecretRequest): Promise<ag.AgentSecret> =>
+  request.post(endpoints.agentSecrets(agentId), secret).catch(failSecretRequest);
+
+export const updateAgentSecret = ({
+  agentId,
+  name,
+  ...secret
+}: ag.SaveAgentSecretRequest): Promise<ag.AgentSecret> =>
+  request.put(endpoints.agentSecrets(agentId, name), secret).catch(failSecretRequest);
+
+export const deleteAgentSecret = ({ agentId, name }: ag.AgentSecretRequest): Promise<void> =>
+  request.delete(endpoints.agentSecrets(agentId, name));
+
+export const getOwnAgentSecrets = (agentId?: string): Promise<ag.OwnAgentSecretsResponse> =>
+  request.get(endpoints.ownAgentSecrets(agentId));
+
+export const saveOwnAgentSecret = ({
+  agentId,
+  name,
+  ...secret
+}: ag.SaveOwnAgentSecretRequest): Promise<ag.OwnAgentSecret> =>
+  request.put(endpoints.ownAgentSecrets(agentId, name), secret).catch(failSecretRequest);
+
+export const deleteOwnAgentSecret = ({ agentId, name }: ag.AgentSecretRequest): Promise<void> =>
+  request.delete(endpoints.ownAgentSecrets(agentId, name));
 
 export const listAgents = (params: ag.AgentListParams): Promise<ag.AgentListResponse> => {
   return request.get(

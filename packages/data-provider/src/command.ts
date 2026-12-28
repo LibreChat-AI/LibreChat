@@ -7,7 +7,8 @@ import { COMMAND_RESULT_MARKER, COMMAND_RESULT_TRAILER } from './previews';
  *   stdout:\n<out>\n  stderr:\n<err>\n  [exit code: N][terminated by SIG][timed out][output truncated]
  *
  * A memory kill reads `[killed: out of memory]` in place of the signal. An optional
- * starting-directory header and memory/timeout/cwd guidance are preserved.
+ * starting-directory header and memory/timeout/cwd guidance are preserved, and so are the lines
+ * about missing secrets that can follow.
  *
  * The text alone does not prove where it came from: the sandbox `bash_tool`
  * shares the name and trims its output, so a sandbox command that prints
@@ -30,6 +31,8 @@ export interface CommandOutput {
   head: string;
   stderr: string;
   trailer: string;
+  /** Secrets the command did without, because the person has saved no value of their own. */
+  ownSecrets: string[];
 }
 
 const STARTING_DIRECTORY = /^\[starting directory: "workspace\/(?:[^"\\\r\n]|\\[^\r\n])*"\]\n/;
@@ -83,5 +86,6 @@ export function parseCommandOutput(output: string): CommandOutput | null {
     head: body.slice(0, split),
     stderr: body.slice(split),
     trailer: output.slice(match.index + 1),
+    ownSecrets: match.groups?.own?.split(', ') ?? [],
   };
 }

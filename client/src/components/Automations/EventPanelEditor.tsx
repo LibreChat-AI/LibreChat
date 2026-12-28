@@ -389,6 +389,7 @@ function EventPanelBody({
     if (current == null || isNew) {
       return localize('com_ui_automations_starts_on_create');
     }
+    if (f.replacing) return localize('com_ui_events_connection_gone');
     if (current.suspended != null) {
       return localize(
         current.suspended.failures === 1
@@ -693,8 +694,8 @@ function EventPanelBody({
                 </div>
                 <Switch
                   id={`${id}-active`}
-                  checked={current.enabled}
-                  disabled={readOnly || removed || f.toggling || f.isSaving}
+                  checked={!f.replacing && current.enabled}
+                  disabled={readOnly || removed || f.replacing || f.toggling || f.isSaving}
                   aria-busy={f.toggling}
                   aria-labelledby={`${id}-active-label`}
                   onCheckedChange={f.toggleEnabled}

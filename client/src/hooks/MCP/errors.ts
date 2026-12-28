@@ -18,6 +18,8 @@ export function getMCPReinitializeErrorMessage(
       });
     case 'oauth_required':
       return localize('com_ui_mcp_error_sign_in', { 0: title });
+    case 'sign_in_refused':
+      return localize('com_ui_mcp_error_sign_in_refused', { 0: title });
     case 'credentials_rejected':
       return localize('com_ui_mcp_credentials_rejected', { 0: title });
     default:
@@ -29,6 +31,7 @@ export function getMCPReinitializeErrorMessage(
 export function getMCPFailure(reason: MCPReinitializeResponse['failureReason']): MCPFailure {
   if (reason === 'credentials_rejected') return 'rejected';
   if (reason === 'oauth_required') return 'sign_in';
+  if (reason === 'sign_in_refused') return 'refused';
   return 'connect';
 }
 
@@ -38,6 +41,7 @@ export const mcpFailureKeys: Record<MCPFailure, TranslationKeys> = {
   remove: 'com_ui_mcp_error_remove',
   rejected: 'com_ui_mcp_error_rejected',
   sign_in: 'com_ui_mcp_error_sign_in',
+  refused: 'com_ui_mcp_error_sign_in_refused',
   timeout: 'com_ui_mcp_error_timeout',
   connect: 'com_ui_mcp_error_connect',
 };

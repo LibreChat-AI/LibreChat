@@ -544,6 +544,81 @@ describe('LangfuseConnection', () => {
     expect(screen.getByText('com_ui_langfuse_status_failed')).toBeVisible();
   });
 
+  const storedConnection = {
+    data: {
+      configured: true,
+      enabled: true,
+      destinations: [{ key: 'eu', baseUrl: 'https://cloud.langfuse.com' }],
+      destination: 'eu',
+      publicKey: 'pk-lf-1',
+      secretKeyPreview: 'sk-lf-...515f',
+    },
+  };
+  const toast = (message: string) => expect.objectContaining({ message, status: 'error' });
+
+  it('says that a first save failed, keeps what was typed and saves on the next try', async () => {
+    mockUpdate.mockImplementationOnce((_payload, options) => {
+      options?.onError?.(axiosError(502, { code: 'unreachable' }));
+    });
+    mockUpdate.mockImplementation((_payload, options) => {
+      options?.onSuccess?.(storedConnection.data);
+    });
+    render(<LangfuseConnection />);
+    await selectDestination('us');
+    fireEvent.change(screen.getByLabelText('com_ui_langfuse_public_key'), {
+      target: { value: 'pk-lf-1' },
+    });
+    fireEvent.change(screen.getByLabelText(/com_ui_langfuse_secret_key/), {
+      target: { value: 'sk-lf-secret' },
+    });
+
+    await userEvent.click(screen.getByText('com_ui_save'));
+
+    expect(mockShowToast).toHaveBeenLastCalledWith(toast('com_ui_langfuse_save_error'));
+    expect(screen.getByLabelText(/com_ui_langfuse_secret_key/)).toHaveValue('sk-lf-secret');
+
+    await userEvent.click(screen.getByText('com_ui_save'));
+
+    expect(mockShowToast).toHaveBeenLastCalledWith(
+      expect.objectContaining({ message: 'com_ui_langfuse_saved' }),
+    );
+  });
+
+  it.each([
+    ['refused the keys', 400, 'com_ui_langfuse_save_error_kept'],
+    ['denied the write', 403, 'com_ui_langfuse_save_error_kept'],
+    ['could not reach Langfuse', 502, 'com_ui_langfuse_save_error_kept'],
+    ['reported a conflicting change', 409, 'com_ui_langfuse_save_error'],
+    ['gave no answer', undefined, 'com_ui_langfuse_save_error'],
+  ])('says whether the saved connection stands when the server %s', async (_, status, message) => {
+    mockGet.mockReturnValue(storedConnection);
+    mockUpdate.mockImplementation((_payload, options) => {
+      options?.onError?.(
+        status == null ? { isAxiosError: true } : { isAxiosError: true, response: { status } },
+      );
+    });
+    render(<LangfuseConnection />);
+
+    await userEvent.click(screen.getByRole('switch', { name: 'com_ui_langfuse_tracing' }));
+
+    expect(mockShowToast).toHaveBeenCalledWith(toast(message));
+  });
+
+  it('makes no claim when the server rejects a reactivation it had already written', async () => {
+    mockGet.mockReturnValue(storedConnection);
+    mockUpdate.mockImplementation((_payload, options) => {
+      options?.onError?.({
+        isAxiosError: true,
+        response: { status: 400, data: { code: 'CONFIG_OVERRIDE_INVALID' } },
+      });
+    });
+    render(<LangfuseConnection />);
+
+    await userEvent.click(screen.getByRole('switch', { name: 'com_ui_langfuse_tracing' }));
+
+    expect(mockShowToast).toHaveBeenCalledWith(toast('com_ui_langfuse_save_error'));
+  });
+
   it('saves immediately without testing when disabling a configured connection', async () => {
     mockGet.mockReturnValue({
       data: {

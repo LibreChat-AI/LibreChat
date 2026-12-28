@@ -366,13 +366,16 @@ export function useEventForm({
     >((best, entry) => (best == null || entry.revision >= best.revision ? entry : best), undefined);
   const isNew = subscription == null;
 
+  const replacing = current?.connectionRemoved === true;
   const availableConnections = useMemo(() => {
+    if (replacing)
+      return connections.filter((item) => item.kind === 'github_token' && item.status === 'active');
     if (!isNew || initialProvider == null) {
       return connections;
     }
     const matching = connections.filter((choice) => choice.provider === initialProvider);
     return matching.length > 0 ? matching : connections;
-  }, [isNew, initialProvider, connections]);
+  }, [isNew, initialProvider, connections, replacing]);
 
   const [initialAgent] = useState(() => subscription?.agentId ?? initialAgentId ?? '');
   const [initialConnection] = useState(() => {
@@ -537,10 +540,13 @@ export function useEventForm({
     [subscription, syncedWorkspaces],
   );
 
-  const patch = useMemo(
-    () => (baseline != null && nextFields != null ? changes(baseline, nextFields) : null),
-    [baseline, nextFields],
-  );
+  const patch = useMemo(() => {
+    if (baseline == null || nextFields == null) return null;
+    const fields = changes(baseline, nextFields);
+    return replacing && connection !== baseline.connection
+      ? { ...fields, replacement: connection }
+      : fields;
+  }, [baseline, nextFields, replacing, connection]);
 
   const hasFilterInput = useMemo(
     () => shape.filters.some((key) => (filters[key] ?? '').trim() !== ''),
@@ -618,6 +624,7 @@ export function useEventForm({
 
   const valid =
     connection !== '' &&
+    (!replacing || availableConnections.some((item) => item.id === connection)) &&
     agentId !== '' &&
     events.length > 0 &&
     prompt.trim() !== '' &&
@@ -863,6 +870,7 @@ export function useEventForm({
 
   return {
     isNew,
+    replacing,
     current,
     agentId,
     setAgentId: pickAgent,

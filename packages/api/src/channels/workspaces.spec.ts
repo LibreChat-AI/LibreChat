@@ -418,6 +418,19 @@ describe('Slack workspace installation', () => {
     expect((await scoped(() => storage.list())).workspaces).toEqual([]);
   });
 
+  it('requests the Slack email scope only when verified link matching is enabled', async () => {
+    const requestedScopes = (url: string) => new URL(url).searchParams.get('scope')?.split(',');
+    expect(requestedScopes((await start()).url)).not.toContain('users:read.email');
+
+    app = { ...app!, requireSlackLinkEmailMatch: true };
+    const { flow, url } = await start();
+    expect(requestedScopes(url)).toContain('users:read.email');
+    expect(await scoped(() => service.finish(flow, 'test-code', signedIn))).toEqual({
+      ok: false,
+      error: { code: 'missing_scopes' },
+    });
+  });
+
   describe('with native sessions', () => {
     const sessionScopes = slackWorkspaceBotScopes(true);
     const requested = (url: string) => new URL(url).searchParams.get('scope')?.split(',');

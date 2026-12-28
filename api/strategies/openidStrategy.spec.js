@@ -298,6 +298,37 @@ describe('setupOpenId', () => {
     verifyCallback = require('openid-client/passport').__getVerifyCallbackByName('openid');
   });
 
+  it('retains a numeric employee number configured as the username', async () => {
+    process.env.OPENID_USERNAME_CLAIM = 'employeeNumber';
+    const { user } = await validate({
+      ...tokenset,
+      claims: () => ({ ...tokenset.claims(), employeeNumber: 12345 }),
+    });
+    expect(user.username).toBe('12345');
+  });
+
+  it('stores scalar profile fields from configured lists', async () => {
+    process.env.OPENID_NAME_CLAIM = 'names';
+    process.env.OPENID_USERNAME_CLAIM = 'aliases';
+    const { user } = await validate({
+      ...tokenset,
+      claims: () => ({ ...tokenset.claims(), names: ['Ana', 'Lee'], aliases: ['a', 'lee'] }),
+    });
+    expect(user).toMatchObject({ name: 'Ana Lee', username: 'a_lee' });
+  });
+
+  it.each([
+    { sub: 'one' },
+    { email: 'one@example.com' },
+    { sub: ['one'], email: 'one@example.com' },
+    { sub: 'one', oid: ['one'], email: 'one@example.com' },
+    { sub: 'one', email: ['one@example.com'] },
+    { sub: '   ', email: 'one@example.com' },
+  ])('refuses a new profile without a usable subject or address: %p', async (claims) => {
+    const { user } = await validate({ id_token: 'fake', claims: () => claims });
+    expect(user).toBe(false);
+  });
+
   describe('clientMetadata construction in setupOpenId', () => {
     let openidClient;
 
@@ -2682,10 +2713,11 @@ describe('setupOpenId', () => {
     it('should fall back to preferred_username when email is missing and OPENID_EMAIL_CLAIM is not set', async () => {
       const userinfo = { ...tokenset.claims() };
       delete userinfo.email;
+      userinfo.preferred_username = 'login@example.com';
 
       const { user } = await validate({ ...tokenset, claims: () => userinfo });
 
-      expect(user.email).toBe('testusername');
+      expect(user.email).toBe('login@example.com');
     });
 
     it('should fall back to upn when email and preferred_username are missing and OPENID_EMAIL_CLAIM is not set', async () => {

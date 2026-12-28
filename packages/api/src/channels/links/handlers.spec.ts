@@ -100,6 +100,7 @@ function build(withDiscord = true, summaryScanLimit = 200, enabled = true, snaps
   slackStorage = createChannelIdentityStorage(mongoose);
   const identity = createChannelIdentityService({
     storage: slackStorage,
+    verifyLinkAccount: async () => true,
     channelIsCurrent: async () => true,
     canUse: (identity) => slackAccess(identity.agentId),
     ticketLifetimeMs: hour,

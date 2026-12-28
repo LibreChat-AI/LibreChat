@@ -10,7 +10,7 @@ import { isId } from '../item';
 /** A repository's or an organization's name segment as GitHub spells one. */
 const SEGMENT = /^[A-Za-z0-9_.-]{1,100}$/;
 /** A login, which is what a write-access question names. */
-const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})$/;
 /** Webhooks listed per page, the most GitHub gives. */
 const PAGE = 100;
 /**
