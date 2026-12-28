@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { logger } = require('@librechat/data-schemas');
-const { createMCPAppsController } = require('@librechat/api');
+const { checkTool, createMCPAppsController } = require('@librechat/api');
 const { resolveMCPAppCspLimits } = require('librechat-data-provider');
 const { getMCPManager, getMCPServersRegistry } = require('~/config');
 const mcpSession = require('~/server/services/MCPSession');
@@ -24,6 +24,7 @@ module.exports = createMCPAppsController({
       tenantId: req.user?.tenantId,
       failClosed: true,
     }),
+  checkTool: ({ user, config }, call, signal) => checkTool({ user, config }, call, signal),
   getSandboxCspLimits: async () => {
     const appConfig = await getAppConfig({ baseOnly: true, failClosed: true });
     return resolveMCPAppCspLimits(appConfig?.mcpAppSandbox);
