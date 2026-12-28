@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { rmSync, mkdirSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { condition, interpolate } from './expressions.mjs';
 import { groups } from '../../e2e/setup/tooling.ts';
 
@@ -68,6 +68,7 @@ function resolve(github, { inputs = {}, coverage = {}, vars = {} } = {}) {
       tooling: runs('e2e_tooling'),
       mcp: runs('mcp_tool_list_changed'),
       recovery: runs('replica_recovery'),
+      host: runs('agent_host'),
       apps: runs('mcp_apps'),
       gate: runs('e2e'),
       window: runs('window'),
@@ -85,6 +86,7 @@ const everyLane = {
   tooling: true,
   mcp: true,
   recovery: true,
+  host: true,
   apps: true,
   gate: true,
   window: false,
@@ -100,6 +102,7 @@ function gateFails(results, event = 'push') {
       mcp_apps: { result: results.apps ?? 'success' },
       mcp_tool_list_changed: { result: results.mcp ?? 'success' },
       replica_recovery: { result: results.recovery ?? 'success' },
+      agent_host: { result: results.host ?? 'success' },
       e2e_tooling: { result: results.tooling ?? 'success' },
     },
   });
@@ -571,6 +574,7 @@ test('the required gate still waits for all shards and rejects failures without 
     'e2e_shards',
     'mcp_tool_list_changed',
     'replica_recovery',
+    'agent_host',
     'mcp_apps',
     'e2e_tooling',
   ]);
@@ -581,6 +585,7 @@ test('the required gate still waits for all shards and rejects failures without 
   assert.match(verify.if, /needs\.e2e_shards\.result != 'success'/);
   assert.match(verify.if, /needs\.mcp_apps\.result != 'success'/);
   assert.match(verify.if, /needs\.replica_recovery\.result != 'success'/);
+  assert.match(verify.if, /needs\.agent_host\.result != 'success'/);
   assert.match(verify.if, /needs\.mcp_tool_list_changed\.result != 'success'/);
   assert.equal(verify.run, 'exit 1');
   assert.equal(resolve(pullRequest('synchronize')).cancels, true);
@@ -590,7 +595,13 @@ test('no lane waits for a codegraph decision', () => {
   const text = readFileSync(new URL('../workflows/playwright-mock.yml', import.meta.url), 'utf8');
   assert.doesNotMatch(text, /codegraph/i);
   assert.deepEqual(shards.needs, ['coverage']);
-  for (const id of ['mcp_tool_list_changed', 'replica_recovery', 'mcp_apps', 'e2e_tooling']) {
+  for (const id of [
+    'mcp_tool_list_changed',
+    'replica_recovery',
+    'agent_host',
+    'mcp_apps',
+    'e2e_tooling',
+  ]) {
     assert.equal(workflow.jobs[id].needs, undefined, id);
   }
 });
@@ -609,6 +620,9 @@ test('a push to dev runs every lane on the pull request matrix with nothing narr
   /** No event skips the MCP or recovery lanes, so a skipped one is always a fault. */
   assert.equal(gateFails({ mcp: 'skipped' }), true);
   assert.equal(gateFails({ recovery: 'skipped' }), true);
+  /** Like a tooling lane, this one succeeds when nothing it exercises changed. */
+  assert.equal(gateFails({ host: 'failure' }), true);
+  assert.equal(gateFails({ host: 'skipped' }), true);
   /** A tooling lane with nothing to check still succeeds, so a skipped one is always a fault. */
   assert.equal(gateFails({ tooling: 'failure' }), true);
   assert.equal(gateFails({ tooling: 'skipped' }), true);
@@ -630,6 +644,7 @@ function levels(github, options) {
     e2e_shards: jobs.shards,
     mcp_tool_list_changed: jobs.mcp,
     replica_recovery: jobs.recovery,
+    agent_host: jobs.host,
     mcp_apps: jobs.apps,
     e2e_tooling: jobs.tooling,
     e2e: jobs.gate,
@@ -652,6 +667,43 @@ test('every run but the nightly waits for two job levels: the lanes, then the ga
   assert.equal(levels(manual), 2);
   /** The nightly coverage lookup adds the level its output decides. */
   assert.equal(levels(nightly), 3);
+});
+
+test('the two-process lane runs on pull requests that touch it and on every other event', () => {
+  const { steps, if: starts } = workflow.jobs.agent_host;
+  assert.equal(starts, workflow.jobs.replica_recovery.if);
+  const [paths, ...rest] = steps;
+  assert.equal(paths.id, 'paths');
+  assert.equal(paths.if, "github.event_name == 'pull_request'");
+  const runs = (step, event_name, hosted) => {
+    const scope = {
+      github: { event_name },
+      steps: {
+        paths: { outputs: { hosted } },
+        'cache-node-modules': { outputs: {} },
+        'cache-client-app': { outputs: {} },
+        'cache-ffmpeg': { outputs: {} },
+      },
+    };
+    const text = String(step.if).replace(/^\$\{\{([\s\S]*)\}\}$/, '$1');
+    return Boolean(condition(text, scope, { cancelled: () => false, failure: () => false }));
+  };
+  for (const step of rest.filter((step) => step.if !== 'failure()')) {
+    const label = step.name ?? step.uses;
+    assert.equal(runs(step, 'pull_request', 'false'), false, label);
+    assert.equal(runs(step, 'pull_request', 'true'), true, label);
+    for (const event of ['push', 'merge_group', 'schedule', 'workflow_dispatch']) {
+      assert.equal(runs(step, event, undefined), true, `${label} on ${event}`);
+    }
+  }
+  /** A path that no longer exists would quietly stop the lane from running. */
+  const { hosted } = yaml.load(paths.with.filters);
+  for (const path of hosted.filter((path) => !path.startsWith('!'))) {
+    const [fixed] = path.split('*');
+    const parent = fixed.slice(0, fixed.lastIndexOf('/'));
+    const target = fixed === path ? path : parent;
+    assert.ok(existsSync(new URL(`../../${target}`, import.meta.url)), path);
+  }
 });
 
 test('tooling collapses to one runner on PRs and keeps the 3-way matrix on push/merge_group/schedule', () => {
@@ -918,6 +970,7 @@ test('pull request, nightly and manual runs resolve as they did without the push
     tooling: false,
     mcp: false,
     recovery: false,
+    host: false,
     apps: false,
     gate: false,
     window: false,
