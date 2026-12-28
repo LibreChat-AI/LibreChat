@@ -762,6 +762,7 @@ export async function runRemoteResponse(
         inputChainMessages,
         reasonState,
       } = prepareResponseReasoningPrompt(prompt, {
+        checkpointInstructions: responseRuntime.checkpointInstructions,
         principal,
         primaryConfig,
         runAgents,
