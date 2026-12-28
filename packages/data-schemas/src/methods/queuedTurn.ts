@@ -367,6 +367,8 @@ export interface AgentQueuedTurnMethods {
       admissionId: string;
       startedAt: Date;
       admissionProtocolVersion?: 2;
+      /** The conversation's latest generation, settled when the caller read it. */
+      settledGenerationCreatedAt?: number;
     },
   ) => Promise<BeginAgentQueuedTurnAdmissionResult>;
   markAgentQueuedTurnAdmitted: (
@@ -2414,9 +2416,11 @@ export function createAgentQueuedTurnMethods(
       admissionId: string;
       startedAt: Date;
       admissionProtocolVersion?: 2;
+      settledGenerationCreatedAt?: number;
     },
   ): Promise<BeginAgentQueuedTurnAdmissionResult> {
     const admissionId = requireBoundedString(input.admissionId, 128);
+    const settledGenerationCreatedAt = normalizePredecessor(input.settledGenerationCreatedAt);
     if (!Number.isFinite(input.startedAt.getTime())) {
       throw new TypeError('Agent queued turn admission start is invalid');
     }
@@ -2593,7 +2597,12 @@ export function createAgentQueuedTurnMethods(
             turn: conflicted == null ? null : toRecord(conflicted),
           };
         }
-        const effectivePredecessorCreatedAt = resolvedPredecessor.effectivePredecessorCreatedAt;
+        /** The lineage knows only queued turns. A message sent outside the queue is newer than
+         * all of them, and a fence on an older generation would refuse this turn for good. */
+        const effectivePredecessorCreatedAt =
+          current.sessionTarget == null && resolvedPredecessor.effectivePredecessorCreatedAt != null
+            ? (settledGenerationCreatedAt ?? resolvedPredecessor.effectivePredecessorCreatedAt)
+            : resolvedPredecessor.effectivePredecessorCreatedAt;
         const turn = await Turn()
           .findOneAndUpdate(
             {

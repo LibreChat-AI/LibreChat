@@ -2367,6 +2367,43 @@ describe('agent queued turn methods', () => {
     });
   });
 
+  it.each([
+    ['a newer one sent outside the queue', 10, 20, 20],
+    ['none that is still known', 10, 0, 0],
+    ['no reading from the caller', 10, undefined, 10],
+    ['a turn that follows no generation', undefined, 20, undefined],
+  ])('fences an admission on the latest generation: %s', async (_case, root, latest, fence) => {
+    const { turn } = await methods.enqueueAgentQueuedTurn(
+      enqueueInput({
+        clientRequestId: 'latest-generation',
+        ...(root != null && { expectedPredecessorCreatedAt: root }),
+      }),
+    );
+    const delivery = 'latest-generation-delivery';
+    const scope = {
+      user,
+      tenantId: 'tenant-1',
+      conversationId: 'conversation-1',
+      queuedTurnId: turn.queuedTurnId,
+      deliveryKey: delivery,
+    };
+    await methods.reserveAgentQueuedTurnDelivery(scope);
+    await methods.markQueuedTurnScheduled({ ...scope, scheduledAt: START });
+    const claimed = claimInput(turn.queuedTurnId, { claimId: delivery });
+    await methods.claimNextAgentQueuedTurn(claimed);
+
+    const admission = await methods.beginAgentQueuedTurnAdmission({
+      ...claimed,
+      admissionId: delivery,
+      startedAt: START,
+      ...(latest != null && { settledGenerationCreatedAt: latest }),
+    });
+
+    expect(admission.outcome).toBe('started');
+    expect(admission.turn?.admissionEffectivePredecessorCreatedAt).toBe(fence);
+    expect(admission.turn?.admissionLineagePredecessorId).toBe(rootLineageId());
+  });
+
   it('uses queued-turn identity when consecutive generations share a timestamp', async () => {
     const first = await methods.enqueueAgentQueuedTurn(
       enqueueInput({ clientRequestId: 'same-timestamp-first', expectedPredecessorCreatedAt: 10 }),

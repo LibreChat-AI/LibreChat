@@ -101,6 +101,8 @@ export type CompletePromotedSteerHandoff = (
 export interface AgentQueuedTurnResolverDeps {
   methods: QueuedTurnResolverMethods;
   getGenerationJob: (conversationId: string) => Promise<GenerationState | null>;
+  /** When the latest generation started, also after its job record expired; 0 when none is known. */
+  getGenerationEpoch?: (conversationId: string) => Promise<number>;
   /** Settles a promoted steer's job-store hand-off before its turn may run. */
   completeSteerHandoff?: CompletePromotedSteerHandoff;
   /** Whether a model-only turn's tools are still allowed; without it none runs. */
@@ -169,6 +171,7 @@ export interface AgentQueuedTurnLifecycle {
 export interface AgentQueuedTurnLifecycleDeps {
   methods: QueuedTurnResolverMethods;
   getGenerationJob: AgentQueuedTurnResolverDeps['getGenerationJob'];
+  getGenerationEpoch?: AgentQueuedTurnResolverDeps['getGenerationEpoch'];
   completeSteerHandoff?: CompletePromotedSteerHandoff;
   authorizeEphemeralRun?: EphemeralRunAccess;
   getSessionRunBudget?: () => Promise<number | undefined>;
@@ -637,6 +640,7 @@ async function ownsPromotedSteer(
 function createAgentQueuedTurnResolver({
   methods,
   getGenerationJob,
+  getGenerationEpoch,
   completeSteerHandoff,
   authorizeEphemeralRun,
   getSessionRunBudget,
@@ -657,8 +661,13 @@ function createAgentQueuedTurnResolver({
     }
 
     let generation: GenerationState | null;
+    let latestCreatedAt: unknown;
     try {
       generation = await getGenerationJob(envelope.target.conversationId);
+      latestCreatedAt =
+        generation == null
+          ? await getGenerationEpoch?.(envelope.target.conversationId)
+          : generation.createdAt;
     } catch (error) {
       throw executionError(
         `Parent generation state is temporarily unavailable: ${
@@ -888,6 +897,11 @@ function createAgentQueuedTurnResolver({
       admissionId: context.idempotencyKey,
       startedAt: new Date(now()),
       admissionProtocolVersion: 2,
+      /** A generation this delivery started itself is not what the turn follows. */
+      ...(typeof latestCreatedAt === 'number' &&
+        generation?.metadata?.idempotencyClientRequestId !== context.idempotencyKey && {
+          settledGenerationCreatedAt: latestCreatedAt,
+        }),
     });
     if (admission.outcome === 'conflict') {
       throw executionError('The queued turn admission fence is no longer owned.', {
@@ -1446,6 +1460,7 @@ async function cancelAgentQueuedTurn(
 export function createAgentQueuedTurnLifecycle({
   methods,
   getGenerationJob,
+  getGenerationEpoch,
   completeSteerHandoff,
   authorizeEphemeralRun,
   getSessionRunBudget,
@@ -1470,6 +1485,7 @@ export function createAgentQueuedTurnLifecycle({
     prepareContinue: createAgentQueuedTurnResolver({
       methods,
       getGenerationJob,
+      ...(getGenerationEpoch != null && { getGenerationEpoch }),
       ...(completeSteerHandoff != null && { completeSteerHandoff }),
       ...(authorizeEphemeralRun != null && { authorizeEphemeralRun }),
       ...(getSessionRunBudget != null && { getSessionRunBudget }),
