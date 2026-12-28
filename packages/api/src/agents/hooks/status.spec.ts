@@ -52,14 +52,18 @@ describe('the exit status of a hook', () => {
       ? [
           ['a program that reads a pipe', `$input | ${BLOCKS}`],
           ['a program in a named block', `end { ${BLOCKS} }`],
+          ['a program in the only block', `process { ${BLOCKS} }`],
         ]
       : []),
   ])('is that of %s', async (_name, command) => {
     await expect(run(command)).resolves.toMatchObject({ decision: 'deny' });
   });
 
-  it('is not that of an earlier program', async () => {
-    const command = 'node -e "process.exit(2)"; node -e "console.log(JSON.stringify({}))"';
+  const recovers = 'node -e "process.exit(2)"; echo "{}"';
+  it.each([
+    ['a command', recovers],
+    ...(windows ? [['a named block', `end { ${recovers} }`]] : []),
+  ])('is not that of an earlier program in %s', async (_name, command) => {
     await expect(run(command)).resolves.toEqual({});
   });
 

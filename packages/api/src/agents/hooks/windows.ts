@@ -101,14 +101,18 @@ export function windowsCommand(command: string, blocking: boolean): string {
   return `${setup(blocking)}
 $source = ${literal(command)}
 $hook = [scriptblock]::Create($source)
-$plain = $hook.Ast.EndBlock.Unnamed
-if ($plain) { $hook = [scriptblock]::Create($source + ${literal(STATUS)}) }
+foreach ($block in $hook.Ast.EndBlock, $hook.Ast.ProcessBlock, $hook.Ast.BeginBlock) {
+  if ($block.Statements.Count) {
+    $end = $block.Statements[$block.Statements.Count - 1].Extent.EndOffset
+    $hook = [scriptblock]::Create($source.Insert($end, ${literal(STATUS)}))
+    break
+  }
+}
 if ($hook.Ast.Find({ param($n) $n -is [System.Management.Automation.Language.VariableExpressionAst] -and $n.VariablePath.UserPath -eq 'input' }, $false)) {
   [Console]::In.ReadToEnd() | & $hook
 } else {
   & $hook
-}
-if (-not $plain -and $LASTEXITCODE) { exit $LASTEXITCODE }`;
+}`;
 }
 
 export function createWindowsReaper(child: ChildProcess, pid: number, grace: number) {
