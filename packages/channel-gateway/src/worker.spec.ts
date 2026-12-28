@@ -1863,7 +1863,11 @@ describe('streamed preview of the answer so far', () => {
         statusIntervalMs: 10_000,
       },
     };
+    // Each advance represents one poll. A timer firing a millisecond early must
+    // not push the last append into the final stopStream call.
+    const start = Date.now();
     let poll = 0;
+    jest.spyOn(Date, 'now').mockImplementation(() => start + poll * 1000);
     f.hooks.advance = () => {
       const text = texts[poll++];
       if (text === undefined) {
