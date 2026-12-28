@@ -15,6 +15,7 @@ import {
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { OboTokenResolutionError } from './oauth/obo';
+import { isMCPQuestion } from './questions';
 import { isOwnedAbortError } from '~/utils/errors';
 
 /** These outcomes must reach the owning run instead of hiding a tool during discovery. */
@@ -106,6 +107,7 @@ export class MCPToolRateLimitError extends Error {
 /** These errors already carry the message intended for the agent. */
 export function isMCPToolFailure(error: unknown): boolean {
   return (
+    isMCPQuestion(error) ||
     error instanceof MCPToolRateLimitError ||
     error instanceof MCPAuthenticationRefreshError ||
     error instanceof MCPAuthenticationRejectedError

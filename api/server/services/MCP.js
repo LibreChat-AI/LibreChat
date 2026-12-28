@@ -49,6 +49,7 @@ const {
   buildMCPDomainValidationConfig,
   OpenIDReauthRequiredError,
   isMCPToolFailure,
+  isMCPQuestion,
   ScheduledMCPBearerError,
   createMCPOAuthCredentialsChanging,
   resolveMCPClientCapabilityProfile,
@@ -1133,7 +1134,7 @@ function createToolInstance({
       const derivedSignal = config?.signal ? AbortSignal.any([config.signal]) : undefined;
       const mcpManager = getMCPManager(userId);
 
-      const { args: _args, stepId, onProgress, ...toolCall } = config.toolCall ?? {};
+      const { args: _args, stepId, onProgress, question, ...toolCall } = config.toolCall ?? {};
       const flowId = `${serverName}:oauth_login:${config.metadata.thread_id}:${config.metadata.run_id}`;
       const oauthPrompt = createMCPReauthenticationPrompt({
         serverName,
@@ -1201,6 +1202,7 @@ function createToolInstance({
             signal: derivedSignal,
             onprogress: onProgress,
           },
+          question,
           user: effectiveUser,
           requestBody: effectiveRequestBody,
           requestScopedConnections:
@@ -1248,7 +1250,7 @@ function createToolInstance({
           `[MCP][${serverName}][${toolName}][User: ${userId}] Tool call cancelled by user abort`,
         );
         throw error;
-      } else {
+      } else if (!isMCPQuestion(error)) {
         logger.error(
           `[MCP][${serverName}][${toolName}][User: ${userId}] Error calling MCP tool:`,
           error,

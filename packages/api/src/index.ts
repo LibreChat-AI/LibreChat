@@ -42,6 +42,7 @@ export { limitExchanges } from './mcp/oauth/exchange';
 export * from './mcp/auth';
 export * from './mcp/zod';
 export * from './mcp/errors';
+export * from './mcp/questions';
 export * from './mcp/audit';
 export * from './mcp/loading';
 export * from './mcp/openid';

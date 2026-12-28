@@ -1,6 +1,7 @@
-import { ContentTypes, getPendingToolApproval } from 'librechat-data-provider';
-import type { TMessage, StoredContentPart } from 'librechat-data-provider';
+import { ContentTypes } from 'librechat-data-provider';
+import type { Agents, TMessage, StoredContentPart } from 'librechat-data-provider';
 import { findLiveAskUserQuestion } from '../ask';
+import { getCallPause } from '../pending';
 
 /** The message the pause predicates judge: the caller's resolved active-branch
  *  tail when it passed one, else the latest assistant in the supplied cache.
@@ -24,7 +25,7 @@ function resolvePauseSubject(
   return null;
 }
 
-/** True when the latest assistant message carries an unresolved tool approval:
+/** True when the latest assistant message carries an unresolved tool approval or question:
  *  the run is (or is about to be) paused, so a steer POST would 409.
  *
  *  Pass the active branch tail whenever it has been resolved; without it this
@@ -45,10 +46,7 @@ export function hasLiveToolApproval(
     if (part?.type !== ContentTypes.TOOL_CALL) {
       return false;
     }
-    const toolCall = part[ContentTypes.TOOL_CALL] as
-      | { approval?: unknown; output?: string | null }
-      | undefined;
-    return getPendingToolApproval(toolCall) != null;
+    return getCallPause(part[ContentTypes.TOOL_CALL] as Agents.ToolCall | undefined) != null;
   });
 }
 

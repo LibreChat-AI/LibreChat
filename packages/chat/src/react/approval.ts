@@ -2,7 +2,13 @@ import { createElement, createContext, useContext } from 'react';
 import { atomFamily } from 'jotai/utils';
 import { atom, useAtomValue } from 'jotai';
 import { Constants } from 'librechat-data-provider';
-import type { Agents, CodeApprovalMode, TEphemeralAgent, TMessage } from 'librechat-data-provider';
+import type {
+  Agents,
+  TMessage,
+  ToolInputAnswer,
+  TEphemeralAgent,
+  CodeApprovalMode,
+} from 'librechat-data-provider';
 import type { Atom, WritableAtom } from 'jotai';
 import type { ReactNode } from 'react';
 import type { Family } from './steer/family';
@@ -155,6 +161,14 @@ export interface ApprovalResumeHost {
       actionId: string;
       answer?: string;
       answers?: Record<string, string>;
+    },
+    callbacks: ApprovalResumeCallbacks,
+  ) => void;
+  /** Answers what tools asked, by waiting call. Without it, such a question cannot be answered. */
+  submitToolInputs?: (
+    body: ApprovalResumeFields & {
+      actionId: string;
+      inputs: Record<string, ToolInputAnswer>;
     },
     callbacks: ApprovalResumeCallbacks,
   ) => void;

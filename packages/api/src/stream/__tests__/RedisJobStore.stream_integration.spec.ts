@@ -640,6 +640,32 @@ describe('RedisJobStore Integration Tests', () => {
     },
   );
 
+  it('gives another replica what a tool asked and got', async () => {
+    if (ioredisClient == null) return;
+    const { RedisJobStore } = await import('../implementations/RedisJobStore');
+    const owner = new RedisJobStore(ioredisClient);
+    const other = new RedisJobStore(ioredisClient);
+    const id = 'answered-tool-question';
+    const { createdAt } = await owner.createJob(id, 'owner', id);
+    const resolvedToolInputs = [
+      {
+        toolCallId: 'call',
+        input: {
+          actionId: 'pause',
+          form: {
+            server: 'pay',
+            questions: [
+              { key: 'pay', kind: 'link' as const, message: '', url: 'https://pay.example/' },
+            ],
+          },
+          answer: { replies: { pay: { action: 'accept' as const } } },
+        },
+      },
+    ];
+    await owner.updateJob(id, { resolvedToolInputs }, createdAt);
+    expect((await other.getJob(id))?.resolvedToolInputs).toEqual(resolvedToolInputs);
+  });
+
   it('accepts and claims queued compaction atomically across replicas', async () => {
     if (ioredisClient == null) return;
     const { RedisJobStore } = await import('../implementations/RedisJobStore');

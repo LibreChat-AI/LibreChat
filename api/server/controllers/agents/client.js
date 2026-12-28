@@ -84,6 +84,7 @@ const {
   resolveRunToolApprovalAllows,
   getRunMCPToolAliases,
   agentRunUsesCheckpointer,
+  mayToolsAsk,
   canAgentGraphPause,
   resolveRunPause,
   waitsUnattended,
@@ -3914,9 +3915,11 @@ class AgentClient extends BaseClient {
         ...sessionReads.hooks,
       ];
       const askUserQuestionAdminDisabled = isAskUserQuestionAdminDisabled(appConfig);
+      const toolsAsk = mayToolsAsk(this.options.req, topLevelAgents, appConfig);
       const runCanPause = canAgentGraphPause({
         policy: effectiveToolApprovalPolicy,
         agents: topLevelAgents,
+        toolsAsk,
         hostGeneratedToolNames: sessionSendApprovalAsks(
           [
             ...(this.options.subagentTasks == null ? [] : [Constants.CHECK_BACKGROUND_TASK]),
@@ -3935,6 +3938,7 @@ class AgentClient extends BaseClient {
         ),
       });
       const runUsesCheckpointer = agentRunUsesCheckpointer({
+        toolsAsk,
         policy: effectiveToolApprovalPolicy,
         agents: topLevelAgents,
         askUserQuestionAdminDisabled,
@@ -4329,6 +4333,7 @@ class AgentClient extends BaseClient {
           // leave this off so an approval-gated tool can't pause where there's no resume path.
           // So does a scheduled run on a deployment that could not hold its pause.
           hitlCapable: pause.capable,
+          toolsAsk,
           approvalCard: showsApprovalCard(this.options.req),
           pauseGap: pause.missing,
           toolApprovalStorage: db,
@@ -5104,6 +5109,7 @@ class AgentClient extends BaseClient {
         // The resumed run can pause AGAIN (another tool, a follow-up question), and this
         // controller owns that lifecycle, so it must keep the HITL wiring on the rebuilt run.
         hitlCapable: true,
+        toolsAsk: mayToolsAsk(this.options.req, graphAgents, appConfig, resumeValue),
         eventActorCheckpointing: this.eventActorInvocationId != null,
         approvalCard: showsApprovalCard(this.options.req),
         toolApprovalStorage: db,

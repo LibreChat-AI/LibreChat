@@ -8,8 +8,10 @@ import type {
   RunStep,
 } from '@librechat/agents';
 import type { Agents, TMessageContentParts } from 'librechat-data-provider';
+import type { ResolvedToolInput } from './input';
 import { ASK_USER_QUESTION_TOOL_NAME } from './askUserQuestionTool';
 import { isToolApprovalPayloadValid } from './policy';
+import { attachToolInputs } from './input';
 
 /**
  * Translate the host-facing approval wire format into the SDK's resume value.
@@ -143,18 +145,22 @@ export function attachToolApprovals<
 /** Restore what people decided during the run, which the shared log does not hold. Pure. */
 export function attachResolvedDecisions<
   TPart extends Parameters<typeof attachAskUserQuestionAnswers>[0][number] &
-    Parameters<typeof attachToolApprovals>[0][number],
+    Parameters<typeof attachToolApprovals>[0][number] &
+    Parameters<typeof attachToolInputs>[0][number],
 >(
   content: TPart[],
   job: {
     resolvedAskUserQuestions?: readonly ResolvedAskUserQuestion[];
     resolvedToolApprovals?: readonly ResolvedToolApproval[];
+    resolvedToolInputs?: readonly ResolvedToolInput[];
+    pendingAction?: Agents.PendingAction;
   },
 ): TPart[] {
-  return attachToolApprovals(
+  const decided = attachToolApprovals(
     attachAskUserQuestionAnswers(content, job.resolvedAskUserQuestions ?? []),
     job.resolvedToolApprovals ?? [],
   );
+  return attachToolInputs(decided, job);
 }
 
 /** Attach the accepted batch after aggregation, which rebuilds completed tool calls. */

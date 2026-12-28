@@ -194,6 +194,9 @@ function Requests({ action }: { action: NonNullable<ResponseReviewView['pendingA
       />
     );
   }
+  if (payload.type === 'tool_input') {
+    return <p role="alert">{localize('com_ui_response_review_disabled')}</p>;
+  }
   const configs = new Map(payload.review_configs.map((config) => [config.tool_call_id, config]));
   if (
     !payload.action_requests.length ||

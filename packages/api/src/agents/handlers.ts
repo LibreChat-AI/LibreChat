@@ -65,12 +65,14 @@ import type {
 import type { SkillUse, SkillUser, SkillCandidate, SkillUseCheck } from '~/skills/access';
 import type { SkillRevisionDeps, SkillSuggestionDeps } from '~/skills/revisions';
 import type { SkillFileRecord, PrimeSkillFilesResult } from './skillFiles';
+import type { MCPQuestionAccess, MCPQuestionReply } from '~/mcp/questions';
 import type { RunGrantExecution } from '~/agents/authority/execution';
 import type { InterruptibleToolBatchRequest } from './steering/tools';
 import type { ToolExecutionIdentity } from '~/telemetry/tools';
 import type { ToolBatchLoader } from '~/protection/calculator';
 import type { RunContext } from '~/agents/authority/trigger';
 import type { ArtifactDeliveryFailure } from '~/files/code';
+import type { AskingToolBatchRequest } from './hitl/input';
 import type { BackgroundToolResultState } from './harvest';
 import type { SandboxTextReader } from '~/files/code/text';
 import type { WorkspaceEditMatching } from '~/code/edits';
@@ -239,8 +241,10 @@ import { resolveDownloadPath } from '~/storage/path';
 import { isMCPTool } from '~/tools/classification';
 import { getShutdownSignal } from '~/app/shutdown';
 import { TOOL_NOT_SELECTED } from '~/tools/scope';
+import { toInputRequired } from '~/mcp/questions';
 import { isRemoteImageUrl } from '~/mcp/parsers';
 import { HostEditError } from './files/matching';
+import { isMCPQuestion } from '~/mcp/questions';
 import { AuthoredSkillState } from './authored';
 import { cleanCodeToolOutput } from './cleanup';
 import { primeSkillFiles } from './skillFiles';
@@ -1074,7 +1078,8 @@ function toolFailureResult(
     content: '',
     errorMessage,
   };
-  const kind = error instanceof MCPToolRateLimitError ? error.errorKind : workspaceErrorKind(error);
+  const isOutside = error instanceof MCPToolRateLimitError || isMCPQuestion(error);
+  const kind = isOutside ? 'environment' : workspaceErrorKind(error);
   if (kind != null) result.errorKind = kind;
   const cause = workspaceCause(error);
   if (cause != null) result.cause = cause;
@@ -6084,6 +6089,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
         reject,
       } = data;
       const onResultAdmissionStart = (data as InterruptibleToolBatchRequest).onResultAdmissionStart;
+      const { mayAsk } = data as AskingToolBatchRequest;
       const executionContext = (
         data as ToolExecuteBatchRequest & { executionContext?: SubagentExecutionContext }
       ).executionContext;
@@ -8463,6 +8469,19 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     if (filtered != null) {
                       return filtered;
                     }
+                    if (mayAsk && isMCPTool(tool)) {
+                      const reply = tc.inputResponse as MCPQuestionReply | undefined;
+                      const filteredAnswer =
+                        reply &&
+                        filteredToolArgumentsResult(
+                          tc,
+                          mergedConfigurable?.req as ServerRequest | undefined,
+                          reply.answer,
+                        );
+                      if (filteredAnswer) return filteredAnswer;
+                      const question: MCPQuestionAccess = { reply };
+                      toolCallConfig.question = question;
+                    }
                     calls.start(tc.id);
                     const progress =
                       emitToolProgress && isMCPTool(tool)
@@ -8637,8 +8656,10 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       logger.error(`[ON_TOOL_EXECUTE] Tool ${tc.name} error`, context);
                     };
                     const req = mergedConfigurable?.req as ServerRequest | undefined;
+                    const inputRequired = mayAsk ? toInputRequired(toolError) : undefined;
                     const filteredError = filteredToolOutputResult(tc, req, {
                       errorMessage: noticedMessage,
+                      ...(inputRequired && { content: inputRequired.request }),
                       upstreamBody:
                         toolError instanceof WorkspaceToolHttpError
                           ? toolError.upstreamBody
@@ -8650,6 +8671,11 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                         contentFiltered: true,
                       });
                       return filteredError;
+                    }
+                    if (inputRequired) {
+                      /** The call goes on with the answer and is counted when it ends. */
+                      calls.skip(tc.id);
+                      return { ...toolFailureResult(tc, noticedMessage, toolError), inputRequired };
                     }
                     logToolFailure({
                       ...logContext,

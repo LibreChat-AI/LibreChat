@@ -450,6 +450,7 @@ export function nativeDecision(
       }),
     };
   }
+  if (payload.type === 'tool_input') throw new Error('Unsupported review');
   const answers: Record<string, string> = {};
   const batch = questions(payload);
   if (!batch.length || batch.length > 20) throw new Error('Invalid question batch');

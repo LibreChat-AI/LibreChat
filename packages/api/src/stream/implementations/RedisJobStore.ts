@@ -94,6 +94,7 @@ import { readLoggedAttachment } from '~/stream/internal/attachments';
 import { SCHEDULE_MCP_FAILURE_PATCH_LUA } from '../scheduleFailure';
 import { parseResolvedToolApprovals } from '~/agents/hitl/resume';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
+import { parseResolvedToolInputs } from '~/agents/hitl/input';
 import { CallArgs, writesArgs } from '~/stream/internal/args';
 import { createToolTimingTracker } from '~/agents/toolTiming';
 import { parseRunTrigger } from '~/agents/authority/trigger';
@@ -1988,7 +1989,7 @@ const STEER_CLOSE_DRAIN_LUA =
   'return encoded';
 
 /** Decision kinds the SDK can emit, used to sanity-check persisted records. */
-const KNOWN_INTERRUPT_TYPES = new Set(['tool_approval', 'ask_user_question']);
+const KNOWN_INTERRUPT_TYPES = new Set(['tool_approval', 'ask_user_question', 'tool_input']);
 
 /** Recovery window (seconds) for parked steers when `completedTtl` is
  *  configured to 0 — Redis rejects `EX 0`, which would silently kill
@@ -6582,6 +6583,7 @@ export class RedisJobStore implements IJobStoreV2 {
       a2aPausedTasks: parseA2APausedTasks(data.a2aPausedTasks),
       resolvedAskUserQuestions: this.parseResolvedAskUserQuestions(data.resolvedAskUserQuestions),
       resolvedToolApprovals: parseResolvedToolApprovals(data.resolvedToolApprovals),
+      resolvedToolInputs: parseResolvedToolInputs(data.resolvedToolInputs),
       pendingActionId: data.pendingActionId || undefined,
       lastActiveAt: data.lastActiveAt ? parseInt(data.lastActiveAt, 10) : undefined,
       /** `markActivityLabels` persists this, so it has to be read back:

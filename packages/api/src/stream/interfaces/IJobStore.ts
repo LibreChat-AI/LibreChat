@@ -33,6 +33,7 @@ import type { TurnContextPin } from '~/agents/turnContext/pin';
 import type { ProviderLease } from '../internal/providerLease';
 import type { RecoveredSteerPayload } from '../SteerRecovery';
 import type { AuthoredSkillBinding } from '~/agents/authored';
+import type { ResolvedToolInput } from '~/agents/hitl/input';
 import type { RunTrigger } from '~/agents/authority/trigger';
 import type { EventProjectBinding } from '~/types/stream';
 import type { MCPRuntimeRequestBody } from '~/mcp/types';
@@ -482,6 +483,9 @@ export interface SerializableJobData {
    * rebuilds the content from it takes the `approval` records from here. */
   resolvedToolApprovals?: ResolvedToolApproval[];
 
+  /** Accepted answers to questions of tools, kept for the same reason. */
+  resolvedToolInputs?: ResolvedToolInput[];
+
   /**
    * Flat mirror of `pendingAction.actionId`, kept as a top-level field so an
    * atomic status transition can guard on it (a nested JSON field can't be
@@ -678,6 +682,7 @@ export type JobMetadataPatch = Partial<
     | 'generationProtocolVersion'
     | 'resolvedAskUserQuestions'
     | 'resolvedToolApprovals'
+    | 'resolvedToolInputs'
     | 'a2aPausedTasks'
   >
 >;

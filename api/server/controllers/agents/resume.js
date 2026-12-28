@@ -46,6 +46,8 @@ const {
   reportLocatorTraversalFailure,
   getResumeProvenance,
   stampApprovalDecisions,
+  stampToolInputs,
+  resolveToolInputResume,
   getUserFacingResumeError,
   decrementPendingRequest,
   checkAndIncrementPendingRequest,
@@ -328,6 +330,7 @@ async function persistRePauseProgress({
   }
   const content = await resolveSegmentContent(client, streamId, job.createdAt);
   stampApprovalDecisions(content, pendingAction, req.body.decisions);
+  stampToolInputs(content, await GenerationJobManager.getJobStore().getJob(streamId));
   const { userSubmittedPaths, userSubmittedMessageFieldPaths } = getResumeProvenance({
     content,
     pendingAction: meta.pendingAction,
@@ -408,6 +411,9 @@ function resolveResumeValue(pendingAction, body) {
   }
   if (payload?.type === 'ask_user_question') {
     return resolveAskUserQuestionResume(payload, body);
+  }
+  if (payload?.type === 'tool_input') {
+    return resolveToolInputResume(payload, body.inputs);
   }
   return { status: 400, error: 'Unsupported pending action type' };
 }
@@ -492,6 +498,7 @@ async function finalizeResumedTurn({
   // part that breaks reload/rendering.
   const content = filterMalformedContentParts(rawContent);
   stampApprovalDecisions(content, pendingAction, req.body.decisions);
+  stampToolInputs(content, jobData);
   const { userSubmittedPaths, userSubmittedMessageFieldPaths } = getResumeProvenance({
     content,
     pendingAction: meta.pendingAction,
@@ -1023,6 +1030,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         ...(mapped.undecided && { undecided: mapped.undecided }),
         ...(mapped.disallowed && { disallowed: mapped.disallowed }),
         ...(mapped.incomplete && { incomplete: mapped.incomplete }),
+        ...(mapped.invalid && { invalid: mapped.invalid }),
       },
       generationProtocolVersion,
     );
@@ -1545,6 +1553,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           providerDrained: true,
           ...(resolvedAskUserQuestion && { resolvedAskUserQuestions }),
           toolDecisions: req.body.decisions,
+          toolInputs: mapped.resumeValue.answers,
           ...(userSubmittedPaths.length > 0 && { userSubmittedPaths }),
           ...(userSubmittedMessageFieldPaths.length > 0 && { userSubmittedMessageFieldPaths }),
         },
