@@ -225,6 +225,38 @@ describe.each([{ use: true, fixed: true }, { use: false }])('with schedules %j',
     expect(texts()).toEqual(['before', 'question']);
   });
 
+  it.each([
+    ['an answer', false],
+    ['an earlier question', true],
+  ])('finds a question stored after the run was listed, below %s', async (_last, isQuestion) => {
+    stored = [{ ...message('before'), isCreatedByUser: isQuestion }];
+    running = ['resp_0'];
+    answering = undefined;
+    await open();
+    answering = [CHAT];
+    await pass(ACTIVE_JOBS_POLL_MS);
+    expect(texts()).toEqual(['before']);
+
+    stored = [...stored, { ...message('question'), isCreatedByUser: true }];
+    await pass(ACTIVE_JOBS_POLL_MS);
+    expect(texts()).toEqual(['before', 'question']);
+    const read = reads.mock.calls.length;
+    await pass(10 * ACTIVE_JOBS_POLL_MS);
+    expect(reads).toHaveBeenCalledTimes(read);
+  });
+
+  it('reads ever more rarely while a run stores no question', async () => {
+    stored = [message('before')];
+    running = ['resp_0'];
+    answering = undefined;
+    await open();
+    answering = [CHAT];
+    await pass(ACTIVE_JOBS_POLL_MS);
+    const read = reads.mock.calls.length;
+    await pass(64 * ACTIVE_JOBS_POLL_MS);
+    expect(reads.mock.calls.length - read).toBeLessThanOrEqual(7);
+  });
+
   it('asks for a run when a chat that ends in a question is opened later', async () => {
     running = [];
     answering = undefined;

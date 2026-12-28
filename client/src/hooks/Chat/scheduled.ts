@@ -32,14 +32,17 @@ function hasEnded(before: TScheduledChat, next: TScheduledChat): boolean {
   );
 }
 
-/** Whether the last message of the chat, as far as it is loaded, still waits for an answer. */
-function useEndsInQuestion(conversationId: string | null): boolean {
-  const { data } = useQuery<TMessage[], unknown, boolean>({
+/** The last message of the chat, as far as it is loaded, if it still waits for an answer. */
+function useOpenQuestion(conversationId: string | null): string | null {
+  const { data } = useQuery<TMessage[], unknown, string | null>({
     queryKey: [QueryKeys.messages, conversationId],
     enabled: false,
-    select: (messages) => messages[messages.length - 1]?.isCreatedByUser === true,
+    select: (messages) => {
+      const last = messages[messages.length - 1];
+      return last?.isCreatedByUser === true ? last.messageId : null;
+    },
   });
-  return data === true;
+  return data ?? null;
 }
 
 /**
@@ -77,20 +80,44 @@ export default function useScheduledAnswer(
   /** A run with a stream of its own, such as one started through the API, stores its question as
    *  it begins and its answer before it ends. */
   const listed = jobs == null || chat == null ? undefined : jobs.answering?.includes(chat) === true;
-  const written = useRef<{ chat: string; listed: boolean } | null>(null);
+  const question = useOpenQuestion(chat);
+  const latestQuestion = useRef(question);
+  latestQuestion.current = question;
+  const written = useRef<{
+    chat: string;
+    listed: boolean;
+    /** The question the chat ended in before the run, which is not the one of the run. */
+    before: string | null;
+    /** The active-jobs answers since then. */
+    polls: number;
+  } | null>(null);
   useEffect(() => {
     if (chat == null || listed == null) {
       return;
     }
     const last = written.current;
-    written.current = { chat, listed };
-    if (last?.chat === chat && last.listed !== listed) {
+    if (last?.chat !== chat || last.listed !== listed) {
+      const began = last?.chat === chat;
+      const before = began ? latestQuestion.current : null;
+      written.current = { chat, listed, before, polls: 0 };
+      if (began) {
+        mark(chat);
+      }
+      return;
+    }
+    if (!listed || (latestQuestion.current ?? last.before) !== last.before) {
+      return;
+    }
+    /** The run is listed before it has stored its question. It is looked for ever more rarely,
+     *  since Chat Completions stores one only with the answer. */
+    last.polls += 1;
+    if (Number.isInteger(Math.log2(last.polls))) {
       mark(chat);
     }
-  }, [chat, listed, mark]);
+  }, [chat, listed, mark, dataUpdatedAt]);
 
   /** Nothing polls while no run is known, so a chat that ends in a question asks for one. */
-  const unanswered = useEndsInQuestion(chat) && !isSubmitting;
+  const unanswered = question != null && !isSubmitting;
   useEffect(() => {
     if (unanswered) {
       void queryClient.refetchQueries(
