@@ -1942,7 +1942,7 @@ export const listMessages = (params?: q.MessagesListParams): Promise<q.MessagesL
   return request.get(endpoints.messages(params ?? {}));
 };
 
-export function updateMessage(payload: t.TUpdateMessageRequest): Promise<unknown> {
+export function updateMessage(payload: t.TUpdateMessageRequest): Promise<t.TUpdatedMessage> {
   const { conversationId, messageId, text, sendUnchecked } = payload;
   if (!conversationId) {
     throw new Error('conversationId is required');
@@ -1954,7 +1954,7 @@ export function updateMessage(payload: t.TUpdateMessageRequest): Promise<unknown
   });
 }
 
-export function updateMessageContent(payload: t.TUpdateMessageContent): Promise<unknown> {
+export function updateMessageContent(payload: t.TUpdateMessageContent): Promise<t.TUpdatedMessage> {
   const { conversationId, messageId, index, text, sendUnchecked } = payload;
   if (!conversationId) {
     throw new Error('conversationId is required');

@@ -512,7 +512,7 @@ describe('EditContentParts', () => {
     ] as TMessageContentParts[];
     message.content = multiPartContent;
     mockMutateAsync
-      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ pluginContext: [{ plugin: 'Guard', text: 'New' }] })
       .mockRejectedValueOnce(new Error('the second write was refused'));
 
     render(
@@ -544,6 +544,7 @@ describe('EditContentParts', () => {
       { type: ContentTypes.TEXT, text: 'Updated first response' },
       { type: ContentTypes.TEXT, text: 'Second response' },
     ]);
+    expect(edited?.pluginContext).toEqual([{ plugin: 'Guard', text: 'New' }]);
 
     /** The refused part is the only one still holding an unsaved draft, so the editor
      *  stays open on it and a retry does not rewrite what already landed. */

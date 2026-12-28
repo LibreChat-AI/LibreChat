@@ -129,6 +129,24 @@ describe('EditMessage', () => {
     expect(enterEdit).toHaveBeenCalledWith(true);
   });
 
+  it.each([
+    ['takes over what plugins added to the new text', [{ plugin: 'Guard', text: 'New' }]],
+    ['drops what plugins added to the earlier text', []],
+  ])('%s', async (_name, pluginContext) => {
+    const noted = { ...message, pluginContext: [{ plugin: 'Guard', text: 'Old' }] };
+    mockGetMessages.mockReturnValue([noted]);
+    mockMutateAsync.mockResolvedValue({ pluginContext });
+    const user = userEvent.setup();
+    renderEditor({ editedMessage: noted });
+
+    await user.type(screen.getByTestId('message-text-editor'), ' and more');
+    await user.click(screen.getByRole('button', { name: 'com_ui_save' }));
+
+    await waitFor(() =>
+      expect(mockSetMessages).toHaveBeenCalledWith([expect.objectContaining({ pluginContext })]),
+    );
+  });
+
   it('clears the private revision when a protected message is saved', async () => {
     const protectedMessage = { ...message, privacyRevision: 'previous-revision' };
     mockGetMessages.mockReturnValue([protectedMessage]);

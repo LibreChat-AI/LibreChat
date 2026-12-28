@@ -183,7 +183,7 @@ const EditMessage = ({
     setSaveError(false);
     setSaveRefusal(null);
     try {
-      await updateMessageMutation.mutateAsync({
+      const { pluginContext } = await updateMessageMutation.mutateAsync({
         conversationId: conversationId ?? '',
         model: conversation?.model ?? 'gpt-3.5-turbo',
         text: data.text,
@@ -207,6 +207,7 @@ const EditMessage = ({
       if (!isInMessages) {
         message.text = data.text;
         message.privacyRevision = undefined;
+        message.pluginContext = pluginContext ?? message.pluginContext;
       } else {
         setMessages(
           messages.map((msg) =>
@@ -215,6 +216,7 @@ const EditMessage = ({
                   ...msg,
                   text: data.text,
                   privacyRevision: undefined,
+                  ...(pluginContext && { pluginContext }),
                 }
               : msg,
           ),

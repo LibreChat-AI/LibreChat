@@ -7,6 +7,7 @@ import type {
   TAttachment,
   TMessage,
   TBanner,
+  PluginNote,
   ReasoningResponseKey,
   ReasoningParameterFormat,
 } from './schemas';
@@ -359,6 +360,12 @@ export type TUpdateMessageRequest = {
   text: string;
   /** The person chose to save the text although a plugin could not check it. */
   sendUnchecked?: boolean;
+};
+
+/** What the page cannot know by itself after it saved a text. */
+export type TUpdatedMessage = {
+  /** What plugins added to the new text. Absent: as before. */
+  pluginContext?: PluginNote[];
 };
 
 export type TUpdateMessageContent = {

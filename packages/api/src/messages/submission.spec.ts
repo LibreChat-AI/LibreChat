@@ -191,10 +191,10 @@ describe('editing a message', () => {
 
   it('replaces what plugins added to the earlier text', async () => {
     const earlier = { pluginContext: [{ plugin: 'Guard', text: 'Old' }] };
-    expect((await edit({ text: 'NOTED' }, earlier)).update).toMatchObject({
-      text: 'NOTED',
-      pluginContext: [note],
-    });
+    const noted = await edit({ text: 'NOTED' }, earlier);
+    expect(noted.update).toMatchObject({ text: 'NOTED', pluginContext: [note] });
+    /* The page that saved it shows them without reading the chat again. */
+    expect(noted.sent.body).toMatchObject({ pluginContext: [note] });
     setPluginHookSource(undefined);
     expect((await edit({ text: 'Fine' }, earlier)).update).toMatchObject({ pluginContext: [] });
     expect((await edit({ text: 'Fine' })).update).not.toHaveProperty('pluginContext');

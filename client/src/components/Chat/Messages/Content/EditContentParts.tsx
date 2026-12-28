@@ -16,7 +16,7 @@ import {
   findRerunParent,
   readPluginRefusalError,
 } from '@librechat/chat';
-import type { StoredContentPart, TMessageContentParts } from 'librechat-data-provider';
+import type { PluginNote, StoredContentPart, TMessageContentParts } from 'librechat-data-provider';
 import type { PluginRefusal } from '@librechat/chat';
 import type { ReactNode } from 'react';
 import { usePlaygroundMessageEdit } from '~/components/Chat/Playground/state';
@@ -169,7 +169,7 @@ export default function EditContentParts({
   }, []);
 
   const applySavedParts = useCallback(
-    (savedParts: EditablePart[]) => {
+    (savedParts: EditablePart[], pluginContext?: PluginNote[]) => {
       const messages = getMessages();
       if (!messages || savedParts.length === 0) {
         return;
@@ -184,6 +184,7 @@ export default function EditContentParts({
           }
           return {
             ...currentMessage,
+            ...(pluginContext && { pluginContext }),
             content: currentMessage.content.map((part, localIndex) => {
               const change = changedByLocalIndex.get(localIndex);
               if (!part || !change || part.type !== change.type) {
@@ -217,11 +218,12 @@ export default function EditContentParts({
        *  landed lets the failure reconcile the transcript with the server instead of
        *  claiming nothing was saved, and leaves only the refused parts still edited. */
       const savedParts: EditablePart[] = [];
+      let notes: PluginNote[] | undefined;
       try {
         /** Each endpoint call replaces the full content array. Keep writes ordered so a
          *  later edit reads the content produced by the previous one instead of racing it. */
         for (const part of changedParts) {
-          await updateMessageContentMutation.mutateAsync({
+          const saved = await updateMessageContentMutation.mutateAsync({
             index: part.index,
             conversationId: conversation?.conversationId ?? '',
             text: drafts[part.index],
@@ -229,13 +231,14 @@ export default function EditContentParts({
             sendUnchecked,
           });
           savedParts.push(part);
+          notes = saved.pluginContext ?? notes;
         }
       } catch (error) {
         const refusal = readPluginRefusalError(error);
         setSaveRefusal(refusal);
         setSaveError(refusal == null);
       } finally {
-        applySavedParts(savedParts);
+        applySavedParts(savedParts, notes);
         setIsSaving(false);
       }
 

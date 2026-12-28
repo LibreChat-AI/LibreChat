@@ -47,7 +47,7 @@ type Dependencies = {
       pluginContext?: PluginNote[];
     },
     options?: { editPublishedTurn: boolean },
-  ) => Promise<unknown>;
+  ) => Promise<object>;
   rejectSubagentThreadWrite: (req: EditRequest, res: Response, id: string) => Promise<boolean>;
   countTokens: (text?: string, model?: string) => Promise<number>;
   admitSubmission: typeof admitSubmission;
@@ -145,7 +145,7 @@ export async function handleMessageEdit(
         conversationId,
         messageId,
       });
-      return res.status(200).json(result);
+      return res.status(200).json({ ...result, ...(pluginContext && { pluginContext }) });
     }
 
     const existingContent = message.content;
@@ -215,7 +215,7 @@ export async function handleMessageEdit(
       conversationId,
       messageId,
     });
-    return res.status(200).json(result);
+    return res.status(200).json({ ...result, ...(pluginContext && { pluginContext }) });
   } catch (error) {
     if (deps.isContentFilterError(error)) {
       return res.status(error.statusCode).json(error.body);
