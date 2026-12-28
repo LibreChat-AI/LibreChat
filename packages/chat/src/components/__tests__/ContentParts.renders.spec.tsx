@@ -336,6 +336,23 @@ describe('panels a person opened or closed', () => {
     expect(toggle('first')).toHaveFocus();
   });
 
+  it('keeps an opened call when intermediate thoughts are filtered from the saved reply', () => {
+    const saved = finish(running(), 2, 'the third result');
+    saved.content?.push({ type: ContentTypes.TEXT, text: 'Here they are.' });
+    const live: TMessage = {
+      ...saved,
+      content: [{ type: ContentTypes.THINK, think: 'Checking' }, ...(saved.content ?? [])],
+    };
+    const { rerender } = render(<Turn message={live} />);
+    fireEvent.click(header());
+    fireEvent.click(toggle('first'));
+    expect(toggle('first')).toHaveAttribute('aria-expanded', 'true');
+
+    rerender(<Turn message={saved} live={false} messageId="saved" />);
+    settle();
+    expect(toggle('first')).toHaveAttribute('aria-expanded', 'true');
+  });
+
   it('stays closed when closed by hand', () => {
     let message = running();
     const { rerender } = render(<Turn message={message} />);

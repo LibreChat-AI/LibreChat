@@ -208,8 +208,7 @@ function said(content: ReadonlyArray<StoredContentPart | undefined> | undefined)
   return lines;
 }
 
-/** Whether `after` holds everything `before` did: the same reply, perhaps further along. Text
- *  stands for a reply only where it called and thought nothing, as a saved text may be rewritten. */
+/** Text identifies a reply only where it called and thought nothing, as saved text may change. */
 function continues(
   before: ReadonlyArray<StoredContentPart | undefined> | undefined,
   after: ReadonlyArray<StoredContentPart | undefined> | undefined,
@@ -217,8 +216,14 @@ function continues(
   const held = said(before);
   const acts = held.filter((line) => !line.startsWith('text:'));
   const lines = said(after);
-  return (acts.length > 0 ? acts : held).every((line) =>
-    lines.some((next) => next.startsWith(line)),
+  /** hide_sequential_outputs can strip all intermediate thoughts on save. Only accept that
+   *  omission with a call id to identify the reply, and still require every call to match. */
+  const filtered =
+    acts.some((line) => line.startsWith('call:') && line !== 'call:\n') &&
+    !lines.some((line) => line.startsWith('think:'));
+  return (acts.length > 0 ? acts : held).every(
+    (line) =>
+      (filtered && line.startsWith('think:')) || lines.some((next) => next.startsWith(line)),
   );
 }
 
