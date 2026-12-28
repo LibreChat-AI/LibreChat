@@ -281,7 +281,10 @@ describe('createRemoteAgentPorts', () => {
     await expect(resolveToolRoleGrants({ req: http.req, getRoleByName })).resolves.toBe(grants);
     expect(getRoleByName).toHaveBeenCalledTimes(reads);
 
-    const readMemories = services.openMemories({ primary: { id: 'agent-1' }, withheld: false });
+    const { read: readMemories } = services.openMemories({
+      primary: { id: 'agent-1' },
+      withheld: false,
+    });
     const agent = { id: 'agent-1', memoryToolsRegistered: true };
     const { context } = await readMemories(agent);
     expect(context).toContain('likes blue');

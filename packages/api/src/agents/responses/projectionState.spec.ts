@@ -1,6 +1,6 @@
 import type { Response } from './types';
 import { captureResponseProjectionState, readResponseProjectionState } from './projectionState';
-import { responseToolRound } from './types';
+import { responseCacheReset, responseForwards, responseToolRound } from './types';
 
 it('restores private SDK round identity only to the exact serialized output call', () => {
   const response = {
@@ -34,5 +34,24 @@ it('restores private SDK round identity only to the exact serialized output call
   ])
     expect(() =>
       readResponseProjectionState(JSON.parse(encoded), corrupted as typeof intent),
+    ).toThrow('Invalid private response turn projection');
+});
+
+it('restores how the model made a forwarded call and why the prompt cache started over', () => {
+  const call = { args: '{"name":"lookup"}', dispatched: { name: 'lookup', args: '{}' } };
+  const response = {
+    output: [],
+    [responseForwards]: new Map([['call_one', call]]),
+    [responseCacheReset]: ['tools'],
+  } as unknown as Response;
+  expect(JSON.stringify(response)).not.toContain('lookup');
+  const state = JSON.parse(JSON.stringify(captureResponseProjectionState(response)));
+  const restored = { output: [] } as unknown as Response;
+  readResponseProjectionState(restored, state);
+  expect(restored[responseForwards]?.get('call_one')).toEqual(call);
+  expect(restored[responseCacheReset]).toEqual(['tools']);
+  for (const corrupted of [{ forwards: [['call_one', {}]] }, { cacheReset: 'tools' }])
+    expect(() =>
+      readResponseProjectionState(restored, corrupted as unknown as typeof state),
     ).toThrow('Invalid private response turn projection');
 });

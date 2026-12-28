@@ -15,6 +15,7 @@ import {
   responseSummary,
   responseSubagents,
   responseSignatures,
+  responseCacheReset,
   responseContextMeta,
   responseToolRound,
   responseUsageRecord,
@@ -468,6 +469,21 @@ describe('how a run counted and shortened its context', () => {
   it('is refused when what was stored is something else', () => {
     const stored = JSON.parse('{"contextMeta":{"calibrationRatio":"high"}}');
     expect(() => readResponseProjectionState(reply(), stored)).toThrow(RangeError);
+  });
+});
+
+describe('why the prompt of a run started anew', () => {
+  const reply = () => response([message('text', 'Done.')], 1, '0.1');
+
+  it('is stored with the reply, also after a pause', () => {
+    const told = { ...reply(), [responseCacheReset]: ['agent'] };
+    const resumed = combineResponseSegments(told, reply(), 'resume');
+    for (const value of [told, resumed])
+      expect(projectStoredResponseMessage(value, 'parent').metadata.promptCacheReset).toEqual([
+        'agent',
+      ]);
+    const { metadata } = projectStoredResponseMessage(reply(), 'parent');
+    expect(metadata).not.toHaveProperty('promptCacheReset');
   });
 });
 

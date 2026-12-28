@@ -422,6 +422,7 @@ describe('createRemoteAgentExecutor', () => {
       setUpRemoteAgentRun: async () =>
         ({
           primaryConfig,
+          memories: { read: async () => ({ contents: [] }) },
           runAgents: [primaryConfig],
           modelBoundAgents: [primaryConfig],
           agentToolContexts: new Map(),
@@ -475,7 +476,12 @@ describe('createRemoteAgentExecutor', () => {
       resolveParameters: async () => undefined,
       getConfigServers: async () => undefined,
       applyContext: async () => undefined,
-      openMemories: () => async () => ({ contents: [] }),
+      openMemories: () => ({
+        load: async () => undefined,
+        read: async () => ({ contents: [] }),
+        rights: async () => ({ allowed: false, reader: 'key' }),
+      }),
+      openTurnContext: async () => undefined,
       checkMCPLoad: () => undefined,
       openSdkFiles: () => sdkFiles,
       openRunFiles: () => runFileTurn,

@@ -3,6 +3,7 @@ import { logger } from '@librechat/data-schemas';
 import type { Agents } from 'librechat-data-provider';
 import type { ApprovalPauseOptions } from '~/stream/ApprovalLifecycle';
 import type { GenerationJobManagerClass } from '~/stream';
+import type { TurnContextPin } from '../turnContext/pin';
 import type { GenerationJob } from '~/types/stream';
 import { GenerationJobManager, GenerationAdmissionDeniedError } from '~/stream';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -58,6 +59,8 @@ export class AgentExecutionEnrollment {
   readonly runId: string;
   readonly createdAt: number;
   readonly signal: AbortSignal;
+  /** What the pause of this run kept of its context, for the run that goes on after it. */
+  readonly turnContextPin?: TurnContextPin;
 
   private readonly manager: GenerationJobManagerClass;
   private readonly providerExecutionId: string;
@@ -118,6 +121,7 @@ export class AgentExecutionEnrollment {
     this.captureTerminalOutcome = options.captureTerminalOutcome;
     this.runId = job.streamId;
     this.createdAt = job.createdAt;
+    this.turnContextPin = job.metadata.turnContextPin;
     this.providerExecutionId = providerExecutionId;
     this.abortController = job.abortController;
     this.attemptController = this.ownerId == null ? undefined : new AbortController();
