@@ -214,6 +214,12 @@ describe('createRemoteRunFailure', () => {
       expect(failure.describe(fail(refusal(text)), [])).toBe(GENERAL);
     });
 
+    it('withholds a sentence that held a key, even where its cut splits the mark', () => {
+      const { failure, fail } = setup();
+      const sentence = `${'word '.repeat(250)}AIzaMADEUP-0000000000000 was refused`;
+      expect(failure.describe(fail(refusal(sentence)), [])).toBe(GENERAL);
+    });
+
     it('recognizes what the cut would have split', () => {
       const { failure, fail } = setup({ maxProviderErrorChars: 20 });
       expect(failure.describe(fail(refusal('The upstream was at 10.11.12.13')), [])).toBe(GENERAL);

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { fixedOccurrenceToken } from '@librechat/data-schemas';
+import { redactKeys, fixedOccurrenceToken } from '@librechat/data-schemas';
 import {
   DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS,
   ViolationTypes,
@@ -551,7 +551,7 @@ function createResumeExecution(
       return recordPublic(
         balanceRefusal
           ? { status: 'skipped_balance' }
-          : { status: 'error', error: error?.message ?? GENERIC_RESUME_ERROR },
+          : { status: 'error', error: redactKeys(error?.message ?? GENERIC_RESUME_ERROR) },
       );
     }
   };
@@ -727,7 +727,7 @@ function createResumeExecution(
       else if (identity.scheduleId)
         return recordPublic({
           status: 'error',
-          error: error?.message ?? 'Re-pause persistence failed',
+          error: redactKeys(error?.message ?? 'Re-pause persistence failed'),
         });
     },
     settleFailure,

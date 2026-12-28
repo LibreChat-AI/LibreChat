@@ -1,5 +1,5 @@
-import { logger } from '@librechat/data-schemas';
 import { ViolationTypes } from 'librechat-data-provider';
+import { logger, redactKeys } from '@librechat/data-schemas';
 import type { SubjectAdapter, SubjectInput, Settle } from './subject';
 import type { SavedRun } from './context';
 import { createTriggerExecutionContext, restoreExecutionContext } from './context';
@@ -24,7 +24,8 @@ export type TurnFailure = Pick<Settle, 'status' | 'error'>;
 export function classifyTurnFailure(error: unknown, aborted = false): TurnFailure {
   const fields: { message?: unknown; code?: unknown } =
     error != null && typeof error === 'object' ? error : {};
-  const message = typeof fields.message === 'string' ? fields.message : undefined;
+  /** The outcome is kept on a run record, which a key in a provider's text must not reach. */
+  const message = typeof fields.message === 'string' ? redactKeys(fields.message) : undefined;
   const { code } = fields;
   if (aborted || code === 'SCHEDULE_NO_LONGER_ACTIVE') {
     return { status: 'interrupted', error: message };
