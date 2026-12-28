@@ -5,12 +5,19 @@ import { formatDateTime } from '~/utils/clock';
 import useLocalize from '~/hooks/useLocalize';
 
 /** Says why files could not be deleted and what the person can do next. */
-export default function useDeleteFailure(): (locked?: FileLock[], blocked?: boolean) => string {
+export default function useDeleteFailure(): (
+  locked?: FileLock[],
+  blocked?: boolean,
+  mixed?: boolean,
+) => string {
   const localize = useLocalize();
   const hour12 = useClockFormat();
   return useCallback(
-    (locked = [], blocked = false) => {
+    (locked = [], blocked = false, mixed = false) => {
       const messages: string[] = [];
+      if (mixed) {
+        messages.push(`${localize('com_ui_delete_partial_failure')}.`);
+      }
       if (locked.some(({ until }) => !until)) {
         messages.push(localize('com_files_locked_admin'));
       }

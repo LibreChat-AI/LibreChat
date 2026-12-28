@@ -1,5 +1,8 @@
+import { getSettledSearchUploads } from '@librechat/data-schemas';
 import { FileSources, getCodeEnvRefs } from 'librechat-data-provider';
 import type { CodeEnvReferenceSet, TFileConfig } from 'librechat-data-provider';
+import type { FileClaims } from '@librechat/data-schemas';
+import { getSearchSettledBefore } from './locks';
 
 type VectorOwnership = {
   embeddingOwnersComplete?: boolean;
@@ -77,8 +80,12 @@ export function assertVectorStore(ragEnabled: boolean | undefined): void {
 
 /** Why this server is not set up to delete every copy of a file, or `null` if it is. */
 export function getCleanupRefusal(
-  file: VectorOwnership & { embedded?: boolean; source?: string },
-  config?: Pick<TFileConfig, 'retainedFileCleanup' | 'vectorOwnershipTrackingStart'>,
+  file: VectorOwnership &
+    Pick<FileClaims, 'storageOperations'> & { embedded?: boolean; source?: string },
+  config?: Pick<
+    TFileConfig,
+    'retainedFileCleanup' | 'vectorOwnershipTrackingStart' | 'vectorUploadSettleHours'
+  >,
   ragEnabled?: boolean,
 ): string | null {
   /* A text record lives in the database alone, so no setting decides whether it can go. */
@@ -89,6 +96,12 @@ export function getCleanupRefusal(
     if (file.embedded === true) {
       assertVectorStore(ragEnabled);
       assertVectorOwnership(file, config?.vectorOwnershipTrackingStart);
+    } else if (ragEnabled === false && file.storageOperations?.provisioning?.length) {
+      // An unanswered upload can leave vectors without ever setting embedded.
+      const settled = getSearchSettledBefore(config?.vectorUploadSettleHours);
+      if (getSettledSearchUploads(file.storageOperations, settled)?.length) {
+        assertVectorStore(ragEnabled);
+      }
     }
     return null;
   } catch (error) {

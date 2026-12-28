@@ -920,6 +920,7 @@ describe('createVectorFileDeleter receipts', () => {
 
   it('does not issue a receipt for an unconfigured store or a non-embedded file', async () => {
     expect(await setup('')(req, file)).toBeUndefined();
+    expect(await setup('   ')(req, file)).toBeUndefined();
     expect(await setup()(req, { ...file, embedded: false })).toBeUndefined();
   });
 

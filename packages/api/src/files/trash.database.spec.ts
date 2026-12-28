@@ -348,9 +348,21 @@ it.each([
   expect(outcome.blockedFileIds).toEqual(blocked);
 });
 
-it('keeps both copies and asks for setup when the RAG API is not configured', async () => {
+it.each([
+  ['recorded vectors', {}],
+  [
+    'a settled search upload',
+    {
+      embedded: false,
+      storageOperations: {
+        provisioning: ['a'],
+        searchUploads: [{ token: 'a', namespace: 'agent', startedAt: new Date(0) }],
+      },
+    },
+  ],
+] as const)('keeps both copies for %s without a RAG API', async (_case, extra) => {
   const server = app(true, false);
-  await addFile(codeCopy);
+  await addFile({ ...codeCopy, ...extra });
   await request(server).post('/trash/notes').expect(204);
 
   const { body } = await request(server).delete('/trash/notes').expect(503);

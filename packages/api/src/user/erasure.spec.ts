@@ -816,7 +816,7 @@ describe('eraseUserData', () => {
     expect(await count('MCPServer', { author: userId })).toBe(2);
   });
 
-  it.each(['readers', 'owners', 'cutoff', 'rag'])(
+  it.each(['readers', 'owners', 'cutoff', 'rag', 'settled'])(
     'preflights %s before deleting chats',
     async (blocker) => {
       const owner = new mongoose.Types.ObjectId();
@@ -831,7 +831,13 @@ describe('eraseUserData', () => {
         { user: owner },
         {
           $set: {
-            embedded: true,
+            embedded: blocker !== 'settled',
+            ...(blocker === 'settled' && {
+              storageOperations: {
+                provisioning: ['a'],
+                searchUploads: [{ token: 'a', namespace: 'agent', startedAt: new Date(0) }],
+              },
+            }),
             trashedAt: new Date(),
             ...(blocker !== 'owners' && {
               embeddingOwnersComplete: true,
@@ -845,7 +851,7 @@ describe('eraseUserData', () => {
         eraseUserData(
           {
             userId,
-            ragEnabled: blocker !== 'rag',
+            ragEnabled: blocker !== 'rag' && blocker !== 'settled',
             fileConfig: {
               retainedFileCleanup: blocker !== 'readers',
               vectorOwnershipTrackingStart:

@@ -141,7 +141,7 @@ export function createDeleteFileWithSecondaryStorage<
       stuckSearch?: StuckSearchUploads,
     ): Promise<void> => {
       if (complete) return;
-      if (file.embedded === true) assertVectorStore(ragEnabled);
+      if (file.embedded === true || stuckSearch) assertVectorStore(ragEnabled);
       if (stuckSearch) {
         if (file.embedded === true) {
           // The scope of this delete also covers recorded vectors, so it needs the same proof.
