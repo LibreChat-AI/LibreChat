@@ -42,6 +42,7 @@ import { createChannelIdentityModel } from './channelIdentity';
 import { createSkillSyncStatusModel } from './skillSyncStatus';
 import { createConversationTagModel } from './conversationTag';
 import { createCodeEnvironmentModel } from './codeEnvironment';
+import { createProcessPresenceModel } from './processPresence';
 import { createSkillRevisionModel } from './skillRevision';
 import { createSkillDeletionModel } from './skillDeletion';
 import { createAgentCategoryModel } from './agentCategory';
@@ -66,6 +67,7 @@ import { createAgentChannelModel } from './channel';
 import { createRunBudgetModel } from './runBudget';
 import { createMCPServerModel } from './mcpServer';
 import { createSkillFileModel } from './skillFile';
+import { createUserTextKeyModel } from './textKey';
 import { createConversationModel } from './convo';
 import { createToolCallModel } from './toolCall';
 import { createAclEntryModel } from './aclEntry';
@@ -102,6 +104,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   Token: ReturnType<typeof createTokenModel>;
   Session: ReturnType<typeof createSessionModel>;
   Passkey: ReturnType<typeof createPasskeyModel>;
+  UserTextKey: ReturnType<typeof createUserTextKeyModel>;
   Balance: ReturnType<typeof createBalanceModel>;
   Conversation: ReturnType<typeof createConversationModel>;
   ChatProject: ReturnType<typeof createChatProjectModel>;
@@ -183,6 +186,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   ItemUsage: ReturnType<typeof createUsageModel>;
   RunBudget: ReturnType<typeof createRunBudgetModel>;
   ResourceLock: ReturnType<typeof createResourceLockModel>;
+  ProcessPresence: ReturnType<typeof createProcessPresenceModel>;
 } {
   const models = {
     User: createUserModel(mongoose),
@@ -192,6 +196,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     Token: createTokenModel(mongoose),
     Session: createSessionModel(mongoose),
     Passkey: createPasskeyModel(mongoose),
+    UserTextKey: createUserTextKeyModel(mongoose),
     Balance: createBalanceModel(mongoose),
     Conversation: createConversationModel(mongoose),
     ChatProject: createChatProjectModel(mongoose),
@@ -273,6 +278,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     UsageCoverage: createUsageCoverageModel(mongoose),
     RunBudget: createRunBudgetModel(mongoose),
     ResourceLock: createResourceLockModel(mongoose),
+    ProcessPresence: createProcessPresenceModel(mongoose),
   };
   /**
    * Background index builds fail silently unless an 'index' listener is

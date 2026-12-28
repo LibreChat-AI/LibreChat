@@ -89,11 +89,16 @@ describe('readPortableAnswer', () => {
     });
   });
 
-  it.each([1, 2, 127, null])('takes no decision from exit status %j', (code) => {
+  it.each([
+    [1, 'exited with status 1'],
+    [2, 'exited with status 2'],
+    [127, 'exited with status 127'],
+    [null, 'was ended before it could answer'],
+  ])('takes no decision from exit status %j', (code, message) => {
     const result = readPortableAnswer('PreToolUse', finished('{"decision":"allow"}', code));
     expect(result).toEqual({
       ok: false,
-      error: { code: 'exit_status', message: `exited with status ${code}` },
+      error: { code: 'exit_status', message },
     });
   });
 });
@@ -183,6 +188,18 @@ wait();`,
     expect(result).toMatchObject({ ok: false, error: { code: 'not_started' } });
   });
 
+  it('says when the event cannot be written as JSON, and starts nothing', async () => {
+    const result = await runPortableHook({
+      event: 'PreToolUse',
+      input: { ...common, ...tool, tool_input: { amount: BigInt(1) } },
+      handler: { command: path.join(root, 'absent'), args: [] },
+      root,
+      env: process.env,
+      timeoutMs: 5_000,
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'input_invalid' } });
+  });
+
   it('ends a handler that takes too long', async () => {
     const entry = await handler('slow', `setInterval(() => {}, 1000);`);
     const result = await run(entry, 1500);
@@ -265,6 +282,19 @@ describe('registerPortableToolHooks', () => {
     const { result } = await fire({ alpha: { PreToolUse: [guard] } }, pre, registry);
     expect(result).toMatchObject({ decision: 'deny', reason: 'rm notes.txt' });
   });
+
+  if (process.platform === 'win32') {
+    it('lets a PowerShell guard run a program by its name', async () => {
+      const guard = await handler('guard', `answer({ decision: 'deny', reason: 'No.' });`);
+      const shell = {
+        command: 'powershell.exe',
+        args: ['-NoProfile', '-NonInteractive', '-Command', `node '${guard.args[0]}'`],
+      };
+      const { result, onGuardFailure } = await fire({ alpha: { PreToolUse: [shell] } }, pre);
+      expect(onGuardFailure).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ decision: 'deny', reason: 'No.' });
+    });
+  }
 
   it('leaves what a failed guard means to the caller', async () => {
     const broken = await handler('broken', `process.exitCode = 1;`);

@@ -228,6 +228,21 @@ describe('reduceStep', () => {
     expect(writes).toHaveLength(0);
   });
 
+  it('passes on how far a tool is, for the response it belongs to, and writes nothing', () => {
+    const state = createStreamState();
+    const { ctx, writes } = createContext();
+    const data = {
+      tool_call_id: 'call-1',
+      runId: Constants.USE_PRELIM_RESPONSE_MESSAGE_ID as string,
+      progress: 1,
+      total: 3,
+    };
+    expect(reduceStep(state, { event: StepEvents.ON_TOOL_PROGRESS, data }, ctx)).toEqual([
+      { type: 'tool-progress', event: data, messageId: 'resp-1' },
+    ]);
+    expect(writes).toHaveLength(0);
+  });
+
   it('passes on that an artifact has a new version, and ignores events it does not know', () => {
     const state = createStreamState();
     const { ctx, writes } = createContext();

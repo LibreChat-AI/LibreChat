@@ -33,6 +33,7 @@ import type { CycleState } from './cycles';
 import type * as t from './types';
 import {
   toMCPError,
+  MCPToolRateLimitError,
   getHttpStatus,
   extractSSEErrorMessage,
   isOAuthAuthenticationError,
@@ -1688,6 +1689,11 @@ export class MCPConnection extends EventEmitter {
           if (guardStreamableHTTPResponses && isGet) markSseOpenRejection(error);
           throw error;
         });
+        // The SDK discards Retry-After and includes the response body in the thrown error.
+        if (response.status === 429 && containsToolInvocation(currentInit.body)) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new MCPToolRateLimitError(response.headers.get('retry-after'));
+        }
         if (
           (rejectDirectBearerAuthentication || (reportRejection && reauthorize)) &&
           (response.status === 401 || response.status === 403)
@@ -2882,6 +2888,8 @@ export class MCPConnection extends EventEmitter {
 
     transport.onerror = (cause) => {
       const error = toMCPError(cause);
+      // A refused tool call does not invalidate the session or other calls in flight.
+      if (error instanceof MCPToolRateLimitError) return;
       if (this.resolveRequestHeaders && isOwnedAbortError(error, getMCPDispatchSignal())) {
         logger.debug(`${this.getLogPrefix()} Request cancelled before dispatch`);
         return;

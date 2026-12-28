@@ -5,7 +5,6 @@ const {
   StepTypes,
   StepEvents,
   ContentTypes,
-  FileContext,
   ErrorTypes,
   UsageEvents,
   getRunStepDurationMs,
@@ -37,9 +36,7 @@ const {
   nameSubagentServers,
   bufferSubagentUpdate,
   getAttachmentOwnership,
-  getProviderImage,
-  getEditSource,
-  getImageAttachmentContent,
+  deliverImages,
   enqueueMCPFileArtifacts,
   createMCPStreamAttachmentEmitter,
   createMCPResponsesAttachmentEmitter,
@@ -962,6 +959,13 @@ function createToolEndCallback({
       );
     }
 
+    const emit = createMCPStreamAttachmentEmitter({
+      res,
+      streamId,
+      jobCreatedAt,
+      isStreamWritable,
+      writeAttachment,
+    });
     enqueueMCPFileArtifacts({
       artifact: output.artifact,
       metadata,
@@ -969,66 +973,20 @@ function createToolEndCallback({
       getOwnership: () => getAttachmentOwnership(metadata),
       artifactPromises,
       queueGeneratedFile,
-      emit: createMCPStreamAttachmentEmitter({
-        res,
-        streamId,
-        jobCreatedAt,
-        isStreamWritable,
-        writeAttachment,
-      }),
+      emit,
     });
 
-    if (output.artifact.content) {
-      /** @type {FormattedContent[]} */
-      const content = getImageAttachmentContent(output.artifact);
-      for (let i = 0; i < content.length; i++) {
-        const part = content[i];
-        if (!part) {
-          continue;
-        }
-        if (part.type !== 'image_url') {
-          continue;
-        }
-        const { url } = part.image_url;
-        artifactPromises.push(
-          (async () => {
-            const filename = `${output.name}_img_${nanoid()}`;
-            const file_id = output.artifact.file_ids?.[i];
-            const saving = saveBase64Image(url, {
-              req,
-              file_id,
-              filename,
-              endpoint: metadata.provider,
-              context: FileContext.image_generation,
-              toolName: output.name,
-              provider: getProviderImage(output.artifact),
-              editedFrom: getEditSource(output.artifact)?.file_id,
-              parent: getEditSource(output.artifact)?.image,
-            });
-            queueGeneratedFile?.(saving, metadata);
-            const file = await saving;
-            const fileMetadata = Object.assign(file, {
-              messageId: metadata.run_id,
-              toolCallId: output.tool_call_id,
-              conversationId: metadata.thread_id,
-            });
-            if (!streamId && !res.headersSent) {
-              return fileMetadata;
-            }
-
-            if (!fileMetadata) {
-              return null;
-            }
-
-            writeAttachment(res, streamId, fileMetadata, jobCreatedAt);
-            return fileMetadata;
-          })().catch((error) => {
-            logger.error('Error processing artifact content:', error);
-            return null;
-          }),
-        );
-      }
-      return;
+    if (output.artifact.content || output.artifact.imageAttachments) {
+      return deliverImages({
+        data,
+        req,
+        metadata,
+        artifactPromises,
+        queueGeneratedFile,
+        emit,
+        save: saveBase64Image,
+        createId: nanoid,
+      });
     }
 
     if (!isCodeArtifactToolOutput(output)) {
@@ -1359,6 +1317,15 @@ function createResponsesToolEndCallback({
       );
     }
 
+    const emit = createMCPResponsesAttachmentEmitter({
+      res,
+      tracker,
+      metadata,
+      toolCallId: output.tool_call_id,
+      isStreamWritable,
+      buildResponsesAttachment: toAttachmentData,
+      writeResponsesAttachment,
+    });
     enqueueMCPFileArtifacts({
       artifact: output.artifact,
       metadata,
@@ -1366,68 +1333,20 @@ function createResponsesToolEndCallback({
       getOwnership: () => getAttachmentOwnership(metadata),
       artifactPromises,
       queueGeneratedFile,
-      emit: createMCPResponsesAttachmentEmitter({
-        res,
-        tracker,
-        metadata,
-        toolCallId: output.tool_call_id,
-        isStreamWritable,
-        buildResponsesAttachment: toAttachmentData,
-        writeResponsesAttachment,
-      }),
+      emit,
     });
 
-    if (output.artifact.content) {
-      /** @type {FormattedContent[]} */
-      const content = getImageAttachmentContent(output.artifact);
-      for (let i = 0; i < content.length; i++) {
-        const part = content[i];
-        if (!part) {
-          continue;
-        }
-        if (part.type !== 'image_url') {
-          continue;
-        }
-        const { url } = part.image_url;
-        artifactPromises.push(
-          (async () => {
-            const filename = `${output.name}_img_${nanoid()}`;
-            const file_id = output.artifact.file_ids?.[i];
-            const saving = saveBase64Image(url, {
-              req,
-              file_id,
-              filename,
-              endpoint: metadata.provider,
-              context: FileContext.image_generation,
-              toolName: output.name,
-              provider: getProviderImage(output.artifact),
-              editedFrom: getEditSource(output.artifact)?.file_id,
-              parent: getEditSource(output.artifact)?.image,
-            });
-            queueGeneratedFile?.(saving, metadata);
-            const file = await saving;
-            const fileMetadata = Object.assign(file, {
-              toolCallId: output.tool_call_id,
-            });
-
-            if (!fileMetadata) {
-              return null;
-            }
-
-            // For Responses API, emit attachment during streaming
-            if (res.headersSent && !res.writableEnded) {
-              const attachment = toAttachmentData(fileMetadata, output.tool_call_id);
-              writeResponsesAttachment(res, tracker, attachment, metadata);
-            }
-
-            return fileMetadata;
-          })().catch((error) => {
-            logger.error('Error processing artifact content:', error);
-            return null;
-          }),
-        );
-      }
-      return;
+    if (output.artifact.content || output.artifact.imageAttachments) {
+      return deliverImages({
+        data,
+        req,
+        metadata,
+        artifactPromises,
+        queueGeneratedFile,
+        emit,
+        save: saveBase64Image,
+        createId: nanoid,
+      });
     }
 
     if (!isCodeArtifactToolOutput(output)) {

@@ -1,5 +1,5 @@
 import { Schema } from 'mongoose';
-import { INSTALL_STATES } from 'librechat-data-provider';
+import { INSTALL_STATES, LISTING_KINDS } from 'librechat-data-provider';
 import type { IInstallDocument } from '~/types/marketplace';
 import { tenantIndex } from '~/utils/tenantIndex';
 
@@ -12,7 +12,12 @@ const installSchema: Schema<IInstallDocument> = new Schema<IInstallDocument>(
     targetType: { type: String, required: true },
     targetId: { type: Schema.Types.ObjectId, required: true },
     state: { type: String, enum: INSTALL_STATES, default: 'pending', required: true },
-    error: { type: new Schema({ code: { type: String, maxlength: 64 } }, { _id: false }) },
+    error: {
+      type: new Schema(
+        { code: { type: String, maxlength: 64 }, kind: { type: String, enum: LISTING_KINDS } },
+        { _id: false },
+      ),
+    },
     idempotencyKey: { type: String, required: true, maxlength: 128 },
     attempts: { type: Number, default: 1, min: 0 },
     /** Set before an update writes the copy and cleared with the version move; the repair sweep finishes an update that stopped between. */

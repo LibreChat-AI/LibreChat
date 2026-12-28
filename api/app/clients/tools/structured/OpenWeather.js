@@ -1,6 +1,7 @@
 const fetch = require('node-fetch');
 const {
   ToolInputError,
+  createOpenWeatherSchema,
   formatToolError,
   formatToolHttpError,
   toolRequestBudget,
@@ -8,50 +9,7 @@ const {
 const { Tool } = require('@librechat/agents/langchain/tools');
 const { getEnvironmentVariable } = require('@librechat/agents/langchain/utils/env');
 
-const openWeatherJsonSchema = {
-  type: 'object',
-  properties: {
-    action: {
-      type: 'string',
-      enum: ['help', 'current_forecast', 'timestamp', 'daily_aggregation', 'overview'],
-      description: 'The action to perform',
-    },
-    city: {
-      type: 'string',
-      description: 'City name for geocoding if lat/lon not provided',
-    },
-    lat: {
-      type: 'number',
-      description: 'Latitude coordinate',
-    },
-    lon: {
-      type: 'number',
-      description: 'Longitude coordinate',
-    },
-    exclude: {
-      type: 'string',
-      description: 'Parts to exclude from the response',
-    },
-    units: {
-      type: 'string',
-      enum: ['Celsius', 'Kelvin', 'Fahrenheit'],
-      description: 'Temperature units',
-    },
-    lang: {
-      type: 'string',
-      description: 'Language code',
-    },
-    date: {
-      type: 'string',
-      description: 'Date in YYYY-MM-DD format for timestamp and daily_aggregation',
-    },
-    tz: {
-      type: 'string',
-      description: 'Timezone',
-    },
-  },
-  required: ['action'],
-};
+const openWeatherJsonSchema = createOpenWeatherSchema();
 
 /**
  * Map user-friendly units to OpenWeather units.

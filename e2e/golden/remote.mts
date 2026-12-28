@@ -19,7 +19,7 @@ export const ENTRIES: Entry[] = ROUTES.flatMap((route) => [
   { route, mode: 'stream' },
 ]);
 
-const PATHS: Record<Route, string> = {
+export const PATHS: Record<Route, string> = {
   completions: '/api/agents/v1/chat/completions',
   responses: '/api/agents/v1/responses',
 };

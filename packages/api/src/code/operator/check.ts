@@ -59,7 +59,7 @@ function checkSigning(deps: CheckDependencies): CheckResult {
       message: 'LibreChat does not sign its requests to Code API.',
       fix: [
         "In LibreChat's .env, set CODEAPI_JWT_ENABLED=true and a CODEAPI_JWT_PRIVATE_KEY.",
-        'Steps: https://www.librechat.ai/docs/features/code_interpreter#self-hosted-jwt-authentication',
+        'Steps: https://www.librechat.ai/docs/configuration/tools/code_interpreter#self-hosted-jwt-authentication',
       ],
     };
   }

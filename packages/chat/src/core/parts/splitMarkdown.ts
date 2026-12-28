@@ -132,6 +132,30 @@ const lineStartOf = (content: string, offset: number): number => {
   return /^[ \t]*$/.test(content.slice(lineStart, offset)) ? lineStart : offset;
 };
 
+const canReusePrevious = (text: string, previous: MdastNode, last: MdastNode): boolean => {
+  const end = previous.position?.end?.offset;
+  const start = last.position?.start?.offset;
+  if (end == null || start == null) {
+    return false;
+  }
+  if (previous.type === 'table') {
+    // Without a blank line a provisional heading like "#" can still become a row.
+    return /^\r?\n[ \t]*\r?\n/.test(text.slice(end, start));
+  }
+
+  // After a blank line an unindented letter cannot continue the previous block.
+  // A digit could still become a list marker ("1" to "1."), even across that gap.
+  return (
+    last.type === 'paragraph' &&
+    (previous.type === 'paragraph' ||
+      previous.type === 'list' ||
+      previous.type === 'blockquote' ||
+      previous.type === 'code') &&
+    /^\r?\n\r?\n$/.test(text.slice(end, start)) &&
+    /[A-Za-z]/.test(text.charAt(start))
+  );
+};
+
 /**
  * Parse `text` and split it into per-node blocks. Returns the parsed nodes
  * instead when the text cannot be rendered block-by-block and must instead
@@ -151,14 +175,8 @@ const splitBlocks = (text: string): SplitResult | WholeMessage => {
   const blocks: MarkdownBlock[] = [];
   let stableBlockCount = Math.max(0, children.length - 2);
   const previous = children[children.length - 2];
-  if (previous?.type === 'table') {
-    // A blank line ends a GFM table even if the next block changes shape.
-    // Without it, a provisional heading like "#" can still become a row.
-    const end = previous.position?.end?.offset;
-    const start = children[children.length - 1].position?.start?.offset;
-    if (end != null && start != null && /^\r?\n[ \t]*\r?\n/.test(text.slice(end, start))) {
-      stableBlockCount++;
-    }
+  if (previous && canReusePrevious(text, previous, children[children.length - 1])) {
+    stableBlockCount++;
   }
   let reparseStart = 0;
 

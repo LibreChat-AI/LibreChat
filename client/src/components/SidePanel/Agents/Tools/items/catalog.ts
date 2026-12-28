@@ -4,6 +4,7 @@ import type { AgentItem, McpItem, SkillItem, BuiltinId } from './types';
 import type { MCPServerInfo } from '~/common';
 import { compareMCPServerNames } from '~/components/MCP/mcpServerUtils';
 import { pluginNeedsAuth } from './auth';
+import { builtinNames } from './names';
 
 /** Maps skill summaries to catalog items, flagging the current user's own skills. */
 export function buildSkillItems(skills: TSkillSummary[], currentUserId?: string): SkillItem[] {
@@ -84,25 +85,25 @@ const BUILTIN_DEFINITIONS: BuiltinDef[] = [
   {
     id: AgentCapabilities.execute_code,
     iconKey: 'execute_code',
-    nameKey: 'com_ui_run_code',
+    nameKey: builtinNames.execute_code,
     descriptionKey: 'com_agents_run_code_info',
   },
   {
     id: AgentCapabilities.web_search,
     iconKey: 'web_search',
-    nameKey: 'com_ui_web_search',
+    nameKey: builtinNames.web_search,
     descriptionKey: 'com_agents_search_info',
   },
   {
     id: AgentCapabilities.artifacts,
     iconKey: 'artifacts',
-    nameKey: 'com_ui_artifacts',
+    nameKey: builtinNames.artifacts,
     descriptionKey: 'com_ui_artifacts_subtext',
   },
   {
     id: AgentCapabilities.file_search,
     iconKey: 'file_search',
-    nameKey: 'com_ui_tool_name_file_search',
+    nameKey: builtinNames.file_search,
     descriptionKey: 'com_agents_file_search_info',
   },
 ];
@@ -133,7 +134,7 @@ export function buildCatalog(inputs: BuildCatalogInputs): AgentItem[] {
       kind: 'builtin',
       id: 'handoffs',
       iconKey: 'handoffs',
-      name: 'com_ui_agent_handoffs',
+      name: builtinNames.handoffs,
       description: 'com_ui_agent_handoffs_subtitle',
     },
   ];
@@ -144,7 +145,7 @@ export function buildCatalog(inputs: BuildCatalogInputs): AgentItem[] {
       kind: 'builtin',
       id: AgentCapabilities.subagents,
       iconKey: 'subagents',
-      name: 'com_ui_agent_subagents',
+      name: builtinNames.subagents,
       description: 'com_ui_agent_subagents_subtitle',
     });
   }
@@ -153,7 +154,7 @@ export function buildCatalog(inputs: BuildCatalogInputs): AgentItem[] {
       kind: 'builtin',
       id: AgentCapabilities.subagent_graphs,
       iconKey: 'subagent_graphs',
-      name: 'com_ui_agent_graphs',
+      name: builtinNames.subagent_graphs,
       description: 'com_ui_agent_graphs_hint',
     });
   }
@@ -193,7 +194,7 @@ export function buildCatalog(inputs: BuildCatalogInputs): AgentItem[] {
       kind: 'builtin',
       id: 'ask_user_question',
       iconKey: 'ask_user_question',
-      name: 'com_ui_ask_user',
+      name: builtinNames.ask_user_question,
       description: 'com_agents_ask_user_info',
     });
   }
@@ -203,7 +204,7 @@ export function buildCatalog(inputs: BuildCatalogInputs): AgentItem[] {
       kind: 'builtin',
       id: AgentCapabilities.agent_builder,
       iconKey: 'agent_builder',
-      name: 'com_ui_agent_builder',
+      name: builtinNames.agent_builder,
       description: 'com_agents_agent_builder_info',
     });
   }
@@ -213,7 +214,7 @@ export function buildCatalog(inputs: BuildCatalogInputs): AgentItem[] {
       kind: 'builtin',
       id: AgentCapabilities.artifact_tools,
       iconKey: 'artifact_tools',
-      name: 'com_ui_artifact_library',
+      name: builtinNames.artifact_tools,
       description: 'com_agents_artifact_library_info',
     });
   }
@@ -223,7 +224,7 @@ export function buildCatalog(inputs: BuildCatalogInputs): AgentItem[] {
       kind: 'builtin',
       id: AgentCapabilities.schedule,
       iconKey: 'schedule',
-      name: 'com_agents_schedule',
+      name: builtinNames.schedule,
       description: 'com_agents_schedule_info',
     });
   }
@@ -233,7 +234,7 @@ export function buildCatalog(inputs: BuildCatalogInputs): AgentItem[] {
       kind: 'builtin',
       id: AgentCapabilities.subscribe,
       iconKey: 'subscribe',
-      name: 'com_agents_subscribe',
+      name: builtinNames.subscribe,
       description: 'com_agents_subscribe_info',
     });
   }
@@ -243,7 +244,7 @@ export function buildCatalog(inputs: BuildCatalogInputs): AgentItem[] {
       kind: 'builtin',
       id: AgentCapabilities.memory,
       iconKey: 'memory',
-      name: 'com_ui_memory',
+      name: builtinNames.memory,
       description: 'com_agents_memory_info',
     });
   }

@@ -161,15 +161,8 @@ async function migrateAgentPermissionsEnhanced({ dryRun = true, batchSize = 100 
           let description = 'Private';
 
           if (isGlobal) {
-            if (isCollab) {
-              publicRoleId = AccessRoleIds.AGENT_EDITOR;
-              description = 'Global Edit';
-              results.publicEditGrants++;
-            } else {
-              publicRoleId = AccessRoleIds.AGENT_VIEWER;
-              description = 'Global View';
-              results.publicViewGrants++;
-            }
+            publicRoleId = isCollab ? AccessRoleIds.AGENT_EDITOR : AccessRoleIds.AGENT_VIEWER;
+            description = isCollab ? 'Global Edit' : 'Global View';
 
             await grantPermission({
               principalType: PrincipalType.PUBLIC,
@@ -179,6 +172,11 @@ async function migrateAgentPermissionsEnhanced({ dryRun = true, batchSize = 100 
               accessRoleId: publicRoleId,
               grantedBy: agent.author,
             });
+            if (isCollab) {
+              results.publicEditGrants++;
+            } else {
+              results.publicViewGrants++;
+            }
           }
 
           results.migrated++;

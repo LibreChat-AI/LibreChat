@@ -255,9 +255,6 @@ function UnifiedSidebar({
         }
         draftWidth = next;
         aside.style.width = pxToRem(next + labelWidth);
-        if (open) {
-          aside.style.setProperty('--sidebar-drag-width', pxToRem(next - COLLAPSED_WIDTH));
-        }
         handle.setAttribute('aria-valuenow', String(Math.round(next + labelWidth)));
       };
 
@@ -309,7 +306,6 @@ function UnifiedSidebar({
         }
         document.body.style.userSelect = previousSelection;
         delete aside.dataset.sidebarResizing;
-        aside.style.removeProperty('--sidebar-drag-width');
         resizeCleanupRef.current = null;
         if (!commit) {
           aside.style.width = renderedWidthRef.current;
@@ -531,11 +527,10 @@ function UnifiedSidebar({
           data-sidebar-transition={
             prefersReducedMotion || !allowLayoutTransition || instantToggle ? 'none' : undefined
           }
-          className="relative flex h-full shrink-0"
+          className="relative flex h-full shrink-0 overflow-hidden motion-reduce:transition-none!"
           style={
             {
               width: renderedWidth,
-              '--sidebar-panel-width': pxToRem(openWidth - railWidth),
               '--sidebar-navigation-duration': `${TRANSITION_MS}ms`,
               '--sidebar-navigation-easing': EASING,
             } as CSSProperties

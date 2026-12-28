@@ -1,6 +1,7 @@
 import { callerMay } from 'librechat-data-provider';
 import { formatAgentMessages as defaultFormatAgentMessages } from '@librechat/agents';
 import type { FiltersConfig, MessageFilterConfig } from 'librechat-data-provider';
+import type { CompactionSemanticIndex } from '@librechat/agents';
 import type { Logger } from 'winston';
 import type { AgentContentInput, FileContentInput } from '~/protection/adapters/submissions';
 import type { InjectSkillPrimesParams, SkillInstructionLocationAgent } from '../skills';
@@ -45,6 +46,7 @@ import { hasResponseReasoning } from '../responses/reasoning';
 import { replayChatToolHistory } from '../openai/toolHistory';
 import { dedupeDocumentNames } from '~/files/encode/document';
 import { prepareStoredResponseFileTurn } from './fileReplay';
+import { collectSemanticIntentToolNames } from '../intent';
 import { shouldReplayReasoningContent } from '../run';
 import { restoreWebMessages } from './webHistory';
 import { formatTranscript } from '../transcript';
@@ -64,6 +66,8 @@ export interface RemotePromptAgent extends SkillInstructionLocationAgent {
   model_parameters?: { model?: string | null };
   tools?: unknown;
   includeReasoningHistory?: boolean | null;
+  semanticIntentToolNames?: readonly string[];
+  semanticIntentBlockedToolNames?: readonly string[];
   instructions?: string | null;
   additional_instructions?: string | null;
   manualSkillPrimes?: InjectSkillPrimesParams['manualSkillPrimes'];
@@ -379,7 +383,6 @@ export interface PrepareResponseRunPromptParams {
 
 export interface PrepareResponseRunPromptDeps extends FormatTranscriptDeps {
   formatResponseMessages?: typeof defaultFormatResponseMessages;
-  stripActivityLabelParts?: typeof defaultStripActivityLabelParts;
   stripUnusableSummaryParts?: typeof defaultStripUnusableSummaryParts;
   stripUnresolvedToolCallParts?: typeof defaultStripUnresolvedToolCallParts;
   collectModelBoundAgentFiles?: typeof defaultCollectModelBoundAgentFiles;
@@ -391,6 +394,8 @@ export interface PreparedResponseRunPrompt {
   formattedMessages: ReturnType<typeof defaultFormatResponseMessages>['messages'];
   initialSummary: ReturnType<typeof defaultFormatResponseMessages>['summary'];
   indexTokenCountMap: ReturnType<typeof defaultFormatResponseMessages>['indexTokenCountMap'];
+  /** What earlier calls and answers were about, for a summary of them. */
+  compactionSemanticIndex?: CompactionSemanticIndex;
   modelBoundFiles: FileContentInput[];
   hasVideo: boolean;
 }
@@ -421,7 +426,6 @@ export function prepareResponseRunPrompt(
   deps: PrepareResponseRunPromptDeps = {},
 ): PreparedResponseRunPrompt {
   const formatResponseMessages = deps.formatResponseMessages ?? defaultFormatResponseMessages;
-  const stripActivityLabelParts = deps.stripActivityLabelParts ?? defaultStripActivityLabelParts;
   const stripUnusableSummaryParts =
     deps.stripUnusableSummaryParts ?? defaultStripUnusableSummaryParts;
   const stripUnresolvedToolCallParts =
@@ -460,13 +464,11 @@ export function prepareResponseRunPrompt(
       format: ({ tools, fresh }) => {
         const { preserveTextContent } = getGoogleHistoryFormatOptions(modelBoundAgents);
         const transcript = formatResponseMessages(
-          stripUnresolvedToolCallParts(
-            stripUnusableSummaryParts(stripActivityLabelParts(allMessages)),
-          ),
+          stripUnresolvedToolCallParts(stripUnusableSummaryParts(allMessages)),
           tools,
           modelBoundAgents.some(shouldReplayReasoningContent),
           preserveTextContent || hasResponseReasoning(previousMessages, requestInput),
-          { bodies: skills, fresh },
+          { bodies: skills, fresh, intents: collectSemanticIntentToolNames(modelBoundAgents) },
         );
         restoreGoogleThoughtSignatures(transcript.messages, previousMessages, modelBoundAgents);
         return transcript;
@@ -477,7 +479,11 @@ export function prepareResponseRunPrompt(
     },
     deps,
   );
-  const { messages: formattedMessages, summary: initialSummary } = formatted;
+  const {
+    messages: formattedMessages,
+    summary: initialSummary,
+    compactionSemanticIndexSnapshot,
+  } = formatted;
 
   const modelBoundFiles = [
     ...collectModelBoundAgentFiles(modelBoundAgents as unknown as readonly ModelBoundFilesAgent[]),
@@ -509,6 +515,7 @@ export function prepareResponseRunPrompt(
     formattedMessages,
     initialSummary,
     indexTokenCountMap,
+    compactionSemanticIndex: compactionSemanticIndexSnapshot?.entries,
     modelBoundFiles,
     hasVideo,
   };

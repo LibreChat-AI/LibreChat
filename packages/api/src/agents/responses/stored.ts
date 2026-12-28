@@ -14,6 +14,7 @@ import { createResponseAccountingCollector } from './accounting';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { restoreTextCitations } from './annotations';
 import { selectStoredResponse } from './persistence';
+import { restoreReportedSettings } from './settings';
 import { getLimitedKeyId } from '~/apiKeys/chats';
 import { isSkillPrimeCall } from '../skills';
 
@@ -78,6 +79,7 @@ function readTools(json?: string) {
 }
 const receiptSchema = z.object({
   toolsJson: z.string().optional().catch(undefined),
+  settings: z.unknown().optional(),
   status: z
     .enum(['queued', 'in_progress', 'completed', 'failed', 'incomplete', 'cancelled'])
     .optional(),
@@ -398,7 +400,10 @@ export function createStoredForegroundResponseReader(
         },
         message.messageId,
       );
-      if (receipt.success) context.tools = readTools(receipt.data.toolsJson);
+      if (receipt.success) {
+        context.tools = readTools(receipt.data.toolsJson);
+        context.settings = restoreReportedSettings(receipt.data.settings);
+      }
       context.stored = true;
       const response: Response = buildAggregatedResponse(context, createResponseAggregator());
       const layout = receipt.success ? receipt.data.outputLayout : undefined;

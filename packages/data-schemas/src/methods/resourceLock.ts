@@ -24,9 +24,9 @@ function isDuplicateKeyError(error: unknown): boolean {
   return typeof error === 'object' && error != null && (error as { code?: unknown }).code === 11000;
 }
 
-export function createResourceLockMethods(
-  mongoose: typeof import('mongoose'),
-  readTime = async (): Promise<Date> => {
+/** The database's time, so that leases do not depend on the clocks of the servers that hold them. */
+export function createDatabaseClock(mongoose: typeof import('mongoose')): () => Promise<Date> {
+  return async () => {
     // $currentDate works on DocumentDB and FerretDB without update pipelines or admin privileges.
     const clocks = mongoose.connection.collection<{ _id: string; now: Date }>('resourceLockClocks');
     const clock = await clocks.findOneAndUpdate(
@@ -38,7 +38,12 @@ export function createResourceLockMethods(
       throw new Error('Database lease clock unavailable');
     }
     return clock.now;
-  },
+  };
+}
+
+export function createResourceLockMethods(
+  mongoose: typeof import('mongoose'),
+  readTime: () => Promise<Date> = createDatabaseClock(mongoose),
 ): {
   acquireResourceLock: (data: ResourceLockAcquireData) => Promise<boolean>;
   renewResourceLock: (data: ResourceLockAcquireData) => Promise<boolean>;

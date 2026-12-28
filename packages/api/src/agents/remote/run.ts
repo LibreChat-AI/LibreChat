@@ -284,7 +284,11 @@ export interface RemoteRunParams
   extends RemoteRunStep,
     Pick<
       RunParams,
-      'initialSessions' | 'indexTokenCountMap' | 'initialSummary' | 'modelCallbacks'
+      | 'modelCallbacks'
+      | 'initialSummary'
+      | 'initialSessions'
+      | 'indexTokenCountMap'
+      | 'compactionSemanticIndex'
     > {
   messages: BaseMessage[];
   /** The stored turns that `messages` goes on from, whole: a summary may have cut them there. */
@@ -579,6 +583,7 @@ export async function createRemoteRun(
     indexTokenCountMap: counts,
     history,
     initialSummary,
+    compactionSemanticIndex,
     initialSessions,
     handlers,
     modelCallbacks,
@@ -662,6 +667,7 @@ export async function createRemoteRun(
     indexTokenCountMap,
     initialSessions,
     initialSummary,
+    compactionSemanticIndex,
     ...resolveRunSeeds(contextMeta, () => encoding),
     runId,
     summarizationConfig: appConfig?.summarization,

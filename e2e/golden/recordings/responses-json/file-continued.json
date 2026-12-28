@@ -450,6 +450,9 @@
               }
             ],
             "previousResponseId": null,
+            "settings": {
+              "max_output_tokens": 8192
+            },
             "status": "completed",
             "usage": {
               "input_tokens": 1501,
@@ -598,6 +601,9 @@
               }
             ],
             "previousResponseId": "<resp:1>",
+            "settings": {
+              "max_output_tokens": 8192
+            },
             "status": "completed",
             "usage": {
               "input_tokens": 1502,

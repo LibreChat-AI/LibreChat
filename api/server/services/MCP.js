@@ -46,8 +46,7 @@ const {
   createMCPStructuredTool,
   buildMCPDomainValidationConfig,
   OpenIDReauthRequiredError,
-  MCPAuthenticationRefreshError,
-  MCPAuthenticationRejectedError,
+  isMCPToolFailure,
   ScheduledMCPBearerError,
   createMCPOAuthCredentialsChanging,
   resolveMCPClientCapabilityProfile,
@@ -1131,7 +1130,7 @@ function createToolInstance({
       const derivedSignal = config?.signal ? AbortSignal.any([config.signal]) : undefined;
       const mcpManager = getMCPManager(userId);
 
-      const { args: _args, stepId, ...toolCall } = config.toolCall ?? {};
+      const { args: _args, stepId, onProgress, ...toolCall } = config.toolCall ?? {};
       const flowId = `${serverName}:oauth_login:${config.metadata.thread_id}:${config.metadata.run_id}`;
       const oauthPrompt = createMCPReauthenticationPrompt({
         serverName,
@@ -1197,6 +1196,7 @@ function createToolInstance({
           toolArguments,
           options: {
             signal: derivedSignal,
+            onprogress: onProgress,
           },
           user: effectiveUser,
           requestBody: effectiveRequestBody,
@@ -1262,13 +1262,12 @@ function createToolInstance({
         serverName,
       });
 
-      /** Carries the actionable re-auth message; the substring heuristic below would misreport it as an OAuth configuration problem */
+      /** Preserve typed failures before applying the OAuth message heuristic. */
       if (
         error instanceof ScheduledMCPBearerError ||
         error instanceof RunGrantPolicyError ||
         error instanceof OpenIDReauthRequiredError ||
-        error instanceof MCPAuthenticationRefreshError ||
-        error instanceof MCPAuthenticationRejectedError
+        isMCPToolFailure(error)
       ) {
         throw error;
       }

@@ -1,21 +1,20 @@
 import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Label, Button, Checkbox } from '@librechat/client';
-import { Tools, Constants, isGrantGroup, createGrantItemReader } from 'librechat-data-provider';
+import {
+  Constants,
+  isActionTool,
+  isGrantGroup,
+  createGrantItemReader,
+} from 'librechat-data-provider';
 import type { RunGrantTarget, RunGrantView, ConfirmRunGrant } from 'librechat-data-provider';
 import type { LocalizeFunction } from '~/common';
-import type { TranslationKeys } from '~/hooks';
+import { builtinName } from '~/components/SidePanel/Agents/Tools/items/names';
+import { useAvailableToolsQuery } from '~/data-provider/queries';
 import { useLocalize } from '~/hooks';
 
 /** One box and its name. On a phone each row grows to a 44px target, clear of the one beside it. */
 const row = 'flex items-start gap-2 max-md:py-3.5';
-
-/** Built-in tools the owner knows by name. Any other, such as an action, is shown by its key. */
-const toolKeys = new Map<string, TranslationKeys>([
-  [Tools.execute_code, 'com_ui_schedule_consent_tool_code'],
-  [Tools.web_search, 'com_ui_schedule_consent_tool_web'],
-  [Tools.file_search, 'com_ui_schedule_consent_tool_files'],
-]);
 
 /** Reads an item with every server name the listed items need, as a run does. */
 const itemReader = ({
@@ -35,6 +34,7 @@ export function grantToolLabel(
   localize: LocalizeFunction,
   /** Say of an item that stands for a group that it takes in what the group gains later. */
   later = false,
+  plugins?: ReadonlyMap<string, string>,
 ): string {
   const { labels } = tools;
   const item = itemReader(tools)(tool);
@@ -56,8 +56,8 @@ export function grantToolLabel(
         server: item.server,
       });
     default: {
-      const key = toolKeys.get(tool);
-      return key ? localize(key) : tool;
+      const key = builtinName(tool);
+      return key ? localize(key) : (plugins?.get(tool) ?? tool);
     }
   }
 }
@@ -507,7 +507,14 @@ export default function GrantTools({
   );
   /** What the stored grant asks about, which a whole-agent confirmation keeps. */
   const kept = [...new Set(Object.values(data.asking).flat())].sort();
-  const toolLabel = (tool: string) => grantToolLabel(tool, data.tools, localize, listed);
+  const read = itemReader(data.tools);
+  const { data: plugins } = useAvailableToolsQuery({
+    enabled: [...data.tools.offered, ...data.tools.allowed].some(
+      (id) => !builtinName(id) && !isActionTool(id) && read(id).kind === 'other',
+    ),
+    select: (tools) => new Map(tools.map((tool) => [tool.pluginKey, tool.name ?? tool.pluginKey])),
+  });
+  const toolLabel = (tool: string) => grantToolLabel(tool, data.tools, localize, listed, plugins);
   /** Where a grant names its tools they start ticked, so the shortcut waits until one is not. */
   const shortcut = !standing && !(listed && other.length === offeredOther.length);
   return (

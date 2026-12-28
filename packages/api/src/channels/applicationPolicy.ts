@@ -13,10 +13,12 @@ import type {
   ChannelPolicySubject,
   ChannelFeedbackPolicySnapshot,
 } from './settings';
+import type { TextPolicy } from '~/protection/private/redact';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { ServerRequest } from '~/types/http';
 import { isLangfuseTracingEnabled } from '~/langfuse/policy';
 import { channelWorkerSettings } from './settings';
+import { readTextPolicy } from '~/agents/policy';
 
 export interface ChannelApplicationPolicyDependencies {
   readAppConfig: (options?: GetAppConfigOptions) => Promise<AppConfig>;
@@ -29,9 +31,15 @@ export interface ChannelApplicationPolicy {
   requestConfig: (req: Request, channel?: AgentChannelRecord) => Promise<ChannelConfig>;
   appConfig: (tenantId: string, principalId?: string) => Promise<AppConfig>;
   runConfig: (run: ChannelRunRecord) => Promise<AppConfig>;
+  /** What the filters say about a person's text. Asks for nothing that this request read already. */
+  textPolicy: (tenantId: string, principalId: string) => Promise<TextPolicy>;
   traceConfig: (run: ChannelRunRecord) => Promise<AppConfig['langfuse']>;
   feedbackPolicy: (owner: ChannelPolicySubject) => Promise<ChannelFeedbackPolicySnapshot | null>;
 }
+/** Longer than a request takes from its check of the person to the text it stores. */
+const KNOWN_MS = 5_000;
+const KNOWN_MAX = 1_000;
+
 const applicationTenant = (tenantId?: string | null): string | undefined =>
   tenantId === '_' ? undefined : tenantId || undefined;
 
@@ -39,21 +47,28 @@ const applicationTenant = (tenantId?: string | null): string | undefined =>
 export function createChannelApplicationPolicy(
   deps: ChannelApplicationPolicyDependencies,
 ): ChannelApplicationPolicy {
+  /** Whom the last requests acted for, so that the same request does not read the person again. */
+  const known = new Map<string, { options: GetAppConfigOptions; at: number }>();
+  function remember(userId: string, options: GetAppConfigOptions): void {
+    known.delete(userId);
+    known.set(userId, { options, at: Date.now() });
+    const [oldest] = known.keys();
+    if (known.size > KNOWN_MAX) known.delete(oldest);
+  }
   async function userConfig(user?: IUser): Promise<AppConfig> {
     const tenantId = applicationTenant(getTenantId());
-    if (user && applicationTenant(user.tenantId) !== tenantId)
+    if (!user) return deps.readAppConfig({ tenantId, failClosed: true });
+    if (applicationTenant(user.tenantId) !== tenantId)
       throw new Error('Channel principal tenant changed');
-    return deps.readAppConfig({
+    const options = {
       tenantId,
-      ...(user
-        ? {
-            userId: String(user._id),
-            role: user.role || undefined,
-            idOnTheSource: user.idOnTheSource,
-          }
-        : {}),
+      userId: String(user._id),
+      role: user.role || undefined,
+      idOnTheSource: user.idOnTheSource,
       failClosed: true,
-    });
+    };
+    remember(options.userId, options);
+    return deps.readAppConfig(options);
   }
   async function ownerConfig(tenantId: string, principalId?: string): Promise<AppConfig> {
     if (applicationTenant(tenantId) !== applicationTenant(getTenantId()))
@@ -80,6 +95,17 @@ export function createChannelApplicationPolicy(
     },
     appConfig: ownerConfig,
     runConfig: (run) => ownerConfig(run.tenantId, run.principal.userId),
+    textPolicy: async (tenantId, principalId) => {
+      const entry = known.get(principalId);
+      const current =
+        entry != null &&
+        Date.now() - entry.at < KNOWN_MS &&
+        entry.options.tenantId === applicationTenant(tenantId) &&
+        entry.options.tenantId === applicationTenant(getTenantId());
+      return readTextPolicy(
+        await (current ? deps.readAppConfig(entry.options) : ownerConfig(tenantId, principalId)),
+      );
+    },
     traceConfig: async (run) => (await ownerConfig(run.tenantId, run.principal.userId)).langfuse,
     feedbackPolicy: async (owner) => {
       if (applicationTenant(owner.tenantId) !== applicationTenant(getTenantId()))

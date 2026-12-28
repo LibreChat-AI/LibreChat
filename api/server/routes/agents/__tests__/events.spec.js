@@ -29,6 +29,7 @@ jest.mock('@librechat/api', () => ({
   createChatContinuationCheck: jest.requireActual('@librechat/api').createChatContinuationCheck,
   createMessageFilterPii: () => (_req, _res, next) => next(),
   createContentFilter: jest.requireActual('@librechat/api').createContentFilter,
+  createRemoteTextRedaction: jest.requireActual('@librechat/api').createRemoteTextRedaction,
   extractEventContent: jest.requireActual('@librechat/api').extractEventContent,
   rejectImageArea: (_req, _res, next) => next(),
   createRemoteModeration: () => (_req, _res, next) => next(),
@@ -59,6 +60,8 @@ jest.mock('~/models', () => ({
   getMessages: jest.fn(),
   getAgentEventBinding: jest.fn(),
   reserveSubagentThread: jest.fn(),
+  getUserTextKey: jest.fn(async () => null),
+  addUserTextKey: jest.fn(async ({ sealedKey }) => sealedKey),
 }));
 
 jest.mock('~/server/controllers/agents/openai', () => ({
@@ -189,7 +192,7 @@ describe('Remote Agents event routes', () => {
   });
 
   it.each([
-    ['input', { input: 'Write to ada@example.org' }],
+    ['input', { input: 'Write to ada@example.org' }, ['block']],
     [
       'a payload value',
       { input: 'Go', event: { payload: { from: [{ mail: 'ada@example.org' }] } } },
@@ -197,8 +200,8 @@ describe('Remote Agents event routes', () => {
     ['a payload name', { input: 'Go', event: { payload: { 'ada@example.org': true } } }],
   ])(
     'refuses an event whose %s a filter blocks, before anything is stored',
-    async (_name, body) => {
-      for (const action of ['block', 'redact']) {
+    async (_name, body, actions = ['block', 'redact']) => {
+      for (const action of actions) {
         const response = await request(app)
           .post('/api/agents/v1/events')
           .set('x-test-filter', action)
@@ -211,6 +214,17 @@ describe('Remote Agents event routes', () => {
       expect(mockEnqueueEvent).not.toHaveBeenCalled();
     },
   );
+
+  it('admits an event with the address in its input replaced', async () => {
+    const response = await request(app)
+      .post('/api/agents/v1/events')
+      .set('x-test-filter', 'redact')
+      .send({ input: 'Write to ada@example.org' });
+    expect(response.status).toBe(202);
+    expect(response.headers['x-librechat-redactions']).toBe('1');
+    const [[stored]] = mockEnqueueEvent.mock.calls;
+    expect(stored.body.input).toMatch(/^Write to \[CUSTOM_1_[a-p]{16}\]$/);
+  });
 
   it('admits an event that no filter blocks', async () => {
     const send = (action, input) =>

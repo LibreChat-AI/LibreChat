@@ -129,6 +129,14 @@ describe('shared Slack service routing', () => {
     });
     if (!result.ok) throw new Error(result.code);
   }
+  let unavailable: string | undefined;
+  const directory = {
+    hasAgent: async (id: string) => {
+      if (unavailable === 'outage') throw new Error('Unavailable');
+      return id !== unavailable;
+    },
+    owners: async (ids: string[]) => new Set(ids.filter((id) => id !== unavailable)),
+  };
   beforeAll(async () => {
     mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
     await db.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
@@ -150,6 +158,7 @@ describe('shared Slack service routing', () => {
       }),
     });
     const handlers = createSlackDispatchHandlers({
+      ...directory,
       workspaces: storage,
       routes,
       channels,
@@ -204,6 +213,7 @@ describe('shared Slack service routing', () => {
     request = supertest(app);
   }, 60000);
   beforeEach(async () => {
+    unavailable = undefined;
     logError.mockClear();
     enabled = true;
     manageAllowed = true;
@@ -891,6 +901,7 @@ describe('shared Slack service routing', () => {
     let secret = 'first-policy';
     let configured = true;
     const handlers = createSlackDispatchHandlers({
+      ...directory,
       workspaces: storage,
       routes,
       channels,
@@ -1105,6 +1116,48 @@ describe('shared Slack service routing', () => {
     await post('/discover', { limit: 3 }).expect(400);
     expect((await post('/discover', { limit: 2 }).expect(200)).body).toEqual([]);
   });
+  it.each([
+    ['message', 'agent', 'unmapped'],
+    ['message', 'owner', 'unmapped'],
+    ['pinned', 'agent', 'retired_thread'],
+    ['pinned', 'owner', 'retired_thread'],
+    ['button', 'agent', 'unmapped'],
+    ['button', 'owner', 'unmapped'],
+    ['message', 'outage', 'retry'],
+    ['message', undefined, 'bound'],
+  ])('resolves %s with %s unavailable as %s', async (kind, missing, expected) => {
+    await scoped(async () => {
+      const { workspaceId } = await install();
+      await bind(workspaceId);
+      if (kind === 'pinned') {
+        await db.models.SlackThreadRoute.create({
+          workspaceId,
+          externalUserId: query().target.actorId,
+          externalThreadKey: query().target.externalThreadKey,
+          channelId: 'binding-a',
+          userId: 'member',
+        });
+      }
+      if (kind === 'button') {
+        await db.models.ChannelRun.collection.insertOne({
+          tenantId: 'org-a',
+          workspaceId,
+          channelId: 'binding-a',
+          runId: 'run-a',
+        });
+      }
+    });
+    unavailable = missing;
+    const target = kind === 'button' ? { kind: 'run', runId: 'run-a' } : query().target;
+    const response = await post('/resolve', { ...query(), target });
+    if (expected === 'retry') {
+      expect(response.status).toBe(503);
+      return;
+    }
+    expect(response.status).toBe(200);
+    expect(response.body.kind).toBe(expected);
+  });
+
   it('never advertises or serves a restored non-Slack row that kept its workspace binding', async () => {
     await scoped(async () => {
       const workspace = await install();

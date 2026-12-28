@@ -247,10 +247,11 @@ describe('Integrations', () => {
     const text = (key: string) => screen.getByText(key);
     const before = (a: HTMLElement, b: HTMLElement) =>
       (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-    await screen.findByText('octocat');
+    const shared = await screen.findByText(/com_ui_integrations_github_shared_connect.*octocat/);
     const connected = text('com_ui_integrations_connected');
     const available = text('com_ui_integrations_available');
-    for (const key of ['com_ui_pr_provider_github', 'octocat', 'com_ui_events_provider_webhooks']) {
+    expect(before(connected, shared)).toBe(true);
+    for (const key of ['com_ui_pr_provider_github', 'com_ui_events_provider_webhooks']) {
       expect(before(connected, text(key))).toBe(true);
       expect(before(text(key), available)).toBe(true);
     }

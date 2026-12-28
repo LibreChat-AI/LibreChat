@@ -259,3 +259,23 @@ it('falls back directly to OpenIDIcon when auto-redirect openidImageUrl is blank
   expect(openidLink.querySelector('svg#openid')).toBeInTheDocument();
   logSpy.mockRestore();
 });
+
+it('stays on login while a provider sign-out is pending', () => {
+  mockConfig = {
+    ...mockConfig,
+    openidLoginEnabled: true,
+    openidAutoRedirect: true,
+    openidLabel: 'OpenID',
+  };
+  localStorage.setItem('logoutPending', '');
+  try {
+    render(
+      <MemoryRouter initialEntries={[entry]}>
+        <Login />
+      </MemoryRouter>,
+    );
+    expect(window.location.pathname).toBe('/librechat/login');
+  } finally {
+    localStorage.removeItem('logoutPending');
+  }
+});

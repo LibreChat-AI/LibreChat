@@ -68,6 +68,9 @@ const COUNTERS = new Set([
   'browser_setup_budget',
   'browser_setup_requests',
   'code_environment_reconciliation',
+  /* Each server says every few seconds that it is alive, on the database's clock. */
+  'processpresences',
+  'resourceLockClocks',
 ]);
 
 /** Fields that say when something was used, and not what it is. */

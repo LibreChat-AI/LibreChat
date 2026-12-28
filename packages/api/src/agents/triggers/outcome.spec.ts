@@ -1835,6 +1835,33 @@ describe('agent event terminal outcomes', () => {
     );
   });
 
+  it.each(['Blocked: Rejected by user', 'Blocked: Denied by policy'])(
+    'does not treat a call that was refused with "%s" as applied',
+    async (output) => {
+      const settleAgentTriggerHandlingOutcome = jest.fn().mockResolvedValue(true);
+      const handler = createAgentEventTerminalHandler({ settleAgentTriggerHandlingOutcome });
+      const step = completedToolStep();
+      if (step.stepDetails.type !== 'tool_calls') {
+        throw new Error('Expected tool-call step');
+      }
+      const [call] = step.stepDetails.tool_calls ?? [];
+      if (call == null || 'function' in call) {
+        throw new Error('Expected agent tool call');
+      }
+      call.output = output;
+
+      await handler(
+        'conversation-1',
+        job({ agentEventExpectedAction: { toolName: 'submit_move' } }),
+        [step],
+      );
+
+      expect(settleAgentTriggerHandlingOutcome).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'completed_no_action' }),
+      );
+    },
+  );
+
   it.each(['decision_response', 'decision_reason'] as const)(
     'does not treat a human-authored %s output as executed tool evidence',
     async (field) => {

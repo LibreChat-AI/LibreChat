@@ -49,6 +49,7 @@ function setup() {
     },
     emitAttachment: jest.fn(),
     emitPtcProgress: jest.fn(),
+    emitToolProgress: jest.fn(),
     skillTools: {},
     primer: {
       getAuthHeaders: jest.fn(async () => ({})),

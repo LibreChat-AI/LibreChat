@@ -1,4 +1,5 @@
 import type { TMessageTrigger } from 'librechat-data-provider';
+import type { TextPolicy } from '~/protection/private/redact';
 import { describeEvent, toDetail, toNotice } from './turn';
 import { appendEvent } from '../client';
 
@@ -486,5 +487,88 @@ describe('a turn an event about no item started', () => {
     const message = { role: 'user', content: 'Handle the alert.' };
     expect(appendEvent(message, posted)).toEqual({ recount: true, memoryCopy: true });
     expect(message.content).toContain('Event data (JSON):');
+  });
+});
+
+describe('private details in the data of an event', () => {
+  const ADA = 'ada.lovelace@example.org';
+  const GRACE = 'grace.hopper@example.org';
+  const redact: TextPolicy = {
+    filters: {
+      messages: {
+        pii: { action: 'redact', fields: ['text'], starterPatterns: ['email_address'] },
+      },
+    },
+  };
+  const read = (policy?: TextPolicy, event = trigger('github.issue_comment.created')) => {
+    const message = { role: 'user', content: 'Handle it.' };
+    appendEvent(message, event, policy);
+    return message.content;
+  };
+  const about = () =>
+    trigger(
+      'github.issue_comment.created',
+      toDetail(
+        payload({
+          title: `Reply to ${ADA}`,
+          text: `First\n${GRACE}, then ${ADA}`,
+          more: [payload({ text: `Done, ${GRACE}`, occurredAt: 1_764_000_001_000 })],
+        }),
+      ),
+    );
+
+  it('has markers, one per value, and is still the same object otherwise', () => {
+    const content = read(redact, about());
+    expect(content).not.toMatch(/lovelace|hopper/);
+    const plain = read(undefined, about());
+    const [, letters] = content.match(/\[EMAIL_1_([a-p]{16})\]/) ?? [];
+    expect(content).toBe(
+      plain.replaceAll(ADA, `[EMAIL_1_${letters}]`).replaceAll(GRACE, `[EMAIL_2_${letters}]`),
+    );
+    expect(data(content)).toMatchObject({ repository: 'acme/widgets', pull_request: 17 });
+  });
+
+  it('reads the same on every later turn, also from the stored message', () => {
+    const first = read(redact, about());
+    expect(read(redact, about())).toBe(first);
+    expect(read(redact, JSON.parse(JSON.stringify(about())))).toBe(first);
+  });
+
+  it('tells the people of one event from those of another', () => {
+    const sent = (from: string, second: number) =>
+      read(redact, {
+        event: { type: 'webhook.received', occurredAt: `2026-11-30T10:00:0${second}.000Z` },
+        subject: { kind: 'subscription', id: 'sub_1' },
+        notice: { text: from, bytes: from.length },
+      }).match(/\[EMAIL_1_[a-p]{16}\]/)?.[0];
+    expect(sent(ADA, 1)).toBeDefined();
+    expect(sent(ADA, 1)).not.toBe(sent(GRACE, 2));
+    /* Nothing about the value can be read from the marker. */
+    expect(sent(ADA, 1)).toBe(sent('ada@example.org'.padStart(ADA.length, 'x'), 1));
+  });
+
+  it('covers what was posted to a webhook', () => {
+    const text = JSON.stringify({ from: ADA });
+    const content = read(redact, {
+      event: { type: 'webhook.received', occurredAt: '2026-11-30T10:00:00.000Z' },
+      subject: { kind: 'subscription', id: 'sub_1' },
+      notice: { text, bytes: text.length },
+    });
+    expect(data(content).body).toMatch(/^\{"from":"\[EMAIL_1_[a-p]{16}\]"\}$/);
+  });
+
+  it.each([
+    ['without a policy', undefined],
+    ['under `block`', { filters: { messages: { pii: { action: 'block' } } } }],
+    [
+      'over the limit',
+      { filters: { messages: { pii: { ...redact.filters?.messages?.pii, maxCharacters: 10 } } } },
+    ],
+  ] as [string, TextPolicy | undefined][])('stays as it is %s', (_name, policy) => {
+    expect(read(policy, about())).toBe(read(undefined, about()));
+  });
+
+  it('is untouched where nothing is found', () => {
+    expect(read(redact)).toBe(read());
   });
 });

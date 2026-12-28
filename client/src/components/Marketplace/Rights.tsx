@@ -59,7 +59,9 @@ export function lacking(
   requirements: TListingRequirement[] = [],
 ): ListingKind[] {
   const unmet = requirements.flatMap((item) =>
-    item.state !== 'installed' && isListingKind(item.kind) ? [item.kind] : [],
+    item.state !== 'installed' && item.forbidden !== false && isListingKind(item.kind)
+      ? [item.kind]
+      : [],
   );
   return [...new Set([kind, ...unmet])].filter((item) => !may(item));
 }

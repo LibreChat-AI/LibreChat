@@ -30,6 +30,7 @@ import { restoreExecutionContext } from './authority/context';
 import { resolveAbortedTurnPersistence } from './compaction';
 import { buildAbortedResponseMetadata } from './usage';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { DISCORD_ASK_EVENT } from './chat/origin';
 import { isHITLEnabled } from './hitl/policy';
 
 /** Who is asking to stop the generation. */
@@ -696,7 +697,12 @@ async function persistStoppedTurn(
       user: user.id,
     };
     const abortMetadata = buildAbortedResponseMetadata(jobData);
-    if (abortMetadata) {
+    // Discord can read the reply after the job is gone. An unfinished snapshot alone
+    // can also belong to a running turn or one waiting for approval.
+    const trigger = jobData.trigger;
+    if (trigger?.subject == null && trigger?.delivery?.event.type === DISCORD_ASK_EVENT) {
+      responseMessage.metadata = { ...abortMetadata, stopped: true };
+    } else if (abortMetadata) {
       responseMessage.metadata = abortMetadata;
     }
 

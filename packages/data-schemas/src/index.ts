@@ -352,7 +352,7 @@ export {
 export type { DetachedLogSource } from './config/protectedLogs';
 export { default as logger, baseLogFormat } from './config/winston';
 export { default as meiliLogger } from './config/meiliLogger';
-export { jsonTruncateFormat, redactMessage } from './config/parsers';
+export { jsonTruncateFormat, redactKeys, redactMessage } from './config/parsers';
 export {
   tenantStorage,
   getTenantId,

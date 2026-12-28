@@ -130,6 +130,14 @@ export function chatCases(harness: Harness, pick?: Pick): void {
     await arrived(stream, 'Half an answer');
     stream.leave();
     await stream.ended;
+    /* The app stores the half answer once the last browser has left, beside the run. A process
+     * that only executes runs is not told, and stores the whole answer alone. */
+    if (!harness.server.host) {
+      await harness.store.settled(async () => {
+        const stored = await harness.store.fresh('messages');
+        return stored.some((row) => row.unfinished === true);
+      });
+    }
     hold.open();
     return { started: started.reply };
   });

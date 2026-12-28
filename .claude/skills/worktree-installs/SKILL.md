@@ -10,11 +10,18 @@ install uses Bun: tests, builds and type checks still run on Node, with the same
 
 ## Install
 
-1. Use the Bun version in `.bun-version`.
-2. On Windows, run `git --version`. Below 2.54, use `npm ci` instead: older versions follow the links
-   in `git worktree remove` and delete the shared files, which breaks every other worktree.
-3. Run `bun run b:shared` where you would have run `npm ci`.
-4. Build the workspace packages as usual, for example `npm run build:packages`.
+1. Where you would have run `npm ci`, run this in the root of the worktree. `npx` fetches the Bun
+   version of the repository, so none has to be installed:
+
+   ```bash
+   npx -y "bun@$(cat .bun-version)" run b:shared
+   ```
+
+   In PowerShell: `npx -y "bun@$(Get-Content .bun-version)" run b:shared`
+
+2. Build the workspace packages as usual, for example `npm run build:packages`.
+
+On Windows, never run `git worktree remove` before the first step of [Clean up](#clean-up).
 
 The store is in Bun's cache. Keep the cache on the same drive as the worktrees, because Windows
 cannot hard link between drives and Bun copies the files instead.
@@ -30,13 +37,13 @@ out; it replaces the links.
 
 ```bash
 npm install <package> --package-lock-only -w <workspace>
-npm run b:lock
-bun run b:shared
+npx -y "bun@$(cat .bun-version)" run b:lock
+npx -y "bun@$(cat .bun-version)" run b:shared
 ```
 
 Commit `package.json`, `package-lock.json` and `bun.lock` together. The Bun Lockfile workflow rebuilds
 `bun.lock` and fails when the result differs. After a merge conflict in either lockfile, resolve
-`package-lock.json` first, then run `npm run b:lock`.
+`package-lock.json` first, then rebuild `bun.lock` with the second command above.
 
 ## Do not touch the shared files
 
@@ -52,7 +59,7 @@ If files are missing from the shared store, imports fail in every worktree at on
 same `bun.lock`:
 
 ```bash
-bun run b:shared --force
+npx -y "bun@$(cat .bun-version)" run b:shared --force
 ```
 
 A worktree with another `bun.lock` can use other packages, so repeat it there if imports still fail.
@@ -60,5 +67,16 @@ A worktree with another `bun.lock` can use other packages, so repeat it there if
 ## Clean up
 
 Remove a worktree when its branch is merged. First check `git status --short --ignored` for work or
-local files worth keeping, then run `git worktree remove <path>`. The shared packages stay for the
-next worktree.
+local files worth keeping. Then delete its links from inside the worktree, and only then the worktree
+from another checkout:
+
+```bash
+node -e "fs.globSync(['node_modules', '*/node_modules', 'packages/*/node_modules']).forEach((dir) => fs.rmSync(dir, { recursive: true, force: true }))"
+git worktree remove <path>
+```
+
+Node removes links without following them. Git for Windows before 2.54 follows them and deletes the
+shared files, which breaks every other worktree until the repair above; newer versions leave the
+folder behind. Do not use `git clean -x` instead: it also deletes new files that are not committed
+yet, and `git worktree remove` can no longer warn about them. The shared packages stay for the next
+worktree.

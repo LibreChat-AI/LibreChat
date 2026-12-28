@@ -84,6 +84,11 @@ function createReported() {
   return { messages: { pii }, files: { pii }, toolArguments: { pii } };
 }
 
+/** A person's text reaches the model without the addresses in it. */
+const REDACTED = {
+  messages: { pii: { action: 'redact', starterPatterns: ['email_address'] } },
+} as const;
+
 /** MCP servers that a person signs in to. */
 const SIGNED_IN = new Set(['locked', 'renewed']);
 
@@ -105,6 +110,9 @@ export function createConfig(
     limited,
     filtered,
     reported,
+    redacted,
+    fixed,
+    slack,
     delegated,
     exhibits,
     signIn,
@@ -113,6 +121,7 @@ export function createConfig(
     code,
     hook,
     stable,
+    labelled,
     timed,
     enforced,
     stored,
@@ -184,12 +193,14 @@ export function createConfig(
       },
     }),
     ...(reported && { filters: createReported() }),
+    ...(redacted && { filters: REDACTED }),
     interface: {
       remoteAgents: { use: true, create: true },
       schedules: {
         use: true,
         minIntervalMinutes: 1,
         ...(granted && { mcpConsent: { enabled: true } }),
+        ...(fixed && { fixed: true, fixedDispatch: true }),
       },
       multiConvo: true,
       ...(granted && { agentEvents: { use: true, create: true } }),
@@ -266,6 +277,7 @@ export function createConfig(
         ...(runHost && { host: runHost }),
         ...(holds && { redisGenerationLease: { startWithinMs: 75_000 } }),
         ...((granted || bounded) && { events: { enabled: true } }),
+        ...(slack && { channels: { enabled: true } }),
         capabilities: [
           'deferred_tools',
           'subagents',
@@ -278,6 +290,7 @@ export function createConfig(
           'ask_user_question',
           'run_in_background',
           'skills',
+          ...(labelled ? ['tool_intents'] : []),
           ...(filtered || bounded ? ['memory'] : []),
           ...(code ? ['execute_code'] : []),
           ...(rare || bounded ? ['agent_builder'] : []),

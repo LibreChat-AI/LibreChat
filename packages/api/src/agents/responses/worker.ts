@@ -13,8 +13,8 @@ import type { ResponseFileCipherFactory } from '../remote/fileCipher';
 import type { ResponseResumeAdmissionResult } from './types';
 import type { ContextRequest } from '~/middleware/tenant';
 import type { ServerRequest } from '~/types/http';
+import { responseTenantId, isResponseTenantId, responseProcessId } from './scope';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
-import { responseTenantId, isResponseTenantId } from './scope';
 import { rejectResponsesOutputProtection } from './admission';
 import { tenantContextMiddleware } from '~/middleware/tenant';
 import { readBackgroundFileRequest } from './fileRequest';
@@ -92,6 +92,8 @@ interface WorkerAdmission {
   record: StoredResponseRecord;
   storage: ResponseStorage;
   interactive: boolean;
+  /** Recorded with the run, so that it can be ended if this process dies. */
+  processId?: string;
   resume?: ResumedAgentExecutionIdentity & { intentId: string; checkpointNamespace: string };
 }
 const admitted = new WeakMap<object, WorkerAdmission>();
@@ -109,6 +111,8 @@ export interface BackgroundResponseWorkerDependencies {
     intentId: string,
   ) => Promise<ResponseResumeAdmissionResult>;
   onError: (error: unknown) => void;
+  /** This process's presence id. */
+  processId?: () => Promise<string | undefined>;
 }
 
 /** Admits one queued response from claims that were checked before, in this or another process. */
@@ -307,6 +311,7 @@ export function createBackgroundResponseWorkerAdmission(
             checkpointNamespace: result.checkpointNamespace,
           };
         }
+        const processId = await responseProcessId(record, deps.processId);
         const request = req as ServerRequest & Pick<ContextRequest, 'tenantId'>;
         // findUser supplies a lean auth DTO; do not mutate its cached tenant representation.
         request.user = Object.assign({}, user, { id: record.userId, tenantId: claims.tenantId });
@@ -322,6 +327,7 @@ export function createBackgroundResponseWorkerAdmission(
           getFileCipher: deps.getFileCipher,
           storage: deps.storage,
           interactive: deps.admitResume != null,
+          processId,
           ...(resume ? { resume } : {}),
         });
         tenantContextMiddleware(request, res, next);

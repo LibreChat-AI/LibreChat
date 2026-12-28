@@ -955,6 +955,192 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # Agent runs in a process of their own (docs/agent-host.md), with a page open while the web process
+  # and the run process stop, are killed and come back. On a pull request it runs only when
+  # something it exercises changed; like the tooling lanes it decides that itself and passes
+  # without running anything otherwise. Every other event runs it, so dev has a run each hour.
+  agent_host:
+    name: web and run process
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'push' ||
+      github.event_name == 'merge_group' ||
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request != null &&
+      !github.event.pull_request.draft &&
+      (contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association) ||
+      github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # paths-filter lists a pull request's files through the REST API, which needs this scope.
+    permissions:
+      contents: read
+      pull-requests: read
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      CI: 'true'
+      E2E_CHROMIUM_CHANNEL: chrome
+      REDIS_URI: redis://127.0.0.1:6379
+    steps:
+      - name: Detect changes to agent runs or to this test
+        id: paths
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v4
+        with:
+          predicate-quantifier: 'some-with-excludes'
+          filters: |
+            hosted:
+              # Both processes, and how a run gets from one to the other.
+              - 'api/server/index.js'
+              - 'api/server/agent-host.js'
+              - 'api/server/routes/agents/**'
+              - 'api/server/controllers/agents/**'
+              - 'api/server/services/Agents/**'
+              - 'api/server/services/Endpoints/agents/**'
+              - 'config/agent-host-*.js'
+              - 'packages/api/package.json'
+              - 'packages/api/src/agents/**'
+              - 'packages/api/src/stream/**'
+              - 'packages/api/src/app/server.ts'
+              - 'packages/api/src/app/shutdown.ts'
+              - 'packages/api/src/app/readiness.ts'
+              # The test, the servers it starts and the helpers it uses.
+              - 'e2e/specs/hosted/**'
+              - 'e2e/playwright.config.hosted.ts'
+              - 'e2e/playwright.config.mock.ts'
+              - 'e2e/config/librechat.e2e.yaml'
+              - 'e2e/setup/hosted.ts'
+              - 'e2e/setup/start-server.js'
+              - 'e2e/setup/start-server-hosted.js'
+              - 'e2e/setup/fake-code-bridge.js'
+              - 'e2e/setup/fake-mcp-oauth-server.js'
+              - 'e2e/setup/fake-model.js'
+              - 'e2e/specs/mock/helpers.ts'
+              - 'e2e/specs/mock/agents.helpers.ts'
+              - 'e2e/specs/mock/approvals.helpers.ts'
+              - '.github/workflows/playwright-mock.yml'
+              - '!**.md'
+              - '!api/**/*.spec.js'
+              - '!packages/**/*.spec.ts'
+
+      - uses: actions/checkout@v5
+        if: steps.paths.outputs.hosted != 'false'
+
+      - name: Use Node.js 24.24.0
+        if: steps.paths.outputs.hosted != 'false'
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24.24.0'
+
+      - name: Restore node_modules cache
+        if: steps.paths.outputs.hosted != 'false'
+        id: cache-node-modules
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            node_modules
+            client/node_modules
+            packages/client/node_modules
+            packages/chat/node_modules
+            packages/data-provider/node_modules
+            packages/data-schemas/node_modules
+            packages/api/node_modules
+            packages/channel-gateway/node_modules
+            api/node_modules
+          key: node-modules-e2e-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
+
+      - name: Install dependencies
+        if: steps.paths.outputs.hosted != 'false' && steps.cache-node-modules.outputs.cache-hit != 'true'
+        run: npm ci
+
+      - name: Restore or build workspace packages
+        if: steps.paths.outputs.hosted != 'false'
+        uses: ./.github/actions/package-builds
+        with:
+          packages: data-provider data-schemas api client-package chat
+
+      - name: Restore client app build cache
+        if: steps.paths.outputs.hosted != 'false'
+        id: cache-client-app
+        uses: actions/cache/restore@v5
+        with:
+          path: client/dist
+          key: build-client-app-e2e-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'client/src/**', 'client/public/**', 'client/index.html', 'client/package.json', 'client/vite.config.*', 'client/tsconfig*.json', 'client/tailwind.config.*', 'client/postcss.config.*', 'packages/client/src/**', 'packages/chat/src/**', 'packages/client/tailwind.preset.cjs', 'packages/client/tsconfig*.json', 'packages/client/tsdown.config.mjs', 'packages/client/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
+
+      - name: Build client app
+        if: steps.paths.outputs.hosted != 'false' && steps.cache-client-app.outputs.cache-hit != 'true'
+        run: npm run build:client
+
+      - name: Provision MongoDB memory-server binary
+        if: steps.paths.outputs.hosted != 'false'
+        uses: ./.github/actions/mongodb-binary
+
+      - name: Verify Chrome is present
+        if: steps.paths.outputs.hosted != 'false'
+        run: google-chrome --version
+
+      - name: Resolve Playwright version
+        if: steps.paths.outputs.hosted != 'false'
+        id: playwright-version
+        run: |
+          version=$(node -p "require('./package-lock.json').packages['node_modules/playwright-core'].version")
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Playwright ffmpeg cache
+        if: steps.paths.outputs.hosted != 'false'
+        id: cache-ffmpeg
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-ffmpeg-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+
+      - name: Install Playwright ffmpeg (best effort)
+        id: install-ffmpeg
+        if: steps.paths.outputs.hosted != 'false' && steps.cache-ffmpeg.outputs.cache-hit != 'true'
+        timeout-minutes: 3
+        continue-on-error: true
+        run: |
+          timeout -k 10 60 npx playwright install ffmpeg
+          .github/scripts/verify-playwright-ffmpeg.sh
+
+      - name: Test chats while the web process and the run process restart
+        if: steps.paths.outputs.hosted != 'false'
+        run: npx playwright test --config=e2e/playwright.config.hosted.ts
+
+      - name: Upload Playwright HTML report
+        if: ${{ !cancelled() && steps.paths.outputs.hosted != 'false' }}
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: playwright-agent-host-report
+          path: e2e/playwright-report/**
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload traces & server logs
+        if: failure()
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: playwright-agent-host-results
+          path: e2e/specs/.test-results/**
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
   mcp_apps:
     name: MCP Apps (browser and server)
     # Always run the dedicated fixture on eligible PRs, dev pushes, schedule, and manual runs. The
@@ -1472,7 +1658,16 @@ jobs:
       !github.event.pull_request.draft &&
       (contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association) ||
       github.event.pull_request.head.repo.full_name == github.repository)))
-    needs: [coverage, e2e_shards, mcp_tool_list_changed, replica_recovery, mcp_apps, e2e_tooling]
+    needs:
+      [
+        coverage,
+        e2e_shards,
+        mcp_tool_list_changed,
+        replica_recovery,
+        agent_host,
+        mcp_apps,
+        e2e_tooling,
+      ]
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
@@ -1501,6 +1696,7 @@ jobs:
           needs.mcp_apps.result != 'success' ||
           needs.e2e_tooling.result != 'success' ||
           needs.replica_recovery.result != 'success' ||
+          needs.agent_host.result != 'success' ||
           needs.mcp_tool_list_changed.result != 'success'
         run: exit 1
 

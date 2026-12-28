@@ -21,6 +21,7 @@ on:
       - 'packages/api/src/agents/hooks/process.spec.ts'
       - 'packages/api/src/agents/hooks/process.ts'
       - 'packages/api/src/agents/hooks/reaper.ts'
+      - 'packages/api/src/agents/hooks/status.spec.ts'
       - 'packages/api/src/agents/hooks/windows.ts'
       - 'packages/api/src/cache/__tests__/outage.spec.ts'
       - 'packages/api/src/code/command.spec.ts'
@@ -28,6 +29,8 @@ on:
       - 'packages/api/src/images/authorization.spec.ts'
       - 'packages/api/src/mcp/__tests__/mcp.spec.ts'
       - 'packages/api/src/plugins/deployment.spec.ts'
+      - 'packages/api/src/plugins/runtime.spec.ts'
+      - 'packages/api/src/plugins/runtime.ts'
       - 'packages/api/src/storage/__tests__/local.test.ts'
       - 'packages/api/src/utils/key.test.ts'
 
@@ -74,11 +77,13 @@ jobs:
           src/acl/rolePermissions.spec.ts
           src/agents/hooks/portable.spec.ts
           src/agents/hooks/process.spec.ts
+          src/agents/hooks/status.spec.ts
           src/cache/__tests__/outage.spec.ts
           src/code/command.spec.ts
           src/code/setup/bridge.spec.ts
           src/images/authorization.spec.ts
           src/mcp/__tests__/mcp.spec.ts
           src/plugins/deployment.spec.ts
+          src/plugins/runtime.spec.ts
           src/storage/__tests__/local.test.ts
           src/utils/key.test.ts

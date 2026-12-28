@@ -1,4 +1,5 @@
 import type { PrimeInvokedSkillsResult } from '../skillFiles';
+import { extractInvokedSkillsFromPayload } from '../run';
 
 type SkillPayload = Array<{ role: string; content: unknown }>;
 
@@ -43,6 +44,9 @@ export async function primeResumeSkills(input: {
   if (payload.length === 0 && skillNames.length === 0) {
     return undefined;
   }
-  const primed = await input.prime(payload, skillNames);
+  // Keep the cards for user picks and mark every paused call as already loaded.
+  const primed = await input.prime(payload, [
+    ...new Set([...skillNames, ...extractInvokedSkillsFromPayload(payload)]),
+  ]);
   return primed?.initialSessions;
 }

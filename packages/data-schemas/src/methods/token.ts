@@ -15,13 +15,17 @@ function isDuplicateKeyError(error: unknown): boolean {
 // Factory function that takes mongoose instance and returns the methods
 export function createTokenMethods(mongoose: typeof import('mongoose')): {
   findToken: (query: TokenQuery, options?: QueryOptions) => Promise<IToken | null>;
-  createToken: (tokenData: TokenCreateData) => Promise<IToken>;
+  createToken: (tokenData: TokenCreateData, options?: { ifAbsent: boolean }) => Promise<IToken>;
   replaceTokenIfCurrent: (
     scope: string,
     expectedToken: string | null,
     tokenData: TokenCreateData,
   ) => Promise<boolean>;
-  updateToken: (query: TokenQuery, updateData: TokenUpdateData) => Promise<IToken | null>;
+  updateToken: (
+    query: TokenQuery,
+    updateData: TokenUpdateData,
+    options?: { returnDocument: 'before' | 'after' },
+  ) => Promise<IToken | null>;
   deleteTokens: (query: TokenQuery) => Promise<TokenDeleteResult>;
 } {
   const ensureIndexes = createIndexGate(() => mongoose.models.Token);
@@ -29,7 +33,10 @@ export function createTokenMethods(mongoose: typeof import('mongoose')): {
   /**
    * Creates a new Token instance.
    */
-  async function createToken(tokenData: TokenCreateData): Promise<IToken> {
+  async function createToken(
+    tokenData: TokenCreateData,
+    options?: { ifAbsent: boolean },
+  ): Promise<IToken> {
     try {
       const Token = mongoose.models.Token;
       const currentTime = new Date();
@@ -41,6 +48,16 @@ export function createTokenMethods(mongoose: typeof import('mongoose')): {
         expiresAt,
       };
 
+      // Under the caller's lease, return a competing record intact if it appeared
+      // between the conditional update and the insert.
+      if (options?.ifAbsent) {
+        const { userId, type, identifier } = tokenData;
+        return await Token.findOneAndUpdate(
+          { userId, type, identifier },
+          { $setOnInsert: newTokenData },
+          { upsert: true, returnDocument: 'after', runValidators: true },
+        );
+      }
       return await Token.create(newTokenData);
     } catch (error) {
       logger.debug('An error occurred while creating token', {
@@ -107,6 +124,7 @@ export function createTokenMethods(mongoose: typeof import('mongoose')): {
   async function updateToken(
     query: TokenQuery,
     updateData: TokenUpdateData,
+    options?: { returnDocument: 'before' | 'after' },
   ): Promise<IToken | null> {
     try {
       const Token = mongoose.models.Token;
@@ -121,7 +139,9 @@ export function createTokenMethods(mongoose: typeof import('mongoose')): {
         dataToUpdate.expiresAt = new Date(Date.now() + updateData.expiresIn * 1000);
       }
 
-      return await Token.findOneAndUpdate(dbQuery, dataToUpdate, { returnDocument: 'after' });
+      return await Token.findOneAndUpdate(dbQuery, dataToUpdate, {
+        returnDocument: options?.returnDocument ?? 'after',
+      });
     } catch (error) {
       logger.debug('An error occurred while updating token', {
         type: error instanceof Error ? error.name : typeof error,

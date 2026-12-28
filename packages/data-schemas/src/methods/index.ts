@@ -66,6 +66,8 @@ import {
   type OpenIDRefreshFlightMethods,
 } from './openidRefreshFlight';
 import { createResourceLockMethods, type ResourceLockMethods } from './resourceLock';
+import { createProcessPresenceMethods, type ProcessPresenceMethods } from './processPresence';
+export type { ProcessPresenceMethods };
 export {
   createMCPAuthorizationFenceRetryStorage,
   type MCPAuthorizationFenceRetryStorage,
@@ -80,6 +82,7 @@ import {
   DEFAULT_REFRESH_TOKEN_EXPIRY,
   type SessionMethods,
 } from './session';
+import { createUserTextKeyMethods, type UserTextKeyMethods } from './textKey';
 import { createPasskeyMethods, type PasskeyMethods } from './passkey';
 import {
   createUserMethods,
@@ -136,7 +139,12 @@ export type {
   ChannelSummaryScope,
   ChannelSummaryRow,
 } from './channelSummary';
-export type { AgentKeyRunIdentity, AgentKeyRunEnd, AgentKeyRunMethods } from './agentKeyRun';
+export type {
+  AgentKeyRunIdentity,
+  AgentKeyRunEnd,
+  AgentKeyRunMethods,
+  ProcessKeyRun,
+} from './agentKeyRun';
 export type {
   ChannelRunStorage,
   ChannelExecutionContext,
@@ -414,7 +422,9 @@ export type AllMethods = {
   RunBudgetMethods &
   AgentKeyRunMethods &
   ResourceLockMethods &
+  ProcessPresenceMethods &
   PasskeyMethods &
+  UserTextKeyMethods &
   RoleMethods &
   KeyMethods &
   FileMethods &
@@ -707,10 +717,12 @@ export function createMethods(
     ...createRefreshTokenBridgeMethods(mongoose),
     ...createOpenIDRefreshFlightMethods(mongoose),
     ...createResourceLockMethods(mongoose),
+    ...createProcessPresenceMethods(mongoose),
     ...createRunBudgetMethods(mongoose),
     ...createAgentKeyRunMethods(mongoose),
     ...createSubagentContentMethods(mongoose),
     ...createPasskeyMethods(mongoose),
+    ...createUserTextKeyMethods(mongoose),
     withRoleRecovery,
     ...roleMethods,
     ...createKeyMethods(mongoose, deps),
@@ -850,6 +862,7 @@ export {
 export type {
   UserMethods,
   PasskeyMethods,
+  UserTextKeyMethods,
   SessionMethods,
   TokenMethods,
   RefreshTokenBridgeMethods,

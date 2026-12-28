@@ -249,6 +249,7 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').createMarketplaceAwareAgentLoader(...args),
   isGranted: (...args) => mockIsGranted(...args),
   createKeyRunRecorder: jest.requireActual('@librechat/api').createKeyRunRecorder,
+  createProcessPresence: jest.requireActual('@librechat/api').createProcessPresence,
   collectModelBoundAgentFiles: (...args) =>
     jest.requireActual('@librechat/api').collectModelBoundAgentFiles(...args),
   projectsAccessFor: () => async () => true,
@@ -317,7 +318,7 @@ jest.mock('@librechat/api', () => ({
   /** Pass-through: the controller strips UI-only activity-label parts
    *  before SDK formatting; the mock must expose it like any other used
    *  export or the call throws before the assertions run. */
-  stripActivityLabelParts: jest.fn((payload) => payload),
+  collectSemanticIntentToolNames: jest.fn(() => new Set()),
   /** Pass-through by default; the history-strip test swaps in its own result
    *  to prove the formatter receives what this returns. */
   stripUnusableSummaryParts: jest.fn((payload) => payload),
@@ -1042,7 +1043,7 @@ describe('createResponse controller', () => {
       {},
       expect.anything(),
       undefined,
-      undefined,
+      expect.objectContaining({ compactionSemanticIndex: { intentToolNames: new Set() } }),
     );
   });
 

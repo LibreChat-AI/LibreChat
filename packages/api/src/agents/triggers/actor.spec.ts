@@ -31,6 +31,9 @@ jest.mock('../checkpointer', () => ({
   getAgentCheckpointer: jest.fn(),
 }));
 
+/** An approval record and a decision as the app makes them: optional fields can be unset. */
+const withUnset = <T extends object>(value: T): T => Object.assign({}, value, { unset: undefined });
+
 const mockedCapture = jest.mocked(captureAgentEventCheckpoint);
 const mockedDeleteReference = jest.mocked(deleteAgentEventCheckpointReference);
 const mockedDelete = jest.mocked(deleteOwnedActorCheckpointScope);
@@ -372,7 +375,7 @@ describe('event actor host adapter', () => {
           jobCreatedAt: 321,
           interrupt: {
             id: 'interrupt-cross-executor',
-            payload: { type: 'tool_approval', actionId: 'action-cross-executor' },
+            payload: withUnset({ type: 'tool_approval', actionId: 'action-cross-executor' }),
           },
         }),
       },
@@ -381,6 +384,7 @@ describe('event actor host adapter', () => {
     if (paused.execution.status !== 'suspended') {
       throw new Error('test setup did not suspend');
     }
+    expect(paused.execution.suspension.interrupt.payload).not.toHaveProperty('unset');
     const evidence = JSON.parse(JSON.stringify(paused.execution.suspension));
     dependencies.getSnapshot.mockClear();
     dependencies.claimSuspension.mockClear();
@@ -393,7 +397,7 @@ describe('event actor host adapter', () => {
         bindingId: 'binding-1',
         suspension: evidence,
         resumeAttemptId: 'resume-cross-executor',
-        resumeValue: { approved: true },
+        resumeValue: withUnset({ approved: true }),
         signal: new AbortController().signal,
         resume: async ({ checkpointNamespace }) => {
           expect(checkpointNamespace).toMatch(/^event-actor\//);

@@ -5,10 +5,16 @@ import { authorizeSkillWrite, resolveSkillLearningRun, shouldGuideSkill } from '
 import { resolveToolApprovalPolicy } from '~/agents/hitl/policy';
 import { isToolAllowAlwaysEligible } from '~/agents/hitl/allow';
 import { captureChatTurnOrigin } from '~/agents/chat/origin';
+import { learningUse } from '~/skills/learning.helper';
 
 type Input = Parameters<HookCallback<'PreToolUse'>>[0];
 
-const AGENT = { id: 'agent_a', skillAuthoringAvailable: true, accessibleSkillIds: ['skill_1'] };
+const AGENT = {
+  skillScope: { ids: ['skill_1'], selectedByAgent: true },
+  id: 'agent_a',
+  skillAuthoringAvailable: true,
+  accessibleSkillIds: ['skill_1'],
+};
 
 function makeReq({
   learning = { enabled: true },
@@ -30,6 +36,7 @@ function triggeredReq(): ServerRequest {
 
 function makeDeps(rows: SkillLearningTarget[], editable = true): SkillLearningDeps {
   return {
+    checkSkillUse: learningUse,
     findSkillsByName: async () => rows,
     canEditSkill: async () => editable,
   };
@@ -76,7 +83,7 @@ describe('skill learning gate', () => {
     const run = resolveSkillLearningRun({
       req: makeReq(),
       agents: [AGENT],
-      deps: makeDeps([{ _id: 'skill_2', learning: 'off', source: 'inline' }]),
+      deps: makeDeps([{ _id: 'skill_1', learning: 'off', source: 'inline' }]),
     });
     const hook = run!.hook(true);
     const signal = new AbortController().signal;
@@ -115,6 +122,7 @@ describe('skill learning gate', () => {
       req: makeReq(),
       agents: [AGENT],
       deps: {
+        checkSkillUse: learningUse,
         findSkillsByName: async () => {
           throw new Error('db down');
         },
@@ -143,9 +151,9 @@ describe('skill learning gate', () => {
   it('ignores a same-named review skill the executing agent cannot reach', async () => {
     const run = resolveSkillLearningRun({
       req: makeReq(),
-      agents: [{ ...AGENT, accessibleSkillIds: ['skill_off'] }],
+      agents: [AGENT],
       deps: makeDeps([
-        { _id: 'skill_off', learning: 'off', source: 'inline' },
+        { _id: 'skill_1', learning: 'off', source: 'inline' },
         { _id: 'skill_other', author: 'user_2', learning: 'review', source: 'inline' },
       ]),
     });
@@ -438,10 +446,15 @@ describe('pre-review refusals before asking', () => {
     const deploymentId = '0123456789abcdef01234567';
     const deploymentRun = resolveSkillLearningRun({
       req: makeReq({ learning: { enabled: true, requireReviewForModelEdits: true } }),
-      agents: [{ ...AGENT, accessibleSkillIds: [deploymentId] }],
+      agents: [
+        {
+          ...AGENT,
+          skillScope: { ids: [deploymentId], selectedByAgent: false },
+        },
+      ],
       deps: {
         ...makeDeps([]),
-        getDeploymentSkillById: (id) => (id === deploymentId ? { name: 'house' } : null),
+        getDeploymentSkillIdByName: (name) => (name === 'house' ? deploymentId : undefined),
       },
     });
     const deploymentOut = await deploymentRun!.hook(true)(
@@ -548,6 +561,7 @@ describe('pre-review refusals before asking', () => {
       req: makeReq({ learning: { enabled: true, requireReviewForModelEdits: true } }),
       agents: [AGENT],
       deps: {
+        checkSkillUse: learningUse,
         findSkillsByName: async (name) =>
           name === 'private-other'
             ? [{ _id: 'skill_other', learning: 'review', source: 'github', author: 'user_2' }]
@@ -566,8 +580,8 @@ describe('pre-review refusals before asking', () => {
     );
     expect(missing.decision).toBe('deny');
     expect(priv.decision).toBe('deny');
-    expect(priv.reason).toBe('Skill "private-other" not found or not accessible.');
-    expect(missing.reason).toBe('Skill "missing" not found or not accessible.');
+    expect(priv.reason).toBe('Skill "private-other" not found or not accessible');
+    expect(missing.reason).toBe('Skill "missing" not found or not accessible');
   });
 
   it('skips body-snapshot preview when another editable skill with learning off shares the name', async () => {
@@ -579,8 +593,15 @@ describe('pre-review refusals before asking', () => {
     }));
     const run = resolveSkillLearningRun({
       req: makeReq(),
-      agents: [{ ...AGENT, accessibleSkillIds: ['skill_shared'] }],
+      agents: [
+        {
+          ...AGENT,
+          skillScope: { ids: ['skill_own', 'skill_shared'], selectedByAgent: true },
+          accessibleSkillIds: ['skill_shared'],
+        },
+      ],
       deps: {
+        checkSkillUse: learningUse,
         findSkillsByName: async () => [
           { _id: 'skill_own', learning: 'off', source: 'inline', author: 'user_1' },
           { _id: 'skill_shared', learning: 'review', source: 'inline', author: 'user_2' },
@@ -602,6 +623,7 @@ describe('pre-review refusals before asking', () => {
       req: makeReq(),
       agents: [AGENT],
       deps: {
+        checkSkillUse: learningUse,
         findSkillsByName: async () => [
           { _id: 'skill_other', learning: 'review', source: 'inline', author: 'user_2' },
         ],

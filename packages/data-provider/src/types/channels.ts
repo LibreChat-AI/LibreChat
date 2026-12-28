@@ -605,6 +605,7 @@ export interface SlackHomeThread {
 
 /** Gateway projection for Slack App Home (`views.publish`) and Messages tab starter refresh. */
 export interface SlackHomeSnapshot {
+  missingAgent?: boolean;
   linked: boolean;
   accountLabel?: string;
   /** Returned only by workspace-scoped home lookups so the gateway can call `views.publish`. */
@@ -626,6 +627,7 @@ export type SlackAgentSwitchResult =
     }
   | {
       ok: false;
+      missingAgent?: boolean;
       error: 'unlinked' | 'not_found' | 'ambiguous' | 'unauthorized' | 'single_agent';
       agents?: SlackHomeAgent[];
     };

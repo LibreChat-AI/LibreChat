@@ -18,6 +18,7 @@ export * from './toolLabels';
 export * from './outcome';
 export * from './output';
 export * from './preparation';
+export * from './progress';
 export { isMemoryFailureOutput } from 'librechat-data-provider';
 export type { MemoryToolName } from 'librechat-data-provider';
 export * from './mapping';

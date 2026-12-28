@@ -330,6 +330,35 @@ it('classifies code, unclassified, and search files and excludes vectordb, unfin
   expect(await claimsOf('pending-delete')).toEqual(['tok-pend']);
 });
 
+it('keeps claims that become unclassified even when search recovery is enabled', async () => {
+  const file = baseFile({
+    metadata: { codeDestination: true },
+    storageOperations: { provisioning: ['claim'] },
+  });
+  await files().insertOne(file);
+  const original = mongoose.mongo.Collection.prototype.updateOne;
+  const spy = jest
+    .spyOn(mongoose.mongo.Collection.prototype, 'updateOne')
+    .mockImplementationOnce(async function (this: unknown, filter, update, options) {
+      await files().updateOne(
+        { file_id: file.file_id },
+        { $unset: { 'metadata.codeDestination': '' } },
+      );
+      return original.call(this, filter, update, options);
+    });
+  try {
+    const result = await recoverStuckCodeUploads(mongoose.connection, {
+      dryRun: false,
+      writersPaused: true,
+      includeSearch: true,
+    });
+    expect(result).toMatchObject({ resolvedFiles: 0, skippedChanged: 1 });
+    expect(await claimsOf(file.file_id)).toEqual(['claim']);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 it('detects concurrent claim, nested-array, and eligibility changes via atomic CAS', async () => {
   await files().insertMany([
     baseFile({
