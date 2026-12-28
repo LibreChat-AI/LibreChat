@@ -120,6 +120,7 @@ function createApp({
     parseCookies: (header) =>
       Object.fromEntries(header.split(';').map((part) => part.trim().split('=', 2))),
     isOpenIdReuseEnabled: () => false,
+    isBanned: async () => false,
     getBasePath: () => '',
     findSession: async () => ({ _id: 'session' }),
     getUserById: async (id) =>

@@ -21,6 +21,7 @@ const {
 } = require('~/models');
 const { getResourcePermissionsMap } = require('~/server/services/PermissionService');
 const { getAppConfig } = require('~/server/services/Config');
+const isBanned = require('~/cache/accountBan');
 
 /**
  * Thin Express adapter for the typed image-authorization service in `@librechat/api`.
@@ -33,6 +34,7 @@ function createValidateImageRequest(config = {}) {
 
   const deps = {
     parseCookies: cookie.parse,
+    isBanned,
     isTrashedImagePath,
     getAzureImages: createAzureImageResolver({
       env: process.env,
