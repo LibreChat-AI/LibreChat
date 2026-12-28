@@ -49,27 +49,29 @@ export function createProcessPresence({
   const enders: LostWorkEnder[] = [];
   let timer: NodeJS.Timeout | undefined;
   let sweeping = false;
-  let recorded = false;
 
   /** Since when, on this process's own clock, every renewal came on time and found the record. */
   let steady: number | undefined;
-  let last = 0;
+  /** When the newest renewal that succeeded was started. */
+  let renewed = Number.NEGATIVE_INFINITY;
+
+  /** True while the record was renewed recently enough to stay good well past now. */
+  const fresh = () => performance.now() - renewed <= ttlMs / 2;
 
   /** True while this process has been steady for long enough to judge others. */
   function settled(): boolean {
-    const now = performance.now();
-    return steady != null && now - steady >= ttlMs && now - last <= ttlMs / 2;
+    return steady != null && performance.now() - steady >= ttlMs && fresh();
   }
 
   /** Renews this record, and says whether this process may judge others. */
   async function beat(): Promise<boolean> {
+    const started = performance.now();
     try {
       const kept = await store.renewProcessPresence(own, ttlMs);
       const now = performance.now();
       /* Half a lease between two renewals: this server or its database was disturbed. */
-      if (steady == null || !kept || now - last > ttlMs / 2) steady = now;
-      last = now;
-      recorded = true;
+      if (steady == null || !kept || now - renewed > ttlMs / 2) steady = now;
+      renewed = Math.max(renewed, started);
       return settled();
     } catch (error) {
       steady = undefined;
@@ -123,8 +125,9 @@ export function createProcessPresence({
   return {
     async id() {
       start();
-      if (!recorded) await beat().catch(onError);
-      return recorded ? own : undefined;
+      /* A run that named a record about to run out, or gone, would be ended or never found. */
+      if (!fresh()) await beat().catch(onError);
+      return fresh() ? own : undefined;
     },
     isGone,
     onGone: (end) => void enders.push(end),

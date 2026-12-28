@@ -108,6 +108,7 @@ presence.onGone(
     listProcessKeyRuns: db.listProcessKeyRuns,
     closeProcessKeyRun: db.closeProcessKeyRun,
     readResponse: dependencies.storage.read,
+    isProcessGone: presence.isGone,
     onError: dependencies.onError,
   }),
 );

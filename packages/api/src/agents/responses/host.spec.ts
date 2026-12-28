@@ -2554,6 +2554,27 @@ it('names a server for a run only once the record of that server is stored', asy
   expect(await db.isProcessGone(id, -3_600_000)).toBe(true);
 });
 
+it('renews a record that has run out before a new run names it', async () => {
+  const presence = createProcessPresence({
+    renewProcessPresence: db.renewProcessPresence,
+    isProcessGone: db.isProcessGone,
+    listGoneProcesses: db.listGoneProcesses,
+    removeGoneProcess: db.removeGoneProcess,
+    onError: () => {},
+    ttlMs: 500,
+    // No beat of its own comes in time, as after an outage.
+    beatMs: 60_000,
+  });
+  cleanup.push(async () => presence.stop());
+  const id = (await presence.id())!;
+  await settle(700);
+  expect(await db.isProcessGone(id, 0)).toBe(true);
+
+  expect(await presence.id()).toBe(id);
+
+  expect(await db.isProcessGone(id, 0)).toBe(false);
+});
+
 it('does not call a server gone when the database failed while it was asked', async () => {
   let away = false;
   let failing = false;

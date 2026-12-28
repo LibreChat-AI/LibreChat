@@ -458,7 +458,9 @@ describe('runs of a server that is gone', () => {
         resume: { state: 'reserved' } as Stored['resume'],
       },
     };
+    let back = true;
     const end = createLostKeyRunEnder({
+      isProcessGone: async () => !back,
       listProcessKeyRuns: methods.listProcessKeyRuns,
       closeProcessKeyRun: methods.closeProcessKeyRun,
       readResponse: async (_owner, id) => responses[id] ?? null,
@@ -473,6 +475,11 @@ describe('runs of a server that is gone', () => {
           [run.state, run.reason, run.processId],
         ]),
       );
+
+    // A server that came back while its runs were read keeps them.
+    expect(await end('gone')).toBe(true);
+    expect((await states()).resp_stream).toEqual(['running', undefined, 'gone']);
+    back = false;
 
     // The response that is still open ends first, so its run stays.
     expect(await end('gone')).toBe(true);

@@ -374,6 +374,7 @@ export interface LostKeyRunDependencies {
     owner: ResponseOwner,
     responseId: string,
   ) => Promise<Pick<StoredResponseRecord, 'status' | 'resume'> | null>;
+  isProcessGone: (processId: string) => Promise<boolean>;
   onError: (error: unknown) => void;
 }
 
@@ -391,6 +392,8 @@ export function createLostKeyRunEnder(deps: LostKeyRunDependencies): LostWorkEnd
     let after: string | undefined;
     for (;;) {
       const page = await runAsSystem(() => deps.listProcessKeyRuns(processId, after, LOST_PAGE));
+      /* Asked after the read: a server that is back renewed its record before naming new runs. */
+      if (page.length > 0 && !(await deps.isProcessGone(processId))) return true;
       for (const run of page) {
         await tenantStorage.run({ tenantId: run.tenantId, userId: run.user }, async () => {
           try {
