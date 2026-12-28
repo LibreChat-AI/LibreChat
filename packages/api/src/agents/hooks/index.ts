@@ -1,4 +1,5 @@
 export * from './guard';
+export * from './names';
 export * from './schema';
 export * from './source';
 export * from './runtime';

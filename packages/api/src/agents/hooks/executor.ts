@@ -1,7 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import { Tools } from 'librechat-data-provider';
 import { logger } from '@librechat/data-schemas';
-import { BashExecutionToolDefinition, ReadFileToolDefinition } from '@librechat/agents';
+import {
+  BashExecutionToolDefinition,
+  ReadFileToolDefinition,
+  CODE_EXECUTION_TOOLS,
+} from '@librechat/agents';
 import type { HookEvent, HookOutput, ToolDecision, StopDecision } from '@librechat/agents';
 import type { PluginHookExecutor, PluginHookExecutionRequest } from './runtime';
 import type { PluginHookCapabilities } from './compatibility';
@@ -104,9 +108,19 @@ function toClaudeEditInput(toolInput: Record<string, unknown>): Record<string, u
   return renamed;
 }
 
+/** Shows a program under the field that a guard of `Bash` reads. */
+function toClaudeCommandInput(toolInput: Record<string, unknown>): Record<string, unknown> {
+  return typeof toolInput.code === 'string' ? { ...toolInput, command: toolInput.code } : toolInput;
+}
+
 interface ClaudeToolAlias {
   claudeName: string;
   runtimeName: string;
+  /**
+   * Also stands for the runtime name where a matcher uses the Claude name. A hook that names no
+   * tool, or this one by its runtime name, is told the runtime name.
+   */
+  secondary?: boolean;
   /** Presents the runtime tool arguments under Claude's field names. */
   toPluginInput?: (toolInput: Record<string, unknown>) => Record<string, unknown>;
 }
@@ -117,12 +131,20 @@ interface ClaudeToolAlias {
  * parallel table is how the `WebSearch` mapping was originally missed.
  * Without this table a plugin authored against Claude's namespace (`Bash`,
  * `Write`) would plan as ready yet register a matcher that never fires — a
- * silently bypassed guard. `bash_tool` and `web_search` share Claude's
- * load-bearing field names (`command`, `query`), so only the file tools
- * need input translation.
+ * silently bypassed guard. `Bash` stands for every tool that runs commands or
+ * programs. `bash_tool` and `web_search` share Claude's load-bearing field names
+ * (`command`, `query`), so they need no input translation.
  */
 const CLAUDE_TOOL_ALIASES: readonly ClaudeToolAlias[] = [
   { claudeName: 'Bash', runtimeName: BashExecutionToolDefinition.name },
+  ...[...CODE_EXECUTION_TOOLS]
+    .filter((name) => name !== BashExecutionToolDefinition.name)
+    .map((runtimeName) => ({
+      claudeName: 'Bash',
+      runtimeName,
+      secondary: true,
+      toPluginInput: toClaudeCommandInput,
+    })),
   { claudeName: 'Write', runtimeName: CREATE_FILE_TOOL_NAME, toPluginInput: toClaudeFileInput },
   { claudeName: 'Edit', runtimeName: EDIT_FILE_TOOL_NAME, toPluginInput: toClaudeEditInput },
   {
@@ -132,9 +154,6 @@ const CLAUDE_TOOL_ALIASES: readonly ClaudeToolAlias[] = [
   },
   { claudeName: 'WebSearch', runtimeName: Tools.web_search },
 ];
-const ALIAS_BY_CLAUDE: ReadonlyMap<string, ClaudeToolAlias> = new Map(
-  CLAUDE_TOOL_ALIASES.map((alias) => [alias.claudeName, alias]),
-);
 const ALIAS_BY_RUNTIME: ReadonlyMap<string, ClaudeToolAlias> = new Map(
   CLAUDE_TOOL_ALIASES.map((alias) => [alias.runtimeName, alias]),
 );
@@ -151,9 +170,9 @@ const ALIAS_BY_RUNTIME: ReadonlyMap<string, ClaudeToolAlias> = new Map(
 const TOOL_NAME_BOUNDARY_BEFORE = '(?<![\\w-])';
 const TOOL_NAME_BOUNDARY_AFTER = '(?![\\w-])';
 const ALIAS_TOKEN_PATTERN = new RegExp(
-  `${TOOL_NAME_BOUNDARY_BEFORE}(${CLAUDE_TOOL_ALIASES.map((alias) => alias.claudeName).join(
-    '|',
-  )})${TOOL_NAME_BOUNDARY_AFTER}`,
+  `${TOOL_NAME_BOUNDARY_BEFORE}(${[
+    ...new Set(CLAUDE_TOOL_ALIASES.map((alias) => alias.claudeName)),
+  ].join('|')})${TOOL_NAME_BOUNDARY_AFTER}`,
   'g',
 );
 /** Character classes and escapes where token substitution could corrupt regex semantics. */
@@ -184,6 +203,13 @@ const UNSUPPORTED_TOOL_PATTERN = new RegExp(
     '|',
   )})${TOOL_NAME_BOUNDARY_AFTER}`,
 );
+
+/** Whether the matcher itself uses the runtime name, whose payload then stays as it is. */
+function namesRuntimeTool(matcher: string, runtimeName: string): boolean {
+  return new RegExp(`${TOOL_NAME_BOUNDARY_BEFORE}${runtimeName}${TOOL_NAME_BOUNDARY_AFTER}`).test(
+    matcher,
+  );
+}
 
 function containsAliasToken(matcher: string): boolean {
   ALIAS_TOKEN_PATTERN.lastIndex = 0;
@@ -248,12 +274,14 @@ export const commandExecutorCapabilities: PluginHookCapabilities = {
     ALIAS_TOKEN_PATTERN.lastIndex = 0;
     const translatedToolNames = new Set<string>();
     const mapped = matcher.replace(ALIAS_TOKEN_PATTERN, (claudeName) => {
-      const alias = ALIAS_BY_CLAUDE.get(claudeName);
-      if (alias === undefined) {
-        return claudeName;
+      const aliases = CLAUDE_TOOL_ALIASES.filter((alias) => alias.claudeName === claudeName);
+      for (const { runtimeName, secondary } of aliases) {
+        if (secondary !== true || !namesRuntimeTool(matcher, runtimeName)) {
+          translatedToolNames.add(runtimeName);
+        }
       }
-      translatedToolNames.add(alias.runtimeName);
-      return alias.runtimeName;
+      const names = aliases.map(({ runtimeName }) => runtimeName).join('|');
+      return aliases.length > 1 ? `(?:${names})` : names;
     });
     /**
      * The produced names scope reverse payload translation per invocation:
@@ -266,6 +294,9 @@ export const commandExecutorCapabilities: PluginHookCapabilities = {
       translatedToolNames: Array.from(translatedToolNames),
     };
   },
+  wildcardToolNames: CLAUDE_TOOL_ALIASES.filter(({ secondary }) => secondary !== true).map(
+    ({ runtimeName }) => runtimeName,
+  ),
   toPluginToolName: ({ toolName }) => ALIAS_BY_RUNTIME.get(toolName)?.claudeName ?? toolName,
   toPluginToolInput: ({ toolName, toolInput }) =>
     ALIAS_BY_RUNTIME.get(toolName)?.toPluginInput?.(toolInput) ?? toolInput,
