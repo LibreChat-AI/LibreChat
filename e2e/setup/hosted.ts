@@ -13,6 +13,11 @@ process.env.E2E_STREAM_STORE = 'redis';
 export const redisPrefix =
   (process.env.E2E_REDIS_KEY_PREFIX ??= `LibreChatE2E-Hosted-${crypto.randomUUID()}`);
 export const redisUri = (process.env.REDIS_URI ??= 'redis://127.0.0.1:6379/15');
+/**
+ * A sign-in that expires twice within seconds reconnects its MCP server six times. The seventh
+ * would open the guard against servers that keep dropping, which no spec here is about.
+ */
+process.env.MCP_CB_MAX_CYCLES ??= '100';
 process.env.E2E_CODE_BRIDGE_URL = `http://127.0.0.1:${port}/v1`;
 process.env.E2E_CODE_BRIDGE_ADMIN_TOKEN ??= crypto.randomBytes(32).toString('hex');
 

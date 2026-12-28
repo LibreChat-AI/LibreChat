@@ -224,7 +224,8 @@ test('a sign-in to a tool works in the middle of a chat and again after it expir
   context,
 }) => {
   await page.goto(NEW_CHAT_PATH);
-  const tool = 'echo_mcp_e2e-oauth-deferred';
+  const server = 'e2e-oauth-deferred';
+  const tool = `echo_mcp_${server}`;
   const agent = await createAgent(page, 'E2E Hosted OAuth', {
     tools: [tool],
     tool_options: { [tool]: { defer_loading: true } },
@@ -271,6 +272,12 @@ test('a sign-in to a tool works in the middle of a chat and again after it expir
     await approve(context);
     await expectDone(third);
   } finally {
+    await requestJson(page, {
+      path: '/api/user/plugins',
+      token: await getAccessToken(page),
+      method: 'POST',
+      body: { pluginKey: `mcp_${server}`, action: 'uninstall', auth: {} },
+    });
     await cleanupAgent(page, agent.id);
   }
 });
