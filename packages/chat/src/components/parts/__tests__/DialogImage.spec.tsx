@@ -211,6 +211,49 @@ describe('DialogImage watermark controls', () => {
     );
   });
 
+  it('hides the label options when the AI label is off', () => {
+    render(
+      <DialogImage
+        isOpen
+        onOpenChange={jest.fn()}
+        src="/media.png"
+        downloadImage={jest.fn()}
+        showWatermarkControls
+        canEditWatermark
+        onWatermarkChange={jest.fn()}
+        watermark={{ enabled: false }}
+        watermarkConfig={configurableWatermark}
+      />,
+    );
+
+    expect(screen.getByRole('switch', { name: 'Add AI label' })).not.toBeChecked();
+    expect(screen.queryByRole('radiogroup', { name: 'AI label position' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'Top left' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'Large' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'Black' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'English' })).not.toBeInTheDocument();
+  });
+
+  it('groups the visible label options in one field', () => {
+    render(
+      <DialogImage
+        isOpen
+        onOpenChange={jest.fn()}
+        src="/media.png"
+        downloadImage={jest.fn()}
+        showWatermarkControls
+        canEditWatermark
+        onWatermarkChange={jest.fn()}
+        watermarkConfig={configurableWatermark}
+      />,
+    );
+
+    const field = screen.getByTestId('watermark-options');
+    expect(field).toContainElement(screen.getByRole('radiogroup', { name: 'AI label position' }));
+    expect(field).toContainElement(screen.getByRole('radio', { name: 'Large' }));
+    expect(field).not.toContainElement(screen.getByRole('switch', { name: 'Add AI label' }));
+  });
+
   it('names label languages the same way as the language switcher', () => {
     render(
       <DialogImage

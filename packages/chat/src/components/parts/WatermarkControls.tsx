@@ -123,70 +123,80 @@ export default function WatermarkControls({
           aria-labelledby="watermark-add-label"
         />
       </div>
-      <fieldset disabled={!canEdit || !enabled} className="flex flex-col gap-2">
-        <legend className="text-text-primary text-sm font-medium">
-          {localize('com_ui_watermark_color')}
-        </legend>
-        {IMAGE_WATERMARK_COLORS.map((color) => (
-          <label key={color} className="text-text-secondary flex items-center gap-2 text-sm">
-            <input
-              type="radio"
-              name="watermark-color"
-              checked={resolved.color === color}
-              onChange={() => update({ color: color as ImageWatermarkColor })}
-            />
-            {localize(COLOR_LABELS[color])}
-          </label>
-        ))}
-      </fieldset>
-      <fieldset disabled={!canEdit || !enabled} className="flex flex-col gap-2">
-        <legend className="text-text-primary text-sm font-medium">
-          {localize('com_ui_watermark_size')}
-        </legend>
-        {IMAGE_WATERMARK_SIZES.map((size) => (
-          <label key={size} className="text-text-secondary flex items-center gap-2 text-sm">
-            <input
-              type="radio"
-              name="watermark-size"
-              checked={resolved.size === size}
-              onChange={() => update({ size: size as ImageWatermarkSize })}
-            />
-            {localize(SIZE_LABELS[size])}
-          </label>
-        ))}
-      </fieldset>
-      <WatermarkPositionPicker
-        title={localize('com_ui_watermark_position')}
-        titleId="watermark-position"
-        value={resolved.position}
-        disabled={!canEdit || !enabled}
-        onChange={(position) => update({ position })}
-        labels={{
-          'top-left': localize(POSITION_LABELS['top-left']),
-          'top-right': localize(POSITION_LABELS['top-right']),
-          'bottom-left': localize(POSITION_LABELS['bottom-left']),
-          'bottom-right': localize(POSITION_LABELS['bottom-right']),
-        }}
-      />
-      {languages.length > 1 && (
-        <fieldset disabled={!canEdit || !enabled} className="flex flex-col gap-2">
-          <legend className="text-text-primary text-sm font-medium">
-            {localize('com_ui_watermark_language')}
-          </legend>
-          {languages.map((language) => (
-            <label key={language} className="text-text-secondary flex items-center gap-2 text-sm">
-              <input
-                type="radio"
-                name="watermark-language"
-                checked={resolved.language === language}
-                onChange={() => update({ language })}
-              />
-              {LANGUAGE_LABELS[language]
-                ? localize(LANGUAGE_LABELS[language])
-                : language.toUpperCase()}
-            </label>
-          ))}
-        </fieldset>
+      {enabled && (
+        <div
+          className="rounded-theme-control bg-surface-secondary space-y-5 p-4"
+          data-testid="watermark-options"
+        >
+          <WatermarkPositionPicker
+            title={localize('com_ui_watermark_position')}
+            titleId="watermark-position"
+            value={resolved.position}
+            disabled={!canEdit}
+            onChange={(position) => update({ position })}
+            labels={{
+              'top-left': localize(POSITION_LABELS['top-left']),
+              'top-right': localize(POSITION_LABELS['top-right']),
+              'bottom-left': localize(POSITION_LABELS['bottom-left']),
+              'bottom-right': localize(POSITION_LABELS['bottom-right']),
+            }}
+          />
+          <fieldset disabled={!canEdit} className="flex flex-col gap-2">
+            <legend className="text-text-primary text-sm font-medium">
+              {localize('com_ui_watermark_color')}
+            </legend>
+            {IMAGE_WATERMARK_COLORS.map((color) => (
+              <label key={color} className="text-text-secondary flex items-center gap-2 text-sm">
+                <input
+                  type="radio"
+                  name="watermark-color"
+                  checked={resolved.color === color}
+                  onChange={() => update({ color: color as ImageWatermarkColor })}
+                />
+                {localize(COLOR_LABELS[color])}
+              </label>
+            ))}
+          </fieldset>
+          <fieldset disabled={!canEdit} className="flex flex-col gap-2">
+            <legend className="text-text-primary text-sm font-medium">
+              {localize('com_ui_watermark_size')}
+            </legend>
+            {IMAGE_WATERMARK_SIZES.map((size) => (
+              <label key={size} className="text-text-secondary flex items-center gap-2 text-sm">
+                <input
+                  type="radio"
+                  name="watermark-size"
+                  checked={resolved.size === size}
+                  onChange={() => update({ size: size as ImageWatermarkSize })}
+                />
+                {localize(SIZE_LABELS[size])}
+              </label>
+            ))}
+          </fieldset>
+          {languages.length > 1 && (
+            <fieldset disabled={!canEdit} className="flex flex-col gap-2">
+              <legend className="text-text-primary text-sm font-medium">
+                {localize('com_ui_watermark_language')}
+              </legend>
+              {languages.map((language) => (
+                <label
+                  key={language}
+                  className="text-text-secondary flex items-center gap-2 text-sm"
+                >
+                  <input
+                    type="radio"
+                    name="watermark-language"
+                    checked={resolved.language === language}
+                    onChange={() => update({ language })}
+                  />
+                  {LANGUAGE_LABELS[language]
+                    ? localize(LANGUAGE_LABELS[language])
+                    : language.toUpperCase()}
+                </label>
+              ))}
+            </fieldset>
+          )}
+        </div>
       )}
     </div>
   );
