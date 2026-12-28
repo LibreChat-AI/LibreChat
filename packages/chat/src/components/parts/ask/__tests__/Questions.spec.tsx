@@ -795,3 +795,25 @@ describe('AskUserQuestions', () => {
     });
   });
 });
+
+
+describe('multi-line prompts', () => {
+  it('keeps line breaks in the question and its description', () => {
+    renderBatch('lines', [
+      {
+        id: 'notes',
+        question: 'Where should this run?\nPick a region.',
+        description: 'First line\nSecond line',
+      },
+    ]);
+    expect(screen.getByText(/Pick a region/)).toHaveClass('whitespace-pre-wrap');
+    expect(screen.getByText(/First line/)).toHaveClass('whitespace-pre-wrap');
+  });
+
+  it('answers in a text box that grows from two lines', () => {
+    renderBatch('grow', [{ id: 'notes', question: 'Where should this run?' }]);
+    const field = screen.getByRole('textbox', { name: /Where should this run/ });
+    expect(field.tagName).toBe('TEXTAREA');
+    expect(field).toHaveAttribute('rows', '2');
+  });
+});
