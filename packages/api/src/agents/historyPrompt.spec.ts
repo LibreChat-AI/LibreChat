@@ -33,6 +33,15 @@ describe('createHistoryPrompt', () => {
     expect(content).toHaveLength(2);
   });
 
+  it('sends no empty text part beside a picture', () => {
+    const blank = { type: 'text' as const, text: ' ' };
+    expect(read({ content: [blank, words], image_urls: [image] } as Partial<Row>)).toEqual([
+      words,
+      image,
+    ]);
+    expect(read({ content: [blank], image_urls: [image] } as Partial<Row>)).toEqual([image]);
+  });
+
   it('leaves parts without media and a plain text with media as they were', () => {
     expect(read({ content: [words] } as Partial<Row>)).toEqual([words]);
     expect(read({ text: 'Look at this', image_urls: [image] } as Partial<Row>)).toEqual([

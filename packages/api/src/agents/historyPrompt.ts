@@ -46,11 +46,15 @@ export function addMessageExtras(
 }
 
 /** Media stands beside the parts of a stored question. The formatter keeps the text only of a
- *  question that is one string, and one of an API request is stored as parts. */
+ *  question that is one string, and one of an API request is stored as parts. An empty text part
+ *  is left out, as the formatter does: strict providers refuse the request over it. */
 function keepParts(message: PromptRow, stored: HistoryRow['content']): void {
   const { content } = message;
   if (!Array.isArray(stored) || !Array.isArray(content) || content === stored) return;
-  message.content = [...stored, ...content.filter((part) => !stored.includes(part))];
+  const own = stored.filter(
+    (part) => !('text' in part) || typeof part.text !== 'string' || part.text.trim() !== '',
+  );
+  message.content = [...own, ...content.filter((part) => !stored.includes(part))];
 }
 
 function positiveCount(count: number): number {
