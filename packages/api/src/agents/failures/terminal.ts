@@ -32,6 +32,7 @@ import {
 import { hasModelBoundContentProtection } from '../../middleware/modelBoundContent';
 import { getContentFilterError } from '../../middleware/contentFilter';
 import { isCodeApiRateLimitError } from '../../utils/code';
+import { getMCPFailureText } from '../authority/readiness';
 import { traceIdForMessage } from '../../langfuse/trace';
 import { isOutputTruncationError } from '../truncation';
 import { createModelErrorTracker } from './tracker';
@@ -383,6 +384,8 @@ export function getUserFacingRequestError(
   }
   const files = getCodeFilesFailure(error);
   if (files != null) return files;
+  const mcp = getMCPFailureText(error);
+  if (mcp != null) return mcp;
   if (hasGenerationContentProtection(appConfig) || !error?.message) return baseMessage;
   const classified = resolveClassifiedProviderError(error, appConfig);
   if (classified != null) return shortenErrorText(classified);
@@ -434,6 +437,8 @@ export function getUserFacingGenerationError(
   }
   const files = getCodeFilesFailure(error);
   if (files != null) return files;
+  const mcp = getMCPFailureText(error);
+  if (mcp != null) return mcp;
   const policyError = getContentFilterError(error);
   if (policyError != null) {
     return policyError.message;

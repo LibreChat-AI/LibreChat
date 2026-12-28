@@ -263,6 +263,7 @@
   "com_ui_mcp_error_timeout": "Sign-in timed out. Try again.",
   "com_ui_mcp_leave_desc": "You have unsaved changes to this server. If you leave now, they are lost.",
   "com_ui_mcp_new": "New MCP server",
+  "com_ui_mcp_refused_note": "{{0}} was not used: its sign-in provider could not be confirmed. If you trust it, ask an administrator to set up this server and allow its provider.",
   "com_ui_mcp_remove_both": "Your saved values and sign-in are removed.",
   "com_ui_mcp_remove_required": "You can't use {{0}} until you enter them again.",
   "com_ui_mcp_remove_sign_in": "Remove sign-in",

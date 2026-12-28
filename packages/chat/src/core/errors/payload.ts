@@ -38,6 +38,14 @@ export function readObject(json: ErrorPayload | undefined, key: string): ErrorPa
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value : undefined;
 }
 
+/** The non-empty strings of a list; none when the field holds anything else. */
+export function readStrings(json: Record<string, unknown> | undefined, key: string): string[] {
+  const value = json?.[key];
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string' && item.length > 0)
+    : [];
+}
+
 /** `useLocalize`, as far as naming an endpoint needs it. */
 export type NameLocalizer = (key: 'com_endpoint_my_agents' | 'com_ui_custom') => string;
 

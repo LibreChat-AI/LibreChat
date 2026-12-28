@@ -197,6 +197,7 @@ const {
   buildInitialToolSessions,
   addYouTubeVideos,
   resolveGoogleVideoError,
+  getMCPNote,
   getUserFacingRequestError,
   hasGenerationContentProtection,
   decrementPendingRequest,
@@ -3185,6 +3186,7 @@ class AgentClient extends BaseClient {
      *   contextUsage?: import('librechat-data-provider').TContextUsageEvent,
      *   usage?: import('librechat-data-provider').TResponseUsage,
      *   promptCacheReset?: string[],
+     *   mcpRefused?: string[],
      * }} */
     const metadata = {};
     const signatures = this.collectedThoughtSignatures;
@@ -3203,7 +3205,7 @@ class AgentClient extends BaseClient {
         stoppedAtToolLimit: this.stepLimitReached === true,
       }),
     );
-    Object.assign(metadata, this.turnContextMetadata);
+    Object.assign(metadata, this.turnContextMetadata, getMCPNote(this.options?.req));
     return Object.keys(metadata).length > 0 ? metadata : undefined;
   }
 

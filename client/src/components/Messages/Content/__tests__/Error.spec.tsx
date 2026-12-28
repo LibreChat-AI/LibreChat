@@ -63,6 +63,12 @@ jest.mock('~/hooks', () => ({
   useHasAccess: ({ permission }: { permission: string }) => mockAccess[permission] === true,
 }));
 
+jest.mock('~/hooks/MCP', () => ({
+  useMCPServerNames: () => [],
+  useMCPIconMap: () => new Map(),
+  useMCPTitleMap: () => new Map([['sales', 'Sales figures']]),
+}));
+
 let mockPresetTargets: AgentDisplay[] = [];
 jest.mock('~/data-provider/Agents/queries', () => ({
   useModelSpecHandoffsQuery: () => ({ data: mockPresetTargets }),
@@ -1309,6 +1315,23 @@ describe('Error — agent provider guidance', () => {
     expect(
       screen.getByText(localized('com_error_invalid_agent_provider_owner', 'Dana')),
     ).toBeInTheDocument();
+  });
+});
+
+describe('Error — an agent whose MCP servers were refused a sign-in', () => {
+  const refusal = { type: ErrorTypes.MCP_SIGN_IN_REFUSED, servers: ['sales', 'mail'] };
+
+  it.each([
+    ['a run', refusal],
+    ['a chat that could not start', { ...refusal, status: 503, code: 'TOOLS_UNAVAILABLE' }],
+  ])('names each server and what the reader can do, for %s', (_where, payload) => {
+    renderError(payload);
+
+    for (const name of ['Sales figures', 'mail']) {
+      expect(
+        screen.getByText(localized('com_ui_mcp_error_sign_in_refused', name)),
+      ).toBeInTheDocument();
+    }
   });
 });
 
