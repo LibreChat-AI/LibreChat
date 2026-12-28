@@ -19,6 +19,8 @@ import Loading from './Loading';
 const isListed = (file: TrashedFile, now: number) =>
   file.deletion != null || Date.parse(file.purgeAfter) > now;
 
+const disabledRow = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50';
+
 export default function Trash() {
   const localize = useLocalize();
   const client = useQueryClient();
@@ -191,6 +193,7 @@ export default function Trash() {
                         icon: <ArchiveRestore aria-hidden="true" className="size-4" />,
                         label: localize('com_files_restore'),
                         disabled: busy || file.deletion != null,
+                        className: disabledRow,
                         onClick: () => restore.mutate([file.file_id]),
                       },
                       {
@@ -198,7 +201,7 @@ export default function Trash() {
                         label: localize('com_files_purge'),
                         disabled: busy || running,
                         hideOnClick: false,
-                        className: 'text-text-destructive',
+                        className: `text-text-destructive ${disabledRow}`,
                         ref: menu === file.file_id ? trigger : undefined,
                         onClick: () => setTarget(file),
                       },
