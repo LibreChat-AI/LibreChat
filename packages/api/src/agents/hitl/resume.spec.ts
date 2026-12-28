@@ -15,6 +15,7 @@ import {
   resolveAskUserQuestionResume,
   findUndecidedToolCalls,
   hasInvalidToolApprovalResolutions,
+  resolveResumeValue,
   resolveToolApprovalResume,
   findDisallowedDecisions,
   findIncompleteDecisions,
@@ -272,6 +273,70 @@ describe('hasInvalidToolApprovalResolutions', () => {
         { tool_call_id: 'b', decision: 'reject' },
       ]),
     ).toBe(false);
+  });
+});
+
+describe('resolveResumeValue', () => {
+  const day = {
+    replies: { day: { action: 'accept' as const, content: { day: 'Monday' } } },
+  };
+  const waiting: Agents.HumanInterruptPayload = {
+    type: 'tool_input',
+    id: 'pause',
+    requests: [
+      {
+        tool_call_id: 'a',
+        name: 'book',
+        arguments: {},
+        round: 1,
+        request: {
+          server: 'calendar',
+          questions: [
+            {
+              key: 'day',
+              kind: 'form',
+              message: 'Which day?',
+              fields: [{ name: 'day', label: 'Day', kind: 'text', required: true }],
+            },
+          ],
+        },
+      },
+    ],
+  };
+
+  it('reads the field that belongs to the kind of pause', () => {
+    const question: Agents.HumanInterruptPayload = {
+      type: 'ask_user_question',
+      question: { question: 'Where?' },
+    };
+    const body = { answer: 'staging', inputs: { a: day } };
+    expect(resolveResumeValue({ payload: question }, body)).toEqual({
+      resumeValue: { answer: 'staging' },
+    });
+    expect(resolveResumeValue({ payload: waiting }, body)).toEqual({
+      resumeValue: { type: 'tool_input', id: 'pause', answers: { a: day } },
+    });
+    expect(resolveResumeValue({ payload: waiting }, { answer: 'staging' })).toMatchObject({
+      status: 400,
+    });
+  });
+
+  it('refuses decisions that are missing or not a list, and a pause it does not know', () => {
+    const approval: Agents.HumanInterruptPayload = {
+      type: 'tool_approval',
+      action_requests: [{ tool_call_id: 'a', name: 'book', arguments: {} }],
+      review_configs: [
+        { tool_call_id: 'a', action_name: 'book', allowed_decisions: ['approve', 'reject'] },
+      ],
+    };
+    expect(resolveResumeValue({ payload: approval }, {})).toMatchObject({
+      status: 400,
+      undecided: ['a'],
+    });
+    expect(resolveResumeValue({}, {})).toEqual({
+      status: 400,
+      error: 'Unsupported pending action type',
+    });
   });
 });
 

@@ -19,15 +19,26 @@ describe('the fields of a tool question', () => {
   });
 
   it('send a time as the moment the reader meant', () => {
-    const field: ToolInputField = {
-      ...base,
-      kind: 'text',
-      format: 'date-time',
-      default: '2026-06-01T12:30:00Z',
-    };
-    const shown = startField(field);
-    expect(shown).toMatch(/^2026-0\d-\d\dT\d\d:\d\d$/);
-    expect(readField(field, shown)).toBe('2026-06-01T12:30:00.000Z');
+    const field: ToolInputField = { ...base, kind: 'text', format: 'date-time' };
+    const moment = new Date(2026, 5, 1, 12, 30).toISOString();
+    expect(readField(field, '2026-06-01T12:30')).toBe(moment);
+    expect(startField({ ...field, default: moment })).toBe('2026-06-01T12:30');
+  });
+
+  it('send a suggested time back unchanged, unless the reader changes it', () => {
+    const suggested = ['2026-06-01T12:30:45.123Z', '2026-06-01T12:30:45+02:00'];
+    for (const start of suggested) {
+      const field: ToolInputField = {
+        ...base,
+        kind: 'text',
+        format: 'date-time',
+        default: start,
+      };
+      const shown = String(startField(field));
+      expect(shown).toMatch(/^2026-0\d-\d\dT\d\d:\d\d:45$/);
+      expect(readField(field, shown)).toBe(start);
+      expect(readField(field, '2026-07-01T08:15')).toBe(new Date(2026, 6, 1, 8, 15).toISOString());
+    }
   });
 
   it('send values of the right kind, and none for a field left empty', () => {

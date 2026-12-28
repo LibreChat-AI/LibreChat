@@ -18,12 +18,11 @@ const {
   createHandoffStoreLoader,
   GenerationJobManager,
   isPendingActionStale,
-  resolveToolApprovalResume,
+  resolveResumeValue,
   recordToolApprovalAllows,
   resolveAgentBuilderAllowAlwaysPolicy,
   resolveRequestTenantId,
   getPluginHookSource,
-  resolveAskUserQuestionResume,
   buildResolvedAskUserQuestion,
   appendResolvedAskUserQuestion,
   attachAskUserQuestionAnswers,
@@ -47,7 +46,6 @@ const {
   getResumeProvenance,
   stampApprovalDecisions,
   stampToolInputs,
-  resolveToolInputResume,
   getUserFacingResumeError,
   decrementPendingRequest,
   checkAndIncrementPendingRequest,
@@ -396,26 +394,6 @@ async function persistRePauseProgress({
 /** Untenanted jobs (pre-multi-tenancy) remain accessible if the userId check passes. */
 function hasTenantMismatch(job, user) {
   return job.metadata?.tenantId != null && job.metadata.tenantId !== user.tenantId;
-}
-
-/**
- * Build the SDK resume value from the wire decision payload, validating against the
- * pending action. Returns `{ resumeValue }` on success or `{ error }` with an HTTP
- * status for the route to surface.
- */
-function resolveResumeValue(pendingAction, body) {
-  const payload = pendingAction.payload;
-  if (payload?.type === 'tool_approval') {
-    const resolutions = Array.isArray(body.decisions) ? body.decisions : [];
-    return resolveToolApprovalResume(payload, resolutions);
-  }
-  if (payload?.type === 'ask_user_question') {
-    return resolveAskUserQuestionResume(payload, body);
-  }
-  if (payload?.type === 'tool_input') {
-    return resolveToolInputResume(payload, body.inputs);
-  }
-  return { status: 400, error: 'Unsupported pending action type' };
 }
 
 const observeHandoffResume = createHandoffResumeObserver(

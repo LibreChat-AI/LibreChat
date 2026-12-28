@@ -20,7 +20,8 @@ function toLocalTime(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
   const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-  return `${day}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const time = `${day}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return date.getSeconds() === 0 ? time : `${time}:${pad(date.getSeconds())}`;
 }
 
 /** What a field starts with: the value its tool suggested, or nothing. */
@@ -47,6 +48,8 @@ export function readField(field: ToolInputField, draft: FieldDraft): ToolInputVa
   if (typeof draft !== 'string') return draft;
   if (field.kind === 'number') return Number(draft);
   if (field.kind === 'text' && field.format === 'date-time') {
+    /** The control shows less than a moment can hold, so an untouched one goes back as it came. */
+    if (field.default && draft === toLocalTime(field.default)) return field.default;
     const date = new Date(draft);
     return Number.isNaN(date.getTime()) ? draft : date.toISOString();
   }
