@@ -81,6 +81,12 @@ export interface ISubagentTaskControlReceipt {
   messageTruncated?: boolean;
 }
 
+/** A stored file that a message names, and the place in its content that stands for it. */
+export interface FilePlace {
+  file_id: string;
+  part: number;
+}
+
 // @ts-ignore
 export interface IMessage extends Document {
   generationWriteEpoch?: number;

@@ -8,7 +8,7 @@ import { createGuardFailureRule, PluginHookFailure } from './guard';
 import { registerPluginHooks } from './runtime';
 
 const failure = { plugin: 'release-guard', message: 'exited with status 1' };
-const asked = { decision: 'ask', reason: HOOK_FAILURE_APPROVAL_REASON };
+const asked = { decision: 'ask', reason: HOOK_FAILURE_APPROVAL_REASON, failed: true };
 const refused = {
   decision: 'deny',
   reason: 'A guard of the plugin "release-guard" exited with status 1',

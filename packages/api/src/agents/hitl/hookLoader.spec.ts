@@ -156,7 +156,7 @@ describe('loadToolApprovalHooks', () => {
       expect(count).toBe(0);
       expect(getRegisteredToolApprovalHookCount()).toBe(1);
       const result = await ask('^write_', 'write_file');
-      expect(result).toEqual({ decision: 'ask', reason: expect.any(String) });
+      expect(result).toEqual({ decision: 'ask', reason: expect.any(String), failed: true });
       expect(result.reason).not.toContain('/secret/path');
     });
 

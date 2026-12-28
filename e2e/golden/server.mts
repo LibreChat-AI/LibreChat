@@ -114,6 +114,7 @@ const LOGIN = {
   RAG_JWT_SECRET: undefined,
   CODEAPI_JWT_PRIVATE_KEY: undefined,
   CHANNEL_SERVICE_TOKEN: undefined,
+  GOLDEN_MACHINE_TOKEN: undefined,
   GOLDEN_SPLIT: undefined,
 };
 /** The settings of the OpenID sign-in, which is the web process's as well. */
@@ -167,6 +168,8 @@ export interface Urls {
   identity?: { issuer: string; ca: string };
   /** Where a person signs in for an action, and the certificate that one shows. */
   service?: { issuer: string; ca: string };
+  /** The service that a person's computer is connected to. */
+  machine?: string;
 }
 
 /** How a file's server differs from the plain one. */
@@ -255,6 +258,11 @@ export interface Setup {
    * Actions may reach the provider's address and no other.
    */
   bounded?: boolean;
+  /**
+   * With `bounded`: the person has connected computers (`machine.mts`), and the model `other` keeps
+   * what it learns of them.
+   */
+  personal?: boolean;
   /** MCP servers that are programs, which note their starts in this file. */
   programs?: string;
   /** The packages in `plugins` are installed, and their programs may run. */
@@ -375,6 +383,10 @@ export class Server {
       ...(urls.code && {
         LIBRECHAT_CODE_BASEURL: urls.code,
         LIBRECHAT_CODE_API_KEY: 'golden-code-key',
+      }),
+      ...(urls.machine && {
+        LIBRECHAT_CODE_BASEURL: urls.machine,
+        GOLDEN_MACHINE_TOKEN: 'golden-machine-token'.repeat(2),
       }),
       ...(this.setup.stored && { CODEAPI_JWT_ENABLED: 'true', CODEAPI_JWT_PRIVATE_KEY: CODE_KEY }),
       ...(urls.search && { RAG_API_URL: urls.search }),

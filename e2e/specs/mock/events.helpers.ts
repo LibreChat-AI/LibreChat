@@ -438,12 +438,17 @@ export function pendingDeliveries(subscriptionId: string): Promise<number> {
   );
 }
 
-export function conversationIds(userId: string): Promise<string[]> {
+/**
+ * The user's conversations, oldest first, or with `agentId` only those with that agent. A check
+ * that a scenario made no other conversation names its agent: a reply an earlier spec left
+ * running saves its own conversation whenever it ends.
+ */
+export function conversationIds(userId: string, agentId?: string): Promise<string[]> {
   return withMongo(async (db) =>
     (
       await db
         .collection<{ conversationId: string }>('conversations')
-        .find({ user: userId })
+        .find({ user: userId, ...(agentId != null && { agent_id: agentId }) })
         .sort({ createdAt: 1 })
         .project<{ conversationId: string }>({ conversationId: 1, _id: 0 })
         .toArray()

@@ -1,6 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import { FileSources, mergeFileConfig, hasModelReadableText } from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
+import type { SentAttachmentHandler } from './encode/utils';
 import type { TokenCountFn } from '~/utils/text';
 import type { TurnCaller } from '~/agents/scope';
 import type { RequestBody } from '~/types';
@@ -61,13 +62,17 @@ export function resolveFileTokenLimit(
 export async function extractFileContext({
   attachments,
   req,
+  onSentFile,
   tokenCountFn,
 }: {
   attachments: readonly (Pick<TFile, 'text' | 'textFormat' | 'filename'> & {
+    file_id?: string;
     source?: string;
     llmDeliveryPath?: string;
   })[];
   req?: TextCaller;
+  /** Receives each file whose text is in the result. */
+  onSentFile?: SentAttachmentHandler;
   tokenCountFn: TokenCountFn;
 }): Promise<string | undefined> {
   if (!attachments || attachments.length === 0) {
@@ -108,6 +113,7 @@ export async function extractFileContext({
       }
 
       resultText += `${!resultText ? 'Attached document(s):\n```md' : '\n\n---\n\n'}# "${file.filename}"\n${limitedText}\n`;
+      onSentFile?.(file);
     }
   }
 

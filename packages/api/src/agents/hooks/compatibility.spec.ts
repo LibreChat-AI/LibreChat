@@ -188,6 +188,24 @@ describe('planPluginHooks', () => {
     ]);
   });
 
+  test.each(['mcp__github', 'Bash|mcp__brave-search', 'mcp__github__'])(
+    'refuses %s, which names a server but none of its tools',
+    (matcher) => {
+      const plan = planPluginHooks(
+        document({ PreToolUse: [{ matcher, hooks: [{ type: 'command', command: 'check' }] }] }),
+        commandCapabilities,
+      );
+      expect(plan.summary).toEqual({ declared: 1, ready: 0, unsupported: 1 });
+      expect(plan.entries[0].issues).toEqual([
+        {
+          code: 'unmapped_matcher',
+          severity: 'error',
+          message: expect.stringMatching(/"mcp__(github|brave-search)__\.\*"/),
+        },
+      ]);
+    },
+  );
+
   test('fails closed for SessionStart compact matchers', () => {
     const plan = planPluginHooks(
       document({

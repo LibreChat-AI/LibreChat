@@ -118,6 +118,21 @@ function renderRow(
 }
 
 describe('ContentRow', () => {
+  it('leaves what stands for a file to its card, and keeps the place of the other parts', () => {
+    const [text] = reply.content ?? [];
+    const content = [
+      { type: ContentTypes.TEXT, text: '[File: a.pdf]' },
+      text,
+    ] as typeof reply.content;
+    const files = [{ file_id: 'file-1', filename: 'a.pdf', parts: [0] }];
+    const drawn = (message: TMessage) => renderRow({ message }).mock.lastCall?.[0].content;
+
+    const shown = drawn({ ...reply, isCreatedByUser: true, content, files });
+    expect(Object.entries(shown ?? [])).toEqual([['1', text]]);
+    /** A link shared without files has no card, so the text stays. */
+    expect(drawn({ ...reply, isCreatedByUser: true, content })).toBe(content);
+  });
+
   it('draws its parts with the package renderer when the host names none', () => {
     const hostRenderer = renderRow({}, { renderContentParts: undefined });
 

@@ -10,8 +10,8 @@ import {
   hasDeploymentPluginHooks,
   hasDeploymentPluginToolApprovalHooks,
 } from './runtime';
+import { getDeploymentPluginMcpServers, initializeDeploymentPlugins } from './deployment';
 import { getPluginHookSource, setPluginHookSource } from '~/agents/hooks';
-import { initializeDeploymentPlugins } from './deployment';
 import { pluginSchemaId } from './constants';
 
 let base: string;
@@ -44,6 +44,7 @@ const SCRIPTS = {
     `'wildcard-guarded'`,
     `p.tool_name === 'Write' && p.tool_input.file_path === '/workspace/wild.md' && p.tool_input.path === undefined`,
   ),
+  told: guard(`p.tool_name + '|' + (p.tool_input.command ?? '')`, 'true'),
   cwd: guard(`p.cwd + '|' + process.cwd()`, 'true'),
   log: `const [, , file, line] = process.argv;
 require('fs').appendFileSync(require('path').join(process.env.PLUGIN_DATA, file), line + '\\n');`,
@@ -75,7 +76,11 @@ const HOOKS_DOCUMENT = {
   },
 };
 
-async function writePlugin(name: string, document: object = HOOKS_DOCUMENT): Promise<void> {
+async function writePlugin(
+  name: string,
+  document: object = HOOKS_DOCUMENT,
+  mcpServers?: object,
+): Promise<void> {
   const root = path.join(pluginsDir, name);
   await fs.promises.mkdir(path.join(root, 'ai.librechat', 'hooks'), { recursive: true });
   for (const [script, source] of Object.entries(SCRIPTS)) {
@@ -85,11 +90,34 @@ async function writePlugin(name: string, document: object = HOOKS_DOCUMENT): Pro
     path.join(root, 'plugin.json'),
     JSON.stringify({ $schema: pluginSchemaId('plugin', '1.0.0'), name }),
   );
+  if (mcpServers) {
+    await fs.promises.writeFile(
+      path.join(root, 'mcp.json'),
+      JSON.stringify({ $schema: pluginSchemaId('mcp', '1.0.0'), mcpServers }),
+    );
+  }
   await fs.promises.writeFile(
     path.join(root, 'ai.librechat', 'hooks', 'hooks.json'),
     JSON.stringify(document),
   );
 }
+
+/** What a guard with this matcher is told about a call, or `undefined` when it is not asked. */
+async function askGuard(toolName: string, toolInput: Record<string, unknown> = {}) {
+  const registry = new HookRegistry();
+  registerDeploymentPluginHooks({ registry, context: { sessionId: 'conversation-names' } });
+  const { reason } = await executeHooks({
+    registry,
+    matchQuery: toolName,
+    input: { hook_event_name: 'PreToolUse', runId: 'run-1', toolName, toolInput, toolUseId: 't' },
+  });
+  expect(hasDeploymentPluginToolApprovalHooks([toolName])).toBe(reason !== undefined);
+  return reason;
+}
+
+const guardOf = (matcher?: string) => ({
+  hooks: { PreToolUse: [{ ...(matcher && { matcher }), hooks: [run('told')] }] },
+});
 
 async function initialize(): Promise<void> {
   await initializeDeploymentPlugins({
@@ -278,6 +306,56 @@ describe('registerDeploymentPluginHooks', () => {
       },
     });
     expect(result).toEqual(expect.objectContaining({ decision: 'deny', reason: 'alias-guarded' }));
+  });
+
+  it.each([
+    ['mcp__github__.*', 'create_issue_mcp_github', 'mcp__github__create_issue|'],
+    ['mcp__github__create_issue', 'create_issue_mcp_github', 'mcp__github__create_issue|'],
+    ['mcp__.*__create.*', 'create_issue_mcp_github', 'mcp__github__create_issue|'],
+    ['Write|mcp__my_server__run', 'run_mcp_my.server', 'mcp__my_server__run|'],
+    ['mcp__b_mcp_c__a', 'a_mcp_b_mcp_c', 'mcp__b_mcp_c__a|'],
+    ['mcp__github__.*', 'create_issue_mcp_gitlab', undefined],
+    ['mcp__github__.*', 'mcp__github__create_issue', 'mcp__github__create_issue|'],
+    ['.*_mcp_github', 'create_issue_mcp_github', 'create_issue_mcp_github|'],
+    [undefined, 'create_issue_mcp_github', 'create_issue_mcp_github|'],
+  ])('asks a guard of %s about the tool %s', async (matcher, toolName, told) => {
+    await writePlugin('names', guardOf(matcher));
+    await initialize();
+    expect(await askGuard(toolName)).toBe(told);
+  });
+
+  it('lets hooks name the servers of plugins by plugin, and their own as declared', async () => {
+    const server = { type: 'streamable-http', url: 'https://example.com/mcp' };
+    await writePlugin('first', guardOf('mcp__plugin_second_tracker__.*'), { tracker: server });
+    await writePlugin('second', guardOf('mcp__tracker__.*'), { tracker: server });
+    await initialize();
+    const [own, renamed] = Object.keys(getDeploymentPluginMcpServers());
+    expect(own).toBe('tracker');
+    expect(renamed).not.toBe('tracker');
+
+    /** The guard of `second` also covers the server that is called `tracker` in LibreChat. */
+    expect(await askGuard(`close_mcp_${own}`)).toBe('mcp__tracker__close|');
+    expect(await askGuard(`close_mcp_${renamed}`)).toMatch(
+      /mcp__(plugin_second_tracker|tracker)__close/,
+    );
+    expect(registerDeploymentPluginHooks({ registry: new HookRegistry() })).toBe(2);
+  });
+
+  it.each([
+    ['Bash', 'bash_tool', { command: 'ls' }, 'Bash|ls'],
+    ['Bash', 'execute_code', { lang: 'py', code: 'print(1)' }, 'Bash|print(1)'],
+    ['Bash', 'run_tools_with_bash', { code: 'ls' }, 'Bash|ls'],
+    ['Bash', 'run_tools_with_code', { code: 'print(1)' }, 'Bash|print(1)'],
+    ['^(Bash|Write)$', 'run_tools_with_bash', { code: 'ls' }, 'Bash|ls'],
+    ['Bash|execute_code', 'execute_code', { code: 'print(1)' }, 'execute_code|'],
+    ['execute_code', 'execute_code', { code: 'print(1)' }, 'execute_code|'],
+    [undefined, 'execute_code', { code: 'print(1)' }, 'execute_code|'],
+    [undefined, 'bash_tool', { command: 'ls' }, 'Bash|ls'],
+    ['Bash', 'read_file', { path: 'a' }, undefined],
+  ])('asks a guard of %s about %s', async (matcher, toolName, toolInput, told) => {
+    await writePlugin('commands', guardOf(matcher));
+    await initialize();
+    expect(await askGuard(toolName, toolInput)).toBe(told);
   });
 
   it('keeps native payloads for matchers authored in the runtime namespace', async () => {

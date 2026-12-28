@@ -68,6 +68,8 @@ export class DeploymentPluginRegistry {
   private readonly pluginsByName = new Map<string, LoadedPlugin>();
   private readonly skillsByName = new Map<string, DeploymentSkill>();
   private readonly serversByName = new Map<string, MCPOptions>();
+  /** Where a server comes from, by the name it has in LibreChat. */
+  private readonly serverOrigins = new Map<string, { plugin: string; name: string }>();
   private readonly rejections: PluginDiagnostic[] = [];
 
   constructor(
@@ -128,6 +130,7 @@ export class DeploymentPluginRegistry {
         });
       }
       this.serversByName.set(server.key, server.options);
+      this.serverOrigins.set(server.key, { plugin: plugin.manifest.name, name: server.name });
     }
 
     this.plugins.push(plugin);
@@ -152,6 +155,19 @@ export class DeploymentPluginRegistry {
   /** Plugin MCP servers keyed by server name, shaped for `appConfig.mcpConfig`. */
   mcpServers(): Record<string, MCPOptions> {
     return Object.fromEntries(this.serversByName);
+  }
+
+  /**
+   * What the hooks of a plugin may call the MCP server `key` besides `key`: Claude puts the name of
+   * the plugin in front, and a plugin knows its own servers by the names it declares.
+   */
+  serverNames(pluginName: string, key: string): string[] {
+    const origin = this.serverOrigins.get(key);
+    if (origin === undefined) {
+      return [];
+    }
+    const { plugin, name } = origin;
+    return [`plugin_${plugin}_${name}`, ...(plugin === pluginName ? [name] : [])];
   }
 
   diagnostics(): PluginDiagnostic[] {

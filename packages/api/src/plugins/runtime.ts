@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
-import { executeHooks, HookRegistry, matchesQuery } from '@librechat/agents';
+import { executeHooks, HookRegistry } from '@librechat/agents';
 import type { HookEvent, HookOutput } from '@librechat/agents';
 import type {
   PluginHookExecutionRequest,
@@ -8,6 +8,7 @@ import type {
   PluginHookCapabilities,
   PluginHookExecutor,
   PluginHookHandler,
+  ServerNames,
   SubmissionChecker,
   SubmissionPlugins,
   PluginAnswer,
@@ -23,6 +24,7 @@ import {
   getHookLimitMs,
   getCommandShellIssue,
   registerPluginHooks,
+  findFittingName,
   judgeSubmission,
 } from '~/agents/hooks';
 import { getDeploymentPluginRegistry } from './deployment';
@@ -147,6 +149,11 @@ export function hasDeploymentPluginHooks(): boolean {
   return getExecutableHookPlugins().length > 0;
 }
 
+const serversFor =
+  (plugin: LoadedPlugin): ServerNames =>
+  (server) =>
+    getDeploymentPluginRegistry().serverNames(plugin.manifest.name, server);
+
 /** Whether any executable deployment-plugin hook can return a tool decision. */
 export function hasDeploymentPluginToolApprovalHooks(toolNames?: readonly string[]): boolean {
   return getExecutableHookPlugins().some((plugin) =>
@@ -154,7 +161,10 @@ export function hasDeploymentPluginToolApprovalHooks(toolNames?: readonly string
       if (entry.status !== 'ready' || entry.targetEvent !== 'PreToolUse') {
         return false;
       }
-      return toolNames == null || toolNames.some((name) => matchesQuery(entry.matcher, name));
+      return (
+        toolNames == null ||
+        findFittingName(entry.matcher, toolNames, serversFor(plugin)) !== undefined
+      );
     }),
   );
 }
@@ -232,6 +242,7 @@ export function registerDeploymentPluginHooks(
          */
         context: options.context,
         names: options.names,
+        servers: serversFor(plugin),
         onGuardFailure,
         handles: isRunEvent,
       });

@@ -58,15 +58,20 @@ for (const way of ['stream', 'json', 'background'] as const) {
     });
     if (way === 'stream') {
       const token = harness.owner.key;
-      await (await harness.client.stream('/api/agents/v1/responses', { token, body })).ended;
-    } else await remote.post('responses', body);
+      await (
+        await harness.client.stream('/api/agents/v1/responses', { token, body })
+      ).ended;
+    } else {
+      const { body: answer } = await remote.post('responses', body);
+      /* A background run may begin only after nothing else is active. */
+      if (way === 'background') await remote.poll(text(answer, 'id'));
+    }
     await harness.store.settled(() => chat.idle());
     assert.ok(sent().includes(BODY), sent());
     const row = await harness.store.db
       .collection('messages')
       .findOne({ model: agent, isCreatedByUser: false });
     const id = String(row?.messageId);
-    if (way === 'background') await remote.poll(id);
     assert.equal(at(await card(id), 'name'), 'skill');
 
     /* The card is for the chat; a caller reads what the model wrote. */

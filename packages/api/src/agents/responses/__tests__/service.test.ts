@@ -17,8 +17,8 @@ import { clientToolDeferralContent, createClientToolExecuteHandler } from '../cl
 import { extractMessageContent } from '~/protection/adapters/messages';
 import { buildResponse, createResponseTracker } from '../handlers';
 import { createResponseAccountingCollector } from '../accounting';
-import { submittedFileIds } from '../replayItem';
 import { buildRunToolSet } from '~/agents/tools';
+import { submittedFiles } from '../replayItem';
 
 describe('Responses storage intent validation', () => {
   it.each(['false', 'true', null, 0, 1, {}, []].map((store) => [store]))(
@@ -584,7 +584,7 @@ describe('convertInputToMessages', () => {
       {
         role: 'user',
         content: [{ type: 'text', text: '[File: report.pdf]' }],
-        [submittedFileIds]: ['f_123'],
+        [submittedFiles]: [{ file_id: 'f_123', part: 0 }],
       },
     ]);
     expect(JSON.stringify(result)).not.toContain('f_123');
@@ -603,7 +603,7 @@ describe('convertInputToMessages', () => {
       {
         role: 'user',
         content: [{ type: 'text', text: '[File: unknown]' }],
-        [submittedFileIds]: ['f_123'],
+        [submittedFiles]: [{ file_id: 'f_123', part: 0 }],
       },
     ]);
     expect(JSON.stringify(result)).not.toContain('f_123');
@@ -620,6 +620,29 @@ describe('convertInputToMessages', () => {
     ] as unknown as InputItem[];
     const result = convertInputToMessages(input);
     expect(result).toEqual([{ role: 'user', content: [{ type: 'text', text: 'valid' }] }]);
+  });
+
+  it('notes the place of each file in the content that is stored', () => {
+    const input = [
+      {
+        type: 'message',
+        role: 'user',
+        content: [
+          null,
+          { type: 'input_text', text: 'Compare' },
+          { type: 'input_image', file_id: 'f_1' },
+          { type: 'input_file', file_id: 'f_2', filename: 'b.pdf' },
+          { type: 'input_image', file_id: 'f_1' },
+        ],
+      },
+    ] as unknown as InputItem[];
+    const [message] = convertInputToMessages(input);
+    expect(message[submittedFiles]).toEqual([
+      { file_id: 'f_1', part: 1 },
+      { file_id: 'f_2', part: 2 },
+      { file_id: 'f_1', part: 3 },
+    ]);
+    expect(message.content[2]).toEqual({ type: 'text', text: '[File: b.pdf]' });
   });
 
   // ── Missing text field defaults to empty string ────────────────────

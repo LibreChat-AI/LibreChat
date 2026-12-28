@@ -168,6 +168,7 @@
         "createdAt": "<time>",
         "endpoint": "agents",
         "files": [],
+        "fixedScheduleClaim": "<id:2>",
         "initial_agent_id": "<agent main>",
         "isArchived": false,
         "isMarkedUnread": false,
@@ -214,7 +215,7 @@
         "isCreatedByUser": true,
         "isTemporary": false,
         "isUserSubmitted": true,
-        "messageId": "<id:2>",
+        "messageId": "<id:3>",
         "metadata": {
           "responseInputRole": "user"
         },
@@ -337,7 +338,7 @@
           }
         },
         "model": "<agent main>",
-        "parentMessageId": "<id:2>",
+        "parentMessageId": "<id:3>",
         "sender": "Agent",
         "text": "Done later",
         "tokenCount": 101,
