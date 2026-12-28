@@ -559,8 +559,9 @@ export function createConfigMethods(mongoose: typeof import('mongoose')) {
         .select('role idOnTheSource')
         .lean<{ _id: Types.ObjectId; role?: string; idOnTheSource?: string }[]>()
         .cursor();
-      // Base must also work for the first person assigned an empty profile.
-      const empty = base ? new Set(profiles) : undefined;
+      // Check every role on its own, just as on a role write. The next member
+      // may have no group or individual overrides. Also cover empty profiles.
+      const standalone = base ? new Set(profiles) : undefined;
       const sets = new Map<string, ConfigRecord[]>();
       for await (const row of rows) {
         const id = row._id.toString();
@@ -573,11 +574,15 @@ export function createConfigMethods(mongoose: typeof import('mongoose')) {
         ]
           .map((key) => byId.get(key))
           .filter((profile): profile is ConfigRecord => profile != null);
-        if (empty) for (const profile of applicable) empty.delete(profile);
+        if (standalone) {
+          for (const profile of applicable) {
+            if (profile.principalType !== PrincipalType.ROLE) standalone.delete(profile);
+          }
+        }
         if (principalType === PrincipalType.GROUP || applicable.length)
           sets.set(applicable.map((p) => p._id).join(','), applicable);
       }
-      if (empty) for (const profile of empty) sets.set(profile._id, [profile]);
+      if (standalone) for (const profile of standalone) sets.set(profile._id, [profile]);
       return [...sets.values()];
     },
 

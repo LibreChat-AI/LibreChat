@@ -233,6 +233,15 @@ describe('validation on the Base floor (W2-3)', () => {
     expect(patch.body?.issues).toContainEqual(expect.objectContaining({ path: fieldPath }));
   });
 
+  it('checks Base against a role even when its current member has a group opt-out', async () => {
+    const { save } = imageSettings();
+    const group = { principalType: 'group', principalId: await createGroup('Studio') };
+    await methods.addUserToGroup(await createUser('artist@example.com'), group.principalId);
+    expect((await save(roleParams('USER'), { keepOriginal: true })).statusCode).toBe(201);
+    expect((await save(group, { watermark: { enabled: false } })).statusCode).toBe(201);
+    expect((await save(BASE, { watermark: { enabled: true } })).statusCode).toBe(400);
+  });
+
   it('refuses to remove an opt-out that would restore a conflicting YAML watermark', async () => {
     const handlers = createHandlers({
       fileConfig: { imageGeneration: { watermark: { enabled: true } } },
