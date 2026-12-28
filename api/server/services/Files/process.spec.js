@@ -140,10 +140,10 @@ jest.mock('@librechat/api', () => {
     ...jest.requireActual('../../../../packages/api/src/files/mime'),
     ...jest.requireActual('../../../../packages/api/src/files/upload/code'),
     ...jest.requireActual('../../../../packages/api/src/files/upload/errors'),
-    assertUsableExtractedText: jest.requireActual('../../../../packages/api/src/files/extract')
-      .assertUsableExtractedText,
     extractContextText: jest.requireActual('../../../../packages/api/src/files/extract')
       .extractContextText,
+    persistExtractedTextFile: jest.requireActual('../../../../packages/api/src/files/extract')
+      .persistExtractedTextFile,
     uploadImageBuffer,
     saveBase64Image,
     sanitizeFilename: jest.fn((n) => n),

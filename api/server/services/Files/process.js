@@ -34,13 +34,12 @@ const {
   extractContextText,
   extractDocumentText,
   extractInspectableFileText,
-  assertUsableExtractedText,
+  persistExtractedTextFile,
   assertExtractedTextInspectable,
   getFileExtractionLogDetails,
   getUploadExtractedTextPlan,
   resolveUploadFallback,
   UPLOAD_EXTRACTED_TEXT_PLANS,
-  MAX_STORED_EXTRACTED_TEXT_BYTES,
   abortOnClose,
   inspectLargeContent,
   extractFileContent,
@@ -706,53 +705,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
       });
     const { fileLabel: extractionFileLabel } = getExtractionLogDetails(undefined);
 
-    /**
-     * @param {object} params
-     * @param {string} params.text
-     * @param {boolean} params.isTranscript
-     * @return {Promise<void>}
-     */
-    const createTextFile = async ({ text, isTranscript = false }) => {
-      if (!isTranscript) {
-        assertExtractedTextInspectable({
-          filters: appConfig?.filters,
-          text,
-        });
-      }
-      assertUsableExtractedText(text);
-      const textBytes = Buffer.byteLength(text, 'utf8');
-      if (textBytes > MAX_STORED_EXTRACTED_TEXT_BYTES) {
-        throw new Error(
-          `Extracted text from "${file.originalname}" exceeds the ${MAX_STORED_EXTRACTED_TEXT_BYTES / megabyte}MB storage limit (${Math.round(textBytes / megabyte)}MB). Try a shorter document.`,
-        );
-      }
-      if (
-        hasActiveFileFieldPolicy(appConfig?.filters, [
-          isTranscript ? 'transcript' : 'extracted_text',
-        ])
-      ) {
-        const content = isTranscript ? { transcript: text } : { extractedText: text };
-        const finding = await inspectLargeContent(
-          extractFileContent(content),
-          { filters: appConfig.filters },
-          abortOnClose(res),
-        );
-        if (finding != null) {
-          const blockResponse = contentFilterBlockResponse(finding);
-          if (sseStream) {
-            sseStream.sendError({
-              ...blockResponse,
-              code: 400,
-              temp_file_id,
-              tool_resource,
-              display_to_user: true,
-            });
-          } else {
-            res.status(400).json(blockResponse);
-          }
-          return;
-        }
-      }
+    const storeTextFile = async (text) => {
       const isImageFile = file.mimetype.startsWith('image');
       const source = getFileStrategy(appConfig, { isImage: isImageFile });
       const { handleFileUpload } = getStrategyFunctions(source);
@@ -811,15 +764,46 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
         ...retentionExpiry,
       };
 
-      const result = await recordAgentUpload({
+      return recordAgentUpload({
         cleanup: storedCleanup,
         link: agentFileLink,
         addLink: db.addAgentResourceFile,
         removeLinks: db.removeAgentResourceFiles,
         createRecord: () => createOwnedFile(fileInfo, true),
       });
-      sendUploadSuccess(res, sseStream, 'Agent file uploaded and processed successfully', result);
     };
+
+    /**
+     * @param {object} params
+     * @param {string} params.text
+     * @param {boolean} [params.isTranscript]
+     * @return {Promise<void>}
+     */
+    const createTextFile = ({ text, isTranscript = false }) =>
+      persistExtractedTextFile({
+        text,
+        isTranscript,
+        filename: file.originalname,
+        filters: appConfig?.filters,
+        tempFileId: temp_file_id,
+        toolResource: tool_resource,
+        res,
+        sseStream,
+        assertInspectable: assertExtractedTextInspectable,
+        hasActiveFieldPolicy: hasActiveFileFieldPolicy,
+        extractContent: extractFileContent,
+        inspectContent: inspectLargeContent,
+        getSignal: () => abortOnClose(res),
+        formatBlockResponse: contentFilterBlockResponse,
+        sendSuccess: (result) =>
+          sendUploadSuccess(
+            res,
+            sseStream,
+            'Agent file uploaded and processed successfully',
+            result,
+          ),
+        store: storeTextFile,
+      });
 
     const fileConfig = mergeFileConfig(appConfig.fileConfig);
     const extractedTextPlan = getUploadExtractedTextPlan({

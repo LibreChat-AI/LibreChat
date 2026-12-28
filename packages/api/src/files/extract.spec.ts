@@ -6,6 +6,7 @@ import {
   extractInspectableFileText,
   getFileExtractionLogDetails,
   hasUsableExtractedText,
+  persistExtractedTextFile,
 } from './extract';
 import { EmptyExtractedTextError, SpreadsheetBusyError } from './upload/errors';
 import { SpreadsheetLimitError } from './documents/workbook';
@@ -217,5 +218,45 @@ describe('extracted file text inspection boundary', () => {
         details,
       }),
     ).rejects.toBeInstanceOf(EmptyExtractedTextError);
+  });
+
+  it('rejects empty text and enforces inspection before persisting extracted text files', async () => {
+    const store = jest.fn(async (validatedText: string) => ({ text: validatedText }));
+    const sendSuccess = jest.fn();
+    const json = jest.fn();
+    const res = { status: jest.fn(() => ({ json })) };
+
+    await expect(
+      persistExtractedTextFile({
+        text: '   \n\t  ',
+        filename: 'blank.txt',
+        res,
+        store,
+        sendSuccess,
+      }),
+    ).rejects.toBeInstanceOf(EmptyExtractedTextError);
+    expect(store).not.toHaveBeenCalled();
+
+    await expect(
+      persistExtractedTextFile({
+        text: '',
+        filename: 'blank.txt',
+        filters: strictExtractedTextFilters,
+        res,
+        store,
+        sendSuccess,
+      }),
+    ).rejects.toBeInstanceOf(UninspectableFileError);
+    expect(store).not.toHaveBeenCalled();
+
+    await persistExtractedTextFile({
+      text: 'usable content',
+      filename: 'notes.txt',
+      res,
+      store,
+      sendSuccess,
+    });
+    expect(store).toHaveBeenCalledWith('usable content');
+    expect(sendSuccess).toHaveBeenCalledWith({ text: 'usable content' });
   });
 });

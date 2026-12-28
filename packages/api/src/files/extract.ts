@@ -2,11 +2,15 @@ import { megabyte, isNativelyReadableText, documentParserMimeTypes } from 'libre
 import type { FiltersConfig } from 'librechat-data-provider';
 import {
   getBlockedUninspectableFileField,
+  hasActiveFileFieldPolicy,
   hasActiveFilePolicy,
   UninspectableFileError,
 } from '../protection/files';
 import { EmptyExtractedTextError, SpreadsheetBusyError } from './upload/errors';
+import { contentFilterBlockResponse } from '../middleware/contentFilter';
+import { extractFileContent } from '../protection/adapters/submissions';
 import { SpreadsheetLimitError } from './documents/workbook';
+import { inspectLargeContent } from '../protection/runtime';
 import { getSafeErrorMetadata } from '../utils/errors';
 
 /**
@@ -165,4 +169,89 @@ export async function extractContextText({
   });
   assertUsableExtractedText(result?.text);
   return result as { text: string };
+}
+
+export interface ExtractedTextBlockResponder {
+  readonly status: (code: number) => { json: (body: unknown) => unknown };
+}
+
+export interface ExtractedTextSseStream {
+  readonly sendError: (payload: Record<string, unknown>) => void;
+}
+
+/**
+ * Validates extracted text or transcript content, runs active file content-filter policies, and
+ * persists the file only after every check succeeds.
+ */
+export async function persistExtractedTextFile<TResult>({
+  text,
+  isTranscript = false,
+  filename,
+  filters,
+  maxTextBytes = MAX_STORED_EXTRACTED_TEXT_BYTES,
+  tempFileId = null,
+  toolResource,
+  res,
+  sseStream,
+  assertInspectable = assertExtractedTextInspectable,
+  hasActiveFieldPolicy = hasActiveFileFieldPolicy,
+  extractContent = extractFileContent,
+  inspectContent = inspectLargeContent,
+  getSignal,
+  formatBlockResponse = contentFilterBlockResponse,
+  store,
+  sendSuccess,
+}: {
+  readonly text: string;
+  readonly isTranscript?: boolean;
+  readonly filename: string;
+  readonly filters?: FiltersConfig;
+  readonly maxTextBytes?: number;
+  readonly tempFileId?: string | null;
+  readonly toolResource?: string;
+  readonly res: ExtractedTextBlockResponder;
+  readonly sseStream?: ExtractedTextSseStream | null;
+  readonly assertInspectable?: typeof assertExtractedTextInspectable;
+  readonly hasActiveFieldPolicy?: typeof hasActiveFileFieldPolicy;
+  readonly extractContent?: typeof extractFileContent;
+  readonly inspectContent?: typeof inspectLargeContent;
+  readonly getSignal?: () => AbortSignal | undefined;
+  readonly formatBlockResponse?: typeof contentFilterBlockResponse;
+  readonly store: (validatedText: string) => Promise<TResult>;
+  readonly sendSuccess: (result: TResult) => void;
+}): Promise<void> {
+  if (!isTranscript) {
+    assertInspectable({
+      filters,
+      text,
+    });
+  }
+  assertUsableExtractedText(text);
+  const textBytes = Buffer.byteLength(text, 'utf8');
+  if (textBytes > maxTextBytes) {
+    throw new Error(
+      `Extracted text from "${filename}" exceeds the ${maxTextBytes / megabyte}MB storage limit (${Math.round(textBytes / megabyte)}MB). Try a shorter document.`,
+    );
+  }
+  if (hasActiveFieldPolicy(filters, [isTranscript ? 'transcript' : 'extracted_text'])) {
+    const content = isTranscript ? { transcript: text } : { extractedText: text };
+    const finding = await inspectContent(extractContent(content), { filters }, getSignal?.());
+    if (finding != null) {
+      const blockResponse = formatBlockResponse(finding);
+      if (sseStream) {
+        sseStream.sendError({
+          ...blockResponse,
+          code: 400,
+          temp_file_id: tempFileId,
+          tool_resource: toolResource,
+          display_to_user: true,
+        });
+      } else {
+        res.status(400).json(blockResponse);
+      }
+      return;
+    }
+  }
+  const result = await store(text);
+  sendSuccess(result);
 }
