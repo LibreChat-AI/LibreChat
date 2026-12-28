@@ -254,7 +254,12 @@ export function createTerminalRunErrorObserver({
       const providerMessage =
         protectionEnabled !== false
           ? undefined
-          : getProviderErrorMessage(spoken, maxProviderErrorChars);
+          : /** The headline names the status, so the number the library repeats is dropped. */
+            getProviderErrorMessage(
+              spoken,
+              maxProviderErrorChars,
+              status != null ? 'echoed' : undefined,
+            );
       /** `internal` lets the client tell our own fault from a refusal it cannot explain, so it
        *  does not suggest leaving the conversation's files out of a failure they did not cause. */
       return shortenErrorText(

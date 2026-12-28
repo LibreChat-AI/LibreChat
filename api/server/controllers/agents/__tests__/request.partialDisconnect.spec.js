@@ -45,6 +45,7 @@ jest.mock('@librechat/data-schemas', () => ({
   captureGenerationWrites: jest.requireActual('@librechat/data-schemas').captureGenerationWrites,
   logger: mockLogger,
   redactMessage: jest.requireActual('@librechat/data-schemas').redactMessage,
+  redactKeys: jest.requireActual('@librechat/data-schemas').redactKeys,
   shortenErrorText: jest.requireActual('@librechat/data-schemas').shortenErrorText,
   tenantStorage: {
     run: (...args) => mockTenantStorageRun(...args),
@@ -157,7 +158,7 @@ jest.mock('@librechat/api', () => ({
   foregroundAppendRetry: jest.requireActual('@librechat/api').foregroundAppendRetry,
   isCompletionTurn: jest.requireActual('@librechat/api').isCompletionTurn,
   assertChatProjectInstructions: jest.requireActual('@librechat/api').assertChatProjectInstructions,
-  getChatProjectTurnFailure: jest.requireActual('@librechat/api').getChatProjectTurnFailure,
+  getInitializationFailure: jest.requireActual('@librechat/api').getInitializationFailure,
   GenerationJobManager: mockGenerationJobManager,
   getReferencedQuotes: jest.fn(() => null),
   cleanupMCPRequestContext: jest.fn(),
