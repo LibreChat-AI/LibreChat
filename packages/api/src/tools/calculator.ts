@@ -10,6 +10,7 @@ import {
 } from 'mathjs';
 import type { MathNode } from 'mathjs';
 
+// Bound parser work and evaluation depth on the server's event loop, independent of configuration.
 const MAX_EXPRESSION_LENGTH = 512;
 const INVALID_EXPRESSION = "I don't know how to do that.";
 
@@ -37,7 +38,13 @@ const binaryOperators = new Map<string, (left: number, right: number) => number>
   ['multiply', (left, right) => left * right],
   ['divide', (left, right) => left / right],
   ['pow', (left, right) => left ** right],
-  ['mod', (left, right) => left - right * Math.floor(left / right)],
+  [
+    'mod',
+    (left, right) => {
+      const remainder = left % right;
+      return remainder !== 0 && remainder < 0 !== right < 0 ? remainder + right : remainder;
+    },
+  ],
 ]);
 
 function evaluateNumber(node: MathNode): number {

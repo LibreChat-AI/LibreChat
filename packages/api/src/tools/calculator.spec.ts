@@ -8,6 +8,9 @@ it.each([
   ['2^3^2', '512'],
   ['2 cos(pi)', '-2'],
   ['1.5e2 / 3', '50'],
+  ['10000000000000000 mod 3', '1'],
+  ['-5 mod 3', '1'],
+  ['5 mod -3', '-1'],
 ])('evaluates the scalar expression %s', async (expression, expected) => {
   await expect(calculator.invoke({ input: expression })).resolves.toBe(expected);
 });
