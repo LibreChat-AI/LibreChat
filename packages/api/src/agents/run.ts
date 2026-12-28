@@ -2976,7 +2976,7 @@ type CallbackClientOptions = {
 
 type RunModelCallback =
   | {
-      name: 'librechat-skill-usage';
+      name: 'librechat-skill-usage' | 'librechat-follow-replay';
       handleChatModelStart: ModelBoundChatModelCallback['handleChatModelStart'];
     }
   | ModelBoundChatModelCallback
@@ -4577,6 +4577,18 @@ export async function createRun({
           },
         }
       : shapedSummarization;
+
+    // Direct graph tools do not emit PostToolBatch. Once the model starts another
+    // turn its calls are new proposals, even if the previous batch was all direct.
+    if (followReplay?.size && automationReview) {
+      const completed: RunModelCallback = {
+        name: 'librechat-follow-replay',
+        handleChatModelStart(_model, _messages, _id, _parent, _extra, _tags, metadata) {
+          if (metadata?.summarization !== true) followReplay.clear();
+        },
+      };
+      agentCallbacks = [...(agentCallbacks ?? []), completed];
+    }
 
     // Isolated children receive their own skill instructions. Graph construction alone
     // does not mean a member ran, so count them on its first non-summary model call.

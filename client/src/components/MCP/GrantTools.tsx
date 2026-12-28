@@ -1,7 +1,12 @@
 import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Label, Button, Checkbox } from '@librechat/client';
-import { Constants, isGrantGroup, createGrantItemReader } from 'librechat-data-provider';
+import {
+  Constants,
+  isActionTool,
+  isGrantGroup,
+  createGrantItemReader,
+} from 'librechat-data-provider';
 import type { RunGrantTarget, RunGrantView, ConfirmRunGrant } from 'librechat-data-provider';
 import type { LocalizeFunction } from '~/common';
 import { builtinName } from '~/components/SidePanel/Agents/Tools/items/names';
@@ -505,7 +510,7 @@ export default function GrantTools({
   const read = itemReader(data.tools);
   const { data: plugins } = useAvailableToolsQuery({
     enabled: [...data.tools.offered, ...data.tools.allowed].some(
-      (id) => !builtinName(id) && read(id).kind === 'other',
+      (id) => !builtinName(id) && !isActionTool(id) && read(id).kind === 'other',
     ),
     select: (tools) => new Map(tools.map((tool) => [tool.pluginKey, tool.name ?? tool.pluginKey])),
   });
