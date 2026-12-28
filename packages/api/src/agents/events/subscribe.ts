@@ -600,6 +600,8 @@ const tools: AutomationTools<SubscribeToolDeps> = createAutomationTools<
   stops: (req) => (isChannelMessage(req) || hasChannelName(req) ? CHANNEL.error : undefined),
   words: {
     unattended: 'A scheduled or event-started run may subscribe to nothing.',
+    delegated:
+      'A delegated API key may not subscribe to events. Set up an event trigger in Automations.',
     blocked: 'Subscribing needs approval, and approvals are turned off on this server.',
     role: "The person's role may not subscribe to events.",
     nobody:

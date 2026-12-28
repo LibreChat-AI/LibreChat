@@ -379,6 +379,9 @@ test.describe('chat list properties menu', () => {
     if (!sidebarWaitsForConfig) {
       await openEndpointFacet();
       await expect(endpoints.first()).toHaveAttribute('aria-disabled', 'true');
+      /* A disabled row needs a forced click, which would not wait for the opening menu to stand
+       * still and could land on the next row. The hover waits for that. */
+      await endpoints.first().hover();
       await endpoints.first().click({ force: true });
       await expect(endpoints.first()).toHaveAttribute('aria-checked', 'false');
 

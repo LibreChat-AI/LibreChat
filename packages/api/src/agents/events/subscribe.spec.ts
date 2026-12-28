@@ -41,6 +41,7 @@ import { createAutomationReview } from '~/agents/automations/approval';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { withRunTicket } from '~/agents/host/context';
 import { asTurn } from '~/agents/chat/turn.helper';
+import { startKeyRun } from '~/apiKeys/run.helper';
 import { RefreshNeeded } from '~/pulls/oauth';
 import { createProviders } from './providers';
 
@@ -98,6 +99,8 @@ interface Setup {
   permissions?: Partial<Record<Permissions, boolean>>;
   capability?: boolean;
   request?: object;
+  /** What the operator lets API keys use. The request is then the run of one. */
+  keys?: 'owner' | 'delegated';
   conversationId?: string;
   /** What the person's own account sees; by default the pull request that is asked for. */
   see?: Unseen;
@@ -142,6 +145,7 @@ async function open(setup: Setup = {}) {
         capabilities: [AgentCapabilities.subscribe],
         subscribe: setup.subscribe,
         toolApproval: setup.toolApproval,
+        ...(setup.keys && { remoteApi: { integrations: { mode: setup.keys } } }),
       },
     },
   } as unknown as AppConfig;
@@ -151,6 +155,7 @@ async function open(setup: Setup = {}) {
     body: {},
     ...setup.request,
   } as unknown as ServerRequest;
+  if (setup.keys) await startKeyRun(req, AGENT);
   const kind = setup.kind ?? 'pr';
   const see = jest.fn(
     async (_person: unknown, _provider: unknown, target: Sought): Promise<Sight> =>
@@ -875,6 +880,57 @@ describe('who gets the tools', () => {
         typeof getBackgroundResponseWorkerRecord
       >);
       expect((await open(allowed)).toolNames).toEqual(ALL);
+    });
+  });
+
+  describe('in a run of an API key', () => {
+    const recordOf = jest.mocked(getBackgroundResponseWorkerRecord);
+    const event = {
+      id: 'event-1',
+      type: 'review.submitted',
+      occurredAt: 1,
+      source: { type: 'remote_api_key', id: 'key-1' },
+    };
+    const posted = { agent_id: AGENT, agentTrigger: { version: 1, deliveryId: 'd-1', event } };
+    const runs: Array<[string, object, { sourceKeyId: string } | undefined]> = [
+      ['a request', { apiKeyId: 'key-1' }, undefined],
+      ['a queued response', {}, { sourceKeyId: 'key-1' }],
+      [
+        'an event the key posted',
+        { ...asTurn({ triggered: true, body: posted }), body: posted },
+        undefined,
+      ],
+    ];
+    /** All an operator can allow. */
+    const allowed = { subscribe: { unattended: true }, toolApproval: { allow: [SUBSCRIBE] } };
+    const arrange = (record?: { sourceKeyId: string }) =>
+      recordOf.mockReturnValue(record as ReturnType<typeof getBackgroundResponseWorkerRecord>);
+    afterEach(() => recordOf.mockReset());
+
+    it.each(runs)(
+      'lists and stops but does not subscribe where keys are delegated: %s',
+      async (_run, request, record) => {
+        const userId = newUser();
+        await connect();
+        expect((await (await open({ userId })).subscribe()).subscribed).toBeDefined();
+        arrange(record);
+        const run = await open({ userId, request, keys: 'delegated', ...allowed });
+        expect(run.toolNames).toEqual([FIND_SUBSCRIPTIONS, UNSUBSCRIBE]);
+        expect(run.resolve(SUBSCRIBE)).toBeNull();
+        const listed = await run.find_all();
+        expect(listed.cannot_subscribe?.code).toBe('delegated_api_key');
+        expect(listed.this_chat_follows).toHaveLength(1);
+        expect(await run.unsubscribe()).toHaveProperty('unsubscribed');
+        expect(await run.held()).toEqual([]);
+      },
+    );
+
+    it.each(runs)('subscribes where a key acts as its owner: %s', async (_run, request, record) => {
+      await connect();
+      arrange(record);
+      const run = await open({ request, keys: 'owner', ...allowed });
+      expect(run.toolNames).toEqual(ALL);
+      expect((await run.subscribe()).subscribed).toBeDefined();
     });
   });
 
