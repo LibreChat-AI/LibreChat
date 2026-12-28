@@ -9,6 +9,7 @@ import {
   submissionByIndex,
   useBranchRecall,
   ChatSessionProvider,
+  LiveAskPausesContext,
   useScrollbarGutterSeed,
   useChatSessionMessages,
   ComposerRestoreProvider,
@@ -32,6 +33,7 @@ import ProjectBadge from '~/components/Projects/ProjectBadge';
 import { OwnerTextProvider } from './Messages/PrivateText';
 import { TargetContext } from '~/Providers/TargetContext';
 import useScheduledAnswer from '~/hooks/Chat/scheduled';
+import AskHost, { useDrawnAskPauses } from './AskHost';
 import PlaygroundHost from './Playground/Host';
 import { branchMemory } from '~/utils/branch';
 import useTarget from '~/hooks/Chat/target';
@@ -42,7 +44,6 @@ import ChatForm from './Input/ChatForm';
 import { TraceSurface } from './Trace';
 import Lia from '~/components/Lia';
 import Watching from './Watching';
-import AskHost from './AskHost';
 import Landing from './Landing';
 import Header from './Header';
 import store from '~/store';
@@ -119,6 +120,7 @@ function ChatViewScreen({
   submission,
 }: ChatViewScreenProps) {
   const { messages, isLoading, isFetching } = useChatSessionMessages(conversationId, index);
+  const pauses = useDrawnAskPauses(messages);
   useBranchRecall({
     conversationId,
     messages,
@@ -128,59 +130,61 @@ function ChatViewScreen({
     memory: branchMemory,
   });
   return (
-    <ChatScreen
-      index={index}
-      conversationId={conversationId}
-      messages={messages}
-      fileMap={fileMap}
-      isLoading={isLoading}
-      project={project}
-      landingFooter={landingFooter}
-      configuredFooter={configuredFooter}
-      renderHeader={({ parentConversationId, readOnly }) => (
-        <Header parentConversationId={parentConversationId} readOnly={readOnly} />
-      )}
-      renderBadge={(projectId) => <ProjectBadge projectId={projectId} />}
-      renderMessages={renderMessages}
-      landing={<Landing centerFormOnLanding={centerFormOnLanding} />}
-      renderColumn={(column, { isLanding }) => (
-        <OwnerTextProvider
-          messages={messages}
-          conversationId={conversationId}
-          isSubmitting={isSubmitting}
-        >
-          {/* The welcome screen only, behind its column: a theme's backdrop covers the
-              greeting and the composer together and goes with them on the first message. It
-              paints nothing unless the theme asks and the build registers one. */}
-          {isLanding && <WelcomeBackdrop />}
-          <ConversationFilesProvider messages={messages}>{column}</ConversationFilesProvider>
-        </OwnerTextProvider>
-      )}
-      starters={<ConversationStarters />}
-      renderComposer={({ isLanding, footerBelow, project: composerProject, placeholder }) => (
-        /* Typing a first message is the cue that the list is next. */
-        <div className="contents" onFocusCapture={warmMessages}>
-          {!isLanding && <Watching conversationId={conversationId} isSubmitting={isSubmitting} />}
-          {isLanding && <HeldSend conversationId={conversationId} index={index} />}
-          <ChatForm
-            index={index}
-            routePending={routePending}
-            placeholder={placeholder}
-            project={composerProject}
-            isLandingPage={isLanding}
-            enterToSend={enterToSend}
-            autoSendText={autoSendText}
-            speechSettingsInitialized={speechSettingsInitialized}
-            footerBelow={footerBelow}
-            centerFormOnLanding={centerFormOnLanding}
-          />
-        </div>
-      )}
-      renderFooter={renderFooter}
-      renderMascot={(bandRef, landing) => (
-        <Lia bandRef={bandRef} landing={landing} submission={submission} />
-      )}
-    />
+    <LiveAskPausesContext.Provider value={pauses}>
+      <ChatScreen
+        index={index}
+        conversationId={conversationId}
+        messages={messages}
+        fileMap={fileMap}
+        isLoading={isLoading}
+        project={project}
+        landingFooter={landingFooter}
+        configuredFooter={configuredFooter}
+        renderHeader={({ parentConversationId, readOnly }) => (
+          <Header parentConversationId={parentConversationId} readOnly={readOnly} />
+        )}
+        renderBadge={(projectId) => <ProjectBadge projectId={projectId} />}
+        renderMessages={renderMessages}
+        landing={<Landing centerFormOnLanding={centerFormOnLanding} />}
+        renderColumn={(column, { isLanding }) => (
+          <OwnerTextProvider
+            messages={messages}
+            conversationId={conversationId}
+            isSubmitting={isSubmitting}
+          >
+            {/* The welcome screen only, behind its column: a theme's backdrop covers the
+                greeting and the composer together and goes with them on the first message. It
+                paints nothing unless the theme asks and the build registers one. */}
+            {isLanding && <WelcomeBackdrop />}
+            <ConversationFilesProvider messages={messages}>{column}</ConversationFilesProvider>
+          </OwnerTextProvider>
+        )}
+        starters={<ConversationStarters />}
+        renderComposer={({ isLanding, footerBelow, project: composerProject, placeholder }) => (
+          /* Typing a first message is the cue that the list is next. */
+          <div className="contents" onFocusCapture={warmMessages}>
+            {!isLanding && <Watching conversationId={conversationId} isSubmitting={isSubmitting} />}
+            {isLanding && <HeldSend conversationId={conversationId} index={index} />}
+            <ChatForm
+              index={index}
+              routePending={routePending}
+              placeholder={placeholder}
+              project={composerProject}
+              isLandingPage={isLanding}
+              enterToSend={enterToSend}
+              autoSendText={autoSendText}
+              speechSettingsInitialized={speechSettingsInitialized}
+              footerBelow={footerBelow}
+              centerFormOnLanding={centerFormOnLanding}
+            />
+          </div>
+        )}
+        renderFooter={renderFooter}
+        renderMascot={(bandRef, landing) => (
+          <Lia bandRef={bandRef} landing={landing} submission={submission} />
+        )}
+      />
+    </LiveAskPausesContext.Provider>
   );
 }
 

@@ -372,6 +372,7 @@ export {
   useLiveAskPauses,
   askSubmitStatusAtom,
   askAnswerCheckedAtom,
+  LiveAskPausesContext,
   AskAnswerHostProvider,
   askAnswerSelectionAtom,
   expandedAskActionsAtom,
