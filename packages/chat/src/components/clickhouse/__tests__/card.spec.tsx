@@ -7,8 +7,8 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import type { ReactElement } from 'react';
 import type { ClickHouseChartProps, ClickHouseQueryActionsProps } from '../types';
 import type { ClickHouseToolCardProps } from '../Card';
-import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { ToolDisclosureKeyContext } from '../../../react/parts/disclosure';
+import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { MessagePartsHostProvider } from '../../../react/host';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import { ClickHouseToolCard } from '../Card';
