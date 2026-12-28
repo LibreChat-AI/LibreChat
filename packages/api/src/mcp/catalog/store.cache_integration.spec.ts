@@ -400,6 +400,85 @@ describeRedis('MCP catalog fence compatibility (real Redis)', () => {
     },
   );
 
+  const toolsWithEmptyArray = () => ({
+    searcher: {
+      type: 'function' as const,
+      function: {
+        name: 'searcher',
+        parameters: {
+          type: 'object' as const,
+          properties: { tags: { type: 'array' as const } },
+          required: [],
+        },
+      },
+    },
+  });
+
+  it.each(['global', 'user', 'migration', 'app'] as const)(
+    'keeps empty tool-schema arrays intact through the %s write path',
+    async (path) => {
+      const store = createStore(false);
+      if (path === 'global') {
+        await expect(store.setCachedTools(toolsWithEmptyArray())).resolves.toBe(true);
+        expect(await redis.get(globalKey)).toContain('"required":[]');
+        await expect(store.getCachedTools()).resolves.toEqual(toolsWithEmptyArray());
+        return;
+      }
+      if (path === 'user') {
+        const generation = (await store.getMCPToolsCacheGeneration({
+          userId,
+          serverName,
+        })) as string;
+        await expect(
+          store.setCachedToolsIfCurrent(toolsWithEmptyArray(), {
+            userId,
+            serverName,
+            configGeneration: 'config',
+            publicationGeneration: generation,
+          }),
+        ).resolves.toBe(true);
+        const raw = await redis.get(
+          `${prefix}::${CacheKeys.TOOL_CACHE}:${ToolCacheKeys.MCP_SERVER(userId, serverName, 'config')}`,
+        );
+        expect(raw).toContain('"required":[]');
+        await expect(
+          store.getCachedTools({ userId, serverName, configGeneration: 'config' }),
+        ).resolves.toEqual(toolsWithEmptyArray());
+        return;
+      }
+      if (path === 'migration') {
+        const generation = await store.getMCPToolsCacheGeneration({ userId, serverName });
+        const legacyKey = `${prefix}::${CacheKeys.TOOL_CACHE}:${ToolCacheKeys.MCP_SERVER(userId, serverName)}`;
+        keys.add(legacyKey);
+        await redis.set(
+          legacyKey,
+          JSON.stringify({ value: toolsWithEmptyArray(), expires: Date.now() + 60_000 }),
+        );
+        await expect(
+          store.getCachedTools({ userId, serverName, configGeneration: 'config' }),
+        ).resolves.toEqual(toolsWithEmptyArray());
+        void generation;
+        // The migration returns the in-memory object it built, so the Lua write
+        // is only visible in the stored entry.
+        const migratedRaw = await redis.get(
+          `${prefix}::${CacheKeys.TOOL_CACHE}:${ToolCacheKeys.MCP_SERVER(userId, serverName, 'config')}`,
+        );
+        expect(migratedRaw).toContain('"required":[]');
+        return;
+      }
+      await expect(
+        store.setCachedAppServerTools('server', 'config', toolsWithEmptyArray()),
+      ).resolves.toBe(true);
+      const raw = await redis.get(
+        `${prefix}::${CacheKeys.TOOL_CACHE}:${ToolCacheKeys.MCP_APP_SERVER('server', 'config')}`,
+      );
+      expect(raw).toContain('"required":[]');
+      await expect(store.getCachedAppServerTools('server', 'config')).resolves.toEqual(
+        toolsWithEmptyArray(),
+      );
+    },
+  );
+
   it('rejects a delayed new write after an old replica replaces its legacy fence', async () => {
     const store = createStore(false);
     const entered = barrier();

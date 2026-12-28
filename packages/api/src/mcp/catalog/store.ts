@@ -3,6 +3,7 @@ import calculateSlot from 'cluster-key-slot';
 import { logger } from '@librechat/data-schemas';
 import { CacheKeys, Time } from 'librechat-data-provider';
 import type { LCAvailableTools } from '../types';
+import { PRESERVE_EMPTY_ARRAYS_LUA } from '../registry/cache/preserveEmptyArraysLua';
 
 const GLOBAL_LOCK_TTL_MS = 30_000;
 const LOCK_FENCE_SAFETY_MS = 1_000;
@@ -92,6 +93,7 @@ return 1
 `;
 
 const MIGRATE_USER_TOOLS_IF_OWNER_SCRIPT = `
+${PRESERVE_EMPTY_ARRAYS_LUA}
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return -1 end
 ${legacyOwnershipCheck(5, -1)}
 if redis.call('EXISTS', KEYS[2]) == 1 or redis.call('EXISTS', KEYS[4]) == 1 then return 0 end
@@ -102,9 +104,10 @@ if rawGeneration then
 else
   redis.call('PSETEX', KEYS[3], ARGV[4], cjson.encode({value=ARGV[2], expires=tonumber(ARGV[3])}))
 end
-local decodedEntry, entry = pcall(cjson.decode, ARGV[5])
+local sentinel = emptyArraySentinel(ARGV[5])
+local decodedEntry, entry = pcall(cjson.decode, protectEmptyArrays(ARGV[5], sentinel))
 if not decodedEntry then return redis.error_reply('Invalid MCP tools migration entry') end
-redis.call('PSETEX', KEYS[4], ARGV[7], cjson.encode({value=entry, expires=tonumber(ARGV[6])}))
+redis.call('PSETEX', KEYS[4], ARGV[7], restoreEmptyArrays(cjson.encode({value=entry, expires=tonumber(ARGV[6])}), sentinel))
 return 1
 `;
 
@@ -119,24 +122,28 @@ return 1
 `;
 
 const WRITE_USER_TOOLS_SCRIPT = `
+${PRESERVE_EMPTY_ARRAYS_LUA}
 local raw = redis.call('GET', KEYS[1])
 if not raw then return 0 end
 local decoded, value = pcall(cjson.decode, raw)
 if not decoded or type(value) ~= 'table' or value['value'] ~= ARGV[1] then return 0 end
 value['expires'] = tonumber(ARGV[2])
 redis.call('PSETEX', KEYS[1], ARGV[3], cjson.encode(value))
-local decodedEntry, entry = pcall(cjson.decode, ARGV[4])
+local sentinel = emptyArraySentinel(ARGV[4])
+local decodedEntry, entry = pcall(cjson.decode, protectEmptyArrays(ARGV[4], sentinel))
 if not decodedEntry then return redis.error_reply('Invalid MCP tools cache entry') end
-redis.call('PSETEX', KEYS[2], ARGV[6], cjson.encode({value=entry, expires=tonumber(ARGV[5])}))
+redis.call('PSETEX', KEYS[2], ARGV[6], restoreEmptyArrays(cjson.encode({value=entry, expires=tonumber(ARGV[5])}), sentinel))
 return 1
 `;
 
 const WRITE_GLOBAL_IF_OWNER_SCRIPT = `
+${PRESERVE_EMPTY_ARRAYS_LUA}
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
 ${legacyOwnershipCheck(3, 0)}
-local decoded, tools = pcall(cjson.decode, ARGV[2])
+local sentinel = emptyArraySentinel(ARGV[2])
+local decoded, tools = pcall(cjson.decode, protectEmptyArrays(ARGV[2], sentinel))
 if not decoded then return redis.error_reply('Invalid global tools catalog') end
-redis.call('PSETEX', KEYS[2], ARGV[4], cjson.encode({value=tools, expires=tonumber(ARGV[3])}))
+redis.call('PSETEX', KEYS[2], ARGV[4], restoreEmptyArrays(cjson.encode({value=tools, expires=tonumber(ARGV[3])}), sentinel))
 return 1
 `;
 
@@ -151,6 +158,7 @@ return tostring(revision)
 `;
 
 const WRITE_APP_TOOLS_IF_CURRENT_SCRIPT = `
+${PRESERVE_EMPTY_ARRAYS_LUA}
 local current = redis.call('GET', KEYS[1])
 if current and tonumber(current) > tonumber(ARGV[1]) then return 0 end
 local rawCurrentEntry = redis.call('GET', KEYS[2])
@@ -162,10 +170,11 @@ if rawCurrentEntry then
     if storedRevisionNumber and storedRevisionNumber > tonumber(ARGV[1]) then return 0 end
   end
 end
-local decodedEntry, entry = pcall(cjson.decode, ARGV[2])
+local sentinel = emptyArraySentinel(ARGV[2])
+local decodedEntry, entry = pcall(cjson.decode, protectEmptyArrays(ARGV[2], sentinel))
 if not decodedEntry then return redis.error_reply('Invalid MCP app tools cache entry') end
 redis.call('PSETEX', KEYS[1], ARGV[5], ARGV[1])
-redis.call('PSETEX', KEYS[2], ARGV[4], cjson.encode({value=entry, expires=tonumber(ARGV[3])}))
+redis.call('PSETEX', KEYS[2], ARGV[4], restoreEmptyArrays(cjson.encode({value=entry, expires=tonumber(ARGV[3])}), sentinel))
 return 1
 `;
 
