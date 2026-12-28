@@ -329,7 +329,10 @@ describe('before asking to follow', () => {
 
   it('leaves rotation of a covered, renewable connection to execution', async () => {
     await connect('1');
-    const { preview, find, held, made } = await open();
+    await connect('2', 'other');
+    const { preview, find, held, made } = await open({
+      found: { ok: false, error: { code: 'limited' } },
+    });
     find.mockRejectedValueOnce(new RefreshNeeded());
     expect(await preview()).toMatchObject({ decision: 'ask' });
     expect(await held()).toEqual([]);

@@ -198,7 +198,6 @@ async function findConnection(
     .filter((entry) => entry.provider === provider && entry.status === 'active')
     .sort((a, b) => Number(isOwn(b)) - Number(isOwn(a)));
   let isDown = false;
-  let renewable: Connection | undefined;
   let asked = 0;
   for (const connection of active) {
     if (asked === ASKED) break;
@@ -218,16 +217,14 @@ async function findConnection(
     } catch (error) {
       if (preview && error instanceof RefreshNeeded) {
         // The person's sight and the connection's saved hook coverage are known.
-        // Prefer live credentials, leaving rotation and the repository check to execution.
-        renewable ??= connection;
-        continue;
+        // Keep the same connection priority and trigger terms as execution, which can rotate.
+        return { connection, found: null };
       }
       if (!(error instanceof ProviderError)) throw error;
       isDown = true;
     }
   }
-  if (isDown) return 'unavailable';
-  return renewable ? { connection: renewable, found: null } : 'none';
+  return isDown ? 'unavailable' : 'none';
 }
 
 /** Those of the provider's events the arguments ask for, or the types it has for this kind. */
