@@ -338,7 +338,7 @@ export default function BackgroundTaskCard({
           </div>
           <div className="border-border-light bg-surface-code min-w-0 rounded-lg border p-3">
             <OutputRenderer
-              name="result"
+              name={`${task.taskId}:result`}
               text={isCode ? formatBackgroundCodeOutput(result) : result}
               copyText={result}
             />
@@ -352,7 +352,7 @@ export default function BackgroundTaskCard({
           </div>
           <div className="border-border-light bg-surface-code min-w-0 rounded-lg border p-3">
             <OutputRenderer
-              name="error"
+              name={`${task.taskId}:error`}
               text={isCode ? formatBackgroundCodeOutput(error) : error}
               copyText={error}
             />

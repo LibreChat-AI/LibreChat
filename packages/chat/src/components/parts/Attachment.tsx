@@ -310,14 +310,15 @@ const FileAttachment = memo(({ attachment }: { attachment: Partial<TAttachment> 
   );
 });
 
+/** Names a file's panel by its call too, as two calls of one reply can hold the same file. */
+const panelFile = (attachment: TAttachment | undefined): string =>
+  attachment == null ? '' : `${attachment.toolCallId}:${attachmentFileKey(attachment)}`;
+
 const FileAttachmentGroup = memo(({ attachments }: { attachments: TAttachment[] }) => {
   const localize = useLocalize();
   const panelId = useId();
   /** By the first file: the row only ever grows behind it. */
-  const [isExpanded, setIsExpanded] = usePanelChoice(
-    `files:${attachments[0] == null ? '' : attachmentFileKey(attachments[0])}`,
-    true,
-  );
+  const [isExpanded, setIsExpanded] = usePanelChoice(`files:${panelFile(attachments[0])}`, true);
   const { ref: expandRef } = useExpandCollapse(isExpanded);
   const visibleAttachments = useMemo(() => {
     // Same file identity can arrive twice (e.g. two tool calls touching one
@@ -453,7 +454,7 @@ const TextAttachment = memo(
     const preRef = useRef<HTMLPreElement>(null);
     const settleProps = useAttachmentSettle();
     const [expanded, setExpanded] = usePanelChoice(
-      `text:${attachmentFileKey(attachment as TAttachment)}`,
+      `text:${panelFile(attachment as TAttachment)}`,
       true,
     );
     const [overflowed, setOverflowed] = useState(false);
