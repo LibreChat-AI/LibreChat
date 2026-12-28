@@ -388,7 +388,7 @@ export namespace Agents {
     trigger?: TMessageTrigger;
   }
 
-  /** Client-safe state for one MCP authorization prompt that remains actionable. */
+  /** Client-safe state for one sign-in prompt, of an MCP server or an action, that remains actionable. */
   export interface PendingMCPOAuthPrompt {
     stepId: string;
     runId?: string;
@@ -424,7 +424,7 @@ export namespace Agents {
       data?: unknown;
       [key: string]: unknown;
     }>;
-    /** Pending MCP authorization prompts projected from durable stream state. */
+    /** Pending sign-in prompts of MCP servers and actions, projected from durable stream state. */
     pendingOAuthPrompts?: PendingMCPOAuthPrompt[];
     /** Cumulative provider-reported usage for the run; backfills usage totals on resume */
     collectedUsage?: TTokenUsageEvent[];

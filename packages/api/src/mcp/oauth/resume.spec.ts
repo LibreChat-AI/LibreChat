@@ -137,4 +137,56 @@ describe('projectPendingMCPOAuthPrompts', () => {
       }),
     ]);
   });
+
+  describe('for an action', () => {
+    const step = (status?: Agents.RunStep['status']): Agents.RunStep => ({
+      id: 'step-stock',
+      runId: 'response',
+      index: 1,
+      status,
+      type: StepTypes.TOOL_CALLS,
+      stepDetails: {
+        type: StepTypes.TOOL_CALLS,
+        tool_calls: ['a', 'b'].map((id) => ({ id, name: 'readStock_action_shop', args: '{}' })),
+      },
+    });
+    const prompt = (id: string, auth?: string) => ({
+      event: 'on_run_step_delta',
+      data: {
+        id: 'step-stock',
+        delta: {
+          type: 'tool_calls',
+          tool_calls: [{ id, turn: 0, args: '' }],
+          auth,
+          ...(auth && { expires_at: NOW + 60_000 }),
+        },
+      },
+    });
+    const link = 'https://shop.example.com/authorize';
+
+    test('projects one prompt for each call of a step', () => {
+      expect(
+        projectPendingMCPOAuthPrompts([prompt('a', link), prompt('b', link)], [step()], NOW),
+      ).toEqual(
+        ['a', 'b'].map((toolCallId) => ({
+          stepId: 'step-stock',
+          runId: 'response',
+          index: 1,
+          toolCallId,
+          toolName: 'readStock_action_shop',
+          authURL: link,
+          expiresAt: NOW + 60_000,
+        })),
+      );
+    });
+
+    test.each([
+      ['the sign-in is done', [prompt('a', '')], step(), NOW],
+      ['the link is no longer valid', [prompt('a', link)], step(), NOW + 60_000],
+      ['the call is over', [prompt('a', link)], step('failed'), NOW],
+      ['a delta only streams the call', [prompt('a')], step(), NOW],
+    ])('projects none when %s', (_when, events, runStep, now) => {
+      expect(projectPendingMCPOAuthPrompts(events, [runStep], now)).toBeUndefined();
+    });
+  });
 });
