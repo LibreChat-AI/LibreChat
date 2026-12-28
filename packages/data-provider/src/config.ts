@@ -280,6 +280,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'server.readiness.checks.oidc': 'startup',
   'server.streams': 'startup',
   'registration.samlPendingRequests': 'startup',
+  'endpoints.agents.avatarRefresh': 'operator',
   'endpoints.agents.sessionReadBudgets': 'operator',
   'endpoints.agents.sessionRunBudget': 'operator',
   'endpoints.agents.signInRenewal': 'operator',
