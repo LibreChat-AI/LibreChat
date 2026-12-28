@@ -906,6 +906,8 @@ export interface ResponseStageInput {
   turnContext?: TurnContextRecord;
   /** The files the run made, once they are saved; nothing when it made none. */
   files?: () => Promise<unknown[] | undefined>;
+  /** Whether the messages of the turn are stored already. Nothing when no write of them began. */
+  asked?: () => Promise<boolean> | undefined;
   /** Told once the turn is in its conversation, finished or paused. Must not throw. */
   onStored?: (response: Response) => void;
   transport:
@@ -969,6 +971,7 @@ export function createResponsePersistence(
     skillCards,
     turnContext,
     files,
+    asked,
   }: Omit<ResponseStageInput, 'terminal' | 'response' | 'transport' | 'onStored'>,
   deps: ResponsePersistenceDependencies,
 ) {
@@ -1105,6 +1108,7 @@ export function createResponsePersistence(
       });
     },
     async saveConversation(): Promise<void> {
+      await asked?.();
       await requireResponseStorageWrite(
         deps.saveConvo(context, conversationFields(), {
           context: 'Responses API - save conversation',
@@ -1116,6 +1120,7 @@ export function createResponsePersistence(
       );
     },
     async saveInput(): Promise<void> {
+      if (await asked?.()) return;
       await saveForegroundResponseInputs(
         {
           context,

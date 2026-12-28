@@ -455,6 +455,7 @@
         "createdAt": "<time>",
         "endpoint": "agents",
         "files": [],
+        "fixedScheduleClaim": "<id:2>",
         "initial_agent_id": "<agent main>",
         "isArchived": false,
         "isMarkedUnread": false,
@@ -501,7 +502,7 @@
         "isCreatedByUser": true,
         "isTemporary": false,
         "isUserSubmitted": true,
-        "messageId": "<id:2>",
+        "messageId": "<id:3>",
         "metadata": {
           "responseInputRole": "user"
         },
@@ -518,7 +519,7 @@
           {
             "tool_call": {
               "args": "{\"skillName\":\"golden-picked-background\"}",
-              "id": "<id:3>",
+              "id": "<id:4>",
               "name": "skill",
               "output": "Skill \"golden-picked-background\" loaded. Follow the instructions below.",
               "progress": 1,
@@ -725,7 +726,7 @@
           }
         },
         "model": "<agent main>",
-        "parentMessageId": "<id:2>",
+        "parentMessageId": "<id:3>",
         "sender": "Agent",
         "text": "It said two",
         "tokenCount": 606,

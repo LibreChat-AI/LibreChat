@@ -14,6 +14,8 @@ import { at, parse, text } from './json.mts';
 import { A2A, message, state } from './a2a.mts';
 import { REDIS_URI } from './server.mts';
 import { Chat, ROOT } from './chat.mts';
+import { Gate } from './timeline.mts';
+import { until } from './ways.mts';
 
 /**
  * With `redact` a person's own text goes on without the addresses in it. Whatever way it came in,
@@ -457,6 +459,35 @@ for (const { route, mode } of ENTRIES) {
     await assertHidden(answers);
   });
 }
+
+test('responses: a question that is stored while the model still works', async () => {
+  const wait = new Gate();
+  const run = new Case(harness);
+  run.script('main', { wait, text: ['Fine'] });
+  const agent = await run.agent('main');
+  const asked = () => rows('messages', { model: agent, isCreatedByUser: true });
+  const { attempts } = harness.provider;
+  const before = attempts.length;
+  const answer = call('responses', ask('responses', agent, FOUND, { store: true }));
+  let early: Document[];
+  try {
+    early = await until('the question', async () => {
+      const found = await asked();
+      return attempts.length > before && found.length > 0 ? found : undefined;
+    });
+    assert.deepEqual(
+      early.map((row) => row.text),
+      [`Write to ${marker()}`],
+    );
+    await assertHidden([]);
+  } finally {
+    wait.open();
+  }
+  const answers = [await answer];
+  await harness.store.settled(() => chat.idle());
+  assert.deepEqual(await asked(), early);
+  await assertHidden(answers);
+});
 
 test('a background response, asked for twice with one key', async () => {
   const agent = await agentThatSays('Fine');
