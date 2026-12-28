@@ -177,6 +177,7 @@ export function describeRanges(name: string, stores: () => Stores): void {
       ['dotted tail', (n: number) => `2001:db8:1:200::10.0.0.${n}`],
       ['upper case', (n: number) => `2001:DB8:1:2${hex(n).padStart(2, '0').toUpperCase()}::1`],
       ['long', (n: number) => `2001:0db8:0001:0200:0000:0000:0000:${hex(n + 1).padStart(4, '0')}`],
+      ['zone', (n: number) => `${inRange(n)}%eth0`],
     ])('counts an address by its value, however it is written (%s)', async (_form, address) => {
       const app = await createLogin();
       expect(count(await send(app, addresses(40), 404), 404)).toBe(40);
@@ -190,8 +191,40 @@ export function describeRanges(name: string, stores: () => Stores): void {
       expect(count(statuses, 200)).toBe(70);
       expect(count(statuses, 429)).toBe(30);
       await new Promise((resolve) => setTimeout(resolve, 100));
-      /** The 30 refused tries stay counted; the 70 successful ones do not. */
-      expect(count(await send(app, addresses(45), 404), 404)).toBe(40);
+      /** Neither the 70 successful tries nor the 30 refused ones stay counted. */
+      expect(count(await send(app, addresses(45), 404), 404)).toBe(45);
+    });
+
+    it('keeps nothing of many right passwords at the same moment, refused people included', async () => {
+      const app = await createLogin();
+      const first = Promise.all(addresses(100).map((ip) => forwarded(app, ip, 200, 600)));
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const again = await send(app, addresses(40), 200);
+      expect(count(again, 429)).toBe(40);
+      const statuses = (await first).map((response) => response.status);
+      expect(count(statuses, 200)).toBe(70);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      expect((await forwarded(app, inRange(200), 200)).status).toBe(200);
+      const failed = await send(
+        app,
+        addresses(80, (n) => inRange(n + 300)),
+        404,
+      );
+      expect(count(failed, 404)).toBe(70);
+      expect(logViolation).not.toHaveBeenCalled();
+    });
+
+    it('stays closed after 70 failed tries, however often it is tried', async () => {
+      const app = await createLogin();
+      await send(app, addresses(70), 404);
+      const later = await send(
+        app,
+        addresses(60, (n) => inRange(n + 100)),
+        200,
+      );
+      expect(count(later, 429)).toBe(60);
+      expect((await forwarded(app, inRange(200), 200)).status).toBe(429);
     });
 
     it('logs a refused range once per window, without an address', async () => {
@@ -221,7 +254,7 @@ export function describeRanges(name: string, stores: () => Stores): void {
       await Promise.all(addresses(71).map((ip) => forwarded(app, ip, 200, 300)));
       await new Promise((resolve) => setTimeout(resolve, 100));
       expect(warn).toHaveBeenCalledTimes(1);
-      expect(count(await send(app, addresses(80), 404), 404)).toBe(69);
+      expect(count(await send(app, addresses(80), 404), 404)).toBe(70);
       expect(warn).toHaveBeenCalledTimes(1);
     });
 

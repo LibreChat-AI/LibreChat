@@ -3466,6 +3466,8 @@ describe('rateLimits.ipv6Range', () => {
     { signInFactor: 0.5 },
     { signInFactor: -1 },
     { accountFactor: true },
+    { signinFactor: 0 },
+    { prefix: 64, enabled: false },
   ])('refuses %j', (value) => {
     expect(parse(value).success).toBe(false);
   });

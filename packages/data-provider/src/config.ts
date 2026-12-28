@@ -4697,16 +4697,18 @@ export const rateLimitSchema = z.object({
   ipv6Range: z
     .union([
       switchedOff,
-      z.object({
-        /** Prefix length of a range, /48 to /64; default 56. */
-        prefix: z.number().int().min(48).max(64).optional(),
-        /** How many times the limit of one address a range gets for failed password sign-ins,
-         *  two-factor codes and two-factor setup before sign-in; default 10. */
-        signInFactor: rangeFactor,
-        /** The same for every registration, password reset, email verification and email change
-         *  confirmation; default 0, which is off. */
-        accountFactor: rangeFactor,
-      }),
+      z
+        .object({
+          /** Prefix length of a range, /48 to /64; default 56. */
+          prefix: z.number().int().min(48).max(64).optional(),
+          /** How many times the limit of one address a range gets for failed password sign-ins,
+           *  two-factor codes and two-factor setup before sign-in; default 10. */
+          signInFactor: rangeFactor,
+          /** The same for every registration, password reset, email verification and email change
+           *  confirmation; default 0, which is off. */
+          accountFactor: rangeFactor,
+        })
+        .strict(),
     ])
     .optional(),
   twoFactorManagement: z
