@@ -1,5 +1,6 @@
 const express = require('express');
 const request = require('supertest');
+const { logger } = require('@librechat/data-schemas');
 
 const mockMapAgentManagementError = jest.fn(() => ({
   status: 404,
@@ -69,7 +70,6 @@ const mockGetEndpointsConfig = jest.fn().mockResolvedValue({
   Moonshot: { type: 'custom' },
 });
 const mockCheckCapability = jest.fn().mockResolvedValue(true);
-const mockCheckUploadPermission = jest.fn().mockResolvedValue(true);
 const mockRunUploadExclusive = jest.fn(async (_key, task) => await task());
 const mockCreateAgentUploadLock = jest.fn(() => mockRunUploadExclusive);
 let mockRateLimitIp = false;
@@ -98,7 +98,8 @@ jest.mock('@librechat/api', () => ({
   createAgentUploadLock: mockCreateAgentUploadLock,
   createAgentManagementCreateHandler: mockCreateAgentManagementCreateHandler,
   createAgentManagementDeleteHandler: mockCreateAgentManagementDeleteHandler,
-  checkToolResourceUploadPermission: mockCheckUploadPermission,
+  checkToolResourceUploadPermission:
+    jest.requireActual('@librechat/api').checkToolResourceUploadPermission,
   createAgentManagementFileHandlers: mockCreateAgentManagementFileHandlers,
   createAgentManagementReadHandlers: mockCreateAgentManagementReadHandlers,
   createAgentManagementUpdateHandler: mockCreateAgentManagementUpdateHandler,
@@ -337,21 +338,36 @@ describe('Agent Management route boundary', () => {
     });
   });
 
-  it('checks the role only for the tool an upload is meant for', async () => {
-    const req = { user: { id: 'user-one', role: 'USER' } };
-    mockCheckUploadPermission.mockResolvedValueOnce(false);
+  it('checks the role only for the tool an upload is meant for and logs its refusal once', async () => {
+    const { getRoleByName } = require('~/models');
+    const uploader = () => ({ user: { id: 'user-one', role: 'USER' } });
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    getRoleByName.mockResolvedValue({
+      permissions: {
+        RUN_CODE: { USE: false },
+        FILE_SEARCH: { USE: true },
+        WEB_SEARCH: { USE: false },
+      },
+    });
 
-    await expect(mockFileDeps.isUploadPurposeEnabled(req, 'execute_code')).resolves.toBe(false);
-    expect(mockCheckUploadPermission).toHaveBeenCalledTimes(1);
-    expect(mockCheckUploadPermission).toHaveBeenCalledWith(
-      expect.objectContaining({ req, toolResource: 'execute_code' }),
+    await expect(mockFileDeps.isUploadPurposeEnabled(uploader(), 'file_search')).resolves.toBe(
+      true,
     );
-    await expect(mockFileDeps.isUploadPurposeEnabled(req, 'file_search')).resolves.toBe(true);
+    expect(warn).not.toHaveBeenCalled();
 
-    mockCheckUploadPermission.mockClear();
+    await expect(mockFileDeps.isUploadPurposeEnabled(uploader(), 'execute_code')).resolves.toBe(
+      false,
+    );
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('[RUN_CODE] Forbidden'));
+
+    getRoleByName.mockClear();
     mockCheckCapability.mockResolvedValueOnce(false);
-    await expect(mockFileDeps.isUploadPurposeEnabled(req, 'file_search')).resolves.toBe(false);
-    expect(mockCheckUploadPermission).not.toHaveBeenCalled();
+    await expect(mockFileDeps.isUploadPurposeEnabled(uploader(), 'file_search')).resolves.toBe(
+      false,
+    );
+    expect(getRoleByName).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it('maps upload quota failures into the management error contract', async () => {
