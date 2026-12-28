@@ -88,6 +88,19 @@ for (const [name, way] of Object.entries(ways)) {
   });
 }
 
+for (const [name, way] of Object.entries(ways)) {
+  test(`${name}: a plugin reads what the content rules leave`, { timeout }, async () => {
+    const agent = await agentThatSays('Fine');
+    /* Where they block instead of replacing, there is nothing to read. */
+    await way
+      .start(agent, `Write to ${ADDRESS}`)
+      .then((begun) => begun.ends())
+      .catch(() => undefined);
+    await harness.store.settled(() => chat.idle());
+    assert.ok(!JSON.stringify(reads()).includes(ADDRESS), 'the plugin read the original');
+  });
+}
+
 for (const [route, words, code] of [
   ['web', REFUSED, 'plugin_refused'],
   ['web', BROKEN, 'plugin_check_failed'],
