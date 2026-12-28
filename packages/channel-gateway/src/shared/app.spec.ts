@@ -801,6 +801,44 @@ describe('callback addresses that name no app', () => {
   const check = JSON.stringify({ type: 'url_verification', challenge: 'the-challenge' });
   const called = (end: string) => current.calls.filter(({ path }) => path.endsWith(end));
 
+  it.each([
+    { type: 'message_action', callback_id: 'librechat_ask' },
+    {
+      type: 'block_actions',
+      actions: [
+        {
+          action_id: 'channel_run_cancel',
+          value: JSON.stringify({ runId: 'run-a', revision: 'r1' }),
+        },
+      ],
+    },
+  ])(
+    'answers a redelivered $type in the original thread when the agent is gone',
+    async (action) => {
+      current.setUnmapped();
+      const notices: string[] = [];
+      jest.spyOn(SlackClient.prototype, 'ephemeral').mockImplementation(async (_, notice) => {
+        expect(notice).toMatchObject({ channel: 'C1', user: 'UACTOR', thread_ts: '1.000001' });
+        notices.push(notice.text);
+      });
+      const body = new URLSearchParams({
+        payload: JSON.stringify({
+          ...action,
+          trigger_id: 'trigger',
+          api_app_id: 'A1',
+          team: { id: 'T1' },
+          user: { id: 'UACTOR' },
+          channel: { id: 'C1' },
+          message: { ts: '2.000001', thread_ts: '1.000001', text: 'Question' },
+        }),
+      }).toString();
+      const deliver = () => send('/slack/interactions/org.a/A1', body);
+      const replies = await Promise.all([deliver(), deliver()]);
+      expect(replies.map((reply) => reply.status)).toEqual([200, 200]);
+      expect(notices).toEqual([expect.stringContaining('No agent is configured')]);
+    },
+  );
+
   it('returns the address check only when a saved secret signed it', async () => {
     current.setSigner({ signed: false });
     expect((await send('/slack/events/org.a', check)).status).toBe(401);

@@ -10,6 +10,7 @@ import {
   WORKSPACE_HOME_ACTION_IDS,
   buildAgentPickerResponse,
   buildAppHomeView,
+  noAgentMessage,
   parseSelectedChannelId,
 } from '../home';
 import {
@@ -440,10 +441,22 @@ export class SharedGatewayApp {
           const routeMessage =
             route.kind === 'retired_thread'
               ? 'This thread’s agent connection is no longer available. Start a new thread after an administrator updates the connection.'
-              : `No agent is configured for this Slack conversation. Ask your ${config.APP_TITLE} administrator to connect one under Settings, Integrations, Slack.`;
+              : noAgentMessage(config.APP_TITLE);
           const { botToken } = route;
           const tell = (channel: string, user: string, thread?: string) =>
-            sendNotice(slack, botToken, { channel, user, text: routeMessage, thread }, log, signal);
+            sendNotice(
+              slack,
+              botToken,
+              {
+                channel,
+                user,
+                text: routeMessage,
+                thread,
+                channelThread: request.kind === 'interaction' ? thread : undefined,
+              },
+              log,
+              signal,
+            );
           if (request.kind === 'event') {
             const event = adapter
               ? adapter.normalize(request.envelope, route.workspace.botUserId)
@@ -479,14 +492,22 @@ export class SharedGatewayApp {
                 },
               };
             }
+            const callback = parsedShortcut.data;
+            const channel = callback?.container?.channel_id ?? callback?.channel?.id;
             if (
-              parsedShortcut.success &&
-              parsedShortcut.data.type === 'message_action' &&
-              parsedShortcut.data.channel?.id
+              channel &&
+              (callback?.type === 'message_action' || callback?.type === 'block_actions')
             ) {
-              const { channel, user, message } = parsedShortcut.data;
-              const thread = message?.thread_ts ?? message?.ts;
-              record.decide(await told(tell(channel.id, user.id, thread), decision));
+              const { user, message, container } = callback;
+              const thread =
+                message?.thread_ts ?? container?.thread_ts ?? container?.message_ts ?? message?.ts;
+              const click =
+                callback.trigger_id ?? callback.actions?.[0]?.action_ts ?? callback.action_ts;
+              const send = () => told(tell(channel, user.id, thread), decision);
+              const sent = click
+                ? await answers.once(`${appId}:${lookup.teamId}:click:${user.id}:${click}`, send)
+                : await send();
+              record.decide(sent ?? 'already_answered');
             } else {
               record.decide(decision);
             }

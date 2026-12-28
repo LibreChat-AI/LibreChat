@@ -181,7 +181,10 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
           },
         })[id] ?? null,
     );
+    let ownerPresent = true;
     const handlers = createSlackWorkspaceHomeHandlers({
+      hasAgent: async () => true,
+      owners: async (ids) => new Set(ownerPresent ? ids : []),
       readSettings: async () => ({
         channels: channelConfigSchema.parse({
           enabled: true,
@@ -419,6 +422,16 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
     expect(noDefaultHome.body.activeChannelId).toBeUndefined();
     expect(noDefaultHome.body.agents.every((a: { selected: boolean }) => !a.selected)).toBe(true);
     expect(noDefaultHome.body.suggestedPrompts).toBeUndefined();
+
+    ownerPresent = false;
+    for (const path of ['/home', '/agent']) {
+      const unavailable = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${SERVICE_TOKEN}`)
+        .send(base)
+        .expect(200);
+      expect(unavailable.body).toMatchObject({ agents: [], missingAgent: true });
+    }
   });
 
   it('routes new DM threads via SlackUserPreference while keeping existing threads pinned and channels on SlackRoute', async () => {
@@ -430,6 +443,8 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
 
     let canView = true;
     const handlers = createSlackDispatchHandlers({
+      hasAgent: async () => true,
+      owners: async (ids) => new Set(ids),
       authority: {
         resolveWorkspaceActor: async () => ({
           userId: 'user-1',

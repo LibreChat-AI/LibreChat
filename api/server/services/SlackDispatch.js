@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const {
   createSlackDispatchHandlers,
+  createSlackDirectory,
   createSlackWorkspaceHomeHandlers,
   createSlackWorkspaceSettingsReader,
   createProxyAwareFetch,
@@ -29,7 +30,9 @@ const readSettings = createSlackWorkspaceSettingsReader({
   clientBaseUrl: process.env.DOMAIN_CLIENT || process.env.DOMAIN_SERVER || 'http://localhost:3080',
 });
 
+const directory = createSlackDirectory(db);
 const dispatch = createSlackDispatchHandlers({
+  ...directory,
   readSettings,
   workspaces,
   routes,
@@ -45,6 +48,7 @@ const dispatch = createSlackDispatchHandlers({
 });
 
 const home = createSlackWorkspaceHomeHandlers({
+  ...directory,
   readSettings,
   workspaces,
   routes,
