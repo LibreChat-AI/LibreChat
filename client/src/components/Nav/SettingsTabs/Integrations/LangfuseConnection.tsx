@@ -61,14 +61,15 @@ function getConnectionStatusLabelKey(state: ConnectionTestState): TranslationKey
   }
 }
 
-/** The server answers these before it writes anything, so a stored connection still stands. */
+/** The server answers these before it writes anything, so a stored connection still stands,
+ *  except the 400 below: a failed reactivation is reported after the write. */
 const REFUSED_STATUSES: ReadonlySet<number | undefined> = new Set([400, 403, 404, 502]);
 
 function getSaveErrorKey(error: unknown, stored: boolean): TranslationKeys {
-  const status = isAxiosError(error) ? error.response?.status : undefined;
-  return stored && REFUSED_STATUSES.has(status)
-    ? 'com_ui_langfuse_save_error_kept'
-    : 'com_ui_langfuse_save_error';
+  const response = isAxiosError<{ code?: string }>(error) ? error.response : undefined;
+  const refused =
+    REFUSED_STATUSES.has(response?.status) && response?.data?.code !== 'CONFIG_OVERRIDE_INVALID';
+  return stored && refused ? 'com_ui_langfuse_save_error_kept' : 'com_ui_langfuse_save_error';
 }
 
 export type ConnectionCheck = {

@@ -604,6 +604,21 @@ describe('LangfuseConnection', () => {
     expect(mockShowToast).toHaveBeenCalledWith(toast(message));
   });
 
+  it('makes no claim when the server rejects a reactivation it had already written', async () => {
+    mockGet.mockReturnValue(storedConnection);
+    mockUpdate.mockImplementation((_payload, options) => {
+      options?.onError?.({
+        isAxiosError: true,
+        response: { status: 400, data: { code: 'CONFIG_OVERRIDE_INVALID' } },
+      });
+    });
+    render(<LangfuseConnection />);
+
+    await userEvent.click(screen.getByRole('switch', { name: 'com_ui_langfuse_tracing' }));
+
+    expect(mockShowToast).toHaveBeenCalledWith(toast('com_ui_langfuse_save_error'));
+  });
+
   it('saves immediately without testing when disabling a configured connection', async () => {
     mockGet.mockReturnValue({
       data: {
