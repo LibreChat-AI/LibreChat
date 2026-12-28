@@ -208,12 +208,13 @@ describe('validation on the Base floor (W2-3)', () => {
   });
 
   it('allows a group override when every member has opted out of the inherited watermark', async () => {
-    const { save } = imageSettings();
+    const { handlers, save } = imageSettings();
     const group = { principalType: 'group', principalId: await createGroup('Studio') };
     expect((await save(group, { keepOriginal: true })).statusCode).toBe(201);
     expect((await save(BASE, { watermark: { enabled: true } })).statusCode).toBe(400);
     expect((await save(group, {})).statusCode).toBe(200);
-    await methods.addUserToGroup(await createUser('artist@example.com'), group.principalId);
+    const member = { principalType: 'user', principalId: await createUser('artist@example.com') };
+    await methods.addUserToGroup(member.principalId, group.principalId);
     expect((await save(BASE, { watermark: { enabled: true } })).statusCode).toBe(201);
     expect((await save(group, { keepOriginal: true })).statusCode).toBe(400);
     expect((await save(roleParams('USER'), { watermark: { enabled: false } })).statusCode).toBe(
@@ -221,6 +222,15 @@ describe('validation on the Base floor (W2-3)', () => {
     );
     expect((await save(group, { keepOriginal: true })).statusCode).toBe(200);
     expect((await save(roleParams('USER'), {})).statusCode).toBe(400);
+    expect((await save(member, { watermark: { enabled: false } })).statusCode).toBe(201);
+    // A member's opt-out cannot authorize both flags on the group itself.
+    const fieldPath = 'fileConfig.imageGeneration.watermark.enabled';
+    const patch = await call(handlers.patchConfigField, {
+      params: group,
+      body: { entries: [{ fieldPath, value: true }] },
+    });
+    expect(patch.statusCode).toBe(400);
+    expect(patch.body?.issues).toContainEqual(expect.objectContaining({ path: fieldPath }));
   });
 
   it('refuses to remove an opt-out that would restore a conflicting YAML watermark', async () => {

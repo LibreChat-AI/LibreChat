@@ -2681,6 +2681,19 @@ export type ImageConfigDeps = Pick<
   'withImageConfigLock' | 'getImageConfigPeers' | 'getAppConfig' | 'findConfigByPrincipal'
 >;
 
+function imageConflict(keptOriginal: boolean): ConfigValidationError {
+  const field = keptOriginal ? 'watermark.enabled' : 'keepOriginal';
+  const path = 'fileConfig.imageGeneration.' + field;
+  return new ConfigValidationError([
+    {
+      path,
+      segments: path.split('.'),
+      code: 'custom',
+      params: { reason: 'watermark_conflicts_with_keep_original' },
+    },
+  ]);
+}
+
 /** A profile may overlap several different combinations of role, group and user
  * settings. Check the actual merge order, including disabled fields and tombstones. */
 export async function withImageValidation<T>(
@@ -2709,6 +2722,17 @@ export async function withImageValidation<T>(
     ];
   };
   if (isSameConfigValue(settings(stored), settings(draft))) return write();
+  // A field patch can repeat an inherited value. Its other issue already
+  // existed on the floor, but the document now owns both flags itself.
+  const image = draft.overrides?.fileConfig?.imageGeneration;
+  const previous = stored?.overrides?.fileConfig?.imageGeneration;
+  if (
+    image?.keepOriginal &&
+    image.watermark?.enabled &&
+    !(previous?.keepOriginal && previous.watermark?.enabled)
+  ) {
+    throw imageConflict(previous?.keepOriginal === true);
+  }
   return withImageConfigLock(tenantId, async (fence) => {
     const [config, base, peers] = await Promise.all([
       deps.getAppConfig?.({ tenantId, baseOnly: true }),
@@ -2737,16 +2761,7 @@ export async function withImageValidation<T>(
         before.watermark?.enabled
       )
         continue;
-      const field = before?.keepOriginal ? 'watermark.enabled' : 'keepOriginal';
-      const path = 'fileConfig.imageGeneration.' + field;
-      throw new ConfigValidationError([
-        {
-          path,
-          segments: path.split('.'),
-          code: 'custom',
-          params: { reason: 'watermark_conflicts_with_keep_original' },
-        },
-      ]);
+      throw imageConflict(before?.keepOriginal === true);
     }
     await fence();
     return write();
