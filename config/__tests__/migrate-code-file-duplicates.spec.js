@@ -83,6 +83,43 @@ describe('Code File Duplicate Migration Script', () => {
     });
   });
 
+  it('counts only its own renames when copies change and a later write fails', async () => {
+    const conversationId = uuidv4();
+    for (let i = 0; i < 5; i++) {
+      await createCodeFile({ filename: 'plot.png', conversationId, createdAt: new Date(i + 1) });
+    }
+    const update = File.updateOne.bind(File);
+    const spy = jest
+      .spyOn(File, 'updateOne')
+      .mockImplementationOnce(async (filter, changes) => {
+        await File.deleteOne(filter);
+        return update(filter, changes);
+      })
+      .mockImplementationOnce(async (filter, changes) => {
+        // Another run finishes this rename before our timestamped write.
+        await File.collection.updateOne({ _id: filter._id }, changes);
+        return update(filter, changes);
+      })
+      .mockImplementationOnce(update)
+      .mockRejectedValueOnce(new Error('Write failed'));
+    try {
+      const result = await migrateCodeFileDuplicates({ dryRun: false });
+      expect(await namesFor(conversationId)).toEqual([
+        'plot (2).png',
+        'plot (3).png',
+        'plot.png',
+        'plot.png',
+      ]);
+      expect(result).toMatchObject({
+        errors: 1,
+        filesRenamed: 1,
+        details: [{ renames: [{ to: 'plot (3).png' }] }],
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('renames older duplicates and leaves the newest record canonical', async () => {
     const conversationId = uuidv4();
     await createCodeFile({
