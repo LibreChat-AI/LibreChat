@@ -56,6 +56,7 @@ export function openRemoteMemories(
   const rights = () => (settling ??= settle());
   const open = async () => createMemoryReader({ ...db, req, primary, ...(await rights()) });
   let opening: ReturnType<typeof open> | undefined;
+  const openReader = () => (opening ??= open());
   return {
     rights,
     async load() {
@@ -63,6 +64,10 @@ export function openRemoteMemories(
       const extracts = isMemoryAgentEnabled(req.config?.memory);
       if (!allowed || !req.user) return undefined;
       if (getMemoryAccess(primary, { first: true, extracts, reader }) === 'none') return undefined;
+      /** The filter checks the stored entries. They are read beside the text, and `read` finds
+       *  both, so that the first agent does not wait for one after the other. */
+      const readAgent = await openReader();
+      void readAgent(primary).catch(() => undefined);
       return loadRequestMemories({
         req,
         userId: `${req.user.id}`,
@@ -72,7 +77,7 @@ export function openRemoteMemories(
     },
     async read(agent) {
       if (withheld) return { contents: [] };
-      const read = await (opening ??= open());
+      const read = await openReader();
       const { context, contents } = await read(agent);
       assertModelBoundContent({ filters: req.config?.filters, memories: contents });
       return { context, contents: [] };

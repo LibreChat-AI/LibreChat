@@ -186,6 +186,31 @@ describe('a filter for memories in an API run', () => {
     await expect(read(reader)).rejects.toThrow('database down');
   });
 
+  it('gets the entries beside the text when the memories are loaded first', async () => {
+    const { load, read, db } = setup({ config: filtering(), primary: reader });
+    let answer = () => {};
+    const slow = new Promise<void>((resolve) => (answer = resolve));
+    db.getFormattedMemories.mockImplementation(async () => {
+      await slow;
+      return { withKeys: 'likes: blue', withoutKeys: 'blue', totalTokens: 1 };
+    });
+    const loading = load();
+    await new Promise(setImmediate);
+    expect(db.getUserMemories).toHaveBeenCalledTimes(1);
+    answer();
+    await expect(loading).resolves.toMatchObject({ withoutKeys: 'blue' });
+    await expect(read(reader)).rejects.toMatchObject({ name: 'ContentFilterError' });
+    expect(db.getUserMemories).toHaveBeenCalledTimes(1);
+    expect(db.getFormattedMemories).toHaveBeenCalledTimes(1);
+  });
+
+  it('still refuses the run when the entries failed while the memories were loaded', async () => {
+    const { load, read, db } = setup({ config: filtering(), primary: reader });
+    db.getUserMemories.mockRejectedValue(new Error('database down'));
+    await expect(load()).resolves.toMatchObject({ withoutKeys: 'blue' });
+    await expect(read(reader)).rejects.toThrow('database down');
+  });
+
   it('is not asked about memories that no agent is told', async () => {
     const { read } = setup({ config: filtering(), value: 'PAINT' });
     expect(await read(agent)).toEqual({ contents: [] });
