@@ -242,6 +242,17 @@ describe('getConfiguredFileSizeLimit', () => {
     expect(getConfiguredFileSizeLimit(req, params)).toBeUndefined();
   });
 
+  it('keeps an explicit custom limit equal to the built-in default', () => {
+    const req = reqWith({ endpoints: { custom: { fileSizeLimit: 512 } } });
+    expect(
+      getConfiguredFileSizeLimit(req, {
+        provider: Providers.ANTHROPIC,
+        endpoint: 'Gateway',
+        explicit: true,
+      }),
+    ).toBe(512 * 1024 * 1024);
+  });
+
   it('gives a custom endpoint the inherited default unless only an explicit one is asked for', () => {
     const req = reqWith({ endpoints: { default: { fileLimit: 3 } } });
     const custom = { provider: Providers.OPENAI, endpoint: 'MyGateway' };

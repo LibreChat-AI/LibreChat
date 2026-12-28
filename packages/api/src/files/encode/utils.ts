@@ -6,6 +6,7 @@ import {
   FileSources,
   mergeFileConfig,
   isExplicitMimeConfig,
+  normalizeEndpointName,
   getEndpointFileConfig,
 } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
@@ -221,7 +222,18 @@ export const getConfiguredFileSizeLimit = (
   const written =
     configured.endpoints?.[name]?.fileSizeLimit ?? configured.endpoints?.default?.fileSizeLimit;
   if (written === undefined && limit === getEndpointFileConfig({}).fileSizeLimit) {
-    return undefined;
+    if (isProviderEndpoint(name) || !configured.endpoints) {
+      return undefined;
+    }
+    // A named gateway may inherit an explicitly written built-in value from custom or agents.
+    const normalized = normalizeEndpointName(name);
+    const key = Object.keys(configured.endpoints).find(
+      (key) => !isProviderEndpoint(key) && normalizeEndpointName(key) === normalized,
+    );
+    const entry = key
+      ? configured.endpoints[key]
+      : (configured.endpoints.custom ?? configured.endpoints.agents);
+    return entry?.fileSizeLimit === undefined ? undefined : limit;
   }
   return limit;
 };
