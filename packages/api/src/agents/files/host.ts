@@ -121,7 +121,7 @@ export function resolveRunFileCodeExecutionContext(
 }
 
 /**
- * The agent record that a shared-file batch derives its route from. A tool loader can hold a record
+ * The agent record that a tool batch derives its code route from. A tool loader can hold a record
  * whose tool list is not the one the run started with, as for a side-by-side agent or a run under a
  * grant, so whether it has the code tool follows what the start decided.
  */
@@ -130,6 +130,8 @@ export function getRunFileAgent<T extends Pick<Agent, 'tools'>>(
   started?: { codeEnvAvailable?: boolean },
 ): T | undefined {
   if (agent == null || started?.codeEnvAvailable == null) return agent;
+  const hasCode = agent.tools?.includes(Tools.execute_code) === true;
+  if (hasCode === started.codeEnvAvailable) return agent;
   return { ...agent, tools: started.codeEnvAvailable ? [Tools.execute_code] : [] };
 }
 
