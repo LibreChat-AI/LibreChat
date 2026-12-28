@@ -32,6 +32,7 @@ import ProjectBadge from '~/components/Projects/ProjectBadge';
 import { OwnerTextProvider } from './Messages/PrivateText';
 import { TargetContext } from '~/Providers/TargetContext';
 import useScheduledAnswer from '~/hooks/Chat/scheduled';
+import AskHost, { MessagesAskHost } from './AskHost';
 import PlaygroundHost from './Playground/Host';
 import { branchMemory } from '~/utils/branch';
 import useTarget from '~/hooks/Chat/target';
@@ -42,7 +43,6 @@ import ChatForm from './Input/ChatForm';
 import { TraceSurface } from './Trace';
 import Lia from '~/components/Lia';
 import Watching from './Watching';
-import AskHost from './AskHost';
 import Landing from './Landing';
 import Header from './Header';
 import store from '~/store';
@@ -89,7 +89,6 @@ type ChatViewScreenProps = Required<Pick<ChatViewProps, 'index' | 'routePending'
     conversationId?: string;
     fileMap: ReturnType<typeof useFileMapContext>;
     isSubmitting: boolean;
-    saveDrafts: boolean;
     enterToSend: boolean;
     autoSendText: number;
     speechSettingsInitialized: boolean;
@@ -111,7 +110,6 @@ function ChatViewScreen({
   conversationId,
   fileMap,
   isSubmitting,
-  saveDrafts,
   enterToSend,
   autoSendText,
   speechSettingsInitialized,
@@ -130,7 +128,7 @@ function ChatViewScreen({
     memory: branchMemory,
   });
   return (
-    <AskHost messages={messages} saveDrafts={saveDrafts}>
+    <MessagesAskHost messages={messages}>
       <ChatScreen
         index={index}
         conversationId={conversationId}
@@ -184,7 +182,7 @@ function ChatViewScreen({
           <Lia bandRef={bandRef} landing={landing} submission={submission} />
         )}
       />
-    </AskHost>
+    </MessagesAskHost>
   );
 }
 
@@ -298,42 +296,43 @@ function ChatViewPane({
   return (
     <TargetContext.Provider value={readiness}>
       <AgentsMapContext.Provider value={selectedAgents}>
-        <ChatFormProvider {...methods}>
-          <ComposerRestoreProvider>
-            <QueuedTurnPortalProvider>
-              <AddedChatContext.Provider value={addedChatHelpers}>
-                <ApprovalProvider pendingAction={pendingAction}>
-                  <ComposerPreferencesContext.Provider value={composerPreferences}>
-                    <Presentation routePending={routePending}>
-                      <ScheduledAnswer
-                        conversationId={conversationId}
-                        isSubmitting={chat.isSubmitting}
-                      />
-                      <TraceSurface conversationId={conversationId}>
-                        <ChatViewScreen
-                          index={index}
-                          project={project}
-                          routePending={routePending}
+        <AskHost saveDrafts={saveDrafts}>
+          <ChatFormProvider {...methods}>
+            <ComposerRestoreProvider>
+              <QueuedTurnPortalProvider>
+                <AddedChatContext.Provider value={addedChatHelpers}>
+                  <ApprovalProvider pendingAction={pendingAction}>
+                    <ComposerPreferencesContext.Provider value={composerPreferences}>
+                      <Presentation routePending={routePending}>
+                        <ScheduledAnswer
                           conversationId={conversationId}
-                          fileMap={fileMap}
                           isSubmitting={chat.isSubmitting}
-                          saveDrafts={saveDrafts}
-                          enterToSend={enterToSend}
-                          autoSendText={autoSendText}
-                          speechSettingsInitialized={speechSettingsInitialized}
-                          centerFormOnLanding={centerFormOnLanding}
-                          landingFooter={landingFooter}
-                          configuredFooter={configuredFooter}
-                          submission={rootSubmission}
                         />
-                      </TraceSurface>
-                    </Presentation>
-                  </ComposerPreferencesContext.Provider>
-                </ApprovalProvider>
-              </AddedChatContext.Provider>
-            </QueuedTurnPortalProvider>
-          </ComposerRestoreProvider>
-        </ChatFormProvider>
+                        <TraceSurface conversationId={conversationId}>
+                          <ChatViewScreen
+                            index={index}
+                            project={project}
+                            routePending={routePending}
+                            conversationId={conversationId}
+                            fileMap={fileMap}
+                            isSubmitting={chat.isSubmitting}
+                            enterToSend={enterToSend}
+                            autoSendText={autoSendText}
+                            speechSettingsInitialized={speechSettingsInitialized}
+                            centerFormOnLanding={centerFormOnLanding}
+                            landingFooter={landingFooter}
+                            configuredFooter={configuredFooter}
+                            submission={rootSubmission}
+                          />
+                        </TraceSurface>
+                      </Presentation>
+                    </ComposerPreferencesContext.Provider>
+                  </ApprovalProvider>
+                </AddedChatContext.Provider>
+              </QueuedTurnPortalProvider>
+            </ComposerRestoreProvider>
+          </ChatFormProvider>
+        </AskHost>
       </AgentsMapContext.Provider>
     </TargetContext.Provider>
   );
