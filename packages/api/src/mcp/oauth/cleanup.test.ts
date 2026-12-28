@@ -432,6 +432,79 @@ describe('cleanupMCPServerOAuth', () => {
       expect(revokeOAuthToken.mock.calls[0]).toContainEqual({ proxyUrl: effective });
     });
 
+    it.each([
+      [undefined, 2],
+      [true, 2],
+      [false, 0],
+    ])(
+      'with revoke_on_disconnect %s, revokes %i tokens and clears local ones',
+      async (value, n) => {
+        const revokeOAuthToken = jest.fn();
+        const { deleteTokens, dependencies } = createRevocationDependencies(revokeOAuthToken);
+        await cleanupMCPServerOAuth({
+          ...params,
+          serverConfigOverride: undefined,
+          dependencies: {
+            ...dependencies,
+            isRegisteredOAuthServer: async () => true,
+            getServerConfig: async () => ({
+              ...params.serverConfigOverride,
+              oauth: { revoke_on_disconnect: value },
+            }),
+          },
+        });
+        expect(revokeOAuthToken).toHaveBeenCalledTimes(n);
+        expect(deleteTokens).toHaveBeenCalled();
+        expect(dependencies.oauthHandler.deleteFlowAndStateMapping).toHaveBeenCalled();
+      },
+    );
+
+    it('does not report an opted-out revocation as refused in strict mode', async () => {
+      const revokeOAuthToken = jest.fn().mockRejectedValue(new Error('503'));
+      const { deleteTokens, dependencies } = createRevocationDependencies(revokeOAuthToken);
+      await expect(
+        cleanupMCPServerOAuth({
+          ...params,
+          serverConfigOverride: {
+            ...params.serverConfigOverride,
+            oauth: { revoke_on_disconnect: false },
+          },
+          dependencies,
+          teardown: { strictRevocation: true },
+        }),
+      ).resolves.toBeUndefined();
+      expect(revokeOAuthToken).not.toHaveBeenCalled();
+      expect(deleteTokens).toHaveBeenCalled();
+    });
+
+    it.each([
+      ['an override that opts out', undefined, false, false, 0],
+      ['an override that opts back in', false, true, true, 2],
+      ['the working server, when the override failed inspection', undefined, false, undefined, 2],
+    ])('follows %s', async (_case, base, override, effective, calls) => {
+      const revokeOAuthToken = jest.fn();
+      const { deleteTokens, dependencies } = createRevocationDependencies(revokeOAuthToken);
+      const withRevoke = (value?: boolean) => ({
+        ...params.serverConfigOverride,
+        oauth: { revoke_on_disconnect: value },
+      });
+      const configServers = { 'test-server': withRevoke(override) };
+      await cleanupMCPServerOAuth({
+        ...params,
+        serverConfigOverride: undefined,
+        appConfig: { mcpConfig: configServers },
+        dependencies: {
+          ...dependencies,
+          isRegisteredOAuthServer: async () => true,
+          ensureConfigServers: async () => configServers,
+          getServerConfig: async (_name, _userId, candidates) =>
+            withRevoke(candidates ? effective : base),
+        },
+      });
+      expect(revokeOAuthToken).toHaveBeenCalledTimes(calls);
+      expect(deleteTokens).toHaveBeenCalled();
+    });
+
     it('clears local credentials and then rejects in strict mode', async () => {
       const revokeOAuthToken = jest
         .fn()

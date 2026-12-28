@@ -28,6 +28,7 @@ const {
   prepareMCPAuthorizationMutation,
   persistMCPAuthorizationTransaction,
   resolveMCPOAuthTarget,
+  rollbackMCPOAuthTokens,
   canAccessMCPOAuthFlow,
 } = require('@librechat/api');
 const {
@@ -164,61 +165,15 @@ router.get(
         );
       }
       const { oauthHeaders, proxy, recoveryPolicy } = target.value;
-      const rollbackStoredTokens = async (storedTokens) => {
-        const storedMetadata = MCPOAuthHandler.buildStoredClientMetadata(
-          flowState.metadata,
-          flowState.resourceMetadata,
-          flowState.serverUrl,
-          flowState.clientSource,
-        );
-        const revocationMetadata = {
-          serverUrl: flowState.serverUrl,
-          clientId: flowState.clientInfo?.client_id ?? '',
-          clientSecret: flowState.clientInfo?.client_secret ?? '',
-          clientSource: flowState.clientSource,
-          tokenEndpoint: storedMetadata?.token_endpoint,
-          configuredTokenEndpoint: target.value.config.oauth?.token_url,
-          configuredRevocationEndpoint: target.value.config.oauth?.revocation_endpoint,
-          revocationEndpoint: storedMetadata?.revocation_endpoint,
-          revocationEndpointAuthMethodsSupported:
-            storedMetadata?.revocation_endpoint_auth_methods_supported,
-        };
-        for (const [tokenType, token] of [
-          ['access', storedTokens.access_token],
-          ['refresh', storedTokens.refresh_token],
-        ]) {
-          if (!token) {
-            continue;
-          }
-          try {
-            await MCPOAuthHandler.revokeOAuthToken(
-              serverName,
-              token,
-              tokenType,
-              revocationMetadata,
-              oauthHeaders,
-              flowState.allowedDomains,
-              flowState.allowedAddresses,
-              proxy,
-            );
-          } catch (error) {
-            logger.warn(
-              `[MCP OAuth] Failed to revoke ${tokenType} token after callback cancellation:`,
-              getSafeErrorMetadata(error),
-            );
-          }
-        }
-        await MCPTokenStorage.deleteUserTokens({
-          userId: flowState.userId,
-          serverName,
-          deleteToken: async (filter) => {
-            await db.deleteTokens({
-              ...filter,
-              metadataCredentialSetId: storedTokens.credential_set_id,
-            });
+      const rollbackStoredTokens = (storedTokens) =>
+        rollbackMCPOAuthTokens(
+          { serverName, flow: flowState, target: target.value, tokens: storedTokens },
+          {
+            oauthHandler: MCPOAuthHandler,
+            tokenStorage: MCPTokenStorage,
+            deleteTokens: db.deleteTokens,
           },
-        });
-      };
+        );
       const tokens = await completeOAuthFlow(
         oauthHeaders,
         async (exchangedTokens, completePersistedFlow) => {
