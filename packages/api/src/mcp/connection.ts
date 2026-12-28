@@ -1294,6 +1294,7 @@ export class MCPConnection extends EventEmitter {
   timeout?: number;
   /** Longest time (ms) of one tool call that reports progress; never below `timeout`. */
   readonly maxTimeout: number;
+  readonly resend: t.MCPOptions['resend'];
   sseReadTimeout?: number;
   url?: string;
 
@@ -1451,6 +1452,7 @@ export class MCPConnection extends EventEmitter {
       params.serverConfig.maxTimeout ?? DEFAULT_MAX_TOOL_TIMEOUT,
       this.timeout ?? DEFAULT_TIMEOUT,
     );
+    this.resend = params.serverConfig.resend;
     this.sseReadTimeout = params.serverConfig.sseReadTimeout;
     this.createdAt = Date.now(); // Record creation timestamp for staleness detection
     if (params.oauthTokens) {

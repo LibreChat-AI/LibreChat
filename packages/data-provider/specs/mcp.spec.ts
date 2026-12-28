@@ -1041,6 +1041,7 @@ describe('MCP_USER_INPUT_FIELDS', () => {
     expect(MCP_USER_INPUT_FIELDS.has('toolFilter')).toBe(false);
     expect(MCP_USER_INPUT_FIELDS.has('omitEmptyOptionalArgs')).toBe(false);
     expect(MCP_USER_INPUT_FIELDS.has('maxTimeout')).toBe(false);
+    expect(MCP_USER_INPUT_FIELDS.has('resend')).toBe(false);
     expect(MCP_USER_INPUT_FIELDS.has('protocol')).toBe(false);
 
     // Stdio is intentionally excluded from MCPServerUserInputSchema (security
@@ -1217,6 +1218,24 @@ describe('maxTimeout', () => {
   it.each([0, -1, 1.5, 86_400_001, '600000'])('rejects %p', (maxTimeout) => {
     expect(MCPOptionsSchema.safeParse({ ...server, maxTimeout }).success).toBe(false);
   });
+});
+
+describe('resend', () => {
+  const server = { type: 'streamable-http', url: 'https://mcp-server.com/http' };
+  const read = (resend: unknown) => MCPOptionsSchema.safeParse({ ...server, resend });
+
+  it('fills in what an operator leaves out', () => {
+    expect(MCPOptionsSchema.parse(server).resend).toBeUndefined();
+    expect(read({}).data?.resend).toEqual({ max: 5, delay: 1000 });
+    expect(read({ max: 0 }).data?.resend).toEqual({ max: 0, delay: 1000 });
+  });
+
+  it.each([{ max: -1 }, { max: 1001 }, { max: 1.5 }, { delay: 0 }, { delay: 60_001 }, 5])(
+    'rejects %j',
+    (resend) => {
+      expect(read(resend).success).toBe(false);
+    },
+  );
 });
 
 describe('protocol', () => {

@@ -1,3 +1,4 @@
+import type { Logger } from 'winston';
 import type { RunGrantFailure } from '~/agents/authority/contract';
 import { failureFixtures } from '~/agents/authority/failures';
 /**
@@ -112,6 +113,32 @@ export function isMCPToolFailure(error: unknown): boolean {
     error instanceof MCPAuthenticationRefreshError ||
     error instanceof MCPAuthenticationRejectedError
   );
+}
+
+/**
+ * Logs why a tool call ended and says whether the person stopped it. A Stop aborts every open call
+ * at once, and a question of the server ends one on purpose, so neither may reach the error log. The
+ * error has to look like an abort as well: a permission, sign-in or upstream failure can reject in
+ * the same tick as the Stop and must stay visible.
+ */
+export function logMCPCallEnd({
+  error,
+  label,
+  logger,
+  signal,
+}: {
+  error: unknown;
+  /** Names the server, the tool and the user. */
+  label: string;
+  logger: Pick<Logger, 'debug' | 'error'>;
+  signal?: AbortSignal;
+}): boolean {
+  if (isOwnedAbortError(error, signal)) {
+    logger.debug(`${label} Tool call cancelled by user abort`);
+    return true;
+  }
+  if (!isMCPQuestion(error)) logger.error(`${label} Error calling MCP tool:`, error);
+  return false;
 }
 
 /** Preserves the actual HTTP status before legacy SSE reduces a failed POST to plain text. */

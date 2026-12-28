@@ -41,6 +41,16 @@ describe('the fields of a tool question', () => {
     }
   });
 
+  it('complete a suggested time that names no zone', () => {
+    const field: ToolInputField = {
+      ...base,
+      kind: 'text',
+      format: 'date-time',
+      default: '2026-06-01T12:30',
+    };
+    expect(readField(field, startField(field))).toBe(new Date(2026, 5, 1, 12, 30).toISOString());
+  });
+
   it('send values of the right kind, and none for a field left empty', () => {
     const fields: ToolInputField[] = [
       { name: 'title', label: 'Title', kind: 'text', required: true },

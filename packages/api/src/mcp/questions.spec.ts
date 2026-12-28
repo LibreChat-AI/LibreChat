@@ -139,9 +139,16 @@ describe('followState', () => {
     const again = inputRequired({ requestState: 'more' });
     const send = jest.fn(async () => again);
     const stop = new AbortController();
-    const call = followState(send, undefined, stop.signal);
+    const call = followState(send, undefined, { signal: stop.signal });
     stop.abort();
     await expect(call).rejects.toThrow();
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([0, 1, 7])('sends the call again as often as the server may ask: %p', async (max) => {
+    const again = inputRequired({ requestState: 'more' });
+    const send = jest.fn(async () => again);
+    await expect(followState(send, undefined, { resend: { max, delay: 1 } })).resolves.toBe(again);
+    expect(send).toHaveBeenCalledTimes(max + 1);
   });
 });

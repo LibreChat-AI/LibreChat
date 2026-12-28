@@ -1156,6 +1156,11 @@ actions:
 #     # (optional) A tool that reports progress may take longer than `timeout`: each report starts it
 #     # again. This is the longest such a call may take in total, in ms. Default: 600000 (10 minutes).
 #     # maxTimeout: 600000
+#     # (optional) With `protocol: auto`, a server may ask for a tool call to be sent again without
+#     # asking the person anything. max is how often that is done, delay the wait before each, in ms.
+#     # resend:
+#     #   max: 5
+#     #   delay: 1000
 #     # (optional) Which revisions of the MCP protocol are used, for `streamable-http` and `stdio`.
 #     # legacy (default): those before 2026-07-28. auto: the server is asked first, and 2026-07-28 is
 #     # used if it speaks that. A `stdio` program may be started twice for the question.

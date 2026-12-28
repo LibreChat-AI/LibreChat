@@ -49,7 +49,8 @@ export function readField(field: ToolInputField, draft: FieldDraft): ToolInputVa
   if (field.kind === 'number') return Number(draft);
   if (field.kind === 'text' && field.format === 'date-time') {
     /** The control shows less than a moment can hold, so an untouched one goes back as it came. */
-    if (field.default && draft === toLocalTime(field.default)) return field.default;
+    const untouched = field.default != null && draft === toLocalTime(field.default);
+    if (untouched && !checkToolInputField(field, field.default)) return field.default;
     const date = new Date(draft);
     return Number.isNaN(date.getTime()) ? draft : date.toISOString();
   }

@@ -155,6 +155,7 @@ const ADMIN_CONFIGURABLE_FIELDS = [
   'protocol',
   'timeout',
   'maxTimeout',
+  'resend',
   'sseReadTimeout',
   'oauthRefreshWaitTimeout',
   'oauthRefreshCoordination',

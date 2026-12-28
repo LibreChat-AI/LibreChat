@@ -376,4 +376,14 @@ describe('a question of an MCP server during a tool call', () => {
     expect(received.map(({ state }) => state)).toEqual([undefined, 'part 1']);
     expect(getOutputs(run)[nameOf('book')]).toContain('booked');
   });
+
+  it('follows it only as often as the operator set for the server', async () => {
+    serverConfig = { ...serverConfig, resend: { max: 2, delay: 100 } };
+    book = () => inputRequired({ requestState: 'more' });
+    const run = await build(new MemorySaver(), ['book']);
+    await start(run);
+    expect(run.getInterrupt()).toBeUndefined();
+    expect(received).toHaveLength(3);
+    expect(getOutputs(run)[nameOf('book')]).toContain('did not finish');
+  });
 });

@@ -2444,7 +2444,7 @@ export class MCPManager extends UserConnectionManager {
                         },
                       ),
                     reply && toAnswerParams(reply),
-                    limits.signal,
+                    { resend: connection!.resend, signal: limits.signal },
                   ),
                 ),
               ),

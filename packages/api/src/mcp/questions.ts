@@ -1,11 +1,15 @@
 import { setTimeout } from 'node:timers/promises';
 import { McpError } from '@modelcontextprotocol/sdk/types.js';
-import { DEFAULT_MCP_QUESTION_ROUNDS } from 'librechat-data-provider';
 import {
   ProtocolErrorCode,
   isInputRequiredResult,
   CLIENT_CAPABILITIES_META_KEY,
 } from '@modelcontextprotocol/client';
+import {
+  DEFAULT_MCP_RESENDS,
+  DEFAULT_MCP_QUESTION_ROUNDS,
+  DEFAULT_MCP_RESEND_DELAY_MS,
+} from 'librechat-data-provider';
 import type {
   ToolInputForm,
   ToolInputField,
@@ -20,9 +24,13 @@ import type {
   ElicitResult,
 } from '@modelcontextprotocol/client';
 import type { ToolExecuteResult } from '@librechat/agents';
+import type { MCPOptions } from './types';
 import { truncateMiddle } from '~/utils/text';
 
-/** What one question may hold. A server that asks for more is refused, not cut short. */
+/**
+ * What one question may hold: a guard for the stored pause and the card, far above what a person
+ * would fill in. A server that asks for more is refused, not cut short.
+ */
 const LIMITS = {
   questions: 10,
   fields: 40,
@@ -36,10 +44,6 @@ const LIMITS = {
 
 /** How much of a server's question the model reads when nobody can answer. */
 const QUOTE_CHARS = 500;
-
-/** How often one call follows a server that asks to be called again without a question. */
-export const MAX_STATE_ROUNDS = 5;
-export const STATE_ROUND_DELAY_MS = 1_000;
 
 export const getMaxQuestionRounds = (
   settings: { questions?: { maxRounds?: number } } | null | undefined,
@@ -302,12 +306,13 @@ const isStateOnly = ({ inputRequests, requestState }: InputRequiredResult): bool
 export async function followState<T>(
   send: (answer?: ReturnType<typeof toAnswerParams>) => Promise<T | InputRequiredResult>,
   answer: ReturnType<typeof toAnswerParams> | undefined,
-  signal?: AbortSignal,
+  { resend, signal }: { resend?: MCPOptions['resend']; signal?: AbortSignal } = {},
 ): Promise<T | InputRequiredResult> {
+  const { max = DEFAULT_MCP_RESENDS, delay = DEFAULT_MCP_RESEND_DELAY_MS } = resend ?? {};
   let result = await send(answer);
-  for (let round = 1; round <= MAX_STATE_ROUNDS; round++) {
+  for (let round = 1; round <= max; round++) {
     if (!isInputRequiredResult(result) || !isStateOnly(result)) return result;
-    await setTimeout(STATE_ROUND_DELAY_MS, undefined, { signal });
+    await setTimeout(delay, undefined, { signal });
     result = await send({ requestState: result.requestState });
   }
   return result;
