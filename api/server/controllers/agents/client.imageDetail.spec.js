@@ -91,6 +91,7 @@ describe('AgentClient.addImageURLs - image detail', () => {
       provider: 'openai',
       endpoint: 'agents',
       imageDetail: 'low',
+      onSentFile: expect.any(Function),
     });
   });
 });

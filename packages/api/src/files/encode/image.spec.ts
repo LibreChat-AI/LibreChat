@@ -184,11 +184,21 @@ describe('encodeAndFormatImages', () => {
     });
     const gone = { ...file, file_id: 'image-gone', storageKey: 'gone' };
     const onMissingFile = jest.fn();
+    const onSentFile = jest.fn();
+    /** Without its size, a picture is named but not read. */
+    const unread = { ...file, file_id: 'image-unread', height: undefined };
 
-    const result = await encodeAndFormatImages(makeReq(), [gone, file], { onMissingFile }, deps);
+    const result = await encodeAndFormatImages(
+      makeReq(),
+      [gone, file, unread],
+      { onMissingFile, onSentFile },
+      deps,
+    );
+
+    expect(onSentFile.mock.calls.map(([{ file_id }]) => file_id)).toEqual([file.file_id]);
 
     expect(onMissingFile).toHaveBeenCalledWith(gone);
-    expect(result.files.map((entry) => entry.file_id)).toEqual([file.file_id]);
+    expect(result.files.map((entry) => entry.file_id)).toEqual([file.file_id, unread.file_id]);
     expect(result.image_urls).toEqual([
       { type: 'image_url', image_url: { url: dataUrl, detail: 'auto' } },
     ]);

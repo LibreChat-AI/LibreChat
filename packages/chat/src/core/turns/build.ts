@@ -7,6 +7,7 @@ import {
   isAgentsEndpoint,
   parseCompactConvo,
   replaceSpecialVars,
+  withoutFilePlaces,
 } from 'librechat-data-provider';
 import type {
   TUser,
@@ -313,7 +314,8 @@ export function buildTurn({
 
   let fileEffects: TurnFileEffects | undefined;
   if (canClearFiles && reuseFiles === true) {
-    currentMsg.files = [...submissionFiles];
+    /** Only a message sent again as it is still has the content that the places point into. */
+    currentMsg.files = isRegenerate ? [...submissionFiles] : withoutFilePlaces(submissionFiles);
     /** Queued override files were consumed just like composer files, so mark their identities
      * as submitted before later draft cleanup can classify the restored paste as unsent. */
     const submittedFileIds: (string | undefined)[] = [];

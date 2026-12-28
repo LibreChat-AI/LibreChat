@@ -21,9 +21,9 @@ import type {
   StrategyFunctions,
   DocumentResult,
 } from '~/types';
+import type { MissingAttachmentHandler, SentAttachmentHandler } from './utils';
 import type { ValidationResult } from '~/files/validation';
 import type { ReachableAgent } from '~/agents/traversal';
-import type { MissingAttachmentHandler } from './utils';
 import type { TurnCaller } from '~/agents/scope';
 import {
   pdfPages,
@@ -758,6 +758,7 @@ export async function encodeAndFormatDocuments(
     /** The other agents that read the same history: chain, handoff and added conversation. */
     recipients?: Iterable<DocumentRecipient>;
     onMissingFile?: MissingAttachmentHandler;
+    onSentFile?: SentAttachmentHandler;
     /** Request-owned content bypasses storage only for the exact file objects supplied by the caller. */
     inlineContent?: ReadonlyMap<DocumentInputFile, string>;
     /** Remote callers need a request error when any recipient cannot receive a submitted document. */
@@ -766,7 +767,8 @@ export async function encodeAndFormatDocuments(
   },
   getStrategyFunctions: (source: string) => StrategyFunctions,
 ): Promise<DocumentResult> {
-  const { provider, endpoint, useResponsesApi, model, recipients, onMissingFile } = params;
+  const { provider, endpoint, useResponsesApi, model, recipients, onMissingFile, onSentFile } =
+    params;
   if (!files?.length) {
     return { documents: [], files: [] };
   }
@@ -962,6 +964,7 @@ export async function encodeAndFormatDocuments(
       pages ??= readerPages;
       if (pages) Object.assign(block, { [pdfPages]: pages });
       result.documents.push(block);
+      onSentFile?.(metadata);
       result.files.push(metadata);
     } else if (file.type === 'application/pdf' && isDocSupported) {
       const pdfBuffer = strictBuffer ?? Buffer.from(content, 'base64');
@@ -995,6 +998,7 @@ export async function encodeAndFormatDocuments(
           Object.assign(block, { [pdfPages]: pages });
         }
         result.documents.push(block);
+        onSentFile?.(metadata);
         result.files.push(metadata);
       }
     } else if (isDocSupported && !isBedrock) {
@@ -1009,6 +1013,7 @@ export async function encodeAndFormatDocuments(
       const block = formatBlock(mimeType, content, file.filename, isGeneratedFile(file));
       if (block) {
         result.documents.push(block);
+        onSentFile?.(metadata);
         result.files.push(metadata);
       }
     }

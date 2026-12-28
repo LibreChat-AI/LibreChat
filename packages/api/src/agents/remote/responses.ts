@@ -885,6 +885,7 @@ export async function runRemoteResponse(
           ...turnInput,
           clientToolNames: clientTools.clientToolNames,
           mcpServerNames: aggregator?.mcpServerNames,
+          onUnanswered: title?.skip,
           written: () => {
             const usage = (aggregator ?? tracker).readUsage?.();
             return {
@@ -1013,6 +1014,7 @@ export async function runRemoteResponse(
               onTraversalFailure: reportLocatorTraversalFailure,
               storedMessages: asStoredContent(storedMessages),
               resolvedFiles: modelBoundFiles,
+              onAllowed: () => turn.ask(execution, turnStorage),
             }),
             collectedUsage,
             options: {

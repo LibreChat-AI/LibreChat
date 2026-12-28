@@ -1,11 +1,12 @@
 import { formatMessage } from '@librechat/agents';
-import { ContentTypes } from 'librechat-data-provider';
+import { ContentTypes, withoutFilePlaceholders } from 'librechat-data-provider';
 import type { MessageContentComplex } from '@librechat/agents';
 import type { TMessage } from 'librechat-data-provider';
 import type { HistoryContextInput, HistoryLedger } from './contextUpdates';
 import type { TextPolicy } from '~/protection/private/redact';
 import type { countFormattedMessageTokens } from './client';
 import type { NoteFilters } from './hooks/submission';
+import type { SentFiles } from '~/files/encode/utils';
 import type { EventTrigger } from './events/turn';
 import {
   appendEvent,
@@ -20,9 +21,11 @@ import { createHistoryContextNote } from './contextUpdates';
 import { dropUnusableSummaryParts } from './compaction';
 import { filterPluginNotes } from './hooks/submission';
 import { isStableContextEnabled } from './promptCache';
+import { sentFileIds } from '~/files/encode/utils';
 import { readTextPolicy } from './policy';
 
 type HistoryRow = Parameters<typeof formatMessage>[0]['message'] &
+  SentFiles &
   Pick<TMessage, 'tokenCount' | 'files' | 'quotes' | 'trigger' | 'pluginContext'> & {
     id?: string;
     messageId?: string;
@@ -37,6 +40,15 @@ export type PromptRow = {
   name?: string;
   messageId?: string;
 };
+
+/** The row without the placeholders of the files that are sent with it. */
+function withoutSentPlaceholders(row: HistoryRow): HistoryRow {
+  const sent = row[sentFileIds];
+  if (!sent || !Array.isArray(row.content)) return row;
+  const files = row.files?.filter(({ file_id }) => file_id != null && sent.has(file_id));
+  const content = withoutFilePlaceholders(row.content, files);
+  return content === row.content ? row : { ...row, content: Object.values(content ?? []) };
+}
 
 /** Adds what the model reads with a message's text: its files, quotes, event and plugin notes. */
 export function addMessageExtras(
@@ -172,7 +184,8 @@ export function createHistoryPrompt({
   let needsMemory = false;
 
   function base(row: HistoryRow): PromptRow {
-    const message = formatMessage({ message: row, userName, assistantName }) as PromptRow;
+    const shown = withoutSentPlaceholders(row);
+    const message = formatMessage({ message: shown, userName, assistantName }) as PromptRow;
     const id = row.messageId ?? row.id;
     if (typeof id === 'string' && id.length > 0) message.messageId = id;
     return message;
@@ -201,7 +214,12 @@ export function createHistoryPrompt({
       prependContextText(message, context, '\n\n');
       const droppedSummary = dropUnusableSummaryParts(message);
       const droppedToolCalls = dropUnresolvedToolCallParts(message);
-      const differs = hasFile || droppedSummary || droppedToolCalls || context != null;
+      const differs =
+        hasFile ||
+        withoutSentPlaceholders(row) !== row ||
+        droppedSummary ||
+        droppedToolCalls ||
+        context != null;
       needsMemory ||=
         hasFile || event.memoryCopy || context != null || isDeferred || hasSteerNotes(before);
 

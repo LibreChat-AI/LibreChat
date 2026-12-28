@@ -2641,3 +2641,51 @@ for (const eventDriven of [false, true]) {
     );
   }
 }
+
+describe.each([false, true])('arguments a person edited (event-driven: %s)', (eventDriven) => {
+  it.each<[string, ToolApprovalHook, number]>([
+    ['runs when the rules accept them', () => ({}), 1],
+    ['is refused when a rule denies them', () => ({ decision: 'deny' }), 0],
+    [
+      'is refused when the check of them fails',
+      () => {
+        throw new Error('broken');
+      },
+      0,
+    ],
+  ])('%s', async (what, check, runs) => {
+    const chat = `edited-${eventDriven}-${what}`;
+    const source: AgentApprovalSource = {
+      id: 'agent-a',
+      tool_options: { [name]: { approval_mode: 'ask' } },
+      toolDefinitions: [definition()],
+    };
+    const shared = {
+      source,
+      chat,
+      eventDriven,
+      saver: new MemorySaver(),
+      reviewHook: ((input, signal) =>
+        input.toolInput.text === 'edited' ? check(input, signal) : {}) as ToolApprovalHook,
+    };
+    const first = await build({ ...shared, callId: 'edited-call' });
+    await first.processStream({ messages: [new HumanMessage('run')] }, config(chat));
+    const bindings = captureRunToolApprovalBindings(
+      first,
+      first.getInterrupt()!.payload as Agents.ToolApprovalInterruptPayload,
+    )!;
+    const editedArguments = { text: 'edited' };
+    const resumed = await build({
+      ...shared,
+      reviewed: {
+        bindings,
+        decisions: [{ tool_call_id: 'edited-call', decision: 'edit', editedArguments }],
+      },
+    });
+    await resumed.resume(
+      { 'edited-call': { type: 'edit', updatedInput: editedArguments } },
+      config(chat),
+    );
+    expect(executions).toBe(runs);
+  });
+});

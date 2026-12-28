@@ -14,7 +14,7 @@ import { projectResponseInputContent } from './persistence';
 import { readBackgroundFileRequest } from './fileRequest';
 import { convertInputToMessages } from './service';
 import { storedFinishReason } from './segments';
-import { submittedFileIds } from './replayItem';
+import { submittedFiles } from './replayItem';
 
 function isServerNameMap(value: unknown): value is Record<string, string> {
   if (value == null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -78,7 +78,7 @@ export function projectCanonicalResponseTurn(
       ...(layout.contextUpdates && { contextUpdates: layout.contextUpdates }),
       ...(intent.version === 3 &&
         layout.responseFileReplay && { responseFileReplay: layout.responseFileReplay }),
-      ...(message[submittedFileIds] && { namedFileIds: message[submittedFileIds] }),
+      ...(message[submittedFiles] && { namedFiles: message[submittedFiles] }),
       parentMessageId: layout.parentMessageId,
       conversationId: record.conversationId,
       isCreatedByUser: message.role === 'user',

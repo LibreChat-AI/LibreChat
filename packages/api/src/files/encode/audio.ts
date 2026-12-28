@@ -2,8 +2,8 @@ import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
 import { isDocumentSupportedProvider } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
+import type { MissingAttachmentHandler, SentAttachmentHandler } from './utils';
 import type { StrategyFunctions, AudioResult } from '~/types';
-import type { MissingAttachmentHandler } from './utils';
 import type { DocumentRecipient } from './document';
 import type { TurnCaller } from '~/agents/scope';
 import {
@@ -40,10 +40,11 @@ export async function encodeAndFormatAudios(
     endpoint?: string;
     recipients?: Iterable<DocumentRecipient>;
     onMissingFile?: MissingAttachmentHandler;
+    onSentFile?: SentAttachmentHandler;
   },
   getStrategyFunctions: (source: string) => StrategyFunctions,
 ): Promise<AudioResult> {
-  const { provider, endpoint, recipients, onMissingFile } = params;
+  const { provider, endpoint, recipients, onMissingFile, onSentFile } = params;
   if (!files?.length) {
     return { audios: [], files: [] };
   }
@@ -156,6 +157,7 @@ export async function encodeAndFormatAudios(
       });
     }
 
+    onSentFile?.(metadata);
     result.files.push(metadata);
   }
 

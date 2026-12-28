@@ -33,7 +33,7 @@ import type {
   PublicationView,
   RowWitness,
 } from './playgroundHistory';
-import type { AppConfig, IContextEntry, IConversation, IMessage } from '~/types';
+import type { AppConfig, FilePlace, IContextEntry, IConversation, IMessage } from '~/types';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type { ISubagentContentChunk } from '~/models/subagentContent';
 import type { CheckpointReservation } from './checkpointPublication';
@@ -942,7 +942,7 @@ interface MessageSaveMetadata {
   responseFileReplay?: string;
   /** Stored files that a message of an API request names. Those that its sender owns are saved as
    *  the `files` of the message. */
-  namedFileIds?: string[];
+  namedFiles?: readonly FilePlace[];
   chatCompletionReceipt?: Record<string, unknown>;
   chatPublicationRow?: string;
   /** A filled `chatPublicationRow` gets no `expiredAt` field unless retention sets one. */
@@ -1781,8 +1781,8 @@ export function createMessageMethods(
         update.expiredAt = null;
       }
 
-      if (metadata?.namedFileIds?.length && params.isCreatedByUser === true) {
-        const files = await readNamedFiles(mongoose, metadata.namedFileIds, holdScope(userId));
+      if (metadata?.namedFiles?.length && params.isCreatedByUser === true) {
+        const files = await readNamedFiles(mongoose, metadata.namedFiles, holdScope(userId));
         if (files.length) update.files = files;
       }
 

@@ -4354,7 +4354,7 @@ describe('createResponse controller', () => {
     );
 
     it.each([false, true])(
-      'cancels protected remote provider work without persisting late output: stream=%s',
+      'cancels protected remote provider work and keeps the question without late output: stream=%s',
       async (stream) => {
         let started;
         let release;
@@ -4393,8 +4393,11 @@ describe('createResponse controller', () => {
           release();
           await request;
           expect(completed(res, stream)?.status).not.toBe('completed');
-          expect(db.saveMessage).not.toHaveBeenCalled();
-          expect(db.saveConvo).not.toHaveBeenCalled();
+          /** The question was stored as the provider was asked. */
+          expect(db.saveMessage.mock.calls.map(([, message]) => message)).toEqual([
+            expect.objectContaining({ isCreatedByUser: true }),
+          ]);
+          expect(JSON.stringify(db.saveMessage.mock.calls)).not.toContain('Approved answer');
           expect(fixture.provider).toHaveBeenCalledTimes(1);
           expect(JSON.stringify([res.json.mock.calls, res.write.mock.calls])).not.toContain(
             'Approved answer',
