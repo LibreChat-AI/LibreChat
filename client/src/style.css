@@ -603,6 +603,7 @@ html {
 }
 .toast-root[data-front='false'][data-fanned='false'] [data-toast='content'] {
   opacity: 0;
+  pointer-events: none;
 }
 .toast-root [data-toast='message'] {
   max-height: 50dvh;

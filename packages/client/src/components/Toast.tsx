@@ -168,9 +168,11 @@ const keepFocus = (event: React.MouseEvent) => event.preventDefault();
 const keepStill = (event: React.PointerEvent) => event.stopPropagation();
 
 function ToastAction({
+  open,
   button,
   variant,
 }: {
+  open: boolean;
   button: ToastButton;
   variant: 'default' | 'outline-tray';
 }) {
@@ -182,7 +184,8 @@ function ToastAction({
         shape="popover-inset"
         onMouseDown={keepFocus}
         onPointerDown={keepStill}
-        onClick={() => button.onClick?.()}
+        /** The button is still there while the toast fades out, and may still have focus. */
+        onClick={() => open && button.onClick?.()}
       >
         {button.label}
       </Button>
@@ -285,8 +288,10 @@ function ToastBody({
               long ? 'self-start' : 'self-center',
             )}
           >
-            {cancel != null && <ToastAction button={cancel} variant="outline-tray" />}
-            {action != null && <ToastAction button={action} variant="default" />}
+            {cancel != null && (
+              <ToastAction open={toast.open} button={cancel} variant="outline-tray" />
+            )}
+            {action != null && <ToastAction open={toast.open} button={action} variant="default" />}
           </div>
         )}
       </div>
@@ -415,6 +420,8 @@ function useAttention(viewport: HTMLOListElement | null, toasts: readonly ToastS
   const origin = React.useRef<HTMLElement | null>(null);
   /** The part of a toast that has focus, or had it when an update removed that part. */
   const last = React.useRef<Element | null>(null);
+  /** Radix moves focus to the list itself when the toast that had it closes. */
+  const stranded = React.useRef(false);
   const empty = !toasts.some(({ open }) => open);
 
   React.useEffect(() => {
@@ -430,6 +437,7 @@ function useAttention(viewport: HTMLOListElement | null, toasts: readonly ToastS
         origin.current = event.relatedTarget as HTMLElement | null;
       }
       last.current = event.target as Element;
+      stranded.current = event.target === viewport && contains(event.relatedTarget);
       setFocused(true);
     };
     const onFocusOut = (event: FocusEvent) => {
@@ -477,8 +485,20 @@ function useAttention(viewport: HTMLOListElement | null, toasts: readonly ToastS
     const region = viewport?.parentElement;
     const active = region?.ownerDocument.activeElement;
     const within = active != null && region?.contains(active) === true;
+    const giveBack = () => {
+      if (origin.current?.isConnected) {
+        origin.current.focus();
+      } else {
+        (active as HTMLElement).blur();
+      }
+    };
     if (!empty) {
       setFocused(within);
+      /** Focus on the list shows nowhere and would keep the other toasts up. */
+      if (stranded.current && active === viewport) {
+        giveBack();
+      }
+      stranded.current = false;
       /** An update can take away the button that had focus, which leaves it on the page itself. */
       if (last.current?.isConnected === false) {
         last.current = null;
@@ -489,15 +509,12 @@ function useAttention(viewport: HTMLOListElement | null, toasts: readonly ToastS
       return;
     }
     last.current = null;
+    stranded.current = false;
     setHovered(false);
     setPressed(false);
     setFocused(false);
     if (within) {
-      if (origin.current?.isConnected) {
-        origin.current.focus();
-      } else {
-        (active as HTMLElement).blur();
-      }
+      giveBack();
     }
     origin.current = null;
   }, [empty, toasts, viewport]);

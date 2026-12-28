@@ -357,6 +357,19 @@ describe('Toast buttons', () => {
     expect(screen.getByText('Composer')).toHaveFocus();
   });
 
+  test('gives focus back when a button is pressed while another toast stays, which then closes', () => {
+    setup();
+    act(() => screen.getByText('Composer').focus());
+    request({ message: 'Saved' });
+    request({ message: 'Archived', action: { label: 'Undo' } });
+    act(() => screen.getByRole('button', { name: 'Undo' }).focus());
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+
+    expect(screen.getByText('Composer')).toHaveFocus();
+    advance(10000);
+    expect(messages()).toEqual([]);
+  });
+
   test('reads out the description and what the buttons offer', () => {
     setup();
     request({ message: 'Archived', description: 'It is in Settings.', action: { label: 'Undo' } });
