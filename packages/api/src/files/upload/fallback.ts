@@ -8,6 +8,7 @@ import type {
 import type { DecodeTextOptions } from '~/files/decode';
 import type { TurnCaller } from '~/agents/scope';
 import {
+  hasUsableExtractedText,
   extractInspectableFileText,
   getFileExtractionLogDetails,
   MAX_STORED_EXTRACTED_TEXT_BYTES,
@@ -17,6 +18,7 @@ import { extractFileContent } from '~/protection/adapters/submissions';
 import { SpreadsheetLimitError } from '~/files/documents/workbook';
 import { inspectLargeContent } from '~/protection/runtime';
 import { parseDocument } from '~/files/documents/crud';
+import { EmptyExtractedTextError } from './errors';
 import { parseTextNative } from '~/files/text';
 
 export const UPLOAD_FALLBACK_TEXT_PLANS = {
@@ -79,7 +81,8 @@ export function getUploadFallbackTextPlan(
   ) {
     return null;
   }
-  if (documentParserMimeTypes.some((pattern) => pattern.test(route.mimeType))) {
+  const normalizedMime = route.mimeType.split(';', 1)[0].trim().toLowerCase();
+  if (documentParserMimeTypes.some((pattern) => pattern.test(normalizedMime))) {
     return UPLOAD_FALLBACK_TEXT_PLANS.documentParser;
   }
   return isNativelyReadableText(route.mimeType) ? UPLOAD_FALLBACK_TEXT_PLANS.nativeText : null;
@@ -97,7 +100,7 @@ export type UploadFallbackWarning =
   (typeof UPLOAD_FALLBACK_WARNINGS)[keyof typeof UPLOAD_FALLBACK_WARNINGS];
 
 function resolveFallbackWarning(reason: string, error?: unknown): UploadFallbackWarning {
-  if (reason === 'empty') {
+  if (reason === 'empty' || error instanceof EmptyExtractedTextError) {
     return UPLOAD_FALLBACK_WARNINGS.empty;
   }
   if (reason === 'extracted text exceeds the storage limit') {
@@ -185,7 +188,7 @@ export async function resolveUploadFallback({
           : extractors.parseTextNative(file, decodeOptions),
     });
     const text = result?.text;
-    if (typeof text !== 'string' || text.trim().length === 0) {
+    if (!hasUsableExtractedText(text)) {
       return skip('empty');
     }
     if (Buffer.byteLength(text, 'utf8') > MAX_STORED_EXTRACTED_TEXT_BYTES) {

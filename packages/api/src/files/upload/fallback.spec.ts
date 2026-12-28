@@ -13,6 +13,7 @@ import {
 import { SpreadsheetLimitError } from '~/files/documents/workbook';
 import { MAX_STORED_EXTRACTED_TEXT_BYTES } from '~/files/extract';
 import { parseDocument } from '~/files/documents/crud';
+import { EmptyExtractedTextError } from './errors';
 import { parseTextNative } from '~/files/text';
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -307,6 +308,23 @@ describe('resolveUploadFallbackText', () => {
             extractors: {
               parseDocument: async () => {
                 throw new Error('No text found in document');
+              },
+              parseTextNative,
+            },
+            onWarning,
+          }),
+      },
+      {
+        name: 'empty extracted text error with parameterized MIME',
+        expected: UPLOAD_FALLBACK_WARNINGS.empty,
+        run: () =>
+          resolveUploadFallbackText({
+            ...route,
+            file: { ...csvUpload('blank.pdf', ''), mimetype: 'Application/PDF; charset=binary' },
+            fileId: 'file-blank-pdf',
+            extractors: {
+              parseDocument: async () => {
+                throw new EmptyExtractedTextError();
               },
               parseTextNative,
             },

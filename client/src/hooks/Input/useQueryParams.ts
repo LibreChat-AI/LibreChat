@@ -33,6 +33,7 @@ import {
   mergeQuerySettingsWithSpec,
   getModelSpecPreset,
   getConvoSwitchLogic,
+  resolveAgentSpec,
   hasOpenPopup,
   logger,
 } from '~/utils';
@@ -478,14 +479,24 @@ export default function useQueryParams({
         return;
       }
       let newPreset = removeUnavailableTools(_newPreset, availableTools);
+      const startupConfig = queryClient.getQueryData<TStartupConfig>(startupConfigKey(true));
       if (newPreset.spec != null && newPreset.spec !== '') {
-        const startupConfig = queryClient.getQueryData<TStartupConfig>(startupConfigKey(true));
         const modelSpecs = startupConfig?.modelSpecs?.list ?? [];
         const spec = modelSpecs.find((s) => s.name === newPreset.spec);
         if (spec) {
           newPreset = mergeQuerySettingsWithSpec(getModelSpecPreset(spec), newPreset);
         }
         /** Hidden specs remain opaque here and are resolved server-side by name. */
+      } else if (
+        !new URLSearchParams(routeRef.current.search).has('spec') &&
+        newPreset.spec == null &&
+        isAgentsEndpoint(newPreset.endpoint)
+      ) {
+        const spec = resolveAgentSpec(startupConfig?.modelSpecs, newPreset.agent_id);
+        const specPreset = getModelSpecPreset(spec);
+        if (specPreset) {
+          newPreset = specPreset;
+        }
       }
 
       let newEndpoint = newPreset.endpoint ?? '';
@@ -527,10 +538,20 @@ export default function useQueryParams({
         endpointsConfig,
       });
 
-      const resetFields = newPreset.spec == null ? specDisplayFieldReset : {};
+      const resetFields =
+        newPreset.spec == null
+          ? specDisplayFieldReset
+          : {
+              spec: newPreset.spec,
+              iconURL: newPreset.iconURL ?? null,
+              modelLabel: newPreset.modelLabel ?? null,
+              greeting: newPreset.greeting ?? undefined,
+            };
       if (newPreset.spec == null) {
         Object.assign(template, specDisplayFieldReset);
         newPreset = { ...newPreset, ...specDisplayFieldReset };
+      } else {
+        Object.assign(template, resetFields);
       }
 
       // Sync agent_id from newPreset to template, then clear model if non-ephemeral agent

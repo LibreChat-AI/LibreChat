@@ -5,6 +5,7 @@ import { readFile, stat } from 'fs/promises';
 import { redactKeys } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import {
+  EmptyExtractedTextError,
   CodeUploadsNotConfiguredError,
   UnsupportedProviderFileError,
   UnsupportedProviderAudioError,
@@ -125,6 +126,7 @@ export function resolveUploadErrorMessage(
     error instanceof UnsupportedProviderFileError ||
     error instanceof UnsupportedProviderAudioError ||
     error instanceof UnsupportedTextEncodingError ||
+    error instanceof EmptyExtractedTextError ||
     error instanceof OpenIDReauthRequiredError
   ) {
     return error.message;

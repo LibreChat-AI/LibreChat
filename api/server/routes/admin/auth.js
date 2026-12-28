@@ -662,10 +662,12 @@ router.post('/oauth/exchange', middleware.loginLimiter, async (req, res) => {
  *   503 OPENID_NOT_CONFIGURED  — OpenID is not configured on this server
  *   503 GOOGLE_NOT_CONFIGURED  — Google admin OAuth is not configured on this server
  *   500 INTERNAL_ERROR         — anything else (logged server-side)
+ *
+ * `adminRefreshLimiter` answers 429 after LOGIN_MAX refused renewals (4xx) from one address.
  */
 router.post(
   '/oauth/refresh',
-  middleware.loginLimiter,
+  middleware.adminRefreshLimiter,
   middleware.checkBan,
   preAuthTenantMiddleware,
   async (req, res) => {

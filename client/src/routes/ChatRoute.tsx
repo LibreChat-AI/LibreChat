@@ -29,6 +29,7 @@ import {
   getModelSpecPreset,
   getLocalStorageItems,
   hasModelSelection,
+  resolveAgentSpec,
   isNotFoundError,
   isTemporaryConversation,
   logger,
@@ -444,6 +445,15 @@ export default function ChatRoute() {
       const urlSpec = querySettings.spec
         ? startupConfig?.modelSpecs?.list?.find((spec) => spec.name === querySettings.spec)
         : undefined;
+      const agentSpec =
+        !searchParams.has('spec') &&
+        querySettings.spec == null &&
+        isAgentsEndpoint(querySettings.endpoint)
+          ? resolveAgentSpec(startupConfig?.modelSpecs, querySettings.agent_id)
+          : undefined;
+      if (agentSpec) {
+        return getModelSpecPreset(agentSpec);
+      }
 
       const result = urlSpec
         ? undefined

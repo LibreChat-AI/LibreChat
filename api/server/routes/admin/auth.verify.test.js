@@ -37,6 +37,7 @@ jest.mock('~/server/middleware', () => {
     requireSameOrigin: pass,
     loginLimiter: pass,
     loginRangeLimiter: pass,
+    adminRefreshLimiter: pass,
     checkBan: pass,
     validateEmailLogin: pass,
     requireLocalAuth: pass,

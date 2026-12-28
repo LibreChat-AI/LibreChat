@@ -108,6 +108,7 @@ jest.mock('~/server/middleware', () => ({
   requireSameOrigin: jest.fn((req, res, next) => next()),
   loginLimiter: jest.fn((req, res, next) => next()),
   loginRangeLimiter: jest.fn((req, res, next) => next()),
+  adminRefreshLimiter: jest.fn((req, res, next) => next()),
   checkBan: jest.fn((req, res, next) => next()),
   validateEmailLogin: jest.fn((req, res, next) => next()),
   requireLocalAuth: jest.fn((req, res, next) => next()),
