@@ -439,7 +439,7 @@ export interface TokenStore {
     /** A read-only follow check only needs a credential for a repository covered by the hooks. */
     preview?: (hooks: StoredHook[]) => boolean,
   ): Promise<HeldToken | null>;
-  canChangeHooks?(id: string): Promise<boolean>;
+  canChangeHooks?(id: string, creating?: string): Promise<boolean>;
   /**
    * Saves a token connection's webhooks as a pass left them, and marks `revision` applied when it
    * is still the one wanted: `false` when a change arrived meanwhile, for the next pass.
@@ -469,6 +469,7 @@ export interface TokenStore {
 
 /** How a token connection's check ended: see `TokenHooks.check`. */
 export type HookCheck =
+  | 'private_access'
   | 'ok'
   | 'gone'
   | 'unavailable'
@@ -497,14 +498,19 @@ export interface TokenHooks {
    * held; `unavailable` when the provider could not be asked; or the first target refused, with
    * what the token lacks there where the provider said.
    */
-  check(connection: string, targets: readonly string[]): Promise<HookCheck>;
+  check(connection: string, targets: readonly string[], writers?: boolean): Promise<HookCheck>;
   /**
    * Brings one connection's webhooks in line with what is wanted now, or removes a connection
    * being removed. Direct disconnects and the leader both honor the persisted removal time plus graceMs. `guard` is
    * asked before each change at the provider; once it answers `false` (leadership lost, or the
    * job stopping) the pass ends there with `ReconcileStopped`, recording nothing.
    */
-  reconcile(connection: string, guard?: () => Promise<boolean>, graceMs?: number): Promise<boolean>;
+  reconcile(
+    connection: string,
+    guard?: () => Promise<boolean>,
+    graceMs?: number,
+    confirmRemoval?: boolean,
+  ): Promise<boolean>;
 }
 
 /** What a provider's own client is built with. */

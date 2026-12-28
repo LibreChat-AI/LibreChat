@@ -83,6 +83,10 @@ export interface IntegrationCredentialRef {
   identifier: string;
   /** The grant this account was linked to, for a token row another flow may replace (`pr_oauth`). */
   lineage?: string;
+  /** Pull request sign-in generation at link time. A new sign-in reuses the same scope. */
+  generation?: string;
+  /** A linked pull request sign-in superseded by direct consent for the same identity. */
+  legacyLineage?: string;
 }
 
 export interface IntegrationAccount {
@@ -98,6 +102,8 @@ export interface IntegrationAccount {
   features: IntegrationFeatureFlags;
   defaults: IntegrationFeatureFlags;
   status: IntegrationAccountStatus;
+  disconnecting?: boolean;
+  disconnectFailed?: boolean;
   reason?: IntegrationAccountReason;
   checkedAt?: string;
   createdAt?: string;
@@ -124,6 +130,7 @@ export interface IntegrationAccountView extends IntegrationAccount {
 export interface TIntegrationList {
   providers: IntegrationProviderInfo[];
   accounts: IntegrationAccountView[];
+  cleanupFailed?: boolean;
 }
 
 export interface TIntegrationConnectStart {
@@ -135,4 +142,5 @@ export interface TIntegrationConnectStart {
 export interface TIntegrationDisconnect {
   /** Whether the provider confirmed the grant was revoked; false when it was only removed here. */
   revoked: boolean;
+  pending?: boolean;
 }

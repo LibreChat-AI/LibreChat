@@ -167,7 +167,7 @@ export default function Row({
         onClick: () => onOpen(rowButtonRef.current),
       });
     }
-    if (canWrite && item.finished !== true) {
+    if (canWrite && item.finished !== true && !item.subscription?.connectionRemoved) {
       entries.push({
         id: `automation-toggle-${item.id}`,
         label: localize(

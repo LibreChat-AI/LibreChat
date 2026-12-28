@@ -90,9 +90,12 @@ export type SubscriptionCode =
   | 'subscription_only'
   | 'subscription_follow_only'
   | 'subscription_repositories'
+  | 'subscription_private_access'
+  | 'subscription_token_access'
   | 'subscription_hooks'
   | 'connection_unavailable'
   | 'subscription_not_found'
+  | 'subscription_occupied'
   | 'subscription_conflict'
   | 'subscription_limit'
   | 'subscription_manual_disabled'
@@ -112,9 +115,12 @@ const statuses: Record<SubscriptionCode, number> = {
   subscription_only: 400,
   subscription_follow_only: 400,
   subscription_repositories: 400,
+  subscription_private_access: 403,
+  subscription_token_access: 403,
   subscription_hooks: 403,
   connection_unavailable: 503,
   subscription_not_found: 404,
+  subscription_occupied: 409,
   subscription_conflict: 409,
   subscription_limit: 409,
   subscription_manual_disabled: 404,
@@ -130,7 +136,10 @@ const statuses: Record<SubscriptionCode, number> = {
 };
 
 export interface SubscriptionHandlersDeps {
-  subscriptions: Pick<Subscriptions, 'createWithSlot' | 'get' | 'list' | 'update' | 'remove'>;
+  subscriptions: Pick<
+    Subscriptions,
+    'createWithSlot' | 'get' | 'list' | 'watched' | 'update' | 'remove'
+  >;
   /** Ends what the `subscribe` tool follows under a subscription that is removed. */
   watches?: Pick<Watches, 'end'>;
   /** The caller's tenant's connections; neither reads another tenant's. */
@@ -195,8 +204,10 @@ export interface TokenUpkeep {
   check: (
     connection: Connection,
     filters: Subscription['filters'] | null | undefined,
+    writers?: boolean,
   ) => Promise<
     | 'ok'
+    | 'private_access'
     | 'repositories'
     | 'connection'
     | 'unavailable'
@@ -548,7 +559,8 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
 
   const connection = async (id: string, user: IUser): Promise<Connection> => {
     const found = await deps.connections.get(id);
-    if (!found || !(await usable(found, user))) throw new Refusal('connection_not_found');
+    if (!found || found.removing || !(await usable(found, user)))
+      throw new Refusal('connection_not_found');
     return found;
   };
 
@@ -556,9 +568,18 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
   const hookable = async (
     target: Connection,
     filters: Subscription['filters'] | null | undefined,
+    actors: SubscriptionActors,
   ): Promise<void> => {
     if (target.kind !== 'github_token' || deps.tokens == null) return;
-    const answer = await deps.tokens.check(target, filters);
+    const answer =
+      actors === 'write'
+        ? await deps.tokens.check(target, filters)
+        : await deps.tokens.check(target, filters, false);
+    if (answer === 'private_access') {
+      throw new Refusal(
+        target.integration == null ? 'subscription_token_access' : 'subscription_private_access',
+      );
+    }
     if (answer === 'repositories') throw new Refusal('subscription_repositories');
     if (answer === 'connection') throw new Refusal('connection_not_found');
     if (answer === 'unavailable') throw new Refusal('connection_unavailable');
@@ -725,7 +746,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       // read beside the list, and once it holds it is remembered and costs nothing. So are
       // the actor rules an event can be held to, which the list says for the same reason.
       const [listed, recorded, bounds] = await Promise.all([
-        deps.subscriptions.list(req.user.id, agentId),
+        deps.subscriptions.list(req.user.id, agentId, true),
         deps.runs?.recorded(),
         deps.bounds?.(),
       ]);
@@ -845,9 +866,9 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       fits(input, target);
       fitsOnly(input.group, target);
       if (input.when != null) conditions(input.when, input.events, await rules());
-      await hookable(target, input.filters);
       const actors =
         input.actors ?? preferred(target, deps.actors?.(req.user) ?? DEFAULT_SUBSCRIPTION_ACTORS);
+      await hookable(target, input.filters, actors);
       const group = input.group ?? grouping(target);
       fitsWindow({ ...input, group }, target);
       const max = settings?.maxPerUser ?? DEFAULT_MAX_PER_USER;
@@ -899,7 +920,23 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       const windowEdit =
         patch.window !== undefined || patch.group !== undefined || patch.after !== undefined;
       if (shapes(patch) || !stopping) {
-        const target = await connection(current.connection, req.user);
+        const target = await connection(patch.replacement ?? current.connection, req.user);
+        if (patch.replacement != null) {
+          const prior = await deps.connections.get(current.connection);
+          if (
+            expectedRevision == null ||
+            (prior != null && !prior.removing) ||
+            target.kind !== 'github_token' ||
+            target.status !== 'active' ||
+            !current.events.every((event) => event.startsWith('github.'))
+          )
+            throw new Refusal('subscription_invalid');
+          const effective = { ...current, ...patch };
+          events(effective.events, target);
+          fits(effective, target);
+          fitsWindow(effective, target);
+          fitsOnly(effective.group, target);
+        }
         if (patch.events) events(patch.events, target);
         fits(patch, target);
         fitsOnly(patch.group, target, current);
@@ -911,8 +948,30 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
           conditions(when, patch.events ?? current.events, await rules());
         }
         // Where its webhooks go is held to the filters as they will stand.
-        if (patch.filters !== undefined || patch.events != null) {
-          await hookable(target, patch.filters === undefined ? current.filters : patch.filters);
+        if (
+          patch.replacement != null ||
+          patch.actors === 'write' ||
+          patch.filters !== undefined ||
+          patch.events != null ||
+          patch.enabled === true
+        ) {
+          const filters = patch.filters === undefined ? current.filters : patch.filters;
+          const actors = patch.actors ?? current.actors;
+          const following = current.madeBy === 'agent' && current.group?.only === true;
+          if (target.kind === 'github_token' && (patch.replacement != null || following)) {
+            // Live watches can still point at repositories removed from the current filters.
+            const labels = await deps.subscriptions.watched(current.id, req.user.id);
+            const repositories = [
+              ...(filters?.repositories ?? []),
+              ...labels.map((label) => label.split('#')[0]),
+            ];
+            // A chat can resume following after its last watch expired. It needs no hook yet.
+            if (!following || repositories.length > 0) {
+              await hookable(target, { ...filters, repositories }, actors);
+            }
+          } else {
+            await hookable(target, filters, actors);
+          }
         }
       }
       if (!stopping) {
@@ -941,12 +1000,15 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
             ? current.revision
             : undefined),
         renewal,
+        current.connection,
       );
+      if (!written.ok && written.error.code === 'occupied')
+        throw new Refusal('subscription_occupied');
       if (!written.ok)
         throw new Refusal(
           written.error.code === 'conflict' ? 'subscription_conflict' : 'subscription_not_found',
         );
-      await deps.tokens?.changed(current.connection);
+      await deps.tokens?.changed(written.value.connection);
       res.json(written.value);
     }),
 
@@ -1053,7 +1115,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       ]);
       const allowed = await Promise.all(listed.map((found) => usable(found, req.user)));
       const connections: ConnectionChoice[] = listed
-        .filter((_, i) => allowed[i])
+        .filter((entry, i) => !entry.removing && allowed[i])
         .map(({ id, provider, account, status, kind, name }) => ({
           id,
           provider,
