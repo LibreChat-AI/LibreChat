@@ -42,6 +42,7 @@ import { captureRunPendingAction } from './capture';
 import { formatMCPServerTools } from '~/mcp/tools';
 import { formatToolContent } from '~/mcp/parsers';
 import { hydrateResumeRunSteps } from './resume';
+import { isReviewInterrupt } from './interrupt';
 
 let mongo: MongoMemoryServer;
 let storage: ToolApprovalGrantStorage;
@@ -285,10 +286,12 @@ it('counts a call that waited for an approval once, after it ran', async () => {
   const shared = { source, chat: 'counted', saver: new MemorySaver(), eventDriven: true };
   const first = await build({ ...shared, callId: 'call', turnUsage: usage(false) });
   await first.processStream({ messages: [new HumanMessage('run')] }, config('counted'));
+  const interrupt = first.getInterrupt();
+  if (!isReviewInterrupt(interrupt)) throw new Error('Expected a pause for review');
   const { toolApprovalBindings: bindings = {} } = captureRunPendingAction({
     run: first,
     resumeAgentIds: [source.id],
-    payload: first.getInterrupt()!.payload,
+    payload: interrupt.payload,
     agents: [source],
     aliases: [],
     context: {
@@ -346,11 +349,12 @@ test.each([
     await first.processStream({ messages: [new HumanMessage('run')] }, config('chat-a'));
     const interrupt = first.getInterrupt();
     expect(interrupt?.payload.type).toBe('tool_approval');
+    if (!isReviewInterrupt(interrupt)) throw new Error('Expected a pause for review');
     expect(executions).toBe(0);
     const captured = captureRunPendingAction({
       run: first,
       resumeAgentIds: [source.id],
-      payload: interrupt!.payload,
+      payload: interrupt.payload,
       agents: [source],
       aliases: [],
       context: {
