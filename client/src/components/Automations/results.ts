@@ -18,6 +18,7 @@ export const passedReasonLabels: Record<RunPassedReason, TranslationKeys> = {
   no_capacity: 'com_ui_automations_missed_no_capacity',
   not_started: 'com_ui_automations_missed_not_started',
   previous_waiting: 'com_ui_automations_skipped_previous_waiting',
+  no_access: 'com_ui_automations_refused_no_access',
 };
 
 /** Why a run was skipped, by the status that says it. */

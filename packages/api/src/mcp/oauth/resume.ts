@@ -36,6 +36,30 @@ function getOAuthToolCall(toolCalls: unknown): Record<string, unknown> | undefin
   return undefined;
 }
 
+/**
+ * The id of the call an action's sign-in prompt sits on. An action asks on the tool's own call,
+ * mostly without naming the tool, and sends an empty link once the sign-in is done; an MCP
+ * prompt always names a call of its own.
+ */
+export function getActionPromptCallId(event: {
+  event?: unknown;
+  data?: unknown;
+}): string | undefined {
+  if (event.event !== 'on_run_step_delta') {
+    return undefined;
+  }
+  const delta = getRecord(getRecord(event.data)?.delta);
+  if (typeof delta?.auth !== 'string' || !Array.isArray(delta.tool_calls)) {
+    return undefined;
+  }
+  const call = getRecord(delta.tool_calls[0]);
+  if (typeof call?.id !== 'string') {
+    return undefined;
+  }
+  const isMCP = typeof call.name === 'string' && call.name.startsWith(OAUTH_TOOL_PREFIX);
+  return isMCP ? undefined : call.id;
+}
+
 function getPreferredString(primary: unknown, fallback: unknown): string | undefined {
   if (typeof primary === 'string') {
     return primary;
@@ -44,7 +68,7 @@ function getPreferredString(primary: unknown, fallback: unknown): string | undef
 }
 
 /**
- * Projects the current client-safe MCP OAuth prompts from the durable event
+ * Projects the current client-safe sign-in prompts of MCP servers and actions from the durable event
  * representation retained for mixed-version resume compatibility.
  */
 export function projectPendingMCPOAuthPrompts(
@@ -103,8 +127,12 @@ export function projectPendingMCPOAuthPrompts(
     }
     const runStepToolCalls =
       runStep.stepDetails.type === 'tool_calls' ? runStep.stepDetails.tool_calls : undefined;
+    const actionCallId = getActionPromptCallId(event);
     const deltaToolCall = getOAuthToolCall(delta.tool_calls);
-    const runStepToolCall = getOAuthToolCall(runStepToolCalls);
+    const runStepToolCall =
+      actionCallId == null
+        ? getOAuthToolCall(runStepToolCalls)
+        : getRecord(runStepToolCalls?.find((call) => call.id === actionCallId));
     const toolName = getPreferredString(deltaToolCall?.name, runStepToolCall?.name);
     if (!toolName) {
       continue;
@@ -119,7 +147,7 @@ export function projectPendingMCPOAuthPrompts(
         continue;
       }
     }
-    prompts.set(stepId, {
+    prompts.set(actionCallId == null ? stepId : `${stepId}:${actionCallId}`, {
       stepId,
       runId: runStep.runId,
       index: runStep.index,

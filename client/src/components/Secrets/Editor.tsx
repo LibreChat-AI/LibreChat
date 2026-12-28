@@ -11,12 +11,14 @@ import {
   TextareaAutosize,
   useToastContext,
 } from '@librechat/client';
-import type { AgentSecret, AgentSecretsResponse } from 'librechat-data-provider';
+import type { AgentSecret, AgentSecretsResponse, AgentSecretTool } from 'librechat-data-provider';
 import type { RefObject } from 'react';
+import type { Uses } from './uses';
+import { REFUSAL_TEXT, useSavedLine, useToolName } from './text';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { useSaveAgentSecret } from '~/data-provider';
-import { REFUSAL_TEXT, useSavedLine } from './text';
 import { MAX_HOSTS, toHost } from './host';
+import { findUse, widens } from './uses';
 import Audience from './Audience';
 import { Glyph } from './parts';
 import Hosts from './Hosts';
@@ -40,13 +42,14 @@ const toName = (text: string) => text.toUpperCase().replace(/[\s-]+/g, '_');
 
 /**
  * Adds a secret, or changes one. A saved value is never shown; it stays unless another one is
- * entered. To send it to more hosts, or to turn coding tools on, only the person who saved it can
+ * entered. To send it to more hosts, or to let more tools use it, only the person who saved it can
  * leave it as it is.
  */
 export default function Editor({
   agentId,
   secret,
-  coding: codingAtOpen,
+  uses: asked,
+  tools,
   audience,
   maxNoteLength,
   triggerRef,
@@ -55,8 +58,9 @@ export default function Editor({
   agentId: string;
   /** The one to change. Without it, one is added. */
   secret?: AgentSecret;
-  /** The switch, where it was used on the page and needs the value first. */
-  coding?: boolean;
+  /** Who is to use it, where that was chosen outside and needs the value first. */
+  uses?: Uses;
+  tools: AgentSecretTool[];
   audience: AgentSecretsResponse['audience'];
   maxNoteLength: number;
   triggerRef: RefObject<HTMLElement | null>;
@@ -65,6 +69,7 @@ export default function Editor({
   const id = useId();
   const localize = useLocalize();
   const savedLine = useSavedLine();
+  const toolName = useToolName();
   const { user } = useAuthContext();
   const { showToast } = useToastContext();
   const save = useSaveAgentSecret();
@@ -76,7 +81,7 @@ export default function Editor({
   const [note, setNote] = useState(secret?.note ?? '');
   const [hosts, setHosts] = useState(secret?.hosts ?? []);
   const [host, setHost] = useState('');
-  const [coding, setCoding] = useState(codingAtOpen ?? secret?.uses.coding ?? true);
+  const [coding, setCoding] = useState(asked?.coding ?? secret?.uses.coding ?? true);
   const [replacing, setReplacing] = useState(false);
   const [error, setError] = useState<{ field: Field; text: string } | null>(null);
 
@@ -87,8 +92,13 @@ export default function Editor({
 
   const isMine = secret?.setBy != null && secret.setBy.id === user?.id;
   const addsHost = secret != null && hosts.some((item) => !secret.hosts.includes(item));
-  const widens = addsHost || (secret != null && coding && !secret.uses.coding);
-  const asksAgain = secret?.saved === true && !isMine && widens;
+  const uses: Uses = { ...asked, coding };
+  const addsUse = secret != null && widens(secret, uses);
+  const asksAgain = secret?.saved === true && !isMine && (addsHost || addsUse);
+  /** The tool that was chosen outside, or the coding tools. */
+  const added = asked?.fields?.find((place) => secret != null && findUse(secret, place) == null);
+  const renewed = asked?.fields?.find(({ renew }) => renew);
+  const addedTool = tools.find(({ tool }) => tool === (added ?? renewed)?.tool);
   const needsValue = secret?.saved !== true || asksAgain;
   const messageOf = (field: Field) => (error?.field === field ? error.text : null);
   const clear = (field: Field) =>
@@ -132,7 +142,7 @@ export default function Editor({
         agentId,
         name,
         hosts: allowed,
-        uses: { coding },
+        uses,
         ...(note.trim() && { note: note.trim() }),
         ...(value !== '' && { value }),
         create: secret == null,
@@ -197,9 +207,12 @@ export default function Editor({
       </div>
       {asksAgain && (
         <Alert variant="warning">
-          {localize(addsHost ? 'com_ui_secret_again_host' : 'com_ui_secret_again_coding', {
-            0: by,
-          })}
+          {addsHost
+            ? localize('com_ui_secret_again_host', { 0: by })
+            : localize('com_ui_secret_again_tool', {
+                0: by,
+                1: addedTool ? toolName(addedTool) : localize('com_ui_run_code'),
+              })}
         </Alert>
       )}
       {showsValue ? (
@@ -305,6 +318,9 @@ export default function Editor({
             hint={localize('com_ui_secret_note_hint')}
           />
         </div>
+      )}
+      {secret == null && (
+        <p className="text-text-secondary text-xs">{localize('com_ui_secret_tools_off')}</p>
       )}
       <Audience audience={audience} />
     </Shell>

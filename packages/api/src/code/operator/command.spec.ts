@@ -204,7 +204,7 @@ it('keeps the other environments and the rules an admin wrote', async () => {
     id: 'team',
     name: 'Team',
     type: 'attached',
-    baseURL: 'https://old.example.com/v1',
+    baseURL: 'https://code.example.com/v1',
     pairing: { allowPrincipalWorkers: true, tokenEnv: 'CODE_BRIDGE_ADMIN_TOKEN' },
     configSchema: { permissions: rules, limits: { maxCommandTimeoutMs: 60000 } },
   };
@@ -217,13 +217,12 @@ it('keeps the other environments and the rules an admin wrote', async () => {
     configPath,
     yaml.dump({ version: '1.3.0', endpoints: { agents: { statefulCodeSessions } } }),
   );
-  const { code, output } = await run([...FLAGS, '--yes']);
+  const { code } = await run([...FLAGS, '--yes']);
   expect(code).toBe(0);
-  expect(output).toContain('connected through https://old.example.com/v1 before this change');
   expect(await sessions()).toEqual({
     allowedEnvironments: ['user'],
     principalWorkers: { maxPerUser: 2, enabled: true },
-    environments: [managed, { ...own, baseURL: 'https://code.example.com/v1' }],
+    environments: [managed, own],
   });
 });
 
@@ -414,5 +413,16 @@ it('keeps an address that differs only by a slash, and settings nobody asked to 
   await writeFile(configPath, source);
   const { output } = await run([...FLAGS, '--yes']);
   expect(output).toContain('already has these settings');
+  expect(await readFile(configPath, 'utf8')).toBe(source);
+});
+
+it('keeps the configured pairing secret with its existing Code API address', async () => {
+  expect((await run([...FLAGS, '--yes'])).code).toBe(0);
+  const source = await readFile(configPath, 'utf8');
+
+  const result = await run(['--code-api', 'https://another-code.example.com/v1', '--yes']);
+
+  expect(result.code).toBe(2);
+  expect(result.requests).toEqual([]);
   expect(await readFile(configPath, 'utf8')).toBe(source);
 });

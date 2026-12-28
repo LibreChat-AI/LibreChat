@@ -42,6 +42,12 @@ jest.mock('~/server/middleware', () => {
   };
 });
 
+/** What reaches MCP servers starts the whole application, and no secret here is for a server. */
+jest.mock('~/server/services/MCP', () => ({
+  resolveAllMcpConfigs: jest.fn(async () => ({})),
+  userCanUseMCPServers: jest.fn(async () => true),
+}));
+
 const db = require('~/models');
 const { editors, mine } = require('./secrets');
 
@@ -136,7 +142,12 @@ describe('the routes for the secrets of an agent', () => {
     expect(changed.status).toBe(200);
     const listed = await request(app).get(url());
     expect(listed.body.secrets).toEqual([
-      expect.objectContaining({ ...body, name: 'SHOP_TOKEN', note: 'Read access is enough' }),
+      expect.objectContaining({
+        ...body,
+        uses: { coding: true, fields: [] },
+        name: 'SHOP_TOKEN',
+        note: 'Read access is enough',
+      }),
     ]);
     expect(listed.text).not.toContain(value);
     expect(listed.body.audience).toEqual({ public: false, users: 1, groups: 0, roles: 0 });

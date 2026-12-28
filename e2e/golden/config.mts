@@ -132,7 +132,13 @@ export function createConfig(
     priced,
     programs,
   }: Setup,
-  runHost?: { url: string; webUrl: string; tokenFile: string; ticketGraceMs: number },
+  runHost?: {
+    url: string;
+    webUrl: string;
+    tokenFile: string;
+    ticketGraceMs: number;
+    startWithinMinutes?: number;
+  },
 ): Record<string, unknown> {
   const { host } = new URL(urls.mcp);
   const server = (path: string, headers?: Record<string, string>, initTimeout?: number) => ({

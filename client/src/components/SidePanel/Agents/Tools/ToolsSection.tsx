@@ -9,6 +9,7 @@ import {
   useToastContext,
 } from '@librechat/client';
 import {
+  Constants,
   PermissionTypes,
   Permissions,
   SkillsScope,
@@ -19,6 +20,7 @@ import {
 import type { TPlugin } from 'librechat-data-provider';
 import type { CapabilityFileCounts } from './items/capabilities';
 import type { AgentItem, BuiltinItem } from './items/types';
+import type { SecretLine } from '~/components/Secrets/line';
 import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { AgentForm } from '~/common';
 import {
@@ -42,6 +44,7 @@ import { getMemoryChoice, getMemoryLabel } from './items/memory';
 import { useRemoveMCPTool, useVisibleTools } from '~/hooks/MCP';
 import ToolsMarketplaceDialog from './ToolsMarketplaceDialog';
 import { KIND_ORDER, mcpAllToken } from './items/selectors';
+import { useSecretLine } from '~/components/Secrets/line';
 import { computeToggleAction } from './items/mutations';
 import { useLocalize, useHasAccess } from '~/hooks';
 import { useAgentPanelContext } from '~/Providers';
@@ -80,6 +83,18 @@ export default function ToolsSection({ agentId }: Props) {
   const codingSecrets = mayUseSecrets
     ? (secretsData?.secrets.filter(({ uses }) => uses.coding).length ?? 0)
     : 0;
+  const secretLine = useSecretLine(secretsData, !mayUseSecrets);
+  const secretsOf = (item: AgentItem): SecretLine | undefined => {
+    if (item.kind === 'mcp') {
+      return secretLine(`${Constants.mcp_prefix}${item.server.serverName}`);
+    }
+    if (item.kind === 'builtin' && item.id === AgentCapabilities.execute_code) {
+      return codingSecrets > 0
+        ? { text: localize('com_ui_secret_count_used', { count: codingSecrets }) }
+        : undefined;
+    }
+    return item.kind === 'tool' || item.kind === 'builtin' ? secretLine(item.id) : undefined;
+  };
   /** The page of the secrets opens from the dialogs here, which would otherwise stay above it. */
   const isAway = activePanel === Panel.secrets;
   useEffect(() => {
@@ -343,11 +358,7 @@ export default function ToolsSection({ agentId }: Props) {
         onAdd={() => setOpen(true)}
         onInfo={setDialogItem}
         onRemove={handleQuickRemove}
-        secretsOf={(item) =>
-          codingSecrets > 0 && item.kind === 'builtin' && item.id === AgentCapabilities.execute_code
-            ? localize('com_ui_secret_count_used', { count: codingSecrets })
-            : undefined
-        }
+        secretsOf={secretsOf}
       />
       {showsSecrets && <Secrets secrets={secretsData?.secrets} isOff={!mayUseSecrets} />}
       {showSkills && (
@@ -429,7 +440,7 @@ interface SelectedSectionProps {
   onInfo: (item: AgentItem) => void;
   onRemove: (item: AgentItem) => void;
   /** Which secrets of the agent an item uses, in a few words. */
-  secretsOf: (item: AgentItem) => string | undefined;
+  secretsOf: (item: AgentItem) => SecretLine | undefined;
 }
 
 function SelectedSection({

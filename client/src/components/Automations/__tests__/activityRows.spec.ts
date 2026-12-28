@@ -130,6 +130,29 @@ describe('activityRows', () => {
     });
   });
 
+  it('shows a run that no process has taken yet as waiting, without a chat', () => {
+    const [waiting, refused] = buildActivityRows({
+      scheduleRuns: [
+        { ...scheduleRuns[0], id: 'run-waits', status: 'started', waiting: true },
+        { ...scheduleRuns[1], id: 'run-refused', reason: 'no_access' },
+      ],
+      schedulesById,
+      eventEntries: [],
+      nameOf: () => 'Agent',
+      localize,
+    });
+    expect(waiting).toMatchObject({
+      statusLabel: 'com_ui_automations_result_waiting',
+      bucket: 'progress',
+      waits: true,
+      conversationId: undefined,
+    });
+    expect(refused).toMatchObject({
+      bucket: 'failed',
+      extraNote: 'com_ui_automations_refused_no_access',
+    });
+  });
+
   it('labels manual activity without a provider and distinguishes an unconfirmed start', () => {
     const [row] = buildActivityRows({
       scheduleRuns: [],

@@ -5,6 +5,7 @@ jest.mock('@librechat/api', () => ({
   buildUsageRecord: (...args) => mockBuildUsageRecord(...args),
 }));
 
+const { keepMCPLoad } = require('@librechat/api');
 const AgentClient = require('../client');
 
 const build = (self) =>
@@ -44,5 +45,16 @@ describe('AgentClient.buildResponseMetadata', () => {
   it('stores nothing for a turn that reported nothing', () => {
     mockBuildUsageRecord.mockReturnValue({});
     expect(build({})).toBeUndefined();
+  });
+
+  it('names the servers the turn went without because their sign-in was refused', () => {
+    mockBuildUsageRecord.mockReturnValue({});
+    const req = {};
+    const outcome = { status: 'mcp_reauth_required', skipped: true };
+    keepMCPLoad(req, [
+      { ...outcome, server: 'sales', signInRefused: true },
+      { ...outcome, server: 'mail' },
+    ]);
+    expect(build({ options: { req } })).toEqual({ mcpRefused: ['sales'] });
   });
 });

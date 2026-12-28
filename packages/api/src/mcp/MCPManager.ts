@@ -36,9 +36,11 @@ import type {
 } from './fileTransfer';
 import type { RunGrantInvocation } from '~/agents/authority/execution';
 import type { ScheduledMCPBearerInvocation } from '~/schedules/bearer';
+import type { ServerKeyReader } from '~/agents/credentials/server';
 import type { MCPAppAgent, MCPAppScopeCheck } from './apps/scope';
 import type { MCPClientCapabilityProfile } from './capabilities';
 import type { AuthIdentityContext } from '~/utils/identity';
+import type { Redactor } from '~/agents/credentials/redact';
 import type { ExchangedTokens } from './oauth/exchange';
 import type { GraphTokenResolver } from '~/utils/graph';
 import type { FlowStateManager } from '~/flow/manager';
@@ -115,10 +117,12 @@ import { MCPServersRegistry } from './registry/MCPServersRegistry';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { UserConnectionManager } from './UserConnectionManager';
 import { ConnectionsRepository } from './ConnectionsRepository';
+import { getServerSecrets } from '~/agents/credentials/server';
 import { MCPConnectionFactory } from './MCPConnectionFactory';
 import { RESET_ON_PROGRESS, withDeadline } from './deadline';
 import { processMCPEnv, isPluginSourced } from '~/utils/env';
 import { createAuthIdentityContext } from '~/utils/identity';
+import { createRedactor } from '~/agents/credentials/redact';
 import { transferMCPToolResources } from './fileTransfer';
 import { guardUnattendedOAuth } from './oauth/unattended';
 import { OboTokenResolutionError } from '~/mcp/oauth';
@@ -1852,6 +1856,7 @@ export class MCPManager extends UserConnectionManager {
     scheduledMCPInvocation,
     unattended,
     agent,
+    readServerKey,
     findPluginAuthsByKeys,
   }: {
     turnUsage?: TurnUsage;
@@ -1874,6 +1879,8 @@ export class MCPManager extends UserConnectionManager {
     requestScopedConnections?: t.RequestScopedMCPConnectionStore;
     tokenMethods?: TokenMethods;
     customUserVars?: Record<string, string>;
+    /** Reads the values of the agent, where `serverConfig` is bound to one. */
+    readServerKey?: ServerKeyReader;
     /** Reads the saved values again for this call; `customUserVars` may date from the turn's start. */
     findPluginAuthsByKeys?: PluginAuthMethods['findPluginAuthsByKeys'];
     flowManager: FlowStateManager<MCPOAuthTokens | null>;
@@ -1925,6 +1932,16 @@ export class MCPManager extends UserConnectionManager {
       let deferredDisposalHeld = false;
       let attachSharedOAuthHandler: ((relay: OAuthLifecycleRelay) => () => void) | undefined;
       let disposeAfterCall = false;
+      /** Takes the values of the agent out of everything this call hands out. */
+      let redact: Redactor | undefined;
+      /** A report may name them too, and this is the last place that knows them. */
+      const report = options?.onprogress;
+      const onprogress: typeof report =
+        report &&
+        ((progress) => {
+          redact?.(progress);
+          report(progress);
+        });
       const retainConnectionLease = () => {
         if (!connection || connectionRetained) {
           return;
@@ -1963,13 +1980,15 @@ export class MCPManager extends UserConnectionManager {
       try {
         if (findPluginAuthsByKeys && userId) {
           const config = providedConfig ?? (await this.getPrincipalServerConfig(serverName, user));
-          if (config && hasCustomUserVars(config)) {
+          if (config && (config.agentKey || hasCustomUserVars(config))) {
             customUserVars = await loadCurrentUserVars({
               userId,
               serverName,
+              readServerKey,
               serverConfig: config,
               findPluginAuthsByKeys,
             });
+            if (config.agentKey) redact = createRedactor(getServerSecrets(config, customUserVars));
             options?.signal?.throwIfAborted();
           }
         }
@@ -2393,7 +2412,7 @@ export class MCPManager extends UserConnectionManager {
                       timeout: connection!.timeout,
                       ...options,
                       ...limits,
-                      onprogress: options?.onprogress ?? limits.onprogress,
+                      onprogress: onprogress ?? limits.onprogress,
                     },
                   ),
                 ),
@@ -2522,6 +2541,7 @@ export class MCPManager extends UserConnectionManager {
         }
         this.checkIdleConnections();
         const toolResult = result as t.MCPToolCallResponse;
+        redact?.(toolResult);
         const admittedMCPApps = mcpApps ?? DEFAULT_MCP_APPS_POLICY;
 
         // The app routes reject OBO, Graph-token, and runtime body-placeholder configs, so do not
@@ -2529,6 +2549,7 @@ export class MCPManager extends UserConnectionManager {
         const appCompatible =
           !rawConfig ||
           (!rawConfig.obo &&
+            !rawConfig.agentKey &&
             !(!isDbSourced && mcpOptionsContainGraphTokenPlaceholder(rawConfig as t.MCPOptions)) &&
             getMissingRuntimeBodyPlaceholderFields(rawConfig).length === 0);
 
@@ -2691,7 +2712,8 @@ export class MCPManager extends UserConnectionManager {
           ),
           toolResult?.isError === true,
         );
-      } catch (error) {
+      } catch (thrown) {
+        const error = redact ? redact(thrown) : thrown;
         if (error instanceof OAuthRecoveryTakeoverRequired) {
           recoveryTakeoverConsumed = true;
           continue;

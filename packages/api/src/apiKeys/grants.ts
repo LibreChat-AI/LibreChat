@@ -55,7 +55,9 @@ export function resolveRemoteIntegrations(appConfig?: AppConfig): RemoteIntegrat
  * background Responses worker, the one its admitted record was created with. A key issued to
  * an integration is not the owner's personal key and holds no grants.
  */
-export function getRemoteRunKeyId(req: ApiKeyAuthRequest): string | undefined {
+export function getRemoteRunKeyId(
+  req: Pick<ApiKeyAuthRequest, 'apiKeyId' | 'apiKeyBound'>,
+): string | undefined {
   if (req.apiKeyBound === true) return undefined;
   return req.apiKeyId ?? getBackgroundResponseWorkerRecord(req)?.sourceKeyId ?? undefined;
 }

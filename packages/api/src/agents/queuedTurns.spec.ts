@@ -912,6 +912,30 @@ describe('Agent queued-turn continuation', () => {
     );
   });
 
+  it('gives a message back as waiting while no run process takes it', async () => {
+    const { methods, spies } = resolverMethods();
+    const resolve = createAgentQueuedTurnResolver({
+      methods,
+      getGenerationJob: async () => null,
+      now: () => NOW,
+      claimBy: 'worker-1',
+    });
+    const prepared = await resolve(envelope(), { idempotencyKey: 'trigger-1' });
+    if (prepared?.status !== 'ready') {
+      throw new Error('Expected a ready queued turn');
+    }
+    await prepared.releaseWhileWaiting?.();
+    expect(spies.releaseAgentQueuedTurn).toHaveBeenCalledTimes(1);
+    expect(spies.releaseAgentQueuedTurn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queuedTurnId: 'queued-turn-1',
+        claimId: 'trigger-1',
+        disposition: 'retry',
+        waiting: true,
+      }),
+    );
+  });
+
   it('dead-letters a retryable admission rejection on the final delivery attempt', async () => {
     const { methods, spies } = resolverMethods();
     const resolve = createAgentQueuedTurnResolver({

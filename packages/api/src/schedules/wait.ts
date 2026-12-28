@@ -55,6 +55,22 @@ export function recheckAt(
   return { at: new Date(at), until: new Date(until) };
 }
 
+/** How long after its moment a one-time schedule is still on time. */
+export const ON_TIME_MS: number = 2 * MINUTE_MS;
+
+/** When a run may start at the latest, by the limits of the deployment and of its owner. */
+export function latestStart(
+  schedule: Pick<FireableSchedule, 'cadence'>,
+  scheduledFor: Date,
+  limits: Pick<ScheduleLimits, 'startWithinMinutes' | 'once'>,
+): Date {
+  const windowMs =
+    onceAt(schedule.cadence) != null
+      ? Math.max(ON_TIME_MS, limits.once.lateMinutes * MINUTE_MS)
+      : limits.startWithinMinutes * MINUTE_MS;
+  return new Date(scheduledFor.getTime() + windowMs);
+}
+
 /** What the owner decided about the run due at `scheduledFor`, while it waited for a server. */
 export function decisionOf(
   schedule: Pick<FireableSchedule, 'mcpWait'>,

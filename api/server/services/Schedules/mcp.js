@@ -1,4 +1,4 @@
-const { createScheduleMCPPreflight } = require('@librechat/api');
+const { createScheduleMCPPreflight, createServerKeyReader } = require('@librechat/api');
 const { CacheKeys } = require('librechat-data-provider');
 const { getMCPManager, getMCPServersRegistry, getFlowStateManager } = require('~/config');
 const { getAppConfig } = require('~/server/services/Config/app');
@@ -24,6 +24,7 @@ const readinessDeps = {
   getServerConfigs: (userId, config, role) =>
     getMCPServersRegistry().getAllServerConfigs(userId, config, role),
   findPluginAuthsByKeys: methods.findPluginAuthsByKeys,
+  readServerKey: createServerKeyReader(methods),
   connect: (connectionOptions) =>
     getMCPManager().getConnection({
       ...connectionOptions,

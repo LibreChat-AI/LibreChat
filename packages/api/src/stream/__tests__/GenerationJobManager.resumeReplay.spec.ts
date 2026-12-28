@@ -312,6 +312,70 @@ describe('GenerationJobManager resume replay events', () => {
     });
   });
 
+  test('returns the open sign-in prompts of actions, and none as an event to replay', async () => {
+    manager = createInMemoryManager();
+    const streamId = 'action-prompt-resume';
+    const name = 'readStock_action_shop';
+    const expiresAt = Date.now() + 60_000;
+    await manager.createJob(streamId, 'user-1', streamId);
+    const prompt = (id: string, auth: string): ServerSentEvent => ({
+      event: 'on_run_step_delta',
+      data: {
+        id: `step-${id}`,
+        delta: {
+          type: 'tool_calls',
+          tool_calls: [{ id, turn: 0, args: '' }],
+          auth,
+          ...(auth && { expires_at: expiresAt }),
+        },
+      },
+    });
+    for (const [index, id] of ['a', 'b'].entries()) {
+      await manager.emitChunk(streamId, {
+        event: 'on_run_step',
+        data: {
+          id: `step-${id}`,
+          runId: 'response',
+          index,
+          stepDetails: { type: 'tool_calls', tool_calls: [{ id, name, args: '{}' }] },
+        },
+      });
+      await manager.emitChunk(streamId, prompt(id, `https://shop.example.com/${id}`));
+    }
+    const open = (id: string, index: number) => ({
+      stepId: `step-${id}`,
+      runId: 'response',
+      index,
+      toolCallId: id,
+      toolName: name,
+      authURL: `https://shop.example.com/${id}`,
+      expiresAt,
+    });
+
+    const both = await manager.getResumeState(streamId);
+    expect(both?.pendingOAuthPrompts).toEqual([open('a', 0), open('b', 1)]);
+    expect(both?.replayEvents).toEqual([]);
+
+    await manager.emitChunk(streamId, prompt('a', ''));
+    const one = await manager.getResumeState(streamId);
+    expect(one?.pendingOAuthPrompts).toEqual([open('b', 1)]);
+    expect(one?.replayEvents).toEqual([]);
+
+    /** A sign-in that failed sends no end of its own: the call's result ends its prompt. */
+    await manager.emitChunk(streamId, {
+      event: 'on_run_step_completed',
+      data: {
+        result: {
+          id: 'step-b',
+          index: 1,
+          type: 'tool_call',
+          tool_call: { id: 'b', name, args: '{}', output: 'Authentication failed', progress: 1 },
+        },
+      },
+    });
+    expect((await manager.getResumeState(streamId))?.pendingOAuthPrompts).toBeUndefined();
+  });
+
   test('retains emitted run steps when the live graph is unavailable during resume', async () => {
     manager = createInMemoryManager();
     const streamId = `run-step-resume-${Date.now()}`;

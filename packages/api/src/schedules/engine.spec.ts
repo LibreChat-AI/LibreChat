@@ -502,6 +502,31 @@ describe('reconciliation consults the durable trigger delivery', () => {
     );
   });
 
+  it.each([
+    [
+      'missed when no process took it in time',
+      { code: 'START_EXPIRED', status: 503 },
+      { status: 'missed', error: 'not_started', clearConversationId: true },
+    ],
+    [
+      'refused when its agent is gone or closed to its owner',
+      { code: 'FIRE_REJECTED', status: 403 },
+      { status: 'error', error: 'no_access', clearConversationId: true },
+    ],
+  ])('settles an undelivered run as %s', async (_name, failure, outcome) => {
+    const methods = await runReconcile(joblessRun(YOUNG()), async () => ({
+      status: 'dead',
+      lastError: {
+        message: 'internal text',
+        certainty: 'definite' as const,
+        retryable: false,
+        attemptedAt: new Date(),
+        ...failure,
+      },
+    }));
+    expect(methods.recordRunOutcome).toHaveBeenCalledWith(expect.objectContaining(outcome));
+  });
+
   it('replays admission-only MCP evidence without consulting a generation job', async () => {
     const methods = makeMethods(makeClaimedSchedule());
     (methods.getRunsForReconciliation as jest.Mock).mockResolvedValue([

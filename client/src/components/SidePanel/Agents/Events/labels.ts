@@ -369,7 +369,10 @@ const withheldLabels: Record<string, TranslationKeys> = {
   rbac_denied: 'com_ui_events_withheld_access',
 };
 
-type RanRun = Pick<SubscriptionRun, 'status' | 'reason' | 'stopped' | 'withheld'>;
+type RanRun = Pick<SubscriptionRun, 'status' | 'reason' | 'stopped' | 'withheld'> & {
+  /** No process has taken the run yet. */
+  waiting?: true;
+};
 
 /** The refusals that only passed an event over: an edit since, or a follow that is paused. */
 const PASSED_OVER: ReadonlySet<string> = new Set(['changed', ...watchHolds]);
@@ -388,6 +391,7 @@ export const ranWithoutTools = ({ status, withheld }: RanRun): boolean =>
 export const runLabel = (run: RanRun): TranslationKeys => {
   if (run.stopped) return resultWords.stopped;
   if (wasSkipped(run)) return resultWords.skipped;
+  if (run.waiting) return resultWords.waiting;
   return ranWithoutTools(run) ? resultWords.withoutTools : activityRunLabels[run.status];
 };
 
