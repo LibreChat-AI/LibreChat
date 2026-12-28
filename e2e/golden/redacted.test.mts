@@ -312,15 +312,15 @@ for (const way of ['by hand', 'when it is due'] as const) {
   });
 }
 
-test('an event that a subscription matched', async () => {
+const EVENTS = '/api/agents/events';
+
+/** Subscribes to a source of webhooks. `send` posts an event to it, and waits for its run. */
+async function subscribe(agent: string, prompt: string) {
   const { client, owner } = harness;
-  const agent = await agentThatSays('Fine');
-  harness.provider.followed = undefined;
-  const EVENTS = '/api/agents/events';
   const { token } = owner;
   const added = await client.expect(`${EVENTS}/setup/sources`, {
     token,
-    body: { name: 'Golden source' },
+    body: { name: `Golden ${randomUUID().slice(0, 8)}` },
   });
   const connection = text(added, 'source', 'id');
   const created = await client.expect(`${EVENTS}/subscriptions`, {
@@ -329,39 +329,48 @@ test('an event that a subscription matched', async () => {
       connection,
       agentId: agent,
       events: ['webhook.received'],
-      prompt: FOUND,
+      prompt,
       actors: 'any',
       group: { by: 'event' },
     },
   });
   const path = `${EVENTS}/subscriptions/${text(created, 'id')}`;
   const secret = Buffer.from(text(added, 'secret').replace(/^whsec_/, ''), 'base64');
-  const body = { type: 'golden.ready', data: { item: 7 } };
-  const sentAt = String(Math.floor(Date.now() / 1000));
-  const signed = createHmac('sha256', secret)
-    .update(`golden-redacted.${sentAt}.${JSON.stringify(body)}`)
-    .digest('base64');
-  const headers = {
-    'webhook-id': 'golden-redacted',
-    'webhook-timestamp': sentAt,
-    'webhook-signature': `v1,${signed}`,
+  const send = async (id: string, body: Json, times = 1): Promise<unknown> => {
+    const sentAt = String(Math.floor(Date.now() / 1000));
+    const signed = createHmac('sha256', secret)
+      .update(`${id}.${sentAt}.${JSON.stringify(body)}`)
+      .digest('base64');
+    const headers = {
+      'webhook-id': id,
+      'webhook-timestamp': sentAt,
+      'webhook-signature': `v1,${signed}`,
+    };
+    for (let i = 0; i < times; i += 1)
+      await client.expect(`${EVENTS}/in/webhook/${connection}`, { body, headers });
+    const deadline = Date.now() + 30_000;
+    let runs: unknown;
+    while (at(runs, 'runs', 0, 'status') !== 'success') {
+      if (Date.now() > deadline) throw new Error(`It did not run: ${JSON.stringify(runs)}`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      runs = await client.expect(`${path}/runs`, { token });
+    }
+    await harness.store.settled(() => chat.idle());
+    return runs;
   };
+  return { send, remove: () => client.expect(path, { method: 'DELETE', token }) };
+}
+
+test('an event that a subscription matched', async () => {
+  harness.provider.followed = undefined;
+  const { send, remove } = await subscribe(await agentThatSays('Fine'), FOUND);
   /* A sender that repeats its event starts one run. */
-  await client.expect(`${EVENTS}/in/webhook/${connection}`, { body, headers });
-  await client.expect(`${EVENTS}/in/webhook/${connection}`, { body, headers });
-  const deadline = Date.now() + 30_000;
-  let runs: unknown;
-  while (at(runs, 'runs', 0, 'status') !== 'success') {
-    if (Date.now() > deadline) throw new Error(`It did not run: ${JSON.stringify(runs)}`);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    runs = await client.expect(`${path}/runs`, { token });
-  }
-  await harness.store.settled(() => chat.idle());
+  const runs = await send('golden-redacted', { type: 'golden.ready', data: { item: 7 } }, 2);
   await assertRestored();
   await assertQueued('subscription', 1);
   /* A subscription keeps its prompt as its owner wrote it, for as long as it exists. */
-  await client.expect(path, { method: 'DELETE', token });
-  const dead = await client.expect(`${EVENTS}/setup/dead`, { token });
+  await remove();
+  const dead = await harness.client.expect(`${EVENTS}/setup/dead`, { token: harness.owner.token });
   await assertHidden([runs, dead]);
 });
 
@@ -523,4 +532,33 @@ test('an API request without an address asks for no key', async () => {
   for (const route of ROUTES) {
     assert.deepEqual(await keyReads(() => call(route, ask(route, agent, 'Hello'))), []);
   }
+});
+
+/** The last test, as what an outside service sent is stored as it came. */
+test('an event that holds an address itself, and what its owner writes below it', async () => {
+  harness.provider.followed = undefined;
+  const agent = await agentThatSays('Fine', 'Fine');
+  const { send } = await subscribe(agent, 'Handle it');
+  await send('golden-data', { type: 'golden.ready', data: { from: ADDRESS } });
+  const question = (await rows('messages', { isCreatedByUser: true })).at(-1);
+  const conversation = text(question, 'conversationId');
+  const answer = (await rows('messages', { conversationId: conversation })).at(-1);
+  /** The message with the event, as the model was given it last. */
+  const given = () => {
+    const { messages } = harness.provider.attempts.at(-1) ?? assert.fail('The model was asked');
+    const found = messages.find((one) => JSON.stringify(one).includes('Event data (JSON)'));
+    assert.match(JSON.stringify(found ?? messages), /\[EMAIL_1_[a-p]{16}\]/);
+    return found;
+  };
+  const first = given();
+  await chat.run(
+    chat.turn(agent, 'And now?', {
+      conversationId: conversation,
+      parentMessageId: text(answer, 'messageId'),
+    }),
+  );
+  await harness.store.settled(() => chat.idle());
+  assert.deepEqual(given(), first);
+  assert.ok(!JSON.stringify(harness.provider.attempts).includes(ADDRESS));
+  assert.ok(!fs.readFileSync(harness.server.log, 'utf8').includes(ADDRESS));
 });
