@@ -17,6 +17,7 @@ import type {
 import type { Agent, AgentSubagentsConfig, CodeEnvRef, TFile } from 'librechat-data-provider';
 import type { FileProvisionCommit } from '@librechat/data-schemas';
 import type { ProvisionCallbackDeps } from '~/files/provision/callback';
+import type { CodeExecutionContext } from '~/agents/execution';
 import type { RunFileSessionDeps } from './session';
 import type { RunFileToolContext } from './host';
 import type { ServerRequest } from '~/types';
@@ -1300,8 +1301,39 @@ describe('run file execution host', () => {
       resolveRunFileCodeExecutionContext({ ...context, executionRouteKey: 'other' }, shared),
     ).toThrow('environment changed');
     context.environmentType = 'attached';
-    await expect(h.prepare()).rejects.toThrow('isolated managed');
+    await expect(h.prepare()).rejects.toThrow('connected computer');
     expect(h.loadFiles).not.toHaveBeenCalled();
+  });
+
+  it('keeps an agent on its own attached computer and refuses another computer or workspace', () => {
+    const context: CodeExecutionContext = {
+      ...harness().contexts.get('worker')!.codeExecutionContext!,
+      environmentType: 'attached',
+      environmentId: 'laptop',
+      bridgeWorkerId: 'machine-a',
+      codeWorkspace: {
+        environmentId: 'laptop',
+        workspaceId: 'project-a',
+        operations: ['read_file'],
+      },
+    };
+
+    expect(resolveRunFileCodeExecutionContext(context, context)).toEqual(context);
+    expect(() =>
+      resolveRunFileCodeExecutionContext({ ...context, bridgeWorkerId: 'machine-b' }, context),
+    ).toThrow('environment changed');
+    expect(() =>
+      resolveRunFileCodeExecutionContext(
+        { ...context, codeWorkspace: { ...context.codeWorkspace!, workspaceId: 'project-b' } },
+        context,
+      ),
+    ).toThrow('environment changed');
+    expect(() =>
+      resolveRunFileCodeExecutionContext(context, {
+        ...context,
+        codeWorkspace: { ...context.codeWorkspace!, workspaceInstanceId: 'worktree-of-the-chat' },
+      }),
+    ).toThrow('environment changed');
   });
 });
 

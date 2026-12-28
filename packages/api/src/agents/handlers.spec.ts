@@ -3552,6 +3552,29 @@ describe('createToolExecuteHandler', () => {
       });
     }
 
+    it('still reads a stored skill file while the run refuses its file tools', async () => {
+      const message = 'The environment changed. This tool was not run.';
+      const handler = makeHandler({
+        batchUploadCodeEnvFiles: jest.fn(),
+        options: {
+          loadTools: async () => ({
+            loadedTools: [],
+            configurable: { accessibleSkillIds: skillsInScope(), codeEnvAvailable: true },
+            unavailable: new Map([[Constants.READ_FILE, message]]),
+          }),
+        },
+      });
+
+      const [stored, sandbox] = await invokeHandler(handler, [
+        { id: 'skill', name: Constants.READ_FILE, args: { path: 'skills/brand-kit/SKILL.md' } },
+        { id: 'sandbox', name: Constants.READ_FILE, args: { path: '/mnt/data/notes.txt' } },
+      ]);
+
+      expect(stored).toMatchObject({ status: 'success' });
+      expect(stored.content).toContain('skill body');
+      expect(sandbox).toMatchObject({ status: 'error', errorMessage: message });
+    });
+
     it('injects the files a skill just uploaded into an execute_code call in the same batch', async () => {
       const capturedConfigs: Record<string, unknown>[] = [];
       const batchUploadCodeEnvFiles = jest.fn(async ({ id }: { id: string }) =>
