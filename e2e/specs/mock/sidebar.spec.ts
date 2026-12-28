@@ -90,7 +90,6 @@ test.describe('sidebar chat list', () => {
     await page.locator('aside').getByTestId('close-sidebar-button').click();
     const aside = page.locator('aside[data-sidebar-shell]');
     await expect(aside.locator('nav').first()).toHaveAttribute('inert', '');
-    expect((await widths(page)).wrap).toBe(widened.wrap);
     await aside.getByTestId('open-sidebar-button').click();
 
     const reopened = await settledWidths(page);

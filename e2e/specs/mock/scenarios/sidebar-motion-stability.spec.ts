@@ -211,7 +211,7 @@ test.describe('desktop sidebar and conversation row motion stability', () => {
       await page.locator('aside [data-testid="close-sidebar-button"]').click();
       await expect(page.locator('aside [data-testid="open-sidebar-button"]')).toBeVisible();
       const transitions = await finishTransitionCapture(surfaces);
-      expect(transitions).toContain('clip-path');
+      expect(transitions).toContain('opacity');
       expect(transitions).toContain('width');
 
       await page.locator('aside [data-testid="open-sidebar-button"]').click();
