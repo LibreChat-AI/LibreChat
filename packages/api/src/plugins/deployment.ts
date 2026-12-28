@@ -206,17 +206,21 @@ export class DeploymentPluginRegistry {
           this.plugins.map(({ manifest, hooks, ...plugin }) => [
             manifest.name,
             manifest.version,
-            hooks?.plan.entries.map(({ status, sourceEvent, matcher, handler }) => [
-              status,
-              sourceEvent,
-              matcher,
-              handler,
+            hooks?.plan.entries.map((entry) => [
+              entry.status,
+              entry.sourceEvent,
+              entry.sourceMatcher,
+              entry.matcher,
+              entry.condition,
+              entry.timeoutMs,
+              entry.handler,
             ]),
             describePortableHooks(plugin),
           ]),
           [...this.skillsByName.keys()],
           [...this.serversByName.keys()],
           this.onGuardFailure,
+          this.hookTimeoutMs,
         ]),
       )
       .digest('base64url');

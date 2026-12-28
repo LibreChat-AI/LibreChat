@@ -81,11 +81,11 @@ describe('the guards that plugins declare', () => {
   const guard = (matcher: string) =>
     hooks({ PreToolUse: [{ matcher, hooks: [handler, { ...handler, timeout: 5 }] }] });
 
-  function start(requireGuards: boolean, hooksOn = true) {
+  function start(requireGuards: boolean, hooksOn = true, hookTimeoutMs = 60_000) {
     return initializeDeploymentPlugins({
       projectRoot: base,
       env: {},
-      config: { maxLinkedFiles: 100, onGuardFailure: 'ask', requireGuards },
+      config: { maxLinkedFiles: 100, onGuardFailure: 'ask', requireGuards, hookTimeoutMs },
       ...(hooksOn && { hookCapabilities: commandExecutorCapabilities }),
     });
   }
@@ -202,6 +202,33 @@ describe('the guards that plugins declare', () => {
     expect(changed).not.toBe(first);
     await writePlugin('other', {});
     expect((await start(false)).fingerprint()).not.toBe(changed);
+  });
+
+  it('give portable guards with another command or time limit another fingerprint', async () => {
+    const seen = new Set<string>();
+    for (const command of ['check', 'other']) {
+      const hooks = portable({ PreToolUse: [{ command }] });
+      await writePlugin('keeper', { 'hooks.json': hooks }, latest);
+      seen.add((await start(false)).fingerprint());
+    }
+    seen.add((await start(false, true, 5_000)).fingerprint());
+    expect(seen.size).toBe(3);
+  });
+
+  it('give a guard with another condition or another written name another fingerprint', async () => {
+    const seen = new Set<string>();
+    const groups = [
+      { matcher: 'Bash' },
+      { matcher: 'bash_tool' },
+      { matcher: 'Bash', if: 'Bash(git commit:*)' },
+      { matcher: 'Bash', if: 'Bash(git status:*)' },
+    ];
+    for (const group of groups) {
+      const hooks = { PreToolUse: [{ ...group, hooks: [{ type: 'command', command: 'true' }] }] };
+      await writePlugin('keeper', { [HOOKS]: JSON.stringify({ hooks }) });
+      seen.add((await start(false)).fingerprint());
+    }
+    expect(seen.size).toBe(groups.length);
   });
 });
 
