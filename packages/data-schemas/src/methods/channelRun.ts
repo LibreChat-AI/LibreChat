@@ -155,7 +155,7 @@ export interface ChannelRunStorage {
     tenantId: string,
     fence: ChannelRunFence,
     now: number,
-    refusal?: ChannelRunRefusal,
+    refusal?: ChannelRunRefusal | 'content_blocked',
   ): Promise<ChannelRunRecord>;
   recordInboundFile(
     tenantId: string,

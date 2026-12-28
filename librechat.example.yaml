@@ -2866,10 +2866,11 @@ endpoints:
 #           number of occurrences and request id, never the content. Use it to try a policy.
 #   redact  replace each match by a marker such as [EMAIL_1]: in a new chat message that is only
 #           text, in the prompt of a scheduled run or an event subscription, in what the model
-#           reads of the event that a subscription matched, in a question asked in Discord, in the
-#           `user` messages of an API request, in the `input` of an event sent to the API and in a
-#           message of another agent (A2A). Everywhere else `redact` blocks, and the server says
-#           so at start-up for each source where it can only block. Events are stored as they came.
+#           reads of the event that a subscription matched, in a message sent in Slack and the
+#           thread around it, in a question asked in Discord, in the `user` messages of an API
+#           request, in the `input` of an event sent to the API and in a message of another agent
+#           (A2A). Everywhere else `redact` blocks, and the server says so at start-up for each
+#           source where it can only block. Events are stored as they came.
 # Omit `starterPatterns` to enable the full starter catalog; set it to `[]`
 # to disable starters while retaining any configured custom patterns.
 # Enabling or changing this policy does not rewrite or delete stored records.

@@ -59,6 +59,29 @@ it('loads service policy for the canonical channel owner after establishing its 
     expect(f.readAppConfig.mock.calls[0][0].tenantId).toBe('tenant-a');
   }));
 
+it('reads the filters of a person whom this request has read, without reading them again', async () =>
+  tenantStorage.run({ tenantId: 'tenant-a' }, async () => {
+    const f = fixture('tenant-a');
+    const filters = { messages: { pii: { action: 'redact' as const } } };
+    f.readAppConfig.mockResolvedValue({ ...f.config, filters });
+    await f.policy.config(f.user);
+    expect(await f.policy.textPolicy('tenant-a', 'user-a')).toEqual({ filters });
+    expect(f.findUser).not.toHaveBeenCalled();
+    expect(f.readAppConfig.mock.calls[1]).toEqual(f.readAppConfig.mock.calls[0]);
+    await expect(f.policy.textPolicy('other-tenant', 'user-a')).rejects.toThrow('tenant changed');
+  }));
+
+it('reads a person again whose settings were read by an earlier request', async () =>
+  tenantStorage.run({ tenantId: 'tenant-a' }, async () => {
+    const f = fixture('tenant-a');
+    await f.policy.config(f.user);
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now + 60_000);
+    await f.policy.textPolicy('tenant-a', 'user-a');
+    clock.mockRestore();
+    expect(f.findUser).toHaveBeenCalledTimes(1);
+  }));
+
 it('refuses foreign and missing source principals without a base-policy fallback', async () =>
   tenantStorage.run({ tenantId: 'tenant-a' }, async () => {
     const f = fixture('other-tenant');
