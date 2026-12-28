@@ -17,6 +17,7 @@ import { clientToolDeferralContent, createClientToolExecuteHandler } from '../cl
 import { extractMessageContent } from '~/protection/adapters/messages';
 import { buildResponse, createResponseTracker } from '../handlers';
 import { createResponseAccountingCollector } from '../accounting';
+import { submittedFileIds } from '../replayItem';
 import { buildRunToolSet } from '~/agents/tools';
 
 describe('Responses storage intent validation', () => {
@@ -580,8 +581,13 @@ describe('convertInputToMessages', () => {
     ];
     const result = convertInputToMessages(input);
     expect(result).toEqual([
-      { role: 'user', content: [{ type: 'text', text: '[File: report.pdf]' }] },
+      {
+        role: 'user',
+        content: [{ type: 'text', text: '[File: report.pdf]' }],
+        [submittedFileIds]: ['f_123'],
+      },
     ]);
+    expect(JSON.stringify(result)).not.toContain('f_123');
   });
 
   it('uses "unknown" for input_file without filename', () => {
@@ -594,8 +600,13 @@ describe('convertInputToMessages', () => {
     ];
     const result = convertInputToMessages(input);
     expect(result).toEqual([
-      { role: 'user', content: [{ type: 'text', text: '[File: unknown]' }] },
+      {
+        role: 'user',
+        content: [{ type: 'text', text: '[File: unknown]' }],
+        [submittedFileIds]: ['f_123'],
+      },
     ]);
+    expect(JSON.stringify(result)).not.toContain('f_123');
   });
 
   // ── Null / undefined filtering ─────────────────────────────────────

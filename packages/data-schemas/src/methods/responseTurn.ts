@@ -18,7 +18,7 @@ export interface ResponseTurnWrites {
   initialAgentId: string | null;
   /** When the conversation started, should this turn be the one that stores it. */
   createdAtOnInsert?: Date;
-  messages: Pick<
+  messages: (Pick<
     IMessage,
     | 'messageId'
     | 'conversationId'
@@ -44,7 +44,10 @@ export interface ResponseTurnWrites {
     | 'createdAt'
     /** The changes that the prompt announced with a message of the person. */
     | 'contextUpdates'
-  >[];
+  > & {
+    /** The stored files that a message of the person names. */
+    namedFileIds?: string[];
+  })[];
 }
 
 export type ResponseTurnWriters = Pick<MessageMethods, 'saveMessage'> &

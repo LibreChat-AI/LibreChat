@@ -125,7 +125,10 @@ export function partitionComposerFiles(
 }
 
 export type FileDeliveryMetadataMap = Readonly<
-  Record<string, Pick<TFile, 'llmDeliveryPath' | 'textPreview' | 'text'> | undefined>
+  Record<
+    string,
+    (Pick<TFile, 'llmDeliveryPath' | 'textPreview' | 'text'> & { filepath?: string }) | undefined
+  >
 >;
 
 /** Restores display-only delivery metadata that an older replica may have
@@ -151,9 +154,16 @@ export function hydrateFileDeliveryMetadata(
     const llmDeliveryPath =
       file.llmDeliveryPath ?? local?.llmDeliveryPath ?? stored?.llmDeliveryPath;
     const textPreview = file.textPreview ?? local?.textPreview ?? stored?.textPreview;
-    if (file.llmDeliveryPath === llmDeliveryPath && file.textPreview === textPreview) return file;
+    /** A message of an API request keeps no address of its files. */
+    const filepath = file.filepath ?? local?.filepath ?? stored?.filepath;
+    if (
+      file.llmDeliveryPath === llmDeliveryPath &&
+      file.textPreview === textPreview &&
+      file.filepath === filepath
+    )
+      return file;
     changed = true;
-    return { ...file, llmDeliveryPath, textPreview };
+    return { ...file, llmDeliveryPath, textPreview, ...(filepath && { filepath }) };
   });
   return changed ? hydrated : persistedFiles;
 }
