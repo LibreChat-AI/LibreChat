@@ -650,6 +650,67 @@ describe('forkConversation', () => {
   });
 });
 
+describe('forking a history with a message whose parent is missing', () => {
+  const row = (messageId, parentMessageId) => ({
+    messageId,
+    parentMessageId,
+    text: messageId,
+    createdAt: '2021-01-01',
+  });
+  const rooted = [
+    row('R', Constants.NO_PARENT),
+    row('B', 'R'),
+    row('D', 'R'),
+    row('C', 'B'),
+    row('E', 'C'),
+  ];
+  const orphaned = [row('T', 'missing'), row('U', 'T'), row('V', 'T')];
+
+  const fork = async (history, options) => {
+    getMessages.mockResolvedValue(history);
+    await forkConversation({ originalConvoId: 'abc123', requestUserId: 'user1', ...options });
+    return bulkSaveMessages.mock.lastCall[0].map(({ text }) => text).sort();
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    getConvo.mockResolvedValue(mockConversation);
+    bulkSaveConvos.mockResolvedValue(null);
+    bulkSaveMessages.mockResolvedValue(null);
+  });
+
+  test.each([
+    [ForkOptions.DIRECT_PATH, ['B', 'R'], ['T', 'U']],
+    [ForkOptions.INCLUDE_BRANCHES, ['B', 'D', 'R'], ['T', 'U', 'V']],
+    [ForkOptions.TARGET_LEVEL, ['B', 'D', 'R'], ['T', 'U', 'V']],
+    [ForkOptions.DEFAULT, [], []],
+  ])('%s copies the branch of the chosen message', async (option, inTree, apart) => {
+    await expect(fork(rooted, { targetMessageId: 'B', option })).resolves.toEqual(inTree);
+    await expect(fork([...rooted, ...orphaned], { targetMessageId: 'B', option })).resolves.toEqual(
+      inTree,
+    );
+    await expect(fork([...rooted, ...orphaned], { targetMessageId: 'U', option })).resolves.toEqual(
+      apart,
+    );
+  });
+
+  test.each([
+    [ForkOptions.DIRECT_PATH, ['B', 'C', 'E'], ['B']],
+    [ForkOptions.INCLUDE_BRANCHES, ['B', 'C', 'E'], ['B']],
+    [ForkOptions.TARGET_LEVEL, ['B', 'C', 'D', 'E'], ['B', 'D']],
+    [ForkOptions.DEFAULT, [], []],
+  ])('%s after a split never copies a message outside it', async (option, within, outside) => {
+    const split = { targetMessageId: 'B', splitAtTarget: true, option };
+    await expect(fork(rooted, { ...split, latestMessageId: 'E' })).resolves.toEqual(within);
+    await expect(
+      fork([...rooted, ...orphaned], { ...split, latestMessageId: 'E' }),
+    ).resolves.toEqual(within);
+    await expect(
+      fork([...rooted, ...orphaned], { ...split, latestMessageId: 'U' }),
+    ).resolves.toEqual(outside);
+  });
+});
+
 describe('duplicateConversation', () => {
   const branch = [
     ['q1', Constants.NO_PARENT],
