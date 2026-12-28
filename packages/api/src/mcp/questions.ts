@@ -98,7 +98,10 @@ export class MCPQuestionRefusedError extends Error {
   }
 }
 
-/** The person did not open the page the server needs, so the call was not sent again. */
+/**
+ * The person did not open the page the server needs, so the call was not sent again. That is their
+ * choice and no failure: the model reads the message as the result of the call.
+ */
 export class MCPQuestionDeclinedError extends Error {
   constructor(serverName: string, toolName: string) {
     super(
@@ -271,10 +274,8 @@ export function toQuestionError(
 /** A question ends a call without a failure of the server. */
 export const isMCPQuestion = (
   error: unknown,
-): error is MCPQuestionError | MCPQuestionRefusedError | MCPQuestionDeclinedError =>
-  error instanceof MCPQuestionError ||
-  error instanceof MCPQuestionRefusedError ||
-  error instanceof MCPQuestionDeclinedError;
+): error is MCPQuestionError | MCPQuestionRefusedError =>
+  error instanceof MCPQuestionError || error instanceof MCPQuestionRefusedError;
 
 /**
  * A server of an older revision refuses a call until the person opened a page. Reads the pages as

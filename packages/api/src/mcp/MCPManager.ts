@@ -78,6 +78,7 @@ import {
   assertLinksOpened,
   MCPQuestionError,
   MCPQuestionRefusedError,
+  MCPQuestionDeclinedError,
 } from './questions';
 import {
   getMCPConnectionPoolKey,
@@ -2465,6 +2466,7 @@ export class MCPManager extends UserConnectionManager {
           result = await requestTool();
         } catch (error) {
           if (error instanceof RunGrantPolicyError) throw error;
+          if (error instanceof MCPQuestionDeclinedError) throw error;
           if (isScheduledMCPBearer(requestScopedConnections) && directBearerRecovery) {
             if (isMCPTransportAuthenticationError(error)) {
               const failure = createScheduledMCPTransportError(
@@ -2757,6 +2759,9 @@ export class MCPManager extends UserConnectionManager {
           toolResult?.isError === true,
         );
       } catch (thrown) {
+        if (thrown instanceof MCPQuestionDeclinedError) {
+          return formatToolContent({ content: [{ type: 'text', text: thrown.message }] }, provider);
+        }
         const unanswered = !question && isAnswerNeeded(thrown);
         const failure = unanswered
           ? new MCPQuestionError({ server: serverName, questions: [] }, toolName)

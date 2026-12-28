@@ -485,7 +485,9 @@ describe('a page that a server of an older revision needs opened first', () => {
     await second.resume(answer(getQuestion(first), { action: 'decline' }, 'link-1'), config);
     expect(second.getInterrupt()).toBeUndefined();
     expect(received).toHaveLength(1);
-    expect(getOutputs(second)[nameOf('book')]).toContain('did not open the page');
+    const message = second.getRunMessages()?.find(({ name }) => name === nameOf('book'));
+    expect(message).toMatchObject({ status: 'success' });
+    expect(message?.content).toMatch(/^The user did not open the page/);
   });
 
   it('counts every time the server asks', async () => {
