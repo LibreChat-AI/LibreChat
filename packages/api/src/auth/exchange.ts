@@ -255,7 +255,7 @@ export function stripCodeChallenge(req: PkceStrippableRequest): void {
  * @param req - The Express request to read and mutate.
  * @param state - The OAuth state value (cache key).
  * @param provider - Provider name for logging.
- * @returns True if stored (or no challenge provided); false on cache failure.
+ * @returns True only when a valid challenge was persisted.
  */
 export async function storeAndStripChallenge(
   cache: Keyv,
@@ -265,17 +265,29 @@ export async function storeAndStripChallenge(
 ): Promise<boolean> {
   const { code_challenge: codeChallenge } = req.query;
   if (typeof codeChallenge !== 'string' || !PKCE_CHALLENGE_PATTERN.test(codeChallenge)) {
-    stripCodeChallenge(req);
-    return true;
+    return false;
   }
   try {
-    await cache.set(`pkce:${state}`, codeChallenge, PKCE_CHALLENGE_TTL);
+    if (!(await cache.set(`pkce:${provider}:${state}`, codeChallenge, PKCE_CHALLENGE_TTL))) {
+      return false;
+    }
     stripCodeChallenge(req);
     return true;
   } catch (err) {
     logger.error(`[admin/oauth/${provider}] Failed to store PKCE challenge:`, err);
     return false;
   }
+}
+
+/** Consumes the authorization attempt for this callback provider exactly once. */
+export async function consumeAdminPkceChallenge(
+  cache: Keyv,
+  state: unknown,
+  provider: string,
+): Promise<string | undefined> {
+  if (typeof state !== 'string' || !PKCE_CHALLENGE_PATTERN.test(state)) return;
+  const challenge = (await consumeCacheEntry<string>(cache, `pkce:${provider}:${state}`))?.value;
+  if (typeof challenge === 'string' && PKCE_CHALLENGE_PATTERN.test(challenge)) return challenge;
 }
 
 /** The part of an `openid-client` configuration's server metadata that reports PKCE support. */
@@ -289,7 +301,7 @@ export interface PkceSupportMetadata {
  * openid-client's Passport Strategy replaces the `state` it is given with a random one when the
  * IdP's discovery metadata does not list S256 in `code_challenge_methods_supported` (Azure Entra
  * ID omits it) and the request carries no `nonce`. The admin panel's PKCE challenge is cached
- * under `pkce:<state>`, so a replaced state leaves the callback unable to find it. With a nonce,
+ * under `pkce:<provider>:<state>`, so a replaced state leaves the callback unable to find it. With a nonce,
  * openid-client keeps the state and checks the nonce against the ID token on the callback.
  */
 export function preserveAdminOAuthState(

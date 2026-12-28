@@ -21,6 +21,8 @@ const {
   exchangeAdminCode,
   createSetBalanceConfig,
   storeAndStripChallenge,
+  consumeAdminPkceChallenge,
+  PKCE_CHALLENGE_TTL,
   tenantContextMiddleware,
   preAuthTenantMiddleware,
   applyAdminRefresh,
@@ -207,36 +209,35 @@ function generateState() {
   return crypto.randomBytes(32).toString('hex');
 }
 
-/**
- * Middleware to retrieve PKCE challenge from cache using the OAuth state.
- * Reads state from req.oauthState (set by a preceding middleware).
- * @param {string} provider - Provider name for logging.
- * @returns {Function} Express middleware.
- */
-function retrievePkceChallenge(provider) {
+function adminStateCookie(req, provider) {
+  const secure = req.secure;
+  return {
+    name: `${secure ? '__Host-' : ''}librechat_admin_oauth_${provider}`,
+    options: { path: '/', httpOnly: true, secure, sameSite: secure ? 'none' : 'lax' },
+  };
+}
+
+function bindAdminOAuthState(req, res, provider, state) {
+  const { name, options } = adminStateCookie(req, provider);
+  res.cookie(name, state, { ...options, maxAge: PKCE_CHALLENGE_TTL });
+}
+
+/** Requires the provider-bound PKCE challenge associated with the authorization start. */
+function requirePkceChallenge(provider) {
   return async (req, res, next) => {
-    if (!req.oauthState) {
-      return next();
-    }
+    const fail = () =>
+      res.redirect(`${getAdminPanelUrl()}/auth/${provider}/callback?error=auth_failed`);
+    const { name, options } = adminStateCookie(req, provider);
+    if (!req.oauthState || req.cookies?.[name] !== req.oauthState) return fail();
+    res.clearCookie(name, options);
     try {
       const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
-      const challenge = await cache.get(`pkce:${req.oauthState}`);
-      if (challenge) {
-        req.pkceChallenge = challenge;
-        await cache.delete(`pkce:${req.oauthState}`);
-      } else {
-        logger.warn(
-          `[admin/oauth/${provider}/callback] State present but no PKCE challenge found; PKCE will not be enforced for this request`,
-        );
-      }
+      const challenge = await consumeAdminPkceChallenge(cache, req.oauthState, provider);
+      if (!challenge) return fail();
+      req.pkceChallenge = challenge;
     } catch (err) {
-      logger.error(
-        `[admin/oauth/${provider}/callback] Failed to retrieve PKCE challenge, aborting:`,
-        err,
-      );
-      return res.redirect(
-        `${getAdminPanelUrl()}/auth/${provider}/callback?error=pkce_retrieval_failed&error_description=Failed+to+retrieve+PKCE+challenge`,
-      );
+      logger.error(`[admin/oauth/${provider}/callback] Failed to retrieve PKCE challenge:`, err);
+      return fail();
     }
     next();
   };
@@ -261,6 +262,7 @@ router.get(
       );
     }
 
+    bindAdminOAuthState(req, res, 'openid', state);
     return passport.authenticate('openidAdmin', {
       session: false,
       state,
@@ -279,13 +281,13 @@ router.get(
     next();
   },
   requireOpenIdConfig,
+  requirePkceChallenge('openid'),
   passport.authenticate('openidAdmin', {
     failureRedirect: `${getAdminPanelUrl()}/auth/openid/callback?error=auth_failed&error_description=Authentication+failed`,
     failureMessage: true,
     session: false,
   }),
   tenantContextMiddleware,
-  retrievePkceChallenge('openid'),
   requireAdminAccess,
   setBalanceConfig,
   middleware.checkDomainAllowed,
@@ -312,6 +314,7 @@ router.get(
       );
     }
 
+    bindAdminOAuthState(req, res, 'saml', state);
     return passport.authenticate('samlAdmin', {
       session: false,
       additionalParams: { RelayState: state },
@@ -329,13 +332,13 @@ router.post(
   adminSamlRelay.verify(
     `${getAdminPanelUrl()}/auth/saml/callback?error=auth_failed&error_description=Authentication+failed`,
   ),
+  requirePkceChallenge('saml'),
   passport.authenticate('samlAdmin', {
     failureRedirect: `${getAdminPanelUrl()}/auth/saml/callback?error=auth_failed&error_description=Authentication+failed`,
     failureMessage: true,
     session: false,
   }),
   tenantContextMiddleware,
-  retrievePkceChallenge('saml'),
   requireAdminAccess,
   setBalanceConfig,
   middleware.checkDomainAllowed,
@@ -361,6 +364,7 @@ router.get(
       );
     }
 
+    bindAdminOAuthState(req, res, 'google', state);
     return passport.authenticate(
       'googleAdmin',
       applyGoogleOfflineAuth({
@@ -383,13 +387,13 @@ router.get(
     next();
   },
   requireAdminStrategy('googleAdmin', 'Google'),
+  requirePkceChallenge('google'),
   passport.authenticate('googleAdmin', {
     failureRedirect: `${getAdminPanelUrl()}/auth/google/callback?error=auth_failed&error_description=Authentication+failed`,
     failureMessage: true,
     session: false,
   }),
   tenantContextMiddleware,
-  retrievePkceChallenge('google'),
   requireAdminAccess,
   setBalanceConfig,
   middleware.checkDomainAllowed,
@@ -415,6 +419,7 @@ router.get(
       );
     }
 
+    bindAdminOAuthState(req, res, 'github', state);
     return passport.authenticate('githubAdmin', {
       scope: ['user:email', 'read:user'],
       session: false,
@@ -434,13 +439,13 @@ router.get(
     next();
   },
   requireAdminStrategy('githubAdmin', 'GitHub'),
+  requirePkceChallenge('github'),
   passport.authenticate('githubAdmin', {
     failureRedirect: `${getAdminPanelUrl()}/auth/github/callback?error=auth_failed&error_description=Authentication+failed`,
     failureMessage: true,
     session: false,
   }),
   tenantContextMiddleware,
-  retrievePkceChallenge('github'),
   requireAdminAccess,
   setBalanceConfig,
   middleware.checkDomainAllowed,
@@ -466,6 +471,7 @@ router.get(
       );
     }
 
+    bindAdminOAuthState(req, res, 'discord', state);
     return passport.authenticate('discordAdmin', {
       scope: ['identify', 'email'],
       session: false,
@@ -485,13 +491,13 @@ router.get(
     next();
   },
   requireAdminStrategy('discordAdmin', 'Discord'),
+  requirePkceChallenge('discord'),
   passport.authenticate('discordAdmin', {
     failureRedirect: `${getAdminPanelUrl()}/auth/discord/callback?error=auth_failed&error_description=Authentication+failed`,
     failureMessage: true,
     session: false,
   }),
   tenantContextMiddleware,
-  retrievePkceChallenge('discord'),
   requireAdminAccess,
   setBalanceConfig,
   middleware.checkDomainAllowed,
@@ -517,6 +523,7 @@ router.get(
       );
     }
 
+    bindAdminOAuthState(req, res, 'facebook', state);
     return passport.authenticate('facebookAdmin', {
       scope: ['public_profile'],
       session: false,
@@ -536,13 +543,13 @@ router.get(
     next();
   },
   requireAdminStrategy('facebookAdmin', 'Facebook'),
+  requirePkceChallenge('facebook'),
   passport.authenticate('facebookAdmin', {
     failureRedirect: `${getAdminPanelUrl()}/auth/facebook/callback?error=auth_failed&error_description=Authentication+failed`,
     failureMessage: true,
     session: false,
   }),
   tenantContextMiddleware,
-  retrievePkceChallenge('facebook'),
   requireAdminAccess,
   setBalanceConfig,
   middleware.checkDomainAllowed,
@@ -568,6 +575,7 @@ router.get(
       );
     }
 
+    bindAdminOAuthState(req, res, 'apple', state);
     return passport.authenticate('appleAdmin', {
       session: false,
       state,
@@ -586,13 +594,13 @@ router.post(
     next();
   },
   requireAdminStrategy('appleAdmin', 'Apple'),
+  requirePkceChallenge('apple'),
   passport.authenticate('appleAdmin', {
     failureRedirect: `${getAdminPanelUrl()}/auth/apple/callback?error=auth_failed&error_description=Authentication+failed`,
     failureMessage: true,
     session: false,
   }),
   tenantContextMiddleware,
-  retrievePkceChallenge('apple'),
   requireAdminAccess,
   setBalanceConfig,
   middleware.checkDomainAllowed,

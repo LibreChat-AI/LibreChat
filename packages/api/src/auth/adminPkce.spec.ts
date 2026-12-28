@@ -12,7 +12,12 @@ jest.mock(
   { virtual: true },
 );
 
-import { stripCodeChallenge, storeAndStripChallenge, preserveAdminOAuthState } from './exchange';
+import {
+  stripCodeChallenge,
+  storeAndStripChallenge,
+  preserveAdminOAuthState,
+  consumeAdminPkceChallenge,
+} from './exchange';
 import type { PkceStrippableRequest, PkceSupportMetadata } from './exchange';
 
 function makeReq(overrides: Partial<PkceStrippableRequest> = {}): PkceStrippableRequest {
@@ -186,14 +191,14 @@ describe('storeAndStripChallenge', () => {
     const result = await storeAndStripChallenge(cache, req, 'test-state', 'openid');
 
     expect(result).toBe(true);
-    expect(setSpy).toHaveBeenCalledWith(`pkce:test-state`, challenge, expect.any(Number));
+    expect(setSpy).toHaveBeenCalledWith(`pkce:openid:test-state`, challenge, expect.any(Number));
     expect(req.query.code_challenge).toBeUndefined();
     expect(req.query.redirect_uri).toBeUndefined();
     expect(req.originalUrl).toBe('/oauth/openid');
     expect(req.url).toBe('/oauth/openid');
   });
 
-  it('strips and returns true when no code_challenge is present', async () => {
+  it('fails closed when no code_challenge is present', async () => {
     const cache = new Keyv();
     const setSpy = jest.spyOn(cache, 'set');
     const req = makeReq({
@@ -204,13 +209,11 @@ describe('storeAndStripChallenge', () => {
 
     const result = await storeAndStripChallenge(cache, req, 'test-state', 'openid');
 
-    expect(result).toBe(true);
+    expect(result).toBe(false);
     expect(setSpy).not.toHaveBeenCalled();
-    expect(req.originalUrl).toBe('/oauth/openid');
-    expect(req.url).toBe('/oauth/openid');
   });
 
-  it('strips and returns true when code_challenge is invalid (not 64 hex)', async () => {
+  it('fails closed when code_challenge is invalid', async () => {
     const cache = new Keyv();
     const setSpy = jest.spyOn(cache, 'set');
     const url = `/oauth/openid?code_challenge=too-short&redirect_uri=${encodedCallbackUrl}`;
@@ -225,12 +228,8 @@ describe('storeAndStripChallenge', () => {
 
     const result = await storeAndStripChallenge(cache, req, 'test-state', 'openid');
 
-    expect(result).toBe(true);
+    expect(result).toBe(false);
     expect(setSpy).not.toHaveBeenCalled();
-    expect(req.query.code_challenge).toBeUndefined();
-    expect(req.query.redirect_uri).toBeUndefined();
-    expect(req.originalUrl).toBe('/oauth/openid');
-    expect(req.url).toBe('/oauth/openid');
   });
 
   it('returns false and does not strip on cache failure', async () => {
@@ -253,6 +252,17 @@ describe('storeAndStripChallenge', () => {
     expect(req.query.redirect_uri).toBe(callbackUrl);
     expect(req.originalUrl).toBe(url);
     expect(req.url).toBe(url);
+  });
+
+  it('requires the correct provider and consumes the challenge only once', async () => {
+    const cache = new Keyv();
+    const state = 'b'.repeat(64);
+    const req = makeReq({ query: { code_challenge: challenge } });
+    expect(await storeAndStripChallenge(cache, req, state, 'google')).toBe(true);
+    await expect(consumeAdminPkceChallenge(cache, state, 'github')).resolves.toBeUndefined();
+    await expect(consumeAdminPkceChallenge(cache, undefined, 'google')).resolves.toBeUndefined();
+    await expect(consumeAdminPkceChallenge(cache, state, 'google')).resolves.toBe(challenge);
+    await expect(consumeAdminPkceChallenge(cache, state, 'google')).resolves.toBeUndefined();
   });
 
   it('reads code_challenge before stripping (ordering guarantee)', async () => {
