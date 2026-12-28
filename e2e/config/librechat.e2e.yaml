@@ -12,6 +12,9 @@ skillDeletion:
 
 interface:
   playground: true
+  # Share specs open new links signed out, so links are public as they are created.
+  sharedLinks:
+    publicByDefault: true
   # Isolated test fleet contains only ownership-aware replicas.
   runningChatRename: true
   # Off the 300 ms default, so highlight-throttle.spec.ts can tell a configured

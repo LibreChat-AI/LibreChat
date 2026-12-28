@@ -204,7 +204,8 @@ test.describe('shared links', () => {
     /** The share URL is rendered into a read-only <input>, so assert on its value. */
     const sharedLinkInput = page.getByTestId('shared-link-url');
     await expect(sharedLinkInput).toHaveValue(/\/share\//);
-    await expect(page.getByRole('button', { name: 'Manage access' })).toBeVisible();
+    /** The access button names who can open the link; the e2e config shares new links with all. */
+    await expect(page.getByRole('button', { name: /: Shared with all users$/ })).toBeVisible();
     const sharedLinkUrl = (await sharedLinkInput.inputValue()).trim();
     if (!sharedLinkUrl) {
       throw new Error('Expected shared-link URL to be rendered after creating a link');

@@ -94,6 +94,8 @@ jest.mock('@librechat/api', () => ({
   isEnabled: jest.fn(() => true),
   generateCheckAccess: jest.fn(() => mockSharedLinksAccess),
   grantCreationPermissions: (...args) => mockGrantCreationPermissions(...args),
+  isPublicOnCreation: jest.requireActual('../../../../packages/api/src/shared-links/visibility')
+    .isPublicOnCreation,
   updateSharedLinkPermissionsExpiration: (...args) =>
     mockUpdateSharedLinkPermissionsExpiration(...args),
   ensureLinkPermissions: jest.fn(),
@@ -143,6 +145,7 @@ jest.mock('librechat-data-provider', () => {
     },
     Permissions: {
       CREATE: 'CREATE',
+      SHARE: 'SHARE',
       SHARE_PUBLIC: 'SHARE_PUBLIC',
     },
     RetentionMode,
@@ -276,13 +279,14 @@ const buildApp = ({
   filters,
   messageFilter,
   langfuse,
+  sharedLinks,
 } = {}) => {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
     req.user = user;
     req.config = {
-      interfaceConfig: { retentionMode },
+      interfaceConfig: { retentionMode, ...(sharedLinks == null ? {} : { sharedLinks }) },
       ...(filters == null ? {} : { filters }),
       ...(messageFilter == null ? {} : { messageFilter }),
       ...(langfuse == null ? {} : { langfuse }),
@@ -340,6 +344,7 @@ describe('share routes', () => {
     getRoleByName.mockResolvedValue({
       permissions: {
         SHARED_LINKS: {
+          SHARE: true,
           SHARE_PUBLIC: true,
         },
       },
@@ -838,11 +843,29 @@ describe('share routes', () => {
     expect(mockGrantCreationPermissions).toHaveBeenCalledWith(
       'link-123',
       'user-123',
-      true,
+      false,
       new Date('2030-01-01T00:00:00.000Z'),
       expect.any(Function),
     );
     expect(mockSharedLinksAccess).toHaveBeenCalled();
+  });
+
+  it('shares a new link with everyone when sharedLinks.publicByDefault is set', async () => {
+    mockGetSharedLinkExpiration.mockResolvedValue(activeExpiration);
+    createSharedLink.mockResolvedValue({ _id: 'link-123', shareId: 'share-123' });
+
+    const response = await request(buildApp({ sharedLinks: { publicByDefault: true } }))
+      .post('/api/share/convo-123')
+      .send({});
+
+    expect(response.status).toBe(200);
+    expect(mockGrantCreationPermissions).toHaveBeenCalledWith(
+      'link-123',
+      'user-123',
+      true,
+      activeExpiration,
+      expect.any(Function),
+    );
   });
 
   it('snapshots files by default when the user does not opt out', async () => {
