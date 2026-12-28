@@ -4,6 +4,7 @@ const { logger } = require('@librechat/data-schemas');
 const { Tool } = require('@librechat/agents/langchain/tools');
 const {
   applyAxiosProxyConfig,
+  createFluxApiSchema,
   createMinimalRetentionRequest,
   formatToolError,
   getImageArea,
@@ -15,83 +16,7 @@ const {
 } = require('@librechat/api');
 const { ContentTypes } = require('librechat-data-provider');
 
-const fluxApiJsonSchema = {
-  type: 'object',
-  properties: {
-    action: {
-      type: 'string',
-      enum: ['generate', 'list_finetunes', 'generate_finetuned'],
-      description:
-        'Action to perform: "generate" for image generation, "generate_finetuned" for finetuned model generation, "list_finetunes" to get available custom models',
-    },
-    prompt: {
-      type: 'string',
-      description:
-        'Text prompt for image generation. Required when action is "generate". Not used for list_finetunes.',
-    },
-    width: {
-      type: 'number',
-      description:
-        'Width of the generated image in pixels. Must be a multiple of 32. Default is 1024.',
-    },
-    height: {
-      type: 'number',
-      description:
-        'Height of the generated image in pixels. Must be a multiple of 32. Default is 768.',
-    },
-    prompt_upsampling: {
-      type: 'boolean',
-      description: 'Whether to perform upsampling on the prompt.',
-    },
-    steps: {
-      type: 'integer',
-      description: 'Number of steps to run the model for, a number from 1 to 50. Default is 40.',
-    },
-    seed: {
-      type: 'number',
-      description: 'Optional seed for reproducibility.',
-    },
-    safety_tolerance: {
-      type: 'number',
-      description:
-        'Tolerance level for input and output moderation. Between 0 and 6, 0 being most strict, 6 being least strict.',
-    },
-    endpoint: {
-      type: 'string',
-      enum: [
-        '/v1/flux-pro-1.1',
-        '/v1/flux-pro',
-        '/v1/flux-dev',
-        '/v1/flux-pro-1.1-ultra',
-        '/v1/flux-pro-finetuned',
-        '/v1/flux-pro-1.1-ultra-finetuned',
-      ],
-      description: 'Endpoint to use for image generation.',
-    },
-    raw: {
-      type: 'boolean',
-      description:
-        'Generate less processed, more natural-looking images. Only works for /v1/flux-pro-1.1-ultra.',
-    },
-    finetune_id: {
-      type: 'string',
-      description: 'ID of the finetuned model to use',
-    },
-    finetune_strength: {
-      type: 'number',
-      description: 'Strength of the finetuning effect (typically between 0.1 and 1.2)',
-    },
-    guidance: {
-      type: 'number',
-      description: 'Guidance scale for finetuned models',
-    },
-    aspect_ratio: {
-      type: 'string',
-      description: 'Aspect ratio for ultra models (e.g., "16:9")',
-    },
-  },
-  required: [],
-};
+const fluxApiJsonSchema = createFluxApiSchema();
 
 const displayMessage =
   "Flux displayed an image. All generated images are already plainly visible, so don't repeat the descriptions in detail. Do not list download links as they are available in the UI already. The user may download the images by clicking on them, but do not mention anything about downloading to the user.";

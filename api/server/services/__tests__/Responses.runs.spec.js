@@ -7,6 +7,7 @@ const mockHost = jest.fn(() => ({}));
 
 jest.mock('@librechat/api', () => ({
   createInteractiveResponsesHost: mockHost,
+  createBindingAuthority: (authorize) => authorize,
   createAgentTriggerProducerBinding: () => ({ enqueue: jest.fn(), isReady: jest.fn() }),
   getRemoteAgentPermissions: jest.fn(),
 }));

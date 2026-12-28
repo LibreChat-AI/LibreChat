@@ -3,6 +3,7 @@ const {
   createInteractiveResponsesHost,
   cancelPausedA2ATasks,
   createKeyAuthority,
+  createBindingAuthority,
   createPrivateTextCipher,
   readTextKey,
   createAgentTriggerProducerBinding,
@@ -35,8 +36,9 @@ const dependencies = {
   publicBaseURL: process.env.DOMAIN_CLIENT,
   findUser: async (userId) => withSourceIdentity(await db.findUser({ _id: userId })),
   getKey: db.getAgentApiKeyById,
-  authorizeBinding: (...args) =>
+  authorizeBinding: createBindingAuthority((...args) =>
     require('./ChannelAuthority').authorizeChannelResponseKeySource(...args),
+  ),
   // Required on first use: the limiters read `rateLimits` once librechat.yaml has loaded.
   runs: {
     transfer: (...args) =>

@@ -64,7 +64,7 @@ export function canRunUnattended(
 /**
  * The `PreToolUse` hooks for a run that acts for a chat turn but cannot pause. Register them
  * without `humanInTheLoop`: the SDK then blocks an `ask` like a `deny`. A hook that fails
- * blocks the call too. Every hook sees the turn's agent as the caller, so a rule written for
+ * blocks the call too; a plugin's guard follows the operator's `onGuardFailure`. Every hook sees the turn's agent as the caller, so a rule written for
  * that agent also holds here.
  */
 export function buildUnattendedApprovalHooks({

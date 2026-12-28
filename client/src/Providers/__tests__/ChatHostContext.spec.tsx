@@ -237,6 +237,42 @@ describe('createMessageCache', () => {
     expect(find).not.toHaveBeenCalled();
   });
 
+  it('writes complete lists without passing message keys to unrelated query hash functions', () => {
+    const client = new QueryClient();
+    client.setQueryDefaults(['other'], {
+      queryKeyHashFn: ([family]) => {
+        if (family !== 'other') {
+          throw new Error('Unexpected query family');
+        }
+        return 'other';
+      },
+    });
+    client.setQueryData(['other'], []);
+    const cache = createMessageCache(client);
+
+    cache.write('convo-1', messages);
+    cache.write('convo-1', messages);
+
+    expect(cache.read('convo-1')).toBe(messages);
+    expect(cache.revision('convo-1')).toBe(2);
+  });
+
+  it('keeps a background history fetch active when a streamed list arrives', async () => {
+    const client = new QueryClient();
+    const key = [QueryKeys.messages, 'convo-1'];
+    const cache = createMessageCache(client);
+    cache.write('convo-1', []);
+    const history = client.fetchQuery({ queryKey: key, queryFn: async () => [] });
+
+    cache.write('convo-1', messages);
+    expect(cache.read('convo-1')).toEqual(messages);
+    expect(client.getQueryState(key)?.fetchStatus).toBe('fetching');
+
+    await history;
+    expect(client.getQueryState(key)?.fetchStatus).toBe('idle');
+    expect(cache.read('convo-1')).toEqual([]);
+  });
+
   it("marks the event cards' last runs out of date with a history it reads again", () => {
     const queryClient = new QueryClient();
     queryClient.setQueryData([QueryKeys.messages, 'convo-1'], messages);

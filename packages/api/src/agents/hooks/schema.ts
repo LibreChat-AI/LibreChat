@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { MAX_PATTERN_LENGTH } from '@librechat/agents';
+import { pluginGuardFailureSchema } from 'librechat-data-provider';
+import type { PluginGuardFailure } from 'librechat-data-provider';
 
 const MAX_DESCRIPTION_LENGTH = 2_000;
 const MAX_COMMAND_LENGTH = 32_768;
@@ -28,6 +30,8 @@ export interface PluginHookHandler {
   prompt?: string;
   model?: string;
   timeout?: number;
+  /** LibreChat's own: the least a `PreToolUse` handler demands for a call it could not judge. */
+  onFailure?: PluginGuardFailure;
   statusMessage?: string;
   if?: string;
   once?: boolean;
@@ -76,6 +80,7 @@ export const pluginHookHandlerSchema: z.ZodType<PluginHookHandler> = z
     input: z.record(z.string(), z.unknown()).optional(),
     prompt: z.string().min(1).max(MAX_COMMAND_LENGTH).optional(),
     model: z.string().trim().min(1).max(MAX_STATUS_MESSAGE_LENGTH).optional(),
+    onFailure: pluginGuardFailureSchema.optional(),
     timeout: z.number().int().positive().max(MAX_TIMEOUT_SECONDS).optional(),
     statusMessage: z.string().max(MAX_STATUS_MESSAGE_LENGTH).optional(),
     if: z.string().trim().min(1).max(MAX_COMMAND_LENGTH).optional(),
@@ -132,68 +137,94 @@ export const pluginHookHandlerSchema: z.ZodType<PluginHookHandler> = z
     }
   });
 
-export const pluginHookGroupSchema: z.ZodType<PluginHookGroup> = z
+const groupSchema = z
   .object({
     matcher: z.string().trim().max(MAX_PATTERN_LENGTH).optional(),
     /** Retained for older hook bundles; current Claude plugins declare `if` per handler. */
     if: z.string().trim().min(1).max(MAX_COMMAND_LENGTH).optional(),
-    hooks: z.array(pluginHookHandlerSchema).min(1).max(MAX_HANDLERS_PER_GROUP),
+    hooks: z.array(z.unknown()).min(1).max(MAX_HANDLERS_PER_GROUP),
   })
   .strict();
 
-const pluginHookEventsSchema = z.record(
-  z.string().trim().min(1).max(MAX_EVENT_NAME_LENGTH),
-  z.array(pluginHookGroupSchema).min(1).max(MAX_GROUPS_PER_EVENT),
-);
+const eventNameSchema = z.string().trim().min(1).max(MAX_EVENT_NAME_LENGTH);
+const groupsSchema = z.array(z.unknown()).min(1).max(MAX_GROUPS_PER_EVENT);
 
-export const pluginHooksDocumentSchema: z.ZodType<PluginHooksDocument> = z
+const documentSchema = z
   .object({
     $schema: z.string().trim().min(1).max(MAX_COMMAND_LENGTH).optional(),
     description: z.string().max(MAX_DESCRIPTION_LENGTH).optional(),
-    hooks: pluginHookEventsSchema,
+    hooks: z.record(z.string(), z.unknown()),
   })
-  .strict()
-  .superRefine((document, context) => {
-    let total = 0;
-    for (const groups of Object.values(document.hooks)) {
-      for (const group of groups) {
-        total += group.hooks.length;
-        if (total <= MAX_TOTAL_HANDLERS) {
-          continue;
-        }
-        context.addIssue({
-          code: z.ZodIssueCode.too_big,
-          origin: 'array',
-          maximum: MAX_TOTAL_HANDLERS,
-          inclusive: true,
-          path: ['hooks'],
-          message: `Hook documents may declare at most ${MAX_TOTAL_HANDLERS} handlers`,
-        });
-        return;
-      }
-    }
-  });
+  .strict();
 
 export interface PluginHookValidationIssue {
   path: string;
   message: string;
 }
 
+/** `issues` name what was left out of a document that is otherwise usable. */
 export type PluginHooksParseResult =
-  | { success: true; document: PluginHooksDocument }
+  | { success: true; document: PluginHooksDocument; issues: PluginHookValidationIssue[] }
   | { success: false; issues: PluginHookValidationIssue[] };
 
-/** Parse Claude's plugin-specific `{"hooks": {...}}` wrapper. */
+/**
+ * Parse Claude's plugin-specific `{"hooks": {...}}` wrapper. A handler that cannot be read is left
+ * out and reported, so that it does not take the plugin's other hooks with it.
+ */
 export function parsePluginHooks(input: unknown): PluginHooksParseResult {
-  const parsed = pluginHooksDocumentSchema.safeParse(input);
-  if (parsed.success) {
-    return { success: true, document: parsed.data };
-  }
-  return {
-    success: false,
-    issues: parsed.error.issues.map((issue) => ({
-      path: issue.path.join('.'),
-      message: issue.message,
-    })),
+  const issues: PluginHookValidationIssue[] = [];
+  const read = <T>(schema: z.ZodType<T>, value: unknown, at: PropertyKey[]): T | undefined => {
+    const parsed = schema.safeParse(value);
+    if (parsed.success) {
+      return parsed.data;
+    }
+    for (const { path, message } of parsed.error.issues) {
+      issues.push({ path: [...at, ...path].join('.'), message });
+    }
+    return undefined;
   };
+
+  const wrapper = read(documentSchema, input, []);
+  if (wrapper === undefined) {
+    return { success: false, issues };
+  }
+
+  let total = 0;
+  /** A package chooses these names, `constructor` included. */
+  const hooks = new Map<string, PluginHookGroup[]>();
+  for (const [name, value] of Object.entries(wrapper.hooks)) {
+    const at = ['hooks', name];
+    const event = read(eventNameSchema, name, at);
+    const groups = read(groupsSchema, value, at) ?? [];
+    const kept: PluginHookGroup[] = [];
+    for (const [index, entry] of groups.entries()) {
+      const group = read(groupSchema, entry, [...at, index]);
+      if (group === undefined) {
+        continue;
+      }
+      total += group.hooks.length;
+      if (total > MAX_TOTAL_HANDLERS) {
+        issues.push({
+          path: 'hooks',
+          message: `Hook documents may declare at most ${MAX_TOTAL_HANDLERS} handlers`,
+        });
+        return { success: false, issues };
+      }
+      const handlers = group.hooks.flatMap(
+        (handler, position) =>
+          read(pluginHookHandlerSchema, handler, [...at, index, 'hooks', position]) ?? [],
+      );
+      if (handlers.length > 0) {
+        kept.push({ ...group, hooks: handlers });
+      }
+    }
+    if (event !== undefined && kept.length > 0) {
+      hooks.set(event, [...(hooks.get(event) ?? []), ...kept]);
+    }
+  }
+
+  if (issues.length > 0 && hooks.size === 0) {
+    return { success: false, issues };
+  }
+  return { success: true, document: { ...wrapper, hooks: Object.fromEntries(hooks) }, issues };
 }

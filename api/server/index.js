@@ -450,6 +450,7 @@ const startServer = async () => {
       secrets: require('./services/Agents/secrets'),
       approvals: require('./services/Agents/secrets'),
       owners: require('./services/Agents/secrets'),
+      bindings: require('./services/Agents/secrets'),
       servers: require('./services/Agents/servers'),
       events: {
         takeAnswer: (...run) => require('./services/Events/subject').takeAnswer(...run),

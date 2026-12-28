@@ -4,6 +4,7 @@ import path from 'path';
 import { logger } from '@librechat/data-schemas';
 import type { HookOutput } from '@librechat/agents';
 import { createCommandExecutor } from './executor';
+import { PluginHookFailure } from './guard';
 
 jest.setTimeout(60_000);
 
@@ -90,9 +91,9 @@ describe('the exit status of a hook', () => {
     );
   }
   it.each(failing)('is an error when the last command %s', async (_name, command, status) => {
-    const warn = jest.spyOn(logger, 'warn').mockReturnValue(logger);
-    await expect(run(command)).resolves.toEqual({});
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`exited with code ${status}`));
+    await expect(run(command)).rejects.toEqual(
+      new PluginHookFailure(`exited with status ${status}`),
+    );
   });
 
   it.each([
