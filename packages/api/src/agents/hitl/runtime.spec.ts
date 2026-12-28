@@ -251,6 +251,7 @@ describe('buildHITLRunWiring host-hook failures', () => {
     expect(await run(buildHITLRunWiring({ enabled: true }))).toEqual({
       decision: 'ask',
       reason: HOOK_FAILURE_REASON,
+      failed: true,
     });
     expect(logger.error).toHaveBeenCalled();
   });
@@ -324,6 +325,7 @@ describe('buildHITLRunWiring host-hook failures', () => {
     expect(await run(wiring)).toEqual({
       decision: 'ask',
       reason: HOOK_FAILURE_REASON,
+      failed: true,
     });
     expect(
       await wiring.hooks
@@ -332,6 +334,7 @@ describe('buildHITLRunWiring host-hook failures', () => {
     ).toEqual({
       decision: 'ask',
       reason: HOOK_FAILURE_REASON,
+      failed: true,
     });
   });
 
@@ -427,6 +430,7 @@ describe('buildHITLRunWiring host-hook failures', () => {
     expect(await run(wiring, 'write_file')).toEqual({
       decision: 'ask',
       reason: HOOK_FAILURE_REASON,
+      failed: true,
     });
     expect(await run(wiring, 'read_file')).toEqual({});
   });

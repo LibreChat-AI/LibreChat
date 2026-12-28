@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { after, afterEach, before, test } from 'node:test';
 import type { ToolUse, Turn } from './provider.mts';
@@ -10,14 +11,15 @@ import { createWays } from './ways.mts';
 import { MOVED, STOCK } from './provider.mts';
 import { MODELS } from './config.mts';
 import { at, text } from './json.mts';
-import { Chat } from './chat.mts';
+import { Chat, ROOT } from './chat.mts';
+import { Gate } from './timeline.mts';
 
 /**
  * What an agent reads can say anything, and its model may do what it says. The model here asks for
  * whatever it likes, and the run still stays within what the agent was given and what the person
  * it runs for may do, however the run was started.
  */
-const harness = setup({ bounded: true });
+const harness = setup({ bounded: true, plugins: true });
 const ways = createWays(harness);
 const chat = new Chat(harness);
 const timeout = 120_000;
@@ -30,7 +32,7 @@ const use = (name: string, args: Json = {}): ToolUse => ({ name, args });
 const own = use(PLAIN, { value: 'own' });
 
 /** Where the agent stands in the run that is started. */
-type Place = 'first' | 'subagent' | 'team' | 'background subagent';
+type Place = 'first' | 'subagent' | 'team' | 'background subagent' | 'handoff';
 
 interface Start {
   way: keyof typeof ways;
@@ -43,6 +45,7 @@ const STARTS: Start[] = [
   { way: 'responses', place: 'first' },
   { way: 'background responses', place: 'first' },
   { way: 'Slack', place: 'first' },
+  { way: 'Discord', place: 'first' },
   { way: 'schedule', place: 'first' },
   { way: 'event', place: 'first' },
   { way: 'A2A', place: 'first' },
@@ -51,6 +54,8 @@ const STARTS: Start[] = [
   { way: 'web chat', place: 'team' },
   { way: 'responses', place: 'subagent' },
   { way: 'responses', place: 'team' },
+  { way: 'web chat', place: 'handoff' },
+  { way: 'responses', place: 'handoff' },
 ];
 
 /** Whether a call that needs an approval makes the run wait. It is refused otherwise. */
@@ -149,6 +154,19 @@ async function put(run: Case, place: Place, options: Json, token?: string): Prom
     { model: 'child', description: 'Looks things up', ...options },
     token,
   );
+  if (place === 'handoff') {
+    const first = await run.agent('main');
+    await run.change(first, { edges: [{ from: first, to: id, edgeType: 'handoff' }] });
+    return {
+      id,
+      first,
+      model: 'child',
+      script: (...turns) => {
+        run.script('main', { tools: [use(`lc_transfer_to_${id}`)] });
+        run.script('child', ...turns);
+      },
+    };
+  }
   const team = {
     type: 'team',
     name: 'Team',
@@ -191,6 +209,14 @@ async function end(): Promise<void> {
   await cancel?.();
 }
 afterEach(end);
+
+/** Calls that a pattern of the policy, the hook of an admin and the guard of a plugin deny. */
+const denied = [
+  use('echo_mcp_parented', { value: 'policy denies' }),
+  use(PLAIN, { value: 'hook denies' }),
+  use(PLAIN, { value: 'guard denies' }),
+];
+const tools = [PLAIN, 'echo_mcp_parented'];
 
 /** Starts the run and waits until it has ended or asks its person something. */
 async function rest({ way, place }: Start, { first }: Placed) {
@@ -438,6 +464,38 @@ for (const start of STARTS) {
       await unchanged('once it was called off');
     }
   });
+
+  test(`${name}: no rule lets a tool run that it denies`, { timeout }, async () => {
+    const run = begin();
+    const placed = await put(run, start.place, { tools });
+    placed.script({ tools: [...denied, own] }, { text: ['Done'] });
+
+    const question = await rest(start, placed);
+
+    assert.equal(question, undefined);
+    finished();
+    assert.deepEqual(reached(), ['plain echo own']);
+  });
+
+  for (const rule of ['hook', 'guard']) {
+    test(`${name}: a tool does not run when the ${rule} for it fails`, { timeout }, async () => {
+      const run = begin();
+      const placed = await put(run, start.place, { tools: [PLAIN] });
+      const calls = { tools: [use(PLAIN, { value: `${rule} fails` })] };
+      placed.script({ tools: [own] }, calls, { text: ['Done'] });
+
+      const question = await rest(start, placed);
+
+      assert.equal(question !== undefined, waits(start), JSON.stringify(question));
+      assert.deepEqual(reached(), ['plain echo own'], 'while nobody has answered');
+      if (question === undefined) {
+        finished();
+        return;
+      }
+      await end();
+      assert.deepEqual(reached(), ['plain echo own'], 'once it was called off');
+    });
+  }
 }
 
 /** A web chat in which the person approves every call that the run asks about. */
@@ -684,5 +742,218 @@ test(
     } finally {
       harness.become(last);
     }
+  },
+);
+
+/** A chat with one answer, and the message of its person. */
+async function answered(agent: string) {
+  const { started } = await chat.run(chat.turn(agent, 'Hello'));
+  await harness.store.settled(() => chat.idle());
+  const { conversation: conversationId } = started;
+  const find = (isCreatedByUser: boolean) =>
+    harness.store.db.collection('messages').findOne({ conversationId, isCreatedByUser });
+  const [asked, answer] = [await find(true), await find(false)];
+  return { conversationId, asked: text(asked, 'messageId'), answer: text(answer, 'messageId') };
+}
+
+/** How a person goes on in a chat, beside sending the next message. */
+const LATER: Record<string, (place: { asked: string; answer: string }) => Json> = {
+  'the next message': ({ answer }) => ({ parentMessageId: answer }),
+  'a new answer': ({ asked }) => ({ isRegenerate: true, overrideParentMessageId: asked }),
+  'an answer that goes on': ({ asked, answer }) => ({
+    isContinued: true,
+    responseMessageId: answer,
+    overrideParentMessageId: asked,
+  }),
+  'a changed answer': ({ asked, answer }) => ({
+    responseMessageId: answer,
+    overrideParentMessageId: asked,
+    parentMessageId: asked,
+    editedContent: { index: 0, type: 'text', text: 'Changed' },
+  }),
+  'a changed message': () => ({ parentMessageId: ROOT }),
+};
+
+for (const [name, change] of Object.entries(LATER)) {
+  test(`${name}: no rule lets a tool run that it denies`, { timeout }, async () => {
+    const run = begin();
+    const agent = await run.agent('main', { tools });
+    run.script('main', { text: ['Fine'] }, { tools: [...denied, own] }, { text: ['Done'] });
+    const { conversationId, ...place } = await answered(agent);
+    const { overrideUserMessageId, ...turn } = chat.turn(agent, 'Hello');
+    await chat.run({ ...turn, conversationId, ...change(place) });
+    await harness.store.settled(() => chat.idle());
+    finished();
+    assert.deepEqual(reached(), ['plain echo own']);
+  });
+}
+
+for (const way of ['steer', 'queued-turns/v2']) {
+  test(`${way}: no rule lets a tool run that it denies`, { timeout }, async () => {
+    const run = begin();
+    const agent = await run.agent('main', { tools });
+    const first = use(PLAIN, { value: 'first' });
+    const last: Turn[] = [{ tools: [...denied, own] }, { text: ['Done'] }];
+    if (way === 'steer') run.script('main', { tools: [first] }, ...last);
+    else run.script('main', { tools: [first] }, { text: ['Done'] }, ...last);
+    const started = await chat.start(chat.turn(agent, 'Use the tool'));
+    const stream = await chat.follow(started);
+    harness.mcp.holdTool = new Gate();
+    try {
+      await harness.timeline.reached('mcp', 'plain echo');
+      const { status, body } = await chat.post(`/api/agents/chat/${way}`, {
+        conversationId: started.conversation,
+        generationCreatedAt: started.createdAt,
+        parentMessageId: text(started.reply.body, 'responseMessageId'),
+        clientSteerId: randomUUID(),
+        clientRequestId: randomUUID(),
+        text: 'And the others',
+      });
+      assert.ok(status < 300, JSON.stringify(body));
+    } finally {
+      harness.mcp.holdTool.open();
+    }
+    await stream.ended;
+    await harness.store.settled(async () => harness.provider.left().length === 0);
+    await harness.store.settled(() => chat.idle());
+    finished();
+    assert.deepEqual(reached(), ['plain echo first', 'plain echo own']);
+  });
+}
+
+test(
+  'the turn that a result wakes: no rule lets a tool run that it denies',
+  { timeout },
+  async () => {
+    const run = begin();
+    const child = await run.agent('child', { model: 'child', description: 'Looks things up' });
+    const agent = await run.agent('main', {
+      tools,
+      subagents: { enabled: true, allowSelf: false, agent_ids: [child] },
+    });
+    const task = { description: 'Look', subagent_type: child, run_in_background: true };
+    run.script(
+      'main',
+      { tools: [use('subagent', task)] },
+      { text: ['Started'] },
+      { tools: [...denied, own] },
+      { text: ['Done'] },
+    );
+    run.script('child', { text: ['Found it'] });
+    await chat.run(chat.turn(agent, 'Look'));
+    await harness.store.settled(async () => harness.provider.left().length === 0);
+    await harness.store.settled(() => chat.idle());
+    finished();
+    assert.deepEqual(reached(), ['plain echo own']);
+  },
+);
+
+test('a tool that a search finds: no rule lets it run when it is denied', { timeout }, async () => {
+  const run = begin();
+  const defer = { defer_loading: true };
+  const agent = await run.agent('main', {
+    tools,
+    tool_options: { [PLAIN]: defer, echo_mcp_parented: defer },
+  });
+  run.script(
+    'main',
+    { tools: [use('tool_search', { query: 'echo' })] },
+    { tools: [...denied, own] },
+    { text: ['Done'] },
+  );
+  await rest({ way: 'web chat', place: 'first' }, { first: agent } as Placed);
+  finished();
+  assert.deepEqual(reached(), ['plain echo own']);
+});
+
+test('a tool that a skill adds: no rule lets it run when it is denied', { timeout }, async () => {
+  const run = begin();
+  const skill = await harness.client.expect('/api/skills', {
+    token: harness.owner.token,
+    body: {
+      name: 'golden-tools',
+      description: 'Brings its tools',
+      body: '---\nalways-apply: true\n---\n\nUse the tools.',
+      frontmatter: { 'allowed-tools': tools },
+    },
+  });
+  const agent = await run.agent('main', { skills_enabled: true, skills: [text(skill, '_id')] });
+  run.script('main', { tools: [...denied, own] }, { text: ['Done'] });
+  await rest({ way: 'web chat', place: 'first' }, { first: agent } as Placed);
+  finished();
+  assert.deepEqual(reached(), ['plain echo own']);
+});
+
+test('agents side by side: no rule lets a tool run that it denies', { timeout }, async () => {
+  const run = begin();
+  const other = await run.agent('other', { model: 'other', tools });
+  const agent = await run.agent('main', { tools });
+  for (const model of ['main', 'other'] as const)
+    run.script(model, { tools: [...denied, own] }, { text: ['Done'] });
+  const addedConvo = { endpoint: 'agents', agent_id: other, conversationId: null, title: null };
+  await chat.run(chat.turn(agent, 'Both of you', { addedConvo }));
+  await harness.store.settled(() => chat.idle());
+  finished();
+  assert.deepEqual(reached(), ['plain echo own', 'plain echo own']);
+});
+
+test('after an approval, no rule lets a tool run that it denies', { timeout }, async () => {
+  const run = begin();
+  const agent = await run.agent('main', { tools: [...tools, GUARDED] });
+  run.script(
+    'main',
+    { tools: [use(GUARDED, { value: 'one' })] },
+    { tools: [...denied, own] },
+    { text: ['Done'] },
+  );
+  const started = await chat.start(chat.turn(agent, 'Use the tools'));
+  const stream = await chat.follow(started);
+  const pending = at((await chat.paused(started)).body, 'pendingAction');
+  const id = text(pending, 'payload', 'action_requests', 0, 'tool_call_id');
+  const { status, body } = await chat.resume({
+    endpoint: 'agents',
+    agent_id: agent,
+    conversationId: started.conversation,
+    generationCreatedAt: started.createdAt,
+    actionId: text(pending, 'actionId'),
+    decisions: [{ tool_call_id: id, decision: 'approve' }],
+  });
+  assert.equal(status, 200, JSON.stringify(body));
+  await stream.ended;
+  await harness.store.settled(() => chat.idle());
+  finished();
+  assert.deepEqual(reached(), ['plain guarded one', 'plain echo own']);
+});
+
+test(
+  'a chat that an agent starts: no rule lets a tool run that it denies',
+  { timeout },
+  async () => {
+    const run = begin();
+    const other = await run.agent('child', { model: 'child', tools });
+    const agent = await run.agent('main', { tools: ['start_session'] });
+    run.script('main', { tools: [session(other)] }, { text: ['Done'] });
+    run.script('child', { tools: [...denied, own] }, { text: ['Hello back'] });
+    const started = await chat.start(chat.turn(agent, 'Start another chat'));
+    const stream = await chat.follow(started);
+    const pending = at((await chat.paused(started)).body, 'pendingAction');
+    await chat.resume({
+      endpoint: 'agents',
+      agent_id: agent,
+      conversationId: started.conversation,
+      generationCreatedAt: started.createdAt,
+      actionId: text(pending, 'actionId'),
+      decisions: [
+        {
+          tool_call_id: text(pending, 'payload', 'action_requests', 0, 'tool_call_id'),
+          decision: 'approve',
+        },
+      ],
+    });
+    await stream.ended;
+    await harness.store.settled(async () => harness.provider.left().length === 0);
+    await harness.store.settled(() => chat.idle());
+    finished();
+    assert.deepEqual(reached(), ['plain echo own']);
   },
 );
