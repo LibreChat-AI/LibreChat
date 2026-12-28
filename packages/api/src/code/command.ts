@@ -373,16 +373,19 @@ function describeCommandSecrets(secrets?: CommandSecretsDescription): string {
 
 /**
  * Says which secrets a command did not get. The chat reads the first line, so its form is shared
- * with `COMMAND_RESULT_TRAILER`.
+ * with `COMMAND_RESULT_TRAILER`. Only one that the command or its output names counts: many
+ * commands fail for reasons of their own, and the tool's description names all of them.
  */
 function formatMissingSecrets(
   { own, unavailable }: Pick<SealAnswer, 'own' | 'unavailable'>,
-  { command, exitCode }: { command: string; exitCode: number | null },
+  texts: string[],
 ): string {
-  /** A command that does without them and succeeds needs no word about them. */
-  const isRelevant = (name: string) => exitCode !== 0 || command.includes(name);
-  const theirs = own.filter(isRelevant);
-  const others = unavailable.filter(isRelevant);
+  const isNamed = (name: string) => {
+    const word = new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`);
+    return texts.some((text) => word.test(text));
+  };
+  const theirs = own.filter(isNamed);
+  const others = unavailable.filter(isNamed);
   return [
     ...(theirs.length > 0
       ? [
@@ -798,7 +801,7 @@ export function createAttachedWorkspaceBashTool({
               : '') +
             ' Keep cd for scripts that depend on shell state or need root access. This command was not rewritten; do not rerun it just to change cwd.]';
         }
-        content += formatMissingSecrets(missing, { command, exitCode: result.exitCode });
+        content += formatMissingSecrets(missing, [command, result.stdout, result.stderr]);
         return [content, {}];
       } finally {
         signal?.removeEventListener('abort', onAbort);
