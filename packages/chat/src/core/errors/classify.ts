@@ -159,6 +159,11 @@ export function classifyErrorText(text: string): ErrorTextClass {
   }
 
   const json = JSON.parse(jsonString) as ErrorPayload;
+  /** A start that failed on the server answers `{ error }` with the text a failed run would keep. */
+  const inner = readString(json, 'error');
+  if (inner?.startsWith('{') && isJson(inner)) {
+    return classifyErrorText(inner);
+  }
   /**
    * OpenAI-compatible bodies nest their `code` and `type` under `error`. When the top level names
    * neither, that envelope is the payload a renderer reads; a top-level `type`, even a generic one

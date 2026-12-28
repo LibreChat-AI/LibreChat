@@ -30,7 +30,7 @@ const names = new Map<string, TranslationKeys>(Object.entries(ruleKeys));
 const UNPROTECTED = 'private-text';
 
 /**
- * A turn content protection refused. It says what was found in the reader's language: a built-in
+ * A turn content protection refused, before it was sent or once its run had started. It says what was found in the reader's language: a built-in
  * rule by its translated name, a custom one by the name its operator gave it. The server's own
  * sentence stands in where it names neither, as an older server or another kind of failure does.
  */
@@ -49,7 +49,11 @@ export default function FilterError({ json }: ErrorRendererProps): ReactNode {
 
   return (
     <ErrorWithDetail
-      headline={localize('com_error_content_filter_block')}
+      headline={localize(
+        json?.started === true
+          ? 'com_ui_response_content_filtered'
+          : 'com_error_content_filter_block',
+      )}
       detail={detail}
       label={localize('com_error_details_filter')}
     />
