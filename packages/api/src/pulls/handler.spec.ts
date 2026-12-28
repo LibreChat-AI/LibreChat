@@ -1055,29 +1055,36 @@ describe('createConversationPullRequestsHandler', () => {
     });
 
     it('counts the time spent reading the config and lanes against the deadline', async () => {
-      /** The reads take most of the 0.2 s deadline, so the lookups get what is left of it, not a fresh 0.2 s. */
-      const lookup = jest.fn(() => new Promise(() => undefined));
-      const slowRead = <T>(value: T, ms: number) =>
-        new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
-      const handler = createConversationPullRequestsHandler({
-        getConvosLaneGit: jest.fn(() => slowRead([lane('a')], 150)),
-        getAppConfig: jest.fn(() =>
-          slowRead(configWith({ ...enabled, batchTimeoutSeconds: 0.2 }), 10),
-        ) as never,
-        lookup: lookup as never,
-        env: { GH_TOKEN: 'ghp_secret' },
-      });
-      const out = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-      const started = Date.now();
-      await handler(
-        { user: { id: 'u1' }, body: { conversationIds: ['a'] } } as unknown as ServerRequest,
-        out as unknown as Response,
-      );
-      const took = Date.now() - started;
-      expect(took).toBeLessThan(330);
-      expect(out.json).toHaveBeenCalledWith({
-        results: [{ conversationId: 'a', error: { code: 'UPSTREAM_ERROR' } }],
-      });
+      jest.useFakeTimers();
+      try {
+        /** The reads take most of the 0.2 s deadline, so the lookups get what is left of it, not a fresh 0.2 s. */
+        const lookup = jest.fn(never);
+        const slowRead = <T>(value: T, ms: number) =>
+          new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
+        const handler = createConversationPullRequestsHandler({
+          getConvosLaneGit: jest.fn(() => slowRead([lane('a')], 150)),
+          getAppConfig: jest.fn(() =>
+            slowRead(configWith({ ...enabled, batchTimeoutSeconds: 0.2 }), 10),
+          ) as never,
+          lookup: lookup as never,
+          env: { GH_TOKEN: 'ghp_secret' },
+        });
+        const out = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+        const pending = handler(
+          { user: { id: 'u1' }, body: { conversationIds: ['a'] } } as unknown as ServerRequest,
+          out as unknown as Response,
+        );
+        await jest.advanceTimersByTimeAsync(199);
+        expect(lookup).toHaveBeenCalledTimes(1);
+        expect(out.json).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(1);
+        await pending;
+        expect(out.json).toHaveBeenCalledWith({
+          results: [{ conversationId: 'a', error: { code: 'UPSTREAM_ERROR' } }],
+        });
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     const respond503 = {
