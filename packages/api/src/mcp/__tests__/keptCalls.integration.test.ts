@@ -70,6 +70,22 @@ async function until(check: () => boolean, limit = 12_000): Promise<void> {
   }
 }
 
+/** Lets a test move the checks of a waiting call on. Everything else keeps the real time. */
+const holdIntervals = () =>
+  jest.useFakeTimers({
+    doNotFake: [
+      'Date',
+      'hrtime',
+      'nextTick',
+      'performance',
+      'queueMicrotask',
+      'setImmediate',
+      'clearImmediate',
+      'setTimeout',
+      'clearTimeout',
+    ],
+  });
+
 let web: http.Server;
 let tool: Tool;
 let calls: string[];
@@ -130,6 +146,7 @@ let manager: MCPManager;
 let config: ParsedServerConfig;
 /** What the registry finds now. */
 let stored: ParsedServerConfig | undefined;
+const readStored = jest.fn(async () => stored);
 let number = 0;
 const { CREDS_KEY } = process.env;
 
@@ -183,6 +200,7 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
+  readStored.mockImplementation(async () => stored);
   process.env.CREDS_KEY = key;
   calls = [];
   sessions = [];
@@ -209,7 +227,7 @@ beforeEach(() => {
   jest.spyOn(MCPServersRegistry, 'getInstance').mockReturnValue({
     isAppServerConfig: async () => false,
     isHiddenFromPrincipal: async () => false,
-    getServerConfig: async () => stored,
+    getServerConfig: readStored,
     resolveAllowlists: async () => ({
       allowedDomains: null,
       allowedAddresses: [host],
@@ -219,6 +237,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  jest.useRealTimers();
   await manager.disconnectUserConnections(user.id);
   MCPConnection.clearCooldown(serverName);
   transports.clear();
@@ -358,13 +377,14 @@ describe('who can be asked', () => {
   });
 });
 
+const signOut = async () => {
+  const lease = await flowManager.acquireLease(getMCPOAuthLeaseId(user.id, serverName), {
+    advanceGeneration: true,
+  });
+  await lease?.release();
+};
+
 describe('the end of an open call', () => {
-  const signOut = async () => {
-    const lease = await flowManager.acquireLease(getMCPOAuthLeaseId(user.id, serverName), {
-      advanceGeneration: true,
-    });
-    await lease?.release();
-  };
   const lost = async (keep: MCPKeepAccess, state?: string) =>
     expect(call({ keep, reply: { answer: accept('Inbox'), state } })).rejects.toThrow(
       /ended before the answer reached it.*Do not call it again/,
@@ -420,19 +440,24 @@ describe('the end of an open call', () => {
     ['a sign-out in another process', () => signOut()],
     ['a changed server', async () => void (stored = { ...config, url: 'https://example.com' })],
     ['a removed server', async () => void (stored = undefined)],
-  ])('comes soon with %s', async (_name, change) => {
+  ])('comes with %s, also when nobody answers', async (_name, change) => {
+    holdIntervals();
     await open();
     await change();
+    jest.advanceTimersByTime(30_000);
     await until(() => cancelled === 1);
     expect(calls).toHaveLength(1);
   });
 
-  it('comes soon when the person loses their access', async () => {
+  it('comes when the person loses their access, also when nobody answers', async () => {
+    holdIntervals();
     let isAllowed = true;
     await open(createKeep({ isAllowed: async () => isAllowed }));
-    await pause(5_500);
+    jest.advanceTimersByTime(30_000);
+    await pause(100);
     expect(cancelled).toBe(0);
     isAllowed = false;
+    jest.advanceTimersByTime(30_000);
     await until(() => cancelled === 1);
   });
 
@@ -459,12 +484,14 @@ describe('the end of an open call', () => {
   });
 
   it('comes when another call took its place', async () => {
+    holdIntervals();
     const acquire = flowManager.acquireLease.bind(flowManager);
     jest.spyOn(flowManager, 'acquireLease').mockImplementation(async (...args) => {
       const lease = await acquire(...args);
       return lease && { ...lease, renew: async () => false };
     });
     await open();
+    jest.advanceTimersByTime(20_000);
     await until(() => cancelled === 1);
     expect(calls).toHaveLength(1);
   });
@@ -493,6 +520,144 @@ describe('the end of an open call', () => {
     step.abort();
     await expect(waiting).rejects.toThrow();
     await until(() => cancelled === 1);
+  });
+});
+
+describe('the access of a person who answers', () => {
+  let elsewhere: typeof answerKeptCall;
+  /** What the tool got as an answer. */
+  let answers: unknown[];
+
+  beforeEach(() => {
+    jest.isolateModules(() => {
+      ({ answerKeptCall: elsewhere } = jest.requireActual('~/mcp/kept'));
+    });
+    /** No check runs by itself. */
+    holdIntervals();
+    answers = [];
+    tool = async (ask) => {
+      answers.push(await ask());
+      return text('done');
+    };
+  });
+
+  const here = (keep: MCPKeepAccess, state: string, signal?: AbortSignal) =>
+    call({ keep, reply: { answer: accept('Inbox'), state } }, signal);
+  const there = (keep: MCPKeepAccess, state: string) =>
+    elsewhere(state, accept('Inbox'), {
+      key,
+      flows,
+      maxTimeoutMs: 10_000,
+      owner: { userId: user.id, tenantId: undefined, serverName, toolName, callId: keep.callId },
+    });
+  const paths = [
+    ['here', here],
+    ['in another process', there],
+  ] as const;
+
+  describe.each(paths)('%s', (_path, give) => {
+    let isAllowed: boolean;
+
+    it.each([
+      ['a sign-out', () => signOut()],
+      ['a lost right', async () => void (isAllowed = false)],
+    ])('is checked before the answer goes out, after %s', async (_name, change) => {
+      isAllowed = true;
+      const keep = createKeep({ isAllowed: async () => isAllowed });
+      const { state = '' } = await open(keep);
+      await change();
+      await expect(give(keep, state)).rejects.toThrow(/the user may no longer use it/);
+      await until(() => cancelled === 1);
+      expect(answers).toEqual([]);
+      expect(calls).toHaveLength(1);
+    });
+
+    it('is not taken for granted when the check fails', async () => {
+      let fails = false;
+      const isAllowed = async () => {
+        if (fails) throw new Error('The database is away');
+        return true;
+      };
+      const keep = createKeep({ isAllowed });
+      const { state = '' } = await open(keep);
+      fails = true;
+      await expect(give(keep, state)).rejects.toThrow(/could not check whether the user may/);
+      await until(() => cancelled === 1);
+      expect(answers).toEqual([]);
+    });
+  });
+
+  it('is measured by the settings the call started with', async () => {
+    const keep = createKeep();
+    const { state = '' } = await open(keep);
+    stored = { ...config, url: 'https://example.com' };
+    await expect(there(keep, state)).rejects.toThrow(/its settings changed/);
+    await until(() => cancelled === 1);
+    expect(answers).toEqual([]);
+  });
+
+  it('sends nothing when the step stops during the check', async () => {
+    let goOn = (_isAllowed: boolean) => undefined as void;
+    let checks = 0;
+    const isAllowed = () => {
+      checks += 1;
+      if (checks === 1) return Promise.resolve(true);
+      return new Promise<boolean>((resolve) => (goOn = resolve));
+    };
+    const keep = createKeep({ isAllowed });
+    const { state = '' } = await open(keep);
+    const step = new AbortController();
+    const waiting = here(keep, state, step.signal);
+    waiting.catch(() => undefined);
+    await until(() => checks === 2);
+    step.abort();
+    goOn(true);
+    await expect(waiting).rejects.toThrow();
+    await until(() => cancelled === 1);
+    expect(answers).toEqual([]);
+  });
+
+  it('is read twice a minute while a question waits, and once for its answer', async () => {
+    const renew = jest.fn(async () => true);
+    const acquire = flowManager.acquireLease.bind(flowManager);
+    jest.spyOn(flowManager, 'acquireLease').mockImplementation(async (...args) => {
+      const lease = await acquire(...args);
+      return lease && { ...lease, renew };
+    });
+    const readSignIn = jest.spyOn(flowManager, 'getLeaseGeneration');
+    const isAllowed = jest.fn(async () => true);
+    const keep = createKeep({ isAllowed });
+    const { state = '' } = await open(keep);
+    expect(isAllowed).toHaveBeenCalledTimes(1);
+    const reads = [isAllowed, readStored, readSignIn];
+    reads.forEach((read) => read.mockClear());
+    for (let second = 0; second < 60; second += 10) {
+      jest.advanceTimersByTime(10_000);
+      await pause(20);
+    }
+    expect(reads.map((read) => read.mock.calls.length)).toEqual([2, 2, 2]);
+    expect(renew).toHaveBeenCalledTimes(3);
+    reads.forEach((read) => read.mockClear());
+    await there(keep, state);
+    expect(reads.map((read) => read.mock.calls.length)).toEqual([1, 1, 1]);
+    expect(answers).toHaveLength(1);
+  });
+
+  it('may fail to be read while the question waits', async () => {
+    let fails = false;
+    const isAllowed = async () => {
+      if (fails) throw new Error('The database is away');
+      return true;
+    };
+    const keep = createKeep({ isAllowed });
+    const { state = '' } = await open(keep);
+    fails = true;
+    jest.advanceTimersByTime(30_000);
+    await pause(100);
+    expect(cancelled).toBe(0);
+    fails = false;
+    expect(readText(await here(keep, state))).toContain('done');
+    expect(answers).toHaveLength(1);
   });
 });
 

@@ -83,8 +83,11 @@ const STOP = 'mcp_call_stop';
 /** The longest delay a timer takes. The clock of the call ends it, not the client's own. */
 const NEVER = 2 ** 31 - 1;
 const LOOK_MS = 1_000;
-const CHECK_MS = 5_000;
+/** Only frees what a waiting call holds. The check that counts is the one before its answer. */
+const CHECK_MS = 30_000;
 const LEASE_MS = 60_000;
+/** Leaves room for two that fail. */
+const RENEW_MS = LEASE_MS / 3;
 /** A process that keeps a call takes an answer within one look. */
 const TAKEN_MS = 10_000;
 /** How long a server has to withdraw its question itself after its call was cancelled. */
@@ -183,6 +186,7 @@ interface Step {
 }
 
 const NOT_ALLOWED = 'because the user may no longer use it, or its settings changed';
+const NOT_CHECKED = 'because LibreChat could not check whether the user may still use it';
 
 interface Asked {
   question: Question;
@@ -298,10 +302,10 @@ export class KeptCall {
    */
   async next(signal?: AbortSignal, report?: RequestOptions['onprogress']): Promise<Outcome> {
     this.report = report;
-    const stop = () => this.end(signal?.reason);
-    if (signal?.aborted) stop();
-    signal?.addEventListener('abort', stop, { once: true });
+    const letGo = this.endWith(signal);
     try {
+      /** Its question may still be there, for the server to take back. */
+      if (this.isEnded) throw this.reason;
       const asked = await Promise.race([this.outcome!.then(() => undefined), this.nextQuestion()]);
       if (asked) return await this.show(asked);
       const outcome = await this.outcome!;
@@ -313,13 +317,16 @@ export class KeptCall {
       this.finish();
       throw this.reason instanceof KeptCallError ? this.reason : error;
     } finally {
-      signal?.removeEventListener('abort', stop);
+      letGo();
       this.report = undefined;
     }
   }
 
-  /** Gives the answer to the server and waits for what comes next. */
-  answer(
+  /**
+   * Gives the answer to the server and waits for what comes next. Every answer comes through here,
+   * also one that another process took, so this is where the person must still have access.
+   */
+  async answer(
     round: number,
     owner: CallOwner,
     answer: ToolInputAnswer,
@@ -327,11 +334,15 @@ export class KeptCall {
   ): Promise<Outcome> {
     const { shown } = this;
     if (shown?.round !== round || !isSame(owner, this.options.owner)) {
-      return Promise.reject(createLostError(owner));
+      throw createLostError(owner);
     }
     this.hide();
-    this.follow(run);
-    shown.reply(toAnswerParams({ answer }).inputResponses?.[KEY] ?? CANCEL);
+    this.letGo.push(this.endWith(run));
+    const letGo = this.endWith(signal);
+    const obstacle = await this.findObstacle();
+    letGo();
+    if (obstacle) this.endBecause(obstacle);
+    if (!this.isEnded) shown.reply(toAnswerParams({ answer }).inputResponses?.[KEY] ?? CANCEL);
     return this.next(signal, report);
   }
 
@@ -355,12 +366,12 @@ export class KeptCall {
     this.end(new KeptCallError(serverName, toolName, reason));
   }
 
-  private follow(run: AbortSignal | undefined): void {
-    if (!run) return;
-    const stop = () => this.end(run.reason);
-    run.addEventListener('abort', stop, { once: true });
-    this.letGo.push(() => run.removeEventListener('abort', stop));
-    if (run.aborted) stop();
+  /** Ends the call with a step or a run, until what this gives back is called. */
+  private endWith(signal: AbortSignal | undefined): () => void {
+    const stop = () => this.end(signal?.reason);
+    signal?.addEventListener('abort', stop, { once: true });
+    if (signal?.aborted) stop();
+    return () => signal?.removeEventListener('abort', stop);
   }
 
   /** The time of the server runs again once nobody has to answer it. */
@@ -438,11 +449,10 @@ export class KeptCall {
       shutdown.addEventListener('abort', close, { once: true });
       this.letGo.push(() => shutdown.removeEventListener('abort', close));
       if (shutdown.aborted) close();
-      this.follow(access.signal);
+      this.letGo.push(this.endWith(access.signal));
       if (!(await this.isAllowed?.())) this.endBecause(NOT_ALLOWED);
-      const checks = setInterval(() => void this.check(lease), CHECK_MS);
-      checks.unref();
-      this.letGo.push(() => clearInterval(checks));
+      this.repeat(() => this.check(), CHECK_MS);
+      this.repeat(() => this.renew(lease), RENEW_MS);
       if (this.isEnded) this.finish();
       return undefined;
     } catch (error) {
@@ -462,15 +472,30 @@ export class KeptCall {
     return null;
   }
 
-  private async check(lease: FlowLease): Promise<void> {
+  private repeat(work: () => Promise<void>, ms: number): void {
+    const timer = setInterval(() => {
+      work().catch((error: unknown) => this.logFailure('check', error));
+    }, ms);
+    timer.unref();
+    this.letGo.push(() => clearInterval(timer));
+  }
+
+  private async renew(lease: FlowLease): Promise<void> {
+    if ((await lease.renew?.()) === false) this.endBecause('because another call took its place');
+  }
+
+  /** While a question waits, a check that fails says nothing yet. */
+  private async check(): Promise<void> {
+    if (this.shown && !(await this.isAllowed?.())) this.endBecause(NOT_ALLOWED);
+  }
+
+  /** Why an answer may not go out now, if it may not. Here a check that fails counts as a no. */
+  private async findObstacle(): Promise<string | undefined> {
     try {
-      if ((await lease.renew?.()) === false) {
-        this.endBecause('because another call took its place');
-      } else if (this.shown && !(await this.isAllowed?.())) {
-        this.endBecause(NOT_ALLOWED);
-      }
+      return (await this.isAllowed?.()) ? undefined : NOT_ALLOWED;
     } catch (error) {
       this.logFailure('check', error);
+      return NOT_CHECKED;
     }
   }
 
