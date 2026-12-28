@@ -10,12 +10,14 @@ import type { AllMethods } from '@librechat/data-schemas';
 import type { Agent } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
 import type { ToolExecuteOptions } from './handlers';
+import type { ServerRequest } from '~/types';
 import {
   mergeDeploymentSkillIds,
   getDeploymentSkillIdByName,
   initializeDeploymentSkills,
   createDeploymentSkillMethods,
 } from '~/skills/deployment';
+import { createSkillLearningDeps, resolveSkillLearningRun } from '~/skills/learning';
 import { createToolExecuteHandler } from './handlers';
 import { createSkillUseCheck } from '~/skills/access';
 import { injectSkillCatalog } from './skills';
@@ -283,6 +285,44 @@ describe('whether a skill may be used is decided when it is used', () => {
 
     expect(await agent.ways('same-name')).toEqual(refused('same-name'));
     expect((await agent.skill('same-name')).status).toBe('error');
+  });
+
+  it('treats a switched-off skill like a missing one during learning', async () => {
+    const id = await createSkill('house');
+    await set(id, { learning: 'review' });
+    const { configurable } = await run([id]);
+    const req = {
+      user: configurable.req.user,
+      body: {},
+      config: { endpoints: { agents: { skills: { learning: { enabled: true } } } } },
+    } as unknown as ServerRequest;
+    const learning = resolveSkillLearningRun({
+      req,
+      agents: [
+        { id: 'agent_catalog', skillAuthoringAvailable: true, skillScope: configurable.skillScope },
+      ],
+      deps: createSkillLearningDeps(methods, async () => true, { checkSkillUse: skillCheck() }),
+    })!;
+    const hook = learning.hook(true);
+    const check = (name: string) =>
+      hook(
+        {
+          hook_event_name: 'PreToolUse',
+          runId: 'learning',
+          toolName: 'edit_file',
+          toolUseId: new mongoose.Types.ObjectId().toString(),
+          toolInput: {
+            path: `skills/${name}/SKILL.md`,
+            old_text: 'house',
+            new_text: 'home',
+            title: 'Update skill',
+          },
+        },
+        new AbortController().signal,
+      );
+    expect((await check('house')).decision).toBe('ask');
+    await setUser({ skillStates: { [id.toString()]: false } });
+    expect(await check('house')).toEqual(await check('missing'));
   });
 
   it('checks creation against the current role', async () => {

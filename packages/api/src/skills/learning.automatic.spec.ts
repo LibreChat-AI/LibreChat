@@ -9,7 +9,7 @@ import {
   resolveSkillLearningRun,
 } from './learning';
 import { captureChatTurnOrigin } from '~/agents/chat/origin';
-import { allowSkillUse } from '~/skills/learning.helper';
+import { learningUse } from '~/skills/learning.helper';
 
 type Input = Parameters<HookCallback<'PreToolUse'>>[0];
 
@@ -18,6 +18,7 @@ const AGENT = {
   id: 'agent_a',
   author: USER,
   skillAuthoringAvailable: true,
+  skillScope: { ids: ['skill_1'], selectedByAgent: true },
   accessibleSkillIds: ['skill_1'],
 };
 const SKILL: SkillLearningTarget = {
@@ -49,7 +50,7 @@ function makeDeps(
   ],
 ): SkillLearningDeps {
   return {
-    checkSkillUse: allowSkillUse,
+    checkSkillUse: learningUse,
     findSkillsByName: async () => [row],
     canEditSkill: async () => true,
     getSkillsByIds: async (ids) => ids.map((id) => ({ ...SKILL, _id: id })),

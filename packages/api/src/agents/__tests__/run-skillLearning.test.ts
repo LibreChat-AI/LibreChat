@@ -3,7 +3,7 @@ import type { TToolApprovalPolicy } from 'librechat-data-provider';
 import type { HookRegistry } from '@librechat/agents';
 import type { ServerRequest } from '~/types';
 import { authorizeSkillWrite, resolveSkillLearningRun } from '~/skills/learning';
-import { allowSkillUse } from '~/skills/learning.helper';
+import { learningUse } from '~/skills/learning.helper';
 import { createRun } from '~/agents/run';
 
 /**
@@ -36,6 +36,7 @@ const agent = {
   maxContextTokens: 100_000,
   toolContextMap: {},
   skillAuthoringAvailable: true,
+  skillScope: { ids: ['skill_1'], selectedByAgent: true },
   accessibleSkillIds: ['skill_1'],
 };
 
@@ -66,7 +67,7 @@ describe('createRun with skill learning', () => {
       req,
       agents: [agent],
       deps: {
-        checkSkillUse: allowSkillUse,
+        checkSkillUse: learningUse,
         findSkillsByName: async () => [skill],
         canEditSkill: async () => true,
       },
