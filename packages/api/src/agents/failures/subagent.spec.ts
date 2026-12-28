@@ -14,8 +14,12 @@ import {
   findMCPAuthenticationFailure,
   reportSubagentResolutionFailure,
 } from './subagent';
+import {
+  AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
+  REASONING_TOOLS_MESSAGE,
+  TOOL_CALL_TRUNCATED_MESSAGE,
+} from '~/agents/errors';
 import { MCPAuthenticationRefreshError, MCPAuthenticationRejectedError } from '~/mcp/errors';
-import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '~/agents/errors';
 import { ReauthenticationRequiredError } from '~/mcp/oauth/tokens';
 import { createMCPLoad } from '~/agents/authority/readiness';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
@@ -361,6 +365,21 @@ describe('createSubagentExecutionFailureReporter', () => {
 
   it.each([
     ['a rate limit', failed(429), 'The model provider is limiting requests. Try again later.'],
+    [
+      'a mid-stream rate limit',
+      Object.assign(new Error('Rate limit reached'), { code: 'rate_limit_exceeded' }),
+      'The model provider is limiting requests. Try again later.',
+    ],
+    [
+      'a reasoning tools refusal',
+      Object.assign(
+        new Error(
+          '400 Function tools with reasoning_effort are not supported for gpt-6 in /v1/chat/completions.',
+        ),
+        { status: 400 },
+      ),
+      REASONING_TOOLS_MESSAGE,
+    ],
     ['a failed sign-in', failed(401), generic],
     ['a provider outage', failed(503), generic],
     ['a failure with no status', new Error('upstream detail text'), generic],
@@ -368,6 +387,16 @@ describe('createSubagentExecutionFailureReporter', () => {
       'a dropped model stream',
       Object.assign(new TypeError('terminated'), { cause: { code: 'UND_ERR_SOCKET' } }),
       'The model provider closed the connection before the response finished. Try again.',
+    ],
+    [
+      'a stalled model stream',
+      Object.assign(new TypeError('terminated'), { cause: { code: 'UND_ERR_BODY_TIMEOUT' } }),
+      'The model provider stopped sending the response, and the request timed out. Try again.',
+    ],
+    [
+      'a cut-off tool call',
+      Object.assign(new Error('truncated'), { name: 'OutputTruncationError' }),
+      TOOL_CALL_TRUNCATED_MESSAGE,
     ],
     [
       'the step limit',

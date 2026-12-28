@@ -1,21 +1,23 @@
-import { logger, redactKeys, redactMessage } from '@librechat/data-schemas';
 import { GraphEvents, SubagentResolutionError } from '@librechat/agents';
+import { logger, redactKeys, redactMessage } from '@librechat/data-schemas';
 import type {
   EventHandler,
   SubagentUpdateEvent,
   SubagentResolutionFailureHandler,
 } from '@librechat/agents';
 import {
+  getModelStreamFailure,
+  GENERIC_PROVIDER_ERROR,
+  MODEL_STREAM_FALLBACK,
+  isReasoningToolsRefusal,
+  REASONING_TOOLS_MESSAGE,
+  TOOL_CALL_TRUNCATED_MESSAGE,
+} from '../errors';
+import {
   MCPAuthenticationRefreshError,
   MCPAuthenticationRejectedError,
   MCPTransportAuthenticationError,
 } from '~/mcp/errors';
-import {
-  getModelStreamFailure,
-  GENERIC_PROVIDER_ERROR,
-  MODEL_STREAM_FALLBACK,
-  TOOL_CALL_TRUNCATED_MESSAGE,
-} from '../errors';
 import {
   REQUEST_REFUSALS,
   getKnownRunMessage,
@@ -30,6 +32,7 @@ import { refusedMCP } from '~/agents/authority/readiness';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { isOutputTruncationError } from '../truncation';
+import { isProviderRateLimit } from './sentence';
 
 /** Links of an error's `cause` chain described; deeper causes are rarely informative. */
 const MAX_CAUSE_DEPTH = 4;
@@ -145,10 +148,10 @@ export function describeStackFrames(error: unknown): string[] {
   const stack = readProperty(error, 'stack');
   const name = readProperty(error, 'name');
   const message = readProperty(error, 'message');
-  if (typeof stack !== 'string') {
+  if (typeof stack !== 'string' || typeof name !== 'string' || typeof message !== 'string') {
     return [];
   }
-  const header = message === '' ? String(name) : `${name}: ${message}`;
+  const header = message === '' ? name : `${name}: ${message}`;
   if (!stack.startsWith(`${header}\n`)) {
     return [];
   }
@@ -354,7 +357,15 @@ function getSubagentFailureMessage(error: unknown, cause: string, status?: numbe
   if (known != null) return known;
   if (cause === 'step_limit') return STEP_LIMIT_MESSAGE;
   if (isOutputTruncationError(error)) return TOOL_CALL_TRUNCATED_MESSAGE;
-  if (status === 429) return RATE_LIMITED_MESSAGE;
+  const chain = errorChain(error);
+  if (
+    cause === 'rate_limited' ||
+    status === 429 ||
+    ((status == null || status < 400) && chain.some(isProviderRateLimit))
+  ) {
+    return RATE_LIMITED_MESSAGE;
+  }
+  if (chain.some(isReasoningToolsRefusal)) return REASONING_TOOLS_MESSAGE;
   if (status != null && REQUEST_REFUSALS.has(status)) return REFUSED_REQUEST_MESSAGE;
   const failure = status == null || status < 400 ? getModelStreamFailure(error) : undefined;
   return failure ? MODEL_STREAM_FALLBACK[failure] : `${GENERIC_PROVIDER_ERROR}.`;

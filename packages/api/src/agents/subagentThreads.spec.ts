@@ -3692,7 +3692,7 @@ describe('SubagentThreadTaskStore', () => {
     const store = new SubagentThreadTaskStore(methods);
     const config = buildSubagentThreadTaskConfig(store, { userId, parentConversationId });
     const { SubagentExecutionError } = sdk as unknown as {
-      SubagentExecutionError: ErrorConstructor;
+      SubagentExecutionError: new (message: string) => Error;
     };
     const words = 'The model provider refused the request.';
     const started = store.start(

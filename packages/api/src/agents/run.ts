@@ -188,6 +188,11 @@ import {
   usesSubagentCompletionWakeups,
 } from '~/agents/subagentDelivery';
 import {
+  redactSubagentFailures,
+  reportSubagentResolutionFailure,
+  createSubagentExecutionFailureReporter,
+} from '~/agents/failures/subagent';
+import {
   constructAzureURL,
   getAzureTargetURL,
   getAzureCredentials,
@@ -248,11 +253,6 @@ import {
   eventOnlyRunFileTools,
   isRunFileSharingSupported,
 } from './files/runtime';
-import {
-  redactSubagentFailures,
-  reportSubagentResolutionFailure,
-  createSubagentExecutionFailureReporter,
-} from '~/agents/failures/subagent';
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
 import { buildPromptCacheKey, PROMPT_CACHE_MARKER_FIELDS } from '~/endpoints/openai/promptCache';
 import { getAzureModelConfig, getOpenAIEndpointParameters } from '~/endpoints/openai/parameters';

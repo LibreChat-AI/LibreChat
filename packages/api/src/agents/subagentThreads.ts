@@ -662,7 +662,9 @@ function childAgentId(request: SubagentTaskStartRequest): string | undefined {
 }
 
 /** Present from the SDK release that types the failure of a detached subagent. */
-const { SubagentExecutionError } = sdk as { SubagentExecutionError?: ErrorConstructor };
+const { SubagentExecutionError } = sdk as {
+  SubagentExecutionError?: new (message: string) => Error;
+};
 
 /**
  * The SDK words these failures for the parent model: a subagent that could not start, and one
