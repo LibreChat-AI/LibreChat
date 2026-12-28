@@ -333,6 +333,23 @@ describe.each([
     if (!atomic) expect(answer.body.code).toBe('SLACK_BOT_SHARING_INCOMPLETE');
   });
 
+  it('names the audit log for a refused save only when nothing of it stayed', async () => {
+    await change({ updated: [to(users.listed)] });
+    jest
+      .spyOn(mongoose.models.AuditLog, 'create')
+      .mockRejectedValue(new Error('audit unavailable'));
+
+    const added = await change({ updated: [to(group, GROUP)] });
+    expect(added.body.code).toBe('PERMISSION_AUDIT_UNAVAILABLE');
+    expect(await can()).toEqual([true, false, false]);
+
+    const mixed = await change({ updated: [to(group, GROUP)], removed: [to(users.listed)] });
+    expect(await can()).toEqual([atomic, false, false]);
+    expect(mixed.body.code).toBe(
+      atomic ? 'PERMISSION_AUDIT_UNAVAILABLE' : 'SLACK_BOT_SHARING_INCOMPLETE',
+    );
+  });
+
   it('lets one of two administrators save at the same moment, and the other change nothing', async () => {
     const { revision } = (await read()).body;
     const save = (updated) =>

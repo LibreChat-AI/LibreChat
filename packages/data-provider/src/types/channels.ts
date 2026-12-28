@@ -216,6 +216,8 @@ export interface SlackWorkspace {
   missingScopes?: string[];
   /** Only present in browser metadata: when the gateway last delivered an event from this team. */
   lastEventAt?: string;
+  /** Only present in browser metadata: when Slack last accepted a whole answer from the bot. */
+  lastAnswerAt?: string;
   /**
    * Only present in the list, for an active workspace the caller manages: it has no route at all,
    * so no agent answers in it.
@@ -238,6 +240,8 @@ export interface SlackWorkspaceDetail {
   workspace: SlackWorkspace;
   /** Whether a gateway checked in recently; only present for a configured deployment. */
   gatewaySeen?: boolean;
+  /** Present when the gateway that checks in is older than this server. */
+  gatewayOutdated?: boolean;
 }
 
 /** A Slack channel the workspace bot can see, for the routing table's picker. */

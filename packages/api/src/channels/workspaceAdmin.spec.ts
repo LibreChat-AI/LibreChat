@@ -292,24 +292,33 @@ describe('Slack workspace administration', () => {
   });
 });
 
-it('knows a gateway reads addresses without an app ID only after one has said so', async () => {
-  const values = new Map<string, number>();
+it('reads what the gateways that check in can do from one record judged by one clock', async () => {
+  const values = new Map<string, object>();
   let now = 1_000_000;
-  const pulse = createSlackGatewayPulse(
-    {
-      get: async (key: string) => values.get(key),
-      set: async (key: string, value: number) => {
-        values.set(key, value);
-        return true;
-      },
-    } as Parameters<typeof createSlackGatewayPulse>[0],
-    jest.fn(),
-    () => now,
-  );
+  const cache = {
+    get: async (key: string) => values.get(key),
+    set: async (key: string, value: object) => {
+      values.set(key, value);
+      return true;
+    },
+  } as Parameters<typeof createSlackGatewayPulse>[0];
+  const pulse = createSlackGatewayPulse(cache, jest.fn(), () => now);
+  const written = () => new Promise(setImmediate);
+  const read = async (after: number) => {
+    await written();
+    now += after;
+    return pulse.read();
+  };
   pulse.beat();
-  expect([await pulse.seen(), await pulse.readsTenantAddresses()]).toEqual([true, false]);
+  expect(await read(0)).toEqual({ seen: true, addressed: false, outdated: true });
+  /* An updated gateway beside the old one: the old one still needs its update. */
+  now += 15_000;
   pulse.beat({ tenantAddresses: true });
-  expect(await pulse.readsTenantAddresses()).toBe(true);
-  now += 60 * 60 * 1000;
-  expect(await pulse.readsTenantAddresses()).toBe(false);
+  expect(await read(0)).toEqual({ seen: true, addressed: true, outdated: true });
+  /* The old one is gone and the updated one stops later: never old again, only offline. */
+  now += 120_000;
+  pulse.beat({ tenantAddresses: true });
+  expect(await read(0)).toEqual({ seen: true, addressed: true, outdated: false });
+  expect(await read(119_999)).toEqual({ seen: true, addressed: true, outdated: false });
+  expect(await read(1)).toEqual({ seen: false, addressed: false, outdated: false });
 });
