@@ -607,6 +607,7 @@ router.post(
     oauthHandlingTimeout: mcpSettings.OAUTH_HANDLING_TIMEOUT,
     getOAuthFlowId: (userId, serverName) =>
       MCPOAuthHandler.generateFlowId(userId, serverName, getTenantId()),
+    getFlowManager,
     getMCPManager,
     getMCPServersRegistry,
     resolveConfigServers,

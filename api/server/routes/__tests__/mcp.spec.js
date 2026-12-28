@@ -3320,6 +3320,12 @@ describe('MCP Routes', () => {
   describe('POST /:serverName/reinitialize', () => {
     // mockRegistryInstance is defined at the top of the file
 
+    beforeEach(() => {
+      require('~/config').getFlowStateManager.mockReturnValue({
+        getFlowState: jest.fn().mockResolvedValue(null),
+      });
+    });
+
     it('should return 404 when server is not found in configuration', async () => {
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
@@ -3328,7 +3334,6 @@ describe('MCP Routes', () => {
 
       mockRegistryInstance.getServerConfig.mockResolvedValue(null);
       require('~/config').getMCPManager.mockReturnValue(mockMcpManager);
-      require('~/config').getFlowStateManager.mockReturnValue({});
       require('~/cache').getLogStores.mockReturnValue({});
 
       const response = await request(app).post('/api/mcp/non-existent-server/reinitialize');
@@ -3356,7 +3361,6 @@ describe('MCP Routes', () => {
         customUserVars: {},
       });
       require('~/config').getMCPManager.mockReturnValue(mockMcpManager);
-      require('~/config').getFlowStateManager.mockReturnValue({});
       require('~/cache').getLogStores.mockReturnValue({});
       require('~/server/services/Tools/mcp').reinitMCPServer.mockResolvedValue({
         success: true,
@@ -3448,7 +3452,6 @@ describe('MCP Routes', () => {
 
       mockRegistryInstance.getServerConfig.mockResolvedValue({});
       require('~/config').getMCPManager.mockReturnValue(mockMcpManager);
-      require('~/config').getFlowStateManager.mockReturnValue({});
       require('~/cache').getLogStores.mockReturnValue({});
       require('~/server/services/Tools/mcp').reinitMCPServer.mockResolvedValue(null);
 
@@ -3474,7 +3477,6 @@ describe('MCP Routes', () => {
       };
       mockRegistryInstance.getServerConfig.mockResolvedValue({});
       require('~/config').getMCPManager.mockReturnValue(mockMcpManager);
-      require('~/config').getFlowStateManager.mockReturnValue({});
       require('~/cache').getLogStores.mockReturnValue({});
       const reinitSpy = require('~/server/services/Tools/mcp').reinitMCPServer;
       reinitSpy.mockResolvedValue({ success: true, serverName: 'obo-server' });
@@ -3546,7 +3548,6 @@ describe('MCP Routes', () => {
         endpoint: 'http://test-server.com',
       });
       require('~/config').getMCPManager.mockReturnValue(mockMcpManager);
-      require('~/config').getFlowStateManager.mockReturnValue({});
       require('~/cache').getLogStores.mockReturnValue({});
 
       const { getCachedTools, setCachedTools } = require('~/server/services/Config');
@@ -3604,7 +3605,6 @@ describe('MCP Routes', () => {
         },
       });
       require('~/config').getMCPManager.mockReturnValue(mockMcpManager);
-      require('~/config').getFlowStateManager.mockReturnValue({});
       require('~/cache').getLogStores.mockReturnValue({});
       require('@librechat/api').getUserMCPAuthMap.mockResolvedValue({
         'mcp:test-server': {
