@@ -236,10 +236,12 @@ export function createSlackWorkspaceHomeHandlers(deps: SlackWorkspaceHomeDepende
       defaultRoute?.channelId && allowedChannelIds.has(defaultRoute.channelId)
         ? defaultRoute.channelId
         : undefined;
-    const activeChannelId =
-      (preference?.userId === actor.userId && allowedChannelIds.has(preference.channelId)
-        ? preference.channelId
-        : undefined) ?? defaultChannelId;
+    let activeChannelId = defaultChannelId;
+    if (preference?.userId === actor.userId) {
+      // Dispatch stops at a deleted preference. Leave the default selectable for recovery.
+      if (missing.has(preference.channelId)) activeChannelId = undefined;
+      else if (allowedChannelIds.has(preference.channelId)) activeChannelId = preference.channelId;
+    }
     const agents: SlackHomeAgent[] = allowedChannels.map((channel) => {
       const doc = agentsById.get(channel.agentId);
       const description = cleanSingleLine(doc?.description, MAX_DESC_POINTS);

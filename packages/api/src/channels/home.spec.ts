@@ -182,8 +182,9 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
         })[id] ?? null,
     );
     let ownerPresent = true;
+    let deleted: string | undefined;
     const handlers = createSlackWorkspaceHomeHandlers({
-      hasAgent: async () => true,
+      hasAgent: async (id) => id !== deleted,
       owners: async (ids) => new Set(ownerPresent ? ids : []),
       readSettings: async () => ({
         channels: channelConfigSchema.parse({
@@ -306,7 +307,7 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
             }
           : null,
       canViewAgent: async (_actor, agentId) =>
-        agentId !== 'agent-secret' && agentId !== 'agent-revoked-historical',
+        agentId !== deleted && agentId !== 'agent-secret' && agentId !== 'agent-revoked-historical',
       getAgent,
       serviceToken: () => SERVICE_TOKEN,
       publicBaseUrl: 'https://chat.example',
@@ -395,6 +396,27 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
     expect(relinked.body.activeChannelId).toBe('ch-1');
     expect(relinked.body.suggestedPrompts).toEqual(homeRes.body.suggestedPrompts);
     linkedUser = 'user-1';
+
+    deleted = 'agent-2';
+    for (const path of ['/home', '/agent']) {
+      const picker = await request(app)
+        .post(path)
+        .set('Authorization', `Bearer ${SERVICE_TOKEN}`)
+        .send(base)
+        .expect(200);
+      expect(picker.body.activeChannelId).toBeUndefined();
+      expect(picker.body.agents).toEqual([
+        expect.objectContaining({ channelId: 'ch-1', selected: false, isDefault: true }),
+      ]);
+      if (path === '/agent') expect(picker.body.selected).toBeNull();
+    }
+    const restored = await request(app)
+      .post('/agent')
+      .set('Authorization', `Bearer ${SERVICE_TOKEN}`)
+      .send({ ...base, channelId: 'ch-1' })
+      .expect(200);
+    expect(restored.body.selected.channelId).toBe('ch-1');
+    deleted = undefined;
 
     // Reset restores workspace default
     const resetRes = await request(app)

@@ -802,9 +802,11 @@ describe('callback addresses that name no app', () => {
   const called = (end: string) => current.calls.filter(({ path }) => path.endsWith(end));
 
   it.each([
-    { type: 'message_action', callback_id: 'librechat_ask' },
+    { type: 'message_action', callback_id: 'librechat_ask', parent: undefined },
+    { type: 'message_action', callback_id: 'librechat_ask', parent: '1.000001' },
     {
       type: 'block_actions',
+      parent: '1.000001',
       actions: [
         {
           action_id: 'channel_run_cancel',
@@ -813,12 +815,13 @@ describe('callback addresses that name no app', () => {
       ],
     },
   ])(
-    'answers a redelivered $type in the original thread when the agent is gone',
-    async (action) => {
+    'answers redelivered $type with parent $parent where Slack can show the notice',
+    async ({ parent, ...action }) => {
       current.setUnmapped();
       const notices: string[] = [];
       jest.spyOn(SlackClient.prototype, 'ephemeral').mockImplementation(async (_, notice) => {
-        expect(notice).toMatchObject({ channel: 'C1', user: 'UACTOR', thread_ts: '1.000001' });
+        expect(notice).toMatchObject({ channel: 'C1', user: 'UACTOR' });
+        expect(notice.thread_ts).toBe(parent);
         notices.push(notice.text);
       });
       const body = new URLSearchParams({
@@ -829,7 +832,7 @@ describe('callback addresses that name no app', () => {
           team: { id: 'T1' },
           user: { id: 'UACTOR' },
           channel: { id: 'C1' },
-          message: { ts: '2.000001', thread_ts: '1.000001', text: 'Question' },
+          message: { ts: '2.000001', thread_ts: parent, text: 'Question' },
         }),
       }).toString();
       const deliver = () => send('/slack/interactions/org.a/A1', body);

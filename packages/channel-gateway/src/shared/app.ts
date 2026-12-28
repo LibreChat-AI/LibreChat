@@ -444,7 +444,7 @@ export class SharedGatewayApp {
               ? 'This thread’s agent connection is no longer available. Start a new thread after an administrator updates the connection.'
               : noAgentMessage(config.APP_TITLE);
           const { botToken } = route;
-          const tell = (channel: string, user: string, thread?: string) =>
+          const tell = (channel: string, user: string, thread?: string, channelThread?: string) =>
             sendNotice(
               slack,
               botToken,
@@ -453,7 +453,7 @@ export class SharedGatewayApp {
                 user,
                 text: routeMessage,
                 thread,
-                channelThread: request.kind === 'interaction' ? thread : undefined,
+                channelThread,
               },
               log,
               signal,
@@ -507,11 +507,15 @@ export class SharedGatewayApp {
               (callback?.type === 'message_action' || callback?.type === 'block_actions')
             ) {
               const { user, message, container } = callback;
-              const thread =
-                message?.thread_ts ?? container?.thread_ts ?? container?.message_ts ?? message?.ts;
+              // A root timestamp can start a DM thread, but Slack hides a channel
+              // ephemeral in an empty thread. Only an explicit parent is safe there.
+              const parent = message?.thread_ts ?? container?.thread_ts;
+              const timestamp = message?.ts ?? container?.message_ts;
+              const thread = parent ?? timestamp;
+              const channelThread = parent !== timestamp ? parent : undefined;
               const click =
                 callback.trigger_id ?? callback.actions?.[0]?.action_ts ?? callback.action_ts;
-              const send = () => told(tell(channel, user.id, thread), decision);
+              const send = () => told(tell(channel, user.id, thread, channelThread), decision);
               const sent = click
                 ? await answers.once(`${appId}:${lookup.teamId}:click:${user.id}:${click}`, send)
                 : await send();
