@@ -38,6 +38,8 @@ export type LiveActivity = {
    *  transition for a genuinely different line. */
   source: string;
   iconNames: string[];
+  /** The call that the line is about, for what it reports outside the content array. */
+  toolCallId?: string;
   /** Set while the newest line is a call still running with no intent of its
    *  own. Code cards name their startup from sandbox events that live outside
    *  the content array; the header reads the same signal for this call rather
@@ -382,7 +384,7 @@ function newestLine(
   preferLabels: boolean,
 ): Pick<
   LiveActivity,
-  'text' | 'source' | 'pendingToolCallId' | 'comboCount' | 'isBackgroundTaskCheck'
+  'text' | 'source' | 'toolCallId' | 'pendingToolCallId' | 'comboCount' | 'isBackgroundTaskCheck'
 > {
   for (let position = parts.length - 1; position >= 0; position -= 1) {
     const part = parts[position];
@@ -458,6 +460,7 @@ function newestLine(
          *  multiply and reads as a claim about that sentence. */
         comboCount: line.generic ? Math.max(1, span.trailingToolCount) : 1,
         ...(toolCall.name === Constants.CHECK_BACKGROUND_TASK && { isBackgroundTaskCheck: true }),
+        ...(toolCall.id && { toolCallId: toolCall.id }),
         ...(isAwaitingStartup(part, toolCall, span) && { pendingToolCallId: toolCall.id }),
       };
     }

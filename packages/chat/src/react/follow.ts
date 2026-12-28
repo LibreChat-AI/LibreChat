@@ -1,4 +1,5 @@
 import { useRef, useState, useEffect, useCallback } from 'react';
+import { useStore } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
 import type { Agents, TMessage, ChatEvent, ChatFinalFrame } from 'librechat-data-provider';
 import type {
@@ -40,6 +41,7 @@ import {
   supportsGenerationProtocolV2,
   getPredecessorMismatchStartResponse,
 } from '../core';
+import { createProgressWriter } from './stream/progress';
 import { stopUnanswered } from '../core/transport/stop';
 import { ReactQueryChatState } from './state';
 import { useSnapshot } from './snapshot';
@@ -376,6 +378,7 @@ export function useFollowChat({
   onDetached,
   onIdle,
 }: FollowChatOptions): FollowedChat {
+  const store = useStore();
   const queryClient = useQueryClient();
   const host = useRef({
     transport,
@@ -648,12 +651,14 @@ export function useFollowChat({
     /** When the reader was last told a reply is being written, so they are not told too often. */
     let announced = 0;
     const announce = (options: AnnounceOptions): void => host.current.beside?.announce?.(options);
+    const progress = createProgressWriter(store);
     const applier = createEventApplier({
       schedule: perFrame,
       onEffect: (effect) => {
         if (effect.type === 'announce') {
           announce({ message: effect.message, isStatus: true });
         }
+        progress.apply(effect);
         host.current.onEffect?.(effect);
       },
       ...forwardBeside(() => host.current.beside),
@@ -836,6 +841,7 @@ export function useFollowChat({
         if (attachment != null) {
           attachment.finished = result;
         }
+        progress.reset();
         host.current.onFinish?.(result);
       },
     });
@@ -1419,9 +1425,10 @@ export function useFollowChat({
       }
       wake?.();
       applier.reset();
+      progress.reset();
       chat.dispose();
     };
-  }, [id, attempt, enabled, queryClient]);
+  }, [id, attempt, enabled, queryClient, store]);
 
   const current = enabled && entry?.id === id ? entry : undefined;
   useEffect(() => {
