@@ -3,6 +3,7 @@ const createSTTLimiters = require('./sttLimiters');
 
 const loginLimiter = require('./loginLimiter');
 const passkeyLimiter = require('./passkeyLimiter');
+const adminRefreshLimiter = require('./adminRefreshLimiter');
 const importLimiters = require('./importLimiters');
 const uploadLimiters = require('./uploadLimiters');
 const forkLimiters = require('./forkLimiters');
@@ -34,6 +35,7 @@ module.exports = {
   ...promptResolveLimiter,
   loginLimiter,
   passkeyLimiter,
+  adminRefreshLimiter,
   passkeyStepUpLimiter,
   registerLimiter,
   toolCallLimiter,

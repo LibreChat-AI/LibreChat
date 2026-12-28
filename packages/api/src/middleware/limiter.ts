@@ -34,6 +34,11 @@ interface Policy {
   skip?: (req: Request) => boolean;
   /** Counts only requests that end in an error, such as lookups that found nothing. */
   onlyFailed?: boolean;
+  /**
+   * Counts only refused requests (4xx). Unlike `onlyFailed`, a server error (5xx) does not count,
+   * so use it only where a 5xx never answers a wrong guess.
+   */
+  onlyRefused?: boolean;
   handler?: (req: Request, res: Response) => Promise<void>;
   redirect?: (req: Request, res: Response) => boolean;
 }
@@ -54,7 +59,11 @@ export function createLimiter(
     keyGenerator: (policy.key ?? deps.removePorts) as (req: Request) => string,
     store: deps.limiterCache(policy.namespace),
     ...(policy.skip && { skip: policy.skip }),
-    ...(policy.onlyFailed && { skipSuccessfulRequests: true }),
+    ...((policy.onlyFailed || policy.onlyRefused) && { skipSuccessfulRequests: true }),
+    ...(policy.onlyRefused && {
+      requestWasSuccessful: (_req: Request, res: Response) =>
+        res.statusCode < 400 || res.statusCode >= 500,
+    }),
     handler:
       policy.handler ??
       (async (req: Request, res: Response) => {
