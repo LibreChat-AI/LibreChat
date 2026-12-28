@@ -216,6 +216,8 @@ export const DERIVED_CONFIG_PATHS = ['endpoints.anthropic.vertexConfig'] as cons
 
 /** How often one MCP tool call may ask the person something before it fails. */
 export const DEFAULT_MCP_QUESTION_ROUNDS = 5;
+export const DEFAULT_MCP_OPEN_CALLS = 5;
+export const DEFAULT_MCP_QUESTION_RESULT_BYTES = 32 * 1024 * 1024;
 
 /** How long the admin config catalog reuses a scope's model lists unless
  * `endpoints.catalogModelsTtlMs` sets it: the two minutes a provider's model list is cached for. */
@@ -7786,6 +7788,18 @@ export const configSchema = z.object({
         .object({
           /** How often one call may ask before it fails. `0` refuses every question. */
           maxRounds: z.number().int().nonnegative().max(20).default(DEFAULT_MCP_QUESTION_ROUNDS),
+          /**
+           * How many calls of one person may stay open at a time while a server of an older
+           * revision waits for the answer. `0` keeps none, so such a server cannot ask that way.
+           */
+          maxOpenCalls: z.number().int().nonnegative().max(100).default(DEFAULT_MCP_OPEN_CALLS),
+          /** How large the result of such a call may be that one process hands to another. */
+          maxResultBytes: z
+            .number()
+            .int()
+            .positive()
+            .max(256 * 1024 * 1024)
+            .default(DEFAULT_MCP_QUESTION_RESULT_BYTES),
         })
         .optional(),
       fileTransfer: z

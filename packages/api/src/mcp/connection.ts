@@ -81,8 +81,8 @@ import {
   getMCPAppOperationLimits,
   guardMCPAppSSEEvents,
 } from './apps/budget';
-import { MCP_APPS_CAPABILITY_PROFILE, STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
 import { projectMCPAppRuntimeTarget, type MCPAppRuntimeTarget } from './apps/binding';
+import { hasApps, canAnswer, STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
 import { readHeaderParameters, toParameterHeaders } from './parameters';
 import { assertToolApprovalTransportEpoch } from '~/tools/approval';
 import { isStdioOptions, readProgramParameters } from './program';
@@ -106,6 +106,7 @@ import { withQuestions } from './questions';
 import { ChangeListener } from './listener';
 import { RESOURCE_MIME_TYPE } from './apps';
 import { mcpConfig } from './mcpConfig';
+import { askInCall } from './kept';
 
 type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Response>;
 type ManagedDispatcher = Agent | ReturnType<typeof createProxyAgent>;
@@ -1458,10 +1459,12 @@ export class MCPConnection extends EventEmitter {
     if (params.oauthTokens) {
       this.oauthTokens = params.oauthTokens;
     }
-    this.capabilities =
-      this.capabilityProfile === MCP_APPS_CAPABILITY_PROFILE
-        ? { extensions: { [MCP_UI_EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } } }
-        : {};
+    this.capabilities = {
+      ...(hasApps(this.capabilityProfile) && {
+        extensions: { [MCP_UI_EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } },
+      }),
+      ...(canAnswer(this.capabilityProfile) && { elicitation: { form: {}, url: {} } }),
+    };
     this.asksRevision =
       this.options.protocol === 'auto' &&
       (isStdioOptions(this.options) || isStreamableHTTPOptions(this.options));
@@ -1483,6 +1486,11 @@ export class MCPConnection extends EventEmitter {
         }),
       },
     );
+    if (canAnswer(this.capabilityProfile)) {
+      this.client.setRequestHandler('elicitation/create', ({ params }, { mcpReq }) =>
+        askInCall(this, params, mcpReq.signal),
+      );
+    }
 
     this.setupEventListeners();
   }
@@ -1535,9 +1543,11 @@ export class MCPConnection extends EventEmitter {
     const reportRejection = this.resolveRequestHeaders?.recordFailure
       ? this.failRequestAuthorization.bind(this)
       : undefined;
-    const thisAppProfile = this.capabilityProfile === MCP_APPS_CAPABILITY_PROFILE;
+    const thisAppProfile = hasApps(this.capabilityProfile);
     const appOperationLimits = this.operationLimits;
     const effectiveTimeout = timeout || DEFAULT_TIMEOUT;
+    /** The response to a call is silent while a person thinks. The clock of the call limits it. */
+    const responseTimeout = canAnswer(this.capabilityProfile) ? 0 : effectiveTimeout;
     const requestDispatchers = new Map<string, ManagedDispatcher>();
     const ssrfConnects = new Map<string, ReturnType<typeof createSSRFSafeUndiciConnect>>();
 
@@ -1571,7 +1581,7 @@ export class MCPConnection extends EventEmitter {
       forceSafeDirectConnect = false,
     ): ManagedDispatcher => {
       const bodyTimeout =
-        isStreamRequest && sseBodyTimeout != null ? sseBodyTimeout : effectiveTimeout;
+        isStreamRequest && sseBodyTimeout != null ? sseBodyTimeout : responseTimeout;
       const proxyUrl = getProxyUrlForRequest(proxyConfig, targetUrlString);
       const targetPort = getUrlPort(targetUrlString);
       const needsSSRFConnect = !proxyUrl && (useSSRFProtection || forceSafeDirectConnect);
@@ -1931,7 +1941,7 @@ export class MCPConnection extends EventEmitter {
           }
           return this.startProgram({
             ...readProgramParameters(options),
-            ...(this.capabilityProfile === MCP_APPS_CAPABILITY_PROFILE && {
+            ...(hasApps(this.capabilityProfile) && {
               maxBufferSize: getMCPAppOperationLimits(this.operationLimits).maxBytes,
             }),
           });
@@ -1940,7 +1950,7 @@ export class MCPConnection extends EventEmitter {
           if (!isWebSocketOptions(options)) {
             throw new Error('Invalid options for websocket transport.');
           }
-          if (this.capabilityProfile === MCP_APPS_CAPABILITY_PROFILE) {
+          if (hasApps(this.capabilityProfile)) {
             // This SDK WebSocket transport JSON.parse's messages before exposing them and offers
             // no maxPayload option. Fail closed for Apps rather than claim a post-parse cap is safe.
             throw new Error('MCP Apps require a transport with a pre-parse response size limit');
@@ -2096,7 +2106,7 @@ export class MCPConnection extends EventEmitter {
                       new MCPTransportAuthenticationError(response.status),
                     );
                   }
-                  return this.capabilityProfile === MCP_APPS_CAPABILITY_PROFILE
+                  return hasApps(this.capabilityProfile)
                     ? guardMCPStreamableHTTPResponse(response, {
                         logPrefix: this.getLogPrefix(),
                         method: 'GET',
@@ -2124,7 +2134,7 @@ export class MCPConnection extends EventEmitter {
               undefined,
               sseConfiguredSecretHeaderKeys,
               options.url,
-              this.capabilityProfile === MCP_APPS_CAPABILITY_PROFILE,
+              hasApps(this.capabilityProfile),
             ) as unknown as FetchLike,
           });
 
@@ -3603,6 +3613,14 @@ export class MCPConnection extends EventEmitter {
    */
   get questionMeta(): ReturnType<typeof withQuestions> | undefined {
     return this.revision === 'new' ? withQuestions(this.capabilities) : undefined;
+  }
+
+  /**
+   * Whether the server may ask while a call stays open. Of the transports of an older revision only
+   * Streamable HTTP answers each call with a stream of its own, which tells whose question it is.
+   */
+  get asksInCalls(): boolean {
+    return this.asksRevision && this.revision === 'old' && isStreamableHTTPOptions(this.options);
   }
 
   /** What the server said it can do when the connection was last opened. */

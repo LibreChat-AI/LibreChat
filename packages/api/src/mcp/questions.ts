@@ -7,8 +7,10 @@ import {
 } from '@modelcontextprotocol/client';
 import {
   DEFAULT_MCP_RESENDS,
+  DEFAULT_MCP_OPEN_CALLS,
   DEFAULT_MCP_QUESTION_ROUNDS,
   DEFAULT_MCP_RESEND_DELAY_MS,
+  DEFAULT_MCP_QUESTION_RESULT_BYTES,
 } from 'librechat-data-provider';
 import type {
   ToolInputForm,
@@ -46,7 +48,7 @@ const LIMITS = {
 const QUOTE_CHARS = 500;
 
 export const getMaxQuestionRounds = (
-  settings: { questions?: { maxRounds?: number } } | null | undefined,
+  settings: { questions?: QuestionSettings } | null | undefined,
 ): number => settings?.questions?.maxRounds ?? DEFAULT_MCP_QUESTION_ROUNDS;
 
 /** A server that may speak the revision in which a question ends the call. */
@@ -59,9 +61,55 @@ export interface MCPQuestionReply {
   state?: string;
 }
 
+/** What it takes to keep a call open while the person thinks, for a server of an older revision. */
+export interface MCPKeepAccess {
+  /** The call of the run, so that an answer reaches only the call it is for. */
+  callId: string;
+  /** Ends with the run. The step that sent the call ends before, when the run pauses. */
+  signal?: AbortSignal;
+  /** How many more questions the run takes from this call. */
+  rounds: number;
+  /** How long one question waits. */
+  maxMs: number;
+  /** How many calls of one person may wait at a time. `0` keeps none. */
+  maxCalls: number;
+  /** How large a result may be that one process hands to another. */
+  maxResultBytes: number;
+  agentId?: string;
+  /** Whether the person may still use the agent and its servers. */
+  isAllowed?: () => Promise<boolean>;
+}
+
 /** Given to a call whose run can wait for an answer. `reply` answers the question before. */
 export interface MCPQuestionAccess {
   reply?: MCPQuestionReply;
+  keep?: MCPKeepAccess;
+}
+
+interface QuestionSettings {
+  maxRounds?: number;
+  maxOpenCalls?: number;
+  maxResultBytes?: number;
+}
+
+/** A question waits for ten minutes at most, or for as long as the run does. */
+const MAX_WAIT_MS = 10 * 60_000;
+
+export function createKeepAccess(
+  settings: { questions?: QuestionSettings } | null | undefined,
+  {
+    round = 0,
+    pauseMs,
+    ...call
+  }: Pick<MCPKeepAccess, 'callId' | 'signal' | 'agentId'> & { round?: number; pauseMs: number },
+): MCPKeepAccess {
+  return {
+    ...call,
+    rounds: getMaxQuestionRounds(settings) - round,
+    maxMs: Math.min(pauseMs, MAX_WAIT_MS),
+    maxCalls: settings?.questions?.maxOpenCalls ?? DEFAULT_MCP_OPEN_CALLS,
+    maxResultBytes: settings?.questions?.maxResultBytes ?? DEFAULT_MCP_QUESTION_RESULT_BYTES,
+  };
 }
 
 /**

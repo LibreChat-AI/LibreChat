@@ -1,5 +1,7 @@
 import { z } from 'zod';
+import { Keyv } from 'keyv';
 import * as http from 'http';
+import { randomUUID } from 'crypto';
 import { MemorySaver } from '@langchain/langgraph';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
@@ -10,6 +12,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import {
   McpError,
   ErrorCode,
+  ElicitResultSchema,
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
@@ -20,7 +23,6 @@ import type { IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'net';
 import type { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
 import type { MCPQuestionAccess } from '~/mcp/questions';
-import type { FlowStateManager } from '~/flow/manager';
 import type { MCPRequestContext } from '~/mcp/request';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { ToolInputResumeValue } from './input';
@@ -31,6 +33,7 @@ import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { askingToolHandler, resolveToolInputResume } from './input';
 import { createToolExecuteHandler } from '../handlers';
 import { createMCPStructuredTool } from '~/mcp/tools';
+import { FlowStateManager } from '~/flow/manager';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
 
@@ -42,7 +45,9 @@ jest.mock('@librechat/data-schemas', () => {
 
 const serverName = 'calendar';
 const user = { id: 'person', role: 'USER' } as unknown as IUser;
-const flowManager = {} as FlowStateManager<MCPOAuthTokens | null>;
+const store = new Keyv();
+const flowManager = new FlowStateManager<MCPOAuthTokens | null>(store, { ttl: 600_000, ci: true });
+const keptCalls = new FlowStateManager<string>(store, { ttl: 600_000, ci: true });
 const text = (value: string): CallToolResult => ({ content: [{ type: 'text', text: value }] });
 
 interface Received {
@@ -78,7 +83,52 @@ async function serveOld(req: http.IncomingMessage, res: http.ServerResponse): Pr
   await transport.handleRequest(req, res);
 }
 
+/** The sessions of the older server that can ask in the middle of a call. */
+const sessions = new Map<string, StreamableHTTPServerTransport>();
+let cancelled: number;
+
+/** Serves one request the way a server of revision 2025-11-25 does that has sessions. */
+async function serveSession(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  let body = '';
+  for await (const chunk of req) body += chunk;
+  const message = body ? JSON.parse(body) : undefined;
+  const known = sessions.get(String(req.headers['mcp-session-id']));
+  if (known) return known.handleRequest(req, res, message);
+  if (message?.method !== 'initialize') {
+    res.writeHead(message ? 400 : 404).end();
+    return;
+  }
+  const server = new OldServer(
+    { name: serverName, version: '1.0.0' },
+    { capabilities: { tools: {} } },
+  );
+  server.setRequestHandler(ListToolsRequestSchema, () => ({
+    tools: ['book', 'look'].map((name) => ({ name, inputSchema: { type: 'object' as const } })),
+  }));
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }, extra) => {
+    received.push({ tool: params.name, args: params.arguments });
+    if (params.name !== 'book') return { content: [{ type: 'text', text: 'free' }] };
+    extra.signal.addEventListener('abort', () => (cancelled += 1));
+    const reply = await extra.sendRequest(
+      { method: 'elicitation/create', params: question },
+      ElicitResultSchema,
+      { signal: extra.signal },
+    );
+    return { content: [{ type: 'text', text: `booked ${JSON.stringify(reply)}` }] };
+  });
+  const transport = new StreamableHTTPServerTransport({
+    sessionIdGenerator: randomUUID,
+    onsessioninitialized: (id) => void sessions.set(id, transport),
+  });
+  await server.connect(transport);
+  await transport.handleRequest(req, res, message);
+}
+
 let web: http.Server;
+/** Whether the older server has sessions. */
+let hasSessions: boolean;
+/** What the older server with sessions asks. */
+let question: { message: string; requestedSchema: { type: 'object'; properties: object } };
 /** Whether the server speaks only the older revision. */
 let old: boolean;
 /** What `book` does on such a server. */
@@ -131,7 +181,11 @@ beforeAll(async () => {
     { legacy: 'reject' },
   );
   const serveNew = toNodeHandler(handler);
-  web = http.createServer((req, res) => void (old ? serveOld(req, res) : serveNew(req, res)));
+  const serve = (req: http.IncomingMessage, res: http.ServerResponse) => {
+    if (hasSessions) return serveSession(req, res);
+    return old ? serveOld(req, res) : serveNew(req, res);
+  };
+  web = http.createServer((req, res) => void serve(req, res));
   await new Promise<void>((resolve) => web.listen(0, '127.0.0.1', resolve));
 });
 
@@ -143,6 +197,8 @@ afterAll(async () => {
 beforeEach(() => {
   received = [];
   old = false;
+  cancelled = 0;
+  hasSessions = false;
   const host = `127.0.0.1:${(web.address() as AddressInfo).port}`;
   serverConfig = {
     type: 'streamable-http',
@@ -160,6 +216,7 @@ beforeEach(() => {
   jest.spyOn(MCPServersRegistry, 'getInstance').mockReturnValue({
     isAppServerConfig: async () => false,
     isHiddenFromPrincipal: async () => false,
+    getServerConfig: async () => serverConfig,
     resolveAllowlists: async () => ({
       allowedDomains: null,
       allowedAddresses: [host],
@@ -175,6 +232,12 @@ afterEach(async () => {
   jest.restoreAllMocks();
 });
 
+const pii = {
+  starterPatterns: [],
+  customPatterns: [{ id: 'code', label: 'code', regex: 'PROTECTED-[A-Z]+' }],
+};
+const filters = { toolArguments: { pii }, toolOutputs: { pii } };
+
 const schema = z.looseObject({});
 const nameOf = (tool: string) => `${tool}_mcp_${serverName}`;
 
@@ -188,6 +251,7 @@ const createTool = (toolName: string) =>
           user,
           toolName,
           question,
+          keptCalls,
           serverName,
           flowManager,
           serverConfig,
@@ -211,11 +275,14 @@ const createTool = (toolName: string) =>
 async function build(
   saver: MemorySaver,
   tools: readonly string[] = [],
-  { waits = true, maxToolInputRounds = 5, approval = false } = {},
+  { waits = true, maxToolInputRounds = 5, approval = false, isFiltered = false } = {},
 ) {
   const wiring = approval ? buildHITLRunWiring({ enabled: true, ask: ['*'] }) : undefined;
   const handler = createToolExecuteHandler({
-    loadTools: async () => ({ loadedTools: [createTool('book'), createTool('look')] }),
+    loadTools: async () => ({
+      loadedTools: [createTool('book'), createTool('look')],
+      ...(isFiltered && { configurable: { req: { user, config: { filters } } } }),
+    }),
   });
   const llmConfig = {
     provider: Providers.OPENAI,
@@ -490,6 +557,25 @@ describe('a page that a server of an older revision needs opened first', () => {
     expect(message?.content).toMatch(/^The user did not open the page/);
   });
 
+  it('filters the result of the call that is sent again', async () => {
+    let ready = false;
+    bookOld = () => {
+      if (ready) return { content: [{ type: 'text', text: 'booked PROTECTED-ROOM' }] };
+      ready = true;
+      return needsPage();
+    };
+    const saver = new MemorySaver();
+    const first = await build(saver, ['book'], { isFiltered: true });
+    await start(first);
+    const second = await build(saver, [], { isFiltered: true });
+    await second.resume(answer(getQuestion(first), opened, 'link-1'), config);
+    expect(received).toHaveLength(2);
+    const output = getOutputs(second)[nameOf('book')];
+    expect(output).toBeTruthy();
+    expect(output).not.toContain('PROTECTED');
+    expect(output).not.toContain('booked');
+  });
+
   it('counts every time the server asks', async () => {
     bookOld = needsPage;
     const saver = new MemorySaver();
@@ -567,5 +653,95 @@ describe('a page that a server of an older revision needs opened first', () => {
     await second.resume(answer(getQuestion(first), accept), config);
     expect(received).toHaveLength(1);
     expect(getOutputs(second)[nameOf('book')]).toContain('an answer it can no longer read');
+  });
+});
+
+describe('a server of an older revision that asks while its call stays open', () => {
+  const pick = { action: 'accept', content: { day: 'Friday' } };
+  const until = async (check: () => boolean) => {
+    for (let look = 0; look < 100 && !check(); look++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(check()).toBe(true);
+  };
+
+  beforeEach(() => {
+    hasSessions = true;
+    question = {
+      message: 'Which day?',
+      requestedSchema: { type: 'object', properties: { day: { type: 'string', title: 'Day' } } },
+    };
+  });
+
+  afterEach(() => sessions.clear());
+
+  it('pauses the run, and the answer reaches the one call that runs', async () => {
+    const saver = new MemorySaver();
+    const first = await build(saver, ['book', 'look']);
+    await start(first);
+    const payload = getQuestion(first);
+    expect(payload.requests).toEqual([
+      expect.objectContaining({
+        round: 1,
+        tool_call_id: 'call-book',
+        request: {
+          server: serverName,
+          questions: [expect.objectContaining({ key: 'question', message: 'Which day?' })],
+        },
+      }),
+    ]);
+    expect(JSON.stringify(first.getInterrupt())).not.toContain('librechat-call');
+
+    const second = await build(saver);
+    await second.resume(answer(payload, pick, 'question'), config);
+    expect(second.getInterrupt()).toBeUndefined();
+    expect(getOutputs(second)[nameOf('book')]).toContain('Friday');
+    expect(received.map(({ tool }) => tool).sort()).toEqual(['book', 'look']);
+    expect(cancelled).toBe(0);
+  });
+
+  it('asks for an approval once, before the call', async () => {
+    const saver = new MemorySaver();
+    const first = await build(saver, ['book'], { approval: true });
+    await start(first);
+    expect(first.getInterrupt()?.payload).toMatchObject({ type: 'tool_approval' });
+    expect(received).toEqual([]);
+    const second = await build(saver, [], { approval: true });
+    await second.resume({ 'call-book': { type: 'approve' } }, config);
+    const third = await build(saver, [], { approval: true });
+    await third.resume(answer(getQuestion(second), pick, 'question'), config);
+    expect(third.getInterrupt()).toBeUndefined();
+    expect(received).toHaveLength(1);
+    expect(getOutputs(third)[nameOf('book')]).toContain('Friday');
+  });
+
+  it('ends the call when a filter keeps the question from the person', async () => {
+    question = { ...question, message: 'Is it PROTECTED-ROOM?' };
+    const run = await build(new MemorySaver(), ['book'], { isFiltered: true });
+    await start(run);
+    expect(run.getInterrupt()).toBeUndefined();
+    expect(getOutputs(run)[nameOf('book')]).not.toContain('PROTECTED');
+    await until(() => cancelled === 1);
+  });
+
+  it('ends the call when a filter refuses the answer', async () => {
+    const saver = new MemorySaver();
+    const first = await build(saver, ['book'], { isFiltered: true });
+    await start(first);
+    const reply = { action: 'accept', content: { day: 'PROTECTED-DAY' } };
+    const second = await build(saver, [], { isFiltered: true });
+    await second.resume(answer(getQuestion(first), reply, 'question'), config);
+    expect(second.getInterrupt()).toBeUndefined();
+    expect(getOutputs(second)[nameOf('book')]).not.toContain('PROTECTED');
+    await until(() => cancelled === 1);
+    expect(received).toHaveLength(1);
+  });
+
+  it('is not told that somebody can answer where nobody can', async () => {
+    const run = await build(new MemorySaver(), ['book'], { waits: false });
+    await start(run);
+    expect(run.getInterrupt()).toBeUndefined();
+    expect(received).toHaveLength(1);
+    expect(getOutputs(run)[nameOf('book')]).not.toContain('booked');
   });
 });

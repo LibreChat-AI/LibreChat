@@ -218,6 +218,7 @@ import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { RunFileAccessError, RunFileExpiredError } from './files/members';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
 import { imageSaveFailure, withImageNotice } from '~/files/feedback';
+import { toInputRequired, createKeepAccess } from '~/mcp/questions';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { DEFAULT_SKILL_IMPORT_LIMITS } from '~/skills/limits';
@@ -230,6 +231,7 @@ import { unknownArgumentsMessage } from '~/code/arguments';
 import { createSkillContentDigest } from './compatibility';
 import { isMissingSandboxPathError } from '~/files/code';
 import { observeToolExecution } from '~/telemetry/tools';
+import { getApprovalTtlMs } from '~/agents/checkpointer';
 import { MCP_TOOL_NOT_SELECTED } from '~/mcp/selection';
 import { applyHostTextEdits } from './files/processing';
 import { deleteSkillWithRetry } from '~/skills/cleanup';
@@ -242,7 +244,6 @@ import { resolveDownloadPath } from '~/storage/path';
 import { isMCPTool } from '~/tools/classification';
 import { getShutdownSignal } from '~/app/shutdown';
 import { TOOL_NOT_SELECTED } from '~/tools/scope';
-import { toInputRequired } from '~/mcp/questions';
 import { isRemoteImageUrl } from '~/mcp/parsers';
 import { HostEditError } from './files/matching';
 import { isMCPQuestion } from '~/mcp/questions';
@@ -252,6 +253,7 @@ import { primeSkillFiles } from './skillFiles';
 import { instrumentPtcToolMap } from './ptc';
 import { markSandboxReady } from './prewarm';
 import { normalizeEditArgs } from './edits';
+import { dropKeptCall } from '~/mcp/kept';
 
 export interface ToolEndCallbackData {
   /** Set by the host after execution if some generated images could not be delivered. */
@@ -8480,8 +8482,21 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           mergedConfigurable?.req as ServerRequest | undefined,
                           reply.answer,
                         );
-                      if (filteredAnswer) return filteredAnswer;
-                      const question: MCPQuestionAccess = { reply };
+                      if (filteredAnswer) {
+                        dropKeptCall(reply.state);
+                        return filteredAnswer;
+                      }
+                      const config = (mergedConfigurable?.req as ServerRequest | undefined)?.config;
+                      const question: MCPQuestionAccess = {
+                        reply,
+                        keep: createKeepAccess(config?.mcpSettings, {
+                          agentId,
+                          callId: tc.id,
+                          signal: hostRunSignal,
+                          round: tc.inputResponse?.round,
+                          pauseMs: getApprovalTtlMs(config?.endpoints?.agents?.checkpointer),
+                        }),
+                      };
                       toolCallConfig.question = question;
                     }
                     calls.start(tc.id);
@@ -8668,6 +8683,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           : undefined,
                     });
                     if (filteredError != null) {
+                      dropKeptCall(inputRequired?.state);
                       logToolFailure({
                         errorName: logContext.errorName,
                         contentFiltered: true,

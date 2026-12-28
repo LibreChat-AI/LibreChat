@@ -1,0 +1,66 @@
+import { PermissionBits, ResourceType } from 'librechat-data-provider';
+import type { StandingDependencies } from './standing';
+import type { MCPKeepAccess } from './questions';
+import { withStanding } from './standing';
+
+const keep: MCPKeepAccess = {
+  callId: 'call',
+  agentId: 'agent_one',
+  rounds: 5,
+  maxMs: 1_000,
+  maxCalls: 5,
+  maxResultBytes: 1_000,
+};
+
+function create(more: Partial<Record<keyof StandingDependencies, jest.Mock>> = {}) {
+  const mocks = {
+    findUser: jest.fn(async () => ({ role: 'EDITOR', idOnTheSource: 'entra' })),
+    getAgent: jest.fn(async () => ({ _id: 'object-id' })),
+    canUseServers: jest.fn(async () => true),
+    checkPermission: jest.fn(async () => true),
+    ...more,
+  };
+  return { mocks, deps: mocks as unknown as StandingDependencies };
+}
+
+const ask = (deps: StandingDependencies, access = keep) =>
+  withStanding({ keep: access }, 'person', deps)?.keep?.isAllowed?.();
+
+describe('whether a person may still use a waiting call', () => {
+  it('reads the account, the role and the access to the agent again', async () => {
+    const { deps, mocks } = create();
+    await expect(ask(deps)).resolves.toBe(true);
+    expect(mocks.canUseServers).toHaveBeenCalledWith({ id: 'person', role: 'EDITOR' });
+    expect(mocks.checkPermission).toHaveBeenCalledWith({
+      userId: 'person',
+      role: 'EDITOR',
+      idOnTheSource: 'entra',
+      resourceType: ResourceType.AGENT,
+      resourceId: 'object-id',
+      requiredPermission: PermissionBits.VIEW,
+    });
+  });
+
+  it.each([
+    ['the account is gone', { findUser: jest.fn(async () => null) }],
+    ['the agent is gone', { getAgent: jest.fn(async () => null) }],
+    ['the role may not use servers', { canUseServers: jest.fn(async () => false) }],
+    ['the agent is no longer shared', { checkPermission: jest.fn(async () => false) }],
+  ])('says no when %s', async (_name, more) => {
+    await expect(ask(create(more).deps)).resolves.toBe(false);
+  });
+
+  it('asks about no agent for a chat without a saved one', async () => {
+    const { deps, mocks } = create();
+    await expect(ask(deps, { ...keep, agentId: 'ephemeral' })).resolves.toBe(true);
+    expect(mocks.getAgent).not.toHaveBeenCalled();
+    expect(mocks.checkPermission).not.toHaveBeenCalled();
+  });
+
+  it('leaves a call alone that cannot be kept', () => {
+    const { deps } = create();
+    expect(withStanding(undefined, 'person', deps)).toBeUndefined();
+    const question = {};
+    expect(withStanding(question, 'person', deps)).toBe(question);
+  });
+});

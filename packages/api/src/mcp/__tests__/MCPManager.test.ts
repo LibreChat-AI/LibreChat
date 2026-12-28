@@ -21,6 +21,7 @@ import type * as t from '~/mcp/types';
 import {
   getMCPConnectionPoolKey,
   getMCPUserConnectionPoolKey,
+  MCP_CAPABILITY_PROFILES,
   MCP_APPS_CAPABILITY_PROFILE,
   STANDARD_MCP_CAPABILITY_PROFILE,
 } from '~/mcp/capabilities';
@@ -8538,7 +8539,7 @@ describe('MCPManager', () => {
           serverName,
           capabilityProfile: MCP_APPS_CAPABILITY_PROFILE,
         });
-        expect(cancelSpy).toHaveBeenCalledTimes(2);
+        expect(cancelSpy).toHaveBeenCalledTimes(MCP_CAPABILITY_PROFILES.length);
         expect(cancelSpy.mock.invocationCallOrder[0]).toBeLessThan(
           (connection.dispose as jest.Mock).mock.invocationCallOrder[0],
         );
@@ -8576,7 +8577,7 @@ describe('MCPManager', () => {
         undefined,
         MCP_APPS_CAPABILITY_PROFILE,
       );
-      expect(clearRecoveryState).toHaveBeenCalledTimes(3);
+      expect(clearRecoveryState).toHaveBeenCalledTimes(1 + MCP_CAPABILITY_PROFILES.length);
     });
 
     it.each(['server', 'user'] as const)(
