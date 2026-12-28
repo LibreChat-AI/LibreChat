@@ -1,4 +1,5 @@
 import { Keyv } from 'keyv';
+import type { Request, Response } from 'express';
 
 jest.mock(
   '@librechat/data-schemas',
@@ -17,6 +18,8 @@ import {
   storeAndStripChallenge,
   preserveAdminOAuthState,
   consumeAdminPkceChallenge,
+  createAdminOAuthState,
+  createRequireAdminPkceChallenge,
 } from './exchange';
 import type { PkceStrippableRequest, PkceSupportMetadata } from './exchange';
 
@@ -286,6 +289,76 @@ describe('storeAndStripChallenge', () => {
 
     const storedValue = setSpy.mock.calls[0][1];
     expect(storedValue).toBe(challenge);
+  });
+});
+
+describe('admin OAuth browser binding', () => {
+  beforeEach(() => {
+    jest.replaceProperty(process, 'env', { ...process.env, JWT_SECRET: 'admin-oauth-test' });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function browserStart() {
+    const cookie = jest.fn<void, [string, string, object]>();
+    const req = { secure: false, cookies: {}, res: { cookie } } as unknown as Request;
+    return { req, cookie };
+  }
+
+  it('keeps both outstanding starts valid and consumes each challenge once', async () => {
+    const cache = new Keyv();
+    const first = browserStart();
+    const second = browserStart();
+    // Both requests began before the browser received either state cookie.
+    const firstState = (await createAdminOAuthState(first.req, 'google'))!;
+    const secondState = (await createAdminOAuthState(second.req, 'google'))!;
+    const [firstName, firstBinding] = first.cookie.mock.calls[0];
+    const [secondName, secondBinding] = second.cookie.mock.calls[0];
+    expect(firstName).not.toBe(secondName);
+    const cookies = { [firstName]: firstBinding, [secondName]: secondBinding };
+    const challenge = 'a'.repeat(64);
+    await storeAndStripChallenge(
+      cache,
+      makeReq({ query: { code_challenge: challenge } }),
+      firstState,
+      'google',
+    );
+    await storeAndStripChallenge(
+      cache,
+      makeReq({ query: { code_challenge: challenge } }),
+      secondState,
+      'google',
+    );
+
+    const callback = createRequireAdminPkceChallenge({
+      getCache: () => cache,
+      getAdminPanelUrl: () => 'https://admin.example.com',
+    })('google');
+    const next = jest.fn();
+    const redirect = jest.fn();
+    const res = { redirect } as unknown as Response;
+    const firstRequest = { secure: false, cookies, oauthState: firstState } as unknown as Request;
+    const secondRequest = { secure: false, cookies, oauthState: secondState } as unknown as Request;
+    await callback(firstRequest, res, next);
+    await callback(secondRequest, res, next);
+    expect(next).toHaveBeenCalledTimes(2);
+    await callback(firstRequest, res, next);
+    expect(next).toHaveBeenCalledTimes(2);
+    expect(redirect).toHaveBeenCalledWith(
+      'https://admin.example.com/auth/google/callback?error=auth_failed',
+    );
+  });
+
+  it('sets a secure cross-site Apple cookie when Express receives HTTP', async () => {
+    const { req, cookie } = browserStart();
+    expect(await createAdminOAuthState(req, 'apple')).toBeDefined();
+    expect(cookie).toHaveBeenCalledWith(
+      expect.stringMatching(/^__Host-oauth_state_admin_apple\./),
+      expect.any(String),
+      expect.objectContaining({ sameSite: 'none', secure: true, httpOnly: true, path: '/' }),
+    );
   });
 });
 

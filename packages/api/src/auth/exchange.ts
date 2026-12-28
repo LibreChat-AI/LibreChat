@@ -1,9 +1,11 @@
 import crypto from 'crypto';
 import { Keyv } from 'keyv';
 import { logger } from '@librechat/data-schemas';
-import type { CookieOptions, Request, RequestHandler, Response } from 'express';
+import type { Request, RequestHandler } from 'express';
 import type { IUser } from '@librechat/data-schemas';
+import { createOAuthStateStore } from '~/oauth/state';
 import { consumeCacheEntry } from '../cache/consume';
+import { shouldUseSecureCookie } from '~/oauth/csrf';
 
 /** Default admin panel URL for local development */
 const DEFAULT_ADMIN_PANEL_URL = 'http://localhost:3000';
@@ -291,30 +293,30 @@ export async function consumeAdminPkceChallenge(
   if (typeof challenge === 'string' && PKCE_CHALLENGE_PATTERN.test(challenge)) return challenge;
 }
 
-function adminStateCookie(
-  req: Request,
-  provider: string,
-): { name: string; options: CookieOptions } {
-  const secure = req.secure;
-  return {
-    name: `${secure ? '__Host-' : ''}librechat_admin_oauth_${provider}`,
-    options: {
-      path: '/',
-      httpOnly: true,
-      secure,
-      sameSite: secure && provider === 'apple' ? 'none' : 'lax',
-    },
-  };
+function adminOAuthStateStore(req: Request, provider: string) {
+  return createOAuthStateStore({
+    provider: `admin_${provider}`,
+    secret: process.env.JWT_SECRET ?? '',
+    secureCookie: req.secure || shouldUseSecureCookie(),
+    crossSiteCallback: provider === 'apple',
+    maxAgeMs: PKCE_CHALLENGE_TTL,
+  });
 }
 
-export function bindAdminOAuthState(
+export async function createAdminOAuthState(
   req: Request,
-  res: Response,
   provider: string,
-  state: string,
-): void {
-  const { name, options } = adminStateCookie(req, provider);
-  res.cookie(name, state, { ...options, maxAge: PKCE_CHALLENGE_TTL });
+): Promise<string | undefined> {
+  try {
+    return await new Promise<string | undefined>((resolve, reject) => {
+      adminOAuthStateStore(req, provider).store(req, (error, state) => {
+        if (error) return reject(error);
+        resolve(state);
+      });
+    });
+  } catch (error) {
+    logger.error(`[admin/oauth/${provider}] Failed to establish browser state:`, error);
+  }
 }
 
 type AdminOAuthRequest = Request & { oauthState?: string; pkceChallenge?: string };
@@ -331,13 +333,17 @@ export function createRequireAdminPkceChallenge({
     const fail = () =>
       res.redirect(`${getAdminPanelUrl()}/auth/${provider}/callback?error=auth_failed`);
     if (!req.oauthState) return fail();
-    // SAML already verifies its signed browser relay before this middleware.
-    if (provider !== 'saml') {
-      const { name, options } = adminStateCookie(req, provider);
-      if (req.cookies?.[name] !== req.oauthState) return fail();
-      res.clearCookie(name, options);
-    }
     try {
+      // SAML already verifies its signed browser relay before this middleware.
+      if (provider !== 'saml') {
+        const verified = await new Promise<boolean>((resolve, reject) => {
+          adminOAuthStateStore(req, provider).verify(req, req.oauthState, (error, valid) => {
+            if (error) return reject(error);
+            resolve(valid);
+          });
+        });
+        if (!verified) return fail();
+      }
       const challenge = await consumeAdminPkceChallenge(getCache(), req.oauthState, provider);
       if (!challenge) return fail();
       req.pkceChallenge = challenge;
