@@ -87,6 +87,8 @@ const CHECK_MS = 5_000;
 const LEASE_MS = 60_000;
 /** A process that keeps a call takes an answer within one look. */
 const TAKEN_MS = 10_000;
+/** How long a server has to withdraw its question itself after its call was cancelled. */
+const WITHDRAW_MS = 5_000;
 
 /** A kept call that ended before its tool did. It is never sent again by itself. */
 export class KeptCallError extends Error {
@@ -213,8 +215,6 @@ export class KeptCall {
   private isAllowed?: () => Promise<boolean>;
   private letGo: (() => unknown)[] = [];
   private looking?: NodeJS.Timeout;
-  private readonly stopRun = () =>
-    this.endBecause('because the run that waited for it was stopped');
 
   constructor(private readonly options: KeptCallOptions) {
     const { timeoutMs, maxTimeoutMs } = options;
@@ -357,9 +357,10 @@ export class KeptCall {
 
   private follow(run: AbortSignal | undefined): void {
     if (!run) return;
-    run.addEventListener('abort', this.stopRun, { once: true });
-    this.letGo.push(() => run.removeEventListener('abort', this.stopRun));
-    if (run.aborted) this.stopRun();
+    const stop = () => this.end(run.reason);
+    run.addEventListener('abort', stop, { once: true });
+    this.letGo.push(() => run.removeEventListener('abort', stop));
+    if (run.aborted) stop();
   }
 
   /** The time of the server runs again once nobody has to answer it. */
@@ -372,13 +373,25 @@ export class KeptCall {
     this.clock.stop();
     this.hide();
     clearInterval(this.looking);
-    for (const { reply } of [...this.asked]) reply(CANCEL);
+    this.refuseRest();
     kept.delete(this.id);
     for (const release of this.letGo.splice(0)) {
       void Promise.resolve()
         .then(release)
         .catch((error: unknown) => this.logFailure('let go of', error));
     }
+  }
+
+  /**
+   * After a cancellation an answer could overtake it, and the tool would go on as if the person had
+   * replied. So the server hears of the cancellation alone and has time to take its question back.
+   */
+  private refuseRest(): void {
+    const refuse = () => {
+      for (const { reply } of [...this.asked]) reply(CANCEL);
+    };
+    if (this.controller.signal.aborted) setTimeout(refuse, WITHDRAW_MS).unref();
+    else refuse();
   }
 
   private async nextQuestion(): Promise<Asked> {
@@ -467,7 +480,7 @@ export class KeptCall {
     if (this.isEnded) return;
     const look = async () => {
       if (!(await flows.getFlowState(name, STOP))) return;
-      this.stopRun();
+      this.endBecause('because the run that waited for it was stopped');
       await flows.deleteFlow(name, STOP);
     };
     this.looking = setInterval(() => {

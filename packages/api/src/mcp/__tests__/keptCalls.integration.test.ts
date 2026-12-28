@@ -359,6 +359,12 @@ describe('who can be asked', () => {
 });
 
 describe('the end of an open call', () => {
+  const signOut = async () => {
+    const lease = await flowManager.acquireLease(getMCPOAuthLeaseId(user.id, serverName), {
+      advanceGeneration: true,
+    });
+    await lease?.release();
+  };
   const lost = async (keep: MCPKeepAccess, state?: string) =>
     expect(call({ keep, reply: { answer: accept('Inbox'), state } })).rejects.toThrow(
       /ended before the answer reached it.*Do not call it again/,
@@ -373,8 +379,23 @@ describe('the end of an open call', () => {
     expect(cancelled).toBe(0);
     run.abort();
     await until(() => cancelled === 1);
-    await lost(keep, state);
+    await lost({ ...keep, signal: undefined }, state);
     expect(calls).toHaveLength(1);
+  });
+
+  it('gives the tool no answer that nobody gave', async () => {
+    const answers: unknown[] = [];
+    tool = async (ask) => {
+      answers.push(await ask());
+      return text('went on');
+    };
+    for (let round = 1; round <= 10; round++) {
+      const run = new AbortController();
+      await open(createKeep({ signal: run.signal }));
+      run.abort();
+      await until(() => cancelled === round);
+    }
+    expect(answers).toEqual([]);
   });
 
   it('comes when nobody answers in time', async () => {
@@ -396,13 +417,7 @@ describe('the end of an open call', () => {
   });
 
   it.each([
-    [
-      'a sign-out in another process',
-      async () =>
-        void (await flowManager.acquireLease(getMCPOAuthLeaseId(user.id, serverName), {
-          advanceGeneration: true,
-        })),
-    ],
+    ['a sign-out in another process', () => signOut()],
     ['a changed server', async () => void (stored = { ...config, url: 'https://example.com' })],
     ['a removed server', async () => void (stored = undefined)],
   ])('comes soon with %s', async (_name, change) => {
@@ -437,9 +452,7 @@ describe('the end of an open call', () => {
     const waiting = call({ keep: createKeep() });
     waiting.catch(() => undefined);
     await until(() => calls.length === 1);
-    await flowManager.acquireLease(getMCPOAuthLeaseId(user.id, serverName), {
-      advanceGeneration: true,
-    });
+    await signOut();
     goOn();
     await expect(waiting).rejects.toThrow(/the user may no longer use it/);
     await until(() => cancelled === 1);
