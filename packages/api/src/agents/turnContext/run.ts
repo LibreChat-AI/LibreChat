@@ -176,13 +176,14 @@ export async function openRunContext(
     pin: context.pin,
     promptCacheReset: context.metadata?.promptCacheReset,
     finish() {
-      const texts = new Set<string>();
-      applyTurnContextToAgents(context, { memories: texts });
+      const texts = { memories: new Set<string>(), files: new Set<string>() };
+      applyTurnContextToAgents(context, texts);
       assertModelBoundContent({
         onTraversalFailure: reportLocatorTraversalFailure,
         filters: req.config?.filters,
         legacyPii: getMessageFilterPii(req.config),
-        memories: [...texts],
+        memories: [...texts.memories],
+        files: [...texts.files],
       });
     },
   };

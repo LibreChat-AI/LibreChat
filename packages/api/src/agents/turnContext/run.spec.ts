@@ -156,6 +156,21 @@ describe('the turn context of a run outside the web chat', () => {
     expect(run.req.turnContextUpdates).toBeUndefined();
   });
 
+  it('holds passages that web chat stored with a message to the rules for files', async () => {
+    const contextUpdates = [{ key: 'rag', value: 'The key is sk-abcdefghijklmnopqrstuvwx' }];
+    const read = (pii?: object) =>
+      setup({
+        earlier: [{ ...earlier[0], contextUpdates }, earlier[1]],
+        anchor: [{ key: 'memory', value: 'green paint' }],
+        config: { ...ON, ...(pii && { filters: { files: { pii } } }) },
+      }).open();
+    const free = await read();
+    expect(free?.notes?.get(0)).toContain('The key is sk-');
+    expect(() => free?.finish()).not.toThrow();
+    const held = await read({ fields: ['content'], starterPatterns: ['sk_prefix'] });
+    expect(() => held?.finish()).toThrow(expect.objectContaining({ name: 'ContentFilterError' }));
+  });
+
   it('keeps an anchored memory from a caller without the right to it', async () => {
     const run = setup({
       allowed: false,
