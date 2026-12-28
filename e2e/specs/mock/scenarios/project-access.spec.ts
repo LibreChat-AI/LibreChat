@@ -470,7 +470,7 @@ test.describe('project access', () => {
         failOnStatusCode: false,
       });
       // resolveChatProjectContext signals the unavailable sentinel (packages/api/src/projects/context.ts:42,101-107).
-      // getInitializationFailure maps it to status 404 and this error string, then
+      // getInitializationFailure maps it to status 404 and this error string, marked as LibreChat's own, then
       // sendGenerationJson spreads that status and appends generationProtocolVersion
       // (api/server/controllers/agents/request.js:96-118).
       expect(failedTurn.status()).toBe(404);
@@ -479,6 +479,7 @@ test.describe('project access', () => {
         error: 'Conversation context unavailable',
         generationProtocolVersion: 2,
         status: 404,
+        type: 'host_error',
       });
 
       const afterConversationIds = await conversationIdsForUser(getPrimaryE2EUser().email);

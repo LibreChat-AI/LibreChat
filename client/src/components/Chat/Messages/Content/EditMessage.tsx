@@ -1,9 +1,12 @@
 import { useRef, useEffect, useCallback, useState } from 'react';
+import { useAtom } from 'jotai';
 import { useForm } from 'react-hook-form';
-import { findRerunParent } from '@librechat/chat';
 import { Alert, Button } from '@librechat/client';
-import { Container, EditorSurface } from '@librechat/chat/components';
+import { findRerunParent, readPluginRefusalError } from '@librechat/chat';
+import { getReasoningStateKey, heldSendFamily } from '@librechat/chat/react';
 import { useUpdateMessageMutation } from 'librechat-data-provider/react-query';
+import { Container, PluginNotice, EditorSurface } from '@librechat/chat/components';
+import type { PluginRefusal } from '@librechat/chat';
 import type { TEditProps } from '~/common';
 import { usePlaygroundMessageEdit } from '~/components/Chat/Playground/state';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
@@ -25,12 +28,21 @@ const EditMessage = ({
   const saveButtonRef = useRef<HTMLButtonElement | null>(null);
   const submitButtonRef = useRef<HTMLButtonElement | null>(null);
   const [saveError, setSaveError] = useState(false);
+  const [saveRefusal, setSaveRefusal] = useState<PluginRefusal | null>(null);
   const { useChatDirection, useMessagesEditing } = useMessagePartsHost();
   const { conversation, getMessages, setMessages } = useMessagesEditing();
 
   const textAreaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const { conversationId, parentMessageId, messageId } = message;
+  /** Only a saved chat has a message to edit, so its id alone is the key. */
+  const [heldSend, setHeldSend] = useAtom(heldSendFamily(getReasoningStateKey(conversationId, 0)));
+  /** What was written here and kept back by a plugin; this editor opened again for it. */
+  const held =
+    heldSend?.retry.kind === 'edit' && heldSend.retry.messageId === messageId
+      ? { refusal: heldSend.refusal, draft: heldSend.retry.draft }
+      : null;
+  const [returned] = useState(held?.draft);
   /** Only a user turn's draft becomes the submission; an assistant turn's is discarded
    *  by the rerun (see `resubmitMessage`), so it must not be labelled as an update. */
   const isUserTurn = message.isCreatedByUser === true;
@@ -40,7 +52,7 @@ const EditMessage = ({
    *  refused, and Save still applies. */
   /** The files the rerun will carry. Removing one only shapes the new version of the turn: the
    *  message as it was keeps its files on its own branch, and nothing is deleted. */
-  const [keptFiles, setKeptFiles] = useState(message.files);
+  const [keptFiles, setKeptFiles] = useState(returned != null ? returned.files : message.files);
   const filesRemoved = isUserTurn && (keptFiles?.length ?? 0) < (message.files?.length ?? 0);
   const updateMessageMutation = useUpdateMessageMutation(conversationId ?? '');
   const localize = useLocalize();
@@ -61,6 +73,18 @@ const EditMessage = ({
       text: text ?? '',
     },
   });
+
+  useEffect(() => {
+    if (returned != null) {
+      setValue('text', returned.text, { shouldDirty: true, shouldValidate: true });
+    }
+  }, [returned, setValue]);
+  const close = useCallback(() => {
+    setHeldSend((current) =>
+      current?.retry.kind === 'edit' && current.retry.messageId === messageId ? null : current,
+    );
+    enterEdit(true);
+  }, [enterEdit, messageId, setHeldSend]);
 
   useReportLosses({ text: isDirty });
   const playground = usePlaygroundMessageEdit(
@@ -83,7 +107,7 @@ const EditMessage = ({
   /** `ask` refuses to send while another response is streaming and reports it by
    *  returning false. Closing the editor regardless would throw the draft away for
    *  a rerun that never started, so a refused send leaves the editor as it was. */
-  const resubmitMessage = (data: { text: string }) => {
+  const resubmitMessage = (data: { text: string }, sendUnchecked?: boolean) => {
     const submitted = ask(
       {
         text: data.text,
@@ -102,6 +126,8 @@ const EditMessage = ({
         overrideReasoning: message.reasoningOverride ?? null,
         overrideImageEdit: message.imageEdit,
         addedConvo: getAddedConvo() || undefined,
+        editOf: messageId,
+        sendUnchecked,
       },
     );
 
@@ -153,14 +179,16 @@ const EditMessage = ({
     enterEdit(true);
   };
 
-  const updateMessage = async (data: { text: string }) => {
+  const updateMessage = async (data: { text: string }, sendUnchecked?: boolean) => {
     setSaveError(false);
+    setSaveRefusal(null);
     try {
-      await updateMessageMutation.mutateAsync({
+      const { pluginContext } = await updateMessageMutation.mutateAsync({
         conversationId: conversationId ?? '',
         model: conversation?.model ?? 'gpt-3.5-turbo',
         text: data.text,
         messageId,
+        sendUnchecked,
       });
 
       /** Read the thread after the request, not before it. An earlier turn stays
@@ -169,7 +197,7 @@ const EditMessage = ({
        *  writing it wholesale would drop every delta that landed in between. */
       const messages = getMessages();
       if (!messages) {
-        enterEdit(true);
+        close();
         return;
       }
 
@@ -179,6 +207,7 @@ const EditMessage = ({
       if (!isInMessages) {
         message.text = data.text;
         message.privacyRevision = undefined;
+        message.pluginContext = pluginContext ?? message.pluginContext;
       } else {
         setMessages(
           messages.map((msg) =>
@@ -187,15 +216,18 @@ const EditMessage = ({
                   ...msg,
                   text: data.text,
                   privacyRevision: undefined,
+                  ...(pluginContext && { pluginContext }),
                 }
               : msg,
           ),
         );
       }
 
-      enterEdit(true);
-    } catch {
-      setSaveError(true);
+      close();
+    } catch (error) {
+      const refusal = readPluginRefusalError(error);
+      setSaveRefusal(refusal);
+      setSaveError(refusal == null);
     }
   };
 
@@ -211,10 +243,10 @@ const EditMessage = ({
       }
       if (e.key === 'Escape') {
         e.preventDefault();
-        enterEdit(true);
+        close();
       }
     },
-    [enterEdit],
+    [close],
   );
 
   const { ref, ...registerProps } = register('text', {
@@ -246,6 +278,7 @@ const EditMessage = ({
   const isDraftChanged = isDirty || filesRemoved;
   const isDraftSendable = isSubmittableMessage(draftText, keptFiles?.length ?? 0);
   const focusEditor = useCallback(() => textAreaRef.current?.focus(), []);
+  const busy = isSubmitting || updateMessageMutation.isLoading;
   const removeFile = useCallback(
     (file: NonNullable<typeof keptFiles>[number]) =>
       setKeptFiles((current) => current?.filter((kept) => kept !== file)),
@@ -260,6 +293,25 @@ const EditMessage = ({
         header={
           <>
             {saveError && <Alert variant="error">{localize('com_ui_save_message_error')}</Alert>}
+            {saveRefusal != null && (
+              <PluginNotice
+                saving
+                refusal={saveRefusal}
+                disabled={busy}
+                outcome={localize('com_ui_plugin_save_here')}
+                onRetry={handleSubmit((data) => updateMessage(data))}
+                onSkip={handleSubmit((data) => updateMessage(data, true))}
+              />
+            )}
+            {saveRefusal == null && held != null && (
+              <PluginNotice
+                refusal={held.refusal}
+                disabled={busy}
+                outcome={localize('com_ui_plugin_edit_here')}
+                onRetry={handleSubmit((data) => resubmitMessage(data))}
+                onSkip={handleSubmit((data) => resubmitMessage(data, true))}
+              />
+            )}
             {isUserTurn && (
               <EditFiles
                 files={keptFiles ?? []}
@@ -289,8 +341,8 @@ const EditMessage = ({
         saveDisabled={
           isSubmitting || updateMessageMutation.isLoading || !isDirty || !isValid || filesRemoved
         }
-        onCancel={() => enterEdit(true)}
-        onSave={handleSubmit(updateMessage)}
+        onCancel={close}
+        onSave={handleSubmit((data) => updateMessage(data))}
         action={
           <>
             {/* A rerun with no edits is a first-class action, not a mistake: a cancelled
@@ -310,7 +362,7 @@ const EditMessage = ({
                   updateMessageMutation.isLoading ||
                   (isUserTurn && isDraftChanged && !isDraftSendable)
                 }
-                onClick={isUserTurn ? handleSubmit(resubmitMessage) : rerunResponse}
+                onClick={isUserTurn ? handleSubmit((data) => resubmitMessage(data)) : rerunResponse}
               >
                 {isDraftChanged && isUserTurn
                   ? localize('com_ui_update_rerun')

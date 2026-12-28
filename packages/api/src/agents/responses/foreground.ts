@@ -3,6 +3,7 @@ import { createChatExpirationDate, createFallbackRetentionDate } from '@librecha
 import {
   ContentTypes,
   EModelEndpoint,
+  TOOL_DISPATCHER_NAME,
   isAllDataRetention,
   isForcedTemporaryRetention,
 } from 'librechat-data-provider';
@@ -12,6 +13,7 @@ import type {
   ResponseTurnWrites,
   IAgentEventActorContextMeta,
 } from '@librechat/data-schemas';
+import type { PluginNote } from 'librechat-data-provider';
 import type { Response as HttpResponse } from 'express';
 import type { RequestHandler } from 'express';
 import type {
@@ -31,6 +33,7 @@ import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import type { ConversationCodeEnvironmentDecision } from '~/code/decision';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
 import type { ResponseReasoningReceipt } from './reasoning';
+import type { TurnContextRecord } from '../turnContext/pin';
 import type { McpIdentityAgent } from '../mcpIdentity';
 import type { SkillPrimeContentPart } from '../skills';
 import type { EventTrigger } from '../events/turn';
@@ -43,17 +46,24 @@ import {
   projectResponseInputContent,
   pendingResponseCalls,
 } from './persistence';
+import {
+  responseForwards,
+  responseCacheReset,
+  responseContextMeta,
+  responseSignatures,
+  responseUsageRecord,
+} from './types';
 import { resolveResponseMcpServerNames, resolveInputMcpServerNames } from '../mcpIdentity';
-import { responseContextMeta, responseSignatures, responseUsageRecord } from './types';
 import { resolvePersistableCodeEnvironmentDecision } from '~/code/decision';
+import { getContextUpdates, getTurnSentAt } from '../contextUpdates';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { getConversationWriteContext } from '~/conversations/save';
 import { captureResponseProjectionState } from './projectionState';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { getPrivateResponseReasoning } from './reasoning';
+import { TURN_CONTEXT_SELECT } from '~/messages/history';
 import { sendResponsesErrorResponse } from './service';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { getTurnSentAt } from '../contextUpdates';
 import { describeTextParts } from './annotations';
 import { pickReportedSettings } from './settings';
 import { storedClientToolCalls } from './stored';
@@ -90,6 +100,7 @@ export interface WebMessageExtras {
   files?: { file_id: string }[];
   quotes?: string[];
   trigger?: EventTrigger;
+  pluginContext?: PluginNote[];
 }
 
 /** Reads the extras of a stored message. */
@@ -115,7 +126,16 @@ function readWebExtras({
 
 export interface ResponseHistoryMessage
   extends StoredResponseMessage,
-    Pick<IMessage, 'files' | 'quotes' | 'trigger'> {
+    Pick<
+      IMessage,
+      | 'files'
+      | 'quotes'
+      | 'trigger'
+      | 'pluginContext'
+      | 'contextUpdates'
+      | 'contextAnchor'
+      | 'tokenCount'
+    > {
   content?: unknown;
   metadata?: Record<string, unknown>;
   contextMeta?: Partial<IAgentEventActorContextMeta>;
@@ -136,6 +156,9 @@ export type ForegroundHistoryMessage = InternalMessage &
     | 'contextMeta'
     | 'createdAt'
     | 'metadata'
+    | 'tokenCount'
+    | 'contextUpdates'
+    | 'contextAnchor'
     | 'isUserSubmitted'
     | 'userSubmittedPaths'
     | 'userSubmittedMessageFieldPaths'
@@ -245,6 +268,8 @@ export async function loadForegroundResponseHistory(
     userId: string;
     previousResponseId?: string;
     ownBranch?: boolean;
+    /** Also reads what the messages announced to the model (`promptCache.stableContext`). */
+    withContext?: boolean;
   },
   deps: {
     getMessages: (
@@ -258,8 +283,11 @@ export async function loadForegroundResponseHistory(
   },
 ): Promise<ForegroundHistoryMessage[]> {
   try {
+    const query = { conversationId: input.conversationId, user: input.userId };
     const messages = selectResponseHistory(
-      (await deps.getMessages({ conversationId: input.conversationId, user: input.userId })) ?? [],
+      (await (input.withContext
+        ? deps.getMessages(query, TURN_CONTEXT_SELECT)
+        : deps.getMessages(query))) ?? [],
       input.previousResponseId,
       input.ownBranch,
     );
@@ -339,6 +367,13 @@ export async function loadForegroundResponseHistory(
         isCreatedByUser: message.isCreatedByUser === true,
         ...(message.createdAt && { createdAt: message.createdAt }),
         ...(message.isCreatedByUser && !message.isUserSubmitted && readWebExtras(message)),
+        ...(input.withContext && {
+          tokenCount: message.tokenCount,
+          contextUpdates: message.contextUpdates,
+          contextAnchor: message.contextAnchor,
+        }),
+        ...(message.isCreatedByUser &&
+          message.pluginContext?.length && { pluginContext: message.pluginContext }),
         ...(message.text !== undefined && { text: message.text }),
         ...(typeof message.isUserSubmitted === 'boolean' && {
           isUserSubmitted: message.isUserSubmitted,
@@ -368,6 +403,7 @@ export function projectStoredResponseMessage(
   parentMessageId: string;
   contextMeta?: IAgentEventActorContextMeta;
   metadata: UsageRecord & {
+    promptCacheReset?: string[];
     thoughtSignatures?: GoogleThoughtSignatures;
     responseReceipt: Pick<Response, 'accounting' | 'usage' | 'status' | 'error' | 'background'> & {
       keyId?: string;
@@ -393,6 +429,7 @@ export function projectStoredResponseMessage(
     ...(response[responseContextMeta] && { contextMeta: response[responseContextMeta] }),
     parentMessageId,
     metadata: {
+      ...(response[responseCacheReset] && { promptCacheReset: response[responseCacheReset] }),
       ...(response[responseSignatures] && { thoughtSignatures: response[responseSignatures] }),
       ...response[responseUsageRecord],
       responseReceipt: {
@@ -420,6 +457,9 @@ export function projectStoredResponseMessage(
                       ...(item.type === 'function_call' && pending.has(item.call_id)
                         ? { pendingClientTool: true }
                         : {}),
+                      ...(item.type === 'function_call' &&
+                        item.name !== TOOL_DISPATCHER_NAME &&
+                        response[responseForwards]?.has(item.call_id) && { forwarded: true }),
                     }),
               },
             ];
@@ -452,7 +492,11 @@ export async function saveForegroundResponseInputs<WriteContext>(
   input: {
     context: WriteContext;
     conversationId: string;
-    messages: (InternalMessage & { messageId: string; parentMessageId: string })[];
+    messages: (InternalMessage & {
+      messageId: string;
+      parentMessageId: string;
+      pluginContext?: PluginNote[];
+    })[];
     agentId: string;
     /** The turn, when its prompt can state when its messages were sent. */
     turn?: Parameters<typeof getTurnSentAt>[0];
@@ -473,6 +517,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
           responseClientToolOrigin?: InternalMessage['clientToolOrigin'];
         };
         text: string;
+        pluginContext?: PluginNote[];
         content: Exclude<InternalMessage['content'], string>;
         sender: string;
         endpoint: string;
@@ -483,6 +528,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
         responseFileReplay?: string;
         namedFileIds?: string[];
         createdAtOnInsert?: Date;
+        contextUpdates?: IMessage['contextUpdates'];
       },
     ) => Promise<unknown>;
   },
@@ -491,6 +537,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
     const message = input.messages[index];
     const mcpServerNames = input.mcpServerNamesByIndex?.[index];
     const sentAt = getTurnSentAt(input.turn, index);
+    const contextUpdates = getContextUpdates(input.turn, message.messageId);
     await requireResponseStorageWrite(
       deps.saveMessage(
         input.context,
@@ -515,6 +562,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
                   message.clientToolOrigin,
                   mcpServerNames,
                 ),
+          ...(message.pluginContext?.length && { pluginContext: message.pluginContext }),
           sender: inputSenders[message.role],
           endpoint: EModelEndpoint.agents,
           model: input.agentId,
@@ -522,6 +570,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
         {
           context: 'Responses API - save response input',
           ...(sentAt && { createdAtOnInsert: sentAt }),
+          ...(contextUpdates && { contextUpdates }),
           ...(message.responseFileReplay && { responseFileReplay: message.responseFileReplay }),
           ...(message[submittedFileIds] && { namedFileIds: message[submittedFileIds] }),
         },
@@ -852,6 +901,8 @@ export interface ResponseStageInput {
   clientToolNames?: ReadonlySet<string>;
   /** The skills that the person picked for this turn, which the next one reads again. */
   skillCards?: readonly SkillPrimeContentPart[];
+  /** What this turn told the model and the next one starts from. */
+  turnContext?: TurnContextRecord;
   /** The files the run made, once they are saved; nothing when it made none. */
   files?: () => Promise<unknown[] | undefined>;
   /** Told once the turn is in its conversation, finished or paused. Must not throw. */
@@ -879,6 +930,8 @@ export interface ResponseTurnIntent {
     mcpServerNames?: Record<string, string>;
     /** When it was sent, if the prompt states that. Absent in older intents. */
     sentAt?: string;
+    /** The changes that the prompt announced with it. Absent in older intents. */
+    contextUpdates?: IMessage['contextUpdates'];
   }[];
   parentMessageId: string;
   mcpServerNames?: Record<string, string>;
@@ -913,6 +966,7 @@ export function createResponsePersistence(
     mcpServerNames,
     clientToolNames,
     skillCards,
+    turnContext,
     files,
   }: Omit<ResponseStageInput, 'terminal' | 'response' | 'transport' | 'onStored'>,
   deps: ResponsePersistenceDependencies,
@@ -959,6 +1013,9 @@ export function createResponsePersistence(
       model: agent.model,
     };
   };
+  /** Without its anchor the next turn starts from a new one, which costs a prompt cache but no
+   *  answer, so a failure, which is logged, does not fail the turn. */
+  const storeAnchor = async () => turnContext?.storeAnchor().catch(() => undefined);
   return {
     /** `saved`: the questions and files of the turn are stored already, as after a pause. */
     async prepare(result: Response, { saved = false }: { saved?: boolean } = {}): Promise<string> {
@@ -985,8 +1042,10 @@ export function createResponsePersistence(
         inputs: inputs.map((message, index) => {
           const inputServerNames = inputServerNamesByIndex?.[index];
           const sentAt = getTurnSentAt(request, index);
+          const contextUpdates = getContextUpdates(request, message.messageId);
           return {
             index,
+            ...(contextUpdates && { contextUpdates }),
             ...(sentAt && { sentAt: sentAt.toISOString() }),
             ...(message.responseFileReplay && { responseFileReplay: message.responseFileReplay }),
             messageId: message.messageId,
@@ -1024,7 +1083,8 @@ export function createResponsePersistence(
       };
       return JSON.stringify(intent);
     },
-    async announceCanonical(result: Response): Promise<void> {
+    async completeCanonical(result: Response): Promise<void> {
+      await storeAnchor();
       await deps.announceReply({
         userId: request.user?.id,
         conversationId,
@@ -1066,6 +1126,7 @@ export function createResponsePersistence(
         },
         { saveMessage: deps.saveMessage },
       );
+      await storeAnchor();
     },
     async saveOutput(result: Response): Promise<StoredReply> {
       const attachments = await files?.();
@@ -1130,7 +1191,7 @@ export function stageResponseResult(
     prepare: (result) => persistence.prepare(result),
     afterCommit: async (result) => {
       onStored?.(result);
-      await persistence.announceCanonical(result);
+      await persistence.completeCanonical(result);
     },
     afterStore: async (saved) => {
       onStored?.(response);

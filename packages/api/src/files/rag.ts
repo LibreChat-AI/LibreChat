@@ -159,7 +159,7 @@ export function createVectorFileDeleter({
 ) => Promise<{ deleted: true } | undefined> {
   const limit = createConcurrencyLimiter(namespaceConcurrency);
   return async (req, file) => {
-    if (!file.embedded || !baseUrl) return undefined;
+    if (!file.embedded || !isRagEnabled(baseUrl)) return undefined;
     if (!req.user.id) throw new Error('Invalid vector deletion principal');
     const entities = file.metadata?.embeddedEntities;
     assertVectorOwnership(file, ownershipTrackingStart);

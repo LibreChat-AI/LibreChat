@@ -199,6 +199,7 @@ const {
   resolveGoogleVideoError,
   getMCPNote,
   getUserFacingRequestError,
+  getAttachmentRejectionText,
   hasGenerationContentProtection,
   decrementPendingRequest,
   maybePrewarmCodeSandbox,
@@ -2553,7 +2554,9 @@ class AgentClient extends BaseClient {
      *  collected targets feed the stamp directly so the history is scanned
      *  once. */
     const resendSteerFiles = this.options.resendFiles === true;
-    const steerStampTargets = collectSteerStampTargets(payload, resendSteerFiles);
+    const steerStampTargets = collectSteerStampTargets(payload, resendSteerFiles, {
+      config: this.options.req?.config,
+    });
     if (steerStampTargets.length > 0) {
       const stamped = await stampSteerPartMedia({
         client: this,
@@ -4580,7 +4583,7 @@ class AgentClient extends BaseClient {
           this.modelBoundCurrentFiles = [];
           this.contentParts.push({
             type: ContentTypes.ERROR,
-            [ContentTypes.ERROR]: assistantFailureNotice(appConfig) ?? err.message,
+            [ContentTypes.ERROR]: getAttachmentRejectionText(err, appConfig),
           });
         } else if (isAgentRunCancellation(err, abortController.signal)) {
           logger.debug(

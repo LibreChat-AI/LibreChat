@@ -167,6 +167,23 @@ describe('PendingSteers', () => {
     }
   });
 
+  it('says what a plugin said about a message it refused, which can be changed', () => {
+    const refusal = { plugin: 'Guard', failed: false, reason: 'No version.', canSend: false };
+    renderPending([pending({ status: 'failed', refusal })]);
+    expect(screen.getByText('Not sent. Guard: No version.')).toBeVisible();
+    expect(screen.getAllByRole('button').map(({ textContent }) => textContent)).toEqual(['Edit']);
+  });
+
+  it('sends a message whose check failed without the check', async () => {
+    const refusal = { plugin: 'Guard', failed: true, canSend: true };
+    renderPending([pending({ status: 'failed', refusal })]);
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Send anyway' }));
+    await waitFor(() =>
+      expect(steerMessage).toHaveBeenCalledWith(expect.objectContaining({ sendUnchecked: true })),
+    );
+  });
+
   it.each(['sending', 'pending', 'failed'] as const)(
     'renders quoted excerpts in the %s bubble',
     (status) => {

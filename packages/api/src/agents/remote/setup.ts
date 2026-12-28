@@ -44,7 +44,7 @@ export interface RemoteRunSetup extends RemoteRunAgents<RemoteToolContext> {
   turnUsage?: InitializeAgentDbMethods['turnUsage'];
   primaryConfig: InitializedAgent;
   /** What each agent of the run is told about the person. */
-  readMemories: OpenAIRunContextParams['readMemories'];
+  memories: ReturnType<RemoteAgentServices['openMemories']>;
   /** Every skill the caller may see, also outside the scope of this agent. */
   accessibleSkillIds: NonNullable<InitializeAgentParams['accessibleSkillIds']>;
   /** Every agent whose own content reaches a model: the run's agents and their subagents. */
@@ -218,7 +218,7 @@ export async function setUpRemoteAgentRun(
   );
   const { access, primaryConfig } = prepared;
   const { accessibleSkillIds } = access;
-  const readMemories = services.openMemories({
+  const memories = services.openMemories({
     primary: primaryConfig,
     withheld: payload.memory === 'none',
   });
@@ -234,7 +234,7 @@ export async function setUpRemoteAgentRun(
       listAlwaysApplySkills,
       getAccessibleMcpServerNames: db.getAccessibleMcpServerNames,
       getRunContext: () => ({
-        readMemories,
+        readMemories: memories.read,
         ...getMCP(),
         user: services.user,
         logger,
@@ -265,7 +265,7 @@ export async function setUpRemoteAgentRun(
     ...discovered,
     turnUsage,
     primaryConfig,
-    readMemories,
+    memories,
     accessibleSkillIds,
     modelBoundAgents: collectLoadedAgents(discovered.runAgents),
     resolveEndpointTokenConfig,

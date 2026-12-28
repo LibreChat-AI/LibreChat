@@ -8,6 +8,7 @@
     "api/server/experimental.spec.js": [
       "api/server/experimental.js",
       "api/server/index.js",
+      "api/server/agent-host.js",
       "api/server/services/runtime.js"
     ],
     "api/server/index.spec.js": [

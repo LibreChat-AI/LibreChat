@@ -19,6 +19,7 @@ import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { MarkToolApprovalAllowAlwaysOptions } from '../hitl/allow';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
 import type { ResponseTerminalCompletion } from './foreground';
+import type { TurnContextPin } from '../turnContext/pin';
 import type { ResponsesRunEnvelope } from '../envelope';
 import type { cancelPausedA2ATasks } from '../a2a/run';
 import type { AnswerPreview } from '../remote/preview';
@@ -81,6 +82,7 @@ import { getChatProjectContextKey } from '~/projects/context';
 import { buildPendingBackgroundResponse } from './background';
 import { resolveSkillLearningRun } from '~/skills/learning';
 import { resolveResponseContinuation } from './persistence';
+import { SubmissionRefusedError } from '../hooks/refusal';
 import { captureRunPendingAction } from '../hitl/capture';
 import { cleanupResponseCheckpoint } from './checkpoint';
 import { createAnswerPreview } from '../remote/preview';
@@ -183,6 +185,8 @@ export interface ResponseExecutionRuntime {
       agents: Parameters<typeof createRun>[0]['agents'];
       buildPartial: () => Response;
       visibleOutputTokens: number;
+      /** What the prompts of the run start from, if it pauses. */
+      turnContextPin?: TurnContextPin;
       persistence: {
         saveConversation: () => Promise<void>;
         saveInput: () => Promise<void>;
@@ -252,6 +256,8 @@ export function backgroundFailure(error: unknown, message: string): ResponseErro
       message,
     };
   }
+  if (error instanceof SubmissionRefusedError)
+    return { type: 'invalid_request', code: error.body.code, message };
   if (isNothingToSendError(error))
     return { type: 'invalid_request', code: ErrorTypes.EMPTY_MESSAGES, message };
   return { type: 'server_error', code: 'execution_failed', message };
@@ -1020,6 +1026,7 @@ export function createResponseExecutionRuntime(
           partial,
           visibleOutputTokens: visibleOutputTokens(input.visibleOutputTokens),
           checkpointer: config?.checkpointer,
+          turnContextPin: input.turnContextPin,
         },
         {
           storage: admission.storage,

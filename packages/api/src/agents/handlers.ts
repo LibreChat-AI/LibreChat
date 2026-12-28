@@ -84,6 +84,7 @@ import type { CodeApiUploadRegistry } from '~/utils';
 import type { TurnUsage } from '~/insights/record';
 import type { BackgroundTask } from './background';
 import type { CallTrack } from '~/insights/tools';
+import type { CodeToolBatch } from './hitl/code';
 import type { ServerRequest } from '~/types';
 import type { SkillScope } from './skills';
 import type { TextEdit } from './edits';
@@ -6073,7 +6074,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
   const callTrack: CallTrack = { endings: new Map(), usage: handlerOptions.turnUsage };
 
   const handler: EventHandler = {
-    handle: async (_event: string, data: ToolExecuteBatchRequest) => {
+    handle: async (_event: string, data: CodeToolBatch) => {
       const {
         toolCalls,
         agentId,
@@ -8397,6 +8398,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           ),
                         );
                         toolCallConfig.toolDefs = toolDefs;
+                        if (data.codeRules) toolCallConfig.hookContext = data.codeRules;
                         toolCallConfig.disallowedToolDefs = disallowedToolDefs;
                         const eligibleNames = new Set(toolDefs.map((toolDef) => toolDef.name));
                         /* Instrument the ELIGIBLE map, never the raw one: the

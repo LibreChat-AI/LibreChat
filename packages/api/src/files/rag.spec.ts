@@ -422,7 +422,7 @@ describe('createVectorFileDeleter receipts', () => {
       embeddingOwnersTrackedAt: tracked,
       metadata: { embeddedEntities: ['agent-a'] },
     };
-    await expect(remove(req, damaged)).rejects.toThrow('safe writer rollout');
+    await expect(remove(req, damaged)).rejects.toThrow('vectorOwnershipTrackingStart');
     expect(mockedAxios.delete).not.toHaveBeenCalled();
   });
 
@@ -920,6 +920,7 @@ describe('createVectorFileDeleter receipts', () => {
 
   it('does not issue a receipt for an unconfigured store or a non-embedded file', async () => {
     expect(await setup('')(req, file)).toBeUndefined();
+    expect(await setup('   ')(req, file)).toBeUndefined();
     expect(await setup()(req, { ...file, embedded: false })).toBeUndefined();
   });
 

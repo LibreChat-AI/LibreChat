@@ -39,6 +39,7 @@ module.exports = {
     './test/jestSetup.js',
     './test/__mocks__/logger.js',
     require.resolve('../config/jest.setup.mongo.cjs'),
+    require.resolve('../config/jest.setup.loopback.cjs'),
   ],
   moduleNameMapper: {
     '~/(.*)': '<rootDir>/$1',

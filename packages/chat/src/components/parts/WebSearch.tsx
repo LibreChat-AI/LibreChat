@@ -23,12 +23,14 @@ import {
   toolPanelSpacingClassName,
   useToolContentRequest,
   useToolExpansion,
+  ToolDisclosureKeyContext,
 } from '../../react/parts/disclosure';
 import { collectSources, getCleanDomain, getUniqueDomainSources } from './sources';
 import useLazyCollapseBody from '../../react/parts/useLazyCollapseBody';
 import { parseJsonField } from '../../core/parts/parseJsonField';
 import { useToolCallIntent } from '../../react/parts/intent';
 import { useSearchContext } from '../../react/parts/search';
+import { useKeptFocus } from '../../react/parts/memory';
 import { NAV_CLEARANCE, ROW_GLYPH_SLOT } from './rows';
 import useRowHandoff from '../../react/parts/handoff';
 import Favicon, { StackedFavicons } from './Favicon';
@@ -257,12 +259,14 @@ export default function WebSearch({
   const progressText = preparationText ?? intent ?? genericProgressText;
 
   const generatedLabel = useContext(GeneratedToolLabelContext);
-  const bare = generatedLabel && complete && !error && !cancelled && allSources.length > 0;
-  const rowRef = useRowHandoff(bare);
   const sourceCount = allSources.length;
+  const [expandedSources, setShowSourceList, closed] = useToolExpansion(sourceCount > 0);
+  const bare = generatedLabel && !closed && complete && !error && !cancelled && sourceCount > 0;
+  const rowRef = useRowHandoff(bare);
+  const partKey = useContext(ToolDisclosureKeyContext);
+  const setRoot = useKeptFocus<HTMLDivElement>(partKey == null ? undefined : `row:${partKey}`);
   const [showDetails, setShowDetails] = useState(false);
   useToolContentRequest(showDetails);
-  const [expandedSources, setShowSourceList] = useToolExpansion(sourceCount > 0);
   const showSourceList = bare || expandedSources;
   useToolContentRequest(bare);
   const { ref: sourceExpandRef } = useExpandCollapse(showSourceList);
@@ -353,7 +357,7 @@ export default function WebSearch({
     );
 
     return (
-      <div className={classes('group/websearch', bare && 'my-1.5')}>
+      <div ref={setRoot} className={classes('group/websearch', bare && 'my-1.5')}>
         <span className="sr-only" aria-live="polite" aria-atomic="true">
           {completedText}
         </span>

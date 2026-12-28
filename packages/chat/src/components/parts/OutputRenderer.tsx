@@ -12,6 +12,7 @@ import {
 } from '../../core/parts/output';
 import { useToolContentPending } from '../../react/parts/disclosure';
 import { NAV_CLEARANCE, PANE_COPY_REVEAL } from './rows';
+import { usePanelChoice } from '../../react/parts/panel';
 import CopyButton from './CopyButton';
 
 export interface OutputSegment {
@@ -30,6 +31,8 @@ export interface OutputRendererProps {
   /** Terminal output split into styled runs whose texts join to `text` (for example stdout,
    *  stderr and an exit trailer). Rendered in place of the plain text. */
   segments?: OutputSegment[];
+  /** Tells apart the outputs one card draws, so each keeps its own error details open. */
+  name?: string;
 }
 
 export default function OutputRenderer({
@@ -38,6 +41,7 @@ export default function OutputRenderer({
   error: forceError = false,
   variant = 'default',
   segments,
+  name = '',
 }: OutputRendererProps): React.JSX.Element | null {
   const localize = useLocalize();
   const terminal = variant === 'terminal';
@@ -62,7 +66,7 @@ export default function OutputRenderer({
   }, [text, variant, terminal, localize]);
   const { text: displayText, rawError, isJson } = extracted;
   const error = extracted.error || forceError;
-  const [showErrorDetails, setShowErrorDetails] = useState(false);
+  const [showErrorDetails, setShowErrorDetails] = usePanelChoice(`output:${name}`);
   const [isCopied, setIsCopied] = useState(false);
   const outputRef = useRef<HTMLPreElement>(null);
   /** Whether the reader is at the bottom of the box; scrolling up stops the follow. */
@@ -160,7 +164,7 @@ export default function OutputRenderer({
           variant="link"
           size="bare"
           className="text-text-secondary mt-1 block text-xs underline"
-          onClick={() => setShowErrorDetails((prev) => !prev)}
+          onClick={() => setShowErrorDetails(!showErrorDetails)}
         >
           {localize('com_ui_details')}
         </Button>

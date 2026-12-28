@@ -190,7 +190,8 @@ describe('registerPluginHooks', () => {
     });
 
     expect(registry.getMatchers('Stop').map(({ timeout }) => timeout)).toEqual([600_000, 30_000]);
-    expect(registry.getMatchers('UserPromptSubmit')[0].timeout).toBe(30_000);
+    /** Ended by its own limit of 30 s first, so that the end counts as a failed check. */
+    expect(registry.getMatchers('UserPromptSubmit')[0].timeout).toBe(35_000);
   });
 
   test('maps LibreChat tool names back into the plugin payload namespace', async () => {

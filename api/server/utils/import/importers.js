@@ -8,7 +8,7 @@ const {
 } = require('@librechat/data-schemas');
 const { Tools } = require('librechat-data-provider');
 const {
-  stripProviderItems,
+  withoutServerParts,
   withoutServerRecords,
   createConversationImporters,
 } = require('@librechat/api');
@@ -76,7 +76,7 @@ function sanitizeImportedMessage(message) {
     ...(sanitizeTextMarkers &&
       typeof text === 'string' && { text: stripMessageUIResourceMarkers(text, false) }),
     ...(content && {
-      content: sanitizeUIResourceContent(stripProviderItems(content), sanitizeContentMarkers),
+      content: sanitizeUIResourceContent(withoutServerParts(content), sanitizeContentMarkers),
     }),
     ...(attachments && {
       attachments: attachments.filter((attachment) => attachment?.type !== Tools.ui_resources),

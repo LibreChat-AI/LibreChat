@@ -144,6 +144,7 @@ describe('primeResources', () => {
 
     it.each(['primary', 'code'])('re-provisions saved files on %s failure', async (failure) => {
       const file = sharedContextFile(['agent-a']);
+      Object.assign(file, { embeddingOwnersComplete: true, unrecordedUpload: true });
       file.metadata = {
         ...file.metadata,
         codeEnvRef: {

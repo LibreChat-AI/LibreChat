@@ -4,8 +4,15 @@ const express = require('express');
 const request = require('supertest');
 const { rejectClusteredAgentEvents } = require('@librechat/api');
 
+const STANDARD_START = 'await startRuntime(app, appConfig);';
+const CLUSTER_START =
+  'await startRuntime(app, appConfig, { getBudgetMs: clusterShutdownBudgetMs });';
+
 describe('Experimental server configuration', () => {
-  const source = fs.readFileSync(path.join(__dirname, 'experimental.js'), 'utf8');
+  const cluster = fs.readFileSync(path.join(__dirname, 'experimental.js'), 'utf8');
+  const runtime = fs.readFileSync(path.join(__dirname, 'services/runtime.js'), 'utf8');
+  /** The steps of a worker, with those of the shared start in their place. */
+  const source = cluster.replace(CLUSTER_START, () => runtime);
 
   it('reports clustered Automations as unsupported without mounting event ingress or arming schedules', () => {
     const eventGuard = source.indexOf(
@@ -80,9 +87,7 @@ describe('Experimental server configuration', () => {
   });
 
   it("drains background tasks within the primary's cluster shutdown deadline", () => {
-    expect(source).toMatch(
-      /registerBackgroundTaskShutdown\(\{[\s\S]*?getBudgetMs: clusterShutdownBudgetMs,[\s\S]*?\}\);/,
-    );
+    expect(source).toMatch(/registerBackgroundTaskShutdown\(\{[\s\S]*?getBudgetMs,\s*\}\);/);
     expect(source).toMatch(
       /const clusterShutdownBudgetMs = \(\) =>\s*getClusterShutdownBudgetMs\(\{\s*deadlineAt: clusterShutdownDeadlineAt,\s*forceExitMs: CLUSTER_FORCE_EXIT_MS,\s*\}\);/,
     );
@@ -186,6 +191,17 @@ describe('Experimental server configuration', () => {
     expect(listenIndex).toBeGreaterThan(eventRuntimeIndex);
   });
 
+  it('runs the start that every process with agent runs shares, before a worker accepts requests', () => {
+    const standard = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+    const host = fs.readFileSync(path.join(__dirname, 'agent-host.js'), 'utf8');
+    expect(standard).toContain(STANDARD_START);
+    expect(host).toContain(STANDARD_START);
+    expect(cluster.split(CLUSTER_START)).toHaveLength(2);
+    const startIndex = cluster.indexOf(CLUSTER_START);
+    expect(startIndex).toBeLessThan(cluster.indexOf('const server = app.listen'));
+    expect(startIndex).toBeLessThan(cluster.indexOf('await initializeMCPs();'));
+  });
+
   it('passes the same idle recovery policy to both server startup paths', () => {
     const standard = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
     for (const entrypoint of [source, standard]) {
@@ -201,10 +217,9 @@ describe('Experimental server configuration', () => {
   });
 
   it('boots from librechat.yaml only, like the standard entry, so `__base__` overrides never reach worker-wide state', () => {
-    const runtime = fs.readFileSync(path.join(__dirname, 'services/runtime.js'), 'utf8');
     const standard = fs
       .readFileSync(path.join(__dirname, 'index.js'), 'utf8')
-      .replace('await startRuntime(app, appConfig);', () => runtime);
+      .replace(STANDARD_START, () => runtime);
     for (const entrypoint of [source, standard]) {
       const reads = entrypoint.match(/await getAppConfig\([^)]*\)/g);
       expect(reads).toEqual(['await getAppConfig({ baseOnly: true })']);

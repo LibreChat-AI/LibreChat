@@ -107,10 +107,12 @@ function completedRunStepTool(
     typeof call.output !== 'string'
   )
     return undefined;
+  /** These arguments are the dispatcher's, which the caller has not seen under the tool's name. */
+  const forwarded = 'dispatched' in call && call.dispatched != null;
   return {
     id: call.id,
     output: call.output,
-    ...('args' in call && typeof call.args === 'string' ? { args: call.args } : {}),
+    ...(!forwarded && 'args' in call && typeof call.args === 'string' ? { args: call.args } : {}),
   };
 }
 

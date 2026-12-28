@@ -1,3 +1,5 @@
+import express from 'express';
+import request from 'supertest';
 import mongoose from 'mongoose';
 import { performance } from 'node:perf_hooks';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
@@ -22,15 +24,21 @@ import type {
   ChannelRunRecord,
 } from '@librechat/data-schemas';
 import {
+  buildPendingBackgroundResponse,
+  createBackgroundResponseService,
+} from '~/agents/responses/background';
+import {
   createBackgroundResponseQueue,
   createBackgroundResponseEnvelope,
 } from '~/agents/responses/queue';
 import { createChannelResponseProjection, createChannelResponseRetirement } from './responses';
-import { buildPendingBackgroundResponse } from '~/agents/responses/background';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createResponseRetirement } from '~/agents/responses/retirement';
 import { createBackgroundResponsesHost } from '~/agents/responses/host';
 import { createAgentTriggerService } from '~/agents/triggers/service';
+import { createPrivateTextCipher } from '~/protection/private/crypto';
+import { createAgentRunEnvelope } from '~/agents/envelope';
+import { createChannelRunHandlers } from './runs';
 
 let mongo: MongoMemoryReplSet;
 let storage: ChannelRunStorage;
@@ -514,6 +522,110 @@ describe('Responses execution binding', () => {
       expect(ended.execution?.encryptedApiKey).toBeUndefined();
     }),
   );
+  it.each([
+    { place: 'a direct message from a person with a time zone', room: 'D1', zone: 'Europe/Berlin' },
+    { place: 'a channel thread, which keeps memory out of the run', room: 'C1', zone: undefined },
+  ])('binds the response to a message with a file in $place', async ({ room, zone }) => {
+    const base = enrollment();
+    await storage.admit(
+      {
+        ...base,
+        admission: {
+          ...base.admission,
+          externalChannelId: room,
+          externalThreadKey: `${room}:1.001`,
+          externalMessageKey: `${room}:1.001`,
+          files: [
+            {
+              externalFileId: 'F1',
+              filename: 'cat.png',
+              mediaType: 'image/png',
+              bytes: 3,
+              downloadUrl: 'https://files.slack.com/files-pri/T1-F1/cat.png',
+            },
+          ],
+        },
+      },
+      100,
+    );
+    const claimed = (await storage.claim(tenantId, 'channel', 'worker-a', 100, 1000))!;
+    await storage.recordInboundFile(
+      tenantId,
+      fence(claimed),
+      {
+        kind: 'ingested',
+        file: {
+          externalFileId: 'F1',
+          filename: 'cat.png',
+          mediaType: 'image/png',
+          bytes: 3,
+          kind: 'image',
+          fileId: 'file-1',
+        },
+      },
+      101,
+    );
+    const channel = (await runAsSystem(() =>
+      createMethods(mongoose).getActiveAgentChannel('channel'),
+    ))!;
+    const config = channelConfigSchema.parse({ enabled: true });
+    const handlers = createChannelRunHandlers({
+      storage,
+      guard: (handler) => (req, res, next) => {
+        scope(async () => handler(req, res, channel, config)).catch(next);
+      },
+      resolvePrincipal: async () => ({ userId: 'owner', channelRevision: 'v1' }),
+      responseCredential: async () => 'sk-bound-test',
+      readSlackProfile: async () => (zone ? { timezone: zone } : {}),
+      advance: jest.fn(),
+      retireForAuthorityLoss: jest.fn(),
+      now: () => 102,
+    });
+    const app = express();
+    app.use(express.json());
+    app.post('/runs/:runId/prepare', handlers.prepareResponse);
+    app.post('/runs/:runId/bind', handlers.bindResponse);
+    const responses = createBackgroundResponseService({
+      storage: createResponseStorage(mongoose),
+      getFileCipher: () => createPrivateTextCipher('ab'.repeat(32)),
+      authorize: async () => true,
+      resolveContinuation: async () => ({
+        conversationId: 'conversation',
+        parentMessageId: 'root',
+      }),
+      enqueue: async () => {},
+      observe: async () => null,
+      recoverTerminal: async () => {
+        throw new Error('The response has not ended');
+      },
+      cancel: async () => {},
+    });
+
+    const prepared = await request(app)
+      .post(`/runs/${claimed.runId}/prepare`)
+      .send({ fence: fence(claimed) })
+      .expect(200);
+    /* What the gateway sends: the granted request, never streamed. */
+    const created = await scope(() =>
+      responses.create(
+        createAgentRunEnvelope({
+          protocol: 'responses',
+          requestId: 'request',
+          receivedAt: 102,
+          principal: { id: 'owner', tenantId },
+          payload: { ...prepared.body.request, stream: false },
+        }),
+        prepared.body.requestKey,
+      ),
+    );
+    if (!created.ok) throw new Error(created.code);
+
+    const bound = await request(app)
+      .post(`/runs/${claimed.runId}/bind`)
+      .send({ fence: fence(claimed), responseId: created.response.id });
+    expect(bound.body).toMatchObject({ runId: claimed.runId, state: 'executing' });
+  });
+
   it('binds the actual owner-scoped response idempotently', () =>
     scope(async () => {
       const run = await prepared();

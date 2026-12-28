@@ -161,9 +161,15 @@ export const useDeleteFilesMutation = (
       /** A storage failure still answers 200, so reporting success off the status alone would
        * tell the user a file is gone while it is sitting on disk and back in their list. */
       if (!silent) {
+        const blocked = data?.blockedFileIds?.length ?? 0;
+        const mixed =
+          blocked > 0 && (failed.size > blocked || Boolean(data?.deletedFileIds?.length));
         showToast(
           failed.size > 0
-            ? { message: describeFailure(data?.lockedFiles), status: 'error' }
+            ? {
+                message: describeFailure(data?.lockedFiles, blocked > 0, mixed),
+                status: 'error',
+              }
             : { message: localize('com_ui_delete_success'), status: 'success' },
         );
       }

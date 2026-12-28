@@ -3374,7 +3374,10 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(mockFinalizeScheduleResumeClaim).toHaveBeenCalled();
       expect(mockGenerationJobManager.completeJob).toHaveBeenCalledWith(
         CONVO_ID,
-        'Project context changed before approval could be resumed',
+        JSON.stringify({
+          type: 'host_error',
+          message: 'Project context changed before approval could be resumed',
+        }),
         1000,
       );
       expect(mockRecordScheduleOutcome).toHaveBeenCalledWith({
@@ -3471,7 +3474,10 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(res.status).toBe(200);
       expect(mockGenerationJobManager.completeJob).not.toHaveBeenCalledWith(
         CONVO_ID,
-        'Project context changed before approval could be resumed',
+        JSON.stringify({
+          type: 'host_error',
+          message: 'Project context changed before approval could be resumed',
+        }),
         expect.anything(),
       );
       expect(mockInitializeClient).toHaveBeenCalled();
@@ -5951,7 +5957,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(mockGenerationJobManager.emitError).not.toHaveBeenCalled();
       expect(mockGenerationJobManager.completeJob).toHaveBeenCalledWith(
         CONVO_ID,
-        'Resume failed',
+        '{"type":"host_error","message":"Resume failed"}',
         1000,
       );
       expect(JSON.stringify(mockGenerationJobManager.completeJob.mock.calls)).not.toContain(

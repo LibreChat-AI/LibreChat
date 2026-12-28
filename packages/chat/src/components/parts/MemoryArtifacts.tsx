@@ -1,10 +1,11 @@
-import { memo, useId, useMemo, useState } from 'react';
+import { memo, useId, useMemo } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { Tools } from 'librechat-data-provider';
 import { cn, Button, useLocalize, disclosureChevronVariants } from '@librechat/client';
 import type { MemoryArtifact, TAttachment } from 'librechat-data-provider';
 import type { CSSProperties, NamedExoticComponent } from 'react';
 import { toolPanelSpacingClassName } from '../../react/parts/disclosure';
+import { usePanelChoice } from '../../react/parts/panel';
 import useExpandCollapse from './useExpandCollapse';
 import MemoryInfo from './MemoryInfo';
 
@@ -36,7 +37,7 @@ const MemoryArtifacts: NamedExoticComponent<MemoryArtifactsProps> = memo(functio
 }: MemoryArtifactsProps) {
   const contentId = useId();
   const localize = useLocalize();
-  const [showInfo, setShowInfo] = useState(false);
+  const [showInfo, setShowInfo] = usePanelChoice('memory', true);
   const { style: expandStyle, ref: expandRef } = useExpandCollapse(showInfo);
 
   const { hasErrors, memoryArtifacts } = useMemo(() => {
@@ -70,7 +71,7 @@ const MemoryArtifacts: NamedExoticComponent<MemoryArtifactsProps> = memo(functio
         <Button
           variant="disclosure"
           className="group/disclosure"
-          onClick={() => setShowInfo((prev) => !prev)}
+          onClick={() => setShowInfo(!showInfo)}
           aria-expanded={showInfo}
           aria-controls={contentId}
           aria-label={localize('com_ui_memory_updated')}

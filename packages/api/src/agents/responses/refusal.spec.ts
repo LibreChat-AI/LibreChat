@@ -3,6 +3,7 @@ import type { StoredResponseRecord } from '@librechat/data-schemas';
 import type { AgentTriggerDeliveryFailure } from '../triggers/engine';
 import type { ResponseRefusalDependencies } from './refusal';
 import { createResponseRefusal, refusalError } from './refusal';
+import { SubmissionRefusedError } from '../hooks/refusal';
 import { RESPONSE_WORKER_TOKEN_EXPIRED } from './worker';
 import { backgroundFailure } from './runtime';
 import { SdkAgentRuntimeError } from '../sdk';
@@ -79,7 +80,16 @@ describe('backgroundFailure', () => {
       'server_error',
       'sdk_runtime_unavailable',
     ],
-  ])('keeps the typed A2A/SDK failure code (%s -> %s %s)', (error, type, code) => {
+    [
+      new SubmissionRefusedError({
+        code: ErrorTypes.PLUGIN_REFUSED,
+        plugin: 'Guard',
+        message: 'Refused.',
+      }),
+      'invalid_request',
+      ErrorTypes.PLUGIN_REFUSED,
+    ],
+  ])('keeps the typed failure code (%s -> %s %s)', (error, type, code) => {
     expect(backgroundFailure(error, error.message)).toEqual({
       type,
       code,

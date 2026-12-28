@@ -8546,6 +8546,10 @@ export enum ErrorTypes {
    * Submitted content blocked by a content filter.
    */
   CONTENT_FILTER_BLOCK = 'content_filter_block',
+  /** A plugin read the message and refused it. */
+  PLUGIN_REFUSED = 'plugin_refused',
+  /** A plugin could not check the message. */
+  PLUGIN_CHECK_FAILED = 'plugin_check_failed',
   /**
    * No User-provided Key.
    */
@@ -8582,6 +8586,11 @@ export enum ErrorTypes {
    * The same, when the only reason was the code environment's rate limit.
    */
   CODE_FILES_RATE_LIMITED = 'code_files_rate_limited',
+  /**
+   * A failure LibreChat raised itself, so no model provider is named for it. The payload carries
+   * the failure's `code` and `message` where they may be shown.
+   */
+  HOST_ERROR = 'host_error',
   /**
    * The server that was writing the answer is gone.
    */

@@ -63,6 +63,7 @@ import type { TextKey } from '~/protection/private/crypto';
 import type { maybePrewarmCodeSandbox } from '../prewarm';
 import type { ProjectGrantDeps } from '~/projects/access';
 import type { PreparedTools, ToolBatch } from '../batch';
+import type { openRunContext } from '../turnContext/run';
 import type { AgentExecutionContext } from '../runtime';
 import type { SkillAccessDeps } from '~/skills/access';
 import type { AgentExecutionConnection } from './host';
@@ -184,7 +185,7 @@ export interface RemoteRunFileTurn {
 
 /** What a run uses of the database, beside the agent initializer's own reads. */
 export interface RemoteRunDb
-  extends Pick<ResolveChatProjectContextDeps, 'getConvo' | 'getProjectFiles'>,
+  extends Pick<ResolveChatProjectContextDeps, 'getProjectFiles'>,
     Pick<LoadSkillStatesParams, 'getUserById'>,
     Pick<CheckAccessParams, 'getRoleByName'>,
     Pick<UserMethods, 'isSubagentOwnerAdmissible'>,
@@ -198,6 +199,12 @@ export interface RemoteRunDb
     Pick<ResponsePricing, 'getValueKey'>,
     PricingFns,
     ProjectGrantDeps {
+  getConvo(
+    ...args: [
+      ...Parameters<ResolveChatProjectContextDeps['getConvo']>,
+      options?: { contextAnchor?: boolean },
+    ]
+  ): ReturnType<ResolveChatProjectContextDeps['getConvo']>;
   recordItemUsage?: UsageWriter;
   bulkInsertTransactions: BulkWriteDeps['insertMany'];
   updateBalance: BulkWriteDeps['updateBalance'];
@@ -336,6 +343,10 @@ export interface RemoteAgentServices
   openMemories(
     params: WithoutHttp<Parameters<typeof openRemoteMemories>[0]>,
   ): ReturnType<typeof openRemoteMemories>;
+  /** Plans what a turn of a stored conversation tells the model, as web chat does. */
+  openTurnContext(
+    params: WithoutHttp<Parameters<typeof openRunContext>[0]>,
+  ): ReturnType<typeof openRunContext>;
   applyContext(
     apply: PreparedOpenAIRunPrompt['applyContext'],
     params: WithoutHttp<OpenAIRunContextParams>,

@@ -1,5 +1,9 @@
 import { logger } from '@librechat/data-schemas';
-import { isFailedToolOutput, CHANNEL_RUN_FAILURES } from 'librechat-data-provider';
+import {
+  isFailedToolOutput,
+  CHANNEL_RUN_FAILURES,
+  CHANNEL_REFUSAL_REASON_MAX_CHARS,
+} from 'librechat-data-provider';
 import type {
   ChannelRunFailureCode,
   ChannelRunIncomplete,
@@ -112,6 +116,7 @@ const passing = new Set<ChannelRunFailureCode>([
   'timed_out',
   'tool_sign_in',
   'tool_unavailable',
+  'plugin_check_failed',
 ]);
 
 const reasons = new Set<string>([...CHANNEL_RUN_FAILURES, 'insufficient_quota']);
@@ -271,6 +276,10 @@ export function createChannelResponseProjection(deps: ChannelResponseProjectionD
         ...(incomplete && { incomplete }),
         ...(status === 'failed' && retryableFailure(response) ? { retryable: true } : {}),
         ...(reason && { failureCode: reason }),
+        ...(reason === 'plugin_refused' &&
+          response.error && {
+            failureReason: response.error.message.slice(0, CHANNEL_REFUSAL_REASON_MAX_CHARS),
+          }),
         ...(skipped && { toolsLeftOut: skipped }),
         ...(response.recovery ? { recovery: response.recovery } : {}),
         text: terminal ? responseOutputText(response) : '',

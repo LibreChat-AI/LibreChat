@@ -2556,7 +2556,17 @@ describe('the secrets of an agent for a command', () => {
     expect(describeWith({ names, supported: true })).toContain(
       '- $SHOP_TOKEN: api.example.com, eu.example.com',
     );
-    expect(describeWith({ names, supported: false })).toContain('cannot use: SHOP_TOKEN');
-    expect(describeWith({ names: [], supported: true })).toBe(describeWith());
+    const unusable = 'cannot use: SHOP_TOKEN. Commands run without them.';
+    const outdated = describeWith({ names, supported: false });
+    expect(outdated).toContain(unusable);
+    expect(outdated).toContain('@librechat/code on that computer is older than 0.2.0');
+    expect(outdated).toContain('older than v1.29.12, which only an admin can update');
+    expect(outdated).toContain('then `lc-code access` with your level');
+    const disabled = describeWith({ names, supported: false, disabled: true });
+    expect(disabled.endsWith(unusable)).toBe(true);
+    for (const supported of [true, false]) {
+      expect(describeWith({ names: [], supported })).toBe(describeWith());
+      expect(describeWith({ supported })).toBe(describeWith());
+    }
   });
 });

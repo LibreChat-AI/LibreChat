@@ -6,6 +6,7 @@ import {
 } from '@librechat/data-schemas';
 import type { CodeApprovalMode, TFile, TReasoningOverride } from 'librechat-data-provider';
 import type { ScheduledMCPIdentity } from 'librechat-data-provider';
+import type { PluginNote } from 'librechat-data-provider';
 import type {
   AgentContinueTriggerEnvelope,
   AgentFireTriggerEnvelope,
@@ -28,6 +29,7 @@ import { PROJECT_RESOURCES_CHANGED } from '~/projects/turn';
 import { readRunTrigger } from '~/agents/authority/trigger';
 import { SESSION_START_SOURCE } from '../sessions/origin';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { getPlainErrorText } from '../failures/host';
 import { fill } from '~/agents/events/placeholders';
 import { dispatchAgentTrigger } from './dispatch';
 import { PLACE_REFUSED, waits } from './wait';
@@ -86,6 +88,8 @@ export type AgentTriggerContinuePreparation =
        * a fresh ordinary Agent turn rather than inject into an existing run. */
       files?: Partial<TFile>[];
       quotes?: string[];
+      /** What plugins added when they read the message. */
+      pluginContext?: PluginNote[];
       manualSkills?: string[];
       /** Parent-selected coding preference for a completion turn. Admission
        * revalidates it against live policy; event payloads cannot supply it. */
@@ -468,7 +472,7 @@ function errorMessage(value: unknown): string | undefined {
     if (key in record) {
       const message = record[key];
       if (typeof message === 'string' && message.length > 0) {
-        return message;
+        return getPlainErrorText(message);
       }
     }
   }
@@ -907,6 +911,9 @@ async function startRun(
       }),
       ...(readyPreparation?.quotes != null && {
         quotes: readyPreparation.quotes,
+      }),
+      ...(readyPreparation?.pluginContext != null && {
+        pluginContext: readyPreparation.pluginContext,
       }),
       ...(readyPreparation?.codeApprovalMode != null && {
         codeApprovalMode: readyPreparation.codeApprovalMode,

@@ -48,7 +48,12 @@ function createRun({
     canCreateSkill: step('skills', true),
     loadToolDefinitions: step('tools', { tools: [] }),
     discoverConnectedAgents: step('handoffs', { agentConfigs: new Map(), edges: [] }),
-    openMemories: () => async () => ({ contents: [] }),
+    openMemories: () => ({
+      load: async () => undefined,
+      read: async () => ({ contents: [] }),
+      rights: async () => ({ allowed: false, reader: 'key' }),
+    }),
+    openTurnContext: async () => undefined,
     resolveSubagents: step('subagents', { runAgents, agentToolContexts: new Map() }),
   } as unknown as jest.Mocked<RemoteAgentServices>;
   const deps = {

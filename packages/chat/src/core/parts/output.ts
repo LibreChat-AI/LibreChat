@@ -59,10 +59,11 @@ export type OutputVariant = 'default' | 'terminal' | 'data';
 
 /** The text, error flag and JSON flag the output renderer draws. */
 export function extractText(raw: string, variant: OutputVariant = 'default'): ExtractedText {
-  /** Command output keeps its exact bytes, whitespace-only output included:
-   *  indentation and blank lines are part of it. */
   if (variant === 'terminal') {
-    return { text: raw, rawError: '', error: isError(raw.trim()), isJson: false };
+    const error = isError(raw.trim());
+    // Drop only the SDK's retry instruction. Keep command output and its whitespace verbatim.
+    const text = error ? raw.replace(/\n Please fix your mistakes\.(?=\s*$)/, '') : raw;
+    return { text, rawError: '', error, isJson: false };
   }
 
   const trimmed = raw.trim();

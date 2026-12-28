@@ -450,6 +450,7 @@ export default function useQueueDrain(
         overrideRecoverySteerId: next.recoverySteerId,
         overrideExpectedPredecessorCreatedAt: expectedPredecessorCreatedAt,
         overrideQueuedMessageOrigin: queuedMessageOrigin,
+        ...(next.sendUnchecked === true && { sendUnchecked: true }),
       },
     );
     if (accepted === false) {

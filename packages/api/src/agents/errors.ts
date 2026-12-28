@@ -18,6 +18,7 @@ import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { PreflightError } from '~/agents/authority/readiness';
 import { AGENT_TOOL_OPTIONS_LIMIT_EXCEEDED } from './options';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
+import { SubmissionRefusedError } from './hooks/refusal';
 import { isNothingToSendError } from './remote/empty';
 import { getProviderStatus } from '~/utils/errors';
 import { getRunRefusal } from '~/stream/admission';
@@ -532,6 +533,9 @@ export function getAgentErrorMetadata(
   }
   if (error instanceof ModelNoAnswerError) {
     return { status: error.status, code: error.code };
+  }
+  if (error instanceof SubmissionRefusedError) {
+    return { status: error.status, code: error.body.code };
   }
   // The request left the model nothing to read, which its sender can put right.
   if (isNothingToSendError(error)) {

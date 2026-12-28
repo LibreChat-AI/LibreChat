@@ -1,4 +1,5 @@
 export * from './cause';
+export * from './plugin';
 export * from './source';
 export * from './payload';
 export * from './classify';

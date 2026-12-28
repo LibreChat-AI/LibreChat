@@ -22,7 +22,7 @@ const HISTORY_SELECT = '+privateTextTokens +trigger +providerItems';
 const MIN_SKIPPED_SHARE = 0.1;
 
 /** The turn context's fields: a user message's announced changes, a summary message's anchor. */
-const TURN_CONTEXT_SELECT = ' +contextUpdates +contextAnchor';
+export const TURN_CONTEXT_SELECT = ' +contextUpdates +contextAnchor';
 
 /** One message reduced to the fields the branch walks read. */
 export interface BranchLinkRow {

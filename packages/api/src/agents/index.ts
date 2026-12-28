@@ -5,6 +5,7 @@ export * from './attachments';
 export * from './artifacts';
 export * from './attachable';
 export * from './chain';
+export * from './chat/admission';
 export * from './chat/context';
 export * from './chat/late';
 export * from './chat/memories';

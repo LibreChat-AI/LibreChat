@@ -112,6 +112,7 @@ process starts none and reaches them through the run process.
   in `.env.agent-host`. It cannot name one that the run process does not start with, such as
   `JWT_SECRET`.
 - The folder of `DEPLOYMENT_PLUGINS_DIR`, if you use one, has to be mounted into both.
+  A plugin that reads messages and is missing in `agent-host` counts as a failed check there.
 - If you limit the memory of `agent-host`, count these programs, of all users.
 - When the run process restarts, its programs end, and the web process connects to them again.
 

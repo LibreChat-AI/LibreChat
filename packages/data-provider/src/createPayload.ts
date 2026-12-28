@@ -39,6 +39,7 @@ export default function createPayload(submission: t.TSubmission) {
     clientRequestId,
     recoverySteerId,
     expectedPredecessorCreatedAt,
+    sendUnchecked,
   } = submission;
   const { conversationId } = s.tConvoUpdateSchema.parse(conversation);
   const { endpoint } = endpointOption;
@@ -74,6 +75,7 @@ export default function createPayload(submission: t.TSubmission) {
     clientRequestId,
     recoverySteerId,
     expectedPredecessorCreatedAt,
+    ...(sendUnchecked === true && { sendUnchecked: true }),
   };
 
   return { server, payload };

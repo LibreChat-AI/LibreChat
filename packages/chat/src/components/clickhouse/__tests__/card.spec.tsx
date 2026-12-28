@@ -7,6 +7,8 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import type { ReactElement } from 'react';
 import type { ClickHouseChartProps, ClickHouseQueryActionsProps } from '../types';
 import type { ClickHouseToolCardProps } from '../Card';
+import { createReplyMemories, ReplyContext } from '../../../react/parts/memory';
+import { ToolDisclosureKeyContext } from '../../../react/parts/disclosure';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { MessagePartsHostProvider } from '../../../react/host';
 import { initEnglish } from '../../../__fixtures__/i18n';
@@ -226,6 +228,27 @@ describe('the result', () => {
     await waitFor(() => expect(screen.queryByText('MergeTree')).not.toBeInTheDocument());
   });
 
+  it('keeps the rows a reader opened when the result grows, and what holds them', async () => {
+    const memory = createReplyMemories().read('answer');
+    const reply = { memory, keyAt: String };
+    const page = (names: string[]) => (
+      <ReplyContext.Provider value={reply}>
+        <ToolDisclosureKeyContext.Provider value="call">
+          <Page
+            functionName="list_tables"
+            args="{}"
+            output={JSON.stringify(names.map((name) => ({ name, engine: 'Log' })))}
+          />
+        </ToolDisclosureKeyContext.Provider>
+      </ReplyContext.Provider>
+    );
+    const view = render(page(['sales']));
+    fireEvent.click(await screen.findByRole('button', { name: 'sales' }));
+    view.rerender(page(['sales', 'stores']));
+    expect(screen.getByRole('button', { name: 'sales' })).toHaveAttribute('aria-expanded', 'true');
+    expect(memory.chosen('group', ['call'])).toBe(true);
+  });
+
   it('shows cells no text can be made of', async () => {
     const odd = { toString: 'x', valueOf: 'y' };
     await draw({
@@ -235,6 +258,33 @@ describe('the result', () => {
     expect(screen.getByRole('tabpanel')).toHaveTextContent('{"toString":"x","valueOf":"y"}');
     expect(screen.getByText('Yes')).toBeInTheDocument();
     expect(onBoundaryError).not.toHaveBeenCalled();
+  });
+
+  it('opens one of two services with the same name', async () => {
+    const costs = ['a', 'b'].map((entityId) => ({
+      date: '2026-01-05',
+      entityId,
+      entityName: 'default',
+      entityType: 'service',
+      totalCHC: 1,
+      metrics: { computeCHC: 1 },
+    }));
+    const reply = { memory: createReplyMemories().read('answer'), keyAt: String };
+    render(
+      <ReplyContext.Provider value={reply}>
+        <ToolDisclosureKeyContext.Provider value="call">
+          <Page
+            functionName="get_organization_cost"
+            args="{}"
+            output={JSON.stringify({ grandTotalCHC: 2, costs })}
+          />
+        </ToolDisclosureKeyContext.Provider>
+      </ReplyContext.Provider>,
+    );
+    const [first, second] = await screen.findAllByRole('button', { name: /default/ });
+    fireEvent.click(first);
+    expect(first).toHaveAttribute('aria-expanded', 'true');
+    expect(second).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('adds up costs by entity and by day', async () => {

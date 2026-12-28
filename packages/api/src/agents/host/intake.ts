@@ -101,6 +101,7 @@ export function createRunIntake({
       grant: openRunGrant(handover.grant),
       secrets: secrets?.(),
       report: report?.(),
+      readers: handover.readers,
     };
     try {
       if (worker) {

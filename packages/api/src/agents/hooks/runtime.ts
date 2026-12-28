@@ -8,7 +8,7 @@ import type {
   HookEvent,
   PostToolBatchEntry,
 } from '@librechat/agents';
-import type { PluginHookCapabilities, PluginHookPlan } from './compatibility';
+import type { PluginHookCapabilities, PluginHookPlan, PluginHookPlanEntry } from './compatibility';
 import type { PluginHookHandler, PluginHooksDocument } from './schema';
 import type { GuardFailureRule } from './guard';
 import { createGuardFailureRule, PluginHookFailure } from './guard';
@@ -119,8 +119,13 @@ export interface RegisterPluginHooksOptions {
    */
   plan?: PluginHookPlan;
   context?: PluginHookRuntimeContext;
-  /** What a failed `PreToolUse` hook means for the call; without it, the call is refused. */
+  /**
+   * What a failed `PreToolUse` or `UserPromptSubmit` hook means; without it, the call or the
+   * message is refused.
+   */
   onGuardFailure?: GuardFailureRule;
+  /** Registers the hooks of these events only. */
+  handles?: (event: HookEvent) => boolean;
 }
 
 export interface PluginHookRegistration {
@@ -339,6 +344,15 @@ function getHookTimeoutMs(
   return undefined;
 }
 
+/** How long a hook may take before it counts as failed. */
+export function getHookLimitMs(
+  entry: Pick<PluginHookPlanEntry, 'sourceEvent' | 'handler' | 'timeoutMs'>,
+): number {
+  return (
+    getHookTimeoutMs(entry.sourceEvent, entry.handler, entry.timeoutMs) ?? DEFAULT_HOOK_TIMEOUT_MS
+  );
+}
+
 function getHandlerIdentity(
   sourceEvent: string,
   handler: PluginHookHandler,
@@ -373,7 +387,7 @@ function guard(
     const expired = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
         /** Settled before the abort, which the executor answers with no opinion. */
-        reject(new PluginHookFailure(`took longer than ${limitMs} ms`));
+        reject(new PluginHookFailure(`took longer than ${limitMs} ms`, true));
         deadline.abort();
       }, limitMs);
     });
@@ -390,7 +404,7 @@ function guard(
 }
 
 export function registerPluginHooks(options: RegisterPluginHooksOptions): PluginHookRegistration {
-  const { pluginId, registry, document, executor, context = {} } = options;
+  const { pluginId, registry, document, executor, handles, context = {} } = options;
   const onGuardFailure =
     options.onGuardFailure ?? createGuardFailureRule({ onGuardFailure: 'deny', canAsk: false });
   const plan = options.plan ?? planPluginHooks(document, executor.capabilities);
@@ -420,6 +434,9 @@ export function registerPluginHooks(options: RegisterPluginHooksOptions): Plugin
       continue;
     }
     const targetEvent = entry.targetEvent;
+    if (handles?.(targetEvent) === false) {
+      continue;
+    }
     const handlerIdentity = getHandlerIdentity(entry.sourceEvent, entry.handler, entry.condition);
     const seenSessionIds = entry.sourceEvent === 'SessionStart' ? new Set<string>() : undefined;
     const firedSessionIds = entry.handler.once === true ? new Set<string>() : undefined;
@@ -463,7 +480,7 @@ export function registerPluginHooks(options: RegisterPluginHooksOptions): Plugin
                   toolInput,
                 })
               : toolInput;
-    const isGuard = targetEvent === 'PreToolUse';
+    const isGuard = targetEvent === 'PreToolUse' || targetEvent === 'UserPromptSubmit';
     const fire: HookCallback<HookEvent> = (input, signal) => {
       const sessionId = getSessionId(input, context);
       const compactTrigger = compactTriggers.get(sessionId);
@@ -576,13 +593,14 @@ export function registerPluginHooks(options: RegisterPluginHooksOptions): Plugin
       targetEvent === 'PostCompact' ||
       targetEvent === 'StopFailure';
     const timeoutMs = getHookTimeoutMs(entry.sourceEvent, entry.handler, entry.timeoutMs);
-    const limitMs = timeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS;
+    const limitMs = getHookLimitMs(entry);
     const hook = isGuard
       ? guard(fire, limitMs, (error) =>
           onGuardFailure({
             plugin: pluginId,
             message: reportFailure(pluginId, entry.sourceEvent, error),
             demand: entry.handler.onFailure,
+            slow: error instanceof PluginHookFailure && error.slow,
           }),
         )
       : async (input: HookInput, signal: AbortSignal): Promise<HookOutput> => {

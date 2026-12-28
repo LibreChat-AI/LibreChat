@@ -34,6 +34,7 @@ const {
   awaitRunStorage,
   createRunSecrets,
   createProgramRunner,
+  createSubmissionRouter,
   createRunQueueClient,
   createRunViolationReport,
   createRunSignInClient,
@@ -112,6 +113,7 @@ const mount = (app, appConfig) => {
   });
 
   if (telemetry.enabled) app.use(telemetry.telemetryMiddleware);
+  app.use(createSubmissionRouter());
   app.use(capabilityContextMiddleware);
   app.use(attachAuditPolicy);
   app.post(

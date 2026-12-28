@@ -1,0 +1,417 @@
+import os from 'node:os';
+import path from 'node:path';
+import express from 'express';
+import mongoose from 'mongoose';
+import request from 'supertest';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { createMethods, createModels, logger, runAsSystem } from '@librechat/data-schemas';
+import type { AppConfig, IMongoFile } from '@librechat/data-schemas';
+import type { TrashPage } from 'librechat-data-provider';
+import type { AxiosInstance } from 'axios';
+import { createDeleteFileWithSecondaryStorage } from './storage';
+import { createTrashHandlers, startTrashPurge } from './trash';
+import { createFileProvisionRecovery } from './operations';
+import { createLocalFileDeleter } from '~/storage/local';
+import { finalizeFileDeletion } from './finalize';
+import { createVectorFileDeleter } from './rag';
+
+/** A permanent delete that fails must leave the file in Trash, where it can be tried again. */
+
+let mongo: MongoMemoryServer;
+let directory: string;
+let File: mongoose.Model<IMongoFile>;
+let methods: ReturnType<typeof createMethods>;
+/** Set to make the vector store unreachable. */
+let ragDown = false;
+/** Set to make the code service refuse a delete. */
+let codeRefuses = false;
+/** How many copies the code service still holds. */
+let codeCopies = 0;
+const owner = new mongoose.Types.ObjectId();
+const userId = owner.toString();
+const day = 86_400_000;
+
+const bytes = () => path.join(directory, userId, 'notes.txt');
+
+beforeAll(async () => {
+  directory = await mkdtemp(path.join(os.tmpdir(), 'trash-purge-'));
+  mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
+  createModels(mongoose);
+  await mongoose.connect(mongo.getUri());
+  File = mongoose.models.File as mongoose.Model<IMongoFile>;
+  methods = createMethods(mongoose);
+}, 30_000);
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await mongo?.stop();
+  await rm(directory, { recursive: true, force: true });
+});
+
+beforeEach(async () => {
+  ragDown = false;
+  codeRefuses = false;
+  codeCopies = 1;
+  await File.deleteMany({});
+  await mkdir(path.join(directory, userId), { recursive: true });
+  await writeFile(bytes(), 'notes');
+});
+
+/** Which of the two cleanup keys an admin has set. */
+type Setup = boolean | 'cleanup';
+const start = '2020-01-01T00:00:00Z';
+
+function config(switchedOn: Setup): AppConfig {
+  return {
+    paths: { uploads: directory, publicPath: directory },
+    fileConfig: switchedOn
+      ? {
+          retainedFileCleanup: true,
+          ...(switchedOn === true && { vectorOwnershipTrackingStart: start }),
+        }
+      : {},
+  } as unknown as AppConfig;
+}
+
+const code = async (_req: unknown, file: { file_id: string }) => {
+  if (codeRefuses) throw Object.assign(new Error('refused'), { response: { status: 403 } });
+  codeCopies -= 1;
+  await File.updateOne(
+    { file_id: file.file_id },
+    { $unset: { 'metadata.codeEnvRef': 1 } },
+    { timestamps: false },
+  );
+  return { deleted: true as const };
+};
+
+const vectors = () =>
+  createVectorFileDeleter({
+    baseUrl: 'http://rag.invalid',
+    httpClient: {
+      delete: async () => {
+        if (ragDown) throw new Error('socket hang up');
+        return {};
+      },
+    } as unknown as AxiosInstance,
+    generateToken: async () => 'token',
+    ownershipTrackingStart: start,
+  });
+
+type DeleteParams = Parameters<
+  Parameters<typeof createTrashHandlers>[0]['processDeleteRequest']
+>[0];
+
+function deleter(switchedOn: Setup, ragEnabled = true) {
+  const fileStorage = { ...methods, recovery: createFileProvisionRecovery() };
+  return async ({ files }: DeleteParams) => {
+    const deletedFileIds: string[] = [];
+    const failedFileIds: string[] = [];
+    const removedFileIds: string[] = [];
+    for (const file of files as unknown as IMongoFile[]) {
+      const local = createLocalFileDeleter({
+        deleteRagFile: async () => true,
+        hasOtherImageReference: async () => false,
+        logger,
+      });
+      const remove = createDeleteFileWithSecondaryStorage({
+        source: 'local',
+        deleteFile: local,
+        getDeleteFile: (source) => (source === 'execute_code' ? code : vectors()),
+        clearFileEmbeddings: methods.clearFileEmbeddings,
+        isFileStorageClean: methods.isFileStorageClean,
+        fileStorage,
+        logger,
+        ragEnabled,
+        onRemoval: () => removedFileIds.push(file.file_id),
+      });
+      await remove({ user: { id: userId }, config: config(switchedOn) } as never, file as never)
+        .then(() => deletedFileIds.push(file.file_id))
+        .catch(() => failedFileIds.push(file.file_id));
+    }
+    return finalizeFileDeletion(
+      {
+        deletedFileIds,
+        failedFileIds,
+        removedFileIds,
+        files: files as never,
+        userId,
+        fileConfig: config(switchedOn).fileConfig,
+        ragEnabled,
+      },
+      {
+        deleteFiles: methods.deleteFiles,
+        removeAgentResourceFilesFromAllAgents: methods.removeAgentResourceFilesFromAllAgents,
+        failTrashedFiles: methods.failTrashedFiles,
+        logger,
+      },
+    );
+  };
+}
+
+function app(switchedOn: Setup, ragEnabled = true) {
+  const server = express();
+  server.use(express.json());
+  server.use((req, _res, next) => {
+    Object.assign(req, { user: { id: userId }, config: config(switchedOn) });
+    next();
+  });
+  const handlers = createTrashHandlers({
+    ...methods,
+    processDeleteRequest: deleter(switchedOn, ragEnabled),
+  });
+  server.get('/trash', handlers.list);
+  server.post('/trash/:fileId', handlers.trash);
+  server.post('/trash/:fileId/restore', handlers.restore);
+  server.delete('/trash/:fileId', handlers.purge);
+  return server;
+}
+
+async function addFile(extra: Record<string, unknown> = {}) {
+  await File.create({
+    file_id: 'notes',
+    user: owner,
+    filename: 'notes.txt',
+    filepath: `/uploads/${userId}/notes.txt`,
+    type: 'text/plain',
+    bytes: 5,
+    source: 'local',
+    embedded: true,
+    embeddingOwnersComplete: true,
+    embeddingOwnersTrackedAt: new Date(),
+    ...extra,
+  });
+}
+
+const codeCopy = {
+  metadata: {
+    codeEnvRef: { kind: 'user', id: userId, storage_session_id: 'session', file_id: 'copy' },
+  },
+};
+
+const listed = async (server: express.Express) =>
+  ((await request(server).get('/trash').expect(200)).body as TrashPage).files;
+
+it('keeps a file in Trash, restorable, when the delete was refused before removing anything', async () => {
+  const server = app(false);
+  await addFile();
+  await request(server).post('/trash/notes').expect(204);
+
+  await request(server).delete('/trash/notes').expect(503);
+  const { body } = await request(server).delete('/trash/notes').expect(503);
+  expect(body).toEqual({ code: 'FILE_CLEANUP_BLOCKED' });
+
+  const [file] = await listed(server);
+  expect(file).toMatchObject({ file_id: 'notes' });
+  expect(file.deletion).toBeUndefined();
+  await request(server).post('/trash/notes/restore').expect(204);
+  await expect(readFile(bytes(), 'utf8')).resolves.toBe('notes');
+});
+
+it('keeps a partly deleted file in Trash without restore until deleting it again works', async () => {
+  const server = app(true);
+  await addFile();
+  await request(server).post('/trash/notes').expect(204);
+  ragDown = true;
+
+  const { body } = await request(server).delete('/trash/notes').expect(503);
+  expect(body.code).toBeUndefined();
+
+  expect(await listed(server)).toMatchObject([{ file_id: 'notes', deletion: 'failed' }]);
+  await request(server).post('/trash/notes/restore').expect(404);
+  ragDown = false;
+  await request(server).delete('/trash/notes').expect(204);
+  expect(await listed(server)).toEqual([]);
+  await expect(readFile(bytes(), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('keeps a file listed when the scheduled purge after its Trash time fails', async () => {
+  const server = app(false);
+  await addFile({
+    trashedAt: new Date(Date.now() - 31 * day),
+    purgeAfter: new Date(Date.now() - 1),
+  });
+  const sweep = startTrashPurge(
+    { appConfig: config(false) },
+    { ...methods, processDeleteRequest: deleter(false), runAsSystem },
+  );
+  await sweep.stop();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  expect(await listed(server)).toMatchObject([{ file_id: 'notes', deletion: 'failed' }]);
+  await request(server).post('/trash/notes/restore').expect(404);
+});
+
+it('removes no copy when the delete of another copy is bound to be refused', async () => {
+  const server = app('cleanup');
+  await addFile(codeCopy);
+  await request(server).post('/trash/notes').expect(204);
+
+  await request(server).delete('/trash/notes').expect(503);
+
+  expect(codeCopies).toBe(1);
+  expect((await listed(server))[0].deletion).toBeUndefined();
+  await request(server).post('/trash/notes/restore').expect(204);
+});
+
+it('withholds restore when a delete from outside Trash removed part of a file', async () => {
+  const server = app(true);
+  await addFile(codeCopy);
+  await request(server).post('/trash/notes').expect(204);
+  codeRefuses = true;
+  const files = await File.find({ file_id: 'notes' }).lean();
+
+  await deleter(true)({ files } as never);
+
+  expect(await listed(server)).toMatchObject([{ file_id: 'notes', deletion: 'failed' }]);
+  await request(server).post('/trash/notes/restore').expect(404);
+  codeRefuses = false;
+  await request(server).delete('/trash/notes').expect(204);
+});
+
+it('leaves the record of another person who holds the same file_id restorable', async () => {
+  const server = app(true);
+  await addFile(codeCopy);
+  await request(server).post('/trash/notes').expect(204);
+  const files = await File.find({ file_id: 'notes' }).lean();
+  const other = new mongoose.Types.ObjectId();
+  await addFile({ user: other, trashedAt: new Date(), purgeAfter: new Date(Date.now() + day) });
+  codeRefuses = true;
+
+  await deleter(true)({ files } as never);
+
+  const theirs = await File.findOne({ user: other }).lean();
+  expect(theirs?.purgeStartedAt ?? null).toBeNull();
+  expect(await listed(server)).toMatchObject([{ file_id: 'notes', deletion: 'failed' }]);
+});
+
+it.each([
+  [
+    'a delete from outside Trash that ended without an answer',
+    { purgeStartedAt: null, storageOperations: { deletionPending: true } },
+    'failed',
+  ],
+  ['a failed delete from an older server', { purgeRetryable: true }, 'failed'],
+  ['a delete that never finished', { purgeStartedAt: new Date(Date.now() - 2 * day) }, 'failed'],
+  ['a delete still running', { purgeStartedAt: new Date() }, 'running'],
+])('lists %s', async (_case, stored, deletion) => {
+  await addFile({
+    trashedAt: new Date(Date.now() - 3 * day),
+    purgeAfter: new Date(Date.now() - 2 * day),
+    purgeStartedAt: new Date(Date.now() - 2 * day),
+    ...stored,
+  });
+
+  expect(await listed(app(false))).toMatchObject([{ file_id: 'notes', deletion }]);
+});
+
+it.each([
+  ['before the first copy', { ...codeCopy }],
+  ['after the code copy', {}],
+  ['after the vectors', { ...codeCopy, embedded: false }],
+  ['after the primary', { embedded: false }],
+] as const)('resumes an interrupted purge %s without permitting restore', async (stage, copies) => {
+  const server = app(true);
+  await addFile({
+    ...copies,
+    trashedAt: new Date(0),
+    purgeStartedAt: new Date(),
+    purgeAfter: new Date(0),
+    storageOperations: { deleting: 'stopped', deletionPending: true, heartbeat: new Date() },
+  });
+  if (stage === 'after the primary') await rm(bytes());
+  expect(await listed(server)).toMatchObject([{ deletion: 'running' }]);
+  await File.collection.updateOne(
+    { file_id: 'notes' },
+    { $set: { 'storageOperations.heartbeat': new Date(0) } },
+  );
+  expect(await listed(server)).toMatchObject([{ deletion: 'failed' }]);
+  await request(server).post('/trash/notes/restore').expect(404);
+  await request(server).delete('/trash/notes').expect(204);
+  expect(await listed(server)).toEqual([]);
+  expect(await File.exists({ file_id: 'notes' })).toBeNull();
+  if ('metadata' in copies) expect(codeCopies).toBe(0);
+  await expect(readFile(bytes())).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it.each([
+  ['an expired heartbeat', false],
+  ['a legacy token without a RAG API', true],
+] as const)('reports missing setup before and after takeover of %s', async (_case, legacy) => {
+  await addFile({
+    ...codeCopy,
+    trashedAt: new Date(0),
+    purgeStartedAt: new Date(0),
+    purgeAfter: new Date(0),
+    storageOperations: {
+      deleting: 'stopped',
+      deletionPending: true,
+      ...(!legacy && { heartbeat: new Date(0) }),
+    },
+  });
+
+  const expectBlocked = async (server: express.Express) => {
+    await request(server).delete('/trash/notes').expect(503, { code: 'FILE_CLEANUP_BLOCKED' });
+    expect(await listed(server)).toMatchObject([{ file_id: 'notes', deletion: 'failed' }]);
+    await request(server).post('/trash/notes/restore').expect(404);
+    expect(codeCopies).toBe(1);
+    await expect(readFile(bytes(), 'utf8')).resolves.toBe('notes');
+  };
+
+  // Disabled cleanup refuses before acquisition. A legacy token must first be observed.
+  await expectBlocked(legacy ? app(true, false) : app(false));
+  const held = await File.findOne({ file_id: 'notes' }).lean();
+  expect(held?.storageOperations?.deleting).toBe('stopped');
+  if (legacy) {
+    await File.collection.updateOne(
+      { file_id: 'notes' },
+      { $set: { 'storageOperations.firstSeen': new Date(0) } },
+    );
+  }
+  // Missing ownership tracking or a missing RAG API refuses after the new owner takes over.
+  await expectBlocked(legacy ? app(true, false) : app('cleanup'));
+  const released = await File.findOne({ file_id: 'notes' }).lean();
+  expect(released?.storageOperations?.deleting).toBeUndefined();
+
+  const configured = app(true);
+  await request(configured).delete('/trash/notes').expect(204);
+  expect(await listed(configured)).toEqual([]);
+});
+
+it.each([
+  ['names the files this server is not set up to delete', false, false, ['notes']],
+  ['leaves an outage unnamed', true, true, undefined],
+] as const)('%s', async (_case, switchedOn, down, blocked) => {
+  ragDown = down;
+  await addFile();
+  const files = await File.find({ file_id: 'notes' }).lean();
+
+  const outcome = await deleter(switchedOn)({ files } as never);
+
+  expect(outcome.failedFileIds).toEqual(['notes']);
+  expect(outcome.blockedFileIds).toEqual(blocked);
+});
+
+it.each([
+  ['recorded vectors', {}],
+  [
+    'a settled search upload',
+    {
+      embedded: false,
+      storageOperations: {
+        provisioning: ['a'],
+        searchUploads: [{ token: 'a', namespace: 'agent', startedAt: new Date(0) }],
+      },
+    },
+  ],
+] as const)('keeps both copies for %s without a RAG API', async (_case, extra) => {
+  const server = app(true, false);
+  await addFile({ ...codeCopy, ...extra });
+  await request(server).post('/trash/notes').expect(204);
+
+  const { body } = await request(server).delete('/trash/notes').expect(503);
+
+  expect(body).toEqual({ code: 'FILE_CLEANUP_BLOCKED' });
+  expect(codeCopies).toBe(1);
+  await request(server).post('/trash/notes/restore').expect(204);
+});

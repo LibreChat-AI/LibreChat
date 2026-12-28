@@ -23,6 +23,8 @@ import type { PrimeInvokedSkillsForProfilesDeps } from '../skillFiles';
 import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
 import type { AgentKeyMCPGrantHost } from '~/apiKeys/grants';
 import type { ResponseTitleHost } from '../responses/title';
+import type { MCPAccessSource } from '~/mcp/instructions';
+import type { RunContextDb } from '../turnContext/run';
 import type { ServerRequest } from '~/types/http';
 import type { AgentRunBalance } from '../balance';
 import type { RemoteMemoryDb } from './memories';
@@ -55,6 +57,7 @@ import { getSafeErrorCode } from '../failures/remote';
 import { getPluginHookSource } from '../hooks/source';
 import { maybePrewarmCodeSandbox } from '../prewarm';
 import { getRemoteRunKeyId } from '~/apiKeys/grants';
+import { openRunContext } from '../turnContext/run';
 import { isGranted } from '../authority/execution';
 import { getAgentErrorMetadata } from '../errors';
 import { hasEntityEmbeddings } from '~/files/rag';
@@ -119,6 +122,7 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
     getRunFileCandidates: FileMethods['getRunFileCandidates'];
   } & RemoteRunDb &
     RemoteMemoryDb &
+    RunContextDb &
     Omit<
       RemoteAgentDeps['initializerDb'],
       keyof AppInitialization | 'filterFilesByAgentAccess' | 'hasEntityEmbeddings'
@@ -147,6 +151,7 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
   ): ReturnType<RemoteAgentServices['getEndpointModels']>;
   getEndpointsConfig: Parameters<typeof loadChatEndpointConfig>[2];
   getConfigServers(req: ServerRequest): ReturnType<RemoteAgentServices['getConfigServers']>;
+  getMCPRegistry(): MCPAccessSource;
   loadToolDefinitions(
     params: RemoteToolDefinitionsParams & Http,
   ): ReturnType<RemoteAgentServices['loadToolDefinitions']>;
@@ -304,6 +309,8 @@ function bindServices(
       ),
     buildScopedContext: (params) => helpers.buildAgentScopedContext({ ...params, req }),
     openMemories: (params) => openRemoteMemories({ ...params, req }, db),
+    openTurnContext: (params) =>
+      openRunContext({ ...params, req }, { ...db, getMCPRegistry: wiring.getMCPRegistry }),
     applyContext: (apply, params, deps) => apply({ ...params, req }, deps),
     files: (host) => ({ ...host, req }),
   };

@@ -709,6 +709,7 @@ const build = (): PartRenderers => ({
         steer={part[ContentTypes.STEER]}
         files={part.files}
         quotes={part.quotes}
+        pluginContext={part.pluginContext}
         steerId={part.steerId}
         createdAt={part.createdAt}
         isSubmitting={isSubmitting}

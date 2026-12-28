@@ -66,6 +66,7 @@ export default {
     '<rootDir>/jest.setup.cjs',
     '<rootDir>/../../config/jest.setup.logging.cjs',
     '<rootDir>/../../config/jest.setup.mongo.cjs',
+    '<rootDir>/../../config/jest.setup.loopback.cjs',
   ],
   maxWorkers,
   workerIdleMemoryLimit,

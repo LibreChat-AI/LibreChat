@@ -189,6 +189,8 @@ export function createBackgroundResponseService(deps: BackgroundResponseDependen
       envelope: ResponsesRunEnvelope,
       idempotencyKey?: string,
       sourceKeyId?: string,
+      /** What sign-in found: the server made the key for an integration. Never read from a request. */
+      sourceKeyBound?: boolean,
     ): Promise<BackgroundResponseResult> {
       const request = envelope.payload;
       if (request.background !== true || request.store === false || request.stream === true)
@@ -220,6 +222,7 @@ export function createBackgroundResponseService(deps: BackgroundResponseDependen
         ...continuation,
         agentId: request.model,
         ...(sourceKeyId == null ? {} : { sourceKeyId }),
+        ...(sourceKeyId != null && sourceKeyBound === true && { sourceKeyBound }),
         responseId,
         requestKey: idempotencyKey ?? randomUUID(),
         fingerprint: createHash('sha256').update(requestJSON).digest('hex'),

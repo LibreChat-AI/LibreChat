@@ -12,6 +12,7 @@ import {
 } from '../../react/parts/disclosure';
 import { NAV_CLEARANCE, PANE_COPY_REVEAL, TOOL_ROW_CLASSES, ROW_GLYPH_SLOT } from './rows';
 import { unescapeJsonString } from '../../core/parts/parseJsonField';
+import { usePanelChoice } from '../../react/parts/panel';
 import { useMessagePartsHost } from '../../react/host';
 import useExpandCollapse from './useExpandCollapse';
 import CopyButton from './CopyButton';
@@ -112,7 +113,7 @@ export default function AgentHandoff({
 }: AgentHandoffProps): React.JSX.Element {
   const localize = useLocalize();
   const { useAgent, renderAgentIcon } = useMessagePartsHost();
-  const [showInfo, setShowInfo] = useState(false);
+  const [showInfo, setShowInfo] = usePanelChoice('info');
   useToolContentRequest(showInfo);
   const [isCopied, setIsCopied] = useState(false);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout>>();

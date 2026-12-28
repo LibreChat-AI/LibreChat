@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
+import { isAxiosError } from 'axios';
 import debounce from 'lodash/debounce';
 import { Tools } from 'librechat-data-provider';
 import { SquareTerminal, Check, X } from 'lucide';
@@ -10,6 +11,10 @@ import { useToolCallMutation } from '~/data-provider';
 import { cn, normalizeLanguage } from '~/utils';
 import { useMessageContext } from '~/Providers';
 import { useLocalize } from '~/hooks';
+
+/** Whether a rule of the server refused the program, so trying again does not help. */
+const isNotAllowed = (error: unknown): boolean =>
+  isAxiosError<{ code?: unknown }>(error) && error.response?.data?.code === 'tool_not_allowed';
 
 type RunState = 'idle' | 'loading' | 'success' | 'error';
 
@@ -25,8 +30,11 @@ const RunCode: React.FC<RunCodeProps> = React.memo(
     const localize = useLocalize();
     const { showToast } = useToastContext();
     const execute = useToolCallMutation(Tools.execute_code, {
-      onError: () => {
-        showToast({ message: localize('com_ui_run_code_error'), status: 'error' });
+      onError: (error) => {
+        const message = isNotAllowed(error)
+          ? 'com_ui_run_code_not_allowed'
+          : 'com_ui_run_code_error';
+        showToast({ message: localize(message), status: 'error' });
       },
     });
 
