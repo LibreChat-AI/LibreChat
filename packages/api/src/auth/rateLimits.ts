@@ -29,6 +29,25 @@ export function createLoginLimiter(
   });
 }
 
+/**
+ * Renewals of admin panel sessions. The panel's server sends them for everybody who uses it, on
+ * every page load, so only refused ones count, apart from the sign-ins. A provider that fails to
+ * answer counts too: the route answers 401 then, as for a refused token.
+ */
+export function createAdminRefreshLimiter(
+  deps: Omit<Dependencies, 'logViolation'>,
+): RateLimitRequestHandler {
+  const { env } = deps;
+  return createLimiter(deps, {
+    namespace: 'admin_refresh_limiter',
+    window: env.LOGIN_WINDOW ?? 5,
+    max: env.LOGIN_MAX ?? 7,
+    onlyRefused: true,
+    message: (minutes) =>
+      `Too many failed session renewals, please try again after ${minutes} minutes.`,
+  });
+}
+
 export function createRegisterLimiter(deps: Dependencies): RateLimitRequestHandler {
   const { env } = deps;
   return createLimiter(deps, {
