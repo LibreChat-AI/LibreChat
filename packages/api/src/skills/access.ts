@@ -187,16 +187,14 @@ export function createSkillUseCheck(deps: SkillUseDeps): SkillUseCheck {
   return ({ req, scopes, made }) => {
     const userId = req?.user?.id;
     let loaded: Promise<SkillUser | null> | undefined;
-    const refuse = (error: Error) => {
+    const unavailable = (error: unknown): never => {
       logger.warn('[skillUse] Could not check access to a skill', getSafeErrorMetadata(error));
+      throw new Error('Could not check skill access. Please try again.');
     };
     const load = (): Promise<SkillUser | null> => {
       loaded ??=
         userId && scopes?.length
-          ? loadSkillUser(userId, deps).catch((error: Error) => {
-              refuse(error);
-              return null;
-            })
+          ? loadSkillUser(userId, deps).catch(unavailable)
           : Promise.resolve(null);
       return loaded;
     };
@@ -207,7 +205,7 @@ export function createSkillUseCheck(deps: SkillUseDeps): SkillUseCheck {
         return false;
       }
       const id = String(skill._id);
-      const granting = scopes?.filter((scope) => scope.ids.some((other) => String(other) === id));
+      const granting = scopes?.filter((scope) => scope.ids.includes(id));
       if (granting?.length === 0 && !made?.has(id)) {
         return false;
       }
@@ -229,19 +227,16 @@ export function createSkillUseCheck(deps: SkillUseDeps): SkillUseCheck {
       if (skill.deployment === true) {
         return true;
       }
-      try {
-        return await deps.checkPermission({
+      return deps
+        .checkPermission({
           userId: user.id,
           role: user.role,
           idOnTheSource: user.idOnTheSource,
           resourceType: ResourceType.SKILL,
           resourceId: id,
           requiredPermission: PermissionBits.VIEW,
-        });
-      } catch (error) {
-        refuse(error as Error);
-        return false;
-      }
+        })
+        .catch(unavailable);
     };
 
     return { user: load, accept };

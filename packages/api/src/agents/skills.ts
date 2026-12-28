@@ -496,7 +496,7 @@ export function canAuthorSkillFiles({
 /** What one agent's set-up decided about skills that a later call has to know. */
 export interface SkillScope {
   /** Every skill the agent could use in this run, before the user's switches. */
-  ids: Types.ObjectId[];
+  ids: string[];
   /** See `hasSelectedSkills`. */
   selectedByAgent: boolean;
 }

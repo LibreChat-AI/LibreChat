@@ -1,4 +1,3 @@
-import { Types } from 'mongoose';
 import type { HookCallback } from '@librechat/agents';
 import type { SkillLearningDeps, SkillLearningTarget, GuidedSkill } from './learning';
 import type { ServerRequest } from '~/types';
@@ -472,7 +471,7 @@ describe('pre-review refusals before asking', () => {
       agents: [
         {
           ...AGENT,
-          skillScope: { ids: [new Types.ObjectId(deploymentId)], selectedByAgent: false },
+          skillScope: { ids: [deploymentId], selectedByAgent: false },
         },
       ],
       deps: {

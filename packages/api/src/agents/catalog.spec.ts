@@ -12,6 +12,7 @@ import type { Types } from 'mongoose';
 import type { ToolExecuteOptions } from './handlers';
 import {
   mergeDeploymentSkillIds,
+  getDeploymentSkillIdByName,
   initializeDeploymentSkills,
   createDeploymentSkillMethods,
 } from '~/skills/deployment';
@@ -92,21 +93,26 @@ interface RunOptions {
   contextWindowTokens?: number;
   userId?: string;
   defaultActiveOnShare?: boolean;
-  /** The role and permission reads fail while this says so. */
-  outage?: () => boolean;
+  /** Which lookup fails on this call. */
+  outage?: () => 'user' | 'permission' | undefined;
   missing?: 'scope' | 'check';
 }
 
 /** The use check over the real user, roles and permissions of the test database. */
-const skillCheck = (outage?: () => boolean) =>
+const skillCheck = (outage?: RunOptions['outage']) =>
   createSkillUseCheck({
-    getUserById: methods.getUserById,
+    getUserById: async (id, select) => {
+      if (outage?.() === 'user') {
+        throw new Error('database unavailable');
+      }
+      return methods.getUserById(id, select);
+    },
     getRoleByName: async (role) =>
       ({ permissions: { SKILLS: { USE: role !== 'RESTRICTED' } } }) as unknown as Awaited<
         ReturnType<AllMethods['getRoleByName']>
       >,
     checkPermission: async ({ resourceType, resourceId, requiredPermission }) => {
-      if (outage?.()) {
+      if (outage?.() === 'permission') {
         throw new Error('database unavailable');
       }
       return methods.hasPermission([me], resourceType, resourceId, requiredPermission);
@@ -139,7 +145,9 @@ async function run(accessibleSkillIds: Types.ObjectId[], options: RunOptions = {
   const configurable = {
     req,
     skillScope:
-      missing === 'scope' ? undefined : { ids: [...accessibleSkillIds], selectedByAgent: false },
+      missing === 'scope'
+        ? undefined
+        : { ids: accessibleSkillIds.map(String), selectedByAgent: false },
     accessibleSkillIds: catalog.activeSkillIds,
     activeSkillNames: catalog.activeSkillNames,
     codeEnvAvailable: true,
@@ -147,6 +155,7 @@ async function run(accessibleSkillIds: Types.ObjectId[], options: RunOptions = {
     fileAuthoringToolNames: new Set(['create_file', 'edit_file']),
   };
   const handler = createToolExecuteHandler({
+    getDeploymentSkillIdByName,
     getSkillByName: skills.getSkillByName,
     getSkillFileByPath: skills.getSkillFileByPath,
     getAuthorSkillByName: ({ name }) => methods.getAuthorSkillByName({ name, author: userId }),
@@ -245,19 +254,24 @@ describe('whether a skill may be used is decided when it is used', () => {
     expect(await agent.ways('lent')).toEqual(refused('lent'));
   });
 
-  it('refuses when access cannot be read, and reads it again on the next call', async () => {
-    const id = await createSkill('lent', { author: otherId });
-    let outage = true;
-    const agent = await run([id], {
-      skillStates: { [id.toString()]: true },
-      outage: () => outage,
-    });
-    await setUser({ skillStates: { [id.toString()]: true } });
+  it.each(['user', 'permission'] as const)(
+    'reports a failed %s lookup and retries on the next call',
+    async (lookup) => {
+      const id = await createSkill('lent', { author: otherId });
+      let outage = true;
+      const agent = await run([id], {
+        skillStates: { [id.toString()]: true },
+        outage: () => (outage ? lookup : undefined),
+      });
+      await setUser({ skillStates: { [id.toString()]: true } });
 
-    expect((await agent.ways('lent')).skill).toBe('Skill "lent" not found or not accessible');
-    outage = false;
-    expect((await agent.ways('lent')).skill).toBe('loaded');
-  });
+      expect((await agent.ways('lent')).skill).toBe(
+        'Could not check skill access. Please try again.',
+      );
+      outage = false;
+      expect((await agent.ways('lent')).skill).toBe('loaded');
+    },
+  );
 
   it('follows a skill to its new name', async () => {
     const id = await createSkill('before-rename');

@@ -292,6 +292,7 @@ function enrichLoadedToolsWithAgentContext({ result, req, ctx = {}, fallback = {
 
 /** Skill-related properties for ToolExecuteOptions (stable references, allocated once). */
 const skillToolDeps = {
+  getDeploymentSkillIdByName,
   getSkillByName: deploymentSkillMethods.getSkillByName,
   checkSkillUse: createSkillUseCheck({
     checkPermission,

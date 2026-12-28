@@ -209,7 +209,6 @@ import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/primi
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
-import { getDeploymentSkillIdByName } from '~/skills/deployment';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { DEFAULT_SKILL_IMPORT_LIMITS } from '~/skills/limits';
@@ -605,6 +604,7 @@ interface ToolOptions {
     | { status: 'conflict'; current: { _id: Types.ObjectId; name: string; version: number } }
     | { status: 'not_found' }
   >;
+  getDeploymentSkillIdByName?: (name: string) => string | undefined;
   /** Checks role-level skill creation permission for the current user. */
   canCreateSkill?: (params: { req: ServerRequest; user: SkillUser }) => Promise<boolean>;
   /** Checks resource-level edit permission for an existing skill. */
@@ -3695,7 +3695,7 @@ async function writeSkillMd({
   }
 
   if (!skill) {
-    if (getDeploymentSkillIdByName(skillName) != null) {
+    if (options.getDeploymentSkillIdByName?.(skillName) != null) {
       return errorResult(tc, skillRefusal(skillName));
     }
     const created = authorizeSkillWrite({ req, toolCallId: tc.id, name: skillName, skill: null });

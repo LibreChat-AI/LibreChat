@@ -3528,7 +3528,7 @@ export async function initializeAgent(
     skillCount,
     accessibleSkillIds: executableSkillIds,
     activeSkillNames,
-    skillScope: { ids: [...(accessibleSkillIds ?? [])], selectedByAgent },
+    skillScope: { ids: accessibleSkillIds?.map(String) ?? [], selectedByAgent },
     shownSkillIds,
     manualSkillPrimes: guidePrimes(tagStoredReferences(tagPrimeLocation(manualSkillPrimes))),
     alwaysApplySkillPrimes: guidePrimes(
