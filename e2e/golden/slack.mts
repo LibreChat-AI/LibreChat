@@ -78,23 +78,48 @@ export async function connectSlack(harness: Harness, agent: string) {
     return { fence, path, claimed, prepared };
   };
 
-  /** Starts the response, and follows it until it has ended. */
-  const answer = async ({ fence, path, prepared }: Awaited<ReturnType<typeof prepare>>) => {
+  type Taken = Awaited<ReturnType<typeof prepare>>;
+
+  /** Follows the response until it has this status. */
+  const follow = async ({ fence, path }: Taken, status = 'completed') => {
+    const seen: unknown[] = [];
+    const deadline = Date.now() + 30_000;
+    do {
+      if (Date.now() > deadline) throw new Error(`Not ${status}: ${JSON.stringify(seen.at(-1))}`);
+      if (seen.length > 0) await new Promise((resolve) => setTimeout(resolve, 50));
+      seen.push(await post(`${path}/advance`, { fence }));
+    } while (at(seen.at(-1), 'snapshot', 'status') !== status);
+    return seen;
+  };
+
+  /** Starts the response, and follows it until it has ended or waits for the person. */
+  const answer = async (taken: Taken, status?: 'requires_action') => {
+    const { fence, path, prepared } = taken;
     const response = await harness.client.expect('/api/agents/v1/responses', {
       token: text(prepared, 'apiKey'),
       headers: { 'Idempotency-Key': text(prepared, 'requestKey') },
       body: at(prepared, 'request') as Json,
     });
-    const responseId = text(response, 'id');
-    const seen = [await post(`${path}/response/bind`, { fence, responseId })];
-    const deadline = Date.now() + 30_000;
-    while (at(seen.at(-1), 'snapshot', 'status') !== 'completed') {
-      if (Date.now() > deadline) throw new Error(`Not answered: ${JSON.stringify(seen.at(-1))}`);
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      seen.push(await post(`${path}/advance`, { fence }));
-    }
-    return { response, seen };
+    const bound = await post(`${path}/response/bind`, { fence, responseId: text(response, 'id') });
+    return { response, seen: [bound, ...(await follow(taken, status))] };
   };
 
-  return { say, prepare, answer };
+  /** Approves what the response waits for, as the person does with the button in Slack. */
+  const approve = async ({ path }: Taken) => {
+    const click = { actor, revision: 'one', externalChannelId: 'D1' };
+    const action = at(await post(`${path}/review`, click), 'pendingAction');
+    const calls = at(action, 'payload', 'action_requests') as unknown[];
+    return post(`${path}/review/decision`, {
+      ...click,
+      decision: {
+        actionId: text(action, 'actionId'),
+        decisions: calls.map((call) => ({
+          tool_call_id: text(call, 'tool_call_id'),
+          decision: 'approve',
+        })),
+      },
+    });
+  };
+
+  return { say, prepare, answer, approve, follow };
 }
