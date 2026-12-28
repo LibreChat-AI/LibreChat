@@ -1865,6 +1865,18 @@ export class MCPConnectionFactory {
     return null;
   }
 
+  /** Retry a rejected supplemental scope only on the next sign-in the user starts. */
+  private offlineAccessRefused(flow: FlowState | null | undefined): boolean {
+    return (
+      flow?.status === 'FAILED' &&
+      flow.error === 'invalid_scope' &&
+      flow.metadata.addedOfflineAccess === true &&
+      flow.metadata.tenantId === this.tenantId &&
+      flow.metadata.serverGeneration ===
+        getMCPServerGeneration(this.serverDefinition as t.ParsedServerConfig)
+    );
+  }
+
   private isCurrentTenantOAuthFlow(meta: MCPOAuthFlowMetadata | undefined): boolean {
     const flowTenantId = meta?.tenantId;
     if (!this.tenantId) {
@@ -2259,6 +2271,7 @@ export class MCPConnectionFactory {
           this.allowedAddresses,
           this.tenantId,
           getServerProxy(this.serverConfig),
+          this.offlineAccessRefused(existingFlow),
         ),
       );
 
@@ -2894,6 +2907,7 @@ export class MCPConnectionFactory {
           this.allowedAddresses,
           this.tenantId,
           getServerProxy(this.serverConfig),
+          this.offlineAccessRefused(existingFlow),
         ),
       );
 

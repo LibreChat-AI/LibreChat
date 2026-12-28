@@ -23,11 +23,15 @@
  * fix and would require a distributed lock (e.g., Redis SETNX) around registration.
  */
 
+import { Keyv } from 'keyv';
 import type { OAuthClientInformation } from '@modelcontextprotocol/sdk/shared/auth.js';
+import type { IUser } from '@librechat/data-schemas';
 import type { OAuthTestServer } from './helpers/oauthTestServer';
+import type { MCPOAuthTokens } from '~/mcp/oauth';
 import { InMemoryTokenStore, createOAuthMCPServer } from './helpers/oauthTestServer';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { MCPOAuthHandler, MCPTokenStorage } from '~/mcp/oauth';
+import { FlowStateManager } from '~/flow/manager';
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: {
@@ -108,6 +112,38 @@ describe('MCPOAuthHandler - client registration reuse on reconnection', () => {
   });
 
   describe('Client reuse via findToken on reconnection', () => {
+    it('uses the resource scopes on the next sign-in after the issuer rejects the added scope', async () => {
+      server = await createOAuthMCPServer({
+        issueRefreshTokens: true,
+        resourceScopes: ['read'],
+        scopesSupported: ['read', 'offline_access'],
+      });
+      const flows = new FlowStateManager<MCPOAuthTokens | null>(new Keyv(), {
+        ttl: 30000,
+        retainedFailureTypes: ['mcp_oauth'],
+        ci: true,
+      });
+      const signIn = MCPConnectionFactory.openStoredSignIn(
+        { serverName: 'test-server', serverConfig: { type: 'streamable-http', url: server.url } },
+        { user: { id: 'user-1' } as IUser, flowManager: flows, useOAuth: true },
+      );
+      const first = new URL((await signIn.begin())!).searchParams;
+      expect(first.get('scope')).toBe('read offline_access');
+      const id = MCPOAuthHandler.generateFlowId('user-1', 'test-server');
+      const flow = await flows.getFlowState(id, 'mcp_oauth');
+      await flows.failFlowIfCurrent(
+        id,
+        'mcp_oauth',
+        flow!.createdAt,
+        first.get('state')!,
+        'invalid_scope',
+      );
+      const retry = new URL((await signIn.begin())!).searchParams;
+      await flows.completeFlow(id, 'mcp_oauth', null);
+      expect(retry.get('scope')).toBe('read');
+      expect(retry.has('prompt')).toBe(false);
+    });
+
     it.each([false, true])(
       'keeps sign-in working when upgrading a resource-only client (refused: %s)',
       async (rejectOfflineAccess) => {

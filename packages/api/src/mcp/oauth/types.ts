@@ -76,6 +76,8 @@ export interface OAuthClientInformation {
 
 export interface MCPOAuthFlowMetadata extends FlowMetadata {
   csrfAttemptBound?: boolean;
+  /** Whether this sign-in asked for offline access beyond the resource scopes. */
+  addedOfflineAccess?: boolean;
   serverName: string;
   userId: string;
   serverUrl: string;

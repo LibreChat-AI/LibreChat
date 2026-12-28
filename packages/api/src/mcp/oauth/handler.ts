@@ -945,8 +945,14 @@ export class MCPOAuthHandler {
   private static async registerForOfflineAccess(
     register: (scope: string) => Promise<OAuthClientInformation>,
     scope: string,
-    existing?: OAuthClientInformation,
+    existing: OAuthClientInformation | undefined,
+    refused: boolean,
   ): Promise<{ client: OAuthClientInformation; scope: string }> {
+    if (refused) {
+      const client = existing ?? (await register(scope));
+      client.offlineAccess = false;
+      return { client, scope };
+    }
     const requested = `${scope} offline_access`;
     if (existing?.offlineAccess === false) {
       return { client: existing, scope };
@@ -967,6 +973,10 @@ export class MCPOAuthHandler {
     } catch (error) {
       // A bound client remains usable even if registration is now closed.
       if (existing) {
+        logger.warn(
+          '[MCPOAuth] Offline registration failed, retaining the bound client',
+          getSafeErrorMetadata(error),
+        );
         return { client: existing, scope };
       }
       if (!(error instanceof InvalidScopeError || error instanceof InvalidClientMetadataError)) {
@@ -992,6 +1002,7 @@ export class MCPOAuthHandler {
     allowedAddresses?: string[] | null,
     tenantId?: string,
     proxy?: MCPServerProxy,
+    offlineAccessRefused = false,
   ): Promise<{ authorizationUrl: string; flowId: string; flowMetadata: MCPOAuthFlowMetadata }> {
     logger.debug(
       `[MCPOAuth] initiateOAuthFlow called for ${serverName} with URL: ${sanitizeUrlForLogging(serverUrl)}`,
@@ -1319,6 +1330,7 @@ export class MCPOAuthHandler {
       const resourceScope = scopes?.join(' ');
       const discovered = resourceScope || metadata.scopes_supported?.join(' ');
       let scope = config?.scope || discovered;
+      let addedOfflineAccess = false;
       const register = (requested?: string) =>
         this.registerOAuthClient(
           authServerUrl.toString(),
@@ -1341,13 +1353,19 @@ export class MCPOAuthHandler {
         metadata.scopes_supported?.includes('offline_access') &&
         metadata.grant_types_supported?.includes('refresh_token')
       ) {
-        const result = await this.registerForOfflineAccess(register, resourceScope, clientInfo);
+        const result = await this.registerForOfflineAccess(
+          register,
+          resourceScope,
+          clientInfo,
+          offlineAccessRefused,
+        );
         if (result.client !== clientInfo) {
           reusedStoredClient = false;
           reusedClientCredentialSetId = undefined;
         }
         clientInfo = result.client;
         scope = result.scope;
+        addedOfflineAccess = scope !== resourceScope;
       } else {
         clientInfo ??= await register(resourceScope ?? discovered);
       }
@@ -1440,6 +1458,7 @@ export class MCPOAuthHandler {
         ...(allowedDomains !== undefined && { allowedDomains }),
         ...(allowedAddresses !== undefined && { allowedAddresses }),
         oauthHeaders,
+        ...(addedOfflineAccess && { addedOfflineAccess }),
         ...(reusedStoredClient && { reusedStoredClient }),
         ...(reusedClientCredentialSetId && { reusedClientCredentialSetId }),
         ...(tenantId && { tenantId }),
