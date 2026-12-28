@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { isAxiosError } from 'axios';
 import { apiBaseUrl } from 'librechat-data-provider';
 import {
   Button,
@@ -28,6 +29,7 @@ import {
 import { getMCPStatusColor } from '~/components/MCP/mcpServerUtils';
 import ConnectionTile from '~/components/Channels/ConnectionTile';
 import LangfusePromptsDialog from './LangfusePromptsDialog';
+import useNotify from '~/components/Channels/useNotify';
 import Row from '~/components/Nav/Settings/Row';
 import { getPromptErrorMessage } from '~/utils';
 import { ErrorCard } from '~/components/ui';
@@ -57,6 +59,16 @@ function getConnectionStatusLabelKey(state: ConnectionTestState): TranslationKey
     default:
       return 'com_ui_langfuse_status_not_configured';
   }
+}
+
+/** The server answers these before it writes anything, so a stored connection still stands. */
+const REFUSED_STATUSES: ReadonlySet<number | undefined> = new Set([400, 403, 404, 502]);
+
+function getSaveErrorKey(error: unknown, stored: boolean): TranslationKeys {
+  const status = isAxiosError(error) ? error.response?.status : undefined;
+  return stored && REFUSED_STATUSES.has(status)
+    ? 'com_ui_langfuse_save_error_kept'
+    : 'com_ui_langfuse_save_error';
 }
 
 export type ConnectionCheck = {
@@ -126,6 +138,7 @@ export default function LangfuseConnection({
 }) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
+  const notify = useNotify();
   const { data: startupConfig } = useGetStartupConfig();
   // The server's `POST /prompts/sync` route requires `manage:prompts` in addition to the
   // `langfuse` config capability that gates this dialog, so an admin can see the
@@ -288,8 +301,9 @@ export default function LangfuseConnection({
         setIsEditingSecretKey(false);
         showToast({ message: localize('com_ui_langfuse_saved'), status: 'success' });
       },
-      onError: () => {
+      onError: (error) => {
         setConnectionTestState('failed');
+        notify.error(getSaveErrorKey(error, secretConfigured));
       },
     });
   };
@@ -317,11 +331,12 @@ export default function LangfuseConnection({
             setConnectionStatus(nextStatus);
             showToast({ message: localize('com_ui_langfuse_saved'), status: 'success' });
           },
-          onError: () => {
+          onError: (error) => {
             if (requestId !== connectionTestRequestRef.current) {
               return;
             }
             setConnectionTestState('failed');
+            notify.error(getSaveErrorKey(error, secretConfigured));
           },
         },
       );
