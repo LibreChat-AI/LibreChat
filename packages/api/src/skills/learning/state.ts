@@ -183,7 +183,7 @@ export interface LearningAgent extends PolicyAgentTree<LearningAgent> {
   accessibleSkillIds?: readonly SkillId[];
   skillScope?: SkillScope;
   /** The skills the catalog showed this agent; its scope can hold more. */
-  shownSkillIds?: readonly SkillId[];
+  shownSkillIds?: readonly string[];
   manualSkillPrimes?: readonly PrimedSkill[];
   alwaysApplySkillPrimes?: readonly PrimedSkill[];
 }

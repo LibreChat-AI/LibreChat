@@ -963,7 +963,7 @@ export type InitializedAgent = Agent & {
   /** Carried to the tool handlers, which decide at each call whether a skill may be used. */
   skillScope?: SkillScope;
   /** The skills the catalog showed the model. */
-  shownSkillIds?: import('mongoose').Types.ObjectId[];
+  shownSkillIds?: string[];
   /** Number of skills in the catalog (used to determine if SkillTool should be registered) */
   skillCount?: number;
   /**
@@ -3143,7 +3143,7 @@ export async function initializeAgent(
    */
   let executableSkillIds = accessibleSkillIds;
   let activeSkillNames: Set<string> | undefined;
-  let shownSkillIds: typeof accessibleSkillIds;
+  let shownSkillIds: string[] | undefined;
   /**
    * Authoring runs go through catalog injection even with nothing accessible:
    * `injectSkillCatalog` owns the `skill` tool registration, and a model that

@@ -666,7 +666,7 @@ export interface InjectSkillCatalogResult {
   /** Names the list read, for `read_file` to recover a skill authored under one of them. */
   activeSkillNames: Set<string>;
   /** The skills the model was shown, which is what the run has read of them. */
-  shownSkillIds: Types.ObjectId[];
+  shownSkillIds: string[];
 }
 
 /**
@@ -848,7 +848,7 @@ export async function injectSkillCatalog(
   }
 
   const modelInvocableSkillsAvailable = listedSkills.length > 0;
-  let shownSkillIds: Types.ObjectId[] = [];
+  let shownSkillIds: string[] = [];
 
   /**
    * Catalog text holds the listed skills only, so `disable-model-invocation`
@@ -874,7 +874,7 @@ export async function injectSkillCatalog(
      * the ones that stay are read by name. */
     const { entries } = measureCatalogDescriptions(listedSkills, catalogOptions);
     const shown = listedSkills.slice(0, entries).sort(compareByName);
-    shownSkillIds = shown.map((s) => s._id);
+    shownSkillIds = shown.map((s) => s._id.toString());
     const catalog = formatSkillCatalog(
       shown.map((s) => ({ name: s.name, description: s.description })),
       catalogOptions,

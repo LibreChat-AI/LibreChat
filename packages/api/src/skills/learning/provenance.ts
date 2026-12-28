@@ -346,7 +346,7 @@ function checkBranch(state: SkillLearningState): Promise<TaintSource | undefined
     }
     const used = usedByRequest.get(req) ?? new Map<string, UsedSkill>();
     const unknown = [...scan.skillIds].filter((id) => !used.has(id));
-    /** The catalog puts every active skill's description in the prompt, loaded or not. Ids that
+    /** The catalog puts each listed description in the prompt, loaded or not. Ids that
      *  are not database ids are operator deployment skills. */
     const catalog = new Set<string>();
     for (const agent of agents) {
