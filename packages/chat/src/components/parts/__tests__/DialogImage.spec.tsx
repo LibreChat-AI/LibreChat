@@ -97,20 +97,19 @@ describe('DialogImage watermark controls', () => {
     );
   });
 
-  it('keeps the overlay and names the labeled image for assistive tech', () => {
+  it('includes the AI label in the dialog image alt text', () => {
     render(
       <DialogImage
         isOpen
         onOpenChange={jest.fn()}
-        src="/media.png"
+        src="blob:labeled"
         downloadImage={jest.fn()}
         title="generated.png"
-        showOverlay
         labelText="AI-generated"
       />,
     );
 
-    expect(screen.getByTestId('watermark-badge')).toBeInTheDocument();
+    expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:labeled');
     expect(screen.getByRole('img')).toHaveAttribute('alt', 'generated.png, AI-generated');
   });
 

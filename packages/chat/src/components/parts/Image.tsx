@@ -14,6 +14,8 @@ import {
   loadLabeledImageBlob,
   resolveWatermarkOptions,
   resolveWatermarkLabelText,
+  resetLabeledImageCache,
+  useLabeledImageSrc,
   useUpdateWatermark,
   useWatermark,
   watermarkAccessibleText,
@@ -29,7 +31,6 @@ import {
 import { useMediaBase, useProtectedImage } from '../../react/parts/media';
 import { useMessagePartsHost } from '../../react/host';
 import { toAbsoluteFilePath } from '../../core/media';
-import WatermarkBadge from './WatermarkBadge';
 import DialogImage from './DialogImage';
 
 /** Max display height for chat images (Tailwind JIT class) */
@@ -38,6 +39,7 @@ export const IMAGE_MAX_H = 'max-h-[45vh]' as const;
 /** Test-only: resets module-level caches */
 export function _resetImageCaches(): void {
   resetImageCaches();
+  resetLabeledImageCache();
 }
 
 export interface ImageProps {
@@ -119,6 +121,16 @@ const Image = ({
     resolvedLabel.language,
     localize('com_ui_watermark'),
   );
+  const displaySrc = useLabeledImageSrc({
+    originalSrc: absoluteImageUrl,
+    fileId,
+    shareId,
+    labelVisible,
+    color: resolvedLabel.color,
+    size: resolvedLabel.size,
+    position: resolvedLabel.position,
+    language: resolvedLabel.language,
+  });
   const accessibleLabel = watermarkAccessibleText(labelText, localize('com_ui_watermark'));
   const imageAlt = discloseLabel
     ? localize('com_ui_labeled_image_alt', { 0: altText, 1: accessibleLabel })
@@ -344,7 +356,7 @@ const Image = ({
         {showSkeleton && <Skeleton className="absolute inset-0" aria-hidden="true" />}
         <img
           alt={imageAlt}
-          src={image.url}
+          src={displaySrc || image.url}
           onLoad={handleLoad}
           onError={handleError}
           className={cn(
@@ -354,14 +366,6 @@ const Image = ({
               : cn('h-auto w-auto max-w-full', IMAGE_MAX_H),
           )}
         />
-        {labelVisible && (
-          <WatermarkBadge
-            label={labelText}
-            color={resolvedLabel.color}
-            size={resolvedLabel.size}
-            position={resolvedLabel.position}
-          />
-        )}
       </button>
       {canEditWatermark && (
         <Button
@@ -386,7 +390,7 @@ const Image = ({
             setOpenDetails(false);
           }
         }}
-        src={absoluteImageUrl}
+        src={displaySrc || absoluteImageUrl}
         downloadImage={downloadImage}
         args={args}
         triggerRef={triggerRef}
@@ -402,11 +406,7 @@ const Image = ({
         }
         canEditWatermark={canEditWatermark}
         onWatermarkChange={handleWatermarkChange}
-        labelText={labelText}
-        labelColor={resolvedLabel.color}
-        labelSize={resolvedLabel.size}
-        labelPosition={resolvedLabel.position}
-        showOverlay={labelVisible}
+        labelText={discloseLabel ? labelText : undefined}
         openDetails={openDetails}
       />
     </div>

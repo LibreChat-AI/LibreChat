@@ -53,7 +53,7 @@ export default function WatermarkPositionPicker({
               onClick={() => onChange(position)}
               className={cn(
                 'group/pos relative transition-colors duration-200',
-                selected ? 'bg-surface-submit' : 'bg-surface-secondary hover:bg-surface-hover',
+                selected ? 'bg-surface-submit' : 'bg-surface-hover hover:bg-border-medium',
                 disabled && disabledFillClasses,
                 isTop && isLeft && 'rounded-tl-sm',
                 isTop && !isLeft && 'rounded-tr-sm',

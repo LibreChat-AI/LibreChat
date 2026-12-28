@@ -1,11 +1,10 @@
-import { useCallback, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   IMAGE_WATERMARK_COLORS,
   DEFAULT_IMAGE_WATERMARK_COLOR,
   DEFAULT_IMAGE_WATERMARK_POSITION,
   DEFAULT_IMAGE_WATERMARK_SIZE,
-  IMAGE_WATERMARK_ICON_ASPECT,
   IMAGE_WATERMARK_POSITIONS,
   IMAGE_WATERMARK_SIZES,
   FileContext,
@@ -43,69 +42,6 @@ export type ResolvedWatermarkOptions = {
   position: ImageWatermarkPosition;
   language: ImageWatermarkLabelLanguage;
 };
-
-export type WatermarkCornerInsets = {
-  top?: number;
-  right?: number;
-  bottom?: number;
-  left?: number;
-};
-
-export type WatermarkSegment = { kind: 'text'; value: string } | { kind: 'icon' };
-
-export function splitWatermarkText(label: string): WatermarkSegment[] {
-  const { text, iconAtEnd, hasIcon } = splitWatermarkLabel(label);
-  if (!text) {
-    return [{ kind: 'icon' }];
-  }
-  if (!hasIcon) {
-    return [{ kind: 'text', value: text }];
-  }
-  const textSegment: WatermarkSegment = { kind: 'text', value: text };
-  return iconAtEnd ? [textSegment, { kind: 'icon' }] : [{ kind: 'icon' }, textSegment];
-}
-
-export type WatermarkMetrics = {
-  fontSize: number;
-  margin: number;
-  iconHeight: number;
-  iconWidth: number;
-  gap: number;
-  badgePadX: number;
-  badgePadY: number;
-  radius: number;
-  smallDiameter: number;
-};
-
-export function resolveWatermarkMetrics(
-  width: number,
-  height: number,
-  _size: ImageWatermarkSize = DEFAULT_IMAGE_WATERMARK_SIZE,
-): WatermarkMetrics {
-  const fontSize = Math.max(10, Math.min(40, Math.round(width * 0.024)));
-  const margin =
-    width < 12 || height < 12
-      ? 0
-      : Math.max(2, Math.min(32, Math.round(Math.min(width, height) * 0.025)));
-  const iconHeight = fontSize;
-  const iconWidth = Math.round(iconHeight * IMAGE_WATERMARK_ICON_ASPECT);
-  const gap = Math.round(fontSize * 0.35);
-  const badgePadX = Math.round(fontSize * 0.8);
-  const badgePadY = Math.round(fontSize * 0.425);
-  const radius = Math.max(4, Math.round(fontSize * 0.925));
-  const smallDiameter = Math.max(iconWidth, iconHeight) + badgePadX * 2;
-  return {
-    fontSize,
-    margin,
-    iconHeight,
-    iconWidth,
-    gap,
-    badgePadX,
-    badgePadY,
-    radius,
-    smallDiameter,
-  };
-}
 
 function pickOption<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
   return typeof value === 'string' && (allowed as readonly string[]).includes(value)
@@ -203,23 +139,6 @@ export function isLockedImageWatermark(
   watermark?: TPublicImageWatermarkConfig | null,
 ): boolean {
   return generated && watermark?.enabled === true && watermark.userConfigurable !== true;
-}
-
-export function resolveWatermarkCornerInsets(
-  position: ImageWatermarkPosition | string,
-  margin: number,
-): WatermarkCornerInsets {
-  switch (toWatermarkPosition(position)) {
-    case 'top-left':
-      return { top: margin, left: margin };
-    case 'top-right':
-      return { top: margin, right: margin };
-    case 'bottom-left':
-      return { bottom: margin, left: margin };
-    case 'bottom-right':
-    default:
-      return { bottom: margin, right: margin };
-  }
 }
 
 export function buildWatermarkState(
@@ -444,4 +363,152 @@ export async function loadLabeledImageBlob({
     throw new Error('Failed to fetch labeled image');
   }
   return blob;
+}
+
+const LABELED_IMAGE_CACHE_LIMIT = 32;
+const labeledImageCache = new Map<string, Blob>();
+
+function labeledImageCacheKey({
+  fileId,
+  originalSrc,
+  color,
+  size,
+  position,
+  language,
+}: {
+  fileId?: string;
+  originalSrc: string;
+  color: ImageWatermarkColor;
+  size: ImageWatermarkSize;
+  position: ImageWatermarkPosition;
+  language: string;
+}): string {
+  const identity = fileId ? `file:${fileId}` : `src:${originalSrc}`;
+  return `${identity}|${color}|${size}|${position}|${language}`;
+}
+
+function readLabeledImageCache(key: string): Blob | undefined {
+  const blob = labeledImageCache.get(key);
+  if (!blob) {
+    return undefined;
+  }
+  labeledImageCache.delete(key);
+  labeledImageCache.set(key, blob);
+  return blob;
+}
+
+function writeLabeledImageCache(key: string, blob: Blob): void {
+  if (labeledImageCache.has(key)) {
+    labeledImageCache.delete(key);
+  }
+  labeledImageCache.set(key, blob);
+  while (labeledImageCache.size > LABELED_IMAGE_CACHE_LIMIT) {
+    const oldest = labeledImageCache.keys().next().value;
+    if (oldest == null) {
+      break;
+    }
+    labeledImageCache.delete(oldest);
+  }
+}
+
+export function resetLabeledImageCache(): void {
+  labeledImageCache.clear();
+}
+
+export function useLabeledImageSrc({
+  originalSrc,
+  fileId,
+  shareId,
+  labelVisible,
+  color,
+  size,
+  position,
+  language,
+}: {
+  originalSrc: string;
+  fileId?: string;
+  shareId?: string;
+  labelVisible: boolean;
+  color: ImageWatermarkColor;
+  size: ImageWatermarkSize;
+  position: ImageWatermarkPosition;
+  language: string;
+}): string {
+  const cacheKey = useMemo(() => {
+    if (!labelVisible || !originalSrc || !fileId) {
+      return null;
+    }
+    return labeledImageCacheKey({ fileId, originalSrc, color, size, position, language });
+  }, [color, fileId, labelVisible, language, originalSrc, position, size]);
+
+  const [bakedUrl, setBakedUrl] = useState<string | null>(null);
+  const bakedUrlRef = useRef<string | null>(null);
+
+  const replaceBakedUrl = useCallback((next: string | null) => {
+    const previous = bakedUrlRef.current;
+    bakedUrlRef.current = next;
+    setBakedUrl(next);
+    if (previous && previous !== next) {
+      URL.revokeObjectURL(previous);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (bakedUrlRef.current) {
+        URL.revokeObjectURL(bakedUrlRef.current);
+        bakedUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!cacheKey || !fileId) {
+      replaceBakedUrl(null);
+      return;
+    }
+
+    let cancelled = false;
+    const publish = (blob: Blob) => {
+      if (!cancelled) {
+        replaceBakedUrl(URL.createObjectURL(blob));
+      }
+    };
+
+    const cached = readLabeledImageCache(cacheKey);
+    if (cached) {
+      publish(cached);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    void (async () => {
+      try {
+        const labeled = await loadLabeledImageBlob({
+          fileId,
+          shareId,
+          color,
+          size,
+          position,
+          language,
+        });
+        if (cancelled) {
+          return;
+        }
+        writeLabeledImageCache(cacheKey, labeled);
+        publish(labeled);
+      } catch {
+        if (!cancelled) {
+          replaceBakedUrl(null);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [cacheKey, color, fileId, language, position, replaceBakedUrl, shareId, size]);
+
+  return bakedUrl ?? originalSrc;
 }

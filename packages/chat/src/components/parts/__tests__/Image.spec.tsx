@@ -371,8 +371,14 @@ describe('Image', () => {
     });
   });
 
-  describe('AI label overlay', () => {
+  describe('AI label', () => {
+    const { createObjectURL, revokeObjectURL } = URL;
+
     beforeEach(() => {
+      Object.assign(URL, {
+        createObjectURL: () => 'blob:labeled',
+        revokeObjectURL: jest.fn(),
+      });
       global.fetch = jest.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
         if (url.includes('/api/config')) {
@@ -402,6 +408,13 @@ describe('Image', () => {
         }
         return { ok: false, status: 404 } as Response;
       }) as typeof fetch;
+    });
+
+    afterEach(() => {
+      Object.assign(URL, {
+        createObjectURL: createObjectURL ?? (() => 'blob:labeled'),
+        revokeObjectURL: revokeObjectURL ?? jest.fn(),
+      });
     });
 
     it('reads watermark config from the loaded startup config', async () => {
@@ -440,14 +453,16 @@ describe('Image', () => {
         />,
         client,
       );
-      expect(await screen.findByTestId('watermark-badge')).toBeInTheDocument();
+      await waitFor(() => {
+        expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:labeled');
+      });
       expect(global.fetch).not.toHaveBeenCalledWith(
         expect.stringContaining('/api/config'),
         expect.anything(),
       );
     });
 
-    it('shows the AI label badge on a generated image when the watermark is user-configurable', async () => {
+    it('loads the labeled image from the labeled file route', async () => {
       renderImage(
         <Image
           {...defaultProps}
@@ -456,28 +471,58 @@ describe('Image', () => {
           imagePath="/images/generated.png"
         />,
       );
-      expect(await screen.findByTestId('watermark-badge')).toBeInTheDocument();
-    });
-
-    it('keeps the overlay on the original image after the labeled file loads', async () => {
-      renderImage(
-        <Image
-          {...defaultProps}
-          fileId="file-1"
-          context={FileContext.image_generation}
-          imagePath="/images/generated.png"
-        />,
-      );
-      expect(await screen.findByTestId('watermark-badge')).toBeInTheDocument();
       await waitFor(() => {
-        expect(global.fetch).toHaveBeenCalled();
+        expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:labeled');
       });
-      expect(screen.getByTestId('watermark-badge')).toBeInTheDocument();
-      expect(screen.getByRole('img')).toHaveAttribute('src', '/images/generated.png');
-      expect(global.fetch).not.toHaveBeenCalledWith(
+      expect(global.fetch).toHaveBeenCalledWith(
         expect.stringContaining('/labeled'),
         expect.anything(),
       );
+    });
+
+    it('keeps the original image when the labeled composite fails', async () => {
+      global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/config')) {
+          return {
+            ok: true,
+            json: async () => ({
+              watermark: {
+                enabled: true,
+                userConfigurable: true,
+                defaultEnabled: true,
+                languages: ['en'],
+                text: '{{0}} Generated',
+                position: 'bottom-right',
+                size: 'large',
+                language: 'en',
+                color: 'whiteTransparent',
+                includeMcp: false,
+              },
+            }),
+          } as Response;
+        }
+        if (url.includes('/labeled')) {
+          return { ok: false, status: 500 } as Response;
+        }
+        return { ok: false, status: 404 } as Response;
+      }) as typeof fetch;
+
+      renderImage(
+        <Image
+          {...defaultProps}
+          fileId="file-1"
+          context={FileContext.image_generation}
+          imagePath="/images/generated.png"
+        />,
+      );
+      await waitFor(() => {
+        expect(global.fetch).toHaveBeenCalledWith(
+          expect.stringContaining('/labeled'),
+          expect.anything(),
+        );
+      });
+      expect(screen.getByRole('img')).toHaveAttribute('src', '/images/generated.png');
     });
 
     it('includes the AI label in the image alt and the view-button name', async () => {
@@ -489,14 +534,16 @@ describe('Image', () => {
           imagePath="/images/generated.png"
         />,
       );
-      expect(await screen.findByTestId('watermark-badge')).toBeInTheDocument();
+      await waitFor(() => {
+        expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:labeled');
+      });
       expect(screen.getByRole('img')).toHaveAttribute('alt', 'Test image, Generated');
       expect(
         screen.getByRole('button', { name: 'View Test image in dialog, Generated' }),
       ).toBeInTheDocument();
     });
 
-    it('announces a locked burned label without drawing an overlay', async () => {
+    it('announces a locked burned label in the image alt and view-button name', async () => {
       global.fetch = jest.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
         if (url.includes('/api/config')) {
@@ -532,13 +579,12 @@ describe('Image', () => {
       await waitFor(() => {
         expect(screen.getByRole('img')).toHaveAttribute('alt', 'Test image, AI-generated');
       });
-      expect(screen.queryByTestId('watermark-badge')).not.toBeInTheDocument();
       expect(
         screen.getByRole('button', { name: 'View Test image in dialog, AI-generated' }),
       ).toBeInTheDocument();
     });
 
-    it('does not show the label while watermark config is still loading', async () => {
+    it('does not load a labeled image while watermark config is still loading', async () => {
       global.fetch = jest.fn(() => new Promise(() => undefined)) as typeof fetch;
       renderImage(
         <Image
@@ -548,10 +594,11 @@ describe('Image', () => {
           imagePath="/images/generated.png"
         />,
       );
-      expect(screen.queryByTestId('watermark-badge')).not.toBeInTheDocument();
+      expect(screen.getByRole('img')).toHaveAttribute('src', '/images/generated.png');
+      expect(screen.getByRole('img')).toHaveAttribute('alt', 'Test image');
     });
 
-    it('does not show the label when watermark config fails to load', async () => {
+    it('does not load a labeled image when watermark config fails to load', async () => {
       global.fetch = jest.fn(async () => ({ ok: false, status: 500 }) as Response) as typeof fetch;
       renderImage(
         <Image
@@ -564,10 +611,11 @@ describe('Image', () => {
       await waitFor(() => {
         expect(global.fetch).toHaveBeenCalled();
       });
-      expect(screen.queryByTestId('watermark-badge')).not.toBeInTheDocument();
+      expect(screen.getByRole('img')).toHaveAttribute('src', '/images/generated.png');
+      expect(screen.getByRole('img')).toHaveAttribute('alt', 'Test image');
     });
 
-    it('uses the chat language for the overlay label', async () => {
+    it('uses the chat language for the labeled image', async () => {
       const { initEnglish } = await import('../../../__fixtures__/i18n');
       const i18n = (await import('i18next')).default;
       await initEnglish();
@@ -596,7 +644,10 @@ describe('Image', () => {
           } as Response;
         }
         if (url.includes('/labeled')) {
-          return { ok: false, status: 500 } as Response;
+          return {
+            ok: true,
+            blob: async () => new Blob(['labeled'], { type: 'image/png' }),
+          } as Response;
         }
         return { ok: false, status: 404 } as Response;
       }) as typeof fetch;
@@ -609,7 +660,12 @@ describe('Image', () => {
           imagePath="/images/generated.png"
         />,
       );
-      expect(await screen.findByText('Gemaakt met AI')).toBeInTheDocument();
+      await waitFor(() => {
+        expect(global.fetch).toHaveBeenCalledWith(
+          expect.stringContaining('language=nl'),
+          expect.anything(),
+        );
+      });
       await i18n.changeLanguage('en');
     });
 
@@ -658,7 +714,12 @@ describe('Image', () => {
           imagePath="/images/generated.png"
         />,
       );
-      expect(await screen.findByTestId('watermark-badge')).toBeInTheDocument();
+      await waitFor(() => {
+        expect(global.fetch).toHaveBeenCalledWith(
+          expect.stringContaining('/labeled'),
+          expect.anything(),
+        );
+      });
       fireEvent.click(screen.getByRole('button'));
       fireEvent.click(screen.getByText('Save'));
 

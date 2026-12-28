@@ -13,11 +13,6 @@ import {
   useDialogEscape,
   usePortalContainer,
 } from '@librechat/client';
-import type {
-  ImageWatermarkColor,
-  ImageWatermarkPosition,
-  ImageWatermarkSize,
-} from 'librechat-data-provider';
 import type { TPublicImageWatermarkConfig, TSavedImageWatermark } from 'librechat-data-provider';
 import type { WatermarkState } from './watermark';
 import { PICTURE, STAGE, HEADER, FOOTER, WINDOW, useStageFit } from './area/stage';
@@ -25,7 +20,6 @@ import { DetailsButton, DetailsPanel } from './Details';
 import AreaWindow, { AreaButton } from './area/Window';
 import { watermarkAccessibleText } from './watermark';
 import WatermarkControls from './WatermarkControls';
-import WatermarkBadge from './WatermarkBadge';
 
 /** The lightbox is z-250 and not an OGDialogContent, so its tooltips would keep the default 150 and sit behind it. */
 const TOOLTIP_Z_INDEX = 300;
@@ -74,10 +68,6 @@ export default function DialogImage({
   canEditWatermark = false,
   onWatermarkChange,
   labelText,
-  labelColor,
-  labelSize,
-  labelPosition,
-  showOverlay = false,
   openDetails = false,
 }: {
   isOpen: boolean;
@@ -104,10 +94,6 @@ export default function DialogImage({
   canEditWatermark?: boolean;
   onWatermarkChange?: (next: WatermarkState) => void;
   labelText?: string;
-  labelColor?: ImageWatermarkColor;
-  labelSize?: ImageWatermarkSize;
-  labelPosition?: ImageWatermarkPosition;
-  showOverlay?: boolean;
   /** Open the details panel with the dialog, so image settings are visible at once. */
   openDetails?: boolean;
 }): React.ReactElement | null {
@@ -640,13 +626,12 @@ export default function DialogImage({
   });
 
   const accessibleTitle = title || localize('com_ui_preview');
-  const imageAlt =
-    showOverlay && labelText
-      ? localize('com_ui_labeled_image_alt', {
-          0: accessibleTitle,
-          1: watermarkAccessibleText(labelText, labelText),
-        })
-      : accessibleTitle;
+  const imageAlt = labelText
+    ? localize('com_ui_labeled_image_alt', {
+        0: accessibleTitle,
+        1: watermarkAccessibleText(labelText, labelText),
+      })
+    : accessibleTitle;
   const unavailableText = localize('com_ui_image_unavailable');
 
   // Reserve the side panel's width (w-80 = 20rem) only when it sits beside the image
@@ -849,14 +834,6 @@ export default function DialogImage({
                           }}
                           draggable={false}
                         />
-                        {showOverlay && labelText && (
-                          <WatermarkBadge
-                            label={labelText}
-                            color={labelColor}
-                            size={labelSize}
-                            position={labelPosition}
-                          />
-                        )}
                       </div>
                     </div>
                   )}
