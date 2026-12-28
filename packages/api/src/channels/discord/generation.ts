@@ -37,6 +37,7 @@ type Message = {
   isUserSubmitted?: boolean;
   userSubmittedPaths?: string[];
   unfinished?: boolean;
+  metadata?: Record<string, unknown>;
   text?: string;
   content?: unknown[];
   files?: unknown[];
@@ -106,14 +107,12 @@ function reply(
   link: URL,
   attachmentLimit?: number,
 ): ReturnType<typeof discordAskAnswer> | undefined {
+  const assistant = message.conversationId === conversationId && !message.isCreatedByUser;
+  if (assistant && message.unfinished && message.metadata?.stopped === true)
+    return { content: copy.stoppedAnswer };
   if (message.isUserSubmitted || message.userSubmittedPaths?.length)
     return { content: copy.emptyAnswer };
-  if (
-    message.conversationId === conversationId &&
-    !message.isCreatedByUser &&
-    !message.unfinished &&
-    !message.error
-  ) {
+  if (assistant && !message.unfinished && !message.error) {
     const { text, artifact } = output(message);
     if (artifact || text)
       return discordAskAnswer(text, link, artifact ? 'artifact' : false, attachmentLimit);
