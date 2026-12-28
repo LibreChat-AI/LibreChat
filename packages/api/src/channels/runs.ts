@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { basename } from 'node:path';
 import {
+  isHeldLane,
   channelPostState,
   assertNotStopped,
   ChannelRunConflict,
@@ -26,6 +27,7 @@ import {
 import type {
   ChannelRunLease,
   ChannelRunUnposted,
+  ChannelRunInterrupted,
   ChannelRunLeaseRenewal,
   ChannelResponsePreparation,
   ChannelRunFailureCode,
@@ -118,6 +120,8 @@ export interface ChannelRunDependencies {
   getMaxWaitMs?: () => Promise<number>;
   /** Tells the operator, in plain words, of a fault that nobody in the channel is told. */
   warn?: (message: string, details?: { channelId: string; runId: string }) => void;
+  /** Whether a run's key still holds on this server. */
+  isCredentialCurrent?: (run: ChannelRunRecord) => Promise<boolean>;
   /** Marks a completed run's conversation with its Slack thread; never throws. */
   stampProvenance?: (run: ChannelRunRecord) => Promise<void>;
 }
@@ -200,6 +204,13 @@ const skipInboundFileBody = z
   })
   .strict();
 const fenceBody = z.object({ fence: fenceSchema }).strict();
+const noticedBody = z
+  .object({
+    told: z.literal(true).optional(),
+    cleared: z.literal(true).optional(),
+    release: z.literal(true).optional(),
+  })
+  .strict();
 const shownBody = z.object({ fence: fenceSchema, delivered: z.boolean() }).strict();
 const prepareResponseBody = z
   .object({
@@ -538,6 +549,7 @@ export type ChannelRunHandlers = Record<
   | 'stopThread'
   | 'admit'
   | 'claim'
+  | 'noticed'
   | 'tell'
   | 'shown'
   | 'post'
@@ -564,6 +576,16 @@ export type ChannelRunHandlers = Record<
   RequestHandler
 >;
 
+/** How long after a run stopped its person is still told. */
+const NOTICE_WINDOW_MS = 86_400_000;
+/** The longest a message may wait for its run plus the longest the key of a run lasts, as the
+ *  settings allow them. A run received before both can have no key, so nothing is said of it. */
+const NOTICE_RECEIVED_MS = 14 * 86_400_000;
+/** How long a new server looks for such runs on every claim: the time of a rolling update. */
+const NOTICE_STARTUP_MS = 3_600_000;
+/** How often it looks after that, unless it has seen such a run itself. */
+const NOTICE_LOOK_MS = 60_000;
+
 /** The person's memories stay out of an answer that others may read. Only a chat with the app itself,
  *  whose id starts with `D`, has no other readers. */
 export const channelMemory = (run: Pick<ChannelRunRecord, 'admission'>): 'none' | undefined =>
@@ -571,6 +593,21 @@ export const channelMemory = (run: Pick<ChannelRunRecord, 'admission'>): 'none' 
 
 const isDirectMessage = (run: Pick<ChannelRunRecord, 'admission'>): boolean =>
   run.admission.externalChannelId.startsWith('D');
+
+/** Whether Slack confirmed this part of the answer where others read it. */
+const isSent = ({ receipts }: ChannelRunRecord, id: string): boolean =>
+  receipts.some(({ operationId, outcome }) => operationId === id && outcome === 'confirmed');
+
+/** Whether Slack confirmed every required part of the answer where others read it. */
+const isFullyPosted = (run: ChannelRunRecord): boolean =>
+  run.plan != null &&
+  run.plan.parts.every(({ operationId, required }) => !required || isSent(run, operationId));
+
+/** The names of the answer's files that never reached the channel. */
+const unsentFiles = (run: ChannelRunRecord): string[] =>
+  run.plan?.parts
+    .filter(({ kind, operationId }) => kind === 'artifact' && !isSent(run, operationId))
+    .map(({ text }) => text) ?? [];
 
 export async function hasChannelRunAuthority(
   channel: AgentChannelRecord,
@@ -596,6 +633,8 @@ export async function hasChannelRunAuthority(
 
 export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelRunHandlers {
   const now = deps.now ?? Date.now;
+  const startedAt = now();
+  const nextLook = new Map<string, number>();
   const signInPage = `${(deps.publicBaseUrl ?? 'http://localhost:3080').replace(/\/+$/, '')}${BACKGROUND_SIGN_IN_PATH}`;
   /** Where the linked user signs in when a run may not act for them yet. Throws on an outage. */
   const missingSignIn = async (
@@ -615,6 +654,91 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
   const getLeaseMs = deps.getLeaseMs ?? (async () => deps.leaseMs ?? 60_000);
   async function hasAuthority(channel: AgentChannelRecord, run: ChannelRunRecord) {
     return hasChannelRunAuthority(channel, run, deps.resolvePrincipal);
+  }
+  /**
+   * Whether an update stopped a run: a server from before it stops a held run whose key it does not
+   * know. This server records `revokedAt` when a person loses a run, so rights that are given back
+   * later do not turn that into an update. Rights and key must still hold, or nothing is said.
+   */
+  async function stoppedByUpdate(channel: AgentChannelRecord, run: ChannelRunRecord) {
+    if (
+      !isHeldLane(run.laneId) ||
+      run.errorCode !== 'channel_authority_changed' ||
+      run.revokedAt != null ||
+      !run.execution?.apiKeyId
+    )
+      return false;
+    const stillAllowed = await hasChannelRunAuthority(
+      channel,
+      { ...run, errorCode: undefined },
+      deps.resolvePrincipal,
+    );
+    return stillAllowed && ((await deps.isCredentialCurrent?.(run)) ?? true);
+  }
+  /**
+   * Answers a button press on a run that an update stopped, which is how the person hears of it.
+   * The lease keeps a claim from telling them at the same time; the gateway that showed the answer
+   * confirms it, and the next claim takes back what the run wrote.
+   */
+  async function stoppedPress(channel: AgentChannelRecord, run: ChannelRunRecord, res: Response) {
+    if (!(await stoppedByUpdate(channel, run))) return false;
+    nextLook.delete(channel.channelId);
+    await deps.storage.leaseInterrupted(
+      run.tenantId,
+      channel.channelId,
+      run.runId,
+      now(),
+      await getLeaseMs(),
+    );
+    res.status(409).json({ error: 'channel_run_interrupted' });
+    return true;
+  }
+  /** Hands a claim the run whose person has to hear that an update stopped it. This and a button
+   *  press are the only places that tell them; every other call only says that the run is over. */
+  async function offerNotice(channel: AgentChannelRecord, res: Response): Promise<boolean> {
+    const at = now();
+    if (at - startedAt > NOTICE_STARTUP_MS && at < (nextLook.get(channel.channelId) ?? 0))
+      return false;
+    const stopped = await deps.storage.findInterrupted(
+      channel.tenantId ?? '_',
+      channel.channelId,
+      { stopped: at - NOTICE_WINDOW_MS, received: at - NOTICE_RECEIVED_MS },
+      at,
+    );
+    if (!stopped) {
+      nextLook.set(channel.channelId, at + NOTICE_LOOK_MS);
+      return false;
+    }
+    nextLook.delete(channel.channelId);
+    const { tenantId, runId } = stopped;
+    if (!(await stoppedByUpdate(channel, stopped))) {
+      // Rights or key are gone by now: nothing is said of it, now or later.
+      await deps.storage.settleInterrupted(tenantId, channel.channelId, runId, at, {
+        cleared: true,
+      });
+      return false;
+    }
+    const leaseMs = await getLeaseMs();
+    if (!(await deps.storage.leaseInterrupted(tenantId, channel.channelId, runId, at, leaseMs)))
+      return false;
+    const {
+      snapshot: _answer,
+      plan: _plan,
+      inboundFiles: _files,
+      ...run
+    } = channelRunView(stopped);
+    // With the whole text in the channel there is only a file that never followed left to say.
+    const heard = stopped.notice?.toldAt != null;
+    const posted = isFullyPosted(stopped);
+    const unsent = !heard && posted ? unsentFiles(stopped) : [];
+    res.json({
+      interrupted: {
+        run,
+        ...((heard || posted) && { told: true as const }),
+        ...(unsent.length && { unsent }),
+      },
+    } satisfies ChannelRunInterrupted);
+    return true;
   }
   function conversationUrl(run: ChannelRunRecord): string | undefined {
     if (!deps.publicBaseUrl || !run.execution?.conversationId || !run.execution.responseId) return;
@@ -718,6 +842,11 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       return null;
     }
     if (!(await hasAuthority(channel, run))) {
+      if (await stoppedByUpdate(channel, run)) {
+        nextLook.delete(channel.channelId);
+        res.status(409).json({ error: 'channel_run_interrupted' });
+        return null;
+      }
       await retireAuthorityLost(channel, run, fence.data);
       res.status(403).json({ error: 'channel_authority_changed' });
       return null;
@@ -827,7 +956,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
     }),
     review: guarded(async (req, res, channel) => {
       const run = await actionRun(req, res, channel);
-      if (!run) return;
+      if (!run || (await stoppedPress(channel, run, res))) return;
       if (
         !deps.publicBaseUrl ||
         run.cancellationRequested ||
@@ -876,7 +1005,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
     }),
     submitReview: guarded(async (req, res, channel) => {
       const run = await actionRun(req, res, channel, decisionSchema);
-      if (!run) return;
+      if (!run || (await stoppedPress(channel, run, res))) return;
       if (
         !deps.interactive ||
         run.execution?.protocol !== 'responses' ||
@@ -901,7 +1030,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
     }),
     cancel: guarded(async (req, res, channel) => {
       const run = await actionRun(req, res, channel);
-      if (!run) return;
+      if (!run || (await stoppedPress(channel, run, res))) return;
       const accepted = await deps.storage.requestCancel(run, run.runId);
       res
         .status(accepted ? 202 : 409)
@@ -909,7 +1038,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
     }),
     retry: guarded(async (req, res, channel) => {
       const run = await actionRun(req, res, channel);
-      if (!run) return;
+      if (!run || (await stoppedPress(channel, run, res))) return;
       if (
         !req.body.externalChannelId ||
         run.workspaceId !== channel.workspaceId ||
@@ -1010,6 +1139,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         res.status(204).end();
         return;
       }
+      if (await offerNotice(channel, res)) return;
       let run = await deps.storage.claim(
         channel.tenantId ?? '_',
         channel.channelId,
@@ -1022,6 +1152,8 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         return;
       }
       if (!(await hasAuthority(channel, run))) {
+        // Found pending: it is finished here, and the next claim tells the person.
+        if (await stoppedByUpdate(channel, run)) nextLook.delete(channel.channelId);
         const ended = await retireAuthorityLost(channel, run, {
           runId: run.runId,
           owner: run.leaseOwner!,
@@ -1045,6 +1177,21 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         fence,
         leaseExpiresAt: run.leaseExpiresAt,
       } satisfies ChannelRunLease);
+    }),
+    noticed: guarded(async (req, res, channel) => {
+      const parsed = noticedBody.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'invalid_run_notice' });
+        return;
+      }
+      await deps.storage.settleInterrupted(
+        channel.tenantId ?? '_',
+        channel.channelId,
+        req.params.runId,
+        now(),
+        parsed.data,
+      );
+      res.status(204).end();
     }),
     tell: guarded(async (req, res, channel) => {
       const parsed = fenceBody.safeParse(req.body);
@@ -1074,7 +1221,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
     }),
     post: guarded(async (req, res, channel) => {
       const run = await actionRun(req, res, channel, postSchema);
-      if (!run) return;
+      if (!run || (await stoppedPress(channel, run, res))) return;
       assertNotStopped(run);
       const state = channelPostState(run);
       const missing = state === 'ready' && deps.artifacts ? await deps.artifacts.missing(run) : [];

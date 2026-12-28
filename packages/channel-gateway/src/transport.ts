@@ -79,6 +79,7 @@ const namedPrivacy = new Set([
   'run_answer_gone',
   'channel_action_forbidden',
   'channel_authority_changed',
+  'channel_run_interrupted',
 ]);
 /** Why a file of an answer cannot be sent, however often it is asked for. */
 export const FILE_REFUSALS: ReadonlySet<string> = new Set([

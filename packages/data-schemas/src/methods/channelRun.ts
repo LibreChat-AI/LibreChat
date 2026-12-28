@@ -176,6 +176,31 @@ export interface ChannelRunStorage {
     now: number,
     omitted?: string[],
   ): Promise<'posting' | 'again' | 'failed' | 'gone'>;
+  /** A held run stopped by another server whose person may not have heard of it yet, and that no
+   * gateway is telling them about right now. */
+  findInterrupted(
+    tenantId: string,
+    channelId: string,
+    /** The earliest stop to tell of, and the earliest a run that can still be told of came in. */
+    since: { stopped: number; received: number },
+    now: number,
+  ): Promise<ChannelRunRecord | null>;
+  /** Gives the notice of such a run to one caller until the lease ends. */
+  leaseInterrupted(
+    tenantId: string,
+    channelId: string,
+    runId: string,
+    now: number,
+    leaseMs: number,
+  ): Promise<boolean>;
+  /** Records what happened to the notice. `release` lets the next caller have it at once. */
+  settleInterrupted(
+    tenantId: string,
+    channelId: string,
+    runId: string,
+    now: number,
+    outcome: { told?: boolean; cleared?: boolean; release?: boolean },
+  ): Promise<void>;
   /** Yield only a drained projection turn, never its execution or actor lane. */
   yieldLease(
     tenantId: string,
@@ -395,10 +420,12 @@ function deliveredLaneMessageKeys(run: ChannelRunRecord): string[] {
   return [...keys];
 }
 
-function authorityLost(run: ChannelRunRecord): Partial<ChannelRunRecord> {
+function authorityLost(run: ChannelRunRecord, now: number): Partial<ChannelRunRecord> {
   return {
     cancellationRequested: true,
     errorCode: 'channel_authority_changed',
+    // A run that another server stopped already keeps what that server recorded of it.
+    ...(run.errorCode === 'channel_authority_changed' ? {} : { revokedAt: now }),
     receipts: run.receipts.map((receipt) =>
       receipt.outcome === 'inflight' ? { ...receipt, outcome: 'unknown' as const } : receipt,
     ),
@@ -826,7 +853,7 @@ export function createChannelRunStorage(
             { ...filter, ...unchanged(current, ['receipts', 'progress', 'preview']) },
             {
               $set: {
-                ...authorityLost(current),
+                ...authorityLost(current, now),
                 leaseOwner: owner,
                 leaseExpiresAt: leaseDeadline(now, leaseMs),
               },
@@ -1257,6 +1284,59 @@ export function createChannelRunStorage(
         $max: { leaseExpiresAt: leaseDeadline(now, leaseMs) },
       });
       return result.matchedCount === 1;
+    },
+    async findInterrupted(tenantId, channelId, since, now) {
+      await ensureIndexes();
+      return (
+        runs()
+          .findOne({
+            tenantId,
+            channelId,
+            state: 'cancelled',
+            leaseExpiresAt: 0,
+            receivedAt: { $gte: since.received },
+            updatedAt: { $gte: new Date(since.stopped) },
+            errorCode: 'channel_authority_changed',
+            revokedAt: null,
+            laneId: /^held:/,
+            'execution.apiKeyId': { $exists: true },
+            'notice.doneAt': null,
+            $or: [{ 'notice.leaseUntil': null }, { 'notice.leaseUntil': { $lte: now } }],
+          })
+          /** Not the index of a thread's lane, which would read every old run of the channel. */
+          .hint({ tenantId: 1, channelId: 1, state: 1, leaseExpiresAt: 1, receivedAt: 1 })
+          .read('primary')
+          .lean()
+      );
+    },
+    async leaseInterrupted(tenantId, channelId, runId, now, leaseMs) {
+      const result = await runs().updateOne(
+        {
+          tenantId,
+          channelId,
+          runId,
+          errorCode: 'channel_authority_changed',
+          'notice.doneAt': null,
+          $or: [{ 'notice.leaseUntil': null }, { 'notice.leaseUntil': { $lte: now } }],
+        },
+        { $set: { 'notice.leaseUntil': leaseDeadline(now, leaseMs) } },
+        // `updatedAt` stays the time of the stop, which the window for the notice counts from.
+        { timestamps: false },
+      );
+      return result.modifiedCount === 1;
+    },
+    async settleInterrupted(tenantId, channelId, runId, now, { told, cleared, release }) {
+      const set = {
+        ...(told ? { 'notice.toldAt': now } : {}),
+        ...(cleared ? { 'notice.doneAt': now } : {}),
+      };
+      const unset = release ? { $unset: { 'notice.leaseUntil': 1 as const } } : {};
+      if (!told && !cleared && !release) return;
+      await runs().updateOne(
+        { tenantId, channelId, runId, errorCode: 'channel_authority_changed' },
+        { ...(told || cleared ? { $set: set } : {}), ...unset },
+        { timestamps: false },
+      );
     },
     async yieldLease(tenantId, channelId, fence, now) {
       if ((getTenantId() ?? '_') !== tenantId) return false;
@@ -1885,7 +1965,7 @@ export function createChannelRunStorage(
       throw new Error('Channel run is contended');
     },
     async markAuthorityLost(tenantId, fence, now) {
-      return mutate(tenantId, fence, now, async (run) => authorityLost(run));
+      return mutate(tenantId, fence, now, async (run) => authorityLost(run, now));
     },
     async finishAuthorityLost(tenantId, fence, now) {
       const run = await owned(tenantId, fence, now);

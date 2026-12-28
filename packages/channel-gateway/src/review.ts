@@ -12,7 +12,14 @@ import type { SlackClient, SlackBlocks } from './slack';
 import type { ChannelBundle, Review } from './types';
 import type { ChannelClient } from './client';
 import type { PostState } from './private';
-import { POST_ACTION, PRIVATE_TEXTS, accessLost, postFailed, privateAnswer } from './private';
+import {
+  POST_ACTION,
+  PRIVATE_TEXTS,
+  accessLost,
+  postFailed,
+  updateStopped,
+  privateAnswer,
+} from './private';
 import { ServiceError, expectedServiceFailure as expectedFailure } from './transport';
 import { IdentityFlow, safePrivateURL } from './identity';
 import { sendPrivate } from './notice';
@@ -104,6 +111,10 @@ const CLOSED = 'This request is no longer open: it was answered or it ran out.';
 /** The run is past what the pressed button asks about. */
 const isClosed = (error: unknown) =>
   error instanceof ServiceError && error.code === 'run_action_unavailable';
+const interruptedText = (error: unknown, appTitle: string): string | undefined =>
+  error instanceof ServiceError && error.code === 'channel_run_interrupted'
+    ? updateStopped(appTitle)
+    : undefined;
 const sectionSchema = z.object({
   type: z.literal('section'),
   text: z.object({ type: z.literal('plain_text'), text: z.string().min(1).max(3000) }),
@@ -747,6 +758,8 @@ export class ReviewFlow {
         interaction.threadTs,
       );
     } catch (error) {
+      const stopped = interruptedText(error, this.appTitle);
+      if (stopped) return this.rejectStopped(control.runId, stopped, interaction, bundle, signal);
       if (!expectedFailure(error)) throw error;
       if (actionId === 'channel_native_write' && isClosed(error))
         return this.close(interaction, bundle, signal);
@@ -892,6 +905,26 @@ export class ReviewFlow {
     );
   }
 
+  /** Answers a press on a run that an update stopped with why. */
+  private async rejectStopped(
+    runId: string,
+    text: string,
+    interaction: ReviewInteraction,
+    bundle: ChannelBundle,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.reject(interaction, bundle, signal, text);
+    this.heard(runId);
+  }
+
+  /**
+   * Confirms that the person read why their run stopped, so that no claim says it again; the next
+   * one takes back what the run wrote. Unconfirmed, a claim says it once more.
+   */
+  private heard(runId: string): void {
+    void this.client.noticed(runId, { told: true, release: true }).catch(() => {});
+  }
+
   private async choices(
     ref: Reference,
     action: PendingAction,
@@ -977,6 +1010,8 @@ export class ReviewFlow {
         .keep(ref.channelId, ref.actorId, received, bundle, undefined, signal, interaction.threadTs)
         .catch(() => {});
     } catch (error) {
+      const stopped = interruptedText(error, this.appTitle);
+      if (stopped) return this.rejectStopped(ref.runId, stopped, interaction, bundle, signal);
       if (isExhausted(error)) return this.reject(interaction, bundle, signal, EXHAUSTED);
       if (isClosed(error)) return this.close(interaction, bundle, signal);
       if (!expectedFailure(error)) throw error;
@@ -1055,6 +1090,8 @@ export class ReviewFlow {
         )
         .catch(() => {});
     } catch (error) {
+      const stopped = interruptedText(error, this.appTitle);
+      if (stopped) return this.rejectStopped(ref.runId, stopped, interaction, bundle, signal);
       if (isExhausted(error)) return this.reject(interaction, bundle, signal, EXHAUSTED);
       if (!expectedFailure(error)) throw error;
       await this.reject(interaction, bundle, signal);
@@ -1128,6 +1165,11 @@ export class ReviewFlow {
         .catch(() => {});
       return { response_action: 'clear' };
     } catch (error) {
+      const stopped = interruptedText(error, this.appTitle);
+      if (stopped) {
+        this.heard(ref.runId);
+        return notice('Request stopped', stopped);
+      }
       if (isExhausted(error)) return notice('Not enough balance', EXHAUSTED);
       return expectedFailure(error)
         ? unavailableReview()

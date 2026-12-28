@@ -1,4 +1,4 @@
-import { logger } from '@librechat/data-schemas';
+import { logger, isHeldLane } from '@librechat/data-schemas';
 import {
   isFailedToolOutput,
   CHANNEL_RUN_FAILURES,
@@ -74,8 +74,11 @@ export function createChannelResponseRetirement(deps: {
       throw new ChannelExecutionError('execution_identity_changed');
     if (!run.execution.responseId) {
       if (!run.leaseOwner) throw new ChannelExecutionError('execution_identity_changed');
+      /** A stop that another server began and left: its lease ran out before this server took the
+       *  run, and the run's key starts nothing for a stopped run, so it is not waited for. */
+      const left = isHeldLane(run.laneId) && run.revokedAt == null;
       // The key first: a response stored while it could still start one is then found.
-      const usable = (await deps.isCredentialCurrent?.(run)) ?? true;
+      const usable = !left && ((await deps.isCredentialCurrent?.(run)) ?? true);
       const recovered = await deps.recovery.recoverResponse(
         run.tenantId,
         { runId: run.runId, owner: run.leaseOwner, epoch: run.leaseEpoch },

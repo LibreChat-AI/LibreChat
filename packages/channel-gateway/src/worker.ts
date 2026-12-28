@@ -14,11 +14,23 @@ import type {
   ChannelDeliveryPart,
   ChannelRunPreview,
   ChannelRunView,
+  ChannelRunInterrupted,
   ChannelRunFence,
 } from 'librechat-data-provider';
 import type { Lease, Logger, ChannelBundle, ResponseGrant, ResponsePreparation } from './types';
 import type { SlackStreamChunk } from './slack';
 import type { GatewayConfig } from './config';
+import {
+  PRIVATE_TEXTS,
+  QUIET_MS,
+  accessLost,
+  filesLeft,
+  isHidden,
+  postFailed,
+  privateAnswer,
+  tooLong,
+  updateStopped,
+} from './private';
 import {
   privateReason,
   artifactParts,
@@ -35,16 +47,6 @@ import {
   previewRefusal,
   PREVIEW_LIFETIME_MS,
 } from './preview';
-import {
-  PRIVATE_TEXTS,
-  QUIET_MS,
-  accessLost,
-  filesLeft,
-  isHidden,
-  postFailed,
-  privateAnswer,
-  tooLong,
-} from './private';
 import {
   buildHydratedThreadContext,
   fetchThreadMessages,
@@ -101,6 +103,9 @@ class YieldRun extends Error {}
  */
 const becamePrivate = (error: unknown): boolean =>
   error instanceof ServiceError && error.status === 409 && error.code === 'private_run';
+/** An update stopped the run. Only the claim that gets its notice tells the person. */
+const isInterrupted = (error: unknown): boolean =>
+  error instanceof ServiceError && error.code === 'channel_run_interrupted';
 
 /** Derives a concise dynamic Slack thread title from the user's first prompt or attachment. */
 export function deriveThreadTitle(
@@ -446,14 +451,15 @@ export class ChannelWorker {
   /** Works on up to `concurrency` runs at once, so that none waits for another one to end. */
   async run(signal: AbortSignal, concurrency = 1): Promise<void> {
     const turns = new Map<string, Promise<void>>();
-    const start = (lease: Lease) => {
-      const { runId } = lease.fence;
+    const start = (claimed: Lease | ChannelRunInterrupted) => {
+      const runId = 'interrupted' in claimed ? claimed.interrupted.run.runId : claimed.fence.runId;
       const previous = turns.get(runId);
       const work = async () => {
-        // A turn that lost its lease may still be ending when its run is claimed again.
+        // A turn that lost its lease may still be ending when its run is claimed again, and one
+        // whose run an update stopped may still be writing what the notice has to take back.
         await previous;
         try {
-          await this.turn(lease, signal);
+          await this.turn(claimed, signal);
         } catch (error) {
           if (!signal.aborted) this.log.warn(recoveryEvent(error));
         }
@@ -469,9 +475,9 @@ export class ChannelWorker {
         continue;
       }
       try {
-        const lease = await this.claim(signal);
-        if (lease) {
-          start(lease);
+        const claimed = await this.claim(signal);
+        if (claimed) {
+          start(claimed);
           continue;
         }
       } catch (error) {
@@ -487,7 +493,7 @@ export class ChannelWorker {
     await Promise.all(turns.values());
   }
 
-  private async claim(signal: AbortSignal): Promise<Lease | null> {
+  private async claim(signal: AbortSignal): Promise<Lease | ChannelRunInterrupted | null> {
     signal.throwIfAborted();
     const lease = await this.client.claim(this.owner, signal).catch((error: unknown) => {
       if (error instanceof ServiceError && error.status === 400 && !this.warnedOutdated) {
@@ -502,23 +508,34 @@ export class ChannelWorker {
       await this.say(lease.unposted, accessLost(this.config.APP_TITLE), signal);
       return null;
     }
-    if (lease && lease.fence.owner !== this.owner) throw new Error('Claim owner changed');
+    if (lease && !('interrupted' in lease) && lease.fence.owner !== this.owner)
+      throw new Error('Claim owner changed');
     return lease;
   }
 
   /** One durable projection turn, for the bounded workspace pool. */
   async tick(signal: AbortSignal): Promise<boolean> {
-    const lease = await this.claim(signal);
-    if (!lease) return false;
-    await this.turn(lease, signal);
+    const claimed = await this.claim(signal);
+    if (!claimed) return false;
+    await this.turn(claimed, signal);
     return true;
   }
 
-  private async turn(lease: Lease, signal: AbortSignal): Promise<void> {
+  private async turn(lease: Lease | ChannelRunInterrupted, signal: AbortSignal): Promise<void> {
+    if ('interrupted' in lease) return this.interrupted(lease.interrupted, signal);
     try {
       await this.process(lease, signal);
     } catch (error) {
       if (!(error instanceof YieldRun || becamePrivate(error))) {
+        if (isInterrupted(error)) {
+          // The claim that gets its notice tells the person and takes back the run's messages.
+          // This turn may have added a reaction or a status after that, so it takes those back.
+          // Not the messages: by its old view, one it finished into the answer is still a preview.
+          const bundle = await this.client.channel(signal).catch(() => null);
+          const run = { ...lease.run, preview: undefined, progress: undefined };
+          if (bundle) await this.takeBack(run, bundle, signal, true);
+          return;
+        }
         const lost = error instanceof ServiceError && error.status === 403;
         if (lost && lease.run.privacy?.postedAt)
           await this.say(lease.run, accessLost(this.config.APP_TITLE), signal);
@@ -541,6 +558,8 @@ export class ChannelWorker {
     const signal = AbortSignal.any([parent, controller.signal]);
     let expiry = lease.leaseExpiresAt;
     let renewalUncertain = false;
+    /** The renewal heard that an update stopped the run; the turn ends for that reason. */
+    let stopped: unknown;
     const check = () => {
       if (signal.aborted || Date.now() >= expiry) throw new Error('Durable lease lost');
     };
@@ -567,7 +586,8 @@ export class ChannelWorker {
           )
             throw new Error('Renewal identity changed');
           expiry = renewed.leaseExpiresAt;
-        } catch {
+        } catch (error) {
+          if (isInterrupted(error)) stopped = error;
           renewalUncertain = true;
           controller.abort();
           return;
@@ -583,6 +603,7 @@ export class ChannelWorker {
       controller.abort();
       await renewer;
     }
+    if (stopped) throw stopped;
     if (failure instanceof YieldRun && renewalUncertain) throw new Error('Renewal uncertain');
     if (failure) throw failure;
   }
@@ -643,7 +664,7 @@ export class ChannelWorker {
     const syncProgress = async (current: ChannelRunView) => {
       check();
       if (isHidden(current)) {
-        await this.withdraw(current, bundle, signal);
+        await this.withdraw(current, fence, bundle, signal);
         return this.announce(current, fence, bundle, signal);
       }
       let native = false;
@@ -995,8 +1016,11 @@ export class ChannelWorker {
     }
   }
 
-  /** Says something to the person who asked, and to nobody else. Best effort. */
-  private async say(run: Admitted, text: string, signal: AbortSignal): Promise<void> {
+  /**
+   * Says something to the person who asked, and to nobody else. Best effort: false when it may
+   * work later, true when it was sent or Slack refuses it for good.
+   */
+  private async say(run: Admitted, text: string, signal: AbortSignal): Promise<boolean> {
     try {
       const { credentials } = await this.client.channel(signal);
       await sendNotice(
@@ -1006,9 +1030,27 @@ export class ChannelWorker {
         this.log,
         signal,
       );
+      return true;
     } catch {
       this.log.warn('slack_private_reply_unavailable');
+      return false;
     }
+  }
+
+  /**
+   * Tells a person that an update stopped their run, after taking back what it wrote in the
+   * channel. The server hands this to one gateway at a time, until `noticed` confirms that nothing
+   * is left, so a lost answer or a stopped gateway delays the sentence and never loses it.
+   */
+  private async interrupted(
+    { run, told, unsent }: ChannelRunInterrupted['interrupted'],
+    signal: AbortSignal,
+  ): Promise<void> {
+    const bundle = await this.client.channel(signal);
+    const cleared = await this.takeBack(run, bundle, signal, false);
+    const words = unsent ? filesLeft(unsent) : !told && updateStopped(this.config.APP_TITLE);
+    if (words && !(await this.say(run, words, signal))) return;
+    await this.client.noticed(run.runId, { told: true, ...(cleared && { cleared }) }, signal);
   }
 
   /** Where the person who asked reads what is only for them. */
@@ -1050,13 +1092,31 @@ export class ChannelWorker {
    */
   private async withdraw(
     run: ChannelRunView,
+    fence: ChannelRunFence,
     bundle: ChannelBundle,
     signal: AbortSignal,
     last = false,
   ): Promise<void> {
-    const messages = leftovers(run);
-    if (this.withdrawn.has(run.runId) || (!run.privacy?.stopped && !messages.length)) return;
+    // An earlier claim that never told the person worked on it in public: it may have left no
+    // message, only reactions and status.
+    const earlier = run.privacy?.first === true && !run.privacy.toldAt && fence.epoch > 1;
+    const wrote = run.privacy?.stopped || earlier || leftovers(run).length > 0;
+    if (this.withdrawn.has(run.runId) || !wrote) return;
     this.withdrawn.add(run.runId);
+    if (!(await this.takeBack(run, bundle, signal, last))) this.withdrawn.delete(run.runId);
+  }
+
+  /**
+   * Removes a run's messages, its working reactions and its working status. False while one of
+   * them may still be there and can be tried again; on the `last` time a message is given up.
+   */
+  private async takeBack(
+    run: ChannelRunView,
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+    last: boolean,
+  ): Promise<boolean> {
+    const messages = leftovers(run);
     const token = bundle.credentials.botToken;
     const limit = AbortSignal.any([signal, AbortSignal.timeout(this.config.API_CALL_TIMEOUT_MS)]);
     const preview = messages.find(({ kind }) => kind === 'preview');
@@ -1067,19 +1127,21 @@ export class ChannelWorker {
         /* The message is deleted either way. */
       }
     }
-    if ((await this.cleanUp(run, token, messages, limit, last)).length)
-      this.withdrawn.delete(run.runId);
-    await this.react(run, bundle, limit, [
+    const left = await this.cleanUp(run, token, messages, limit, last);
+    const reacted = await this.react(run, bundle, limit, [
       ['remove', 'eyes'],
       ['remove', 'hourglass_flowing_sand'],
     ]);
-    if (!bundle.gateway.nativeSessions) return;
+    let settled = reacted && !left.length;
+    if (!bundle.gateway.nativeSessions) return settled;
     const { channel, thread_ts: threadTs } = address(run);
     try {
       await this.slack.setSessionStatus(token, { channel, threadTs, status: 'active' }, limit);
-    } catch {
+    } catch (error) {
       this.log.warn('native_status_unavailable');
+      settled &&= error instanceof SlackWriteError && error.outcome === 'permanent';
     }
+    return settled;
   }
 
   /**
@@ -1093,7 +1155,7 @@ export class ChannelWorker {
     signal: AbortSignal,
     check: () => void,
   ): Promise<void> {
-    await this.withdraw(run, bundle, signal, true);
+    await this.withdraw(run, fence, bundle, signal, true);
     const stopped = run.privacy?.stopped === true;
     const messages = stopped
       ? [{ text: PRIVATE_TEXTS.stopped }]
@@ -1304,7 +1366,7 @@ export class ChannelWorker {
       check();
       begun = await this.client.mutate(fence, 'preview/begin', {}, signal);
     } catch (error) {
-      if (becamePrivate(error)) throw error;
+      if (becamePrivate(error) || isInterrupted(error)) throw error;
       if (error instanceof ServiceError && [404, 409].includes(error.status)) {
         this.log.warn('preview_unavailable');
         return run;
@@ -1693,6 +1755,7 @@ export class ChannelWorker {
     const target = address(run);
     const blocks = statusBlocks(run, progress.text);
     let receipt: Omit<ChannelDeliveryReceipt, 'operationId'>;
+    let created: { channel: string; ts: string } | undefined;
     check();
     try {
       if (progress.attempts > 5) throw new SlackWriteError('permanent');
@@ -1704,7 +1767,7 @@ export class ChannelWorker {
           signal,
         );
       } else
-        posted = await this.slack.postMessage(
+        posted = created = await this.slack.postMessage(
           bundle.credentials.botToken,
           { ...target, text: progress.text, blocks },
           signal,
@@ -1717,8 +1780,13 @@ export class ChannelWorker {
     } catch (error) {
       receipt = writeOutcome(error, progress.attempts);
     }
-    check();
-    run = await this.client.mutate(fence, 'progress/settle', { revision, receipt }, signal);
+    try {
+      check();
+      run = await this.client.mutate(fence, 'progress/settle', { revision, receipt }, signal);
+    } catch (error) {
+      if (created) await this.discardUnrecorded(fence, bundle, created);
+      throw error;
+    }
     if (
       run.progress?.revision !== revision ||
       run.progress.outcome !== receipt.outcome ||
@@ -1727,6 +1795,24 @@ export class ChannelWorker {
     )
       throw new Error('Progress settlement not persisted');
     return run;
+  }
+
+  /**
+   * Deletes a status message of a run that an update stopped before the message was recorded: the
+   * notice takes back only what is stored.
+   */
+  private async discardUnrecorded(
+    fence: ChannelRunFence,
+    bundle: ChannelBundle,
+    message: { channel: string; ts: string },
+  ): Promise<void> {
+    const limit = AbortSignal.timeout(this.config.API_CALL_TIMEOUT_MS);
+    try {
+      if (!(await this.client.renew(fence, limit).then(() => false, isInterrupted))) return;
+      await this.slack.deleteMessage(bundle.credentials.botToken, message, limit);
+    } catch {
+      this.log.warn('optional_progress_cleanup_unavailable');
+    }
   }
 
   private async artifact(
@@ -2037,16 +2123,18 @@ export class ChannelWorker {
     );
   }
 
+  /** False when a reaction may be changed by trying again. */
   private async react(
     run: ChannelRunView,
     bundle: ChannelBundle,
     signal: AbortSignal,
     reactions: ReadonlyArray<readonly ['add' | 'remove', string]>,
-  ): Promise<void> {
-    if (!bundle.gateway.lifecycleReactions) return;
+  ): Promise<boolean> {
+    if (!bundle.gateway.lifecycleReactions) return true;
     const prefix = run.admission.externalChannelId + ':';
     const ts = run.admission.externalMessageKey.slice(prefix.length);
-    if (!run.admission.externalMessageKey.startsWith(prefix) || !ts || /[:\s]/.test(ts)) return;
+    if (!run.admission.externalMessageKey.startsWith(prefix) || !ts || /[:\s]/.test(ts))
+      return true;
     try {
       for (const [operation, name] of reactions)
         await this.slack.reaction(
@@ -2057,9 +2145,11 @@ export class ChannelWorker {
           name,
           signal,
         );
-    } catch {
+    } catch (error) {
       this.log.warn('optional_lifecycle_unavailable');
+      return error instanceof SlackWriteError && error.outcome === 'permanent';
     }
+    return true;
   }
 
   /**

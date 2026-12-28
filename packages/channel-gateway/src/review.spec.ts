@@ -241,6 +241,34 @@ describe('actor-bound review handling', () => {
     });
   });
 
+  test.each([
+    [
+      'a choice',
+      (flow: ReviewFlow) =>
+        flow.choice(JSON.stringify({ ...ref(), choice: 1 }), interaction(), bundle),
+    ],
+    ['a submitted form', (flow: ReviewFlow) => flow.submit(submission(), bundle)],
+  ])(
+    '%s on a run an update stopped answers why, and confirms that it did',
+    async (_name, press) => {
+      const { backend, slack, flow } = setup();
+      backend
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ error: 'channel_run_interrupted' }), { status: 409 }),
+        )
+        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+      const answer = await press(flow);
+      expect(
+        `${JSON.stringify(answer)}${slack.mock.calls.map(([, init]) => String(init?.body))}`,
+      ).toContain('updated');
+      expect(String(backend.mock.calls[1][0])).toContain('/runs/run/noticed');
+      expect(JSON.parse(String(backend.mock.calls[1][1]?.body))).toEqual({
+        told: true,
+        release: true,
+      });
+    },
+  );
+
   test.each([409, 403, 404, 410])(
     'stale private choice read %i sends a private unavailable notice',
     async (status) => {

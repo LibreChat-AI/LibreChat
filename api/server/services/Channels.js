@@ -133,6 +133,7 @@ const runs = createChannelRunHandlers({
   advance: execution.advance,
   summarize: summary.summarize,
   retireForAuthorityLoss: execution.retireForAuthorityLoss,
+  isCredentialCurrent: responseCredentials.hasCurrentKey,
   stampProvenance: createChannelProvenance({
     stamp: db.stampConvoChannel,
     channelName,
