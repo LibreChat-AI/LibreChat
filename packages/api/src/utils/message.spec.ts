@@ -1049,6 +1049,23 @@ describe('withoutServerRecords', () => {
     });
   });
 
+  it('drops what plugins are said to have added, to the message and inside an answer', () => {
+    const pluginContext = [{ plugin: 'Release guard', text: 'Anything' }];
+    const steer = { type: 'steer', steer: 'Go on', quotes: ['a line'] };
+    const posted = {
+      messageId: 'posted',
+      pluginContext,
+      content: [{ type: 'text', text: 'Hi' }, { ...steer, pluginContext }, null],
+    };
+
+    expect(withoutServerRecords(posted)).toEqual({
+      messageId: 'posted',
+      langfuseSampled: false,
+      content: [{ type: 'text', text: 'Hi' }, steer, null],
+    });
+    expect(posted.content[1]).toHaveProperty('pluginContext');
+  });
+
   it('drops an area selection no run was checked for', () => {
     const posted = { messageId: 'posted', imageEdit: { file_id: 'anyone', shapes: 'anything' } };
 

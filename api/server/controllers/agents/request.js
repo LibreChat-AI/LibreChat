@@ -109,6 +109,7 @@ const {
   createDisconnectSnapshotQueue,
   isTemporaryTurn,
   getPreliminaryResponseMessageId,
+  isAnswerEdit,
   describeCreatedTurn,
 
   admitTurnTitle,
@@ -123,6 +124,7 @@ const {
   readChatTurnState,
   announceTurn,
   updateChatTurnState,
+  admitChatTurn,
   isConcurrencyExempt,
   bindViolationReporter,
   imageAreaMessageFields,
@@ -302,6 +304,7 @@ function getPreliminaryUserMessage(
     manualSkills,
     alwaysAppliedSkills,
     reasoningOverride,
+    pluginContext,
   },
   conversationId,
   subagentTriggerProjection,
@@ -325,6 +328,7 @@ function getPreliminaryUserMessage(
     conversationId,
     text,
     ...(referencedQuotes != null && { quotes: referencedQuotes }),
+    ...(pluginContext != null && { pluginContext }),
     ...areaFields,
     // Persist the turn's uploaded files on this AWAITED preliminary write so they land on
     // job.metadata.userMessage BEFORE the run can reach its first interrupt. onStart's
@@ -1846,6 +1850,7 @@ async function continueRequest({
     const responseModel = getAgentResponseModel(req, endpointOption);
     const executionContext = createTriggerExecutionContext(req);
     updateChatTurnState(req, { trigger: toMessageTrigger(executionContext, req) });
+    await admitChatTurn(req, { text, conversationId: effectiveConversationId });
     const preliminaryUserMessage = isCompaction
       ? projectCompactionAnchor({ messageId: parentMessageId, conversationId })
       : stampMessageTrigger(
@@ -1853,7 +1858,11 @@ async function continueRequest({
           stampPreliminaryPrivateTextMessage(
             req,
             getPreliminaryUserMessage(
-              { ...req.body, messageId: preallocatedUserMessageId },
+              {
+                ...req.body,
+                messageId: preallocatedUserMessageId,
+                pluginContext: readChatTurnState(req).pluginContext,
+              },
               conversationId,
               readChatTurnState(req).projection,
               imageAreaMessageFields(req),
@@ -2614,6 +2623,7 @@ async function continueRequest({
                 conversationId: userMsg.conversationId,
                 text: userMsg.text,
                 quotes: userMsg.quotes,
+                pluginContext: userMsg.pluginContext,
                 imageEdit: userMsg.imageEdit,
                 privacyRevision: userMsg.privacyRevision,
                 reasoningOverride: userMsg.reasoningOverride,
@@ -2674,7 +2684,7 @@ async function continueRequest({
           parentMessageId,
           abortController: job.abortController,
           overrideParentMessageId,
-          isEdited: !!editedContent,
+          isEdited: isAnswerEdit(req.body),
           beforeResponsePersistence: claimBeforeResponsePersistence,
           userMCPAuthMap: result.userMCPAuthMap,
           responseMessageId: editedResponseMessageId,
@@ -3006,7 +3016,7 @@ async function continueRequest({
             try {
               await persistPausedUserMessage({
                 req,
-                edited: !!editedContent,
+                edited: isAnswerEdit(req.body),
                 userId,
                 message: userMessage,
                 client,
@@ -3266,7 +3276,7 @@ async function continueRequest({
           const savedUserMessage = await saveTerminalUserMessage(
             { saveMessage, getPersistedPrivateTextId },
             req,
-            !!editedContent,
+            isAnswerEdit(req.body),
             reqCtx,
             withInputModel(userMessage, response.model),
             getTurnSaveMetadata(

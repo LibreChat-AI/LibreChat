@@ -17,6 +17,7 @@ import {
   steerAttemptChip,
   routeSteerFailure,
   canPromoteLeftover,
+  readPluginRefusalError,
   carriedSteerContext,
   createSteerDispatch,
   supportsGenerationProtocolV2,
@@ -353,6 +354,7 @@ export default function useSubmitSteer({
                 }
                 const originStillVisible = visibleConversationRef.current === conversationId;
                 const route = routeSteerFailure(error, generationProtocolVersion);
+                const refusal = readPluginRefusalError(error);
                 if (route === 'send-after-run') {
                   // The run finished before the steer landed. While the final SSE
                   // is still settling, `ask()`'s in-flight guard would drop a
@@ -410,6 +412,7 @@ export default function useSubmitSteer({
                     steerId: localId,
                     status: 'failed',
                     ...(route === 'uncertain' && { deliveryUncertain: true }),
+                    ...(refusal != null && { refusal }),
                     ...(preempt && { preempt: true }),
                   }),
                 );

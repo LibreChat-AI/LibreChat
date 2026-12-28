@@ -8546,6 +8546,10 @@ export enum ErrorTypes {
    * Submitted content blocked by a content filter.
    */
   CONTENT_FILTER_BLOCK = 'content_filter_block',
+  /** A plugin read the message and refused it. */
+  PLUGIN_REFUSED = 'plugin_refused',
+  /** A plugin could not check the message. */
+  PLUGIN_CHECK_FAILED = 'plugin_check_failed',
   /**
    * No User-provided Key.
    */

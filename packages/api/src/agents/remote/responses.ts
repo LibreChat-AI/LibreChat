@@ -110,6 +110,8 @@ import { createMCPRuntimeRequestBody } from '~/mcp/request';
 import { incompleteResponse } from '../responses/segments';
 import { stripUnusableSummaryParts } from '../compaction';
 import { waitForAgentExecutionWrites } from './lifecycle';
+import { SubmissionRefusedError } from '../hooks/refusal';
+import { admitRemoteMessage, withNotes } from './message';
 import { announceReply } from '~/conversations/announce';
 import { CHILD_THREAD_READ_ONLY_ERROR } from '../guard';
 import { createResponseTurn } from '../responses/turn';
@@ -520,6 +522,16 @@ export async function runRemoteResponse(
       }
       const { agent, runtime, codeEnvironmentDecision } = admission.value;
       const isResume = turn.hooks.resume != null;
+      /** A resumed run goes on with a message that plugins have read. */
+      const asked = isResume
+        ? ({ ok: true } as const)
+        : await admitRemoteMessage(
+            { messages: inputMessages, userId: principal.userId, sessionId: conversationId },
+            filterConfig,
+          );
+      if (!asked.ok) {
+        throw new SubmissionRefusedError(asked.body);
+      }
 
       if (!callerMay(agent, 'instructions')) {
         context.instructions = undefined;
@@ -555,7 +567,11 @@ export async function runRemoteResponse(
         instructions: request.instructions,
         messages: [...toA2ARequestMessages(previousMessages), ...inputMessages],
       });
-      const submitted = bindStoredClientResults(inputMessages, previousMessages, previousMessageId);
+      const pluginContext = 'pluginContext' in asked ? asked.pluginContext : undefined;
+      const submitted = withNotes(
+        bindStoredClientResults(inputMessages, previousMessages, previousMessageId),
+        pluginContext,
+      );
       const inputChain = responseRuntime.inputChain(
         buildResponseInputChain(submitted, previousMessageId, previousMessages),
       );
@@ -719,6 +735,7 @@ export async function runRemoteResponse(
           }),
           chain: inputChain.messages,
           store: request.store,
+          pluginContext,
           background,
           conversationId,
           inputMessages,

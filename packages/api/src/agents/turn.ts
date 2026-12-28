@@ -12,6 +12,26 @@ export type TurnRequest = {
 };
 
 /**
+ * Whether a turn changes a stored answer. It takes the person's message from the store; every other
+ * turn uses the words that it came with, one that goes on with an answer too.
+ */
+export const isAnswerEdit = (turn?: { editedContent?: unknown }): boolean =>
+  Boolean(turn?.editedContent);
+
+/** Fails when the last message, which such a turn is to change, was written by a person. */
+export function assertAnswer(
+  edits: boolean | undefined,
+  messages: readonly { isCreatedByUser?: boolean }[],
+): void {
+  if (edits && messages[messages.length - 1]?.isCreatedByUser === true) {
+    throw Object.assign(new Error('Only an answer can be changed this way.'), {
+      statusCode: 400,
+      code: 'NOT_AN_ANSWER',
+    });
+  }
+}
+
+/**
  * The shape of a turn as its `created` frame states it, so a client that did not start the turn
  * applies it the way the one that did applies it. Only what holds is written: a plain new turn
  * carries the id of its reply and nothing else.

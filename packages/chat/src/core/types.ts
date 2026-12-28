@@ -170,6 +170,8 @@ export type ChatSteerRequest = {
   /** This pane adopts a durable queued turn (`promotedSteers` on FINAL) in place of
    *  the chip if the run ends without applying the steer. */
   promoteLeftover?: boolean;
+  /** Its writer sends it although a plugin could not check it. */
+  sendUnchecked?: boolean;
   /** Sent with `promoteLeftover`: the mode a promoted turn must start under. */
   codeApprovalMode?: CodeApprovalMode;
 };

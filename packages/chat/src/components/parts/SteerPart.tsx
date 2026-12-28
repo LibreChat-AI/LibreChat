@@ -1,12 +1,13 @@
 import { memo, useMemo, useState, useEffect } from 'react';
 import { cn, useLocalize } from '@librechat/client';
-import type { TMessage } from 'librechat-data-provider';
+import type { PluginNote, TMessage } from 'librechat-data-provider';
 import type { NamedExoticComponent } from 'react';
 import type { SteerReceiptState } from '../composer/steering/Receipt';
 import { renderMarkdown as defaultRenderMarkdown } from '../renderers';
 import MessageTimestamp from '../messages/MessageTimestamp';
 import SteerReceipt from '../composer/steering/Receipt';
 import { useMessagePartsHost } from '../../react/host';
+import PluginNotes from '../messages/PluginNotes';
 import CollapsibleText from '../CollapsibleText';
 import MessageFiles from '../messages/Files';
 import MessageQuotes from './MessageQuotes';
@@ -20,6 +21,8 @@ export interface SteerPartProps {
   /** Quoted excerpts steered with the message; rendered as the same reference
    *  blocks a user bubble shows for `message.quotes`. */
   quotes?: string[];
+  /** What plugins told the model along with the message. */
+  pluginContext?: PluginNote[];
   /** Anchors the part for the message-nav rail (`#steer-<id>` rib target). */
   steerId?: string;
   createdAt?: number;
@@ -44,6 +47,7 @@ const SteerPart: NamedExoticComponent<SteerPartProps> = memo(function SteerPart(
   steer,
   files,
   quotes,
+  pluginContext,
   steerId,
   createdAt,
   isSubmitting = false,
@@ -146,6 +150,9 @@ const SteerPart: NamedExoticComponent<SteerPartProps> = memo(function SteerPart(
             </div>
           </CollapsibleText>
         </div>
+        {isSharedConvo !== true && (
+          <PluginNotes notes={pluginContext} className={NAV_CLEARANCE.pad} />
+        )}
         {/* The receipt trails the timestamp so the always-visible checks sit
          *  flush under the bubble's bottom-right corner. Leading them would
          *  park them wherever the hover-revealed time happens to end, and that

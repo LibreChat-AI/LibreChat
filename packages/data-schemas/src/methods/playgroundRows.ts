@@ -113,6 +113,7 @@ export function playgroundRows(Message: Model<IMessage>): Rows {
     const assistant = insert ? turn.sender : !previous?.isCreatedByUser && previous?.sender;
     const fields = {
       text: turn.text,
+      ...(turn.pluginContext && { pluginContext: turn.pluginContext }),
       sender: user ? 'User' : assistant || 'Assistant',
       isCreatedByUser: turn.role === 'user',
       isUserSubmitted: true,

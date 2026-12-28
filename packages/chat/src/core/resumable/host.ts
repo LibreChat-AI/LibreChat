@@ -19,6 +19,7 @@ import type {
 } from 'librechat-data-provider';
 import type { GenerationProtocolVersion } from '../protocol';
 import type { DetachedRun, RunEnd } from '../steer/types';
+import type { PluginRefusal } from '../errors/plugin';
 import type { StepEvent } from '../reducer';
 import type { ResumableRun } from './run';
 
@@ -139,7 +140,12 @@ export interface ResumableSteers {
   /** Refuses further recovery of a parked steer the server rejected. */
   blockRecovery: (conversationId: string, recoverySteerId: string) => void;
   /** Puts a queued turn whose start was refused back in its queue position. */
-  restoreQueued: (submission: TSubmission, expectedPredecessorCreatedAt?: number) => void;
+  restoreQueued: (
+    submission: TSubmission,
+    expectedPredecessorCreatedAt?: number,
+    /** Why a plugin did not let it in. The row then waits for the reader. */
+    refusal?: PluginRefusal,
+  ) => void;
   /** Re-seeds the chips from the server's still-queued steers. */
   seed: (
     conversationId: string,

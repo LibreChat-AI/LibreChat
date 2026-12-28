@@ -1,5 +1,5 @@
 import { ContentTypes, stripReasoningLabelMetadata } from 'librechat-data-provider';
-import type { TMessageContentParts } from 'librechat-data-provider';
+import type { PluginNote, TMessageContentParts } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type {
@@ -7,6 +7,7 @@ import type {
   assertChatMutationAllowed,
 } from '../protection/messageMutations';
 import type { applyForcedRetention, ForcedRetentionStore } from '../conversations/retention';
+import type { admitSubmission, SubmissionAdmission } from '../agents/hooks/submission';
 import type { mergeUserSubmittedPaths } from '../agents/hitl/protection';
 import type { isContentFilterError } from '../middleware/contentFilter';
 import type { mergeQuotedTextForCount } from '../utils/quotes';
@@ -15,7 +16,7 @@ import { sendHistoryReadError } from './history';
 type EditRequest = Request<
   { conversationId: string; messageId: string },
   unknown,
-  { text: string; index?: number; model?: string }
+  { text: string; index?: number; model?: string; sendUnchecked?: boolean }
 > & {
   user: { id: string };
   config?: AppConfig;
@@ -28,6 +29,7 @@ type Row = {
   isCreatedByUser?: boolean;
   userSubmittedPaths?: string[];
   playgroundOrigin?: boolean;
+  pluginContext?: PluginNote[];
 };
 type Dependencies = {
   getMessages: (
@@ -42,11 +44,13 @@ type Dependencies = {
       content?: TMessageContentParts[];
       tokenCount?: number;
       userSubmittedPaths?: string[];
+      pluginContext?: PluginNote[];
     },
     options?: { editPublishedTurn: boolean },
-  ) => Promise<unknown>;
+  ) => Promise<object>;
   rejectSubagentThreadWrite: (req: EditRequest, res: Response, id: string) => Promise<boolean>;
   countTokens: (text?: string, model?: string) => Promise<number>;
+  admitSubmission: typeof admitSubmission;
   mergeQuotedTextForCount: typeof mergeQuotedTextForCount;
   assertStoredMessageMutationAllowed: typeof assertStoredMessageMutationAllowed;
   assertChatMutationAllowed: typeof assertChatMutationAllowed;
@@ -67,7 +71,7 @@ export async function handleMessageEdit(
     const message = (
       await deps.getMessages(
         { messageId, conversationId, user: req.user.id },
-        'conversationId content tokenCount quotes isCreatedByUser userSubmittedPaths playgroundOrigin',
+        'conversationId content tokenCount quotes isCreatedByUser userSubmittedPaths playgroundOrigin pluginContext',
       )
     )?.[0];
     if (!message || message.conversationId !== conversationId) {
@@ -85,6 +89,27 @@ export async function handleMessageEdit(
     if (index !== undefined && (typeof index !== 'number' || index < 0)) {
       return res.status(400).json({ error: 'Invalid index' });
     }
+    /** Plugins read what a person wrote, once the content rules have let it pass. What they added
+     *  to the earlier text goes with it. */
+    const admit = async (): Promise<SubmissionAdmission> => {
+      if (message.isCreatedByUser !== true) {
+        return { ok: true };
+      }
+      const admission = await deps.admitSubmission(
+        {
+          text,
+          canAsk: true,
+          quotes: message.quotes,
+          userId: req.user.id,
+          sessionId: conversationId,
+          sendUnchecked: req.body.sendUnchecked === true,
+        },
+        req.config,
+      );
+      return admission.ok && message.pluginContext?.length
+        ? { pluginContext: [], ...admission }
+        : admission;
+    };
     const reqCtx = { userId: req?.user?.id, interfaceConfig: req?.config?.interfaceConfig };
 
     if (index === undefined) {
@@ -103,11 +128,17 @@ export async function handleMessageEdit(
         text,
         quotes: message.isCreatedByUser === true ? message.quotes : undefined,
       });
+      const admission = await admit();
+      if (!admission.ok) {
+        return res.status(admission.status).json(admission.body);
+      }
+      const { pluginContext } = admission;
       const tokenCount = await deps.countTokens(textToCount, model);
       const result = await updateMessage({
         messageId,
         text,
         tokenCount,
+        ...(pluginContext && { pluginContext }),
         userSubmittedPaths: deps.mergeUserSubmittedPaths(message.userSubmittedPaths, ['/text']),
       });
       await deps.applyForcedRetention(deps.retentionStore, {
@@ -115,7 +146,7 @@ export async function handleMessageEdit(
         conversationId,
         messageId,
       });
-      return res.status(200).json(result);
+      return res.status(200).json({ ...result, ...(pluginContext && { pluginContext }) });
     }
 
     const existingContent = message.content;
@@ -158,6 +189,12 @@ export async function handleMessageEdit(
       deps.assertStoredMessageMutationAllowed(req.config?.filters, { content: [stored] });
     }
 
+    const admission = await admit();
+    if (!admission.ok) {
+      return res.status(admission.status).json(admission.body);
+    }
+    const { pluginContext } = admission;
+
     let tokenCount = message.tokenCount;
     if (tokenCount !== undefined) {
       const oldTokenCount = await deps.countTokens(oldText, model);
@@ -169,6 +206,7 @@ export async function handleMessageEdit(
       messageId,
       content: updatedContent,
       tokenCount,
+      ...(pluginContext && { pluginContext }),
       userSubmittedPaths: deps.mergeUserSubmittedPaths(message.userSubmittedPaths, [
         `/content/${index}/${currentPartType}`,
       ]),
@@ -178,7 +216,7 @@ export async function handleMessageEdit(
       conversationId,
       messageId,
     });
-    return res.status(200).json(result);
+    return res.status(200).json({ ...result, ...(pluginContext && { pluginContext }) });
   } catch (error) {
     if (deps.isContentFilterError(error)) {
       return res.status(error.statusCode).json(error.body);

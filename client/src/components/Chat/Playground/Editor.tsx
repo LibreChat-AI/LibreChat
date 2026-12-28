@@ -1,6 +1,7 @@
 import { useId, useRef, useEffect } from 'react';
-import { NAV_CLEARANCE } from '@librechat/chat/components';
+import { NAV_CLEARANCE, PluginNotice } from '@librechat/chat/components';
 import { Alert, Radio, Button, TextareaAutosize } from '@librechat/client';
+import type { PluginRefusal } from '@librechat/chat';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -11,8 +12,12 @@ type Props = {
   saving: boolean;
   reason?: string;
   notice?: string;
+  /** Why a plugin did not let the text in. */
+  held?: PluginRefusal | null;
   onChange: (draft: Draft) => void;
   onSave: () => void;
+  /** Saves without the check that failed. */
+  onSkip?: () => void;
   onCancel: () => void;
 };
 
@@ -21,8 +26,10 @@ export default function Editor({
   saving,
   reason,
   notice,
+  held,
   onChange,
   onSave,
+  onSkip,
   onCancel,
 }: Props) {
   const localize = useLocalize();
@@ -89,6 +96,16 @@ export default function Editor({
           }}
         />
       </div>
+      {held != null && (
+        <PluginNotice
+          saving
+          refusal={held}
+          disabled={disabled}
+          outcome={localize('com_ui_plugin_save_here')}
+          onRetry={onSave}
+          onSkip={onSkip}
+        />
+      )}
       {notice && (
         <Alert role="status" variant="neutral">
           {notice}

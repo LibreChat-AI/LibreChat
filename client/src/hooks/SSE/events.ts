@@ -2,7 +2,7 @@ import { useMemo, useState, useCallback } from 'react';
 import { useSetAtom } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
 import { ErrorTypes, QueryKeys, dataService } from 'librechat-data-provider';
-import { classifyErrorText, getStreamStartFailureText } from '@librechat/chat';
+import { classifyErrorText, readPluginRefusal, getStreamStartFailureText } from '@librechat/chat';
 import {
   useUsageHandler,
   toResumableUsage,
@@ -116,6 +116,7 @@ export default function useResumableEvents({
     stepHandler: rawStepHandler,
     finalHandler,
     errorHandler,
+    refusedHandler,
     clearStepMaps,
     messageHandler,
     createdHandler,
@@ -168,6 +169,11 @@ export default function useResumableEvents({
     () => ({
       stepHandler,
       showStartFailure: (failedSubmission, errorData, reason) => {
+        const refusal = readPluginRefusal(errorData);
+        if (refusal != null) {
+          refusedHandler({ refusal, submission: failedSubmission as EventSubmission });
+          return;
+        }
         let text: string | undefined;
         let projectRefused = false;
         if (reason === 'recovery_held') {
@@ -212,6 +218,7 @@ export default function useResumableEvents({
       stepHandler,
       finalHandler,
       errorHandler,
+      refusedHandler,
       createdHandler,
       attachmentHandler,
       titleHandler,

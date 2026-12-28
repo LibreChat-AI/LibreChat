@@ -114,7 +114,7 @@ export type ChatSubmissionContract = {
   /** Re-runs the response to a message on the current branch. AI SDK: `regenerate`. */
   regenerate: (
     target: RegenerateTarget,
-    options?: { addedConvo?: TConversation | null },
+    options?: { addedConvo?: TConversation | null; sendUnchecked?: boolean },
   ) => false | void;
   /**
    * Whether a turn is in flight for this pane. AI SDK: `status`, collapsed to
