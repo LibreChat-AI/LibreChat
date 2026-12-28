@@ -36,14 +36,22 @@ interface Seen {
   folder: string;
 }
 
-/** What the hooks of one event were given for a chat. */
-function seen(event: string, session: string): Seen[] {
+/** Everything the hooks were given. */
+function events(): Seen[] {
   const file = path.join(harness.server.pluginData, 'watcher', 'events.jsonl');
   const lines = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n') : [];
-  return lines
-    .map((line): Seen => JSON.parse(line))
-    .filter(({ input }) => input.hook_event_name === event && input.session_id === session);
+  return lines.map((line): Seen => JSON.parse(line));
 }
+
+/** What the hooks of one event were given for a chat. */
+const seen = (event: string, session: string): Seen[] =>
+  events().filter(({ input }) => input.hook_event_name === event && input.session_id === session);
+
+/** The chats that have started, in their order. */
+const sessions = () =>
+  events()
+    .filter(({ input }) => input.hook_event_name === 'SessionStart')
+    .map(({ input }) => String(input.session_id));
 
 function begin(...turns: Turn[]): Promise<string> {
   harness.provider.clear();
@@ -228,14 +236,23 @@ test('a refused message starts no chat and reaches no model', { timeout }, async
 for (const route of ROUTES) {
   test(`${route}: a conversation starts once`, { timeout }, async () => {
     const agent = await begin(...say('One', 'Two'));
+    const before = sessions().length;
     const first = await remote.post(route, ask(route, agent, 'Hello', { store: true }));
     assert.equal(first.status, 200, JSON.stringify(first.body));
     assert.equal(count(requests()[0], STYLE), 1);
-    if (route === 'completions') return;
-    const previous_response_id = text(first.body, 'id');
     await harness.store.settled(() => chat.idle());
-    await remote.post(route, ask(route, agent, 'And', { store: true, previous_response_id }));
+    const [session, ...more] = sessions().slice(before);
+    assert.deepEqual(more, []);
+    const own = (await messages(session)).find((row) => row.isCreatedByUser);
+    assert.deepEqual(own?.pluginContext, START);
+    const next =
+      route === 'completions'
+        ? { conversation_id: session }
+        : { previous_response_id: text(first.body, 'id') };
+    const second = await remote.post(route, ask(route, agent, 'And', { store: true, ...next }));
+    assert.equal(second.status, 200, JSON.stringify(second.body));
     assert.equal(count(requests()[1], STYLE), 1);
+    assert.equal(seen('SessionStart', session).length, 1);
   });
 }
 

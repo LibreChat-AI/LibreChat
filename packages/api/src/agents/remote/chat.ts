@@ -67,6 +67,7 @@ import { showSentReasoning } from '../openai/sentReasoning';
 import { createRemoteRunFailure } from '../failures/remote';
 import { createMCPRuntimeRequestBody } from '~/mcp/request';
 import { waitForAgentExecutionWrites } from './lifecycle';
+import { admitRemoteMessage, withNotes } from './message';
 import { shouldReplayReasoningContent } from '../run';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { convertMessages } from '../openai/service';
@@ -75,7 +76,7 @@ import { collectTurnSkills } from '../skillFiles';
 import { admitRemoteAgentRun } from './admission';
 import { withArticle } from '~/protection/label';
 import { applyContextToAgent } from '../context';
-import { admitRemoteMessage } from './message';
+import { keepStartNotes } from '../hooks/start';
 import { resolveA2ARequestTurn } from '../a2a';
 import { setUpRemoteAgentRun } from './setup';
 import { getModelEndUsage } from '../usage';
@@ -384,11 +385,21 @@ export async function runRemoteChat(
         const { message, code } = asked.body;
         return output.error(asked.status, message, 'invalid_request_error', code);
       }
-      /** This route stores no message, so the last one in the chat keeps what plugins said. */
+      /** A request that is not stored leaves what plugins said at the start with the last one. */
       const started = asked.pluginContext?.filter((note) => note.isStart === true) ?? [];
-      if (request.conversation_id != null && started.length > 0) {
+      if (request.conversation_id != null && request.store !== true && started.length > 0) {
         await deps.db.addPluginNotes({ user: principal.userId, conversationId, notes: started });
       }
+      /** The caller sends the history, which does not have what plugins said. */
+      const pluginContext =
+        request.conversation_id != null
+          ? await keepStartNotes(
+              asked.pluginContext ?? [],
+              [],
+              () => deps.db.findStartNotes(principal.userId, conversationId),
+              { filters: appConfig?.filters, messageFilter: { pii: legacyPii } },
+            )
+          : asked.pluginContext;
       const a2aTurn = resolveA2ARequestTurn(agent, appConfig?.endpoints?.agents, request);
 
       const parentMessageId = request.parent_message_id ?? null;
@@ -488,7 +499,7 @@ export async function runRemoteChat(
         await prepareRemoteChatPrompt(
           {
             messages: request.messages,
-            pluginContext: asked.pluginContext,
+            pluginContext,
             replaysReasoning,
             onSkillPrimed: setup.turnUsage?.skill,
             primaryConfig,
@@ -698,7 +709,12 @@ export async function runRemoteChat(
 
       const usage = helpers.buildCompletionUsage(collectedUsage);
 
-      const result = await completion.complete(usage, finish, run.readUsage());
+      const result = await completion.complete(
+        usage,
+        finish,
+        run.readUsage(),
+        withNotes(request.messages, asked.pluginContext),
+      );
 
       // Finalize response
       const duration = Date.now() - receivedAt;
