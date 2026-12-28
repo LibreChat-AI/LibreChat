@@ -19,7 +19,6 @@ import type {
   IMessage,
   MessageMethods,
 } from '@librechat/data-schemas';
-import type { CodeApprovalMode } from 'librechat-data-provider';
 import type {
   AgentContinuationAdmissionSource,
   AgentTriggerExecutionHostDeps,
@@ -30,7 +29,6 @@ import type { SteerPromotionOutcome } from '~/stream/interfaces/IJobStore';
 import type { AgentTriggerEnqueueOptions } from './triggers/delivery';
 import type { AgentTriggerDeliveryFailure } from './triggers/engine';
 import { getAgentTriggerIdempotencyKey, parseAgentTriggerEnvelope } from './triggers/envelope';
-import { isStricterCodeApprovalMode, narrowSentCodeApprovalMode } from './hitl/byom';
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from './recovery';
 import { createAgentTriggerEnvelope } from './triggers/envelope';
 import { withDetachedTelemetry } from '~/protection/detached';
@@ -83,7 +81,7 @@ type GetGenerationAdmissionEvidence = (
 ) => Promise<GenerationAdmissionEvidence | null>;
 
 type QueuedTurnResolverMethods = AgentQueuedTurnMethods &
-  Pick<ConversationMethods, 'getConvo' | 'getConvoCodeApprovalMode'> &
+  Pick<ConversationMethods, 'getConvo'> &
   Pick<MessageMethods, 'getMessages'>;
 
 /** A promoted steer's terminal hand-off, repeated by its own admission. */
@@ -636,39 +634,6 @@ async function ownsPromotedSteer(
 
 /** Resolves one queued message into a fresh ordinary Agent turn. The durable
  * claim remains owned by the queue record until generation admission is known. */
-/**
- * The mode a person's queued turn starts in; see `narrowSentCodeApprovalMode`. The time of the
- * choice is read only where the stored mode is stricter. If it cannot be read, the turn asks.
- */
-async function resolveClaimedMode(
-  methods: Pick<QueuedTurnResolverMethods, 'getConvoCodeApprovalMode'>,
-  claim: Pick<
-    AgentQueuedTurnClaim,
-    'user' | 'conversationId' | 'codeApprovalMode' | 'codeApprovalModeSentAt' | 'createdAt'
-  >,
-  stored: CodeApprovalMode | null | undefined,
-): Promise<{ codeApprovalMode?: CodeApprovalMode; codeApprovalModeSentAt: number }> {
-  const sent = claim.codeApprovalMode;
-  const codeApprovalModeSentAt = (claim.codeApprovalModeSentAt ?? claim.createdAt).getTime();
-  if (stored == null || !isStricterCodeApprovalMode(stored, sent)) {
-    return { codeApprovalMode: sent, codeApprovalModeSentAt };
-  }
-  try {
-    const choice = await methods.getConvoCodeApprovalMode(
-      claim.user.toString(),
-      claim.conversationId,
-    );
-    const codeApprovalMode = narrowSentCodeApprovalMode(sent, codeApprovalModeSentAt, choice);
-    return { codeApprovalMode, codeApprovalModeSentAt };
-  } catch (error) {
-    logger.warn(
-      '[queuedTurns] Could not read the code approval mode; asking instead',
-      getSafeErrorMetadata(error),
-    );
-    return { codeApprovalMode: 'ask', codeApprovalModeSentAt };
-  }
-}
-
 function createAgentQueuedTurnResolver({
   methods,
   getGenerationJob,
@@ -913,26 +878,17 @@ function createAgentQueuedTurnResolver({
       }
     }
 
-    const [admission, { codeApprovalMode, codeApprovalModeSentAt }] = await Promise.all([
-      methods.beginAgentQueuedTurnAdmission({
-        user: claim.user,
-        ...(claim.tenantId != null && { tenantId: claim.tenantId }),
-        conversationId: claim.conversationId,
-        queuedTurnId: claim.queuedTurnId,
-        claimId: claim.claimId,
-        claimBy: claim.claimBy,
-        admissionId: context.idempotencyKey,
-        startedAt: new Date(now()),
-        admissionProtocolVersion: 2,
-      }),
-      // An agent's permission to send text does not choose the recipient's workspace mode.
-      claim.sessionTarget != null
-        ? {
-            codeApprovalMode: conversation.codeApprovalMode ?? 'ask',
-            codeApprovalModeSentAt: conversationReadAt,
-          }
-        : resolveClaimedMode(methods, claim, conversation.codeApprovalMode),
-    ]);
+    const admission = await methods.beginAgentQueuedTurnAdmission({
+      user: claim.user,
+      ...(claim.tenantId != null && { tenantId: claim.tenantId }),
+      conversationId: claim.conversationId,
+      queuedTurnId: claim.queuedTurnId,
+      claimId: claim.claimId,
+      claimBy: claim.claimBy,
+      admissionId: context.idempotencyKey,
+      startedAt: new Date(now()),
+      admissionProtocolVersion: 2,
+    });
     if (admission.outcome === 'conflict') {
       throw executionError('The queued turn admission fence is no longer owned.', {
         code: 'QUEUED_TURN_ADMISSION_FENCE_LOST',
@@ -945,6 +901,15 @@ function createAgentQueuedTurnResolver({
     }
     const effectivePredecessorCreatedAt = admission.turn.admissionEffectivePredecessorCreatedAt;
     const lineagePredecessorId = admission.turn.admissionLineagePredecessorId;
+    // An agent's permission to send text does not choose the recipient's workspace mode.
+    const codeApprovalMode =
+      claim.sessionTarget != null
+        ? (conversation.codeApprovalMode ?? 'ask')
+        : claim.codeApprovalMode;
+    const codeApprovalModeSentAt =
+      claim.sessionTarget != null
+        ? conversationReadAt
+        : (claim.codeApprovalModeSentAt ?? claim.createdAt).getTime();
 
     return {
       status: 'ready',

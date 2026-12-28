@@ -417,37 +417,10 @@ export interface StoredCodeApprovalModeChange {
   changedAt?: number;
 }
 
-/**
- * The mode of a turn that starts later than it was sent: the one sent with it, unless its owner
- * chose a stricter one since. A looser later choice changes nothing. Without a sent mode the
- * machine's own permissions decide, and only `ask` is sure to be stricter than those.
- */
-export function narrowSentCodeApprovalMode(
-  sent: CodeApprovalMode | undefined,
-  sentAt: number | undefined,
-  stored: StoredCodeApprovalModeChange,
-): CodeApprovalMode | undefined {
-  const chosen = sentAt == null ? undefined : getModeChosenSince(stored, sentAt);
-  if (chosen == null) return sent;
-  if (sent == null) return chosen === 'fullAccess' ? sent : 'ask';
-  return isStricterCodeApprovalMode(chosen, sent) ? chosen : sent;
-}
-
-/** Whether `mode` lets a run do less without a question than `other`. No mode counts as widest. */
-export function isStricterCodeApprovalMode(
-  mode: CodeApprovalMode,
-  other: CodeApprovalMode | undefined,
-): boolean {
-  /** `CODE_APPROVAL_MODES` goes from the strictest to the widest. */
-  return other == null || CODE_APPROVAL_MODES.indexOf(mode) < CODE_APPROVAL_MODES.indexOf(other);
-}
-
 /** Where a run reads the mode its owner chooses while it runs. */
 export interface LiveCodeApprovalModeSource {
-  /** Epoch ms the mode was sent, for a turn that started later: a stricter choice made between
-   *  the two counts as well. */
-  sentAt?: number;
-  /** Epoch ms the generation started. A choice stored before then is already the run's own. */
+  /** Epoch ms the run's own mode was sent (`getCodeApprovalModeSince`). A choice stored before
+   *  then is already the run's own. */
   since: number;
   read: () => Promise<StoredCodeApprovalModeChange>;
 }
@@ -466,33 +439,24 @@ export interface CodeApprovalModeRun {
   } | null;
 }
 
-/**
- * When the run's generation started: the job's creation, else the request's turn start. A mode
- * chosen at or after it is newer than the one the turn was sent with.
- */
-function getRunStart(run: CodeApprovalModeRun): number | undefined {
-  return run.jobCreatedAt ?? run.options?.req?.turnStartedAt ?? undefined;
-}
-
-/** When the mode of a turn that the server started later was sent. */
-function getSentAt(run: CodeApprovalModeRun): number | undefined {
-  const sentAt = run.options?.req?.body?.codeApprovalModeSentAt;
-  return typeof sentAt === 'number' && Number.isFinite(sentAt) ? sentAt : undefined;
+/** `start`, or the earlier time the mode was sent for a turn that the server started later. */
+function getModeSince(start: number, sentAt: unknown): number {
+  return typeof sentAt === 'number' && Number.isFinite(sentAt) ? Math.min(start, sentAt) : start;
 }
 
 /**
- * From when on a choice of the owner is newer than the turn's own mode, so that the turn's writes
- * leave it: when the mode was sent, else when the generation started.
+ * From when on a mode the owner chooses is newer than the one the turn was sent with: when a
+ * queued message was sent, else the job's creation or the request's turn start.
  */
 export function getCodeApprovalModeSince(run: CodeApprovalModeRun): number | undefined {
-  const start = getRunStart(run);
-  const sentAt = getSentAt(run);
-  return start == null || sentAt == null ? start : Math.min(start, sentAt);
+  const req = run.options?.req;
+  const start = run.jobCreatedAt ?? req?.turnStartedAt;
+  return start == null ? undefined : getModeSince(start, req?.body?.codeApprovalModeSentAt);
 }
 
 /**
  * The source a run its owner follows reads their mode choices from: their own conversation,
- * read under their id. Undefined for a run nobody follows (a schedule's or a trigger's), which
+ * read under their id. Undefined for a run nobody follows (a schedule's or an event's), which
  * keeps the mode it started with, and for a run without a known start.
  */
 export function createConversationCodeApprovalModeSource({
@@ -506,12 +470,12 @@ export function createConversationCodeApprovalModeSource({
 }): LiveCodeApprovalModeSource | undefined {
   const userId = run.options?.req?.user?.id;
   const conversationId = run.conversationId;
-  const since = getRunStart(run);
+  const since = getCodeApprovalModeSince(run);
   if (!follows || !userId || !conversationId || since == null) return undefined;
-  return { since, sentAt: getSentAt(run), read: () => read(userId, conversationId) };
+  return { since, read: () => read(userId, conversationId) };
 }
 
-/** The mode its owner chose since the run started, else undefined: the run's own mode stands. */
+/** The mode its owner chose since then, else undefined: the run's own mode stands. */
 function getModeChosenSince(
   stored: StoredCodeApprovalModeChange,
   since: number,
@@ -523,8 +487,8 @@ function getModeChosenSince(
 export type CurrentCodeApprovalMode = () => Promise<CodeApprovalMode | undefined>;
 
 /**
- * The mode each gated call runs under: the run's own until its owner chooses another while it
- * runs, then that choice, validated against the same attached targets as the run's own mode.
+ * The mode each gated call runs under: the run's own until its owner chooses another after it was
+ * sent, then that choice, validated against the same attached targets as the run's own mode.
  * A choice those targets refuse, or one that cannot be read, resolves to `ask`: a narrowed mode is
  * never missed, and a widened one only reaches calls proposed after it was stored. An approval
  * already pending is not re-evaluated here; it still waits for the owner's decision.
@@ -551,10 +515,8 @@ export function createLiveCodeApprovalMode({
       onReadError?.(error);
       return 'ask';
     }
-    const chosen =
-      getModeChosenSince(stored, source.since) ??
-      narrowSentCodeApprovalMode(initial, source.sentAt, stored);
-    if (chosen == null || chosen === initial) {
+    const chosen = getModeChosenSince(stored, source.since);
+    if (chosen == null) {
       return initial;
     }
     try {
@@ -619,15 +581,18 @@ export type ResumedRunProvenance = Pick<
   | 'agentEventSuspension'
   | 'agentEventDeliveryKey'
   | 'agentEventInvocationKey'
+  | 'codeApprovalModeSentAt'
 >;
 
 /**
  * Whether a paused run was started without its owner following it: a schedule's occurrence or
  * a turn reporting its work, any trigger delivery (a subscription, an API key, or a server-made
  * wake-up), or an event actor's delivery or suspension. Such a run keeps the approval mode
- * pinned when it started; an owner's resume answers its pause without changing that mode.
+ * pinned when it started; an owner's resume answers its pause without changing that mode. A
+ * message that its owner queued is their own turn, although the server starts it.
  */
 export function isUnattendedRun(run?: ResumedRunProvenance | null): boolean {
+  if (run?.codeApprovalModeSentAt != null) return false;
   return Boolean(
     run?.scheduleId ||
       run?.scheduleMCPCompletion ||
@@ -684,12 +649,18 @@ export async function getRunningCodeApprovalMode({
   read: (userId: string, conversationId: string) => Promise<StoredCodeApprovalModeChange>;
 }): Promise<CodeApprovalMode | undefined> {
   if (!active) return undefined;
-  const { userId, conversationId, codeApprovalMode: started } = job.metadata;
+  const {
+    userId,
+    conversationId,
+    codeApprovalMode: started,
+    codeApprovalModeSentAt,
+  } = job.metadata;
   if (started == null || !userId || !conversationId || isUnattendedRun(job.metadata)) {
     return started;
   }
   try {
-    return getModeChosenSince(await read(userId, conversationId), job.createdAt) ?? started;
+    const since = getModeSince(job.createdAt, codeApprovalModeSentAt);
+    return getModeChosenSince(await read(userId, conversationId), since) ?? started;
   } catch (error) {
     logger.warn('[hitl] Could not read the code approval mode', getSafeErrorMetadata(error));
     return started;

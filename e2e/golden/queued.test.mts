@@ -7,8 +7,8 @@ import { Chat } from './chat.mts';
 import { Gate } from './timeline.mts';
 
 /**
- * A queued message starts in the workspace mode that it was sent with, unless its owner chose a
- * stricter one since.
+ * A queued message runs in the workspace mode that it was sent with, or in the one that its owner
+ * chose since, whether that one is stricter or looser.
  */
 const harness = setup({});
 const chat = new Chat(harness);
@@ -29,8 +29,13 @@ async function next(conversation: string, createdAt: unknown): Promise<unknown> 
   }
 }
 
-/** Queues a message behind a run that works, and returns the mode the queued one starts in. */
-async function startQueued(choices: { before?: string; sent: string; after?: string }) {
+/** Queues a message behind a run that works, and returns the mode the queued one runs in. */
+async function startQueued(choices: {
+  before?: string;
+  sent: string;
+  after?: string;
+  running?: string;
+}) {
   harness.provider.clear();
   const run = new Case(harness);
   const agent = await run.agent('main');
@@ -42,7 +47,7 @@ async function startQueued(choices: { before?: string; sent: string; after?: str
   await harness.timeline.reached('provider', 'golden-main held');
   await harness.store.settled(async () => {
     const stored = await harness.store.fresh('conversations');
-    return stored.some((row) => row.conversationId === conversation);
+    return stored.some((entry) => entry.conversationId === conversation);
   });
   if (choices.before) await choose(conversation, choices.before);
   const queued = await chat.post('/api/agents/chat/queued-turns/v2', {
@@ -57,22 +62,32 @@ async function startQueued(choices: { before?: string; sent: string; after?: str
   if (choices.after) await choose(conversation, choices.after);
   first.open();
   await stream.ended;
-  const body = await next(conversation, started.createdAt);
+  let body = await next(conversation, started.createdAt);
+  if (choices.running) {
+    await choose(conversation, choices.running);
+    body = await next(conversation, started.createdAt);
+  }
   second.open();
   await harness.store.settled(() => chat.idle());
-  return at(body, 'codeApprovalMode');
+  const stored = await harness.store.fresh('conversations');
+  const row = stored.find((entry) => entry.conversationId === conversation);
+  return { runs: at(body, 'codeApprovalMode'), keeps: row?.codeApprovalMode };
 }
 
-test('a queued message starts in the mode it was sent with', async () => {
-  assert.equal(await startQueued({ sent: 'fullAccess' }), 'fullAccess');
-  assert.equal(await startQueued({ before: 'ask', sent: 'fullAccess' }), 'fullAccess');
+test('a queued message runs in the mode it was sent with', async () => {
+  assert.equal((await startQueued({ sent: 'fullAccess' })).runs, 'fullAccess');
+  const chosenBefore = await startQueued({ before: 'ask', sent: 'fullAccess' });
+  assert.equal(chosenBefore.runs, 'fullAccess');
 });
 
-test('a stricter mode chosen after a message was queued holds for it', async () => {
-  assert.equal(await startQueued({ sent: 'fullAccess', after: 'ask' }), 'ask');
-  assert.equal(await startQueued({ sent: 'fullAccess', after: 'acceptEdits' }), 'acceptEdits');
+test('a mode chosen after a message was queued holds for it, and the chat keeps it', async () => {
+  const looser = await startQueued({ sent: 'ask', after: 'fullAccess' });
+  assert.deepEqual(looser, { runs: 'fullAccess', keeps: 'fullAccess' });
+  const stricter = await startQueued({ sent: 'fullAccess', after: 'ask' });
+  assert.deepEqual(stricter, { runs: 'ask', keeps: 'ask' });
 });
 
-test('a looser mode chosen after a message was queued does not', async () => {
-  assert.equal(await startQueued({ sent: 'ask', after: 'fullAccess' }), 'ask');
+test('a mode chosen while the queued message runs holds for it', async () => {
+  const running = await startQueued({ sent: 'ask', running: 'fullAccess' });
+  assert.deepEqual(running, { runs: 'fullAccess', keeps: 'fullAccess' });
 });

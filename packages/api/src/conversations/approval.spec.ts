@@ -347,26 +347,66 @@ describe('a turn that starts after it was sent', () => {
     expect((await store.getConvo(userId, conversationId))?.codeApprovalMode).toBe(chosen);
   });
 
-  it.each([
-    ['is narrowed by a stricter choice', 'fullAccess', 'ask', { decision: 'ask' }],
-    ['is not widened by a looser choice', 'ask', 'fullAccess', { decision: 'ask' }],
-    [
-      'keeps its mode when the choice is the same',
-      'fullAccess',
-      'fullAccess',
-      { decision: 'allow' },
-    ],
-  ] as const)('%s made before it started', async (_name, sent, chosen, answer) => {
-    const userId = new mongoose.Types.ObjectId().toString();
-    const conversationId = await createConversation(userId, sent);
-    const sentAt = Date.now();
-    await pick(userId, conversationId, chosen);
-    await new Promise((resolve) => setTimeout(resolve, 5));
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 5));
 
-    const run = queued(userId, conversationId, sentAt);
-    await expect(
-      followingHook(userId, conversationId, sent, run)(bash, signal),
-    ).resolves.toMatchObject(answer);
+  it.each([
+    ['ask', 'fullAccess', { decision: 'allow' }],
+    ['fullAccess', 'ask', { decision: 'ask' }],
+    ['fullAccess', 'fullAccess', { decision: 'allow' }],
+  ] as const)(
+    'sent in %s, runs in %s, which its owner chose before it started',
+    async (sent, chosen, answer) => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const conversationId = await createConversation(userId, sent);
+      const run = queued(userId, conversationId, Date.now());
+      await pick(userId, conversationId, chosen);
+      await wait();
+
+      const hook = followingHook(userId, conversationId, sent, run);
+      await expect(hook(bash, signal)).resolves.toMatchObject(answer);
+    },
+  );
+
+  it('follows a choice made while it already runs, in both directions', async () => {
+    const userId = new mongoose.Types.ObjectId().toString();
+    const conversationId = await createConversation(userId, 'ask');
+    const hook = followingHook(
+      userId,
+      conversationId,
+      'ask',
+      queued(userId, conversationId, Date.now()),
+    );
+    await expect(hook(bash, signal)).resolves.toMatchObject({ decision: 'ask' });
+    await pick(userId, conversationId, 'fullAccess');
+    await expect(hook(bash, signal)).resolves.toMatchObject({ decision: 'allow' });
+    await pick(userId, conversationId, 'ask');
+    await expect(hook(bash, signal)).resolves.toMatchObject({ decision: 'ask' });
+  });
+
+  it('keeps the mode it was sent with when its owner chose before sending, or not at all', async () => {
+    const userId = new mongoose.Types.ObjectId().toString();
+    const conversationId = await createConversation(userId, 'ask');
+    const run = () => queued(userId, conversationId, Date.now());
+    const untouched = followingHook(userId, conversationId, 'fullAccess', run());
+    await expect(untouched(bash, signal)).resolves.toMatchObject({ decision: 'allow' });
+    await pick(userId, conversationId, 'ask');
+    await wait();
+    const later = followingHook(userId, conversationId, 'fullAccess', run());
+    await expect(later(bash, signal)).resolves.toMatchObject({ decision: 'allow' });
+  });
+
+  it('does not count a mode that a finished turn stored', async () => {
+    const userId = new mongoose.Types.ObjectId().toString();
+    const conversationId = await createConversation(userId, 'ask');
+    const sentAt = Date.now();
+    await saveTurn(userId, conversationId, 'fullAccess', sentAt);
+    const hook = followingHook(
+      userId,
+      conversationId,
+      'ask',
+      queued(userId, conversationId, sentAt),
+    );
+    await expect(hook(bash, signal)).resolves.toMatchObject({ decision: 'ask' });
   });
 
   it('records the mode it was sent with over an older choice', async () => {

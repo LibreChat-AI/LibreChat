@@ -94,8 +94,8 @@ export type AgentTriggerContinuePreparation =
       /** Parent-selected coding preference for a completion turn. Admission
        * revalidates it against live policy; event payloads cannot supply it. */
       codeApprovalMode?: CodeApprovalMode;
-      /** Epoch ms the mode was sent or read. A newer choice of the owner may narrow the run, and
-       * the run never writes over it. */
+      /** Epoch ms the mode was sent or read. The run never writes over a newer choice of the
+       * owner, and their own queued message also runs under it. */
       codeApprovalModeSentAt?: number;
       reasoningOverride?: TReasoningOverride;
       /** A model-only chat's frozen run: the endpoint route it posts to and the

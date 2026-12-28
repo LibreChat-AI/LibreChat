@@ -88,6 +88,7 @@ const {
   resolveRunPause,
   waitsUnattended,
   showsApprovalCard,
+  followsModeChoice,
   sessionReadAdmission,
   sessionSendApprovalAsks,
   prepareSessionRunSpend,
@@ -4383,7 +4384,7 @@ class AgentClient extends BaseClient {
           promptClock: this.options.req,
           codeApprovalMode,
           liveCodeApprovalMode: createConversationCodeApprovalModeSource({
-            follows: showsApprovalCard(this.options.req),
+            follows: followsModeChoice(this.options.req),
             run: this,
             read: db.getConvoCodeApprovalMode,
           }),

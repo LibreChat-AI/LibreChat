@@ -241,6 +241,8 @@ export interface SerializableJobData {
   ephemeralRun?: AgentQueuedTurnEphemeralRun;
   /** The code approval mode the run was started or last resumed under. */
   codeApprovalMode?: CodeApprovalMode;
+  /** Epoch ms that mode was sent, only on the run of a message its owner queued. */
+  codeApprovalModeSentAt?: number;
   eventProject?: EventProjectBinding;
   /** Exact assistant-message fields authored by the user during this running job. */
   userSubmittedPaths?: string[];
@@ -614,6 +616,7 @@ export type JobMetadataPatch = Partial<
     | 'mcpRequestBody'
     | 'ephemeralRun'
     | 'codeApprovalMode'
+    | 'codeApprovalModeSentAt'
     | 'eventProject'
     | 'userSubmittedPaths'
     | 'userSubmittedMessageFieldPaths'

@@ -6414,6 +6414,9 @@ export class RedisJobStore implements IJobStoreV2 {
       eventProject: data.eventProject ? JSON.parse(data.eventProject) : undefined,
       ephemeralRun: data.ephemeralRun ? JSON.parse(data.ephemeralRun) : undefined,
       codeApprovalMode: CODE_APPROVAL_MODES.find((mode) => mode === data.codeApprovalMode),
+      codeApprovalModeSentAt: data.codeApprovalModeSentAt
+        ? parseInt(data.codeApprovalModeSentAt, 10)
+        : undefined,
       userSubmittedPaths: data.userSubmittedPaths ? JSON.parse(data.userSubmittedPaths) : undefined,
       userSubmittedMessageFieldPaths: data.userSubmittedMessageFieldPaths
         ? JSON.parse(data.userSubmittedMessageFieldPaths)

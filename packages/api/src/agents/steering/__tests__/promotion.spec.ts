@@ -739,9 +739,8 @@ describe('promoteDrainedSteers', () => {
     });
   });
 
-  it('starts the promoted turn in the stricter mode chosen after the steer was sent', async () => {
+  it('hands over the mode of a steer with the time the steer was sent', async () => {
     const { job } = await acceptSteer({ codeApprovalMode: 'fullAccess' });
-    await methods.changeConvoCodeApprovalMode(userId, conversationId, 'ask');
     await new Promise((resolve) => setTimeout(resolve, 5));
     const claim = await endRunUnapplied(job.createdAt);
     await promoteDrainedSteers(
@@ -751,7 +750,7 @@ describe('promoteDrainedSteers', () => {
     await publishFinal(claim);
     await expect(prepare(envelopes[0])).resolves.toMatchObject({
       status: 'ready',
-      codeApprovalMode: 'ask',
+      codeApprovalMode: 'fullAccess',
       codeApprovalModeSentAt: claim.drainedSteers[0].createdAt,
     });
   });
