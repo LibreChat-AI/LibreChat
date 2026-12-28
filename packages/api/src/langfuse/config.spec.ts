@@ -226,6 +226,20 @@ describe('buildLangfuseConfig', () => {
       expect(ordinary).not.toHaveProperty('ignoreSuppression');
     });
 
+    it('applies langfuse.trace.scope before masking', async () => {
+      const { buildLangfuseConfig } = await import('./config');
+      const input = { tenantId: 'tenant-1', runId: 'run-1' };
+      const appConfig = protect({ trace: { scope: 'agents' } });
+
+      const plain = buildLangfuseConfig({ ...input, agentId: 'ephemeral_abc', appConfig });
+      expect(plain.enabled).toBe(false);
+      expect(plain).not.toHaveProperty('baseUrl');
+
+      const saved = buildLangfuseConfig({ ...input, agentId: 'agent_abc123', appConfig });
+      expect(saved).toMatchObject({ ...MASKED, baseUrl: 'http://collector-from-env:4318' });
+      expect(saved).not.toHaveProperty('enabled');
+    });
+
     it('masks an output-protected run the same way', async () => {
       const { buildLangfuseConfig } = await import('./config');
       const assistantText = { action: 'block', customPatterns: [] };
@@ -1460,5 +1474,11 @@ describe('buildLangfuseConfig', () => {
         tags: ['tenant:tenant-7'],
       }),
     );
+  });
+
+  it('excludes a run with no primary agent under agents scope', async () => {
+    const { buildLangfuseConfig } = await import('./config');
+    const appConfig = { langfuse: { trace: { scope: 'agents' } } } as AppConfig;
+    expect(buildLangfuseConfig({ runId: 'run-1', appConfig }).enabled).toBe(false);
   });
 });

@@ -24,6 +24,7 @@ type MockUploadMutationOptions = {
       llmDeliveryPath?: string;
       height?: number;
       width?: number;
+      warning?: string;
     },
     body: FormData,
   ) => void;
@@ -113,6 +114,7 @@ jest.mock('@librechat/client', () => ({
 
 jest.mock('recoil', () => ({
   ...jest.requireActual('recoil'),
+  useRecoilValue: jest.fn(() => mockEphemeralAgent),
   useRecoilCallback: jest.fn((callback) =>
     callback({ set: (atom, update) => mockSetEphemeralAgent(update, atom.key) }),
   ),
@@ -337,22 +339,22 @@ describe('useFileHandling', () => {
     consoleLog.mockRestore();
   });
 
-  it('shows localized recovery instructions when a text upload cannot be decoded', async () => {
+  it.each([
+    ['com_error_files_unsupported_text_encoding', 400],
+    ['com_error_files_code_not_configured', 500],
+  ])('shows the localized instructions for the upload error %s', async (message, status) => {
     const useFileHandling = await loadHook();
     const { result } = renderHook(() => useFileHandling());
     await act(async () => {
       await result.current.handleFiles([new File(['data'], 'menu.txt', { type: 'text/plain' })]);
     });
     const body = mockMutate.mock.calls[0][0] as FormData;
-    const message = 'com_error_files_unsupported_text_encoding';
-    mockLocalize.mockImplementation((key) => (key === message ? 'Save as UTF-8' : key));
+    mockLocalize.mockImplementation((key) => (key === message ? 'What to do next' : key));
     try {
-      act(() =>
-        mockUploadOptions.onError?.({ response: { status: 400, data: { message } } }, body),
-      );
+      act(() => mockUploadOptions.onError?.({ response: { status, data: { message } } }, body));
       await waitFor(() =>
         expect(mockShowToast).toHaveBeenCalledWith(
-          expect.objectContaining({ message: 'Save as UTF-8', status: 'error' }),
+          expect.objectContaining({ message: 'What to do next', status: 'error' }),
         ),
       );
     } finally {
@@ -3162,6 +3164,107 @@ describe('useFileHandling', () => {
       expect(uploadBody.get('tool_resource')).toBe('execute_code');
       expect(uploadBody.get('width')).toBeNull();
       expect(uploadBody.get('height')).toBeNull();
+    });
+
+    it('sends execute_code on ephemeral unified uploads only when Run Code is enabled', async () => {
+      const useFileHandling = await loadHook();
+      const sheet = new File(['a,b\n1,2'], 'sales.csv', { type: 'text/csv' });
+
+      mockConversation = { conversationId: 'convo-1', endpoint: EModelEndpoint.openAI };
+      mockEphemeralAgent = { execute_code: true };
+      const { result, rerender } = renderHook(() => useFileHandling());
+      await act(async () => {
+        await result.current.handleFiles([sheet]);
+      });
+      expect((mockMutate.mock.calls[0][0] as FormData).get('execute_code')).toBe('true');
+
+      mockMutate.mockClear();
+      mockEphemeralAgent = { execute_code: false };
+      rerender();
+      await act(async () => {
+        await result.current.handleFiles([sheet]);
+      });
+      expect((mockMutate.mock.calls[0][0] as FormData).get('execute_code')).toBeNull();
+
+      mockMutate.mockClear();
+      mockEphemeralAgent = { execute_code: true };
+      mockConversation = {
+        conversationId: 'convo-2',
+        endpoint: EModelEndpoint.agents,
+        agent_id: 'agent_saved',
+      };
+      rerender();
+      await act(async () => {
+        await result.current.handleFiles([sheet]);
+      });
+      expect((mockMutate.mock.calls[0][0] as FormData).get('execute_code')).toBeNull();
+    });
+
+    it('surfaces upload extraction warnings via warning toast and stays silent when absent', async () => {
+      const useFileHandling = await loadHook();
+      const { result } = renderHook(() => useFileHandling());
+      const warningKey = 'com_ui_files_extraction_empty';
+      mockLocalize.mockImplementation((key: string, values?: Record<string, string>) =>
+        key === warningKey ? `No text in "${values?.[0]}"` : key,
+      );
+
+      try {
+        await act(async () => {
+          await result.current.handleFiles([
+            new File(['%PDF-1.4'], 'scan.pdf', { type: 'application/pdf' }),
+            new File(['%PDF-1.4'], 'good.pdf', { type: 'application/pdf' }),
+          ]);
+        });
+
+        const scanBody = mockMutate.mock.calls[0][0] as FormData;
+        const goodBody = mockMutate.mock.calls[1][0] as FormData;
+
+        act(() => {
+          mockUploadOptions.onSuccess?.(
+            {
+              temp_file_id: goodBody.get('file_id') as string,
+              file_id: 'saved-good-id',
+              filepath: '/files/good.pdf',
+              type: 'application/pdf',
+              filename: 'good.pdf',
+              source: 'local',
+              embedded: false,
+              llmDeliveryPath: 'none',
+            },
+            goodBody,
+          );
+        });
+
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(mockShowToast).not.toHaveBeenCalled();
+
+        act(() => {
+          mockUploadOptions.onSuccess?.(
+            {
+              temp_file_id: scanBody.get('file_id') as string,
+              file_id: 'saved-scan-id',
+              filepath: '/files/scan.pdf',
+              type: 'application/pdf',
+              filename: 'scan.pdf',
+              source: 'local',
+              embedded: false,
+              llmDeliveryPath: 'none',
+              warning: warningKey,
+            },
+            scanBody,
+          );
+        });
+
+        await waitFor(() =>
+          expect(mockShowToast).toHaveBeenCalledWith({
+            message: 'No text in "scan.pdf"',
+            status: 'warning',
+            duration: Infinity,
+          }),
+        );
+      } finally {
+        mockLocalize.mockImplementation((key: string) => key);
+      }
     });
   });
 });

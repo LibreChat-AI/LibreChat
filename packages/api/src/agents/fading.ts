@@ -9,6 +9,7 @@ import type {
   IAgentEventActorContextMeta,
   IAgentFadingTierEntry,
   IAgentFadingTier,
+  IAgentA2AContext,
 } from '@librechat/data-schemas';
 
 export { isAgentFadingTier, isCurrentAgentFadingTier, isAgentFadingTierEntries };
@@ -79,6 +80,8 @@ export type RunContextMetaParams = {
   fadingTier: unknown;
   /** Per-agent tiers from `Run.getFadingTiers()` or the live graph. */
   fadingTiers?: unknown;
+  /** The remote A2A agent's context, from `getA2ARunContext`. */
+  a2a?: IAgentA2AContext;
   /** Resolved lazily: only consulted when there is something to persist. */
   getEncoding: () => string;
 };
@@ -98,7 +101,8 @@ export function resolveRunContextMeta(
   const fading = resolvePersistableFadingTier(params.fadingTier);
   const fadingTiers = resolvePersistableFadingTiers(params.fadingTiers);
   const calibrated = calibrationRatio > 0 && calibrationRatio !== 1;
-  if (!calibrated && fading == null && fadingTiers == null) {
+  const { a2a } = params;
+  if (!calibrated && fading == null && fadingTiers == null && a2a == null) {
     return undefined;
   }
   return {
@@ -106,5 +110,53 @@ export function resolveRunContextMeta(
     encoding: params.getEncoding(),
     ...(fading == null ? {} : { fading }),
     ...(fadingTiers == null ? {} : { fadingTiers }),
+    ...(a2a == null ? {} : { a2a }),
+  };
+}
+
+/** What a run, or its live graph, tells about its context state. SDK versions may lack a getter. */
+interface ContextStateSource {
+  getCalibrationRatio?: () => number;
+  getFadingTier?: () => unknown;
+  getFadingTiers?: () => unknown;
+}
+
+/**
+ * The compact context state of a run, to be stored with its reply. `Run` refreshes its own getters
+ * only once its stream has settled, so a capture during the run reads the live graph.
+ */
+export function captureRunContextMeta(
+  run: (ContextStateSource & { Graph?: ContextStateSource }) | null | undefined,
+  rest: Pick<RunContextMetaParams, 'a2a' | 'getEncoding'>,
+): IAgentEventActorContextMeta | undefined {
+  const source = run?.Graph ?? run;
+  return resolveRunContextMeta({
+    ...rest,
+    calibrationRatio: source?.getCalibrationRatio?.() ?? 0,
+    fadingTier: source?.getFadingTier?.(),
+    fadingTiers: source?.getFadingTiers?.(),
+  });
+}
+
+/** What a new run takes over from the state stored with the reply before it. The calibration holds
+ *  only for the encoding that it was measured with; the tiers count characters. The SDK restores each
+ *  agent from its own tier, and the first agent from `fadingTier` when it has none. */
+export function resolveRunSeeds(
+  contextMeta: Partial<IAgentEventActorContextMeta> | null | undefined,
+  getEncoding: () => string,
+): {
+  calibrationRatio?: number;
+  fadingTier?: IAgentFadingTier & { v: typeof AGENT_FADING_TIER_VERSION };
+  fadingTiers?: RunFadingTiers;
+} {
+  if (contextMeta == null) {
+    return {};
+  }
+  const { calibrationRatio: ratio, fading } = contextMeta;
+  return {
+    calibrationRatio:
+      ratio != null && ratio > 0 && contextMeta.encoding === getEncoding() ? ratio : undefined,
+    fadingTier: isCurrentAgentFadingTier(fading) ? fading : undefined,
+    fadingTiers: resolveRunFadingTiers(contextMeta.fadingTiers),
   };
 }

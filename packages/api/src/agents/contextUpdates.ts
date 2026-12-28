@@ -45,25 +45,37 @@ export interface SummarySegment {
  */
 export function findSummarySegment(messages: readonly ContextUpdateMessage[]): SummarySegment {
   for (let i = messages.length - 1; i >= 0; i--) {
-    const { content } = messages[i];
-    if (!Array.isArray(content)) {
-      continue;
-    }
-    for (let j = content.length - 1; j >= 0; j--) {
-      const part = content[j];
-      if (!isUsableSummaryPart(part)) {
-        continue;
-      }
-      const retained = getRetainedFromMessageId(part);
-      if (retained != null) {
-        for (let k = i; k >= 0; k--) {
-          if (messages[k].messageId === retained) return { carrier: i, visibleFrom: k };
-        }
-      }
-      return { carrier: i, visibleFrom: i };
+    const segment = summarySegmentAt(messages, i);
+    if (segment != null) {
+      return segment;
     }
   }
   return { carrier: -1, visibleFrom: 0 };
+}
+
+/** The segment a usable summary on message `i` opens; undefined when it carries none. */
+export function summarySegmentAt(
+  messages: readonly ContextUpdateMessage[],
+  i: number,
+): SummarySegment | undefined {
+  const { content } = messages[i];
+  if (!Array.isArray(content)) {
+    return undefined;
+  }
+  for (let j = content.length - 1; j >= 0; j--) {
+    const part = content[j];
+    if (!isUsableSummaryPart(part)) {
+      continue;
+    }
+    const retained = getRetainedFromMessageId(part);
+    if (retained != null) {
+      for (let k = i; k >= 0; k--) {
+        if (messages[k].messageId === retained) return { carrier: i, visibleFrom: k };
+      }
+    }
+    return { carrier: i, visibleFrom: i };
+  }
+  return undefined;
 }
 
 /**
@@ -201,6 +213,18 @@ function getTurnUserMessageCreatedAt(req?: TurnTimestampRequest | null): Date | 
     return undefined;
   }
   return new Date(turnStartedAt);
+}
+
+/**
+ * When the message at `index` of an API turn was sent, for a turn whose prompt states it. A caller
+ * can send several at once: they are a millisecond apart, so they are read back in their order.
+ */
+export function getTurnSentAt(
+  req: TurnTimestampRequest | null | undefined,
+  index: number,
+): Date | undefined {
+  const start = getTurnUserMessageCreatedAt(req);
+  return start && new Date(start.getTime() + index);
 }
 
 /** Attribute the persisted input without adding a model to the live turn or replacing a known one. */

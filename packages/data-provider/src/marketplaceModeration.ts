@@ -3,6 +3,7 @@ import type {
   ListingKind,
   ListingState,
   TListingCard,
+  ListingAudience,
   ListingCapability,
   ListingVisibility,
 } from './marketplace';
@@ -63,8 +64,11 @@ export const takedownListingRequestSchema = z
 
 export type TApproveVersionRequest = z.infer<typeof approveVersionRequestSchema>;
 
-/** `activation: 'pending'`: approved, but the live server still runs the previous config until a queued job applies it. */
-export type TApproveVersionResponse = { ok: true; activation?: 'pending' };
+/**
+ * `activation: 'pending'`: approved, but the live server still runs the previous config until a queued job applies it.
+ * `shared: false`: approved, but the all-users audience its author asked for could not be applied.
+ */
+export type TApproveVersionResponse = { ok: true; activation?: 'pending'; shared?: boolean };
 export type TRejectVersionRequest = z.infer<typeof rejectVersionRequestSchema>;
 export type TPromoteListingRequest = z.infer<typeof promoteListingRequestSchema>;
 export type TReportListingRequest = z.infer<typeof reportListingRequestSchema>;
@@ -80,6 +84,8 @@ export interface TReviewQueueItem {
   capabilities: ListingCapability[];
   /** Capabilities the latest approved version did not have. */
   added: ListingCapability[];
+  /** Who approving shares the listing with; absent when the version leaves its sharing as it is. */
+  audience?: ListingAudience;
   scanWarnings: Array<{ path: string; rule: string }>;
   listing: {
     id: string;
@@ -111,6 +117,8 @@ export interface TReviewVersion {
   payload: Record<string, unknown>;
   files: Array<{ path: string; size: number }>;
   capabilities: ListingCapability[];
+  /** See `TReviewQueueItem.audience`. */
+  audience?: ListingAudience;
   scanWarnings: Array<{ path: string; rule: string }>;
   listing: { id: string; kind: ListingKind; slug: string; state: ListingState };
 }
@@ -155,6 +163,8 @@ export interface TListingReview {
   version: number;
   state: 'pending' | 'approved' | 'rejected';
   notes?: string;
+  /** Approved, but the all-users audience the author asked for was not applied. */
+  unshared?: boolean;
   reviewedAt?: string;
   createdAt?: string;
 }

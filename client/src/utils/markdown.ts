@@ -311,6 +311,12 @@ ${EMBEDDED_IS_SAFE_URL}
 marked.use({
   gfm: true,
   breaks: true,
+  tokenizer: {
+    del(src) {
+      if (!src.startsWith('~~')) return undefined;
+      return false;
+    }
+  },
   renderer: {
     html() { return ''; },
     link(token) {

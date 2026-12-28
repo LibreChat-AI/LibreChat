@@ -120,7 +120,7 @@ test.describe('queue row actions', () => {
     const text = `Hold me ${label}`;
     const row = await queueBehindRun(page, label, text);
 
-    await chooseRowOption(page, row, 'Disable Queue');
+    await chooseRowOption(page, row, 'Disable queue');
     await expect(row).toContainText('Will not send automatically');
 
     await expect(messagesView(page).getByText(SLOW_REPLY_LAST_CHUNK)).toBeVisible({
@@ -133,7 +133,7 @@ test.describe('queue row actions', () => {
     await expect(messageTurns(page)).toHaveCount(4);
 
     /* Enabling after the run ended wakes the drain itself; nothing else would. */
-    await chooseRowOption(page, row, 'Enable Queue');
+    await chooseRowOption(page, row, 'Enable queue');
     await expect(row).toHaveCount(0, { timeout: 30000 });
     await expect(messageTurns(page)).toHaveCount(6, { timeout: 30000 });
     await expect(messageTurns(page).nth(4)).toContainText(text);

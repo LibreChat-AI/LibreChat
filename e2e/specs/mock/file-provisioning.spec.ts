@@ -24,7 +24,7 @@ import {
  * Two trigger points are covered end to end (real backend + DB + provisioning HTTP):
  *
  * - Immediate (legacy destination rows, Mock Provider A): choosing "Upload to Code
- *   Environment" / "Upload for File Search" provisions at upload time
+ *   Environment" / "Upload for file search" provisions at upload time
  *   (`uploadCodeEnvFile` / `uploadVectors`).
  * - Lazy (unified palette source row, Mock Provider B): a plain attachment routes to `none` and
  *   is NOT provisioned at upload; it is uploaded to the code env / embedded only
@@ -36,7 +36,7 @@ import {
  */
 
 test.describe('file provisioning — immediate (legacy destination rows)', () => {
-  test('"Upload to Code Environment" provisions the file to the code env', async ({ page }) => {
+  test('"Upload to code environment" provisions the file to the code env', async ({ page }) => {
     test.setTimeout(120000);
     await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
     await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
@@ -46,7 +46,7 @@ test.describe('file provisioning — immediate (legacy destination rows)', () =>
     await enableCodeInterpreter(page);
 
     const fileName = `${uniqueName('code')}.csv`;
-    const response = await uploadViaLegacyOption(page, 'Upload to Code Environment', {
+    const response = await uploadViaLegacyOption(page, 'Upload to code environment', {
       name: fileName,
       mimeType: 'text/csv',
       content: 'x,y\n1,2\n',
@@ -61,7 +61,7 @@ test.describe('file provisioning — immediate (legacy destination rows)', () =>
       .toContain(fileName);
   });
 
-  test('"Upload for File Search" embeds the file into the vector DB', async ({ page }) => {
+  test('"Upload for file search" embeds the file into the vector DB', async ({ page }) => {
     test.setTimeout(120000);
     await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
     await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
@@ -71,7 +71,7 @@ test.describe('file provisioning — immediate (legacy destination rows)', () =>
     await enableFileSearch(page);
 
     const fileName = `${uniqueName('search')}.csv`;
-    const response = await uploadViaLegacyOption(page, 'Upload for File Search', {
+    const response = await uploadViaLegacyOption(page, 'Upload for file search', {
       name: fileName,
       mimeType: 'text/csv',
       content: 'a,b\n3,4\n',
@@ -154,20 +154,25 @@ test.describe('file provisioning — lazy (unified upload, at tool-execute)', ()
       page.getByTestId('composer-tray').getByRole('button', { name: fileName }),
     ).toBeVisible({ timeout: 15000 });
 
+    /* The tool sends its own query text; the chat's context lookup, which also reads an
+       embedded file, sends the user's message. */
+    const toolSearches = async (label: string) =>
+      (await getRagQueries(page)).filter(
+        ({ file_id, query }) => file_id === fileId && query === `e2e ${label}`,
+      ).length;
+
     // The first tool call lazily embeds the attachment and searches it.
-    await sendMessageAndWaitForCompletion(page, `E2E_FILE_SEARCH:${uniqueName('first')}`);
+    const first = uniqueName('first');
+    await sendMessageAndWaitForCompletion(page, `E2E_FILE_SEARCH:${first}`);
     await expect
       .poll(async () => (await getRagEmbedded(page)).map((e) => e.file_id), { timeout: 30000 })
       .toContain(fileId);
-    await expect
-      .poll(async () => (await getRagQueries(page)).filter((q) => q.file_id === fileId).length)
-      .toBe(1);
+    await expect.poll(() => toolSearches(first)).toBe(1);
 
     // A completed, persisted turn must still expose the embedded file to the next call.
-    await sendMessageAndWaitForCompletion(page, `E2E_FILE_SEARCH:${uniqueName('second')}`);
-    await expect
-      .poll(async () => (await getRagQueries(page)).filter((q) => q.file_id === fileId).length)
-      .toBe(2);
+    const second = uniqueName('second');
+    await sendMessageAndWaitForCompletion(page, `E2E_FILE_SEARCH:${second}`);
+    await expect.poll(() => toolSearches(second)).toBe(1);
     expect((await getRagEmbedded(page)).filter((e) => e.file_id === fileId)).toHaveLength(1);
   });
 });

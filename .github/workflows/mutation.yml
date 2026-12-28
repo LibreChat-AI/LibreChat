@@ -1,15 +1,15 @@
 name: Mutation Testing
 # Advisory only: no job here writes a commit status, and the `Quality decision` never waits for
-# this workflow. Pushes to dev record surviving mutants on a rolling issue; a `/quality mutation`
-# comment dispatches a capped sample whose result is posted on the PR.
+# this workflow. A nightly run records the surviving mutants of a day's merges to dev on a rolling
+# issue; a `/quality mutation` comment dispatches a capped sample whose result is posted on the PR.
 run-name: >-
-  ${{ github.event_name == 'push' && format('Mutation testing {0}', github.sha) || inputs.pr != '0' && format('Mutation sample PR #{0}', inputs.pr) || format('Mutation testing {0}', inputs.head || github.sha) }}
+  ${{ github.event_name == 'schedule' && 'Nightly mutation testing' || inputs.pr != '0' && format('Mutation sample PR #{0}', inputs.pr) || format('Mutation testing {0}', inputs.head || github.sha) }}
 
 on:
-  push:
-    branches: [dev]
-    paths:
-      - 'packages/data-schemas/src/**'
+  # GitHub runs a schedule from the default branch, main, so github.sha is main's commit and
+  # supplies only the tooling. nightly.mts picks the commits to compare from dev.
+  schedule:
+    - cron: '7 7 * * *'
   workflow_dispatch:
     inputs:
       base:
@@ -38,23 +38,22 @@ on:
 permissions:
   contents: read
 
-# A newer sample for the same PR replaces an older one; after-merge runs never cancel each other.
+# One nightly run at a time, and a started one finishes. A newer sample for the same PR replaces
+# an older one.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && inputs.pr != '0' && format('pr-{0}', inputs.pr) || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && inputs.pr != '0' && format('pr-{0}', inputs.pr) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' && inputs.pr != '0' }}
 
 env:
-  QUALITY_BASE: ${{ github.event_name == 'push' && github.event.before || inputs.base }}
-  QUALITY_HEAD: ${{ github.event_name == 'push' && github.sha || inputs.head || github.sha }}
+  QUALITY_BASE: ${{ inputs.base }}
+  QUALITY_HEAD: ${{ inputs.head || github.sha }}
   QUALITY_PR: ${{ inputs.pr || '0' }}
 
 jobs:
   select:
     name: Select changed source
-    # Forks syncing dev do not run the after-merge pass; a branch creation has no base to compare.
-    if: >-
-      github.event_name != 'push' || (github.repository == 'LibreChat-AI/LibreChat' &&
-      github.event.before != '0000000000000000000000000000000000000000')
+    # Forks do not run the nightly pass.
+    if: github.event_name != 'schedule' || github.repository == 'LibreChat-AI/LibreChat'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -71,8 +70,15 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '24.24.0'
+      - name: Choose the nightly range
+        id: nightly
+        if: github.event_name == 'schedule'
+        run: node scripts/quality/nightly.mts
       - name: Resolve commits
         id: commits
+        env:
+          QUALITY_BASE: ${{ steps.nightly.outputs.base || env.QUALITY_BASE }}
+          QUALITY_HEAD: ${{ steps.nightly.outputs.head || env.QUALITY_HEAD }}
         run: |
           git fetch --no-tags origin "$QUALITY_HEAD" || true
           echo "base=$(git rev-parse --verify --end-of-options "$QUALITY_BASE^{commit}")" >> "$GITHUB_OUTPUT"
@@ -253,12 +259,12 @@ jobs:
   publish:
     name: Publish mutation results
     needs: [select, shards, summary]
-    # A PR sample always reports back, including an empty selection or a failure. After merge,
-    # only a run with mutants has anything to record.
+    # A PR sample always reports back, including an empty selection or a failure. A nightly
+    # run has something to record only when it has mutants.
     if: >-
       !cancelled() && needs.select.result != 'skipped' &&
       ((github.event_name == 'workflow_dispatch' && inputs.pr != '0') ||
-      (github.event_name == 'push' && needs.select.outputs.hasMutations == 'true'))
+      (github.event_name == 'schedule' && needs.select.outputs.hasMutations == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:

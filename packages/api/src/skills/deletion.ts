@@ -38,6 +38,8 @@ export type SkillDeletionProgress = {
   deleted: boolean;
   skillAbsent: boolean;
   cleanupComplete: boolean;
+  /** Finalization is turned off, so nothing was attempted and nothing failed. */
+  cleanupDeferred?: true;
   failedSteps: DeleteSkillCleanupStep[];
 };
 

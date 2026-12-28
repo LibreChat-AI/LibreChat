@@ -77,7 +77,7 @@ describe('List', () => {
       refetch: jest.fn(),
     });
     const { getByRole, getByText } = renderList();
-    expect(getByRole('list', { name: 'Agent API Keys' })).toBeInTheDocument();
+    expect(getByRole('list', { name: 'Agent API keys' })).toBeInTheDocument();
     expect(getByText('Alpha')).toBeInTheDocument();
     expect(getByText('Beta')).toBeInTheDocument();
   });

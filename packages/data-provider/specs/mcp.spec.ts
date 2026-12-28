@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import {
   MCPOptionsSchema,
   SSEOptionsSchema,
@@ -420,6 +421,22 @@ describe('MCP schemas', () => {
       expect(result.success).toBe(false);
     });
 
+    it.each(['proxy', 'url'])('refuses an unparsable %s with an error that omits it', (field) => {
+      let error: unknown;
+      try {
+        MCPOptionsSchema.safeParse({
+          type: 'streamable-http',
+          url: 'https://mcp-server.com/http',
+          [field]: 'http://probeuser:probe/pass123@squid:3128',
+        });
+      } catch (caught) {
+        error = caught;
+      }
+
+      expect(error).toBeInstanceOf(TypeError);
+      expect(inspect(error)).not.toContain('pass123');
+    });
+
     it('should reject SSE proxy configuration from user input', () => {
       const result = MCPServerUserInputSchema.safeParse({
         type: 'sse',
@@ -662,6 +679,18 @@ describe('MCP schemas', () => {
       expect(result.success).toBe(false);
     });
 
+    it('should reject the consent prompt opt-out from user-managed OAuth configuration', () => {
+      const result = MCPServerUserInputSchema.safeParse({
+        type: 'streamable-http',
+        url: 'https://mcp-server.com/http',
+        oauth: {
+          skip_offline_access_consent_prompt: true,
+        },
+      });
+
+      expect(result.success).toBe(false);
+    });
+
     it('should continue accepting non-audience OAuth fields from user-managed configuration', () => {
       const result = MCPServerUserInputSchema.safeParse({
         type: 'streamable-http',
@@ -811,6 +840,29 @@ describe('MCP schemas', () => {
       expect(result.success).toBe(false);
     });
 
+    it.each(['none', 'client_secret_basic', 'client_secret_post'])(
+      'should preserve %s as the dynamic registration auth method',
+      (method) => {
+        const config = MCPOptionsSchema.parse({
+          type: 'streamable-http',
+          url: 'https://mcp-server.com/http',
+          oauth: { registration_token_endpoint_auth_method: method },
+        });
+
+        expect(config.oauth?.registration_token_endpoint_auth_method).toBe(method);
+      },
+    );
+
+    it('should reject an unsupported dynamic registration auth method', () => {
+      const result = MCPOptionsSchema.safeParse({
+        type: 'streamable-http',
+        url: 'https://mcp-server.com/http',
+        oauth: { registration_token_endpoint_auth_method: 'unsupported' },
+      });
+
+      expect(result.success).toBe(false);
+    });
+
     it('should accept send_resource_parameter = false (Entra opt-out) from admin config', () => {
       const result = MCPOptionsSchema.safeParse({
         type: 'streamable-http',
@@ -841,6 +893,35 @@ describe('MCP schemas', () => {
       expect(result.success).toBe(true);
       if (result.success && result.data.oauth) {
         expect(result.data.oauth.send_resource_parameter).toBeUndefined();
+      }
+    });
+
+    it('should accept skip_offline_access_consent_prompt = true from admin config', () => {
+      const result = MCPOptionsSchema.safeParse({
+        type: 'streamable-http',
+        url: 'https://mcp-server.com/http',
+        oauth: {
+          scope: 'https://graph.microsoft.com/Mail.Read offline_access',
+          skip_offline_access_consent_prompt: true,
+        },
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success && result.data.oauth) {
+        expect(result.data.oauth.skip_offline_access_consent_prompt).toBe(true);
+      }
+    });
+
+    it('should default skip_offline_access_consent_prompt to undefined when omitted', () => {
+      const result = MCPOptionsSchema.safeParse({
+        type: 'streamable-http',
+        url: 'https://mcp-server.com/http',
+        oauth: { client_id: 'app-id' },
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success && result.data.oauth) {
+        expect(result.data.oauth.skip_offline_access_consent_prompt).toBeUndefined();
       }
     });
 
@@ -949,6 +1030,8 @@ describe('MCP_USER_INPUT_FIELDS', () => {
     expect(MCP_USER_INPUT_FIELDS.has('oauthToolCatalog')).toBe(false);
     expect(MCP_USER_INPUT_FIELDS.has('toolFilter')).toBe(false);
     expect(MCP_USER_INPUT_FIELDS.has('omitEmptyOptionalArgs')).toBe(false);
+    expect(MCP_USER_INPUT_FIELDS.has('maxTimeout')).toBe(false);
+    expect(MCP_USER_INPUT_FIELDS.has('protocol')).toBe(false);
 
     // Stdio is intentionally excluded from MCPServerUserInputSchema (security
     // posture), so its transport-only fields should not be in the set either.
@@ -1108,6 +1191,38 @@ describe('toolFilter', () => {
       toolFilter: { include: ['search'] },
     });
     expect(parsed).not.toHaveProperty('toolFilter');
+  });
+});
+
+describe('maxTimeout', () => {
+  const server = { type: 'streamable-http', url: 'https://mcp-server.com/http' };
+
+  it('accepts up to a day', () => {
+    expect(MCPOptionsSchema.parse(server).maxTimeout).toBeUndefined();
+    expect(MCPOptionsSchema.parse({ ...server, maxTimeout: 86_400_000 }).maxTimeout).toBe(
+      86_400_000,
+    );
+  });
+
+  it.each([0, -1, 1.5, 86_400_001, '600000'])('rejects %p', (maxTimeout) => {
+    expect(MCPOptionsSchema.safeParse({ ...server, maxTimeout }).success).toBe(false);
+  });
+});
+
+describe('protocol', () => {
+  const server = { type: 'streamable-http', url: 'https://mcp-server.com/http' };
+
+  it('is unset unless an operator chooses', () => {
+    expect(MCPOptionsSchema.parse(server).protocol).toBeUndefined();
+  });
+
+  it.each(['legacy', 'auto'])('accepts %p', (protocol) => {
+    expect(MCPOptionsSchema.parse({ ...server, protocol }).protocol).toBe(protocol);
+    expect(MCPOptionsSchema.parse({ command: 'node', args: [], protocol }).protocol).toBe(protocol);
+  });
+
+  it.each(['', 'modern', '2026-07-28', true])('rejects %p', (protocol) => {
+    expect(MCPOptionsSchema.safeParse({ ...server, protocol }).success).toBe(false);
   });
 });
 

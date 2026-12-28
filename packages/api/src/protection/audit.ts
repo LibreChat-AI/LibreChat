@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'async_hooks';
-import { logger } from '@librechat/data-schemas';
+import { logger, FINDING_LOG } from '@librechat/data-schemas';
 import type { FilterPiiAction } from 'librechat-data-provider';
 import type { ContentFieldMap, ContentProvenance, ContentSource } from './types';
 
@@ -47,10 +47,10 @@ function aggregationKey(metadata: AuditFindingMetadata): string {
 
 function emitAuditFinding(metadata: AuditFindingMetadata, occurrences: number): void {
   const auditMetadata = { ...metadata, occurrences };
-  logger.info(
-    `[content-filter] Audit-only finding ${JSON.stringify(auditMetadata)}`,
-    auditMetadata,
-  );
+  logger.info(`[content-filter] Audit-only finding ${JSON.stringify(auditMetadata)}`, {
+    ...auditMetadata,
+    [FINDING_LOG]: true,
+  });
 }
 
 function flushAuditFindings(aggregation: AuditFindingAggregation): void {
@@ -70,7 +70,7 @@ function flushAuditFindings(aggregation: AuditFindingAggregation): void {
   };
   logger.info(
     `[content-filter] Audit-only findings untracked ${JSON.stringify(untrackedMetadata)}`,
-    untrackedMetadata,
+    { ...untrackedMetadata, [FINDING_LOG]: true },
   );
 }
 

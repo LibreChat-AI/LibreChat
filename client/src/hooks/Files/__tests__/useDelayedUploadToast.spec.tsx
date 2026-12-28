@@ -1,7 +1,6 @@
 import { Provider } from 'jotai';
-import * as RadixToast from '@radix-ui/react-toast';
+import { Toaster, ToastProvider } from '@librechat/client';
 import { act, renderHook, screen } from '@testing-library/react';
-import { Toast, ToastProvider, ToastViewport } from '@librechat/client';
 import { useDelayedUploadToast } from '../useDelayedUploadToast';
 
 jest.mock('~/hooks/useLocalize', () => ({
@@ -16,13 +15,10 @@ function setup() {
   const { result } = renderHook(() => useDelayedUploadToast(), {
     wrapper: ({ children }) => (
       <Provider>
-        <RadixToast.Provider>
-          <ToastProvider>
-            {children}
-            <Toast />
-            <ToastViewport />
-          </ToastProvider>
-        </RadixToast.Provider>
+        <ToastProvider>
+          {children}
+          <Toaster />
+        </ToastProvider>
       </Provider>
     ),
   });

@@ -26,6 +26,7 @@ import type {
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { discordAuthorizeURL, withBasePath } from '~/utils/redirect';
+import { failedRead, useReload } from '~/utils/reload';
 import Logo from '~/components/Brand/Logo';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -127,24 +128,29 @@ function OwnedLink({
     retry: false,
     cacheTime: 0,
   });
+  /** A failed reload leaves the page as it is, unless it says the ticket is gone. */
+  const failed = failedRead(preview);
+  const reload = useReload(preview);
   const accept = useMutation({
     mutationKey: [MutationKeys.channelLinkTicket, principalKey, id],
     cacheTime: 0,
     mutationFn: async () => {
-      if (
-        !mounted.current ||
-        !enabled ||
-        inFlight.current ||
-        preview.isFetching ||
-        preview.isError ||
-        !preview.data?.ok ||
-        !(preview.data.value.state === 'pending' || resumable(preview.data.value)) ||
-        preview.data.value.expiresAtMs <= Date.now()
-      )
+      const shown = preview.data;
+      if (!mounted.current || !enabled || inFlight.current || !shown?.ok)
         throw new Error('Channel link preview is unavailable');
       inFlight.current = true;
       try {
-        const result = await api.accept({ ticket, expectedRevision: preview.data.value.revision });
+        /* The button stays as it is through a reload, so a click waits for that answer. */
+        const latest = await reload();
+        if (
+          !mounted.current ||
+          !latest.ok ||
+          latest.value.revision !== shown.value.revision ||
+          !(latest.value.state === 'pending' || resumable(latest.value)) ||
+          latest.value.expiresAtMs <= Date.now()
+        )
+          throw new Error('Channel link preview is unavailable');
+        const result = await api.accept({ ticket, expectedRevision: shown.value.revision });
         if (result.ok && 'nextStep' in result.value && result.value.nextStep === 'oauth_redirect') {
           const target = discordAuthorizeURL(result.value.redirectUrl);
           if (!target) throw new Error('Invalid Discord authorization URL');
@@ -272,7 +278,7 @@ function OwnedLink({
       ? `slack://channel?team=${encodeURIComponent(slack.teamId)}&id=${encodeURIComponent(slackView.originExternalChannelId)}`
       : `slack://open?team=${encodeURIComponent(slack.teamId)}`;
   }
-  const canReturnToSlack = Boolean(slackReturnHref) && nextStep && !error && !preview.isError;
+  const canReturnToSlack = Boolean(slackReturnHref) && nextStep && !error && !failed;
   const acceptFailed = accept.isError && (data?.state === 'pending' || discord);
   const reauthenticate = mutationError === 'reauthenticate';
   let verifyLabel: TranslationKeys = 'com_ui_channel_link_accept';
@@ -280,8 +286,7 @@ function OwnedLink({
   else if (proof?.authMode === 'oauth') verifyLabel = 'com_ui_discord_link_verify';
   else if (modal) verifyLabel = 'com_ui_discord_pin_approve';
   const retryable =
-    !reauthenticate &&
-    (preview.isError || acceptFailed || Boolean(mutationError) || error === 'changed');
+    !reauthenticate && (failed || acceptFailed || Boolean(mutationError) || error === 'changed');
 
   if (ticket && Boolean(principalKey) && enabled && preview.isLoading) {
     return (
@@ -510,7 +515,7 @@ function OwnedLink({
             {error && !(discord && (error === 'invalid_ticket' || error === 'expired')) && (
               <Alert variant="error">{localize(linkErrorKeys[error])}</Alert>
             )}
-            {(preview.isError || acceptFailed) && (
+            {(failed || acceptFailed) && (
               <Alert variant="error">{localize('com_ui_channel_link_error')}</Alert>
             )}
             {code && (
@@ -579,8 +584,7 @@ function OwnedLink({
                 className="w-full"
                 disabled={
                   !enabled ||
-                  preview.isFetching ||
-                  preview.isError ||
+                  failed ||
                   accept.isLoading ||
                   redirecting ||
                   Boolean(mutationError) ||
@@ -616,7 +620,7 @@ function OwnedLink({
                 type="button"
                 variant="outline"
                 className="w-full"
-                disabled={!enabled || preview.isFetching || accept.isLoading}
+                disabled={!enabled || accept.isLoading}
                 onClick={() => {
                   accept.reset();
                   void preview.refetch();

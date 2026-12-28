@@ -1,9 +1,8 @@
 import { useState, useRef, useMemo, useEffect, useId } from 'react';
-import { Plus } from 'lucide-react';
 import { useRecoilValue } from 'recoil';
 import { useLocation, useSearchParams } from 'react-router-dom';
+import { FilterInput, OGDialogTrigger } from '@librechat/client';
 import { SystemRoles, PermissionTypes, Permissions } from 'librechat-data-provider';
-import { Button, FilterInput, OGDialogTrigger, TooltipAnchor } from '@librechat/client';
 import {
   useLocalize,
   useMCPServerManager,
@@ -11,10 +10,11 @@ import {
   useAuthContext,
   activateCatalog,
 } from '~/hooks';
-import { PanelFooter, PanelContent, PanelHeader } from '~/components/ui';
+import { PanelFooter, PanelContent, PanelHeader, LoadError } from '~/components/ui';
 import { INSIGHTS_PATH, isPagePath } from '~/components/Workspace/paths';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
+import CreateButton from '~/components/Workspace/CreateButton';
 import MCPServerCardSkeleton from './MCPServerCardSkeleton';
 import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
 import MCPAdminSettings from './MCPAdminSettings';
@@ -41,8 +41,14 @@ export default function MCPBuilderPanel() {
     }
   }, [panelVisible]);
   const { user } = useAuthContext();
-  const { availableMCPServers, isLoading, getServerStatusIconProps, getConfigDialogProps } =
-    useMCPServerManager({ observeToolAuthorization: panelVisible });
+  const {
+    availableMCPServers,
+    isLoading,
+    loadError,
+    staleError,
+    getServerStatusIconProps,
+    getConfigDialogProps,
+  } = useMCPServerManager({ observeToolAuthorization: panelVisible });
   useMCPRefresh({ enabled: panelVisible && !isLoading && availableMCPServers.length > 0 });
 
   const hasCreateAccess = useHasAccess({
@@ -100,6 +106,7 @@ export default function MCPBuilderPanel() {
           serverName={creating ? null : openName}
           servers={availableMCPServers}
           isLoading={isLoading}
+          loadError={loadError}
           onLeave={() => setOpen(null)}
         />
         {configDialogProps && <MCPConfigDialog {...configDialogProps} />}
@@ -121,21 +128,7 @@ export default function MCPBuilderPanel() {
         action={
           hasCreateAccess &&
           (workspace ? (
-            <TooltipAnchor
-              description={localize('com_ui_add_mcp')}
-              side="bottom"
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-8 shrink-0"
-                  onClick={startCreate}
-                  aria-label={localize('com_ui_add_mcp')}
-                >
-                  <Plus className="size-4" aria-hidden="true" />
-                </Button>
-              }
-            />
+            <CreateButton label={localize('com_ui_mcp_new')} onClick={startCreate} />
           ) : (
             <MCPServerDialog
               open={showDialog}
@@ -143,21 +136,10 @@ export default function MCPBuilderPanel() {
               triggerRef={addButtonRef}
             >
               <OGDialogTrigger asChild>
-                <TooltipAnchor
-                  description={localize('com_ui_add_mcp')}
-                  side="bottom"
-                  render={
-                    <Button
-                      ref={addButtonRef}
-                      variant="ghost"
-                      size="icon"
-                      className="size-8 shrink-0"
-                      onClick={() => setShowDialog(true)}
-                      aria-label={localize('com_ui_add_mcp')}
-                    >
-                      <Plus className="size-4" aria-hidden="true" />
-                    </Button>
-                  }
+                <CreateButton
+                  ref={addButtonRef}
+                  label={localize('com_ui_mcp_new')}
+                  onClick={() => setShowDialog(true)}
                 />
               </OGDialogTrigger>
             </MCPServerDialog>
@@ -169,22 +151,34 @@ export default function MCPBuilderPanel() {
             label={localize('com_ui_filter_mcp_servers')}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
+            resultCount={isLoading || loadError ? undefined : filteredServers.length}
           />
         }
       />
 
       {/* Only the list scrolls */}
       <PanelContent
-        isLoading={isLoading}
+        isLoading={isLoading && !loadError}
         skeleton={<MCPServerCardSkeleton />}
         className="px-3 pb-3"
       >
-        <MCPServerList
-          servers={filteredServers}
-          getServerStatusIconProps={getServerStatusIconProps}
-          isFiltered={searchQuery.trim().length > 0}
-          onOpen={workspace ? setOpen : undefined}
-        />
+        {loadError ? (
+          <LoadError title={localize('com_ui_mcp_servers_load_error')} failure={loadError} />
+        ) : (
+          <MCPServerList
+            servers={filteredServers}
+            getServerStatusIconProps={getServerStatusIconProps}
+            isFiltered={searchQuery.trim().length > 0}
+            onOpen={workspace ? setOpen : undefined}
+          />
+        )}
+        {staleError != null && (
+          <LoadError
+            beside
+            title={localize('com_ui_mcp_servers_load_error')}
+            failure={staleError}
+          />
+        )}
       </PanelContent>
 
       {/* Config Dialog for custom user vars */}

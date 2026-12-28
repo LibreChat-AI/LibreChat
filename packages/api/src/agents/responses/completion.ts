@@ -65,6 +65,19 @@ type ExecutionReleaseIdentity = Pick<
   review?: Pick<NonNullable<StoredResponseRecord['review']>, 'providerExecutionId'>;
 };
 
+/** Matches `terminalProviderFilter` in data-schemas: null when no review or resume constrains execution. */
+function acceptedExecutionIds(
+  record: Pick<ExecutionReleaseIdentity, 'resume' | 'review'>,
+): readonly string[] | null {
+  if (!record.resume && !record.review) return null;
+  if (record.resume?.state === 'admitted')
+    return record.resume.providerExecutionId ? [record.resume.providerExecutionId] : [];
+  return [
+    ...(record.resume?.state === 'reserved' ? [record.resume.providerExecutionId] : []),
+    ...(record.review ? [record.review.providerExecutionId] : []),
+  ].filter(Boolean);
+}
+
 async function readExecutionJob(
   jobs: Pick<GenerationJobManagerClass, 'getJob'>,
   record: ExecutionReleaseIdentity,
@@ -73,11 +86,7 @@ async function readExecutionJob(
   if (record.generationCreatedAt == null) return null;
   const job = await jobs.getJob(record.responseId);
   if (!job) return null;
-  const expectedProvider =
-    receipt?.providerExecutionId ??
-    (record.resume?.state === 'admitted'
-      ? record.resume.providerExecutionId
-      : record.review?.providerExecutionId);
+  const accepted = acceptedExecutionIds(record);
   if (
     job.createdAt !== record.generationCreatedAt ||
     job.metadata.userId !== record.userId ||
@@ -87,7 +96,8 @@ async function readExecutionJob(
     job.metadata.responseMessageId !== record.responseId ||
     job.metadata.conversationId !== record.conversationId ||
     !job.metadata.providerExecutionId ||
-    (expectedProvider != null && job.metadata.providerExecutionId !== expectedProvider) ||
+    (receipt != null && job.metadata.providerExecutionId !== receipt.providerExecutionId) ||
+    (accepted != null && !accepted.includes(job.metadata.providerExecutionId)) ||
     (receipt != null && job.metadata.providerExecutionOwnerId !== receipt.ownerId)
   )
     throw new Error('Response terminal execution identity changed');
@@ -182,10 +192,7 @@ function sameExecution(
   current: StoredResponseRecord,
   receipt: ResponseTerminalReceipt,
 ): boolean {
-  const provider =
-    current.resume?.state === 'admitted'
-      ? current.resume.providerExecutionId
-      : current.review?.providerExecutionId;
+  const accepted = acceptedExecutionIds(current);
   return (
     current.userId === previous.userId &&
     responseTenantId(current.tenantId) === responseTenantId(previous.tenantId) &&
@@ -194,7 +201,8 @@ function sameExecution(
     current.sourceKeyId === previous.sourceKeyId &&
     current.conversationId === previous.conversationId &&
     current.generationCreatedAt === receipt.generationCreatedAt &&
-    (provider == null || provider === receipt.providerExecutionId) &&
+    Boolean(receipt.providerExecutionId) &&
+    (accepted == null || accepted.includes(receipt.providerExecutionId)) &&
     isDeepStrictEqual(current.review, previous.review) &&
     isDeepStrictEqual(current.resume, previous.resume)
   );
@@ -213,6 +221,26 @@ function publishedReceipt(
     !current.pendingTerminal &&
     !current.preparedTerminal
   );
+}
+
+/** Whether `staged` speaks for the same attempt, and the same owner of it, as `receipt`. */
+function sameAttempt(staged: ResponseTerminalReceipt, receipt: ResponseTerminalReceipt): boolean {
+  return (
+    staged.providerExecutionId === receipt.providerExecutionId && staged.ownerId === receipt.ownerId
+  );
+}
+
+/** Whether another finisher has staged or published an end of exactly this execution. */
+function takenOver(
+  previous: StoredResponseRecord,
+  current: StoredResponseRecord,
+  receipt: ResponseTerminalReceipt,
+): boolean {
+  const staged = current.pendingTerminal;
+  const further = staged
+    ? sameAttempt(staged, receipt)
+    : terminal(current) && !current.preparedTerminal;
+  return further && sameExecution(previous, current, receipt);
 }
 
 function redactRetirement(record: ResponseCompletionRecord): ResponseCompletionRecord {
@@ -309,10 +337,17 @@ export function createResponseCompletion(deps: ResponseCompletionDependencies): 
       if (prepared) {
         assertReceipt(record, prepared);
         const outcome = await deps.confirmExecution(record, prepared);
-        if (outcome == null) return record;
+        if (outcome == null) {
+          /* Publishing releases the job, so only the stored response tells whether another
+           * finisher got here first. */
+          const current = await deps.storage.read(record, record.responseId);
+          if (current) return takenOver(record, current, prepared) ? finish(current) : record;
+          const retired = await readRetirement(record, prepared);
+          return retired ? redactRetirement(retired) : record;
+        }
         const response = JSON.parse(prepared.responseJSON) as Record<string, unknown>;
         const cancelled = outcome === 'aborted' || record.cancellationRequestedAt != null;
-        const failed = outcome === 'error' && prepared.status === 'completed';
+        const failed = outcome === 'error' && ['completed', 'incomplete'].includes(prepared.status);
         let status = prepared.status;
         if (cancelled) status = 'cancelled';
         else if (failed) status = 'failed';
@@ -322,6 +357,7 @@ export function createResponseCompletion(deps: ResponseCompletionDependencies): 
             : JSON.stringify({
                 ...response,
                 status,
+                incomplete_details: null,
                 completed_at: Math.floor(Date.now() / 1000),
                 error: cancelled
                   ? null
@@ -414,6 +450,18 @@ export function createResponseCompletion(deps: ResponseCompletionDependencies): 
       throw new Error('Response terminal receipt publication conflicted');
     // The run's own output can land here after its time limit; it then ends the response.
     if (terminal(current) || (!prepared && current.preparedTerminal)) return finish(current);
+    // Another finisher staged the end of this execution first and is still publishing it.
+    if (current.pendingTerminal && sameAttempt(current.pendingTerminal, receipt))
+      return finish(current);
+    // A Stop arrived since this proposal was read, and it changes how the response ends.
+    if (
+      prepared &&
+      current.preparedTerminal &&
+      sameResponseTerminalReceipt(current.preparedTerminal, prepared) &&
+      record.cancellationRequestedAt == null &&
+      current.cancellationRequestedAt != null
+    )
+      return finish(current);
     throw new Error('Response terminal receipt publication conflicted');
   }
   return {

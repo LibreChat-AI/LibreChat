@@ -13,17 +13,18 @@ import {
   alignResponses,
   joinResponseScope,
   responseScopeKeys,
+  responseOwnerScope,
   responseOwnerFilter,
   isResponseScopeClosed,
   initializeResponseScopes,
 } from './responseScope';
+import { createStoredResponseModel, A2A_TASK_PREFIX } from '~/models/response';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createResponseScopeModel } from '~/models/responseScope';
-import { createStoredResponseModel } from '~/models/response';
 import { publishResponseTurn } from './responsePublication';
 import { activeExpirationFilter } from '~/utils/retention';
-import { createIndexesWithRetry } from '~/utils/retry';
 import { fixedScheduleClaim } from './fixedSchedule';
+import { createIndexGate } from '~/utils/gate';
 
 export type {
   ResponseOwner,
@@ -47,6 +48,7 @@ export interface ResponseReservation extends ResponseOwner {
   requestJSON: string;
   conversationId: string;
   parentMessageId: string;
+  ownBranch?: true;
 }
 
 export type ResponseReservationResult =
@@ -230,6 +232,15 @@ export interface ResponseStorage {
     responses: Array<ResponseOwner & { responseId: string }>;
     next?: string;
   }>;
+  /** SYSTEM metadata scan only: pauses whose deadline passed at `before` without a decision. */
+  listExpiredReviews(
+    cursor: string | undefined,
+    limit: number,
+    before: number,
+  ): Promise<{
+    responses: Array<ResponseOwner & { responseId: string }>;
+    next?: string;
+  }>;
   /** Scope-fenced acknowledgement of one exact source intent, independent of execution revision. */
   settleDispatch(
     owner: ResponseOwner,
@@ -237,6 +248,11 @@ export interface ResponseStorage {
     token: { kind: 'create' | 'resume'; id: string },
   ): Promise<boolean>;
   read(owner: ResponseOwner, responseId: string): Promise<StoredResponseRecord | null>;
+  /** Only how far it is, and when that was written. */
+  readState(
+    owner: ResponseOwner,
+    responseId: string,
+  ): Promise<Pick<StoredResponseRecord, 'status' | 'updatedAt'> | null>;
   readCleanupIdentity(
     owner: ResponseOwner,
     responseId: string,
@@ -324,11 +340,20 @@ function terminalFilter(prefix: string, receipt: ResponseTerminalReceipt): Recor
   );
 }
 
+/**
+ * The execution that may end a response: the admitted segment, or before admission the paused one.
+ * A decision also hands the run its next identity before that segment is admitted, so a stop
+ * that arrives in between ends the response under it.
+ */
 function terminalProviderFilter(receipt: ResponseTerminalReceipt) {
   return {
     $or: [
       {
         'resume.state': 'admitted' as const,
+        'resume.providerExecutionId': receipt.providerExecutionId,
+      },
+      {
+        'resume.state': 'reserved' as const,
         'resume.providerExecutionId': receipt.providerExecutionId,
       },
       {
@@ -346,30 +371,9 @@ export function createResponseStorage(
   options?: FixedScheduleWrites & { getMCPAppMessageBudget?: () => Promise<number | undefined> },
 ): ResponseStorage {
   const model = createStoredResponseModel(mongoose);
-  let indexPromise: Promise<void> | undefined;
-  function ensureIndexes() {
-    indexPromise ??= createIndexesWithRetry(model)
-      .then(() => undefined)
-      .catch((error: unknown) => {
-        indexPromise = undefined;
-        throw error;
-      });
-    return indexPromise;
-  }
-  function ownerScope(owner: ResponseOwner) {
-    if (!owner.userId || owner.tenantId === '__SYSTEM__')
-      throw new TypeError('Invalid response owner');
-    const tenantId = getTenantId() || undefined;
-    if (
-      tenantId != null &&
-      tenantId !== SYSTEM_TENANT_ID &&
-      tenantId !== (owner.tenantId || undefined)
-    )
-      throw new TypeError('Response tenant does not match authenticated scope');
-    return responseOwnerFilter(owner);
-  }
+  const ensureIndexes = createIndexGate(() => model);
   const scope = (owner: ResponseOwner) => ({
-    ...ownerScope(owner),
+    ...responseOwnerScope(owner),
     $and: [activeExpirationFilter<StoredResponseRecord>()],
   });
   async function scanOwners(
@@ -836,6 +840,7 @@ export function createResponseStorage(
       try {
         const created = await model.create({
           ...reservationInput,
+          ...(input.requestKey.startsWith(A2A_TASK_PREFIX) && { a2a: true }),
           ...(dispatch
             ? { dispatchOutbox: { kind: 'create', id: input.responseId, state: 'reserved' } }
             : {}),
@@ -870,7 +875,7 @@ export function createResponseStorage(
     },
     async confirmReservation(owner, responseId) {
       const record = await model
-        .findOne({ ...ownerScope(owner), responseId, ...undelivered })
+        .findOne({ ...responseOwnerScope(owner), responseId, ...undelivered })
         .read('primary')
         .lean();
       if (!record || (await admit(owner, record.conversationId, record.expiredAt))) return true;
@@ -889,6 +894,15 @@ export function createResponseStorage(
         status: 'materializing',
         pendingTerminal: { $exists: true },
         updatedAt: { $lte: before },
+      });
+    },
+    async listExpiredReviews(cursor, limit, before) {
+      // Only a pause waits in `requires_action`, so the `{ status, _id }` index leaves few rows.
+      return scanOwners(cursor, limit, {
+        status: 'requires_action',
+        'review.expiresAt': { $lte: before },
+        // The queue settles a decision that was saved in time.
+        resume: { $exists: false },
       });
     },
     async settleDispatch(owner, responseId, token) {
@@ -929,9 +943,15 @@ export function createResponseStorage(
         return null;
       return record;
     },
+    async readState(owner, responseId) {
+      return model
+        .findOne({ ...scope(owner), responseId })
+        .select('status updatedAt')
+        .lean();
+    },
     async readCleanupIdentity(owner, responseId, retained) {
       const record = await model
-        .findOne({ ...ownerScope(owner), responseId })
+        .findOne({ ...responseOwnerScope(owner), responseId })
         .select(
           'userId tenantId responseId agentId conversationId requestKey sourceKeyId parentMessageId generationCreatedAt expiredAt pendingTerminal.checkpointNamespace pendingTerminal.checkpointConfigJSON preparedTerminal.checkpointNamespace preparedTerminal.checkpointConfigJSON review.checkpointConfigJSON review.providerExecutionId',
         )

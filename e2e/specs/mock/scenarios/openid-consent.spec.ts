@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from '../fixtures';
 import { withMongo } from '../db';
 
 test.use({ storageState: { cookies: [], origins: [] } });
@@ -50,7 +50,7 @@ test('declining stops provisioning and continuing still requires authenticated a
 
     await page.reload();
     await prompt.getByRole('button', { name: 'Accept' }).click();
-    const modal = page.getByRole('dialog', { name: 'Terms and Conditions' });
+    const modal = page.getByRole('dialog', { name: 'Terms and conditions' });
     await expect(modal.getByText('Read these terms.')).toBeVisible();
     expect(handoffs).toBe(1);
     const account = await withMongo((db) => db.collection('users').findOne({ email }));

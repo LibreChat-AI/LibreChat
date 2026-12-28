@@ -12,6 +12,7 @@ import type {
   CodeWorkspaceSelection,
   RunGrantIdentity,
   RunGrant,
+  RunGrantFailureReason,
   AgentKeyMCPIdentity,
   ScheduledMCPIdentity,
   SubscriptionIdentity,
@@ -22,11 +23,17 @@ export interface RunGrantSnapshot<Identity extends RunGrantIdentity = ScheduledM
   compatible?: boolean;
   agentId: string;
   enabled: boolean;
+  /** Not enabled because the server stopped it, where its owner did not turn it off. */
+  suspended?: boolean;
   configRevision: number;
   enrollment: RunGrant<Identity> | null;
   /** The owner edited this schedule without ever authorizing it. */
   required?: boolean;
   codeWorkspaces?: CodeWorkspaceSelection[] | null;
+  /** The grant may predate the workspaces the subject names now, so only its owner's own review renews it. */
+  review?: boolean;
+  /** Why `enrollment` is absent, where a stored grant is read as none. */
+  lapsed?: RunGrantFailureReason;
 }
 export type ScheduleConsentSnapshot = RunGrantSnapshot<ScheduledMCPIdentity>;
 
@@ -78,6 +85,21 @@ export interface RunGrantStorage<Identity extends RunGrantIdentity = ScheduledMC
 }
 export type ScheduleMCPConsentStorage = RunGrantStorage<ScheduledMCPIdentity>;
 
+/** Where a grant's end can be moved on, for a subject whose owner's sign-in renews it. */
+export interface RunGrantExtension<Identity extends RunGrantIdentity = ScheduledMCPIdentity> {
+  /**
+   * Moves when a stored grant ends to a later time, and changes nothing else: its revision,
+   * tools, recipients, pins and marks stay, so a run under it goes on. False where `basis` is no
+   * longer the grant in force for its subject's configuration, or already ends as late.
+   */
+  extendRunGrant: (input: {
+    identity: Identity;
+    basis: RunGrant<Identity>;
+    grantedAtMs: number;
+    absoluteExpiresAtMs: number;
+  }) => Promise<boolean>;
+}
+
 type Filter = Record<string, unknown>;
 type Row = Record<string, unknown>;
 
@@ -99,7 +121,7 @@ interface GrantHolder<Identity extends RunGrantIdentity> {
   sameIdentity: (stored: Identity, expected: Identity) => boolean;
   describe: (row: Row) => Pick<
     RunGrantSnapshot,
-    'enabled' | 'configRevision' | 'required' | 'codeWorkspaces'
+    'enabled' | 'suspended' | 'configRevision' | 'required' | 'codeWorkspaces' | 'review'
   > & {
     agentId?: string;
   };
@@ -133,17 +155,20 @@ function untouchedSince(
 }
 
 /**
- * Matches a schedule whose stored grant is still `basis`, with no pin or mark added to it
+ * Matches a document whose stored grant is still `basis`, with no pin or mark added to it
  * since. A grant decided against `basis` may replace it only then: a revocation or another
  * confirmation moves the revision, and a run's pin or mark grows a list. `null` is a
- * schedule with no grant.
+ * document with no grant. `path` is where the document holds it, a schedule's by default.
  */
-export function unchangedRunGrant(basis: RunGrant<RunGrantIdentity> | null): Filter {
-  if (basis == null) return { mcpConsent: { $exists: false } };
+export function unchangedRunGrant(
+  basis: RunGrant<RunGrantIdentity> | null,
+  path = 'mcpConsent',
+): Filter {
+  if (basis == null) return { [path]: { $exists: false } };
   return {
-    'mcpConsent.version': basis.version,
-    'mcpConsent.revision': basis.revision,
-    ...untouchedSince('mcpConsent', basis),
+    [`${path}.version`]: basis.version,
+    [`${path}.revision`]: basis.revision,
+    ...untouchedSince(path, basis),
   };
 }
 
@@ -191,7 +216,7 @@ function snapshotOf<Identity extends RunGrantIdentity>(
 function createEmbeddedGrantStorage<Identity extends RunGrantIdentity>(
   holder: GrantHolder<Identity>,
   now: () => number,
-): RunGrantStorage<Identity> {
+): RunGrantStorage<Identity> & RunGrantExtension<Identity> {
   const revisionFilter = (path: string, revision: string | null): Filter =>
     revision == null
       ? { [path]: { $exists: false } }
@@ -282,6 +307,34 @@ function createEmbeddedGrantStorage<Identity extends RunGrantIdentity>(
       }
       return false;
     },
+    async extendRunGrant({ identity, basis, grantedAtMs, absoluteExpiresAtMs }) {
+      const path = holder.path(identity);
+      const earlier = { $lt: absoluteExpiresAtMs };
+      const filter: Filter = {
+        ...holder.scope(identity),
+        ...holder.fence(identity, { expectedConfigRevision: basis.scheduleRevision }),
+        ...revisionFilter(path, basis.revision),
+        [`${path}.scheduleRevision`]: basis.scheduleRevision,
+        [`${path}.revokedAtMs`]: null,
+        [`${path}.consents.${basis.consents.length}`]: { $exists: false },
+      };
+      const lifetime: Row = {};
+      // A grant made before it held its own lifetime keeps that on its consents alone.
+      const holders = [
+        ...(basis.absoluteExpiresAtMs != null ? [path] : []),
+        ...basis.consents.map((_consent, index) => `${path}.consents.${index}`),
+      ];
+      for (const at of holders) {
+        filter[`${at}.revokedAtMs`] = null;
+        filter[`${at}.absoluteExpiresAtMs`] = earlier;
+        lifetime[`${at}.grantedAtMs`] = grantedAtMs;
+        lifetime[`${at}.absoluteExpiresAtMs`] = absoluteExpiresAtMs;
+      }
+      const result = await holder
+        .model()
+        .updateOne(filter, { $set: lifetime }, { timestamps: false });
+      return result.matchedCount === 1;
+    },
     async admitRunGrant(input) {
       const path = holder.path(input.identity);
       const result = await holder.model().updateOne(
@@ -361,7 +414,7 @@ function createEmbeddedGrantStorage<Identity extends RunGrantIdentity>(
 export function createScheduleMCPConsentStorage(
   mongoose: typeof import('mongoose'),
   options: { now?: () => number } = {},
-): ScheduleMCPConsentStorage {
+): ScheduleMCPConsentStorage & RunGrantExtension {
   return createEmbeddedGrantStorage<ScheduledMCPIdentity>(
     {
       model: () => mongoose.models.Schedule as unknown as Model<Row>,
@@ -463,7 +516,9 @@ export interface OwnedRunGrant {
   snapshot: RunGrantSnapshot<SubscriptionIdentity>;
 }
 
-export interface SubscriptionGrantStorage extends RunGrantStorage<SubscriptionIdentity> {
+export interface SubscriptionGrantStorage
+  extends RunGrantStorage<SubscriptionIdentity>,
+    RunGrantExtension<SubscriptionIdentity> {
   /**
    * The grant every subscription of one owner holds, in one read: the same documents
    * `readRunGrant` would find one by one, as their owner within their tenant reads them.
@@ -492,7 +547,7 @@ export function createSubscriptionGrantStorage(
       agentId: identity.agentId,
       ...(requireEnabled === true && { enabled: true }),
     }),
-    select: 'agentId enabled revision grant',
+    select: 'agentId enabled suspended revision grant codeWorkspaces',
     parse: (value) => {
       const parsed = subscriptionEnrollmentSchema.safeParse(value);
       return parsed.success ? parsed.data : undefined;
@@ -505,7 +560,10 @@ export function createSubscriptionGrantStorage(
     describe: (row) => ({
       agentId: row.agentId as string,
       enabled: row.enabled as boolean,
+      ...(row.suspended != null && { suspended: true }),
       configRevision: row.revision as number,
+      ...(row.codeWorkspaces != null &&
+        stored(row, 'grant.scheduleRevision') !== row.revision && { review: true }),
     }),
     runValidators: true,
   };

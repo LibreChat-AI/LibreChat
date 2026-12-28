@@ -1,3 +1,4 @@
+import { shortenRequestErrors } from '@librechat/data-schemas';
 import type {
   TTracePrompt,
   TTraceMessage,
@@ -48,13 +49,20 @@ function parse(value: unknown): Json | undefined {
   }
 }
 
-function bounded(text: string, maxLength: number): TTraceContent | undefined {
+type Shorten = (text: string) => string;
+
+function bounded(
+  text: string,
+  maxLength: number,
+  shorten: Shorten = shortenRequestErrors,
+): TTraceContent | undefined {
   if (text === '') {
     return undefined;
   }
-  return text.length > maxLength
-    ? { value: text.slice(0, maxLength), truncated: true }
-    : { value: text, truncated: false };
+  const safe = shorten(text);
+  return safe.length > maxLength
+    ? { value: safe.slice(0, maxLength), truncated: true }
+    : { value: safe, truncated: false };
 }
 
 function name(value: Json | undefined): string | undefined {
@@ -91,7 +99,11 @@ function contentOf(content: Json | undefined): { text: string; attachments: stri
   return { text: texts.join('\n'), attachments };
 }
 
-function toolCallsOf(calls: Json | undefined, maxLength: number): TTraceToolCall[] {
+function toolCallsOf(
+  calls: Json | undefined,
+  maxLength: number,
+  shorten?: Shorten,
+): TTraceToolCall[] {
   if (!Array.isArray(calls)) {
     return [];
   }
@@ -109,7 +121,11 @@ function toolCallsOf(calls: Json | undefined, maxLength: number): TTraceToolCall
     const args =
       rawArgs == null
         ? undefined
-        : bounded(typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs), maxLength);
+        : bounded(
+            typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs),
+            maxLength,
+            shorten,
+          );
     result.push({ name: callName, ...(args ? { args } : {}) });
   }
   return result;
@@ -120,7 +136,7 @@ function toolCallsOf(calls: Json | undefined, maxLength: number): TTraceToolCall
  * tool's own name as its role, so a role that is none of the known ones is a
  * tool message from that tool.
  */
-function toMessage(value: Json, maxLength: number): TTraceMessage | undefined {
+function toMessage(value: Json, maxLength: number, shorten?: Shorten): TTraceMessage | undefined {
   if (!isObject(value)) {
     return undefined;
   }
@@ -131,8 +147,8 @@ function toMessage(value: Json, maxLength: number): TTraceMessage | undefined {
   const known = ROLES[rawRole.toLowerCase()];
   const role = known ?? 'tool';
   const { text, attachments } = contentOf(value.content);
-  const content = bounded(text, maxLength);
-  const toolCalls = role === 'assistant' ? toolCallsOf(value.tool_calls, maxLength) : [];
+  const content = bounded(text, maxLength, shorten);
+  const toolCalls = role === 'assistant' ? toolCallsOf(value.tool_calls, maxLength, shorten) : [];
   const toolName =
     role === 'tool' ? (name(value.name) ?? (known == null ? rawRole : undefined)) : undefined;
   return {
@@ -212,12 +228,16 @@ function toolNamesOf(tools: Json[]): string[] {
 }
 
 /** Reads a model call's output as the message it wrote, when it is one. */
-export function toTraceReply(output: unknown, maxLength: number): TTraceMessage | undefined {
+export function toTraceReply(
+  output: unknown,
+  maxLength: number,
+  shorten?: Shorten,
+): TTraceMessage | undefined {
   const parsed = parse(output);
   if (!isObject(parsed)) {
     return undefined;
   }
-  const message = toMessage(parsed, maxLength);
+  const message = toMessage(parsed, maxLength, shorten);
   return message?.role === 'assistant' && (message.text != null || message.toolCalls != null)
     ? message
     : undefined;

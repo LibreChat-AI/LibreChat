@@ -47,7 +47,7 @@ test('the success page names the server and its Close button closes the popup @s
     .evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0);
   expect(logoLoaded).toBe(true);
 
-  const close = popup.getByRole('button', { name: 'Close Window' });
+  const close = popup.getByRole('button', { name: 'Close window' });
   await close.focus();
   await expect(close).toBeFocused();
   await closeWith(popup, () => close.press('Enter'));
@@ -62,7 +62,23 @@ test('the success page shows no server badge when the redirect names none @scena
 
   await expect(popup.getByRole('heading', { level: 1 })).toBeVisible();
   await expect(popup.getByText('Connected to')).toHaveCount(0);
-  await expect(popup.getByRole('button', { name: 'Close Window' })).toBeVisible();
+  await expect(popup.getByRole('button', { name: 'Close window' })).toBeVisible();
+});
+
+test('the success page shows a server title as plain text @scenario:oauth-success-server-title', async ({
+  page,
+  context,
+}) => {
+  await context.clock.install();
+  const title = 'Team <img src="x"> Calendar';
+  const popup = await openPopup(
+    page,
+    `/oauth/success?serverName=team_calendar&title=${encodeURIComponent(title)}`,
+  );
+
+  await expect(popup.getByText(title, { exact: true })).toBeVisible();
+  await expect(popup.getByText('team_calendar')).toHaveCount(0);
+  await expect(popup.locator('img[src="x"]')).toHaveCount(0);
 });
 
 test('a long server name stays inside the page @scenario:oauth-success-long-name', async ({
@@ -85,14 +101,23 @@ test('the error page explains a known code and falls back for an unknown one @sc
   page,
 }) => {
   const known = await openPopup(page, '/oauth/error?error=invalid_state&flow=flow-a');
-  await expect(known.getByRole('heading', { name: 'Authentication Failed' })).toBeVisible();
+  await expect(known.getByRole('heading', { name: 'Authentication failed' })).toBeVisible();
   await expect(known.getByText('Invalid state parameter. Please try again.')).toBeVisible();
   await known.close();
 
-  const unknown = await openPopup(page, '/oauth/error?error=access_denied');
+  const standard = await openPopup(page, '/oauth/error?error=access_denied');
+  await expect(
+    standard.getByText(
+      'Sign-in was cancelled or access was denied. Please try again, or contact your administrator if you need access.',
+    ),
+  ).toBeVisible();
+  await expect(standard.getByText('access_denied')).toHaveCount(0);
+  await standard.close();
+
+  const unknown = await openPopup(page, '/oauth/error?error=unrecognized_provider_code');
   await expect(unknown.getByText('Authentication failed. Please try again.')).toBeVisible();
-  await expect(unknown.getByText('access_denied')).toHaveCount(0);
-  await closeWith(unknown, () => unknown.getByRole('button', { name: 'Close Window' }).click());
+  await expect(unknown.getByText('unrecognized_provider_code')).toHaveCount(0);
+  await closeWith(unknown, () => unknown.getByRole('button', { name: 'Close window' }).click());
 });
 
 test.describe('signed out', () => {

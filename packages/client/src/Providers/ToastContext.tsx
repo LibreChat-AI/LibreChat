@@ -1,4 +1,4 @@
-import { createContext, useContext, ReactNode, Context } from 'react';
+import { createContext, useContext, useMemo, ReactNode, Context } from 'react';
 import { JSX } from 'react/jsx-runtime';
 import useToast from '~/hooks/useToast';
 
@@ -16,6 +16,7 @@ export function useToastContext(): ToastContextType {
 
 export default function ToastProvider({ children }: { children: ReactNode }): JSX.Element {
   const { showToast } = useToast();
+  const value = useMemo(() => ({ showToast }), [showToast]);
 
-  return <ToastContext.Provider value={{ showToast }}>{children}</ToastContext.Provider>;
+  return <ToastContext.Provider value={value}>{children}</ToastContext.Provider>;
 }

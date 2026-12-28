@@ -8,6 +8,7 @@ import { useDialogDepth, usePopoverZIndex } from './OriginalDialog';
 import { fieldControl, fieldInvalid } from './Field';
 import useHeldEscape from '~/hooks/useHeldEscape';
 import { cn, disabledFillClasses } from '~/utils';
+import useTopLayer from '~/hooks/useTopLayer';
 import { focusOutlineRole } from './Focus';
 import EmptyState from './EmptyState';
 import './Dropdown.css';
@@ -128,6 +129,8 @@ const Dropdown: React.FC<DropdownProps> = ({
   });
   /** Inside an `OGDialog`, the first Escape closes the list and the dialog stays open. */
   useHeldEscape(selectProps);
+  /** In a dialog the list is shown above it, not cut to the box it sits in. */
+  useTopLayer(selectProps, inDialog);
 
   const getOptionObject = (val: string | undefined): Option | undefined => {
     if (val == null || val === '') {
@@ -192,6 +195,9 @@ const Dropdown: React.FC<DropdownProps> = ({
   );
 
   const isOpen = selectProps.useState('open');
+  /* The list's positioning box, styled in Dropdown.css. */
+  const fieldWrapper = variant === 'field' ? 'popover-field-wrapper' : '';
+  const raisedWrapper = inDialog ? 'popover-raised' : '';
 
   return (
     <div
@@ -208,11 +214,11 @@ const Dropdown: React.FC<DropdownProps> = ({
         store={selectProps}
         disabled={disabled}
         className={cn(
-          'border-border-control text-text-primary hover:bg-surface-hover min-h-theme-target min-w-theme-target duration-theme-fast relative inline-flex items-center justify-between border bg-transparent py-2 text-sm transition-colors ease-out motion-reduce:transition-none',
+          'border-border-control text-text-primary hover:bg-surface-hover popup-open:bg-surface-hover min-h-theme-target min-w-theme-target duration-theme-fast relative inline-flex items-center justify-between border bg-transparent py-2 text-sm transition-colors ease-out motion-reduce:transition-none',
           /** A field-variant trigger keeps the field ink from `fieldControl` in every state. */
           variant !== 'field' && [
             shapeClasses[shape],
-            'hover:text-text-primary disabled:hover:text-text-primary',
+            'hover:text-text-primary popup-open:text-text-primary disabled:hover:text-text-primary',
             focusOutlineRole,
           ],
           'disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent',
@@ -266,6 +272,7 @@ const Dropdown: React.FC<DropdownProps> = ({
            place, as Ariakit menus already do, unless the caller asks otherwise. */
         portal={portal ?? (portalElement != null || !inDialog)}
         portalElement={portalElement}
+        fixed={inDialog}
         store={selectProps}
         /* Escape belongs to the list while it is open. Marking it handled is how a container
            that also closes on Escape, such as a Headless UI dialog, knows to stay open. A list
@@ -290,7 +297,7 @@ const Dropdown: React.FC<DropdownProps> = ({
         sameWidth={sameWidth}
         gutter={gutter}
         data-variant={variant}
-        wrapperProps={variant === 'field' ? { className: 'popover-field-wrapper' } : undefined}
+        wrapperProps={{ className: `${fieldWrapper} ${raisedWrapper}`.trim() }}
         className={cn(
           // `className` sizes the TRIGGER only (applied above on Select.Select).
           // Forwarding it here too meant a caller's trigger height (a fixed height utility)

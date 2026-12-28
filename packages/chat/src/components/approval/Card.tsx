@@ -1,10 +1,14 @@
-import { useMemo } from 'react';
+import { Fragment, useMemo } from 'react';
 import { X, Check, Pencil, MessageSquare } from 'lucide-react';
 import type { ReactNode, ReactElement, ComponentType } from 'react';
 import type { Agents } from 'librechat-data-provider';
+import type { Repetition, ScheduleRequest } from '../../core/parts/schedule';
+import type { SubscribeRequest } from '../../core/parts/subscribe';
 import type { ApprovalPreview } from '../../core/parts/approval';
 import { approvalDescriptionKey } from '../../core/parts/approval';
 import ToolIcon, { getToolIconType } from '../parts/ToolIcon';
+import { readRepetition } from '../../core/parts/schedule';
+import { EVENT_LABELS } from '../messages/EventOrigin';
 import { parseUnifiedDiff } from '../parts/DiffView';
 import { useApprovalContext } from './context';
 import { classes } from '../parts/classes';
@@ -22,6 +26,8 @@ const KIND_LABELS: Record<ApprovalPreview['kind'], string> = {
   command: 'com_ui_proposed_command',
   create: 'com_ui_proposed_contents',
   edit: 'com_ui_proposed_replacements',
+  schedule: 'com_ui_prompt',
+  subscribe: 'com_ui_approval_subscribe_instructions',
   generic: 'com_ui_proposed_arguments',
 };
 
@@ -38,7 +44,184 @@ function previewTitle(preview: ApprovalPreview, localize: ApprovalReviewCopy): s
       ? localize('com_ui_review_edit_file', { 0: preview.target })
       : localize('com_ui_review_edit_file_generic');
   }
+  if (preview.kind === 'schedule') {
+    return localize('com_ui_review_create_schedule', { 0: preview.target ?? '' });
+  }
+  if (preview.kind === 'subscribe') {
+    return localize('com_ui_review_subscribe', { 0: preview.target ?? '' });
+  }
   return preview.toolName;
+}
+
+/** Two hours reads better than 120 minutes, but 90 minutes is said exactly. */
+function relativeTime(minutes: number): string {
+  const format = new Intl.RelativeTimeFormat(undefined);
+  if (minutes >= 1440 && minutes % 1440 === 0) return format.format(minutes / 1440, 'day');
+  return minutes >= 60 && minutes % 60 === 0
+    ? format.format(minutes / 60, 'hour')
+    : format.format(minutes, 'minute');
+}
+
+/** The shortest time between two runs, in the largest unit that says it well. */
+function duration(minutes: number): string {
+  const format = (value: number, unit: 'day' | 'hour' | 'minute') =>
+    new Intl.NumberFormat(undefined, { style: 'unit', unit, unitDisplay: 'long' }).format(value);
+  if (minutes >= 1440) return format(Math.round(minutes / 1440), 'day');
+  return minutes % 60 === 0 ? format(minutes / 60, 'hour') : format(minutes, 'minute');
+}
+
+/** Any time in this week will do, since only its clock and its weekday are written out. */
+const clock = (hour: number, minute: number): string =>
+  new Date(2026, 0, 4, hour, minute).toLocaleTimeString(undefined, { timeStyle: 'short' });
+const weekday = (day: number): string =>
+  new Date(2026, 0, 4 + day).toLocaleDateString(undefined, { weekday: 'long' });
+
+function repeats({ cadence, gap }: Repetition, localize: ApprovalReviewCopy): string {
+  if (cadence.frequency === 'cron') {
+    return localize('com_ui_approval_schedule_cron', {
+      cron: cadence.expression,
+      gap: duration(gap),
+    });
+  }
+  const { frequency, hour, minute, daysOfWeek = [] } = cadence;
+  if (frequency === 'hourly') {
+    return localize('com_ui_schedule_runs_hourly', { minute: String(minute).padStart(2, '0') });
+  }
+  return localize(`com_ui_schedule_runs_${frequency}`, {
+    time: clock(hour, minute),
+    days: daysOfWeek.map(weekday).join(', '),
+  });
+}
+
+function schedulePlace({ here, cron }: ScheduleRequest): string {
+  if (here) return 'com_ui_approval_schedule_here';
+  return cron == null ? 'com_ui_approval_schedule_new_chat' : 'com_ui_approval_schedule_new_chats';
+}
+
+function scheduleTime(schedule: ScheduleRequest, localize: ApprovalReviewCopy): string {
+  const { minutes, at, cron = '', timezone } = schedule;
+  if (minutes != null) {
+    return localize('com_ui_approval_schedule_in', { time: relativeTime(minutes) });
+  }
+  const zone = timezone ?? localize('com_ui_approval_schedule_your_zone');
+  if (at != null) {
+    return localize('com_ui_approval_schedule_at', { time: at.replace('T', ' '), zone });
+  }
+  const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const repetition = readRepetition(schedule, local);
+  if (repetition == null) return localize('com_ui_schedule_runs_cron', { expression: cron });
+  const runs = repetition.runs.map((run) =>
+    run.toLocaleString(undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: timezone ?? local,
+    }),
+  );
+  return localize('com_ui_approval_schedule_repeats', {
+    how: repeats(repetition, localize),
+    runs: runs.join(' · '),
+    zone,
+  });
+}
+
+/** What a call says beside its title, each as a term and what it is. */
+function Terms({
+  rows,
+  agent,
+  testId,
+  localize,
+}: {
+  rows: ReadonlyArray<readonly [label: string, value: string]>;
+  agent?: string;
+  testId: string;
+  localize: ApprovalReviewCopy;
+}): ReactElement {
+  return (
+    <dl
+      data-testid={testId}
+      className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 px-3 pb-3 text-sm"
+    >
+      {agent != null && (
+        <>
+          <dt className="text-text-secondary">{localize('com_ui_agent')}</dt>
+          <dd className="text-text-primary wrap-anywhere">
+            <bdi>{agent}</bdi>
+          </dd>
+        </>
+      )}
+      {rows.map(([label, value]) => (
+        <Fragment key={label}>
+          <dt className="text-text-secondary">{localize(label)}</dt>
+          <dd className="text-text-primary wrap-anywhere">{value}</dd>
+        </Fragment>
+      ))}
+    </dl>
+  );
+}
+
+/** What the person decides on besides the prompt: what runs, when, and where the answer goes. */
+function ScheduleTerms({
+  schedule,
+  agent,
+  days,
+  localize,
+}: {
+  schedule: ScheduleRequest;
+  days?: number;
+  agent?: string;
+  localize: ApprovalReviewCopy;
+}): ReactElement {
+  const end =
+    schedule.until?.replace('T', ' ') ??
+    (days == null ? undefined : localize('com_ui_approval_schedule_days', { count: days }));
+  return (
+    <Terms
+      testId="approval-schedule"
+      agent={agent}
+      localize={localize}
+      rows={[
+        ['com_ui_approval_schedule_when', scheduleTime(schedule, localize)],
+        ...(end == null ? [] : [['com_ui_approval_schedule_until', end] as const]),
+        ['com_ui_approval_schedule_where', localize(schedulePlace(schedule))],
+      ]}
+    />
+  );
+}
+
+/** What reaches the chat and for how long, and what the agent may do there without being asked. */
+function SubscribeTerms({
+  subscribe: { events, days },
+  agent,
+  localize,
+}: {
+  subscribe: SubscribeRequest;
+  agent?: string;
+  localize: ApprovalReviewCopy;
+}): ReactElement {
+  const types = events?.map((type) =>
+    Object.prototype.hasOwnProperty.call(EVENT_LABELS, type) ? localize(EVENT_LABELS[type]) : type,
+  );
+  return (
+    <Terms
+      testId="approval-subscribe"
+      agent={agent}
+      localize={localize}
+      rows={[
+        [
+          'com_ui_approval_subscribe_events',
+          types == null ? localize('com_ui_approval_subscribe_events_all') : types.join(' · '),
+        ],
+        [
+          'com_ui_approval_subscribe_until',
+          days == null
+            ? localize('com_ui_approval_subscribe_longest')
+            : localize('com_ui_approval_subscribe_days', { count: days }),
+        ],
+        ['com_ui_approval_schedule_where', localize('com_ui_approval_schedule_here')],
+        ['com_ui_approval_subscribe_may', localize('com_ui_approval_subscribe_no_tools')],
+      ]}
+    />
+  );
 }
 
 /** What a recorded decision puts in the card's mark, in place of the tool's own icon. */
@@ -136,6 +319,15 @@ export default function ApprovalCard({
     skillFolder != null && preview.target?.startsWith(skillFolder)
       ? preview.target.slice(skillFolder.length)
       : preview.target;
+  /** Commands, code and JSON read left to right in every locale; a prompt follows its own text. */
+  const codeDirection = preview.body ? 'ltr' : undefined;
+  const isPrompt = preview.kind === 'schedule' || preview.kind === 'subscribe';
+  const direction = isPrompt ? 'auto' : codeDirection;
+  const empty =
+    preview.kind === 'subscribe'
+      ? 'com_ui_approval_subscribe_no_instructions'
+      : 'com_ui_no_arguments';
+
   return (
     <section
       aria-labelledby={titleId}
@@ -168,6 +360,17 @@ export default function ApprovalCard({
           )}
         </div>
       </div>
+      {preview.schedule != null && (
+        <ScheduleTerms
+          schedule={preview.schedule}
+          agent={preview.agent}
+          days={preview.days}
+          localize={localize}
+        />
+      )}
+      {preview.subscribe != null && (
+        <SubscribeTerms subscribe={preview.subscribe} agent={preview.agent} localize={localize} />
+      )}
       {diff != null && target ? (
         <DiffBand
           file={target}
@@ -187,12 +390,19 @@ export default function ApprovalCard({
             {localize(KIND_LABELS[preview.kind])}
           </p>
           <pre
-            /* Commands, code and JSON read left to right in every locale; the empty-state
-             * sentence follows the page. */
-            dir={preview.body ? 'ltr' : undefined}
-            className="text-text-primary max-h-52 overflow-auto px-3 pt-0.5 pb-2.5 font-mono text-xs leading-5 break-words whitespace-pre-wrap"
+            /* A whole prompt can be longer than its box, which the keyboard has to scroll too. */
+            {...(isPrompt && {
+              role: 'region',
+              tabIndex: 0,
+              'aria-label': localize(KIND_LABELS[preview.kind]),
+            })}
+            dir={direction}
+            className={classes(
+              'text-text-primary max-h-52 overflow-auto px-3 pt-0.5 pb-2.5 text-xs leading-5 break-words whitespace-pre-wrap',
+              isPrompt ? 'font-sans' : 'font-mono',
+            )}
           >
-            {preview.body || localize('com_ui_no_arguments')}
+            {preview.body || localize(empty)}
           </pre>
           {preview.truncated && (
             <p className="text-text-secondary border-border-medium border-t px-3 py-1.5 text-xs">

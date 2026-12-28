@@ -7,16 +7,17 @@ import type {
   TPrincipalSearchResult,
 } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
+import type { DirectoryAuthUser } from './principals';
+import { getDirectoryAuthContext } from './principals';
 
 export type SearchablePrincipalType = PrincipalType.USER | PrincipalType.GROUP | PrincipalType.ROLE;
 
 export type EntraPrincipalSearchType = 'all' | 'users' | 'groups';
 
-export type PrincipalSearchUser = Partial<Pick<TUser, 'id' | 'role' | 'provider'>> & {
-  openidId?: string;
-};
+export type PrincipalSearchUser = Partial<Pick<TUser, 'id' | 'role' | 'provider'>> &
+  DirectoryAuthUser;
 
-export type PrincipalSearchRequest = Pick<Request, 'query' | 'headers'> & {
+export type PrincipalSearchRequest = Pick<Request, 'query'> & {
   user?: PrincipalSearchUser;
   /** Principal types the caller may search, resolved by the people picker access check. */
   principalSearchTypes?: SearchablePrincipalType[];
@@ -199,19 +200,19 @@ async function findEntraPrincipals({
   deps: Pick<PrincipalSearchDeps, 'entraIdPrincipalFeatureEnabled' | 'searchEntraIdPrincipals'>;
 }): Promise<TPrincipalSearchResult[]> {
   const graphType = getEntraPrincipalSearchType(types);
-  if (remaining <= 0 || !graphType || !deps.entraIdPrincipalFeatureEnabled(req.user)) {
+  if (remaining <= 0 || !graphType) {
     return [];
   }
 
-  const authHeader = req.headers.authorization;
-  if (!authHeader?.startsWith('Bearer ')) {
+  const auth = getDirectoryAuthContext(req.user, deps.entraIdPrincipalFeatureEnabled);
+  if (!auth) {
     return [];
   }
 
   try {
     const graphResults = await deps.searchEntraIdPrincipals(
-      authHeader.substring(7),
-      req.user?.openidId,
+      auth.accessToken,
+      auth.sub,
       query,
       graphType,
       remaining,
@@ -228,10 +229,14 @@ async function findEntraPrincipals({
       }
     }
 
+    /** Two groups can share an address, so a group is matched by its directory id alone. */
     return graphResults.filter(
       (principal) =>
-        !(principal.email && localEmails.has(principal.email.toLowerCase())) &&
-        !(principal.idOnTheSource && localSourceIds.has(principal.idOnTheSource)),
+        !(
+          principal.type !== PrincipalType.GROUP &&
+          principal.email &&
+          localEmails.has(principal.email.toLowerCase())
+        ) && !(principal.idOnTheSource && localSourceIds.has(principal.idOnTheSource)),
     );
   } catch (error) {
     logger.warn(

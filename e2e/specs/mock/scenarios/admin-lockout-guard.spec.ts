@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
+import { expect, test } from '../fixtures';
 import { openPanel } from './panels';
 
 /**
@@ -33,7 +33,7 @@ async function answerSaves(page: Page, feature: string, status = 200): Promise<S
 
 async function openMarketplaceSettings(page: Page): Promise<Locator> {
   await page.goto('/agents/all', { timeout: 15000 });
-  await page.getByRole('button', { name: 'Admin Settings' }).click();
+  await page.getByRole('button', { name: 'Admin settings' }).click();
   const dialog = page.getByRole('dialog', { name: 'Admin Settings - Marketplace' });
   await expect(dialog).toBeVisible({ timeout: 15000 });
   return dialog;
@@ -42,7 +42,7 @@ async function openMarketplaceSettings(page: Page): Promise<Locator> {
 async function openPromptsSettings(page: Page): Promise<Locator> {
   await page.goto('/c/new', { timeout: 15000 });
   await openPanel(page, 'prompts', 'Prompts');
-  await page.getByRole('button', { name: 'Admin Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Admin settings', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Admin Settings - Prompts' });
   await expect(dialog).toBeVisible({ timeout: 15000 });
   return dialog;
@@ -63,7 +63,7 @@ function lockoutConfirmation(page: Page, feature: string) {
   return {
     dialog,
     input: dialog.getByLabel('Type ADMIN to confirm'),
-    confirm: dialog.getByRole('button', { name: 'Turn Off for Admins' }),
+    confirm: dialog.getByRole('button', { name: 'Turn off for admins' }),
     cancel: dialog.getByRole('button', { name: 'Cancel' }),
   };
 }
@@ -224,21 +224,27 @@ test.describe('revoking the ADMIN role from Admin Settings', () => {
   test('another role saves a switched-off feature without the confirmation @scenario:other-role-use-off-saves-directly', async ({
     page,
   }) => {
+    /** Marketplace is off for USER by default, and a save only sends switches that changed. */
+    await page.route('**/api/roles/USER', async (route) => {
+      const response = await route.fetch();
+      const role = await response.json();
+      role.permissions.MARKETPLACE = { ...role.permissions.MARKETPLACE, USE: true };
+      await route.fulfill({ response, json: role });
+    });
     const saves = await answerSaves(page, 'marketplace');
     const dialog = await openMarketplaceSettings(page);
     await pickRole(page, dialog, 'USER');
 
     const use = dialog.getByRole('switch', { name: 'Allow using Marketplace' });
-    if (await use.isChecked()) {
-      await use.click();
-    }
+    await expect(use).toBeChecked();
+    await use.click();
     await expect(use).not.toBeChecked();
     await expect(dialog.getByRole('alert')).toHaveCount(0);
 
     await dialog.getByRole('button', { name: 'Save' }).click();
     await expect.poll(() => saves.length).toBe(1);
     expect(new URL(saves[0].url).pathname).toBe('/api/roles/USER/marketplace');
-    expect(saves[0].body).toMatchObject({ USE: false });
+    expect(saves[0].body).toEqual({ USE: false });
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
     await expect(dialog).toBeHidden();
   });

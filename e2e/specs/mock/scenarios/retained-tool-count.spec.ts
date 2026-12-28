@@ -69,7 +69,7 @@ async function runToTheToolCallLimit(page: Page, padSpaces: number) {
   await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
   await page.getByRole('option', { name: agentName }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(agentName);
-  await form.getByRole('button', { name: 'Select Agent' }).click();
+  await form.getByRole('button', { name: 'Select agent' }).click();
 
   const started = Date.now();
   const response = await sendMessage(page, `E2E_TOOL_LIMIT_PADDED:${padSpaces}`);

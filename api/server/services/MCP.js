@@ -7,7 +7,6 @@ const {
   createMCPToolApprovalMetadata,
   PENDING_STALE_MS,
   MCPOAuthHandler,
-  MCPTokenStorage,
   isMCPDomainAllowed,
   splitMCPToolKey,
   normalizeServerName,
@@ -23,7 +22,8 @@ const {
   createAgentMCPTool,
   reuseMCPAdmission,
   resolveMCPConfigSnapshot,
-  preProcessGraphTokens,
+  hasDurableMCPAuthorization,
+  readDurableMCPAuthorization,
   createMCPReauthenticationPrompt,
   createMCPInitializationOAuthPrompts,
   createMCPAuthStepEmitter,
@@ -1131,7 +1131,7 @@ function createToolInstance({
       const derivedSignal = config?.signal ? AbortSignal.any([config.signal]) : undefined;
       const mcpManager = getMCPManager(userId);
 
-      const { args: _args, stepId, ...toolCall } = config.toolCall ?? {};
+      const { args: _args, stepId, onProgress, ...toolCall } = config.toolCall ?? {};
       const flowId = `${serverName}:oauth_login:${config.metadata.thread_id}:${config.metadata.run_id}`;
       const oauthPrompt = createMCPReauthenticationPrompt({
         serverName,
@@ -1197,12 +1197,14 @@ function createToolInstance({
           toolArguments,
           options: {
             signal: derivedSignal,
+            onprogress: onProgress,
           },
           user: effectiveUser,
           requestBody: effectiveRequestBody,
           requestScopedConnections:
             config?.configurable?.requestScopedConnections ?? capturedRequestScopedConnections,
           customUserVars,
+          findPluginAuthsByKeys: db.findPluginAuthsByKeys,
           flowManager,
           tokenMethods: {
             findToken,
@@ -1464,64 +1466,14 @@ async function checkOAuthFlowStatus(userId, serverName, tenantId = getTenantId()
   }
 }
 
-async function hasDurableMCPAuthorization(userId, serverName, config, runtimeContext = {}) {
-  const userMCPAuthMap =
-    runtimeContext.userMCPAuthMap ?? (await runtimeContext.loadUserMCPAuthMap?.());
-  const customUserVars = getServerCustomUserVars(userMCPAuthMap, serverName);
-  if (getMissingCustomUserVars(config, customUserVars).length > 0) {
-    return false;
-  }
+const authorizationDeps = {
+  findToken,
+  graphTokenResolver: getGraphApiToken,
+  resolveAllowlists: (scope) => getMCPServersRegistry().resolveAllowlists(scope),
+};
 
-  const dbSourced = isUserSourced(config);
-  const bindingConfig = {
-    ...config,
-    args: undefined,
-    env: undefined,
-    headers: undefined,
-    oauth_headers: undefined,
-  };
-  const graphProcessedConfig = dbSourced
-    ? bindingConfig
-    : await preProcessGraphTokens(bindingConfig, {
-        user: runtimeContext.user,
-        graphTokenResolver: getGraphApiToken,
-        scopes: process.env.GRAPH_API_SCOPES,
-      });
-  const runtimeConfig = processMCPEnv({
-    user: runtimeContext.user,
-    options: graphProcessedConfig,
-    dbSourced,
-    customUserVars,
-  });
-  const allowlists = await (runtimeContext.loadMCPAllowlists?.() ??
-    getMCPServersRegistry().resolveAllowlists({
-      userId,
-      role: runtimeContext.user?.role,
-    }));
-  if (
-    runtimeConfig.url &&
-    !(await isMCPDomainAllowed(
-      runtimeConfig,
-      allowlists.allowedDomains,
-      allowlists.allowedAddresses,
-    ))
-  ) {
-    return false;
-  }
-  return MCPTokenStorage.hasStoredAuthorization({
-    userId,
-    serverName,
-    findToken,
-    validateClientBinding: (clientInfo, storedMetadata) =>
-      MCPOAuthHandler.assertStoredClientBinding(
-        serverName,
-        runtimeConfig.url,
-        clientInfo,
-        storedMetadata,
-        runtimeConfig.oauth,
-      ),
-  });
-}
+const hasStoredMCPAuthorization = (userId, serverName, config, runtimeContext = {}) =>
+  hasDurableMCPAuthorization(userId, serverName, config, runtimeContext, authorizationDeps);
 
 async function getMCPUserConfigurationState(serverName, config, runtimeContext = {}) {
   if (!hasCustomUserVars(config)) {
@@ -1558,7 +1510,7 @@ function getServerConnectionStatus(
       isReconnecting: (id, name) => getOAuthReconnectionManager().isReconnecting(id, name),
       getOAuthFlowStatus: checkOAuthFlowStatus,
       hasAuthorization: (id, name, options) =>
-        hasDurableMCPAuthorization(id, name, options, runtimeContext),
+        readDurableMCPAuthorization(id, name, options, runtimeContext, authorizationDeps),
     },
   );
 }
@@ -1581,6 +1533,6 @@ module.exports = {
   createOAuthStart,
   checkOAuthFlowStatus,
   getServerConnectionStatus,
-  hasDurableMCPAuthorization,
+  hasDurableMCPAuthorization: hasStoredMCPAuthorization,
   createUnavailableToolStub,
 };

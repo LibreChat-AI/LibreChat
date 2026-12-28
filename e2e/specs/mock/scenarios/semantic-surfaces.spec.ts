@@ -262,7 +262,7 @@ test.describe('semantic colour roles on builder, tools and sharing surfaces', ()
         const form = await selectAgentInBuilder(page, name);
         const colors = colorsFor(mode);
 
-        const runCode = form.getByText('Run Code', { exact: true }).first();
+        const runCode = form.getByText('Run code', { exact: true }).first();
         await expect(runCode).toBeVisible();
         const chip = runCode
           .locator('xpath=ancestor::div[contains(@class,"group")][1]')
@@ -274,7 +274,7 @@ test.describe('semantic colour roles on builder, tools and sharing surfaces', ()
           await probeStyle(page, 'bg-series-7/15', 'background-color'),
         );
 
-        const fileSearch = form.getByText('File Search', { exact: true }).first();
+        const fileSearch = form.getByText('File search', { exact: true }).first();
         const fileChip = fileSearch
           .locator('xpath=ancestor::div[contains(@class,"group")][1]')
           .locator('span[aria-hidden="true"]')
@@ -500,7 +500,7 @@ test.describe('semantic colour roles on builder, tools and sharing surfaces', ()
 
         /** Prompts open on their own page only from inside the app, and creating
          *  one is the path that lands there. */
-        await page.getByRole('button', { name: 'Create Prompt' }).click();
+        await page.getByRole('button', { name: 'New prompt' }).click();
         const dialog = page.getByRole('dialog');
         await expect(dialog).toBeVisible();
         await dialog

@@ -82,6 +82,27 @@ describe('validateAgentApiKey', () => {
     expect(listed.find((key) => key.id === plain.id)).not.toHaveProperty('mcpStrict');
   });
 
+  it('keeps which keys reach only their own chats, and only until they are deleted', async () => {
+    const owner = new mongoose.Types.ObjectId();
+    const own = await methods.createAgentApiKey({ userId: owner, name: 'own', ownChatsOnly: true });
+    const plain = await methods.createAgentApiKey({ userId: owner, name: 'plain' });
+    const listed = await methods.listAgentApiKeys(owner);
+    for (const [key, expected] of [
+      [own, true],
+      [plain, undefined],
+    ] as const) {
+      const found = [
+        key,
+        await methods.validateAgentApiKey(key.key),
+        await methods.getAgentApiKeyById(key.id, owner),
+        listed.find(({ id }) => id === key.id),
+      ];
+      expect(found.map((item) => item?.ownChatsOnly)).toEqual(found.map(() => expected));
+    }
+    await mongoose.models.AgentApiKey.updateOne({ _id: own.id }, { ownChatsOnly: false });
+    expect(await methods.validateAgentApiKey(own.key)).toMatchObject({ ownChatsOnly: true });
+  });
+
   it('keeps ordinary keys compatible with the existing raw-token hash', async () => {
     const created = await methods.createAgentApiKey({ userId, name: 'ordinary' });
     const stored = await mongoose.models.AgentApiKey.findById(created.id)

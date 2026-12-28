@@ -12,7 +12,9 @@ import {
   combineFoldedConfigItems,
 } from '@librechat/data-schemas';
 import type { AdminConfigRules, ConfigFieldWrite, ConfigLocation } from '@librechat/data-schemas';
+import { getRunGrant } from '~/agents/host/context';
 import { isUserProvided } from '~/utils/common';
+import { markSecret } from '~/mcp/mark';
 
 const ENCRYPTED_PREFIX = 'v3:';
 const ENCRYPTED_PAYLOAD_REGEX = /^v3:[0-9a-f]{32}:[0-9a-f]+$/;
@@ -60,6 +62,7 @@ const CONFIG_SECRET_FIELDS: readonly ConfigSecretField[] = (
     { path: 'speech.tts.localai.apiKey', allowEnvPlaceholder: true, opaque: true },
     { path: 'speech.stt.openai.apiKey', allowEnvPlaceholder: true, opaque: true },
     { path: 'speech.stt.azureOpenAI.apiKey', allowEnvPlaceholder: true, opaque: true },
+    { path: 'endpoints.agents.toolRating.apiKey', allowEnvPlaceholder: true, opaque: true },
     { path: 'webSearch.serperApiKey', allowEnvPlaceholder: true, opaque: true },
     { path: 'webSearch.searxngApiKey', allowEnvPlaceholder: true, opaque: true },
     { path: 'webSearch.firecrawlApiKey', allowEnvPlaceholder: true, opaque: true },
@@ -228,6 +231,7 @@ interface ResolvedSecretField {
  */
 const RESOLVED_SECRET_FIELDS: readonly ResolvedSecretField[] = [
   { path: 'endpoints.agents.sdkRuntimes.*.remote.secret', isPassthroughValue: isEnvPlaceholder },
+  { path: 'endpoints.agents.sdkRuntimes.*.a2a.auth.secret', isPassthroughValue: isEnvPlaceholder },
   { path: 'endpoints.azureOpenAI.groups.*.apiKey', isPassthroughValue: isCredentialReference },
   { path: 'endpoints.azureOpenAI.groupMap.*.apiKey', isPassthroughValue: isCredentialReference },
   { path: 'endpoints.anthropic.vertex.serviceKeyFile', isPassthroughValue: isEnvPlaceholder },
@@ -548,6 +552,11 @@ export function decryptConfigSecret(value: unknown): string | undefined {
   if (!normalized || !normalized.startsWith(ENCRYPTED_PREFIX)) {
     return undefined;
   }
+  /** A run that was handed over brings what the web process opened for it. */
+  const lent = getRunGrant()?.settings.get(normalized);
+  if (lent !== undefined) {
+    return lent;
+  }
   try {
     return decryptV3(normalized);
   } catch (error) {
@@ -677,6 +686,20 @@ const SECRET_VALUE_LOCATIONS: ReadonlyArray<readonly string[]> = [
   ...RECORD_SECRET_LOCATIONS.map(({ secret }) => secret),
 ];
 
+const isClientSecret = (path: readonly string[]): boolean =>
+  path[path.length - 1] === 'client_secret';
+
+/** What a run of agents reads from its user's configuration. */
+const RUN_SECRET_LOCATIONS = SECRET_VALUE_LOCATIONS.filter((location) => {
+  const [section, name] = location;
+  return (
+    ['langfuse', 'ocr', 'webSearch'].includes(section) ||
+    /** Only the web process signs in at MCP servers, so a run knows a client secret by its mark. */
+    (section === MCP_CONFIG_ALIAS && !isClientSecret(location)) ||
+    (section === 'endpoints' && name !== 'assistants' && name !== 'azureAssistants')
+  );
+});
+
 function collectStringsAt(value: unknown, rest: readonly string[], into: Set<string>): void {
   if (rest.length === 0) {
     if (typeof value === 'string') {
@@ -696,6 +719,30 @@ function collectStringsAt(value: unknown, rest: readonly string[], into: Set<str
   if (record && Object.prototype.hasOwnProperty.call(record, segment)) {
     collectStringsAt(record[segment], tail, into);
   }
+}
+
+/** The stored form of every credential a run reads from `config`, which still holds them so. */
+export function listRunSecrets(config: object): string[] {
+  const stored = new Set<string>();
+  for (const location of RUN_SECRET_LOCATIONS) {
+    collectStringsAt(config, location, stored);
+  }
+  return [...stored].filter(isEncryptedSecretPayload).map((value) => value.trim());
+}
+
+/**
+ * The stored credentials a run reads from `config`, each opened, by its stored form. One that does
+ * not open is left out. `config` still holds them as stored (`GetAppConfigOptions.sealed`).
+ */
+export function openRunSettings(config: object): Map<string, string> {
+  const opened = new Map<string, string>();
+  for (const value of listRunSecrets(config)) {
+    const secret = decryptConfigSecret(value);
+    if (secret !== undefined) {
+      opened.set(value, secret);
+    }
+  }
+  return opened;
 }
 
 /**
@@ -1483,6 +1530,24 @@ const RESOLVED_RECORD_SECRET_FIELDS = RECORD_SECRET_FIELDS.filter(
   (field) => field.recordPath !== MCP_SERVERS_SECTION,
 );
 
+/**
+ * `withDecryptedAt` for the client secret of an MCP server, with the mark of its stored form beside
+ * it, by which every process knows the same server. A run that was handed over has only the mark.
+ */
+function withMarkedClientSecret(node: unknown, segments: readonly string[]): unknown {
+  const stored = new Set<string>();
+  collectStringsAt(node, segments, stored);
+  const [value] = stored;
+  const server = getPlainRecord(node);
+  if (!server || !value || !isEncryptedSecretPayload(value)) return node;
+  const clientSecret = markSecret(value.trim());
+  const [parent, key] = segments;
+  const opened = getRunGrant()
+    ? { ...server, [parent]: { ...getPlainRecord(server[parent]), [key]: clientSecret } }
+    : getPlainRecord(withDecryptedAt(node, segments));
+  return { ...opened, secretMarks: { clientSecret } };
+}
+
 /** `root` with each entry's secret of `field` decrypted, copied only along what changes. */
 function withDecryptedRecordSecrets(
   root: Record<string, unknown>,
@@ -1493,8 +1558,9 @@ function withDecryptedRecordSecrets(
     return root;
   }
   let decrypted: Record<string, unknown> | undefined;
+  const open = isClientSecret(field.secretPath) ? withMarkedClientSecret : withDecryptedAt;
   for (const [name, entry] of Object.entries(entries)) {
-    const next = withDecryptedAt(entry, field.secretPath);
+    const next = open(entry, field.secretPath);
     if (next !== entry) {
       decrypted ??= { ...entries };
       decrypted[name] = next;
@@ -1829,7 +1895,11 @@ export function preserveConfigSecrets<T>(next: T, existing?: unknown, basePath =
  * These are yaml-only (admin writes are rejected), which is what makes masking
  * safe: a masked read can never be round-tripped back over the real values.
  */
-const CONFIG_SECRET_MAP_FIELDS: readonly string[] = ['langfuse.headers'];
+const CONFIG_SECRET_MAP_FIELDS: readonly string[] = [
+  'langfuse.headers',
+  'speech.tts.openai.headers',
+  'speech.stt.openai.headers',
+];
 const MASKED_MAP_VALUE = '***';
 
 /**

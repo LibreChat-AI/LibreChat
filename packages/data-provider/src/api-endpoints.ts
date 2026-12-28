@@ -27,6 +27,101 @@ if (BASE_URL && BASE_URL.endsWith('/')) {
 }
 
 export const apiBaseUrl = () => BASE_URL;
+
+/** Page paths owned by the router. Only the connections page lives under `/settings`. */
+const APP_PAGE_PATHS = [
+  'a',
+  'agents',
+  'automations',
+  'background-sign-in',
+  'c',
+  'channels',
+  'code',
+  'd',
+  'events',
+  'forgot-password',
+  'insights',
+  'login',
+  'oauth',
+  'projects',
+  'prompts',
+  'register',
+  'reset-password',
+  'responses',
+  'search',
+  'settings/connections',
+  'share',
+  'skills',
+  'verify',
+  'workspace',
+];
+
+const APP_PAGE_PATH_PATTERN = new RegExp(`^/(?:${APP_PAGE_PATHS.join('|')})(?:[/?#]|$)`, 'i');
+
+/** Whether a root-relative path is one of the client router's pages (`/c/new`, `/login`, ...). */
+export function isAppPagePath(path: string): boolean {
+  return APP_PAGE_PATH_PATTERN.test(path);
+}
+
+const APP_SERVED_ROOT_PATTERN =
+  /^\/(?:api|images|assets|fonts|oauth|health|livez|metrics)(?:[/?#]|$)/i;
+
+const isAppOwnedPath = (path: string): boolean =>
+  APP_SERVED_ROOT_PATTERN.test(path) || APP_PAGE_PATH_PATTERN.test(path);
+
+/**
+ * Makes a URL the app serves itself loadable under a subdirectory deployment.
+ *
+ * `<base href>` only applies to relative URLs; a root-relative one such as a stored
+ * `/images/<user>/<file>` path, `/api/...` or `/c/<id>` is requested against the origin
+ * root and 404s when the app lives at `/<base>`. Those get the base prefix. Absolute,
+ * protocol-relative, `data:`/`blob:`, relative and already-prefixed URLs are returned
+ * unchanged. Callers must know that any root-relative path belongs to LibreChat.
+ */
+export function resolveAppUrl<T extends string | null | undefined>(
+  url: T,
+  baseUrl?: string,
+): T extends string ? string : T;
+export function resolveAppUrl(
+  url: string | null | undefined,
+  baseUrl = BASE_URL,
+): string | null | undefined {
+  if (!baseUrl || !url || url[0] !== '/' || url[1] === '/' || url[1] === '\\') {
+    return url;
+  }
+  let origin = '';
+  let prefix = baseUrl.replace(/\/+$/, '');
+  if (/^https?:\/\//i.test(baseUrl)) {
+    try {
+      const parsed = new URL(baseUrl);
+      origin = parsed.origin;
+      prefix = parsed.pathname.replace(/\/+$/, '');
+    } catch {
+      return url;
+    }
+  }
+  if (!prefix) {
+    return origin ? `${origin}${url}` : url;
+  }
+  const rest = url.slice(prefix.length);
+  if (url.startsWith(prefix) && (rest === '' || '/?#'.includes(rest[0]))) {
+    const servedCollision = APP_SERVED_ROOT_PATTERN.test(prefix);
+    const pageCollision = !servedCollision && APP_PAGE_PATH_PATTERN.test(prefix);
+    const alreadyPrefixed =
+      (!servedCollision && !pageCollision) ||
+      (servedCollision
+        ? rest === '' ||
+          rest === '/' ||
+          rest[0] === '?' ||
+          rest[0] === '#' ||
+          APP_SERVED_ROOT_PATTERN.test(rest)
+        : isAppOwnedPath(rest));
+    if (alreadyPrefixed) {
+      return origin ? `${origin}${url}` : url;
+    }
+  }
+  return `${origin}${prefix}${url}`;
+}
 const handoff = () => `${BASE_URL}/api/agents/session-handoff`;
 export const handoffProposals = () => `${handoff()}/proposals`;
 export const handoffConfirmations = () => `${handoff()}/confirmations`;
@@ -178,6 +273,12 @@ export const chatArtifacts = (conversationId: string, targetMessageId?: string) 
   `${getSharedLink(encodeURIComponent(conversationId))}/artifacts${buildQuery({ targetMessageId })}`;
 export const sharedArtifact = (shareId: string, artifactId: string, version: number) =>
   `${shareMessages(encodeURIComponent(shareId))}/artifacts/${encodeURIComponent(artifactId)}/versions/${version}`;
+/** What a page shows in one of its places, for a person, a visitor or a reader of a chat. */
+export const sharedArtifactEmbeds = (shareId: string) =>
+  `${shareMessages(encodeURIComponent(shareId))}/artifacts/embeds`;
+/** What an open artifact of a shared chat asks about what it shows. */
+export const sharedArtifactCheck = (shareId: string, artifactId: string, version: number) =>
+  `${sharedArtifact(shareId, artifactId, version)}/check`;
 /** Files of a shared chat, opened by what opens the chat: its link, or the project it is shared
  *  with, where `shareId` is the id of the shared chat. */
 export const sharedFile = (shareId: string, fileId: string, projectId?: string) =>
@@ -348,6 +449,9 @@ export const deleteConversation = () => `${conversationsRoot}`;
 export const deleteAllConversation = () => `${conversationsRoot}/all`;
 
 export const importConversation = () => `${conversationsRoot}/import`;
+export const conversationImportJobs = () => `${importConversation()}/jobs`;
+export const conversationImportJob = (id: string) =>
+  `${conversationImportJobs()}/${encodeURIComponent(id)}`;
 
 export const forkConversation = () => `${conversationsRoot}/fork`;
 
@@ -529,6 +633,17 @@ export const prompts = () => `${BASE_URL}/api/prompts`;
 export const addPromptToGroup = (groupId: string) =>
   `${BASE_URL}/api/prompts/groups/${groupId}/prompts`;
 
+/** Where agents are served to A2A clients, on any origin that serves this app's API. */
+const A2A_PATH = '/api/agents/a2a/v1';
+
+/** The address an A2A client calls an agent at, below the public address of the server. */
+export const a2aAgent = (origin: string, agentId: string): string =>
+  `${origin.replace(/\/+$/, '')}${A2A_PATH}/${encodeURIComponent(agentId)}`;
+
+/** The address an A2A client is set up with: that of the agent's card. */
+export const a2aAgentCard = (origin: string, agentId: string): string =>
+  `${a2aAgent(origin, agentId)}/agent-card.json`;
+
 export const agents = ({ path = '', options }: { path?: string; options?: object }) => {
   let url = `${BASE_URL}/api/agents`;
 
@@ -552,7 +667,9 @@ export const fixedScheduleStream = (conversationId: string) =>
 
 export const liveCompaction = () => `${BASE_URL}/api/agents/chat/compact`;
 
-export const activeJobs = () => `${BASE_URL}/api/agents/chat/active`;
+/** With the id of a chat as `scheduled`, the answer also says what schedules plan for it. */
+export const activeJobs = (params: { scheduled?: string } = {}) =>
+  `${BASE_URL}/api/agents/chat/active${buildQuery(params)}`;
 
 const agentQueuedTurnsRoot = `${BASE_URL}/api/agents/chat/queued-turns`;
 export const agentQueuedTurns = (protocolVersion?: 2 | 3) =>
@@ -589,10 +706,14 @@ export const restoreFile = (id: string) => `${trashedFile(id)}/restore`;
 export const fileUpload = () => `${BASE_URL}/api/files`;
 export const fileDelete = () => `${BASE_URL}/api/files`;
 /** Resolve only server-authored, backend-relative code output download routes. */
+const CODE_OUTPUT_DOWNLOAD_RE =
+  /^\/api\/files\/code\/download\/[\w-]{21}\/[\w-]{21}(?:\?[^#\s]*)?$/;
+
 export function codeOutputDownload(target: string, base: string): string | undefined {
   const prefix = new URL(base || '/', 'https://relative.invalid').pathname.replace(/\/+$/, '');
-  const path = prefix && target.startsWith(`${prefix}/`) ? target.slice(prefix.length) : target;
-  if (!/^\/api\/files\/code\/download\/[\w-]{21}\/[\w-]{21}(?:\?[^#\s]*)?$/.test(path)) {
+  const stripped = prefix && target.startsWith(`${prefix}/`) ? target.slice(prefix.length) : '';
+  const path = CODE_OUTPUT_DOWNLOAD_RE.test(stripped) ? stripped : target;
+  if (!CODE_OUTPUT_DOWNLOAD_RE.test(path)) {
     return undefined;
   }
   return `${base}${path}`;
@@ -701,6 +822,7 @@ export const scheduleMCPConsent = (id: string) => `${schedule(id)}/mcp-consent`;
 /** What a schedule of an agent could be allowed, asked before the schedule exists. */
 export const scheduleMCPOffer = () => `${schedules()}/mcp-consent/offer`;
 export const runSchedule = (id: string) => `${schedule(id)}/run`;
+export const scheduleWait = (id: string) => `${schedule(id)}/wait`;
 
 /* Agent event subscriptions */
 export const agentEvents = () => `${BASE_URL}/api/agents/events`;
@@ -710,9 +832,13 @@ export const agentEventSubscriptions = (agentId?: string) =>
 export const agentEventSubscription = (id: string) =>
   `${agentEvents()}/subscriptions/${encodeURIComponent(id)}`;
 export const agentEventSubscriptionGrant = (id: string) => `${agentEventSubscription(id)}/grant`;
+/** What a subscription of an agent could be allowed, asked before the subscription exists. */
+export const agentEventSubscriptionOffer = () => `${agentEvents()}/subscriptions/offer`;
 export const agentEventSubscriptionGrants = () => `${agentEvents()}/subscriptions/grants`;
 export const agentEventWatches = (conversationId: string) =>
   `${agentEvents()}/watches${buildQuery({ conversationId })}`;
+export const agentEventSubscriptionWatches = (subscription: string): string =>
+  `${agentEvents()}/watches${buildQuery({ subscription })}`;
 export const agentEventWatch = (id: string) => `${agentEvents()}/watches/${encodeURIComponent(id)}`;
 export const agentEventSubscriptionRuns = (id: string, limit?: number) =>
   `${agentEventSubscription(id)}/runs${buildQuery({ limit })}`;
@@ -749,6 +875,7 @@ export const agentEventDeadLetterRequeue = (id: string) => `${agentEventDeadLett
 
 /* Skills */
 export const skills = () => `${BASE_URL}/api/skills`;
+export const importGitHubSkill = () => `${skills()}/import/github`;
 export const importSkill = () => `${skills()}/import`;
 
 export const getSkill = (id: string) => `${skills()}/${encodeURIComponent(id)}`;
@@ -795,19 +922,37 @@ export const approveSkillSuggestion = (id: string, suggestionId: string) =>
 export const artifacts = (params: TArtifactListParams = {}) =>
   `${BASE_URL}/api/artifacts${buildQuery({ ...params })}`;
 export const artifact = (id: string) => `${artifacts()}/${encodeURIComponent(id)}`;
+export const artifactEmbeds = () => `${artifacts()}/embeds`;
 export const artifactArchive = (id: string) => `${artifact(id)}/archive`;
 export const artifactCopy = (id: string) => `${artifact(id)}/copy`;
 export const artifactLink = (id: string) => `${artifact(id)}/link`;
 export const publicArtifact = (linkId: string) =>
   `${BASE_URL}/api/share/artifact/${encodeURIComponent(linkId)}`;
+export const publicArtifactEmbeds = (linkId: string) => `${publicArtifact(linkId)}/embeds`;
+export const publicArtifactCheck = (linkId: string) => `${publicArtifact(linkId)}/check`;
 export const artifactVersions = (id: string, params: TArtifactVersionListParams = {}) =>
   `${artifact(id)}/versions${buildQuery({ ...params })}`;
 export const artifactVersion = (id: string, version: TArtifactVersionRef) =>
   `${artifactVersions(id)}/${version}`;
 export const artifactView = (id: string, version: TArtifactVersionRef) =>
   `${artifactVersion(id, version)}/view`;
+export const artifactHidden = (id: string, version: TArtifactVersionRef) =>
+  `${artifactVersion(id, version)}/embeds`;
 export const artifactReport = (id: string, number: number) =>
   `${artifactVersion(id, number)}/report`;
+
+export const artifactMarkup = (id: string, number: number) =>
+  `${artifactVersion(id, number)}/markup`;
+export const artifactNotes = (id: string) => `${artifact(id)}/notes`;
+export const artifactNoteNames = (id: string) => `${artifact(id)}/note-names`;
+export const artifactNote = (id: string, noteId: string) =>
+  `${artifactNotes(id)}/${encodeURIComponent(noteId)}`;
+export const artifactVersionNotes = (id: string, number: number) =>
+  `${artifactVersion(id, number)}/notes`;
+export const artifactCalls = (id: string, number: number) => `${artifactVersion(id, number)}/calls`;
+export const artifactQuestion = (id: string, number: number) =>
+  `${artifactVersion(id, number)}/consent`;
+export const artifactConsent = (id: string) => `${artifact(id)}/consent`;
 export const artifactFile = (id: string, number: number, path: string) =>
   `${artifactVersion(id, number)}/files/${path.split('/').map(encodeURIComponent).join('/')}`;
 
@@ -921,6 +1066,10 @@ export const banner = () => `${BASE_URL}/api/banner`;
 // Message Feedback
 export const feedback = (conversationId: string, messageId: string) =>
   `${BASE_URL}/api/messages/${conversationId}/${messageId}/feedback`;
+
+// Rating of a tool call
+export const toolRating = (conversationId: string, messageId: string) =>
+  `${BASE_URL}/api/messages/${encodeURIComponent(conversationId)}/${encodeURIComponent(messageId)}/rating`;
 
 // Two-Factor Endpoints
 export const enableTwoFactor = () => `${BASE_URL}/api/auth/2fa/enable`;

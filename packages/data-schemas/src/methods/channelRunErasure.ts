@@ -8,6 +8,7 @@ const context = {
   'admission.files': 1,
   'execution.threadContext': 1,
   'execution.viewedChannelId': 1,
+  'execution.timezone': 1,
 } as const;
 
 /**

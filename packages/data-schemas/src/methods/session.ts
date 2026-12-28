@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import type { QueryFilter } from 'mongoose';
 import type * as t from '~/types/session';
-import { createIndexesWithRetry } from '~/utils/retry';
 import { signPayload, hashToken } from '~/crypto';
+import { createIndexGate } from '~/utils/gate';
 import logger from '~/config/winston';
 
 export class SessionError extends Error {
@@ -27,6 +28,18 @@ export const REFRESH_TOKEN_ROTATED = 'REFRESH_TOKEN_ROTATED';
  */
 const MAX_PREVIOUS_REFRESH_TOKENS = 10;
 
+/** Matches a session by its refresh token, or by one rotated away less than `graceMs` ago. */
+export function refreshTokenFilter(hash: string, graceMs?: number): QueryFilter<t.ISession> {
+  if (!graceMs) return { refreshTokenHash: hash };
+  const rotatedAfter = new Date(Date.now() - graceMs);
+  return {
+    $or: [
+      { refreshTokenHash: hash },
+      { previousRefreshTokens: { $elemMatch: { hash, rotatedAt: { $gt: rotatedAfter } } } },
+    ],
+  };
+}
+
 // Factory function that takes mongoose instance and returns the methods
 export function createSessionMethods(mongoose: typeof import('mongoose')): {
   findSession: (
@@ -48,17 +61,7 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
     options?: t.DeleteAllSessionsOptions,
   ) => Promise<{ deletedCount?: number }>;
 } {
-  let sessionIndexesPromise: Promise<void> | null = null;
-
-  function ensureSessionIndexes(): Promise<void> {
-    if (!sessionIndexesPromise) {
-      sessionIndexesPromise = createIndexesWithRetry(mongoose.models.Session).catch((error) => {
-        sessionIndexesPromise = null;
-        throw error;
-      });
-    }
-    return sessionIndexesPromise;
-  }
+  const ensureSessionIndexes = createIndexGate(() => mongoose.models.Session);
 
   /**
    * Creates a new session for a user
@@ -149,20 +152,10 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
       }
 
       if (params.refreshToken) {
-        const tokenHash = await hashToken(params.refreshToken);
-        if (options.graceMs) {
-          const rotatedAfter = new Date(Date.now() - options.graceMs);
-          query.$or = [
-            { refreshTokenHash: tokenHash },
-            {
-              previousRefreshTokens: {
-                $elemMatch: { hash: tokenHash, rotatedAt: { $gt: rotatedAfter } },
-              },
-            },
-          ];
-        } else {
-          query.refreshTokenHash = tokenHash;
-        }
+        Object.assign(
+          query,
+          refreshTokenFilter(await hashToken(params.refreshToken), options.graceMs),
+        );
       }
 
       if (params.userId) {

@@ -3,7 +3,7 @@ import { atom, useAtom } from 'jotai';
 import type { SectionId, SettingsTab } from './Settings/types';
 
 interface SettingsTarget {
-  tab: SettingsTab;
+  tab?: SettingsTab;
   section?: SectionId;
   trigger?: HTMLButtonElement | null;
 }

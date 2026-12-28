@@ -101,7 +101,7 @@ export default function MemoryCardActions({ memory }: MemoryCardActionsProps) {
                 onClick={() => setDeleteOpen(true)}
               >
                 {isDeleting ? (
-                  <Spinner className="size-4" />
+                  <Spinner className="size-4" aria-label={localize('com_ui_deleting')} />
                 ) : (
                   <TrashIcon className="size-4" aria-hidden="true" />
                 )}

@@ -1,13 +1,9 @@
 const { findSharedLinkById } = require('~/models');
 const express = require('express');
-const {
-  AccessRoleIds,
-  PrincipalType,
-  ResourceType,
-  PermissionBits,
-} = require('librechat-data-provider');
+const { ResourceType, PermissionBits } = require('librechat-data-provider');
 const {
   isAgentPermissionsAdmin,
+  createSharedLinkOwnerGuard,
   createResourcePermissionAccess,
   createAgentAdminPermissionAccess,
 } = require('@librechat/api');
@@ -32,6 +28,7 @@ const {
 } = require('~/server/middleware');
 const { checkPeoplePickerAccess } = require('~/server/middleware/checkPeoplePickerAccess');
 const projectSharing = require('~/server/services/Projects/sharing');
+const slackSharing = require('~/server/services/SlackBotSharing');
 const db = require('~/models');
 const { findMCPServerByObjectId, getSkillById, getArtifactByObjectId } = db;
 
@@ -41,6 +38,8 @@ const router = express.Router();
 router.use(requireJwtAuth);
 router.use(checkBan);
 router.use(uaParser);
+/** Every route that names the Slack bot type is for Slack administrators, reading too. */
+router.param('resourceType', slackSharing.gate);
 
 /**
  * Generic routes for resource permissions
@@ -88,55 +87,9 @@ const checkShareAccessUnlessAgentAdmin = (req, res, next) => {
   return checkShareAccess(req, res, next);
 };
 
-const rejectSharedLinkOwnerPermissionChanges = async (req, res, next) => {
-  if (req.params.resourceType !== ResourceType.SHARED_LINK) {
-    return next();
-  }
-
-  const updated = Array.isArray(req.body?.updated) ? req.body.updated : [];
-  const removed = Array.isArray(req.body?.removed) ? req.body.removed : [];
-  const grantsOwner = updated.some(
-    (principal) => principal?.accessRoleId === AccessRoleIds.SHARED_LINK_OWNER,
-  );
-  const grantsPublicOwner = req.body?.publicAccessRoleId === AccessRoleIds.SHARED_LINK_OWNER;
-
-  if (grantsOwner || grantsPublicOwner) {
-    return res.status(400).json({
-      error: 'Bad Request',
-      message: 'Shared link owner permissions cannot be changed',
-    });
-  }
-
-  const userMutations = [...updated, ...removed].filter(
-    (principal) => principal?.type === PrincipalType.USER && principal?.id,
-  );
-
-  if (userMutations.length === 0) {
-    return next();
-  }
-
-  try {
-    const link = await findSharedLinkById(req.params.resourceId);
-    const ownerId = link?.user?.toString();
-    const touchesOwner = ownerId
-      ? userMutations.some((principal) => principal.id?.toString() === ownerId)
-      : false;
-
-    if (touchesOwner) {
-      return res.status(400).json({
-        error: 'Bad Request',
-        message: 'Shared link owner permissions cannot be changed',
-      });
-    }
-  } catch (_error) {
-    return res.status(500).json({
-      error: 'Internal Server Error',
-      message: 'Failed to validate shared link owner permissions',
-    });
-  }
-
-  return next();
-};
+const rejectSharedLinkOwnerPermissionChanges = createSharedLinkOwnerGuard({
+  findSharedLinkById,
+});
 
 /**
  * GET /api/permissions/{resourceType}/{resourceId}
@@ -145,6 +98,7 @@ const rejectSharedLinkOwnerPermissionChanges = async (req, res, next) => {
  */
 router.get(
   '/:resourceType/:resourceId',
+  slackSharing.read,
   checkResourcePermissionAccess(PermissionBits.SHARE),
   getResourcePermissions,
 );
@@ -157,6 +111,7 @@ router.get(
  */
 router.put(
   '/:resourceType/:resourceId',
+  slackSharing.write,
   checkResourcePermissionAccess(PermissionBits.SHARE),
   checkShareAccessUnlessAgentAdmin,
   checkSharePublicAccess,

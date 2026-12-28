@@ -51,6 +51,17 @@ export function rejectClusteredScheduleWrites(
   });
 }
 
+/** Why no schedule can be created here now, whoever asks. Undefined where one can be. */
+export function scheduleWriteBlock(
+  req: Pick<Request, 'app'>,
+): 'clustered' | Exclude<ScheduleEngineState, 'armed'> | undefined {
+  const { automationsUnavailable, scheduleEngineState } = req.app?.locals ?? {};
+  if (automationsUnavailable === 'clustered') return 'clustered';
+  return scheduleEngineState === 'starting' || scheduleEngineState === 'unavailable'
+    ? scheduleEngineState
+    : undefined;
+}
+
 export interface ScheduleWriteGateOptions {
   getState: () => ScheduleEngineState;
   /** `Retry-After` for the genuinely transient window only. */

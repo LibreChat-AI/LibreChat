@@ -1,6 +1,6 @@
 import { Constants } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
-import { EToolResources, mergeCodeEnvRef } from 'librechat-data-provider';
+import { Tools, ErrorTypes, EToolResources, mergeCodeEnvRef } from 'librechat-data-provider';
 import type { CodeEnvFile, SubagentExecutionContext } from '@librechat/agents';
 import type { TFile } from 'librechat-data-provider';
 import type { CodeEnvRefUpdate, ProvisionService, ProvisionedCodeFile } from './service';
@@ -17,7 +17,7 @@ import {
   isCodeApiRateLimitError,
   markCodeApiFileTooLarge,
 } from '~/utils';
-import { formatOversizedCodeFilesNote } from '../code/priming';
+import { formatOversizedCodeFilesNote, toCodeEnvFile } from '../code/priming';
 import { planCodeUploadBatches } from '../code/batch';
 import { withFileProvisioning } from '../operations';
 import { planCodeFileUploads } from '../code/queued';
@@ -209,18 +209,6 @@ async function queueGeneratedFiles(
   return unsaved;
 }
 
-/** Reported once, by the code call that would have used the files; the reasons stay as causes
- *  rather than in the message, which the model and the user read. */
-function createUnsavedFilesError(reasons: unknown[]): Error {
-  return Object.assign(
-    new Error(
-      `Failed to save ${reasons.length} generated file(s), so they are not in the code environment; aborting tool execution rather than running without them`,
-      { cause: reasons[0] },
-    ),
-    { errors: reasons },
-  );
-}
-
 function getRetryAfterMs(reason: unknown): number {
   return reason != null &&
     typeof reason === 'object' &&
@@ -252,33 +240,127 @@ export function getProvisionedCodeFileNotice(files: unknown): string | undefined
   return typeof note === 'string' && note.length > 0 ? note : undefined;
 }
 
-/**
- * The one failure a tool batch reports when code provisioning did not complete. A turn turned
- * away by the Code API limiter says so once, with the longest wait any request was given,
- * instead of a count of files that hides the cause.
- */
-function createCodeProvisionError(reasons: unknown[], failed: number): unknown {
-  const limited = reasons.filter(isCodeApiRateLimitError);
-  const longestWait = limited.reduce<unknown>(
-    (longest, reason) => (getRetryAfterMs(reason) > getRetryAfterMs(longest) ? reason : longest),
-    limited[0],
+/** Programmatic tool calling orchestrates nested tools whose names never reach the
+ *  provisioning callback, so a file_search reachable only through it would otherwise run
+ *  before its attachments were embedded. */
+function readsVectorFiles(toolName: string): boolean {
+  return (
+    toolName === Tools.file_search ||
+    toolName === Constants.PROGRAMMATIC_TOOL_CALLING ||
+    toolName === Constants.BASH_PROGRAMMATIC_TOOL_CALLING
   );
-  if (limited.length > 0 && limited.length === reasons.length) {
-    return longestWait;
+}
+
+interface FileFailure {
+  file: TFile;
+  reason: unknown;
+}
+
+interface FileFailures {
+  code: FileFailure[];
+  search: FileFailure[];
+  /** Why each generated file that never reached storage could not be saved. */
+  unsaved: unknown[];
+}
+
+function quoteNames(failures: FileFailure[]): string {
+  return failures.map(({ file }) => `"${file.filename || file.file_id || 'file'}"`).join(', ');
+}
+
+/** The longest wait the Code API asked for, since a sooner retry would be turned away again. */
+function getLongestWaitMs(reasons: unknown[]): number {
+  return Math.max(0, ...reasons.map(getRetryAfterMs));
+}
+
+function formatCodeNote({ code, unsaved }: FileFailures): string {
+  const limited = code.filter(({ reason }) => isCodeApiRateLimitError(reason));
+  const refused = code.filter(({ reason }) => !isCodeApiRateLimitError(reason));
+  const notes: string[] = [];
+  if (refused.length > 0) {
+    notes.push(
+      `These files could not be handed to the code environment and are not available there: ${quoteNames(refused)}.`,
+    );
   }
-  const retryAfterMs = getRetryAfterMs(longestWait);
-  const retryHint = retryAfterMs > 0 ? ` (retry in ${Math.ceil(retryAfterMs / 1000)}s)` : '';
-  const rateLimitNote =
-    limited.length > 0
-      ? `. The Code API rate limit turned away ${limited.length} of them${retryHint}`
-      : '';
-  return Object.assign(
-    new Error(
-      `Failed to provision ${failed} file(s) to the code environment; aborting tool execution rather than running without them${rateLimitNote}`,
-      reasons[0] !== undefined ? { cause: reasons[0] } : undefined,
-    ),
-    { errors: reasons },
-  );
+  if (limited.length > 0) {
+    const waitMs = getLongestWaitMs(limited.map(({ reason }) => reason));
+    const retry = waitMs > 0 ? `in ${Math.ceil(waitMs / 1000)} seconds` : 'later';
+    notes.push(
+      `The code environment has reached its rate limit for uploads, so these files are not available there yet: ${quoteNames(limited)}. Try again ${retry}.`,
+    );
+  }
+  if (unsaved.length > 0) {
+    notes.push(
+      `${unsaved.length} generated file(s) could not be saved and are not available in the code environment. Calling the tool again runs it without them.`,
+    );
+  }
+  return notes.length > 0 ? `This tool was not run. ${notes.join(' ')}` : '';
+}
+
+function formatSearchNote({ search }: FileFailures): string {
+  return search.length > 0
+    ? `This tool was not run. These files could not be prepared for file search and cannot be searched: ${quoteNames(search)}.`
+    : '';
+}
+
+function describeFailures({ code, search, unsaved }: FileFailures): string {
+  if (code.length > 0) {
+    const limited = code.map(({ reason }) => reason).filter(isCodeApiRateLimitError);
+    const waitMs = getLongestWaitMs(limited);
+    const retryHint = waitMs > 0 ? ` (retry in ${Math.ceil(waitMs / 1000)}s)` : '';
+    const rateLimitNote =
+      limited.length > 0
+        ? `. The Code API rate limit turned away ${limited.length} of them${retryHint}`
+        : '';
+    return `Failed to provision ${code.length} file(s) to the code environment; aborting tool execution rather than running without them${rateLimitNote}`;
+  }
+  if (unsaved.length > 0) {
+    return `Failed to save ${unsaved.length} generated file(s), so they are not in the code environment; aborting tool execution rather than running without them`;
+  }
+  return `Failed to provision ${search.length} file(s) for search; aborting tool execution rather than searching without them`;
+}
+
+/**
+ * Files a tool batch needs did not reach the place its tools read them from. The tools that
+ * depend on them must not run; {@link noteFor} is what the model is told instead. Tools that
+ * depend on none of the missing files can still run, with the refs in `files`.
+ */
+export class FilesUnavailableError extends Error {
+  readonly name = 'FilesUnavailableError';
+  readonly code: string | undefined;
+  readonly status: number | undefined;
+  /** What went wrong underneath, for the log only: it can hold storage paths and service text. */
+  readonly errors: unknown[];
+  /** Code-environment refs that did arrive and that the unaffected calls of this batch need. */
+  readonly files: CodeEnvFile[];
+  private readonly codeNote: string;
+  private readonly searchNote: string;
+
+  constructor(failures: FileFailures, files: CodeEnvFile[]) {
+    const errors = [
+      ...failures.code.map(({ reason }) => reason),
+      ...failures.unsaved,
+      ...failures.search.map(({ reason }) => reason),
+    ];
+    super(describeFailures(failures), { cause: errors[0] });
+    this.errors = errors;
+    this.files = files;
+    this.codeNote = formatCodeNote(failures);
+    this.searchNote = formatSearchNote(failures);
+    if (failures.code.length === 0) {
+      return;
+    }
+    const limited = errors.every(isCodeApiRateLimitError);
+    this.code = limited ? 'CODE_API_RATE_LIMITED' : ErrorTypes.CODE_FILES_REFUSED;
+    this.status = limited ? 429 : undefined;
+  }
+
+  /** Why this tool cannot run, in words for the model, or `undefined` when it can. */
+  noteFor(toolName: string): string | undefined {
+    const note =
+      (isCodeFileToolName(toolName) && this.codeNote) ||
+      (readsVectorFiles(toolName) && this.searchNote);
+    return note || undefined;
+  }
 }
 
 /**
@@ -356,30 +438,22 @@ export function createProvisionFilesCallback({
     /** The same set that decides whether an agent wants code-file provisioning at all,
      *  so a tool cannot be eligible in one place and unrecognized in the other. */
     const needsCode = toolNames.some(isCodeFileToolName);
-    if (ctx != null && needsCode) {
-      /* A generated image the code may need never reached storage; this call says so rather
-       * than run without it, and later calls run as usual. */
-      const unsaved = await queueGeneratedFiles(ctx, signal);
-      if (unsaved.length > 0) {
-        throw createUnsavedFilesError(unsaved);
-      }
+    const needsSearch = toolNames.some(readsVectorFiles);
+    /* A generated image the code may need never reached storage; this call says so rather
+     * than run without it, and later calls run as usual. */
+    const unsaved = ctx != null && needsCode ? await queueGeneratedFiles(ctx, signal) : [];
+    for (const reason of new Set(unsaved)) {
+      logger.error('[provisionFiles] A generated file was not saved', reason);
     }
-    if (!ctx?.provisionState) {
+    const uploadsCode = needsCode && unsaved.length === 0;
+    if (!ctx?.provisionState || (!uploadsCode && !needsSearch)) {
+      if (unsaved.length > 0) {
+        throw new FilesUnavailableError({ code: [], search: [], unsaved }, []);
+      }
       return [];
     }
 
     const { provisionState } = ctx;
-    /** Programmatic tool calling orchestrates nested tools whose names never reach
-     *  this predicate, so a file_search reachable only through PTC would otherwise
-     *  run before its attachments were embedded. Provision when PTC is invoked. */
-    const needsSearch =
-      toolNames.includes('file_search') ||
-      toolNames.includes(Constants.PROGRAMMATIC_TOOL_CALLING) ||
-      toolNames.includes(Constants.BASH_PROGRAMMATIC_TOOL_CALLING);
-
-    if (!needsCode && !needsSearch) {
-      return [];
-    }
 
     const userId = req.user?.id;
     if (!userId) throw new Error('File provisioning requires an authenticated user');
@@ -455,9 +529,8 @@ export function createProvisionFilesCallback({
 
     /** Files whose provisioning rejected this turn; kept queued so a transient
      *  outage can retry next turn instead of being silently dropped. */
-    const failedCodeFiles: TFile[] = [];
-    const codeFailureReasons: unknown[] = [];
-    const failedVectorFiles: TFile[] = [];
+    const failedCodeFiles: FileFailure[] = [];
+    const failedVectorFiles: FileFailure[] = [];
     const oversizedCodeFiles: TFile[] = needsCode ? [...(ctx.pendingOversizedCodeFiles ?? [])] : [];
     const recordOversized = (file: TFile): void => {
       if (!oversizedCodeFiles.some((existing) => existing.file_id === file.file_id)) {
@@ -475,7 +548,7 @@ export function createProvisionFilesCallback({
     const provisionedCodeFiles: CodeEnvFile[] = needsCode
       ? [...(ctx.pendingProvisionedCodeFiles ?? [])]
       : [];
-    if (needsCode && provisionState.codeEnvFiles.length > 0) {
+    if (uploadsCode && provisionState.codeEnvFiles.length > 0) {
       const plannedUploads = planCodeFileUploads({
         context: ctx,
         contexts: agentToolContexts.values(),
@@ -586,16 +659,10 @@ export function createProvisionFilesCallback({
           addProvisionedFile(file, EToolResources.execute_code);
           const ref = provisioned;
           if (ref?.storage_session_id && ref.file_id) {
-            const codeFile = {
-              id: ref.file_id,
-              resource_id: ref.id,
-              storage_session_id: ref.storage_session_id,
-              /* The name the sandbox stored it under: a converted image is renamed on
-               * upload, and telling the model the record's name sends it to a path that
-               * does not exist. */
-              name: ref.sandboxFilename ?? file.filename,
-              kind: ref.kind,
-            } as CodeEnvFile;
+            /* The name the sandbox stored it under: a converted image is renamed on
+             * upload, and telling the model the record's name sends it to a path that
+             * does not exist. */
+            const codeFile = toCodeEnvFile(ref, ref.sandboxFilename ?? file.filename);
             const existingIndex = provisionedCodeFiles.findIndex(
               (existing) => existing.id === codeFile.id && existing.name === codeFile.name,
             );
@@ -632,10 +699,9 @@ export function createProvisionFilesCallback({
           loggedReasons.add(result.reason);
           logger.error('[provisionFiles] Code env provisioning failed', result.reason);
         }
-        failedCodeFiles.push(file);
-        codeFailureReasons.push(result.reason);
+        failedCodeFiles.push({ file, reason: result.reason });
       });
-      provisionState.codeEnvFiles = failedCodeFiles;
+      provisionState.codeEnvFiles = failedCodeFiles.map(({ file }) => file);
       if (succeededCodeFileIds.size > 0) {
         for (let i = oversizedCodeFiles.length - 1; i >= 0; i--) {
           if (succeededCodeFileIds.has(oversizedCodeFiles[i].file_id)) {
@@ -669,6 +735,7 @@ export function createProvisionFilesCallback({
                 userId,
                 storage: fileStorage,
                 destination: JSON.stringify(['search', namespaceForFile(file)]),
+                search: { namespace: namespaceForFile(file) },
                 operation: async (_claim, onUploadStart) => {
                   const provisioned = await provisionToVectorDB({
                     req,
@@ -713,38 +780,39 @@ export function createProvisionFilesCallback({
       results.forEach((result, index) => {
         if (result.status === 'rejected') {
           logger.error('[provisionFiles] Vector DB provisioning failed', result.reason);
-          failedVectorFiles.push(queuedVectorFiles[index]);
+          failedVectorFiles.push({ file: queuedVectorFiles[index], reason: result.reason });
         }
       });
-      /* Preserved for a later retry, and fatal for this turn like a code failure. An
-       * earlier version let search proceed on the grounds that a missing embedding only
-       * narrows results, but a search that silently omits the file the user asked about
-       * is a wrong answer, not a smaller one. */
-      provisionState.vectorDBFiles = failedVectorFiles;
+      /* Preserved for a later retry. The search does not run without them: one that silently
+       * omits the file the user asked about is a wrong answer, not a smaller one. */
+      provisionState.vectorDBFiles = failedVectorFiles.map(({ file }) => file);
     }
 
-    /* Provisioning failed outright, so the sandbox or vector store does not have the
-     * attachment; running the tool anyway would answer from missing input. */
-    if (failedCodeFiles.length > 0) {
-      throw createCodeProvisionError(codeFailureReasons, failedCodeFiles.length);
-    }
-    if (failedVectorFiles.length > 0) {
-      throw new Error(
-        `Failed to provision ${failedVectorFiles.length} file(s) for search; aborting tool execution rather than searching without them`,
-      );
-    }
+    /* The sandbox or vector store does not have an attachment, so the tools that read from
+     * there must not run. The refs and the note below go only to a call that will. */
+    const failures = { code: failedCodeFiles, search: failedVectorFiles, unsaved };
+    const codeFailed = failedCodeFiles.length > 0 || unsaved.length > 0;
+    const runnable = codeFailed
+      ? []
+      : toolNames.filter(
+          (name) =>
+            isCodeFileToolName(name) && (failedVectorFiles.length === 0 || !readsVectorFiles(name)),
+        );
 
     /* A read_file batch may be a skill reference the host answers without the sandbox, so it
      * keeps the handoff for the code call that follows instead of claiming it. */
-    if (toolNames.some((name) => name !== Constants.READ_FILE && isCodeFileToolName(name))) {
+    if (runnable.some((name) => name !== Constants.READ_FILE)) {
       ctx.pendingProvisionedCodeFiles = undefined;
     }
-    if (needsCode && oversizedCodeFiles.length > 0) {
+    if (runnable.length > 0 && oversizedCodeFiles.length > 0) {
       const note = formatOversizedCodeFilesNote(oversizedCodeFiles);
       if (note) {
         attachProvisionedCodeFileNotice(provisionedCodeFiles, note);
       }
       ctx.pendingOversizedCodeFiles = undefined;
+    }
+    if (codeFailed || failedVectorFiles.length > 0) {
+      throw new FilesUnavailableError(failures, runnable.length > 0 ? provisionedCodeFiles : []);
     }
     return provisionedCodeFiles;
   };

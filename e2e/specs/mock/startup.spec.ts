@@ -1,4 +1,3 @@
-import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { cleanupAgent } from './agents.helpers';
 import { withMongo, seedConversations, seedMessages } from './db';
@@ -12,6 +11,7 @@ import {
   isAgentGenerationStart,
   selectMockEndpoint,
 } from './helpers';
+import { expect, test } from './fixtures';
 
 function holdCatalogs(page: Page, selectedEndpoint?: string) {
   let release!: () => void;
@@ -214,7 +214,7 @@ for (const interaction of ['pointer', 'keyboard']) {
       await trigger(page).click();
     }
     await expect.poll(() => [...catalogs].sort()).toEqual(['agents', 'models']);
-    await page.getByRole('option', { name: 'Mock Provider C', exact: true }).click();
+    await page.getByRole('treeitem', { name: 'Mock Provider C', exact: true }).click();
     await page.getByRole('option', { name: 'mock-model-c', exact: true }).click();
     await expect(trigger(page)).toContainText('mock-model-c');
     await expect(trigger(page)).toHaveAttribute('aria-expanded', 'false');

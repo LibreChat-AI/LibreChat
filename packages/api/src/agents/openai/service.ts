@@ -1,6 +1,7 @@
 import { ErrorTypes } from 'librechat-data-provider';
 import type { Response as ServerResponse, Request, RequestHandler } from 'express';
 import type {
+  ChatCompletionChoice,
   ChatCompletionResponse,
   ConvertedChatMessage,
   OpenAIResponseContext,
@@ -13,8 +14,10 @@ import type {
 import type { AssistantConfig } from '../../protection/assistant';
 import type { ServerToolResultFields } from './types';
 import type { DocumentBlock } from '~/types';
+import { hasNothingToSend, invokesSkill, NOTHING_TO_SEND_MESSAGE } from '../remote/empty';
 import { requiresAssistantProtection } from '../../protection/assistant';
 import { describeInvalidCodeDecision } from '~/code/decision';
+import { describeInvalidParameter } from '../remote/ranges';
 import { readChatToolHistory } from './toolHistory';
 import { MAX_STORED_CHAT_INPUTS } from './limits';
 import { validateChatIncludes } from './results';
@@ -200,7 +203,14 @@ export function isChatCompletionValidationFailure(
  */
 export function validateRequest(
   body: unknown,
-  { admitsWorkspaceDecisions = false }: { admitsWorkspaceDecisions?: boolean } = {},
+  {
+    agent,
+    admitsWorkspaceDecisions = false,
+  }: {
+    admitsWorkspaceDecisions?: boolean;
+    /** The agent asked for, which decides what a system message of the caller is. */
+    agent?: Parameters<typeof hasNothingToSend>[1];
+  } = {},
 ): ChatCompletionValidationResult {
   if (!body || typeof body !== 'object') {
     return { valid: false, error: 'Request body is required' };
@@ -294,6 +304,12 @@ export function validateRequest(
     }
   }
 
+  const parameterError = describeInvalidParameter(request, {
+    limits: ['max_completion_tokens', 'max_tokens'],
+    effort: { name: 'reasoning_effort', value: request.reasoning_effort },
+  });
+  if (parameterError) return { valid: false, error: parameterError };
+
   const history = readChatToolHistory(request.messages as ChatMessage[]);
   if (typeof history === 'string') return { valid: false, error: history };
 
@@ -317,6 +333,14 @@ export function validateRequest(
   if (request.parent_message_id !== undefined && typeof request.parent_message_id !== 'string') {
     return { valid: false, error: 'parent_message_id must be a string' };
   }
+  /** The web chat applies the same rule to this id. */
+  if (request.parent_message_id !== undefined && /[\r\n\0]/.test(request.parent_message_id)) {
+    return { valid: false, error: 'parent_message_id must not contain line breaks' };
+  }
+
+  if (!invokesSkill(request) && hasNothingToSend(request.messages as ChatMessage[], agent)) {
+    return { valid: false, error: NOTHING_TO_SEND_MESSAGE };
+  }
 
   return { valid: true, request: request as unknown as ChatCompletionRequest };
 }
@@ -333,10 +357,12 @@ export function buildNonStreamingResponse(
   /** True when the map contains only accepted client-owned calls, not legacy run-step history. */
   acceptedToolCallsOnly = false,
   results?: ServerToolResultFields,
+  /** Why the text ends, for an answer that calls no tool. */
+  textFinish: ChatCompletionChoice['finish_reason'] = 'stop',
 ): ChatCompletionResponse {
   const toolCallsArray = Array.from(toolCalls.values());
   const finishReason =
-    toolCallsArray.length > 0 && (acceptedToolCallsOnly || !text) ? 'tool_calls' : 'stop';
+    toolCallsArray.length > 0 && (acceptedToolCallsOnly || !text) ? 'tool_calls' : textFinish;
 
   return {
     id: context.requestId,

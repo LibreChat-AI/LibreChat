@@ -307,6 +307,22 @@ export function EndpointItem({ endpoint, endpointIndex }: EndpointItemProps) {
     return null;
   }
 
+  if (endpoint.isBlocked) {
+    return (
+      <MenuItem
+        id={`endpoint-${endpoint.value}-menu`}
+        hideOnClick={false}
+        aria-disabled
+        className="flex w-full flex-col items-start justify-center gap-0.5 py-2 text-sm aria-disabled:opacity-100"
+      >
+        {renderIconLabel()}
+        <span className="text-text-secondary text-xs">
+          {localize('com_error_endpoint_address_blocked')}
+        </span>
+      </MenuItem>
+    );
+  }
+
   if (endpoint.hasModels) {
     const placeholder = isAgentsEndpoint(endpoint.value)
       ? localize('com_endpoint_search_var', { 0: endpoint.label })

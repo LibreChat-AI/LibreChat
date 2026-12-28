@@ -153,6 +153,8 @@ export interface AgentRunContext {
   memory?: string;
   /** Extracted text of the agent's own context files. */
   agentFiles?: string;
+  /** Servers whose instructions to add; `[]` when the turn context renders them from its anchor. */
+  mcpServers?: string[];
 }
 
 /**
@@ -200,7 +202,7 @@ export async function applyContextToAgent({
   contributeContext(agent, ContextPartKeys.agentFiles, runContext.agentFiles);
 
   try {
-    const mcpServers = extractMCPServers(agent);
+    const mcpServers = runContext.mcpServers ?? extractMCPServers(agent);
     const resolvedRequestConnections = requestScopedConnections ?? agent.requestScopedConnections;
     const instructionOptions: MCPInstructionsOptions | undefined =
       resolvedRequestConnections != null || capabilityProfile != null

@@ -33,13 +33,13 @@ beforeAll(async () => {
   originalStrict = process.env.TENANT_ISOLATION_STRICT;
   process.env.TENANT_ISOLATION_STRICT = 'true';
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   db = createMethods(mongoose, { removeAllPermissions: async () => undefined });
   await Promise.all([
-    mongoose.models.Skill.init(),
-    mongoose.models.SkillRevision.init(),
-    mongoose.models.ResourceLock.init(),
+    mongoose.models.Skill.createIndexes(),
+    mongoose.models.SkillRevision.createIndexes(),
+    mongoose.models.ResourceLock.createIndexes(),
   ]);
 });
 

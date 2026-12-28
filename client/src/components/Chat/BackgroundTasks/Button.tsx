@@ -129,7 +129,7 @@ function BackgroundTasksButton({
             data-testid="header-background-tasks-button"
             className="border-border-light bg-presentation text-text-primary hover:bg-surface-active-alt aria-expanded:bg-surface-active-alt rounded-theme-control relative inline-flex size-9 flex-shrink-0 items-center justify-center border transition-colors ease-out"
           >
-            <ListTodo className="icon-md" aria-hidden="true" />
+            <ListTodo className="size-4" aria-hidden="true" />
             {(activeCount > 0 || awaitingCount > 0 || failedCount > 0 || incomplete) && (
               <span
                 aria-hidden="true"

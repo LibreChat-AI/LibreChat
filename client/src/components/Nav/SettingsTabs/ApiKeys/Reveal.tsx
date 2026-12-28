@@ -20,7 +20,9 @@ export default function Reveal({ createdKey, onDone }: RevealProps) {
         {localize('com_ui_api_key_warning')}
       </Alert>
       <div className="space-y-2">
-        <Label htmlFor="reveal-api-key">{localize('com_ui_your_api_key')}</Label>
+        <Label variant="field" htmlFor="reveal-api-key">
+          {localize('com_ui_your_api_key')}
+        </Label>
         <SecretInput
           id="reveal-api-key"
           readOnly
@@ -33,7 +35,9 @@ export default function Reveal({ createdKey, onDone }: RevealProps) {
         />
       </div>
       <OGDialogFooter>
-        <Button onClick={onDone}>{localize('com_ui_done')}</Button>
+        <Button variant="submit" onClick={onDone}>
+          {localize('com_ui_done')}
+        </Button>
       </OGDialogFooter>
     </div>
   );

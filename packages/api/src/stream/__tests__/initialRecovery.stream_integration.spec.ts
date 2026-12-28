@@ -321,6 +321,65 @@ describe('initial cross-replica durable recovery', () => {
       expect(onError).not.toHaveBeenCalled();
     });
 
+    test('serves the original connection on the owning replica after a resume used its buffer up', async () => {
+      const { manager } = replica();
+      const streamId = randomUUID();
+      const job = await manager.createJob(streamId, 'user', streamId);
+      const attach = async (isResume: boolean) => {
+        const frames: AssistantReplayFrame[] = [];
+        const subscription = await attachReplayStream({
+          jobs: manager,
+          streamId,
+          isResume,
+          res: { writableEnded: false },
+          signal: new AbortController().signal,
+          expectedCreatedAt: job.createdAt,
+          writeEvent: (frame) => frames.push(frame) > 0,
+          onDone: jest.fn(),
+          onError: jest.fn(),
+        });
+        subscriptions.push(subscription!);
+        return frames;
+      };
+      const say = (text: string) =>
+        manager.emitChunk(streamId, {
+          event: 'on_message_delta',
+          data: { id: 'step-1', delta: { content: { type: 'text', text } } },
+        });
+      await manager.emitChunk(streamId, {
+        created: true,
+        message: { messageId: 'user-msg-1', sender: 'User', isCreatedByUser: true },
+        streamId,
+      });
+      await manager.emitChunk(streamId, {
+        event: 'on_run_step',
+        data: {
+          id: 'step-1',
+          runId: 'run-1',
+          index: 0,
+          stepDetails: { type: 'message_creation' },
+        },
+      });
+      await say('Hello ');
+
+      await attach(true);
+      const original = await attach(false);
+      await say('world!');
+      const deadline = Date.now() + 5_000;
+      while (original.length < 3 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+
+      expect(original).toMatchObject([
+        { created: true, message: { messageId: 'user-msg-1' } },
+        {
+          sync: true,
+          resumeState: { runSteps: [{ id: 'step-1' }], aggregatedContent: [{ text: 'Hello ' }] },
+        },
+        { event: 'on_message_delta', data: { delta: { content: { text: 'world!' } } } },
+      ]);
+    });
+
     test.each(['before attach', 'during attach'] as const)(
       'serves an OAuth prompt emitted %s inline and still delivers live created afterwards',
       async (timing) => {

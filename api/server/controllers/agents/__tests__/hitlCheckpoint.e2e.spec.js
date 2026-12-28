@@ -124,6 +124,7 @@ jest.mock('~/server/services/OpenIDSessionRefresh', () => ({
 jest.mock('~/server/routes/agents/v1', () => ({ v1: require('express').Router() }));
 jest.mock('~/server/routes/agents/openai', () => require('express').Router());
 jest.mock('~/server/routes/agents/responses', () => require('express').Router());
+jest.mock('~/server/routes/agents/a2a', () => require('express').Router());
 jest.mock('~/server/routes/agents/management', () => require('express').Router());
 jest.mock('~/server/routes/agents/conversations', () => require('express').Router());
 jest.mock('~/server/routes/agents/skills', () => require('express').Router());
@@ -339,7 +340,7 @@ let saver;
 
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-  await mongoose.connect(mongoServer.getUri());
+  await mongoose.connect(mongoServer.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   mockMethods = createMethods(mongoose);
   await mockMethods.ensureScheduleIndexes();

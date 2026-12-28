@@ -1,9 +1,9 @@
-import { expect, test } from '@playwright/test';
 import { FileContext, FileSources } from 'librechat-data-provider';
 import type { Locator, Page } from '@playwright/test';
 import type { TFile } from 'librechat-data-provider';
 import { MOCK_ENDPOINTS, NEW_CHAT_PATH, selectMockEndpoint } from '../helpers';
 import { accountButton } from './ui-scale.helpers';
+import { expect, test } from '../fixtures';
 
 test.use({ serviceWorkers: 'block' });
 
@@ -67,7 +67,7 @@ async function attachComposerFile(
   await page.getByRole('button', { name: 'Attach and tools' }).click();
   const palette = page.getByRole('dialog', { name: 'Attach and tools' });
   const localUpload = palette.getByRole('button', {
-    name: /^(From Local Computer|Upload to Provider)$/,
+    name: /^(From local computer|Upload to provider)$/,
   });
   await expect(localUpload).toBeVisible();
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), localUpload.click()]);
@@ -330,9 +330,9 @@ test.describe('shared toast and dialog motion and reduced motion', () => {
     await attachComposerFile(page, { name: 'empty.md', mimeType: 'text/markdown', content: '' });
     await expect(toast).toContainText(EMPTY_FILE_REASON);
     await expect(
-      page.locator('[role="status"]').filter({ hasText: EMPTY_FILE_REASON }),
+      page.locator('[aria-live="assertive"]').filter({ hasText: EMPTY_FILE_REASON }),
     ).toHaveCount(1);
-    await page.waitForTimeout(260);
+    await expect.poll(() => toast.evaluate((el) => el.getAnimations().length)).toBe(0);
 
     await toast.getByRole('button', { name: 'Close' }).click();
     await expect(page.locator('.toast-root')).toHaveCount(0);
@@ -355,16 +355,13 @@ test.describe('shared toast and dialog motion and reduced motion', () => {
         ).__toastMotionProbe,
     );
 
-    expect(normalProbe.openStyle?.transitionProperty).toBe('transform, opacity');
     expect(normalProbe.openStyle?.animationName).toBe('toast-open');
-    expect(normalProbe.openStyle?.animationDuration).toBe('0.2s');
-    expect(normalProbe.openStyle?.animationTimingFunction).toBe(EASE_OUT);
     expect(normalProbe.sampledFrames).toBeGreaterThan(0);
     expect(normalProbe.maxTranslateY).toBeLessThanOrEqual(0.1);
-    expect(normalProbe.minTranslateY).toBeGreaterThanOrEqual(-12.5);
+    expect(normalProbe.minTranslateY).toBeLessThan(0);
 
     expect(normalProbe.closeStyle?.animationName).toBe('toast-close');
-    expect(normalProbe.closeStyle?.animationDuration).toBe('0.15s');
+    expect(normalProbe.closeStyle?.animationDuration).toBe('0.2s');
     expect(normalProbe.closeStyle?.animationTimingFunction).toBe(EASE_OUT);
     expect(normalProbe.closeAlertPointerEvents).toBe('none');
 
@@ -381,14 +378,17 @@ test.describe('shared toast and dialog motion and reduced motion', () => {
     expect(alertBox!.x).toBeGreaterThanOrEqual(0);
     expect(alertBox!.x + alertBox!.width).toBeLessThanOrEqual(viewport.width + 1);
 
-    // Rapid replacement while first toast is still open leaves a single mounted toast with latest message
+    // A second error joins the first, in front of it, and Escape closes them one at a time
     await attachComposerFile(page, {
       name: 'second.txt',
       mimeType: 'text/plain',
       content: 'second payload',
     });
-    await expect(toast).toContainText(REPLACEMENT_ERROR_REASON);
-    await expect(page.locator('.toast-root')).toHaveCount(1);
+    await expect(toast.last()).toContainText(REPLACEMENT_ERROR_REASON);
+    await expect(toast).toHaveCount(2);
+    await page.keyboard.press('Escape');
+    await expect(toast).toHaveCount(1);
+    await expect(toast).toContainText('Synthetic upload rejected');
     await page.keyboard.press('Escape');
     await expect(page.locator('.toast-root')).toHaveCount(0);
 

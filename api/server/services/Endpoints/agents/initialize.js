@@ -2,6 +2,7 @@ const { logger } = require('@librechat/data-schemas');
 const { createContentAggregator } = require('@librechat/agents');
 const {
   createMarketplaceAwareAgentLoader,
+  agentSigningKeys,
   createSessionReadTools,
   createSessionSend,
   createSessionStart,
@@ -10,6 +11,8 @@ const {
   isEnabled,
   initializeAgent,
   withTurnUsage,
+  readUsageKey,
+  createSkillFilePrimer,
   primeInvokedSkillsForProfiles,
   validateAgentModel,
   requestRun,
@@ -20,7 +23,9 @@ const {
   selectChatMessageAttachments,
   resolveToolRoleGrants,
   createChatSdkFileSession,
+  createA2AFileHost,
   createArtifactChannel,
+  createToolProgressEmitter,
   getCodeApiAuthHeaders,
   hasEntityEmbeddings,
   prepareChatRun,
@@ -39,6 +44,7 @@ const {
   loadToolsForExecution,
   getAccessibleMcpServerNames,
 } = require('~/server/services/ToolService');
+const { getAccessibleMCPServers } = require('~/server/services/MCP');
 const { filterFilesByAgentAccess } = require('~/server/services/Files/permissions');
 const {
   getSkillToolDeps,
@@ -79,6 +85,8 @@ const { createRunFileBindings } = require('~/server/services/Files/runFiles');
 const { getAppConfig } = require('~/server/services/Config');
 const resolveWatchTools = require('~/server/services/Events/watch');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
+const { getRetentionExpiry } = require('~/server/services/Files/retention');
+const { getFileStrategy } = require('~/server/utils/getFileStrategy');
 
 /**
  * Initializes the AgentClient for a given request/response cycle.
@@ -149,6 +157,7 @@ const initializeClientWithProvider = async ({
     getConvoFiles: db.getConvoFiles,
     getConvoExcludedFiles: db.getConvoExcludedFiles,
     getAccessibleMcpServerNames,
+    getAccessibleMCPServers,
     recordFilesUsage: db.recordFilesUsage,
     getUserKeyValues: db.getUserKeyValues,
     getUserCodeFiles: db.getUserCodeFiles,
@@ -265,6 +274,11 @@ const initializeClientWithProvider = async ({
         },
         emitAttachment: createAttachmentEmitter({ streamId, jobCreatedAt }),
         emitPtcProgress: createPtcProgressEmitter({ streamId, jobCreatedAt }),
+        emitToolProgress: createToolProgressEmitter({
+          streamId,
+          jobCreatedAt,
+          streams: GenerationJobManager,
+        }),
         skillTools: getSkillToolDeps(),
         primer: {
           getAuthHeaders: (workerId) => getCodeApiAuthHeaders(req, workerId),
@@ -293,6 +307,7 @@ const initializeClientWithProvider = async ({
         getAccessibleMcpServerNames,
         buildAgentToolContext,
         createProvisionFilesCallback,
+        primeSkillFiles: createSkillFilePrimer({ req, ...getSkillToolDeps() }),
         threadStore: subagentThreadTaskStore,
       },
       skills: {
@@ -319,7 +334,13 @@ const initializeClientWithProvider = async ({
       resolveLinkedInstructions: getLinkedInstructionsResolver(),
       initializeAgent: (params) => initializeAgent({ ...params, req }, agentDeps),
       validateAgentModel: (agent) =>
-        validateAgentModel({ config: appConfig, agent, getEndpointModels, reportViolation }),
+        validateAgentModel({
+          agent,
+          config: appConfig,
+          role: req.user?.role,
+          getEndpointModels,
+          reportViolation,
+        }),
       /** Event-driven mode: only load tool definitions, not full instances */
       loadAgentTools: (load) =>
         loadAgentTools({
@@ -446,7 +467,12 @@ const initializeClientWithProvider = async ({
     subagentAggregatorsByToolCallId,
     subagentTasks,
     runFiles: runFiles.session,
-    sessionReads: createSessionReadTools(req, primaryConfig.id, process.env.JWT_SECRET, db),
+    sessionReads: createSessionReadTools(
+      req,
+      primaryConfig.id,
+      agentSigningKeys(process.env, 'session-cursor')[0],
+      db,
+    ),
     sessionStart: await createSessionStart(
       req,
       {
@@ -503,6 +529,18 @@ const initializeClientWithProvider = async ({
       filterFiles: filterFilesByAgentAccess,
       getStrategyFunctions,
     }),
+    a2aFiles: createA2AFileHost({
+      req,
+      agentId: primaryConfig.id,
+      getInputs: () => primaryConfig.currentRequestAttachments,
+      loadFiles: (ids) => db.getRunFileCandidates(ids, req.user.tenantId, { storageOnly: true }),
+      filterFiles: filterFilesByAgentAccess,
+      createFile: db.createFile,
+      findFileById: db.findFileById,
+      getRetentionExpiry,
+      getFileStrategy,
+      getStrategyFunctions,
+    }),
     /** Resolved endpoint token/pricing config so spending and cost reflect
      *  configured rates for custom-endpoint agents instead of defaults. */
     endpointTokenConfig: primaryConfig.endpointTokenConfig,
@@ -541,7 +579,7 @@ const initializeClientWithProvider = async ({
  */
 function createInitializeClient(dependencies = {}) {
   const initialize = withTurnUsage(initializeClientWithProvider, {
-    secret: process.env.CREDS_KEY,
+    getSecret: readUsageKey,
     write: db.recordItemUsage,
   });
   const grantDeps = {

@@ -601,4 +601,28 @@ describe('TooltipAnchor', () => {
       expect(onClick).not.toHaveBeenCalled();
     });
   });
+
+  describe('an anchor that moves under its open tooltip', () => {
+    test('takes the tooltip with it', async () => {
+      render(<TooltipAnchor description="Rides" aria-label="Rides" side="left" />);
+      const anchor = screen.getByLabelText('Rides');
+      let left = 180;
+      const box = jest
+        .spyOn(anchor, 'getBoundingClientRect')
+        .mockImplementation(() => new DOMRect(left, 10, 36, 36));
+      try {
+        fireEvent.mouseEnter(anchor);
+        fireEvent.mouseMove(anchor);
+        const tooltip = await screen.findByRole('tooltip', undefined, { timeout: 3000 });
+        const popup = tooltip.parentElement as HTMLElement;
+        await waitFor(() => expect(popup.style.transform).toContain('translate3d(176px'));
+
+        left = 500;
+
+        await waitFor(() => expect(popup.style.transform).toContain('translate3d(496px'));
+      } finally {
+        box.mockRestore();
+      }
+    });
+  });
 });

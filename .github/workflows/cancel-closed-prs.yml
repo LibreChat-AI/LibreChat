@@ -1,0 +1,46 @@
+# Cancels the queued and running workflow runs of a pull request once it is merged or closed.
+# `cancel-in-progress` cannot: it acts when a newer run joins the same group, and a closed pull
+# request starts none. .github/scripts/closed-runs.mjs chooses the runs.
+#
+# `pull_request`, not `pull_request_target`: it works from the merge to dev on, while GitHub reads
+# a `pull_request_target` workflow from the default branch. A fork's pull request gets a
+# read-only token here, which cannot cancel anything, so the job is skipped for forks.
+#
+# Reopening a pull request needs nothing by hand: every workflow that checks pull requests also
+# starts on `reopened`.
+name: Cancel Runs of Closed Pull Requests
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  cancel:
+    name: Cancel leftover runs
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    # Jobs for `ubuntu-latest` start in the order they were queued, so on a busy day this one
+    # would wait until the runs it is meant to cancel have started. The slim runners do not
+    # share that queue.
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      # The script comes from dev, never from the pull request.
+      - uses: actions/checkout@v5
+        with:
+          ref: dev
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Cancel the runs of this pull request
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          CLOSED_AT: ${{ github.event.pull_request.closed_at }}
+        run: node .github/scripts/closed-runs.mjs

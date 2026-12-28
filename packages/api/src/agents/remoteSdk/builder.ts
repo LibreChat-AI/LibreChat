@@ -1,9 +1,8 @@
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { initializeModel, createHostModelService, HostModelAdmission } from '@librechat/agents';
+import type { RemoteSdkHostServices, SdkAgentIdentity } from '@librechat/agents/runtime';
 import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { RunConfig } from '@librechat/agents';
-import type { RemoteSdkHostServices } from './types';
-import type { SdkAgentIdentity } from './identity';
 import { createHostModelLifecycle } from './admission';
 
 type Limits = NonNullable<NonNullable<TAgentsEndpoint>['sdkHostModels']>;

@@ -43,6 +43,15 @@ describe('withBasePath', () => {
     setBaseHref('https://example.com/librechat/');
     expect(withBasePath('/login/2fa?tempToken=abc')).toBe('/librechat/login/2fa?tempToken=abc');
   });
+
+  it('preserves unconditional composition when the base collides with an app route', () => {
+    setBaseHref('/forgot-password/');
+    expect(withBasePath('/forgot-password')).toBe('/forgot-password/forgot-password');
+
+    document.querySelector('base')?.remove();
+    setBaseHref('/login/');
+    expect(withBasePath('/login?redirect=false')).toBe('/login/login?redirect=false');
+  });
 });
 
 describe('isRequiredTwoFactorSetupRoute', () => {

@@ -1,9 +1,9 @@
 import React, { useMemo, useCallback } from 'react';
 import { Feather } from 'lucide-react';
 import { ProviderIcon } from '@librechat/client';
+import { getProviderName, isUserProvidedEndpointConfig } from '@librechat/chat';
 import {
   Permissions,
-  alternateName,
   EModelEndpoint,
   PermissionTypes,
   getEndpointField,
@@ -17,6 +17,7 @@ import { ResolvedProviderIcon } from '~/components/Endpoints/ResolvedProviderIco
 import { resolveProviderIcon, resolveFallbackProvider } from './useProviderIcon';
 import { useModelCatalog, useGetEndpointsQuery } from '~/data-provider';
 import { useHasAccess, useShowMarketplace } from '~/hooks';
+import useLocalize from '~/hooks/useLocalize';
 import { mapEndpoints } from '~/utils';
 
 const defaultInterface = getConfigDefaults().interface;
@@ -74,6 +75,7 @@ export const useEndpoints = ({
    *  the chat's model menu hides (`modelSelect`, `addedEndpoints`) does not limit it. */
   only?: readonly string[];
 }) => {
+  const localize = useLocalize();
   const modelsQuery = useModelCatalog(undefined, only ? { endpoints: only } : undefined);
   const { data: endpoints = [] } = useGetEndpointsQuery({ select: mapEndpoints });
   const interfaceConfig = startupConfig?.interface ?? defaultInterface;
@@ -111,7 +113,7 @@ export const useEndpoints = ({
 
   const endpointRequiresUserKey = useCallback(
     (ep: string) => {
-      return !!getEndpointField(endpointsConfig, ep, 'userProvide');
+      return isUserProvidedEndpointConfig(endpointsConfig?.[ep]);
     },
     [endpointsConfig],
   );
@@ -125,15 +127,17 @@ export const useEndpoints = ({
         query?.isLoading ??
         (ep === EModelEndpoint.agents ? agents == null : modelsQuery.data[ep] === undefined);
       const isUnavailable = query?.isError ?? false;
+      const isBlocked = getEndpointField(endpointsConfig, ep, 'addressBlocked') === true;
       const modelLabels = getEndpointField(endpointsConfig, ep, 'modelLabels');
       const hasModels =
-        isLoading ||
-        isUnavailable ||
-        (ep === EModelEndpoint.agents &&
-          ((agents?.length ?? 0) > 0 ||
-            showAgentMarketplace ||
-            agentsQuery?.hasNextPage === true)) ||
-        (ep !== EModelEndpoint.agents && (modelsQuery.data[ep]?.length ?? 0) > 0);
+        !isBlocked &&
+        (isLoading ||
+          isUnavailable ||
+          (ep === EModelEndpoint.agents &&
+            ((agents?.length ?? 0) > 0 ||
+              showAgentMarketplace ||
+              agentsQuery?.hasNextPage === true)) ||
+          (ep !== EModelEndpoint.agents && (modelsQuery.data[ep]?.length ?? 0) > 0));
 
       if (ep === EModelEndpoint.agents && !hasModels) {
         return acc;
@@ -142,10 +146,11 @@ export const useEndpoints = ({
       // Base result object with formatted default icon
       const result: Endpoint = {
         value: ep,
-        label: alternateName[ep] || ep,
+        label: getProviderName(ep, localize),
         hasModels,
         isLoading,
         isUnavailable,
+        ...(isBlocked && { isBlocked }),
         onRetry: query
           ? () => {
               void query.refetch();
@@ -182,7 +187,7 @@ export const useEndpoints = ({
       }
 
       // For other endpoints with models from the modelsQuery
-      else if (ep !== EModelEndpoint.agents && modelsQuery.data[ep] !== undefined) {
+      else if (ep !== EModelEndpoint.agents && !isBlocked && modelsQuery.data[ep] !== undefined) {
         result.models = modelsQuery.data?.[ep]?.map((model) => ({
           name: model,
           isGlobal: false,
@@ -197,6 +202,7 @@ export const useEndpoints = ({
     agentsQuery,
     endpointsConfig,
     filteredEndpoints,
+    localize,
     modelsQuery.data,
     modelsQuery.endpointQueries,
     showAgentMarketplace,

@@ -1,4 +1,5 @@
-import { HookRegistry, matchesQuery } from '@librechat/agents';
+import { logger } from '@librechat/data-schemas';
+import { HookRegistry, matchesQuery, DEFAULT_HOOK_TIMEOUT_MS } from '@librechat/agents';
 import type {
   HookInput,
   HookOutput,
@@ -9,6 +10,9 @@ import type {
 } from '@librechat/agents';
 import type { PluginHookCapabilities, PluginHookPlan } from './compatibility';
 import type { PluginHookHandler, PluginHooksDocument } from './schema';
+import type { GuardFailureRule } from './guard';
+import { createGuardFailureRule, PluginHookFailure } from './guard';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { planPluginHooks } from './compatibility';
 
 export interface PluginHookRuntimeContext {
@@ -93,11 +97,15 @@ export interface PluginHookExecutor {
    * and fire independently.
    */
   shouldExecute?(request: PluginHookExecutionRequest): boolean | Promise<boolean>;
+  /** Rejects when the hook gave no answer, best with a `PluginHookFailure` that says why. */
   execute(
     request: PluginHookExecutionRequest,
     signal: AbortSignal,
   ): HookOutput | Promise<HookOutput>;
 }
+
+/** Keeps the SDK's own limit behind ours, so that a slow guard follows the operator's rule. */
+const SETTLE_MS = 5_000;
 
 export interface RegisterPluginHooksOptions {
   pluginId: string;
@@ -111,6 +119,8 @@ export interface RegisterPluginHooksOptions {
    */
   plan?: PluginHookPlan;
   context?: PluginHookRuntimeContext;
+  /** What a failed `PreToolUse` hook means for the call; without it, the call is refused. */
+  onGuardFailure?: GuardFailureRule;
 }
 
 export interface PluginHookRegistration {
@@ -340,8 +350,49 @@ function getHandlerIdentity(
   return JSON.stringify([sourceEvent, condition ?? null, handlerProperties]);
 }
 
+/** Logs that a hook gave no answer. What the hook wrote may repeat the call or a credential. */
+function reportFailure(pluginId: string, sourceEvent: string, error: unknown): string {
+  const known = error instanceof PluginHookFailure;
+  const message = known ? error.message : 'failed';
+  logger.warn(
+    `[pluginHooks] ${pluginId} ${sourceEvent}: hook ${message}`,
+    ...(known ? [] : [getSafeErrorMetadata(error)]),
+  );
+  return message;
+}
+
+/** Lets the operator's rule answer for a guard that fails or runs out of time. */
+function guard(
+  hook: HookCallback<HookEvent>,
+  limitMs: number,
+  onFailure: (error: unknown) => HookOutput,
+): HookCallback<HookEvent> {
+  return async (input, signal) => {
+    const deadline = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    const expired = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        /** Settled before the abort, which the executor answers with no opinion. */
+        reject(new PluginHookFailure(`took longer than ${limitMs} ms`));
+        deadline.abort();
+      }, limitMs);
+    });
+    const decide = async (): Promise<HookOutput> =>
+      hook(input, AbortSignal.any([signal, deadline.signal]));
+    try {
+      return await Promise.race([expired, decide()]);
+    } catch (error) {
+      return onFailure(error);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
 export function registerPluginHooks(options: RegisterPluginHooksOptions): PluginHookRegistration {
   const { pluginId, registry, document, executor, context = {} } = options;
+  const onGuardFailure =
+    options.onGuardFailure ?? createGuardFailureRule({ onGuardFailure: 'deny', canAsk: false });
   const plan = options.plan ?? planPluginHooks(document, executor.capabilities);
   const unregisters: Array<() => void> = [];
   const compactTriggers = new Map<string, string>();
@@ -412,7 +463,8 @@ export function registerPluginHooks(options: RegisterPluginHooksOptions): Plugin
                   toolInput,
                 })
               : toolInput;
-    const hook: HookCallback<HookEvent> = (input, signal) => {
+    const isGuard = targetEvent === 'PreToolUse';
+    const fire: HookCallback<HookEvent> = (input, signal) => {
       const sessionId = getSessionId(input, context);
       const compactTrigger = compactTriggers.get(sessionId);
       if (entry.sourceEvent === 'SessionStart') {
@@ -461,7 +513,10 @@ export function registerPluginHooks(options: RegisterPluginHooksOptions): Plugin
             toolName: getPluginToolName(input.toolName, { toPluginToolName }),
             toolInput: getPluginToolInput(input.toolName, input.toolInput, { toPluginToolInput }),
           });
-        } catch {
+        } catch (error) {
+          if (isGuard) {
+            throw error;
+          }
           return {};
         }
         if (!matchesCondition) {
@@ -521,10 +576,28 @@ export function registerPluginHooks(options: RegisterPluginHooksOptions): Plugin
       targetEvent === 'PostCompact' ||
       targetEvent === 'StopFailure';
     const timeoutMs = getHookTimeoutMs(entry.sourceEvent, entry.handler, entry.timeoutMs);
+    const limitMs = timeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS;
+    const hook = isGuard
+      ? guard(fire, limitMs, (error) =>
+          onGuardFailure({
+            plugin: pluginId,
+            message: reportFailure(pluginId, entry.sourceEvent, error),
+            demand: entry.handler.onFailure,
+          }),
+        )
+      : async (input: HookInput, signal: AbortSignal): Promise<HookOutput> => {
+          try {
+            return await fire(input, signal);
+          } catch (error) {
+            reportFailure(pluginId, entry.sourceEvent, error);
+            return {};
+          }
+        };
     const matcher: HookMatcher<HookEvent> = {
       hooks: [hook],
       ...(!runtimeFiltered && entry.matcher !== undefined && { pattern: entry.matcher }),
-      ...(timeoutMs !== undefined && { timeout: timeoutMs }),
+      ...(isGuard && { timeout: limitMs + SETTLE_MS }),
+      ...(!isGuard && timeoutMs !== undefined && { timeout: timeoutMs }),
     };
     unregisters.push(registry.register(targetEvent, matcher));
     registered++;

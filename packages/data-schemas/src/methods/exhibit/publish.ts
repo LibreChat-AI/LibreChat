@@ -14,6 +14,7 @@ import type {
   ArtifactObject,
   ArtifactLimits,
   ArtifactResult,
+  BuildArtifact,
   IArtifactBlob,
   IArtifactFile,
   LeanArtifact,
@@ -23,9 +24,12 @@ import type { AddedFile, Manifest } from './manifest';
 import type { ExhibitReadMethods } from './read';
 import {
   INLINE_CONTENT_MAX_BYTES,
+  NO_ARTIFACT_CALLS,
   parseDescription,
   buildManifest,
+  hasLiveEmbed,
   parseLabel,
+  addBundle,
   parseOrigin,
   parseTitle,
 } from './manifest';
@@ -82,6 +86,50 @@ const idOfCall = (key: string): string =>
 /** Without a place for large content, a file has to fit in the database. */
 const withStorage = (limits: ArtifactLimits, reserve?: ReserveArtifactObject): ArtifactLimits =>
   reserve ? limits : { ...limits, fileSize: Math.min(limits.fileSize, INLINE_CONTENT_MAX_BYTES) };
+
+/** Builds what is shown, unless the built files have come along with their sources. */
+async function withBundle(
+  manifest: Manifest,
+  build: BuildArtifact | undefined,
+  limits: ArtifactLimits,
+): Promise<ArtifactResult<Manifest>> {
+  if (!build || manifest.toolchain !== undefined) {
+    return { ok: true, value: manifest };
+  }
+  const { entry, kept, added } = manifest;
+  const built = await build({ entry, files: [...kept, ...added] });
+  return built.ok ? addBundle(manifest, built.value, limits) : built;
+}
+
+/**
+ * Adds the calls of a page and the artifacts it shows, those of its source unless the input says
+ * otherwise. Together they decide whether the version is a live one.
+ */
+async function withDeclared(
+  manifest: Manifest,
+  source: Pick<IArtifactVersion, 'live' | 'embeds'>,
+  {
+    calls: given = source.live?.calls,
+    embeds = source.embeds,
+    findLinks,
+  }: Pick<PublishArtifactInput, 'calls' | 'embeds' | 'findLinks'>,
+): Promise<ArtifactResult<Manifest>> {
+  const calls = given ?? NO_ARTIFACT_CALLS;
+  const shown = embeds ?? [];
+  const declared: Manifest = { ...manifest, ...(shown.length > 0 && { embeds: shown }) };
+  if (calls === NO_ARTIFACT_CALLS && !hasLiveEmbed(shown)) {
+    return { ok: true, value: declared };
+  }
+  if (!findLinks) {
+    throw new Error('[exhibit] The links of a live version are not known');
+  }
+  const { entry, kept, added } = manifest;
+  const files = [...kept.filter(({ built }) => !built), ...added];
+  const links = await findLinks({ entry, files });
+  return links.ok
+    ? { ok: true, value: { ...declared, live: { calls, links: links.value } } }
+    : links;
+}
 
 export interface ExhibitPublishMethods {
   /**
@@ -244,12 +292,12 @@ export function createExhibitPublishMethods(
       await ArtifactBlob.insertMany(rows);
       await upload(objects, leaseUntil, uploads);
     }
-    return files.map(({ path, size, sha256 }) => {
+    return files.map(({ path, size, sha256, built }) => {
       const blobId = blobIds.get(sha256);
       if (!blobId) {
         throw new Error('[exhibit] Stored content has no row');
       }
-      return { path, size, sha256, blobId };
+      return { path, size, sha256, blobId, ...(built && { built }) };
     });
   }
 
@@ -367,7 +415,7 @@ export function createExhibitPublishMethods(
   /** Makes `number` the live version if the writer's base is still live; `null` if it is not. */
   async function movePointer(
     draft: Pick<Draft, 'artifact' | 'title'>,
-    number: number,
+    { number, live }: Pick<IArtifactVersion, 'number' | 'live'>,
   ): Promise<LeanArtifact | null> {
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
     const { artifact, title } = draft;
@@ -375,7 +423,11 @@ export function createExhibitPublishMethods(
       return await Artifact.findOneAndUpdate(
         unmoved(artifact),
         {
-          $set: { currentVersion: number, ...(title !== undefined && { title }) },
+          $set: {
+            currentVersion: number,
+            isLive: live != null,
+            ...(title !== undefined && { title }),
+          },
           ...(title !== undefined && { $inc: { revision: 1 } }),
         },
         { returnDocument: 'after' },
@@ -420,7 +472,7 @@ export function createExhibitPublishMethods(
   ): Promise<ArtifactResult<ArtifactPublication>> {
     const { artifactId } = draft.artifact;
     const { number } = version;
-    const moved = await movePointer(draft, number);
+    const moved = await movePointer(draft, version);
     if (!moved) {
       const twin = version.call && (await resolveMove(draft.artifact, number));
       if (twin) {
@@ -511,8 +563,11 @@ export function createExhibitPublishMethods(
           number,
           files,
           entry: manifest.entry,
-          fileCount: files.length,
+          fileCount: files.filter(({ built }) => !built).length,
           totalSize: manifest.totalSize,
+          ...(manifest.toolchain !== undefined && { toolchain: manifest.toolchain }),
+          ...(manifest.live && { live: manifest.live }),
+          ...(manifest.embeds && { embeds: manifest.embeds }),
           published: false,
           createdBy: { user },
           ...(label !== undefined && { label }),
@@ -532,15 +587,14 @@ export function createExhibitPublishMethods(
     }
   }
 
-  async function hideArtifact(filter: QueryFilter<IArtifact>): Promise<LeanArtifact | null> {
+  async function tombstoneArtifact(artifactId: string): Promise<LeanArtifact | null> {
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
-    return Artifact.findOneAndUpdate({ ...filter, deletingAt: { $exists: false } }, asTombstone(), {
-      returnDocument: 'after',
-    }).lean<LeanArtifact>();
+    return Artifact.findOneAndUpdate(
+      { artifactId, deletingAt: { $exists: false } },
+      asTombstone(),
+      { returnDocument: 'after' },
+    ).lean<LeanArtifact>();
   }
-
-  const tombstoneArtifact = (artifactId: string): Promise<LeanArtifact | null> =>
-    hideArtifact({ artifactId });
 
   async function hasCreatedArtifact(author: string, callKey: string): Promise<boolean> {
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
@@ -596,7 +650,7 @@ export function createExhibitPublishMethods(
     limits: ArtifactLimits,
     reserve?: ReserveArtifactObject,
   ): Promise<ArtifactResult<ArtifactPublication>> {
-    const { author, kind, files, entry, callKey, copiedFrom } = input;
+    const { author, kind, files, entry, callKey, copiedFrom, bundle, live, embeds } = input;
     const title = parseTitle(input.title);
     if (!title.ok) {
       return title;
@@ -609,14 +663,22 @@ export function createExhibitPublishMethods(
     if (!origin.ok) {
       return origin;
     }
-    const manifest = buildManifest({ kind, files, entry, limits: withStorage(limits, reserve) });
+    const sources = buildManifest({ kind, files, entry, limits: withStorage(limits, reserve) });
+    const complete = sources.ok && bundle ? addBundle(sources.value, bundle, limits) : sources;
+    if (!complete.ok) {
+      return complete;
+    }
+    await input.screen?.();
+    const artifactId = callKey === undefined ? `artifact_${nanoid()}` : idOfCall(callKey);
+    /** An earlier attempt that stored its version also built it. Only going live is left then. */
+    const earlier =
+      input.build && callKey !== undefined ? await findCall(artifactId, callKey) : null;
+    const manifest = await withBundle(complete.value, earlier ? undefined : input.build, limits);
     if (!manifest.ok) {
       return manifest;
     }
-    await input.screen?.();
 
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
-    const artifactId = callKey === undefined ? `artifact_${nanoid()}` : idOfCall(callKey);
     const fields = {
       artifactId,
       author,
@@ -630,7 +692,7 @@ export function createExhibitPublishMethods(
       commit(
         {
           artifact,
-          manifest: manifest.value,
+          manifest: { ...manifest.value, live, embeds },
           user: author,
           reserve,
           callKey,
@@ -651,17 +713,21 @@ export function createExhibitPublishMethods(
       }
     }
 
-    let artifact: LeanArtifact | null;
-    let version: LeanArtifactVersion | null = null;
-    try {
-      artifact = (await Artifact.create(fields)).toObject();
-    } catch (error) {
-      if (!isDuplicate(error)) {
-        throw error;
+    let artifact: LeanArtifact | null = null;
+    let version = earlier;
+    if (!earlier) {
+      try {
+        artifact = (await Artifact.create(fields)).toObject();
+      } catch (error) {
+        if (!isDuplicate(error)) {
+          throw error;
+        }
       }
+    }
+    if (!artifact) {
       [artifact, version] = await Promise.all([
         resume({ artifactId, author, deletingAt: { $exists: false } }, fields.checkAt),
-        findCall(artifactId, callKey),
+        earlier ?? findCall(artifactId, callKey),
       ]);
     }
     if (!artifact) {
@@ -676,12 +742,11 @@ export function createExhibitPublishMethods(
         result = await (artifact.currentVersion > 0 ? conflict(artifactId) : write(artifact));
       }
     } catch (error) {
-      /** Not once something is live: that is the work of the same call on another server. */
-      const hidden = await hideArtifact({ artifactId, currentVersion: 0 }).catch((cleanupError) => {
-        logger.error('[exhibit] Failed create left a row', getSafeErrorFields(cleanupError));
-        throw error;
-      });
-      const replayed = hidden ? null : await findReplay(artifactId, callKey);
+      /**
+       * The row stays unfinished, which nobody sees: the same call can still finish it, here or on
+       * another server, and the sweep takes it away if none does. It may even be done there.
+       */
+      const replayed = await findReplay(artifactId, callKey).catch(() => null);
       if (!replayed) {
         throw error;
       }
@@ -737,7 +802,7 @@ export function createExhibitPublishMethods(
     if (label && labelled >= limits.labelled) {
       return { ok: false, error: { code: 'too_many_labels' } };
     }
-    const manifest = buildManifest({
+    const sources = buildManifest({
       kind: artifact.kind,
       source,
       files,
@@ -745,8 +810,12 @@ export function createExhibitPublishMethods(
       entry,
       limits: withStorage(limits, reserve),
     });
+    const complete = sources.ok ? await withDeclared(sources.value, source, input) : sources;
+    const manifest = complete.ok ? await withBundle(complete.value, input.build, limits) : complete;
     if (!manifest.ok) {
-      return manifest;
+      /** The live version only loses its content to one that has replaced it. */
+      const isReplaced = manifest.error.code === 'version_not_found' && from === baseVersion;
+      return isReplaced ? conflict(artifactId) : manifest;
     }
     return commit(
       {

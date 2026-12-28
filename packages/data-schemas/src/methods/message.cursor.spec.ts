@@ -17,7 +17,7 @@ const methods = createMessageMethods(mongoose);
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
   Object.assign(mongoose.models, createModels(mongoose));
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   await mongoose.models.Message.createIndexes();
 });
 afterAll(async () => {

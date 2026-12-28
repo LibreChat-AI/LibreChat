@@ -13,9 +13,10 @@ if (operation === 'allocate') {
   for (let i = 0; i < 6; i++) retained.push(new Array(4 * 1024 * 1024).fill(i));
   process.send({ ok: true, text: String(retained.length) }, () => process.disconnect());
 } else {
-  const text =
-    operation === 'heap'
-      ? String(require('node:v8').getHeapStatistics().heap_size_limit / 1024 / 1024)
-      : 'recovered';
+  let text = 'recovered';
+  if (operation === 'heap') {
+    text = String(require('node:v8').getHeapStatistics().heap_size_limit / 1024 / 1024);
+  }
+  if (operation === 'environment') text = Object.keys(process.env).join(' ');
   process.send({ ok: true, text }, () => process.disconnect());
 }

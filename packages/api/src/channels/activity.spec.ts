@@ -20,7 +20,7 @@ let config: Record<string, unknown>;
 
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create();
-  await mongoose.connect(mongo.getUri());
+  await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   db = createMethods(mongoose);
 });
@@ -41,7 +41,7 @@ beforeEach(async () => {
     serviceToken: () => serviceToken,
     config: async () => config,
     getAgent: async (id) => ({ id, name: 'Test Agent' }),
-    verifySlackToken: async () => ({ teamId: 'TTEST', botUserId: 'UTEST' }),
+    verifySlackToken: async () => ({ teamId: 'TTEST', botUserId: 'UTEST', appId: 'ATEST' }),
     logError: jest.fn(),
   });
   app = express();

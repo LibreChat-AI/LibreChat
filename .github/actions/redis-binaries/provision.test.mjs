@@ -60,7 +60,17 @@ fi
 exec "$REAL_GIT" "$@"
 `;
 
-const REAL_GIT = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+let cachedRealGit;
+function getRealGit() {
+  if (cachedRealGit === undefined) {
+    const result = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, `failed to locate git: ${result.stderr ?? ''}`);
+    cachedRealGit = (result.stdout ?? '').trim();
+    assert.ok(cachedRealGit, 'command -v git returned empty output');
+  }
+  return cachedRealGit;
+}
 
 /** The developer's own git configuration (signing, hooks, templates) stays out of the stand-in. */
 const HERMETIC_GIT = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
@@ -121,7 +131,7 @@ function fixture(t, { makefile = MAKEFILE.replace('__VERSION__', VERSION) } = {}
         HOME: home,
         PATH: `${shim}${path.delimiter}${process.env.PATH}`,
         RUNNER_TEMP: root,
-        REAL_GIT,
+        REAL_GIT: getRealGit(),
         FAKE_FETCH_LOG: fetchLog,
         GITHUB_PATH: githubPath,
         GITHUB_OUTPUT: githubOutput,

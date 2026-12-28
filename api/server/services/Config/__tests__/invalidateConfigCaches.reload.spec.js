@@ -116,7 +116,7 @@ describe('admin config writes and librechat.yaml', () => {
             {
               path: 'interface.customWelcome',
               segments: ['interface', 'customWelcome'],
-              code: 'invalid_type',
+              code: 'invalid_union',
             },
           ]),
         },

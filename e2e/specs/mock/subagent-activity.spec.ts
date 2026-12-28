@@ -1,4 +1,3 @@
-import { expect, test } from '@playwright/test';
 import type { TMessage } from 'librechat-data-provider';
 import type { Page } from '@playwright/test';
 import type { AgentDetail } from './agents.helpers';
@@ -17,6 +16,7 @@ import {
 } from './agents.helpers';
 import { openChatHistory } from './scenarios/sidebar';
 import { ACTIVITY_PATH, createAgent, childActivityPanel, selectAgent } from './subagents.helpers';
+import { expect, test } from './fixtures';
 
 const DETACHED_ACTIVITY_MARKER = 'E2E_SUBAGENT_ACTIVITY:';
 /** Long enough for a stream that was going to reattach on its own to have done so. */
@@ -201,7 +201,7 @@ test.describe('detached subagent activity', () => {
       await panel.getByRole('button', { name: 'Close' }).click();
       await openChatHistory(page);
       const conversationRows = page.getByTestId('convo-item');
-      await expect(conversationRows.locator('button[aria-current="page"]')).toBeVisible();
+      await expect(conversationRows.locator('a[aria-current="page"]')).toBeVisible();
       for (const child of children) {
         await expect(conversationRows.filter({ hasText: `Subagent: ${child.id}` })).toHaveCount(0);
       }
@@ -621,7 +621,7 @@ test.describe('detached subagent activity', () => {
               `${new URL(page.url()).origin}/c/${sideConversationId}`,
             );
             await row.hover();
-            await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+            await row.getByRole('button', { name: 'Conversation menu options' }).click();
             await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
             await expect(sideChat).toBeVisible();
           }
@@ -650,7 +650,7 @@ test.describe('detached subagent activity', () => {
               `${new URL(page.url()).origin}/c/${sideConversationId}`,
             );
             await row.hover();
-            await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+            await row.getByRole('button', { name: 'Conversation menu options' }).click();
             await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
             await expect(sideChat.getByRole('textbox', { name: 'Message input' })).toHaveValue('');
           }

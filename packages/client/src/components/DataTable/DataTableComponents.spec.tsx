@@ -320,4 +320,22 @@ describe('MemoizedTableRow', () => {
 
     expect((container.querySelector('tr') as HTMLElement).style.height).toBe('37px');
   });
+
+  it('carries its new index once another row arrives above it, so its height is not mixed up', () => {
+    const row = { original: {}, getVisibleCells: () => [] } as unknown as Row<
+      Record<string, unknown>
+    >;
+    const renderRow = (index: number) => (
+      <table>
+        <tbody>
+          <MemoizedTableRow row={row} selected={false} virtualIndex={index} />
+        </tbody>
+      </table>
+    );
+    const { container, rerender } = render(renderRow(4));
+
+    rerender(renderRow(5));
+
+    expect(container.querySelector('tr')).toHaveAttribute('data-index', '5');
+  });
 });

@@ -88,14 +88,13 @@ describe('ChatPane', () => {
     );
   });
 
-  it('centres the welcome screen and its starters without a scroll container', () => {
+  it('centres the welcome screen and its starters', () => {
     const { container } = renderPane({ view: LANDING });
 
     expect(screen.getByText('Welcome')).toBeInTheDocument();
     expect(screen.queryByRole('list', { name: 'Messages' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Starter' })).toBeInTheDocument();
     expect(paneColumn(container)).toHaveClass('scrollbar-gutter-spacer', 'flex-1');
-    expect(paneColumn(container)).not.toHaveClass('overflow-y-auto');
     expect(composerBand(container)).not.toHaveClass('scrollbar-gutter-spacer');
   });
 

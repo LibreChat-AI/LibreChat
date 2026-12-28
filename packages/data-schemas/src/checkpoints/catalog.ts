@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import type { CheckpointStorage, CheckpointCatalog } from './types';
+import { checkpointDatabase, AUTHORITATIVE_READ_OPTIONS } from './database';
 import { checkpointOwnerNamespacePrefix } from './identity';
-import { checkpointDatabase } from './database';
 
 export const CHECKPOINT_STORAGE_COLLECTION = 'agent_checkpoint_stores';
 export interface CheckpointStorageRecord {
@@ -27,7 +27,10 @@ export function createCheckpointCatalog(): CheckpointCatalog {
         checkpointOwnerNamespacePrefix(userId, tenant),
       );
       const records = await db
-        .collection<CheckpointStorageRecord>(CHECKPOINT_STORAGE_COLLECTION)
+        .collection<CheckpointStorageRecord>(
+          CHECKPOINT_STORAGE_COLLECTION,
+          AUTHORITATIVE_READ_OPTIONS,
+        )
         .find({ $or: owners.map((owner) => ({ _id: { $regex: `^${owner}` } })) })
         .toArray();
       return records.map(({ storage }) => storage);
@@ -76,7 +79,7 @@ export async function* ownedCheckpointReferences(
           checkpoint_id: string;
           lc_owner?: string;
           lc_parent_thread?: string;
-        }>(name)
+        }>(name, AUTHORITATIVE_READ_OPTIONS)
         .find(
           {
             ...(conversationIds == null

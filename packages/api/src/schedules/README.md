@@ -23,11 +23,17 @@ Supported authentication is determined by a successful unattended connection:
 
 Browser-only credentials, interactive OpenID bearer/OBO sources, missing user
 variables, and OAuth grants needing renewed consent cannot be assumed available.
-An OBO server without a host-owned renewable upstream-token provider reports
-`mcp_configuration_missing` with `detail: 'unattended_auth_required'` (a
-backward-compatible subtype); reconnecting in a browser cannot make it ready.
-The operator must configure a properly authorized unattended provider, or the
-owner must remove the server from the agent. Other servers with missing user
+An OBO server with nowhere to take the owner's token from (background sign-in is off for
+`automations`, or the owner does not use OpenID, and there is no host-owned renewable
+upstream-token provider) reports `mcp_configuration_missing` with
+`detail: 'unattended_auth_required'` (a backward-compatible subtype); reconnecting in a
+browser cannot make it ready. The operator must turn on background sign-in for `automations`
+or configure a properly authorized unattended provider, or the owner must remove the server
+from the agent.
+Where background sign-in is on and an OpenID owner has none stored, the server reports
+`mcp_reauth_required` instead, and a refused write answers `skipped: 'sign_in_required'`, as
+Run Now does. A server that takes the user's OpenID token as its bearer needs a host bearer
+adapter; a stored sign-in does not make it ready. Other servers with missing user
 credentials can be reconnected or configured in an interactive agent chat.
 A browser connection alone does not prove readiness; enabling always reruns
 the unattended check.
@@ -46,6 +52,13 @@ By default a schedule runs with what is ready. A server its agent uses that need
 unavailable, is not configured or may not be used does not refuse the schedule:
 
 - Creating, editing and enabling it are not refused.
+- A server that cannot be reached may only be starting. The occurrence stays due and its
+  servers are checked again about once a minute, for up to `interface.schedules.mcpWaitMinutes`
+  (default 5, 0 does not wait). It holds no place meanwhile (`retryAt` on the schedule keeps it
+  from being claimed), and Run now does not wait. `mcpWait` says which servers and until when,
+  for the card. The owner can end the wait there: `POST /:id/wait` stores the decision and a new
+  `claimToken`, so a check already going steps aside, and the next claim carries it out. A server the last run already went without
+  is not waited for again, so an outage delays a schedule once (`wait.ts`).
 - At each occurrence the readiness check still runs. The servers that are not ready are
   recorded on the run, each with its status and marked `skipped`, and named in the trigger
   the run is started from (`metadata.skip`, beside `metadata.servers`: every server the check
@@ -76,9 +89,10 @@ unavailable, is not configured or may not be used does not refuse the schedule:
 - A check that names no server, or that could not be made at all, still stops the occurrence.
 
 An owner who wants the schedule to run only with every server ready sets `mcpStrict` on it
-("Only run when every MCP server is ready" in the form). Such a schedule behaves as the
-paragraphs above describe: it is refused while a server is not ready, and a failed check
-stops the occurrence and suspends it.
+("If a tool is unavailable: Skip the run" in the form). When its servers only cannot be
+reached, the run waits as above and is then skipped (`skipped_mcp`), which is no failure and
+never suspends the schedule. When one needs sign-in, setup or access, it behaves as the
+paragraphs above describe: the occurrence is refused and the schedule suspended.
 
 The schedule card shows failed servers and links to the selected agent for recovery.
 A pure pause remains available even when MCP validation fails. This change does not
@@ -344,6 +358,28 @@ form therefore sends a save that changes only the choice (tools, questions, the 
 the lifetime), or that finds the grant not in force, to the confirmation endpoint, and sends
 nothing when the grant in force is already what it shows.
 
+### Time that starts again when the owner signs in
+
+A grant ends, and its owner used to have to come back and confirm the same thing again. Each
+completed sign-in now moves the end on (`createSignInRenewal`, `createScheduleRenewal`, and
+`renewGrants` for event subscriptions). `refresh` moves `grantedAtMs` and `absoluteExpiresAtMs`
+and nothing else: the revision, tools, pins and asks stay, so it can never allow more.
+
+- Renewed: a grant that would be `active` if the clock were ignored, run out or not, for as long as
+  it was first given and never longer than today's maximum.
+- Left alone: a grant that is revoked, or changed in any way that asks the owner again; one of an
+  automation its owner paused, or that has no run left; and one given for less than 168 hours (or
+  the maximum, when that is less), which was made to end.
+- A schedule that was turned off only because its grant ran out (`consent_expired`) is turned on
+  again for its next time. Any other stop stays a stop.
+- The write is conditional on the grant that was judged (`extendRunGrant`), so a withdrawal or an
+  edit at the same moment wins.
+- A refreshed session is not a sign-in: an open tab refreshes with nobody there. The work starts
+  after the sign-in is answered and cannot delay or fail it.
+
+Operators turn it off with `interface.schedules.mcpConsent.renewOnSignIn: false` and
+`endpoints.agents.events.renewGrantsOnSignIn: false`.
+
 ### A tool that changes after it was allowed
 
 The owner allows a tool by name, so the grant also remembers what the tool was. The first
@@ -461,3 +497,59 @@ The default host supplies no process-termination oracle. Such unknown-owner obli
 remain retained until an operator can confirm termination; elapsed time or a missing
 heartbeat must never substitute for that proof. This is an activation/operations gate,
 not a new managed infrastructure requirement or an authorization bypass.
+
+# Schedules that end
+
+A one-time schedule is stored as a yearly cron expression plus the exact moment (`cadence.at`).
+A replica from before one-time schedules reads the expression as an ordinary cron cadence, so it
+can still fire the schedule during a rolling upgrade. It would then arm next year's run, which
+`getEndedSchedules` finds, so a current replica finishes the schedule. `cadence.ts`
+(`storeCadence`, `readCadence`) is the only place that translates between the stored and the wire
+form.
+
+The moment may be at most 364 days ahead (`ONCE_MAX_DAYS`), because such a replica fires at the
+first match of the expression. One for 29 February has its first match on that day, so it is
+created within the year before like any other.
+
+After a downgrade for good, no replica is left that finishes them: an older version runs each
+one-time schedule again every year. Turn off or delete the unfinished ones first.
+
+A one-time schedule runs on a whole minute and without jitter. The interval floor does not apply
+to it. One that is late, because the server was down or had no free place, runs for up to
+`interface.schedules.once.lateMinutes`, not `startWithinMinutes`, and keeps its turn until then.
+After that it is finished with `disabledReason: 'missed'`, and its history shows the missed run.
+A run that starts five minutes late or more is told its planned time and how late it is, at the
+end of its prompt, and Automations shows it as late.
+
+A repeating schedule with `endsAt` runs its last occurrence at or before that moment. The jitter
+is added afterwards, so that run may start up to two minutes later. The schedule is finished as
+soon as its last run settles, which can be before `endsAt`. A replica that does not know `endsAt`
+may arm a run past it; a current replica that claims the run finishes the schedule instead, and
+`getEndedSchedules` finds it once the end is behind. The list answers `limits.ends`, because an
+older server drops the field without a word.
+
+A finished schedule is turned off, has `finishedAt`, and gives its slot back. It is removed with
+its run history after `interface.schedules.once.keepDays`; the chats stay. Turning it on again
+with a new time or a later end claims a slot again.
+
+# Schedules an agent makes
+
+`tools.ts` holds `create_schedule`, `list_schedules` and `cancel_schedule`, which the `schedule`
+marker in an agent's `tools` stands for. They write through `createScheduleWriter`, as the routes
+do, so ownership, permissions, limits and readiness are checked once and in one place.
+
+- The tools act for the signed-in person and schedule only the agent that runs them.
+- They are deferred unless the agent's `tool_options.schedule.defer_loading` is `false`.
+- `agents/automations/settings.ts` combines the operator's limits (`endpoints.agents.schedule`)
+  with the agent's (`tool_options.schedule.limits`). The stricter value counts.
+- The limit per chat holds for calls made at the same time: each unfinished schedule of a chat
+  takes a numbered place under a unique index, as each schedule of a person takes a slot.
+- `agents/automations/approval.ts` decides at run start whether `create_schedule` asks. It asks
+  unless `toolApproval.allow` names it, or the person chose "Always allow" for the chat. Where
+  nobody can see the question, the tool is taken from the run and `list_schedules` says why. An
+  "Always allow" counts only in a run whose questions the person could answer.
+- The question shows the agent, the whole prompt, when or how often it runs, and where the answer
+  goes. It offers no edited call, so a changed request is a new call that asks again.
+- A run that a schedule or an event started can only list, unless
+  `endpoints.agents.schedule.unattended` is on.
+- `cancel_schedule` removes only what an agent made (`origin` is set).

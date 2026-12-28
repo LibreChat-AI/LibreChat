@@ -147,9 +147,7 @@ test.describe('welcome screen heading and footer', () => {
       await expect.poll(() => composerClearance(page)).toBe(16);
       /** The header selector follows the conversation on a short delay, so it names the agent a
        *  beat after the welcome screen paints. Once it does, that label is the only mention. */
-      await expect(main.getByRole('button', { name: 'Select a model', exact: true })).toHaveText(
-        name,
-      );
+      await expect(main.getByRole('button', { name: `${name}, Select a model` })).toHaveText(name);
       await expect(main.getByText(name, { exact: true })).toHaveCount(1);
     } finally {
       await cleanupAgent(page, agentId);
@@ -215,11 +213,11 @@ test.describe('welcome screen heading and footer', () => {
     await expect(main.locator(HEADING_ICON)).toHaveCount(0);
 
     /** The chat route resets temporary mode on load, so it is turned on the way a user does. */
-    const toggle = page.locator('button[aria-label="Temporary Chat"]');
+    const toggle = page.locator('button[aria-label="Temporary chat"]');
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
 
-    await expect(main.getByText('Temporary Chat', { exact: true }).first()).toBeVisible();
+    await expect(main.getByText('Temporary chat', { exact: true }).first()).toBeVisible();
     await expect(main.locator(`${HEADING_ICON} svg.lucide-hat-glasses`)).toBeVisible();
   });
 

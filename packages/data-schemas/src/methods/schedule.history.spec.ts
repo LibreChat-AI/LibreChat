@@ -72,6 +72,17 @@ beforeEach(async () => {
   await mongoose.models.ScheduleRun.deleteMany({});
 });
 
+it('serves a page without tenants from the index alone', async () => {
+  await seed([{ user: owner, minute: 1 }]);
+  const { queryPlanner } = (await mongoose.models.ScheduleRun.find({
+    user: owner,
+    firedAt: { $ne: null },
+  })
+    .sort({ firedAt: -1, _id: -1 })
+    .explain('queryPlanner')) as unknown as { queryPlanner: { winningPlan: unknown } };
+  expect(JSON.stringify(queryPlanner.winningPlan)).not.toContain('"stage":"SORT"');
+});
+
 describe('listScheduleRunHistory', () => {
   it("lists only the owner's fired schedule runs, newest first", async () => {
     await seed([

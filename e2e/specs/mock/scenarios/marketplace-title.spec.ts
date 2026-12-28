@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from '../fixtures';
 
 test('@scenario:marketplace-tab-title uses the deployment title on direct Marketplace visits', async ({
   page,

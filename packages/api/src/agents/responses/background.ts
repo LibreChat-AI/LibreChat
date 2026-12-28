@@ -23,12 +23,15 @@ export interface BackgroundResponseDependencies {
   storage: ResponseStorage;
   /** Recheck current credential/owner/Agent authority; possession of a response ID is not authority. */
   authorize: (owner: ResponseOwner, agentId: string, sourceKeyId?: string) => Promise<boolean>;
+  /** Whether the caller's key may reach this response. Left out, every response of its owner. */
+  reaches?: (record: StoredResponseRecord) => boolean;
   resolveContinuation: (
     owner: ResponseOwner,
     previousResponseId?: string,
   ) => Promise<{
     conversationId: string;
     parentMessageId: string;
+    ownBranch?: true;
     expiredAt?: Date;
     isTemporary?: boolean;
   }>;
@@ -101,10 +104,12 @@ export function createBackgroundResponseService(deps: BackgroundResponseDependen
   if (typeof deps.recoverTerminal !== 'function')
     throw new Error('Response completion owner is unavailable');
   const now = deps.now ?? Date.now;
+  const reaches = deps.reaches ?? (() => true);
 
   async function readAuthorized(owner: ResponseOwner, responseId: string) {
     const record = await deps.storage.read(owner, responseId);
-    if (!record || !(await deps.authorize(owner, record.agentId, record.sourceKeyId))) return null;
+    if (!record || !reaches(record)) return null;
+    if (!(await deps.authorize(owner, record.agentId, record.sourceKeyId))) return null;
     return record;
   }
 
@@ -171,7 +176,7 @@ export function createBackgroundResponseService(deps: BackgroundResponseDependen
   ): Promise<BackgroundResponseResult | null> {
     const record = await deps.storage.read(owner, responseId);
     if (!record) return null;
-    if (!(await deps.authorize(owner, record.agentId, record.sourceKeyId)))
+    if (!reaches(record) || !(await deps.authorize(owner, record.agentId, record.sourceKeyId)))
       return { ok: false, status: 404, code: 'response_not_found' };
     return responseResult(record);
   }
@@ -223,6 +228,8 @@ export function createBackgroundResponseService(deps: BackgroundResponseDependen
       });
       if (!result.ok) return { ok: false, status: 409, code: result.code };
       let record = result.record;
+      // The key of another response: an idempotency key is shared by all keys of an owner.
+      if (!reaches(record)) return { ok: false, status: 409, code: 'idempotency_conflict' };
       if (result.replayed && !(await deps.authorize(owner, record.agentId, record.sourceKeyId)))
         return { ok: false, status: 403, code: 'permission_denied' };
       if (hasTerminalWork(record)) return responseResult(record);

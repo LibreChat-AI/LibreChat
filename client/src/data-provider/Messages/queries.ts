@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Constants, QueryKeys, dataService } from 'librechat-data-provider';
-import { useQuery, useQueries, useQueryClient } from '@tanstack/react-query';
+import { isCancelledError, useQuery, useQueries, useQueryClient } from '@tanstack/react-query';
 import type {
   Query,
   QueryClient,
@@ -91,8 +91,11 @@ export function shouldPreserveMessagesOnNotFound({
  * as bounded previews. Every writer of that cache uses this, so the cache never flips between
  * preview and full payloads; a reader that needs every byte (export) asks for a full load.
  */
-export function fetchConversationMessages(conversationId: string): Promise<t.TMessage[]> {
-  return dataService.getMessagesByConvoId(conversationId, { toolPreviews: true });
+export function fetchConversationMessages(
+  conversationId: string,
+  signal?: AbortSignal,
+): Promise<t.TMessage[]> {
+  return dataService.getMessagesByConvoId(conversationId, { toolPreviews: true, signal });
 }
 
 /**
@@ -195,6 +198,41 @@ const TRANSIENT_CLIENT_STATUSES = new Set([408, 429]);
 const prefetched = new Set<string>();
 
 /**
+ * React Query reverts to the snapshot before the first attempt, even if cancellation
+ * happens between attempts. Watch manual writes until the entire fetch settles.
+ */
+function preserveHistoryWrites(client: QueryClient, key: string[], signal: AbortSignal) {
+  const cache = client.getQueryCache();
+  const query = cache.find<t.TMessage[]>(key);
+  if (!query || query.state.fetchStatus === 'idle' || query.state.fetchFailureCount > 0) return;
+
+  let written: t.TMessage[] | undefined;
+  const unsubscribe = cache.subscribe((event) => {
+    if (event.query !== query || event.type !== 'updated') return;
+    const { action } = event;
+    if (action.type === 'success' && action.manual) {
+      written = query.state.data;
+      return;
+    }
+    if (action.type !== 'error' && action.type !== 'success') return;
+
+    unsubscribe();
+    signal.removeEventListener('abort', unsubscribe);
+    if (
+      written &&
+      action.type === 'error' &&
+      isCancelledError(action.error) &&
+      action.error.revert &&
+      cache.find(key) === query
+    ) {
+      client.setQueryData(key, written);
+    }
+  });
+  // Silent cancellation (including query removal) sends no error event.
+  signal.addEventListener('abort', unsubscribe, { once: true });
+}
+
+/**
  * The `[messages, id]` query function. The conversation view and the route-level prefetch share
  * it, so a prefetched payload goes through the same reply-fetch bookkeeping and stream guards as
  * a load the view starts itself.
@@ -202,7 +240,11 @@ const prefetched = new Set<string>();
 export async function loadConversationMessages(
   queryClient: QueryClient,
   id: string,
-  { pathname, isStreaming }: { pathname: string; isStreaming: () => boolean },
+  {
+    pathname,
+    isStreaming,
+    signal,
+  }: { pathname: string; isStreaming: () => boolean; signal?: AbortSignal },
 ): Promise<t.TMessage[]> {
   const queryKey = [QueryKeys.messages, id];
   const messagesAtRequestStart = queryClient.getQueryData<t.TMessage[]>(queryKey);
@@ -216,10 +258,16 @@ export async function loadConversationMessages(
     id,
     findConvoInAllQueries(queryClient, id)?.lastResponseAt,
   );
+  if (signal) preserveHistoryWrites(queryClient, queryKey, signal);
   let result: t.TMessage[];
   try {
-    result = await fetchConversationMessages(id);
+    result = await fetchConversationMessages(id, signal);
+    signal?.throwIfAborted();
   } catch (error) {
+    if (signal?.aborted) {
+      completeMessagesReplyFetch(queryClient, id, request, false);
+      throw error;
+    }
     const currentMessages = queryClient.getQueryData<t.TMessage[]>(queryKey);
     if (
       messagesAtRequestStart != null &&
@@ -299,8 +347,9 @@ export const useGetMessagesByConvoId = <TData = t.TMessage[]>(
 
   const query = useQuery<t.TMessage[], unknown, TData>(
     [QueryKeys.messages, id],
-    () =>
+    ({ signal }) =>
       loadConversationMessages(queryClient, id, {
+        signal,
         pathname: location.pathname,
         isStreaming: () => isStreamingRef.current,
       }),
@@ -368,8 +417,9 @@ export function usePrefetchConversationMessages(conversationId: string, enabled:
       prefetched.add(conversationId);
       queryClient.prefetchQuery(
         queryKey,
-        () =>
+        ({ signal }) =>
           loadConversationMessages(queryClient, conversationId, {
+            signal,
             pathname: pathnameRef.current,
             isStreaming: () => false,
           }),

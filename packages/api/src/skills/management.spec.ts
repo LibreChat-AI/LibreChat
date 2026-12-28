@@ -110,6 +110,7 @@ beforeEach(async () => {
     hasPublicPermission: publicStatus,
     grantPermission: async () => undefined,
     getStrategyFunctions: () => ({ deleteFile: async () => undefined }),
+    getContentDisposition: (name, disposition) => `${disposition}; filename="${name}"`,
     isValidObjectIdString: (id) => typeof id === 'string' && /^[a-f\d]{24}$/i.test(id),
   });
   const management = createSkillManagementHandlers({
@@ -238,6 +239,14 @@ it('requires DELETE access and hides missing or cross-tenant Skills', async () =
   expect(
     await tenantStorage.run({ tenantId: 'foreign' }, () => db.getSkillById(skill._id)),
   ).not.toBeNull();
+});
+it('keeps the marker that cleanup is turned off', async () => {
+  const body = { id: skillId, deleted: true, cleanupComplete: false, cleanupDeferred: true };
+  jest
+    .spyOn(skillHandlers, 'delete')
+    .mockImplementationOnce(async (_req, res) => res.status(200).json(body));
+  const result = await request(app).delete(`/skills/${skillId}`).expect(200);
+  expect(result.body).toEqual(body);
 });
 it('preserves the existing incomplete-cleanup result without exposing storage details', async () => {
   jest

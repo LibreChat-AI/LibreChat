@@ -95,7 +95,7 @@ describe('OpenID token reuse from sign-in through refresh', () => {
     const api = require('@librechat/api');
 
     mongo = await MongoMemoryServer.create();
-    await mongoose.connect(mongo.getUri());
+    await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
     schemas.createModels(mongoose);
     const user = await mongoose.models.User.create({
       email: EMAIL,

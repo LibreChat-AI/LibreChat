@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { createReadStream } from 'node:fs';
 import { logger } from '@librechat/data-schemas';
 import { PassThrough, Readable } from 'node:stream';
 import type { AddressInfo } from 'node:net';
@@ -50,6 +51,19 @@ describe('pipeToResponse', () => {
 
     expect(source.destroyed).toBe(true);
     expect(onError).not.toHaveBeenCalled();
+  });
+});
+
+describe('pipeToResponse after the client already left', () => {
+  it('keeps the process up when the file that was still opening is gone', async () => {
+    const source = createReadStream('/nonexistent/librechat-missing.csv');
+    const closed = new Promise<void>((resolve) => source.once('close', () => resolve()));
+    const res = new PassThrough();
+    res.destroy();
+
+    pipeToResponse(source, res);
+
+    await expect(closed).resolves.toBeUndefined();
   });
 });
 

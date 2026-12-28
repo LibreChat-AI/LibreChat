@@ -59,14 +59,15 @@ describe('prepareImagesLocal', () => {
   });
 
   it('reads the file behind an encoded filepath', async () => {
+    const fileName = process.platform === 'win32' ? 'chart #1 100%.png' : 'chart #1?.png';
     fs.writeFileSync(
-      path.join(publicPath, 'images', 'user-1', 'chart #1?.png'),
+      path.join(publicPath, 'images', 'user-1', fileName),
       Buffer.from('encoded-png-bytes'),
     );
 
     const [, encoded] = await prepareImagesLocal(makeReq(), {
       file_id: 'file-3',
-      filepath: '/images/user-1/chart%20%231%3F.png?v=1789460622697',
+      filepath: `/images/user-1/${encodeURIComponent(fileName)}?v=1789460622697`,
     });
 
     expect(encoded).toBe(Buffer.from('encoded-png-bytes').toString('base64'));

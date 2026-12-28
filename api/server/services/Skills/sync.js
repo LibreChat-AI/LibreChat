@@ -5,7 +5,9 @@ const {
   createSkillBufferWriter,
   createGitHubSkillSyncRunner,
   createSkillSyncTriggerOrchestrator,
+  createGitHubSkillSyncSchedulerHost,
   startGitHubSkillSyncScheduler,
+  isShutdownInProgress,
 } = require('@librechat/api');
 const { logger, runAsSystem } = require('@librechat/data-schemas');
 const db = require('~/models');
@@ -25,7 +27,7 @@ const saveSkillBuffer = createSkillBufferWriter({ getStrategyFunctions });
 
 let appConfigRef;
 let runner;
-let scheduler;
+const schedulerHost = createGitHubSkillSyncSchedulerHost(startGitHubSkillSyncScheduler);
 
 async function loadCurrentAppConfig() {
   try {
@@ -184,9 +186,10 @@ const maybeRunGitHubSkillSyncForRequest = skipUntilTermsAccepted(
 function initializeGitHubSkillSync(appConfig) {
   appConfigRef = appConfig;
   runner = createRunner();
-  scheduler = startGitHubSkillSyncScheduler({
+  const scheduler = schedulerHost.start({
     getConfig: getSyncConfig,
     runner,
+    isShuttingDown: isShutdownInProgress,
   });
   return { runner, scheduler };
 }
@@ -199,10 +202,7 @@ function getGitHubSkillSyncRunner() {
 }
 
 function stopGitHubSkillSyncScheduler() {
-  if (scheduler) {
-    scheduler.stop();
-    scheduler = undefined;
-  }
+  return schedulerHost.stop();
 }
 
 module.exports = {

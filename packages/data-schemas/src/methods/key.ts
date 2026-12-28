@@ -6,6 +6,11 @@ import logger from '~/config/winston';
 
 type KeyLookup = { userId: string; name: string; activeOnly?: boolean };
 
+export interface KeyDeps {
+  /** How keys are read in a process that opens none itself. Undefined where this one does. */
+  getRemoteKeyReader?: () => ((params: KeyLookup) => Promise<string>) | undefined;
+}
+
 const V3_PREFIX = 'v3:';
 
 /** Values written by earlier releases are bare hex (fixed IV); `v3:` values carry a random IV. */
@@ -14,7 +19,10 @@ function decryptStoredKey(value: string): Promise<string> | string {
 }
 
 /** Factory function that takes mongoose instance and returns the key methods */
-export function createKeyMethods(mongoose: typeof import('mongoose')): {
+export function createKeyMethods(
+  mongoose: typeof import('mongoose'),
+  { getRemoteKeyReader }: KeyDeps = {},
+): {
   getUserKey: (params: KeyLookup) => Promise<string>;
   updateUserKey: (params: {
     userId: string;
@@ -42,6 +50,8 @@ export function createKeyMethods(mongoose: typeof import('mongoose')): {
    *              an error indicating that there is no user key available.
    */
   async function getUserKey({ userId, name, activeOnly }: KeyLookup): Promise<string> {
+    const read = getRemoteKeyReader?.();
+    if (read) return read({ userId, name, activeOnly });
     const Key = mongoose.models.Key;
     const keyValue = (await Key.findOne({
       userId,
@@ -159,7 +169,7 @@ export function createKeyMethods(mongoose: typeof import('mongoose')): {
    * @param params.all - Whether to delete all keys for the user
    * @returns The result of the deletion operation
    * @description This function deletes a specific key or all keys for a user from the database.
-   *              If a name is provided and all is false, it deletes only the key with that name.
+   *              If a name is provided and all is false, it deletes every stored copy of the key with that name.
    *              If all is true, it ignores the name and deletes all keys for the user.
    */
   async function deleteUserKey(params: {
@@ -172,7 +182,7 @@ export function createKeyMethods(mongoose: typeof import('mongoose')): {
     if (all) {
       return await Key.deleteMany({ userId });
     }
-    return await Key.findOneAndDelete({ userId, name }).lean();
+    return await Key.deleteMany({ userId, name });
   }
 
   return {

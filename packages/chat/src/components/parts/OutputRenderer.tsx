@@ -2,6 +2,7 @@ import { useRef, useState, useMemo, useCallback, useLayoutEffect } from 'react';
 import copy from 'copy-to-clipboard';
 import { cn, Button, useLocalize } from '@librechat/client';
 import type { UIEvent } from 'react';
+import type { OutputVariant } from '../../core/parts/output';
 import {
   isError,
   extractText,
@@ -22,8 +23,9 @@ export interface OutputRendererProps {
   copyText?: string;
   /** Forces error styling when the caller detected a failure the text itself does not mark. */
   error?: boolean;
-  /** `terminal` renders command output: monospace and verbatim (no JSON reformatting). */
-  variant?: 'default' | 'terminal';
+  /** `terminal` renders command output: monospace and verbatim (no JSON reformatting). `data`
+   *  renders all of what somebody else's tool returned. */
+  variant?: OutputVariant;
   /** Terminal output split into styled runs whose texts join to `text` (for example stdout,
    *  stderr and an exit trailer). Rendered in place of the plain text. */
   segments?: OutputSegment[];
@@ -38,7 +40,7 @@ export default function OutputRenderer({
 }: OutputRendererProps): React.JSX.Element | null {
   const localize = useLocalize();
   const terminal = variant === 'terminal';
-  const extracted = useMemo(() => extractText(text, terminal), [text, terminal]);
+  const extracted = useMemo(() => extractText(text, variant), [text, variant]);
   const { text: displayText, rawError, isJson } = extracted;
   const error = extracted.error || forceError;
   const [showErrorDetails, setShowErrorDetails] = useState(false);

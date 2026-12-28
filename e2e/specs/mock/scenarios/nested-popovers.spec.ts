@@ -109,7 +109,7 @@ async function openEnvironmentSelect(page: Page) {
   await expect(form.getByLabel('Agent name')).toHaveValue(name);
 
   const row = form
-    .getByText('Run Code', { exact: true })
+    .getByText('Run code', { exact: true })
     .first()
     .locator('xpath=ancestor::div[contains(@class,"group")][1]');
   await row.hover();
@@ -155,7 +155,7 @@ test.describe('popovers inside a modal dialog', () => {
   }) => {
     await useTheme(page);
     await page.goto('/agents/all', { timeout: 15000 });
-    await page.getByRole('button', { name: 'Admin Settings' }).click();
+    await page.getByRole('button', { name: 'Admin settings' }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible({ timeout: 15000 });
 

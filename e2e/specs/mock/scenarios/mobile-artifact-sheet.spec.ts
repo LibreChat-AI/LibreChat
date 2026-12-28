@@ -93,13 +93,20 @@ test.describe('mobile artifact sheet drag and dismissal', () => {
           const panelCs = getComputedStyle(node);
           const backdropCs = backdrop ? getComputedStyle(backdrop) : null;
           return {
-            footerBottom: window.innerHeight - parseFloat(panelCs.paddingBottom),
+            footerBottom: window.innerHeight,
+            panelPadding: [
+              panelCs.paddingTop,
+              panelCs.paddingRight,
+              panelCs.paddingBottom,
+              panelCs.paddingLeft,
+            ],
             panelTransitionProperty: panelCs.transitionProperty,
             backdropTransitionProperty: backdropCs?.transitionProperty ?? '',
             backdropFilter: backdropCs?.backdropFilter ?? '',
             backdropWillChange: backdropCs?.willChange ?? '',
           };
         });
+        expect(initialStyles.panelPadding).toEqual(['0px', '0px', '0px', '0px']);
         expect(initialStyles.panelTransitionProperty).toBe('transform, translate, opacity');
         expect(initialStyles.backdropTransitionProperty).toBe('opacity');
         expect(initialStyles.backdropFilter).toBe('none');
@@ -349,6 +356,174 @@ test.describe('mobile artifact sheet drag and dismissal', () => {
         expect(desktopStyles.transitionDuration).toBe('0.35s');
         expect(desktopStyles.inlineTransform).toBe('');
         expect(desktopStyles.inlineHeight).toBe('');
+      } finally {
+        await cleanup(conversationId);
+      }
+    },
+  );
+
+  test(
+    'keeps artifact and session sheets flush with square fullscreen corners ' +
+      '@scenario:mobile-sheet-edge-to-edge-and-fullscreen-corners',
+    async ({ page }) => {
+      const { conversationId, panel } = await openMobileArtifact(
+        page,
+        'Mobile sheet framing regression',
+      );
+      try {
+        const separator = panel.getByRole('separator');
+        await expect(separator).toHaveAttribute('aria-valuenow', '90');
+        await page.waitForTimeout(350);
+
+        const readFrame = () =>
+          panel.evaluate((node) => {
+            const cs = getComputedStyle(node);
+            const rect = node.getBoundingClientRect();
+            const footer = node.querySelector('[role="radiogroup"]')?.parentElement;
+            const footerRect = footer?.getBoundingClientRect();
+            const rootSurfaceRadius = getComputedStyle(document.documentElement)
+              .getPropertyValue('--theme-surface-radius')
+              .trim();
+            return {
+              padding: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft],
+              radii: [
+                cs.borderTopLeftRadius,
+                cs.borderTopRightRadius,
+                cs.borderBottomRightRadius,
+                cs.borderBottomLeftRadius,
+              ],
+              borders: [
+                cs.borderTopWidth,
+                cs.borderRightWidth,
+                cs.borderBottomWidth,
+                cs.borderLeftWidth,
+              ],
+              boxShadow: cs.boxShadow,
+              left: Math.round(rect.left),
+              right: Math.round(rect.right),
+              top: Math.round(rect.top),
+              bottom: Math.round(rect.bottom),
+              footerBottom: Math.round(footerRect?.bottom ?? -1),
+              rootSurfaceRadius,
+            };
+          });
+
+        /* 1) Docked at 90%: flush edge-to-edge, zero padding, rounded top only. */
+        const docked = await readFrame();
+        expect(docked.padding).toEqual(['0px', '0px', '0px', '0px']);
+        expect(docked.left).toBe(0);
+        expect(docked.right).toBe(390);
+        expect(docked.bottom).toBe(844);
+        expect(docked.footerBottom).toBe(844);
+        expect(docked.radii[0]).not.toBe('0px');
+        expect(docked.radii[0]).toBe(docked.radii[1]);
+        expect(docked.radii[2]).toBe('0px');
+        expect(docked.radii[3]).toBe('0px');
+
+        /* Code tab stays flush to the sheet width with no outer border gap. */
+        await panel.getByRole('radio', { name: 'Code' }).click();
+        const codeTab = panel.locator('#artifacts-code');
+        await expect(codeTab).toBeVisible();
+        const codeRect = await codeTab.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return { left: Math.round(r.left), right: Math.round(r.right) };
+        });
+        expect(codeRect).toEqual({ left: 0, right: 390 });
+        await panel.getByRole('radio', { name: 'Preview' }).click();
+
+        /* 2) High contrast adds a top edge only while docked, no side/bottom border or shadow. */
+        await page.evaluate(() => document.documentElement.classList.add('high-contrast'));
+        const highContrastDocked = await readFrame();
+        expect(parseFloat(highContrastDocked.borders[0])).toBeGreaterThan(0);
+        expect(highContrastDocked.borders.slice(1)).toEqual(['0px', '0px', '0px']);
+        expect(highContrastDocked.boxShadow).toMatch(
+          /^(none|(rgba\(0, 0, 0, 0\) 0px 0px 0px 0px(?:, )?)+)$/,
+        );
+
+        /* 3) Full height (100% detent): square corners and no top edge border. */
+        await separator.focus();
+        await page.keyboard.press('End');
+        await expect(separator).toHaveAttribute('aria-valuenow', '100');
+        const fullHeight = await readFrame();
+        expect(fullHeight.top).toBe(0);
+        expect(fullHeight.bottom).toBe(844);
+        expect(fullHeight.padding).toEqual(['0px', '0px', '0px', '0px']);
+        expect(fullHeight.radii).toEqual(['0px', '0px', '0px', '0px']);
+        expect(fullHeight.borders).toEqual(['0px', '0px', '0px', '0px']);
+
+        /* Back down to 90%: top corners return to theme radius. */
+        await page.keyboard.press('ArrowDown');
+        await expect(separator).toHaveAttribute('aria-valuenow', '90');
+        await page.evaluate(() => document.documentElement.classList.remove('high-contrast'));
+        const backToDocked = await readFrame();
+        expect(backToDocked.radii[0]).not.toBe('0px');
+        expect(backToDocked.radii[2]).toBe('0px');
+        expect(backToDocked.radii[3]).toBe('0px');
+
+        /* 4) Fullscreen API mode and back: square corners in fullscreen, top rounded on exit. */
+        await panel.getByRole('button', { name: 'Enter full screen' }).click();
+        await expect(panel.getByRole('button', { name: 'Exit full screen' })).toBeVisible();
+        const fullscreen = await readFrame();
+        expect(fullscreen.top).toBe(0);
+        expect(fullscreen.bottom).toBe(844);
+        expect(fullscreen.padding).toEqual(['0px', '0px', '0px', '0px']);
+        expect(fullscreen.radii).toEqual(['0px', '0px', '0px', '0px']);
+
+        await panel.getByRole('button', { name: 'Exit full screen' }).click();
+        await expect(panel.getByRole('button', { name: 'Enter full screen' })).toBeVisible();
+        const afterFullscreen = await readFrame();
+        expect(afterFullscreen.radii[0]).not.toBe('0px');
+        expect(afterFullscreen.radii[2]).toBe('0px');
+        expect(afterFullscreen.radii[3]).toBe('0px');
+
+        /* 5) RTL keeps full width, zero outer padding, and symmetric top corners. */
+        await page.evaluate(() => document.documentElement.setAttribute('dir', 'rtl'));
+        const rtlFrame = await readFrame();
+        expect(rtlFrame.left).toBe(0);
+        expect(rtlFrame.right).toBe(390);
+        expect(rtlFrame.padding).toEqual(['0px', '0px', '0px', '0px']);
+        expect(rtlFrame.radii[0]).toBe(rtlFrame.radii[1]);
+        await page.evaluate(() => document.documentElement.removeAttribute('dir'));
+
+        /* 6) Close artifact sheet and check mobile session sheet is flush with square corners. */
+        await panel.getByRole('button', { name: 'Close', exact: true }).click();
+        await expect(panel).toBeHidden({ timeout: 2000 });
+
+        const sessionBtn = page.getByTestId('header-background-tasks-button');
+        await expect(sessionBtn).toBeVisible();
+        await sessionBtn.click();
+        const sessionSheet = page.getByTestId('session-rail');
+        await expect(sessionSheet).toBeVisible();
+        await expect(sessionSheet).toHaveAttribute('role', 'dialog');
+
+        await expect
+          .poll(() =>
+            sessionSheet.evaluate((node) => {
+              const cs = getComputedStyle(node);
+              const rect = node.getBoundingClientRect();
+              return {
+                padding: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft],
+                radii: [
+                  cs.borderTopLeftRadius,
+                  cs.borderTopRightRadius,
+                  cs.borderBottomRightRadius,
+                  cs.borderBottomLeftRadius,
+                ],
+                left: Math.round(rect.left),
+                right: Math.round(rect.right),
+                top: Math.round(rect.top),
+                bottom: Math.round(rect.bottom),
+              };
+            }),
+          )
+          .toEqual({
+            padding: ['0px', '0px', '0px', '0px'],
+            radii: ['0px', '0px', '0px', '0px'],
+            left: 0,
+            right: 390,
+            top: 0,
+            bottom: 844,
+          });
       } finally {
         await cleanup(conversationId);
       }

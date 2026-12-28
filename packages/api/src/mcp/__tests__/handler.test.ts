@@ -912,6 +912,97 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         });
       });
 
+      it('parses expires_in as a numeric string on token refresh', async () => {
+        const metadata = {
+          serverName: 'entra-mcp',
+          serverUrl: 'https://mcp.example.com',
+          clientInfo: {
+            client_id: 'test-client-id',
+          },
+          storedTokenEndpoint: 'https://login.microsoftonline.com/tenant/oauth2/v2.0/token',
+        };
+
+        mockFetch.mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            access_token: 'opaque-refreshed-token',
+            token_type: 'Bearer',
+            expires_in: '3599',
+          }),
+        } as Response);
+
+        const refreshed = await MCPOAuthHandler.refreshOAuthTokens(
+          mockRefreshToken,
+          metadata,
+          {},
+          {},
+        );
+
+        expect(refreshed.expires_in).toBe(3599);
+        expect(refreshed.expires_at).toBe(refreshed.obtained_at + 3599 * 1000);
+      });
+
+      it.each([
+        { label: 'missing', body: {} },
+        { label: 'non-numeric string', body: { expires_in: 'invalid' } },
+        { label: 'empty string', body: { expires_in: '' } },
+      ])('leaves expires_at undefined on refresh when expires_in is $label', async ({ body }) => {
+        const metadata = {
+          serverName: 'test-server',
+          serverUrl: 'https://mcp.example.com',
+          clientInfo: { client_id: 'test-client-id' },
+          storedTokenEndpoint: 'https://auth.example.com/oauth/token',
+        };
+
+        mockFetch.mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            access_token: 'new-access-token',
+            token_type: 'Bearer',
+            ...body,
+          }),
+        } as Response);
+
+        const result = await MCPOAuthHandler.refreshOAuthTokens(mockRefreshToken, metadata, {}, {});
+
+        expect(result.expires_at).toBeUndefined();
+        expect(result.expires_in).toBeUndefined();
+      });
+
+      it.each([
+        { label: 'zero string', raw: '0', expected: 0 },
+        { label: 'negative string', raw: '-60', expected: -60 },
+      ])(
+        'preserves an elapsed lifetime when refresh returns $label expires_in',
+        async ({ raw, expected }) => {
+          const metadata = {
+            serverName: 'test-server',
+            serverUrl: 'https://mcp.example.com',
+            clientInfo: { client_id: 'test-client-id' },
+            storedTokenEndpoint: 'https://auth.example.com/oauth/token',
+          };
+
+          mockFetch.mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({
+              access_token: 'expired-access-token',
+              token_type: 'Bearer',
+              expires_in: raw,
+            }),
+          } as Response);
+
+          const result = await MCPOAuthHandler.refreshOAuthTokens(
+            mockRefreshToken,
+            metadata,
+            {},
+            {},
+          );
+
+          expect(result.expires_in).toBe(expected);
+          expect(result.expires_at).toBe(result.obtained_at + expected * 1000);
+        },
+      );
+
       it('should reuse the stored OAuth resource indicator on refresh', async () => {
         const metadata = {
           serverName: 'test-server',

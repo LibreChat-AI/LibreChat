@@ -8,18 +8,20 @@ import { cn } from '~/utils';
 
 interface PeoplePickerSearchItemProps extends React.HTMLAttributes<HTMLDivElement> {
   principal: TPrincipal;
+  /** Shows the type and source under the name instead of the email, when another result has both the same. */
+  showSource?: boolean;
 }
 
 const PeoplePickerSearchItem = forwardRef<HTMLDivElement, PeoplePickerSearchItemProps>(
   function PeoplePickerSearchItem(
-    { principal, className, style, onClick, ...props },
+    { principal, showSource = false, className, style, onClick, ...props },
     forwardedRef,
   ) {
     const localize = useLocalize();
     const { name, email, type } = principal;
 
     const displayName = name?.trim() || localize('com_ui_unknown');
-    const trimmedEmail = email?.trim() || undefined;
+    const trimmedEmail = showSource ? undefined : email?.trim() || undefined;
     const subtitle = trimmedEmail || `${type} (${principal.source || 'local'})`;
 
     /** Semantic series slots rather than palette hues, so the dot moves with the theme. */

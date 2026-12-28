@@ -290,6 +290,7 @@ export function mountSubmission(
   run.mountedSubmission = submission;
   run.runEndPublished = false;
   run.identityConfirmed = false;
+  run.activeRunRenewed = false;
   run.subscribedEpoch = null;
   if (submission.conversation?.conversationId != null) {
     /** A different run starting here owns the conversation's end from now on: an earlier run

@@ -254,6 +254,33 @@ describe('ControlCombobox dropdown caps', () => {
     expect(screen.queryByRole('option', { name: 'Agent 11' })).not.toBeInTheDocument();
   });
 
+  it('ranks empty keys before capping and treats a space as a search', async () => {
+    render(
+      <ControlCombobox
+        selectedValue="missing"
+        items={[
+          { value: 'a', label: 'Alpha' },
+          { value: 'b', label: 'Beta Team' },
+          { value: 'c', label: '' },
+          { value: '', label: 'Default' },
+        ]}
+        setValue={() => undefined}
+        ariaLabel="Agent"
+        searchPlaceholder="Search agents"
+        isCollapsed={false}
+        unsearchedLimit={2}
+      />,
+    );
+    await act(async () => openPopover());
+    const labels = () => screen.getAllByRole('option').map((option) => option.textContent);
+    expect(labels()).toEqual(['Default', '']);
+
+    await act(async () => {
+      fireEvent.change(screen.getByPlaceholderText('Search agents'), { target: { value: ' ' } });
+    });
+    expect(labels()).toEqual(['Beta Team']);
+  });
+
   it('lifts the cap while searching so options past the cut stay reachable', () => {
     renderCapped();
     openPopover();

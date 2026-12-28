@@ -14,18 +14,12 @@ import type { ExtendedFile } from '@librechat/chat';
 import type * as t from 'librechat-data-provider';
 import type { LucideIcon } from 'lucide-react';
 import type { SetterOrUpdater } from 'recoil';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import type { TranslationKeys } from '~/hooks';
 import { MCPServerDefinition } from '~/hooks/MCP/useMCPServerManager';
 
 export function isEphemeralAgent(agentId: string | null | undefined): boolean {
   return isEphemeralAgentId(agentId);
-}
-
-export interface ConfigFieldDetail {
-  title: string;
-  description: string;
-  /** Whether the field holds a secret and should be masked (defaults to masked when omitted). */
-  sensitive?: boolean;
 }
 
 export enum STTEndpoints {
@@ -155,6 +149,8 @@ export type AgentPanelContextType = {
   /** True while the MCP tools list is being fetched and no data has arrived yet,
    * so consumers can show a skeleton instead of an empty "no tools" state. */
   mcpToolsLoading: boolean;
+  /** Set when part of the tool catalog could not be loaded. */
+  catalogFailure?: LoadFailure | null;
   availableMCPServers: MCPServerDefinition[];
   availableMCPServersMap: t.MCPServersListResponse | undefined;
 };
@@ -277,12 +273,6 @@ export type TDisplayProps = TText &
   Pick<TAdditionalProps, 'isCreatedByUser' | 'message'> & {
     showCursor?: boolean;
   };
-
-export type TConfigProps = {
-  userKey: string;
-  setUserKey: React.Dispatch<React.SetStateAction<string>>;
-  endpoint: t.EModelEndpoint | string;
-};
 
 export type TDialogProps = {
   open: boolean;

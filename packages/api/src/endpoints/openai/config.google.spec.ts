@@ -348,6 +348,24 @@ describe('getOpenAIConfig - Google Compatibility', () => {
           maxOutputTokens: 32768,
         });
       });
+
+      it('should cap Gemini 4 long-decode maxOutputTokens at the eight-segment limit on a Google custom endpoint', () => {
+        const apiKey = JSON.stringify({ GOOGLE_API_KEY: 'test-google-key' });
+        const result = getOpenAIConfig(
+          apiKey,
+          {
+            modelOptions: { model: 'gemini-4-neon' },
+            customParams: { defaultParamsEndpoint: 'google' },
+            addParams: { maxOutputTokens: 600000 },
+            reverseProxyUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+          },
+          'Gemini (Custom)',
+        );
+
+        expect(result.llmConfig.modelKwargs).toMatchObject({
+          maxOutputTokens: 524288,
+        });
+      });
     });
 
     describe('URL Context Support via addParams', () => {
@@ -778,6 +796,25 @@ describe('getOpenAIConfig - Google Compatibility', () => {
 
         expect(result.llmConfig.reasoning).toEqual({ effort: 'medium' });
         expect(sentEffort(result)).toBeUndefined();
+      });
+
+      it('removes nested Helium budgets and cache references without suppressing minimal', () => {
+        const google = {
+          thinking_config: { thinking_budget: 512 },
+          cached_content: 'cachedContents/test',
+          topK: 10,
+          safety_settings: [],
+        };
+        const result = getGeminiConfig(
+          { model: 'gemini-helium', thinkingLevel: 'minimal' },
+          { addParams: { extra_body: { google } } },
+        );
+
+        expect(result.llmConfig.modelKwargs?.extra_body).toEqual({
+          google: { safety_settings: [] },
+        });
+        expect(sentEffort(result)).toBe('minimal');
+        expect(google.thinking_config.thinking_budget).toBe(512);
       });
 
       it.each(['thinking_config', 'thinkingConfig'])(

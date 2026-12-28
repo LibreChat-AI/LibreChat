@@ -19,6 +19,7 @@ import {
   WorkspaceSearchContext,
   useWorkspace,
 } from '~/components/Workspace/presentation';
+import { LoadError, NotFound, useUnopened } from '~/components/Workspace/Page/Unopened';
 import usePromptGroupPermissions from '~/hooks/Prompts/usePromptGroupPermissions';
 import PromptResolvedBody from '~/components/Prompts/display/PromptResolvedBody';
 import LangfusePromptMeta from '~/components/Prompts/display/LangfusePromptMeta';
@@ -79,6 +80,7 @@ export default function PromptPage({ promptId, onLeave, onOpen }: PromptPageProp
     enabled: hasAccess && promptId !== '' && !isNew,
   });
   const permissions = usePromptGroupPermissions(query.data);
+  const unopened = useUnopened(query, promptId);
 
   const group = query.data;
   const readOnly = !permissions.canEdit || permissions.isExternal;
@@ -103,13 +105,27 @@ export default function PromptPage({ promptId, onLeave, onOpen }: PromptPageProp
   );
   if (isNew) {
     content = <Create key={NEW_PROMPT} onLeave={onLeave} onOpen={onOpen} />;
-  } else if (query.isLoading || permissions.isLoading) {
+  } else if (!unopened.settled && (query.isLoading || permissions.isLoading)) {
     content = (
-      <div data-page-panes="">
-        <div data-page-form="">
-          <Loading />
+      <>
+        <Back
+          parent={localize('com_ui_prompts')}
+          backLabel={localize('com_ui_back_to_prompts')}
+          name={localize('com_ui_prompt')}
+          unsaved={false}
+          onLeave={onLeave}
+          onSaveAndLeave={(leave) => leave()}
+        />
+        {/* As wide as the page's actions, so on a phone the row they take is there from the start. */}
+        <WorkspaceActions>
+          <Skeleton className="h-9 w-48 rounded-lg" aria-hidden="true" />
+        </WorkspaceActions>
+        <div data-page-panes="">
+          <div data-page-form="">
+            <Loading />
+          </div>
         </div>
-      </div>
+      </>
     );
   } else if (group == null || group._id == null) {
     /* A refresh that fails over a prompt already on screen keeps the editor and its edits. */
@@ -118,22 +134,18 @@ export default function PromptPage({ promptId, onLeave, onOpen }: PromptPageProp
         <Back
           parent={localize('com_ui_prompts')}
           backLabel={localize('com_ui_back_to_prompts')}
-          name={localize('com_ui_prompt_not_found')}
+          name={localize(unopened.failed ? 'com_ui_prompt' : 'com_ui_prompt_not_found')}
           unsaved={false}
           onLeave={onLeave}
           onSaveAndLeave={(leave) => leave()}
         />
-        <div data-page-banner="">
-          <ErrorCard
-            message={
-              <>
-                <p className="font-semibold">{localize('com_ui_prompt_not_found')}</p>
-                <p>{localize('com_ui_prompt_not_found_description')}</p>
-              </>
-            }
-            action={{ label: localize('com_ui_retry'), onClick: () => void query.refetch() }}
-          />
-        </div>
+        {unopened.failed ? (
+          <div data-page-banner="">
+            <LoadError message={localize('com_ui_prompt_load_error')} retry={unopened.retry} />
+          </div>
+        ) : (
+          <NotFound />
+        )}
       </>
     );
   }
@@ -241,6 +253,7 @@ function PromptForm({
       selectionIndex={f.selectionIndex}
       canEdit={permissions.canEdit}
       onSelect={f.onSelect}
+      onDeploy={f.deployByHand}
     />
   );
 
@@ -261,7 +274,16 @@ function PromptForm({
         <Status state={state} className="sr-only" />
         <Menu
           group={group}
-          versionId={!readOnly && prompts.length > 0 ? selected?._id : undefined}
+          /* The only version left goes with the prompt, so it is not offered on its own. */
+          version={
+            !readOnly && prompts.length > 1 && selected?._id != null
+              ? {
+                  id: selected._id,
+                  number: prompts.length - f.selectionIndex,
+                  live: selected._id === group.productionId,
+                }
+              : undefined
+          }
           canDelete={permissions.canDelete && !permissions.isExternal}
           dirty={dirty}
           onDiscard={f.reset}
@@ -284,7 +306,7 @@ function PromptForm({
             label={localize('com_ui_save')}
             formId={formId}
             saving={saving}
-            disabled={!isDirty}
+            disabled={!isDirty || !f.valid}
           />
         )}
       </WorkspaceActions>
@@ -376,7 +398,7 @@ function PromptForm({
             label={localize('com_ui_save')}
             formId={formId}
             saving={saving}
-            disabled={!isDirty}
+            disabled={!isDirty || !f.valid}
             thumb={true}
           />
         </SaveBar>

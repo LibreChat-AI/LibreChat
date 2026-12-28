@@ -1,13 +1,14 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { NEW_CHAT_PATH } from '../helpers';
+import { settle } from './style.helpers';
 import { openSidebar } from './sidebar';
 
 /**
  * A dialog lays its header and footer out the same way at every width: the title starts at the
  * same edge as the message under it, and the actions sit in one row at the end, with a gap
  * between them. A phone used to get a centered title and a full-width, glued stack with the
- * primary action on top. "Confirm Archive" is a plain OGDialogTemplate, so it shows what the
+ * primary action on top. "Confirm archive" is a plain OGDialogTemplate, so it shows what the
  * shared primitive draws.
  */
 test.describe.configure({ timeout: 120_000 });
@@ -34,16 +35,9 @@ async function confirmArchive(page: Page): Promise<Locator> {
   });
   await settings.getByRole('tab', { name: 'Data controls' }).click();
   await settings.getByRole('button', { name: 'Archive all chats' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Confirm Archive' });
+  const dialog = page.getByRole('dialog', { name: 'Confirm archive' });
   await expect(dialog).toBeVisible();
   return dialog;
-}
-
-/** The dialog zooms and slides in, and every rect moves with it until the animation ends. */
-async function settle(dialog: Locator) {
-  await dialog.evaluate(async (node) => {
-    await Promise.allSettled(node.getAnimations({ subtree: true }).map((entry) => entry.finished));
-  });
 }
 
 async function box(locator: Locator) {
@@ -61,7 +55,7 @@ test('a confirmation dialog on a phone lays out like desktop @scenario:dialog-la
     await settle(dialog);
 
     const surface = await box(dialog);
-    const title = await box(dialog.getByRole('heading', { name: 'Confirm Archive' }));
+    const title = await box(dialog.getByRole('heading', { name: 'Confirm archive' }));
     const message = await box(dialog.getByText('Are you sure you want to archive').first());
     const cancel = await box(dialog.getByRole('button', { name: 'Cancel' }));
     const archive = await box(dialog.getByRole('button', { name: 'Archive', exact: true }));

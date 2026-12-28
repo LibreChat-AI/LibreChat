@@ -1,6 +1,7 @@
 import crypto, { createVerify, generateKeyPairSync } from 'node:crypto';
 import type { App, AppConfig, GitHubErrorCode } from './app';
 import type { PullRequestFetch } from '~/pulls/shared';
+import { startRedirect } from '~/pulls/__tests__/helpers/redirect';
 import { GitHubError, createApp } from './app';
 
 const INSTALLATION = 4400;
@@ -850,6 +851,20 @@ describe('createApp owns', () => {
         })),
       });
     };
+
+  it('does not follow a redirect when it redeems a code', async () => {
+    const redirect = await startRedirect();
+    try {
+      const app = createApp(
+        { id: 'Iv1.example', key: KEY, host: 'github.com', timeoutMs: 10_000, client: CLIENT },
+        { fetch: redirect.fetchFn, now: () => START },
+      );
+      await outage(app.owns('code1f2e', INSTALLATION), 'network');
+      expect(redirect.paths).toEqual(['/login/oauth/access_token']);
+    } finally {
+      await redirect.close();
+    }
+  });
 
   it('redeems the code with the client on the app host and asks as that account', async () => {
     const { app, sent } = owner(account([12, INSTALLATION]));

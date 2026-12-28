@@ -1,10 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { Link, CopyCheck } from 'lucide';
-import { Share2Icon, AlertCircle } from 'lucide-react';
+import { AlertCircle } from 'lucide-react';
 import { AccessRoleIds, PrincipalType, ResourceType, SystemRoles } from 'librechat-data-provider';
 import {
   Alert,
-  Label,
   Button,
   Spinner,
   Skeleton,
@@ -20,6 +19,7 @@ import {
   useToastContext,
 } from '@librechat/client';
 import type { TPrincipal } from 'librechat-data-provider';
+import type { Audience } from './audience';
 import {
   useResourcePermissionState,
   useCopyToClipboard,
@@ -33,6 +33,8 @@ import PublicSharingToggle from './PublicSharingToggle';
 import { SelectedPrincipalsList } from './PeoplePicker';
 import { MenuContainerContext } from './container';
 import { permissionErrorKey } from './errors';
+import { getAudience } from './audience';
+import Trigger from './Trigger';
 import { cn } from '~/utils';
 
 export default function GenericGrantAccessDialog({
@@ -45,9 +47,11 @@ export default function GenericGrantAccessDialog({
   disabled = false,
   buttonClassName,
   compact = false,
+  isLinked = false,
   canSharePublic: sharePublic,
   children,
   notice,
+  alone,
   extra,
   open,
   onOpenChange,
@@ -63,8 +67,10 @@ export default function GenericGrantAccessDialog({
   onGrantAccess?: (shares: TPrincipal[], isPublic: boolean, publicRole?: AccessRoleIds) => void;
   disabled?: boolean;
   buttonClassName?: string;
-  /** Draws the trigger as one of a bar's quiet icon actions, keeping its count. */
+  /** Draws the trigger as one of a bar's quiet actions. */
   compact?: boolean;
+  /** Anyone can open it with a public link. The trigger says so, whoever else has access. */
+  isLinked?: boolean;
   /**
    * Lets the caller share with everyone where no role permission says so: a resource whose
    * sharing is held by a system capability (an event connection, by `manage:events`).
@@ -73,6 +79,8 @@ export default function GenericGrantAccessDialog({
   children?: React.ReactNode;
   /** A note the dialog shows above the people it is shared with. */
   notice?: React.ReactNode;
+  /** Says who has access while no person or group is added, where that is not only the viewer. */
+  alone?: React.ReactNode;
   /** A section of the resource's own below the people, which saves by itself. */
   extra?: React.ReactNode;
   /** Opens the dialog from elsewhere, such as a menu item, instead of its own trigger. */
@@ -294,10 +302,6 @@ export default function GenericGrantAccessDialog({
     setUncontrolledOpen(next);
   };
 
-  // Validation and calculated values
-  const totalCurrentShares =
-    knownShares != null ? knownShares + 1 : currentShares.length + (currentIsPublic ? 1 : 0);
-
   // Check if there's at least one owner (user, group, or public with owner role)
   const hasAtLeastOneOwner =
     allShares.some((share) => share.accessRoleId === config?.defaultOwnerRoleId) ||
@@ -307,8 +311,7 @@ export default function GenericGrantAccessDialog({
   const hasPublicChanges = isPublic !== currentIsPublic || publicRole !== currentPublicRole;
   const submitButtonActive = hasChanges || hasPublicChanges;
 
-  // On permissions load failure, keep a compact trigger-sized button so the layout holds,
-  // surfacing the error (and a retry on click) through a tooltip.
+  /** Without the permissions the button names no audience: it says so and reads them again. */
   if (permissionsError) {
     return (
       <TooltipAnchor
@@ -316,76 +319,46 @@ export default function GenericGrantAccessDialog({
         render={
           <Button
             size="sm"
-            variant="outline"
             type="button"
-            disabled={disabled}
+            variant={compact ? 'ghost' : 'outline'}
+            disabled={disabled || isFetchingPermissions}
             onClick={() => refetchPermissions()}
-            aria-label={localize('com_ui_permissions_failed_load')}
-            className={cn('h-9', buttonClassName)}
+            aria-label={`${localize('com_ui_retry')}: ${localize('com_ui_permissions_failed_load')}`}
+            className={cn(!compact && 'h-9', buttonClassName)}
           >
-            <div className="text-text-destructive flex min-w-[2rem] items-center justify-center">
-              <span className="flex h-6 w-6 items-center justify-center">
-                {isFetchingPermissions ? (
-                  <Spinner className="h-4 w-4" />
-                ) : (
-                  <AlertCircle className="icon-md h-4 w-4" aria-hidden="true" />
-                )}
-              </span>
-            </div>
+            {isFetchingPermissions ? (
+              <Spinner className="size-4" />
+            ) : (
+              <AlertCircle className="text-text-destructive size-4" aria-hidden="true" />
+            )}
+            <span>{localize('com_ui_retry')}</span>
           </Button>
         }
       />
     );
   }
 
-  const compactTrigger = (
-    <Button
-      size="sm"
-      variant="ghost"
-      aria-label={localize('com_ui_share_var', {
-        0: config?.getShareMessage(resourceName, localize),
-      })}
-      type="button"
-      disabled={disabled}
-    >
-      <Share2Icon className="size-4" aria-hidden="true" />
-      {totalCurrentShares > 0 && <span className="tabular-nums">{totalCurrentShares}</span>}
-    </Button>
-  );
-
-  const defaultTrigger = (
-    <Button
-      size="sm"
-      variant="outline"
-      aria-label={localize('com_ui_share_var', {
-        0: config?.getShareMessage(resourceName, localize),
-      })}
-      type="button"
-      disabled={disabled}
-      className={cn('h-9', buttonClassName)}
-    >
-      <div className="text-status-info flex min-w-[2rem] items-center justify-center gap-2">
-        <span className="flex h-6 w-6 items-center justify-center">
-          <Share2Icon className="icon-md h-4 w-4" />
-        </span>
-        {totalCurrentShares > 0 && (
-          <Label variant="secondary" className="cursor-pointer text-sm font-medium">
-            {totalCurrentShares}
-          </Label>
-        )}
-      </div>
-    </Button>
-  );
-  let TriggerComponent: React.ReactNode = defaultTrigger;
-  if (children) {
-    TriggerComponent = children;
-  } else if (compact) {
-    TriggerComponent = compactTrigger;
-  }
-
   const shareTitle = localize('com_ui_share_var', {
     0: config?.getShareMessage(resourceName, localize),
   });
+  let audience: Audience | undefined;
+  if (permissionsData) {
+    audience = getAudience({
+      shares: currentShares,
+      isPublic: currentIsPublic,
+      ownerRole: config.defaultOwnerRoleId,
+      userId: user?.id,
+    });
+  } else if (knownShares != null) {
+    audience = knownShares > 0 ? 'shared' : 'you';
+  }
+  if (isLinked) {
+    audience = 'linked';
+  }
+  /** A public link that could not be looked up, or is off for now, must not read as "only you". */
+  if (resourceType === ResourceType.ARTIFACT && (audience === 'you' || audience === 'owner')) {
+    audience = 'unsaid';
+  }
 
   /** The signed-in user's grant stays in the draft but is not listed while it is the draft's only
    *  ownership path (no other owner grant, no public owner role), so "only you" is the baseline.
@@ -412,7 +385,19 @@ export default function GenericGrantAccessDialog({
 
   const dialog = (
     <OGDialog open={isModalOpen} onOpenChange={handleModalOpenChange} triggerRef={triggerRef} modal>
-      {!controlled && <OGDialogTrigger asChild>{TriggerComponent}</OGDialogTrigger>}
+      {!controlled && (
+        <OGDialogTrigger asChild>
+          {children || (
+            <Trigger
+              title={shareTitle}
+              audience={audience}
+              compact={compact}
+              disabled={disabled}
+              className={buttonClassName}
+            />
+          )}
+        </OGDialogTrigger>
+      )}
       <OGDialogContent
         ref={setMenuContainer}
         className={cn(
@@ -447,8 +432,9 @@ export default function GenericGrantAccessDialog({
           </OGDialogDescription>
         </OGDialogHeader>
 
+        {/* A scrolling area clips focus rings at its edge: room for them, with nothing moved. */}
         <div
-          className="min-h-0 flex-1 space-y-4 overflow-y-auto pb-2"
+          className="-mx-1 -mt-1 min-h-0 flex-1 space-y-4 overflow-y-auto px-1 pt-1 pb-2"
           aria-busy={isLoadingPermissions}
         >
           {notice}
@@ -478,7 +464,7 @@ export default function GenericGrantAccessDialog({
                 {listed.length === 0 ? (
                   !isPublic && (
                     <p className="text-text-secondary py-4 text-center text-sm">
-                      {localize('com_ui_share_only_you')}
+                      {alone ?? localize('com_ui_share_only_you')}
                     </p>
                   )
                 ) : (

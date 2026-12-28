@@ -15,6 +15,7 @@ const {
   writeSandboxFile,
 } = require('~/server/services/Files/Code/process');
 const {
+  grantOwner,
   checkAccess,
   isMemoryEnabled,
   canAuthorSkillFiles,
@@ -26,15 +27,15 @@ const {
   createSkillLearningDeps,
   createSkillManagementFileSaver,
   createSkillStorageResolver,
+  getDeploymentSkillById,
   isDeploymentSkillFileSource,
   getDeploymentSkillDownloadStream,
+  bindToolPlan,
 } = require('@librechat/api');
 const {
   Permissions,
   ResourceType,
   PermissionBits,
-  AccessRoleIds,
-  PrincipalType,
   PermissionTypes,
   AgentCapabilities,
 } = require('librechat-data-provider');
@@ -113,13 +114,10 @@ function canEditSkill({ req, skillId }) {
 }
 
 function grantSkillOwner({ req, skillId }) {
-  return grantPermission({
-    principalType: PrincipalType.USER,
-    principalId: req.user.id,
-    resourceType: ResourceType.SKILL,
-    resourceId: skillId,
-    accessRoleId: AccessRoleIds.SKILL_OWNER,
-    grantedBy: req.user.id,
+  return grantOwner(grantPermission, {
+    type: ResourceType.SKILL,
+    id: String(skillId),
+    userId: req.user.id,
   });
 }
 
@@ -198,7 +196,7 @@ function buildSkillPrimedIdsByName(manualSkillPrimes, alwaysApplySkillPrimes) {
  * @returns {object}
  */
 function buildAgentToolContext({ agent, config }) {
-  return {
+  const context = {
     agent,
     fileEncodingAgent: {
       provider: config.provider,
@@ -214,7 +212,7 @@ function buildAgentToolContext({ agent, config }) {
      *  the producing agent's config in multi-endpoint graphs. */
     endpoint: config.endpoint,
     endpointTokenConfig: config.endpointTokenConfig,
-    toolRegistry: config.toolRegistry,
+    toolDefinitions: config.toolDefinitions,
     backgroundToolNames: config.backgroundToolNames,
     intentToolNames: config.intentToolNames,
     mcpAvailableTools: config.mcpAvailableTools,
@@ -233,6 +231,7 @@ function buildAgentToolContext({ agent, config }) {
       buildSkillPrimedIdsByName(config.manualSkillPrimes, config.alwaysApplySkillPrimes) ?? {},
     provisionState: config.provisionState,
   };
+  return bindToolPlan(context, config);
 }
 
 /** Resolves the full run-level gate used to expose inline memory tools. */
@@ -346,7 +345,11 @@ function getSkillToolDeps() {
 }
 
 function getSkillLearningDeps() {
-  return createSkillLearningDeps(db, canEditSkill);
+  return createSkillLearningDeps(db, canEditSkill, {
+    canCreateSkill,
+    getDeploymentSkillById,
+    skillRevisions: skillToolDeps.skillRevisions,
+  });
 }
 
 module.exports = {

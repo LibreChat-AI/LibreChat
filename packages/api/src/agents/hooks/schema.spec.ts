@@ -298,4 +298,53 @@ describe('parsePluginHooks', () => {
       ]),
     );
   });
+
+  test('leaves out what it cannot read and keeps its neighbours', () => {
+    const good = { type: 'command', command: 'guard' };
+    const result = parsePluginHooks({
+      hooks: {
+        PreToolUse: [
+          { matcher: 'Bash', hooks: [{ type: 'command' }, good, { ...good, futureMode: 1 }] },
+          { matcher: 'Write', hooks: [good], futureScope: 'x' },
+          { matcher: 'Edit', hooks: [good] },
+        ],
+        Stop: [],
+        SessionStart: 'nothing',
+      },
+    });
+
+    expect(result).toMatchObject({
+      success: true,
+      document: {
+        hooks: {
+          PreToolUse: [
+            { matcher: 'Bash', hooks: [good] },
+            { matcher: 'Edit', hooks: [good] },
+          ],
+        },
+      },
+    });
+    expect(result.issues.map((issue) => issue.path)).toEqual([
+      'hooks.PreToolUse.0.hooks.0.command',
+      'hooks.PreToolUse.0.hooks.2',
+      'hooks.PreToolUse.1',
+      'hooks.Stop',
+      'hooks.SessionStart',
+    ]);
+  });
+
+  test.each(['constructor', 'toString'])('reads an event named %s like any unknown one', (name) => {
+    const groups = [{ hooks: [{ type: 'command', command: 'guard' }] }];
+    const result = parsePluginHooks({ hooks: { [name]: groups } });
+    expect(result).toMatchObject({ success: true, issues: [] });
+    expect(result.success && Object.entries(result.document.hooks)).toEqual([[name, groups]]);
+  });
+
+  test('refuses a document with too many handlers as a whole', () => {
+    const hooks = Array.from({ length: 32 }, () => ({ type: 'command', command: 'guard' }));
+    const result = parsePluginHooks({
+      hooks: { PreToolUse: Array.from({ length: 17 }, () => ({ hooks })) },
+    });
+    expect(result.success).toBe(false);
+  });
 });

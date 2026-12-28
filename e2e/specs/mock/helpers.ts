@@ -45,8 +45,9 @@ export function isAgentGenerationStart(response: Response) {
   );
 }
 
+/** The name starts with the current model once there is one. */
 export const modelSelectorTrigger = (page: Page) =>
-  page.getByRole('button', { name: 'Select a model', exact: true }).first();
+  page.getByRole('button', { name: /(^|, )Select a model$/ }).first();
 
 export const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -62,7 +63,7 @@ export const isTransparentColor = (color: string) =>
 export async function selectMockEndpoint(page: Page, endpoint: MockEndpoint) {
   const trigger = modelSelectorTrigger(page);
   await trigger.click();
-  const option = page.getByRole('option', { name: endpoint.label });
+  const option = page.getByRole('treeitem', { name: endpoint.label });
   await expect(option).toBeVisible();
   const expands = (await option.getAttribute('aria-expanded')) != null;
   await option.click();
@@ -97,7 +98,9 @@ export async function selectModelSpec(page: Page, label: string) {
     return;
   }
   await trigger.click();
-  await page.getByRole('option', { name: new RegExp(`(^|\\s)${escapeRegExp(label)}\\b`) }).click();
+  await page
+    .getByRole('treeitem', { name: new RegExp(`(^|\\s)${escapeRegExp(label)}\\b`) })
+    .click();
   await expect(trigger).toContainText(label);
 }
 
@@ -133,12 +136,12 @@ export async function enableMemory(page: Page) {
 
 /** Enable the ephemeral Code Interpreter (execute_code) capability from the palette. */
 export async function enableCodeInterpreter(page: Page) {
-  await enableBuiltinTool(page, 'Run Code');
+  await enableBuiltinTool(page, 'Run code');
 }
 
 /** Enable the ephemeral File Search capability from the composer palette. */
 export async function enableFileSearch(page: Page) {
-  await enableBuiltinTool(page, 'File Search');
+  await enableBuiltinTool(page, 'File search');
 }
 
 /** The conversation messages container. */
@@ -385,16 +388,15 @@ export async function getAccessToken(page: Page): Promise<string> {
   return body.token;
 }
 
-export async function requestJson<T>(
-  page: Page,
-  params: {
-    path: string;
-    token: string;
-    method?: string;
-    body?: unknown;
-  },
-): Promise<T> {
-  const result = await page.evaluate(
+type JsonRequest = {
+  path: string;
+  token: string;
+  method?: string;
+  body?: unknown;
+};
+
+async function sendJson(page: Page, params: JsonRequest) {
+  return page.evaluate(
     async ({ accessToken, body, method, urlPath }) => {
       const headers: Record<string, string> = {
         Authorization: `Bearer ${accessToken}`,
@@ -425,7 +427,9 @@ export async function requestJson<T>(
       urlPath: params.path,
     },
   );
+}
 
+function jsonBody<T>(params: JsonRequest, result: Awaited<ReturnType<typeof sendJson>>): T {
   if (!result.ok) {
     throw new Error(
       `Expected ${params.method ?? 'GET'} ${params.path} to return 2xx, got ${result.status}: ${result.text}`,
@@ -434,8 +438,31 @@ export async function requestJson<T>(
   return result.json as T;
 }
 
+export async function requestJson<T>(page: Page, params: JsonRequest): Promise<T> {
+  return jsonBody<T>(params, await sendJson(page, params));
+}
+
 export async function fetchJson<T>(page: Page, path: string, token: string): Promise<T> {
   return requestJson<T>(page, { path, token });
+}
+
+/**
+ * A run's status, or `undefined` while the route answers 503 `SERVER_NOT_READY`: it does so, with
+ * `Retry-After`, while the state of an ended or paused run is being saved, and the app asks again.
+ * Any other failure throws. Poll this wherever the run being read may be ending.
+ */
+export async function readRunStatus<T = { active: boolean }>(
+  page: Page,
+  conversationId: string,
+  token: string,
+): Promise<T | undefined> {
+  const params = { path: `/api/agents/chat/status/${encodeURIComponent(conversationId)}`, token };
+  const result = await sendJson(page, params);
+  const code = (result.json as { code?: unknown } | null)?.code;
+  if (result.status === 503 && code === 'SERVER_NOT_READY') {
+    return undefined;
+  }
+  return jsonBody<T>(params, result);
 }
 
 /** Base URLs of the fake code-exec + RAG servers started by playwright.config.mock.ts. */
@@ -554,7 +581,7 @@ export async function uploadViaUnifiedButton(page: Page, file: AttachFile) {
   await page.getByRole('button', { name: 'Attach and tools', exact: true }).click();
   const palette = page.getByRole('dialog', { name: 'Attach and tools', exact: true });
   const sourceRow = palette.getByRole('button', {
-    name: /^(From Local Computer|Upload to Provider)$/,
+    name: /^(From local computer|Upload to provider)$/,
   });
   await expect(sourceRow).toBeVisible();
   const [fileChooser] = await Promise.all([page.waitForEvent('filechooser'), sourceRow.click()]);
@@ -567,13 +594,13 @@ export async function uploadViaUnifiedButton(page: Page, file: AttachFile) {
 }
 
 const legacyDestinationRows: Record<string, { key: string; label: string }> = {
-  'Upload to Code Environment': {
+  'Upload to code environment': {
     key: 'local:execute_code',
-    label: 'Upload to Code Environment',
+    label: 'Upload to code environment',
   },
-  'Upload for File Search': {
+  'Upload for file search': {
     key: 'local:file_search',
-    label: 'Upload for File Search',
+    label: 'Upload for file search',
   },
 };
 

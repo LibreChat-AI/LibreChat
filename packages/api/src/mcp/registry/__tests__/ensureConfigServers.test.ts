@@ -73,6 +73,24 @@ describe('MCPServersRegistry — ensureConfigServers', () => {
     await registry.reset();
   });
 
+  it('tags a proxy that librechat.yaml does not set for the server', async () => {
+    const proxy = 'http://proxy.internal:3128';
+    registry.setYamlServerOptions({ named: { ...sseConfig, proxy } });
+    const result = await registry.ensureConfigServers({
+      named: { ...sseConfig, title: 'Renamed', proxy },
+      changed: { ...sseConfig, proxy },
+      claims: { ...sseConfig, proxy, storedProxy: false } as t.ParsedServerConfig,
+      direct: { ...sseConfig, storedProxy: true } as t.ParsedServerConfig,
+    });
+    const tags = Object.entries(result).map(([name, config]) => [name, config.storedProxy]);
+    expect(Object.fromEntries(tags)).toEqual({
+      named: undefined,
+      changed: true,
+      claims: true,
+      direct: undefined,
+    });
+  });
+
   afterEach(() => {
     inspectSpy.mockClear();
   });

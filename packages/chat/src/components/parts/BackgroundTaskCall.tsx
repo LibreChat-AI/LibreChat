@@ -16,6 +16,7 @@ import OutputRenderer from './OutputRenderer';
 import { TOOL_ROW_CLASSES } from './rows';
 import ProgressText from './ProgressText';
 import ToolCallInfo from './ToolCallInfo';
+import { RowNote } from './rating';
 import ToolIcon from './ToolIcon';
 
 export default function BackgroundTaskCall({
@@ -132,6 +133,7 @@ export default function BackgroundTaskCall({
           />
         </div>
       )}
+      <RowNote open={showCode && phase === 'completed'} />
       <div
         data-background-task-fold
         data-expanded={showCode}

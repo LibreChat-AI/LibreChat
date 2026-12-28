@@ -331,7 +331,8 @@ function Palette({
   /** Set while the palette closes to hand over to a dialog, so its close does
    *  not pull focus back into the composer from under the dialog. */
   const openingCatalogRef = useRef(false);
-  /** Where focus lands when a "Show all" dialog closes. */
+  /** Where focus lands when a dialog the palette opened closes: "Show all", or an upload
+   *  destination's own. */
   const catalogReturnRef = useRef<HTMLElement | null>(null);
   const {
     favorites: favoritesEnabled,
@@ -893,6 +894,12 @@ function Palette({
         return;
       }
       if (row.type === 'attach') {
+        /* The palette's own close rule: a touch leaves the field alone, so the on-screen
+           keyboard stays down. */
+        const touch = touchInteractionRef.current ?? window.matchMedia('(pointer: coarse)').matches;
+        catalogReturnRef.current = touch
+          ? null
+          : (anchorRef.current?.querySelector<HTMLElement>('[data-testid="text-input"]') ?? null);
         popover.hide();
         row.entry.onSelect();
         return;
@@ -1067,18 +1074,16 @@ function Palette({
                   setActiveKey(row.key);
                   setScrollToActive(false);
                 }}
-                className={cn(
-                  'flex shrink-0 items-center rounded-md',
-                  index === activeIndex && 'bg-surface-hover',
-                )}
+                className="flex shrink-0 items-center self-center"
               >
                 {/* Ends where the check mark of the rows below ends, and its snug size keeps the
                     pill clear of the pin column of the rows above. */}
                 <Button
                   type="button"
-                  variant="section-action"
+                  variant="quiet"
                   size="snug-xs"
                   tabIndex={-1}
+                  data-active={index === activeIndex || undefined}
                   aria-label={localize('com_ui_composer_show_all_label', { 0: row.label })}
                   onClick={(event) => handleRowClick(event, index)}
                 >

@@ -3,6 +3,7 @@ process.env.CREDS_KEY =
 
 // Loaded via dynamic import in beforeAll so encryption initializes after
 // CREDS_KEY is set above (encryptV3 reads the key at module load).
+let openRunSettings: typeof import('./secrets').openRunSettings;
 let decryptConfigSecret: typeof import('./secrets').decryptConfigSecret;
 let encryptConfigSecretFields: typeof import('./secrets').encryptConfigSecretFields;
 let encryptConfigSecrets: typeof import('./secrets').encryptConfigSecrets;
@@ -32,6 +33,7 @@ let encryptV3: typeof import('@librechat/data-schemas').encryptV3;
 
 beforeAll(async () => {
   ({
+    openRunSettings,
     decryptConfigSecret,
     encryptConfigSecretFields,
     encryptConfigSecrets,
@@ -1976,5 +1978,134 @@ describe('remote SDK deployment credentials', () => {
     });
     expect(redacted.endpoints.agents.sdkRuntimes.env.remote.secret).toBe('${SDK_RUNTIME_SECRET}');
     expect(JSON.stringify(redacted)).not.toContain('private-runtime-secret');
+  });
+
+  it('redacts the credential of a remote A2A agent', () => {
+    const card = 'https://agent.example/card.json';
+    const runtime = (secret: string) => ({ a2a: { card, auth: { type: 'bearer', secret } } });
+    const sdkRuntimes = { travel: runtime('private-a2a-secret'), env: runtime('${A2A_SECRET}') };
+    const redacted = redactResolvedConfigSecrets({ endpoints: { agents: { sdkRuntimes } } });
+    expect(redacted.endpoints.agents.sdkRuntimes).toEqual({
+      env: runtime('${A2A_SECRET}'),
+      travel: { a2a: { card, auth: { type: 'bearer' } } },
+    });
+  });
+});
+
+describe('speech OpenAI headers secret map redaction', () => {
+  it('masks speech.tts.openai.headers and speech.stt.openai.headers values while keeping header names', () => {
+    const redacted = redactConfigSecrets({
+      speech: {
+        tts: {
+          openai: {
+            url: 'https://gateway.internal/v1/audio/speech',
+            headers: {
+              'x-gateway-key': 'secret-tts-key',
+              'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+            },
+          },
+        },
+        stt: {
+          openai: {
+            url: 'https://gateway.internal/v1/audio/transcriptions',
+            headers: { 'x-gateway-key': 'secret-stt-key' },
+          },
+        },
+      },
+    });
+
+    expect(redacted.speech.tts.openai.headers).toEqual({
+      'x-gateway-key': '***',
+      'x-end-user': '***',
+    });
+    expect(redacted.speech.stt.openai.headers).toEqual({
+      'x-gateway-key': '***',
+    });
+    expect(JSON.stringify(redacted)).not.toContain('secret-tts-key');
+    expect(JSON.stringify(redacted)).not.toContain('secret-stt-key');
+  });
+});
+
+describe('openRunSettings', () => {
+  it('opens what a run reads, and nothing that only the web process does', () => {
+    const [ocr, traces, custom, azure, speech, mcp] = [
+      'ocr',
+      'traces',
+      'custom',
+      'azure',
+      'speech',
+      'mcp',
+    ].map(encryptV3);
+    const settings = openRunSettings({
+      ocr: { apiKey: ocr },
+      langfuse: { secretKey: traces },
+      webSearch: { serperApiKey: '${SERPER_API_KEY}' },
+      endpoints: {
+        custom: [
+          { name: 'one', apiKey: custom },
+          { name: 'two', apiKey: 'user_provided' },
+        ],
+        azureOpenAI: { groups: [{ group: 'eu', apiKey: azure }] },
+      },
+      speech: { stt: { openai: { apiKey: speech } } },
+      mcpServers: { files: { apiKey: { key: mcp } } },
+    });
+    expect(Object.fromEntries(settings)).toEqual({
+      [ocr]: 'ocr',
+      [traces]: 'traces',
+      [custom]: 'custom',
+      [azure]: 'azure',
+    });
+  });
+
+  it("leaves out an MCP server's client secret, which a run knows by the mark that both have", async () => {
+    const { withRunTicket } = await import('~/agents/host/context');
+    const { deriveRunKeys } = await import('~/agents/host/keys');
+    const [key, secret] = ['server-key', 'client-secret'].map(encryptV3);
+    const oauth = { client_id: 'client-1', client_secret: secret };
+    const config = { mcpConfig: { files: { apiKey: { key }, oauth } } };
+    const settings = openRunSettings(config);
+    expect(Object.fromEntries(settings)).toEqual({ [key]: 'server-key' });
+
+    const web = resolveRuntimeConfigSecrets(config).mcpConfig.files;
+    expect(web).toMatchObject({
+      apiKey: { key: 'server-key' },
+      oauth: { client_secret: 'client-secret' },
+    });
+    const grant = { keys: deriveRunKeys('f'.repeat(64), undefined), settings };
+    const run = withRunTicket('t', () => resolveRuntimeConfigSecrets(config), { grant }).mcpConfig
+      .files;
+    const mark = run.oauth.client_secret;
+    expect(run).toMatchObject({
+      apiKey: { key: 'server-key' },
+      secretMarks: { clientSecret: mark },
+    });
+    expect(web).toMatchObject({ secretMarks: { clientSecret: mark } });
+    expect([secret, 'client-secret']).not.toContain(mark);
+  });
+
+  it('is where a run takes them from', async () => {
+    const { withRunTicket } = await import('~/agents/host/context');
+    const { deriveRunKeys } = await import('~/agents/host/keys');
+    const sealed = `v3:${'0'.repeat(32)}:abcd`;
+    const grant = {
+      keys: deriveRunKeys(process.env.CREDS_KEY ?? '', undefined),
+      settings: new Map([[sealed, '${JWT_SECRET}']]),
+    };
+    /** A reference in it is not looked up, as in one process. */
+    expect(withRunTicket('ticket', () => resolveConfigSecret(sealed), { grant })).toBe(
+      '${JWT_SECRET}',
+    );
+    const groups = [{ group: 'eu', apiKey: sealed }];
+    expect(
+      withRunTicket(
+        'ticket',
+        () => resolveRuntimeConfigSecrets({ endpoints: { azureOpenAI: { groups } } }),
+        { grant },
+      ),
+    ).toEqual({
+      endpoints: { azureOpenAI: { groups: [{ group: 'eu', apiKey: '${JWT_SECRET}' }] } },
+    });
+    expect(resolveConfigSecret(sealed)).not.toBe('${JWT_SECRET}');
   });
 });

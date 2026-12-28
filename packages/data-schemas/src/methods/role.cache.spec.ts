@@ -172,3 +172,28 @@ describe('getRoleByName cache is scoped to the active tenant', () => {
     }
   });
 });
+
+describe('getRoleByName with a field selection', () => {
+  it('leaves the whole role for the next caller', async () => {
+    await seedRole(TENANT_A, true);
+    await runAs(TENANT_A, async () => {
+      const selected = await getRoleByName(ROLE_NAME, '_id');
+      expect(usePromptsPermission(selected)).toBeUndefined();
+      expect(usePromptsPermission(await getRoleByName(ROLE_NAME))).toBe(true);
+    });
+  });
+
+  it('keeps it that way when another server creates the system role first', async () => {
+    const { save } = Role.prototype;
+    jest.spyOn(Role.prototype, 'save').mockImplementationOnce(async function (
+      this: mongoose.Document,
+    ) {
+      await save.apply(this);
+      throw Object.assign(new Error('duplicate key'), { code: 11000 });
+    });
+
+    await getRoleByName(SystemRoles.USER, '_id');
+
+    expect(usePromptsPermission(await getRoleByName(SystemRoles.USER))).toBe(true);
+  });
+});

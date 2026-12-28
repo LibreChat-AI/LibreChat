@@ -3,7 +3,7 @@ import type { Agent, AgentDisplay, TConfig, TEndpointsConfig } from 'librechat-d
 import type { ErrorEnvironment } from '../endpoint';
 import {
   supportsCompaction,
-  resolveErrorEndpoint,
+  resolveErrorEndpoint as resolveNamed,
   resolveErrorIdentity,
   isUserProvidedEndpointConfig,
 } from '../endpoint';
@@ -41,8 +41,8 @@ describe('isUserProvidedEndpointConfig', () => {
     expect(isUserProvidedEndpointConfig(cfg({ userProvideSecretAccessKey: true }))).toBe(true);
   });
 
-  it('returns false for a user-provided base URL alone', () => {
-    expect(isUserProvidedEndpointConfig(cfg({ userProvideURL: true }))).toBe(false);
+  it('returns true for a user-provided base URL alone', () => {
+    expect(isUserProvidedEndpointConfig(cfg({ userProvideURL: true }))).toBe(true);
   });
 
   it('returns false when no credential is user-provided', () => {
@@ -97,6 +97,12 @@ describe('resolveErrorIdentity', () => {
     ).toBe('agent_lane');
   });
 });
+
+const resolveErrorEndpoint = (
+  source: Parameters<typeof resolveNamed>[0],
+  payloadEndpoint: string | undefined,
+  env: ErrorEnvironment,
+) => resolveNamed(source, payloadEndpoint, env, (key) => key);
 
 describe('resolveErrorEndpoint', () => {
   it('names a plain row’s provider and model, and who owns its key', () => {
@@ -169,4 +175,56 @@ describe('resolveErrorEndpoint', () => {
       resolveErrorEndpoint({ endpoint: 'assistants' }, undefined, on).compactionAvailable,
     ).toBe(false);
   });
+
+  it.each([
+    ['remote A2A', { runtime: 'a2a' as const }, 'a2a' as const],
+    ['coding runtime (list)', { runtime: 'other' as const }, 'other' as const],
+    [
+      'coding runtime (binding)',
+      { sdk_runtime: { id: 'codex', protocolVersion: 1 as const } },
+      'other' as const,
+    ],
+  ])(
+    'ignores the unused stored provider and model for a %s agent while keeping its name and record',
+    (_label, extra, expectedRuntime) => {
+      const runtimeAgent = {
+        id: 'agent_remote',
+        name: 'Atlas Remote',
+        provider: 'openAI',
+        model: 'gpt-x',
+        ...extra,
+      } as unknown as Agent;
+      const env = environment({
+        agentsMap: { agent_remote: runtimeAgent },
+        savedAgents: { agent_remote: runtimeAgent },
+      });
+
+      const resolved = resolveErrorEndpoint(
+        { endpoint: EModelEndpoint.agents, model: 'agent_remote' },
+        undefined,
+        env,
+      );
+      expect(resolved).toMatchObject({
+        endpoint: undefined,
+        endpointType: undefined,
+        provider: undefined,
+        model: undefined,
+        agentName: 'Atlas Remote',
+        runtime: expectedRuntime,
+        userProvidesCredentials: false,
+      });
+      expect(resolved.agent).toBe(runtimeAgent);
+
+      const withPayload = resolveErrorEndpoint(
+        { endpoint: EModelEndpoint.agents, model: 'agent_remote' },
+        'proxy',
+        env,
+      );
+      expect(withPayload).toMatchObject({
+        endpoint: 'proxy',
+        provider: 'proxy',
+        userProvidesCredentials: true,
+      });
+    },
+  );
 });

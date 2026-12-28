@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { getTenantId, getUserId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import type { ScheduleMethods } from '@librechat/data-schemas';
 import type { IJobStoreV2 } from '~/stream/interfaces/IJobStore';
+import type { TextKey } from '~/protection/private/crypto';
 import type { ResolvedFixedResume } from './occurrence';
 import { loadFixedResumeTarget, loadFixedStopTarget } from './occurrence';
 import { createPrivateTextCipher } from '~/protection/private/crypto';
@@ -65,7 +66,7 @@ function binding(purpose: Purpose | 'stop', scope: Scope): string[] | undefined 
 /** The deployment credential key must be shared by replicas. Neither path grants a claim
  * or subscribes; the consumer must fence that operation with the returned pause identity. */
 export function createFixedPauseReferences(deps: {
-  key: string;
+  key: TextKey;
   registry: Pick<ScheduleMethods, 'getFixedScheduleJob'>;
   store: Pick<IJobStoreV2, 'getJob'>;
 }): FixedPauseReferences {

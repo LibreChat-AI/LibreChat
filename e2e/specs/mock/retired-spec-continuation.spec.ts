@@ -1,4 +1,3 @@
-import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { TMessage, TStartupConfig } from 'librechat-data-provider';
 import { deleteConversations, withMongo } from './db';
@@ -10,6 +9,7 @@ import {
   selectMockEndpoint,
   sendMessageAndWaitForCompletion,
 } from './helpers';
+import { expect, test, unroute } from './fixtures';
 
 test('continues a saved chat whose hidden spec moved off a retired endpoint', async ({ page }) => {
   await continueSavedSpec(page);
@@ -89,7 +89,7 @@ async function continueSavedSpec(page: Page, retry?: 'sidebar' | 'url' | 'restor
     if (retry) {
       const action = page.getByRole('button', { name: 'Retry', exact: true });
       await expect(action).toBeVisible();
-      await page.unroute(`**/api/convos/${conversationId}`);
+      await unroute(page, `**/api/convos/${conversationId}`);
       await action.click();
       await expect(action).toBeHidden();
       await expect(page.getByText('Original turn before retirement')).toBeVisible();

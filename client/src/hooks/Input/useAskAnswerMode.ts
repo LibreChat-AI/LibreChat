@@ -141,6 +141,7 @@ export default function useAskAnswerMode(conversationId?: string | null) {
     conversationId: typeof conversationId;
     actionId: string;
     submitting: boolean;
+    composerAnswers: boolean;
     composerText: string;
   } | null>(null);
   /** Expiration and server-side removal bypass the success callback. Recover
@@ -158,6 +159,7 @@ export default function useAskAnswerMode(conversationId?: string | null) {
         conversationId,
         actionId: liveAsk.actionId,
         submitting,
+        composerAnswers,
         composerText:
           sameAction && submitting && previous.submitting
             ? previous.composerText
@@ -175,6 +177,21 @@ export default function useAskAnswerMode(conversationId?: string | null) {
       ([, stash]) => stash.conversationId === conversationId,
     );
     if (!stashed) {
+      if (
+        !saveDrafts &&
+        previous != null &&
+        previous.composerAnswers &&
+        previous.conversationId === conversationId &&
+        getAskStatus(previous.actionId) !== 'submitted'
+      ) {
+        const composerText = formContext?.getValues('text') ?? '';
+        const clearable = !previous.submitting || composerText === previous.composerText;
+        if (clearable && composerText !== '') {
+          setAnswerDrafts((current) => ({ ...current, [previous.actionId]: composerText }));
+          setExpandedIds((current) => current.filter((id) => id !== previous.actionId));
+          formContext?.setValue('text', '');
+        }
+      }
       return;
     }
     const [actionId, stash] = stashed;
@@ -189,6 +206,12 @@ export default function useAskAnswerMode(conversationId?: string | null) {
         ? !previous.submitting || composerText === previous.composerText
         : composerText === '';
     if (restorable) {
+      /** With drafts off the composer is the only copy of an answer typed there. The question
+       *  keeps it before the message goes back, so an expiry can still hand it over. */
+      if (!saveDrafts && previous?.actionId === actionId && composerText !== stash.text) {
+        setAnswerDrafts((current) => ({ ...current, [actionId]: composerText }));
+        setExpandedIds((current) => current.filter((id) => id !== actionId));
+      }
       formContext?.setValue('text', stash.text);
     }
     setReleasedComposerText((current) => {
@@ -201,9 +224,14 @@ export default function useAskAnswerMode(conversationId?: string | null) {
     });
   }, [
     answerable,
+    composerAnswers,
     conversationId,
+    getAskStatus,
     liveAsk,
     status,
+    saveDrafts,
+    setAnswerDrafts,
+    setExpandedIds,
     formContext,
     releasedComposerText,
     setReleasedComposerText,
@@ -249,16 +277,6 @@ export default function useAskAnswerMode(conversationId?: string | null) {
     },
     [batchMode, liveAsk, saveDrafts, setAnswerDrafts],
   );
-
-  /** An expired question can never be answered, so its saved answer has
-   *  nothing left to restore into. */
-  const expiredActionId =
-    liveAsk != null && !batchMode && status === 'expired' ? liveAsk.actionId : null;
-  useEffect(() => {
-    if (expiredActionId != null) {
-      setDraft({ id: getAskAnswerDraftId(expiredActionId), value: '' });
-    }
-  }, [expiredActionId]);
 
   /** Selection state is per-question: a new pause must never inherit a stale
    *  highlight (or checks) whose Enter would submit the previous question's

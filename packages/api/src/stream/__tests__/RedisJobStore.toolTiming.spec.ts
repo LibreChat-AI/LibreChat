@@ -63,6 +63,11 @@ describe('RedisJobStore tool timing reconstruction', () => {
           closed_at: 248_340,
         },
       },
+      {
+        event: 'on_tool_rating',
+        data: { id: 'step-1', rating: { verdict: 'no', probability: 0.2, reason: 'cut_off' } },
+      },
+      { event: 'on_tool_rating', data: { id: 'step-9', rating: { verdict: 'yes' } } },
     ];
     const store = Object.create(RedisJobStore.prototype) as RedisJobStore;
     const snapshot = jest.fn(async () => ({ chunks, durableEventCount: chunks.length }));
@@ -82,6 +87,7 @@ describe('RedisJobStore tool timing reconstruction', () => {
             runStepDurationMs: 247_340,
             toolPreparationDurationMs: 247_000,
             toolExecutionDurationMs: 340,
+            rating: { verdict: 'no', probability: 0.2, reason: 'cut_off' },
           },
         },
       ],

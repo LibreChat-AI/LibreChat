@@ -25,7 +25,15 @@ Still link related issues in the PR (for example, `Related to #N`) so the work r
 traceable. `Fixes #N` does not close an issue on a `dev` or `canary` merge — GitHub honors closing
 keywords only on the default branch. Close resolved issues by hand after merging. Worktrees share
 one stash stack, so never use a bare `git stash pop`. Prefer a WIP commit; if a stash is necessary,
-apply the specific tagged entry. The `target: main` label and release-bound upstream branches are
+apply the specific tagged entry.
+
+In a worktree, install packages from the shared store instead of running `npm ci`, which copies
+several gigabytes each time: `npx -y "bun@$(cat .bun-version)" run b:shared`. Before
+`git worktree remove`, delete the worktree's `node_modules` as described in
+`.claude/skills/worktree-installs/SKILL.md`; read that file too before you add or update a package.
+CI, Docker images and releases keep `npm ci`.
+
+The `target: main` label and release-bound upstream branches are
 exempt from the main-to-dev retarget workflow; do not use either to backport ordinary work.
 
 Keep each PR focused on one independently reviewable change. When implementation, review, or
@@ -56,6 +64,14 @@ and what phrase triggers it will change; that the review must cover the exact pu
 When a job has to run again (a runner failure, or a known flake this change does not touch), re-run
 only the failed jobs: `gh run rerun <run-id> --failed`, or "Re-run failed jobs" in the Actions UI.
 Re-running the whole run repeats every job, about fifty in the Playwright workflow.
+
+Open every pull request as a draft (`gh pr create --draft --base dev`) and do the review rounds on the
+draft. Drafts skip the Playwright browser tests, which take most of a pull request's machine time; all
+other checks run. Mark it ready (`gh pr ready <number>`) once the review is done and the head is final:
+that runs the full browser suite. Merge only when the suite is green on that exact head; a skipped `e2e`
+check is not a pass. Each push to a ready pull request runs the suite again, so go back to a draft
+(`gh pr ready <number> --undo`) before another review round. To run the suite on a draft, for example
+after a large UI change, use `gh workflow run playwright-mock.yml --ref <branch> -f coverage=pr`.
 
 A clean review is one completion signal, not the definition of done. Ship the observable experience
 — loading, empty, success, failure, cancellation, retry, restored session — with strings localized,

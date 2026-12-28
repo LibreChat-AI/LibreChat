@@ -1,9 +1,7 @@
 import React from 'react';
-import { Share2Icon } from 'lucide-react';
-import { Button, TooltipAnchor } from '@librechat/client';
 import { SystemRoles, ResourceType, PermissionBits } from 'librechat-data-provider';
 import type { TPromptGroup } from 'librechat-data-provider';
-import { useAuthContext, useShareScopes, useLocalize, useResourcePermissions } from '~/hooks';
+import { useAuthContext, useShareScopes, useResourcePermissions } from '~/hooks';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 
 const SharePrompt = React.memo(
@@ -18,7 +16,6 @@ const SharePrompt = React.memo(
     compact?: boolean;
   }) => {
     const { user } = useAuthContext();
-    const localize = useLocalize();
 
     // Check if user has permission to share prompts
     const hasAccessToSharePrompts = useShareScopes(ResourceType.PROMPTGROUP).canShare;
@@ -54,24 +51,7 @@ const SharePrompt = React.memo(
         resourceType={ResourceType.PROMPTGROUP}
         disabled={disabled}
         compact={compact}
-      >
-        {!compact && (
-          <TooltipAnchor
-            description={localize('com_ui_share')}
-            side="bottom"
-            render={
-              <Button
-                variant="outline"
-                size="icon"
-                aria-label={localize('com_ui_share')}
-                disabled={disabled}
-              >
-                <Share2Icon className="size-5" aria-hidden="true" />
-              </Button>
-            }
-          />
-        )}
-      </GenericGrantAccessDialog>
+      />
     );
   },
 );

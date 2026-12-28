@@ -38,6 +38,23 @@ export function isSlackConversationId(raw: string | undefined): raw is string {
   return typeof raw === 'string' && /^[CDG][A-Z0-9]{1,63}$/.test(raw);
 }
 
+/** A Slack message permalink as `chat.getPermalink` returns it: https on a slack.com host. */
+export function isSlackPermalink(raw: string | undefined): raw is string {
+  if (!raw || raw.length > 2048) return false;
+  try {
+    const url = new URL(raw);
+    const host = url.hostname;
+    return (
+      url.protocol === 'https:' &&
+      !url.username &&
+      !url.password &&
+      (host === 'slack.com' || host.endsWith('.slack.com'))
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function isSlackReplyURL(raw: string): boolean {
   if (raw.length > 2048) return false;
   try {

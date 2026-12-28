@@ -4,6 +4,7 @@ import { executeFileSearchQuery, toSearchFile } from './search';
 import { selectFileCitationSources } from '../citations';
 import { markProjectFile } from './owner';
 
+type SearchInput = Parameters<typeof toSearchFile>[0];
 type Hit = [
   { page_content: string; metadata: { source: string; page?: number; user_id?: string } },
   number,
@@ -20,7 +21,7 @@ function search(files: { file_id: string; filename?: string }[], hits: Record<st
     fileCitations: true,
     ragApiUrl: 'http://rag',
     httpClient: { post } as never,
-    generateShortLivedToken: () => 'token',
+    generateToken: () => 'token',
     logAxiosError: jest.fn(),
     selectFileCitationSources,
     logger: { debug: jest.fn() },
@@ -202,25 +203,35 @@ describe('whose namespace a file is searched in', () => {
     embedded: true,
   });
 
-  /** Runs a search as `user-1` and returns the bodies sent to the RAG API. */
-  async function bodies(file: Parameters<typeof toSearchFile>[0], found: Hit[][], agent = false) {
+  /**
+   * Runs a search as `user-1` and returns the bodies sent to the RAG API. Each request's token
+   * must name the same `entity_id` as its body, or none when the body has none.
+   */
+  async function bodies(
+    file: SearchInput | SearchInput[],
+    found: Hit[][],
+    agent: boolean | string[] = false,
+  ) {
+    const files = Array.isArray(file) ? file : [file];
+    const agentIds = agent === true ? files.map(({ file_id }) => file_id) : agent || [];
     const post = jest.fn();
     for (const data of found) post.mockResolvedValueOnce({ data });
-    const token = jest.fn(() => 'token');
     const [output] = await executeFileSearchQuery({
       query: 'q',
       userId: 'user-1',
-      files: [toSearchFile(file, new Set(agent ? [file.file_id] : []))],
+      files: files.map((item) => toSearchFile(item, new Set(agentIds))),
       entity_id: 'agent_1',
       fileCitations: false,
       ragApiUrl: 'http://rag',
       httpClient: { post } as never,
-      generateShortLivedToken: token,
+      generateToken: (userId, entityId) => `${userId} for ${entityId ?? 'nobody'}`,
       logAxiosError: jest.fn(),
       selectFileCitationSources,
       logger: { debug: jest.fn() },
     });
-    expect(token.mock.calls).toEqual([['user-1']]);
+    for (const [, body, { headers }] of post.mock.calls) {
+      expect(headers.Authorization).toBe(`Bearer user-1 for ${body.entity_id ?? 'nobody'}`);
+    }
     return { sent: post.mock.calls.map(([, body]) => body), output };
   }
 
@@ -239,6 +250,20 @@ describe('whose namespace a file is searched in', () => {
       { file_id: 'shared', query: 'q', k: 5 },
     ]);
     expect(output).toContain('Passage');
+  });
+
+  it('gives files with different owners a token each, in one search', async () => {
+    const files = [
+      markProjectFile({ ...projectFile('user-2'), file_id: 'theirs' }),
+      { ...projectFile('user-1'), file_id: 'own' },
+      { ...projectFile('user-3'), file_id: 'agents' },
+    ];
+    const { sent } = await bodies(files, [[copy('user-2', 0.1, 'Theirs.')], [], []], ['agents']);
+    expect(sent.map(({ file_id, entity_id }) => [file_id, entity_id])).toEqual([
+      ['theirs', 'user-2'],
+      ['own', undefined],
+      ['agents', 'agent_1'],
+    ]);
   });
 
   it('leaves out a file of the caller, or of a third person, with the same id', async () => {

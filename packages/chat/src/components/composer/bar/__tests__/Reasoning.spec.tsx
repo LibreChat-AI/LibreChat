@@ -83,7 +83,7 @@ describe('ReasoningControl', () => {
     });
 
     fireEvent.click(trigger);
-    expect(await screen.findByRole('dialog', { name: 'Reasoning Effort' })).toBeVisible();
+    expect(await screen.findByRole('dialog', { name: 'Reasoning effort' })).toBeVisible();
     expect(screen.queryByText(/^Reasoning models only/)).not.toBeInTheDocument();
   });
 
@@ -99,7 +99,7 @@ describe('ReasoningControl', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: /^Thinking/ }));
-    const slider = screen.getByRole('slider', { name: 'Reasoning Effort' });
+    const slider = screen.getByRole('slider', { name: 'Reasoning effort' });
     expect(slider).toHaveAttribute('aria-valuenow', '3');
     expect(slider).toHaveAttribute('aria-valuetext', 'Medium');
     slider.focus();
@@ -121,7 +121,7 @@ describe('ReasoningControl', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: /^Thinking/ }));
-    const dialog = screen.getByRole('dialog', { name: 'Reasoning Effort' });
+    const dialog = screen.getByRole('dialog', { name: 'Reasoning effort' });
 
     expect(dialog).toBeVisible();
     expect(screen.getByRole('button', { name: 'Close' })).toBeVisible();
@@ -143,7 +143,7 @@ describe('ReasoningControl', () => {
     expect(outside).not.toHaveAttribute('aria-hidden');
 
     fireEvent.click(screen.getByRole('button', { name: /^Thinking/ }));
-    expect(screen.getByRole('dialog', { name: 'Reasoning Effort' })).toBeVisible();
+    expect(screen.getByRole('dialog', { name: 'Reasoning effort' })).toBeVisible();
     expect(outside.closest('[aria-hidden="true"]')).not.toBeNull();
   });
 
@@ -159,7 +159,7 @@ describe('ReasoningControl', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: /^Thinking/ }));
-    const slider = screen.getByRole('slider', { name: 'Thinking Budget' });
+    const slider = screen.getByRole('slider', { name: 'Thinking budget' });
     expect(slider).toHaveAttribute('aria-valuemin', '128');
     expect(slider).toHaveAttribute('aria-valuemax', '32768');
     expect(slider).toHaveAttribute('aria-valuenow', '4096');
@@ -168,7 +168,7 @@ describe('ReasoningControl', () => {
     fireEvent.keyDown(slider, { key: 'ArrowRight' });
     expect(onChange).toHaveBeenLastCalledWith({ key: 'thinkingBudget', value: 4224 });
 
-    const input = screen.getByRole('spinbutton', { name: 'Thinking Budget' });
+    const input = screen.getByRole('spinbutton', { name: 'Thinking budget' });
     fireEvent.change(input, { target: { value: '8192' } });
     fireEvent.blur(input);
     expect(onChange).toHaveBeenLastCalledWith({ key: 'thinkingBudget', value: 8192 });
@@ -189,7 +189,7 @@ describe('ReasoningControl', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: /^Thinking/ }));
-    const input = screen.getByRole('spinbutton', { name: 'Thinking Budget' });
+    const input = screen.getByRole('spinbutton', { name: 'Thinking budget' });
     fireEvent.change(input, { target: { value: '16' } });
     fireEvent.blur(input);
 
@@ -208,7 +208,7 @@ describe('ReasoningControl', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: /^Thinking/ }));
-    const input = screen.getByRole('spinbutton', { name: 'Thinking Budget' });
+    const input = screen.getByRole('spinbutton', { name: 'Thinking budget' });
     fireEvent.focus(input);
     fireEvent.blur(input);
 
@@ -229,7 +229,7 @@ describe('ReasoningControl', () => {
       );
 
       fireEvent.click(screen.getByRole('button', { name: /^Thinking/ }));
-      const input = screen.getByRole('spinbutton', { name: 'Thinking Budget' });
+      const input = screen.getByRole('spinbutton', { name: 'Thinking budget' });
       fireEvent.change(input, { target: { value: '' } });
       fireEvent.blur(input);
 

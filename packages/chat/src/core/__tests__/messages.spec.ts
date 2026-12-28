@@ -1,10 +1,16 @@
 import { Constants } from 'librechat-data-provider';
-import type { EventSubmission, TConversation, TMessage } from 'librechat-data-provider';
+import type {
+  TMessage,
+  TSubmission,
+  TConversation,
+  EventSubmission,
+} from 'librechat-data-provider';
 import {
   mergeErrorMessages,
   buildRecoveryPreset,
   startedAsNewConversation,
   keepLocalCodeApprovalMode,
+  buildOptimisticConversation,
   buildCreatedInitialResponse,
   mergeRegenerateFinalMessages,
   isInitialNewConversationSubmission,
@@ -137,6 +143,20 @@ describe('startedAsNewConversation', () => {
         userMessage: { messageId: 'user-2', parentMessageId: 'assistant-1' } as TMessage,
       } as EventSubmission),
     ).toBe(false);
+  });
+});
+
+describe('buildOptimisticConversation', () => {
+  it('dates a new chat whose pane still holds blank dates', () => {
+    const conversation = buildOptimisticConversation(
+      {
+        conversation: { conversationId: Constants.NEW_CONVO, createdAt: '', updatedAt: '' },
+        userMessage: { messageId: 'user-1' },
+      } as unknown as TSubmission,
+      'conversation-1',
+    );
+
+    expect(Date.parse(conversation.createdAt)).not.toBeNaN();
   });
 });
 

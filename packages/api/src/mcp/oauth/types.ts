@@ -112,6 +112,12 @@ export interface MCPOAuthFlowMetadata extends FlowMetadata {
    * parameters as the authorization request that produced the code.
    */
   sendResourceParameter?: boolean;
+  /**
+   * True when `oauth.skip_offline_access_consent_prompt` opted this server out of the
+   * SDK-injected `prompt=consent` parameter on `/authorize`. Captured at flow initiation
+   * so pending flows are not replayed after the operator flips the setting.
+   */
+  skipOfflineAccessConsentPrompt?: boolean;
 }
 
 export interface MCPOAuthTokens extends OAuthTokens {

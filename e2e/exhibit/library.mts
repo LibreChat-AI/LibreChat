@@ -2,10 +2,13 @@ import express from 'express';
 import type { Router } from 'express';
 import type {
   TArtifact,
+  TArtifactNote,
+  TKeepArtifactNotes,
   TArtifactVersion,
   TArtifactVersionSummary,
 } from '../../packages/data-provider/src/types/exhibits.ts';
 import type { Fixture } from './versions.mts';
+import { createLiveRoutes } from './live.mts';
 import { fixtures } from './versions.mts';
 
 const VIEW = 1;
@@ -28,6 +31,8 @@ export interface Library {
   /** The part of LibreChat's artifact routes that the panel uses. */
   router: Router;
   find: (id: string, number: number) => Fixture | undefined;
+  /** The calls of a live version, as it declares them. */
+  callsOf: (fixture: Fixture) => object;
 }
 
 /** One of each thing that can go wrong in a page that loads. */
@@ -103,6 +108,10 @@ export function createLibrary(
 
   /** The last report on each version, as the server would keep it for this person. */
   const reports = new Map<string, unknown>();
+  /** What was sent of each drawing. */
+  const markups: unknown[] = [];
+  /** What was kept on each artifact. Everybody but the person `ana` reads it as hers. */
+  const kept = new Map<string, TArtifactNote[]>();
 
   const artifactOf = (id: string, { permissions, versions, fixture }: Shelf): TArtifact => ({
     _id: id,
@@ -113,6 +122,7 @@ export function createLibrary(
     kind: fixture?.kind ?? 'html',
     title: fixture?.title ?? 'Garden shop report',
     currentVersion: versions.length,
+    ...(kept.get(id)?.length && { isNoted: true }),
     createdAt: new Date(0).toISOString(),
     updatedAt: new Date(0).toISOString(),
   });
@@ -126,6 +136,11 @@ export function createLibrary(
     createdAt: new Date(Date.UTC(2026, 11, 1, 9) + number * DAY_MS).toISOString(),
   });
 
+  const live = createLiveRoutes((id) =>
+    Object.hasOwn(shelves, id) ? shelves[id].fixture?.live?.calls : undefined,
+  );
+  const callsOf = (fixture: Fixture | undefined) =>
+    fixture?.live?.calls ? live.declared(fixture.live.calls) : { calls: {} };
   const versionOf = (shelf: Shelf, number: number): TArtifactVersion => ({
     ...summaryOf(shelf, number),
     files: Object.entries(shelf.versions[number - 1]?.files ?? {}).map(([path, content]) => ({
@@ -133,6 +148,7 @@ export function createLibrary(
       sha256: '',
       size: Buffer.byteLength(content),
     })),
+    ...(shelf.fixture?.live && { live: callsOf(shelf.fixture) }),
   });
 
   const router = express.Router();
@@ -144,9 +160,10 @@ export function createLibrary(
     }
     next();
   });
+  router.use(live.router);
   router.get('/:id', ({ params: { id } }, res) => {
     const shelf = shelves[id];
-    const version = summaryOf(shelf, shelf.versions.length);
+    const version = versionOf(shelf, shelf.versions.length);
     res.json({ artifact: artifactOf(id, shelf), version });
   });
   router.get('/:id/versions', ({ params: { id }, query }, res) => {
@@ -188,6 +205,37 @@ export function createLibrary(
     reports.set(`${params.id}:${params.number}`, body);
     res.status(204).end();
   });
+  router.post('/:id/versions/:number/markup', ({ body }, res) => {
+    markups.push(body);
+    res.status(201).json({ markupId: `mk_${String(markups.length).padStart(16, '0')}` });
+  });
+  router.get('/:id/notes', ({ params }, res) => {
+    const notes = (kept.get(params.id) ?? []).map((note) => ({ ...note, isOwn: false }));
+    res.json({ notes });
+  });
+  router.post('/:id/versions/:number/notes', ({ params, body }, res) => {
+    const input: TKeepArtifactNotes = body;
+    const notes = kept.get(params.id) ?? [];
+    const added = input.marks.map((mark, i) => ({
+      ...mark,
+      size: input.size,
+      version: Number(params.number),
+      noteId: `nt_${notes.length + i}`,
+      author: 'Ana',
+      isOwn: true,
+      createdAt: new Date(Date.UTC(2026, 11, 1, 9)).toISOString(),
+    }));
+    kept.set(params.id, [...notes, ...added]);
+    res.status(201).json({ notes: kept.get(params.id) });
+  });
+  router.delete('/:id/notes/:noteId', ({ params }, res) => {
+    const notes = kept.get(params.id) ?? [];
+    kept.set(
+      params.id,
+      notes.filter(({ noteId }) => noteId !== params.noteId),
+    );
+    res.status(204).end();
+  });
   router.get('/:id/versions/:number/report', ({ params }, res) => {
     res.json(reports.get(`${params.id}:${params.number}`) ?? null);
   });
@@ -203,6 +251,7 @@ export function createLibrary(
 
   return {
     router,
+    callsOf,
     find: (id, number) => {
       const version = Object.hasOwn(shelves, id) ? shelves[id].versions[number - 1] : undefined;
       return version ? { ...dashboard, ...shelves[id].fixture, files: version.files } : undefined;

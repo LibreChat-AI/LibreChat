@@ -33,9 +33,14 @@ export function parse(raw: string): unknown {
   }
 }
 
-export async function readJson(req: IncomingMessage): Promise<unknown> {
+export async function readBody(req: IncomingMessage): Promise<string> {
   let raw = '';
   req.setEncoding('utf8');
   for await (const chunk of req) raw += chunk;
+  return raw;
+}
+
+export async function readJson(req: IncomingMessage): Promise<unknown> {
+  const raw = await readBody(req);
   return raw ? parse(raw) : undefined;
 }

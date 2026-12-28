@@ -17,6 +17,7 @@ const responseText = 'The capital of Germany is Berlin.';
 const nextChatLabel = 'Next chat';
 
 const spoken: string[] = [];
+let utterance: FakeSpeechSynthesisUtterance | null = null;
 const speechEvents: string[] = [];
 let cancelCount = 0;
 
@@ -36,9 +37,10 @@ const speechSynthesis = {
   addEventListener: (_event: string, listener: () => void) => {
     voicesChanged = listener;
   },
-  speak: (utterance: FakeSpeechSynthesisUtterance) => {
+  speak: (next: FakeSpeechSynthesisUtterance) => {
     speechEvents.push('speak');
-    spoken.push(utterance.text);
+    spoken.push(next.text);
+    utterance = next;
   },
   cancel: () => {
     speechEvents.push('cancel');
@@ -64,6 +66,7 @@ const renderBrowserAudio = ({
   audioRunId = null,
   isSubmitting = false,
   messages = [assistantMessage],
+  onFinished,
   initialPath = `/c/${conversationId}`,
   nextPath = '/c/other-chat',
 }: {
@@ -71,6 +74,7 @@ const renderBrowserAudio = ({
   audioRunId?: string | null;
   isSubmitting?: boolean;
   messages?: TMessage[];
+  onFinished?: (message: TMessage) => void;
   initialPath?: string;
   nextPath?: string;
 } = {}) => {
@@ -94,7 +98,10 @@ const renderBrowserAudio = ({
           <AudioRunProbe />
           <Link to={nextPath}>{nextChatLabel}</Link>
           <Routes>
-            <Route path="/c/:conversationId" element={<BrowserAudio index={0} />} />
+            <Route
+              path="/c/:conversationId"
+              element={<BrowserAudio index={0} onFinished={onFinished} />}
+            />
           </Routes>
         </RecoilRoot>
       </MemoryRouter>
@@ -219,6 +226,30 @@ describe('BrowserAudio autoplay', () => {
     await settle();
 
     expect(spoken).toEqual([]);
+  });
+
+  it('reports a reply spoken to its end', async () => {
+    const onFinished = jest.fn();
+    renderBrowserAudio({ onFinished });
+    await waitFor(() => expect(spoken).toEqual([responseText]));
+
+    act(() => utterance?.onend?.());
+
+    expect(onFinished).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: assistantMessage.messageId }),
+    );
+  });
+
+  /* Firefox fires `end` for a cancelled utterance too. */
+  it('does not report a reply whose speech was cancelled', async () => {
+    const onFinished = jest.fn();
+    renderBrowserAudio({ onFinished });
+    await waitFor(() => expect(spoken).toEqual([responseText]));
+
+    fireEvent.click(screen.getByText(nextChatLabel));
+    act(() => utterance?.onend?.());
+
+    expect(onFinished).not.toHaveBeenCalled();
   });
 
   it('cancels the utterance when the conversation is left', async () => {

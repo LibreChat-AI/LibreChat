@@ -204,7 +204,7 @@ function ConvoOptions({
             onClick={handleArchiveClick}
             disabled={isArchiveLoading}
           >
-            {renderArchiveIcon(isArchiveLoading, isArchived, 'icon-md text-text-secondary')}
+            {renderArchiveIcon(isArchiveLoading, isArchived, 'size-4 text-text-secondary')}
           </button>
           <button
             aria-label={localize('com_ui_delete')}
@@ -215,7 +215,7 @@ function ConvoOptions({
             {isDeleteLoading ? (
               <Spinner className="size-4" />
             ) : (
-              <Trash className="icon-md text-text-secondary" aria-hidden={true} />
+              <Trash className="text-text-secondary size-4" aria-hidden={true} />
             )}
           </button>
         </div>
@@ -271,7 +271,7 @@ function ConvoOptions({
               }
             }}
           >
-            <Ellipsis className="icon-md" aria-hidden={true} />
+            <Ellipsis className="size-4" aria-hidden={true} />
           </Ariakit.MenuButton>
         }
         items={dropdownItems}

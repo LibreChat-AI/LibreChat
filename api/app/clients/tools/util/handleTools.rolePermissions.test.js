@@ -155,3 +155,14 @@ describe('loadTools — GitHub comparison execution eligibility', () => {
     expect(mockPrimeCodeFiles).not.toHaveBeenCalled();
   });
 });
+
+describe('loadTools — names inherited from Object', () => {
+  it('loads no tool for them and keeps the real ones', async () => {
+    mockGetRoleByName.mockResolvedValue(buildRole());
+    const names = ['constructor', 'toString', '__proto__'];
+
+    expect(await loadedNames([...names, Tools.file_search])).toEqual([Tools.file_search]);
+    const map = await loadTools({ user: 'user-1', tools: names, options: {}, returnMap: true });
+    expect(Object.keys(map)).toEqual([]);
+  });
+});

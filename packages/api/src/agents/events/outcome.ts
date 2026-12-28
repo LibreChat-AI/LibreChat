@@ -47,6 +47,8 @@ export interface DeliveryRunReport {
   turn?: number;
   /** The MCP servers the turn went without, or was refused for; empty when every one loaded. */
   mcp?: ScheduleMCPOutcome[];
+  /** Settle only while the run is still `running`, matching this generation when recorded. */
+  onlyStarted?: boolean;
 }
 
 /** The runs deliveries a key posted have started, as `GET /events/:id` reports them. */

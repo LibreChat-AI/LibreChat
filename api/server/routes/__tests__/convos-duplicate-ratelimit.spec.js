@@ -44,6 +44,12 @@ jest.mock('~/server/middleware', () => {
 });
 
 jest.mock('~/server/services/Config', () => require(MOCKS).appConfig());
+jest.mock('../imports', () => ({
+  status: jest.fn(),
+  upload: jest.fn(),
+  inspect: jest.fn(),
+  update: jest.fn(),
+}));
 jest.mock('~/server/utils/import/fork', () => require(MOCKS).forkUtils());
 jest.mock('~/server/utils/import', () => require(MOCKS).importUtils());
 jest.mock('~/server/routes/files/multer', () => require(MOCKS).multerSetup());

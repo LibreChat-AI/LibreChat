@@ -5,6 +5,7 @@ const {
   logAxiosError,
   getSafeErrorMetadata,
   createArchiveDownloadHandler,
+  createFileDownload,
   rejectArchiveDownloadUrl,
   getApprovalTtlMs,
   createTrashHandlers,
@@ -13,6 +14,7 @@ const {
   checkTrashedCodeOutput,
   sendFileList,
   sendFileCatalog,
+  getDownloadFileMetadata,
   sanitizeAzureFiles,
   refreshS3FileUrls,
   handleFilesUsageRequest,
@@ -22,17 +24,23 @@ const {
   startUploadSseStream,
   sendUploadPolicyError,
   resolveUploadErrorMessage,
+  sendUploadErrorResponse,
   rejectRetiredUpload,
   toUpdatableAgent,
   verifyAgentUploadPermission,
   createCodeExecutionRouteKey,
   getCodeExecutionBaseUrl,
+  abortOnClose,
   assertUploadContentAllowed,
+  refreshUploadSpeechOpenIDToken,
   hasActiveFilePolicy,
   sanitizeFilename,
   checkToolResourceUploadPermission,
   resolveDownloadPath,
+  removeStagedUpload,
+  pipeDownload,
   pipeToResponse,
+  getClientFileConfig,
 } = require('@librechat/api');
 const {
   isUUID,
@@ -54,6 +62,7 @@ const {
   resolveUploadEndpoint,
   resolveUploadAgent,
 } = require('~/server/services/Files/routing');
+const { createOpenIDSessionTokenProvider } = require('~/server/services/OpenIDSessionRefresh');
 const { fileAccess } = require('~/server/middleware/accessResources/fileAccess');
 const { getOpenAIFileStream } = require('~/server/services/Files/OpenAI');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
@@ -154,7 +163,7 @@ router.get('/agent/:agent_id', async (req, res) => {
 router.get('/config', async (req, res) => {
   try {
     const appConfig = req.config;
-    res.status(200).json(appConfig.fileConfig);
+    res.status(200).json(getClientFileConfig(appConfig.fileConfig));
   } catch (error) {
     logger.error('[/files] Error getting fileConfig', error);
     res.status(400).json({ message: 'Error in request', error: error.message });
@@ -511,67 +520,11 @@ router.get('/:file_id/preview', fileAccess, async (req, res) => {
   }
 });
 
-/**
- * Returns a strategy-managed signed URL for an already-authorized file record.
- */
-const getDirectDownloadURL = async ({
-  req,
-  file,
-  customFilename = cleanFileName(file.filename),
-}) => {
-  const { getDownloadURL } = getStrategyFunctions(file.source);
-  if (!getDownloadURL) {
-    return null;
-  }
-
-  return getDownloadURL({
-    req,
-    file,
-    customFilename,
-    contentType: file.type || 'application/octet-stream',
-  });
-};
-
-// Security allowlist: excludes internal ids, owner/tenant identifiers, and extracted text.
-// `filepath` stays included because cached TFile records need it for previews/deletes.
-const DOWNLOAD_METADATA_FIELDS = [
-  'conversationId',
-  'message',
-  'file_id',
-  'temp_file_id',
-  'bytes',
-  'model',
-  'embedded',
-  'filename',
-  'filepath',
-  'storageKey',
-  'storageRegion',
-  'object',
-  'type',
-  'usage',
-  'context',
-  'source',
-  'filterSource',
-  'width',
-  'height',
-  'expiresAt',
-  'preview',
-  'textFormat',
-  'status',
-  'previewError',
-  'createdAt',
-  'updatedAt',
-];
-
-const getDownloadFileMetadata = (file) => {
-  const rawFile = typeof file.toObject === 'function' ? file.toObject() : file;
-  return DOWNLOAD_METADATA_FIELDS.reduce((metadata, field) => {
-    if (rawFile[field] !== undefined) {
-      metadata[field] = rawFile[field];
-    }
-    return metadata;
-  }, {});
-};
+const fileDownload = createFileDownload({
+  cleanFileName,
+  getStrategyFunctions,
+  getContentDisposition,
+});
 
 const downloadArchive = createArchiveDownloadHandler({
   getStream: getOpenAIFileStream,
@@ -590,10 +543,9 @@ router.get(
       logger.debug(`File download URL requested by user ${userId}: ${file_id}`);
 
       const file = req.fileAccess.file;
-      const filename = cleanFileName(file.filename);
-      const downloadURL = await getDirectDownloadURL({ req, file, customFilename: filename });
+      const direct = await fileDownload.getDirect(req, file);
 
-      if (!downloadURL) {
+      if (!direct) {
         logger.debug(
           `File download URL requested by user ${userId} is not supported for source: ${file.source}`,
         );
@@ -602,8 +554,8 @@ router.get(
 
       res.setHeader('Cache-Control', 'no-store');
       return res.status(200).json({
-        url: downloadURL,
-        filename,
+        url: direct.url,
+        filename: direct.filename,
         type: file.type || 'application/octet-stream',
         metadata: getDownloadFileMetadata(file),
       });
@@ -650,21 +602,12 @@ router.get('/download/:userId/:file_id', fileAccess, downloadArchive, async (req
       return res.status(501).send('Not Implemented');
     }
 
-    const setHeaders = () => {
-      res.setHeader('Content-Disposition', getContentDisposition(file.filename));
-      res.setHeader('Content-Type', 'application/octet-stream');
-      res.setHeader(
-        'X-File-Metadata',
-        encodeURIComponent(JSON.stringify(getDownloadFileMetadata(file))),
-      );
-    };
-
     if (getDownloadURL && req.query.direct === 'true') {
       try {
-        const downloadURL = await getDirectDownloadURL({ req, file });
-        if (downloadURL) {
+        const direct = await fileDownload.getDirect(req, file);
+        if (direct) {
           res.setHeader('Cache-Control', 'no-store');
-          return res.redirect(302, downloadURL);
+          return res.redirect(302, direct.url);
         }
       } catch (error) {
         logger.warn('[DOWNLOAD ROUTE] Falling back to stream after URL generation failed:', error);
@@ -680,7 +623,8 @@ router.get('/download/:userId/:file_id', fileAccess, downloadArchive, async (req
 
     const fileStream = await getDownloadStream(req, resolveDownloadPath(file));
 
-    fileStream.on('error', (streamError) => {
+    fileDownload.setHeaders(res, file);
+    pipeDownload(fileStream, res, (streamError) => {
       logger.error('[DOWNLOAD ROUTE] Stream error:', streamError);
       if (res.headersSent) {
         if (!res.writableEnded) {
@@ -693,9 +637,6 @@ router.get('/download/:userId/:file_id', fileAccess, downloadArchive, async (req
       res.removeHeader('X-File-Metadata');
       res.status(500).send('Error downloading file');
     });
-
-    setHeaders();
-    fileStream.pipe(res);
   } catch (error) {
     logger.error('[DOWNLOAD ROUTE] Error downloading file:', getSafeErrorMetadata(error));
     res.status(500).send('Error downloading file');
@@ -780,6 +721,17 @@ const handleFileUpload = async (req, res) => {
       ocrConfigured: req.config?.ocr != null,
       ragConfigured: !!process.env.RAG_API_URL,
       readFile: fs.readFile,
+      signal: abortOnClose(res),
+    });
+
+    await refreshUploadSpeechOpenIDToken({
+      req,
+      res,
+      endpoint: metadata.endpoint,
+      toolResource: effectiveToolResource,
+      ocrConfigured: req.config?.ocr != null,
+      ragConfigured: !!process.env.RAG_API_URL,
+      createOpenIDSessionTokenProvider,
     });
 
     metadata.temp_file_id = metadata.file_id;
@@ -807,35 +759,17 @@ const handleFileUpload = async (req, res) => {
     logger.error('[/files] Error processing file:', getSafeErrorMetadata(error));
 
     try {
-      await fs.unlink(req.file.path);
+      await removeStagedUpload(req.file.path);
       cleanup = false;
     } catch (cleanupError) {
       logger.error('[/files] Error deleting file:', getSafeErrorMetadata(cleanupError));
     }
 
-    const userErrorStatusCode = error?.userErrorStatusCode;
-    const errorStatusCode =
-      Number.isInteger(userErrorStatusCode) &&
-      userErrorStatusCode >= 400 &&
-      userErrorStatusCode <= 599
-        ? userErrorStatusCode
-        : 500;
-
-    if (sseStream) {
-      sseStream.sendError({
-        message,
-        code: errorStatusCode,
-        temp_file_id: metadata.temp_file_id,
-        tool_resource: metadata.tool_resource,
-        display_to_user: true,
-      });
-    } else {
-      res.status(errorStatusCode).json({ message });
-    }
+    sendUploadErrorResponse({ error, res, sseStream, message, metadata });
   } finally {
     if (cleanup) {
       try {
-        await fs.unlink(req.file.path);
+        await removeStagedUpload(req.file.path);
       } catch (error) {
         logger.error(
           '[/files] Error deleting file after file processing:',

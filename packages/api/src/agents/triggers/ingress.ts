@@ -15,6 +15,7 @@ import { AgentTriggerServiceUnavailableError, publicReceiptStatus } from './serv
 import { AgentTriggerEnvelopeError, createAgentTriggerEnvelope } from './envelope';
 import { AgentTriggerDeliveryError } from './delivery';
 import { hasResolvedEventBinding } from './bindings';
+import { AgentTriggerQueueFullError } from './wait';
 
 const IDEMPOTENCY_HEADER = 'idempotency-key';
 const MAX_IDEMPOTENCY_KEY_LENGTH = 256;
@@ -49,6 +50,9 @@ export interface AgentTriggerIngressDependencies {
   now?: () => number;
   createRequestId?: () => string;
 }
+
+/** When a caller turned away for a full line may try again: a place in it rarely frees sooner. */
+const QUEUE_FULL_RETRY_SECONDS = 60;
 
 class AgentTriggerIngressError extends TypeError {
   constructor(message: string) {
@@ -214,6 +218,11 @@ function handleIngressError(res: Response, error: unknown): void {
   }
   if (error instanceof Error && error.name === 'AgentTriggerDeliveryConflictError') {
     sendError(res, 409, 'idempotency_conflict', error.message);
+    return;
+  }
+  if (error instanceof AgentTriggerQueueFullError) {
+    res.setHeader('Retry-After', String(QUEUE_FULL_RETRY_SECONDS));
+    sendError(res, 429, 'queue_full', error.message);
     return;
   }
   if (error instanceof AgentTriggerServiceUnavailableError) {

@@ -1,4 +1,5 @@
 import React from 'react';
+import { LiveStatus } from '@librechat/client';
 import type { ReactNode } from 'react';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import EdgeFades, { fadeInset } from './EdgeFades';
@@ -32,15 +33,7 @@ const PanelContent = React.forwardRef<
 
   const renderContent = () => {
     if (isLoading) {
-      /** Skeleton rows are decorative, so a live region carries the announcement */
-      return (
-        <>
-          <span className="sr-only" aria-live="polite" aria-atomic="true">
-            {localize('com_ui_loading')}
-          </span>
-          {skeleton}
-        </>
-      );
+      return skeleton;
     }
     if (isEmpty === true && empty != null) {
       return empty;
@@ -65,6 +58,8 @@ const PanelContent = React.forwardRef<
       >
         {renderContent()}
       </div>
+      {/* Skeleton rows are decorative, so a live region carries the announcement */}
+      <LiveStatus message={isLoading ? localize('com_ui_loading') : ''} />
       <EdgeFades surface={workspace ? 'page' : 'sidebar'} />
     </div>
   );

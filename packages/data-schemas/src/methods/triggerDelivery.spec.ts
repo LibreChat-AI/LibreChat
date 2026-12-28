@@ -3649,9 +3649,9 @@ describe('agent trigger delivery methods', () => {
       availableAt: coalesceUntil,
       envelopeBytes: 128,
     };
-    await Promise.all(
-      Array.from({ length: 2 }, () => methods.enqueueAgentTriggerDelivery(enqueueInput(shared))),
-    );
+    /** One after the other: two at once can leave a gap in the sequence, which is counted below. */
+    await methods.enqueueAgentTriggerDelivery(enqueueInput(shared));
+    await methods.enqueueAgentTriggerDelivery(enqueueInput(shared));
     const claim = await methods.claimNextAgentTriggerDelivery({
       workerId: 'worker-1',
       claimToken: 'claim-1',

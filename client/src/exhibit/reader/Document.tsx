@@ -66,7 +66,10 @@ export default function Document({ source, url, filesUrl, plugins }: DocumentPro
   return (
     <article>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: false }]]}
+        remarkPlugins={[
+          [remarkGfm, { singleTilde: false }],
+          [remarkMath, { singleDollarTextMath: false }],
+        ]}
         rehypePlugins={plugins as Options['rehypePlugins']}
         components={components}
       >

@@ -105,7 +105,7 @@ export default function Body({
               role="region"
               aria-label={localize('com_ui_preview')}
               tabIndex={0}
-              className="border-border-control focus-visible:ring-focus-control min-h-40 flex-1 overflow-y-auto rounded-lg border px-3 py-2 focus-visible:ring-2 focus-visible:outline-hidden"
+              className="border-border-control focus-visible:ring-focus-control min-h-40 flex-1 overflow-y-auto rounded-lg border px-3 py-2 focus-visible:ring-2 focus-visible:outline-hidden has-[>[data-empty-state]]:flex has-[>[data-empty-state]]:flex-col"
             >
               <Preview content={field.value} />
             </div>

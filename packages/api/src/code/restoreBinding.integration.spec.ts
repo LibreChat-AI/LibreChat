@@ -77,12 +77,12 @@ describe('opt-in managed restore binding', () => {
 
   beforeAll(async () => {
     mongo = await MongoMemoryReplSet.create({ replSet: { count: 1, args: ['--nounixsocket'] } });
-    await mongoose.connect(mongo.getUri());
+    await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
     models = createModels(mongoose);
     methods = createMethods(mongoose);
     store = createRestoreBindingStore(mongoose, { verifyRunDrain: drained });
     peer = createRestoreBindingStore(mongoose, { verifyRunDrain: drained });
-    await models.Conversation.init();
+    await models.Conversation.createIndexes();
     process.env.LC_TEST_BINDING_TOKEN = 'fixture-token';
   }, 30_000);
 

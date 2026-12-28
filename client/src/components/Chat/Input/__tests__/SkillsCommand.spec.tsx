@@ -557,6 +557,14 @@ describe('filterSkillsForPopover', () => {
     expect(out.map((s) => s._id)).toEqual(['2']);
   });
 
+  it('offers a skill that is off by default only in an agent that selected it', () => {
+    const isActive = (_skill: unknown, selected = false) => selected;
+    const offered = (agentSkillIds?: string[]) =>
+      filterSkillsForPopover([s1, s2], { agentSkillIds, isActive }).map((s) => s._id);
+    expect(offered(undefined)).toEqual([]);
+    expect(offered(['1'])).toEqual(['1']);
+  });
+
   it('excludes skills with userInvocable: false via isUserInvocable', () => {
     const out = filterSkillsForPopover([s1, s3], { agentSkillIds: null, isActive: active });
     expect(out.map((s) => s._id)).toEqual(['1']);

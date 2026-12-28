@@ -99,6 +99,7 @@ export interface TwoFactorAccount extends TokenRetirementSignals {
   password?: string;
   twoFactorEnabled?: boolean;
   totpSecret?: string;
+  totpLastStep?: number;
   backupCodes?: TwoFactorBackupCode[];
   pendingTotpSecret?: string;
   twoFactorSetupCancelledAt?: Date | null;
@@ -163,10 +164,20 @@ export type TwoFactorSetupUser = Pick<
   '_id' | 'provider' | 'twoFactorEnabled' | 'pendingTotpSecret' | 'pendingBackupCodes'
 >;
 
+/** The time step an authenticator code belongs to, or `null` when it does not match. */
+export type MatchTOTPStep = (secret: string | null, token: string) => Promise<number | null>;
+
+/** Resolves true only for the first use of a step later than the last one accepted. */
+export type ConsumeTOTPStep = (
+  userId: string,
+  totpSecret: string,
+  step: number,
+) => Promise<boolean>;
+
 export interface TwoFactorEnrollmentDependencies {
   getUserById: (userId: string, projection: string) => Promise<TwoFactorSetupUser | null>;
   getTOTPSecret: (storedSecret: string) => Promise<string | null>;
-  verifyTOTP: (secret: string, token: string) => Promise<boolean>;
+  matchTOTPStep: MatchTOTPStep;
   generateBackupCodes: () => Promise<{
     plainCodes: string[];
     codeObjects: TwoFactorBackupCode[];
@@ -219,12 +230,11 @@ export function isTwoFactorSetupEligible(
 /**
  * Whether a login that presented LibreChat-owned credentials must be refused outright.
  *
- * Only the local and LDAP strategies reach this point, so the credential was ours to check. A
- * record left on a federated provider can still carry a password, because a reset assigns one
- * without consulting `provider`, and the local strategy authenticates on the password alone. Such
- * a login satisfies neither the identity provider's MFA nor this policy, and enrollment cannot
- * remedy it because the account's credentials are not ours to promote. Under enforcement the
- * federated sign-in path is the only way in.
+ * Only the local and LDAP strategies reach this point, so the credential was ours to check. The
+ * local strategy accepts local accounts only, so a federated record is not expected here. If one
+ * arrives, its login satisfies neither the identity provider's MFA nor this policy, and enrollment
+ * cannot remedy it because the account's credentials are not ours to promote. Under enforcement
+ * the federated sign-in path is the only way in.
  */
 export function isCredentialLoginBlockedByTwoFactorPolicy(
   user: Pick<TwoFactorAccount, 'provider'> | null | undefined,
@@ -862,7 +872,8 @@ export async function confirmTwoFactorSetup(
   if (!secret) {
     return fail(TWO_FACTOR_SETUP_NOT_INITIATED);
   }
-  if (!(await deps.verifyTOTP(secret, token))) {
+  const step = await deps.matchTOTPStep(secret, token);
+  if (step === null) {
     return fail(TWO_FACTOR_INVALID_TOKEN);
   }
 
@@ -880,6 +891,8 @@ export async function confirmTwoFactorSetup(
       pendingBackupCodes: user.pendingBackupCodes,
     },
     {
+      /** Kept through finalization, which promotes this secret without another code. */
+      totpLastStep: step,
       pendingBackupCodes: codeObjects,
       twoFactorAcknowledgementNonceHash: hashEnrollmentNonce(acknowledgementNonce),
       twoFactorFinalizationNonceHash: null,

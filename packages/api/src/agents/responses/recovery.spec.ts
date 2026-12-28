@@ -751,3 +751,154 @@ it.each([false, true])(
       expect(retained.status).toBe('in_progress');
     }),
 );
+
+describe('a finisher that holds a prepared result another finisher publishes', () => {
+  /** The exact job of one execution: publishing releases it, and then it is gone. */
+  async function drained(outcome: 'complete' | 'error' | 'aborted') {
+    const { record, receipt } = await setup();
+    let job: typeof outcome | null = outcome;
+    const completion = createResponseCompletion({
+      storage,
+      cleanupCheckpoint: async () => {},
+      confirmExecution: async () => job,
+      releaseExecution: async () => {
+        job = null;
+      },
+    });
+    const prepared = await completion.prepare(record, receipt);
+    return {
+      completion,
+      prepared,
+      drop: () => {
+        job = null;
+      },
+    };
+  }
+
+  it.each([
+    ['complete', 'completed'],
+    ['error', 'failed'],
+    ['aborted', 'cancelled'],
+  ] as const)('returns the stored result of an execution that ended %s', (outcome, status) =>
+    scoped(async () => {
+      const { completion, prepared } = await drained(outcome);
+      const first = await completion.finish(prepared);
+      const second = await completion.finish(prepared);
+      expect(second.status).toBe(status);
+      expect(second.responseJSON).toBe(first.responseJSON);
+      expect(second.preparedTerminal).toBeUndefined();
+    }),
+  );
+
+  it('gives two readers at once the same stored result', () =>
+    scoped(async () => {
+      const { completion, prepared } = await drained('complete');
+      const results = await Promise.all([completion.finish(prepared), completion.finish(prepared)]);
+      expect(results.map((result) => result.status)).toEqual(['completed', 'completed']);
+    }));
+
+  it('keeps an unpublished result unpublished when its job is gone', () =>
+    scoped(async () => {
+      const { completion, prepared, drop } = await drained('complete');
+      drop();
+      const result = await completion.finish(prepared);
+      expect(result.preparedTerminal).toBeDefined();
+      expect((await storage.read(owner, prepared.responseId))?.preparedTerminal).toBeDefined();
+    }));
+
+  it.each([
+    ['generation', { generationCreatedAt: 11 }],
+    [
+      'resumed segment',
+      { resume: { intentId: 'later', providerExecutionId: 'next', state: 'admitted' } },
+    ],
+  ])('does not take the stored result of another %s as its own', (_name, change) =>
+    scoped(async () => {
+      const { completion, prepared } = await drained('complete');
+      await completion.finish(prepared);
+      await mongoose.models.StoredResponse.collection.updateOne(
+        { responseId: prepared.responseId },
+        { $set: change },
+      );
+      expect((await completion.finish(prepared)).preparedTerminal).toBeDefined();
+    }),
+  );
+
+  it.each([
+    ['error', 'failed', false],
+    ['aborted', 'cancelled', false],
+    ['aborted', 'cancelled', true],
+  ] as const)(
+    'finishes what another finisher has staged for an execution that ended %s (as %s, job gone: %s)',
+    (outcome, status, gone) =>
+      scoped(async () => {
+        const { completion, prepared, drop } = await drained(outcome);
+        const now = Date.now();
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+        jest.spyOn(storage, 'finishTerminal').mockRejectedValueOnce(new Error('Publication lost'));
+        await expect(completion.finish(prepared)).rejects.toThrow('Publication lost');
+        const staged = (await storage.read(owner, prepared.responseId))!.pendingTerminal!;
+        /* The second finisher builds its own end a second later. */
+        clock.mockReturnValue(now + 1000);
+        if (gone) drop();
+        const result = await completion.finish(prepared);
+        expect(result.status).toBe(status);
+        expect(result.responseJSON).toBe(staged.responseJSON);
+      }),
+  );
+
+  it('gives a run without output the end that another finisher has staged', () =>
+    scoped(async () => {
+      const { record, receipt } = await setup();
+      const completion = createResponseCompletion({
+        storage,
+        cleanupCheckpoint: async () => {},
+        confirmExecution: async () => null,
+        releaseExecution: async () => {},
+      });
+      const ended = (status: 'cancelled' | 'failed') => ({
+        ...receipt,
+        status,
+        responseJSON: JSON.stringify({ ...JSON.parse(receipt.responseJSON), status, output: [] }),
+      });
+      const stage = storage.stageTerminal.bind(storage);
+      jest.spyOn(storage, 'stageTerminal').mockImplementationOnce(async (...args) => {
+        await stage(owner, record.responseId, { execution: record }, ended('cancelled'));
+        return stage(...args);
+      });
+      const result = await completion.stageAndFinish(record, ended('failed'));
+      expect(result.status).toBe('cancelled');
+      expect(result.responseJSON).toBe(ended('cancelled').responseJSON);
+    }));
+
+  it('retires a response that expires while its job is looked up', () =>
+    scoped(async () => {
+      const { record, receipt } = await setup();
+      const completion = createResponseCompletion({
+        storage,
+        cleanupCheckpoint: async () => {},
+        confirmExecution: async () => {
+          await mongoose.models.StoredResponse.collection.updateOne(
+            { responseId: record.responseId },
+            { $set: { expiredAt: new Date(Date.now() - 1000) } },
+          );
+          return null;
+        },
+        releaseExecution: async () => {},
+      });
+      const result = await completion.finish(await completion.prepare(record, receipt));
+      expect(result.retirement).toBe('expired');
+      expect(result.preparedTerminal).toBeUndefined();
+    }));
+
+  it('ends as stopped when a Stop arrives while the proposal is staged', () =>
+    scoped(async () => {
+      const { completion, prepared } = await drained('complete');
+      const stage = storage.stageTerminal.bind(storage);
+      jest.spyOn(storage, 'stageTerminal').mockImplementationOnce(async (...args) => {
+        await storage.requestCancellation(owner, prepared.responseId, Date.now());
+        return stage(...args);
+      });
+      expect((await completion.finish(prepared)).status).toBe('cancelled');
+    }));
+});

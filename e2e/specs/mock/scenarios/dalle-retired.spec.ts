@@ -74,5 +74,5 @@ async function selectAgent(page: Page, agent: AgentDetail) {
   await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
   await page.getByRole('option', { name: agent.name }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(agent.name ?? '');
-  await form.getByRole('button', { name: 'Select Agent' }).click();
+  await form.getByRole('button', { name: 'Select agent' }).click();
 }

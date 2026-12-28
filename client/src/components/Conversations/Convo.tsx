@@ -30,10 +30,12 @@ import { areConversationRenderPropsEqual } from './utils';
 import { withBasePath } from '~/utils/redirect';
 import { NotificationSeverity } from '~/common';
 import { CONVERSATION_DRAG_TYPE } from './dnd';
+import ActivityDate from './ActivityDate';
 import ProjectBadge from './ProjectBadge';
 import ConvoActions from './ConvoActions';
 import UnpinButton from './UnpinButton';
 import RenameForm from './RenameForm';
+import SlackMark from './SlackMark';
 import ConvoLink from './ConvoLink';
 import store from '~/store';
 
@@ -88,6 +90,7 @@ function Conversation({
   const isSharedBadgeVisible = conversation.isShared === true && sharedLinksEnabled;
   const projectLabelId = useId();
   const pullRequestLabelId = useId();
+  const slackLabelId = useId();
   /** The mark owns the description text; the row points at it only while it is in the page. */
   const [pullRequestDescribed, setPullRequestDescribed] = useState(false);
   const showPullRequest =
@@ -418,9 +421,10 @@ function Conversation({
         workspace && 'h-11 md:h-11',
         workspace &&
           (isActiveConvo || isPopoverActive ? 'bg-surface-hover' : 'hover:bg-surface-hover'),
+        /* The bar takes a layer of its own: the link after it is positioned and has its own fill. */
         !workspace &&
           (isActiveConvo || isPopoverActive
-            ? 'bg-surface-nav-selected before:bg-text-primary before:absolute before:inset-s-0 before:top-1 before:bottom-1 before:w-0.5 before:rounded-full'
+            ? 'bg-surface-nav-selected before:bg-text-primary before:pointer-events-none before:absolute before:inset-s-0 before:top-1 before:bottom-1 before:z-10 before:w-0.5 before:rounded-full'
             : 'hover:bg-surface-nav-hover'),
       )}
       onPointerEnter={(event) => {
@@ -469,6 +473,7 @@ function Conversation({
         />
       ) : (
         <ConvoLink
+          href={withBasePath(`/c/${conversationId ?? Constants.NEW_CONVO}`)}
           isActiveConvo={isActiveConvo}
           isPopoverActive={isPopoverActive}
           isHovered={isHovered}
@@ -482,9 +487,15 @@ function Conversation({
           isSmallScreen={isSmallScreen}
           localize={localize}
           keyShortcuts={keyShortcuts}
+          caption={
+            workspace && conversation.channel ? (
+              <SlackMark channel={conversation.channel} labelId={slackLabelId} caption />
+            ) : undefined
+          }
           describedBy={
             [
               projectBadgeProjectId ? projectLabelId : null,
+              conversation.channel ? slackLabelId : null,
               showPullRequest && pullRequestDescribed ? pullRequestLabelId : null,
             ]
               .filter(Boolean)
@@ -543,6 +554,11 @@ function Conversation({
       )}
       {workspace && leading}
       {!workspace && sharedBadge}
+      {!workspace && conversation.channel && (
+        <span className="me-1 flex shrink-0 items-center">
+          <SlackMark channel={conversation.channel} labelId={slackLabelId} />
+        </span>
+      )}
       {conversation.pinned === true && !workspace && (
         <UnpinButton {...unpinProps} className="me-1" />
       )}
@@ -554,16 +570,14 @@ function Conversation({
            its hidden stacking context never intercepts clicks on the overflow menu button. */
         <div className="no-touch:grid flex shrink-0 items-center justify-items-end gap-1 self-stretch *:[grid-area:1/1]">
           {date != null && (
-            <time
-              dateTime={date.raw}
+            <ActivityDate
+              date={date}
               className={cn(
-                'text-text-secondary no-touch:pe-3 pointer-events-none text-xs whitespace-nowrap tabular-nums transition-none',
+                'no-touch:pe-3 pointer-events-none transition-none',
                 'no-touch:group-focus-within:opacity-0 no-touch:group-hover:opacity-0',
                 alwaysVisibleAction && 'no-touch:opacity-0',
               )}
-            >
-              {date.label}
-            </time>
+            />
           )}
           {actions}
         </div>

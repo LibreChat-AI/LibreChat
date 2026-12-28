@@ -141,7 +141,7 @@ test.describe('conversation icons', () => {
       await expect(dot).toBeVisible();
       await expect(rowIcon(chatRow)).toHaveCount(0);
       await expect(
-        chatRow.getByRole('button', { name: `${unread.title} conversation, Unread`, exact: true }),
+        chatRow.getByRole('link', { name: `${unread.title} conversation, Unread`, exact: true }),
       ).toBeVisible();
       /* The dot sits where the icon would, clear of the title. */
       await expect
@@ -180,7 +180,7 @@ test.describe('conversation icons', () => {
         .filter({ visible: true })
         .first();
       const ring = chatRow.locator('[data-conversation-link] svg.spinner');
-      await expect(chatRow.getByRole('button', { name: /, Generating\.\.\.$/ })).toBeVisible();
+      await expect(chatRow.getByRole('link', { name: /, Generating\.\.\.$/ })).toBeVisible();
       await expect(rowIcon(chatRow)).toHaveCount(0);
       await expect(ring).toBeVisible();
       await attachRow(chatRow, 'icons-off running');

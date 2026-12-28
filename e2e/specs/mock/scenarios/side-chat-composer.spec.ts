@@ -40,7 +40,7 @@ async function openBeside(page: Page, prefix: string) {
   await openChatHistory(page);
   const row = conversationRow(page, earlierUrl);
   await row.hover();
-  await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+  await row.getByRole('button', { name: 'Conversation menu options' }).click();
   await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
   const sideChat = page.getByRole('region', { name: 'Side chat' });
   await expect(sideChat).toContainText(replyText(earlier), { timeout: 30_000 });
@@ -68,7 +68,7 @@ async function dropFile(page: Page, target: Locator, name: string) {
   await target.dispatchEvent('dragenter', { dataTransfer: data });
   await target.dispatchEvent('dragover', { dataTransfer: data });
   await target.dispatchEvent('drop', { dataTransfer: data });
-  await page.getByRole('dialog').getByText('Upload as Text').click();
+  await page.getByRole('dialog').getByText('Upload as text').click();
 }
 
 test('a file attached in the side chat goes out with that conversation’s turn @scenario:side-chat-composer-attaches-a-file', async ({
@@ -88,7 +88,7 @@ test('a file attached in the side chat goes out with that conversation’s turn 
   await side.getByRole('button', { name: 'Attach and tools' }).click();
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    page.getByRole('button', { name: 'Upload to Provider', exact: true }).click(),
+    page.getByRole('button', { name: 'Upload to provider', exact: true }).click(),
   ]);
   const [uploaded] = await Promise.all([
     page.waitForResponse(
@@ -220,7 +220,7 @@ test('words written in one side chat stay with it, not with the next one opened 
     await openChatHistory(page);
     const row = conversationRow(page, url);
     await row.hover();
-    await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+    await row.getByRole('button', { name: 'Conversation menu options' }).click();
     await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
     const panel = page.getByRole('region', { name: 'Side chat' });
     await expect(panel).toContainText(replyText(label), { timeout: 30_000 });
@@ -294,7 +294,7 @@ test('with drafts not saved, a file staged for one side chat is not sent with th
     await openChatHistory(page);
     const row = conversationRow(page, url);
     await row.hover();
-    await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+    await row.getByRole('button', { name: 'Conversation menu options' }).click();
     await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
     const panel = page.getByRole('region', { name: 'Side chat' });
     await expect(panel).toContainText(replyText(label), { timeout: 30_000 });
@@ -305,7 +305,7 @@ test('with drafts not saved, a file staged for one side chat is not sent with th
   await sideChat.locator('form').getByRole('button', { name: 'Attach and tools' }).click();
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    page.getByRole('button', { name: 'Upload to Provider', exact: true }).click(),
+    page.getByRole('button', { name: 'Upload to provider', exact: true }).click(),
   ]);
   await Promise.all([
     page.waitForResponse(
@@ -352,7 +352,7 @@ for (const saveDrafts of [true, false]) {
     await side.getByRole('button', { name: 'Attach and tools' }).click();
     const [chooser] = await Promise.all([
       page.waitForEvent('filechooser'),
-      page.getByRole('button', { name: 'Upload to Provider', exact: true }).click(),
+      page.getByRole('button', { name: 'Upload to provider', exact: true }).click(),
     ]);
     await Promise.all([
       page.waitForResponse(
@@ -422,7 +422,7 @@ test('a side chat opened again while its reply runs still has the words written 
   await openChatHistory(page);
   const row = conversationRow(page, earlierUrl);
   await row.hover();
-  await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+  await row.getByRole('button', { name: 'Conversation menu options' }).click();
   await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
   const reopened = page.getByRole('region', { name: 'Side chat' });
   const again = reopened.getByRole('textbox', { name: 'Message input' });

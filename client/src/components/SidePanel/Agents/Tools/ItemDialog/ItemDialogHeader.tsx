@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { resolveAppUrl } from 'librechat-data-provider';
 import { OGDialogHeader, OGDialogTitle, OGDialogDescription } from '@librechat/client';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentItem } from '../items/types';
@@ -25,7 +26,7 @@ function HeaderIcon({ item }: { item: AgentItem }) {
         aria-hidden="true"
       >
         <img
-          src={iconUrl}
+          src={resolveAppUrl(iconUrl)}
           alt=""
           className="h-full w-full object-cover"
           loading="lazy"

@@ -6,7 +6,7 @@ import { cn, peerDisabledInkClasses } from '~/utils';
 
 type LabelVariantOptions =
   | ({
-      variant?: 'default' | 'secondary' | 'option' | 'section' | 'row' | null | undefined;
+      variant?: 'default' | 'field' | 'secondary' | 'option' | 'section' | 'row' | null | undefined;
     } & ClassProp)
   | undefined;
 
@@ -24,6 +24,10 @@ const labelVariants: (props?: LabelVariantOptions) => string = cva('', {
        *  surrounding weight by default. */
       default:
         'text-(length:--theme-label-size) leading-(--theme-label-leading) font-theme-label text-text-primary',
+      /** The name of a field in a dialog or form: medium weight at the line height of body text.
+       *  The name of a choice beside its checkbox keeps the default. */
+      field:
+        'text-(length:--theme-label-size) leading-(--theme-text-sm-leading) font-medium text-text-primary',
       /** The default metrics in the secondary ink, for a label that annotates rather than names. */
       secondary:
         'text-(length:--theme-label-size) leading-(--theme-label-leading) font-theme-label text-text-secondary',

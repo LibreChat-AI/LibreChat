@@ -38,7 +38,10 @@ const PromptResolvedBody = ({
   if (isLoading) {
     return (
       <div className="text-text-secondary flex h-full flex-col items-center justify-center gap-2 text-sm">
-        <Spinner className="size-5" aria-hidden="true" />
+        <Spinner
+          className="size-5"
+          aria-label={loadingLabel ?? localize('com_ui_prompt_resolving')}
+        />
         <span>{loadingLabel ?? localize('com_ui_prompt_resolving')}</span>
       </div>
     );

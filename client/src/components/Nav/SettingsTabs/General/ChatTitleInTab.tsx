@@ -3,11 +3,13 @@ import { useMatch } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Constants, QueryKeys } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
+import { getPageTitle, setDocumentTitle } from '~/utils';
 import ToggleSwitch from '../ToggleSwitch';
-import { setDocumentTitle } from '~/utils';
+import { useLocalize } from '~/hooks';
 import store from '~/store';
 
 export default function ChatTitleInTab() {
+  const localize = useLocalize();
   const queryClient = useQueryClient();
   const conversationId = useMatch('/c/:conversationId')?.params.conversationId;
 
@@ -28,11 +30,13 @@ export default function ChatTitleInTab() {
           (recoilConversation?.conversationId === conversationId ? recoilConversation : undefined);
 
         setDocumentTitle(
-          conversationId === Constants.NEW_CONVO ? undefined : conversation?.title,
+          conversationId === Constants.NEW_CONVO
+            ? getPageTitle(localize('com_ui_new_chat'))
+            : conversation?.title,
           value,
         );
       },
-    [conversationId, queryClient],
+    [conversationId, queryClient, localize],
   );
 
   return (

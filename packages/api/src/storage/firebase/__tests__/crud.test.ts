@@ -24,7 +24,9 @@ import { createFirebaseUploads } from '../crud';
 
 const storage = { app: { name: 'test' } } as unknown as FirebaseStorage;
 const req = { user: { id: 'user-1' } } as unknown as ServerRequest;
-const { uploadFileToFirebase } = createFirebaseUploads({ getStorage: () => storage });
+const { uploadFileToFirebase, saveBufferToFirebase } = createFirebaseUploads({
+  getStorage: () => storage,
+});
 
 describe('uploadFileToFirebase', () => {
   let dir: string;
@@ -135,6 +137,23 @@ describe('deleteFirebaseObject', () => {
 
     await deleteFirebaseObject({ userId: 'user-1', fileName: 'a.png' });
 
+    expect(deleteObject).not.toHaveBeenCalled();
+  });
+});
+
+describe('saveBufferToFirebase', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it('rejects without deleting an existing object when fetching the download URL fails', async () => {
+    (getDownloadURL as jest.Mock).mockRejectedValueOnce(new Error('url lookup failed'));
+
+    await expect(
+      saveBufferToFirebase({
+        userId: 'user-1',
+        buffer: Buffer.from('avatar'),
+        fileName: 'avatar-1.png',
+      }),
+    ).rejects.toThrow('Firebase returned no download URL');
     expect(deleteObject).not.toHaveBeenCalled();
   });
 });

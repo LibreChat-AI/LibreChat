@@ -98,6 +98,7 @@ describe('Environment Variable Extraction', () => {
     it('should flag infrastructure secrets', () => {
       expect(isSensitiveEnvVar('JWT_SECRET')).toBe(true);
       expect(isSensitiveEnvVar('JWT_REFRESH_SECRET')).toBe(true);
+      expect(isSensitiveEnvVar('RAG_JWT_SECRET')).toBe(true);
       expect(isSensitiveEnvVar('CREDS_KEY')).toBe(true);
       expect(isSensitiveEnvVar('CREDS_IV')).toBe(true);
       expect(isSensitiveEnvVar('MEILI_MASTER_KEY')).toBe(true);

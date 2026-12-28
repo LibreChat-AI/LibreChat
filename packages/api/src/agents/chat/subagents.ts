@@ -1,5 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import {
+  callerMay,
   ResourceType,
   PermissionBits,
   EModelEndpoint,
@@ -65,7 +66,7 @@ export interface ChatSubagentRun<TToolContext extends WorkspaceAttachmentToolCon
 
 /** The app functions subagent setup calls. Setup binds the first three to the run. */
 export interface SubagentDeps<TToolContext extends WorkspaceAttachmentToolContext>
-  extends Pick<SubagentHost<TToolContext>, 'buildAgentToolContext'>,
+  extends Pick<SubagentHost<TToolContext>, 'buildAgentToolContext' | 'primeSkillFiles'>,
     Required<Pick<SubagentHost<TToolContext>, 'getAppConfig'>>,
     Pick<SubagentRun<TToolContext>, 'getAccessibleMcpServerNames'> {
   /** `initializeAgent` with the request and the app's database methods. */
@@ -98,6 +99,7 @@ function createChatHost<TToolContext extends WorkspaceAttachmentToolContext>(
   const { id: userId, role } = req.user;
   return {
     getAppConfig: deps.getAppConfig,
+    primeSkillFiles: deps.primeSkillFiles,
     buildAgentToolContext: deps.buildAgentToolContext,
     loadAgent: (id) => deps.loadAgentCopy({ id }),
     canView: async (agent) =>
@@ -125,6 +127,7 @@ function createChatHost<TToolContext extends WorkspaceAttachmentToolContext>(
       const accessibleSkillIds = connected.computeAccessibleSkillIds?.(agent);
       return deps.initializeAgent({
         agent,
+        useProjectInstructions: callerMay(primaryConfig, 'instructions'),
         signal,
         requestBody,
         accessibleSkillIds,
@@ -251,6 +254,7 @@ export async function prepareSubagents<TToolContext extends WorkspaceAttachmentT
     { userId, parentConversationId: conversationId, ...(tenantId ? { tenantId } : {}) },
     {
       agentUsage: toolExecuteOptions.turnUsage?.agents,
+      turnUsage: toolExecuteOptions.turnUsage,
       completionWakeups: run.completionWakeupsEnabled,
       requestScopedConnections: getMCPRequestContext(req),
       scheduleMCPIdentity: scheduleExecution(getMCPRequestContext(req))?.identity,

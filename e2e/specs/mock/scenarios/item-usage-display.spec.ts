@@ -65,7 +65,7 @@ test('a prompt owner changes the usage period without retaining restricted data 
       timeout: 10000,
     });
     await page.route('**/api/insights/usage/item?**', (route) => route.fulfill({ status: 404 }));
-    await block.getByRole('button', { name: 'Try Again' }).click();
+    await block.getByRole('button', { name: 'Try again' }).click();
     await expect(block).toHaveCount(0);
   } finally {
     await requestJson(page, { token, method: 'DELETE', path: '/api/prompts/groups/' + group._id });

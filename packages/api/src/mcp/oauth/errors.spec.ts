@@ -1,12 +1,14 @@
 import { inspect } from 'util';
 import {
   ServerError,
+  CustomOAuthError,
   InvalidGrantError,
+  InvalidScopeError,
   InvalidClientError,
   InvalidRequestError,
   UnauthorizedClientError,
 } from '@modelcontextprotocol/sdk/server/auth/errors.js';
-import { getSafeOAuthError } from './errors';
+import { getSafeOAuthError, getSafeOAuthErrorCode, normalizeOAuthErrorCode } from './errors';
 
 const secret = 'sentinel-provider-credential';
 
@@ -49,5 +51,39 @@ describe('getSafeOAuthError', () => {
         'OAuth token exchange failed',
       ),
     ).toMatchObject({ status: 401 });
+  });
+
+  it('attaches allowlisted OAuth error codes readable via getSafeOAuthErrorCode', () => {
+    const safe = getSafeOAuthError(new InvalidScopeError(secret), 'OAuth token exchange failed');
+    expect(getSafeOAuthErrorCode(safe)).toBe('invalid_scope');
+    expect(getSafeOAuthErrorCode(new InvalidScopeError(secret))).toBe('invalid_scope');
+    expect(getSafeOAuthErrorCode(new ServerError(`unknown client: ${secret}`))).toBe(
+      'invalid_client',
+    );
+    expect(getSafeOAuthErrorCode(new CustomOAuthError('custom_secret', secret))).toBeUndefined();
+    expect(getSafeOAuthErrorCode(new Error('invalid_scope in plain error'))).toBeUndefined();
+    expect(getSafeOAuthErrorCode(getSafeOAuthError(new Error(secret), 'failed'))).toBeUndefined();
+  });
+});
+
+describe('normalizeOAuthErrorCode', () => {
+  it('accepts allowlisted codes regardless of case or surrounding whitespace', () => {
+    expect(normalizeOAuthErrorCode('invalid_scope')).toBe('invalid_scope');
+    expect(normalizeOAuthErrorCode(' INVALID_SCOPE ')).toBe('invalid_scope');
+    expect(normalizeOAuthErrorCode('Access_Denied')).toBe('access_denied');
+  });
+
+  it.each([
+    'unknown_code',
+    'invalid_scope extra',
+    '',
+    '   ',
+    undefined,
+    null,
+    42,
+    ['invalid_scope'],
+    { error: 'invalid_scope' },
+  ])('rejects non-allowlisted or non-string value %p', (value) => {
+    expect(normalizeOAuthErrorCode(value)).toBeUndefined();
   });
 });

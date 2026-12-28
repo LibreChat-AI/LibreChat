@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { CodeEnvironmentGenerationJob } from './http';
@@ -297,6 +298,107 @@ describe('code environment HTTP handlers', () => {
     );
     expect(listAccessible).not.toHaveBeenCalled();
     expect(listAccessibleConfigurations).not.toHaveBeenCalled();
+  });
+
+  describe('the address for approval in the browser', () => {
+    const plane = {
+      id: 'personal-computers',
+      name: 'Personal computers',
+      type: 'attached',
+      baseURL: 'https://code.example.com/v1',
+      owner: 'deployment',
+      pairing: { allowPrincipalWorkers: true, tokenEnv: 'CODE_BRIDGE_ADMIN_TOKEN' },
+    };
+    const browserSetup = { enabled: true, instance: 'https://chat.example.com' };
+    const policy = (principalWorkers: object, environments: object[] = [plane]) =>
+      ({
+        endpoints: {
+          [EModelEndpoint.agents]: { statefulCodeSessions: { environments, principalWorkers } },
+        },
+      }) as unknown as AppConfig;
+    const on = policy({ enabled: true, browserSetup });
+    const unset = policy({ enabled: true });
+    const off = policy({ enabled: true, browserSetup: { enabled: false } });
+    const ready = async () =>
+      Response.json({ browserEnrollmentVersion: 1, serverId: 'https://code.example.com' });
+
+    async function list(
+      base: AppConfig,
+      effective: AppConfig,
+      options: Partial<Parameters<typeof createCodeEnvironmentHttpHandlers>[0]> = {},
+    ) {
+      const handlers = createCodeEnvironmentHttpHandlers({
+        getAppConfig: jest.fn(async ({ baseOnly }) => (baseOnly ? base : effective)),
+        registry: {
+          register: jest.fn(),
+          listAccessible: jest.fn().mockResolvedValue([]),
+          remove: jest.fn(),
+        },
+        principalAuthEnabled: () => true,
+        publicURL: 'https://public.example.com/chat/',
+        readSecret: () => 'administrator-secret',
+        fetchImpl: ready,
+        ...options,
+      });
+      const read = async () => {
+        const res = response();
+        await handlers.list(
+          { user: { id: '68b2f0c498f24c1e78fa0001', role: 'USER' } } as never,
+          res as never,
+        );
+        expect(res.statusCode).toBe(200);
+        return (res.body as { setupInstance?: string }).setupInstance;
+      };
+      return { read, instance: await read() };
+    }
+
+    test.each<[string, AppConfig, AppConfig, string | undefined]>([
+      ['is given when it is on', on, on, 'https://chat.example.com'],
+      ['is the public address by default', unset, unset, 'https://public.example.com/chat'],
+      ['is left out when it is off', off, off, undefined],
+      ['is left out when only this user has it off', unset, off, undefined],
+      ['cannot be switched on for one user', off, on, undefined],
+      [
+        'is left out when it is off for this user',
+        on,
+        policy({ enabled: true, browserSetup: { ...browserSetup, enabled: false } }),
+        undefined,
+      ],
+      ['is left out when this user has nowhere to connect', on, policy({}, []), undefined],
+      [
+        'is left out when connecting is off',
+        policy({ enabled: false, browserSetup }),
+        on,
+        undefined,
+      ],
+    ])('%s', async (_name, base, effective, expected) => {
+      expect((await list(base, effective)).instance).toBe(expected);
+    });
+
+    test.each([undefined, '', 'http://chat.example.com', 'https://user:pass@chat.example.com'])(
+      'is left out when the public address is %j',
+      async (publicURL) => {
+        expect((await list(unset, unset, { publicURL })).instance).toBeUndefined();
+        expect((await list(on, on, { publicURL })).instance).toBe('https://chat.example.com');
+      },
+    );
+
+    test('is left out while Code API cannot finish a setup, and is asked for once', async () => {
+      const old = jest.fn(async () => Response.json({}, { status: 404 }));
+      const { read, instance } = await list(unset, unset, { fetchImpl: old });
+      expect([instance, await read()]).toEqual([undefined, undefined]);
+      expect(old).toHaveBeenCalledTimes(1);
+      const current = jest.fn(ready);
+      const offered = await list(unset, unset, { fetchImpl: current });
+      expect(await offered.read()).toBe('https://public.example.com/chat');
+      expect(current).toHaveBeenCalledTimes(1);
+      expect((await list(on, on, { readSecret: () => undefined })).instance).toBeUndefined();
+    });
+
+    test('does not wait for a Code API that hangs', async () => {
+      const { instance } = await list(unset, unset, { fetchImpl: () => new Promise(() => {}) });
+      expect(instance).toBeUndefined();
+    });
   });
 
   test('lists only principal control planes present in the caller effective policy', async () => {
@@ -1376,6 +1478,137 @@ describe('code environment HTTP handlers', () => {
 
     expect(res.statusCode).toBe(400);
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  describe('removing a user-bound worker', () => {
+    const removed = {
+      resourceId: '68b2f0c498f24c1e78fa0111',
+      id: 'code-generated',
+      name: 'Personal VM',
+      type: 'attached' as const,
+      canDelete: true,
+    };
+    const deployment = (
+      baseURL: string,
+      pairing: { tokenEnv: string } | undefined = { tokenEnv: 'CODE_ADMIN_TOKEN' },
+    ) =>
+      ({
+        endpoints: {
+          [EModelEndpoint.agents]: {
+            statefulCodeSessions: {
+              environments: [
+                {
+                  id: 'self-service',
+                  name: 'Self-service',
+                  type: 'attached',
+                  owner: 'deployment',
+                  baseURL,
+                  pairing,
+                },
+              ],
+            },
+          },
+        },
+      }) as AppConfig;
+
+    async function removeWith(
+      getAppConfig: (options: { baseOnly?: boolean }) => Promise<AppConfig>,
+      secrets: Record<string, string> = { CODE_ADMIN_TOKEN: 'administrator-token' },
+    ) {
+      const remove = jest.fn(async ({ beforeDelete }) => {
+        await beforeDelete({
+          ...removed,
+          baseURL: 'https://code.librechat.example/v1',
+          workerId: 'code-generated',
+          controlPlaneId: 'self-service',
+          revocationTokenEnv: 'CODE_ADMIN_TOKEN',
+          workerPrincipal: { type: 'user', id: '68b2f0c498f24c1e78fa0001' },
+        });
+        return removed;
+      });
+      const fetchImpl = jest.fn(async () => Response.json({ protocolVersion: 1, revoked: true }));
+      const res = response();
+      await createCodeEnvironmentHttpHandlers({
+        getAppConfig,
+        registry: { register: jest.fn(), listAccessible: jest.fn(), remove },
+        readSecret: (name) => secrets[name],
+        fetchImpl,
+      }).remove(
+        {
+          user: { id: '68b2f0c498f24c1e78fa0001', role: 'USER' },
+          params: { environmentId: 'code-generated' },
+        } as never,
+        res as never,
+      );
+      return { res, remove, fetchImpl };
+    }
+
+    test('asks librechat.yaml, not the merged config, where the bridge is', async () => {
+      const { res, fetchImpl } = await removeWith(async ({ baseOnly }) =>
+        deployment(
+          baseOnly ? 'https://new.librechat.example/v1' : 'https://code.librechat.example/v1',
+        ),
+      );
+
+      expect(res.statusCode).toBe(200);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['has another address', deployment('https://new.librechat.example/v1')],
+      ['is gone', {} as AppConfig],
+    ])('removes it here and logs that when its control plane %s', async (_case, config) => {
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+      try {
+        const { res, fetchImpl } = await removeWith(async () => config);
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body).toEqual({ environment: removed });
+        expect(fetchImpl).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('The bridge was not told'));
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    test('takes the same address written another way, and the token it has now', async () => {
+      const { res, fetchImpl } = await removeWith(
+        async () => deployment('https://CODE.librechat.example:443/v1/', { tokenEnv: 'NEW_TOKEN' }),
+        { CODE_ADMIN_TOKEN: 'administrator-token', NEW_TOKEN: 'new-token' },
+      );
+
+      expect(res.statusCode).toBe(200);
+      expect(fetchImpl).toHaveBeenCalledWith(
+        expect.stringMatching(/\/bridge\/workers\/code-generated\/revoke$/),
+        expect.objectContaining({ headers: { Authorization: 'Bearer new-token' } }),
+      );
+    });
+
+    test('answers 503 when the token of a configured control plane is not set', async () => {
+      const { res, fetchImpl } = await removeWith(
+        async () => deployment('https://code.librechat.example/v1'),
+        {},
+      );
+
+      expect(res.statusCode).toBe(503);
+      expect(res.body).toEqual({ error: 'Code environment revocation is not configured' });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    test('removes nothing while librechat.yaml cannot be read', async () => {
+      const error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+      try {
+        const { res, remove } = await removeWith(async () => {
+          throw new Error('librechat.yaml is unavailable');
+        });
+
+        expect(res.statusCode).toBe(503);
+        expect(remove).not.toHaveBeenCalled();
+      } finally {
+        error.mockRestore();
+      }
+    });
   });
 
   test('revokes a user-bound worker before deleting its registry entry', async () => {

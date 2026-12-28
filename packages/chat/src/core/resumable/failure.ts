@@ -12,6 +12,7 @@ import { MAX_RETRIES, getReconnectDelay, getRecoverySteerId } from './start';
 import { settleAfterRetryCeiling } from './ceiling';
 import { restoreReleasedSource } from './steers';
 import { recoverMissingStream } from './missing';
+import { closePendingPause } from '../pending';
 
 /**
  * Server-sent error event (event: error with data) - no responseCode.
@@ -39,6 +40,12 @@ async function handleServedError(
   host.cache.removeActiveJob(currentStreamId);
   clearAttachedGenerationCreatedAt(ctx);
   clearPendingApprovalForTerminal(ctx, recoveryConvoId);
+  /** The error card below is built from what is on screen, and no pause outlives its run. */
+  const shown = host.messages.get();
+  const closed = shown && closePendingPause(shown);
+  if (closed && closed !== shown) {
+    host.messages.set(closed);
+  }
   host.events.resetLive(sub.liveSubmission());
   if (!run.createdStreamIds.has(currentStreamId) && run.optimisticStreamIds.has(currentStreamId)) {
     host.cache.removeConversation(currentStreamId);

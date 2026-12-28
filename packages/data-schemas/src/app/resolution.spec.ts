@@ -270,6 +270,34 @@ describe('mergeConfigOverrides', () => {
     }
   });
 
+  it('keeps private egress exemptions on deployment YAML across override layers', () => {
+    const allowedAddresses = ['internal.example:443'];
+    const alternate = ['other.example:443'];
+    const base = {
+      actions: { allowedAddresses },
+      endpoints: { allowedAddresses },
+      mcpSettings: { allowedAddresses },
+      ocr: { allowedAddresses },
+      speech: { tts: { allowedAddresses }, stt: { allowedAddresses } },
+      webSearch: { allowedAddresses },
+    } as AppConfig;
+    const overrides = {
+      actions: { allowedAddresses: alternate },
+      endpoints: { allowedAddresses: alternate },
+      mcpSettings: { allowedAddresses: alternate },
+      ocr: { allowedAddresses: alternate },
+      speech: { tts: { allowedAddresses: alternate }, stt: { allowedAddresses: alternate } },
+      webSearch: { allowedAddresses: alternate },
+    };
+    for (const principal of [BASE_CONFIG_PRINCIPAL_ID, 'role:ADMIN', 'user:untrusted']) {
+      const write = fakeConfig(overrides, 0, undefined, principal);
+      expect(mergeConfigOverrides(base, [write])).toMatchObject(base);
+      const deleted = fakeConfig({}, 0, Object.keys(overrides), principal);
+      expect(mergeConfigOverrides(base, [deleted])).toMatchObject(base);
+      expect(mergeConfigOverrides({} as AppConfig, [write])).not.toMatchObject(overrides);
+    }
+  });
+
   it('keeps the admin catalog model-list lifetime on librechat.yaml', () => {
     const base = { endpoints: { catalogModelsTtlMs: 600_000 } } as unknown as AppConfig;
     const read = (configs: IConfig[]) => mergeConfigOverrides(base, configs).endpoints;
@@ -1848,6 +1876,31 @@ describe('getConfigOverrideIssues', () => {
         }),
       ),
     ).toEqual(['registration.oauthStateTtlMs', 'balance.enabled', 'interface.contextCost']);
+  });
+
+  it('validates HTTP fields on a server that inherits its transport from the URL', () => {
+    const base = {
+      mcpServers: { demo: { url: 'https://mcp.example.com/mcp' } },
+    } as Partial<TCustomConfig>;
+    const proxy = 'ftp://proxy.example.com:3128';
+    const field = 'mcpServers.demo.proxy';
+    expect(paths(getConfigOverrideIssues({ mcpServers: { demo: { proxy } } }, base))).toEqual([
+      field,
+    ]);
+    expect(
+      paths(
+        getConfigFieldIssues({ [field]: proxy, 'mcpServers.demo.headers': { Accept: 3 } }, base),
+      ),
+    ).toEqual(['mcpServers.demo.headers.Accept', field]);
+    expect(getConfigFieldIssues({ [field]: 'https://proxy.example.com' }, base)).toEqual([]);
+    expect(paths(getConfigFieldIssues({ [field]: proxy }))).toEqual([field]);
+    expect(paths(getConfigFieldIssues({ 'mcpServers.demo.type': 'sse', [field]: proxy }))).toEqual([
+      field,
+    ]);
+    expect(getConfigFieldIssues({ 'mcpServers.demo.title': 123 }, base)[0]?.params).toEqual({
+      expected: 'string',
+      received: 'number',
+    });
   });
 
   it('judges a union by the branch the value was written for', () => {
@@ -4650,6 +4703,26 @@ describe('deployment-only paths in the merge', () => {
     for (const path of Object.keys(DEPLOYMENT_ONLY_CONFIG_PATHS)) {
       expect([path, at(merged, path)]).toEqual([path, yamlValue(path)]);
     }
+  });
+
+  it('ignores an image signing limit an override sets above its maximum', () => {
+    const base = {
+      config: {},
+      fileConfig: { imageGeneration: { contentCredentials: { timeoutMs: 5000, maxSizeMB: 20 } } },
+    } as unknown as AppConfig;
+    const merge = (contentCredentials: object) =>
+      mergeConfigOverrides(base, [
+        fakeConfig({ fileConfig: { imageGeneration: { contentCredentials } } }, 10),
+      ]).fileConfig?.imageGeneration?.contentCredentials;
+
+    expect(merge({ timeoutMs: 60_000, maxSizeMB: 100 })).toEqual({
+      timeoutMs: 60_000,
+      maxSizeMB: 100,
+    });
+    expect(merge({ timeoutMs: 60_001, maxSizeMB: 101 })).toEqual({
+      timeoutMs: 5000,
+      maxSizeMB: 20,
+    });
   });
 
   it('puts librechat.yaml’s value back below a tombstone of the parent, and hides the rest', () => {

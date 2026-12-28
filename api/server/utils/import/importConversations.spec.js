@@ -84,6 +84,20 @@ describe('importConversations content filtering', () => {
     expect(bulkIncrementTagCounts).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['maxEntryBytes', { maxEntryBytes: 5 }, 413],
+    ['maxNodes', { maxNodes: 1 }, 400],
+  ])('refuses a file over %s and removes the upload', async (_name, limits, statusCode) => {
+    await fs.writeFile(filepath, '[{"title":"one"},{"title":"two"}]', 'utf8');
+
+    await expect(
+      importConversations({ filepath, requestUserId: 'user-123', limits }),
+    ).rejects.toMatchObject({ name: 'ConversationImportError', statusCode });
+
+    await expect(fs.stat(filepath)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(getImporter).not.toHaveBeenCalled();
+  });
+
   it('threads strict attribution with a legacy-only detector into imported rows', async () => {
     getImporter.mockReturnValue(async (_jsonData, requestUserId, builderFactory) => {
       const builder = builderFactory(requestUserId);

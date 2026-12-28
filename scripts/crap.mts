@@ -26,6 +26,8 @@ export interface FunctionReport {
   /** Fraction in [0, 1], excluding nested functions; null means no instrumentation. */
   statementCoverage: number | null;
   crap: number | null;
+  /** Why this file's coverage cannot be attributed; its statements are then left uncounted. */
+  unavailable?: string;
 }
 
 type FunctionNode = Extract<
@@ -83,9 +85,14 @@ export function measureFunctions(
   for (const match of source.matchAll(/\r\n|[\n\r\u2028\u2029]/gu)) {
     offsets.push(match.index + match[0].length);
   }
-  const offset = (position: unknown): number => {
+  /** `openEnd` accepts a null column as the end of its line. */
+  const offset = (position: unknown, openEnd = false): number => {
     if (!isRecord(position)) throw new Error(`${file}: invalid coverage location`);
-    const { line, column } = position;
+    const { line } = position;
+    const column =
+      openEnd && position.column === null && typeof line === 'number'
+        ? lines[line - 1]?.length
+        : position.column;
     if (
       typeof line !== 'number' ||
       typeof column !== 'number' ||
@@ -193,6 +200,7 @@ export function measureFunctions(
   if (functions.some(({ report }) => report.complexity === 0)) {
     throw new Error(`${file}: ESLint did not measure every function`);
   }
+  let unavailable: string | undefined;
   if (coverage !== undefined) {
     if (
       !isRecord(coverage) ||
@@ -218,16 +226,27 @@ export function measureFunctions(
         throw new Error(`${file}: invalid statement or counter ${id}`);
       }
       const start = offset(location.start);
-      const end = offset(location.end);
-      if (start >= end) throw new Error(`${file}: invalid statement range ${id}`);
+      const end = offset(location.end, true);
+      // Remapping can end a statement before it starts, as SWC does around `super()`. Its owner
+      // is unknown, so no count for this file is whole. Later positions are still validated.
+      if (start >= end) {
+        unavailable ??= `invalid statement range ${id}`;
+        continue;
+      }
+      // Source-map remapping writes an end it cannot place as Infinity, which JSON stores as
+      // null. The start is still exact, so it alone decides which function owns the statement.
+      const bound = isRecord(location.end) && location.end.column === null ? start + 1 : end;
       // The declaration of a nested function belongs to its parent; its body does not.
-      const owner = functions.findLast((fn) => fn.start <= start && end <= fn.end);
+      const owner = functions.findLast((fn) => fn.start <= start && bound <= fn.end);
       if (!owner) continue;
       owner.report.statements++;
       if (hits > 0) owner.report.coveredStatements++;
     }
   }
   return functions.map(({ report }) => {
+    if (unavailable) {
+      return { ...report, statements: 0, coveredStatements: 0, unavailable };
+    }
     report.statementCoverage = report.statements
       ? report.coveredStatements / report.statements
       : null;
@@ -280,8 +299,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       );
       console.log('File\tFunction\tLine:Column\tCC\tStatement coverage\tCRAP');
       for (const row of report.functions) {
-        const coverage =
-          row.statementCoverage === null
+        const coverage = row.unavailable
+          ? `unavailable: ${row.unavailable}`
+          : row.statementCoverage === null
             ? 'N/A'
             : `${(row.statementCoverage * 100).toFixed(1)}% (${row.coveredStatements}/${row.statements})`;
         console.log(

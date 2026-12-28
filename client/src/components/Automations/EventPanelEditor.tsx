@@ -40,22 +40,24 @@ import {
   EventRecentRuns,
   EventTypeField,
 } from './EventFields';
-import { useAllEventSubscriptions, useEventGrant } from '~/data-provider/Events';
+import { grantWarning, runsAsApproved } from '~/components/SidePanel/Agents/Events/labels';
 import Placeholders from '~/components/SidePanel/Agents/Events/Placeholders';
-import { grantLabels } from '~/components/SidePanel/Agents/Events/labels';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { useAuthContext, useHasAccess, useLocalize } from '~/hooks';
 import Project from '~/components/SidePanel/Agents/Events/Project';
 import TestDialog from '~/components/SidePanel/Agents/Events/Test';
+import { useAllEventSubscriptions } from '~/data-provider/Events';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { activityHref } from '~/components/Workspace/paths';
+import EventAccess, { NewEventAccess } from './EventAccess';
 import BackButton from '~/components/SidePanel/BackButton';
 import Status from '~/components/Workspace/Page/Status';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import Leave from '~/components/Workspace/Page/Leave';
 import { PanelFooter } from '~/components/ui';
 import { subscriptionTitle } from './items';
+import EventFollowed from './EventFollowed';
 import { useEventForm } from './eventForm';
 import DeleteDialog from './DeleteDialog';
 import RunNow from './RunNow';
@@ -267,12 +269,10 @@ function EventPanelBody({
   });
 
   const current = f.current;
-  const grant = useEventGrant(current?.id ?? '', !isNew && current != null);
+  const { grant } = f;
   const grantState = grant.data?.state;
-  const grantWarningKey =
-    grantState != null && grantState in grantLabels
-      ? grantLabels[grantState as keyof typeof grantLabels]
-      : undefined;
+  const grantWarningKey = grant.data != null ? grantWarning(grant.data) : undefined;
+  const isAsApproved = current != null && runsAsApproved(current, grantState);
 
   useEffect(() => {
     const heading = headingRef.current;
@@ -379,11 +379,11 @@ function EventPanelBody({
   const derivedTitle =
     f.events.length > 0
       ? subscriptionTitle({ events: f.events }, localize)
-      : localize('com_ui_events_add');
+      : localize('com_ui_automations_new');
   const headerTitle =
     current != null && !isNew ? subscriptionTitle(current, localize) : derivedTitle;
   const heading = localize(isNew ? 'com_ui_events_add' : 'com_ui_events_edit');
-  const agentName = agents?.[f.agentId]?.name || f.agentId;
+  const agentName = agents?.[f.agentId]?.name || localize('com_ui_agent');
 
   const activeSubtitle = () => {
     if (current == null || isNew) {
@@ -487,7 +487,10 @@ function EventPanelBody({
             </Alert>
           )}
           {!isNew && current != null && grantWarningKey != null && (
-            <Alert variant="warning">
+            <Alert
+              variant={isAsApproved ? 'info' : 'warning'}
+              role={isAsApproved ? 'note' : 'alert'}
+            >
               <div className="flex items-center justify-between gap-2">
                 <span>{localize(grantWarningKey)}</span>
                 <Button
@@ -502,6 +505,8 @@ function EventPanelBody({
               </div>
             </Alert>
           )}
+
+          {current?.madeBy === 'agent' && <EventFollowed subscription={current} />}
 
           <section aria-labelledby={triggerHeadingId} className="flex flex-col gap-2.5">
             <Label id={triggerHeadingId} variant="section">
@@ -596,7 +601,11 @@ function EventPanelBody({
                 aria-describedby={`${id}-prompt-note`}
               />
               <p id={`${id}-prompt-note`} className="text-text-secondary text-xs">
-                {localize('com_ui_events_prompt_note')}
+                {localize(
+                  current?.madeBy === 'agent'
+                    ? 'com_ui_events_prompt_note_followed'
+                    : 'com_ui_events_prompt_note',
+                )}
               </p>
               {placeholders && (
                 <Placeholders
@@ -664,12 +673,21 @@ function EventPanelBody({
             </div>
           )}
 
+          {f.picksTools && (
+            <section aria-labelledby={`${id}-access`} className="flex min-w-0 flex-col gap-2">
+              <Label id={`${id}-access`} variant="section">
+                {localize('com_ui_events_grant_title')}
+              </Label>
+              <NewEventAccess f={f} />
+            </section>
+          )}
+
           {!isNew && current != null && (
             <>
               <div className="flex items-center justify-between gap-3">
                 <div className="flex min-w-0 flex-col">
                   <Label id={`${id}-active-label`} htmlFor={`${id}-active`}>
-                    {localize('com_ui_automations_active')}
+                    {localize('com_ui_schedule_enabled')}
                   </Label>
                   <span className="text-text-secondary text-xs">{activeSubtitle()}</span>
                 </div>
@@ -716,9 +734,7 @@ function EventPanelBody({
                 />
               )}
 
-              {!readOnly && (
-                <p className="text-text-secondary text-xs">{localize('com_ui_events_edit_note')}</p>
-              )}
+              <EventAccess f={f} readOnly={readOnly} />
 
               <EventRecentRuns subscription={current} headingId={runsHeadingId} />
             </>
@@ -796,6 +812,7 @@ function EventPanelBody({
             id={current.id}
             name={headerTitle}
             agentId={current.agentId}
+            followed={current.madeBy === 'agent'}
             triggerRef={deleteButtonRef}
             onOpenChange={setDeleting}
             onDeleted={() => onDeleted(current.id)}

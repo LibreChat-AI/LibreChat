@@ -8,6 +8,16 @@ export class UnsupportedProviderAudioError extends Error {
   }
 }
 
+/** A file sent straight to the model must be of a type that the model's provider is sent. */
+export class UnsupportedProviderFileError extends Error {
+  readonly userErrorStatusCode = 415;
+
+  constructor() {
+    super('com_error_files_provider_type');
+    this.name = 'UnsupportedProviderFileError';
+  }
+}
+
 /** Expected admission pressure, not a malformed document or an internal failure. */
 export class SpreadsheetBusyError extends Error {
   readonly code = 'SPREADSHEET_BUSY';
@@ -16,6 +26,16 @@ export class SpreadsheetBusyError extends Error {
   constructor() {
     super('Spreadsheet processing is busy; retry later.');
     this.name = 'SpreadsheetBusyError';
+  }
+}
+
+/** The deployment has no Code Interpreter service to receive an upload. */
+export class CodeUploadsNotConfiguredError extends Error {
+  readonly code = 'CODE_UPLOADS_NOT_CONFIGURED';
+
+  constructor() {
+    super('Configure LIBRECHAT_CODE_BASEURL or LIBRECHAT_CODE_API_KEY for code uploads.');
+    this.name = 'CodeUploadsNotConfiguredError';
   }
 }
 

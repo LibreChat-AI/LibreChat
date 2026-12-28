@@ -1,5 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import { instrumentIORedisClient, RedisUseCases } from '~/cache/redisTelemetry';
+import { isShutdownInProgress, registerShutdownTask } from '~/app/shutdown';
 import { cacheConfig as cache } from '~/cache/cacheConfig';
 import { ioredisClient } from '~/cache/redisClients';
 import { clusterConfig as cluster } from './config';
@@ -35,14 +36,14 @@ export class LeaderElection {
 
   readonly UUID: string = crypto.randomUUID();
   private refreshTimer: NodeJS.Timeout | undefined = undefined;
+  private candidate = true;
 
   // DO NOT create new instances of this class directly.
   // Use the exported isLeader() function which uses a singleton instance.
   constructor() {
     if (LeaderElection._instance) return LeaderElection._instance;
 
-    process.on('SIGTERM', () => this.resign());
-    process.on('SIGINT', () => this.resign());
+    registerShutdownTask('leader election', () => this.resign());
     LeaderElection._instance = this;
   }
 
@@ -59,10 +60,12 @@ export class LeaderElection {
    * Always returns true in non-Redis mode (single-instance deployment).
    */
   public async isLeader(): Promise<boolean> {
+    if (!this.candidate || isShutdownInProgress()) return false;
     if (!cache.USE_REDIS) return true;
 
     try {
       const currentLeader = await LeaderElection.getLeaderUUID();
+      if (isShutdownInProgress()) return false;
       // If we own the leadership lock, return true.
       // However, in case the leadership refresh retries have been exhausted, something has gone wrong.
       // This server is not considered the leader anymore, similar to a crash, to avoid split-brain scenario.
@@ -71,11 +74,21 @@ export class LeaderElection {
 
       const delay = Math.random() * 2000;
       await new Promise((resolve) => setTimeout(resolve, delay));
+      if (isShutdownInProgress()) return false;
       return await this.electSelf();
     } catch (error) {
       logger.error('Failed to check leadership status:', error);
       return false;
     }
+  }
+
+  /** Never becomes the leader: for a process that does not start the work only a leader does. */
+  public abstain(): void {
+    this.candidate = false;
+  }
+
+  public isCandidate(): boolean {
+    return this.candidate;
   }
 
   /**
@@ -127,6 +140,7 @@ export class LeaderElection {
    * The NX flag ensures only one server can become leader even if multiple attempt simultaneously.
    */
   private async electSelf(): Promise<boolean> {
+    if (isShutdownInProgress()) return false;
     try {
       const result = await LeaderElection.redis().set(
         LeaderElection.LEADER_KEY,
@@ -135,6 +149,13 @@ export class LeaderElection {
         cluster.LEADER_LEASE_DURATION,
         'NX',
       );
+
+      if (isShutdownInProgress()) {
+        if (result === 'OK') {
+          await this.resign();
+        }
+        return false;
+      }
 
       if (result !== 'OK') {
         return (await LeaderElection.getLeaderUUID()) === this.UUID && this.refreshTimer != null;
@@ -199,3 +220,5 @@ export class LeaderElection {
 
 const defaultElection = new LeaderElection();
 export const isLeader = (): Promise<boolean> => defaultElection.isLeader();
+export const abstainFromLeadership = (): void => defaultElection.abstain();
+export const isLeaderCandidate = (): boolean => defaultElection.isCandidate();

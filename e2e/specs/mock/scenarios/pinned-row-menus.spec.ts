@@ -16,7 +16,7 @@ import { openSidebar } from './sidebar';
  * mount only once that menu is used. These check the menu still opens and acts from each
  * input: a mouse that swept the section first, the keyboard alone, and a touch tap.
  */
-const MENU_LABEL = 'Conversation Menu Options';
+const MENU_LABEL = 'Conversation menu options';
 
 const pinnedRow = (page: Page, title: string): Locator =>
   page
@@ -74,7 +74,7 @@ test.describe('pinned row menus on a pointer device', () => {
       await page.mouse.move(900, 450);
       const keyboardRow = pinnedRow(page, pins[3].title);
       const keyboardTrigger = keyboardRow.getByRole('button', { name: MENU_LABEL });
-      await keyboardRow.getByRole('button', { name: new RegExp(`^${pins[3].title}`) }).focus();
+      await keyboardRow.getByRole('link', { name: new RegExp(`^${pins[3].title}`) }).focus();
       for (let step = 0; step < 6; step++) {
         if (await keyboardTrigger.evaluate((node) => node === document.activeElement)) {
           break;

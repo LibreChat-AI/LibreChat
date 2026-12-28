@@ -140,6 +140,7 @@ export function createConfigCacheInvalidation(params: {
 
   let subscribed = false;
   let subscribing = false;
+  let retry = false;
   let closed = false;
 
   /**
@@ -147,12 +148,19 @@ export function createConfigCacheInvalidation(params: {
    * after a reconnect. A SUBSCRIBE that fails (Redis unreachable at startup, the client's
    * retries spent) is sent again the next time the subscriber becomes ready, so a transient
    * outage does not leave this instance deaf to other instances' writes until it restarts.
+   * A SUBSCRIBE lost with a dead connection can fail after its replacement is already ready;
+   * that `ready` is remembered so the failure is followed by a new SUBSCRIBE at once.
    */
   const subscribe = (): void => {
-    if (!pubsub || subscribed || subscribing || closed) {
+    if (!pubsub || subscribed || closed) {
+      return;
+    }
+    if (subscribing) {
+      retry = true;
       return;
     }
     subscribing = true;
+    retry = false;
     pubsub.subscriber.subscribe(channel).then(
       () => {
         subscribing = false;
@@ -167,6 +175,9 @@ export function createConfigCacheInvalidation(params: {
           '[invalidateConfigCaches] Subscribing to cross-instance invalidations failed; retrying when the subscriber reconnects. Until then this instance may serve cached config until it expires:',
           getSafeErrorMetadata(error),
         );
+        if (retry) {
+          subscribe();
+        }
       },
     );
   };

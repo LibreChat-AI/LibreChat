@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, readFile, readdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { gzipSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
@@ -170,9 +171,9 @@ test(
   },
 );
 
-// Optional diagnostics catch their own failures. Only an explicitly required import heals the page.
+// Optional diagnostics and non-app scripts catch or ignore their own failures. Only a required app asset heals the page.
 test(
-  'optional preload failures do not reload or consume recovery for a required chunk',
+  'optional preload and third-party script failures do not reload or consume recovery for a required chunk',
   { timeout: 60000 },
   async () => {
     const temporary = await mkdtemp(path.join(tmpdir(), 'librechat-import-policy-'));
@@ -191,6 +192,9 @@ test(
         }
         const content = await readFile(path.join(temporary, 'dist', file));
         res.setHeader('Content-Type', file.endsWith('.js') ? 'text/javascript' : 'text/html');
+        if (file === 'index.html') {
+          res.setHeader('Content-Security-Policy', "script-src 'self' 'unsafe-inline'");
+        }
         res.end(content);
       } catch {
         res.writeHead(404).end();
@@ -232,6 +236,26 @@ test(
       assert.equal(await page.evaluate(() => window.optionalFailed), true);
       assert.equal(await page.getByLabel('Draft').inputValue(), 'Keep my unsent text');
       assert.equal(await page.evaluate(() => sessionStorage.getItem('lc-asset-recovery-at')), null);
+      await page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            const script = document.createElement('script');
+            script.src = 'https://example.com/not-allowed.js';
+            script.addEventListener('error', () => resolve(), { once: true });
+            document.head.appendChild(script);
+          }),
+      );
+      assert.equal(await page.getByLabel('Draft').inputValue(), 'Keep my unsent text');
+      assert.equal(await page.evaluate(() => sessionStorage.getItem('lc-asset-recovery-at')), null);
+      assert.ok(
+        await page.evaluate(() =>
+          window.__lcRumQueue.some(
+            (event) =>
+              event.type === 'asset-load-error' &&
+              event.attributes?.assetUrl === 'https://example.com/not-allowed.js',
+          ),
+        ),
+      );
       const reloaded = page.waitForEvent('load');
       await page.evaluate(() => {
         window.required();
@@ -408,3 +432,50 @@ document.body.append(frame);`,
     }
   });
 }
+
+const markup = path.join(root, 'client/src/components/Exhibit/markup');
+
+test('the layer that people draw on artifacts with stays small', async () => {
+  const outDir = await mkdtemp(path.join(tmpdir(), 'librechat-markup-'));
+  try {
+    await build({
+      root: markup,
+      configFile: false,
+      logLevel: 'silent',
+      define: { 'process.env.NODE_ENV': '"production"' },
+      /** The configuration of the client leaves JSX to a plugin. */
+      oxc: { jsx: { runtime: 'automatic' } },
+      build: {
+        outDir,
+        lib: { entry: path.join(markup, 'Markup.tsx'), formats: ['es'], fileName: 'layer' },
+        rollupOptions: {
+          /** Only what is in this folder. The app has loaded the rest before. */
+          external: (id) => !id.startsWith('.') && !path.isAbsolute(id),
+          output: { codeSplitting: false },
+        },
+        minify: 'oxc',
+      },
+    });
+    const size = gzipSync(await readFile(path.join(outDir, 'layer.js'))).length;
+    assert.ok(size > 1024, `only ${size} bytes: the build has left something out`);
+    assert.ok(size <= 14 * 1024, `${size} bytes gzip, and 14 KB are the most`);
+  } finally {
+    await rm(outDir, { recursive: true, force: true });
+  }
+});
+
+test('nothing but the layer itself is loaded from its folder, and only on demand', async () => {
+  const source = path.join(root, 'client/src');
+  const found = [];
+  for (const file of await readdir(source, { recursive: true })) {
+    const full = path.join(source, file);
+    if (!/\.tsx?$/.test(file) || /__tests__/.test(file) || full.startsWith(markup)) {
+      continue;
+    }
+    const text = await readFile(full, 'utf8');
+    const lines = text.match(/.*['"][^'"]*(?:Exhibit|\.)\/markup\/[^'"]*['"].*/g) ?? [];
+    /** A type loads nothing. */
+    found.push(...lines.filter((line) => !line.startsWith('import type ')));
+  }
+  assert.deepEqual(found, ["const Markup = lazyWithRecovery(() => import('./markup/Markup'));"]);
+});

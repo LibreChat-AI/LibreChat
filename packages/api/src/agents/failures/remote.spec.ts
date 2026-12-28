@@ -1,11 +1,15 @@
 import { errors } from 'undici';
+import { ErrorTypes } from 'librechat-data-provider';
 import { GraphRecursionError } from '@langchain/langgraph';
 import {
+  ModelNoAnswerError,
   AgentRunBalanceError,
   AgentModelPolicyError,
   TOOL_CALL_TRUNCATED_MESSAGE,
 } from '../errors';
 import { createRemoteRunFailure, getSafeErrorCode } from './remote';
+import { MCPAuthenticationRejectedError } from '~/mcp/errors';
+import { PreflightError } from '../authority/readiness';
 
 const ID = 'chatcmpl-1';
 const GENERAL = `An error occurred while processing the request. (Response id: ${ID})`;
@@ -54,12 +58,98 @@ describe('getSafeErrorCode', () => {
 });
 
 describe('createRemoteRunFailure', () => {
+  it.each([
+    ['a sign-in the provider refused', { status: 401 }, 'model_sign_in'],
+    ['a model the provider does not have', { status: 404 }, 'model_unavailable'],
+    [
+      'a sign-in Bedrock refused',
+      { status: undefined, $metadata: { httpStatusCode: 403 } },
+      'model_sign_in',
+    ],
+    ['a provider that limits requests', { status: 429 }, 'model_busy'],
+    ['an overloaded provider', { status: 529 }, 'model_busy'],
+    ['a request too large for the model', { status: 413 }, 'input_too_long'],
+    ['a refusal it has no reason for', { status: 418 }, undefined],
+  ])('gives %s a fixed reason without any of its text', (_case, answer, reason) => {
+    const { failure, fail } = setup();
+    const refused = refusal(`rejected key sk-fake0123456789abcdefghijklmnop`);
+    const error = fail(Object.assign(refused, answer));
+    expect(failure.reason(error)).toBe(reason);
+  });
+
+  it.each([
+    ['a missing user key', new Error(JSON.stringify({ type: 'no_user_key' })), 'user_key'],
+    ['an empty balance', new AgentRunBalanceError(), 'insufficient_quota'],
+    ['a model the role may not use', new AgentModelPolicyError(), 'model_unavailable'],
+    [
+      'a tool server that is gone',
+      new PreflightError([{ server: 'files', status: 'mcp_configuration_missing' }]),
+      'tool_missing',
+    ],
+    [
+      'a tool server that needs a sign-in',
+      new PreflightError([{ server: 'files', status: 'mcp_reauth_required' }]),
+      'tool_sign_in',
+    ],
+    [
+      'a tool server that refuses the sign-in of a run that is not strict',
+      new MCPAuthenticationRejectedError('files', false),
+      'tool_sign_in',
+    ],
+    ['anything else', new Error('socket fell over'), undefined],
+  ])('gives %s its reason', (_case, error, reason) => {
+    expect(setup().failure.reason(error)).toBe(reason);
+  });
+
   describe('message for the caller', () => {
+    it.each([false, true])(
+      'names the agent settings that get past a refusal of tools (protected: %s)',
+      (protectionEnabled) => {
+        const { failure, fail } = setup({ protectionEnabled });
+        const said =
+          "400 Function tools with reasoning_effort are not supported for gpt-6-luna in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.";
+        const message = failure.describe(fail(refusal(said)), []);
+
+        expect(message).toContain('"Use Responses API"');
+        expect(message).toContain(ID);
+        expect(message).not.toMatch(/gpt-6-luna|\/v1\//);
+      },
+    );
+
     it('gives the reason the provider refused the request for', () => {
       const { failure, fail } = setup();
       expect(failure.describe(fail(refusal('400 messages.0.content is too long')), [])).toBe(
         `400 messages.0.content is too long (Response id: ${ID})`,
       );
+    });
+
+    it.each([false, true])('names the video when Google refuses it (policy: %s)', (policy) => {
+      const { failure, fail } = setup({ protectionEnabled: policy });
+      const error = fail(refusal('[400 Bad Request] Request contains an invalid argument.'));
+      expect(failure.describe(error, [], true)).toMatch(/^Google could not use a YouTube video/);
+      expect(failure.describe(error, [])).not.toContain('YouTube');
+      const other = fail(refusal('Quota exceeded', 429));
+      expect(failure.describe(other, [], true)).not.toContain('YouTube');
+    });
+
+    it('gives the provider sentence out of a refusal that arrived as a JSON body', () => {
+      const { failure, fail } = setup();
+      const body = { type: 'error', error: { message: 'messages.0.content is too long' } };
+      const error = fail(refusal(`400 ${JSON.stringify(body)}`));
+      expect(failure.describe(error, [])).toBe(
+        `messages.0.content is too long (Response id: ${ID})`,
+      );
+    });
+
+    it('says a rate limit that arrived in the middle of an answer', () => {
+      const { failure, fail } = setup();
+      const error = fail(
+        Object.assign(new Error('Rate limit reached'), { code: 'rate_limit_exceeded' }),
+      );
+      expect(failure.describe(error, [])).toBe(
+        `The model provider is limiting requests. Try again later. (Response id: ${ID})`,
+      );
+      expect(failure.reason(error)).toBe('model_busy');
     });
 
     it('reads the status the AWS SDK keeps in its metadata', () => {
@@ -124,6 +214,12 @@ describe('createRemoteRunFailure', () => {
       expect(failure.describe(fail(refusal(text)), [])).toBe(GENERAL);
     });
 
+    it('withholds a sentence that held a key, even where its cut splits the mark', () => {
+      const { failure, fail } = setup();
+      const sentence = `${'word '.repeat(250)}AIzaMADEUP-0000000000000 was refused`;
+      expect(failure.describe(fail(refusal(sentence)), [])).toBe(GENERAL);
+    });
+
     it('recognizes what the cut would have split', () => {
       const { failure, fail } = setup({ maxProviderErrorChars: 20 });
       expect(failure.describe(fail(refusal('The upstream was at 10.11.12.13')), [])).toBe(GENERAL);
@@ -154,13 +250,15 @@ describe('createRemoteRunFailure', () => {
       },
     );
 
-    it.each([new AgentModelPolicyError(), new AgentRunBalanceError()])(
-      'keeps our own words: %s',
-      (error) => {
-        const { failure } = setup({ protectionEnabled: true });
-        expect(failure.describe(error, [])).toBe(error.message);
-      },
-    );
+    it.each([
+      new AgentModelPolicyError(),
+      new AgentRunBalanceError(),
+      new ModelNoAnswerError(ErrorTypes.MODEL_NO_ANSWER),
+      new ModelNoAnswerError(ErrorTypes.MODEL_TOOL_CALL_FAILED),
+    ])('keeps our own words: %s', (error) => {
+      const { failure } = setup({ protectionEnabled: true });
+      expect(failure.describe(error, [])).toBe(error.message);
+    });
 
     it('names the step limit and a tool call that was cut off', () => {
       const { failure, fail } = setup();

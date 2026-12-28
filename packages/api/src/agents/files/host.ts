@@ -1,7 +1,16 @@
-import { EToolResources, getCodeEnvRefs } from 'librechat-data-provider';
+import { Constants } from '@librechat/agents';
+import { logger } from '@librechat/data-schemas';
+import {
+  Tools,
+  EToolResources,
+  getCodeEnvRefs,
+  getCodeEnvRefForProfile,
+} from 'librechat-data-provider';
 import type { CodeEnvFile, SubagentExecutionContext } from '@librechat/agents';
 import type { Agent, TFile } from 'librechat-data-provider';
 import type {
+  TLoadCodeApiKey,
+  TCheckSessionsAlive,
   THasEntityEmbeddings,
   TFilterFilesByAgentAccess,
   TAdoptLegacySearchEmbeddings,
@@ -11,13 +20,26 @@ import type { ToolEndCallback, ToolEndCallbackMetadata } from '~/agents/handlers
 import type { RunFileSession, RunFileSessionDeps } from './session';
 import type { CodeExecutionContext } from '~/agents/execution';
 import type { ServerRequest } from '~/types';
-import { isCodeArtifactToolOutput, isCodeFileToolName } from '~/agents/tools';
+import {
+  isCodeFileToolName,
+  isCodeArtifactToolOutput,
+  requiresCodeExecutionCapabilities,
+} from '~/agents/tools';
+import {
+  getCodeFileDestination,
+  sortCodeFilesByDestinationPriority,
+} from '~/files/code/destinations';
 import { createProvisionFilesCallback } from '~/files/provision/callback';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { addFileToResource, primeResources } from '~/agents/resources';
+import { mergeCodeFilesIntoContext } from '~/agents/codeFilesSession';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
 import { resolveResendToolResources } from '~/agents/initialize';
+import { isUnsharedMember, UNSHARED_AGENT } from './members';
+import { CodeWorkspaceSelectionError } from '~/code/errors';
 import { getMCPFileArtifacts } from '~/mcp/fileTransfer';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { toCodeEnvFile } from '~/files/code/priming';
 import { createRunFileSession } from './session';
 
 export interface RunFileToolContext extends ProvisionToolContext {
@@ -52,7 +74,35 @@ export interface RunFileHost<TContext extends RunFileToolContext = RunFileToolCo
   ) => Promise<void>;
 }
 
-/** Overrides only the session identity; deployments and credentials remain host-resolved. */
+class RunFileEnvironmentChangedError extends Error {
+  constructor() {
+    super('The shared-file execution environment changed during this run.');
+    this.name = 'RunFileEnvironmentChangedError';
+  }
+}
+
+/** Whether each workspace that both contexts name is the same directory on the computer. */
+function hasSameCheckouts(resolved: CodeExecutionContext, shared: CodeExecutionContext): boolean {
+  const primary = resolved.codeWorkspace;
+  if (primary == null || shared.codeWorkspace == null) return true;
+  if (primary.workspaceId !== shared.codeWorkspace.workspaceId) return false;
+  const held = new Map(
+    [shared.codeWorkspace, ...(shared.additionalCodeWorkspaces ?? [])].map((root) => [
+      root.workspaceId,
+      root.workspaceInstanceId,
+    ]),
+  );
+  return [primary, ...(resolved.additionalCodeWorkspaces ?? [])].every(
+    (root) =>
+      !held.has(root.workspaceId) || held.get(root.workspaceId) === root.workspaceInstanceId,
+  );
+}
+
+/**
+ * Overrides only the session identity; deployments and credentials remain host-resolved. An
+ * attached computer matches only as the agent's own: `prepareAgent` refuses one for a subagent
+ * before a shared context can hold it.
+ */
 export function resolveRunFileCodeExecutionContext(
   resolved: CodeExecutionContext,
   shared?: CodeExecutionContext,
@@ -64,15 +114,74 @@ export function resolveRunFileCodeExecutionContext(
     resolved.executionRouteKey !== shared.executionRouteKey ||
     resolved.environmentId !== shared.environmentId ||
     resolved.bridgeWorkerId !== shared.bridgeWorkerId ||
-    resolved.environmentType === 'attached'
+    resolved.environmentType !== shared.environmentType ||
+    !hasSameCheckouts(resolved, shared)
   ) {
-    throw new Error('The shared-file execution environment changed during this run.');
+    throw new RunFileEnvironmentChangedError();
   }
   return {
     ...resolved,
     codeSessionKey: shared.codeSessionKey,
     runtimeSessionHint: shared.runtimeSessionHint,
   };
+}
+
+/**
+ * The agent record that a shared-file batch derives its route from. A tool loader can hold a record
+ * whose tool list is not the one the run started with, as for a side-by-side agent or a run under a
+ * grant, so whether it has the code tool follows what the start decided.
+ */
+export function getRunFileAgent<T extends Pick<Agent, 'tools'>>(
+  agent: T | undefined,
+  started?: { codeEnvAvailable?: boolean },
+): T | undefined {
+  if (agent == null || started?.codeEnvAvailable == null) return agent;
+  return { ...agent, tools: started.codeEnvAvailable ? [Tools.execute_code] : [] };
+}
+
+/** Whether a tool works in a code environment, which a shared-file run holds to its own. */
+export function isRunFileCodeTool(name: string): boolean {
+  return (
+    requiresCodeExecutionCapabilities([name]) ||
+    isCodeFileToolName(name) ||
+    name === Constants.SKILL_TOOL
+  );
+}
+
+/**
+ * Where the tools of one batch run. In a shared-file run only a batch with code tools derives its
+ * route again, and a route that is no longer the run's refuses those tools rather than the batch.
+ */
+export async function resolveRunFileBatchRoute({
+  toolNames,
+  shared,
+  signal,
+  resolve,
+}: {
+  toolNames: readonly string[];
+  shared?: CodeExecutionContext;
+  signal?: AbortSignal;
+  resolve: () => Promise<CodeExecutionContext>;
+}): Promise<{ context: CodeExecutionContext; unavailable?: ReadonlyMap<string, string> }> {
+  if (shared == null) return { context: await resolve() };
+  const names = toolNames.filter(isRunFileCodeTool);
+  if (names.length === 0) return { context: { ...shared } };
+  try {
+    return { context: resolveRunFileCodeExecutionContext(await resolve(), shared) };
+  } catch (error) {
+    signal?.throwIfAborted();
+    const reason =
+      error instanceof RunFileEnvironmentChangedError ||
+      error instanceof CodeWorkspaceSelectionError
+        ? error.message
+        : 'The shared-file execution environment could not be confirmed.';
+    logger.warn(
+      `[resolveRunFileBatchRoute] Refused ${names.join(', ')}: ${reason}`,
+      getSafeErrorMetadata(error),
+    );
+    const message = `${reason} This tool was not run.`;
+    return { context: { ...shared }, unavailable: new Map(names.map((name) => [name, message])) };
+  }
 }
 
 export function createRunFileHost<TContext extends RunFileToolContext>({
@@ -119,6 +228,9 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
     /** Lets setup files whose namespace is unrecorded be confirmed instead of embedded again. */
     hasEntityEmbeddings?: THasEntityEmbeddings;
     adoptLegacySearchEmbeddings?: TAdoptLegacySearchEmbeddings;
+    /** Finds an expired reference before a subagent is given it, so the file is uploaded again. */
+    checkSessionsAlive?: TCheckSessionsAlive;
+    loadCodeApiKey?: TLoadCodeApiKey;
   };
 }): RunFileHost<TContext> {
   const user = req.user;
@@ -194,8 +306,8 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
         const source = contexts.get(actor.agentId);
         if (!source?.agent) throw new Error('The shared-file agent is no longer available.');
         const isRoot = actor.executionId === session.actorFor(actor.agentId).executionId;
-        if (!isRoot && source.codeExecutionContext?.environmentType === 'attached') {
-          throw new Error('Run file sharing requires an isolated managed code environment.');
+        if (!isRoot && isUnsharedMember(source.codeExecutionContext)) {
+          throw new Error(UNSHARED_AGENT);
         }
         const screen = (candidates: TFile[], consumedBytes = 0): TFile[] => {
           const admitted = filterFilesByEndpointRuntimeConfig(req.config, {
@@ -372,6 +484,7 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
         const loadedSetupIds = previous?.loadedSetupIds ?? new Set<string>();
         const admittedSetupIds = new Set<string>();
         let failed: { error: unknown } | undefined;
+        const ready: TFile[] = [];
         const primed = await primeResources({
           req,
           appConfig: req.config,
@@ -419,6 +532,11 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
           codeRouteKey:
             codeExecutionContext?.executionRouteKey ?? codeExecutionContext?.executionProfile,
           codeBaseUrl: codeExecutionContext?.baseUrl,
+          codeExecutionProfile: codeExecutionContext?.executionProfile,
+          codeBridgeWorkerId: codeExecutionContext?.bridgeWorkerId,
+          checkSessionsAlive: provisioning.checkSessionsAlive,
+          loadCodeApiKey: provisioning.loadCodeApiKey,
+          onReadyCodeFile: (file) => ready.push(file),
           screenPersistentFiles: (candidates) => {
             try {
               const candidateIds = new Set(candidates.map((file) => file.file_id));
@@ -485,6 +603,30 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
         context.tool_resources = primed.tool_resources;
         context.provisionState = provisionState;
         context.codeExecutionContext = codeExecutionContext;
+        /* This execution's code session starts empty and lazy provisioning skips a file that
+         * already has a reference, so its first code call has to be given those here. */
+        const routeKey =
+          codeExecutionContext?.executionRouteKey ??
+          codeExecutionContext?.executionProfile ??
+          'default';
+        const stored = sortCodeFilesByDestinationPriority(ready, admittedSetupIds).flatMap(
+          (file) => {
+            if (!file) return [];
+            const ref = getCodeEnvRefForProfile(file.metadata, routeKey);
+            /* The merge below refuses the whole list when its first entry names no session. */
+            return ref?.storage_session_id && ref.file_id
+              ? [toCodeEnvFile(ref, getCodeFileDestination(file, routeKey))]
+              : [];
+          },
+        );
+        if (stored.length > 0) {
+          context.provisionState ??= {
+            codeEnvFiles: [],
+            vectorDBFiles: [],
+            aliveFileIds: new Set(),
+            agentScopedFileIds: admittedSetupIds,
+          };
+        }
         const newChildTooLarge = (primed.provisionState?.tooLargeCodeFiles ?? []).filter(
           (file) => !priorChildTooLargeIds.has(file.file_id),
         );
@@ -509,6 +651,12 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
           context.pendingProvisionedCodeFiles = context.pendingProvisionedCodeFiles.filter((file) =>
             currentCodeIds.has(file.id),
           );
+        }
+        if (stored.length > 0) {
+          context.pendingProvisionedCodeFiles = mergeCodeFilesIntoContext(undefined, [
+            ...(context.pendingProvisionedCodeFiles ?? []),
+            ...stored,
+          ])?.files;
         }
         retainContext(key, actor.agentId, context);
         prepared.set(key, {

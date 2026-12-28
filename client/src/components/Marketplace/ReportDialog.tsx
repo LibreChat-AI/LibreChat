@@ -93,7 +93,7 @@ export default function ReportDialog({ id, name, versionId, open, onOpenChange }
           <div className="flex flex-col gap-4">
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center gap-1.5">
-                <Label id={`${field}-reason`} className="w-fit">
+                <Label variant="field" id={`${field}-reason`} className="w-fit">
                   {localize('com_marketplace_report_reason')}
                 </Label>
                 <InfoHoverCard icon="info" text={localize('com_marketplace_report_description')} />
@@ -113,7 +113,7 @@ export default function ReportDialog({ id, name, versionId, open, onOpenChange }
               />
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor={`${field}-note`} className="w-fit">
+              <Label variant="field" htmlFor={`${field}-note`} className="w-fit">
                 {localize('com_marketplace_report_note')}
               </Label>
               <Textarea
@@ -129,7 +129,7 @@ export default function ReportDialog({ id, name, versionId, open, onOpenChange }
           </div>
         }
         selection={
-          <Button disabled={reason === '' || report.isLoading} onClick={submit}>
+          <Button variant="submit" disabled={reason === '' || report.isLoading} onClick={submit}>
             {localize('com_marketplace_report_send')}
           </Button>
         }

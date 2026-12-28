@@ -13,6 +13,7 @@ import {
   WEAK_TESTS_TITLE,
   hasWeakTests,
   renderAdvisory,
+  renderNight,
   resolveOutcome,
   weakTestsIssue,
 } from './advisory.mts';
@@ -153,6 +154,22 @@ test('an advisory report states its status, escapes text, and fits one comment',
   const large = render({ kind: 'findings', data: findings(section(many)) });
   assert.ok(large.length <= COMMENT_LIMIT, `${large.length}`);
   assert.match(large, /more survivors?/u);
+});
+
+test('a nightly report links the range of merges it covers', () => {
+  const body = renderAdvisory({
+    ...renderNight('https://github.com/owner/repo', base, head),
+    outcome: { kind: 'findings', data: findings(section([survivor(0)])) },
+    repositoryUrl: 'https://github.com/owner/repo',
+    head,
+    run: 'https://github.com/owner/repo/actions/runs/9',
+  });
+  const [heading] = body.split('\n');
+  assert.equal(
+    heading,
+    `### Merges to \`dev\`: [\`bbbbbbbbbb...aaaaaaaaaa\`](https://github.com/owner/repo/compare/${base}...${head})`,
+  );
+  assert.match(body, /Nightly mutation testing/u);
 });
 
 class Issues implements API {

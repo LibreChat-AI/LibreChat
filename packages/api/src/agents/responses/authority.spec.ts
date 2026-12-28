@@ -1,7 +1,7 @@
 import { tenantStorage } from '@librechat/data-schemas';
 import { PermissionBits, Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { BackgroundResponseAuthorityDependencies } from './authority';
-import { createBackgroundResponseAuthority } from './authority';
+import { createBackgroundResponseAuthority, createKeyAuthority } from './authority';
 
 const owner = { userId: 'background-owner', tenantId: 'background-tenant' };
 function fixture(options: { tenantId?: string | null } = { tenantId: owner.tenantId }) {
@@ -111,3 +111,23 @@ it.each(['_', '__SYSTEM__'])(
     expect(deps.findUser).not.toHaveBeenCalled();
   },
 );
+
+it('says whether a key is gone or may no longer run the agent, without asking for background runs', async () => {
+  const { deps } = fixture();
+  const held = () => createKeyAuthority(deps)(owner, 'agent', 'key');
+  const config = await deps.getConfig({} as never);
+  const remote = config.endpoints!.agents!.remoteApi!;
+  remote.background!.enabled = false;
+  expect(await held()).toMatchObject({ ok: true });
+
+  jest.mocked(deps.getKey).mockResolvedValueOnce(null);
+  expect(await held()).toEqual({ ok: false, reason: 'key' });
+  jest.mocked(deps.getKey).mockResolvedValueOnce({ expiresAt: new Date(Date.now() - 1) });
+  expect(await held()).toEqual({ ok: false, reason: 'key' });
+  jest.mocked(deps.getRole).mockResolvedValueOnce(null);
+  expect(await held()).toEqual({ ok: false, reason: 'access' });
+  remote.auth!.apiKey!.enabled = false;
+  expect(await held()).toEqual({ ok: false, reason: 'access' });
+  jest.mocked(deps.getKey).mockRejectedValueOnce(new Error('Database unavailable'));
+  await expect(held()).rejects.toThrow('Database unavailable');
+});

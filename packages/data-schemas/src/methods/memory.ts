@@ -121,7 +121,7 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
   }
 
   /**
-   * Deletes a specific memory entry for a user
+   * Deletes every stored copy of a memory key within one partition of a user
    */
   async function deleteMemory({
     userId,
@@ -130,12 +130,12 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
   }: t.DeleteMemoryParams): Promise<t.MemoryResult> {
     try {
       const MemoryEntry = mongoose.models.MemoryEntry;
-      const result = await MemoryEntry.findOneAndDelete({
+      const result = await MemoryEntry.deleteMany({
         userId,
         key,
         ...partitionFilter(agentId),
       });
-      return { ok: !!result };
+      return { ok: result.deletedCount > 0 };
     } catch (error) {
       throw new Error(
         `Failed to delete memory: ${error instanceof Error ? error.message : 'Unknown error'}`,
@@ -166,6 +166,7 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
         return { ok: false };
       }
 
+      let extraCopyIds: Types.ObjectId[] = [];
       if (key != null && key !== existingMemory.key) {
         const duplicate = await MemoryEntry.exists({
           userId,
@@ -176,6 +177,17 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
         if (duplicate) {
           return { ok: false, conflict: true };
         }
+
+        const extraCopies = (await MemoryEntry.find(
+          {
+            userId,
+            key: existingMemory.key,
+            ...partitionFilter(agentId),
+            _id: { $ne: existingMemory._id },
+          },
+          { _id: 1 },
+        ).lean()) as Pick<t.IMemoryEntryLean, '_id'>[];
+        extraCopyIds = extraCopies.map(({ _id }) => _id);
       }
 
       const updatedMemory = (await MemoryEntry.findOneAndUpdate(
@@ -189,6 +201,22 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
         { returnDocument: 'after', runValidators: true },
       ).lean()) as t.IMemoryEntryLean | null;
 
+      if (updatedMemory && extraCopyIds.length > 0) {
+        try {
+          await MemoryEntry.deleteMany({
+            userId,
+            key: existingMemory.key,
+            ...partitionFilter(agentId),
+            _id: { $in: extraCopyIds },
+          });
+        } catch (cleanupError) {
+          logger.warn(
+            '[setMemoryById] Extra legacy memory copies could not be removed after rename',
+            cleanupError,
+          );
+        }
+      }
+
       return updatedMemory ? { ok: true, memory: updatedMemory } : { ok: false };
     } catch (error) {
       throw new Error(
@@ -197,7 +225,7 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
     }
   }
 
-  /** Deletes an existing memory without requiring its authored key. */
+  /** Deletes an existing memory, with every stored copy of it, without requiring its authored key. */
   async function deleteMemoryById({
     userId,
     id,
@@ -209,12 +237,26 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
       }
 
       const MemoryEntry = mongoose.models.MemoryEntry;
-      const result = await MemoryEntry.findOneAndDelete({
-        _id: id,
-        userId,
-        ...partitionFilter(agentId),
-      });
-      return { ok: !!result };
+      const partition = { userId, ...partitionFilter(agentId) };
+      const entry = (await MemoryEntry.findOne(
+        { ...partition, _id: id },
+        { key: 1 },
+      ).lean()) as Pick<t.IMemoryEntryLean, '_id' | 'key'> | null;
+      if (!entry) {
+        return { ok: false };
+      }
+
+      const copies = (await MemoryEntry.find(
+        { ...partition, key: entry.key },
+        { _id: 1 },
+      ).lean()) as Pick<t.IMemoryEntryLean, '_id'>[];
+      const ids = copies.map(({ _id }) => _id);
+      if (!ids.some((copy) => copy.equals(entry._id))) {
+        return { ok: false };
+      }
+      /** Only the copies just read are removed, never an entry written since. */
+      const result = await MemoryEntry.deleteMany({ ...partition, _id: { $in: ids } });
+      return { ok: result.deletedCount > 0 };
     } catch (error) {
       throw new Error(
         `Failed to delete memory: ${error instanceof Error ? error.message : 'Unknown error'}`,

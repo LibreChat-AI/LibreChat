@@ -18,7 +18,7 @@ let methods: ReturnType<typeof createMethods>;
 
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
-  await mongoose.connect(mongoServer.getUri());
+  await mongoose.connect(mongoServer.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   /** Lock acquisition gives a cold index build only 2s, so finish it before the first write. */
   await mongoose.models.ResourceLock.createIndexes();
@@ -27,7 +27,7 @@ beforeAll(async () => {
   await methods.seedDefaultRoles();
   service = new AccessControlService(mongoose);
   /** Without the TTL index the background sweep cannot remove a row mid-test. */
-  await AclEntry.init();
+  await AclEntry.createIndexes();
   await AclEntry.collection.dropIndex('expiredAt_1');
 });
 

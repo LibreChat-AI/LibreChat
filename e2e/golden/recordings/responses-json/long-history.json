@@ -40,7 +40,7 @@
         "id": "<resp:1>",
         "incomplete_details": null,
         "instructions": null,
-        "max_output_tokens": null,
+        "max_output_tokens": 8192,
         "max_tool_calls": null,
         "metadata": {},
         "model": "<agent native>",
@@ -113,6 +113,102 @@
             "total_tokens": 0
           },
           "total_tokens": 4018
+        },
+        "user": null
+      },
+      "status": 200,
+      "type": "application/json"
+    },
+    "next": {
+      "body": {
+        "accounting": {
+          "calls": [
+            {
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "inputTokens": 1506,
+              "model": "golden-native",
+              "modelSource": "runtime_reported",
+              "outputTokens": 506,
+              "provider": "anthropic",
+              "reason": "pricing_unavailable",
+              "usageType": "message"
+            }
+          ],
+          "coverage": "none",
+          "currency": "USD",
+          "reason": "pricing_unavailable",
+          "status": "unavailable"
+        },
+        "background": false,
+        "completed_at": "<time>",
+        "created_at": "<time>",
+        "error": null,
+        "frequency_penalty": 0,
+        "id": "<resp:3>",
+        "incomplete_details": null,
+        "instructions": null,
+        "max_output_tokens": 8192,
+        "max_tool_calls": null,
+        "metadata": {},
+        "model": "<agent native>",
+        "object": "response",
+        "output": [
+          {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "Still all",
+                "type": "output_text"
+              }
+            ],
+            "id": "<item:3>",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          }
+        ],
+        "parallel_tool_calls": true,
+        "presence_penalty": 0,
+        "previous_response_id": "<resp:1>",
+        "prompt_cache_key": null,
+        "reasoning": null,
+        "safety_identifier": null,
+        "service_tier": "default",
+        "status": "completed",
+        "store": true,
+        "temperature": 1,
+        "text": {
+          "format": {
+            "type": "text"
+          }
+        },
+        "tool_choice": "auto",
+        "tools": [],
+        "top_logprobs": 0,
+        "top_p": 1,
+        "truncation": "disabled",
+        "usage": {
+          "input_tokens": 1506,
+          "input_tokens_details": {
+            "cached_tokens": 0
+          },
+          "output_tokens": 506,
+          "output_tokens_details": {
+            "reasoning_tokens": 0
+          },
+          "primary": {
+            "input_tokens": 1506,
+            "output_tokens": 506,
+            "total_tokens": 2012
+          },
+          "subagent": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0
+          },
+          "total_tokens": 2012
         },
         "user": null
       },
@@ -340,6 +436,54 @@
         "input": 1505,
         "output": 505
       }
+    },
+    {
+      "messages": [
+        {
+          "content": [
+            {
+              "text": "And now?",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        {
+          "content": [
+            {
+              "signature": "golden-signature",
+              "thinking": "Easy.",
+              "type": "thinking"
+            },
+            {
+              "text": "That ",
+              "type": "text"
+            },
+            {
+              "text": "is all",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        {
+          "content": [
+            {
+              "text": "Sure?",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        }
+      ],
+      "model": "golden-native",
+      "outcome": "answered",
+      "stream": true,
+      "tools": [],
+      "usage": {
+        "input": 1506,
+        "output": 506
+      }
     }
   ],
   "stored": {
@@ -358,7 +502,7 @@
         "isMarkedUnread": false,
         "isTemporary": false,
         "lastResponseAt": "<time>",
-        "lastResponseMessageId": "<resp:1>",
+        "lastResponseMessageId": "<resp:3>",
         "lastSeenAt": "<time>",
         "messages": [
           "<object:1>",
@@ -366,7 +510,9 @@
           "<object:3>",
           "<object:4>",
           "<object:5>",
-          "<object:6>"
+          "<object:6>",
+          "<object:7>",
+          "<object:8>"
         ],
         "model": "golden-native",
         "tags": [],
@@ -383,22 +529,8 @@
         "entry": "responses",
         "expiresAt": "<time>",
         "inputTokens": 1501,
-        "keyId": "<object:7>",
+        "keyId": "<object:9>",
         "outputTokens": 501,
-        "runId": "<resp:3>",
-        "startedAt": "<time>",
-        "state": "succeeded",
-        "user": "<user>"
-      },
-      {
-        "agentId": "<agent native>",
-        "background": false,
-        "endedAt": "<time>",
-        "entry": "responses",
-        "expiresAt": "<time>",
-        "inputTokens": 1502,
-        "keyId": "<object:7>",
-        "outputTokens": 502,
         "runId": "<resp:4>",
         "startedAt": "<time>",
         "state": "succeeded",
@@ -410,8 +542,22 @@
         "endedAt": "<time>",
         "entry": "responses",
         "expiresAt": "<time>",
+        "inputTokens": 1502,
+        "keyId": "<object:9>",
+        "outputTokens": 502,
+        "runId": "<resp:5>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      },
+      {
+        "agentId": "<agent native>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "responses",
+        "expiresAt": "<time>",
         "inputTokens": 1503,
-        "keyId": "<object:7>",
+        "keyId": "<object:9>",
         "outputTokens": 503,
         "runId": "<resp:2>",
         "startedAt": "<time>",
@@ -425,9 +571,23 @@
         "entry": "responses",
         "expiresAt": "<time>",
         "inputTokens": 3009,
-        "keyId": "<object:7>",
+        "keyId": "<object:9>",
         "outputTokens": 1009,
         "runId": "<resp:1>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      },
+      {
+        "agentId": "<agent native>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "responses",
+        "expiresAt": "<time>",
+        "inputTokens": 1506,
+        "keyId": "<object:9>",
+        "outputTokens": 506,
+        "runId": "<resp:3>",
         "startedAt": "<time>",
         "state": "succeeded",
         "user": "<user>"
@@ -482,8 +642,36 @@
         "langfuseCentralTraceExportEnabled": true,
         "langfuseDestinationIds": [],
         "langfuseSampled": true,
-        "messageId": "<resp:3>",
+        "messageId": "<resp:4>",
         "metadata": {
+          "contextUsage": {
+            "agentId": "<agent native>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": 0,
+              "maxContextTokens": 22618,
+              "messageCount": 1,
+              "messageTokens": "<estimate>",
+              "summaryTokens": 0,
+              "systemMessageTokens": 0,
+              "toolCount": 0,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": 0
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 501,
+            "contextBudget": 21487,
+            "effectiveInstructionTokens": 0,
+            "model": "golden-native",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "anthropic",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<resp:4>"
+          },
           "responseReceipt": {
             "accounting": {
               "calls": [
@@ -508,20 +696,24 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
+            "keyId": "<object:9>",
             "outputLayout": [
               {
-                "id": "<item:3>",
+                "id": "<item:4>",
                 "textParts": 1,
                 "type": "message"
               },
               {
                 "encryptedContent": "lc_reason_1.<sealed:1>",
-                "id": "<item:4>",
+                "id": "<item:5>",
                 "privateReasoning": true,
                 "type": "reasoning"
               }
             ],
             "previousResponseId": null,
+            "settings": {
+              "max_output_tokens": 8192
+            },
             "status": "completed",
             "usage": {
               "input_tokens": 1501,
@@ -544,6 +736,12 @@
               },
               "total_tokens": 2002
             }
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1501,
+            "output": 501
           }
         },
         "model": "<agent native>",
@@ -575,7 +773,7 @@
           "responseInputRole": "user"
         },
         "model": "<agent native>",
-        "parentMessageId": "<resp:3>",
+        "parentMessageId": "<resp:4>",
         "sender": "User",
         "text": "Two? More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. ",
         "unfinished": false,
@@ -605,8 +803,36 @@
         "langfuseCentralTraceExportEnabled": true,
         "langfuseDestinationIds": [],
         "langfuseSampled": true,
-        "messageId": "<resp:4>",
+        "messageId": "<resp:5>",
         "metadata": {
+          "contextUsage": {
+            "agentId": "<agent native>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": 0,
+              "maxContextTokens": 22618,
+              "messageCount": 3,
+              "messageTokens": "<estimate>",
+              "summaryTokens": 0,
+              "systemMessageTokens": 0,
+              "toolCount": 0,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": 0
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 502,
+            "contextBudget": 21487,
+            "effectiveInstructionTokens": 0,
+            "model": "golden-native",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "anthropic",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<resp:5>"
+          },
           "responseReceipt": {
             "accounting": {
               "calls": [
@@ -631,20 +857,24 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
+            "keyId": "<object:9>",
             "outputLayout": [
               {
-                "id": "<item:5>",
+                "id": "<item:6>",
                 "textParts": 1,
                 "type": "message"
               },
               {
                 "encryptedContent": "lc_reason_1.<sealed:2>",
-                "id": "<item:6>",
+                "id": "<item:7>",
                 "privateReasoning": true,
                 "type": "reasoning"
               }
             ],
-            "previousResponseId": "<resp:3>",
+            "previousResponseId": "<resp:4>",
+            "settings": {
+              "max_output_tokens": 8192
+            },
             "status": "completed",
             "usage": {
               "input_tokens": 1502,
@@ -667,6 +897,12 @@
               },
               "total_tokens": 2004
             }
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1502,
+            "output": 502
           }
         },
         "model": "<agent native>",
@@ -698,7 +934,7 @@
           "responseInputRole": "user"
         },
         "model": "<agent native>",
-        "parentMessageId": "<resp:4>",
+        "parentMessageId": "<resp:5>",
         "sender": "User",
         "text": "Three? More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. ",
         "unfinished": false,
@@ -730,6 +966,34 @@
         "langfuseSampled": true,
         "messageId": "<resp:2>",
         "metadata": {
+          "contextUsage": {
+            "agentId": "<agent native>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": 0,
+              "maxContextTokens": 22618,
+              "messageCount": 5,
+              "messageTokens": "<estimate>",
+              "summaryTokens": 0,
+              "systemMessageTokens": 0,
+              "toolCount": 0,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": 0
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 503,
+            "contextBudget": 21487,
+            "effectiveInstructionTokens": 0,
+            "model": "golden-native",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "anthropic",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<resp:2>"
+          },
           "responseReceipt": {
             "accounting": {
               "calls": [
@@ -754,20 +1018,24 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
+            "keyId": "<object:9>",
             "outputLayout": [
               {
-                "id": "<item:7>",
+                "id": "<item:8>",
                 "textParts": 1,
                 "type": "message"
               },
               {
                 "encryptedContent": "lc_reason_1.<sealed:3>",
-                "id": "<item:8>",
+                "id": "<item:9>",
                 "privateReasoning": true,
                 "type": "reasoning"
               }
             ],
-            "previousResponseId": "<resp:4>",
+            "previousResponseId": "<resp:5>",
+            "settings": {
+              "max_output_tokens": 8192
+            },
             "status": "completed",
             "usage": {
               "input_tokens": 1503,
@@ -790,6 +1058,12 @@
               },
               "total_tokens": 2006
             }
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1503,
+            "output": 503
           }
         },
         "model": "<agent native>",
@@ -831,6 +1105,27 @@
       {
         "content": [
           {
+            "boundary": {
+              "contentIndex": 0,
+              "messageId": "<step:1>"
+            },
+            "content": [
+              {
+                "text": "Three questions were asked.",
+                "type": "text"
+              }
+            ],
+            "coverage": {
+              "retainedFromMessageId": "<id:5>"
+            },
+            "createdAt": "<time>",
+            "model": "golden-native",
+            "provider": "anthropic",
+            "summaryVersion": 1,
+            "tokenCount": "<estimate>",
+            "type": "summary"
+          },
+          {
             "think": "Easy.",
             "type": "think"
           },
@@ -853,6 +1148,34 @@
         "langfuseSampled": true,
         "messageId": "<resp:1>",
         "metadata": {
+          "contextUsage": {
+            "agentId": "<agent native>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 1500,
+              "messageCount": 1,
+              "messageTokens": "<estimate>",
+              "summaryTokens": "<estimate>",
+              "systemMessageTokens": 0,
+              "toolCount": 0,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": 0
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 505,
+            "contextBudget": 1425,
+            "effectiveInstructionTokens": "<estimate>",
+            "model": "golden-native",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "anthropic",
+            "remainingContextTokens": 0,
+            "runId": "<resp:1>"
+          },
           "responseReceipt": {
             "accounting": {
               "calls": [
@@ -888,6 +1211,7 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
+            "keyId": "<object:9>",
             "outputLayout": [
               {
                 "id": "<item:2>",
@@ -896,12 +1220,15 @@
               },
               {
                 "encryptedContent": "lc_reason_1.<sealed:4>",
-                "id": "<item:9>",
+                "id": "<item:10>",
                 "privateReasoning": true,
                 "type": "reasoning"
               }
             ],
             "previousResponseId": "<resp:2>",
+            "settings": {
+              "max_output_tokens": 8192
+            },
             "status": "completed",
             "usage": {
               "input_tokens": 3009,
@@ -924,6 +1251,12 @@
               },
               "total_tokens": 4018
             }
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 3009,
+            "output": 1009
           }
         },
         "model": "<agent native>",
@@ -931,6 +1264,158 @@
         "sender": "Agent",
         "text": "That is all",
         "tokenCount": 1009,
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "content": [
+          {
+            "text": "Sure?",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "isUserSubmitted": true,
+        "messageId": "<id:6>",
+        "metadata": {
+          "responseInputRole": "user"
+        },
+        "model": "<agent native>",
+        "parentMessageId": "<resp:1>",
+        "sender": "User",
+        "text": "Sure?",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "content": [
+          {
+            "text": "Still all",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "finish_reason": "stop",
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": true,
+        "messageId": "<resp:3>",
+        "metadata": {
+          "contextUsage": {
+            "agentId": "<agent native>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 1500,
+              "messageCount": 3,
+              "messageTokens": "<estimate>",
+              "summaryTokens": "<estimate>",
+              "systemMessageTokens": "<estimate>",
+              "toolCount": 0,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": 0
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 506,
+            "contextBudget": 1425,
+            "effectiveInstructionTokens": "<estimate>",
+            "model": "golden-native",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "anthropic",
+            "remainingContextTokens": 0,
+            "runId": "<resp:3>"
+          },
+          "responseReceipt": {
+            "accounting": {
+              "calls": [
+                {
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "inputTokens": 1506,
+                  "model": "golden-native",
+                  "modelSource": "runtime_reported",
+                  "outputTokens": 506,
+                  "provider": "anthropic",
+                  "reason": "pricing_unavailable",
+                  "usageType": "message"
+                }
+              ],
+              "coverage": "none",
+              "currency": "USD",
+              "reason": "pricing_unavailable",
+              "status": "unavailable"
+            },
+            "background": false,
+            "completedAt": "<time>",
+            "createdAt": "<time>",
+            "error": null,
+            "keyId": "<object:9>",
+            "outputLayout": [
+              {
+                "id": "<item:3>",
+                "textParts": 1,
+                "type": "message"
+              }
+            ],
+            "previousResponseId": "<resp:1>",
+            "settings": {
+              "max_output_tokens": 8192
+            },
+            "status": "completed",
+            "usage": {
+              "input_tokens": 1506,
+              "input_tokens_details": {
+                "cached_tokens": 0
+              },
+              "output_tokens": 506,
+              "output_tokens_details": {
+                "reasoning_tokens": 0
+              },
+              "primary": {
+                "input_tokens": 1506,
+                "output_tokens": 506,
+                "total_tokens": 2012
+              },
+              "subagent": {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0
+              },
+              "total_tokens": 2012
+            }
+          },
+          "summaryUsedTokens": 35,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1506,
+            "output": 506
+          }
+        },
+        "model": "<agent native>",
+        "parentMessageId": "<id:6>",
+        "sender": "Agent",
+        "text": "Still all",
+        "tokenCount": 506,
         "unfinished": false,
         "updatedAt": "<time>",
         "user": "<user>"
@@ -942,8 +1427,8 @@
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "inputTokens": -1501,
-        "keyId": "<object:7>",
-        "messageId": "<resp:3>",
+        "keyId": "<object:9>",
+        "messageId": "<resp:4>",
         "model": "golden-native",
         "rate": 6,
         "rawAmount": -1501,
@@ -959,8 +1444,8 @@
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "inputTokens": -1502,
-        "keyId": "<object:7>",
-        "messageId": "<resp:4>",
+        "keyId": "<object:9>",
+        "messageId": "<resp:5>",
         "model": "golden-native",
         "rate": 6,
         "rawAmount": -1502,
@@ -976,7 +1461,7 @@
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "inputTokens": -1503,
-        "keyId": "<object:7>",
+        "keyId": "<object:9>",
         "messageId": "<resp:2>",
         "model": "golden-native",
         "rate": 6,
@@ -993,7 +1478,7 @@
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "inputTokens": -1505,
-        "keyId": "<object:7>",
+        "keyId": "<object:9>",
         "messageId": "<resp:1>",
         "model": "golden-native",
         "rate": 6,
@@ -1009,8 +1494,25 @@
         "context": "message",
         "conversationId": "<id:1>",
         "createdAt": "<time>",
-        "keyId": "<object:7>",
+        "inputTokens": -1506,
+        "keyId": "<object:9>",
         "messageId": "<resp:3>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -1506,
+        "readTokens": 0,
+        "tokenType": "prompt",
+        "tokenValue": -9036,
+        "updatedAt": "<time>",
+        "user": "<user>",
+        "writeTokens": 0
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:9>",
+        "messageId": "<resp:4>",
         "model": "golden-native",
         "rate": 6,
         "rawAmount": -501,
@@ -1023,8 +1525,8 @@
         "context": "message",
         "conversationId": "<id:1>",
         "createdAt": "<time>",
-        "keyId": "<object:7>",
-        "messageId": "<resp:4>",
+        "keyId": "<object:9>",
+        "messageId": "<resp:5>",
         "model": "golden-native",
         "rate": 6,
         "rawAmount": -502,
@@ -1037,7 +1539,7 @@
         "context": "message",
         "conversationId": "<id:1>",
         "createdAt": "<time>",
-        "keyId": "<object:7>",
+        "keyId": "<object:9>",
         "messageId": "<resp:2>",
         "model": "golden-native",
         "rate": 6,
@@ -1051,7 +1553,7 @@
         "context": "message",
         "conversationId": "<id:1>",
         "createdAt": "<time>",
-        "keyId": "<object:7>",
+        "keyId": "<object:9>",
         "messageId": "<resp:1>",
         "model": "golden-native",
         "rate": 6,
@@ -1062,11 +1564,25 @@
         "user": "<user>"
       },
       {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:9>",
+        "messageId": "<resp:3>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -506,
+        "tokenType": "completion",
+        "tokenValue": -3036,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
         "context": "summarization",
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "inputTokens": -1504,
-        "keyId": "<object:7>",
+        "keyId": "<object:9>",
         "messageId": "<resp:1>",
         "model": "golden-native",
         "rate": 6,
@@ -1082,7 +1598,7 @@
         "context": "summarization",
         "conversationId": "<id:1>",
         "createdAt": "<time>",
-        "keyId": "<object:7>",
+        "keyId": "<object:9>",
         "messageId": "<resp:1>",
         "model": "golden-native",
         "rate": 6,

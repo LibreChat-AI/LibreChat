@@ -17,6 +17,8 @@ export interface RecordScheduleOutcomeInput {
   /** Erase the row's reserved conversationId (pre-start abort: no conversation exists). */
   clearConversationId?: boolean;
   error?: string;
+  /** Settle only while the row is still `started`, never overwriting a paused or ended run. */
+  onlyStarted?: boolean;
 }
 
 export type ScheduleResumeClaimResult =

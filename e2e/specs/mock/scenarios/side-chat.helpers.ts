@@ -43,7 +43,7 @@ export async function startChat(
     await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
     await page.getByRole('option', { name: agent }).click();
     await expect(form.getByLabel('Agent name')).toHaveValue(agent);
-    await form.getByRole('button', { name: 'Select Agent' }).click();
+    await form.getByRole('button', { name: 'Select agent' }).click();
   }
   if (tools) {
     await page.getByRole('button', { name: 'Attach and tools' }).click();
@@ -72,7 +72,7 @@ export async function openBeside(
   await openChatHistory(page);
   const row = conversationRow(page, earlierUrl);
   await row.hover();
-  await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+  await row.getByRole('button', { name: 'Conversation menu options' }).click();
   await page.getByRole('menuitem', { name: 'Open beside chat' }).click();
   const sideChat = page.getByRole('region', { name: 'Side chat' });
   await expect(sideChat).toContainText(replyText(earlier), { timeout: 30_000 });

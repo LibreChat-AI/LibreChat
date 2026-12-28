@@ -85,7 +85,12 @@ describe('createRun with skill learning', () => {
         hook_event_name: 'PreToolUse',
         runId: 'run-1',
         toolName: 'edit_file',
-        toolInput: { path: 'skills/style/SKILL.md' },
+        toolInput: {
+          path: 'skills/style/SKILL.md',
+          old_text: 'One.',
+          new_text: 'Two.',
+          title: 'Refine style',
+        },
         toolUseId,
         executingAgentId: 'agent_1',
       },

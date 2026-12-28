@@ -211,7 +211,14 @@ export const isResponsesApiUpload = (value?: boolean | string | null): boolean =
   value === true || value === 'true';
 
 /**
- * The name a file carries inside the code sandbox.
+ * Whether an ephemeral upload request has Code Interpreter enabled. Multipart form data
+ * has no booleans, so it arrives as the string "true".
+ */
+export const isCodeInterpreterUpload = (value?: boolean | string | null): boolean =>
+  value === true || value === 'true';
+
+/**
+ * The name a file carries inside the code sandbox, and the name it is downloaded under.
  *
  * Image uploads are converted to the configured output type while the record keeps the
  * original filename, so the extension has to follow the stored bytes or the sandbox
@@ -356,16 +363,17 @@ export const defaultOCRMimeTypes = [
   /^application\/pdf$/,
   /^application\/vnd\.openxmlformats-officedocument\.(wordprocessingml\.document|presentationml\.presentation)$/,
   /^application\/vnd\.openxmlformats-officedocument\.presentationml\.template$/,
-  /^application\/vnd\.ms-(word|powerpoint)$/,
+  /^application\/(msword|vnd\.ms-(word|powerpoint))$/,
   /^application\/epub\+zip$/,
   /^application\/vnd\.oasis\.opendocument\.(text|spreadsheet|presentation|graphics)$/,
 ];
 
-/** MIME types handled by the built-in document parser (pdf, docx, excel variants, ods/odt) */
+/** MIME types handled by the built-in document parser (pdf, docx, pptx, excel variants, ods/odt) */
 export const documentParserMimeTypes = [
   excelMimeTypes,
   /^application\/pdf$/,
   /^application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document$/,
+  /^application\/vnd\.openxmlformats-officedocument\.presentationml\.presentation$/,
   /^application\/vnd\.oasis\.opendocument\.spreadsheet$/,
   /^application\/vnd\.oasis\.opendocument\.text$/,
 ];
@@ -452,6 +460,9 @@ export const codeTypeMapping: { [key: string]: string } = {
   elm: 'text/plain', // .elm - Elm source
   eml: 'message/rfc822', // .eml - Email message (RFC 822)
   msg: 'application/vnd.ms-outlook', // .msg - Outlook email message
+  zfo: 'application/vnd.software602.filler.form-xml-zip', // .zfo - Czech data-box message
+  asice: 'application/vnd.etsi.asic-e+zip', // .asice - ETSI ASiC-E container
+  asics: 'application/vnd.etsi.asic-s+zip', // .asics - ETSI ASiC-S container
   erl: 'text/plain', // .erl - Erlang source
   hrl: 'text/plain', // .hrl - Erlang header
   ex: 'text/plain', // .ex - Elixir source
@@ -648,13 +659,6 @@ const defaultSkillImportSizeLimit = mbToBytes(50);
 const defaultTokenLimit = 100000;
 const defaultContextSizeLimit = mbToBytes(128);
 const defaultContextCharLimit = 1_000_000;
-const agentsFileConfig = {
-  fileLimit: 10,
-  fileSizeLimit: defaultSizeLimit,
-  totalSizeLimit: defaultSizeLimit,
-  supportedMimeTypes,
-  disabled: false,
-};
 
 /** Default limits for server-side PPTX EMF/WMF metafile SVG conversion. */
 export const DEFAULT_PPTX_METAFILE_LIMITS = {
@@ -675,15 +679,8 @@ export const fileConfig = {
   retainedFileCleanup: false,
   deletionRetryLimit: 5,
   vectorDeletionConcurrency: 4,
+  vectorUploadSettleHours: 24,
   endpoints: {
-    [EModelEndpoint.agents]: agentsFileConfig,
-    [EModelEndpoint.anthropic]: {
-      fileLimit: 10,
-      fileSizeLimit: defaultSizeLimit,
-      totalSizeLimit: defaultSizeLimit,
-      supportedMimeTypes,
-      disabled: false,
-    },
     default: {
       fileLimit: 10,
       fileSizeLimit: defaultSizeLimit,
@@ -793,6 +790,128 @@ export const pdfPageCountSchema = z.object({
 export type PdfPageCountConfig = z.input<typeof pdfPageCountSchema>;
 export type PdfPageCountLimits = z.output<typeof pdfPageCountSchema>;
 
+export const IMAGE_WATERMARK_POSITIONS = [
+  'top-left',
+  'top-right',
+  'bottom-left',
+  'bottom-right',
+] as const;
+
+export type ImageWatermarkPosition = (typeof IMAGE_WATERMARK_POSITIONS)[number];
+
+export const DEFAULT_IMAGE_WATERMARK_TEXT = 'AI-generated';
+export const DEFAULT_IMAGE_WATERMARK_POSITION: ImageWatermarkPosition = 'bottom-right';
+export const MAX_IMAGE_WATERMARK_TEXT_LENGTH = 64;
+
+/** Rejects XML 1.0 forbidden code points and unpaired UTF-16 surrogates. */
+export function hasXmlInvalidChars(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (
+      (code <= 0x001f && code !== 0x0009 && code !== 0x000a && code !== 0x000d) ||
+      code === 0x007f ||
+      code === 0xfffe ||
+      code === 0xffff
+    ) {
+      return true;
+    }
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) {
+        return true;
+      }
+      i++;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Whether a trimmed watermark label contains at least one visible non-format character. */
+export function hasVisibleWatermarkText(value: string): boolean {
+  return /[^\p{White_Space}\p{Cf}\p{Mn}\p{Mc}\p{Me}]/u.test(value);
+}
+
+export const imageWatermarkSchema = z.object({
+  enabled: z.boolean().optional(),
+  text: z
+    .string()
+    .trim()
+    .min(1)
+    .max(MAX_IMAGE_WATERMARK_TEXT_LENGTH)
+    .refine((value) => !hasXmlInvalidChars(value), {
+      message: 'Watermark text must not contain control or XML-invalid characters.',
+      params: { reason: 'xml_invalid_characters' },
+    })
+    .refine((value) => hasVisibleWatermarkText(value), {
+      message: 'Watermark text must contain at least one visible character.',
+      params: { reason: 'invisible_watermark_text' },
+    })
+    .optional(),
+  position: z.enum(IMAGE_WATERMARK_POSITIONS).optional(),
+  includeMcp: z.boolean().optional(),
+});
+
+export type TImageWatermarkConfig = z.infer<typeof imageWatermarkSchema>;
+
+export const imageCredentialsSchema = z.object({
+  /** Sign generated images with C2PA Content Credentials. Needs a key and certificate from
+   * `IMAGE_SIGNING_KEY_PATH` and `IMAGE_SIGNING_CERT_PATH`. Off by default. */
+  enabled: z.boolean().optional(),
+  /** Also sign images returned by MCP tools. They are never stated to be made by AI. */
+  includeMcp: z.boolean().optional(),
+  /** RFC 3161 time stamp server, asked once per image. Read from librechat.yaml at startup only. */
+  timestampUrl: z
+    .string()
+    .url()
+    .refine((value) => {
+      try {
+        const { protocol, username, password } = new URL(value);
+        return (protocol === 'https:' || protocol === 'http:') && !username && !password;
+      } catch {
+        return false;
+      }
+    }, 'Provide an http or https address without credentials.')
+    .optional(),
+  /** Longest an image may wait for and take to be signed before it is saved unsigned. */
+  timeoutMs: z.number().int().min(1000).max(60_000).optional(),
+  /** Largest original, in MB, whose own Content Credentials are carried along. */
+  maxSizeMB: z.number().min(1).max(100).optional(),
+});
+
+export type TImageCredentialsConfig = z.infer<typeof imageCredentialsSchema>;
+
+export const imageGenerationConfigSchema = z
+  .object({
+    percentage: z.number().min(0).max(100).optional(),
+    px: z.number().min(0).optional(),
+    /** Store generated PNG, JPEG, WebP and GIF images exactly as the image service returned
+     * them, with no resize or re-encode, so signed provenance metadata (C2PA Content
+     * Credentials) survives. Takes precedence over `percentage` and `px`. */
+    keepOriginal: z.boolean().optional(),
+    /** Burn a visible text pill onto generated images before storage. Off by default.
+     * Cannot be combined with `keepOriginal: true`, because watermarking re-encodes the
+     * image and drops signed provenance metadata (such as C2PA Content Credentials). */
+    watermark: imageWatermarkSchema.optional(),
+    /** Sign the finished image as the last step before storage. Has no effect with
+     * `keepOriginal: true`, which stores the bytes untouched. */
+    contentCredentials: imageCredentialsSchema.optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.keepOriginal === true && value.watermark?.enabled === true) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['watermark', 'enabled'],
+        params: { reason: 'watermark_conflicts_with_keep_original' },
+        message:
+          'fileConfig.imageGeneration.keepOriginal cannot be enabled together with watermark.enabled because watermarking re-encodes the image and drops signed provenance metadata (such as C2PA).',
+      });
+    }
+  });
+
+export type TImageGenerationConfig = z.infer<typeof imageGenerationConfigSchema>;
+
 export const fileConfigSchema = z.object({
   /** Deployment-owned HTTPS origins from which the Responses API may read document bodies. */
   remoteDocumentOrigins: z
@@ -817,6 +936,9 @@ export const fileConfigSchema = z.object({
   /** UTC cutoff chosen after all legacy writers and rollback targets are retired. */
   vectorOwnershipTrackingStart: z.string().datetime().optional(),
   vectorDeletionConcurrency: z.number().int().min(1).max(16).optional(),
+  /** Hours after which an embedding request the RAG API never answered counts as finished, so
+   *  its file can be deleted once the RAG API confirms that its vectors are gone. */
+  vectorUploadSettleHours: z.number().positive().optional(),
   endpoints: z.preprocess(
     omitRetiredEndpointKeys,
     z.record(z.string(), endpointFileConfigSchema).optional(),
@@ -831,12 +953,7 @@ export const fileConfigSchema = z.object({
   fileContextCharLimit: z.number().min(0).optional(),
   codeEnvLivenessSafeWindowMs: z.number().min(0).optional(),
   legacySearchProbeTimeoutMs: z.number().min(1).optional(),
-  imageGeneration: z
-    .object({
-      percentage: z.number().min(0).max(100).optional(),
-      px: z.number().min(0).optional(),
-    })
-    .optional(),
+  imageGeneration: imageGenerationConfigSchema.optional(),
   clientImageResize: z
     .object({
       enabled: z.boolean().optional(),
@@ -1052,6 +1169,9 @@ export const documentMimeExtensions: ReadonlyArray<readonly [string, readonly st
   ['text/calendar', ['.ics']],
   ['message/rfc822', ['.eml']],
   ['application/vnd.ms-outlook', ['.msg']],
+  ['application/vnd.software602.filler.form-xml-zip', ['.zfo']],
+  ['application/vnd.etsi.asic-e+zip', ['.asice']],
+  ['application/vnd.etsi.asic-s+zip', ['.asics']],
 ];
 
 /** Preferred extension for a known document MIME type, including its leading dot. */
@@ -1460,6 +1580,9 @@ function buildMergedFileConfig(dynamic: DynamicFileConfig | undefined): FileConf
   }
   if (dynamic.vectorDeletionConcurrency !== undefined) {
     mergedConfig.vectorDeletionConcurrency = dynamic.vectorDeletionConcurrency;
+  }
+  if (dynamic.vectorUploadSettleHours !== undefined) {
+    mergedConfig.vectorUploadSettleHours = dynamic.vectorUploadSettleHours;
   }
 
   if (dynamic.defaultLLMDeliveryPath !== undefined) {

@@ -16,7 +16,9 @@ import type { CodeSetupAttempt } from 'librechat-data-provider';
 import type { CodeEnvironmentSetupInput, CodeEnvironmentSummary } from '../environments';
 import type { SetupPolicyReader, SetupConfig, ExistingSetupPolicy } from './policy';
 import type { SetupBridge, SetupCredential } from './bridge';
+import { reportUntoldBridge } from '../revocation';
 import { setupRedemptionContract } from './bridge';
+import { readPlaneServer } from './readiness';
 import { SetupPolicyError } from './policy';
 
 export class SetupError extends Error {
@@ -105,15 +107,8 @@ export function createSetupService(deps: SetupServiceDependencies): {
   ): Promise<Array<{ id: string; name: string; serverId: string }>> {
     const results = await Promise.all(
       policy.planes.map(async (plane) => {
-        const secret = deps.readSecret(plane.pairing!.tokenEnv)?.trim();
-        const baseURL = plane.baseURL.replace(/\/+$/, '');
-        if (!secret || new URL(baseURL).protocol !== 'https:') return null;
-        try {
-          const serverId = await deps.bridge.capabilities(baseURL, secret);
-          return { id: plane.id, name: plane.name, serverId };
-        } catch {
-          return null;
-        }
+        const serverId = await readPlaneServer(plane, deps);
+        return serverId == null ? null : { id: plane.id, name: plane.name, serverId };
       }),
     );
     return results.filter((value): value is NonNullable<typeof value> => value != null);
@@ -452,7 +447,9 @@ export function createSetupService(deps: SetupServiceDependencies): {
       if (value.approval != null) {
         await fence();
         // Issuance can have succeeded without a response. Revocation also fences late issuance.
-        if (!alreadyRevoked) {
+        if (!alreadyRevoked && !(await deps.policy.hasPlane(value))) {
+          reportUntoldBridge(value.workerId, value.planeId ?? '');
+        } else if (!alreadyRevoked) {
           await deps.revoke({
             baseURL: value.baseURL!,
             token: token(value),
@@ -477,6 +474,11 @@ export function createSetupService(deps: SetupServiceDependencies): {
         return { session: current() };
       }
       await fence();
+      if (!(await deps.policy.hasPlane(value))) {
+        await save({ failureCode: 'POLICY_WITHDRAWN' });
+        await cleanup(value.stopReason ?? stop ?? 'withdrawn');
+        return { session: current() };
+      }
       const remote = await deps.bridge.status(value.baseURL!, token(value), value.approval!);
       let policy: ExistingSetupPolicy | undefined;
       try {

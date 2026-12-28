@@ -3,7 +3,7 @@ import type { SubagentIdentity, SubagentUpdateEvent } from 'librechat-data-provi
 /** Retain execution identity beside the existing bounded child-content buffer. */
 export function captureSubagentIdentity(
   target: { subagentIdentity?: SubagentIdentity },
-  event: SubagentUpdateEvent,
+  event: Pick<SubagentUpdateEvent, 'subagentKind' | 'subagentAgentId'>,
 ): void {
   if (event.subagentKind !== 'agent' && event.subagentKind !== 'graph') return;
   if (!event.subagentAgentId) return;

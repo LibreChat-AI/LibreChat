@@ -15,14 +15,21 @@ import type { ListingKind, TListingSummary } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { Origin } from './meta';
 import { listingPath } from '~/components/Workspace/paths';
+import { useAuthContext, useLocalize } from '~/hooks';
 import { KINDS, STATES, formatCount } from './meta';
 import { Tile } from '~/components/Workspace/Tile';
+import { insertUserName } from '~/utils/name';
 import { cn, formatTimeAgo } from '~/utils';
-import { useLocalize } from '~/hooks';
+
+/** An agent listing's summary comes from its description, so it may address the reader. */
+export function viewerSummary({ kind, card }: TListingSummary, name?: string): string | undefined {
+  return kind === 'agent' && card.summary ? insertUserName(card.summary, name) : card.summary;
+}
 
 /** The promoted listings, as one row of compact tiles above the list. */
 export function Featured({ items, origin }: { items: TListingSummary[]; origin: Origin }) {
   const localize = useLocalize();
+  const { user } = useAuthContext();
   return (
     /** List roles on divs: the global `li a` rule would underline and recolor each title. */
     <div role="list" className="grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -32,7 +39,7 @@ export function Featured({ items, origin }: { items: TListingSummary[]; origin: 
             icon={SectionIcons[KINDS[listing.kind].section]}
             title={listing.card.name}
             /* A listing without a summary still says what it is. */
-            description={listing.card.summary || localize(KINDS[listing.kind].one)}
+            description={viewerSummary(listing, user?.name) || localize(KINDS[listing.kind].one)}
             badge={
               listing.installed === true ? (
                 <Chip tone="success">{localize('com_marketplace_installed')}</Chip>
@@ -89,8 +96,10 @@ const Row = memo(function Row({
   now,
   mine,
   origin,
+  viewerName,
 }: {
   listing: TListingSummary;
+  viewerName?: string;
   now: number;
   mine: boolean;
   origin: Origin;
@@ -114,7 +123,7 @@ const Row = memo(function Row({
       <TableCell size="compact">
         <Title
           kind={listing.kind}
-          summary={listing.card.summary}
+          summary={viewerSummary(listing, viewerName)}
           meta={
             <span className="flex flex-wrap items-center gap-1.5 sm:hidden">
               {kind}
@@ -171,6 +180,7 @@ export default function Listings({
   origin: Origin;
 }) {
   const localize = useLocalize();
+  const { user } = useAuthContext();
   /** A minute bucket, so a row's memo holds between renders. */
   const now = Math.floor(Date.now() / 60000) * 60000;
   return (
@@ -197,7 +207,14 @@ export default function Listings({
       </TableHeader>
       <TableBody>
         {items.map((listing) => (
-          <Row key={listing.id} listing={listing} now={now} mine={mine} origin={origin} />
+          <Row
+            key={listing.id}
+            listing={listing}
+            now={now}
+            mine={mine}
+            origin={origin}
+            viewerName={user?.name}
+          />
         ))}
       </TableBody>
     </Table>

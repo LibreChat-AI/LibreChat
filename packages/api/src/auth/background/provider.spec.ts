@@ -28,8 +28,7 @@ function setup(
   const provider = createOpenIDBackgroundProvider({
     client,
     getConfig,
-    redirectUri,
-    ...settings,
+    getLogin: () => ({ redirectUri, ...settings }),
     getRefreshParams: () => ({ audience: 'refresh-api' }),
     now: () => 1_000,
   });

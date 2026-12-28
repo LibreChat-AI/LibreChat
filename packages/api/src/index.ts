@@ -3,9 +3,11 @@ export * from './acl/accessControlService';
 export * from './acl/insightsPermissions';
 export * from './acl/audit';
 export * from './acl/middleware';
+export * from './acl/owner';
 export * from './acl/principals';
 export * from './acl/directory';
 export * from './acl/search';
+export * from './acl/sync';
 export * from './credentials';
 /* Artifacts */
 export * from './artifacts';
@@ -36,6 +38,7 @@ export * from './mcp/signin';
 export * from './mcp/selection';
 export * from './mcp/oauth';
 export * from './mcp/oauth/routes';
+export { limitExchanges } from './mcp/oauth/exchange';
 export * from './mcp/auth';
 export * from './mcp/zod';
 export * from './mcp/errors';
@@ -55,6 +58,8 @@ export * from './mcp/catalog/store';
 export * from './mcp/catalog/recovery';
 export * from './mcp/authorization';
 export * from './mcp/authorizationRetry';
+export * from './mcp/session';
+export * from './mcp/optional';
 export * from './mcp/request';
 export * from './mcp/admission';
 export * from './mcp/agent';
@@ -64,7 +69,9 @@ export * from './mcp/configs';
 export * from './mcp/obo';
 export * from './mcp/reinitialize';
 export * from './mcp/readiness';
+export * from './mcp/saved';
 export * from './mcp/connect';
+export * from './mcp/publish';
 export * from './mcp/icons';
 /* Utilities */
 export * from './mcp/utils';
@@ -103,6 +110,10 @@ export type { SearchKey } from './search/replacement';
 export type { SearchPolicy } from './search/evidence';
 /* Imports */
 export * from './imports';
+export * from './import/file';
+export { extractLibreChatMessages, flattenLibreChatMessages } from './import/json';
+export * from './import/importers';
+export * from './import/routes';
 /* Memory */
 export * from './memory';
 /* Model Specs */
@@ -118,6 +129,7 @@ export * from './projects';
 export * from './marketplace';
 /* Conversations */
 export * from './conversations';
+export * from './presets';
 export * from './titles';
 /* Messages */
 export * from './messages';
@@ -197,6 +209,8 @@ export { createDiscordRateStore } from './channels/discord/buckets';
 export * from './channels/discord/ingress';
 export * from './channels/discord/execution';
 export { applyDiscordAskMemoryPolicy } from './channels/discord/ask';
+export { applyTurnMemoryPolicy } from './agents/chat/policy';
+export { createTurnSteps } from './agents/chat/steps';
 export { createDiscordAskSender } from './channels/discord/commandAuthority';
 export {
   normalizeDiscordInteraction,
@@ -209,8 +223,10 @@ export * from './channels/discord/personal';
 export * from './channels/discord/keys';
 export * from './channels/workspaces';
 export * from './channels/workspaceHttp';
+export * from './channels/sharing';
 export * from './channels/workspaceRuntime';
 export * from './channels/workspaceBindings';
+export * from './channels/workspaceAdmin';
 export { applySlackWorkspaceEnvironment } from './channels/deployment';
 export * from './channels/slackDispatch';
 export * from './channels/assistant';
@@ -219,6 +235,7 @@ export * from './channels/applicationPolicy';
 export * from './channels/applicationAuthority';
 export * from './channels/slackProfile';
 export * from './channels/runs';
+export * from './channels/provenance';
 export * from './channels/authority';
 export * from './channels/execution';
 export * from './channels/responses';
@@ -237,6 +254,7 @@ export * from './channels/artifacts';
 export * from './channels/artifactStorage';
 export * from './channels/inboundFiles';
 export * from './channels/cleanup';
+export * from './channels/appCheck';
 export * from './channels/summary';
 export * from './tracking/request';
 

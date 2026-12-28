@@ -1,6 +1,7 @@
 import {
   Constants,
   Providers,
+  callerMay,
   getModelReasoning,
   effectiveModelReasoning,
   getReasoningParamDefinitions,
@@ -62,6 +63,8 @@ export type ReasoningOverrideBase = {
 };
 
 type LoadedAgent = {
+  id?: string | null;
+  allow_parameter_overrides?: boolean | null;
   provider?: string | null;
   model?: string | null;
 };
@@ -237,6 +240,23 @@ async function loadCapabilitiesFor(
     : undefined;
 }
 
+/** Checks a level against what the target takes, loading its catalog entry where that decides. */
+export async function resolveLoadedReasoningOverride(
+  input: Omit<ReasoningOverrideInput, 'reasoningCapabilities'>,
+  load?: (endpoint: string) => Promise<ReasoningCapabilityResult>,
+): Promise<ReasoningOverrideResult> {
+  const { reasoningOverride, endpointOption, ...target } = input;
+  return resolveReasoningOverride({
+    ...input,
+    reasoningCapabilities: await loadCapabilitiesFor(
+      reasoningOverride,
+      endpointOption,
+      target,
+      load,
+    ),
+  });
+}
+
 export type RequestReasoningOverrideInput = Omit<
   ReasoningOverrideInput,
   'reasoningOverride' | 'endpointOption' | 'reasoningOverrideBase' | 'reasoningCapabilities'
@@ -383,6 +403,12 @@ export async function applyRequestReasoningOverride<T extends EndpointOption>(
   const replayed =
     req.resumeReplayed === true ||
     (isTriggered(req) && req.body.agentContinuationAdmission != null);
+  /** The owner does not let anyone change the parameters: the pick is dropped, not refused, and not
+   *  stored either, or the next turns would inherit it. */
+  const chosen = input.isAgent ? await req.body.endpointOption.agent : undefined;
+  if (chosen != null && !callerMay(chosen, 'parameters')) {
+    return stripReplayedOverride();
+  }
   const request = parseReasoningOverrideRequest(raw);
   if (!request.ok) {
     return replayed ? stripReplayedOverride() : false;
@@ -410,18 +436,15 @@ export async function applyRequestReasoningOverride<T extends EndpointOption>(
       input.endpointsConfig = await loadEndpointConfig(provider);
     }
   }
-  const resolution = await resolveReasoningOverride({
-    ...input,
-    reasoningCapabilities: await loadCapabilitiesFor(
+  const resolution = await resolveLoadedReasoningOverride(
+    {
+      ...input,
       reasoningOverride,
-      req.body.endpointOption,
-      input,
-      loadReasoningCapabilities,
-    ),
-    reasoningOverride,
-    endpointOption: req.body.endpointOption,
-    reasoningOverrideBase: req.reasoningOverrideBase,
-  });
+      endpointOption: req.body.endpointOption,
+      reasoningOverrideBase: req.reasoningOverrideBase,
+    },
+    loadReasoningCapabilities,
+  );
   /* An inherited level the target no longer takes (a model switch, an enforced spec, an
      unknown catalog) is skipped rather than refused: the user asked for nothing this turn. */
   if (!resolution.ok) {

@@ -61,7 +61,7 @@ test.describe('workspace full page tabs', () => {
 
       const pinned = list.getByRole('listitem').filter({ hasText: 'Pinned chat' });
       await pinned.hover();
-      await pinned.getByRole('button', { name: 'Conversation Menu Options' }).click();
+      await pinned.getByRole('button', { name: 'Conversation menu options' }).click();
       await page.getByRole('menu').getByRole('menuitem', { name: 'Unpin' }).click();
       await expect(list.getByText('Pinned chat')).toHaveCount(0);
 
@@ -89,10 +89,10 @@ test.describe('workspace full page tabs', () => {
       await expect(page.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true');
       await expect(page.getByRole('tab', { name: 'Mine' })).toBeVisible();
 
-      await page.getByRole('button', { name: 'New Project', exact: true }).click();
-      await expect(page.getByRole('dialog', { name: 'New Project' })).toBeVisible();
+      await page.getByRole('button', { name: 'New project', exact: true }).click();
+      await expect(page.getByRole('dialog', { name: 'New project' })).toBeVisible();
       await page.keyboard.press('Escape');
-      await expect(page.getByRole('dialog', { name: 'New Project' })).toHaveCount(0);
+      await expect(page.getByRole('dialog', { name: 'New project' })).toHaveCount(0);
 
       await page.getByRole('link', { name }).click();
       await expect(page).toHaveURL(new RegExp(`/workspace/projects/${ids[0]}$`));

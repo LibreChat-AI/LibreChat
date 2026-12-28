@@ -6,12 +6,14 @@ const {
   getAgentActionWriteStatus,
   planActionSaveForRequest,
   deleteActionForRequest,
-  isActionDomainAllowed,
+  listEditableAttachedActions,
   legacyActionDomainEncode,
-  validateActionOAuthMetadata,
+  checkActionOAuthForRequest,
   ACTION_CREDENTIAL_REFRESH_MESSAGE,
-  buildActionOAuthTokenDeleteQueries,
+  parseActionSaveBody,
+  persistAgentAction,
   blockFilteredActionProjection,
+  decryptActionMetadata,
 } = require('@librechat/api');
 const {
   Permissions,
@@ -19,14 +21,8 @@ const {
   PermissionBits,
   PermissionTypes,
   removeNullishValues,
-  validateActionDomain,
-  validateAndParseOpenAPISpec,
 } = require('librechat-data-provider');
-const {
-  decryptMetadata,
-  encryptMetadata,
-  domainParser,
-} = require('~/server/services/ActionService');
+const { encryptMetadata, domainParser } = require('~/server/services/ActionService');
 const { findAccessibleResources } = require('~/server/services/PermissionService');
 const { attachOwnerContacts } = require('~/server/services/Agents/ownerContact');
 const { instructionsPromptAccess } = require('~/server/services/Agents/instructionsPrompt');
@@ -34,12 +30,6 @@ const db = require('~/models');
 const { canAccessAgentResource } = require('~/server/middleware');
 
 const router = express.Router();
-
-async function deleteActionOAuthTokens(action_id) {
-  await Promise.all(
-    buildActionOAuthTokenDeleteQueries(action_id).map((query) => db.deleteTokens(query)),
-  );
-}
 
 const checkAgentCreate = generateCheckAccess({
   permissionType: PermissionTypes.AGENTS,
@@ -63,14 +53,7 @@ router.get('/', async (req, res) => {
       requiredPermissions: PermissionBits.EDIT,
     });
 
-    const agentsResponse = await db.getListAgentsByAccess({
-      accessibleIds: editableAgentObjectIds,
-      limit: null,
-    });
-
-    const editableAgentIds = agentsResponse.data.map((agent) => agent.id);
-    const actions =
-      editableAgentIds.length > 0 ? await db.getActions({ agentId: editableAgentIds }) : [];
+    const actions = await listEditableAttachedActions(editableAgentObjectIds, db);
 
     for (const action of actions) {
       if (blockFilteredActionProjection(req.config?.filters, res, action)) {
@@ -104,11 +87,11 @@ router.post(
     try {
       const { agent_id } = req.params;
 
-      /** @type {{ functions: FunctionTool[], action_id: string, metadata: ActionMetadata }} */
-      const { functions, action_id: _action_id, metadata: _metadata } = req.body;
-      if (!functions.length) {
-        return res.status(400).json({ message: 'No functions provided' });
+      const body = parseActionSaveBody(req.body);
+      if (!body.ok) {
+        return res.status(400).json({ message: body.error.message });
       }
+      const { functions, action_id: _action_id, metadata: _metadata } = body.value;
 
       if (
         blockFilteredActionProjection(req.config?.filters, res, {
@@ -122,41 +105,7 @@ router.post(
       const metadata = await encryptMetadata(removeNullishValues(_metadata, true));
       const appConfig = req.config;
 
-      // SECURITY: Validate the OpenAPI spec and extract the server URL
-      if (metadata.raw_spec) {
-        const validationResult = validateAndParseOpenAPISpec(metadata.raw_spec);
-        if (!validationResult.status || !validationResult.serverUrl) {
-          return res.status(400).json({
-            message: validationResult.message || 'Invalid OpenAPI specification',
-          });
-        }
-
-        // SECURITY: Validate the client-provided domain matches the spec's server URL domain
-        // This prevents SSRF attacks where an attacker provides a whitelisted domain
-        // but uses a different (potentially internal) URL in the raw_spec
-        const domainValidation = validateActionDomain(metadata.domain, validationResult.serverUrl);
-        if (!domainValidation.isValid) {
-          logger.warn(`Domain mismatch detected: ${domainValidation.message}`, {
-            userId: req.user.id,
-            agent_id,
-          });
-          return res.status(400).json({
-            message:
-              'Domain mismatch: The domain in the OpenAPI spec does not match the provided domain',
-          });
-        }
-      }
-
-      const isDomainAllowed = await isActionDomainAllowed(
-        metadata.domain,
-        appConfig?.actions?.allowedDomains,
-        appConfig?.actions?.allowedAddresses,
-      );
-      if (!isDomainAllowed) {
-        return res.status(400).json({ message: 'Domain not allowed' });
-      }
-
-      const encodedDomain = await domainParser(metadata.domain, true);
+      const encodedDomain = await domainParser(metadata.domain);
 
       if (!encodedDomain) {
         return res.status(400).json({ message: 'No domain provided' });
@@ -170,7 +119,9 @@ router.post(
       // Permissions already validated by middleware - load agent directly
       initialPromises.push(db.getAgent({ id: agent_id }));
       if (requestedActionId) {
-        initialPromises.push(db.getActions({ actionId: requestedActionId }, true));
+        initialPromises.push(
+          db.getActions({ actionId: requestedActionId }, true, { primary: true }),
+        );
       }
 
       /** @type {[Agent, [Action|undefined]]} */
@@ -187,7 +138,7 @@ router.post(
       }
 
       const { actions: agentActions = [], tools: agentTools = [], author: agent_author } = agent;
-      const plannedUpdate = planActionSaveForRequest(
+      const plannedUpdate = await planActionSaveForRequest(
         {
           agentId: agent_id,
           requestedActionId,
@@ -201,7 +152,9 @@ router.post(
           previousLegacyDomain: legacyActionDomainEncode(storedAction?.metadata?.domain),
           createId: nanoid,
         },
+        appConfig,
         res,
+        { getActions: db.getActions },
       );
       if (!plannedUpdate) return;
       const action_id = plannedUpdate.actionId;
@@ -209,7 +162,7 @@ router.post(
       if (
         blockFilteredActionProjection(req.config?.filters, res, {
           functions: plannedUpdate.tools.map((name) => ({ function: { name } })),
-          metadata: await decryptMetadata(plannedUpdate.metadata),
+          metadata: await decryptActionMetadata(plannedUpdate.metadata),
         })
       ) {
         return;
@@ -221,48 +174,34 @@ router.post(
         });
       }
 
-      try {
-        await validateActionOAuthMetadata(
-          plannedUpdate.metadata.auth,
-          appConfig?.actions?.allowedAddresses,
-          appConfig?.actions?.allowedDomains,
-        );
-      } catch (error) {
-        return res.status(400).json({ message: error.message });
-      }
-
-      // Force version update since actions are changing
-      const updatedAgent = await db.updateAgent(
-        { id: agent_id },
-        { tools: plannedUpdate.tools, actions: plannedUpdate.actions },
-        {
-          updatingUserId: req.user.id,
-          forceVersion: true,
-          preserveMCPAccess: true,
-        },
-      );
-      if (plannedUpdate.deleteOAuthTokens && requestedActionId) {
-        // A conflict must preserve tokens; invalidate them before publishing the new target.
-        await deleteActionOAuthTokens(requestedActionId);
-      }
-      await attachOwnerContacts([updatedAgent]);
+      if (!(await checkActionOAuthForRequest(plannedUpdate.metadata.auth, appConfig, res))) return;
 
       // Only update user field for new actions
-      const actionUpdateData = {
-        action_id: plannedUpdate.actionId,
-        metadata: plannedUpdate.metadata,
-        agent_id,
-      };
+      const record = { metadata: plannedUpdate.metadata, agent_id };
       if (plannedUpdate.isNew) {
         // For new actions, use the agent owner's user ID
-        actionUpdateData.user = agent_author || req.user.id;
+        record.user = agent_author || req.user.id;
       }
 
-      /** @type {Action} */
-      const updatedAction = await db.updateAction(
-        { actionId: action_id, agentId: agent_id },
-        actionUpdateData,
+      const { agent: updatedAgent, action: updatedAction } = await persistAgentAction(
+        {
+          agentId: agent_id,
+          userId: req.user.id,
+          actionId: action_id,
+          isNew: plannedUpdate.isNew,
+          deleteSignIns: plannedUpdate.deleteOAuthTokens,
+          next: { tools: plannedUpdate.tools, actions: plannedUpdate.actions },
+          previous: { tools: agentTools, actions: agentActions },
+          record,
+        },
+        {
+          updateAgent: db.updateAgent,
+          updateAction: db.updateAction,
+          deleteAction: db.deleteAction,
+          deleteTokens: db.deleteTokens,
+        },
       );
+      await attachOwnerContacts([updatedAgent]);
 
       const sensitiveFields = ['api_key', 'oauth_client_id', 'oauth_client_secret'];
       for (let field of sensitiveFields) {

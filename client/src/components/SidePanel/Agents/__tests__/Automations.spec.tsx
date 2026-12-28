@@ -199,9 +199,9 @@ describe('the agent builder Automations section', () => {
     expect(screen.queryByTestId('automations-new')).not.toBeInTheDocument();
   });
 
-  it('asks for the agent to be saved first and offers no Manage or Add until saved', () => {
+  it('offers no Manage or Add controls until the agent is saved', () => {
     renderSection({ agentId: undefined });
-    expect(screen.getByText('com_ui_automations_save_first')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_automations_save_first')).not.toBeInTheDocument();
     expect(screen.queryByTestId('agent-automations-manage')).not.toBeInTheDocument();
     expect(screen.queryByTestId('automations-new')).not.toBeInTheDocument();
   });

@@ -18,6 +18,7 @@ export type MergeAgentActionToolsParams = {
   previousEncodedDomain?: string;
   previousLegacyDomain?: string;
   previousRawSpec?: string;
+  preservedTools?: ReadonlySet<string>;
 };
 
 const httpMethods = new Set(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace']);
@@ -43,7 +44,37 @@ function getFunctionNames(functions: ActionToolLike[]): string[] {
   return [...names];
 }
 
-function getSpecOperationNames(rawSpec?: string): string[] {
+export function parseActionRef(entry: unknown): { domain: string; actionId: string } | null {
+  if (typeof entry !== 'string') {
+    return null;
+  }
+  const separator = entry.lastIndexOf(actionDelimiter);
+  if (separator <= 0 || separator + actionDelimiter.length >= entry.length) {
+    return null;
+  }
+  return {
+    domain: entry.slice(0, separator),
+    actionId: entry.slice(separator + actionDelimiter.length),
+  };
+}
+
+export function extractActionIds(actions: unknown): string[] {
+  if (!Array.isArray(actions)) {
+    return [];
+  }
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of actions) {
+    const parsed = parseActionRef(entry);
+    if (parsed && !seen.has(parsed.actionId)) {
+      seen.add(parsed.actionId);
+      ids.push(parsed.actionId);
+    }
+  }
+  return ids;
+}
+
+export function getSpecOperationNames(rawSpec?: string): string[] {
   if (!rawSpec) {
     return [];
   }
@@ -90,6 +121,7 @@ export function mergeAgentActionTools({
   previousEncodedDomain,
   previousLegacyDomain,
   previousRawSpec,
+  preservedTools,
 }: MergeAgentActionToolsParams): string[] {
   const incomingNames = getFunctionNames(incomingFunctions);
   const domainsToReplace = getUniqueValues([
@@ -116,6 +148,10 @@ export function mergeAgentActionTools({
       return false;
     }
 
+    if (preservedTools?.has(tool)) {
+      return true;
+    }
+
     if (toolsToReplace.has(tool)) {
       return false;
     }
@@ -123,7 +159,10 @@ export function mergeAgentActionTools({
     return !actionIdsToReplace.some((id) => tool.includes(id));
   });
 
-  return retainedTools.concat(
-    incomingNames.map((name) => `${name}${actionDelimiter}${encodedDomain}`),
-  );
+  const retainedSet = new Set(retainedTools);
+  const incomingTools = incomingNames
+    .map((name) => `${name}${actionDelimiter}${encodedDomain}`)
+    .filter((tool) => !retainedSet.has(tool));
+
+  return retainedTools.concat(incomingTools);
 }

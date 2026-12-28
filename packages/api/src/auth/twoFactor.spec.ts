@@ -1335,6 +1335,7 @@ interface EnrollmentDocument {
   pendingBackupCodes?: BackupCode[];
   twoFactorAcknowledgementNonceHash?: string | null;
   twoFactorFinalizationNonceHash?: string | null;
+  totpLastStep?: number;
 }
 
 const ELIGIBLE_PROVIDERS = new Set(['local', 'ldap']);
@@ -1374,7 +1375,7 @@ function createEnrollmentStore(overrides: Partial<EnrollmentDocument> = {}) {
   const deps: TwoFactorEnrollmentDependencies = {
     getUserById: jest.fn(async () => ({ ...doc }) as unknown as IUser),
     getTOTPSecret: jest.fn().mockResolvedValue('plain-secret'),
-    verifyTOTP: jest.fn().mockResolvedValue(true),
+    matchTOTPStep: jest.fn().mockResolvedValue(1),
     generateBackupCodes: jest.fn(async () => ({
       plainCodes: [`code-${writes.length + 1}`],
       codeObjects: [{ codeHash: `hash-${writes.length + 1}`, used: false, usedAt: null }],
@@ -1457,6 +1458,7 @@ describe('required two-factor enrollment lifecycle', () => {
     expect(second.plainCodes).not.toEqual(first.plainCodes);
     expect(second.acknowledgementNonce).not.toBe(first.acknowledgementNonce);
     expect(store.read()).toMatchObject({
+      totpLastStep: 1,
       twoFactorEnabled: false,
       twoFactorAcknowledgementNonceHash: sha256(second.acknowledgementNonce),
     });
@@ -1499,7 +1501,7 @@ describe('required two-factor enrollment lifecycle', () => {
 
   it('rejects an invalid TOTP without mutating the user', async () => {
     const store = createEnrollmentStore();
-    (store.deps.verifyTOTP as jest.Mock).mockResolvedValue(false);
+    (store.deps.matchTOTPStep as jest.Mock).mockResolvedValue(null);
 
     const result = await confirmTwoFactorSetup('user-3', '000000', store.deps);
 
@@ -1510,9 +1512,9 @@ describe('required two-factor enrollment lifecycle', () => {
 
   it('rejects confirmation when the deployment policy flips off before the write', async () => {
     const store = createEnrollmentStore();
-    (store.deps.verifyTOTP as jest.Mock).mockImplementation(async () => {
+    (store.deps.matchTOTPStep as jest.Mock).mockImplementation(async () => {
       process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION = 'false';
-      return true;
+      return 1;
     });
 
     const result = await confirmTwoFactorSetup('user-3', '123456', store.deps);
@@ -1528,9 +1530,9 @@ describe('required two-factor enrollment lifecycle', () => {
 
   it('fails closed when a concurrent setup regeneration moves the pending snapshot', async () => {
     const store = createEnrollmentStore();
-    (store.deps.verifyTOTP as jest.Mock).mockImplementation(async () => {
+    (store.deps.matchTOTPStep as jest.Mock).mockImplementation(async () => {
       store.mutate({ pendingBackupCodes: [{ codeHash: 'regenerated', used: false }] });
-      return true;
+      return 1;
     });
 
     const result = await confirmTwoFactorSetup('user-3', '123456', store.deps);

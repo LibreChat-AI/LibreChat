@@ -1,8 +1,8 @@
 import { Link } from 'lucide-react';
 import { useRecoilValue } from 'recoil';
-import { buttonVariants } from '@librechat/client';
 import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
+import { TooltipAnchor, buttonVariants } from '@librechat/client';
 import type { TMessage, TConversation } from 'librechat-data-provider';
 import type { InfiniteData } from '@tanstack/react-query';
 import type { ConversationCursorData } from '~/utils';
@@ -58,18 +58,22 @@ export default function SearchButtons({ message }: { message: TMessage }) {
       {/* The chat this result came from, and the way back to it: the same quiet chip
           the rest of the app uses for a secondary action, holding a title that can
           be any length. */}
-      <button
-        type="button"
-        className={cn(
-          buttonVariants({ variant: 'message-action' }),
-          'max-w-full min-w-0 gap-1.5 text-sm font-normal',
-        )}
-        onClick={clickHandler}
-        title={localize('com_ui_go_to_conversation')}
-      >
-        <Link className="size-4 shrink-0" aria-hidden="true" />
-        <span className="truncate">{message.title}</span>
-      </button>
+      <TooltipAnchor
+        description={localize('com_ui_go_to_conversation')}
+        render={
+          <button
+            type="button"
+            className={cn(
+              buttonVariants({ variant: 'message-action' }),
+              'max-w-full min-w-0 gap-1.5 text-sm font-normal',
+            )}
+            onClick={clickHandler}
+          >
+            <Link className="size-4 shrink-0" aria-hidden="true" />
+            <span className="truncate">{message.title}</span>
+          </button>
+        }
+      />
     </div>
   );
 }

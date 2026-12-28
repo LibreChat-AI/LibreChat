@@ -112,6 +112,8 @@ export function createAgentEventSubscriptionModel(
       enabled: { type: Boolean, required: true },
       /** Absent on a subscription stored before watching existed, which reads as `false`. */
       watch: Boolean,
+      /** Absent on every subscription a person made. */
+      madeBy: { type: String, enum: ['agent'] },
       /** Moved only by an owner's edit, so a run can tell it started under an older one. */
       revision: { type: Number, required: true },
       grant: {
@@ -147,6 +149,16 @@ export function createAgentEventSubscriptionModel(
   schema.index({ connection: 1, enabled: 1, events: 1 });
   // An owner's subscriptions, for one agent or for all of them.
   schema.index({ user: 1, agentId: 1 });
+  // One for a person, an agent and a connection that the `subscribe` tool makes, so two calls at
+  // once cannot make two.
+  schema.index(
+    { user: 1, agentId: 1, connection: 1 },
+    {
+      name: 'user_1_agentId_1_connection_1_made',
+      unique: true,
+      partialFilterExpression: { madeBy: { $type: 'string' } },
+    },
+  );
   // Slotless rows count toward admission without participating in the unique fence.
   schema.index(
     { user: 1, tenantId: 1, slot: 1 },

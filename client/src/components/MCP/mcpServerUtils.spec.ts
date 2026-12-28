@@ -207,7 +207,7 @@ it('uses the existing error and retry presentation for a failed reconnect over o
   const raw = status('connected', 'not_required');
   const view = { state: 'failed', canUse: false, observation: raw } as const;
 
-  expect(getMCPStatusLabelKey(raw, false, view)).toBe('com_nav_mcp_status_error');
+  expect(getMCPStatusLabelKey(raw, false, view)).toBe('com_ui_mcp_status_failed');
   expect(getStatusColor('mcp', { mcp: raw }, undefined, view)).toBe('bg-status-error');
   expect(getMCPControlState(raw, view)).toBe('error');
 });

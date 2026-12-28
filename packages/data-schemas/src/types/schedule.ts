@@ -1,9 +1,14 @@
 import type {
   CodeWorkspaceSelection,
+  RunGrantFailureReason,
   ScheduleRunStatus,
+  RunMissedReason,
   ScheduleTarget,
   ScheduleDisabledReason,
-  TScheduleCadence,
+  TStructuredCadence,
+  TScheduleOrigin,
+  TCronCadence,
+  ScheduleWaitAction,
 } from 'librechat-data-provider';
 import type { ScheduledMCPEnrollment } from 'librechat-data-provider';
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
@@ -38,6 +43,21 @@ export type FixedSchedulePause = FixedSchedulePrivateDrain & { actionId: string 
 export type FixedScheduleResume = FixedSchedulePause & { attempt: string };
 export type FixedScheduleStop = FixedScheduleDrain & { attempt: string };
 
+/**
+ * A cadence as it is stored. A single run at one moment is a yearly cron expression for that
+ * moment plus the moment itself, `at`: a replica from before one-time schedules reads the
+ * expression and still runs it on time, where a frequency it did not know would make it turn
+ * the schedule off.
+ */
+export type StoredCadence = TStructuredCadence | (TCronCadence & { at?: Date });
+
+export interface ScheduleMCPWait {
+  scheduledFor: Date;
+  until: Date;
+  servers: string[];
+  decision?: ScheduleWaitAction;
+}
+
 export interface ISchedule {
   _id?: Types.ObjectId;
   id: string;
@@ -46,7 +66,7 @@ export interface ISchedule {
   name: string;
   prompt: string;
   agent_id: string;
-  cadence: TScheduleCadence;
+  cadence: StoredCadence;
   timezone: string;
   target: ScheduleTarget;
   targetConversationId?: string;
@@ -64,6 +84,13 @@ export interface ISchedule {
   /** Run only while every MCP server the agent uses is ready. Unset, one that is not is left out. */
   mcpStrict?: boolean;
   disabledReason?: ScheduleDisabledReason;
+  /** The last moment a repeating schedule may run. */
+  endsAt?: Date;
+  /** Set once no run is left, which also gives the schedule's place back. */
+  finishedAt?: Date;
+  /** The chat an agent made the schedule from, and the place it takes among that chat's
+   *  unfinished ones. */
+  origin?: TScheduleOrigin & { place?: number };
   nextRunAt?: Date;
   leaseUntil?: Date;
   leaseBy?: string;
@@ -93,11 +120,21 @@ export interface ISchedule {
   /** When an erasure sweep last attempted this soft-deleted row; orders the sweep
    *  window so undrainable rows cannot starve the ones behind them. */
   eraseAttemptedAt?: Date;
+  pendingMissed?: PendingMissedRun[];
+  capacityFullAt?: Date;
+  /** The latest stretches over which passes kept finding every run place taken. */
+  capacityWaits?: CapacityWait[];
+  /** The due run waits for a server until then, and is not claimed before. */
+  retryAt?: Date;
+  /** What the run due at `scheduledFor` waits for, and what its owner decided meanwhile. */
+  mcpWait?: ScheduleMCPWait;
   lastRun?: {
     conversationId?: string;
     status: ScheduleRunStatus;
     error?: string;
     mcp?: ScheduleMCPOutcome[];
+    /** Set when a person stopped the run. */
+    stopped?: true;
     firedAt: Date;
     /** The OCCURRENCE this projection came from; orders the card against delayed
      *  outcomes (a resumed pause, a reconciler replay) arriving after a newer run. */
@@ -112,6 +149,22 @@ export interface ISchedule {
   createdAt?: Date;
   updatedAt?: Date;
 }
+
+/** An occurrence given up for lateness, waiting for its run row. */
+export type PendingMissedRun = {
+  scheduledFor: Date;
+  reason: RunMissedReason;
+  revision?: number;
+};
+
+export type CapacityWait = { from: Date; to: Date };
+
+/** An occurrence passed over when a late one started, and why: the run before it was still
+ *  waiting for a place, or nothing started it in time. */
+export type PassedOccurrence = {
+  scheduledFor: Date;
+  reason: 'previous_waiting' | 'not_started';
+};
 
 export interface IScheduleDocument extends Omit<ISchedule, 'id' | '_id'>, Document {
   id: string;
@@ -147,6 +200,8 @@ export interface IScheduleRun {
   checkpointNamespace?: string;
   status: ScheduleRunStatus;
   error?: string;
+  /** Why the run went without tools its agent has. */
+  withheld?: RunGrantFailureReason;
   /** Deterministic durable-trigger delivery key for this occurrence, stamped at
    *  reservation (before enqueue). Lets reconciliation read the delivery's live/dead
    *  state instead of orphan-settling a jobless run that is merely deferred (Retry-After)

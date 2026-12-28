@@ -154,6 +154,8 @@ export default function useQueueRows({
     [updateQueuedMessage],
   );
 
+  /** Turns a row whose server copy is gone into a local one. The run a held row waited
+   *  behind is over, and later ones may have followed it, so the row stops naming it. */
   const downgradeServerQueuedTurn = useCallback(
     (id: string): boolean => {
       const queue = jotaiStore.get(queuedMessagesByConvoId(queueKey));
@@ -163,7 +165,10 @@ export default function useQueueRows({
           return item;
         }
         found = true;
-        const { server: _server, parentMessageId: _parentMessageId, ...local } = item;
+        const { server, parentMessageId: _parentMessageId, ...local } = item;
+        if (server?.status === 'rejected') {
+          delete local.expectedPredecessorCreatedAt;
+        }
         return local;
       });
       if (found) {

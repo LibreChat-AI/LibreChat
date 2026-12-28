@@ -63,10 +63,10 @@ for (const strip of [false, true]) {
       });
       const opener = page.getByTestId('header-open-sidebar-button');
       const drawer = page.locator('#mobile-drawer');
-      for (const activation of ['tap', 'Enter', 'Space']) {
+      for (const activation of ['tap', 'Enter']) {
         await opener.click();
         await expect(drawer).not.toHaveAttribute('inert');
-        const currentChat = drawer.getByRole('button', {
+        const currentChat = drawer.getByRole('link', {
           name: `${title} conversation`,
           exact: true,
         });

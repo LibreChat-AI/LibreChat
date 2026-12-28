@@ -6,7 +6,7 @@ type InterfaceConfig = NonNullable<AppConfig['interfaceConfig']>;
 
 type PreLoginInterface = Pick<
   InterfaceConfig,
-  'privacyPolicy' | 'termsOfService' | 'buildInfo' | 'theme' | 'logo'
+  'privacyPolicy' | 'termsOfService' | 'buildInfo' | 'updateNotice' | 'theme' | 'logo'
 >;
 
 type PolicyLinks = Pick<InterfaceConfig, 'privacyPolicy' | 'termsOfService'>;
@@ -100,10 +100,10 @@ export function checkConfigPolicyLinks(config: unknown): ConfigPolicyLinkCheck {
 
 /**
  * Selects the interface fields a signed-out client may see: the legal links the
- * login page renders (safe links only), a disabled build-info flag, the logo the
- * login page shows, and the deployment theme so the login page paints it instead of switching after
- * sign-in. Returns `undefined` when none of them is configured, so the payload
- * omits `interface` entirely.
+ * login page renders (safe links only), a disabled build-info or update-notice flag,
+ * the logo the login page shows, and the deployment theme so the login page paints it
+ * instead of switching after sign-in. Returns `undefined` when none of them is configured,
+ * so the payload omits `interface` entirely.
  */
 export function buildPreLoginInterface(
   interfaceConfig?: AppConfig['interfaceConfig'],
@@ -111,12 +111,13 @@ export function buildPreLoginInterface(
   if (!interfaceConfig) {
     return undefined;
   }
-  const { privacyPolicy, termsOfService, buildInfo, theme, logo } =
+  const { privacyPolicy, termsOfService, buildInfo, updateNotice, theme, logo } =
     withSafePolicyLinks(interfaceConfig);
   const selected: PreLoginInterface = {
     ...(privacyPolicy && { privacyPolicy }),
     ...(termsOfService && { termsOfService }),
     ...(buildInfo === false && { buildInfo }),
+    ...(updateNotice === false && { updateNotice }),
     ...(theme && { theme }),
     ...(logo && { logo }),
   };

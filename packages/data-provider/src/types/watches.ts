@@ -33,6 +33,17 @@ export interface Watch {
    * back.
    */
   pending?: boolean;
+  /**
+   * Set when the `subscribe` tool made it. The person's own access to the item at the provider
+   * is then asked about again before each event reaches the chat.
+   */
+  madeBy?: 'agent';
+  /** What the agent is to do with the item's events, in place of the subscription's own. */
+  instructions?: string;
+  /** The only event types that reach the chat. Absent: every type about the item. */
+  events?: string[];
+  /** Why the latest event did not reach the chat, until one does again. */
+  held?: WatchHold;
   /** When it was made, as an ISO date. */
   createdAt: string;
   /** When it ends on its own, as an ISO date. */
@@ -40,10 +51,19 @@ export interface Watch {
 }
 
 /**
- * Why a stored watch continues nothing for now: its subscription is off, no longer allows
- * watching, or no longer governs it (another agent, connection or owner, or gone).
+ * Why a person's own access to a followed item was not confirmed: their account may no longer
+ * see it (`access_lost`), it is not connected here (`account_unlinked`), or people cannot
+ * connect one on this deployment any more (`account_unset`).
  */
-export type WatchPause = 'subscription_off' | 'watching_off' | 'unbound';
+export const watchHolds = ['access_lost', 'account_unlinked', 'account_unset'] as const;
+export type WatchHold = (typeof watchHolds)[number];
+
+/**
+ * Why a stored watch continues nothing for now: its subscription is off, no longer allows
+ * watching, or no longer governs it (another agent, connection or owner, or gone); or the
+ * person's own access to the item was not confirmed for its latest event.
+ */
+export type WatchPause = 'subscription_off' | 'watching_off' | 'unbound' | WatchHold;
 
 /** A watch as its owner lists it: `paused` is absent while events still continue it. */
 export interface ListedWatch extends Watch {

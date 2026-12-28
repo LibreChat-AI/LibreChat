@@ -461,4 +461,27 @@ describe('Button', () => {
     expect(alertAction).not.toContain('h-theme-button');
     expect(alertAction).not.toContain('py-2');
   });
+
+  it('keeps popup triggers highlighted while open without affecting plain disclosure headings', () => {
+    expect(cn(buttonVariants({ variant: 'ghost' }))).toContain('popup-open:bg-surface-hover');
+    expect(cn(buttonVariants({ variant: 'outline' }))).toContain('popup-open:bg-surface-hover');
+    expect(cn(buttonVariants({ variant: 'outline-toggle' }))).toContain(
+      'popup-open:bg-surface-hover',
+    );
+    expect(cn(buttonVariants({ variant: 'outline-toggle' }))).toContain(
+      'aria-pressed:popup-open:bg-surface-active-alt',
+    );
+    expect(cn(buttonVariants({ variant: 'section-action' }))).toContain(
+      'popup-open:bg-surface-active-alt',
+    );
+    expect(cn(buttonVariants({ variant: 'section-add' }))).toContain(
+      'popup-open:bg-surface-secondary',
+    );
+    expect(cn(buttonVariants({ variant: 'header-action' }))).toContain(
+      'popup-open:bg-surface-active-alt',
+    );
+    expect(cn(buttonVariants({ variant: 'nav' }))).toContain('popup-open:bg-surface-nav-selected');
+    expect(cn(buttonVariants({ variant: 'section-header' }))).not.toContain('popup-open:');
+    expect(cn(buttonVariants({ variant: 'disclosure' }))).not.toContain('popup-open:');
+  });
 });

@@ -24,7 +24,7 @@ const identity = (runId: string, overrides: Partial<AgentKeyRunIdentity> = {}) =
 
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-  await mongoose.connect(mongo.getUri());
+  await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
   models = createModels(mongoose);
   methods = createAgentKeyRunMethods(mongoose);
   await models.AgentKeyRun.syncIndexes();

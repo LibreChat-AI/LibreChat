@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, test } from '../fixtures';
+import { closeContext, expect, test } from '../fixtures';
 import { NEW_CHAT_PATH } from '../helpers';
 
 /**
@@ -207,7 +207,7 @@ test.describe('workspace sidebar startup hydration', () => {
       });
       expect(transitionDuration).toBe('0s');
     } finally {
-      await reducedContext.close();
+      await closeContext(reducedContext);
     }
   });
 });

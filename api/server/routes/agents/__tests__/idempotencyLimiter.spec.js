@@ -35,7 +35,9 @@ jest.mock('@librechat/data-schemas', () => ({
 
 jest.mock('@librechat/api', () => ({
   keyRunContext: jest.requireActual('@librechat/api').keyRunContext,
+  createTurnSteps: jest.requireActual('@librechat/api').createTurnSteps,
   createFixedPauseAccess: jest.requireActual('@librechat/api').createFixedPauseAccess,
+  createActiveJobsHandler: jest.requireActual('@librechat/api').createActiveJobsHandler,
   createFixedStreamHandler: jest.requireActual('@librechat/api').createFixedStreamHandler,
   authenticateFixedDispatch: jest.requireActual('@librechat/api').authenticateFixedDispatch,
   rejectPrivateScheduleStream: jest.requireActual('@librechat/api').rejectPrivateScheduleStream,
@@ -55,17 +57,16 @@ jest.mock('@librechat/api', () => ({
   generationRetryProbeLimiter: (...args) => mockRetryProbeLimiter(...args),
   generationRetryLimiter: (...args) => mockRetryLimiter(...args),
   isAgentTriggerRequest: jest.fn(() => false),
-  applyDiscordAskMemoryPolicy: jest.fn(),
   captureTurnOrigin: jest.fn(),
   exemptAgentTriggerFromIpLimiter: (...args) => mockExemptAgentTrigger(...args),
   exemptTriggerFromUserLimiter: (...args) => mockExemptSchedule(...args),
   createMessageFilterPii: jest.fn(() => (_req, _res, next) => next()),
+  rejectImageArea: (_req, _res, next) => next(),
   createPrivateTextIngress: jest.fn(
     () =>
       (...args) =>
         mockIngress(...args),
   ),
-  isPreDenialTextSubmission: (req) => req.method === 'POST' && typeof req.body?.text === 'string',
   isPrivateTextChatSubmission: (req) =>
     req.method === 'POST' &&
     req.originalUrl === '/agents/chat' &&
@@ -97,6 +98,9 @@ jest.mock('~/server/middleware', () => {
   };
 });
 
+jest.mock('~/server/services/Agents/host', () => ({
+  handOver: () => (_req, _res, next) => next(),
+}));
 jest.mock('~/server/routes/agents/chat', () => {
   const router = require('express').Router();
   router.post('/', (_req, res) => res.status(201).json({ admitted: true }));
@@ -107,7 +111,9 @@ jest.mock('~/server/routes/agents/v1', () => ({
 }));
 jest.mock('~/server/routes/agents/openai', () => require('express').Router());
 jest.mock('~/server/routes/agents/responses', () => require('express').Router());
+jest.mock('~/server/routes/agents/a2a', () => require('express').Router());
 jest.mock('~/server/routes/agents/skills', () => require('express').Router());
+jest.mock('~/server/routes/agents/files', () => require('express').Router());
 jest.mock('~/server/routes/agents/conversations', () => require('express').Router());
 jest.mock('~/server/routes/agents/management', () => {
   const router = require('express').Router();

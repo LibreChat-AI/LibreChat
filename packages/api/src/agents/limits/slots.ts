@@ -38,6 +38,8 @@ export interface RunSlots {
    * released that long, so a late `transfer` to it does not hold it again.
    */
   release(owner: string, id: string, holder: string, markMs?: number): Promise<void>;
+  /** How many live slots `owner` holds now. */
+  count(owner: string): Promise<number>;
 }
 
 export interface CreateRunSlotsOptions {
@@ -126,6 +128,11 @@ if redis.call('ZCARD', KEYS[1]) == 0 then redis.call('DEL', KEYS[1]) end
 return 1
 `;
 
+/** Returns the live slots. */
+const COUNT_SCRIPT = `${PREAMBLE}
+return held
+`;
+
 function assertLease(leaseMs: number): void {
   if (!Number.isInteger(leaseMs) || leaseMs <= 0) {
     throw new RangeError(`leaseMs must be a positive integer, got ${leaseMs}`);
@@ -182,6 +189,9 @@ function createRedisRunSlots(redisClient: RedisScriptClient): RunSlots {
     },
     async release(owner, id, holder, markMs = 0) {
       await evalScript(redisClient, RELEASE_SCRIPT, 1, key(owner), id, holder, markMs);
+    },
+    async count(owner) {
+      return Number(await evalScript(redisClient, COUNT_SCRIPT, 1, key(owner)));
     },
   };
 }
@@ -270,6 +280,9 @@ function createMemoryRunSlots(now: () => number): RunSlots {
         slotOf(slots, id).released = now() + markMs;
       }
       store(owner, slots);
+    },
+    async count(owner) {
+      return held(live(owner));
     },
   };
 }

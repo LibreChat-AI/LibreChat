@@ -2,12 +2,15 @@ import { useAtomValue } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Chip, Switch } from '@librechat/client';
 import type { TSchedule } from 'librechat-data-provider';
-import type { ScheduleRowState } from './state';
+import { CHAT_RUNS, runLabel } from '~/components/SidePanel/Agents/Events/labels';
 import { RowHead, Rows, Section } from '~/components/Workspace/Page/Section';
+import { classifyRun } from '~/components/Automations/activityRows';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
+import { passedReason } from '~/components/Automations/results';
 import { activityHref } from '~/components/Workspace/paths';
 import ScheduleMCPRecovery from './ScheduleMCPRecovery';
+import ScheduleMCPWait from './ScheduleMCPWait';
 import useScheduleActions from './actions';
 import { useLocalize } from '~/hooks';
 
@@ -19,7 +22,6 @@ export default function Overview({
   canWrite,
   saving = false,
   nextRun,
-  rowState,
   agentNames,
   actions,
 }: {
@@ -27,7 +29,6 @@ export default function Overview({
   canWrite: boolean;
   saving?: boolean;
   nextRun: { relative: string } | null;
-  rowState: ScheduleRowState;
   agentNames: Record<string, string>;
   actions: ReturnType<typeof useScheduleActions>;
 }) {
@@ -41,7 +42,9 @@ export default function Overview({
     else go();
   };
   const { outcomes, disabledLabel, toggle, toggling, toggleError } = actions;
-  const conversationId = schedule.lastRun?.conversationId;
+  const { lastRun } = schedule;
+  const conversationId = lastRun?.conversationId;
+  const why = lastRun != null ? passedReason(lastRun) : undefined;
   return (
     <Section title={localize('com_ui_schedule_state')}>
       {toggleError != null && (
@@ -51,34 +54,48 @@ export default function Overview({
       )}
       <Rows>
         <RowHead id="schedule-enabled-label" label={localize('com_ui_schedule_enabled')}>
-          <Switch
-            checked={schedule.enabled}
-            onCheckedChange={(checked) => {
-              if (toggling || saving) {
-                return;
-              }
-              toggle(checked);
-            }}
-            disabled={!canWrite || toggling || saving}
-            aria-busy={toggling}
-            aria-labelledby="schedule-enabled-label"
-          />
+          {schedule.finishedAt != null ? (
+            <span className="text-text-secondary text-sm">
+              {localize('com_ui_schedule_finished')}
+            </span>
+          ) : (
+            <Switch
+              checked={schedule.enabled}
+              onCheckedChange={(checked) => {
+                if (toggling || saving) {
+                  return;
+                }
+                toggle(checked);
+              }}
+              disabled={!canWrite || toggling || saving}
+              aria-busy={toggling}
+              aria-labelledby="schedule-enabled-label"
+            />
+          )}
         </RowHead>
         {nextRun != null && (
           <RowHead label={localize('com_ui_schedule_next_runs')}>
             <span className="text-text-secondary text-sm">{nextRun.relative}</span>
           </RowHead>
         )}
-        {schedule.lastRun != null && (
+        {lastRun != null && (
           <RowHead label={localize('com_ui_schedule_last_run')}>
-            {rowState.label != null && rowState.tone !== 'paused' && (
-              <Chip tone={rowState.tone === 'error' ? 'error' : 'warning'}>{rowState.label}</Chip>
-            )}
-            {conversationId != null && conversationId !== '' && (
+            <Chip tone={classifyRun(lastRun).tone}>{localize(runLabel(lastRun))}</Chip>
+            {CHAT_RUNS.has(lastRun.status) && conversationId != null && conversationId !== '' && (
               <Button asChild variant="outline" size="xs">
                 <GuardedLink to={`/c/${conversationId}`}>{localize('com_ui_open')}</GuardedLink>
               </Button>
             )}
+          </RowHead>
+        )}
+        {why != null && <p className="text-text-secondary -mt-2 pb-2 text-sm">{localize(why)}</p>}
+        {schedule.origin != null && (
+          <RowHead label={localize('com_ui_schedule_origin')}>
+            <Button asChild variant="outline" size="xs">
+              <GuardedLink to={`/c/${encodeURIComponent(schedule.origin.conversationId)}`}>
+                {localize('com_ui_open')}
+              </GuardedLink>
+            </Button>
           </RowHead>
         )}
         <RowHead label={localize('com_ui_automations_recent_runs')}>
@@ -93,16 +110,34 @@ export default function Overview({
       </Rows>
       {disabledLabel != null && (
         <div className="mt-2">
-          <Chip tone="error">{localize(disabledLabel)}</Chip>
+          <Chip tone="error" wrap={true}>
+            {localize(disabledLabel)}
+          </Chip>
         </div>
       )}
       <div className="mt-2">
-        <ScheduleMCPRecovery
-          outcomes={outcomes}
-          fallbackAgentId={schedule.agent_id}
-          agentNames={agentNames}
-          onOpenAgent={(ownerId) => leave(`/c/new?agent_id=${encodeURIComponent(ownerId)}`)}
-        />
+        {schedule.mcpWait != null ? (
+          <ScheduleMCPWait
+            wait={schedule.mcpWait}
+            strict={schedule.mcpStrict === true}
+            busy={actions.deciding}
+            onDecide={canWrite ? actions.decide : undefined}
+          />
+        ) : (
+          <ScheduleMCPRecovery
+            passed={lastRun?.status === 'skipped_mcp'}
+            outcomes={outcomes}
+            at={lastRun?.firedAt}
+            onRunAgain={
+              !canWrite || saving || toggling || actions.running || guard != null
+                ? undefined
+                : () => actions.runNow()
+            }
+            fallbackAgentId={schedule.agent_id}
+            agentNames={agentNames}
+            onOpenAgent={(ownerId) => leave(`/c/new?agent_id=${encodeURIComponent(ownerId)}`)}
+          />
+        )}
       </div>
     </Section>
   );

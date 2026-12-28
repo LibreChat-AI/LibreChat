@@ -33,7 +33,8 @@ export function isUserInvocable(skill: TSkillSummary): boolean {
  *      without a `skills` field configured).
  *    - `[]` → explicit opt-out, nothing passes.
  *    - non-empty → intersection with the agent's configured skill ids.
- * 2. Active state — per-user ownership-aware toggle.
+ * 2. Active state: per-user ownership-aware toggle. A skill the agent's creator selected is on
+ *    unless the user turned it off, as in a run.
  * 3. Invocation mode — `manual` / `both` / undefined are visible; `auto`
  *    is model-only and hidden.
  *
@@ -44,7 +45,10 @@ export function filterSkillsForPopover(
   skills: TSkillSummary[],
   ctx: {
     agentSkillIds: string[] | null | undefined;
-    isActive: (skill: Pick<TSkillSummary, '_id' | 'author' | 'source'>) => boolean;
+    isActive: (
+      skill: Pick<TSkillSummary, '_id' | 'author' | 'source'>,
+      selected?: boolean,
+    ) => boolean;
   },
 ): TSkillSummary[] {
   const { agentSkillIds, isActive } = ctx;
@@ -58,7 +62,7 @@ export function filterSkillsForPopover(
     if (agentSet && !agentSet.has(skill._id)) {
       continue;
     }
-    if (!isActive(skill)) {
+    if (!isActive(skill, agentSet != null)) {
       continue;
     }
     if (!isUserInvocable(skill)) {

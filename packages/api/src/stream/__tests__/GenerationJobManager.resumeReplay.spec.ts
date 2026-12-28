@@ -143,6 +143,28 @@ describe('GenerationJobManager resume replay events', () => {
     });
   });
 
+  test('keeps the selected image area of a turn after the created event', async () => {
+    manager = createInMemoryManager();
+    const imageEdit = {
+      file_id: 'file-1',
+      shapes: [{ type: 'rect' as const, x: 0, y: 0, width: 0.5, height: 0.5 }],
+    };
+    await manager.createJob('area', 'user-1', 'area');
+    await manager.emitChunk('area', {
+      created: true,
+      streamId: 'area',
+      message: {
+        messageId: 'leaf',
+        conversationId: 'area',
+        text: 'edit',
+        isCreatedByUser: true,
+        imageEdit,
+      },
+    } as ServerSentEvent);
+
+    expect((await manager.getJob('area'))?.metadata.userMessage?.imageEdit).toEqual(imageEdit);
+  });
+
   test('projects regeneration ownership into resume state', async () => {
     manager = createInMemoryManager();
     const streamId = `regenerate-resume-${Date.now()}`;

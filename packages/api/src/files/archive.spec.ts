@@ -1,9 +1,16 @@
+import OpenAI from 'openai';
 import { Readable } from 'node:stream';
+import { createReadStream } from 'node:fs';
 import { getStorage } from 'firebase/storage';
 import { initializeApp, deleteApp } from 'firebase/app';
 import { FileContext, FileSources, cloudfrontConfigSchema } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import { getArchiveFileKeys, createArchiveFileHandlers } from './archive';
+import type { ClientOptions } from 'openai';
+import {
+  getArchiveFileKeys,
+  createArchiveFileHandlers,
+  createArchiveDownloadHandler,
+} from './archive';
 import { parseS3Key } from '~/storage/s3/crud';
 
 const config = {
@@ -394,6 +401,36 @@ it('permits a copy-only download but never deletes the copy without trusted File
   expect(deps.createClient).not.toHaveBeenCalled();
 });
 
+it('uses only the key and address saved in the settings of a user', async () => {
+  const OPENAI_CUSTOM_HEADERS = 'X-Server: server-header\nAuthorization: Bearer server-openai';
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    OPENAI_PROJECT_ID: 'server-project',
+    OPENAI_ORGANIZATION: 'server-organization',
+    OPENAI_CUSTOM_HEADERS,
+  });
+  const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('ok'));
+  const { getOpenAIFileStream, deps } = setup({
+    ASSISTANTS_API_KEY: 'user_provided',
+    ASSISTANTS_BASE_URL: 'user_provided',
+    OPENAI_CUSTOM_HEADERS,
+  });
+  const baseURL = 'https://203.0.113.7/v1';
+  deps.getUserKeyValues.mockResolvedValue({ apiKey: 'user-key', baseURL });
+  deps.createClient.mockImplementation(
+    (connection: ClientOptions) =>
+      new OpenAI({ organization: process.env.OPENAI_ORGANIZATION, ...connection }),
+  );
+  await getOpenAIFileStream(req, {
+    ...primary,
+    filepath: `${baseURL}/files/owner/file-archive/result.txt`,
+  });
+  const headers = new Headers(fetch.mock.calls[0][1]?.headers);
+  jest.restoreAllMocks();
+  expect(JSON.stringify([...headers])).not.toContain('server-');
+  expect(headers.get('authorization')).toBe('Bearer user-key');
+});
+
 it('does not report the whole file missing when an unconfirmed copy delete fails', async () => {
   const { deleteOpenAIFile, deps, files } = setup();
 
@@ -404,4 +441,20 @@ it('does not report the whole file missing when an unconfirmed copy delete fails
     cause: error,
   });
   expect(files.delete).not.toHaveBeenCalled();
+});
+
+it('keeps the process up when the client leaves and the archived copy is gone', async () => {
+  const stream = createReadStream('/nonexistent/librechat-missing.bin');
+  const closed = new Promise<void>((resolve) => stream.once('close', () => resolve()));
+  const download = createArchiveDownloadHandler({
+    getStream: async () => stream,
+    getMetadata: () => ({}),
+    getContentDisposition: (filename) => filename,
+    logger: { error: jest.fn() },
+  });
+  const request = { fileAccess: { file: { ...primary, filename: 'result.txt' } } };
+
+  await download(request as never, { destroyed: true } as never, jest.fn());
+
+  await expect(closed).resolves.toBeUndefined();
 });

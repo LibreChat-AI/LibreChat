@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test } from '@playwright/test';
 import { openSettings, reachableInSidebar } from './ui-scale.helpers';
+import { expect, test } from '../fixtures';
 
 test.use({ serviceWorkers: 'block' });
 
@@ -65,12 +65,12 @@ test('opens account credits and manages them in Billing @scenario:account-usage-
     body: await settings.screenshot(),
     contentType: 'image/png',
   });
-  await settings.getByRole('button', { name: 'Close Settings' }).click();
+  await settings.getByRole('button', { name: 'Close settings' }).click();
   await expect(settings).toBeHidden();
   await expect(trigger).toBeFocused();
   await openSettings(page);
   await expect(settings.getByRole('tab', { selected: true })).toHaveText('General');
-  await settings.getByRole('button', { name: 'Close Settings' }).click();
+  await settings.getByRole('button', { name: 'Close settings' }).click();
   await expect(settings).toBeHidden();
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await trigger.click();

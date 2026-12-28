@@ -9,7 +9,7 @@ export default function UserIcon({
   className = 'size-[1.125rem]',
 }: {
   className?: string | undefined;
-} = {}): JSX.Element {
+}): JSX.Element {
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"

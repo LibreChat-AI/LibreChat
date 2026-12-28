@@ -1,5 +1,6 @@
 import { SUBSCRIPTION_RULES_DEFAULT, DEFAULT_CONNECTION_KINDS } from 'librechat-data-provider';
 import type { ConnectionKind } from 'librechat-data-provider';
+import type { SubscribeLimits } from '~/agents/automations/settings';
 import type { EventConfig, Env } from './provider';
 import type { Resolved } from './providers';
 import type { Limits } from './occurrence';
@@ -163,6 +164,17 @@ export function watchSettings(config: Partial<EventConfig> | null | undefined): 
   };
 }
 
+/** How long a yes about a person's own access is reused when none is set: a minute. */
+const SIGHT_TTL_SECONDS = 60;
+
+/**
+ * How long the provider's answer that a person may see an item they follow is reused before it
+ * is asked again, from `endpoints.agents.events.watch`; 0 asks before every turn.
+ */
+export function sightTtlMs(config: Partial<EventConfig> | null | undefined): number {
+  return (config?.watch?.accessTtlSeconds ?? SIGHT_TTL_SECONDS) * 1000;
+}
+
 /** How deliveries the webhook failed to take are asked for again. */
 export interface RedeliverSettings {
   enabled: boolean;
@@ -223,6 +235,28 @@ export function renewSettings(config: Partial<EventConfig> | null | undefined): 
     perPass: set?.maxPerPass ?? RENEW_DEFAULTS.perPass,
   };
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * How much may be followed from one chat, for how many days, and at how many runs an hour:
+ * what the `subscribe` limits say, within what this config allows any subscription.
+ */
+export function followLimits(
+  config: Partial<EventConfig> | null | undefined,
+  limits: SubscribeLimits | undefined,
+): Required<SubscribeLimits> {
+  const watch = watchSettings(config);
+  const runs = runSettings(config);
+  return {
+    maxPerChat: Math.min(limits?.maxPerChat ?? watch.max, watch.max),
+    maxDays: Math.min(limits?.maxDays ?? Infinity, watch.ttlMs / DAY_MS),
+    maxPerHour: Math.min(limits?.maxPerHour ?? runs.perHour, runs.maxPerHour),
+  };
+}
+
+/** Subscriptions one person may hold when `endpoints.agents.events.maxPerUser` is not set. */
+export const DEFAULT_MAX_PER_USER = 50;
 
 /** How a subscription's runs are bounded and kept. */
 export interface RunSettings {

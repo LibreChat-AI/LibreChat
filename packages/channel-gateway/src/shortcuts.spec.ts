@@ -373,6 +373,7 @@ describe('Slack Ask LibreChat and Summarize thread message shortcuts', () => {
     );
     const url = 'https://chat.example/background-sign-in';
     const client = {
+      config,
       admit: jest.fn(async () => {
         throw new ServiceError(403, CHANNEL_SIGN_IN_REQUIRED, url);
       }),

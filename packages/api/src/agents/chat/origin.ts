@@ -1,5 +1,11 @@
 import type { Request, Response, NextFunction } from 'express';
 
+/**
+ * The source type of a delivery an event subscription matched. Only code inside the server
+ * enqueues one: the public event route stamps every delivery it takes with the API key.
+ */
+export const SUBSCRIPTION_SOURCE = 'subscription';
+
 /** The event source of a message sent in Discord. The server stamps it, never the sender. */
 export const DISCORD_EVENT_SOURCE = 'discord';
 export const DISCORD_ASK_EVENT = 'discord.ask';
@@ -168,6 +174,11 @@ export function captureChatTurnOrigin(req: object, facts: ChatTurnFacts): ChatTu
   return origin;
 }
 
+/** Puts back the origin another process of this server built, for a run it handed over. */
+export function restoreChatTurnOrigin(req: object, origin: ChatTurnOrigin): void {
+  Object.assign(req, { [ORIGIN]: Object.freeze({ ...origin }) });
+}
+
 /**
  * Adds what a later ingress step read from the saved run or the database. It never changes who
  * sent the request, nor whether the request takes a slot of the concurrency limit.
@@ -193,6 +204,19 @@ export function readTurnKind(req: Carrier): ChatTurnKind | undefined {
 /** Whether the server's own trigger host sent the request, proven by its signed token. */
 export function isTriggered(req: Carrier): boolean {
   return (readTurnKind(req) ?? 'user') !== 'user';
+}
+
+/**
+ * What brought the event that started a turn, as the server named it: a subscription, a key,
+ * Discord. Undefined for any other turn, and for one that goes on with work admitted before.
+ */
+export function readEventSource(req: Carrier): string | undefined {
+  const { kind, delivery } = readChatTurnOrigin(req) ?? {};
+  if (kind !== 'event' || !delivery) return undefined;
+  const { agentTrigger, agentEvent } = delivery;
+  const event = isRecord(agentTrigger) ? agentTrigger.event : agentEvent;
+  const source = isRecord(event) ? event.source : undefined;
+  return isRecord(source) && typeof source.type === 'string' ? source.type : undefined;
 }
 
 const EVENT_FIELDS = ['agentTrigger', 'agentEventDelivery'] as const;
@@ -256,6 +280,11 @@ export function isChannelMessage(req: Carrier): boolean {
 export function readScheduled(req: Carrier): boolean | undefined {
   const origin = readChatTurnOrigin(req);
   return origin && origin.schedule != null;
+}
+
+/** The schedule the request's run belongs to. */
+export function readScheduleId(req: Carrier): string | undefined {
+  return readChatTurnOrigin(req)?.schedule?.scheduleId;
 }
 
 /** Whether the owner started the request's occurrence by hand. */

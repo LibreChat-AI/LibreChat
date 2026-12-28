@@ -243,6 +243,23 @@ describe('built-in saved-spec catalogs', () => {
     },
   );
 
+  it.each([
+    [
+      'a gateway of the OpenAI endpoint',
+      EModelEndpoint.openAI,
+      'https://openai.example.test/v1',
+      'org',
+    ],
+    ['a custom endpoint at OpenAI', 'Gateway', 'https://api.openai.com/v1', 'org'],
+    ['a custom endpoint elsewhere', 'Gateway', 'https://openai.example.test/v1', undefined],
+  ])('sends the organization to %s: %s, %s', async (_label, name, baseURL, organization) => {
+    jest.replaceProperty(process, 'env', { ...process.env, OPENAI_ORGANIZATION: 'org' });
+    mockedAxios.get.mockClear().mockResolvedValueOnce({ data: { data: [{ id: 'model' }] } });
+    await fetchModels({ name, baseURL, apiKey: 'key', skipCache: true });
+    const { headers } = mockedAxios.get.mock.calls[0][1] ?? {};
+    expect(headers?.['OpenAI-Organization']).toBe(organization);
+  });
+
   it('uses an active owner connection for configured OpenAI proxy discovery', async () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
@@ -529,6 +546,21 @@ describe('fetchModels', () => {
         timeout: 5000,
       }),
     );
+  });
+
+  it('stops waiting when the caller signal aborts', async () => {
+    mockedAxios.get.mockReturnValueOnce(new Promise(() => undefined));
+    const controller = new AbortController();
+    const fetching = fetchModels({
+      apiKey: 'testApiKey',
+      baseURL: 'https://slow.test.com',
+      name: 'TestAPI',
+      signal: controller.signal,
+    });
+
+    controller.abort();
+
+    await expect(fetching).rejects.toBe(controller.signal.reason);
   });
 
   it('uses custom timeout when timeout option is provided', async () => {
@@ -1527,6 +1559,84 @@ describe('getAnthropicModels', () => {
       }),
     );
   });
+
+  it('uses Authorization: Bearer without x-api-key for custom Anthropic endpoints with bearerAuth and separates cache keys', async () => {
+    mockedAxios.get.mockResolvedValue({
+      data: { data: [{ id: 'claude-sonnet-4-5' }] },
+    });
+
+    await fetchModels({
+      apiKey: 'user-bearer-key',
+      baseURL: 'https://gateway.example.com',
+      name: 'Claude-Gateway',
+      provider: EModelEndpoint.anthropic,
+      bearerAuth: true,
+      headers: {
+        Authorization: 'Bearer static-ignored',
+        'X-Api-Key': 'static-ignored',
+        'X-Tenant': 'acme',
+      },
+    });
+
+    expect(mockedAxios.get).toHaveBeenLastCalledWith(
+      'https://gateway.example.com/v1/models',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: 'Bearer user-bearer-key',
+          'X-Tenant': 'acme',
+          'anthropic-version': expect.any(String),
+        }),
+      }),
+    );
+    const bearerCallHeaders = mockedAxios.get.mock.calls[mockedAxios.get.mock.calls.length - 1]?.[1]
+      ?.headers as Record<string, string>;
+    expect(bearerCallHeaders['x-api-key']).toBeUndefined();
+    expect(bearerCallHeaders['X-Api-Key']).toBeUndefined();
+
+    const bearerCacheKey = mockCacheSet.mock.calls[mockCacheSet.mock.calls.length - 1]?.[0];
+
+    await fetchModels({
+      apiKey: 'user-bearer-key',
+      baseURL: 'https://gateway.example.com',
+      name: 'Claude-Gateway',
+      provider: EModelEndpoint.anthropic,
+      bearerAuth: false,
+    });
+
+    const apiKeyCacheKey = mockCacheSet.mock.calls[mockCacheSet.mock.calls.length - 1]?.[0];
+    expect(bearerCacheKey).toBeDefined();
+    expect(apiKeyCacheKey).toBeDefined();
+    expect(bearerCacheKey).not.toBe(apiKeyCacheKey);
+  });
+
+  it('does not cache a 401 failure or fall back to x-api-key when retrying a bearerAuth custom Anthropic discovery', async () => {
+    mockedAxios.get
+      .mockRejectedValueOnce(new Error('401 Unauthorized'))
+      .mockResolvedValueOnce({ data: { data: [{ id: 'claude-sonnet-4-5' }] } });
+
+    const first = await fetchModels({
+      apiKey: 'bad-bearer-key',
+      baseURL: 'https://gateway.example.com',
+      name: 'Claude-Gateway',
+      provider: EModelEndpoint.anthropic,
+      bearerAuth: true,
+    });
+    expect(first).toEqual([]);
+    expect(mockCacheSet).not.toHaveBeenCalled();
+
+    const retry = await fetchModels({
+      apiKey: 'good-bearer-key',
+      baseURL: 'https://gateway.example.com',
+      name: 'Claude-Gateway',
+      provider: EModelEndpoint.anthropic,
+      bearerAuth: true,
+    });
+    expect(retry).toEqual(['claude-sonnet-4-5']);
+    const retryHeaders = mockedAxios.get.mock.calls[mockedAxios.get.mock.calls.length - 1]?.[1]
+      ?.headers as Record<string, string>;
+    expect(retryHeaders.Authorization).toBe('Bearer good-bearer-key');
+    expect(retryHeaders['x-api-key']).toBeUndefined();
+  });
 });
 
 describe('getGoogleModels', () => {
@@ -1567,6 +1677,26 @@ describe('getGoogleModels', () => {
     Object.assign(process.env, env);
     await expect(getGoogleModels({ fetch: true })).resolves.toEqual(defaults);
     expect(mockedAxios.get).not.toHaveBeenCalled();
+  });
+
+  it('discovers Helium independently of the defaults without accepting non-chat IDs', async () => {
+    const catalog = jest.replaceProperty(defaultModels, EModelEndpoint.google, []);
+    try {
+      const models = await getGoogleModels({
+        fetch: true,
+        fetchModels: async () => [
+          'models/gemini-helium',
+          'gemini-helium',
+          'gemini-helium-tts',
+          'gemini-embedding-2',
+          'imagen-4.0-generate-001',
+          'gemini-flash-latest',
+        ],
+      });
+      expect(models).toEqual(['gemini-helium']);
+    } finally {
+      catalog.restore();
+    }
   });
 
   it('appends discovered versioned Gemini chat models to the defaults', async () => {

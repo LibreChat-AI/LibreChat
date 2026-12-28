@@ -2,8 +2,8 @@ import { createPrivateKey, createSign } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
 import type { Attempt, Attempts, Outage, Refusal, Reply } from '../provider';
 import type { PullRequestFetch } from '~/pulls/shared';
+import { fetchWithSecret, isPathSegment, isRecord } from '~/pulls/shared';
 import { gitHubApiBase, gitHubRateLimit } from '~/pulls/github';
-import { isPathSegment, isRecord } from '~/pulls/shared';
 import { ProviderError } from '../provider';
 import { isId } from '../item';
 
@@ -769,16 +769,20 @@ export function createApp(config: AppConfig, deps: AppDeps): App {
     const body = new URLSearchParams({ client_id: client.id, client_secret: client.secret, code });
     let response: Response;
     try {
-      response = await deps.fetch(`https://${config.host}/login/oauth/access_token`, {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'User-Agent': 'LibreChat-Agent-Events',
+      response = await fetchWithSecret(
+        deps.fetch,
+        `https://${config.host}/login/oauth/access_token`,
+        {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'User-Agent': 'LibreChat-Agent-Events',
+          },
+          body: body.toString(),
+          signal,
         },
-        body: body.toString(),
-        signal,
-      });
+      );
     } catch {
       throw new GitHubError(signal.aborted ? 'timeout' : 'network');
     }

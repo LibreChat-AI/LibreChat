@@ -203,4 +203,25 @@ describe('archived chats presentation', () => {
       expect(confirmDialog).not.toBeInTheDocument();
     });
   });
+
+  it('asks to move the files of the chat too when that is ticked', async () => {
+    const user = userEvent.setup();
+    deleteConversation.mockResolvedValue({ acknowledged: true, deletedCount: 1 });
+    renderArchive();
+
+    await user.click(
+      await screen.findByRole('button', { name: 'com_ui_delete_conversation_tooltip' }),
+    );
+    const box = screen.getByRole('checkbox', { name: 'com_ui_delete_chat_files' });
+    expect(box).not.toBeChecked();
+    await user.click(box);
+    await user.click(screen.getByRole('button', { name: 'com_ui_delete' }));
+
+    await waitFor(() =>
+      expect(deleteConversation).toHaveBeenCalledWith({
+        conversationId: 'archived-1',
+        trashFiles: true,
+      }),
+    );
+  });
 });

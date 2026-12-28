@@ -1,14 +1,17 @@
 import React, { useContext, useEffect, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import type * as t from '~/common';
-import { usePopoverZIndex } from './OriginalDialog';
+import { useDialogHost, usePopoverZIndex } from './OriginalDialog';
 import useHeldEscape from '~/hooks/useHeldEscape';
 import useMenuEscape from '~/hooks/useMenuEscape';
 import { cn, disabledInkClasses } from '~/utils';
+import useTopLayer from '~/hooks/useTopLayer';
 import useRemScale from '~/hooks/useRemScale';
 import './Dropdown.css';
 
 export const dropdownItemSpacing = 'gap-2 px-3 py-3.5 md:px-2.5 md:py-2';
+/** A row of a dropdown, for a menu that has to build its rows itself. */
+export const dropdownRowClasses: string = `group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center justify-start rounded-lg text-start text-sm font-normal outline-hidden ${dropdownItemSpacing}`;
 export const dropdownPanelClasses = 'popover-ui pointer-events-auto';
 
 interface DropdownProps {
@@ -28,6 +31,8 @@ interface DropdownProps {
   minWidth?: string;
   anchor?: { x: string; y: string };
   gutter?: number;
+  /** The side of the trigger the menu opens on, and the edge it lines up with. */
+  placement?: Ariakit.MenuStoreProps['placement'];
   modal?: boolean;
   portal?: boolean;
   portalElement?: Ariakit.MenuProps['portalElement'];
@@ -43,7 +48,7 @@ interface DropdownProps {
 
 type MenuProps = Omit<
   DropdownProps,
-  'trigger' | 'isOpen' | 'setIsOpen' | 'focusLoop' | 'mountByState'
+  'trigger' | 'isOpen' | 'setIsOpen' | 'focusLoop' | 'mountByState' | 'placement'
 > &
   Ariakit.MenuProps & {
     /** Closes the outermost menu, so a pick made inside a submenu does not leave its parent open. */
@@ -56,15 +61,19 @@ const DropdownPopup: React.FC<DropdownProps> = ({
   setIsOpen,
   focusLoop,
   mountByState,
+  placement,
   autoFocusOnShow,
   ...props
 }) => {
-  const menu = Ariakit.useMenuStore({ open: isOpen, setOpen: setIsOpen, focusLoop });
+  const menu = Ariakit.useMenuStore({ open: isOpen, setOpen: setIsOpen, focusLoop, placement });
+  /** A menu that mounts as it opens withdraws the focus its trigger asked for, so it is asked for
+   *  again once the menu is there. */
+  const takesFocus = autoFocusOnShow ?? mountByState;
   useEffect(() => {
-    if (isOpen && autoFocusOnShow === true) {
+    if (isOpen && takesFocus === true) {
       menu.setAutoFocusOnShow(true);
     }
-  }, [isOpen, autoFocusOnShow, menu]);
+  }, [isOpen, takesFocus, menu]);
   const hideAll = () => menu.hide();
   if (mountByState) {
     return (
@@ -116,7 +125,17 @@ const Menu: React.FC<MenuProps> = ({
    *  its own scroll box, which would clip them. */
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   const inherited = useContext(Ariakit.PortalContext);
+  /** A portaled menu inside a dialog stays in it: on `body` the dialog's focus trap takes focus
+   *  back, so the arrow keys never reach the rows. A target already in the dialog, such as a parent
+   *  menu's portal, is kept. A modal menu there is only portaled, as the dialog is already modal and
+   *  a second trap would take its role away. */
+  const dialogHost = useDialogHost();
+  const target =
+    dialogHost != null && !dialogHost.parentElement?.contains(inherited) ? dialogHost : inherited;
   const inline = !(portal ?? modal ?? false);
+  /** A caller that names its own portal element has placed the menu itself. */
+  const raised = dialogHost != null && !inline && props.portalElement == null;
+  useTopLayer(menu, raised);
   const hostsSubmenus = inline && items.some(hasSubmenu);
   /** Inside an `OGDialog`, Escape closes the menu (and any menu it opened from), as Ariakit does
    *  everywhere else, and the dialog stays open for the next one. */
@@ -168,13 +187,7 @@ const Menu: React.FC<MenuProps> = ({
       <Ariakit.MenuItem
         key={itemKey(item, index)}
         id={item.id}
-        className={cn(
-          'group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center justify-start rounded-lg text-start text-sm font-normal outline-hidden',
-          dropdownItemSpacing,
-          disabledInkClasses,
-          itemClassName,
-          item.className,
-        )}
+        className={cn(dropdownRowClasses, disabledInkClasses, itemClassName, item.className)}
         disabled={item.disabled}
         render={
           item.render ??
@@ -204,7 +217,7 @@ const Menu: React.FC<MenuProps> = ({
       >
         {item.icon != null && (
           <span
-            className={cn('size-theme-icon me-2 [&>svg]:size-full', iconClassName)}
+            className={cn('size-theme-icon me-2 shrink-0 [&>svg]:size-full', iconClassName)}
             aria-hidden="true"
           >
             {item.icon}
@@ -214,6 +227,11 @@ const Menu: React.FC<MenuProps> = ({
         {item.kbd != null && (
           <kbd className="text-text-tertiary ms-auto hidden font-sans text-xs group-hover:inline group-focus:inline">
             ⌘{item.kbd}
+          </kbd>
+        )}
+        {item.shortcut != null && (
+          <kbd className="text-text-secondary ms-auto hidden ps-6 font-sans text-xs [@media(hover:hover)]:inline">
+            <span dir="ltr">{item.shortcut}</span>
           </kbd>
         )}
       </Ariakit.MenuItem>
@@ -227,9 +245,11 @@ const Menu: React.FC<MenuProps> = ({
       data-icon-motion-scope={motionScope}
       data-icon-motion={iconMotion}
       id={menuId}
-      modal={modal}
+      modal={dialogHost == null ? modal : false}
       gutter={gutter}
-      portal={portal}
+      portal={portal ?? modal}
+      fixed={raised}
+      wrapperProps={raised ? { className: 'popover-raised' } : undefined}
       sameWidth={sameWidth}
       finalFocus={finalFocus}
       unmountOnHide={unmountOnHide}
@@ -265,7 +285,7 @@ const Menu: React.FC<MenuProps> = ({
    *  submenu appearing in the items does not remount the open menu. */
   return (
     <>
-      {popup}
+      <Ariakit.PortalContext.Provider value={target}>{popup}</Ariakit.PortalContext.Provider>
       {hostsSubmenus && <div ref={setHost} className="absolute" />}
     </>
   );
@@ -310,7 +330,7 @@ const SubMenuItem: React.FC<{
         <span className="flex items-center gap-2">
           {item.icon != null && (
             <span
-              className={cn('size-theme-icon me-2 [&>svg]:size-full', iconClassName)}
+              className={cn('size-theme-icon me-2 shrink-0 [&>svg]:size-full', iconClassName)}
               aria-hidden="true"
             >
               {item.icon}

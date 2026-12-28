@@ -16,3 +16,17 @@ export function useSlackWorkspaces(principalKey: string, enabled = true) {
     },
   );
 }
+
+/** The workspace's routing table, one entry shared by the table and by what depends on it. */
+export function useSlackRoutes(principalKey: string, workspaceId: string) {
+  return useInfiniteQuery(
+    [QueryKeys.slackWorkspaceRoutes, principalKey, workspaceId],
+    ({ pageParam }: { pageParam?: string }) =>
+      dataService.getSlackWorkspaceRoutes(workspaceId, pageParam),
+    {
+      getNextPageParam: (page) => page.next,
+      retry: false,
+      refetchOnWindowFocus: false,
+    },
+  );
+}

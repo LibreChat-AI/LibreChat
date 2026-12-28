@@ -4,8 +4,8 @@ import { MCPServersInitializer } from '~/mcp/registry/MCPServersInitializer';
 import { MCPServerInspector } from '~/mcp/registry/MCPServerInspector';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
+import { isLeader, isLeaderCandidate } from '~/cluster';
 import { MCPConnection } from '~/mcp/connection';
-import { isLeader } from '~/cluster';
 import * as t from '~/mcp/types';
 
 const FIXED_TIME = 1699564800000;
@@ -21,6 +21,7 @@ jest.mock('../../connection');
 jest.mock('../../registry/MCPServerInspector');
 jest.mock('~/cluster', () => ({
   isLeader: jest.fn().mockResolvedValue(true),
+  isLeaderCandidate: jest.fn(() => true),
 }));
 jest.mock('@librechat/data-schemas', () => ({
   logger: {
@@ -214,6 +215,7 @@ describe('MCPServersInitializer', () => {
     MCPServersInitializer.resetProcessFlag();
     jest.clearAllMocks();
     (isLeader as jest.MockedFunction<typeof isLeader>).mockResolvedValue(true);
+    jest.mocked(isLeaderCandidate).mockReturnValue(true);
   });
 
   afterEach(() => {
@@ -323,6 +325,29 @@ describe('MCPServersInitializer', () => {
       expect(mockIsLeader).toHaveBeenCalled();
       expect(mockLogger.warn).toHaveBeenCalledWith(expect.stringContaining('Timed out waiting'));
       expect(await registry.getServerConfig('new_server')).toBeDefined();
+    });
+
+    it('goes on with the registry as it is, and never writes it, when it cannot lead', async () => {
+      await MCPServersInitializer.initialize(testConfigs);
+      jest.mocked(isLeader).mockResolvedValue(false);
+      jest.mocked(isLeaderCandidate).mockReturnValue(false);
+      jest.clearAllMocks();
+      const reset = jest.spyOn(registry, 'reset');
+      const hash = await registryStatusCache.getInitializedConfigHash();
+      const others: t.MCPServers = {
+        new_server: { type: 'stdio', command: 'node', args: ['new-server.js'] },
+      };
+      try {
+        await withFollowerWaitEnv('1', '1', () => MCPServersInitializer.initialize(others));
+        expect(mockLogger.warn).toHaveBeenCalledWith(expect.stringContaining('as it is'));
+        expect(mockInspect).not.toHaveBeenCalled();
+        expect(reset).not.toHaveBeenCalled();
+        expect(await registryStatusCache.getInitializedConfigHash()).toBe(hash);
+        expect(await registry.getServerConfig('file_tools_server')).toBeDefined();
+      } finally {
+        jest.mocked(isLeaderCandidate).mockReturnValue(true);
+        reset.mockRestore();
+      }
     });
 
     it('should ignore invalid follower max wait env values', async () => {

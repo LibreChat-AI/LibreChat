@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1 } from '@librechat/data-schemas';
-import type { AgentTriggerEnvelope } from './envelope';
+import type { AgentTriggerWait } from '@librechat/data-schemas';
+import type { AgentTriggerEnvelope, StoredAgentTriggerEnvelope } from './envelope';
 import { getAgentTriggerIdempotencyKey, parseAgentTriggerEnvelope } from './envelope';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { fixedDispatchAnchor } from '../../schedules/dispatch';
@@ -52,7 +53,7 @@ export interface PreparedAgentTriggerDelivery {
   deliveryKey: string;
   fingerprint: string;
   orderingKey: string;
-  envelope: AgentTriggerEnvelope;
+  envelope: StoredAgentTriggerEnvelope;
   user: string;
   tenantId?: string;
   availableAt: Date;
@@ -65,6 +66,8 @@ export interface PreparedAgentTriggerDelivery {
   awaitTerminalHandling?: boolean;
   requiredWorkerCapability?: string;
   producerLeaseUntil?: Date;
+  /** How long its run may wait to start, for a delivery that waits for a free place. */
+  wait?: AgentTriggerWait;
 }
 
 export class AgentTriggerDeliveryError extends TypeError {
@@ -187,32 +190,48 @@ function windowIdentity(
   ])}`;
 }
 
+/** The stored key of a lane its caller named, for one principal's deliveries. */
+export function laneKey(
+  principal: Pick<AgentTriggerEnvelope['principal'], 'userId' | 'tenantId'>,
+  name: string,
+): string {
+  return `trigger_lane_${digest([principal.tenantId ?? '', principal.userId, ['explicit', name]])}`;
+}
+
 function orderingIdentity(
   envelope: AgentTriggerEnvelope,
   configuredKey: string | undefined,
 ): string {
-  let lane: unknown;
   if (configuredKey != null) {
     const trimmed = configuredKey.trim();
     if (trimmed.length === 0 || trimmed.length > 256) {
       throw new AgentTriggerDeliveryError('orderingKey must contain between 1 and 256 characters');
     }
-    lane = ['explicit', trimmed];
-  } else {
-    lane = [
-      'default',
-      envelope.event.source.type,
-      envelope.event.source.id,
-      envelope.mode,
-      envelope.target.agentId,
-      envelope.mode === 'fire' ? '' : envelope.target.conversationId,
-    ];
+    return laneKey(envelope.principal, trimmed);
   }
+  const lane = [
+    'default',
+    envelope.event.source.type,
+    envelope.event.source.id,
+    envelope.mode,
+    envelope.target.agentId,
+    envelope.mode === 'fire' ? '' : envelope.target.conversationId,
+  ];
   return `trigger_lane_${digest([
     envelope.principal.tenantId ?? '',
     envelope.principal.userId,
     lane,
   ])}`;
+}
+
+/**
+ * What a repeated delivery is compared by. `requestId` and `receivedAt` identify an ingress
+ * attempt, not the logical source-event-to-target delivery: without them a retried ingress can use
+ * a fresh request trace, and other content is still found.
+ */
+export function fingerprintOf(envelope: AgentTriggerEnvelope): string {
+  const { requestId: _requestId, receivedAt: _receivedAt, ...durableIdentity } = envelope;
+  return digest(durableIdentity);
 }
 
 /** Validates, bounds, detaches, and fingerprints one durable source delivery. */
@@ -236,10 +255,6 @@ export function prepareAgentTriggerDelivery(
     );
   }
 
-  // requestId and receivedAt identify an ingress attempt, not the logical
-  // source-event-to-target delivery. Excluding them lets a retried ingress use
-  // a fresh request trace without weakening content-conflict detection.
-  const { requestId: _requestId, receivedAt: _receivedAt, ...durableIdentity } = envelope;
   const requestedAvailableAt = requireAvailableAt(options.availableAt);
   const producerLeaseUntil = optionalDate(options.producerLeaseUntil, 'producerLeaseUntil');
   if (producerLeaseUntil != null && options.requiredWorkerCapability == null) {
@@ -276,7 +291,7 @@ export function prepareAgentTriggerDelivery(
         );
   return {
     deliveryKey: getAgentTriggerIdempotencyKey(envelope),
-    fingerprint: digest(durableIdentity),
+    fingerprint: fingerprintOf(envelope),
     orderingKey: orderingIdentity(envelope, options.orderingKey),
     envelope,
     user: envelope.principal.userId,

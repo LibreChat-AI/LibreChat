@@ -18,7 +18,7 @@ import { withMongo } from '../db';
  * A chat whose agent the user may not view, or whose agent was deleted, is refused by the server.
  * The user is told why: in the composer while the agent cannot be loaded, and in the transcript
  * when the refusal only arrives with the send, instead of a model provider failure that reads
- * "Forbidden" or "Not Found".
+ * "Forbidden" or "Not found".
  */
 
 const ACCESS_REFUSED = 'You do not have access to this agent.';
@@ -249,7 +249,7 @@ test.describe('deleted agent', () => {
       const start = await send(member.page);
       expect(start.status()).toBe(404);
 
-      await expectTurnSays(member.page, AGENT_GONE, 'Not Found');
+      await expectTurnSays(member.page, AGENT_GONE, 'Not found');
       await expectComposerHolds(member.page, AGENT_GONE);
     } finally {
       await member.context.close().catch(() => undefined);

@@ -2408,4 +2408,38 @@ describe('ContentParts: settled phases while the tail streams', () => {
     expect(renders('Searched the docs')).toBe(before + 1);
     expect(renders('Checked the source')).toBeGreaterThan(1);
   });
+
+  it('excludes dispatched image-generation tools from hoisted fileRows attachments', () => {
+    jest
+      .mocked(mapAttachments)
+      .mockImplementation(
+        jest.requireActual<typeof import('../../core/attachments')>('../../core/attachments')
+          .mapAttachments,
+      );
+    const image = {
+      filename: 'cat.png',
+      filepath: '/images/cat.png',
+      conversationId: 'conversation-1',
+      messageId: 'msg-1',
+      toolCallId: 'call-disp-img',
+    } as TAttachment;
+    const dispatchedImageCall = {
+      type: ContentTypes.TOOL_CALL,
+      [ContentTypes.TOOL_CALL]: {
+        id: 'call-disp-img',
+        name: 'call_tool',
+        args: '{"name":"image_gen_oai","arguments":"{\\"prompt\\":\\"cat\\"}"}',
+        output: 'done',
+        progress: 1,
+        dispatched: { name: 'image_gen_oai', args: '{"prompt":"cat"}' },
+      },
+    } as unknown as TMessageContentParts;
+
+    try {
+      render(<ContentParts {...baseProps} content={[dispatchedImageCall]} attachments={[image]} />);
+      expect(screen.queryByTestId('attachment-group')).not.toBeInTheDocument();
+    } finally {
+      jest.mocked(mapAttachments).mockImplementation(() => ({}));
+    }
+  });
 });

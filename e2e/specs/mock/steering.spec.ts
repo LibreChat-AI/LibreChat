@@ -683,6 +683,66 @@ test.describe('mid-run steering and queuing', () => {
     await expect(followupReply.locator('.agent-turn')).toBeVisible();
   });
 
+  test('keeps a follow-up whose first turn fails to start, and takes it into the retried chat @scenario:queued-follow-up-survives-failed-start', async ({
+    page,
+  }) => {
+    test.setTimeout(90000);
+    const label = uniqueLabel('failed-start');
+    const followUp = `Follow-up ${label}`;
+    await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
+    await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
+
+    let failStart = () => {};
+    const startGate = new Promise<void>((resolve) => {
+      failStart = resolve;
+    });
+    const sent: string[] = [];
+    await page.route('**/api/agents/chat/**', async (route) => {
+      const request = route.request();
+      if (request.method() !== 'POST') {
+        return route.fallback();
+      }
+      const { text } = request.postDataJSON() as { text?: string };
+      if (text == null) {
+        return route.fallback();
+      }
+      sent.push(text);
+      if (sent.length > 2) {
+        return route.fallback();
+      }
+      await startGate;
+      await route.fulfill({ status: 500, json: { error: 'start failed' } });
+    });
+
+    const input = messageInput(page);
+    await input.fill(replyPrompt(label));
+    await input.press('Enter');
+    /* No run exists to steer until the start answers, so Enter queues. */
+    await typeDuringRun(page, followUp);
+    await input.press('Enter');
+    const row = queuedRows(page).filter({ hasText: followUp });
+    await expect(row).toBeVisible();
+
+    failStart();
+    await expect(page.getByTestId('send-button')).toBeVisible();
+    await expect(row).toBeVisible();
+
+    /* A retry that fails again keeps it too, and the next one still takes it along. */
+    await page.getByRole('button', { name: 'Regenerate' }).click();
+    await expect.poll(() => sent.length).toBe(2);
+    await expect(page.getByTestId('send-button')).toBeVisible();
+    await expect(row).toBeVisible();
+
+    await sendMessage(page, replyPrompt(`retry-${label}`));
+    await expect(messagesView(page).getByText(replyText(`retry-${label}`))).toBeVisible({
+      timeout: 30000,
+    });
+    await expect(page).toHaveURL(/\/c\/[0-9a-fA-F-]{36}$/);
+    /* In the retried chat, after its reply: still the reader's to send. */
+    await expect(row).toBeVisible();
+    expect(sent).toEqual([replyPrompt(label), replyPrompt(label), replyPrompt(`retry-${label}`)]);
+  });
+
   test('Interrupt (Alt+Enter) keeps completed text and continues the same response', async ({
     page,
   }) => {

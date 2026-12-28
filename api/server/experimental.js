@@ -52,6 +52,7 @@ const {
   injectSidebarBootstrap,
   injectBrand,
   injectColorModeHandoff,
+  createAppRevision,
   readBundledThemeBoot,
   createDeploymentThemeShell,
   preAuthTenantMiddleware,
@@ -60,6 +61,8 @@ const {
   configureServerTimeouts,
   setupGracefulShutdown,
   registerShutdownTask,
+  isShutdownInProgress,
+  runFailureShutdown,
   startRoleCacheInvalidation,
   reportRoleCacheError,
   reportRoleCacheInvalidation,
@@ -74,6 +77,7 @@ const {
   startDiscordApiWorker,
   createAgentEventTerminalHandler,
   startCodeEnvironmentLifecycleReconciler,
+  stopCodeEnvironmentLifecycleReconciler,
   startMeiliRetention,
   mountProtectedSearch,
   waitForKeyvRedisClient,
@@ -89,8 +93,11 @@ const {
   createProductTrackingMiddleware,
   protectSearchTelemetry,
   getAgentCheckpointer,
-  parseTrustedProxyHops,
+  configureProxyTrust,
   publicPageHeaders,
+  createAzureReplacer,
+  installSocksProxySupport,
+  createExpiryReasonWriter,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const initializeOAuthReconnectManager = require('./services/initializeOAuthReconnectManager');
@@ -99,9 +106,14 @@ const createValidateImageRequest = require('./middleware/validateImageRequest');
 const { startExpiredFileSweep } = require('./services/Files/process');
 const { initializeGitHubSkillSync } = require('./services/Skills/sync');
 const { startSkillDeletionSweep } = require('./services/Skills/deletion');
-const { startArtifactSweep, mountArtifactOrigin } = require('./services/Exhibits');
+const {
+  startArtifactSweep,
+  closeArtifactChecker,
+  mountArtifactOrigin,
+} = require('./services/Exhibits');
 const {
   initializeAgentTriggerService,
+  stopAgentTriggerService,
   enqueueAgentTrigger,
   isAgentTriggerServiceReady,
 } = require('./services/Agents/triggers');
@@ -160,7 +172,6 @@ const { PORT, HOST, ALLOW_SOCIAL_LOGIN, DISABLE_COMPRESSION, TRUST_PROXY } = pro
 /** Allow PORT=0 to be used for automatic free port assignment */
 const port = isNaN(Number(PORT)) ? 3080 : Number(PORT);
 const host = HOST || 'localhost';
-const trustedProxy = parseTrustedProxyHops(TRUST_PROXY);
 
 /** Number of worker processes to spawn (simulating multiple pods) */
 const workers = Number(process.env.CLUSTER_WORKERS) || 4;
@@ -184,6 +195,7 @@ const flushRedisCache = async () => {
   const redisConfig = {
     host: process.env.REDIS_HOST || 'localhost',
     port: process.env.REDIS_PORT || 6379,
+    family: 0,
   };
 
   if (process.env.REDIS_PASSWORD) {
@@ -203,6 +215,7 @@ const flushRedisCache = async () => {
     const redis = new Redis.Cluster(uris, {
       redisOptions: {
         password: process.env.REDIS_PASSWORD,
+        family: 0,
       },
     });
 
@@ -421,10 +434,12 @@ if (cluster.isMaster) {
    * Each worker runs a full Express server instance
    */
   const app = express();
+  installSocksProxySupport(axios);
   app.locals.automationsUnavailable = 'clustered';
   // The clustered entrypoint deliberately does not arm the v1 schedule engine,
   // but an already-fired scheduled generation can still reach HITL here. Settle
   // its durable run when the generic approval runtime expires it.
+  GenerationJobManager.setExpiryReasonWriter(createExpiryReasonWriter(agentEventMethods));
   GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
   GenerationJobManager.setAdmissionGuard(agentEventMethods.isAgentTriggerPrincipalActive);
   GenerationJobManager.setTerminalHostActionHandler(
@@ -464,7 +479,12 @@ if (cluster.isMaster) {
   };
   // Tear down stream resources before shared caches and telemetry exporters shut down.
   registerShutdownTask('generation job manager', destroyGenerationJobManager, { priority: 100 });
-  const expiredFileSweep = createClusteredFileSweep(cacheConfig.USE_REDIS, startExpiredFileSweep);
+  const expiredFileSweep = createClusteredFileSweep(
+    cacheConfig.USE_REDIS,
+    startExpiredFileSweep,
+    isShutdownInProgress,
+  );
+  registerShutdownTask('file sweeps', expiredFileSweep.stop, { phase: 'pre-drain' });
 
   /** Handle inter-process messages from master */
   process.on('message', (msg) => {
@@ -506,7 +526,8 @@ if (cluster.isMaster) {
     });
 
     app.disable('x-powered-by');
-    app.set('trust proxy', trustedProxy);
+    configureProxyTrust(app, { trustProxy: TRUST_PROXY, logger });
+    app.set('json replacer', createAzureReplacer(process.env));
 
     /* Registered ahead of every route so health checks carry the headers too. */
     const securityHeaders = createSecurityHeaders();
@@ -542,6 +563,8 @@ if (cluster.isMaster) {
     await initializeFavorites(await loadCustomConfig(false, { storageSelection: true }));
     registerShutdownTask('favorites persistence', closeFavorites, { priority: -100 });
     const appConfig = await getAppConfig({ baseOnly: true });
+    /** Merges the stored base config once, which reports the stored addresses that are refused. */
+    void getAppConfig().catch(() => undefined);
     configureGenerationStorage(appConfig);
     GenerationJobManager.initialize();
     checkDiscordWorkerStreams(
@@ -568,6 +591,7 @@ if (cluster.isMaster) {
       },
       { checks: readinessChecks, isOpenIdReady: openIdReadiness.isReady },
     );
+    registerShutdownTask('artifact checker', closeArtifactChecker, { phase: 'pre-drain' });
     await mountArtifactOrigin(app, appConfig);
     await mountProtectedSearch(
       app,
@@ -601,7 +625,12 @@ if (cluster.isMaster) {
     );
     /** One ceiling for every idle recovery loop below; each keeps its own default while it is unset. */
     const idleCeilingMs = appConfig?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs;
-    startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });
+    registerShutdownTask(
+      'code environment lifecycle reconciler',
+      stopCodeEnvironmentLifecycleReconciler,
+      { phase: 'pre-drain' },
+    );
+    startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig, idleCeilingMs });
     // This entrypoint deliberately does not arm the schedule engine, but DELETE stays
     // open, so soft-deleted rows still accrue with no reconciler to erase them. Start
     // the erasure-ONLY sweep (Mongo is up, GenerationJobManager was initialized above):
@@ -623,8 +652,10 @@ if (cluster.isMaster) {
     app.locals.sdkModelHost = createSdkModelHost(appConfig?.endpoints?.agents?.sdkHostModels);
     initializeFileStorage(appConfig);
     initializeGitHubSkillSync(appConfig);
-    startSkillDeletionSweep(appConfig.skillDeletion);
-    startArtifactSweep(appConfig);
+    const skillDeletionSweep = startSkillDeletionSweep(appConfig.skillDeletion);
+    registerShutdownTask('skill deletion sweep', skillDeletionSweep.stop, { phase: 'pre-drain' });
+    const artifactSweep = startArtifactSweep(appConfig);
+    registerShutdownTask('artifact sweep', artifactSweep.stop, { phase: 'pre-drain' });
     // Register configured tool-approval policy hooks (mirrors the standard startup path).
     // Hooks are registered process-wide and act only in runs where approval is on.
     await configureSubagentTaskRouting(appConfig?.endpoints?.agents?.subagentActivity);
@@ -657,6 +688,15 @@ if (cluster.isMaster) {
     /** Load index.html for SPA serving */
     const indexPath = path.join(appConfig.paths.dist, 'index.html');
     let indexHTML = fs.readFileSync(indexPath, 'utf8');
+    const appRevision = createAppRevision({
+      html: indexHTML,
+      secret: process.env.JWT_SECRET,
+      startup: routes.config.buildStartupPayload(appConfig),
+      env: process.env,
+      enabled: appConfig?.interfaceConfig?.updateNotice !== false,
+    });
+    app.locals.appRevision = appRevision;
+    indexHTML = appRevision.tag(indexHTML);
 
     /** Support serving in subdirectory if DOMAIN_CLIENT is set */
     if (process.env.DOMAIN_CLIENT) {
@@ -717,6 +757,7 @@ if (cluster.isMaster) {
       res.send(updatedIndexHtml);
     };
 
+    app.use(['/health', '/api'], appRevision.mark);
     /** Health check endpoint */
     app.get('/health', (_req, res) => res.status(200).send('OK'));
     app.get('/readyz', readiness.handler);
@@ -848,10 +889,19 @@ if (cluster.isMaster) {
       enqueue: enqueueAgentTrigger,
       isReady: isAgentTriggerServiceReady,
     });
+    registerShutdownTask('agent trigger service', stopAgentTriggerService, {
+      phase: 'pre-drain',
+      priority: 105,
+    });
     const server = app.listen(port, host, async (err) => {
       if (err) {
         logger.error(`Worker ${process.pid} failed to start server:`, err);
+        await runFailureShutdown({
+          server,
+          fallbackCleanup: [closeArtifactChecker, closeFavorites],
+        });
         process.exit(1);
+        return;
       }
 
       logger.info(
@@ -896,6 +946,10 @@ if (cluster.isMaster) {
         readiness.markReady();
       } catch (initErr) {
         logger.error(`Worker ${process.pid} post-listen initialization failed:`, initErr);
+        await runFailureShutdown({
+          server,
+          fallbackCleanup: [closeArtifactChecker, closeFavorites],
+        });
         process.exit(1);
       }
     });
@@ -911,8 +965,10 @@ if (cluster.isMaster) {
   };
 
   startServer().catch(async (err) => {
-    await closeFavorites().catch(() => undefined);
     logger.error(`Failed to start worker ${process.pid}:`, err);
+    await runFailureShutdown({
+      fallbackCleanup: [closeArtifactChecker, closeFavorites],
+    });
     process.exit(1);
   });
 

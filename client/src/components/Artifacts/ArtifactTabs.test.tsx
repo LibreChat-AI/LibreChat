@@ -53,8 +53,8 @@ jest.mock('~/components/Messages/Content/Mermaid/Mermaid', () => {
 });
 
 jest.mock('~/Providers/EditorContext', () => ({
-  useArtifactCode: (artifactId: string) =>
-    mockCodeArtifactId === artifactId ? mockCurrentCode : undefined,
+  useArtifactCode: (artifact: { id: string }) =>
+    mockCodeArtifactId === artifact.id ? mockCurrentCode : undefined,
 }));
 
 jest.mock('~/Providers', () => ({

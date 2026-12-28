@@ -68,7 +68,7 @@ beforeAll(async () => {
     replSet: { count: 1 },
     instanceOpts: [{ args: ['--nounixsocket'] }],
   });
-  await mongoose.connect(mongo.getUri());
+  await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   db = createMethods(mongoose);
   storage = createChannelRunStorage(mongoose);
@@ -138,7 +138,7 @@ beforeEach(async () => {
       credentialMode: 'per_user',
       revision: 'channel-revision',
       encryptedBotToken: 'xoxb-test',
-      slack: { teamId: 'T1', appId: 'A1', botUserId: 'UBOT' },
+      slack: { teamId: 'T1', appId: 'A1', botUserId: 'UBOT', appIdVerified: true },
     });
   });
   authority = createChannelAuthority({
@@ -195,7 +195,7 @@ beforeEach(async () => {
       revoke: jest.fn(),
     },
     flowSecret: 'secret',
-    redirectUri: 'https://chat.example.test/oauth/openid/callback',
+    getLogin: () => ({ redirectUri: 'https://chat.example.test/oauth/openid/callback' }),
     clientUrl: 'https://chat.example.test',
   });
 });
@@ -476,6 +476,18 @@ describe('matching emails', () => {
       clock += SLACK_NAME_CACHE_MS;
       expect(await start(run)).toEqual(withToken);
     }));
+
+  it.each([
+    ['Asia/Tokyo', 'Asia/Tokyo'],
+    ['Nowhere/Town', undefined],
+    [null, undefined],
+  ])('reads the time zone %s as %s', (tz, timezone) =>
+    scope(async () => {
+      slackUser = { id: 'U2', team_id: 'T1', tz };
+      const read = createSlackProfileReader({ channels: db, decrypt: plain, fetch: slack });
+      expect((await read({ channelId: 'channel', revision: 'one' }, 'U2')).timezone).toBe(timezone);
+    }),
+  );
 
   it('accepts a member of an organization-wide workspace', () =>
     scope(async () => {

@@ -1,3 +1,4 @@
+import { getTenantId } from '@librechat/data-schemas';
 import { Constants as AgentConstants } from '@librechat/agents';
 import { Time, Constants, normalizeServerName, splitMCPToolKey } from 'librechat-data-provider';
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
@@ -150,6 +151,7 @@ export function selectMCPServerTools(
 interface SignInFlow {
   status: string;
   createdAt: number;
+  completedAt?: number;
   error?: string;
 }
 
@@ -346,9 +348,13 @@ export interface MCPSignInReconnect extends MCPSignInConnection {
   connectionTimeout: number;
 }
 
-/** Connects to a server, waiting for the user to sign in to it when it has to. */
+/**
+ * Connects to a server, waiting for the user to sign in to it when it has to. A sign-in can end
+ * before the wait for it begins, and storing it makes a connection outdated that is being opened.
+ * Either fails an attempt although the user has signed in, so such an attempt is made once more.
+ */
 export function createMCPSignInConnect<
-  Options extends object,
+  Options extends { user: { id: string }; flowManager: SignInFlows },
   Result extends { availableTools?: LCAvailableTools | null },
 >({
   reinit,
@@ -360,16 +366,27 @@ export function createMCPSignInConnect<
   /** Keeps the tools the connection lists, for the load that follows. */
   remember: (serverName: string, tools: LCAvailableTools | null | undefined) => void;
 }): (serverName: string, connection: MCPSignInConnection) => Promise<Result | null | undefined> {
+  const { user, flowManager } = options;
+  const signedInSince = async (serverName: string, started: number): Promise<boolean> => {
+    const flowId = MCPOAuthHandler.generateFlowId(user.id, serverName, getTenantId());
+    const flow = await flowManager.getFlowState(flowId, OAUTH_FLOW).catch(() => null);
+    return flow?.status === 'COMPLETED' && (flow.completedAt ?? 0) >= started;
+  };
   return async (serverName, { signal, oauthStart, oauthEnd }) => {
-    const result = await reinit({
-      ...options,
-      signal,
-      serverName,
-      oauthStart,
-      oauthEnd,
-      returnOnOAuth: false,
-      connectionTimeout: Time.TWO_MINUTES,
-    });
+    const connect = () =>
+      reinit({
+        ...options,
+        signal,
+        serverName,
+        oauthStart,
+        oauthEnd,
+        returnOnOAuth: false,
+        connectionTimeout: Time.TWO_MINUTES,
+      });
+    const started = Date.now();
+    let result = await connect();
+    if (!result?.availableTools && !signal.aborted && (await signedInSince(serverName, started)))
+      result = await connect();
     remember(serverName, result?.availableTools);
     return result;
   };

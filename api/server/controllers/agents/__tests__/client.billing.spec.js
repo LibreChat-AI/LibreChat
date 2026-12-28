@@ -209,7 +209,6 @@ describe('AgentClient billing through BaseClient and the real runtime', () => {
       runId: 'file-run',
     };
     const bound = session.bind(identity);
-    const mkdir = jest.spyOn(fs, 'mkdtemp');
     await bound.service.read({
       version: 1,
       identity,
@@ -218,7 +217,6 @@ describe('AgentClient billing through BaseClient and the real runtime', () => {
       offset: 0,
       length: 1,
     });
-    const directory = await mkdir.mock.results[0].value;
     client.options.sdkFiles = session;
     const remove = jest.spyOn(fs, 'rm').mockRejectedValue(new Error('private filesystem failure'));
     try {
@@ -234,9 +232,11 @@ describe('AgentClient billing through BaseClient and the real runtime', () => {
       expect(client._resolveRun).toBeNull();
       expect(host.snapshot().snapshots).toEqual({ operations: 1, reservedBytes: 1 });
     } finally {
+      const kept = remove.mock.calls.map(([target]) => target);
       remove.mockRestore();
-      mkdir.mockRestore();
-      await fs.rm(directory, { recursive: true, force: true });
+      for (const target of kept) {
+        await fs.rm(target, { recursive: true, force: true });
+      }
     }
   });
 

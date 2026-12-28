@@ -2,14 +2,7 @@ import { useMemo, useRef, useState, useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Search, Sparkles, ClipboardCheck } from 'lucide-react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import {
-  Radio,
-  Button,
-  Skeleton,
-  EmptyState,
-  SectionIcons,
-  InfoHoverCard,
-} from '@librechat/client';
+import { Button, Skeleton, EmptyState, SectionIcons, InfoHoverCard } from '@librechat/client';
 import {
   QueryKeys,
   Permissions,
@@ -27,17 +20,21 @@ import {
   usePromotedListingsQuery,
 } from '~/data-provider';
 import { useReportedListingsQuery, useReviewQueueQuery } from '~/data-provider/Marketplace/review';
+import { WorkspaceActions, WorkspaceSearch } from '~/components/Workspace/presentation';
 import MarketplaceAdminSettings from '~/components/Agents/MarketplaceAdminSettings';
 import { MARKETPLACE_REVIEW_PATH } from '~/components/Workspace/paths';
-import { useDocumentTitle, useHasAccess, useLocalize } from '~/hooks';
-import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
-import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
-import { DEFAULT_APP_TITLE } from '~/utils/documentTitle';
+import { TableSkeletons } from '~/components/Workspace/Skeletons';
+import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
+import WorkspaceTabs from '~/components/Workspace/Tabs';
 import SearchBar from '~/components/Agents/SearchBar';
 import AgentGrid from '~/components/Agents/AgentGrid';
 import PageError, { usePageRetry } from './PageError';
+import { useHasAccess, useLocalize } from '~/hooks';
+import useLoadFailure from '~/hooks/useLoadFailure';
+import LoadError from '~/components/ui/LoadError';
 import Listings, { Featured } from './Listings';
 import Filters, { ALL } from './Filters';
+import useRetryDelays from './delays';
 import { KINDS } from './meta';
 import { cn } from '~/utils';
 
@@ -74,23 +71,25 @@ function ReviewDot() {
 /** Synthetic entries of the legacy list: they are views, not categories a listing can carry. */
 const SYSTEM_CATEGORIES = new Set(['all', 'promoted']);
 
-/** The list's shape while it loads: a header row and listing rows, announced once. */
+/** The list's shape while it loads, announced once. */
 function Skeletons() {
   const localize = useLocalize();
   return (
-    <div className="flex flex-col gap-2" aria-busy="true">
+    <div aria-busy="true" className="flex flex-col gap-3">
       <span className="sr-only" role="status">
         {localize('com_ui_loading')}
       </span>
-      <Skeleton className="h-8 w-full" />
-      {Array.from({ length: 6 }, (_, index) => (
-        <Skeleton key={index} className="h-12" />
-      ))}
+      {/* The line that counts the listings. */}
+      <div className="flex h-5 items-center" aria-hidden="true">
+        <Skeleton className="h-3.5 w-20 rounded" />
+      </div>
+      <TableSkeletons listing />
     </div>
   );
 }
 
-/** Browse for Marketplace v2: kind tabs, a search, one filter menu, the promoted row, a list. */
+/** Browse for Marketplace v2: kind tabs, a search, one filter menu, the promoted row, a list.
+ *  The workspace shell around it draws the page's name and holds the search and the actions. */
 export default function Marketplace() {
   const localize = useLocalize();
   const [params, setParams] = useSearchParams();
@@ -102,10 +101,8 @@ export default function Marketplace() {
     permission: Permissions.USE,
   });
   const { search } = useLocation();
-  const small = useDrawerViewport();
   /** Carried to a listing, so its Back returns to this exact search. */
   const origin = useMemo(() => ({ from: search }), [search]);
-  useDocumentTitle(`${localize('com_marketplace_title')} | ${DEFAULT_APP_TITLE}`);
 
   const q = params.get('q') ?? '';
   const kindParam = params.get('kind');
@@ -125,6 +122,8 @@ export default function Marketplace() {
   const filters = { kind, category, q: q || undefined, sort, mine, shared };
   const list = useListingsInfiniteQuery(filters);
   const queryClient = useQueryClient();
+  const loadError = useLoadFailure(list);
+  const delays = useRetryDelays();
   const paging = usePageRetry(list, JSON.stringify(filters), () =>
     queryClient.resetQueries([QueryKeys.listings, filters]),
   );
@@ -192,8 +191,20 @@ export default function Marketplace() {
     setParams(next);
   };
 
+  /** The v1 list has no shared-only filter, so it would contradict the selected control; it needs agent access. */
+  const legacy = kind === 'agent' && !shared && agents;
   let results: React.ReactNode;
-  if (list.isError && (!data || items.length === 0)) {
+  if (loadError && items.length === 0) {
+    results = (
+      <div className="flex min-h-64 flex-1 flex-col">
+        <LoadError
+          title={localize('com_marketplace_error_load')}
+          failure={loadError}
+          retryDelaysMs={delays}
+        />
+      </div>
+    );
+  } else if (list.isError && (!data || items.length === 0)) {
     results = (
       <PageError
         message="com_marketplace_error_load"
@@ -206,7 +217,7 @@ export default function Marketplace() {
   } else if (items.length === 0 && !list.hasNextPage) {
     results =
       rail.length > 0 ? null : (
-        <div className="flex min-h-64 flex-1 items-center justify-center">
+        <div className={cn('flex min-h-64 items-center justify-center', !legacy && 'flex-1')}>
           {filtered ? (
             <EmptyState icon={Search} title={localize('com_marketplace_empty_filtered')} />
           ) : (
@@ -237,121 +248,118 @@ export default function Marketplace() {
   }
 
   const count = items.length + rail.length;
-  /** The v1 list has no shared-only filter, so it would contradict the selected control; it needs agent access. */
-  const legacy = kind === 'agent' && !shared && agents;
   const moderator = config?.marketplaceModerator === true;
   const heading = 'text-text-primary mb-2 flex items-center gap-1.5 text-sm font-semibold';
 
   return (
-    <div
-      ref={scroller}
-      className="text-text-primary min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
+    <section
+      className="flex h-full min-h-0 flex-col"
+      aria-label={localize('com_marketplace_title')}
     >
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-4 md:px-6">
-        <header className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            {small && <OpenSidebar className="size-9 shrink-0" />}
-            <h1 className="text-text-primary text-xl font-semibold">
-              {localize('com_marketplace_title')}
-            </h1>
-          </div>
-          <div className="flex items-center gap-2">
-            <MarketplaceAdminSettings />
-            {moderator && (
-              <Button asChild variant="outline">
-                <Link to={MARKETPLACE_REVIEW_PATH} className="relative">
-                  <ClipboardCheck className="size-4 shrink-0" aria-hidden="true" />
-                  {localize('com_marketplace_review')}
-                  <ReviewDot />
-                </Link>
-              </Button>
+      <WorkspaceSearch>
+        <Filters
+          sort={sort}
+          mine={mine}
+          shared={shared}
+          category={category}
+          categories={categories}
+          labels={labels}
+          update={update}
+        />
+        <SearchBar
+          value={q}
+          onSearch={(value) => {
+            if (value.trim() !== q) {
+              update({ q: value.trim() || undefined });
+            }
+          }}
+          label={localize('com_marketplace_search')}
+          instructions={localize('com_marketplace_search_instructions')}
+          className="min-w-0 flex-1 md:min-w-56"
+        />
+      </WorkspaceSearch>
+      <WorkspaceActions>
+        <MarketplaceAdminSettings />
+        {moderator && (
+          <Button asChild variant="outline" size="sm">
+            <Link to={MARKETPLACE_REVIEW_PATH} className="relative">
+              <ClipboardCheck className="size-4 shrink-0" aria-hidden="true" />
+              {localize('com_marketplace_review')}
+              <ReviewDot />
+            </Link>
+          </Button>
+        )}
+      </WorkspaceActions>
+      <WorkspaceTabs
+        label={localize('com_marketplace_kind_filter')}
+        tabs={[ALL, ...LISTING_KINDS].map((value) => ({
+          id: value,
+          label: localize(
+            value === ALL ? 'com_marketplace_kind_all' : KINDS[value as ListingKind].many,
+          ),
+        }))}
+        selected={kind ?? ALL}
+        onSelect={(value) => update({ kind: value === ALL ? undefined : value })}
+      >
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <div
+            ref={scroller}
+            className={cn(
+              'flex min-h-0 flex-1 flex-col gap-6 overflow-x-hidden overflow-y-auto',
+              fadeInset,
+            )}
+          >
+            {rail.length > 0 && (
+              <section aria-labelledby="marketplace-promoted">
+                <h2 id="marketplace-promoted" className={heading}>
+                  <Sparkles className="text-text-secondary size-4" aria-hidden="true" />
+                  {localize('com_marketplace_promoted')}
+                </h2>
+                <Featured items={rail} origin={origin} />
+              </section>
+            )}
+            <div className={cn('flex flex-col gap-3', !legacy && 'flex-1')}>
+              {!loading && !(list.isError && !data) && count > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <p
+                    /* The legacy agents list announces its own count under this id. */
+                    id={legacy ? undefined : 'search-results-count'}
+                    className="text-text-secondary text-sm"
+                    role="status"
+                  >
+                    {localize(
+                      list.hasNextPage ? 'com_marketplace_count_more' : 'com_marketplace_count',
+                      { count },
+                    )}
+                  </p>
+                  {truncated && (
+                    <InfoHoverCard icon="info" text={localize('com_marketplace_truncated')} />
+                  )}
+                </div>
+              )}
+              {results}
+            </div>
+            {legacy && (
+              <section aria-labelledby="marketplace-shared-with-you">
+                <h2 id="marketplace-shared-with-you" className={heading}>
+                  {localize('com_marketplace_shared_with_you')}
+                </h2>
+                {/* The v1 list: agents this account can open that were never published as listings. */}
+                <AgentGrid
+                  compact
+                  embedded
+                  category={category ?? 'all'}
+                  sort={sort}
+                  searchQuery={q}
+                  mine={mine ? 1 : 0}
+                  scrollElementRef={scroller}
+                />
+              </section>
             )}
           </div>
-        </header>
-        {rail.length > 0 && (
-          <section aria-labelledby="marketplace-promoted">
-            <h2 id="marketplace-promoted" className={heading}>
-              <Sparkles className="text-text-secondary size-4" aria-hidden="true" />
-              {localize('com_marketplace_promoted')}
-            </h2>
-            <Featured items={rail} origin={origin} />
-          </section>
-        )}
-        <div className="flex flex-col gap-3">
-          <Radio
-            wrap
-            size="sm"
-            className="self-start"
-            value={kind ?? ALL}
-            onChange={(value) => update({ kind: value === ALL ? undefined : value })}
-            aria-label={localize('com_marketplace_kind_filter')}
-            options={[ALL, ...LISTING_KINDS].map((value) => ({
-              value,
-              label: localize(
-                value === ALL ? 'com_marketplace_kind_all' : KINDS[value as ListingKind].many,
-              ),
-            }))}
-          />
-          <div className="flex items-center gap-2">
-            <SearchBar
-              value={q}
-              onSearch={(value) => {
-                if (value.trim() !== q) {
-                  update({ q: value.trim() || undefined });
-                }
-              }}
-              label={localize('com_marketplace_search')}
-              instructions={localize('com_marketplace_search_instructions')}
-              className="min-w-0 flex-1"
-            />
-            <Filters
-              sort={sort}
-              mine={mine}
-              shared={shared}
-              category={category}
-              categories={categories}
-              labels={labels}
-              update={update}
-            />
-          </div>
-          {!loading && !(list.isError && !data) && count > 0 && (
-            <div className="flex items-center gap-1.5">
-              <p
-                /* The legacy agents list announces its own count under this id. */
-                id={legacy ? undefined : 'search-results-count'}
-                className="text-text-secondary text-sm"
-                role="status"
-              >
-                {localize(
-                  list.hasNextPage ? 'com_marketplace_count_more' : 'com_marketplace_count',
-                  { count },
-                )}
-              </p>
-              {truncated && (
-                <InfoHoverCard icon="info" text={localize('com_marketplace_truncated')} />
-              )}
-            </div>
-          )}
-          {results}
+          <EdgeFades surface="page" />
         </div>
-        {legacy && (
-          <section aria-labelledby="marketplace-shared-with-you">
-            <h2 id="marketplace-shared-with-you" className={heading}>
-              {localize('com_marketplace_shared_with_you')}
-            </h2>
-            {/* The v1 list: agents this account can open that were never published as listings. */}
-            <AgentGrid
-              compact
-              embedded
-              category={category ?? 'all'}
-              sort={sort}
-              searchQuery={q}
-              mine={mine ? 1 : 0}
-              scrollElementRef={scroller}
-            />
-          </section>
-        )}
-      </div>
-    </div>
+      </WorkspaceTabs>
+    </section>
   );
 }

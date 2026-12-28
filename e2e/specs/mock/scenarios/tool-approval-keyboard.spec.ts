@@ -10,7 +10,7 @@ import {
   createAndSelectApprovalAgent,
   expectApprovalInvocationCount,
 } from '../approvals.helpers';
-import { cleanupAgent, closeMobileDrawer } from '../agents.helpers';
+import { abortPausedRun, cleanupAgent, closeMobileDrawer } from '../agents.helpers';
 import { messagesView, sendMessage } from '../helpers';
 
 /**
@@ -78,6 +78,7 @@ test.describe('tool approval keyboard control', () => {
       expect(resumes).toHaveLength(0);
       await expectApprovalInvocationCount(value, 0);
     } finally {
+      await abortPausedRun(page);
       clearApprovalInvocations(value);
       await cleanupAgent(page, agentId);
     }

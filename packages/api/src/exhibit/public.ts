@@ -6,14 +6,22 @@ import {
   EXHIBITS_CONFIG_KEY,
   exhibitsConfigSchema,
 } from 'librechat-data-provider';
-import type { AllMethods, AppConfig, AuditAction, LeanArtifactLink } from '@librechat/data-schemas';
-import type { TArtifactKind, TExhibitsConfig } from 'librechat-data-provider';
+import type {
+  ArtifactLinkBasis,
+  LeanArtifactLink,
+  LinkPublisher,
+  LeanArtifact,
+  AuditAction,
+  AllMethods,
+  AppConfig,
+} from '@librechat/data-schemas';
+import type { TArtifactKind, TExhibitsConfig, TArtifactLinkEnds } from 'librechat-data-provider';
+import type { ArtifactOperation, CheckArtifactAccess, FilterArtifactAccess } from './access';
 import type { AdminAuditEvent, RecordAuditEntry } from '~/admin/audit';
-import type { ArtifactOperation, CheckArtifactAccess } from './access';
 import type { CapabilityUser } from '~/middleware/capabilities';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { ServerRequest } from '~/types/http';
-import type { ArtifactCaller } from './service';
+import type { ArtifactCaller } from './outcome';
 import { createAdminAuditEmitter, isAuditFailClosed } from '~/admin/audit';
 import { isSharedLinksEnabled } from '~/shared-links/config';
 import { resolveStrictAppConfig } from '~/app/service';
@@ -28,12 +36,18 @@ const LINK_ID = /^[A-Za-z0-9_-]{32}$/;
 const PUBLISHER_FIELDS = 'role tenantId idOnTheSource +agentTriggerDeletionStartedAt';
 
 /**
- * How long a server uses an answer again. The first is a promise: what its owner withdraws is gone
- * within 30 seconds. The second makes guessing cheap without keeping a restored artifact closed.
- * Not settings, for the same reasons as on the artifact origin. Two memories, so that made-up ids
- * push out no real answer, and both are full at `maxCount`.
+ * How long a server uses an answer about a link again. What its owner withdraws is gone within 30
+ * seconds, also from a page that is open: that one asks again every 17 seconds at most, which
+ * leaves this much for what a server remembers.
  */
-const ANSWERS = { maxAge: 30_000, maxCount: 1_000 };
+export const ANSWER_MS = 10_000;
+
+/**
+ * The first is part of that promise. The second makes guessing cheap without keeping a restored
+ * artifact closed. Not settings, for the same reasons as on the artifact origin. Two memories, so
+ * that made-up ids push out no real answer, and both are full at `maxCount`.
+ */
+const ANSWERS = { maxAge: ANSWER_MS, maxCount: 1_000 };
 const REFUSALS = { maxAge: 5_000, maxCount: 1_000 };
 
 type PublicLinkSettings = TExhibitsConfig['publicLinks'];
@@ -78,6 +92,12 @@ function endOf(
   return new Date(Math.min(latest, expiresAt?.getTime() ?? latest));
 }
 
+/** What may be chosen as the end of a link. The menu offers it, and a choice is held to it. */
+function choicesOf({ defaultDays, maxDays }: PublicLinkSettings): TArtifactLinkEnds {
+  const most = maxDays ?? LONGEST_DAYS;
+  return { usual: Math.min(defaultDays, most), most, endless: maxDays === undefined };
+}
+
 /** What a link opens, for someone about whom nothing is known. Nothing here names a person. */
 export interface PublicArtifact {
   tenantId?: string;
@@ -90,6 +110,7 @@ export interface PublicArtifact {
   version: number;
   /** Whether the link follows the live version, or names this one. */
   newest: boolean;
+  live?: true;
   expiresAt?: Date;
 }
 
@@ -127,6 +148,33 @@ async function mayMakePublic(
   return granted?.[Permissions.USE] === true && granted[Permissions.SHARE_PUBLIC] === true;
 }
 
+/** The settings for the links of this person, or null if they may not make anything public now. */
+async function settingsFor(
+  {
+    db,
+    env,
+    getAppConfig,
+  }: Pick<PublicAccessDeps, 'env' | 'getAppConfig'> & {
+    db: Pick<AllMethods, 'getRoleByName'>;
+  },
+  publisher: CapabilityUser,
+): Promise<PublicLinkSettings | null> {
+  const [config, roleAllows] = await Promise.all([
+    resolveStrictAppConfig(getAppConfig, publisher),
+    mayMakePublic(db, publisher.role),
+  ]);
+  return arePublicLinksOn(config, env) && roleAllows ? settingsIn(config) : null;
+}
+
+/** Nobody, if the account is being deleted. */
+function toPublisher(id: string, user: Omit<LinkPublisher, '_id'> | null): CapabilityUser | null {
+  if (!user || user.agentTriggerDeletionStartedAt != null) {
+    return null;
+  }
+  const { role = SystemRoles.USER, tenantId, idOnTheSource = null } = user;
+  return { id, role, tenantId: tenantId ?? undefined, idOnTheSource };
+}
+
 /** Finds the person a link rests on, with their rights as they are now. */
 export type FindPublisher = (id: string, tenantId?: string) => Promise<CapabilityUser | null>;
 
@@ -140,16 +188,8 @@ export const createFindPublisher =
   }): FindPublisher =>
   async (id, tenantId) => {
     const [user, banned] = await Promise.all([db.getUserById(id, PUBLISHER_FIELDS), isBanned(id)]);
-    if (
-      banned ||
-      !user ||
-      user.agentTriggerDeletionStartedAt != null ||
-      (user.tenantId ?? undefined) !== tenantId
-    ) {
-      return null;
-    }
-    const { role = SystemRoles.USER, idOnTheSource = null } = user;
-    return { id, role, tenantId, idOnTheSource };
+    const publisher = toPublisher(id, user);
+    return !banned && publisher?.tenantId === tenantId ? publisher : null;
   };
 
 /** Holds up to `maxCount` values for `maxAge` milliseconds each. The oldest goes first. */
@@ -204,13 +244,12 @@ export function createPublicAccess({
       return null;
     }
     const number = version ?? artifact.currentVersion;
-    const [config, roleAllows, access, shown] = await Promise.all([
-      resolveStrictAppConfig(getAppConfig, publisher),
-      mayMakePublic(db, publisher.role),
+    const [settings, access, shown] = await Promise.all([
+      settingsFor({ db, env, getAppConfig }, publisher),
       check(publisher, artifact._id.toString(), 'share'),
       db.getArtifactVersion(artifact, number),
     ]);
-    if (!arePublicLinksOn(config, env) || !roleAllows || !access.ok || !shown) {
+    if (!settings || !access.ok || !shown) {
       return null;
     }
     return {
@@ -221,7 +260,8 @@ export function createPublicAccess({
       revision,
       version: number,
       newest: version === undefined,
-      expiresAt: endOf(link, settingsIn(config)),
+      ...(shown.live && { live: true }),
+      expiresAt: endOf(link, settings),
     };
   }
 
@@ -282,6 +322,8 @@ export interface PublicLink {
   /** Null if it has no end. */
   expiresAt: Date | null;
   createdAt: Date;
+  /** It opens nothing, because the person it rests on may not make the artifact public now. */
+  isBlocked?: true;
 }
 
 export interface PublicLinkInput {
@@ -322,12 +364,20 @@ export interface PublicLinkDeps {
     | 'getRoleByName'
     | 'getArtifactLink'
     | 'saveArtifactLink'
+    | 'listArtifactLinks'
+    | 'listLinkPublishers'
     | 'withdrawArtifactLink'
   >;
   check: CheckArtifactAccess;
+  filter: FilterArtifactAccess;
+  isBanned: PublicAccessDeps['isBanned'];
+  getAppConfig: PublicAccessDeps['getAppConfig'];
   env: NodeJS.ProcessEnv;
   logger: { error: (...args: unknown[]) => void };
 }
+
+/** An artifact by both of its ids: `_id` is the one that grants refer to. */
+export type LinkedArtifact = Pick<LeanArtifact, '_id' | 'artifactId'>;
 
 /**
  * Manages the public links of artifacts. Runs as the person who asks, in their tenant, and is
@@ -335,6 +385,14 @@ export interface PublicLinkDeps {
  */
 export interface PublicLinks {
   get: (caller: ArtifactCaller, id: string) => Promise<PublicLinkOutcome<PublicLink | null>>;
+  /**
+   * Which of these artifacts have a link that opens them, or would if they were not archived.
+   * Does not check the rights of who asks: only whoever may share an artifact may be told. Looks
+   * up nothing while public links are switched off.
+   */
+  among: (config: AppConfig, artifacts: LinkedArtifact[]) => Promise<Set<string>>;
+  /** The ends the person may choose from, or nothing for who may not make links. */
+  ends: (caller: ArtifactCaller) => Promise<TArtifactLinkEnds | undefined>;
   save: (
     caller: ArtifactCaller,
     id: string,
@@ -389,7 +447,15 @@ const actionOf = ({ seen, replace }: PublicLinkInput): AuditAction => {
   return replace ? 'artifact_link.replaced' : 'artifact_link.updated';
 };
 
-export function createPublicLinks({ db, env, check, logger }: PublicLinkDeps): PublicLinks {
+export function createPublicLinks({
+  db,
+  env,
+  check,
+  filter,
+  logger,
+  isBanned,
+  getAppConfig,
+}: PublicLinkDeps): PublicLinks {
   const toLink = (row: LeanArtifactLink, config: AppConfig): PublicLink => ({
     linkId: row.linkId,
     revision: row.revision,
@@ -402,33 +468,106 @@ export function createPublicLinks({ db, env, check, logger }: PublicLinkDeps): P
     { user }: ArtifactCaller,
     id: string,
     operation: ArtifactOperation,
-  ): Promise<PublicLinkOutcome<null>> {
+  ): Promise<PublicLinkOutcome<LinkedArtifact>> {
     const artifact = await db.getArtifact(id);
     if (!artifact) {
       return { ok: false, error: { code: 'not_found' } };
     }
     const access = await check(user, artifact._id.toString(), operation);
-    return access.ok ? { ok: true, value: null } : access;
+    return access.ok ? { ok: true, value: artifact } : access;
   }
 
   /** Undefined leaves the end of an existing link as it is. */
   function chooseEnd(
     { days, seen }: PublicLinkInput,
-    { defaultDays, maxDays }: PublicLinkSettings,
+    settings: PublicLinkSettings,
   ): PublicLinkOutcome<Date | null | undefined> {
-    const most = maxDays ?? LONGEST_DAYS;
-    const chosen = days === undefined && !seen ? Math.min(defaultDays, most) : days;
+    const { usual, most, endless } = choicesOf(settings);
+    const chosen = days === undefined && !seen ? usual : days;
     if (chosen === undefined) {
       return { ok: true, value: undefined };
     }
     if (chosen === null) {
-      return maxDays === undefined
+      return endless
         ? { ok: true, value: null }
-        : { ok: false, error: { code: 'invalid_end', maxDays } };
+        : { ok: false, error: { code: 'invalid_end', maxDays: most } };
     }
     return Number.isInteger(chosen) && chosen >= 1 && chosen <= most
       ? { ok: true, value: new Date(Date.now() + chosen * DAY_MS) }
       : { ok: false, error: { code: 'invalid_end', maxDays: most } };
+  }
+
+  async function ends({ user, config }: ArtifactCaller): Promise<TArtifactLinkEnds | undefined> {
+    if (!arePublicLinksOn(config, env) || !(await mayMakePublic(db, user.role))) {
+      return undefined;
+    }
+    return choicesOf(settingsIn(config));
+  }
+
+  /**
+   * The artifacts whose link works, by the rule that opening one follows. Reads the people once,
+   * and once for each of them what they may do, however many links there are. Does not look for the
+   * version: a link keeps the one it names.
+   */
+  async function working(
+    artifacts: LinkedArtifact[],
+    links: ArtifactLinkBasis[],
+  ): Promise<Set<string>> {
+    const byArtifact = new Map(links.map((link) => [link.artifactId, link]));
+    const linked = artifacts.flatMap(({ _id, artifactId }) => {
+      const link = byArtifact.get(artifactId);
+      return link ? [{ id: _id.toString(), by: link.publishedBy.toString(), link }] : [];
+    });
+    const users = await db.listLinkPublishers([...new Set(linked.map(({ by }) => by))]);
+    const found = await Promise.all(
+      users.map(async (user) => {
+        const publisher = toPublisher(user._id.toString(), user);
+        if (!publisher) {
+          return [];
+        }
+        const own = linked.filter(
+          ({ by, link }) =>
+            by === publisher.id && (link.tenantId ?? undefined) === publisher.tenantId,
+        );
+        const [banned, settings, shareable] = await Promise.all([
+          isBanned(publisher.id),
+          settingsFor({ db, env, getAppConfig }, publisher),
+          filter(
+            publisher,
+            own.map(({ id }) => id),
+            'share',
+          ),
+        ]);
+        if (banned || !settings) {
+          return [];
+        }
+        return own.filter(
+          ({ id, link }) =>
+            shareable.has(id) && (endOf(link, settings)?.getTime() ?? Infinity) > Date.now(),
+        );
+      }),
+    );
+    return new Set(found.flat().map(({ link }) => link.artifactId));
+  }
+
+  async function among(config: AppConfig, artifacts: LinkedArtifact[]): Promise<Set<string>> {
+    if (!arePublicLinksOn(config, env)) {
+      return new Set();
+    }
+    return working(
+      artifacts,
+      await db.listArtifactLinks(artifacts.map(({ artifactId }) => artifactId)),
+    );
+  }
+
+  /** The link for someone who may share the artifact, with whether it opens anything. */
+  async function describe(
+    row: LeanArtifactLink,
+    artifact: LinkedArtifact,
+    config: AppConfig,
+  ): Promise<PublicLink> {
+    const isWorking = (await working([artifact], [row])).has(row.artifactId);
+    return { ...toLink(row, config), ...(!isWorking && { isBlocked: true }) };
   }
 
   async function get(
@@ -440,7 +579,7 @@ export function createPublicLinks({ db, env, check, logger }: PublicLinkDeps): P
       return opened;
     }
     const row = await db.getArtifactLink(id);
-    return { ok: true, value: row && toLink(row, caller.config) };
+    return { ok: true, value: row && (await describe(row, opened.value, caller.config)) };
   }
 
   async function save(
@@ -489,7 +628,10 @@ export function createPublicLinks({ db, env, check, logger }: PublicLinkDeps): P
     const { current } = saved.error;
     return {
       ok: false,
-      error: { code: 'link_conflict', current: current && toLink(current, config) },
+      error: {
+        code: 'link_conflict',
+        current: current && (await describe(current, opened.value, config)),
+      },
     };
   }
 
@@ -516,5 +658,5 @@ export function createPublicLinks({ db, env, check, logger }: PublicLinkDeps): P
     }
   }
 
-  return { get, save, withdraw };
+  return { get, ends, save, among, withdraw };
 }

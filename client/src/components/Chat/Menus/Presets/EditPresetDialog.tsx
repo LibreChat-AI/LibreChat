@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo } from 'react';
 import { useRecoilState } from 'recoil';
+import { getProviderName } from '@librechat/chat';
 import { useQueryClient } from '@tanstack/react-query';
-import { QueryKeys, alternateName, isAgentsEndpoint } from 'librechat-data-provider';
+import { QueryKeys, isAgentsEndpoint } from 'librechat-data-provider';
 import {
   Input,
   Label,
@@ -57,9 +58,9 @@ const EditPresetDialog = ({
     () =>
       availableEndpoints.map((value) => ({
         value,
-        label: alternateName[value] ?? value,
+        label: getProviderName(value, localize),
       })),
-    [availableEndpoints],
+    [availableEndpoints, localize],
   );
 
   useEffect(() => {
@@ -168,7 +169,7 @@ const EditPresetDialog = ({
             </Label>
             <ControlCombobox
               selectedValue={endpoint || ''}
-              displayValue={alternateName[endpoint ?? ''] ?? endpoint ?? ''}
+              displayValue={getProviderName(endpoint ?? '', localize)}
               items={endpointItems}
               setValue={switchEndpoint}
               ariaLabel={localize('com_endpoint')}

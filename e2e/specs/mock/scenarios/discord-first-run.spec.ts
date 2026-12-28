@@ -73,7 +73,7 @@ test('configures an empty registry, connects a server from its invite dialog, sh
   await page.goto('/c/new');
   await (await accountButton(page)).click();
   await page.getByRole('menuitem', { name: 'Settings' }).click();
-  const settings = page.getByRole('dialog', { name: /Settings/ });
+  const settings = page.getByRole('dialog', { name: /Settings/i });
   await settings.getByRole('tab', { name: 'Integrations' }).click();
   await settings.getByRole('button', { name: 'Manage Discord applications' }).click();
   const directory = page.getByRole('dialog', { name: 'Discord', exact: true });

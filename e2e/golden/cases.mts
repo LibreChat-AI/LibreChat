@@ -431,10 +431,24 @@ export function chatCases(harness: Harness, pick?: Pick): void {
     return seen;
   });
 
-  golden('mcp-sign-in-stopped', async (run) => {
-    const agent = await run.agent('main', { tools: ['echo_mcp_locked'] });
+  /** Starts a turn and follows it before its server asks for a sign-in, so the page sees the card. */
+  async function beforeSignIn(agent: string) {
+    /* A sign-in that a stopped run left open would be shown at once, without asking the server. */
+    await harness.client.expect('/api/mcp/oauth/cancel/locked', {
+      method: 'POST',
+      token: harness.owner.token,
+    });
+    const hold = new Gate();
+    harness.mcp.hold = hold;
     const started = await chat.start(chat.turn(agent, 'Use the tool'));
     const stream = await chat.follow(started);
+    hold.open();
+    return { started, stream };
+  }
+
+  golden('mcp-sign-in-stopped', async (run) => {
+    const agent = await run.agent('main', { tools: ['echo_mcp_locked'] });
+    const { started, stream } = await beforeSignIn(agent);
     await arrived(stream, '/authorize');
     const stopped = await chat.stop(started);
     await stream.ended;
@@ -448,11 +462,10 @@ export function chatCases(harness: Harness, pick?: Pick): void {
       { tools: [{ name: 'echo_mcp_locked', args: { value: 'one' } }] },
       { text: ['Done'] },
     );
-    const started = await chat.start(chat.turn(agent, 'Use the tool'));
-    const stream = await chat.follow(started);
+    const { stream } = await beforeSignIn(agent);
     await arrived(stream, '/authorize');
     const link = /http[^"]*\/authorize[^"]*/.exec(JSON.stringify(stream.frames))?.[0] ?? '';
-    const signedIn = await chat.signIn('locked', link);
+    const signedIn = await chat.signIn('/api/mcp/locked', link);
     await stream.ended;
     return { signedIn, ...received(stream) };
   });

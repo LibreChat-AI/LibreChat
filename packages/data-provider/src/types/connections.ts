@@ -278,6 +278,8 @@ export type ConnectionErrorCode = (typeof ConnectionError)[keyof typeof Connecti
 export type AdminConnection = Omit<Connection, 'tenantId'> & {
   access?: ConnectionAccess;
   operatorSuspended?: boolean;
+  /** Address of the provider account's picture, where the provider has one for every account. */
+  avatar?: string;
   /** A token connection's webhooks, as the last reconcile left them. */
   hooks?: ConnectionHook[];
 };

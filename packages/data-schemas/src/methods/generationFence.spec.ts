@@ -80,9 +80,9 @@ beforeAll(async () => {
     instance: { args: process.platform === 'win32' ? [] : ['--nounixsocket'] },
   });
   createModels(instance);
-  await instance.connect(server.getUri());
-  await instance.models.Message.init();
-  await instance.models.Conversation.init();
+  await instance.connect(server.getUri(), { autoIndex: false, autoCreate: false });
+  await instance.models.Message.createIndexes();
+  await instance.models.Conversation.createIndexes();
 });
 
 afterAll(async () => {

@@ -23,8 +23,10 @@ export interface ComposerActionsProps {
   enterToSend: boolean;
   /** Files ready to go with the next message. */
   fileCount: number;
-  /** A generated paste can supply the during-run text while its upload is pending. */
+  /** A generated paste whose upload is pending can supply the during-run text. */
   hasInlinePaste?: boolean;
+  /** Replies to quoted passages are staged, which are text of the message by themselves. */
+  hasReplies?: boolean;
   /** Send is unavailable for a reason other than a running turn (loading files, locked, ...). */
   sendDisabled: boolean;
   /** The during-run send is unavailable (loading files, preparing from a URL). */
@@ -51,6 +53,7 @@ export default function ComposerActions({
   enterToSend,
   fileCount,
   hasInlinePaste = false,
+  hasReplies = false,
   sendDisabled,
   duringRunDisabled,
   showStopButton,
@@ -59,7 +62,8 @@ export default function ComposerActions({
   canStop,
   isPreparingFromUrl,
 }: ComposerActionsProps): ReactNode {
-  const sendOwnsSlot = steering.duringRunActive && (text.trim() !== '' || hasInlinePaste);
+  const sendOwnsSlot =
+    steering.duringRunActive && (text.trim() !== '' || hasInlinePaste || hasReplies);
 
   const stopButton = showStopButton ? (
     <StopButton
@@ -75,7 +79,7 @@ export default function ComposerActions({
       <DuringRunSendButton
         ref={submitButtonRef}
         text={text}
-        hasInlinePaste={hasInlinePaste}
+        hasInlinePaste={hasInlinePaste || hasReplies}
         steering={steering}
         isNewConversation={isNewConversation}
         getText={getText}
@@ -108,6 +112,7 @@ export default function ComposerActions({
       ref={submitButtonRef}
       text={text}
       fileCount={fileCount}
+      hasReplies={hasReplies}
       disabled={sendDisabled || (isSubmitting && !answersAsk)}
     />
   );

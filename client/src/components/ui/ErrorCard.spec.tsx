@@ -6,7 +6,7 @@ jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
 describe('ErrorCard', () => {
   it('puts the message and the action on one row', () => {
     render(<ErrorCard message="Broke" action={{ label: 'Retry', onClick: jest.fn() }} />);
-    const row = screen.getByText('Broke').parentElement;
+    const row = screen.getByText('Broke').parentElement?.parentElement;
     expect(row).toContainElement(screen.getByRole('button', { name: 'Retry' }));
     expect(screen.getAllByRole('alert')).toHaveLength(1);
   });

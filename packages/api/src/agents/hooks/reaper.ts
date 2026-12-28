@@ -1,5 +1,6 @@
-import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
+
+import { createWindowsReaper } from './windows';
 
 export interface Reaper {
   /** Terminates the process tree now and arms the forced escalation pass. */
@@ -18,26 +19,12 @@ export interface Reaper {
 /**
  * POSIX children detach into their own process group so a reap can kill the
  * whole tree — a hook that launches descendants (`worker & wait`) would
- * otherwise leave them running with the captured stdio open. Windows has no
- * group signal; `taskkill /t` walks the tree there, with `/f` on the
- * forced pass, falling back to a direct kill if `taskkill` is unavailable.
+ * otherwise leave them running with the captured stdio open.
  */
 function killTree(child: ChildProcess, killSignal: NodeJS.Signals): void {
   const pid = child.pid;
   if (typeof pid !== 'number') {
     child.kill(killSignal);
-    return;
-  }
-  if (process.platform === 'win32') {
-    const force = killSignal === 'SIGKILL' ? ['/f'] : [];
-    try {
-      spawn('taskkill', ['/pid', String(pid), '/t', ...force], { stdio: 'ignore' }).once(
-        'error',
-        () => child.kill(killSignal),
-      );
-    } catch {
-      child.kill(killSignal);
-    }
     return;
   }
   try {
@@ -56,23 +43,8 @@ function groupExists(pid: number): boolean {
   }
 }
 
-/**
- * Whether a forced escalation pass can still accomplish anything. POSIX group
- * signals reach descendants even after the wrapper dies, so the group is
- * probed directly. Windows `taskkill /t` walks the tree from the root
- * process, so once Node has observed the root's exit the pass can reap
- * nothing and a late signal could only hit a recycled PID; orphaned
- * SIGTERM-ignoring descendants there are an accepted platform limitation
- * without Job Objects.
- */
 function escalationTargetAlive(child: ChildProcess): boolean {
-  if (typeof child.pid !== 'number') {
-    return false;
-  }
-  if (process.platform === 'win32') {
-    return child.exitCode === null && child.signalCode === null;
-  }
-  return groupExists(child.pid);
+  return typeof child.pid === 'number' && groupExists(child.pid);
 }
 
 /**
@@ -91,6 +63,9 @@ function escalationTargetAlive(child: ChildProcess): boolean {
  * interface.
  */
 export function createReaper(child: ChildProcess, killGraceMs: number): Reaper {
+  if (process.platform === 'win32' && child.pid !== undefined) {
+    return createWindowsReaper(child, child.pid, killGraceMs);
+  }
   let killTimer: NodeJS.Timeout | undefined;
   const reap = (): void => {
     if (killTimer !== undefined) {

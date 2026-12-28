@@ -29,7 +29,7 @@ export default function ErrorText({
   const message = rowMessage ?? contextSource;
 
   const kind = classifyErrorText(text);
-  if (kind.kind === 'langchain') {
+  if (kind.kind === 'langchain' || kind.kind === 'sentence') {
     return localize(kind.key);
   }
   if (kind.kind === 'prose') {

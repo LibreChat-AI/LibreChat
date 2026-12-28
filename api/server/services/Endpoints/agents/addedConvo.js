@@ -130,6 +130,7 @@ const processAddedConvo = async ({
 
     const addedValidation = await validateAgentModel({
       config: req.config,
+      role: req.user?.role,
       getEndpointModels,
       reportViolation,
       agent: addedAgent,
@@ -236,6 +237,7 @@ const processAddedConvo = async ({
         getConvoFiles: db.getConvoFiles,
         getConvoExcludedFiles: db.getConvoExcludedFiles,
         getAccessibleMcpServerNames,
+        getAccessibleMCPServers,
         turnUsage,
         recordFilesUsage: db.recordFilesUsage,
         getUserCodeFiles: db.getUserCodeFiles,

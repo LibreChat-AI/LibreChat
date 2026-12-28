@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
+import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { ScheduleEngineDeps, ScheduleLimits, FireResult, FireableSchedule } from './types';
 import type { AgentTriggerEnvelope } from '../agents/triggers/envelope';
 import type { JsonValue } from '../agents/json';
@@ -8,9 +9,10 @@ import {
   createAgentTriggerEnvelope,
   getAgentTriggerIdempotencyKey,
 } from '../agents/triggers/envelope';
+import { hasEnd, onceAt, readCadence, computeNextRunAt, cadenceIntervalMinutes } from './cadence';
 import { AgentTriggerServiceUnavailableError } from '../agents/triggers/service';
 import { AgentTriggerDeliveryError } from '../agents/triggers/delivery';
-import { computeNextRunAt, cadenceIntervalMinutes } from './cadence';
+import { decisionOf, onlyUnreachable, recheckAt } from './wait';
 import { PreflightError } from '~/agents/authority/preflight';
 import { skipUnready } from '~/agents/authority/readiness';
 import { renderSchedulePrompt } from './placeholders';
@@ -56,6 +58,7 @@ function buildScheduleTriggerEnvelope(
   files: Awaited<ReturnType<ScheduleEngineDeps['resolveFiles']>>,
   conversationId: string,
   manual: boolean,
+  startedAt: Date,
   chatProjectId?: string,
   /** MCP servers that were not ready, which the run is started without, among those checked. */
   skipped: ReturnType<typeof skippedMCPServers> = { skip: [], servers: [], signIn: [] },
@@ -94,6 +97,8 @@ function buildScheduleTriggerEnvelope(
       at: scheduledFor,
       timezone: schedule.timezone,
       name: schedule.name,
+      // Only a one-time schedule is told: it may run hours late, a repeating one waits briefly.
+      ...(!manual && onceAt(schedule.cadence) != null && { startedAt }),
     }),
     run: {
       conversationId,
@@ -159,6 +164,7 @@ export async function fireSchedule(
     cadence: schedule.cadence,
     timezone: schedule.timezone,
     scheduleId: schedule.id,
+    endsAt: schedule.endsAt,
     after: new Date(Math.max(now.getTime(), scheduledFor.getTime())),
   });
   // Every worker-side schedule write is fenced on the claim token so a stale
@@ -254,7 +260,8 @@ export async function fireSchedule(
     return { fired: false, skipped: 'workspace_enable_required' };
   }
 
-  if (nextRunAt == null) {
+  // For a schedule that ends, no next occurrence means that this is the last one.
+  if (nextRunAt == null && !hasEnd(schedule)) {
     await methods.disableSchedule(schedule.id, 'invalid_schedule', claimToken);
     await advance();
     return { fired: false, error: 'No next occurrence computable' };
@@ -306,7 +313,8 @@ export async function fireSchedule(
     // question: spring-forward compresses a pair that straddles it, and the structured
     // branches ignore the argument entirely.
     if (
-      cadenceIntervalMinutes(schedule.cadence, schedule.timezone) < ownerLimits.minIntervalMinutes
+      cadenceIntervalMinutes(readCadence(schedule.cadence, schedule.timezone), schedule.timezone) <
+      ownerLimits.minIntervalMinutes
     ) {
       await methods.disableSchedule(schedule.id, 'invalid_schedule', claimToken);
       await advance();
@@ -425,7 +433,40 @@ export async function fireSchedule(
         );
     }
 
-    if (await deps.isOutOfBalance(user)) {
+    const decision =
+      options?.manual === true || claimToken == null
+        ? undefined
+        : decisionOf(schedule, scheduledFor);
+    /** Ends the occurrence without a run, which is neither a failure nor a reason to stop. */
+    const skipForMCP = async (outcomes?: ScheduleMCPOutcome[]): Promise<FireResult> => {
+      try {
+        await methods.recordSkippedRun({
+          ...baseRun,
+          status: 'skipped_mcp',
+          ...(outcomes != null && { mcp: outcomes }),
+          ...claimedRevision,
+        });
+      } catch (skipError) {
+        // Left due, as for the other skips: nothing repairs one that was half applied.
+        logger.error(`[schedules] skip bookkeeping failed for ${schedule.id}:`, skipError);
+        return { fired: false, skipped: 'mcp' };
+      }
+      await advance();
+      return { fired: false, skipped: 'mcp' };
+    };
+    // Ahead of the balance: the owner wants no run, so what one would cost does not matter, and a
+    // skip for the balance would count toward turning the schedule off.
+    if (decision === 'skip') {
+      if (
+        claimToken != null &&
+        !(await methods.revalidateClaim(schedule.id, claimToken, requiresEnabled))
+      ) {
+        return stepAsideSuperseded();
+      }
+      return skipForMCP();
+    }
+
+    if (await deps.isOutOfBalance(user, schedule.agent_id)) {
       // Revalidate BEFORE writing the skip. Everything above (user, config, permission
       // and balance lookups) can outlast the 5-minute lease, and a skip is not a no-op:
       // it stamps the card and walks the balance-skip streak toward auto-disable. Under
@@ -500,7 +541,7 @@ export async function fireSchedule(
     // would POST at a refusing socket — a definite connect failure that terminalizes
     // as `error` and walks a healthy schedule toward auto-disable for nothing more
     // than a restart. Nothing is reserved yet, so stepping aside leaves the
-    // occurrence due for the restarted process (within the misfire grace).
+    // occurrence due for the restarted process (until its latest start).
     if (deps.isShuttingDown?.() === true) {
       logger.info(`[schedules] shutdown in progress; releasing claim on ${schedule.id}`);
       return stepAsideSuperseded();
@@ -537,12 +578,40 @@ export async function fireSchedule(
         return stepAsideSuperseded();
       }
       const failure = error instanceof PreflightError ? error : null;
+      const wait =
+        failure == null || options?.manual === true || claimToken == null || decision != null
+          ? null
+          : recheckAt(schedule, failure.outcomes, scheduledFor, new Date(), {
+              ...ownerLimits,
+              // The deployment decides how late a repeating run may start.
+              startWithinMinutes: deploymentLimits.startWithinMinutes,
+            });
+      if (failure != null && wait != null && claimToken != null) {
+        const servers = failure.outcomes.flatMap((item) =>
+          item.status === 'mcp_unavailable' ? [item.server] : [],
+        );
+        // Nothing is reserved yet, so the run holds no place while it waits.
+        if (
+          !(await methods.deferSchedule(schedule.id, claimToken, wait.at, {
+            scheduledFor,
+            until: wait.until,
+            servers: [...new Set(servers)],
+          }))
+        ) {
+          return stepAsideSuperseded();
+        }
+        logger.info(`[schedules] ${schedule.id} waits for a server that cannot be reached`);
+        return { fired: false, skipped: 'server_wait' };
+      }
       // Unless its owner asked for every server to be ready, a schedule runs without the
       // ones that are not: each is marked as skipped, which records why without failing the
       // run or suspending the schedule. With no outcome there is no server to leave out, and
       // a check that could not be made at all says nothing about any of them.
-      if (failure && schedule.mcpStrict !== true && failure.outcomes.length > 0) {
+      const strict = schedule.mcpStrict === true && decision !== 'run';
+      if (failure && !strict && failure.outcomes.length > 0) {
         mcp = failure.outcomes.map(skipUnready);
+      } else if (failure && options?.manual !== true && onlyUnreachable(failure.outcomes)) {
+        return skipForMCP(failure.outcomes.map(skipUnready));
       } else {
         mcpFailure = { error: failure, message: failure?.message ?? 'MCP preflight unavailable' };
       }
@@ -582,6 +651,7 @@ export async function fireSchedule(
         files,
         conversationId,
         options?.manual === true,
+        now,
         chatProjectId,
         skippedMCPServers(mcp),
         anchor ?? undefined,
@@ -681,7 +751,12 @@ export async function fireSchedule(
             await releaseSupersededLease();
           }
         }
-        return { fired: false, skipped: 'capacity' as const };
+        return {
+          fired: false,
+          skipped: 'capacity' as const,
+          // Full for every schedule, not only for an owner held to a lower limit.
+          deploymentFull: ownerLimits.fireConcurrency >= deploymentLimits.fireConcurrency,
+        };
       }
       reservation = allocation.claimed;
     }
@@ -789,7 +864,7 @@ export async function fireSchedule(
     // capacity allocation, and claim revalidation all run after it and can overlap
     // SIGTERM, leaving the listener closing by the time the POST goes out. Roll the
     // reservation back (status-fenced) and step aside without advancing: the
-    // occurrence stays due for the restarted process within the misfire grace.
+    // occurrence stays due for the restarted process until its latest start.
     if (deps.isShuttingDown?.() === true) {
       logger.info(
         `[schedules] shutdown in progress; rolling back reserved dispatch of ${schedule.id}`,

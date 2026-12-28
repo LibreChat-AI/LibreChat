@@ -20,7 +20,8 @@ export function TokenCredits() {
   );
 }
 
-export function AutoRefill() {
+/** Beside the balance, that row already says when nothing refills, so this one stays away. */
+export function AutoRefill({ alone = false }: { alone?: boolean }) {
   const localize = useLocalize();
   const { state, currency, balance } = useBalanceSummary();
 
@@ -51,7 +52,7 @@ export function AutoRefill() {
   /** A non-positive refill amount never refills (the server requires a positive one), the same
    *  reading the balance summary gives it */
   if (!balance.autoRefillEnabled || summary.refillAmount == null) {
-    return (
+    return !alone ? null : (
       <div className="text-text-secondary text-sm">
         {localize('com_nav_balance_auto_refill_disabled')}
       </div>
@@ -81,4 +82,9 @@ export function AutoRefill() {
       refillIntervalValue={refillIntervalValue}
     />
   );
+}
+
+/** The same row found by a search, where the balance may not stand above it. */
+export function AutoRefillResult() {
+  return <AutoRefill alone />;
 }

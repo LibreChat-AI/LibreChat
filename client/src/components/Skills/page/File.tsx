@@ -84,8 +84,9 @@ export default function File({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-1">
-      <div className="flex min-h-9 items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-1">
+      {/* On a phone the name keeps its room beside the buttons and the view goes below. */}
+      <div className="flex min-h-9 items-center justify-between gap-3 max-md:flex-wrap max-md:gap-1">
+        <div className="flex min-w-0 items-center gap-1 max-md:grow max-md:basis-32">
           <Button
             type="button"
             variant="ghost"
@@ -104,9 +105,9 @@ export default function File({
             {data?.filename ?? path}
           </h3>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1 max-md:contents">
           {isMarkdown && isText && editing == null && (
-            <>
+            <div className="flex max-md:order-last max-md:w-full">
               <span id={viewId} className="sr-only">
                 {localize('com_ui_skill_view_mode')}
               </span>
@@ -117,7 +118,7 @@ export default function File({
                 size="sm"
                 aria-labelledby={viewId}
               />
-            </>
+            </div>
           )}
           {isText && editing == null && (
             <TooltipAnchor

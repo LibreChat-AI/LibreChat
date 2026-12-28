@@ -3,7 +3,8 @@
 # Every workflow listed in .github/scripts/merge-gate.mjs ends in a gate job named after its
 # context (backend, frontend, e2e, integration, cache-integration, static). The gate depends on
 # every other job of its workflow, so it reports whenever that workflow runs, and those six
-# names are the only required checks.
+# names are the only required checks. On a pull request the gates other than e2e are skipped when
+# every job passed; GitHub counts a skipped check as passed.
 #
 # Pull requests: the gated workflows are path-filtered, and a workflow that does not start never
 # reports, which would leave its required check pending forever. `plan` asks GitHub which of
@@ -15,6 +16,10 @@
 # own gate, and no placeholder is needed. A rebuilt group gets a new branch name, so concurrency
 # groups cannot tie its runs to the ones it replaces; `supersede` cancels runs whose queue
 # branch is gone.
+#
+# These jobs, and the short helper jobs of the other workflows, run on `ubuntu-slim`: they do a few
+# seconds of work and would otherwise wait in the queue of `ubuntu-latest` behind the test jobs. A
+# slim runner has one CPU, no Docker, and stops a job after 15 minutes.
 name: Merge Gate
 
 on:
@@ -33,7 +38,7 @@ jobs:
   plan:
     name: Plan path-filtered suites
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
       contents: read
@@ -58,7 +63,7 @@ jobs:
     name: ${{ matrix.context }}
     needs: plan
     if: needs.plan.outputs.contexts != '' && needs.plan.outputs.contexts != '[]'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 2
     strategy:
       matrix:
@@ -72,7 +77,7 @@ jobs:
   supersede:
     name: Cancel superseded merge group runs
     if: github.event_name == 'merge_group'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
       contents: read

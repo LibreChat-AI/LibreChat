@@ -169,7 +169,7 @@ describe('contentFilter middleware', () => {
     expect(captured.status).toBe(400);
     expect(captured.body).toEqual({
       error: 'content_filter_block',
-      message: 'Submitted content contains a organization token. Remove it and try again.',
+      message: 'Submitted content contains an organization token. Remove it and try again.',
       source: 'prompt',
       field: 'instructions',
     });

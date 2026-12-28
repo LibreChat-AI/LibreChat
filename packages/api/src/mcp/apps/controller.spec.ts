@@ -501,6 +501,33 @@ describe('createMCPAppsController', () => {
     expect(dependencies.logger.error).not.toHaveBeenCalled();
   });
 
+  it('logs the kind of a failed tool call without the words of the server', async () => {
+    const manager = makeManager();
+    const words = 'No row for customer 4711';
+    manager.appToolCall.mockRejectedValue(new McpError(ErrorCode.InternalError, words, { words }));
+    const { dependencies } = makeDependencies(manager);
+    const response = makeResponse();
+
+    await createMCPAppsController(dependencies).appToolCall(
+      asHandlerRequest(
+        makeRequest({
+          body: { serverName: 'srv', serverBinding: 'binding', toolName: 'find' },
+          config: {
+            mcpSettings: { apps: true },
+            mcpConfig: { srv: { type: 'stdio', command: 'test', args: [] } },
+          },
+        }),
+      ),
+      asHandlerResponse(response),
+      jest.fn(),
+    );
+
+    expect(response.status).toHaveBeenCalledWith(500);
+    expect(jest.mocked(dependencies.logger.error).mock.calls).toEqual([
+      ['[appToolCall] Error:', { type: 'Error', code: ErrorCode.InternalError }],
+    ]);
+  });
+
   it('stops before registry and manager work when strict admission config fails', async () => {
     const manager = makeManager();
     const { dependencies } = makeDependencies(manager);

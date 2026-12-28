@@ -319,10 +319,16 @@ describe('Redis generation lease', () => {
     expect(agentsEndpointSchema.parse({}).redisGenerationLease).toEqual({
       ttlMs: 10000,
       graceMs: 2000,
+      recoverAfterMs: 30000,
+      startWithinMs: 120000,
     });
     expect(
-      agentsEndpointSchema.parse({ redisGenerationLease: { ttlMs: 5000 } }).redisGenerationLease,
-    ).toEqual({ ttlMs: 5000, graceMs: 2000 });
+      agentsEndpointSchema.parse({ redisGenerationLease: { ttlMs: 5000, recoverAfterMs: 60000 } })
+        .redisGenerationLease,
+    ).toEqual({ ttlMs: 5000, graceMs: 2000, recoverAfterMs: 60000, startWithinMs: 120000 });
+    const startWithin = (startWithinMs: number) =>
+      agentsEndpointSchema.safeParse({ redisGenerationLease: { startWithinMs } }).success;
+    expect([74999, 75000, 1200000, 1200001].map(startWithin)).toEqual([false, true, true, false]);
     expect(agentsEndpointSchema.parse({ redisGenerationLease: false }).redisGenerationLease).toBe(
       false,
     );
@@ -1069,6 +1075,20 @@ describe('bedrockEndpointSchema', () => {
       return;
     }
     expect(result.data.endpoints?.bedrock?.guardrailConfig).toEqual(guardrailConfig);
+  });
+});
+
+describe('toolNameMaxLength', () => {
+  it('is kept for every endpoint kind and rejects unreadably short limits', () => {
+    const parse = (endpoints: Record<string, unknown>) =>
+      configSchema.safeParse({ version: '1.0', endpoints });
+    const limit = { toolNameMaxLength: 80 };
+
+    const { data } = parse({ all: limit, openAI: limit, bedrock: limit });
+    expect(data?.endpoints).toMatchObject({ all: limit, openAI: limit, bedrock: limit });
+    const azure = { groups: [{ group: 'east', apiKey: 'key', models: { 'gpt-4o': true } }] };
+    expect(azureEndpointSchema.safeParse({ ...azure, ...limit }).data).toMatchObject(limit);
+    expect(parse({ all: { toolNameMaxLength: 8 } }).success).toBe(false);
   });
 });
 
@@ -2818,6 +2838,10 @@ describe('allowedAddressesSchema', () => {
       ['[fc00::1]:8080', 'IPv6 unique-local with port'],
       ['[fd00::1]:8080', 'IPv6 unique-local with port'],
       ['[fe80::1]:8080', 'IPv6 link-local with port'],
+      ['[fec0::1]:8080', 'IPv6 site-local with port'],
+      ['[ff02::1]:8080', 'IPv6 multicast with port'],
+      ['168.63.129.16:80', 'Azure platform services with port'],
+      ['[::ffff:a83f:8110]:80', 'IPv4-mapped Azure platform address'],
       ['[::ffff:10.0.0.5]:8080', 'IPv4-mapped IPv6 of a private address'],
       ['[::ffff:0:10.0.0.1]:8080', 'IPv4-translated dotted private address'],
       ['[::ffff:0:a00:1]:8080', 'IPv4-translated hex private address'],
@@ -2853,6 +2877,7 @@ describe('allowedAddressesSchema', () => {
       ['[::ffff:0:8.8.8.8]:8080', 'translated public IPv4 in dotted form'],
       ['[::ffff:1:a00:1]:8080', 'address outside the translated prefix'],
       ['[2002:808:808::]:8080', '6to4 embedding public 8.8.8.8'],
+      ['168.63.129.17:80', 'public neighbour of the Azure platform address'],
       ['/path', 'leading slash / path'],
       ['10.0.0.5/api', 'embedded path'],
       ['localhost', 'bare hostname'],
@@ -4794,6 +4819,30 @@ describe('custom endpoint freeOfCharge schema', () => {
   });
 });
 
+describe('custom endpoint bearerAuth schema', () => {
+  const baseEndpoint = {
+    name: 'Claude-Gateway',
+    provider: 'anthropic' as const,
+    apiKey: 'user_provided',
+    baseURL: 'https://gateway.example.com',
+    models: { default: ['claude-sonnet-4-5'] },
+  };
+
+  it('accepts bearerAuth when true, false, or omitted', () => {
+    expect(endpointSchema.parse({ ...baseEndpoint, bearerAuth: true }).bearerAuth).toBe(true);
+    expect(endpointSchema.parse({ ...baseEndpoint, bearerAuth: false }).bearerAuth).toBe(false);
+    expect(endpointSchema.parse(baseEndpoint).bearerAuth).toBeUndefined();
+  });
+
+  it('rejects non-boolean bearerAuth values', () => {
+    for (const invalid of ['bearer', 'true', 1, null]) {
+      expect(endpointSchema.safeParse({ ...baseEndpoint, bearerAuth: invalid }).success).toBe(
+        false,
+      );
+    }
+  });
+});
+
 describe('speech.stt.openai language and extraParams schema', () => {
   const baseOpenAI = {
     apiKey: 'sk-test',
@@ -4906,7 +4955,224 @@ describe('speech.stt.openai language and extraParams schema', () => {
   });
 });
 
+describe('speech openai headers schema', () => {
+  const baseTTS = {
+    apiKey: 'sk-test',
+    model: 'tts-1',
+    voices: ['alloy'],
+  };
+  const baseSTT = {
+    apiKey: 'sk-test',
+    model: 'whisper-1',
+  };
+
+  it('accepts optional string headers on speech.tts.openai and speech.stt.openai', () => {
+    const headers = { 'x-litellm-end-user-id': '{{LIBRECHAT_USER_EMAIL}}' };
+    const result = configSchema.safeParse({
+      version: '1.0',
+      speech: {
+        tts: { openai: { ...baseTTS, headers } },
+        stt: { openai: { ...baseSTT, headers } },
+      },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.speech?.tts?.openai?.headers).toEqual(headers);
+      expect(result.data.speech?.stt?.openai?.headers).toEqual(headers);
+    }
+  });
+
+  it('leaves headers undefined when omitted and rejects non-string header values', () => {
+    const omitted = configSchema.safeParse({
+      version: '1.0',
+      speech: {
+        tts: { openai: baseTTS },
+        stt: { openai: baseSTT },
+      },
+    });
+    expect(omitted.success).toBe(true);
+    if (omitted.success) {
+      expect(omitted.data.speech?.tts?.openai?.headers).toBeUndefined();
+      expect(omitted.data.speech?.stt?.openai?.headers).toBeUndefined();
+    }
+
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        speech: { tts: { openai: { ...baseTTS, headers: { 'x-num': 123 } } } },
+      }).success,
+    ).toBe(false);
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        speech: { stt: { openai: { ...baseSTT, headers: { 'x-num': 123 } } } },
+      }).success,
+    ).toBe(false);
+  });
+});
+
 it('requires an explicit opt-in for session sends', () => {
   expect(agentsEndpointSchema.parse({}).sessionSend).toBe(false);
   expect(agentsEndpointSchema.parse({ sessionSend: true }).sessionSend).toBe(true);
+});
+
+describe('A2A runtime config', () => {
+  const card = 'https://agent.example/.well-known/agent-card.json';
+  const parse = (a2a: object) =>
+    agentsEndpointSchema.safeParse({ sdkRuntimes: { travel: { a2a: { card, ...a2a } } } });
+
+  it('fills in every limit and leaves everything optional off', () => {
+    const { data } = parse({});
+    expect(data?.sdkRuntimes?.travel).toEqual({
+      roles: ['ADMIN'],
+      a2a: {
+        card,
+        auth: { type: 'none' },
+        binding: 'auto',
+        allowedOrigins: [],
+        allowInsecureHttp: false,
+        sendFiles: false,
+        fetchArtifactUrls: false,
+        historyTurns: 0,
+        cardTtlMs: 300_000,
+        checkTimeoutMs: 5_000,
+        checkRetryMs: 15_000,
+        connectTimeoutMs: 10_000,
+        rpcTimeoutMs: 60_000,
+        idleTimeoutMs: 120_000,
+        maxDisconnectMs: 15_000,
+        maxRunMs: 600_000,
+        maxConcurrentRuns: 32,
+        maxMessageBytes: 1_048_576,
+        maxArtifactBytes: 4_194_304,
+        maxFileBytes: 20_971_520,
+        showSteps: true,
+        maxSteps: 200,
+        maxStepBytes: 16_384,
+      },
+    });
+  });
+
+  it.each([
+    [{ card: 'file:///etc/passwd' }],
+    [{ auth: { type: 'bearer' } }],
+    [{ auth: { type: 'apiKey', secret: 'x', header: 'Bad Header' } }],
+    [{ binding: 'GRPC' }],
+    [{ trustedKeys: { keys: [] } }],
+    [{ maxDisconnectMs: 5000, idleTimeoutMs: 5000 }],
+    [{ unknown: true }],
+    [{ card: 'http://agent.example/card.json' }],
+    [{ card: 'http://localhost.agent.example/card.json' }],
+    [{ card: 'http://agent:8000/card.json', allowedAddresses: ['agent:8000'] }],
+    [{ card: 'https://user:pass@agent.example/card.json' }],
+    [{ card: 'https://agent.example/card.json?key=secret' }],
+    [{ allowedOrigins: ['http://agent.example'] }],
+    [{ trustedKeys: 'http://agent.example/jwks.json' }],
+    [{ card: 'http://agent.example/card.json', allowInsecureHttp: true }],
+    [{ trustedKeys: 'http://keys:80/jwks.json', allowInsecureHttp: true }],
+  ])('refuses %j', (a2a) => {
+    expect(parse(a2a).success).toBe(false);
+  });
+
+  it.each([
+    [{ card: 'http://localhost:8000/card.json' }],
+    [{ card: 'http://127.0.0.1:8000/card.json', allowedOrigins: ['http://[::1]:8001'] }],
+    [
+      {
+        card: 'http://agent:8000/card.json',
+        allowedOrigins: ['http://10.0.0.9'],
+        trustedKeys: 'http://keys:80/jwks.json',
+        allowedAddresses: ['agent:8000', '10.0.0.9:80', 'keys:80'],
+        allowInsecureHttp: true,
+      },
+    ],
+  ])('allows plain HTTP on this machine, and inside a network when told to: %j', (a2a) => {
+    expect(parse(a2a).success).toBe(true);
+  });
+
+  it('changes nothing for a config without such a runtime', () => {
+    const sdkRuntimes = {
+      local: { module: './local.cjs' },
+      worker: { remote: { url: 'wss://worker/sdk', secret: 'secret' } },
+    };
+    const parsed = agentsEndpointSchema.parse({ sdkRuntimes });
+    expect(JSON.stringify(agentsEndpointSchema.parse({}))).not.toMatch(/a2a/i);
+    expect(JSON.stringify(parsed)).not.toMatch(/a2a/i);
+    expect(parsed?.sdkRuntimes?.local).toEqual({ module: './local.cjs', roles: ['ADMIN'] });
+  });
+
+  it('is one kind of runtime at a time', () => {
+    const both = { module: './local.cjs', a2a: { card } };
+    expect(agentsEndpointSchema.safeParse({ sdkRuntimes: { both } }).success).toBe(false);
+  });
+});
+
+describe('A2A serving configuration', () => {
+  const parse = (a2a: object) =>
+    configSchema.safeParse({
+      version: '1.3.19',
+      endpoints: { agents: { remoteApi: { a2a } } },
+    }).data?.endpoints?.agents?.remoteApi?.a2a;
+
+  it('is off, with limits, until an operator turns it on', () => {
+    expect(parse({})).toEqual({
+      enabled: false,
+      maxMessageBytes: 1_048_576,
+      maxWaitMs: 60_000,
+      maxStreamMs: 900_000,
+      streamIntervalMs: 1_000,
+      keepAliveMs: 15_000,
+      maxStreams: 200,
+      maxStreamsPerKey: 20,
+    });
+    expect(parse({ enabled: true, maxStreamsPerKey: 3 })).toMatchObject({
+      enabled: true,
+      maxStreamsPerKey: 3,
+    });
+    expect(parse({ maxStreamsPerKey: 0 })).toBeUndefined();
+  });
+
+  it('is set by librechat.yaml only', () => {
+    expect(BASE_ONLY_CONFIG_PATHS).toContain('endpoints.agents.remoteApi.a2a');
+  });
+});
+
+describe('endpoints.agents.host', () => {
+  const host = {
+    url: 'http://agent-host:3081',
+    webUrl: 'http://librechat:3080',
+    tokenFile: '/run/secrets/agent-host-token',
+  };
+  const parse = (value?: unknown) =>
+    configSchema.safeParse({ version: '1.0', endpoints: { agents: { host: value } } });
+
+  it('is optional and complete when it is set', () => {
+    expect(parse().success).toBe(true);
+    expect(parse(host).data?.endpoints?.agents?.host).toEqual({
+      ...host,
+      queueTimeoutMs: 30_000,
+      tokenTimeoutMs: 60_000,
+      ticketGraceMs: 3_600_000,
+      programPingMs: 15_000,
+      programIdleMs: 45_000,
+      chargeAwayMs: 180_000,
+      chargeFailedMs: 30_000,
+    });
+  });
+
+  it.each([
+    ['url', { ...host, url: 'agent-host' }],
+    ['webUrl', { ...host, webUrl: undefined }],
+    ['tokenFile', { ...host, tokenFile: '' }],
+    ['queueTimeoutMs', { ...host, queueTimeoutMs: 0 }],
+    ['tokenTimeoutMs', { ...host, tokenTimeoutMs: 0 }],
+    ['ticketGraceMs', { ...host, ticketGraceMs: -1 }],
+    ['programPingMs', { ...host, programPingMs: 0 }],
+    ['programIdleMs', { ...host, programIdleMs: 0 }],
+    ['chargeAwayMs', { ...host, chargeAwayMs: 300_001 }],
+    ['chargeFailedMs', { ...host, chargeFailedMs: 300_001 }],
+    ['an unknown field', { ...host, token: 'in the file by mistake' }],
+  ])('is refused over %s', (_field, value) => {
+    expect(parse(value).success).toBe(false);
+  });
 });

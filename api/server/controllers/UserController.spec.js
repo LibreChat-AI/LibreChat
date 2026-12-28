@@ -63,6 +63,10 @@ jest.mock('~/models', () => {
     updateUserPlugins: jest.fn(),
     deleteLegacyAssistants: jest.fn().mockResolvedValue(undefined),
     deleteHandoffs: jest.fn().mockResolvedValue(undefined),
+    deleteAllAgentKeyRuns: jest.fn().mockResolvedValue(undefined),
+    deleteGrantsForPrincipal: jest.fn().mockResolvedValue([]),
+    deleteUserSkillUploadIntents: jest.fn().mockResolvedValue(undefined),
+    deleteConfig: jest.fn().mockResolvedValue(null),
     deleteUserById: jest.fn().mockResolvedValue({ deletedCount: 1 }),
     deleteAllUserPluginAuths: jest.fn().mockResolvedValue(undefined),
     beginAgentTriggerUserDeletion: jest.fn().mockResolvedValue('acquired'),
@@ -303,7 +307,12 @@ describe('updateUserPluginsController', () => {
       mockRes,
     );
 
-    expect(deleteUserPluginAuth).toHaveBeenCalledWith('user-id', 'KEENABLE_API_URL');
+    expect(deleteUserPluginAuth).toHaveBeenCalledWith(
+      'user-id',
+      'KEENABLE_API_URL',
+      false,
+      'web_search',
+    );
     expect(updateUserPluginAuth).not.toHaveBeenCalled();
   });
 });

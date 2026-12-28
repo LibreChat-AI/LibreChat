@@ -2,15 +2,17 @@ const axios = require('axios');
 const {
   genAzureEndpoint,
   logAxiosError,
-  applyAxiosProxyConfig,
   resolveConfigSecret,
-  applySSRFSafeAgentIfDirect,
+  prepareOpenAITTSRequest,
+  getSpeechTransport,
+  applySpeechTransport,
   abortOnClose,
   pipeToResponse,
   streamSpeech,
   streamSpeechChunks,
   capSpeechInput,
   createSpeechBudget,
+  handleTTSServiceError,
 } = require('@librechat/api');
 const {
   TTSProviders,
@@ -111,35 +113,13 @@ class TTSService {
    * @param {Object} ttsSchema - The TTS schema for OpenAI.
    * @param {string} input - The input text.
    * @param {string} voice - The selected voice.
+   * @param {boolean} [_stream] - Unused streaming flag.
+   * @param {IUser} [user] - The requesting user, for resolving config header placeholders.
    * @returns {Array} An array containing the URL, data, and headers for the request.
    * @throws {Error} If the selected voice is not available.
    */
-  openAIProvider(ttsSchema, input, voice) {
-    const url = ttsSchema?.url || 'https://api.openai.com/v1/audio/speech';
-
-    if (
-      ttsSchema?.voices &&
-      ttsSchema.voices.length > 0 &&
-      !ttsSchema.voices.includes(voice) &&
-      !ttsSchema.voices.includes('ALL')
-    ) {
-      throw new Error(`Voice ${voice} is not available.`);
-    }
-
-    const data = {
-      input,
-      model: ttsSchema?.model,
-      voice: ttsSchema?.voices && ttsSchema.voices.length > 0 ? voice : undefined,
-      backend: ttsSchema?.backend,
-    };
-
-    const apiKey = resolveConfigSecret(ttsSchema?.apiKey) || '';
-    const headers = {
-      'Content-Type': 'application/json',
-      ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
-    };
-
-    return [url, data, headers];
+  openAIProvider(ttsSchema, input, voice, _stream, user) {
+    return prepareOpenAITTSRequest(ttsSchema, input, voice, user);
   }
 
   /**
@@ -190,7 +170,7 @@ class TTSService {
    */
   elevenLabsProvider(ttsSchema, input, voice, stream) {
     let url =
-      ttsSchema?.url ||
+      extractEnvVariable(ttsSchema?.url || '') ||
       `https://api.elevenlabs.io/v1/text-to-speech/${voice}${stream ? '/stream' : ''}`;
 
     if (!ttsSchema?.voices.includes(voice) && !ttsSchema?.voices.includes('ALL')) {
@@ -228,7 +208,7 @@ class TTSService {
    * @throws {Error} If the selected voice is not available.
    */
   localAIProvider(ttsSchema, input, voice) {
-    const url = ttsSchema?.url;
+    const url = extractEnvVariable(ttsSchema?.url);
 
     if (
       ttsSchema?.voices &&
@@ -263,7 +243,8 @@ class TTSService {
    * @param {string} options.input - The input text.
    * @param {string} options.voice - The voice to use.
    * @param {boolean} [options.stream=true] - Whether to use streaming.
-   * @param {string[]} [allowedAddresses] - Section-level SSRF exemption list of host:port pairs.
+   * @param {IUser} [options.user] - The requesting user, for resolving config header placeholders.
+   * @param {SpeechTransport} [transport] - How the request is routed, from `getSpeechTransport`.
    * @param {import('axios').AxiosRequestConfig} [requestOptions] - Timeout and abort options for the request.
    * @returns {Promise<Object>} The axios response object.
    * @throws {Error} If the provider is invalid or the request fails.
@@ -271,8 +252,8 @@ class TTSService {
   async ttsRequest(
     provider,
     ttsSchema,
-    { input, voice, stream = true },
-    allowedAddresses,
+    { input, voice, stream = true, user },
+    transport,
     requestOptions,
   ) {
     const strategy = this.providerStrategies[provider];
@@ -280,14 +261,13 @@ class TTSService {
       throw new Error('Invalid provider');
     }
 
-    const [url, data, headers] = strategy.call(this, ttsSchema, input, voice, stream);
+    const [url, data, headers] = strategy.call(this, ttsSchema, input, voice, stream, user);
 
     [data, headers].forEach(this.removeUndefined.bind(this));
 
     const options = { headers, responseType: stream ? 'stream' : 'arraybuffer', ...requestOptions };
 
-    applyAxiosProxyConfig(options, url);
-    applySSRFSafeAgentIfDirect(options, url, allowedAddresses);
+    applySpeechTransport(options, url, transport);
 
     try {
       return await axios.post(url, data, options);
@@ -322,7 +302,7 @@ class TTSService {
       res.setHeader('Content-Type', 'audio/mpeg');
       const provider = this.getProvider(appConfig);
       const ttsSchema = appConfig?.speech?.tts?.[provider];
-      const allowedAddresses = appConfig?.speech?.tts?.allowedAddresses;
+      const transport = getSpeechTransport(appConfig, 'tts', provider);
       const voice = await this.getVoice(ttsSchema, requestVoice);
       const signal = abortOnClose(res);
       const nextBudget = createSpeechBudget(appConfig, signal);
@@ -331,8 +311,8 @@ class TTSService {
         const response = await this.ttsRequest(
           provider,
           ttsSchema,
-          { input: text, voice },
-          allowedAddresses,
+          { input: text, voice, user: req.user },
+          transport,
           nextBudget(),
         );
         pipeToResponse(response.data, res, (error) =>
@@ -353,16 +333,13 @@ class TTSService {
           this.ttsRequest(
             provider,
             ttsSchema,
-            { voice, input: chunkText, stream: true },
-            allowedAddresses,
+            { voice, input: chunkText, stream: true, user: req.user },
+            transport,
             nextBudget(chunkSignal),
           ).then((response) => response.data),
       });
     } catch (error) {
-      logAxiosError({ message: '[TTS] Error creating the audio stream:', error });
-      if (!res.headersSent) {
-        return res.status(500).send('An error occurred');
-      }
+      handleTTSServiceError(error, res, '[TTS] Error creating the audio stream:');
     }
   }
 
@@ -384,7 +361,7 @@ class TTSService {
       }));
     const provider = this.getProvider(appConfig);
     const ttsSchema = appConfig?.speech?.tts?.[provider];
-    const allowedAddresses = appConfig?.speech?.tts?.allowedAddresses;
+    const transport = getSpeechTransport(appConfig, 'tts', provider);
     const voice = await this.getVoice(ttsSchema, req.body.voice);
     const signal = abortOnClose(res);
     const nextBudget = createSpeechBudget(appConfig, signal);
@@ -402,8 +379,8 @@ class TTSService {
         this.ttsRequest(
           provider,
           ttsSchema,
-          { voice, input, stream: true },
-          allowedAddresses,
+          { voice, input, stream: true, user: req.user },
+          transport,
           nextBudget(),
         ).then((response) => response.data),
     });

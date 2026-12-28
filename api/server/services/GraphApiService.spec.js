@@ -640,12 +640,12 @@ describe('GraphApiService', () => {
       expect(result).toEqual(['group-1', 'group-2']);
     });
 
-    it('should return empty array on error', async () => {
+    it('should reject when the lookup fails', async () => {
       mockGraphClient.post.mockRejectedValue(new Error('API error'));
 
-      const result = await GraphApiService.getUserEntraGroups('token', 'user');
-
-      expect(result).toEqual([]);
+      await expect(GraphApiService.getUserEntraGroups('token', 'user')).rejects.toThrow(
+        'API error',
+      );
     });
 
     it('should handle empty response', async () => {
@@ -660,12 +660,12 @@ describe('GraphApiService', () => {
       expect(result).toEqual([]);
     });
 
-    it('should handle missing value property', async () => {
+    it('should reject a reply without a value list', async () => {
       mockGraphClient.post.mockResolvedValue({});
 
-      const result = await GraphApiService.getUserEntraGroups('token', 'user');
-
-      expect(result).toEqual([]);
+      await expect(GraphApiService.getUserEntraGroups('token', 'user')).rejects.toThrow(
+        'no value list',
+      );
     });
   });
 
@@ -707,12 +707,26 @@ describe('GraphApiService', () => {
       expect(result).toEqual(['owned-group-1', 'owned-group-2']);
     });
 
-    it('should return empty array on error', async () => {
+    it('should reject when the lookup fails', async () => {
       mockGraphClient.get.mockRejectedValue(new Error('API error'));
 
-      const result = await GraphApiService.getUserOwnedEntraGroups('token', 'user');
+      await expect(GraphApiService.getUserOwnedEntraGroups('token', 'user')).rejects.toThrow(
+        'API error',
+      );
+    });
 
-      expect(result).toEqual([]);
+    it('should reject when a later page has no value list', async () => {
+      mockGraphClient.get
+        .mockResolvedValueOnce({
+          value: [{ id: 'owned-group-1' }],
+          '@odata.nextLink':
+            'https://graph.microsoft.com/v1.0/me/ownedObjects/microsoft.graph.group?$skiptoken=xyz',
+        })
+        .mockResolvedValueOnce({});
+
+      await expect(GraphApiService.getUserOwnedEntraGroups('token', 'user')).rejects.toThrow(
+        'no value list',
+      );
     });
   });
 

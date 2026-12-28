@@ -1,3 +1,5 @@
+import { getTenantId } from '@librechat/data-schemas';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { MCPRecoveryGenerationScope } from './catalog/recovery';
 import { publishMCPAuthorizationMutation } from './catalog/recovery';
 
@@ -175,6 +177,39 @@ export function createMCPOAuthCredentialsChanging(
       retryDelaysMs,
       attemptTimeoutMs,
     });
+}
+
+/**
+ * The same callback for a sign-in outside a tool call: the retry settings are the ones that apply
+ * to its person at the time of the change.
+ */
+export function createMCPCredentialsChanging({
+  getAppConfig,
+  getManager,
+  ...publication
+}: Pick<
+  MCPAuthorizationPublicationDeps,
+  'invalidateRecoveryGeneration' | 'persistPublicationRetry' | 'clearPublicationRetry'
+> & {
+  getAppConfig: (options: {
+    userId: string;
+    tenantId?: string;
+  }) => Promise<Pick<AppConfig, 'mcpSettings'>>;
+  getManager: () => Parameters<typeof createMCPOAuthCredentialsChanging>[0] | null | undefined;
+}): ReturnType<typeof createMCPOAuthCredentialsChanging> {
+  return async (scope) => {
+    const { mcpSettings } = await getAppConfig({ tenantId: getTenantId(), userId: scope.userId });
+    const manager: Parameters<typeof createMCPOAuthCredentialsChanging>[0] = {
+      clearCatalogRecoveryState: (userId, serverName) =>
+        getManager()?.clearCatalogRecoveryState?.(userId, serverName),
+    };
+    const changing = createMCPOAuthCredentialsChanging(manager, {
+      ...publication,
+      retryDelaysMs: mcpSettings?.catalogRecovery?.authorizationFenceRetryMs,
+      attemptTimeoutMs: mcpSettings?.catalogRecovery?.authorizationFenceTimeoutMs,
+    });
+    return changing(scope);
+  };
 }
 
 /**

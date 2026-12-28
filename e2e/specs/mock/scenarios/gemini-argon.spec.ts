@@ -18,7 +18,7 @@ const PRE_ARGON = 'gemini-2.5-pro';
 async function selectGeminiModel(page: Page, model: string) {
   await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
   await modelSelectorTrigger(page).click();
-  await page.getByRole('option', { name: 'Mock Gemini' }).click();
+  await page.getByRole('treeitem', { name: 'Mock Gemini' }).click();
   /** On mobile the option's accessible name also carries its pin button. */
   const option = page.getByRole('option', { name: new RegExp(`^${escapeRegExp(model)}( Pin)?$`) });
   await expect(option).toBeVisible({ timeout: 10000 });
@@ -46,10 +46,10 @@ async function reportLlmConfig(page: Page): Promise<LlmConfigReport> {
 async function chooseHighThinkingLevel(page: Page) {
   await openPanel(page, 'parameters', 'Parameters');
   const reasoning = page.getByRole('region', { name: 'Reasoning' });
-  const slider = reasoning.getByRole('slider', { name: 'Thinking Level' });
+  const slider = reasoning.getByRole('slider', { name: 'Thinking level' });
   await slider.focus();
   await slider.press('End');
-  await expect(reasoning.getByRole('textbox', { name: 'Thinking Level' })).toHaveValue('High');
+  await expect(reasoning.getByRole('textbox', { name: 'Thinking level' })).toHaveValue('High');
   await closeMobileDrawer(page);
 }
 

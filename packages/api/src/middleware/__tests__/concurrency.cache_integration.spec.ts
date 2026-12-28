@@ -1,22 +1,21 @@
 import type { Redis, Cluster } from 'ioredis';
+import type * as Concurrency from '../concurrency';
 import { closeRedisClients } from '../../cache/__tests__/redisClients.helper';
 
 /**
- * Integration tests for concurrency middleware atomic Lua scripts.
- *
- * Tests that the Lua-based check-and-increment / decrement operations
- * are truly atomic and eliminate the INCR+check+DECR race window.
+ * Integration tests for the concurrent message limit on Redis: admission is atomic, and each
+ * request frees only the slot its own run holds.
  *
  * Run with: USE_REDIS=true npx jest --config packages/api/jest.config.js concurrency.cache_integration
  */
 describe('Concurrency Middleware Integration Tests', () => {
   let originalEnv: NodeJS.ProcessEnv;
   let ioredisClient: Redis | Cluster | null = null;
-  let checkAndIncrementPendingRequest: (
-    userId: string,
-  ) => Promise<{ allowed: boolean; pendingRequests: number; limit: number }>;
-  let decrementPendingRequest: (userId: string) => Promise<void>;
+  let checkAndIncrementPendingRequest: typeof Concurrency.checkAndIncrementPendingRequest;
+  let decrementPendingRequest: typeof Concurrency.decrementPendingRequest;
   const testPrefix = 'Concurrency-Integration-Test';
+  const slotKey = (userId: string) => `agent_run_slots:PENDING_REQ:${userId}`;
+  const request = (userId: string) => ({ user: { id: userId } });
 
   beforeAll(async () => {
     originalEnv = { ...process.env };
@@ -75,13 +74,13 @@ describe('Concurrency Middleware Integration Tests', () => {
       const userId = `user-allow-${Date.now()}`;
 
       // First request - should be allowed (count = 1, limit = 2)
-      const result1 = await checkAndIncrementPendingRequest(userId);
+      const result1 = await checkAndIncrementPendingRequest(request(userId));
       expect(result1.allowed).toBe(true);
       expect(result1.pendingRequests).toBe(1);
       expect(result1.limit).toBe(2);
 
       // Second request - should be allowed (count = 2, limit = 2)
-      const result2 = await checkAndIncrementPendingRequest(userId);
+      const result2 = await checkAndIncrementPendingRequest(request(userId));
       expect(result2.allowed).toBe(true);
       expect(result2.pendingRequests).toBe(2);
     });
@@ -94,11 +93,11 @@ describe('Concurrency Middleware Integration Tests', () => {
       const userId = `user-reject-${Date.now()}`;
 
       // Fill up to the limit
-      await checkAndIncrementPendingRequest(userId);
-      await checkAndIncrementPendingRequest(userId);
+      await checkAndIncrementPendingRequest(request(userId));
+      await checkAndIncrementPendingRequest(request(userId));
 
       // Third request - should be rejected (count would be 3, limit = 2)
-      const result = await checkAndIncrementPendingRequest(userId);
+      const result = await checkAndIncrementPendingRequest(request(userId));
       expect(result.allowed).toBe(false);
       expect(result.pendingRequests).toBe(3); // Reports the count that was over-limit
     });
@@ -111,17 +110,16 @@ describe('Concurrency Middleware Integration Tests', () => {
       const userId = `user-rollback-${Date.now()}`;
 
       // Fill up to the limit
-      await checkAndIncrementPendingRequest(userId);
-      await checkAndIncrementPendingRequest(userId);
+      await checkAndIncrementPendingRequest(request(userId));
+      await checkAndIncrementPendingRequest(request(userId));
 
       // Attempt over-limit (should be rejected and atomically rolled back)
-      const rejected = await checkAndIncrementPendingRequest(userId);
+      const rejected = await checkAndIncrementPendingRequest(request(userId));
       expect(rejected.allowed).toBe(false);
 
-      // The key value should still be 2, not 3 — verify the Lua script decremented back
-      const key = `PENDING_REQ:${userId}`;
-      const rawValue = await ioredisClient.get(key);
-      expect(rawValue).toBe('2');
+      // Only the two admitted runs hold a slot.
+      const key = slotKey(userId);
+      expect(await ioredisClient.zcard(key)).toBe(2);
     });
 
     test('should handle concurrent requests atomically (no over-admission)', async () => {
@@ -133,7 +131,7 @@ describe('Concurrency Middleware Integration Tests', () => {
 
       // Fire 20 concurrent requests for the same user (limit = 2)
       const results = await Promise.all(
-        Array.from({ length: 20 }, () => checkAndIncrementPendingRequest(userId)),
+        Array.from({ length: 20 }, () => checkAndIncrementPendingRequest(request(userId))),
       );
 
       const allowed = results.filter((r) => r.allowed);
@@ -143,14 +141,9 @@ describe('Concurrency Middleware Integration Tests', () => {
       expect(allowed.length).toBe(2);
       expect(rejected.length).toBe(18);
 
-      // The key value should be exactly 2 after all atomic operations
-      const key = `PENDING_REQ:${userId}`;
-      const rawValue = await ioredisClient.get(key);
-      expect(rawValue).toBe('2');
-
-      // Clean up
-      await decrementPendingRequest(userId);
-      await decrementPendingRequest(userId);
+      // Exactly the two admitted runs hold a slot
+      const key = slotKey(userId);
+      expect(await ioredisClient.zcard(key)).toBe(2);
     });
   });
 
@@ -162,15 +155,15 @@ describe('Concurrency Middleware Integration Tests', () => {
 
       const userId = `user-decrement-${Date.now()}`;
 
-      await checkAndIncrementPendingRequest(userId);
-      await checkAndIncrementPendingRequest(userId);
+      const run = request(userId);
+      await checkAndIncrementPendingRequest(run);
+      await checkAndIncrementPendingRequest(request(userId));
 
       // Decrement once
-      await decrementPendingRequest(userId);
+      await decrementPendingRequest(run);
 
-      const key = `PENDING_REQ:${userId}`;
-      const rawValue = await ioredisClient.get(key);
-      expect(rawValue).toBe('1');
+      const key = slotKey(userId);
+      expect(await ioredisClient.zcard(key)).toBe(1);
     });
 
     test('should clean up key when count reaches zero', async () => {
@@ -180,11 +173,12 @@ describe('Concurrency Middleware Integration Tests', () => {
 
       const userId = `user-cleanup-${Date.now()}`;
 
-      await checkAndIncrementPendingRequest(userId);
-      await decrementPendingRequest(userId);
+      const run = request(userId);
+      await checkAndIncrementPendingRequest(run);
+      await decrementPendingRequest(run);
 
       // Key should be deleted (not left as "0")
-      const key = `PENDING_REQ:${userId}`;
+      const key = slotKey(userId);
       const exists = await ioredisClient.exists(key);
       expect(exists).toBe(0);
     });
@@ -196,12 +190,13 @@ describe('Concurrency Middleware Integration Tests', () => {
 
       const userId = `user-double-decr-${Date.now()}`;
 
-      await checkAndIncrementPendingRequest(userId);
-      await decrementPendingRequest(userId);
-      await decrementPendingRequest(userId); // Double-decrement
+      const run = request(userId);
+      await checkAndIncrementPendingRequest(run);
+      await decrementPendingRequest(run);
+      await decrementPendingRequest(run); // Double-decrement
 
       // Key should be deleted, not negative
-      const key = `PENDING_REQ:${userId}`;
+      const key = slotKey(userId);
       const exists = await ioredisClient.exists(key);
       expect(exists).toBe(0);
     });
@@ -214,18 +209,19 @@ describe('Concurrency Middleware Integration Tests', () => {
       const userId = `user-free-slot-${Date.now()}`;
 
       // Fill to limit
-      await checkAndIncrementPendingRequest(userId);
-      await checkAndIncrementPendingRequest(userId);
+      const run = request(userId);
+      await checkAndIncrementPendingRequest(run);
+      await checkAndIncrementPendingRequest(request(userId));
 
       // Verify at limit
-      const atLimit = await checkAndIncrementPendingRequest(userId);
+      const atLimit = await checkAndIncrementPendingRequest(request(userId));
       expect(atLimit.allowed).toBe(false);
 
       // Free a slot
-      await decrementPendingRequest(userId);
+      await decrementPendingRequest(run);
 
       // Should now be allowed again
-      const allowed = await checkAndIncrementPendingRequest(userId);
+      const allowed = await checkAndIncrementPendingRequest(request(userId));
       expect(allowed.allowed).toBe(true);
       expect(allowed.pendingRequests).toBe(2);
     });
@@ -238,9 +234,9 @@ describe('Concurrency Middleware Integration Tests', () => {
       }
 
       const userId = `user-ttl-${Date.now()}`;
-      await checkAndIncrementPendingRequest(userId);
+      await checkAndIncrementPendingRequest(request(userId));
 
-      const key = `PENDING_REQ:${userId}`;
+      const key = slotKey(userId);
       const ttl = await ioredisClient.ttl(key);
       expect(ttl).toBeGreaterThan(0);
       expect(ttl).toBeLessThanOrEqual(60);

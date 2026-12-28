@@ -7,12 +7,16 @@
 
 import { Keyv } from 'keyv';
 import { inspect } from 'util';
+import mongoose from 'mongoose';
 import { logger } from '@librechat/data-schemas';
+import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { TokenMethods } from '@librechat/data-schemas';
 import type { MCPOAuthTokens } from '~/mcp/oauth';
 import type { FlowLease } from '~/flow/manager';
 import {
+  MCPTokenStore,
   MCPTokenStorage,
+  MCPRefreshState,
   MCPTokenRefreshUnavailableError,
   MCPTokenStorageUnavailableError,
   ReauthenticationRequiredError,
@@ -96,7 +100,7 @@ describe('MCPTokenStorage', () => {
           findToken: store.findToken,
           validateClientBinding,
         }),
-      ).resolves.toBe(true);
+      ).resolves.toEqual({ authorized: true, signInEnded: false });
     });
 
     it.each([false, true])(
@@ -135,7 +139,7 @@ describe('MCPTokenStorage', () => {
             findToken: store.findToken,
             validateClientBinding,
           }),
-        ).resolves.toBe(false);
+        ).resolves.toEqual({ authorized: false, signInEnded: true });
         const client = await store.findToken({
           userId: 'u1',
           type: 'mcp_oauth_client',
@@ -191,7 +195,7 @@ describe('MCPTokenStorage', () => {
           findToken: store.findToken,
           validateClientBinding,
         }),
-      ).resolves.toBe(true);
+      ).resolves.toEqual({ authorized: true, signInEnded: false });
     });
 
     it('waits for credential persistence before recording rejection', async () => {
@@ -233,7 +237,7 @@ describe('MCPTokenStorage', () => {
           findToken: store.findToken,
           validateClientBinding,
         }),
-      ).resolves.toBe(false);
+      ).resolves.toEqual({ authorized: false, signInEnded: false });
     });
 
     it('accepts an expired access token only when a bound refresh token remains usable', async () => {
@@ -260,7 +264,7 @@ describe('MCPTokenStorage', () => {
           findToken: store.findToken,
           validateClientBinding,
         }),
-      ).resolves.toBe(true);
+      ).resolves.toEqual({ authorized: true, signInEnded: false });
     });
 
     it('accepts a bound refresh token after the expired access-token record is removed', async () => {
@@ -280,7 +284,7 @@ describe('MCPTokenStorage', () => {
           findToken: store.findToken,
           validateClientBinding,
         }),
-      ).resolves.toBe(true);
+      ).resolves.toEqual({ authorized: true, signInEnded: false });
     });
 
     it('rejects a refresh-only credential from a different client generation', async () => {
@@ -300,7 +304,7 @@ describe('MCPTokenStorage', () => {
           findToken: store.findToken,
           validateClientBinding,
         }),
-      ).resolves.toBe(false);
+      ).resolves.toEqual({ authorized: false, signInEnded: false });
     });
 
     it('rejects an expired access token without a usable refresh token', async () => {
@@ -320,7 +324,142 @@ describe('MCPTokenStorage', () => {
           findToken: store.findToken,
           validateClientBinding,
         }),
-      ).resolves.toBe(false);
+      ).resolves.toEqual({ authorized: false, signInEnded: true });
+    });
+
+    it('reports an ended sign-in when only the completed client record survives', async () => {
+      await storeClient();
+      const findToken = jest.fn(store.findToken);
+      await expect(
+        MCPTokenStorage.hasStoredAuthorization({
+          userId: 'u1',
+          serverName: 'srv1',
+          findToken,
+          validateClientBinding,
+        }),
+      ).resolves.toEqual({ authorized: false, signInEnded: true });
+      expect(findToken).toHaveBeenCalledTimes(3);
+      expect(findToken.mock.calls.map(([query]) => query.type)).toEqual([
+        'mcp_oauth',
+        'mcp_oauth_client',
+        'mcp_oauth_refresh',
+      ]);
+    });
+
+    it('does not report an ended sign-in for a registration with no completed sign-in', async () => {
+      await storeClient({});
+      const findToken = jest.fn(store.findToken);
+      await expect(
+        MCPTokenStorage.hasStoredAuthorization({
+          userId: 'u1',
+          serverName: 'srv1',
+          findToken,
+          validateClientBinding,
+        }),
+      ).resolves.toEqual({ authorized: false, signInEnded: false });
+      expect(findToken).toHaveBeenCalledTimes(3);
+    });
+
+    it('reports an ended sign-in for an expired access token with an expired renewal', async () => {
+      await createBoundToken(store, {
+        userId: 'u1',
+        type: 'mcp_oauth',
+        identifier: 'mcp:srv1',
+        token: 'enc:expired-access-token',
+        expiresIn: -60,
+      });
+      await createBoundToken(store, {
+        userId: 'u1',
+        type: 'mcp_oauth_refresh',
+        identifier: 'mcp:srv1:refresh',
+        token: 'enc:expired-refresh-token',
+        expiresIn: -60,
+      });
+      await storeClient();
+      const findToken = jest.fn(store.findToken);
+      await expect(
+        MCPTokenStorage.hasStoredAuthorization({
+          userId: 'u1',
+          serverName: 'srv1',
+          findToken,
+          validateClientBinding,
+        }),
+      ).resolves.toEqual({ authorized: false, signInEnded: true });
+      expect(findToken).toHaveBeenCalledTimes(3);
+    });
+
+    it('reports an ended sign-in when the provider dropped the client registration', async () => {
+      await createBoundToken(store, {
+        userId: 'u1',
+        type: 'mcp_oauth',
+        identifier: 'mcp:srv1',
+        token: 'enc:expired-access-token',
+        expiresIn: -60,
+      });
+      await expect(
+        MCPTokenStorage.hasStoredAuthorization({
+          userId: 'u1',
+          serverName: 'srv1',
+          findToken: store.findToken,
+          validateClientBinding,
+        }),
+      ).resolves.toEqual({ authorized: false, signInEnded: true });
+    });
+
+    it('reports no ended sign-in when reading stored records fails', async () => {
+      const findToken = jest.fn(async () => {
+        throw new Error('database unavailable');
+      });
+      await expect(
+        MCPTokenStorage.hasStoredAuthorization({
+          userId: 'u1',
+          serverName: 'srv1',
+          findToken,
+          validateClientBinding,
+        }),
+      ).resolves.toEqual({ authorized: false, signInEnded: false });
+      expect(findToken).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports no ended sign-in when decrypting the client record fails', async () => {
+      await createBoundToken(store, {
+        userId: 'u1',
+        type: 'mcp_oauth',
+        identifier: 'mcp:srv1',
+        token: 'enc:access-token',
+        expiresIn: 3600,
+      });
+      await store.createToken({
+        userId: 'u1',
+        type: 'mcp_oauth_client',
+        identifier: 'mcp:srv1:client',
+        token: 'undecryptable',
+        expiresIn: 3600,
+        metadata: storedBindingMetadata,
+      });
+      const findToken = jest.fn(store.findToken);
+      await expect(
+        MCPTokenStorage.hasStoredAuthorization({
+          userId: 'u1',
+          serverName: 'srv1',
+          findToken,
+          validateClientBinding,
+        }),
+      ).resolves.toEqual({ authorized: false, signInEnded: false });
+      expect(findToken).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports no ended sign-in when no records exist at all', async () => {
+      const findToken = jest.fn(store.findToken);
+      await expect(
+        MCPTokenStorage.hasStoredAuthorization({
+          userId: 'u1',
+          serverName: 'srv1',
+          findToken,
+          validateClientBinding,
+        }),
+      ).resolves.toEqual({ authorized: false, signInEnded: false });
+      expect(findToken).toHaveBeenCalledTimes(3);
     });
 
     it('rejects usable credentials that are bound to an older server configuration', async () => {
@@ -347,7 +486,7 @@ describe('MCPTokenStorage', () => {
             }
           },
         }),
-      ).resolves.toBe(false);
+      ).resolves.toEqual({ authorized: false, signInEnded: true });
     });
   });
 
@@ -2277,6 +2416,160 @@ describe('MCPTokenStorage', () => {
       expect(predicate()).toBe(true);
     };
 
+    it.each([true, false])(
+      'keeps the pair when expired access disappears during redemption (rotating: %s)',
+      async (rotating) => {
+        const serverName = 'expiry-during-refresh';
+        await seedRefreshableTokens(serverName);
+        const next = { ...rotatedTokens(2), refresh_token: rotating ? 'rt-2' : undefined };
+        const params = refreshParams(async () => {
+          await store.deleteTokens({
+            userId: 'u1',
+            type: 'mcp_oauth',
+            identifier: `mcp:${serverName}`,
+          });
+          return next;
+        }, serverName);
+
+        await expect(MCPTokenStorage.getTokens(params)).resolves.toMatchObject({
+          access_token: next.access_token,
+        });
+        await expect(
+          MCPTokenStorage.getTokens({ userId: 'u1', serverName, findToken: store.findToken }),
+        ).resolves.toMatchObject({
+          access_token: next.access_token,
+          refresh_token: rotating ? 'rt-2' : 'rt-1',
+        });
+      },
+    );
+
+    it.each([true, false])(
+      'refuses a spent refresh after a failed save (cleanup available: %s)',
+      async (available) => {
+        const serverName = `failed-save-${available}`;
+        await seedRefreshableTokens(serverName);
+        const params = refreshParams(async () => rotatedTokens(2), serverName);
+        const unavailable = async () => {
+          throw new Error('offline');
+        };
+        await expect(
+          MCPTokenStorage.getTokens({
+            ...params,
+            updateToken: unavailable,
+            deleteTokens: available ? store.deleteTokens : unavailable,
+          }),
+        ).rejects.toThrow(MCPTokenRefreshUnavailableError);
+        await expect(MCPTokenStorage.getTokens(params)).rejects.toThrow(
+          ReauthenticationRequiredError,
+        );
+        await expect(
+          MCPTokenStorage.hasStoredAuthorization({
+            ...params,
+            validateClientBinding: () => undefined,
+          }),
+        ).resolves.toEqual({ authorized: false, signInEnded: true });
+      },
+    );
+
+    it.each([undefined, 'rt-1'])(
+      'allows retry after a failed save without rotation (returned refresh: %s)',
+      async (refresh_token) => {
+        const serverName = `no-rotation-${refresh_token}`;
+        await seedRefreshableTokens(serverName);
+        const params = refreshParams(
+          async () => ({ ...rotatedTokens(2), refresh_token }),
+          serverName,
+        );
+        await expect(
+          MCPTokenStorage.getTokens({
+            ...params,
+            updateToken: async (query, data) => {
+              const result = await store.updateToken(query, data);
+              if (
+                query.type === 'mcp_oauth_client' &&
+                query.metadataCredentialSetId === credentialSetId
+              ) {
+                throw new Error('lost acknowledgement');
+              }
+              return result;
+            },
+          }),
+        ).rejects.toThrow(MCPTokenRefreshUnavailableError);
+        await expect(MCPTokenStorage.getTokens(params)).resolves.toMatchObject({
+          access_token: 'at-2',
+        });
+        await expect(MCPTokenStorage.getTokens(params)).resolves.toMatchObject({
+          refresh_token: 'rt-1',
+        });
+      },
+    );
+
+    it.each([
+      ['mcp_oauth', ''],
+      ['mcp_oauth_refresh', ':refresh'],
+      ['mcp_oauth_client', ':client'],
+    ])('refuses a replaced %s value during renewal', async (type, suffix) => {
+      const serverName = `replacement-${type}`;
+      await seedRefreshableTokens(serverName);
+      const query = { userId: 'u1', type, identifier: `mcp:${serverName}${suffix}` };
+      const params = refreshParams(async () => {
+        await store.updateToken(query, { token: 'enc:replacement' });
+        return rotatedTokens(2);
+      }, serverName);
+      await expect(MCPTokenStorage.getTokens(params)).rejects.toThrow(
+        ReauthenticationRequiredError,
+      );
+      await expect(store.findToken(query)).resolves.toMatchObject({ token: 'enc:replacement' });
+    });
+
+    it.each([
+      ['mcp_oauth_refresh', ':refresh'],
+      ['mcp_oauth_client', ':client'],
+    ])('never recreates %s lost along with the expired access row', async (type, suffix) => {
+      const serverName = `lost-${type}`;
+      await seedRefreshableTokens(serverName);
+      const params = refreshParams(async () => {
+        await store.deleteTokens({ userId: 'u1', type, identifier: `mcp:${serverName}${suffix}` });
+        await store.deleteTokens({
+          userId: 'u1',
+          type: 'mcp_oauth',
+          identifier: `mcp:${serverName}`,
+        });
+        return rotatedTokens(2);
+      }, serverName);
+      await expect(MCPTokenStorage.getTokens(params)).rejects.toThrow(
+        ReauthenticationRequiredError,
+      );
+      await expect(store.findToken({ userId: 'u1', type })).resolves.toBeNull();
+      await expect(store.findToken({ userId: 'u1', type: 'mcp_oauth' })).resolves.toBeNull();
+    });
+
+    it('does not send a stale refresh read after a different scope completes rotation', async () => {
+      const serverName = 'delayed-client';
+      await seedRefreshableTokens(serverName);
+      const params = refreshParams(async () => rotatedTokens(2), serverName);
+      const findToken: TokenMethods['findToken'] = async (query) => {
+        const record = await store.findToken(query);
+        if (query.type === 'mcp_oauth_client') {
+          await MCPTokenStorage.forceRefreshTokens(params);
+        }
+        return record;
+      };
+      await expect(
+        MCPTokenStorage.forceRefreshTokens({
+          ...params,
+          findToken,
+          singleFlightScope: 'other',
+          refreshTokens: async () => {
+            throw new ReauthenticationRequiredError(serverName, 'invalid_client');
+          },
+        }),
+      ).rejects.toThrow(MCPTokenRefreshUnavailableError);
+      await expect(MCPTokenStorage.getTokens(params)).resolves.toMatchObject({
+        refresh_token: 'rt-2',
+      });
+    });
+
     it('coalesces concurrent refresh calls into a single token-endpoint redemption', async () => {
       // Unique server names per test keep single-flight keys isolated, so a
       // failed test can't leave an unsettled in-flight entry that later tests join.
@@ -2372,6 +2665,107 @@ describe('MCPTokenStorage', () => {
       ).toMatchObject({ token: 'enc:rt-1' });
     });
 
+    it.each(['response', 'write'])(
+      'preserves revocation without reuse on disconnect during %s',
+      async (stage) => {
+        const serverName = `disconnect-rotation-${stage}`;
+        await seedRefreshableTokens(serverName);
+        await store.updateToken(
+          { userId: 'u1', type: 'mcp_oauth', identifier: `mcp:${serverName}` },
+          { expiresIn: 3600 },
+        );
+        let teardown: Promise<() => void> | undefined;
+        const params = refreshParams(async () => {
+          if (stage === 'response')
+            teardown = MCPTokenStorage.beginRefreshTeardown('u1', serverName);
+          return rotatedTokens(2);
+        }, serverName);
+        params.updateToken = async (query, data) => {
+          const updated = await store.updateToken(query, data);
+          if (!teardown && query.type === 'mcp_oauth_refresh')
+            teardown = MCPTokenStorage.beginRefreshTeardown('u1', serverName);
+          return updated;
+        };
+        await expect(MCPTokenStorage.forceRefreshTokens(params)).resolves.toBeNull();
+        const release = await teardown;
+        try {
+          await expect(
+            MCPTokenStorage.getTokens({ userId: 'u1', serverName, findToken: store.findToken }),
+          ).resolves.toMatchObject({ refresh_token: 'rt-1' });
+        } finally {
+          release?.();
+        }
+        await expect(MCPTokenStorage.forceRefreshTokens(params)).rejects.toThrow(
+          ReauthenticationRequiredError,
+        );
+      },
+    );
+
+    it('remembers a newer spent refresh when sign-in replaces an older spent record', async () => {
+      const serverName = 'sign-in-during-outage';
+      await seedRefreshableTokens(serverName);
+      const params = refreshParams(async () => rotatedTokens(2), serverName);
+      const lostLease = {
+        ...params,
+        coordinateRefresh: false,
+        flowManager: {
+          getLeaseGeneration: async () => 1,
+          acquireLease: async () => null,
+        },
+      };
+      await expect(MCPTokenStorage.forceRefreshTokens(lostLease)).resolves.toBeNull();
+      await MCPTokenStorage.storeTokens({
+        ...params,
+        tokens: rotatedTokens(3),
+        clientInfo: { client_id: 'signed-in' },
+        metadata: storedBindingMetadata,
+        onStoreCommitted: async () => {
+          await expect(
+            MCPTokenStorage.forceRefreshTokens({
+              ...lostLease,
+              updateToken: async () => {
+                throw new Error('offline');
+              },
+            }),
+          ).resolves.toBeNull();
+        },
+      });
+      await expect(MCPTokenStorage.forceRefreshTokens(params)).rejects.toThrow(
+        ReauthenticationRequiredError,
+      );
+    });
+
+    it('lets an interactive sign-in finish when renewal cannot take its lease', async () => {
+      const serverName = 'sign-in-during-renewal';
+      await seedRefreshableTokens(serverName);
+      const manager = new FlowStateManager(new Keyv(), { ttl: 30000, ci: true });
+      const params = refreshParams(async () => rotatedTokens(2), serverName);
+      await MCPTokenStorage.storeTokens({
+        ...params,
+        flowManager: manager,
+        tokens: rotatedTokens(3),
+        clientInfo: { client_id: 'signed-in' },
+        metadata: storedBindingMetadata,
+        onStorePreparing: async () => {
+          // The sign-in holds its lease and has already read the old refresh record.
+          await expect(
+            MCPTokenStorage.forceRefreshTokens({
+              ...params,
+              coordinateRefresh: false,
+              flowManager: {
+                getLeaseGeneration: (id) => manager.getLeaseGeneration(id),
+                acquireLease: (id, options) => manager.acquireLease(id, { ...options, waitMs: 0 }),
+              },
+            }),
+          ).resolves.toBeNull();
+        },
+      });
+      await expect(MCPTokenStorage.getTokens(params)).resolves.toMatchObject({
+        access_token: 'at-3',
+        refresh_token: 'rt-3',
+      });
+    });
+
     it('discards a remote refresh response after teardown advances the durable generation', async () => {
       await seedRefreshableTokens('remote-teardown-srv');
       const refreshTokens = jest.fn().mockResolvedValue(rotatedTokens(2));
@@ -2393,17 +2787,9 @@ describe('MCPTokenStorage', () => {
         }),
       ).resolves.toBeNull();
 
-      expect(flowManager.acquireLease).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({ expectedGeneration: 7 }),
-      );
-      expect(
-        await store.findToken({
-          userId: 'u1',
-          type: 'mcp_oauth_refresh',
-          identifier: 'mcp:remote-teardown-srv:refresh',
-        }),
-      ).toMatchObject({ token: 'enc:rt-1' });
+      await expect(
+        MCPTokenStorage.getTokens(refreshParams(refreshTokens, 'remote-teardown-srv')),
+      ).rejects.toThrow(ReauthenticationRequiredError);
     });
 
     it('returns committed refresh tokens when distributed lease release fails', async () => {
@@ -3598,7 +3984,7 @@ describe('MCPTokenStorage', () => {
             findToken: store.findToken,
             validateClientBinding: () => undefined,
           }),
-        ).resolves.toBe(false);
+        ).resolves.toEqual({ authorized: false, signInEnded: true });
       } finally {
         releaseWrite();
         jest.useRealTimers();
@@ -3647,7 +4033,7 @@ describe('MCPTokenStorage', () => {
             findToken: store.findToken,
             validateClientBinding: () => undefined,
           }),
-        ).resolves.toBe(false);
+        ).resolves.toEqual({ authorized: false, signInEnded: true });
       },
     );
 
@@ -3780,7 +4166,7 @@ describe('MCPTokenStorage', () => {
             findToken: store.findToken,
             validateClientBinding: () => undefined,
           }),
-        ).resolves.toBe(false);
+        ).resolves.toEqual({ authorized: false, signInEnded: true });
       },
     );
 
@@ -4048,5 +4434,173 @@ describe('MCPTokenStorage', () => {
         credential_set_id: result.credential_set_id,
       });
     });
+  });
+});
+
+describe('MCPTokenStorage against the token collection', () => {
+  /** The rest of this file replaces data-schemas; the collection needs the real methods. */
+  const { createModels, createMethods } =
+    jest.requireActual<typeof import('@librechat/data-schemas')>('@librechat/data-schemas');
+  let mongo: MongoMemoryServer;
+  let methods: ReturnType<typeof createMethods>;
+
+  beforeAll(async () => {
+    mongo = await MongoMemoryServer.create();
+    await mongoose.connect(mongo.getUri());
+    createModels(mongoose);
+    methods = createMethods(mongoose);
+  });
+
+  afterAll(async () => {
+    await mongoose.disconnect();
+    await mongo.stop();
+  });
+
+  it('keeps a replacement access record that arrives just before expiry recovery inserts', async () => {
+    const userId = new mongoose.Types.ObjectId().toString();
+    const serverName = 'competing-access';
+    const access = { userId, type: 'mcp_oauth', identifier: `mcp:${serverName}` };
+    await MCPTokenStorage.storeTokens({
+      ...methods,
+      userId,
+      serverName,
+      tokens: {
+        access_token: 'old',
+        refresh_token: 'original',
+        token_type: 'Bearer',
+        expires_in: 0,
+      },
+      clientInfo: { client_id: 'client' },
+      metadata: storedBindingMetadata,
+    });
+    await expect(
+      MCPTokenStorage.getTokens({
+        ...methods,
+        userId,
+        serverName,
+        refreshTokens: async () => {
+          await methods.deleteTokens(access);
+          return {
+            access_token: 'new',
+            refresh_token: 'rotated',
+            token_type: 'Bearer',
+            obtained_at: Date.now(),
+          };
+        },
+        createToken: async (data, options) => {
+          await methods.createToken({ ...access, token: 'replacement', expiresIn: 3600 });
+          return methods.createToken(data, options);
+        },
+      }),
+    ).rejects.toThrow(ReauthenticationRequiredError);
+    const records = await mongoose.models.Token.find(access).lean();
+    expect(records.map((record) => record.token)).toEqual(['replacement']);
+  });
+
+  it.each([true, false])(
+    'preserves a concurrent spent mark after failed sign-in (new refresh: %s)',
+    async (replace) => {
+      const storage = {
+        ...methods,
+        userId: new mongoose.Types.ObjectId().toString(),
+        serverName: 'sign-in-rollback',
+        clientInfo: { client_id: 'client' },
+        metadata: storedBindingMetadata,
+      };
+      await MCPTokenStorage.storeTokens({
+        ...storage,
+        tokens: {
+          access_token: 'old',
+          refresh_token: 'spent',
+          token_type: 'Bearer',
+          credential_set_id: credentialSetId,
+        },
+      });
+      await expect(
+        MCPTokenStorage.storeTokens({
+          ...storage,
+          tokens: {
+            access_token: 'new',
+            refresh_token: replace ? 'replacement' : undefined,
+            token_type: 'Bearer',
+            credential_set_id: 'replacement',
+          },
+          onStorePreparing: async () => {
+            const peer = new MCPTokenStore(new MCPRefreshState());
+            await expect(
+              peer.forceRefreshTokens({
+                ...storage,
+                flowManager: {
+                  getLeaseGeneration: async () => 1,
+                  acquireLease: async () => null,
+                },
+                refreshTokens: async () => ({
+                  access_token: 'renewed',
+                  refresh_token: 'rotated',
+                  token_type: 'Bearer',
+                  obtained_at: Date.now(),
+                }),
+              }),
+            ).resolves.toBeNull();
+          },
+          onStoreCommitted: async () => {
+            throw new Error('completion rejected');
+          },
+        }),
+      ).rejects.toThrow('completion rejected');
+      const restored = await MCPTokenStorage.getTokens(storage);
+      expect(restored?.access_token).toBe('old');
+      expect(restored?.refresh_token).toBeUndefined();
+    },
+  );
+
+  it('keeps the earlier grant whole when completing a sign-in without a refresh token fails', async () => {
+    const userId = new mongoose.Types.ObjectId().toString();
+    const storage = {
+      userId,
+      serverName: 'srv1',
+      createToken: methods.createToken,
+      updateToken: methods.updateToken,
+      deleteTokens: methods.deleteTokens,
+      findToken: methods.findToken,
+      metadata: storedBindingMetadata,
+    };
+    const readRecords = () =>
+      mongoose.models.Token.find({ userId }, { _id: 0, type: 1, token: 1, metadata: 1 })
+        .sort({ type: 1 })
+        .lean();
+    await MCPTokenStorage.storeTokens({
+      ...storage,
+      tokens: {
+        access_token: 'prior-access',
+        refresh_token: 'prior-refresh',
+        token_type: 'Bearer',
+        credential_set_id: credentialSetId,
+      },
+      clientInfo: { client_id: 'prior-client' },
+    });
+    const prior = await readRecords();
+
+    await expect(
+      MCPTokenStorage.storeTokens({
+        ...storage,
+        tokens: {
+          access_token: 'new-access',
+          token_type: 'Bearer',
+          credential_set_id: 'credential-set-new',
+        },
+        clientInfo: { client_id: 'new-client' },
+        onStoreCommitted: async () => {
+          throw new Error('completion rejected');
+        },
+      }),
+    ).rejects.toThrow('completion rejected');
+
+    expect(prior.map(({ type }) => type)).toEqual([
+      'mcp_oauth',
+      'mcp_oauth_client',
+      'mcp_oauth_refresh',
+    ]);
+    expect(await readRecords()).toEqual(prior);
   });
 });

@@ -43,6 +43,10 @@ export function clearPendingApprovalForTerminal(
   }
 }
 
+/** Whether the pane created this conversation and no `created` frame has confirmed it. */
+export const isUnconfirmedConversation = ({ run, streamId }: ResumableSubscription): boolean =>
+  run.optimisticStreamIds.has(streamId) && !run.createdStreamIds.has(streamId);
+
 /**
  * A run that ended with no frame to say so, in a conversation the pane created optimistically
  * and whose `created` frame never arrived (a turn too fast to be seen, or a stream that never
@@ -56,8 +60,8 @@ export async function settleOptimisticConversation(
   { sub, host }: TerminalContext,
   conversationId: string,
 ): Promise<boolean> {
-  const { run, streamId } = sub;
-  if (run.createdStreamIds.has(streamId) || !run.optimisticStreamIds.has(streamId)) {
+  const { streamId } = sub;
+  if (!isUnconfirmedConversation(sub)) {
     return true;
   }
   try {

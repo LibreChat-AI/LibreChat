@@ -13,7 +13,7 @@ import { useLocalize } from '~/hooks';
  *  button; the menu holds the rest: deleting one version, discarding edits, deleting it. */
 export default function Menu({
   group,
-  versionId,
+  version,
   canDelete,
   dirty,
   onDiscard,
@@ -22,7 +22,7 @@ export default function Menu({
 }: {
   group: TPromptGroup;
   /** The version picked in the history, when it can be deleted on its own. */
-  versionId?: string;
+  version?: { id: string; number: number; live: boolean };
   canDelete: boolean;
   /** Whether the form holds edits the stored prompt does not have. */
   dirty: boolean;
@@ -33,6 +33,9 @@ export default function Menu({
   const localize = useLocalize();
   const [deleting, setDeleting] = useState(false);
   const [deletingVersion, setDeletingVersion] = useState(false);
+  /* The version the confirmation was opened for: deleting it moves the selection on while
+     the dialog is still closing. */
+  const [target, setTarget] = useState(version);
   const deleteRef = useRef<HTMLButtonElement>(null);
   const versionRef = useRef<HTMLButtonElement>(null);
   const publish = usePublishEntry({
@@ -47,10 +50,13 @@ export default function Menu({
     {
       label: localize('com_ui_prompt_delete_version'),
       icon: <History className="text-text-secondary size-4" aria-hidden="true" />,
-      show: canDelete && versionId != null,
+      show: canDelete && version != null,
       hideOnClick: false,
       ref: versionRef,
-      onClick: () => setDeletingVersion(true),
+      onClick: () => {
+        setTarget(version);
+        setDeletingVersion(true);
+      },
     },
     {
       label: localize('com_agents_editor_leave_discard'),
@@ -60,7 +66,7 @@ export default function Menu({
     },
     {
       separate: true,
-      show: canDelete && (versionId != null || dirty),
+      show: canDelete && (publish.item != null || version != null || dirty),
     },
     {
       label: localize('com_ui_prompt_delete'),
@@ -91,9 +97,11 @@ export default function Menu({
             open={deletingVersion}
             onOpenChange={setDeletingVersion}
             triggerRef={versionRef}
-            promptId={versionId}
+            promptId={target?.id}
             groupId={group._id ?? ''}
             promptName={group.name}
+            versionNumber={target?.number}
+            isLive={target?.live}
             onDelete={onVersionDeleted}
           />
         </>

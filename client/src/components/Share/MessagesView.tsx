@@ -23,7 +23,7 @@ export default function MessagesView({
               <EmptyState icon={MessagesSquare} title={localize('com_ui_nothing_found')} />
             ) : (
               <>
-                <div>
+                <div data-print-thread="">
                   <MultiMessage
                     key={conversationId} // avoid internal state mixture
                     messagesTree={_messagesTree}

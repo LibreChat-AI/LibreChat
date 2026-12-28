@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { FixedScheduleConflict } from '@librechat/data-schemas';
 import type { ISchedule, IScheduleRun } from '@librechat/data-schemas';
+import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type { SchedulesHandlersDeps } from './handlers';
 import type { ServerRequest } from '~/types';
@@ -24,7 +25,7 @@ function fullScheduleDoc(overrides: Partial<ISchedule> = {}): ISchedule {
     file_ids: ['file-1'],
     enabled: true,
     disabledReason: undefined,
-    nextRunAt: new Date('2026-07-21T12:00:00Z'),
+    nextRunAt: new Date('2099-07-21T12:00:00Z'),
     lastRun: { conversationId: 'c1', status: 'success', firedAt: new Date() },
     runCount: 3,
     failureCount: 0,
@@ -106,6 +107,46 @@ describe('toWireSchedule', () => {
     expect(available).toBe(true);
     expect(wire).not.toHaveProperty('mcpConsent');
     expect(toWireSchedule(fullScheduleDoc()).hasMCPConsent).toBeUndefined();
+  });
+
+  it('says when tool access ends, where the deployment asks for it', () => {
+    const limits = { mcpConsent: { enabled: true, maxLifetimeHours: 168 } };
+    const endsAt = new Date('2026-12-01T08:00:00Z');
+    const mcpConsent = {
+      version: 1 as const,
+      revision: 'grant',
+      scheduleRevision: 0,
+      consents: [],
+      everything: true as const,
+      grantedAtMs: 1,
+      absoluteExpiresAtMs: endsAt.getTime(),
+      revokedAtMs: null,
+    };
+    const held = { mcpConsent, configRevision: 0 };
+    const ends = (overrides: Partial<ISchedule>, given: typeof limits | object = limits) =>
+      toWireSchedule(fullScheduleDoc(overrides), given).accessEndsAt;
+    expect(ends(held)).toBe(endsAt.toISOString());
+    expect(toWireSchedule(fullScheduleDoc(held), limits).accessGivenAt).toBe(
+      new Date(1).toISOString(),
+    );
+    expect(ends(held, {})).toBeUndefined();
+    expect(ends({ mcpConsent: undefined })).toBeUndefined();
+    // Withdrawn, or made for the schedule before an edit: not a matter of time.
+    expect(ends({ ...held, mcpConsent: { ...mcpConsent, revokedAtMs: 2 } })).toBeUndefined();
+    expect(ends({ ...held, configRevision: 1 })).toBeUndefined();
+  });
+
+  it('says a due run is waiting until it is on record', () => {
+    const due = new Date(Date.now() - 60_000);
+    const schedule = fullScheduleDoc({ nextRunAt: due, enabled: true });
+    const run = (scheduledFor: Date) => [{ scheduledFor, conversationId: 'c1' } as IScheduleRun];
+    expect(toWireSchedule(schedule).waiting).toBe(true);
+    expect(toWireSchedule(schedule, {}, run(new Date(0))).waiting).toBe(true);
+    expect(toWireSchedule(schedule, {}, run(due)).waiting).toBeUndefined();
+    expect(toWireSchedule({ ...schedule, enabled: false }).waiting).toBeUndefined();
+    expect(toWireSchedule(schedule, { enabled: false }).waiting).toBeUndefined();
+    const later = new Date(Date.now() + 60_000);
+    expect(toWireSchedule({ ...schedule, nextRunAt: later }).waiting).toBeUndefined();
   });
 
   it('preserves the public field values', () => {
@@ -198,9 +239,11 @@ function makeCreateDeps(over: Partial<SchedulesHandlersDeps> = {}): SchedulesHan
       autoDisableAfterFailures: 5,
       admissionConcurrency: 20,
       fireConcurrency: 5,
+      startWithinMinutes: 60,
       mcpPreflightConcurrency: 3,
       mcpPreflightTimeoutMs: 300_000,
       requireProject: false,
+      once: { lateMinutes: 1440, keepDays: 30 },
     }),
     preflightMCP: jest.fn().mockResolvedValue([]),
     canViewAgent: async () => true,
@@ -250,6 +293,7 @@ describe('fixed chat creation', () => {
         expect(deps.methods.createScheduleWithSlot).toHaveBeenCalledWith(
           expect.objectContaining({ user: 'user-1', tenantId: 't1', targetConversationId: target }),
           10,
+          undefined,
         );
       } else expect(deps.methods.createScheduleWithSlot).not.toHaveBeenCalled();
     },
@@ -569,9 +613,11 @@ describe('create with a cron cadence', () => {
         autoDisableAfterFailures: 5,
         admissionConcurrency: 20,
         fireConcurrency: 5,
+        startWithinMinutes: 60,
         mcpPreflightConcurrency: 3,
         mcpPreflightTimeoutMs: 300_000,
         requireProject: false,
+        once: { lateMinutes: 1440, keepDays: 30 },
       }),
     });
     (deps.methods.getScheduleByClientRequestId as jest.Mock).mockResolvedValue(committed);
@@ -594,9 +640,11 @@ describe('create with a cron cadence', () => {
         autoDisableAfterFailures: 5,
         admissionConcurrency: 20,
         fireConcurrency: 5,
+        startWithinMinutes: 60,
         mcpPreflightConcurrency: 3,
         mcpPreflightTimeoutMs: 300_000,
         requireProject: false,
+        once: { lateMinutes: 1440, keepDays: 30 },
       }),
     });
     const { res, captured } = makeRes();
@@ -622,9 +670,11 @@ describe('create with a cron cadence', () => {
         autoDisableAfterFailures: 5,
         admissionConcurrency: 20,
         fireConcurrency: 5,
+        startWithinMinutes: 60,
         mcpPreflightConcurrency: 3,
         mcpPreflightTimeoutMs: 300_000,
         requireProject: false,
+        once: { lateMinutes: 1440, keepDays: 30 },
       }),
     });
     const { res, captured } = makeRes();
@@ -1139,6 +1189,7 @@ describe('attachment id deduplication', () => {
     expect(deps.methods.createScheduleWithSlot).toHaveBeenCalledWith(
       expect.objectContaining({ file_ids: ['file-a'] }),
       expect.any(Number),
+      undefined,
     );
   });
 });
@@ -1175,9 +1226,11 @@ describe('updateSchedule cadence timezone resolution', () => {
         autoDisableAfterFailures: 5,
         admissionConcurrency: 20,
         fireConcurrency: 5,
+        startWithinMinutes: 60,
         mcpPreflightConcurrency: 3,
         mcpPreflightTimeoutMs: 300_000,
         requireProject: false,
+        once: { lateMinutes: 1440, keepDays: 30 },
       }),
     });
     (deps.methods.getScheduleById as jest.Mock).mockResolvedValue(nyRow(false));
@@ -1202,9 +1255,11 @@ describe('updateSchedule cadence timezone resolution', () => {
         autoDisableAfterFailures: 5,
         admissionConcurrency: 20,
         fireConcurrency: 5,
+        startWithinMinutes: 60,
         mcpPreflightConcurrency: 3,
         mcpPreflightTimeoutMs: 300_000,
         requireProject: false,
+        once: { lateMinutes: 1440, keepDays: 30 },
       }),
     });
     (deps.methods.getScheduleById as jest.Mock).mockResolvedValue({
@@ -1237,9 +1292,11 @@ describe('updateSchedule cadence timezone resolution', () => {
         autoDisableAfterFailures: 5,
         admissionConcurrency: 20,
         fireConcurrency: 5,
+        startWithinMinutes: 60,
         mcpPreflightConcurrency: 3,
         mcpPreflightTimeoutMs: 300_000,
         requireProject: false,
+        once: { lateMinutes: 1440, keepDays: 30 },
       }),
     });
     (deps.methods.getScheduleById as jest.Mock).mockResolvedValue({
@@ -1417,6 +1474,47 @@ describe('unattended MCP admission', () => {
     },
   );
 
+  it.each<[string, Omit<ScheduleMCPOutcome, 'server'>, boolean | Error, boolean]>([
+    ['asks for the sign-in', { status: 'mcp_reauth_required' }, true, true],
+    ['keeps a reconnect', { status: 'mcp_reauth_required' }, false, false],
+    [
+      'keeps a server a sign-in would not make ready',
+      {
+        status: 'mcp_configuration_missing',
+        detail: 'unattended_auth_required',
+        reason: 'provider_missing',
+        recovery: 'configure',
+      },
+      true,
+      false,
+    ],
+    [
+      'keeps the servers when the sign-in could not be looked up',
+      { status: 'mcp_reauth_required' },
+      new Error('store down'),
+      false,
+    ],
+  ])('on a refused strict create, %s', async (_title, failure, required, asks) => {
+    const outcome = { server: 'Graph', ...failure };
+    const deps = makeCreateDeps({
+      isSignInRequired: async () => {
+        if (required instanceof Error) throw required;
+        return required;
+      },
+      preflightMCP: async () => {
+        throw new PreflightError([outcome]);
+      },
+    });
+    const req = makeCreateReq();
+    Object.assign(req.body, { mcpStrict: true });
+    const { res, captured } = makeRes();
+    await createSchedulesHandlers(deps).createSchedule(req, res);
+    expect(captured.status).toBe(400);
+    const { mcp, skipped } = captured.body as { mcp?: object; skipped?: string };
+    expect({ mcp, skipped }).toEqual(asks ? { skipped: 'sign_in_required' } : { mcp: [outcome] });
+    expect(deps.methods.createScheduleWithSlot).not.toHaveBeenCalled();
+  });
+
   it.each([
     'mcp_reauth_required',
     'mcp_configuration_missing',
@@ -1528,6 +1626,19 @@ describe('Run Now admission', () => {
       expect(fireNow).toHaveBeenCalledTimes(lease ? 1 : 0);
     },
   );
+});
+
+describe('Run Now while a run is being started', () => {
+  it('refuses with the same skipped code as a run that is already going', async () => {
+    const deps = makeCreateDeps({ fireNow: async () => null });
+    jest.mocked(deps.methods.getScheduleById).mockResolvedValue(fullScheduleDoc());
+    const req = makeCreateReq();
+    req.params = { id: 'sched-1' };
+    const { res, captured } = makeRes();
+    await createSchedulesHandlers(deps).runScheduleNow(req, res);
+    expect(captured.status).toBe(409);
+    expect(captured.body).toMatchObject({ skipped: 'overlap' });
+  });
 });
 
 describe('Run Now MCP failures', () => {
@@ -1717,9 +1828,11 @@ describe('createSchedule where the owner authorizes a schedule as it is created'
     autoDisableAfterFailures: 5,
     admissionConcurrency: 20,
     fireConcurrency: 5,
+    startWithinMinutes: 60,
     mcpPreflightConcurrency: 3,
     mcpPreflightTimeoutMs: 300_000,
     requireProject: false,
+    once: { lateMinutes: 1440, keepDays: 30 },
     ...(consent && { mcpConsent: { enabled: true, maxLifetimeHours: 24 } }),
   });
   const authorization = {
@@ -1858,9 +1971,11 @@ describe('updateSchedule where the owner authorizes the schedule again as they e
     autoDisableAfterFailures: 5,
     admissionConcurrency: 20,
     fireConcurrency: 5,
+    startWithinMinutes: 60,
     mcpPreflightConcurrency: 3,
     mcpPreflightTimeoutMs: 300_000,
     requireProject: false,
+    once: { lateMinutes: 1440, keepDays: 30 },
     ...(consent && { mcpConsent: { enabled: true, maxLifetimeHours: 24 } }),
   });
   const authorization = {
@@ -1919,6 +2034,54 @@ describe('updateSchedule where the owner authorizes the schedule again as they e
     invocationMode: 'delegated',
   });
 
+  it.each([
+    ['an edit', { name: 'Renamed' }],
+    ['an edit that authorizes again', { name: 'Renamed', authorization }],
+  ])(
+    'refuses %s whose schedule ended meanwhile, so that it can be tried again',
+    async (_n, body) => {
+      const update = jest.fn(async () => null);
+      const deps = makeCreateDeps({
+        isUserDeleting: jest.fn(async () => false),
+        getLimits: getLimits(true),
+        canViewAgent: jest.fn(async () => true),
+        renew: jest.fn(async () => ({ enrollment: made, basis: stored })),
+        grant: jest.fn(),
+        preflightMCP: jest.fn(async () => []),
+      } as Partial<SchedulesHandlersDeps>);
+      deps.methods.updateScheduleById = update as never;
+      const row = {
+        id: 'sched-1',
+        enabled: true,
+        agent_id: 'agent-1',
+        cadence: { frequency: 'daily', hour: 8, minute: 0 },
+        timezone: 'UTC',
+        nextRunAt: new Date('2026-07-31T09:00:00Z'),
+        configRevision: 7,
+        mcpConsent: stored,
+      };
+      (deps.methods.getScheduleById as jest.Mock)
+        .mockResolvedValueOnce(row)
+        .mockResolvedValue({ ...row, enabled: false, finishedAt: new Date() });
+      const { res, captured } = makeRes();
+      await createSchedulesHandlers(deps).updateSchedule(
+        {
+          params: { id: 'sched-1' },
+          body,
+          user: { id: 'user-1', tenantId: 't1', role: 'USER' },
+        } as never,
+        res,
+      );
+      expect(update.mock.calls[0]?.[4 as never]).toMatchObject({
+        expectedConfigRevision: 7,
+        expectedFinishedAt: null,
+      });
+      expect(captured.status).toBe(409);
+      expect(captured.body).toMatchObject({ error: expect.stringContaining('retry') });
+      expect(captured.body).not.toMatchObject({ code: 'consent_changed' });
+    },
+  );
+
   it('writes the new grant with the edit, made from the offer of the schedule for the revision the edit makes', async () => {
     // What the service decided against: read after the handler read the row, so it may
     // hold a pin the row the handler has does not.
@@ -1941,7 +2104,11 @@ describe('updateSchedule where the owner authorizes the schedule again as they e
     expect(write![3]).toMatchObject({ mcpConsentRequired: 1 });
     // The grant the edit replaces is named, so the write is refused if it is no longer the
     // stored one, and it is not carried over beside the new one.
-    expect(write![4]).toEqual({ expectedConfigRevision: 7, replacesMCPConsent: decided });
+    expect(write![4]).toEqual({
+      expectedConfigRevision: 7,
+      expectedFinishedAt: null,
+      replacesMCPConsent: decided,
+    });
     // Readiness is about the grant the schedule will have.
     expect(preflightMCP).toHaveBeenCalledWith(
       'agent-1',
@@ -1957,7 +2124,11 @@ describe('updateSchedule where the owner authorizes the schedule again as they e
     const { write } = await patch({ enabled: false, authorization }, { renew, grant: jest.fn() });
     expect(write![2]).toMatchObject({ mcpConsent: made });
     // One write cannot both replace the grant and move the old one forward.
-    expect(write![4]).toEqual({ expectedConfigRevision: 7, replacesMCPConsent: stored });
+    expect(write![4]).toEqual({
+      expectedConfigRevision: 7,
+      expectedFinishedAt: null,
+      replacesMCPConsent: stored,
+    });
   });
 
   it('makes it from the offer of the agent the edit moves the schedule to', async () => {
@@ -1972,7 +2143,11 @@ describe('updateSchedule where the owner authorizes the schedule again as they e
     expect(renew).not.toHaveBeenCalled();
     expect(write![2]).toMatchObject({ agent_id: 'agent-2', mcpConsent: made });
     // There is no stored grant for that agent to decide against: the one on the row is named.
-    expect(write![4]).toEqual({ expectedConfigRevision: 7, replacesMCPConsent: stored });
+    expect(write![4]).toEqual({
+      expectedConfigRevision: 7,
+      expectedFinishedAt: null,
+      replacesMCPConsent: stored,
+    });
   });
 
   it('changes nothing when the choice does not fit what can be offered', async () => {
@@ -2040,9 +2215,11 @@ describe('updateSchedule on a schedule its owner never authorized', () => {
     autoDisableAfterFailures: 5,
     admissionConcurrency: 20,
     fireConcurrency: 5,
+    startWithinMinutes: 60,
     mcpPreflightConcurrency: 3,
     mcpPreflightTimeoutMs: 300_000,
     requireProject: false,
+    once: { lateMinutes: 1440, keepDays: 30 },
     ...(mcpConsent && { mcpConsent }),
   });
   const consentOn = limits({ enabled: true, maxLifetimeHours: 24 });
@@ -2114,5 +2291,129 @@ describe('updateSchedule on a schedule its owner never authorized', () => {
     expect(toWireSchedule(fullScheduleDoc({ mcpConsentRequired: true }))).not.toHaveProperty(
       'mcpConsentRequired',
     );
+  });
+});
+
+describe('a run that waits for a server', () => {
+  const due = new Date(Date.now() - 60_000);
+  const mcpWait = { scheduledFor: due, until: new Date(due.getTime() + 300_000), servers: ['CS'] };
+  const waiting = () => ({ ...fullScheduleDoc(), enabled: true, nextRunAt: due, mcpWait });
+
+  it('is told about only while it is the one that waits', () => {
+    const until = mcpWait.until.toISOString();
+    expect(toWireSchedule(waiting()).mcpWait).toEqual({ servers: ['CS'], until });
+    const later = new Date(Date.now() + 60_000);
+    expect(toWireSchedule({ ...waiting(), nextRunAt: later }).mcpWait).toBeUndefined();
+  });
+
+  const decide = async (body: object, decided: ReturnType<typeof waiting> | null) => {
+    const wake = jest.fn();
+    const deps = makeCreateDeps({ isUserDeleting: async () => false, wake });
+    const save = jest.fn(async () => decided);
+    deps.methods.decideScheduleWait = save;
+    const req = makeCreateReq();
+    req.params = { id: 'sched-1' };
+    req.body = body;
+    const { res, captured } = makeRes();
+    await createSchedulesHandlers(deps).decideWait(req, res);
+    return { wake, save, captured };
+  };
+
+  it('stores the decision and has the scheduler look at once', async () => {
+    const body = { action: 'run', scheduledFor: due.toISOString() };
+    const { wake, save, captured } = await decide(body, waiting());
+    expect(save).toHaveBeenCalledWith('sched-1', expect.any(String), due, 'run');
+    expect(wake).toHaveBeenCalled();
+    expect(captured.body).toMatchObject({ mcpWait: { servers: ['CS'] } });
+  });
+
+  it('refuses when the wait is over, and a request it cannot read', async () => {
+    const over = await decide({ action: 'skip', scheduledFor: due.toISOString() }, null);
+    expect(over.captured.status).toBe(409);
+    expect(over.wake).not.toHaveBeenCalled();
+    const bad = await decide({ action: 'later', scheduledFor: due.toISOString() }, null);
+    expect(bad.captured.status).toBe(400);
+    expect(bad.save).not.toHaveBeenCalled();
+  });
+});
+
+describe('updateSchedule on when a schedule ends', () => {
+  const day = (days: number) => new Date(Date.now() + days * 86_400_000);
+  const row = {
+    id: 'sched-1',
+    enabled: true,
+    agent_id: 'agent-1',
+    cadence: { frequency: 'daily', hour: 8, minute: 0 },
+    timezone: 'UTC',
+    nextRunAt: day(1),
+    configRevision: 1,
+  };
+  const edit = async (stored: object, body: object) => {
+    const deps = makeCreateDeps({
+      isUserDeleting: jest.fn(async () => false),
+      canViewAgent: jest.fn(async () => true),
+      preflightMCP: jest.fn(async () => []),
+    } as Partial<SchedulesHandlersDeps>);
+    const update = jest.fn(async (..._args: unknown[]) => ({ ...row, ...stored }));
+    const revive = jest.fn(async (..._args: unknown[]) => ({ ...row, ...stored }));
+    Object.assign(deps.methods, { updateScheduleById: update, updateScheduleWithSlot: revive });
+    (deps.methods.getScheduleById as jest.Mock).mockResolvedValue({ ...row, ...stored });
+    const { res, captured } = makeRes();
+    await createSchedulesHandlers(deps).updateSchedule(
+      {
+        params: { id: 'sched-1' },
+        body,
+        user: { id: 'user-1', tenantId: 't1', role: 'USER' },
+      } as unknown as ServerRequest,
+      res,
+    );
+    const [, , set, unset] = update.mock.calls[0] ?? revive.mock.calls[0] ?? [];
+    return { captured, set, unset, revived: revive.mock.calls.length > 0 };
+  };
+
+  it('sets an end and arms the next run before it', async () => {
+    const { set } = await edit({}, { endsAt: day(3).toISOString() });
+    expect(set).toMatchObject({ endsAt: expect.any(Date), nextRunAt: expect.any(Date) });
+  });
+
+  it('clears the end with null, and keeps it where an edit does not name it', async () => {
+    const cleared = await edit({ endsAt: day(3) }, { endsAt: null });
+    expect(cleared.unset).toEqual({ endsAt: 1 });
+    expect(cleared.set).not.toHaveProperty('endsAt');
+    const kept = await edit({ endsAt: day(3) }, { name: 'Renamed' });
+    expect(kept.set).not.toHaveProperty('endsAt');
+    expect(kept.unset).toBeUndefined();
+  });
+
+  it('drops the end of one that runs once from now on', async () => {
+    const cadence = { frequency: 'once', at: day(2).toISOString() };
+    const body = { cadence, endsAt: day(4).toISOString() };
+    const { set, unset } = await edit({ endsAt: day(3) }, body);
+    expect(set).not.toHaveProperty('endsAt');
+    expect(unset).toEqual({ endsAt: 1 });
+  });
+
+  it('refuses an end that leaves no run', async () => {
+    const { captured, set } = await edit({}, { endsAt: day(-1).toISOString() });
+    expect(captured).toMatchObject({ status: 400, body: { code: 'time_passed' } });
+    expect(set).toBeUndefined();
+  });
+
+  it('lets one be renamed while its last run is still going', async () => {
+    const stored = { endsAt: day(-1), nextRunAt: undefined };
+    expect((await edit(stored, { name: 'Renamed' })).captured.status ?? 200).toBe(200);
+    expect((await edit(stored, { timezone: 'Asia/Tokyo' })).captured.status).toBe(400);
+  });
+
+  it('turns a finished one on again only with a later end or none', async () => {
+    const finished = {
+      endsAt: day(-1),
+      enabled: false,
+      nextRunAt: undefined,
+      finishedAt: day(-1),
+    };
+    expect((await edit(finished, { enabled: true })).captured.status).toBe(400);
+    const again = await edit(finished, { enabled: true, endsAt: day(3).toISOString() });
+    expect(again).toMatchObject({ revived: true, unset: { finishedAt: 1 } });
   });
 });

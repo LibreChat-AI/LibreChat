@@ -6,14 +6,15 @@ import type {
   TAttachmentMetadata,
   PartMetadata,
 } from 'librechat-data-provider';
+import type { TranslationKeys } from '@librechat/client';
 import type { JSX } from 'react';
+import { isError, extractText } from '../../core/parts/output';
 import { AGENT_STYLE_TOOLS } from '../../core/parts/routing';
 import { useToolCallIntent } from '../../react/parts/intent';
 import { parseImageDimensions } from '../../core/dimensions';
 import useProgress from '../../react/parts/useProgress';
 import { scaleImage } from '../../core/scaleImage';
 import { useToolPreparation } from './preparation';
-import { isError } from '../../core/parts/output';
 import ImageGenText from './ImageGenText';
 import { ROW_GLYPH_SLOT } from './rows';
 import ToolIcon from './ToolIcon';
@@ -53,6 +54,14 @@ function parseArgs(args: string | Record<string, unknown>): Record<string, unkno
   } catch {
     return {};
   }
+}
+
+/**
+ * Whether the call failed. An image tool reports that as plain `Error:` text and its step still
+ * completes, so the card cannot rely on the shapes other tools fail with.
+ */
+function hasFailed(output: string): boolean {
+  return isError(output) || extractText(output).text.startsWith('Error:');
 }
 
 /** The `size` argument's `<width>x<height>`, when it is one. */
@@ -111,7 +120,9 @@ export default function ImageGen({
   const progress = isClosed ? 1 : livingProgress;
   const intervalRef = useRef<NodeJS.Timeout | null>(null);
 
-  const hasError = (typeof output === 'string' && isError(output)) || runStepStatus === 'failed';
+  const hasError = (typeof output === 'string' && hasFailed(output)) || runStepStatus === 'failed';
+  const failedKey: TranslationKeys =
+    toolName === 'image_edit_oai' ? 'com_ui_image_edit_failed' : 'com_ui_image_gen_failed';
 
   /**
    * Determines if the image generation was cancelled.
@@ -248,7 +259,7 @@ export default function ImageGen({
             return preparationText ?? '';
           }
           if (reportsError) {
-            return localize('com_ui_image_gen_failed');
+            return localize(failedKey);
           }
           if (cancelled) {
             return localize('com_ui_cancelled');
@@ -287,6 +298,7 @@ export default function ImageGen({
                 width={imageDims?.width}
                 height={imageDims?.height}
                 args={parsedArgs}
+                fileId={(attachment as TFile | undefined)?.file_id}
               />
             )}
           </div>

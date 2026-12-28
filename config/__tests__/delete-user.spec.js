@@ -65,8 +65,10 @@ jest.mock('@librechat/data-schemas', () => ({
   createConnections: () => ({ withdrawAdded: mockWithdrawConnections }),
   createSubscriptions: () => ({ purge: mockPurgeSubscriptions }),
 }));
+/** The copy the script under test loaded, so that its error classes match. */
+let mockActualApi;
 jest.mock('@librechat/api', () => ({
-  ...jest.requireActual('@librechat/api'),
+  ...(mockActualApi = jest.requireActual('@librechat/api')),
   waitForKeyvRedisClient: jest.fn(async () => undefined),
   createStreamServices: jest.fn(() => ({ isRedis: true })),
   GenerationJobManager: {
@@ -338,6 +340,15 @@ describe('Delete user CLI', () => {
     );
   });
 
+  it('reports success when removing the queued deliveries fails after the account is deleted', async () => {
+    mockMethods.deleteAgentTriggerDeliveriesByUser.mockRejectedValueOnce(
+      new Error('delivery store down'),
+    );
+
+    expect(await runCli()).toBe(0);
+    expect(mockMethods.cancelAgentTriggerUserPurge).not.toHaveBeenCalled();
+  });
+
   it('preserves code environment records when revocation marking fails', async () => {
     mockRevokeUserCodeEnvironmentWorkers.mockRejectedValueOnce(new Error('mongo unavailable'));
 
@@ -409,6 +420,24 @@ describe('Delete user CLI', () => {
     expect(mockEraseUserData.mock.invocationCallOrder[0]).toBeLessThan(
       mockMethods.deleteUserById.mock.invocationCallOrder[0],
     );
+  });
+
+  it('tells the operator which file ids keep the account, without their names', async () => {
+    const printed = jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockEraseUserData.mockImplementationOnce(async () => {
+      throw new mockActualApi.AccountFilesError([
+        { file_id: 'file-1', filename: 'private-name.csv', locked: true },
+      ]);
+    });
+
+    expect(await runCli()).toBe(1);
+
+    const output = printed.mock.calls.flat().join('\n');
+    printed.mockRestore();
+    expect(output).toContain('1 file(s) locked by an upload (file-1)');
+    expect(output).toContain('recover-code-uploads');
+    expect(output).not.toContain('private-name');
+    expect(mockMethods.deleteUserById).not.toHaveBeenCalled();
   });
 
   it('keeps file and MCP id-keyed cleanup in the deleted user tenant scope', async () => {

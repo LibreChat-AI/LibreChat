@@ -56,7 +56,7 @@ export function retainAgentInferenceInput(
   };
 }
 
-type Family = 'openai' | 'anthropic' | 'google' | 'bedrock' | 'mistral';
+export type Family = 'openai' | 'anthropic' | 'google' | 'bedrock' | 'mistral';
 type CustomDefinition = NonNullable<
   NonNullable<TEndpoint['customParams']>['paramDefinitions']
 >[number];
@@ -349,7 +349,8 @@ function knownFamily(provider: string): Family | undefined {
   }
 }
 
-function parameterKey(key: string, family: Family): string {
+/** The name under which a family of providers knows a setting that others call differently. */
+export function parameterKey(key: string, family: Family): string {
   if (key === 'topP' || key === 'top_p') {
     return family === 'openai' ? 'top_p' : 'topP';
   }
@@ -433,6 +434,21 @@ export function isAgentInferenceExtension(definition: CustomDefinition): boolean
   );
 }
 
+/** Which set of parameter names and ranges a provider's settings follow. */
+export function resolveParameterFamily(
+  provider: string,
+  customParams?: TEndpoint['customParams'],
+): Family {
+  const nativeFamily =
+    knownFamily(provider) ?? (provider.toLowerCase().startsWith('mistral') ? 'mistral' : undefined);
+  return (
+    ((nativeFamily == null || nativeFamily === 'openai') &&
+      knownFamily(customParams?.defaultParamsEndpoint ?? '')) ||
+    nativeFamily ||
+    'openai'
+  );
+}
+
 /** Projects persisted or submitted settings without admitting SDK constructor options. */
 export function resolveAgentInferenceParameters({
   parameters,
@@ -447,13 +463,7 @@ export function resolveAgentInferenceParameters({
   customParams?: TEndpoint['customParams'];
   availableRegions?: readonly string[];
 }): InferenceResult {
-  const nativeFamily =
-    knownFamily(provider) ?? (provider.toLowerCase().startsWith('mistral') ? 'mistral' : undefined);
-  const family =
-    ((nativeFamily == null || nativeFamily === 'openai') &&
-      knownFamily(customParams?.defaultParamsEndpoint ?? '')) ||
-    nativeFamily ||
-    'openai';
+  const family = resolveParameterFamily(provider, customParams);
   const isOpenRouter =
     provider.toLowerCase() === 'openrouter' ||
     customParams?.defaultParamsEndpoint?.toLowerCase() === 'openrouter';

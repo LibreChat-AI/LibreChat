@@ -185,6 +185,20 @@ describe.each([
     const [artifactNode] = await screen.findAllByTestId('art');
     expect(artifactNode.getAttribute('data-content')).toBe(`${markdown}\n`);
   });
+
+  it('preserves <br> tags inside unfenced artifact content', async () => {
+    const content = [
+      ':::artifact{identifier="html-doc" type="text/markdown" title="Doc"}',
+      'line1<br>',
+      'line2',
+      ':::',
+    ].join('\n');
+
+    renderMessage(content, streamed);
+
+    const [artifactNode] = await screen.findAllByTestId('art');
+    expect(artifactNode.getAttribute('data-content')).toBe('line1<br>\nline2');
+  });
 });
 
 /** The directive grammar the default artifacts prompt documents for models. */

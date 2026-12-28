@@ -1,0 +1,8 @@
+# Used by `npm run b:shared`. Bun keeps one copy of each package on the machine and links it into
+# every checkout and worktree. On Windows, Git before 2.54 follows those links in `git worktree remove`
+# and deletes the shared files, so delete `node_modules` first (see the worktree-installs skill).
+[install]
+linker = "isolated"
+globalStore = true
+# Our code still imports packages that its own workspace does not declare. npm hoists those.
+publicHoistPattern = ["*", "@*/*"]

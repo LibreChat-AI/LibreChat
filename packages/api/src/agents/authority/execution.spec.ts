@@ -287,12 +287,21 @@ it('refuses an unselected child and a changed transport binding', async () => {
   await expect(f.invocation('stranger').authorize(input)).rejects.toMatchObject({
     failure: { reason: 'tool_policy_denied' },
   });
-  await expect(
-    f.invocation().authorize({
-      ...input,
-      serverConfig: { type: 'streamable-http', url: 'https://other.example/mcp' },
-    }),
-  ).rejects.toMatchObject({ failure: { reason: 'binding_mismatch' } });
+  const withheld = jest.fn();
+  const run = (await f.factory.resolve(f.identity, 'invoke', { withheld }))!;
+  const changed = {
+    ...input,
+    serverConfig: { type: 'streamable-http' as const, url: 'https://other.example/mcp' },
+  };
+  const invocation = run.bind('root', 'query');
+  await expect(invocation.authorize({ ...changed, readiness: true })).rejects.toMatchObject({
+    failure: { reason: 'binding_mismatch' },
+  });
+  expect(withheld).not.toHaveBeenCalled();
+  await expect(invocation.authorize(changed)).rejects.toMatchObject({
+    failure: { reason: 'binding_mismatch' },
+  });
+  expect(withheld).toHaveBeenCalledWith('binding_mismatch');
 });
 
 it('fences revocation and expiry that land during catalog loading', async () => {
@@ -495,6 +504,26 @@ it('lets a run use the other tools its owner allowed, and code tools only with c
   }
   expect(await decide(reads.execution, 'create_artifact')).toEqual(refused);
   expect(await decide(reads.execution, 'update_artifact')).toEqual(refused);
+
+  // And that of the schedule tools. Whether the run holds those that write is decided before
+  // (`resolveRunApproval`).
+  const schedules = await executionFixture('invoke', readTool, undefined, {
+    tools: ['schedule', 'web_search'],
+    allowTools: ['schedule'],
+  });
+  for (const name of ['list_schedules', 'create_schedule', 'cancel_schedule']) {
+    expect(await decide(schedules.execution, name)).toEqual({});
+    expect(await decide(f.execution, name)).toEqual(refused);
+  }
+
+  const events = await executionFixture('invoke', readTool, undefined, {
+    tools: ['subscribe', 'web_search'],
+    allowTools: ['subscribe'],
+  });
+  for (const name of ['find_subscriptions', 'subscribe', 'unsubscribe']) {
+    expect(await decide(events.execution, name)).toEqual({});
+    expect(await decide(schedules.execution, name)).toEqual(refused);
+  }
 
   const without = await executionFixture('invoke', readTool, undefined, {
     tools: ['execute_code', 'web_search'],

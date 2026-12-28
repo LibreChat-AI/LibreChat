@@ -37,14 +37,22 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
 
+const mockRuntimes: Record<string, string> = { named_remote: 'a2a', named_module: 'other' };
 jest.mock('../AgentList', () => ({
   AddAgentSelect: ({ onSelect }: { onSelect: (agentId: string) => void }) => {
     mockSelectAgent = onSelect;
     return null;
   },
   ListMeta: () => null,
-  StaticAgentRow: () => null,
-  useSelectableAgents: () => ({ options: [], getAgent: () => undefined }),
+  StaticAgentRow: ({ name, note }: { name: string; note?: string }) => (
+    <p>{[name, note].filter(Boolean).join(': ')}</p>
+  ),
+  getRuntime: jest.requireActual('../AgentList').getRuntime,
+  useSelectableAgents: () => ({
+    options: [],
+    getAgent: (id: string) =>
+      id.startsWith('named_') ? { id, name: id, runtime: mockRuntimes[id] } : undefined,
+  }),
 }));
 
 jest.mock('../OrchestrationPattern', () => ({
@@ -204,5 +212,13 @@ describe('AgentSubagents', () => {
     expect(mockGetValues?.('subagents')).toEqual({ ...initial, enabled: false });
     fireEvent.click(enable);
     expect(mockGetValues?.('subagents')).toEqual(initial);
+  });
+
+  it('says of a subagent outside LibreChat, and of no other, what leaves it', () => {
+    const agent_ids = ['named_local', 'named_module', 'named_remote'];
+    render(<Harness initialSubagents={{ enabled: true, allowSelf: false, agent_ids }} />);
+    expect(screen.getByText('named_local')).toBeInTheDocument();
+    expect(screen.getByText('named_module')).toBeInTheDocument();
+    expect(screen.getByText('named_remote: com_ui_agent_subagents_remote')).toBeInTheDocument();
   });
 });

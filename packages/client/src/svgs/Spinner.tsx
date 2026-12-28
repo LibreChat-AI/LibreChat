@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import { JSX } from 'react/jsx-runtime';
+import LiveStatus from '~/components/LiveStatus';
 import { cn } from '~/utils/';
 import './Spinner.css';
 
@@ -69,6 +70,8 @@ interface SpinnerProps {
   speed?: number;
   /** Stroke width in viewBox units (the box is 40 wide); thinner reads as a quieter ring. */
   strokeWidth?: number;
+  /** What a screen reader is told while this spins. Without it the spinner is decoration. */
+  'aria-label'?: string;
 }
 
 /**
@@ -87,6 +90,7 @@ export default function Spinner({
   bgOpacity = 0.1,
   speed = 0.75,
   strokeWidth = 5,
+  'aria-label': label,
 }: SpinnerProps): JSX.Element {
   const svgRef = useRef<SVGSVGElement>(null);
 
@@ -120,7 +124,7 @@ export default function Spinner({
     '--spinner-speed': `${speed}s`,
   } as React.CSSProperties;
 
-  return (
+  const ring = (
     <svg
       ref={svgRef}
       onAnimationStart={handleAnimationStart}
@@ -156,5 +160,12 @@ export default function Spinner({
         strokeLinecap="round"
       />
     </svg>
+  );
+
+  return (
+    <>
+      {ring}
+      <LiveStatus message={label ?? ''} />
+    </>
   );
 }

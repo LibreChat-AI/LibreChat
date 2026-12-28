@@ -219,7 +219,7 @@ test.describe('the on-demand MCP UI and export chunks', () => {
       await expect(close).toBeFocused();
       await expect(frame).toHaveCount(1);
       await expect(view.getByRole('status')).toHaveText('Loading interactive view...');
-      await expect(page.locator(`iframe[title="MCP App: ${TOOL_NAME}"]`)).toHaveAttribute(
+      await expect(page.locator(`iframe[title="MCP app: ${TOOL_NAME}"]`)).toHaveAttribute(
         'data-sandbox-url',
         new RegExp(`^${SANDBOX_ORIGIN}/api/mcp/sandbox`),
       );

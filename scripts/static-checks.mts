@@ -286,6 +286,7 @@ const DESIGN_ROOTS = ['client/src', 'packages/client/src', 'packages/chat/src'];
  * record — the only way the change is exercised at all.
  */
 const GATE_SOURCE = 'scripts/static-checks.mts';
+const DESIGN_LINT = 'scripts/diagnostics-lint.mts';
 
 /** A path in ESLint's report, as the repository names it. */
 const reportedPath = (filePath: string): string =>
@@ -1380,6 +1381,7 @@ async function unusedCapacity(target: string, context: CheckContext): Promise<st
   const wholeRecord = context.files.some(
     (file) =>
       file === GATE_SOURCE ||
+      file === DESIGN_LINT ||
       DESIGN_INPUTS.includes(file) ||
       file.startsWith(DESIGN_RULES_ROOT) ||
       DESIGN_METADATA_FILES.includes(file) ||
@@ -1423,9 +1425,10 @@ async function unusedCapacity(target: string, context: CheckContext): Promise<st
   const built = await buildClientPackage();
   if (built) return [`${target}: ${built.output ?? 'the component library did not build'}`];
 
-  /** Chunked by hand, each chunk's report read from its own file: concatenated
-   *  JSON arrays cannot be rejoined safely — a rule message may contain `][` —
-   *  and ESLint's exit status has to be read, because 2 means it never linted. */
+  /** Run the design rules in a separate process so a full sweep doesn't
+   *  block the other checks. Both the count and the swap check read visible
+   *  and suppressed diagnostics together, so applying the baseline first
+   *  would only move messages between two lists we immediately recombine. */
   const chunks: string[][] = [];
   for (let index = 0; index < files.length; index += SUPPRESSION_LINT_CHUNK) {
     chunks.push(files.slice(index, index + SUPPRESSION_LINT_CHUNK));
@@ -1435,24 +1438,11 @@ async function unusedCapacity(target: string, context: CheckContext): Promise<st
       const directory = mkdtempSync(join(tmpdir(), 'librechat-suppressions-'));
       const reportPath = join(directory, 'report.json');
       try {
-        const result = await runCommandAsync(eslint, [
-          '--no-error-on-unmatched-pattern',
-          '--config',
-          'eslint.config.mjs',
-          '--no-warn-ignored',
-          '--pass-on-unpruned-suppressions',
-          /** Read the baseline under test, not the repository's: a nested one is
-           *  checked against what it silences, not against what the root records. */
-          '--suppressions-location',
-          resolve(ROOT, target),
-          '--format',
-          'json',
-          '-o',
-          reportPath,
-          '--',
-          ...chunk,
-        ]);
-        if (result.status > 1 || !existsSync(reportPath)) {
+        const result = await runCommandAsync(
+          { command: process.execPath, args: [resolve(ROOT, DESIGN_LINT)] },
+          [reportPath, ...chunk],
+        );
+        if (result.status !== 0 || !existsSync(reportPath)) {
           return `${target}: ESLint could not report on the recorded files (exit ${result.status}):\n${result.output}`;
         }
         return JSON.parse(readFileSync(reportPath, 'utf8')) as LintReport[];

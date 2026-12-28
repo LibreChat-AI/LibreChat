@@ -11,6 +11,8 @@ const mockUpdateGroup = jest.fn();
 const mockAddPrompt = jest.fn();
 let mockGroup: TPromptGroup | undefined;
 let mockGroupError = false;
+/** What a failed load answers with; a prompt that is not there answers 404. */
+let mockGroupStatus = 404;
 let mockCanEdit = true;
 let mockPrompts: TPrompt[] = [];
 let mockPromptsError = false;
@@ -87,6 +89,7 @@ jest.mock('~/data-provider', () => ({
     data: mockGroup,
     isLoading: false,
     isError: mockGroup == null || mockGroupError,
+    error: { status: mockGroupStatus },
     refetch: jest.fn(),
   }),
   useGetPrompts: () => ({
@@ -153,6 +156,7 @@ describe('PromptDialog', () => {
       .mockResolvedValue({ prompt: { _id: 'p3', prompt: 'new text', groupId: 'g1' } });
     mockGroup = group;
     mockGroupError = false;
+    mockGroupStatus = 404;
     mockCanEdit = true;
     mockPromptsError = false;
     mockPromptsBody = undefined;
@@ -513,6 +517,15 @@ describe('PromptDialog', () => {
       expect(screen.queryByRole('button', { name: 'com_ui_save' })).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'com_ui_close' })).toBeInTheDocument();
+    });
+
+    it('offers a retry rather than "not found" when the server fails', () => {
+      mockGroup = undefined;
+      mockGroupStatus = 500;
+      mount('g1');
+      expect(screen.getByText('com_ui_prompt_load_error')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
+      expect(screen.queryByText('com_ui_prompt_not_found')).not.toBeInTheDocument();
     });
 
     it('says so when the prompt cannot be found', () => {

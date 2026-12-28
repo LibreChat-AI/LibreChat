@@ -1,10 +1,12 @@
+import { ContentTypes } from 'librechat-data-provider';
 import { logger, bindGenerationWrites, withGenerationWrites } from '@librechat/data-schemas';
 import type {
   ConversationMethods,
   MessageMethods,
   FixedScheduleStopTarget,
+  TriggerRuns,
 } from '@librechat/data-schemas';
-import type { TMessageContentParts, TPendingSteer } from 'librechat-data-provider';
+import type { TAgentsEndpoint, TMessageContentParts, TPendingSteer } from 'librechat-data-provider';
 import type { captureAgentCheckpointGeneration, deleteAgentCheckpoint } from './checkpointer';
 import type { GenerationJobManager } from '~/stream/GenerationJobManager';
 import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
@@ -13,7 +15,9 @@ import type { AbortResult } from '~/stream/interfaces/IJobStore';
 import type { AssistantConfig } from '~/protection/assistant';
 import type { restoreEventProject } from './events/project';
 import type { SchedulesService } from '~/schedules/service';
+import type { cancelPausedA2ATasks } from './a2a/run';
 import type { GenerationJob } from '~/types/stream';
+import type { Settle } from './authority/subject';
 import { attachResolvedDecisions, attachAskUserQuestionArgs } from './hitl/resume';
 import { fixedGeneration, persistFixedOccurrence } from '~/schedules/occurrence';
 import { isListedChatJob, partialAssistantFields } from '~/stream/metadata';
@@ -22,8 +26,10 @@ import { authorizeAssistantPersistence } from '~/protection/assistant';
 import { generationWriteEpoch } from '~/stream/internal/providerLease';
 import { hasPersistableAbortContent } from '~/stream/abortContent';
 import { announceStoppedReply } from '~/conversations/announce';
+import { restoreExecutionContext } from './authority/context';
 import { resolveAbortedTurnPersistence } from './compaction';
 import { buildAbortedResponseMetadata } from './usage';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { isHITLEnabled } from './hitl/policy';
 
 /** Who is asking to stop the generation. */
@@ -47,11 +53,15 @@ export interface StopGenerationInput {
   agents?: {
     toolApproval?: Parameters<typeof isHITLEnabled>[0];
     checkpointer?: Parameters<typeof captureAgentCheckpointGeneration>[1];
+    sdkRuntimes?: NonNullable<TAgentsEndpoint>['sdkRuntimes'];
   };
   interfaceConfig?: Parameters<MessageMethods['saveMessage']>[0]['interfaceConfig'];
   appConfig?: AssistantConfig;
   /** The caller's temporary-chat flag, used only when the job does not carry one. */
   isTemporary?: boolean;
+  /** Set when the run failed and nobody stopped it: `notice` closes the answer for its reader,
+   *  `error` is recorded with a scheduled run. */
+  failure?: { notice: string; error: string };
 }
 
 export interface StopGenerationDeps {
@@ -83,6 +93,12 @@ export interface StopGenerationDeps {
     | 'acknowledgeFixedScheduleStop'
   > &
     Partial<Pick<SchedulesService, 'releaseFixedScheduleStop'>>;
+  /** Marks the run of an event as stopped by a person. */
+  runs: Pick<TriggerRuns, 'abort'>;
+  /** Records how an event's run ended. */
+  settleEvent: (run: Settle) => Promise<boolean>;
+  /** Tells paused remote A2A agents to cancel their task when a run stops. */
+  cancelPausedA2A?: typeof cancelPausedA2ATasks;
 }
 
 export type StopGenerationResult =
@@ -215,7 +231,10 @@ export async function stopGeneration(
   input: StopGenerationInput,
   deps: StopGenerationDeps,
 ): Promise<StopGenerationResult> {
-  const { streamId, job, user, generationCreatedAt, agents, privateTarget } = input;
+  const { streamId, job, user, generationCreatedAt, agents, privateTarget, failure } = input;
+  const outcome = failure
+    ? { status: 'error' as const, error: failure.error }
+    : { status: 'interrupted' as const, error: 'Scheduled run was stopped' };
   if (!canStopGeneration(job, user)) {
     logger.warn(`[AgentStream] Unauthorized abort attempt for ${streamId} by user ${user.id}`);
     return { ok: false, error: { code: 'unauthorized' } };
@@ -277,9 +296,20 @@ export async function stopGeneration(
     scheduledStopStamped = stopStamp === true;
   }
 
+  const { subject, delivery } = job.metadata?.trigger ?? {};
+  if (subject?.kind === 'subscription' && delivery != null) {
+    // Only how the run is shown depends on it, so a failed write does not hold up the stop.
+    await deps.runs
+      .abort({ subject, delivery }, 'stop')
+      .catch((error: unknown) =>
+        logger.warn('[events] a stop was not put on record', getSafeErrorMetadata(error)),
+      );
+  }
+
   let fixedPersisted = false;
   const abortResult = await deps.jobs.abortJob(streamId, {
     expectedCreatedAt: job.createdAt,
+    ...(failure && { failed: true }),
     ...(privateTarget && {
       expectedProviderExecutionId: privateTarget.providerExecutionId,
       expectedActiveStatus: privateTarget.actionId ? 'requires_action' : 'running',
@@ -297,6 +327,12 @@ export async function stopGeneration(
           }
         | undefined;
       const answeredContent = attachResolvedDecisions(content, abortJobData);
+      /* A run that never showed a turn leaves none behind. */
+      if (
+        failure &&
+        (abortJobData.createdEventEmitted === true || hasPersistableAbortContent(answeredContent))
+      )
+        return [...answeredContent, { type: ContentTypes.ERROR, error: failure.notice }];
       return abortedAskPayload?.type === 'ask_user_question'
         ? attachAskUserQuestionArgs(
             answeredContent,
@@ -412,6 +448,14 @@ export async function stopGeneration(
     abortResultResponseMessageId: abortResult.jobData?.responseMessageId,
   });
 
+  deps.cancelPausedA2A?.(
+    abortResult.jobData?.a2aPausedTasks ??
+      abortResult.jobData?.pendingAction?.a2aPausedTasks ??
+      job.metadata?.a2aPausedTasks ??
+      job.metadata?.pendingAction?.a2aPausedTasks,
+    { endpoints: { agents } },
+  );
+
   // `beforePublish` has run: its partial-message and checkpoint writes have either landed
   // or failed. Acknowledge the Stop ONLY on success — that releases the owner's settlement
   // barrier so the run can terminalize. On a persistence failure the barrier stays
@@ -433,9 +477,8 @@ export async function stopGeneration(
       // settled makes this a no-op. A paused job is settled explicitly below.
       ...(job.status !== 'requires_action' && {
         settle: {
-          status: 'interrupted',
+          ...outcome,
           conversationId: job.metadata?.conversationId ?? streamId,
-          error: 'Scheduled run was stopped',
         },
       }),
     });
@@ -458,9 +501,8 @@ export async function stopGeneration(
       streamId,
       jobCreatedAt: fixed.createdAt,
       ...(streamId !== fixed.conversationId && { providerExecutionId }),
-      status: 'interrupted',
+      ...outcome,
       conversationId: fixed.conversationId,
-      error: 'Scheduled run was stopped',
     });
   }
 
@@ -485,6 +527,25 @@ export async function stopGeneration(
       clearConversationId: abortResult.jobData?.createdEventEmitted !== true,
       error: 'Scheduled run was stopped while awaiting approval',
     });
+  }
+
+  // The same for an event's run, which would else read as waiting for its owner until the sweep.
+  if (
+    subject?.kind === 'subscription' &&
+    job.status === 'requires_action' &&
+    !abortResult.persistenceFailed
+  ) {
+    try {
+      await deps.settleEvent({
+        executionContext: restoreExecutionContext({ user }, job.metadata),
+        status: 'interrupted',
+        error: 'Scheduled run was stopped',
+        conversationId: job.metadata.conversationId ?? streamId,
+        jobCreatedAt: job.createdAt,
+      });
+    } catch (error) {
+      logger.warn('[events] a stopped run was left to the sweep', getSafeErrorMetadata(error));
+    }
   }
 
   return {

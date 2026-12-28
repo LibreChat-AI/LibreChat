@@ -1,8 +1,10 @@
 import { redactMessage } from '@librechat/data-schemas';
 import { DEFAULT_MAX_PROVIDER_ERROR_CHARS } from 'librechat-data-provider';
+import type { ChannelRunFailureCode } from 'librechat-data-provider';
 import type { TerminalRunErrorLogger, TerminalRunErrorObserver } from './terminal';
 import {
   isStepLimitError,
+  ModelNoAnswerError,
   AgentRunBalanceError,
   AgentModelPolicyError,
   getLangChainErrorCode,
@@ -11,17 +13,28 @@ import {
   MCP_NOT_READY_MESSAGE,
   MODEL_STREAM_FALLBACK,
   getProviderErrorMessage,
+  isReasoningToolsRefusal,
+  REASONING_TOOLS_MESSAGE,
   TOOL_CALL_TRUNCATED_MESSAGE,
 } from '../errors';
 import { createTerminalRunErrorObserver, isAgentRunCancellation } from './terminal';
-import { getSafeErrorMetadata, getSafeErrorText } from '~/utils/errors';
+import { isNothingToSendError, NOTHING_TO_SEND_MESSAGE } from '../remote/empty';
+import { isGoogleInvalidArgumentError } from '~/endpoints/google/errors';
+import { isProviderRateLimit, getProviderSentence } from './sentence';
+import { getSafeErrorText, getProviderStatus } from '~/utils/errors';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { PreflightError } from '../authority/readiness';
 import { isOutputTruncationError } from '../truncation';
+import { getRunFailureReason } from './reason';
+import { SdkAgentRuntimeError } from '../sdk';
 import { getHostErrorMessage } from './host';
+import { A2ARunError } from '../a2a/errors';
 
 const RATE_LIMITED_MESSAGE = 'The model provider is limiting requests. Try again later.';
 const STEP_LIMIT_MESSAGE = 'The agent reached its step limit before it finished.';
+
+const VIDEO_MESSAGE =
+  'Google could not use a YouTube video that this request links to. It may be too long, private or not available.';
 
 /** Statuses with which a provider says what is wrong with the request. Others concern the
  *  deployment's own account, key or model, which are not the caller's to read about. */
@@ -73,14 +86,6 @@ function read(value: unknown, property: string): unknown {
   }
 }
 
-/** The HTTP status a provider answered with. The AWS SDK keeps its own in `$metadata`. */
-function getProviderStatus(error: unknown): number | undefined {
-  const { status } = getSafeErrorMetadata(error);
-  if (status != null) return status;
-  const aws = read(read(error, '$metadata'), 'httpStatusCode');
-  return typeof aws === 'number' && Number.isInteger(aws) ? aws : undefined;
-}
-
 function getHost(address: unknown): string | undefined {
   if (typeof address !== 'string' || address === '') return undefined;
   try {
@@ -123,7 +128,13 @@ function getDisclosableText(
 ): string | undefined {
   const limit = Math.min(maxChars, MAX_DISCLOSED_CHARS);
   const text = getProviderErrorMessage(error, limit + DISCLOSURE_LOOKAHEAD);
-  if (text == null || redactMessage(getSafeErrorText(text)) !== text) return undefined;
+  if (text == null) return undefined;
+  /** A sentence that had a key removed is as undisclosable as one that still needs cleaning.
+   *  Read whole, because the cut above can split the mark that says so. */
+  const raw = read(error, 'message');
+  const whole = getProviderSentence(typeof raw === 'string' ? raw : text);
+  if (whole?.includes('[REDACTED]')) return undefined;
+  if (redactMessage(getSafeErrorText(text)) !== text) return undefined;
   if (ADDRESSES.some((address) => address.test(text))) return undefined;
   const lower = text.toLowerCase();
   if ([...hosts].some((host) => namesHost(lower, host))) return undefined;
@@ -141,8 +152,15 @@ export interface RemoteRunFailure extends Pick<TerminalRunErrorObserver, 'modelC
    * refused the request itself, and a general one for everything else. The last two kinds name
    * the response id, which is how an operator finds the failure in the log.
    */
-  readonly describe: (error: unknown, agents: readonly RemoteFailureAgent[]) => string;
+  readonly describe: (
+    error: unknown,
+    agents: readonly RemoteFailureAgent[],
+    /** Whether the model got a YouTube video, which Google refuses without naming it. */
+    hasVideo?: boolean,
+  ) => string;
   readonly log: (error: unknown, signal?: AbortSignal) => void;
+  /** Which fixed reason applies, for a caller that words the failure itself. */
+  readonly reason: (error: unknown) => ChannelRunFailureCode | undefined;
 }
 
 export function createRemoteRunFailure({
@@ -174,8 +192,11 @@ export function createRemoteRunFailure({
     if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
       return error.message;
     }
+    if (error instanceof ModelNoAnswerError) return error.message;
+    if (error instanceof A2ARunError || error instanceof SdkAgentRuntimeError) return error.message;
     if (error instanceof PreflightError) return MCP_NOT_READY_MESSAGE;
     if (isStepLimitError(error)) return STEP_LIMIT_MESSAGE;
+    if (isNothingToSendError(error)) return NOTHING_TO_SEND_MESSAGE;
     return getContentFilterError(error)?.message;
   };
 
@@ -184,7 +205,8 @@ export function createRemoteRunFailure({
     agents: readonly RemoteFailureAgent[],
   ): string | undefined => {
     const status = getProviderStatus(upstream);
-    if (status === 429) return RATE_LIMITED_MESSAGE;
+    if (isProviderRateLimit(upstream)) return RATE_LIMITED_MESSAGE;
+    if (isReasoningToolsRefusal(upstream)) return REASONING_TOOLS_MESSAGE;
     if (status == null || status < 400) {
       const failure = getModelStreamFailure(upstream);
       return failure && MODEL_STREAM_FALLBACK[failure];
@@ -195,13 +217,15 @@ export function createRemoteRunFailure({
 
   return Object.freeze({
     modelCallback: observer.modelCallback,
-    describe(error: unknown, agents: readonly RemoteFailureAgent[]) {
+    reason: (error: unknown) => getRunFailureReason(error, observer.getUpstreamModelError(error)),
+    describe(error: unknown, agents: readonly RemoteFailureAgent[], hasVideo = false) {
       const known = getKnownMessage(error);
       if (known != null) return known;
       const upstream = observer.getUpstreamModelError(error);
       if (isOutputTruncationError(error) || isOutputTruncationError(upstream)) {
         return TOOL_CALL_TRUNCATED_MESSAGE;
       }
+      if (hasVideo && isGoogleInvalidArgumentError(upstream)) return VIDEO_MESSAGE;
       /** A file's name or the like can stand in the host's text, which a content policy withholds. */
       const host = upstream || protectionEnabled ? undefined : getHostErrorMessage(error);
       if (host != null) return host;

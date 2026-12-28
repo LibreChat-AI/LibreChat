@@ -26,6 +26,7 @@ const localeLoaders: Record<
   cs: () => import('./cs/translation.json'),
   da: () => import('./da/translation.json'),
   de: () => import('./de/translation.json'),
+  el: () => import('./el/translation.json'),
   es: () => import('./es/translation.json'),
   et: () => import('./et/translation.json'),
   fa: () => import('./fa/translation.json'),

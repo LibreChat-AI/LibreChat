@@ -20,6 +20,14 @@ import {
   anthropicSettings,
 } from './types';
 import {
+  isGeminiHelium,
+  isGeminiCarbon,
+  isGeminiLongDecodeModel,
+  getGeminiForegroundLimits,
+  supportsGoogleThinkingLevel,
+  supportsGeminiXHighThinking,
+} from './gemini';
+import {
   hasAlwaysOnThinking,
   hasAdaptiveHaikuThinking,
   hasBetweenToolsThinkingFloor,
@@ -27,19 +35,12 @@ import {
   supportsAdaptiveThinking,
 } from './bedrock';
 import {
-  isGeminiHelium,
-  supportsGoogleThinkingLevel,
-  isGeminiCarbon,
-  getGeminiForegroundLimits,
-  supportsGeminiXHighThinking,
-} from './gemini';
-import {
   getModelKey,
   getSettingsKeys,
   reasoningOverrideSchema,
   ReasoningParameterFormat,
 } from './schemas';
-import { gpt6Tier, gpt6Release, alwaysReasons, supportsProMode } from './families';
+import { gpt6Tier, gpt6Release, isGpt6Cyber, alwaysReasons, supportsProMode } from './families';
 import { resolveEffectiveUseResponsesApi } from './file-config';
 import { clampSettingRange } from './generate';
 
@@ -899,20 +900,8 @@ const googleCol1: SettingsConfiguration = [
   librechat.promptPrefix,
 ];
 
-const googleCol2: SettingsConfiguration = [
-  google.maxContextTokens,
-  google.maxOutputTokens,
-  google.temperature,
-  google.topP,
-  google.topK,
-  librechat.resendFiles,
-  google.thinking,
-  google.thinkingBudget,
-  google.thinkingLevel,
-  google.web_search,
-  google.url_context,
-  librechat.fileTokenLimit,
-];
+// The first column already includes the model label and prompt prefix.
+const googleCol2: SettingsConfiguration = googleConfig.slice(2);
 
 const openAI: SettingsConfiguration = [
   librechat.modelLabel,
@@ -995,22 +984,7 @@ const anthropicCol1: SettingsConfiguration = [
   librechat.promptPrefix,
 ];
 
-const anthropicCol2: SettingsConfiguration = [
-  librechat.maxContextTokens,
-  anthropic.maxOutputTokens,
-  anthropic.temperature,
-  anthropic.topP,
-  anthropic.topK,
-  librechat.resendFiles,
-  anthropic.promptCache,
-  anthropic.promptCacheTtl,
-  anthropic.thinking,
-  anthropic.thinkingBudget,
-  anthropic.effort,
-  anthropic.thinkingDisplay,
-  anthropic.web_search,
-  librechat.fileTokenLimit,
-];
+const anthropicCol2: SettingsConfiguration = anthropicConfig.slice(2);
 
 const bedrockAnthropic: SettingsConfiguration = [
   librechat.modelLabel,
@@ -1099,15 +1073,7 @@ const bedrockMistralCol1: SettingsConfiguration = [
   librechat.promptPrefix,
 ];
 
-const bedrockMistralCol2: SettingsConfiguration = [
-  librechat.maxContextTokens,
-  bedrock.maxTokens,
-  mistral.temperature,
-  mistral.topP,
-  librechat.resendFiles,
-  bedrock.region,
-  librechat.fileTokenLimit,
-];
+const bedrockMistralCol2: SettingsConfiguration = bedrockMistral.slice(2);
 
 const bedrockCohereCol1: SettingsConfiguration = [
   baseDefinitions.model as SettingDefinition,
@@ -1115,15 +1081,7 @@ const bedrockCohereCol1: SettingsConfiguration = [
   librechat.promptPrefix,
 ];
 
-const bedrockCohereCol2: SettingsConfiguration = [
-  librechat.maxContextTokens,
-  bedrock.maxTokens,
-  cohere.temperature,
-  cohere.topP,
-  librechat.resendFiles,
-  bedrock.region,
-  librechat.fileTokenLimit,
-];
+const bedrockCohereCol2: SettingsConfiguration = bedrockCohere.slice(2);
 
 const bedrockGeneralCol1: SettingsConfiguration = [
   baseDefinitions.model as SettingDefinition,
@@ -1160,15 +1118,7 @@ const bedrockZAICol1: SettingsConfiguration = [
   librechat.promptPrefix,
 ];
 
-const bedrockZAICol2: SettingsConfiguration = [
-  librechat.maxContextTokens,
-  meta.temperature,
-  meta.topP,
-  librechat.resendFiles,
-  bedrock.region,
-  bedrock.reasoning_effort,
-  librechat.fileTokenLimit,
-];
+const bedrockZAICol2: SettingsConfiguration = bedrockZAI.slice(2);
 
 const bedrockMoonshot: SettingsConfiguration = [
   librechat.modelLabel,
@@ -1793,7 +1743,7 @@ function applyModelFamilyDefaults(
         : setting,
     );
   }
-  if (model === 'gpt-6-cyber' && endpoint === EModelEndpoint.openAI) {
+  if (isGpt6Cyber(model) && endpoint === EModelEndpoint.openAI) {
     return settings
       .filter(
         (setting) =>
@@ -1881,7 +1831,7 @@ function applyModelFamilyDefaults(
         !['thinking', 'thinkingBudget', 'temperature', 'topP', 'topK'].includes(setting.key),
     );
   }
-  /** Sonnet 5.5+ keeps the toggle: "off" maps to its `between_tools` floor. */
+  /** Sonnet 5.5 keeps the toggle: "off" maps to its `between_tools` floor. */
   if (hasBetweenToolsThinkingFloor(model)) {
     return settings
       .map((setting) =>
@@ -1911,12 +1861,15 @@ function applyModelFamilyDefaults(
           )
           .map((setting) => {
             if (setting.key === 'maxOutputTokens') {
-              const max = googleSettings.maxOutputTokens.reset(model);
+              const defaultOutput = googleSettings.maxOutputTokens.reset(model);
+              const maxOutput = googleSettings.maxOutputTokens.limit(model);
               return {
                 ...setting,
-                default: max,
-                ...(getGeminiForegroundLimits(model) &&
-                  setting.range && { range: { ...setting.range, max, modelSpecific: true } }),
+                default: defaultOutput,
+                ...((isGeminiLongDecodeModel(model) || getGeminiForegroundLimits(model)) &&
+                  setting.range && {
+                    range: { ...setting.range, max: maxOutput, modelSpecific: true },
+                  }),
               };
             }
             if (setting.key === 'thinkingLevel' && levelsOnly) {

@@ -40,8 +40,10 @@ jest.mock('@librechat/api', () => ({
     return false;
   },
   checkRequestBans: jest.requireActual('@librechat/api').checkRequestBans,
+  denyEvent: jest.requireActual('@librechat/api').denyEvent,
   keyvMongo: {},
   getBanIp: jest.requireActual('@librechat/api').getBanIp,
+  getBanBody: jest.requireActual('@librechat/api').getBanBody,
   redirectToAuthFailure: (res, { clientDomain, authFailedError }) =>
     res.redirect(`${clientDomain}/login?redirect=false&error=${authFailedError}`),
 }));
@@ -181,7 +183,7 @@ describe('checkBan middleware', () => {
       await checkBan(createTriggerReq(), res, next);
 
       expect(next).not.toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.status).toHaveBeenCalledWith(429);
       expect(mockBanCacheGet.mock.calls).toEqual([[userKey]]);
       expect(mockBanLogsGet).not.toHaveBeenCalled();
     });
@@ -195,7 +197,7 @@ describe('checkBan middleware', () => {
       await checkBan(createTriggerReq(), res, next);
 
       expect(next).not.toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.status).toHaveBeenCalledWith(429);
       expect(mockBanCacheSet).toHaveBeenCalledTimes(1);
       expect(mockBanCacheSet).toHaveBeenCalledWith(userKey, ban, expect.any(Number));
     });

@@ -92,9 +92,10 @@ describe('Experimental server configuration', () => {
   });
 
   it('starts approval expiry after installing the scheduled-run callback', () => {
-    const handlerIndex = source.indexOf(
-      'GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);',
+    const registration = source.match(
+      /GenerationJobManager\.setExpiryReasonWriter\(createExpiryReasonWriter\(agentEventMethods\)\);\s*GenerationJobManager\.setApprovalExpiredHandler\(recordExpiredScheduleApproval\);/,
     );
+    const handlerIndex = registration?.index ?? -1;
     const initializeIndex = source.indexOf('GenerationJobManager.initialize();');
 
     expect(handlerIndex).toBeGreaterThan(-1);
@@ -116,7 +117,7 @@ describe('Experimental server configuration', () => {
   it('starts code-environment lifecycle reconciliation after Mongo connects in each worker', () => {
     const connectIndex = source.indexOf('await connectDb();');
     const reconcileIndex = source.indexOf(
-      'startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });',
+      'startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig, idleCeilingMs });',
     );
     const listenIndex = source.indexOf('const server = app.listen');
 
@@ -124,7 +125,9 @@ describe('Experimental server configuration', () => {
     expect(reconcileIndex).toBeGreaterThan(connectIndex);
     expect(listenIndex).toBeGreaterThan(reconcileIndex);
     expect(
-      source.match(/startCodeEnvironmentLifecycleReconciler\(\{ mongoose, idleCeilingMs \}\);/g),
+      source.match(
+        /startCodeEnvironmentLifecycleReconciler\(\{ mongoose, getAppConfig, idleCeilingMs \}\);/g,
+      ),
     ).toHaveLength(1);
   });
 
@@ -134,7 +137,7 @@ describe('Experimental server configuration', () => {
       'const idleCeilingMs = appConfig?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs;',
     );
     const reconcileIndex = source.indexOf(
-      'startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });',
+      'startCodeEnvironmentLifecycleReconciler({ mongoose, getAppConfig, idleCeilingMs });',
     );
     const sweepIndex = source.indexOf('initializeScheduleErasureSweep({ idleCeilingMs });');
 
@@ -198,7 +201,10 @@ describe('Experimental server configuration', () => {
   });
 
   it('boots from librechat.yaml only, like the standard entry, so `__base__` overrides never reach worker-wide state', () => {
-    const standard = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+    const runtime = fs.readFileSync(path.join(__dirname, 'services/runtime.js'), 'utf8');
+    const standard = fs
+      .readFileSync(path.join(__dirname, 'index.js'), 'utf8')
+      .replace('await startRuntime(app, appConfig);', () => runtime);
     for (const entrypoint of [source, standard]) {
       const reads = entrypoint.match(/await getAppConfig\([^)]*\)/g);
       expect(reads).toEqual(['await getAppConfig({ baseOnly: true })']);

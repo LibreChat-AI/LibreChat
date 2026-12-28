@@ -3,6 +3,7 @@ const request = require('supertest');
 
 const mockOrder = [];
 const mockGetMessage = jest.fn();
+jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/models', () => ({ getMessage: mockGetMessage }));
 let mockOutputProtection;
 jest.mock('~/server/controllers/agents/responses', () => ({
@@ -15,6 +16,9 @@ jest.mock('~/server/controllers/agents/responses', () => ({
   },
   getResponse: (req, res) => res.json({ id: req.params.id }),
   listModels: (_req, res) => res.json({ object: 'list', data: [] }),
+}));
+jest.mock('~/server/controllers/agents/openai', () => ({
+  OpenAIChatCompletionController: jest.fn(),
 }));
 jest.mock('~/server/services/Responses', () => ({
   createBackgroundResponseHandlers: ({ create, retrieve }) => ({

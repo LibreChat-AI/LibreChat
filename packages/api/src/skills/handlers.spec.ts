@@ -1,6 +1,9 @@
 import os from 'os';
 import path from 'path';
+import express from 'express';
+import request from 'supertest';
 import { Types } from 'mongoose';
+import { Readable } from 'stream';
 import { promises as fs } from 'fs';
 import { SKILL_LEARNING_AUTHOR_ONLY } from 'librechat-data-provider';
 import type { ISkillFile } from '@librechat/data-schemas';
@@ -13,6 +16,7 @@ import {
   extractAzureBlobPath,
   extractFirebaseBlobPath,
 } from '~/storage/ownedBlobDelete';
+import { getContentDisposition } from '~/api/server/utils/files';
 import { createLocalFileDeleter } from '~/storage/local';
 import { createSkillsHandlers } from './handlers';
 
@@ -22,6 +26,36 @@ function mockResponse(): Response {
   res.json = jest.fn(() => res) as Response['json'];
   return res;
 }
+
+describe('skill file raw download', () => {
+  it.each([
+    ['отчёт.txt', 'text/plain', 'attachment'],
+    ['报告.pdf', 'application/pdf', 'attachment'],
+    ['схема.png', 'image/png', 'inline'],
+    ['é "quoted".txt', 'text/plain', 'attachment'],
+  ])('serves %s', async (filename, mimeType, disposition) => {
+    const handlers = createSkillsHandlers({
+      getContentDisposition,
+      getSkillFileByPath: async () => ({
+        filename,
+        mimeType,
+        source: 'local',
+        filepath: '/uploads/file',
+      }),
+      getStrategyFunctions: () => ({ getDownloadStream: async () => Readable.from(['body']) }),
+    } as unknown as SkillsHandlersDeps);
+    const app = express();
+    app.get('/skills/:id/files/:relativePath', async (req, res) => {
+      await handlers.downloadFile(req as ServerRequest, res);
+    });
+
+    const response = await request(app).get('/skills/id/files/file?raw=true').expect(200);
+
+    const header = response.headers['content-disposition'];
+    expect(header.startsWith(`${disposition}; filename="`)).toBe(true);
+    expect(decodeURIComponent(header.split("filename*=UTF-8''")[1])).toBe(filename);
+  });
+});
 
 describe('skill delete handler', () => {
   function deletionHarness() {
@@ -70,6 +104,31 @@ describe('skill delete handler', () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json).toHaveBeenCalledWith({ id, deleted: true, cleanupComplete: false });
+  });
+
+  it('says when cleanup is turned off rather than unfinished', async () => {
+    const { id, deps } = deletionHarness();
+    deps.deleteSkillById.mockResolvedValueOnce({
+      found: true,
+      deleted: false,
+      skillAbsent: false,
+      cleanupComplete: false,
+      cleanupDeferred: true,
+      failedSteps: [],
+    });
+    const handlers = createSkillsHandlers(deps as unknown as SkillsHandlersDeps);
+    const req = { params: { id } } as unknown as ServerRequest;
+    const res = mockResponse();
+
+    await handlers.delete(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith({
+      id,
+      deleted: true,
+      cleanupComplete: false,
+      cleanupDeferred: true,
+    });
   });
 
   it('reports pending cleanup when another worker holds the claim', async () => {
@@ -130,6 +189,9 @@ describe.each([
       const deleteSkillFile = jest.fn().mockResolvedValue({ deleted: true });
       const storageDeleteSpy = jest.fn(storageDelete);
       const handlers = createSkillsHandlers({
+        getSkillById: jest
+          .fn()
+          .mockResolvedValue({ _id: new Types.ObjectId(skillId), source: 'inline' }),
         getSkillFileByPath: jest.fn().mockResolvedValue(file),
         getStrategyFunctions: jest.fn(() => ({ deleteFile: storageDeleteSpy })),
         deleteSkillFile,
@@ -179,6 +241,7 @@ describe('Skill file storage ownership', () => {
         logger: { warn: jest.fn(), error: jest.fn() },
       });
       const handlers = createSkillsHandlers({
+        getSkillById: jest.fn().mockResolvedValue({ _id: new Types.ObjectId(), source: 'inline' }),
         getSkillFileByPath: jest.fn().mockResolvedValue(file),
         getStrategyFunctions: () => ({ deleteFile: storageDelete }),
         deleteSkillFile: jest.fn().mockResolvedValue({ deleted: true }),
@@ -210,6 +273,7 @@ describe('Skill file storage ownership', () => {
       const deleteBlob = jest.fn();
       const deleteSkillFile = jest.fn();
       const handlers = createSkillsHandlers({
+        getSkillById: jest.fn().mockResolvedValue({ _id: new Types.ObjectId(), source: 'inline' }),
         getSkillFileByPath: jest.fn().mockResolvedValue({
           file_id: 'file-1',
           filepath: '/uploads/manager-1/file.txt',
@@ -314,14 +378,20 @@ describe('skill file delete handler', () => {
 
   it('waits for blob cleanup before conditionally deleting the file record', async () => {
     let releaseBlob!: () => void;
+    let markBlobStarted!: () => void;
+    const blobStarted = new Promise<void>((resolve) => {
+      markBlobStarted = resolve;
+    });
     const deleteBlob = jest.fn(
       () =>
         new Promise<void>((resolve) => {
           releaseBlob = resolve;
+          markBlobStarted();
         }),
     );
     const deleteSkillFile = jest.fn(async () => ({ deleted: true }));
     const handlers = createSkillsHandlers({
+      getSkillById: jest.fn(async () => ({ _id: new Types.ObjectId(id), source: 'inline' })),
       getSkillFileByPath: jest.fn(async () => file),
       deleteSkillFile,
       getStrategyFunctions: jest.fn(() => ({ deleteFile: deleteBlob })),
@@ -329,7 +399,7 @@ describe('skill file delete handler', () => {
     const res = mockResponse();
 
     const pending = handlers.deleteFile(req, res);
-    await Promise.resolve();
+    await blobStarted;
     expect(deleteSkillFile).not.toHaveBeenCalled();
     releaseBlob();
     await pending;
@@ -341,6 +411,7 @@ describe('skill file delete handler', () => {
   it('keeps the file record retryable when blob cleanup fails', async () => {
     const deleteSkillFile = jest.fn();
     const handlers = createSkillsHandlers({
+      getSkillById: jest.fn(async () => ({ _id: new Types.ObjectId(id), source: 'inline' })),
       getSkillFileByPath: jest.fn(async () => file),
       deleteSkillFile,
       getStrategyFunctions: jest.fn(() => ({
@@ -359,6 +430,7 @@ describe('skill file delete handler', () => {
 
   it('reports a conflict when a concurrent writer replaces the path', async () => {
     const handlers = createSkillsHandlers({
+      getSkillById: jest.fn(async () => ({ _id: new Types.ObjectId(id), source: 'inline' })),
       getSkillFileByPath: jest.fn(async () => file),
       deleteSkillFile: jest.fn(async () => ({ deleted: false })),
       getStrategyFunctions: jest.fn(() => ({ deleteFile: jest.fn(async () => undefined) })),
@@ -373,6 +445,7 @@ describe('skill file delete handler', () => {
   it('reports a conflict when whole-Skill deletion starts before the file row is removed', async () => {
     const deleteBlob = jest.fn(async () => undefined);
     const handlers = createSkillsHandlers({
+      getSkillById: jest.fn(async () => ({ _id: new Types.ObjectId(id), source: 'inline' })),
       getSkillFileByPath: jest.fn(async () => file),
       deleteSkillFile: jest.fn(async () => {
         throw Object.assign(new Error('Skill is being deleted'), { code: 'SKILL_DELETING' });
@@ -387,6 +460,34 @@ describe('skill file delete handler', () => {
     expect(res.status).toHaveBeenCalledWith(409);
     expect(res.json).toHaveBeenCalledWith({ error: 'SKILL_DELETING' });
   });
+
+  it.each(['github', 'notion'] as const)(
+    'rejects deleting a file from a %s-managed skill',
+    async (source) => {
+      const deleteBlob = jest.fn();
+      const deleteSkillFile = jest.fn();
+      const handlers = createSkillsHandlers({
+        getSkillById: jest.fn(async () => ({
+          _id: new Types.ObjectId(id),
+          name: 'managed',
+          source,
+        })),
+        getSkillFileByPath: jest.fn(async () => file),
+        deleteSkillFile,
+        getStrategyFunctions: jest.fn(() => ({ deleteFile: deleteBlob })),
+      } as unknown as SkillsHandlersDeps);
+      const res = mockResponse();
+
+      await handlers.deleteFile(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.json).toHaveBeenCalledWith({
+        error: 'Externally managed skill files are read-only',
+      });
+      expect(deleteBlob).not.toHaveBeenCalled();
+      expect(deleteSkillFile).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('skill patch handler learning mode', () => {
@@ -466,5 +567,156 @@ describe('skill patch handler learning mode', () => {
     await run();
 
     expect(res.status).toHaveBeenCalledWith(200);
+  });
+});
+
+describe('skill file download handler', () => {
+  const skillId = new Types.ObjectId().toString();
+  const baseFile = {
+    file_id: 'file-1',
+    filepath: '/uploads/author-1/file-1__guide.txt',
+    filename: 'guide.txt',
+    relativePath: 'references/guide.txt',
+    mimeType: 'text/plain',
+    bytes: 12,
+    source: 'local',
+    author: new Types.ObjectId(),
+  } as ISkillFile & { _id: Types.ObjectId };
+
+  it.each([
+    ['local disk ENOENT', 'local', Object.assign(new Error('ENOENT'), { code: 'ENOENT' })],
+    [
+      'S3 NoSuchKey',
+      's3',
+      Object.assign(new Error('The specified key does not exist.'), {
+        name: 'NoSuchKey',
+        $metadata: { httpStatusCode: 404 },
+      }),
+    ],
+    [
+      'Azure BlobNotFound',
+      'azure_blob',
+      Object.assign(new Error('BlobNotFound'), { code: 'BlobNotFound', statusCode: 404 }),
+    ],
+    [
+      'Firebase 404',
+      'firebase',
+      Object.assign(new Error('Request failed with status code 404'), {
+        response: { status: 404 },
+      }),
+    ],
+    [
+      'CloudFront 404',
+      'cloudfront',
+      Object.assign(new Error('CloudFront returned 404 Not Found'), { status: 404 }),
+    ],
+  ])(
+    'returns 404 in JSON mode when backing object is missing (%s)',
+    async (_label, source, err) => {
+      const handlers = createSkillsHandlers({
+        getSkillFileByPath: jest.fn(async () => ({ ...baseFile, source })),
+        getStrategyFunctions: () => ({
+          getDownloadStream: async () => {
+            throw err;
+          },
+        }),
+      } as unknown as SkillsHandlersDeps);
+      const req = {
+        params: { id: skillId, relativePath: 'references/guide.txt' },
+        query: {},
+        user: { id: 'user-1' },
+      } as unknown as ServerRequest;
+      const res = mockResponse();
+
+      await handlers.downloadFile(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(404);
+      expect(res.json).toHaveBeenCalledWith({ error: 'Skill file not found' });
+    },
+  );
+
+  it('returns 404 in raw mode when local read stream emits ENOENT before headers are sent', async () => {
+    const stream = new Readable({
+      read() {
+        process.nextTick(() => {
+          this.emit('error', Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+        });
+      },
+    });
+    const handlers = createSkillsHandlers({
+      getSkillFileByPath: jest.fn(async () => baseFile),
+      getStrategyFunctions: () => ({
+        getDownloadStream: async () => stream,
+      }),
+      getContentDisposition: (name: string, disp: string) => `${disp}; filename="${name}"`,
+    } as unknown as SkillsHandlersDeps);
+    const req = {
+      params: { id: skillId, relativePath: 'references/guide.txt' },
+      query: { raw: 'true' },
+      user: { id: 'user-1' },
+    } as unknown as ServerRequest;
+    const res = {
+      ...mockResponse(),
+      headersSent: false,
+      setHeader: jest.fn(),
+      removeHeader: jest.fn(),
+      once: jest.fn(),
+      on: jest.fn(),
+      emit: jest.fn(),
+      write: jest.fn(),
+      end: jest.fn(),
+    } as unknown as Response;
+
+    await handlers.downloadFile(req, res);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Skill file not found' });
+  });
+
+  it.each([
+    [
+      'storage unreachable ECONNREFUSED',
+      Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+    ],
+    ['permission denied EACCES', Object.assign(new Error('EACCES'), { code: 'EACCES' })],
+    [
+      'S3 missing bucket NoSuchBucket',
+      Object.assign(new Error('The specified bucket does not exist'), {
+        name: 'NoSuchBucket',
+        $metadata: { httpStatusCode: 404 },
+      }),
+    ],
+    [
+      'Azure missing container ContainerNotFound',
+      Object.assign(new Error('ContainerNotFound'), {
+        code: 'ContainerNotFound',
+        statusCode: 404,
+      }),
+    ],
+    [
+      'upstream 503',
+      Object.assign(new Error('Service Unavailable'), { response: { status: 503 } }),
+    ],
+  ])('keeps 500 when storage fails operationally (%s)', async (_label, err) => {
+    const handlers = createSkillsHandlers({
+      getSkillFileByPath: jest.fn(async () => baseFile),
+      getStrategyFunctions: () => ({
+        getDownloadStream: async () => {
+          throw err;
+        },
+      }),
+    } as unknown as SkillsHandlersDeps);
+    const req = {
+      params: { id: skillId, relativePath: 'references/guide.txt' },
+      query: {},
+      user: { id: 'user-1' },
+    } as unknown as ServerRequest;
+    const res = mockResponse();
+
+    await handlers.downloadFile(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Error downloading skill file' });
   });
 });

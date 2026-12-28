@@ -7,6 +7,7 @@ import {
   CHANNEL_SUMMARIZE_OWN_EVENT_PREFIX,
 } from 'librechat-data-provider';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { WebhookHeaders, WebhookReply } from './http';
 import type { ChannelBundle, Logger } from './types';
 import type { GatewayRuntimeConfig } from './config';
 import type { ReviewInteraction } from './review';
@@ -33,7 +34,9 @@ import {
 import { HOME_ACTION_IDS, buildAgentPickerResponse, buildAppHomeView } from './home';
 import { fetchThreadMessages, formatThreadTranscript } from './threadContext';
 import { INLINE_APPROVAL_ACTION_IDS, ReviewFlow } from './review';
-import { ServiceError } from './transport';
+import { Answers, UNDELIVERED, sendNotice, told } from './notice';
+import { EventRecord, ignoredReason, recorded } from './record';
+import { ADMISSION_REFUSALS, ServiceError } from './transport';
 import { ingressReaders } from './config';
 import { IdentityFlow } from './identity';
 import { ChannelClient } from './client';
@@ -60,6 +63,16 @@ export type ShortcutPromptCache = Map<string, { prompt: string; expiresAt: numbe
 const SHORTCUT_PROMPT_CACHE_TTL_MS = 5 * 60_000;
 const SHORTCUT_PROMPT_CACHE_MAX_ENTRIES = 500;
 const SLACK_TS_PATTERN = /^\d{1,10}\.\d{1,6}$/;
+const rawEventSchema = z.object({
+  event: z.object({ type: z.string(), channel_type: z.string().optional() }),
+});
+
+type Admission = Parameters<ChannelClient['admit']>[0];
+
+/** The thread of the person's message, under which a direct message is answered. */
+function threadOf({ externalChannelId, externalThreadKey }: Admission): string {
+  return externalThreadKey.slice(externalChannelId.length + 1);
+}
 
 export const interactionSchema = z
   .object({
@@ -89,6 +102,7 @@ export const interactionSchema = z
         thread_ts: z.string().optional(),
         user: id.optional(),
         text: z.string().max(40_000).optional(),
+        blocks: z.unknown().optional(),
       })
       .optional(),
     actions: z
@@ -140,8 +154,9 @@ export class GatewayApp {
     private readonly slack: SlackClient,
     private readonly log: Logger,
     shortcutPrompts?: ShortcutPromptCache,
+    private readonly answers: Answers = new Answers(),
   ) {
-    this.identity = new IdentityFlow(client, slack);
+    this.identity = new IdentityFlow(client, slack, log);
     this.review = new ReviewFlow(client, slack);
     this.shortcutPrompts = shortcutPrompts ?? new Map();
     this.ingress = new SlackHTTPServer({
@@ -163,38 +178,61 @@ export class GatewayApp {
           return undefined;
         return route[1] !== 'events';
       },
-      dispatch: async (body, headers, interactive, signal, path) => {
-        const bundle = await this.client.channel(signal);
-        signal.throwIfAborted();
-        this.assertPolicy(bundle);
-        if (path.startsWith('/slack/commands/')) {
-          const parsed = parseSlashCommand(body, headers, {
-            signingSecret: bundle.credentials.signingSecret ?? '',
-            signatureToleranceSeconds: bundle.gateway.signatureToleranceSeconds,
-          });
-          if (!parsed.ok) return { status: parsed.status, body: { error: parsed.code } };
-          if (
-            parsed.command.teamId !== bundle.channel.slack.teamId ||
-            parsed.command.appId !== bundle.channel.slack.appId
-          )
-            return { status: 400, body: { error: 'invalid_payload' } };
-          return {
-            status: 200,
-            body: await this.dispatchCommand(parsed.command.command, bundle, signal),
-          };
-        }
-        const parsed = parseWebhookRequest(body, headers, bundle, interactive);
-        if (!parsed.ok) return { status: parsed.status, body: { error: parsed.code } };
-        if (parsed.request.kind === 'challenge')
-          return { status: 200, body: { challenge: parsed.request.challenge } };
-        const payload =
-          parsed.request.kind === 'event' ? parsed.request.envelope : parsed.request.payload;
-        return {
-          status: 200,
-          body: (await this.dispatch(payload, interactive, signal, bundle)) ?? {},
-        };
-      },
+      dispatch: recorded(this.log, (record, body, headers, interactive, signal, path) =>
+        this.receive(record, body, headers, interactive, signal, path),
+      ),
     });
+  }
+
+  private async receive(
+    record: EventRecord,
+    body: Buffer,
+    headers: WebhookHeaders,
+    interactive: boolean,
+    signal: AbortSignal,
+    path: string,
+  ): Promise<WebhookReply> {
+    const bundle = await this.client.channel(signal);
+    signal.throwIfAborted();
+    this.assertPolicy(bundle);
+    record.installation(bundle.channel.slack.appId);
+    if (path.startsWith('/slack/commands/')) {
+      record.describe('command');
+      const parsed = parseSlashCommand(body, headers, {
+        signingSecret: bundle.credentials.signingSecret ?? '',
+        signatureToleranceSeconds: bundle.gateway.signatureToleranceSeconds,
+      });
+      if (!parsed.ok) {
+        record.decide(parsed.code);
+        return { status: parsed.status, body: { error: parsed.code } };
+      }
+      if (
+        parsed.command.teamId !== bundle.channel.slack.teamId ||
+        parsed.command.appId !== bundle.channel.slack.appId
+      ) {
+        record.decide('invalid_payload', 'workspace_or_app_mismatch');
+        return { status: 400, body: { error: 'invalid_payload' } };
+      }
+      const reply = await this.dispatchCommand(parsed.command.command, bundle, signal);
+      record.decide('handled');
+      return { status: 200, body: reply };
+    }
+    const parsed = parseWebhookRequest(body, headers, bundle, interactive);
+    if (!parsed.ok) {
+      record.decide(parsed.code, parsed.reason);
+      return { status: parsed.status, body: { error: parsed.code } };
+    }
+    if (parsed.request.kind === 'challenge') {
+      record.describe('url_verification');
+      record.decide('address_verified');
+      return { status: 200, body: { challenge: parsed.request.challenge } };
+    }
+    const payload =
+      parsed.request.kind === 'event' ? parsed.request.envelope : parsed.request.payload;
+    return {
+      status: 200,
+      body: (await this.dispatch(payload, interactive, signal, bundle, undefined, record)) ?? {},
+    };
   }
 
   async dispatchCommand(
@@ -232,16 +270,21 @@ export class GatewayApp {
     parent?: AbortSignal,
     verifiedBundle?: ChannelBundle,
     channels?: SlackChannels,
+    /** The caller's log line; without one this delivery writes its own. */
+    record?: EventRecord,
   ): Promise<object | undefined> {
     if (this.active >= 64) throw new Error('Gateway capacity exhausted');
     this.active++;
+    const line = record ?? new EventRecord();
     const signal = AbortSignal.any([AbortSignal.timeout(2000), ...(parent ? [parent] : [])]);
     try {
       signal.throwIfAborted();
       const bundle = verifiedBundle ?? (await this.client.channel(signal));
       this.assertPolicy(bundle);
+      line.installation(bundle.channel.slack.appId);
       if (interactive) {
         const callback = interactionSchema.parse(body);
+        line.describe(`interaction.${callback.type}`);
         const appId = callback.api_app_id ?? bundle.channel.slack.appId;
         if (
           callback.team.id !== bundle.channel.slack.teamId ||
@@ -264,6 +307,7 @@ export class GatewayApp {
           threadTs: callback.message?.thread_ts ?? callback.container?.thread_ts,
           triggerId: callback.trigger_id,
           responseUrl: callback.response_url,
+          blocks: callback.message?.blocks,
           view: callback.view
             ? {
                 callbackId: callback.view.callback_id ?? '',
@@ -272,17 +316,22 @@ export class GatewayApp {
               }
             : undefined,
         };
-        if (callback.type === 'view_closed') return;
+        if (callback.type === 'view_closed') {
+          line.decide('ignored', 'view_closed');
+          return;
+        }
         if (callback.type === 'message_action') {
-          await this.handleMessageShortcut(callback, appId, bundle, signal);
+          await this.handleMessageShortcut(callback, appId, bundle, signal, line);
           signal.throwIfAborted();
           return;
         }
         if (callback.type === 'view_submission') {
           if (callback.view?.callback_id === SHORTCUT_MODAL_CALLBACK_ID) {
-            return await this.handleAskModalSubmission(callback, appId, bundle, signal);
+            return await this.handleAskModalSubmission(callback, appId, bundle, signal, line);
           }
-          return await this.review.submit(interaction, bundle, signal);
+          const reviewed = await this.review.submit(interaction, bundle, signal);
+          line.decide('handled');
+          return reviewed;
         }
         const action = callback.actions?.[0];
         if (!action) throw new Error('Missing Slack action');
@@ -341,6 +390,7 @@ export class GatewayApp {
             callback.response_url,
             sanitizeSlackActorHandle(callback.user.username) ??
               sanitizeSlackActorHandle(callback.user.name),
+            interaction.threadTs,
           );
         else if (action.action_id.startsWith('channel_native_choice_'))
           await this.review.choice(action.value ?? '', interaction, bundle, signal);
@@ -380,8 +430,11 @@ export class GatewayApp {
         )
           throw new Error('Unsupported Slack action');
         signal.throwIfAborted();
+        line.decide('handled');
         return;
       }
+      const raw = rawEventSchema.safeParse(body);
+      if (raw.success) line.event(raw.data.event);
       const nativeStop = z
         .object({ event: z.object({ type: z.literal('agent_session_stopped') }) })
         .safeParse(body).success;
@@ -414,7 +467,10 @@ export class GatewayApp {
       }
       if (envelope.event.type === 'agent_session_stopped' && !event)
         this.log.warn('native_stop_actor_ignored');
-      if (!event) return;
+      if (!event) {
+        line.decide('ignored', ignoredReason(envelope.event, bundle.channel.slack.botUserId));
+        return;
+      }
       if (event.kind === 'app_home_opened') {
         try {
           const snapshot = await this.client.home(event.actor, signal);
@@ -449,10 +505,12 @@ export class GatewayApp {
               this.log.warn('slack_assistant_prompts_unavailable');
             }
           }
+          line.decide('handled');
         } catch (error) {
           if (!(error instanceof ServiceError && [400, 403, 404].includes(error.status)))
             throw error;
           this.log.warn('slack_home_rejected');
+          line.decide('refused');
         }
       } else if (event.kind === 'assistant_thread') {
         try {
@@ -487,10 +545,12 @@ export class GatewayApp {
               this.log.warn('slack_assistant_prompts_unavailable');
             }
           }
+          line.decide('handled');
         } catch (error) {
           if (!(error instanceof ServiceError && [400, 403, 404].includes(error.status)))
             throw error;
           this.log.warn('slack_assistant_thread_rejected');
+          line.decide('refused');
         }
       } else if (event.kind === 'stop') {
         if (event.eventAt > Date.now()) this.log.warn('native_stop_future_timestamp');
@@ -508,43 +568,95 @@ export class GatewayApp {
           this.log.info(
             result.cancellationRequested ? 'native_stop_requested' : 'native_stop_no_active_run',
           );
+          line.decide(result.cancellationRequested ? 'stop_requested' : 'no_active_run');
         } catch (error) {
           if (!(error instanceof ServiceError && [400, 403].includes(error.status))) throw error;
           this.log.warn(
             error.status === 400 ? 'native_stop_invalid_request' : 'native_stop_forbidden',
           );
           if (error.status === 400) throw error;
+          line.decide('refused');
         }
-      } else if (event.kind === 'reaction') await this.reaction(event.reaction, signal);
-      else if (!event.admission.input && !event.admission.files?.length)
-        await this.attachmentNotice(event, bundle.credentials.botToken, signal);
-      else {
+      } else if (event.kind === 'reaction') {
+        await this.reaction(event.reaction, signal);
+        line.decide('recorded');
+      } else if (!event.admission.input && !event.admission.files?.length) {
+        // The notice is all this message gets, so its failure reaches Slack for another try.
+        const decision = await this.answers.once(this.answerKey(event.admission), () =>
+          event.unreadableFiles
+            ? told(this.attachmentNotice(event, bundle, signal), 'attachment_notice')
+            : told(this.say(event, 'How can I help?', bundle, signal), 'asked_for_question'),
+        );
+        line.decide(decision ?? 'already_answered');
+      } else {
         try {
           const admitted = await this.client.admit(event.admission, signal);
           if (!admitted.runId) throw new Error('Admission not confirmed');
+          line.decide(admitted.duplicate ? 'already_accepted' : 'run_started');
           if (event.unreadableFiles && !admitted.duplicate)
-            await this.attachmentNotice(event, bundle.credentials.botToken, signal);
+            await this.attachmentNotice(event, bundle, signal).catch(() =>
+              this.log.warn('slack_attachment_notice_failed'),
+            );
         } catch (error) {
-          if (await this.promptSignIn(error, event.admission, bundle, signal)) return;
-          if (!(error instanceof ServiceError && error.code === 'channel_link_required'))
-            throw error;
-          await this.identity.prompt(
-            event.admission.externalChannelId,
-            event.admission.actor.externalUserId,
-            bundle,
-            signal,
-            {
+          line.decide(
+            await this.answerRefusal(error, event.admission, bundle, signal, {
               pendingPrompt: event.admission.input ? event.admission : undefined,
               attachments:
                 event.unreadableFiles || event.admission.files?.length ? true : undefined,
-            },
+            }),
           );
         }
       }
       signal.throwIfAborted();
     } finally {
       this.active--;
+      if (!record) line.write(this.log);
     }
+  }
+
+  private answerKey({ actor, eventId }: Admission): string {
+    return `${actor.appId}:${actor.teamId}:${eventId}`;
+  }
+
+  /**
+   * Says why LibreChat did not run a message, once for each event. Anything a later try may get
+   * past is thrown, so that Slack sends the event again.
+   */
+  private async answerRefusal(
+    error: unknown,
+    admission: Admission,
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+    link: { pendingPrompt?: Admission; attachments?: true; fallbackHandle?: string },
+  ): Promise<string> {
+    if (!(error instanceof ServiceError)) throw error;
+    const signIn = error.code === CHANNEL_SIGN_IN_REQUIRED ? error.url : undefined;
+    const unlinked = error.code === 'channel_link_required';
+    const final = error.status === 413 || ADMISSION_REFUSALS.has(error.code);
+    if (!signIn && !unlinked && !final) throw error;
+    const { externalChannelId: channel, actor } = admission;
+    const thread = threadOf(admission);
+    const decision = await this.answers.once(this.answerKey(admission), async () => {
+      if (signIn) {
+        const sent = this.identity.promptSignIn(
+          channel,
+          actor.externalUserId,
+          signIn,
+          bundle,
+          signal,
+          thread,
+        );
+        return told(sent, 'asked_to_sign_in');
+      }
+      if (unlinked)
+        return this.identity.prompt(channel, actor.externalUserId, bundle, signal, {
+          ...link,
+          thread,
+        });
+      const sent = this.identity.refused(channel, actor.externalUserId, bundle, signal, thread);
+      return told(sent, 'refused');
+    });
+    return decision ?? 'already_answered';
   }
 
   private readCachedShortcutPrompt(eventId: string): string | undefined {
@@ -569,35 +681,19 @@ export class GatewayApp {
     this.shortcutPrompts.set(eventId, { prompt, expiresAt: now + SHORTCUT_PROMPT_CACHE_TTL_MS });
   }
 
-  /** Asks the sender to sign in, where that is why the run was refused. */
-  private async promptSignIn(
-    error: unknown,
-    { externalChannelId, actor }: Parameters<ChannelClient['admit']>[0],
-    bundle: ChannelBundle,
-    signal: AbortSignal,
-  ): Promise<boolean> {
-    if (!(error instanceof ServiceError) || error.code !== CHANNEL_SIGN_IN_REQUIRED || !error.url) {
-      return false;
-    }
-    await this.identity.promptSignIn(
-      externalChannelId,
-      actor.externalUserId,
-      error.url,
-      bundle,
-      signal,
-    );
-    return true;
-  }
-
+  /** Resolves false when a refusal could not be told to the sender. */
   private async admitShortcutRun(
-    admission: Parameters<ChannelClient['admit']>[0],
+    admission: Admission,
     bundle: ChannelBundle,
     signal: AbortSignal,
+    line: EventRecord,
     fallbackHandle?: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       const admitted = await this.client.admit(admission, signal);
       if (!admitted.runId) throw new Error('Admission not confirmed');
+      line.decide(admitted.duplicate ? 'already_accepted' : 'run_started');
+      return true;
     } catch (error) {
       if (
         error instanceof ServiceError &&
@@ -606,20 +702,18 @@ export class GatewayApp {
         admission.eventId.startsWith(CHANNEL_SUMMARIZE_EVENT_PREFIX)
       ) {
         this.log.info('slack_shortcut_summarize_already_admitted');
-        return;
+        line.decide('already_accepted');
+        return true;
       }
-      if (await this.promptSignIn(error, admission, bundle, signal)) return;
-      if (!(error instanceof ServiceError && error.code === 'channel_link_required')) throw error;
-      await this.identity.prompt(
-        admission.externalChannelId,
-        admission.actor.externalUserId,
-        bundle,
-        signal,
-        {
-          pendingPrompt: admission,
-          ...(fallbackHandle ? { fallbackHandle } : {}),
-        },
-      );
+      const decision = await this.answerRefusal(error, admission, bundle, signal, {
+        pendingPrompt: admission,
+        ...(fallbackHandle ? { fallbackHandle } : {}),
+      });
+      line.decide(decision);
+      if (decision !== UNDELIVERED) return true;
+      // A window stays open to show this, so its next submit has to answer again.
+      this.answers.forget(this.answerKey(admission));
+      return false;
     }
   }
 
@@ -628,6 +722,7 @@ export class GatewayApp {
     appId: string,
     bundle: ChannelBundle,
     signal: AbortSignal,
+    line: EventRecord,
   ): Promise<void> {
     const channelId = callback.channel?.id;
     const messageTs = callback.message?.ts;
@@ -645,17 +740,21 @@ export class GatewayApp {
         this.config.APP_TITLE,
       );
       await this.slack.openView(bundle.credentials.botToken, callback.trigger_id, modal, signal);
+      line.decide('handled');
       return;
     }
     if (callback.callback_id !== SHORTCUT_CALLBACK_IDS.SUMMARIZE)
       throw new Error('Unsupported Slack message shortcut');
     const notice = async (text: string) => {
       try {
-        await this.slack.ephemeral(
+        const sent = sendNotice(
+          this.slack,
           bundle.credentials.botToken,
-          { channel: channelId, user: callback.user.id, text },
+          { channel: channelId, user: callback.user.id, text, thread: threadTs },
+          this.log,
           signal,
         );
+        line.decide(await told(sent, 'not_summarized'));
       } catch {
         this.log.warn('slack_shortcut_notice_failed');
       }
@@ -742,6 +841,7 @@ export class GatewayApp {
       },
       bundle,
       signal,
+      line,
       sanitizeSlackActorHandle(callback.user.username) ??
         sanitizeSlackActorHandle(callback.user.name),
     );
@@ -752,6 +852,7 @@ export class GatewayApp {
     appId: string,
     bundle: ChannelBundle,
     signal: AbortSignal,
+    line: EventRecord,
   ): Promise<object | undefined> {
     const metadata = parseAskShortcutMetadata(callback.view?.private_metadata);
     if (!metadata) throw new Error('Invalid shortcut modal metadata');
@@ -760,6 +861,7 @@ export class GatewayApp {
         SHORTCUT_ASK_ACTION_ID
       ]?.value?.trim() ?? '';
     if (!question) {
+      line.decide('asked_for_question');
       return {
         response_action: 'errors',
         errors: { [SHORTCUT_ASK_BLOCK_ID]: 'Please enter a question.' },
@@ -779,7 +881,7 @@ export class GatewayApp {
           ].join(':'),
         )
         .digest('hex');
-    await this.admitShortcutRun(
+    const answered = await this.admitShortcutRun(
       {
         eventId,
         externalChannelId: metadata.channelId,
@@ -794,37 +896,55 @@ export class GatewayApp {
       },
       bundle,
       signal,
+      line,
       sanitizeSlackActorHandle(callback.user.username) ??
         sanitizeSlackActorHandle(callback.user.name),
     );
-    return undefined;
+    if (answered) return undefined;
+    return {
+      response_action: 'errors',
+      errors: {
+        [SHORTCUT_ASK_BLOCK_ID]:
+          'I can’t send you a message in this conversation. Send me a direct message instead.',
+      },
+    };
   }
 
-  /** Said to the sender alone. The run is already admitted, so a failed notice never undoes it. */
-  private async attachmentNotice(
+  /** Said to the sender alone, about the message they sent. */
+  private say(
     { admission }: SlackMessage,
-    token: string,
+    text: string,
+    bundle: ChannelBundle,
     signal: AbortSignal,
-  ): Promise<void> {
-    try {
-      await this.slack.ephemeral(
-        token,
-        {
-          channel: admission.externalChannelId,
-          user: admission.actor.externalUserId,
-          // Slack shows a private message in a thread only once the thread has replies.
-          ...(admission.externalThreadKey !== admission.externalMessageKey && {
-            thread_ts: admission.externalThreadKey.slice(admission.externalChannelId.length + 1),
-          }),
-          text: admission.input
-            ? 'I couldn’t read external or unavailable Slack attachments, so I’m using only your message.'
-            : 'I couldn’t read external or unavailable Slack attachments. Upload the file directly in Slack or paste the text here.',
-        },
-        signal,
-      );
-    } catch {
-      this.log.warn('slack_attachment_notice_failed');
-    }
+  ): Promise<boolean> {
+    const thread = threadOf(admission);
+    return sendNotice(
+      this.slack,
+      bundle.credentials.botToken,
+      {
+        channel: admission.externalChannelId,
+        user: admission.actor.externalUserId,
+        text,
+        thread,
+        // Slack shows a private message in a thread only once the thread has replies.
+        ...(admission.externalThreadKey !== admission.externalMessageKey && {
+          channelThread: thread,
+        }),
+      },
+      this.log,
+      signal,
+    );
+  }
+
+  private attachmentNotice(
+    message: SlackMessage,
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const text = message.admission.input
+      ? 'I couldn’t read external or unavailable Slack attachments, so I’m using only your message.'
+      : 'I couldn’t read external or unavailable Slack attachments. Upload the file directly in Slack or paste the text here.';
+    return this.say(message, text, bundle, signal);
   }
 
   bindSocketApp(appId: string): void {

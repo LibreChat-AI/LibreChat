@@ -117,6 +117,12 @@ const SKILL_NAME_PATTERN = SKILL_NAME_PATTERN_SHARED;
 const RELATIVE_PATH_CHARS = /^[a-zA-Z0-9._\-/]+$/;
 
 /**
+ * Characters in the file names of an installed package, which LibreChat reads and never writes.
+ * Left out is only what a multipart upload to the code environment does not carry unchanged.
+ */
+export const PACKAGE_PATH_CHARS: RegExp = /^[^\p{Cc}\p{Cs}"\\]+$/u;
+
+/**
  * Brand namespaces reserved for Anthropic-published skills and first-party
  * bundles. Matched as prefixes, so `anthropic-helper` is rejected but
  * `research-anthropic-helper` is fine.
@@ -314,6 +320,7 @@ const ALLOWED_FRONTMATTER_KEYS = new Set<string>([
   'disable-model-invocation',
   'always-apply',
   'alwaysApply',
+  'code-env-references',
   'model',
   'effort',
   'context',
@@ -375,6 +382,7 @@ const FRONTMATTER_KIND: Record<string, FrontmatterKind | FrontmatterKind[]> = {
   'disable-model-invocation': 'boolean',
   'always-apply': 'boolean',
   alwaysApply: 'boolean',
+  'code-env-references': 'boolean',
   model: 'string',
   effort: ['string', 'number'],
   context: 'string',
@@ -571,7 +579,10 @@ export function validateSkillFrontmatter(frontmatter: unknown): ValidationIssue[
   return issues;
 }
 
-export function validateRelativePath(relativePath: unknown): ValidationIssue[] {
+export function validateRelativePath(
+  relativePath: unknown,
+  chars: RegExp = RELATIVE_PATH_CHARS,
+): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   if (typeof relativePath !== 'string' || relativePath.length === 0) {
     issues.push({
@@ -595,7 +606,7 @@ export function validateRelativePath(relativePath: unknown): ValidationIssue[] {
       message: 'Relative path must not start with a slash',
     });
   }
-  if (!RELATIVE_PATH_CHARS.test(relativePath)) {
+  if (!chars.test(relativePath)) {
     issues.push({
       field: 'relativePath',
       code: 'INVALID_CHARS',
@@ -687,6 +698,30 @@ export type UpdateSkillInput = {
   revisionAttempt?: string;
   source?: 'inline' | 'github' | 'notion' | 'marketplace';
   sourceMetadata?: Record<string, unknown>;
+};
+
+type SkillLookupOptions = {
+  /**
+   * Manual paths (`$` popover, always-apply once Phase 5 lands) set
+   * this so a same-name newer `userInvocable: false` duplicate can't
+   * shadow the older user-invocable doc the popover surfaced.
+   * Disable-model-invocation status is irrelevant here. Manually-
+   * primed disabled skills are explicitly supported (iter 4).
+   */
+  preferUserInvocable?: boolean;
+  /**
+   * Model paths (`skill` / `read_file` tool handlers) set this so a
+   * same-name newer `disable-model-invocation: true` duplicate can't
+   * shadow the cataloged model-invocable doc. User-invocability is
+   * irrelevant here. `userInvocable: false` skills are model-only
+   * and remain valid model-invocation targets.
+   *
+   * Both flags fall back to the newest match when no preferred doc
+   * exists, so handlers can still fire their explicit-rejection
+   * error paths (e.g. "cannot be invoked by the model" in the
+   * disabled-only case).
+   */
+  preferModelInvocable?: boolean;
 };
 
 export type GetAuthorSkillByNameParams = {
@@ -875,6 +910,7 @@ export type ListAlwaysApplySkillsResult = {
     allowedTools?: string[];
     learning?: SkillLearningMode;
     version: number;
+    fileCount: number;
   }>;
   /** `true` when another page exists beyond this one. */
   has_more: boolean;
@@ -896,7 +932,7 @@ export type CreateSkillResult = {
   warnings: ValidationIssue[];
 };
 
-type BodyAlwaysApplyResult =
+type BodyFlagResult =
   | { status: 'absent' }
   | { status: 'valid'; value: boolean }
   | { status: 'invalid' };
@@ -923,12 +959,21 @@ type BodyAlwaysApplyResult =
  *    saved SKILL.md text says. When both forms are present, the canonical
  *    `always-apply` form wins because existing files may already rely on it.
  */
-function extractAlwaysApplyFromBody(body: string | undefined): BodyAlwaysApplyResult {
+function extractAlwaysApplyFromBody(body: string | undefined): BodyFlagResult {
+  return extractFlagFromBody(body, 'always-apply', 'alwaysapply');
+}
+
+/** Reads one boolean key, given in lower case, from the frontmatter block of a SKILL.md body. */
+function extractFlagFromBody(
+  body: string | undefined,
+  flag: string,
+  alias?: string,
+): BodyFlagResult {
   if (typeof body !== 'string' || body.length === 0) {
     return { status: 'absent' };
   }
   const trimmed = body.trim();
-  if (!trimmed.startsWith('---')) {
+  if (!/^---(?:[ \t]+#[^\r\n]*)?[ \t]*\r?\n/.test(trimmed)) {
     return { status: 'absent' };
   }
   const after = trimmed.slice(3);
@@ -937,7 +982,7 @@ function extractAlwaysApplyFromBody(body: string | undefined): BodyAlwaysApplyRe
     return { status: 'absent' };
   }
   const block = after.slice(0, closingIdx);
-  let aliasResult: BodyAlwaysApplyResult | undefined;
+  let aliasResult: BodyFlagResult | undefined;
   for (const line of block.split('\n')) {
     const colon = line.indexOf(':');
     if (colon === -1) {
@@ -945,7 +990,7 @@ function extractAlwaysApplyFromBody(body: string | undefined): BodyAlwaysApplyRe
     }
     const key = line.slice(0, colon).trim();
     const normalizedKey = key.toLowerCase();
-    if (normalizedKey !== 'always-apply' && normalizedKey !== 'alwaysapply') {
+    if (normalizedKey !== flag && normalizedKey !== alias) {
       continue;
     }
     // Strip the YAML inline comment BEFORE unquoting — a line like
@@ -954,8 +999,8 @@ function extractAlwaysApplyFromBody(body: string | undefined): BodyAlwaysApplyRe
     // the comment-strip would leave `"true"` which parses as invalid.
     let value = stripYamlTrailingComment(line.slice(colon + 1).trim()).trim();
     if (value === '') {
-      const result: BodyAlwaysApplyResult = { status: 'absent' };
-      if (normalizedKey === 'always-apply') {
+      const result: BodyFlagResult = { status: 'absent' };
+      if (normalizedKey === flag) {
         return result;
       }
       aliasResult = result;
@@ -970,15 +1015,15 @@ function extractAlwaysApplyFromBody(body: string | undefined): BodyAlwaysApplyRe
     }
     value = value.trim();
     if (value === '') {
-      const result: BodyAlwaysApplyResult = { status: 'absent' };
-      if (normalizedKey === 'always-apply') {
+      const result: BodyFlagResult = { status: 'absent' };
+      if (normalizedKey === flag) {
         return result;
       }
       aliasResult = result;
       continue;
     }
     const lowered = value.toLowerCase();
-    let result: BodyAlwaysApplyResult;
+    let result: BodyFlagResult;
     if (lowered === 'true') {
       result = { status: 'valid', value: true };
     } else if (lowered === 'false') {
@@ -986,12 +1031,33 @@ function extractAlwaysApplyFromBody(body: string | undefined): BodyAlwaysApplyRe
     } else {
       result = { status: 'invalid' };
     }
-    if (normalizedKey === 'always-apply') {
+    if (normalizedKey === flag) {
       return result;
     }
     aliasResult = result;
   }
   return aliasResult ?? { status: 'absent' };
+}
+
+/** A `code-env-references` line saved through the body alone is held to the same type as one sent
+ *  as structured frontmatter, which `validateSkillFrontmatter` checks. */
+function validateBodyReferencesFlag(
+  body: string | undefined,
+  frontmatter: Record<string, unknown> | undefined,
+): ValidationIssue[] {
+  if (
+    frontmatter?.['code-env-references'] !== undefined ||
+    extractFlagFromBody(body, 'code-env-references').status !== 'invalid'
+  ) {
+    return [];
+  }
+  return [
+    {
+      field: 'body.frontmatter.code-env-references',
+      code: 'INVALID_TYPE',
+      message: '"code-env-references" in SKILL.md frontmatter must be a boolean (true or false)',
+    },
+  ];
 }
 
 /**
@@ -1022,7 +1088,7 @@ function resolveAlwaysApplyFromInput(
   /* Callers that have already parsed the body (e.g. because they also
      ran body-level validation) can thread the result in to avoid a
      second parse. Leave undefined to let the helper parse on demand. */
-  precomputedBody?: BodyAlwaysApplyResult,
+  precomputedBody?: BodyFlagResult,
 ): boolean {
   if (typeof explicit === 'boolean') {
     return explicit;
@@ -1094,29 +1160,7 @@ export function createSkillMethods(
   getSkillByName: (
     name: string,
     accessibleIds: Types.ObjectId[],
-    options?: {
-      /**
-       * Manual paths (`$` popover, always-apply once Phase 5 lands) set
-       * this so a same-name newer `userInvocable: false` duplicate can't
-       * shadow the older user-invocable doc the popover surfaced.
-       * Disable-model-invocation status is irrelevant here — manually-
-       * primed disabled skills are explicitly supported (iter 4).
-       */
-      preferUserInvocable?: boolean;
-      /**
-       * Model paths (`skill` / `read_file` tool handlers) set this so a
-       * same-name newer `disable-model-invocation: true` duplicate can't
-       * shadow the cataloged model-invocable doc. User-invocability is
-       * irrelevant here — `userInvocable: false` skills are model-only
-       * and remain valid model-invocation targets.
-       *
-       * Both flags fall back to the newest match when no preferred doc
-       * exists, so handlers can still fire their explicit-rejection
-       * error paths (e.g. "cannot be invoked by the model" in the
-       * disabled-only case).
-       */
-      preferModelInvocable?: boolean;
-    },
+    options?: SkillLookupOptions,
   ) => Promise<(ISkill & { _id: Types.ObjectId }) | null>;
   getAuthorSkillByName: (
     params: GetAuthorSkillByNameParams,
@@ -1245,6 +1289,7 @@ export function createSkillMethods(
       ...bodyIssues,
       ...validateSkillDisplayTitle(data.displayTitle),
       ...validateSkillFrontmatter(frontmatter),
+      ...(bodyIssues.length === 0 ? validateBodyReferencesFlag(data.body, frontmatter) : []),
       ...validateAlwaysApply(data.alwaysApply),
     ];
     if (typeof data.author === 'string' && !isValidObjectIdString(data.author)) {
@@ -1392,29 +1437,7 @@ export function createSkillMethods(
   async function getSkillByName(
     name: string,
     accessibleIds: Types.ObjectId[],
-    options?: {
-      /**
-       * Manual paths (`$` popover, always-apply once Phase 5 lands) set
-       * this so a same-name newer `userInvocable: false` duplicate can't
-       * shadow the older user-invocable doc the popover surfaced.
-       * Disable-model-invocation status is irrelevant here — manually-
-       * primed disabled skills are explicitly supported (iter 4).
-       */
-      preferUserInvocable?: boolean;
-      /**
-       * Model paths (`skill` / `read_file` tool handlers) set this so a
-       * same-name newer `disable-model-invocation: true` duplicate can't
-       * shadow the cataloged model-invocable doc. User-invocability is
-       * irrelevant here — `userInvocable: false` skills are model-only
-       * and remain valid model-invocation targets.
-       *
-       * Both flags fall back to the newest match when no preferred doc
-       * exists, so handlers can still fire their explicit-rejection
-       * error paths (e.g. "cannot be invoked by the model" in the
-       * disabled-only case).
-       */
-      preferModelInvocable?: boolean;
-    },
+    options?: SkillLookupOptions,
   ): Promise<(ISkill & { _id: Types.ObjectId }) | null> {
     const Skill = mongoose.models.Skill as Model<ISkillDocument>;
     const preferUserInvocable = options?.preferUserInvocable === true;
@@ -1489,6 +1512,13 @@ export function createSkillMethods(
 
     const baseFilter = buildSkillFilter(params);
     const cursor = decodeCursor(params.cursor);
+    if (
+      !params.manageTenantId &&
+      Array.isArray(params.accessibleIds) &&
+      params.accessibleIds.length === 0
+    ) {
+      return { skills: [], has_more: false, after: null };
+    }
 
     let filter: QueryFilter<ISkillDocument> = baseFilter;
     if (cursor) {
@@ -1575,7 +1605,9 @@ export function createSkillMethods(
     const rows = await Skill.find(filter)
       .sort({ updatedAt: -1, _id: 1 })
       .limit(limit + 1)
-      .select('name body author source learning frontmatter updatedAt allowedTools version')
+      .select(
+        'name body author source learning frontmatter updatedAt allowedTools version fileCount',
+      )
       .lean();
 
     const has_more = rows.length > limit;
@@ -1606,6 +1638,7 @@ export function createSkillMethods(
         author: row.author as Types.ObjectId,
         source: row.source ?? 'inline',
         version: row.version,
+        fileCount: row.fileCount ?? 0,
         frontmatter: row.frontmatter,
       };
       if (row.allowedTools !== undefined) {
@@ -1654,6 +1687,9 @@ export function createSkillMethods(
     if (update.displayTitle !== undefined)
       issues.push(...validateSkillDisplayTitle(update.displayTitle));
     if (update.frontmatter !== undefined) issues.push(...validateSkillFrontmatter(frontmatter));
+    if (bodyIssues.length === 0) {
+      issues.push(...validateBodyReferencesFlag(update.body, frontmatter));
+    }
     if (update.alwaysApply !== undefined) issues.push(...validateAlwaysApply(update.alwaysApply));
     issues.push(...validateSkillLearning(update.learning));
     /* Body-level `always-apply:` only needs to be well-formed when a

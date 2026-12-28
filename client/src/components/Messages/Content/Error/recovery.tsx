@@ -1,5 +1,4 @@
-import { useContext, useRef } from 'react';
-import { useRecoilCallback } from 'recoil';
+import { useCallback, useContext, useRef } from 'react';
 import { useSetAtom, useStore } from 'jotai';
 import { useToastContext } from '@librechat/client';
 import { ErrorAction, ErrorActions } from '@librechat/chat/components';
@@ -21,6 +20,7 @@ import {
   pendingQuotesByConvoId,
   getReasoningStateKey,
   pendingManualSkillsByConvoId,
+  pendingComposerTextByConvoId,
   pendingReasoningOverrideFamily,
 } from '@librechat/chat/react';
 import type { AttachmentRecovery } from '@librechat/chat';
@@ -43,7 +43,6 @@ import { useMessageContext } from '~/Providers/MessageContext';
 import { useLocalize, useNavigateToConvo } from '~/hooks';
 import { isSubmittableMessage } from '~/utils/messages';
 import { ChatContext } from '~/Providers/ChatContext';
-import store from '~/store';
 
 /** What the card says the actions do, matched to the ones it offers. */
 function getExplanationKey({ canRetry, branchTargetId }: AttachmentRecovery): TranslationKeys {
@@ -113,27 +112,27 @@ function RecoveryActions({
    * the Save Drafts preference may switch off), and its quotes, manual skills and reasoning
    * override through their compose-time atoms. Only its files stay behind.
    */
-  const stageFailedTurn = useRecoilCallback(
-    ({ set }) =>
-      (forkedId: string, turn: TMessage): boolean => {
-        const hasText = turn.text.trim() !== '';
-        if (hasText) {
-          set(store.pendingComposerTextByConvoId(forkedId), turn.text);
-        }
-        if ((turn.quotes?.length ?? 0) > 0) {
-          reasoningStore.set(pendingQuotesByConvoId(forkedId), turn.quotes ?? []);
-        }
-        if ((turn.manualSkills?.length ?? 0) > 0) {
-          reasoningStore.set(pendingManualSkillsByConvoId(forkedId), turn.manualSkills ?? []);
-        }
-        if (turn.reasoningOverride != null) {
-          reasoningStore.set(
-            pendingReasoningOverrideFamily(getReasoningStateKey(forkedId, 0)),
-            turn.reasoningOverride,
-          );
-        }
-        return hasText;
-      },
+  const stageFailedTurn = useCallback(
+    (forkedId: string, turn: TMessage): boolean => {
+      /* Words about a selected area say nothing without it, and the copy cannot carry it. */
+      const hasText = turn.imageEdit == null && turn.text.trim() !== '';
+      if (hasText) {
+        reasoningStore.set(pendingComposerTextByConvoId(forkedId), turn.text);
+      }
+      if ((turn.quotes?.length ?? 0) > 0) {
+        reasoningStore.set(pendingQuotesByConvoId(forkedId), turn.quotes ?? []);
+      }
+      if ((turn.manualSkills?.length ?? 0) > 0) {
+        reasoningStore.set(pendingManualSkillsByConvoId(forkedId), turn.manualSkills ?? []);
+      }
+      if (turn.reasoningOverride != null) {
+        reasoningStore.set(
+          pendingReasoningOverrideFamily(getReasoningStateKey(forkedId, 0)),
+          turn.reasoningOverride,
+        );
+      }
+      return hasText;
+    },
     [reasoningStore],
   );
 
@@ -199,9 +198,10 @@ function RecoveryActions({
             { text: parent.text, parentMessageId: parent.parentMessageId, conversationId },
             {
               overrideFiles: parent.files ?? [],
-              overrideManualSkills: parent.manualSkills,
-              overrideQuotes: parent.quotes,
+              overrideManualSkills: parent.manualSkills ?? [],
+              overrideQuotes: parent.quotes ?? [],
               overrideReasoning: parent.reasoningOverride ?? null,
+              overrideImageEdit: parent.imageEdit,
               addedConvo: getAddedConvo() || undefined,
             },
           );
@@ -221,9 +221,10 @@ function RecoveryActions({
       { text: parent.text, parentMessageId: parent.parentMessageId, conversationId },
       {
         overrideFiles: [],
-        overrideManualSkills: parent.manualSkills,
-        overrideQuotes: parent.quotes,
+        overrideManualSkills: parent.manualSkills ?? [],
+        overrideQuotes: parent.quotes ?? [],
         overrideReasoning: parent.reasoningOverride ?? null,
+        overrideImageEdit: parent.imageEdit,
         addedConvo: getAddedConvo() || undefined,
       },
     );
@@ -314,7 +315,11 @@ export default function AttachmentRecoveryActions({
   }
   const messages = getMessages();
   const message = findMessageById(messages, rowMessageId ?? contextMessageId);
-  if (message == null || !isLastErrorPart(message, rowMessageId ? undefined : partIndex)) {
+  if (
+    message == null ||
+    message.metadata?.projectRefused === true ||
+    !isLastErrorPart(message, rowMessageId ? undefined : partIndex)
+  ) {
     return null;
   }
   const recovery = findAttachmentRecovery(messages, message);

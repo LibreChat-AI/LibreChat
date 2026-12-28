@@ -2,10 +2,17 @@ import { Play } from 'lucide-react';
 import { Alert, Button } from '@librechat/client';
 import { canRunSubscriptionManually } from 'librechat-data-provider';
 import type { Subscription } from 'librechat-data-provider';
-import { activityRunLabels } from '~/components/SidePanel/Agents/Events/labels';
 import { useEventReceipt, useEventRun } from '~/data-provider/Events';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { useLocalize } from '~/hooks';
+
+/** Why a requested run did not start, in one sentence: the receipt has no second line. */
+const refusedLabels = {
+  skipped_overlap: 'com_ui_events_activity_run_skipped',
+  skipped_balance: 'com_ui_events_activity_run_skipped_balance',
+  skipped_cap: 'com_ui_events_activity_run_skipped_cap',
+  refused: 'com_ui_events_activity_run_refused',
+} as const;
 
 export default function RunNow({
   subscription,
@@ -52,7 +59,7 @@ export default function RunNow({
         receipt?.status === 'skipped_cap' ||
         receipt?.status === 'skipped_overlap' ||
         receipt?.status === 'refused') && (
-        <p role="status">{localize(activityRunLabels[receipt.status])}</p>
+        <p role="status">{localize(refusedLabels[receipt.status])}</p>
       )}
       {run.isSuccess &&
         !checking &&

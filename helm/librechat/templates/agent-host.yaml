@@ -1,0 +1,163 @@
+{{- if .Values.agentHost.enabled }}
+{{- $host := .Values.agentHost }}
+{{- $name := include "librechat.agentHost.fullname" . }}
+{{- $secret := required "agentHost.existingSecretName is required: the Secret with the run process's own variables" $host.existingSecretName }}
+{{- if eq $secret (.Values.global.librechat.existingSecretName | default "") }}
+{{- fail "agentHost.existingSecretName must not be global.librechat.existingSecretName: the run process gets a Secret of its own" }}
+{{- end }}
+{{- include "librechat.agentHost.validateConfig" . }}
+{{- $images := include "librechat.agentHost.sharesImages" . }}
+{{- $podSettings := include "librechat.podSettings" . | fromYaml }}
+{{- $_ := set $podSettings "serviceAccountName" (include "librechat.agentHost.serviceAccountName" .) }}
+{{- range $key := list "nodeSelector" "affinity" "tolerations" }}
+{{- with index $host $key }}{{- $_ := set $podSettings $key . }}{{- end }}
+{{- end }}
+{{- $config := include "librechat.agentHost.configEnv" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-configenv
+  labels:
+    {{- include "librechat.agentHost.labels" . | nindent 4 }}
+data:
+  {{- $config | nindent 2 }}
+{{- if $host.serviceAccount.create }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "librechat.agentHost.serviceAccountName" . }}
+  labels:
+    {{- include "librechat.agentHost.labels" . | nindent 4 }}
+  {{- with $host.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: false
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "librechat.agentHost.labels" . | nindent 4 }}
+spec:
+  replicas: {{ $host.replicaCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "librechat.agentHost.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        {{- if .Values.librechat.configYamlContent }}
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- end }}
+        checksum/configEnv: {{ $config | sha256sum }}
+        {{- with $host.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- merge (include "librechat.agentHost.labels" . | fromYaml) (default dict $host.podLabels) | toYaml | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- toYaml $podSettings | nindent 6 }}
+      terminationGracePeriodSeconds: {{ int64 $host.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- mergeOverwrite (dict "seccompProfile" (dict "type" "RuntimeDefault")) (deepCopy (default dict .Values.podSecurityContext)) | toYaml | nindent 8 }}
+      containers:
+        - name: agent-host
+          image: "{{ .Values.image.registry }}/{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/usr/local/libexec/librechat/node", "/app/api/server/agent-host.js"]
+          securityContext:
+            {{- mergeOverwrite (dict "allowPrivilegeEscalation" false) (deepCopy (default dict .Values.securityContext)) | toYaml | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ include "librechat.agentHost.port" . }}
+              protocol: TCP
+          {{- with $host.lifecycle }}
+          lifecycle:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          startupProbe:
+            {{- toYaml $host.startupProbe | nindent 12 }}
+          livenessProbe:
+            {{- toYaml $host.livenessProbe | nindent 12 }}
+          readinessProbe:
+            {{- toYaml $host.readinessProbe | nindent 12 }}
+          resources:
+            {{- toYaml $host.resources | nindent 12 }}
+          volumeMounts:
+            - name: config-yaml
+              mountPath: /app/librechat.yaml
+              subPath: librechat.yaml
+              readOnly: true
+            {{- if $images }}
+            - name: image-volume
+              mountPath: /app/client/public/images
+            {{- end }}
+            {{- with $host.volumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          envFrom:
+            - configMapRef:
+                name: {{ $name }}-configenv
+            - secretRef:
+                name: {{ $secret }}
+          env:
+            {{- include "librechat.agentHost.tokenEnv" . | nindent 12 }}
+            - name: NODE_ENV
+              value: production
+            - name: HOST
+              value: {{ $host.listenAddress | quote }}
+            - name: PORT
+              value: {{ include "librechat.agentHost.port" . | quote }}
+            {{- if include "librechat.agentHost.bundledRedisPassword" . }}
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "redis.secretName" .Subcharts.redis | quote }}
+                  key: {{ include "redis.secretPasswordKey" .Subcharts.redis | quote }}
+            {{- end }}
+            {{- with $host.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: config-yaml
+          configMap:
+            name: {{ .Values.librechat.existingConfigYaml | default (printf "%s-config" (include "librechat.fullname" .)) }}
+        {{- if $images }}
+        - name: image-volume
+          persistentVolumeClaim:
+            claimName: {{ include "librechat.fullname" . }}-images
+        {{- end }}
+        {{- with $host.volumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "librechat.agentHost.labels" . | nindent 4 }}
+  {{- with $host.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: {{ include "librechat.agentHost.port" . }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "librechat.agentHost.selectorLabels" . | nindent 4 }}
+{{- end }}

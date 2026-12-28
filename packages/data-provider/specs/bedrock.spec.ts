@@ -441,16 +441,17 @@ describe('requiresExplicitThinkingDisabled', () => {
 });
 
 describe('capsEffortWhenThinkingDisabled', () => {
-  test('returns true for Opus 5 and Sonnet 5.5+', () => {
+  test('returns true for Opus 5 and Sonnet 5.5', () => {
     expect(capsEffortWhenThinkingDisabled('claude-opus-5')).toBe(true);
     expect(capsEffortWhenThinkingDisabled('anthropic.claude-opus-5')).toBe(true);
     expect(capsEffortWhenThinkingDisabled('claude-sonnet-5-5')).toBe(true);
-    expect(capsEffortWhenThinkingDisabled('claude-sonnet-9')).toBe(true);
   });
 
   test('never applies to always-on models, whose thinking cannot be turned off', () => {
     expect(capsEffortWhenThinkingDisabled('claude-opus-5-5')).toBe(false);
     expect(capsEffortWhenThinkingDisabled('claude-opus-9')).toBe(false);
+    expect(capsEffortWhenThinkingDisabled('claude-sonnet-5-6')).toBe(false);
+    expect(capsEffortWhenThinkingDisabled('claude-sonnet-9')).toBe(false);
   });
 
   test('returns false for models that accept every effort with thinking off', () => {
@@ -544,16 +545,29 @@ describe('Sonnet 5.5 model gates', () => {
     expect(resolveThinkingOffConfig('claude-opus-4-8')).toBeUndefined();
   });
 
-  test.each(['claude-sonnet-5-6', 'claude-sonnet-6', 'claude-6-sonnet', 'claude-sonnet-5.10'])(
-    'later Sonnet release %s inherits the 5.5 contract instead of the Sonnet 5 path',
-    (model) => {
-      expect(hasBetweenToolsThinkingFloor(model)).toBe(true);
-      expect(bindsThinkingBlocks(model)).toBe(true);
-      expect(supportsOutput128k(model)).toBe(true);
-      expect(requiresExplicitThinkingDisabled(model)).toBe(false);
-      expect(resolveThinkingOffConfig(model)).toEqual({ type: 'between_tools' });
-    },
-  );
+  /** https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide#turn-off-up-front-thinking */
+  test.each([
+    'claude-sonnet-5-6',
+    'claude-sonnet-5.6',
+    'anthropic/claude-sonnet-5.6',
+    'global.anthropic.claude-sonnet-5-6',
+    'claude-sonnet-6',
+    'claude-6-sonnet',
+    'claude-sonnet-5.10',
+  ])('later Sonnet release %s cannot turn thinking off', (model) => {
+    expect(hasAlwaysOnThinking(model)).toBe(true);
+    expect(hasBetweenToolsThinkingFloor(model)).toBe(false);
+    expect(bindsThinkingBlocks(model)).toBe(true);
+    expect(supportsAdaptiveThinking(model)).toBe(true);
+    expect(omitsSamplingParameters(model)).toBe(true);
+    expect(supportsOutput128k(model)).toBe(true);
+    expect(supportsContext1m(model)).toBe(true);
+    expect(supportsPromptCache(model)).toBe(true);
+    expect(requiresExplicitThinkingDisabled(model)).toBe(false);
+    expect(capsEffortWhenThinkingDisabled(model)).toBe(false);
+    expect(resolveThinkingOffConfig(model)).toBeUndefined();
+    expect(resolveThinkingDisplay(model)).toBe('summarized');
+  });
 
   test('isThinkingOffConfig recognizes both floors', () => {
     expect(isThinkingOffConfig({ type: 'disabled' })).toBe(true);
@@ -761,6 +775,27 @@ describe('bedrockInputParser', () => {
         additionalModelRequestFields: { thinking: { type: 'between_tools' } },
       }),
     ).toMatchObject({ thinking: false });
+  });
+
+  test.each([
+    { thinking: false },
+    { additionalModelRequestFields: { thinking: { type: 'between_tools' } } },
+    { additionalModelRequestFields: { thinking: { type: 'disabled' } } },
+  ])('keeps Sonnet 5.6 adaptive when an earlier model stored thinking off: %j', (stored) => {
+    const result = bedrockInputParser.parse({
+      model: 'global.anthropic.claude-sonnet-5-6',
+      effort: 'max',
+      ...stored,
+    }) as Record<string, unknown>;
+
+    expect(result.additionalModelRequestFields).toMatchObject({
+      thinking: {
+        type: 'adaptive',
+        display: 'summarized',
+        block_binding: { prefix_mismatch_behavior: 'drop_block' },
+      },
+      output_config: { effort: 'max' },
+    });
   });
 
   test('keeps Opus 5.5 adaptive thinking enabled and binds prior blocks', () => {

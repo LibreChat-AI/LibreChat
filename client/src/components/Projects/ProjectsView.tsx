@@ -8,48 +8,36 @@ import {
   useRef,
   useState,
 } from 'react';
-import { Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import {
-  Button,
-  Skeleton,
-  EmptyState,
-  FilterInput,
-  TooltipAnchor,
-  labelVariants,
-} from '@librechat/client';
+import { Skeleton, EmptyState, FilterInput, labelVariants } from '@librechat/client';
 import type { TChatProject } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { ProjectSort } from './ProjectsSortMenu';
 import type { TranslationKeys } from '~/hooks';
 import {
-  formatProjectCount,
   formatProjectRelativeDate,
   formatSharedBy,
   getProjectErrorStatus,
   groupProjectsByDate,
   resolveProjectSortTimestamp,
 } from './format';
-import {
-  ErrorCard,
-  GridHeading,
-  PanelContent,
-  PanelHeader,
-  Refresh,
-  VirtualGrid,
-  useRefresh,
-} from '~/components/ui';
+import { GridHeading, PanelContent, PanelHeader, VirtualGrid, useRefresh } from '~/components/ui';
 import { isSharedProject, listedProjects } from '~/data-provider/Projects/lists';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import { RowSkeletons } from '~/components/Workspace/Skeletons';
+import CreateButton from '~/components/Workspace/CreateButton';
 import { useProjectsInfiniteQuery } from '~/data-provider';
 import ProjectRow, { ProjectListRow } from './ProjectRow';
 import { useLocalize, useProjectsAccess } from '~/hooks';
 import { projectIdFromPath, projectPath } from './links';
+import { useKeptFailure } from '~/hooks/useLoadFailure';
 import WorkspaceTabs from '~/components/Workspace/Tabs';
 import ProjectCreateDialog from './ProjectCreateDialog';
 import useRevealChat from '~/hooks/Nav/useRevealChat';
+import LoadError from '~/components/ui/LoadError';
+import ProjectWorkspace from './ProjectWorkspace';
 import ProjectsSortMenu from './ProjectsSortMenu';
 import { useRelativeClock } from './clock';
 import { ProjectIcon } from './icon';
@@ -63,6 +51,7 @@ type ProjectItemProps = {
   sortBy: ProjectSort;
   active: boolean;
   now: Date;
+  onSelect: (id: string) => void;
 };
 
 /** A flat row on `/workspace/projects`, or a compact row in the side panel. */
@@ -72,44 +61,35 @@ const ProjectItem = memo(function ProjectItem({
   sortBy,
   active,
   now,
+  onSelect,
 }: ProjectItemProps) {
   const localize = useLocalize();
   const workspace = useWorkspace();
-  const formattedCount = formatProjectCount(project.conversationCount, locale);
-  const count =
-    project.conversationCount === 1
-      ? localize('com_ui_project_chat_count_single')
-      : localize('com_ui_project_chat_count', {
-          replace: { count: formattedCount },
-        });
   const shared = isSharedProject(project);
-  if (!workspace) {
-    return (
-      <ProjectRow
-        project={project}
-        compactCount={shared ? (project.owner ?? '') : formattedCount}
-        count={shared ? formatSharedBy(localize, project.owner) : count}
-        active={active}
-      />
-    );
-  }
-  if (shared) {
-    return <ProjectListRow project={project} activity={null} />;
-  }
-  const activity = formatProjectRelativeDate(resolveProjectSortTimestamp(project, sortBy), {
-    locale,
-    now,
-    justNowLabel: localize('com_ui_just_now'),
-    yesterdayLabel: localize('com_ui_date_yesterday'),
-  });
-  return <ProjectListRow project={project} activity={activity} />;
+  const activity = shared
+    ? null
+    : formatProjectRelativeDate(resolveProjectSortTimestamp(project, sortBy), {
+        locale,
+        now,
+        justNowLabel: localize('com_ui_just_now'),
+        yesterdayLabel: localize('com_ui_date_yesterday'),
+      });
+  if (workspace) return <ProjectListRow project={project} activity={activity} />;
+  return (
+    <ProjectRow
+      project={project}
+      activity={activity}
+      sharedBy={shared ? formatSharedBy(localize, project.owner) : undefined}
+      active={active}
+      onSelect={onSelect}
+    />
+  );
 });
 
-const SKELETON_ROWS_PAGE = 9;
 const SKELETON_GROUPS_PANEL = [4, 3];
 
 /** Mirrors the list: one-line rows with a trailing date on the page, or date-grouped compact rows
- *  with trailing count bars in the side panel. */
+ *  with trailing dates in the side panel. */
 function ProjectsSkeleton() {
   const workspace = useWorkspace();
   if (!workspace) {
@@ -124,7 +104,7 @@ function ProjectsSkeleton() {
               <div key={index} className="flex items-center gap-2.5 px-2.5 py-1.5">
                 <Skeleton className="size-4 shrink-0 rounded" />
                 <Skeleton className="h-3.5 flex-1 rounded" />
-                <Skeleton className="h-3 w-5 shrink-0 rounded" />
+                <Skeleton className="h-3 w-14 shrink-0 rounded" />
               </div>
             ))}
           </div>
@@ -132,16 +112,7 @@ function ProjectsSkeleton() {
       </div>
     );
   }
-  return (
-    <div className="flex flex-col gap-px" aria-hidden="true">
-      {Array.from({ length: SKELETON_ROWS_PAGE }, (_, index) => (
-        <div key={index} className="flex h-11 items-center gap-3 px-3">
-          <Skeleton className="h-3.5 w-48 max-w-[60%] rounded" />
-          <Skeleton className="ms-auto h-3 w-14 shrink-0 rounded" />
-        </div>
-      ))}
-    </div>
-  );
+  return <RowSkeletons />;
 }
 
 /** The projects section. On `/workspace/projects`, search, sort and create sit in the page bar
@@ -158,7 +129,12 @@ export default function ProjectsView() {
   const navigate = useNavigate();
   const askBeforeLeaving = useAskBeforeLeaving();
   const reveal = useRevealChat();
+  const openChat = useCallback(
+    (start: () => void) => askBeforeLeaving(() => reveal(start)),
+    [askBeforeLeaving, reveal],
+  );
   const [searchParams, setSearchParams] = useSearchParams();
+  const [selected, setSelected] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<ProjectSort>('lastConversationAt');
   const [tab, setTab] = useState<ProjectsTab>('all');
@@ -275,8 +251,9 @@ export default function ProjectsView() {
     scopeKey,
   );
   const showError = retry.failed;
+  const failure = useKeptFailure(error, retry);
 
-  /** When recovery removes the ErrorCard holding focus, restore focus to the list host
+  /** When recovery removes the error block holding focus, restore focus to the list host
    *  so keyboard users continue at the results instead of jumping back to document.body. */
   const previousErrorRef = useRef(showError);
   useEffect(() => {
@@ -309,25 +286,8 @@ export default function ProjectsView() {
   };
 
   const errorStatus = showError ? getProjectErrorStatus(error) : undefined;
-  const errorCard = (
-    <ErrorCard
-      message={
-        errorStatus === 403
-          ? localize('com_ui_projects_permission_error')
-          : localize('com_ui_projects_load_error')
-      }
-      action={{
-        label: (
-          <>
-            <Refresh spinning={retry.busy} />
-            {localize('com_ui_retry')}
-          </>
-        ),
-        onClick: retry.run,
-        disabled: retry.busy,
-        'aria-busy': retry.busy,
-      }}
-    />
+  const errorTitle = localize(
+    errorStatus === 403 ? 'com_ui_projects_permission_error' : 'com_ui_projects_load_error',
   );
 
   const showSkeleton = !showError && (isLoading || (isPreviousData && projects.length === 0));
@@ -353,9 +313,12 @@ export default function ProjectsView() {
       label={localize('com_ui_search_projects')}
       value={search}
       onChange={(event) => setSearch(event.target.value)}
+      resultCount={
+        isSearchPending || showSkeleton || showError || isPreviousData ? undefined : projects.length
+      }
+      hasMoreResults={(hasNextPage === true && shown !== 'shared') || isSharedCut}
       containerClassName="min-w-0 flex-1"
       className="min-w-0"
-      size={workspace ? 'default' : 'sm'}
     />
   );
   const paging = {
@@ -382,6 +345,7 @@ export default function ProjectsView() {
         sortBy={sortBy}
         active={project._id === activeId}
         now={now}
+        onSelect={setSelected}
       />
     );
     /* The page lists flat rows that carry their own date; the panel groups them by date. */
@@ -413,33 +377,20 @@ export default function ProjectsView() {
     ]);
   }, [activeId, locale, localize, now, projects, sortBy, workspace]);
 
-  let action: ReactNode;
-  if (canCreate && workspace) {
-    action = (
-      <Button onClick={() => setIsCreating(true)}>
-        <Plus className="size-4" aria-hidden="true" />
-        {localize('com_ui_new_project')}
-      </Button>
-    );
-  } else if (canCreate) {
-    action = (
-      <TooltipAnchor
-        description={localize('com_ui_new_project')}
-        side="bottom"
-        render={
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-8 shrink-0"
-            aria-label={localize('com_ui_new_project')}
-            onClick={() => setIsCreating(true)}
-          >
-            <Plus className="size-4" aria-hidden="true" />
-          </Button>
-        }
-      />
+  if (!workspace && selected != null) {
+    return (
+      <div className="flex h-full min-h-0 flex-col px-3 pt-2">
+        <ProjectWorkspace
+          key={selected}
+          panel={{ projectId: selected, openChat, onBack: () => setSelected(null) }}
+        />
+      </div>
     );
   }
+
+  const action: ReactNode = canCreate && (
+    <CreateButton label={localize('com_ui_new_project')} onClick={() => setIsCreating(true)} />
+  );
 
   const list = (
     <PanelContent
@@ -455,9 +406,9 @@ export default function ProjectsView() {
         tabIndex={-1}
         className="flex min-h-full min-w-0 flex-col focus-visible:outline-hidden"
       >
-        {showError && projects.length === 0 && (
-          <div className="mx-auto flex w-full max-w-md flex-1 items-center justify-center">
-            {errorCard}
+        {failure && projects.length === 0 && (
+          <div className="flex flex-1 flex-col">
+            <LoadError title={errorTitle} failure={failure} />
           </div>
         )}
         {projects.length > 0 && (
@@ -470,7 +421,11 @@ export default function ProjectsView() {
                 {localize('com_ui_project_shared_cut', { 0: String(sharedCount) })}
               </p>
             )}
-            {showError && <div className="mt-4">{errorCard}</div>}
+            {failure && (
+              <div className="mt-4">
+                <LoadError beside title={errorTitle} failure={failure} />
+              </div>
+            )}
           </>
         )}
         {showEmpty && empty}

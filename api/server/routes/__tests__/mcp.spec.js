@@ -23,6 +23,7 @@ function generateTestCsrfToken(flowId) {
 
 const mockRegistryInstance = {
   getServerConfig: jest.fn(),
+  markStoredProxy: jest.fn((_serverName, config) => config),
   getOAuthServers: jest.fn(),
   getAllServerConfigs: jest.fn(),
   ensureConfigServers: jest.fn().mockResolvedValue({}),
@@ -164,6 +165,8 @@ jest.mock('@librechat/api', () => {
 });
 
 jest.mock('@librechat/data-schemas', () => ({
+  encryptV3: jest.requireActual('@librechat/data-schemas').encryptV3,
+  decryptV3: jest.requireActual('@librechat/data-schemas').decryptV3,
   getTenantId: jest.fn(),
   tenantStorage: {
     run: jest.fn((store, fn) => fn()),
@@ -503,8 +506,16 @@ describe('MCP Routes', () => {
         .query({ state: secret, error: secret });
 
       expect(response.status).toBe(302);
+      expect(response.headers.location).toContain('error=unknown_error');
+      expect(response.headers.location).not.toContain(secret);
       expectPrivate(secret);
-      expect(logger.error).toHaveBeenCalledWith('[MCP OAuth] OAuth error received');
+      expect(logger.error).toHaveBeenCalledWith(
+        '[MCP OAuth] OAuth error received for test-server: unknown_error',
+        {
+          serverName: 'test-server',
+          error: 'unknown_error',
+        },
+      );
     });
 
     it('projects callback failures to safe type/status without changing the failure redirect', async () => {
@@ -526,10 +537,15 @@ describe('MCP Routes', () => {
       expect(response.status).toBe(302);
       expect(response.headers.location).toContain('error=callback_failed');
       expectPrivate(secret);
-      expect(logger.error).toHaveBeenCalledWith('[MCP OAuth] OAuth callback error', {
-        type: 'Error',
-        status: 503,
-      });
+      expect(logger.error).toHaveBeenCalledWith(
+        '[MCP OAuth] OAuth callback error for test-server: callback_failed',
+        {
+          type: 'Error',
+          status: 503,
+          serverName: 'test-server',
+          error: 'callback_failed',
+        },
+      );
     });
   });
 
@@ -708,6 +724,7 @@ describe('MCP Routes', () => {
           null,
           undefined,
           null,
+          undefined,
           undefined,
         );
         expect(MCPOAuthHandler.deleteStateMapping).toHaveBeenCalledWith(
@@ -1026,50 +1043,39 @@ describe('MCP Routes', () => {
     const state = 'active-fixture-attempt';
     const cookie = generateTestCsrfToken(JSON.stringify(['test-user-id:test-server', state]));
     it.each([
-      { name: 'absent', cookies: [], refresh: true },
-      { name: 'invalid', cookies: ['oauth_session=invalid'], refresh: true },
+      { name: 'absent', cookies: [] },
+      { name: 'invalid', cookies: ['oauth_session=invalid'] },
       {
         name: 'UTF-8 byte-length mismatch',
         cookies: [`oauth_session=${encodeURIComponent('é'.repeat(32))}`],
-        refresh: true,
       },
       {
         name: 'non-string JSON',
         cookies: ['oauth_session=j:{"userId":"test-user-id"}'],
-        refresh: true,
       },
       {
         name: 'previous account',
         cookies: [`oauth_session=${generateTestCsrfToken('previous-user-id')}`],
-        refresh: true,
       },
       {
         name: 'current account',
         cookies: [`oauth_session=${generateTestCsrfToken('test-user-id')}`],
-        refresh: false,
       },
-    ])(
-      'handles a $name session binding before issuing the flow cookie',
-      async ({ cookies, refresh }) => {
-        require('~/config').getFlowStateManager.mockReturnValue({
-          getFlowState: jest.fn().mockResolvedValue({ metadata: { state } }),
-        });
-        const response = await request(app)
-          .post('/api/mcp/test-server/oauth/bind')
-          .set('Cookie', cookies)
-          .expect(200);
-        const issuedCookies = response.headers['set-cookie'];
-        expect(issuedCookies).toEqual(
-          expect.arrayContaining([expect.stringContaining(`oauth_csrf=${cookie}`)]),
-        );
-        const sessionCookie = issuedCookies.find((cookie) => cookie.startsWith('oauth_session='));
-        if (refresh) {
-          expect(sessionCookie).toContain(`oauth_session=${generateTestCsrfToken('test-user-id')}`);
-        } else {
-          expect(sessionCookie).toBeUndefined();
-        }
-      },
-    );
+    ])('handles a $name session binding before issuing the flow cookie', async ({ cookies }) => {
+      require('~/config').getFlowStateManager.mockReturnValue({
+        getFlowState: jest.fn().mockResolvedValue({ metadata: { state } }),
+      });
+      const response = await request(app)
+        .post('/api/mcp/test-server/oauth/bind')
+        .set('Cookie', cookies)
+        .expect(200);
+      const issuedCookies = response.headers['set-cookie'];
+      expect(issuedCookies).toEqual(
+        expect.arrayContaining([expect.stringContaining(`oauth_csrf=${cookie}`)]),
+      );
+      const sessionCookie = issuedCookies.find((cookie) => cookie.startsWith('oauth_session='));
+      expect(sessionCookie).toContain(`oauth_session=${generateTestCsrfToken('test-user-id')}`);
+    });
   });
 
   describe('GET /:serverName/oauth/callback', () => {
@@ -1980,6 +1986,7 @@ describe('MCP Routes', () => {
       mockTokenStorageCommit();
       mockRegistryInstance.getServerConfig.mockResolvedValue({
         url: 'https://mcp.example.com/mcp',
+        title: 'Team <Calendar> & Co',
       });
       getLogStores.mockReturnValue({});
       require('~/config').getFlowStateManager.mockReturnValue(mockFlowManager);
@@ -2024,7 +2031,10 @@ describe('MCP Routes', () => {
       const basePath = getBasePath();
 
       expect(response.status).toBe(302);
-      expect(response.headers.location).toBe(`${basePath}/oauth/success?serverName=test-server`);
+      /** The key stays the identifier; the title travels beside it, encoded, for the page to show. */
+      expect(response.headers.location).toBe(
+        `${basePath}/oauth/success?serverName=test-server&title=Team+%3CCalendar%3E+%26+Co`,
+      );
       expect(MCPOAuthHandler.completeOAuthFlow).toHaveBeenCalledWith(
         flowId,
         'test-auth-code',
@@ -2033,6 +2043,7 @@ describe('MCP Routes', () => {
         expect.any(Function),
         expect.any(Function),
         expect.objectContaining({ state: flowId }),
+        undefined,
       );
       expect(MCPTokenStorage.storeTokens).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -2258,6 +2269,7 @@ describe('MCP Routes', () => {
         expect.any(Function),
         expect.any(Function),
         expect.objectContaining({ state: flowId }),
+        undefined,
       );
       expect(mockRegistryInstance.getServerConfig).not.toHaveBeenCalled();
     });
@@ -2328,6 +2340,7 @@ describe('MCP Routes', () => {
           expect.any(Function),
           expect.any(Function),
           expect.objectContaining({ state: flowId }),
+          undefined,
         );
       });
 
@@ -2346,6 +2359,7 @@ describe('MCP Routes', () => {
           expect.any(Function),
           expect.any(Function),
           expect.objectContaining({ state: flowId }),
+          undefined,
         );
         expect(mockResolveAllMcpConfigs).toHaveBeenCalledWith('test-user-id', {
           userId: 'test-user-id',
@@ -2369,6 +2383,7 @@ describe('MCP Routes', () => {
           expect.any(Function),
           expect.any(Function),
           expect.objectContaining({ state: flowId }),
+          undefined,
         );
       });
     });
@@ -2406,6 +2421,7 @@ describe('MCP Routes', () => {
         expect.any(Function),
         expect.any(Function),
         { createdAt, state },
+        undefined,
       );
       expect(flowManager.failFlowIfCurrent).toHaveBeenCalledTimes(1);
       expect(flowManager.failFlowIfCurrent).toHaveBeenCalledWith(
@@ -2439,10 +2455,15 @@ describe('MCP Routes', () => {
       expect(response.status).toBe(302);
       expect(response.headers.location).toBe(`${basePath}/oauth/error?error=callback_failed`);
       const { logger } = require('@librechat/data-schemas');
-      expect(logger.error).toHaveBeenCalledWith('[MCP OAuth] OAuth callback error', {
-        type: 'Error',
-        status: 401,
-      });
+      expect(logger.error).toHaveBeenCalledWith(
+        '[MCP OAuth] OAuth callback error for test-server: callback_failed',
+        {
+          type: 'Error',
+          status: 401,
+          serverName: 'test-server',
+          error: 'callback_failed',
+        },
+      );
       expect(inspect(logger.error.mock.calls, { depth: null })).not.toContain(secret);
     });
 
@@ -4019,34 +4040,49 @@ describe('MCP Routes', () => {
   });
 
   describe('GET /:serverName/auth-values', () => {
-    const { getUserPluginAuthValue } = require('~/server/services/PluginService');
-    // mockRegistryInstance is defined at the top of the file
+    const { encryptCredential } = require('@librechat/api');
+    const { findToken, findPluginAuthsByKeys } = require('~/models');
 
-    it('should return auth value flags for server', async () => {
-      const mockMcpManager = {};
+    beforeEach(() => {
+      findToken.mockResolvedValue(null);
+      findPluginAuthsByKeys.mockResolvedValue([]);
+    });
 
+    it("returns the requesting user's flags and plain values, and never a secret", async () => {
       mockRegistryInstance.getServerConfig.mockResolvedValue({
+        requiresOAuth: false,
         customUserVars: {
-          API_KEY: 'some-env-var',
-          SECRET_TOKEN: 'another-env-var',
+          WORKSPACE: { title: 'Workspace', sensitive: false },
+          API_KEY: { title: 'Key' },
+          TOKEN: { title: 'Token', sensitive: true },
         },
       });
-      require('~/config').getMCPManager.mockReturnValue(mockMcpManager);
-      getUserPluginAuthValue.mockResolvedValueOnce('some-api-key-value').mockResolvedValueOnce('');
+      const stored = {
+        'test-user-id': { WORKSPACE: 'acme-docs', API_KEY: 'secret-key' },
+        'other-user-id': { WORKSPACE: 'other-docs', TOKEN: 'other-secret' },
+      };
+      findPluginAuthsByKeys.mockImplementation(async ({ userId, pluginKeys }) =>
+        Promise.all(
+          Object.entries(stored[userId]).map(async ([authField, value]) => ({
+            authField,
+            pluginKey: pluginKeys[0],
+            value: await encryptCredential(value),
+          })),
+        ),
+      );
 
       const response = await request(app).get('/api/mcp/test-server/auth-values');
 
       expect(response.status).toBe(200);
+      expect(response.headers['cache-control']).toBe('private, no-store');
       expect(response.body).toEqual({
         success: true,
         serverName: 'test-server',
-        authValueFlags: {
-          API_KEY: true,
-          SECRET_TOKEN: false,
-        },
+        signedIn: false,
+        authValueFlags: { WORKSPACE: true, API_KEY: true, TOKEN: false },
+        authValues: { WORKSPACE: 'acme-docs' },
       });
-
-      expect(getUserPluginAuthValue).toHaveBeenCalledTimes(2);
+      expect(response.text).not.toMatch(/secret/);
     });
 
     it("looks the server up with the requesting user's role and source identity", async () => {
@@ -4079,27 +4115,16 @@ describe('MCP Routes', () => {
       });
     });
 
-    it('should handle errors when checking auth values', async () => {
-      const mockMcpManager = {};
-
+    it('reports a failed read instead of calling the values unset', async () => {
       mockRegistryInstance.getServerConfig.mockResolvedValue({
-        customUserVars: {
-          API_KEY: 'some-env-var',
-        },
+        customUserVars: { API_KEY: { title: 'Key' } },
       });
-      require('~/config').getMCPManager.mockReturnValue(mockMcpManager);
-      getUserPluginAuthValue.mockRejectedValue(new Error('Database error'));
+      findPluginAuthsByKeys.mockRejectedValue(new Error('Database error'));
 
       const response = await request(app).get('/api/mcp/test-server/auth-values');
 
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({
-        success: true,
-        serverName: 'test-server',
-        authValueFlags: {
-          API_KEY: false,
-        },
-      });
+      expect(response.status).toBe(500);
+      expect(response.body).toEqual({ error: 'Failed to check auth value flags' });
     });
 
     it('should return 500 when auth values check throws unexpected error', async () => {
@@ -4131,6 +4156,8 @@ describe('MCP Routes', () => {
         success: true,
         serverName: 'test-server',
         authValueFlags: {},
+        authValues: {},
+        signedIn: false,
       });
     });
 

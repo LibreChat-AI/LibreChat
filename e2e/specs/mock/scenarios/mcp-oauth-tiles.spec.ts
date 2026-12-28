@@ -64,11 +64,12 @@ test('the OAuth QR backdrop stays white in every mode @scenario:mcp-oauth-qr-til
   }
   const card = page.getByRole('listitem').filter({ hasText: SERVER_TITLE });
   await card.hover();
-  await card.getByRole('button', { name: 'Connect', exact: true }).click();
+  await card.getByRole('button', { name: 'More options' }).click();
+  await page.getByRole('menuitem', { name: 'Connect', exact: true }).click();
 
-  const dialog = page.getByRole('dialog', { name: `Connect ${SERVER_NAME}`, exact: true });
+  const dialog = page.getByRole('dialog', { name: SERVER_TITLE, exact: true });
   await expect(dialog).toBeVisible({ timeout: 10000 });
-  await dialog.getByRole('button', { name: 'Show QR Code' }).click();
+  await dialog.getByRole('button', { name: 'Show QR code' }).click();
 
   const code = dialog.getByRole('img', { name: /QR/i }).first();
   await expect(code).toBeVisible();

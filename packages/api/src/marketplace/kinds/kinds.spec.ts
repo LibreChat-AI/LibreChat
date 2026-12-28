@@ -6,7 +6,7 @@ import {
   projectPrompt,
 } from './index';
 import { scanListingContent, redactPath } from '../scan';
-import { widensCapabilities } from './types';
+import { buildCard, widensCapabilities } from './types';
 
 const SECRET = 'sk-proj-abcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -284,5 +284,13 @@ describe('skill capabilities', () => {
 
   it('resolves a kind by its resource type', () => {
     expect(createKindRegistry([kind]).forResource('skill')?.kind).toBe('skill');
+  });
+});
+
+describe('listing cards', () => {
+  it('keeps the words apart when a derived summary spans lines', () => {
+    const card = buildCard({ name: 'Helper', summary: 'Drafts replies.\r\n\nChecks tone.' });
+
+    expect(card.summary).toBe('Drafts replies. Checks tone.');
   });
 });

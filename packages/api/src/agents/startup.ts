@@ -262,6 +262,29 @@ export function agentStartupIngressMiddleware(
   next();
 }
 
+/** When this process took the request, in milliseconds since 1970. */
+export function readAgentStartupArrival(req: object): number | undefined {
+  return ingress.get(req)?.epoch;
+}
+
+/** Counts the start of a handed-over run from its arrival at the process that took it. */
+export function restoreAgentStartupArrival(req: object, epoch: number): void {
+  const waited = Math.max(0, Date.now() - epoch);
+  ingress.set(req, {
+    monotonic: performance.now() - waited,
+    epoch,
+    observing: false,
+    ended: false,
+  });
+}
+
+/** Leaves the start of a run to the process that executes it, which records how it went. */
+export function releaseAgentStartup(req: object): void {
+  const timing = ingress.get(req);
+  if (timing) timing.ended = true;
+  requestTelemetry.delete(req);
+}
+
 export function agentStartupTelemetryMiddleware(
   req: StartupRequest,
   res: Response,

@@ -114,7 +114,7 @@ test('recovers a separate custom graph during approval continuation and persists
     const builder = await openAgentBuilder(page);
     await builder.getByRole('combobox', { name: 'Agent', exact: true }).click();
     await page.getByRole('option', { name: agent.name }).click();
-    await builder.getByRole('button', { name: 'Select Agent' }).click();
+    await builder.getByRole('button', { name: 'Select agent' }).click();
     const startedAt = performance.now();
     await sendMessage(page, 'Inspect the runtime bridge fixture and review the findings.');
     await expect(approvalCards(page).first(), workerOutput).toBeVisible({ timeout: 30_000 });

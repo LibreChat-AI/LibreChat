@@ -130,7 +130,7 @@ describe('MCPConnection disposal during connect', () => {
     await connecting;
 
     /** A real `tools/list` is the honest probe: it succeeds over any session left open. */
-    await expect(connection.client.listTools()).rejects.toThrow();
+    await expect(connection.request({ method: 'tools/list', params: undefined })).rejects.toThrow();
     expect(await connection.isConnected()).toBe(false);
     expect(serverSawClose).toBe(true);
   });

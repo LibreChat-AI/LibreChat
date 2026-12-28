@@ -22,6 +22,10 @@ const LEGACY_CACHE_TTL_MS = 120_000;
 /** The attempt that currently owns a conversation's title, shared across replicas. */
 export type TitleMarker = { attempt: string; expiresAt: number };
 
+/** What `cancel` leaves for an attempt on another replica. It names no attempt, so that attempt
+ *  drops its title, and it is already expired, so no browser waits for one. */
+const CANCELLED: TitleMarker = { attempt: 'cancelled', expiresAt: 0 };
+
 export type TitleMarkers = {
   get: (key: string) => Promise<TitleMarker | undefined>;
   set: (key: string, marker: TitleMarker, ttl: number) => Promise<unknown>;
@@ -49,8 +53,6 @@ export type TitleTaskDependencies = Pick<
     subscribe: (owner: TitleOwner, subscriber: TitleSubscriber) => TitleSubscription;
   };
   logger: Logger;
-  /** Overrides {@link TITLE_LEASE_MS}; tests shorten it. */
-  leaseMs?: number;
 };
 
 export type TitleRun = {
@@ -91,10 +93,11 @@ export const hasTitle = (
 /** Conversation-scoped title attempts that outlive the chat turn that admitted them. */
 export function createTitleTasks(deps: TitleTaskDependencies): TitleTasks {
   const local = new Map<string, { id: string; discard: () => void }>();
-  const leaseMs = deps.leaseMs ?? TITLE_LEASE_MS;
 
-  const owns = async (key: string, id: string): Promise<boolean> =>
-    (await deps.markers.get(key))?.attempt === id;
+  /** Whether a newer attempt or a cancellation took the conversation over. A missing marker is
+   *  neither: it was lost or outlived its lease, and the fill-only save still protects the row. */
+  const replaced = async (key: string, id: string): Promise<boolean> =>
+    ((await deps.markers.get(key))?.attempt ?? id) !== id;
 
   /** Announces the end of an attempt unless a newer one owns the conversation by now. */
   const settle = async (owner: TitleOwner, id: string, title?: TitleResult): Promise<void> => {
@@ -153,8 +156,11 @@ export function createTitleTasks(deps: TitleTaskDependencies): TitleTasks {
     let fenced = false;
     try {
       fenced =
-        (await deps.markers.set(key, { attempt: id, expiresAt: Date.now() + leaseMs }, leaseMs)) !==
-        false;
+        (await deps.markers.set(
+          key,
+          { attempt: id, expiresAt: Date.now() + TITLE_LEASE_MS },
+          TITLE_LEASE_MS,
+        )) !== false;
     } catch (error) {
       deps.logger.error('[titles] Failed to admit title attempt', getSafeErrorMetadata(error));
     }
@@ -174,16 +180,33 @@ export function createTitleTasks(deps: TitleTaskDependencies): TitleTasks {
           onError: () => undefined,
         })
       : undefined;
+    /** Not awaited: admission must not wait on the transport. */
+    watch?.ready?.catch((error) =>
+      deps.logger.error(
+        '[titles] Failed to watch for title cancellation',
+        getSafeErrorMetadata(error),
+      ),
+    );
     const renew = async () => {
-      if (discarded || state === 'settled' || !(await owns(key, id))) return;
-      await deps.markers.set(key, { attempt: id, expiresAt: Date.now() + leaseMs }, leaseMs);
+      if (discarded || state === 'settled') return;
+      const marker = await deps.markers.get(key);
+      if (marker == null) return;
+      if (marker.attempt !== id) {
+        discard();
+        return;
+      }
+      await deps.markers.set(
+        key,
+        { attempt: id, expiresAt: Date.now() + TITLE_LEASE_MS },
+        TITLE_LEASE_MS,
+      );
     };
     const renewal = fenced
       ? setInterval(() => {
           renew().catch((error) =>
             deps.logger.error('[titles] Failed to renew title lease', getSafeErrorMetadata(error)),
           );
-        }, leaseMs / 3)
+        }, TITLE_LEASE_MS / 3)
       : undefined;
     renewal?.unref?.();
     const end = () => {
@@ -210,7 +233,7 @@ export function createTitleTasks(deps: TitleTaskDependencies): TitleTasks {
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]);
         const title = discarded ? undefined : await generate(signal);
         await ready;
-        if (title && !discarded && (!fenced || (await owns(key, id)))) {
+        if (title && !discarded && (!fenced || !(await replaced(key, id)))) {
           result = await save(owner, ctx, title);
         } else if (title && !discarded) {
           deps.logger.debug('[titles] Title attempt no longer owns the conversation', { id });
@@ -247,10 +270,15 @@ export function createTitleTasks(deps: TitleTaskDependencies): TitleTasks {
   const cancel: TitleTasks['cancel'] = async (owner) => {
     const key = titleKey(owner);
     const marker = await deps.markers.get(key);
-    local.get(key)?.discard();
+    const held = local.get(key);
+    held?.discard();
     local.delete(key);
     if (marker == null) return;
-    await deps.markers.delete(key);
+    if (marker.attempt === held?.id) {
+      await deps.markers.delete(key);
+    } else {
+      await deps.markers.set(key, CANCELLED, TITLE_LEASE_MS);
+    }
     await deps.stream.settle(owner, {});
   };
 

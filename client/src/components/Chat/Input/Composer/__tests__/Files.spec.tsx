@@ -4,6 +4,7 @@ import { RecoilRoot } from 'recoil';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { TFile } from 'librechat-data-provider';
+import { installSentinelObserver, reachListEnd } from 'test/sentinel';
 import FileGrid from '../Files';
 
 const file = (over: Partial<TFile> & Pick<TFile, 'file_id' | 'filename'>): TFile =>
@@ -105,6 +106,28 @@ describe('FileGrid', () => {
       ]);
       expect(get.mock.calls[0][0]).toMatch(/\/api\/files\/catalog$/);
     } finally {
+      get.mockRestore();
+    }
+  });
+
+  it('loads the next page when its end left and came back within one delivery', async () => {
+    const observer = window.IntersectionObserver;
+    installSentinelObserver();
+    const get = jest
+      .spyOn(axios, 'get')
+      .mockResolvedValueOnce({
+        data: { files: [file({ file_id: '1', filename: 'first.txt' })], nextCursor: '42.cursor' },
+      })
+      .mockResolvedValueOnce({
+        data: { files: [file({ file_id: '2', filename: 'older.txt' })], nextCursor: null },
+      });
+    try {
+      renderGrid({ source: undefined });
+      await screen.findByText('first.txt');
+      await reachListEnd(false);
+      expect(await screen.findByText('older.txt')).toBeInTheDocument();
+    } finally {
+      window.IntersectionObserver = observer;
       get.mockRestore();
     }
   });

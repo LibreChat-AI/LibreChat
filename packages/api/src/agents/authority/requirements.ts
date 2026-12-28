@@ -31,6 +31,8 @@ export interface Requirements {
   tools: Array<{ name: string; agentId: string }>;
   serverHints: Set<string>;
   candidates: Array<{ name: string; agentId: string }>;
+  /** Every agent a run could use, by id. */
+  agents: Map<string, AgentGraphNode>;
 }
 
 /** The runtime's bounded graph expansion, shared by readiness and enrollment metadata. */
@@ -48,6 +50,7 @@ export async function resolveRequirements(
   const tools: Array<{ name: string; agentId: string }> = [];
   const candidates: Array<{ name: string; agentId: string }> = [];
   const serverHints = new Set<string>();
+  const agents = new Map<string, AgentGraphNode>();
   const graphEdges: NonNullable<AgentGraphNode['edges']> = [];
   const explicitSeeds = new Set<string>([agentId]);
   const attempted = new Set<string>();
@@ -351,6 +354,7 @@ export async function resolveRequirements(
   for (const id of reachable) {
     const agent = accessibleById.get(id);
     if (!agent || !expanded.has(id)) continue;
+    agents.set(id, agent);
     candidates.push(...(agent.tools ?? []).map((name) => ({ name, agentId: agent.id })));
     // Skills are not a tool an agent lists: they come with the agent's own setting. One item
     // stands for all of them, whichever the agent can use now or is given later.
@@ -367,5 +371,5 @@ export async function resolveRequirements(
     );
     for (const name of agent.mcpServerNames ?? []) serverHints.add(name);
   }
-  return { tools, serverHints, candidates };
+  return { tools, serverHints, candidates, agents };
 }

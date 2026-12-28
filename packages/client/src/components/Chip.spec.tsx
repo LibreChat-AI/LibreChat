@@ -35,4 +35,28 @@ describe('Chip', () => {
     expect(onRemove).toHaveBeenCalledTimes(1);
     expect(onParentClick).not.toHaveBeenCalled();
   });
+
+  it('uses a concentric inner radius for theme-shaped removable chips and keeps round chips circular', () => {
+    const { rerender } = render(
+      <Chip shape="theme" size="md" onRemove={jest.fn()} removeLabel="Remove skill">
+        cloudflare-one-migrations
+      </Chip>,
+    );
+
+    const chip = screen.getByText('cloudflare-one-migrations').closest('[data-chip-size]');
+    const removeButton = screen.getByRole('button', { name: 'Remove skill' });
+    expect(chip).toHaveAttribute('data-chip-size', 'md');
+    expect(removeButton).toHaveClass('rounded-theme-control-inset', '-me-1.5');
+    expect(removeButton).not.toHaveClass('rounded-theme-control-round', 'rounded-full');
+
+    rerender(
+      <Chip shape="round" size="sm" onRemove={jest.fn()} removeLabel="Remove skill">
+        cloudflare-one-migrations
+      </Chip>,
+    );
+    expect(screen.getByRole('button', { name: 'Remove skill' })).toHaveClass(
+      'rounded-full',
+      '-me-1',
+    );
+  });
 });

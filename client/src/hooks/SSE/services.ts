@@ -46,6 +46,7 @@ import { getFailedCodeDecisionRequest } from '~/hooks/Agents/codeDecision';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
 import useDisplayAnswer from '~/components/Exhibit/useDisplayAnswer';
 import { updateAttachmentCaches } from './useAttachmentHandler';
+import { followResponseAtom } from '~/store/autoScroll';
 import { useApplyAgentTemplate } from '~/hooks/Agents';
 import { useLiveAnnouncer } from '~/Providers';
 import { getConvoTitle } from './turns';
@@ -129,9 +130,14 @@ export default function useEventServices({
       announce: announcePolite,
       showRegenerated,
       focusComposer: () => requestChatFocus(),
-      scrollToEnd: () => scrollToEnd(),
+      /* A reader who turned following off is moved by the message list alone. */
+      scrollToEnd: () => {
+        if (jotai.get(followResponseAtom)) {
+          scrollToEnd();
+        }
+      },
     }),
-    [announcePolite, showRegenerated],
+    [announcePolite, showRegenerated, jotai],
   );
   const templates = useMemo<TemplateServices>(
     () => ({

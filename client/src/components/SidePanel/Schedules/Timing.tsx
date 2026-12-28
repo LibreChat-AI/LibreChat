@@ -16,6 +16,7 @@ import { formatRunInstant, formatScheduleDay, formatScheduleDayNarrow } from './
 import { RowHead, Rows, Section } from '~/components/Workspace/Page/Section';
 import { DEFAULT_CRON } from './values';
 import { useLocalize } from '~/hooks';
+import DateField from './DateField';
 
 /** How often the schedule runs, as one section: the frequency, the few controls it needs,
  *  and a line saying what they add up to. Every row is a title and one control, so none of
@@ -81,9 +82,11 @@ export default function Timing({ f, dialog = false }: { f: ScheduleForm; dialog?
             value={field.value}
             onChange={(value) => field.onChange(value as ScheduleFrequency)}
             fullWidth
-            // Five segments no longer fit one row in a phone-width page, and a translated
+            // Six segments no longer fit one row in a phone-width page, and a translated
             // label can push even a desktop one over.
             wrap
+            // Three and three on a phone, not four and two.
+            buttonClassName="max-md:basis-3/10"
             aria-labelledby="schedule-frequency-label"
           />
         )}
@@ -156,6 +159,18 @@ export default function Timing({ f, dialog = false }: { f: ScheduleForm; dialog?
               />
             </div>
           )}
+          {frequency === 'once' && (
+            <RowHead id="schedule-date-label" label={localize('com_ui_date')}>
+              <div className="w-44 shrink-0">
+                <DateField
+                  f={f}
+                  id="schedule-date"
+                  labelledBy="schedule-date-label"
+                  describedBy={problem ? 'schedule-cadence-message' : undefined}
+                />
+              </div>
+            </RowHead>
+          )}
           {!isCron && (
             <RowHead
               id="schedule-time-label"
@@ -226,6 +241,23 @@ export default function Timing({ f, dialog = false }: { f: ScheduleForm; dialog?
               />
             </div>
           </RowHead>
+          {cadence.canEnd && (
+            <RowHead
+              id="schedule-end-label"
+              label={localize('com_ui_schedule_ends')}
+              info={localize('com_ui_schedule_ends_hint')}
+            >
+              <div className="w-44 shrink-0">
+                <DateField
+                  f={f}
+                  id="schedule-end"
+                  name="endDate"
+                  labelledBy="schedule-end-label"
+                  describedBy={cadence.endError ? 'schedule-cadence-message' : undefined}
+                />
+              </div>
+            </RowHead>
+          )}
         </Rows>
       </div>
       <div className="border-border-light mt-1 flex flex-col gap-1 border-t pt-3 text-sm">

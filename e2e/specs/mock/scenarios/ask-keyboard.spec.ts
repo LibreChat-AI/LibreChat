@@ -63,7 +63,7 @@ async function openBatch(page: Page, agent: AgentDetail, label: string) {
   await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
   await page.getByRole('option', { name: agent.name }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(agent.name ?? '');
-  await form.getByRole('button', { name: 'Select Agent' }).click();
+  await form.getByRole('button', { name: 'Select agent' }).click();
 
   const response = await sendMessage(page, `E2E_ASK_USER_QUESTIONS:${label}`);
   expect(response.ok()).toBeTruthy();

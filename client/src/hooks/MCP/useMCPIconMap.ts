@@ -34,3 +34,29 @@ export function useMCPServerNames(): string[] {
   const { data: servers } = useMCPServersQuery({ enabled: mcpServersReady });
   return useMemo(() => (servers ? Object.keys(servers).map(normalizeServerName) : []), [servers]);
 }
+
+/**
+ * Display names for configured MCP servers (`title` if set, otherwise the configured server key),
+ * indexed by both raw key and normalized tool-key form so lookups from either path resolve.
+ */
+export function useMCPTitleMap(): Map<string, string> {
+  const mcpServersReady = useCatalogReady('mcpServers');
+  const { data: servers } = useMCPServersQuery({ enabled: mcpServersReady });
+
+  return useMemo(() => {
+    const map = new Map<string, string>();
+    if (!servers) {
+      return map;
+    }
+    for (const [serverName, config] of Object.entries(servers)) {
+      map.set(serverName, config.title?.trim() || serverName);
+    }
+    for (const [serverName, config] of Object.entries(servers)) {
+      const normalized = normalizeServerName(serverName);
+      if (!map.has(normalized)) {
+        map.set(normalized, config.title?.trim() || serverName);
+      }
+    }
+    return map;
+  }, [servers]);
+}

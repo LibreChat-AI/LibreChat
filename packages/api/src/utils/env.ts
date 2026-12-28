@@ -25,21 +25,16 @@ import {
   filterUserApiKeyHeaders,
   isGeneratedUserApiKeyVariable,
 } from '~/mcp/headers';
+import {
+  isUserVarSet,
+  replacesAdminKey,
+  referencesUserVar,
+  getOptionalUserVars,
+} from '~/mcp/optional';
+import { isPluginSourced } from './source';
+import { toHeaderText } from './sendable';
 
-/**
- * Provenance marker for MCP servers contributed by an Agent Plugins package.
- * Applied by the plugin loader, never by a plugin-authored `mcp.json` — that
- * schema is closed, so a package declaring this field is rejected outright.
- */
-export const MCP_PLUGIN_SOURCE = 'plugin';
-
-/**
- * True when a server configuration came from an Agent Plugins package, and so
- * must reach the transport with every placeholder it declared left literal.
- */
-export function isPluginSourced(config?: { source?: string } | null): boolean {
-  return config?.source === MCP_PLUGIN_SOURCE;
-}
+export { MCP_PLUGIN_SOURCE, isPluginSourced } from './source';
 
 /**
  * List of allowed user fields that can be used in MCP environment variables.
@@ -69,6 +64,72 @@ const ALLOWED_USER_FIELDS = [
 
 type AllowedUserField = (typeof ALLOWED_USER_FIELDS)[number];
 type SafeUser = Pick<IUser, AllowedUserField>;
+
+export { toHeaderText };
+
+/** An address in the form a client can take. */
+export function toSendableAddress(address: string): string {
+  if (!address.includes('@')) {
+    return address;
+  }
+  try {
+    const { username, password, protocol, host } = new URL(address);
+    return username || password ? `${protocol}//redacted@${host}` : address;
+  } catch {
+    return 'redacted';
+  }
+}
+
+const KEY_FIELDS = ['apiKey', 'openAIApiKey', 'azureOpenAIApiKey', 'anthropicApiKey'];
+
+function toSendableHeaders(headers: unknown): unknown {
+  if (headers == null || typeof headers !== 'object') {
+    return headers;
+  }
+  return Object.fromEntries(
+    Object.entries(headers).map(([name, value]) => [
+      name,
+      typeof value === 'string' ? toHeaderText(value) : value,
+    ]),
+  );
+}
+
+/** Summary settings reach a client without the header step, so they are made sendable here. */
+export function toSendableParameters(parameters: Record<string, unknown>): Record<string, unknown> {
+  const sent = { ...parameters };
+  for (const field of KEY_FIELDS) {
+    const key = sent[field];
+    if (typeof key === 'string') {
+      sent[field] = toHeaderText(key);
+    }
+  }
+  if (typeof sent.baseUrl === 'string') {
+    sent.baseUrl = toSendableAddress(sent.baseUrl);
+  }
+  if (sent.customHeaders != null) {
+    sent.customHeaders = toSendableHeaders(sent.customHeaders);
+  }
+  for (const field of ['configuration', 'clientOptions']) {
+    const options = sent[field] as
+      | { defaultHeaders?: unknown; organization?: unknown; project?: unknown }
+      | undefined;
+    if (options == null) {
+      continue;
+    }
+    const next = { ...options };
+    if (next.defaultHeaders != null) {
+      next.defaultHeaders = toSendableHeaders(next.defaultHeaders);
+    }
+    for (const name of ['organization', 'project'] as const) {
+      const value = next[name];
+      if (typeof value === 'string') {
+        next[name] = toHeaderText(value);
+      }
+    }
+    sent[field] = next;
+  }
+  return sent;
+}
 
 /**
  * Encodes a string value to be safe for HTTP headers.
@@ -327,7 +388,7 @@ function processUserPlaceholders(
  * @param body - The request body object
  * @returns The processed string with placeholders replaced
  */
-function processBodyPlaceholders(value: string, body: RequestBody): string {
+function processBodyPlaceholders(value: string, body: RequestBody, isHeader: boolean): string {
   // Type guard: ensure value is a string
   if (typeof value !== 'string') {
     return value;
@@ -340,7 +401,8 @@ function processBodyPlaceholders(value: string, body: RequestBody): string {
     }
 
     const fieldValue = body[field];
-    const replacementValue = fieldValue == null ? '' : String(fieldValue);
+    const raw = fieldValue == null ? '' : String(fieldValue);
+    const replacementValue = isHeader ? encodeHeaderValue(raw) : raw;
     value = value.replace(new RegExp(placeholder, 'g'), () => replacementValue);
   }
 
@@ -437,7 +499,7 @@ function processSingleValue({
   }
 
   if (dbSourced) {
-    return value;
+    return isHeader ? toHeaderText(value) : value;
   }
 
   value = processUserPlaceholders(value, user, isHeader);
@@ -465,10 +527,10 @@ function processSingleValue({
   }
 
   if (body) {
-    value = processBodyPlaceholders(value, body);
+    value = processBodyPlaceholders(value, body, isHeader);
   }
 
-  return value;
+  return isHeader ? toHeaderText(value) : value;
 }
 
 function processAdminValue(originalValue: string, dbSourced: boolean): string {
@@ -520,7 +582,7 @@ export function processMCPEnv(params: {
   /** Derive dbSourced from explicit param OR from dbId on the options (failsafe for callers that forget the flag) */
   const dbSourced = params.dbSourced === true || !!options.dbId || options.source === 'user';
 
-  const customUserVars =
+  const savedUserVars =
     dbSourced && params.customUserVars
       ? Object.fromEntries(
           Object.entries(params.customUserVars).filter(
@@ -530,6 +592,16 @@ export function processMCPEnv(params: {
           ),
         )
       : params.customUserVars;
+  const optional = getOptionalUserVars(options);
+  const unset = optional.filter((name) => !isUserVarSet(savedUserVars?.[name]));
+  /**
+   * A header or `env` entry that uses an unset optional variable is left out whole: the rest of it
+   * is no use alone, and an empty one would read as a deliberate value. Elsewhere it reads as empty.
+   */
+  const customUserVars =
+    unset.length > 0
+      ? { ...savedUserVars, ...Object.fromEntries(unset.map((name) => [name, ''])) }
+      : savedUserVars;
 
   const newObj: MCPOptions = structuredClone(options);
   const variable = dbSourced ? getBoundUserApiKeyVariable(options) : undefined;
@@ -559,8 +631,8 @@ export function processMCPEnv(params: {
   }
 
   const adminHeader = getAdminApiKeyHeader(newObj.apiKey);
-  if (adminHeader) {
-    const objWithHeaders = newObj as { headers?: Record<string, string> };
+  const objWithHeaders = newObj as { headers?: Record<string, string> };
+  if (adminHeader && !replacesAdminKey(newObj, savedUserVars, dbSourced)) {
     objWithHeaders.headers = {
       ...objWithHeaders.headers,
       [adminHeader.name]: adminHeader.value,
@@ -570,6 +642,7 @@ export function processMCPEnv(params: {
   if ('env' in newObj && newObj.env) {
     const processedEnv: Record<string, string> = {};
     for (const [key, originalValue] of Object.entries(newObj.env)) {
+      if (referencesUserVar(originalValue, unset, dbSourced)) continue;
       processedEnv[key] = processSingleValue({
         agent,
         user,
@@ -606,6 +679,7 @@ export function processMCPEnv(params: {
   if ('headers' in newObj && newObj.headers) {
     const processedHeaders: Record<string, string> = {};
     for (const [key, originalValue] of Object.entries(newObj.headers)) {
+      if (referencesUserVar(originalValue, unset, dbSourced)) continue;
       if (
         boundHeader &&
         key.toLowerCase() === boundHeader.name &&
@@ -632,6 +706,7 @@ export function processMCPEnv(params: {
   if ('oauth_headers' in newObj && newObj.oauth_headers) {
     const processedOAuthHeaders: Record<string, string> = {};
     for (const [key, originalValue] of Object.entries(newObj.oauth_headers)) {
+      if (referencesUserVar(originalValue, unset, dbSourced)) continue;
       processedOAuthHeaders[key] = processSingleValue({
         agent,
         user,
@@ -695,7 +770,7 @@ export function processMCPEnv(params: {
       if (!sameBinding) {
         delete newObj.headers[key];
       } else if (boundValue != null) {
-        newObj.headers[key] = value.replace(`{{${variable}}}`, () => boundValue);
+        newObj.headers[key] = value.replace(`{{${variable}}}`, () => toHeaderText(boundValue));
       }
     }
     if (!sameBinding && variable && newObj.customUserVars) delete newObj.customUserVars[variable];

@@ -44,5 +44,9 @@ test('mock config keeps the HTTP MCP URL aligned with its fixture port', () => {
       config.mcpServers['e2e-oauth'].url,
       `http://127.0.0.1:${overrides.E2E_MCP_OAUTH_PORT || '8767'}/mcp`,
     );
+    assert.deepEqual(config.mcpSettings.allowedAddresses, [
+      `127.0.0.1:${overrides.E2E_MCP_HTTP_PORT || '8765'}`,
+      `127.0.0.1:${overrides.E2E_MCP_OAUTH_PORT || '8767'}`,
+    ]);
   }
 });

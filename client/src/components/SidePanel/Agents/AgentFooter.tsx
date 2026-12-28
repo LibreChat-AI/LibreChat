@@ -18,6 +18,7 @@ import DuplicateAgent from './DuplicateAgent';
 import AdminSettings from './AdminSettings';
 import DeleteButton from './DeleteButton';
 import Menu from './Page/Menu';
+import Served from './Served';
 
 export default function AgentFooter({
   activePanel,
@@ -26,6 +27,7 @@ export default function AgentFooter({
   setActivePanel,
   setCurrentAgentId,
   isAvatarUploading = false,
+  remote = false,
   formId,
   save = 'saved',
   version,
@@ -36,6 +38,8 @@ export default function AgentFooter({
 > & {
   updateMutation: ReturnType<typeof useUpdateAgentMutation>;
   isAvatarUploading?: boolean;
+  /** The agent is bound to a runtime, also one that is not available here, and may have no model. */
+  remote?: boolean;
   /** The form this footer saves, so its Save still submits from the page header. */
   formId?: string;
   /** Where the form stands against what is stored, shown beside Save on a page. */
@@ -61,7 +65,7 @@ export default function AgentFooter({
   const model = useWatch({ control, name: 'model' });
   /** The two things the server cannot create an agent without; Save waits for both
    *  instead of failing on submit. */
-  const ready = (name ?? '').trim() !== '' && (model ?? '') !== '';
+  const ready = (name ?? '').trim() !== '' && (remote || (model ?? '') !== '');
   const hasAccessToShareAgents = useShareScopes(ResourceType.AGENT).canShare;
   const hasAccessToShareRemoteAgents = useShareScopes(ResourceType.REMOTE_AGENT).canShare;
   const { hasPermission, isLoading: permissionsLoading } = useResourcePermissions(
@@ -95,7 +99,7 @@ export default function AgentFooter({
         {saveLabel}
       </span>
       <span className="t-icon" data-icon="b">
-        <Spinner className="icon-md" aria-hidden="true" />
+        <Spinner className="size-4" aria-hidden="true" />
       </span>
     </span>
   );
@@ -107,7 +111,7 @@ export default function AgentFooter({
     <div
       role="group"
       aria-label={localize('com_ui_agent_actions')}
-      className="flex shrink-0 items-center gap-2"
+      className="flex flex-wrap items-center justify-end gap-2"
     >
       {(agent?.author === user?.id || user?.role === SystemRoles.ADMIN || canDeleteThisAgent) &&
         !permissionsLoading && (
@@ -155,6 +159,7 @@ export default function AgentFooter({
             resourceId={agent_id}
             resourceName={agent?.name ?? ''}
             resourceType={ResourceType.REMOTE_AGENT}
+            extra={<Served agent={agent} />}
           >
             <TooltipAnchor
               description={localize('com_ui_remote_access')}
@@ -247,13 +252,13 @@ export default function AgentFooter({
 
   return (
     <div className="mb-1 flex w-full flex-col gap-2">
-      {showButtons && (
-        <div className={`grid gap-2 ${agent_id ? 'grid-cols-2' : 'grid-cols-1'}`}>{navigation}</div>
-      )}
+      {/* Equal halves while both labels fit, stacked when a translation is too long. */}
+      {showButtons && <div className="flex flex-wrap gap-2">{navigation}</div>}
       {user?.role === SystemRoles.ADMIN && showButtons && <AdminSettings />}
       {/* One group at the end of the row: equal squares for the icon actions, and Save
-        last at their height. */}
-      <div className="flex items-center justify-end gap-2">
+        last at their height. Like the Parameters footer, the row wraps when the panel
+        cannot hold it, so no action is pushed past its edge. */}
+      <div className="flex flex-wrap items-center justify-end gap-2">
         {/* A new agent has nothing to delete, share or copy yet, so the group would only
             hold the button off the full width. */}
         {!!agent_id && secondary}
@@ -263,8 +268,9 @@ export default function AgentFooter({
              reads as a muddy label on a dark panel. */
           variant={ready || isSaving ? 'submit' : 'outline'}
           size="sm"
-          /* Fills what the row leaves, the whole width when there is nothing beside it. */
-          className="min-w-20 flex-1"
+          /* Fills what the row leaves, the whole width when there is nothing beside it
+             or when it wraps below the others. */
+          className="min-w-20 flex-auto"
           type="submit"
           disabled={isSaving || !ready}
           aria-busy={isSaving}

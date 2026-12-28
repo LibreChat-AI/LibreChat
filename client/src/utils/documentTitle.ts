@@ -16,6 +16,10 @@ const getAppTitle = (): string => {
   }
 };
 
+/** A page's own name, then the deployment's, so tabs and history entries can be told apart. */
+export const getPageTitle = (page: string, appTitle: string = getAppTitle()): string =>
+  `${page} | ${appTitle}`;
+
 /** Reads the setting straight from localStorage so non-React callers stay in sync with the atom. */
 export const isChatTitleInTabEnabled = (): boolean => {
   try {

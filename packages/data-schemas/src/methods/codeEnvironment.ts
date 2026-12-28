@@ -10,7 +10,7 @@ import type {
 import type { CodeEnvironmentDocument } from '~/types';
 import type { IAclEntry } from '~/types';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
-import { createIndexesWithRetry } from '~/utils/retry';
+import { createIndexGate } from '~/utils/gate';
 import logger from '~/config/winston';
 
 const CODE_ENVIRONMENT_TOMBSTONES = 'code_environment_tombstones';
@@ -285,16 +285,7 @@ export function createCodeEnvironmentMethods(mongoose: typeof import('mongoose')
   deleteUserCodeEnvironments: (userId: string | Types.ObjectId) => Promise<number>;
 } {
   const model = () => mongoose.models.CodeEnvironment as Model<CodeEnvironmentDocument>;
-  let setupIndexInitialization: Promise<void> | undefined;
-  async function ensureSetupEnvironmentIndexes(): Promise<void> {
-    const current = (setupIndexInitialization ??= createIndexesWithRetry(model()));
-    try {
-      await current;
-    } catch (error) {
-      if (setupIndexInitialization === current) setupIndexInitialization = undefined;
-      throw error;
-    }
-  }
+  const ensureSetupEnvironmentIndexes = createIndexGate(model);
 
   function setupFilter(binding: CodeEnvironmentSetupBinding) {
     return {

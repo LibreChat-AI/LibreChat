@@ -1,5 +1,5 @@
 import type { AgentState, VersionRecord } from '../types';
-import { isActiveVersion } from '../isActiveVersion';
+import { isActiveVersion, findActiveVersion } from '../isActiveVersion';
 
 describe('isActiveVersion', () => {
   const createVersion = (overrides = {}): VersionRecord => ({
@@ -437,6 +437,292 @@ describe('isActiveVersion', () => {
 
       expect(isActiveVersion(versions[0], null, versions)).toBe(false);
       expect(isActiveVersion(versions[1], null, versions)).toBe(false);
+    });
+  });
+
+  test('marks the version holding the agent files, not a newer one with other files', () => {
+    const files = (...file_ids: string[]) => ({ file_search: { file_ids } });
+    const saved = createVersion({ tool_resources: files('one', 'two') });
+    const restored = createVersion({ tool_resources: files('one') });
+    const versions = [saved, restored];
+
+    expect(findActiveVersion(versions, createAgentState({ tool_resources: files('one') }))).toBe(
+      restored,
+    );
+  });
+
+  test('reads the files of a version that stored file objects instead of ids', () => {
+    const current = createAgentState({ tool_resources: { file_search: { file_ids: ['one'] } } });
+    const hydrated = createVersion({
+      tool_resources: { file_search: { files: [{ file_id: 'one' }] } },
+    });
+
+    expect(findActiveVersion([hydrated], current)).toBe(hydrated);
+  });
+
+  test('marks no version that would add or drop a file', () => {
+    const files = (...file_ids: string[]) => ({ file_search: { file_ids } });
+    const current = createAgentState({ tool_resources: files('one', 'two') });
+    const saved = createVersion({ tool_resources: files('one') });
+
+    expect(findActiveVersion([saved], current)).toBeNull();
+    const larger = createVersion({ tool_resources: files('one', 'two', 'three') });
+    expect(findActiveVersion([larger], current)).toBeNull();
+
+    /** A version that records no file lists leaves the current ones in place. */
+    const unlisted = createVersion();
+    expect(findActiveVersion([saved, unlisted], current)).toBe(unlisted);
+  });
+
+  describe('runtime, model, parameters, and restorable fields', () => {
+    test('distinguishes versions that differ only in sdk_runtime', () => {
+      const remoteA = createVersion({
+        provider: 'openAI',
+        model: 'a2a-alpha',
+        sdk_runtime: { id: 'a2a-alpha', protocolVersion: 1 },
+      });
+      const local = createVersion({
+        provider: 'openAI',
+        model: 'gpt-4o',
+      });
+      const remoteB = createVersion({
+        provider: 'openAI',
+        model: 'a2a-beta',
+        sdk_runtime: { id: 'a2a-beta', protocolVersion: 1 },
+      });
+      const versions = [remoteB, local, remoteA];
+
+      expect(
+        findActiveVersion(versions, createAgentState({ provider: 'openAI', model: 'gpt-4o' })),
+      ).toBe(local);
+      expect(
+        findActiveVersion(
+          versions,
+          createAgentState({
+            provider: 'openAI',
+            model: 'a2a-alpha',
+            sdk_runtime: { id: 'a2a-alpha', protocolVersion: 1 },
+          }),
+        ),
+      ).toBe(remoteA);
+    });
+
+    test('distinguishes versions that differ only in model, provider, or model_parameters', () => {
+      const v1 = createVersion({
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+        model_parameters: { temperature: 0.2 },
+      });
+      const v2 = createVersion({
+        provider: 'openAI',
+        model: 'gpt-4o',
+        model_parameters: { temperature: 0.2 },
+      });
+      const v3 = createVersion({
+        provider: 'anthropic',
+        model: 'gpt-4o',
+        model_parameters: { temperature: 0.2 },
+      });
+      const v4 = createVersion({
+        provider: 'anthropic',
+        model: 'gpt-4o',
+        model_parameters: { temperature: 0.8 },
+      });
+      const versions = [v4, v3, v2, v1];
+
+      expect(
+        findActiveVersion(
+          versions,
+          createAgentState({
+            provider: 'openAI',
+            model: 'gpt-4o-mini',
+            model_parameters: { temperature: 0.2 },
+          }),
+        ),
+      ).toBe(v1);
+      expect(
+        findActiveVersion(
+          versions,
+          createAgentState({
+            provider: 'openAI',
+            model: 'gpt-4o',
+            model_parameters: { temperature: 0.2 },
+          }),
+        ),
+      ).toBe(v2);
+      expect(
+        findActiveVersion(
+          versions,
+          createAgentState({
+            provider: 'anthropic',
+            model: 'gpt-4o',
+            model_parameters: { temperature: 0.2 },
+          }),
+        ),
+      ).toBe(v3);
+    });
+
+    test('distinguishes empty model_parameters from non-empty ones while keeping old versions matching', () => {
+      const withoutParams = createVersion({ provider: 'openAI', model: 'gpt-4o' });
+      const withParams = createVersion({
+        provider: 'openAI',
+        model: 'gpt-4o',
+        model_parameters: { temperature: 0.7 },
+      });
+
+      expect(
+        findActiveVersion(
+          [withParams, withoutParams],
+          createAgentState({ provider: 'openAI', model: 'gpt-4o', model_parameters: {} }),
+        ),
+      ).toBe(withoutParams);
+      expect(
+        findActiveVersion(
+          [withParams, withoutParams],
+          createAgentState({
+            provider: 'openAI',
+            model: 'gpt-4o',
+            model_parameters: { temperature: 0.7 },
+          }),
+        ),
+      ).toBe(withParams);
+    });
+
+    test('old versions without newer fields still match a current local agent', () => {
+      const legacy = createVersion();
+      const current = createAgentState({
+        provider: 'openAI',
+        model: 'gpt-4o',
+        model_parameters: {},
+        sdk_runtime: null,
+        category: 'general',
+        text_only: false,
+        allow_parameter_overrides: null,
+        allow_caller_instructions: null,
+        memory_access: null,
+        code_environment_ids: [],
+        code_additional_workspace_ids: [],
+      });
+      expect(findActiveVersion([legacy], current)).toBe(legacy);
+    });
+
+    test('distinguishes other restorable fields such as text_only, recursion_limit, and subagents', () => {
+      const base = createVersion({
+        provider: 'openAI',
+        model: 'gpt-4o',
+        recursion_limit: 25,
+        text_only: false,
+      });
+      const tuned = createVersion({
+        provider: 'openAI',
+        model: 'gpt-4o',
+        recursion_limit: 40,
+        text_only: true,
+      });
+      expect(
+        findActiveVersion(
+          [tuned, base],
+          createAgentState({
+            provider: 'openAI',
+            model: 'gpt-4o',
+            recursion_limit: 25,
+            text_only: false,
+          }),
+        ),
+      ).toBe(base);
+    });
+
+    test('matches S3 avatars whose presigned query string refreshed without a new version', () => {
+      const version = createVersion({
+        avatar: {
+          source: 's3',
+          filepath: 'https://bucket.example.com/avatars/a.png?X-Amz-Signature=old',
+        },
+      });
+      const refreshed = createAgentState({
+        avatar: {
+          source: 's3',
+          filepath: 'https://bucket.example.com/avatars/a.png?X-Amz-Signature=new',
+        },
+      });
+      const replaced = createAgentState({
+        avatar: {
+          source: 's3',
+          filepath: 'https://bucket.example.com/avatars/b.png?X-Amz-Signature=new',
+        },
+      });
+
+      expect(findActiveVersion([version], refreshed)).toBe(version);
+      expect(findActiveVersion([version], replaced)).toBeNull();
+
+      const localOne = createVersion({
+        avatar: { source: 'local', filepath: '/images/avatar?id=one' },
+      });
+      const localTwo = createAgentState({
+        avatar: { source: 'local', filepath: '/images/avatar?id=two' },
+      });
+      expect(findActiveVersion([localOne], localTwo)).toBeNull();
+    });
+
+    test('does not mark v0 without actions as current while currentAgent still has actions', () => {
+      const v0 = createVersion({ tools: [] });
+      const v1 = createVersion({
+        tools: ['ping_action_api---example---com'],
+        actions: ['api---example---com_action_act1'],
+      });
+
+      expect(
+        findActiveVersion(
+          [v1, v0],
+          createAgentState({
+            tools: [],
+            actions: ['api---example---com_action_act1'],
+          }),
+        ),
+      ).toBeNull();
+      expect(
+        findActiveVersion(
+          [v1, v0],
+          createAgentState({
+            tools: [],
+          }),
+        ),
+      ).toBe(v0);
+    });
+
+    test.each([
+      ['recursion_limit', 40],
+      ['skills', ['skill-1']],
+      ['skills_enabled', true],
+      ['tool_kwargs', [{ name: 'k' }]],
+      ['hide_sequential_outputs', true],
+      ['end_after_tools', true],
+      ['stateful_code_sessions', true],
+      ['stateful_code_environment', 'agent-user'],
+      ['agent_ids', ['agent-child']],
+      ['conversation_starters', ['Hi']],
+      ['category', 'finance'],
+      ['support_contact', { name: 'Help', email: 'help@example.com' }],
+      ['tool_options', { web_search: { defer_loading: true } }],
+      ['subagents', { enabled: true, agent_ids: ['sub-1'] }],
+      ['memory_scope', 'agent'],
+    ])(
+      'does not mark a minimal v0 without %s as current while currentAgent sets it',
+      (field, value) => {
+        const v0 = createVersion();
+        expect(findActiveVersion([v0], createAgentState({ [field]: value }))).toBeNull();
+        expect(findActiveVersion([v0], createAgentState())).toBe(v0);
+      },
+    );
+
+    test('still marks a minimal v0 without avatar as current when currentAgent has an uploaded avatar', () => {
+      const v0 = createVersion();
+      expect(
+        findActiveVersion(
+          [v0],
+          createAgentState({ avatar: { source: 'local', filepath: '/images/avatar.png' } }),
+        ),
+      ).toBe(v0);
     });
   });
 });

@@ -6,10 +6,10 @@ import { expect, test, unroute } from '../fixtures';
 async function pickMockModel(page: Page) {
   const form = page.getByRole('form', { name: 'Agent configuration form' });
   await form.locator('label[for="provider"] + button').click();
-  await expect(form.getByText('Model Parameters', { exact: true })).toBeVisible();
+  await expect(form.getByText('Model parameters', { exact: true })).toBeVisible();
 
   await form.locator('#provider').click();
-  await page.getByRole('option', { name: MOCK_ENDPOINTS[0].label }).click();
+  await page.getByRole('treeitem', { name: MOCK_ENDPOINTS[0].label }).click();
 
   /** On mobile the pin button stays visible inside the option, so its accessible
    *  name is `"<model> Pin"`; match by prefix and click the model text itself. */
@@ -107,7 +107,7 @@ test.describe('agent save error details', () => {
 
     try {
       const form = await openAgentBuilder(page);
-      const createNew = form.getByRole('button', { name: 'Create New Agent' });
+      const createNew = form.getByRole('button', { name: 'Create new agent' });
       if (await createNew.isVisible().catch(() => false)) {
         await createNew.click();
       }

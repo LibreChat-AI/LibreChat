@@ -8,6 +8,7 @@ import {
   createConfigHtmlSanitizer,
   createConfigHtmlTextSanitizer,
 } from '~/utils/configHtml';
+import { insertUserName } from '~/utils/name';
 
 const sanitizeDescription = createConfigHtmlSanitizer({
   allowedTags: CONFIG_HTML_RICH_TEXT_TAGS,
@@ -40,6 +41,19 @@ export function getPlainDescription(description?: string | null): string {
   return sanitizeDescriptionText(description);
 }
 
+/** The description as one line of plain text for `viewer`, decided as markup on the text as written. */
+export function getViewerDescription(description?: string | null, name?: string): string {
+  if (!description) {
+    return '';
+  }
+
+  if (!isHtmlDescription(description)) {
+    return insertUserName(description, name);
+  }
+
+  return sanitizeDescriptionText(insertUserName(description, name, { html: true }));
+}
+
 interface DescriptionProps {
   as?: 'div' | 'p';
   'aria-label'?: string;
@@ -48,6 +62,8 @@ interface DescriptionProps {
   id?: string;
   allowMedia?: boolean;
   plainText?: boolean;
+  /** Fills `{{user.name}}` in the text. Omit to show the text as written. */
+  viewer?: { name?: string };
 }
 
 export default function Description({
@@ -57,20 +73,26 @@ export default function Description({
   id,
   allowMedia = false,
   plainText = false,
+  viewer,
   'aria-label': ariaLabel,
 }: DescriptionProps): ReactElement | null {
+  /* Decided on the text as configured, so a user's name can never turn plain text into markup. */
   const isHtml = isHtmlDescription(description);
+  const hasViewer = viewer != null;
+  const viewerName = viewer?.name;
   const content = useMemo(() => {
+    const written = description ?? '';
+    const text = hasViewer ? insertUserName(written, viewerName, { html: isHtml }) : written;
     if (!isHtml) {
-      return description ?? '';
+      return text;
     }
 
     if (plainText) {
-      return getPlainDescription(description);
+      return getPlainDescription(text);
     }
 
-    return allowMedia ? sanitizeMediaDescription(description) : sanitizeDescription(description);
-  }, [allowMedia, description, isHtml, plainText]);
+    return allowMedia ? sanitizeMediaDescription(text) : sanitizeDescription(text);
+  }, [allowMedia, description, hasViewer, isHtml, plainText, viewerName]);
 
   if (!description) {
     return null;

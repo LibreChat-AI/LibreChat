@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Search, X } from 'lucide-react';
 import { cn, disabledFillClasses } from '~/utils';
+import ResultsStatus from './ResultsStatus';
 import { useLocalize } from '~/hooks';
 import { Button } from './Button';
 
@@ -20,6 +21,11 @@ export interface FilterInputProps
   /** `default` matches a default-size button, for a field that shares a row with them, such as
    *  a page header. */
   size?: 'sm' | 'default';
+  /** How many entries the typed search left, told to a screen reader once typing settles.
+   *  Leave undefined while the results are still loading. */
+  resultCount?: number;
+  /** `resultCount` is only what has loaded so far, with more pages to come. */
+  hasMoreResults?: boolean;
 }
 
 /**
@@ -65,6 +71,8 @@ const FilterInput: React.ForwardRefExoticComponent<
       onClear,
       onKeyDown,
       size = 'sm',
+      resultCount,
+      hasMoreResults = false,
       ...props
     },
     ref,
@@ -145,6 +153,11 @@ const FilterInput: React.ForwardRefExoticComponent<
             <X className="size-3.5" aria-hidden="true" />
           </Button>
         )}
+        <ResultsStatus
+          query={String(props.value ?? '')}
+          count={resultCount}
+          hasMore={hasMoreResults}
+        />
       </div>
     );
   },

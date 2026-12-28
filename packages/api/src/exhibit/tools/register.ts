@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { tool } from '@librechat/agents/langchain/tools';
 import {
+  Constants,
   Permissions,
   PermissionTypes,
   AgentCapabilities,
@@ -9,24 +10,44 @@ import {
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
+import type { Response } from 'express';
 import type { z } from 'zod';
-import type { ArtifactToolDeps, ArtifactToolRun } from './run';
+import type { ArtifactToolDeps, ArtifactToolRun, LiveAuthor } from './run';
+import type { UpstreamTokenProvider } from '~/mcp/oauth/obo';
 import type { CheckAccessParams } from '~/middleware/access';
+import type { LiveHandlerDeps } from '../live/handlers';
+import type { LiveService } from '../live/service';
+import type { ArtifactCaller } from '../service';
 import type { ArtifactChannel } from './display';
 import type { ServerRequest } from '~/types';
+import type { PageExtras } from './schema';
 import {
   createArtifactSchema,
   updateArtifactSchema,
   artifactGuideSchema,
+  builtArtifactGuideSchema,
+  createBuiltArtifactSchema,
   listArtifactsSchema,
   inspectArtifactSchema,
   readArtifactSchema,
+  readMarkedArtifactSchema,
   CREATE_ARTIFACT_DESCRIPTION,
+  CREATE_BUILT_ARTIFACT_DESCRIPTION,
   UPDATE_ARTIFACT_DESCRIPTION,
   ARTIFACT_GUIDE_DESCRIPTION,
+  LIVE_DESCRIPTION,
+  BUILT_LIVE_DESCRIPTION,
+  UPDATE_LIVE_DESCRIPTION,
+  LIVE_GUIDE_DESCRIPTION,
+  EMBEDS_DESCRIPTION,
+  BUILT_EMBEDS_DESCRIPTION,
+  UPDATE_EMBEDS_DESCRIPTION,
+  EMBEDS_GUIDE_DESCRIPTION,
+  withExtras,
   INSPECT_ARTIFACT_DESCRIPTION,
   LIST_ARTIFACTS_DESCRIPTION,
   READ_ARTIFACT_DESCRIPTION,
+  READ_MARKUP_DESCRIPTION,
 } from './schema';
 import {
   CREATE_ARTIFACT,
@@ -41,8 +62,13 @@ import { createArtifact, updateArtifact } from './write';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { listArtifacts, readArtifact } from './read';
 import { toToolParameters } from '~/tools/schema';
+import { getMCPAgentTools } from '~/mcp/agent';
+import { buildSettingsOf } from '../builder';
+import { markupSettingsOf } from '../markup';
 import { inspectArtifact } from './inspect';
 import { artifactGuide } from './guide';
+import { areEmbedsOn } from './embeds';
+import { isLiveOn } from './live';
 
 /** Stands for all artifact tools in an agent's `tools`. */
 export const ARTIFACT_TOOLS_MARKER: AgentCapabilities.artifact_tools =
@@ -87,47 +113,120 @@ function define<S extends z.ZodObject>(spec: {
   };
 }
 
-const SPECS: ReadonlyMap<string, ArtifactToolSpec> = new Map(
-  [
+/** The tools that are the same everywhere. */
+const OTHERS = [
+  define({
+    name: LIST_ARTIFACTS,
+    description: LIST_ARTIFACTS_DESCRIPTION,
+    schema: listArtifactsSchema,
+    run: listArtifacts,
+  }),
+  define({
+    name: INSPECT_ARTIFACT,
+    description: INSPECT_ARTIFACT_DESCRIPTION,
+    schema: inspectArtifactSchema,
+    run: inspectArtifact,
+  }),
+];
+
+type ArtifactToolSpecs = ReadonlyMap<string, ArtifactToolSpec>;
+
+const setOf = (...specs: ArtifactToolSpec[]): ArtifactToolSpecs =>
+  new Map(specs.map((spec) => [spec.definition.name, spec]));
+
+const join = (...parts: string[]): string => parts.join('\n\n');
+
+/** What decides about the tools that a model is offered. */
+interface Offer extends PageExtras {
+  /** React artifacts can be built. */
+  build: boolean;
+  /** People can draw on artifacts. */
+  markup: boolean;
+}
+
+function specsOf(offer: Offer): ArtifactToolSpecs {
+  const { build, live, embeds, markup } = offer;
+  const describe = (first: string, forLive: string, forEmbeds: string): string =>
+    join(first, ...(live ? [forLive] : []), ...(embeds ? [forEmbeds] : []));
+  return setOf(
     define({
       name: CREATE_ARTIFACT,
-      description: CREATE_ARTIFACT_DESCRIPTION,
-      schema: createArtifactSchema,
+      description: build
+        ? describe(
+            CREATE_BUILT_ARTIFACT_DESCRIPTION,
+            BUILT_LIVE_DESCRIPTION,
+            BUILT_EMBEDS_DESCRIPTION,
+          )
+        : describe(CREATE_ARTIFACT_DESCRIPTION, LIVE_DESCRIPTION, EMBEDS_DESCRIPTION),
+      schema: build
+        ? withExtras(createBuiltArtifactSchema, offer)
+        : withExtras(createArtifactSchema, offer),
       permissions: [Permissions.CREATE],
       run: createArtifact,
     }),
     define({
       name: UPDATE_ARTIFACT,
-      description: UPDATE_ARTIFACT_DESCRIPTION,
-      schema: updateArtifactSchema,
+      description: describe(
+        UPDATE_ARTIFACT_DESCRIPTION,
+        UPDATE_LIVE_DESCRIPTION,
+        UPDATE_EMBEDS_DESCRIPTION,
+      ),
+      schema: withExtras(updateArtifactSchema, offer),
       run: updateArtifact,
     }),
     define({
       name: READ_ARTIFACT,
-      description: READ_ARTIFACT_DESCRIPTION,
-      schema: readArtifactSchema,
+      description: markup
+        ? join(READ_ARTIFACT_DESCRIPTION, READ_MARKUP_DESCRIPTION)
+        : READ_ARTIFACT_DESCRIPTION,
+      schema: markup ? readMarkedArtifactSchema : readArtifactSchema,
       run: readArtifact,
     }),
-    define({
-      name: LIST_ARTIFACTS,
-      description: LIST_ARTIFACTS_DESCRIPTION,
-      schema: listArtifactsSchema,
-      run: listArtifacts,
-    }),
-    define({
-      name: INSPECT_ARTIFACT,
-      description: INSPECT_ARTIFACT_DESCRIPTION,
-      schema: inspectArtifactSchema,
-      run: inspectArtifact,
-    }),
+    ...OTHERS,
     define({
       name: ARTIFACT_GUIDE,
-      description: ARTIFACT_GUIDE_DESCRIPTION,
-      schema: artifactGuideSchema,
-      run: (_deps, _run, args) => artifactGuide(args),
+      description: describe(
+        ARTIFACT_GUIDE_DESCRIPTION,
+        LIVE_GUIDE_DESCRIPTION,
+        EMBEDS_GUIDE_DESCRIPTION,
+      ),
+      schema: build ? builtArtifactGuideSchema : artifactGuideSchema,
+      run: (_deps, _run, args) => artifactGuide(args, offer),
     }),
-  ].map((spec) => [spec.definition.name, spec]),
+  );
+}
+
+const EITHER = [true, false];
+const keyOf = ({ build, live, embeds, markup }: Offer): string =>
+  [build, live, embeds, markup].join();
+/** Made once, because a run finds the tool that its model was offered by comparing them. */
+const SPECS: ReadonlyMap<string, ArtifactToolSpecs> = new Map(
+  EITHER.flatMap((build) =>
+    EITHER.flatMap((live) =>
+      EITHER.flatMap((embeds) => EITHER.map((markup): Offer => ({ build, live, embeds, markup }))),
+    ),
+  ).map((offer) => [keyOf(offer), specsOf(offer)]),
 );
+
+/** Tools of a server have a name that says so, also those that a run loads on demand. */
+const isServerTool = (name: string): boolean => name.includes(Constants.mcp_delimiter);
+
+/** An agent without a tool that a page could call is not told of live data, which saves tokens. */
+const specsFor = (config: AppConfig | undefined, names: readonly string[]): ArtifactToolSpecs =>
+  SPECS.get(
+    keyOf({
+      build: buildSettingsOf(config).enabled,
+      live: isLiveOn(config) && names.some(isServerTool),
+      embeds: areEmbedsOn(config),
+      markup: markupSettingsOf(config).enabled,
+    }),
+  ) ?? new Map();
+
+/** The tool that the model was offered, also if the setting has changed since. */
+const findOffered = (name: string, offered: LCTool | undefined): ArtifactToolSpec | undefined =>
+  Array.from(SPECS.values(), (specs) => specs.get(name)).find(
+    (spec) => spec !== undefined && spec.definition.description === offered?.description,
+  );
 
 /** Without an origin an artifact could be stored and never shown, so there are no tools. */
 export function isArtifactToolsConfigured(
@@ -174,9 +273,12 @@ async function isAllowed(
 export async function registerArtifactTools({
   toolRegistry,
   toolDefinitions = [],
+  config,
   logger,
   ...access
 }: RoleAccess & {
+  /** Decides about the kinds of artifact that are offered. */
+  config?: AppConfig;
   toolRegistry?: LCToolRegistry;
   toolDefinitions?: LCTool[];
   logger: ArtifactToolDeps['logger'];
@@ -188,8 +290,9 @@ export async function registerArtifactTools({
     ...access,
     getRoleByName: (...args) => (role ??= access.getRoleByName(...args)),
   };
+  const names = [...taken, ...(toolRegistry?.keys() ?? [])];
   const offered = await Promise.all(
-    Array.from(SPECS.values(), async ({ definition, permissions }) => {
+    Array.from(specsFor(config, names).values(), async ({ definition, permissions }) => {
       const isTaken = taken.has(definition.name) || toolRegistry?.has(definition.name) === true;
       return !isTaken && (await isAllowed(shared, permissions, logger)) ? [definition] : [];
     }),
@@ -230,10 +333,14 @@ function childRunOf(configurable: unknown): string | undefined {
  * the response message, the agent and its run as a subagent, since several can answer in one
  * message, the tool and its arguments. Without an id there is no key.
  */
-function readRuntime(
+export function readRuntime(
   runtime: unknown,
   call: { userId: string; agentId?: string; name: string; input: unknown },
-) {
+): {
+  key?: string;
+  origin: { messageId?: string; toolCallId?: string; conversationId?: string };
+  signal?: AbortSignal;
+} {
   const toolCall = isRecord(runtime) ? runtime.toolCall : undefined;
   const metadata = isRecord(runtime) ? runtime.metadata : undefined;
   const configurable = isRecord(runtime) ? runtime.configurable : undefined;
@@ -263,6 +370,25 @@ export interface ArtifactToolLoaderDeps extends ArtifactToolDeps {
   getRoleByName: CheckAccessParams['getRoleByName'];
   /** Whether a capability is in the request's enabled agent capabilities. */
   checkCapability: (req: ServerRequest, capability: AgentCapabilities) => Promise<boolean>;
+  /** Left out where agents may make no live artifacts. */
+  live?: Pick<LiveService, 'review'> &
+    Pick<LiveHandlerDeps, 'createOAuthCredentialsChanging' | 'createUpstreamTokenProvider'>;
+}
+
+/** One tool that a run is about to load. */
+export interface ArtifactToolRequest {
+  tool: string;
+  req?: ServerRequest;
+  res?: Response;
+  /** The executing agent. */
+  agent?: { id?: string; model?: string | null; tools?: readonly unknown[] } | null;
+  toolRegistry?: LCToolRegistry;
+  channel?: ArtifactChannel;
+  /** Names of all MCP servers that the person has. */
+  serverNames?: readonly string[];
+  upstreamTokenProvider?: UpstreamTokenProvider;
+  /** Set for a run that nobody watches. */
+  isUnattended?: boolean;
 }
 
 export type ArtifactToolFactory = () => Promise<StructuredToolInterface | null>;
@@ -275,18 +401,48 @@ export type ArtifactToolFactory = () => Promise<StructuredToolInterface | null>;
 export function createArtifactToolResolver({
   getRoleByName,
   checkCapability,
+  live: liveDeps,
   ...deps
-}: ArtifactToolLoaderDeps): (params: {
-  tool: string;
-  req?: ServerRequest;
-  /** The executing agent. */
-  agent?: { id?: string; model?: string | null } | null;
-  toolRegistry?: LCToolRegistry;
-  channel?: ArtifactChannel;
-}) => ArtifactToolFactory | null {
-  return ({ tool: name, req, agent, toolRegistry, channel }) => {
-    const spec = SPECS.get(name);
-    if (!spec || toolRegistry?.get(name)?.description !== spec.definition.description) {
+}: ArtifactToolLoaderDeps): (params: ArtifactToolRequest) => ArtifactToolFactory | null {
+  /** Its connections are those of the person's chat. Undefined where a run declares no calls. */
+  function authorOf(
+    { req, res, agent, toolRegistry, serverNames = [], ...given }: ArtifactToolRequest,
+    caller: ArtifactCaller,
+  ): LiveAuthor | undefined {
+    const person = req?.user;
+    if (!liveDeps || !req || !person || !isLiveOn(caller.config)) {
+      return undefined;
+    }
+    const upstreamTokenProvider =
+      given.upstreamTokenProvider ??
+      (!given.isUnattended ? liveDeps.createUpstreamTokenProvider(req, res, person) : undefined);
+    const onOAuthCredentialsChanging = liveDeps.createOAuthCredentialsChanging(req);
+    return {
+      session: {
+        ...caller,
+        person,
+        connect: {
+          upstreamTokenProvider,
+          onOAuthCredentialsChanging,
+        },
+      },
+      /**
+       * The registry has what this run may use. The keys saved on the agent can be more than that,
+       * where a schedule or an API key allows less, so they only count without a registry.
+       */
+      agent: getMCPAgentTools({
+        serverNames,
+        ...(toolRegistry ? { registry: toolRegistry } : { tools: agent?.tools }),
+      }),
+      registry: toolRegistry,
+      review: liveDeps.review,
+    };
+  }
+
+  return (request) => {
+    const { tool: name, req, agent, toolRegistry, channel } = request;
+    const spec = findOffered(name, toolRegistry?.get(name));
+    if (!spec) {
       return null;
     }
     return async () => {
@@ -304,6 +460,7 @@ export function createArtifactToolResolver({
       }
       const { id, role = '', tenantId, idOnTheSource = null } = user;
       const caller = { config, user: { id, role, tenantId, idOnTheSource } };
+      const live = authorOf(request, caller);
       return spec.create(deps, (runtime, input) => {
         const { key, origin, signal } = readRuntime(runtime, {
           userId: id,
@@ -313,7 +470,7 @@ export function createArtifactToolResolver({
         });
         const model = agent?.model ?? undefined;
         const made = { by: 'model' as const, model, agentId: agent?.id, ...origin };
-        return { caller, signal, channel, call: { key, origin: made } };
+        return { caller, signal, channel, live, call: { key, origin: made } };
       });
     };
   };

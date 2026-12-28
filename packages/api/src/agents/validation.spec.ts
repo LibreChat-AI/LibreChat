@@ -7,8 +7,10 @@ import {
   MAX_GRAPH_SUBAGENT_MEMBERS,
   Providers,
   ViolationTypes,
+  agentsEndpointSchema,
 } from 'librechat-data-provider';
 import type { Agent, TModelsConfig } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import {
   agentCreateSchema,
@@ -16,13 +18,14 @@ import {
   agentSubagentsSchema,
   validateAgentModel,
   bindViolationReporter,
+  assertAgentModelAllowed,
 } from './validation';
-
 import {
   MAX_TOOL_OPTION_KEY_LENGTH,
   MAX_TOOL_OPTION_ENTRIES,
   MAX_TOOL_OPTION_KEY_BYTES,
 } from './options';
+import { AgentModelPolicyError } from './errors';
 
 const validGroupId = '507f1f77bcf86cd799439011';
 const validPromptId = '507f191e810c19729de860ea';
@@ -675,6 +678,31 @@ describe('agent text-only switch', () => {
   });
 });
 
+describe('what callers of an agent may change', () => {
+  it.each(['allow_parameter_overrides', 'allow_caller_instructions'])(
+    'takes %s as on, off or not set',
+    (field) => {
+      for (const value of [true, false, null]) {
+        expect(agentUpdateSchema.parse({ [field]: value })).toEqual({ [field]: value });
+        expect(
+          agentCreateSchema.parse({ provider: 'openAI', model: 'gpt-4o-mini', [field]: value }),
+        ).toMatchObject({ [field]: value });
+      }
+      expect(agentUpdateSchema.safeParse({ [field]: 'yes' }).success).toBe(false);
+    },
+  );
+});
+
+describe('what an agent does with memories', () => {
+  it('is read, none or not set', () => {
+    for (const memory_access of ['read', 'none', null]) {
+      expect(agentUpdateSchema.parse({ memory_access })).toEqual({ memory_access });
+    }
+    /** The memory tool says so, and nothing else. */
+    expect(agentUpdateSchema.safeParse({ memory_access: 'edit' }).success).toBe(false);
+  });
+});
+
 describe('agentUpdateSchema with subagents', () => {
   it('accepts a partial update with only the disabled flag set', () => {
     const result = agentUpdateSchema.safeParse({
@@ -778,6 +806,58 @@ describe('validateAgentModel', () => {
       },
     });
     expect(reportViolation).not.toHaveBeenCalled();
+  });
+
+  describe('for an agent that names a runtime', () => {
+    const agents = agentsEndpointSchema.parse({
+      sdkRuntimes: {
+        travel: { a2a: { card: 'https://travel.example/card.json' } },
+        module: { module: './runtime.js' },
+      },
+    });
+    const config = { endpoints: { agents } } as unknown as AppConfig;
+    const bound = (id: string) =>
+      ({
+        model: 'retired-model',
+        provider: EModelEndpoint.openAI,
+        sdk_runtime: { id, protocolVersion: 1 },
+      }) as Agent;
+
+    it('needs no model for a remote agent, which never runs it', async () => {
+      const getEndpointModels = catalog({ [EModelEndpoint.openAI]: ['gpt-4o'] });
+      const agent = bound('travel');
+      const result = await validateAgentModel({
+        agent,
+        config,
+        role: 'ADMIN',
+        getEndpointModels,
+        reportViolation,
+      });
+      expect(result).toEqual({ isValid: true });
+      await expect(
+        assertAgentModelAllowed({ agent, config, role: 'ADMIN', getEndpointModels }),
+      ).resolves.toBeUndefined();
+      expect(getEndpointModels).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['is not configured any more', 'gone', 'ADMIN', 'sdk_runtime_unavailable'],
+      ['refuses the role', 'travel', 'USER', 'sdk_runtime_forbidden'],
+      ['refuses a caller without a role', 'travel', undefined, 'sdk_runtime_forbidden'],
+    ])('fails when what it is bound to %s, even with a valid model', async (_n, id, role, code) => {
+      const getEndpointModels = catalog({ [EModelEndpoint.openAI]: ['retired-model'] });
+      const params = { agent: bound(id), config, role, getEndpointModels };
+      await expect(validateAgentModel(params)).rejects.toMatchObject({ code });
+      await expect(assertAgentModelAllowed(params)).rejects.toMatchObject({ code });
+      expect(getEndpointModels).not.toHaveBeenCalled();
+    });
+
+    it('still checks the model of an agent on an SDK runtime', async () => {
+      const getEndpointModels = catalog({ [EModelEndpoint.openAI]: ['gpt-4o'] });
+      const params = { agent: bound('module'), config, role: 'ADMIN', getEndpointModels };
+      expect((await validateAgentModel(params)).isValid).toBe(false);
+      await expect(assertAgentModelAllowed(params)).rejects.toBeInstanceOf(AgentModelPolicyError);
+    });
   });
 
   it('logs one violation and rejects a model outside the endpoint catalog', async () => {

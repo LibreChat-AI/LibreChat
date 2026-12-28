@@ -8,6 +8,16 @@ describe('SpecDescription', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  it('fills the viewer name as text, and leaves no gap without one', () => {
+    const { rerender } = render(
+      <SpecDescription description="<span>Hi {{user.name}}</span>" viewerName="<b>Ada</b>" />,
+    );
+    expect(screen.getByText('Hi <b>Ada</b>')).toBeInTheDocument();
+
+    rerender(<SpecDescription description="Welcome, {{user.name}}!" />);
+    expect(screen.getByText('Welcome!')).toBeInTheDocument();
+  });
+
   it('renders plain text descriptions without interpreting markup', () => {
     render(<SpecDescription description="Fast & accurate < 1s responses" />);
 

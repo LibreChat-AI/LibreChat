@@ -302,6 +302,18 @@ describe('Projects route permissions', () => {
     expect((await request(app).delete('/api/projects/project-id/chats/chat-id')).status).toBe(200);
   });
 
+  it.each([
+    ['share a chat', 'put', ''],
+    ['open a shared chat', 'get', '/chat-id'],
+    ['continue a shared chat', 'post', '/chat-id/continue'],
+  ])('limits how often one can %s', async (_name, method, rest) => {
+    mockGetRoleByName.mockResolvedValue(projectsRole({ USE: true, SHARE_CHATS: true }));
+    mockLimiter.mockImplementationOnce((_req, res) => res.status(429).json({ message: 'slow' }));
+    const response = await request(app)[method](`/api/projects/project-id/chats${rest}`);
+    expect(response.status).toBe(429);
+    expect(mockHandler).not.toHaveBeenCalled();
+  });
+
   it('keeps projects for a role stored before the PROJECTS permission existed', async () => {
     mockGetRoleByName.mockResolvedValue({
       name: 'USER',

@@ -18,9 +18,10 @@ import { eraseDiscordInboxPayloads } from './discord/removal';
 import { finishDiscordTransfer } from './discord/application';
 import { createAgentChannelModel } from '~/models/channel';
 import { createGuildModel } from '~/models/discord/guild';
-import { createIndexesWithRetry } from '~/utils/retry';
 import { retireAgentChannel } from './channelScope';
 import { eraseBotManagers } from './slackBotAccess';
+import { createIndexGate } from '~/utils/gate';
+import logger from '~/config/winston';
 
 /** Validate operation configuration before the caller closes irreversible admission fences. */
 export function resolveChannelErasureConfig(
@@ -182,7 +183,12 @@ export async function eraseChannelPersistenceForUser(
   });
   await eraseBotManagers(mongoose, { tenantId: owner.tenantId, userIds: [owner.userId] });
   const channels = createAgentChannelModel(mongoose);
-  await createIndexesWithRetry(channels);
+  /** Erasure only reads and removes channels, so an index never holds back an account deletion. */
+  await createIndexGate(() => channels)().catch((error: Error) => {
+    logger.error(
+      `[eraseChannelPersistenceForUser] Erasing without the channel indexes: ${error.message}`,
+    );
+  });
   const connections = channels
     .find({ createdBy: owner.userId, tenantId: partition })
     .select('channelId tenantId')

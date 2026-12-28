@@ -5,9 +5,11 @@ on:
     paths: &install-inputs
       - '**/package.json'
       - 'bun.lock'
+      - 'package-lock.json'
       - '.bun-version'
       - '.npmrc'
       - 'bunfig.toml'
+      - 'bunfig.shared.toml'
       - '.github/workflows/bun-lockfile.yml'
   push:
     branches: [dev]
@@ -31,4 +33,23 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
+      - name: Check that bun.lock matches package-lock.json
+        run: |
+          bun run b:lock
+          if ! git diff --exit-code --stat -- bun.lock; then
+            echo "::error file=bun.lock::bun.lock does not match package-lock.json. Run 'npm run b:lock' and commit bun.lock."
+            exit 1
+          fi
       - run: bun install --frozen-lockfile
+      - name: Install into the shared store
+        run: |
+          rm -rf node_modules */node_modules packages/*/node_modules
+          bun run b:shared
+      # Classes from two copies fail `instanceof`. Peers with two versions make Bun install two.
+      - name: Check that the store has one copy of @langchain/core
+        run: |
+          copies=(node_modules/.bun/@langchain+core@*)
+          if [ "${#copies[@]}" -ne 1 ] || [ ! -e "${copies[0]}" ]; then
+            printf '::error::Expected one copy of @langchain/core, found: %s\n' "${copies[*]}"
+            exit 1
+          fi

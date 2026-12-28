@@ -543,7 +543,9 @@ if (values.check === 'risk') {
     htmlReporter: { fileName: `${output}/mutation.html` },
     thresholds: { high: 90, low: 70, break: 0 },
     timeoutMS: 10000,
-    dryRunTimeoutMinutes: 10,
+    // The first pass runs every related spec in one process: most of the data-schemas suite for a
+    // change the method barrel reaches. It stays under the 30 minute sample budget.
+    dryRunTimeoutMinutes: 25,
     ignorePatterns: [
       '/*',
       '!/package.json',

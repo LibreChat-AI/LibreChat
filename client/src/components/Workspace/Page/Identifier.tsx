@@ -36,7 +36,14 @@ export default function Identifier({ value, label }: { value: string; label: str
           </code>
         }
       />
-      <CopyButton iconOnly compact label={label} isCopied={copied} onClick={onCopy} />
+      <CopyButton
+        iconOnly
+        compact
+        label={label}
+        isCopied={copied}
+        onClick={onCopy}
+        className="shrink-0 max-md:min-h-11 max-md:min-w-11"
+      />
     </div>
   );
 }

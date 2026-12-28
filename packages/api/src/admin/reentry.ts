@@ -536,12 +536,13 @@ function getScalarReentryIssue(
   return toReentryIssue([...path, changed[0]], [...path, secretKey]);
 }
 
-/** The parts of a document that decide where its custom endpoint, OCR and speech keys go. */
+/** The parts of a document that decide where its custom endpoint and scalar keys go. */
 function getBoundSections(document: StoredDocument | ConfigOverrideState | null | undefined) {
   const overrides = isPlainRecord(document?.overrides) ? document.overrides : {};
   const endpoints = isPlainRecord(overrides.endpoints) ? overrides.endpoints : {};
   return {
     custom: endpoints.custom,
+    toolRating: getAtPath(endpoints, ['agents', 'toolRating']),
     ocr: overrides.ocr,
     speech: overrides.speech,
     tombstones: document?.tombstones ?? [],

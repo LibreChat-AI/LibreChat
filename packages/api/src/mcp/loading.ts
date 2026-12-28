@@ -37,7 +37,7 @@ interface MCPToolLoadOptions<Tool, Catalog, Config, Context extends MCPLoadConte
     settings?: { usageStats?: boolean; usageStatsRetentionDays?: number };
     user?: { id?: string; tenantId?: string };
     write?: UsageWriter;
-    secret?: string;
+    secret?: string | Buffer;
   };
   fileConfig?: TFileConfig;
   fileTransfer?: MCPFileTransferLoadOptions;

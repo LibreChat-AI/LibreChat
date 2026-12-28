@@ -1,7 +1,9 @@
+import { logger } from '@librechat/data-schemas';
 import { PrincipalType } from 'librechat-data-provider';
 import { Client, RetryHandlerOptions } from '@microsoft/microsoft-graph-client';
 import {
   ensureDirectoryPrincipalUser,
+  getDirectoryAuthContext,
   preparePermissionPrincipals,
   DirectoryVerificationError,
   PrincipalPreparationError,
@@ -35,6 +37,49 @@ const createMethods = () => ({
   findUserBySourceId: jest.fn().mockResolvedValue(null),
   findUserByEmail: jest.fn().mockResolvedValue(null),
   createUser: jest.fn().mockResolvedValue('created-user'),
+});
+
+describe('getDirectoryAuthContext', () => {
+  const user = {
+    openidId: 'test-subject',
+    federatedTokens: { access_token: 'access-token', id_token: 'id-token' },
+  };
+  let warn: jest.SpyInstance;
+
+  beforeEach(() => {
+    warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+  });
+
+  afterEach(() => warn.mockRestore());
+
+  it('uses the federated access token and the OpenID subject', () => {
+    const isEnabled = jest.fn(() => true);
+
+    expect(getDirectoryAuthContext(user, isEnabled)).toEqual({
+      accessToken: 'access-token',
+      sub: 'test-subject',
+    });
+    expect(isEnabled).toHaveBeenCalledWith(user);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no tokens', undefined],
+    ['only an ID token', { id_token: 'id-token' }],
+  ])('returns null and warns without any token when there are %s', (_case, federatedTokens) => {
+    expect(getDirectoryAuthContext({ ...user, federatedTokens }, () => true)).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('id-token');
+  });
+
+  it.each([
+    ['the feature is off', user, false],
+    ['there is no user', undefined, true],
+    ['the user has no OpenID subject', { ...user, openidId: undefined }, true],
+  ])('returns null without a warning when %s', (_case, candidate, enabled) => {
+    expect(getDirectoryAuthContext(candidate, () => enabled)).toBeNull();
+    expect(warn).not.toHaveBeenCalled();
+  });
 });
 
 describe('ensureDirectoryPrincipalUser', () => {
@@ -335,6 +380,89 @@ describe('preparePermissionPrincipals', () => {
     await preparePermissionPrincipals([external('a'), external('a')], authContext, deps);
     expect(get).toHaveBeenCalledTimes(1);
     expect(deps.persistPermissionPrincipals.mock.calls[0][0]).toHaveLength(1);
+  });
+
+  describe('directory groups', () => {
+    const group = (id: string) => ({
+      type: PrincipalType.GROUP as const,
+      source: 'entra' as const,
+      idOnTheSource: id,
+    });
+    const createGroupDeps = (stored: Array<{ id: string; [key: string]: string | undefined }>) => {
+      const deps = createDeps();
+      deps.findPermissionGroup.mockImplementation(
+        async (query: Record<string, string>) =>
+          stored.find((row) => Object.entries(query).every(([key, value]) => row[key] === value)) ??
+          null,
+      );
+      deps.persistPermissionPrincipals.mockImplementation(
+        async (changes: Array<{ id?: string; data: { idOnTheSource?: string } }>) =>
+          changes.map(({ id, data }) => id ?? `new-${data.idOnTheSource}`),
+      );
+      deps.createClient.mockResolvedValue({
+        api: (path: string) =>
+          graphRequest(() => ({
+            get: async () => ({
+              id: path.split('/').pop(),
+              displayName: 'Directory Group',
+              mail: 'Team@example.com',
+            }),
+            top: () => ({
+              get: async () => ({
+                value: [{ id: 'member', '@odata.type': '#microsoft.graph.user' }],
+              }),
+            }),
+          })),
+      });
+      return deps;
+    };
+
+    it.each([
+      { id: 'local-row', source: 'local', email: 'team@example.com' },
+      { id: 'other-row', source: 'entra', idOnTheSource: 'other', email: 'team@example.com' },
+    ])('creates its own row beside a stored $source group with the same address', async (row) => {
+      const deps = createGroupDeps([row]);
+      await expect(preparePermissionPrincipals([group('a')], authContext, deps)).resolves.toEqual([
+        { ...group('a'), id: 'new-a' },
+      ]);
+      expect(deps.persistPermissionPrincipals.mock.calls[0][0]).toEqual([
+        {
+          kind: 'group',
+          id: undefined,
+          data: {
+            name: 'Directory Group',
+            source: 'entra',
+            idOnTheSource: 'a',
+            email: 'team@example.com',
+            memberIds: ['member'],
+          },
+        },
+      ]);
+    });
+
+    it('keeps two groups with the same address apart in one request', async () => {
+      const deps = createGroupDeps([]);
+      await expect(
+        preparePermissionPrincipals([group('a'), group('b')], authContext, deps),
+      ).resolves.toEqual([
+        { ...group('a'), id: 'new-a' },
+        { ...group('b'), id: 'new-b' },
+      ]);
+    });
+
+    it('refreshes the members of a group stored under its directory id', async () => {
+      const deps = createGroupDeps([{ id: 'linked-row', source: 'entra', idOnTheSource: 'a' }]);
+      await expect(preparePermissionPrincipals([group('a')], authContext, deps)).resolves.toEqual([
+        { ...group('a'), id: 'linked-row' },
+      ]);
+      expect(deps.persistPermissionPrincipals.mock.calls[0][0]).toEqual([
+        {
+          kind: 'group',
+          id: 'linked-row',
+          data: { memberIds: ['member'], email: 'team@example.com' },
+        },
+      ]);
+    });
   });
 
   it.each(['client', 'lookup'])(

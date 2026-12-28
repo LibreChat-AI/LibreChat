@@ -1,9 +1,16 @@
-import { useEffect, useCallback } from 'react';
+import { useRef, useEffect, useCallback } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRecoilState, useRecoilValue, useSetRecoilState } from 'recoil';
-import { QueryKeys, getSpeechText, getClientLimit } from 'librechat-data-provider';
+import {
+  Constants,
+  QueryKeys,
+  getSpeechText,
+  getClientLimit,
+  apiBaseUrl,
+} from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
+import type { AutoPlayProps } from './AutoPlayAudio';
 import {
   useCustomAudioRef,
   useAutoplayTrigger,
@@ -30,7 +37,7 @@ function timeoutPromise(ms: number, message?: string) {
 const promiseTimeoutMessage = 'Reader promise timed out';
 const maxPromiseTime = 15000;
 
-export default function StreamAudio({ index = 0 }) {
+export default function StreamAudio({ index = 0, onFinished }: AutoPlayProps) {
   const { token, user } = useAuthContext();
 
   const cacheTTS = useRecoilValue(store.cacheTTS);
@@ -44,10 +51,26 @@ export default function StreamAudio({ index = 0 }) {
   const [globalAudioURL, setGlobalAudioURL] = useRecoilState(store.globalAudioURLFamily(index));
 
   const { shouldPlay, activeRunId, latestMessage } = useAutoplayTrigger(index);
-  const { audioRef } = useCustomAudioRef({ setIsPlaying });
+  /** The reply in the audio element, set once all of its audio arrived: a stream that gave up
+   *  half way plays to the end of what it has, which is not the end of the reply. */
+  const receivedRef = useRef<TMessage | null>(null);
+  const handlePlayedOut = useCallback(() => {
+    const message = receivedRef.current;
+    receivedRef.current = null;
+    if (message != null) {
+      onFinished?.(message);
+    }
+  }, [onFinished]);
+  const { audioRef } = useCustomAudioRef({ setIsPlaying, onPlayedOut: handlePlayedOut });
   const { pauseGlobalAudio } = usePauseGlobalAudio();
 
   const { conversationId: paramId } = useParams();
+  // The primary route must adopt a persisted reply before its cleanup can cancel playback.
+  const awaitingRoute =
+    index === 0 &&
+    paramId === Constants.NEW_CONVO &&
+    !!latestMessage?.conversationId &&
+    latestMessage.conversationId !== paramId;
   const queryParam = paramId === 'new' ? paramId : (latestMessage?.conversationId ?? paramId ?? '');
 
   const queryClient = useQueryClient();
@@ -57,12 +80,13 @@ export default function StreamAudio({ index = 0 }) {
   );
 
   useEffect(() => {
-    if (!(token != null && automaticPlayback && shouldPlay && !isFetching)) {
+    if (!(token != null && automaticPlayback && shouldPlay && !awaitingRoute && !isFetching)) {
       return;
     }
 
     async function fetchAudio() {
       setIsFetching(true);
+      receivedRef.current = null;
       const generation = getTTSCacheGeneration();
       let mediaSource: MediaSourceAppender | undefined;
 
@@ -83,6 +107,7 @@ export default function StreamAudio({ index = 0 }) {
         setAudioRunId(activeRunId);
         if (cachedAudio) {
           logger.log('Audio found in cache');
+          receivedRef.current = latestMessage;
           const blobUrl = URL.createObjectURL(cachedAudio);
           setGlobalAudioURL(blobUrl);
           setIsFetching(false);
@@ -94,7 +119,7 @@ export default function StreamAudio({ index = 0 }) {
         const abortTimer = setTimeout(() => controller.abort(), getClientLimit('ttsMs'));
         let response: Response;
         try {
-          response = await fetch('/api/files/speech/tts', {
+          response = await fetch(`${apiBaseUrl()}/api/files/speech/tts`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
             body: JSON.stringify({
@@ -131,6 +156,7 @@ export default function StreamAudio({ index = 0 }) {
 
         let done = false;
         const chunks: ArrayBuffer[] = [];
+        let hasAudio = false;
 
         while (!done) {
           const readPromise = reader.read();
@@ -139,6 +165,7 @@ export default function StreamAudio({ index = 0 }) {
             timeoutPromise(maxPromiseTime, promiseTimeoutMessage),
           ])) as ReadableStreamReadResult<ArrayBuffer>;
 
+          hasAudio ||= value != null;
           if (shouldBufferChunks && value) {
             chunks.push(value);
           }
@@ -148,6 +175,7 @@ export default function StreamAudio({ index = 0 }) {
           done = readerDone;
         }
 
+        receivedRef.current = hasAudio ? latestMessage : null;
         mediaSource?.close();
 
         if (chunks.length) {
@@ -197,6 +225,7 @@ export default function StreamAudio({ index = 0 }) {
     activeRunId,
     getMessages,
     shouldPlay,
+    awaitingRoute,
     isFetching,
     cacheTTS,
     audioRef,

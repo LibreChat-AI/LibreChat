@@ -1,6 +1,4 @@
-import { expect, test } from '@playwright/test';
 import { cleanupAgent, createAgent, selectAgent } from '../agents.helpers';
-import { requestResult } from '../content-filters.helpers';
 import type { Page } from '@playwright/test';
 import type { Agents, TMessage } from 'librechat-data-provider';
 import {
@@ -11,10 +9,12 @@ import {
   fetchJson,
   sendMessage,
   replyPrompt,
+  readRunStatus,
   replyText,
   MOCK_ENDPOINTS,
   NEW_CHAT_PATH,
 } from '../helpers';
+import { expect, test } from '../fixtures';
 
 /**
  * Interrupt preserves the response instead of draining a separate follow-up, and a follow-up
@@ -314,21 +314,12 @@ test.describe('chat-owned queue state', () => {
     const token = await getAccessToken(page);
     await expect
       .poll(async () => {
-        const result = await requestResult(page.request, {
-          path: `/api/agents/chat/status/${encodeURIComponent(conversationId)}`,
-          token,
-        });
-        /** The reply is stored before its run's terminal state is durable, and until it is the
-         * route answers 503 `SERVER_NOT_READY` with `Retry-After`: ask again, as the client does. */
-        if (result.status === 503) {
-          return undefined;
-        }
-        expect(result.ok, result.text).toBe(true);
-        const status = result.body as {
+        /** The reply is stored before its run's terminal state is durable, so ask until it is. */
+        const status = await readRunStatus<{
           active: boolean;
           terminalOutcome?: Agents.TerminalOutcome;
-        };
-        return status.active ? undefined : status.terminalOutcome;
+        }>(page, conversationId, token);
+        return status?.active === false ? status.terminalOutcome : undefined;
       })
       .toMatchObject({
         status: 'complete',

@@ -5,6 +5,7 @@ import {
   ResourceType,
   getMarketplaceConfig,
   SkillsScope,
+  MemoryAccess,
   actionDelimiter,
   isActionTool,
   ListingErrorCodes,
@@ -24,6 +25,7 @@ import type { ServerRequest } from '~/types';
 import { extractAgentContent, extractActionContent } from '~/protection/adapters/submissions';
 import { validateActionOAuthMetadata } from '~/oauth/validation';
 import { NUMERIC_PARAM_KEYS } from '~/agents/parameters';
+import { actionOriginWithPort } from '~/actions/domains';
 import { isActionDomainAllowed } from '~/auth/domain';
 import { mapWithConcurrency } from '~/utils/promise';
 import { buildCard, withOrigin } from './types';
@@ -75,6 +77,9 @@ export type AgentPayload = {
   recursion_limit?: number;
   hide_sequential_outputs?: boolean;
   end_after_tools?: boolean;
+  allow_parameter_overrides?: boolean;
+  allow_caller_instructions?: boolean;
+  memory_access?: MemoryAccess;
   /** Marketplace MCP servers the tools use, by the name the author's tool keys carry. */
   mcpServers: Array<{ name: string; listingId: string; minVersion: number }>;
   skills: Array<{ listingId: string; minVersion: number }>;
@@ -148,6 +153,9 @@ export const createAgentSchema = (bounds: AgentBounds = AGENT_DEFAULTS): z.ZodTy
       recursion_limit: z.number().int().min(1).max(10_000).optional(),
       hide_sequential_outputs: z.boolean().optional(),
       end_after_tools: z.boolean().optional(),
+      allow_parameter_overrides: z.boolean().optional(),
+      allow_caller_instructions: z.boolean().optional(),
+      memory_access: z.nativeEnum(MemoryAccess).optional(),
       mcpServers: z
         .array(referenceSchema.extend({ name: z.string().min(1).max(256) }).strict())
         .max(bounds.maxDependencies),
@@ -233,6 +241,9 @@ export interface AgentDoc {
   recursion_limit?: number;
   hide_sequential_outputs?: boolean;
   end_after_tools?: boolean;
+  allow_parameter_overrides?: boolean | null;
+  allow_caller_instructions?: boolean | null;
+  memory_access?: MemoryAccess | null;
   edges?: unknown[];
   agent_ids?: string[];
   subagents?: {
@@ -410,6 +421,13 @@ export function projectAgent(source: AgentSource, bounds?: AgentBounds): KindRes
       hide_sequential_outputs: agent.hide_sequential_outputs,
     }),
     ...(agent.end_after_tools != null && { end_after_tools: agent.end_after_tools }),
+    ...(agent.allow_parameter_overrides != null && {
+      allow_parameter_overrides: agent.allow_parameter_overrides,
+    }),
+    ...(agent.allow_caller_instructions != null && {
+      allow_caller_instructions: agent.allow_caller_instructions,
+    }),
+    ...(agent.memory_access != null && { memory_access: agent.memory_access }),
     mcpServers,
     skills,
     actions,
@@ -483,7 +501,7 @@ export const actionPolicyOf = (req: ServerRequest): ActionPolicy =>
 
 /**
  * Holds every action to the destination policy an action write has: the domain must match the
- * spec's server, and the domain, every `servers[].url` and both OAuth endpoints must pass
+ * spec's server, and every `servers[].url` and both OAuth endpoints must pass
  * `actions.allowedDomains/allowedAddresses`. Fails closed on the first violation.
  */
 export async function checkActions(
@@ -500,15 +518,14 @@ export async function checkActions(
     if (!validateActionDomain(action.domain, parsed.serverUrl).isValid) {
       return { code: ListingErrorCodes.HOST_UNRESOLVED, path: `${at}.domain` };
     }
-    if (!(await isActionDomainAllowed(action.domain, allowedDomains, allowedAddresses))) {
-      return { code: ListingErrorCodes.HOST_UNRESOLVED, path: `${at}.domain` };
-    }
-    const servers = (parsed.spec?.servers ?? []) as Array<{ url?: string }>;
+    const servers = parsed.spec?.servers ?? [];
     for (const [position, { url }] of servers.entries()) {
-      if (!(await isActionDomainAllowed(url, allowedDomains, allowedAddresses))) {
+      if (
+        !(await isActionDomainAllowed(actionOriginWithPort(url), allowedDomains, allowedAddresses))
+      ) {
         return {
           code: ListingErrorCodes.HOST_UNRESOLVED,
-          path: `${at}.raw_spec.servers.${position}`,
+          path: position === 0 ? `${at}.domain` : `${at}.raw_spec.servers.${position}`,
         };
       }
     }

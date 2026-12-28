@@ -39,7 +39,7 @@ const openModelPanel = async (page: Page, name: string) => {
   await page.getByRole('option', { name, exact: true }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(name);
   await form.locator('label[for="provider"] + button').click();
-  await expect(form.getByText('Model Parameters', { exact: true })).toBeVisible();
+  await expect(form.getByText('Model parameters', { exact: true })).toBeVisible();
   return form;
 };
 

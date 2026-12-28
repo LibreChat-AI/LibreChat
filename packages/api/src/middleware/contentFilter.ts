@@ -26,6 +26,7 @@ import {
 } from '../protection/adapters/nested';
 import { createConfiguredContentInspector } from '../protection/runtime';
 import { extractFileContent } from '../protection/adapters/submissions';
+import { withArticle } from '../protection/label';
 
 export interface ContentFilterBlockResponse {
   readonly error: ErrorTypes.CONTENT_FILTER_BLOCK;
@@ -37,7 +38,7 @@ export interface ContentFilterBlockResponse {
 export function contentFilterBlockResponse(finding: ProtectionFinding): ContentFilterBlockResponse {
   return {
     error: ErrorTypes.CONTENT_FILTER_BLOCK,
-    message: `Submitted content contains a ${finding.label}. Remove it and try again.`,
+    message: `Submitted content contains ${withArticle(finding.label)}. Remove it and try again.`,
     source: finding.source,
     field: finding.field,
   };

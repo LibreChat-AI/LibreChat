@@ -106,10 +106,37 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '24.24.0'
-      - run: npm ci
-      - run: npm run build:data-provider
-      - run: npm run build:data-schemas
-      - run: npm run build:api
+      - name: Restore node_modules cache
+        id: cache-node-modules
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            node_modules
+            api/node_modules
+            packages/api/node_modules
+            packages/data-provider/node_modules
+            packages/data-schemas/node_modules
+          key: node-modules-backend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
+      - name: Install dependencies
+        id: install-dependencies
+        if: steps.cache-node-modules.outputs.cache-hit != 'true'
+        run: npm ci
+      - name: Save node_modules cache
+        if: steps.install-dependencies.outcome == 'success' && github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            node_modules
+            api/node_modules
+            packages/api/node_modules
+            packages/data-provider/node_modules
+            packages/data-schemas/node_modules
+          key: ${{ steps.cache-node-modules.outputs.cache-primary-key }}
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
+        with:
+          packages: data-provider data-schemas api
       - uses: ./.github/actions/mongodb-binary
       # A separate process: `isTenantIsolationStrict` is memoised on first read.
       - name: Shared-link conformance (strict tenant isolation)

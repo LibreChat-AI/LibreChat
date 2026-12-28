@@ -41,7 +41,6 @@ function linearReplying(app: LinearApp, store: Credentials): Replying {
     missing: 'missing',
   };
   return {
-    awaits: (target) => ITEM.exec(target.item)?.[1] === 'session',
     async post(binding, target, body, key, kind) {
       const found = ITEM.exec(target.item);
       if (found == null || (found[1] === 'issue' && kind !== 'answer')) {

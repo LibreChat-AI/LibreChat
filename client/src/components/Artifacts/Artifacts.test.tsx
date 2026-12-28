@@ -429,6 +429,7 @@ describe('Artifacts panel accessibility', () => {
       act(() => jest.advanceTimersByTime(16));
 
       expect(dialog.style.transform).toBe('translate3d(0, 400px, 0)');
+      expect(dialog).toHaveAttribute('data-dragging', '');
       expect(separator).toHaveAttribute('aria-valuenow', '90');
 
       dispatchPointer(separator, 'pointerup', { clientY: 400, timeStamp: 500 });
@@ -436,6 +437,7 @@ describe('Artifacts panel accessibility', () => {
 
       expect(separator).toHaveAttribute('aria-valuenow', '50');
       expect(dialog).toHaveStyle({ height: '50%' });
+      expect(dialog).not.toHaveAttribute('data-dragging');
       expect(dialog.style.transform).toBe('');
       expect(dialog.style.willChange).toBe('');
     });

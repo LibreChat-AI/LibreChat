@@ -127,11 +127,12 @@ describe('duplicateAgentHandler — action domain extraction', () => {
       agent_id: originalAgentId,
       metadata: { domain: 'api.example.com' },
     });
-    const createAgent = jest
-      .spyOn(mongoose.models.Agent, 'create')
-      .mockRejectedValueOnce(
-        Object.assign(new Error('Code environment is being removed'), { statusCode: 409 }),
-      );
+    const createAgent = jest.spyOn(mongoose.models.Agent, 'create').mockRejectedValueOnce(
+      Object.assign(new Error('Code environment is being removed'), {
+        name: 'CodeEnvironmentReferenceError',
+        statusCode: 409,
+      }),
+    );
     const req = {
       params: { id: agent.id },
       user: { id: userId.toString() },
@@ -149,6 +150,44 @@ describe('duplicateAgentHandler — action domain extraction', () => {
       mongoose.models.Action.findOne({ action_id: 'act_original', agent_id: originalAgentId }),
     ).resolves.not.toBeNull();
     createAgent.mockRestore();
+  });
+
+  it('fails the copy and leaves no cloned Action behind when one cannot be written', async () => {
+    const userId = new mongoose.Types.ObjectId();
+    const originalAgentId = 'agent_partial_clone_source';
+    const domains = ['api.first.com', 'api.second.com'];
+    const agent = await mongoose.models.Agent.create({
+      id: originalAgentId,
+      name: 'Partial clone source',
+      author: userId.toString(),
+      provider: 'openai',
+      model: 'gpt-4',
+      tools: [],
+      actions: domains.map((domain, i) => `${domain}${actionDelimiter}act_${i}`),
+      versions: [{ name: 'Partial clone source', createdAt: new Date(), updatedAt: new Date() }],
+    });
+    for (const [i, domain] of domains.entries()) {
+      await mongoose.models.Action.create({
+        user: userId,
+        action_id: `act_${i}`,
+        agent_id: originalAgentId,
+        metadata: { domain },
+      });
+    }
+    /** The first write fails at once, while the second is still in flight. */
+    const write = jest
+      .spyOn(mongoose.models.Action, 'findOneAndUpdate')
+      .mockImplementationOnce(() => ({ lean: () => Promise.reject(new Error('write failed')) }));
+    const req = { params: { id: agent.id }, user: { id: userId.toString() } };
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+
+    await duplicateAgent(req, res);
+    write.mockRestore();
+
+    expect(res.status).toHaveBeenCalledWith(500);
+    await expect(mongoose.models.Agent.countDocuments()).resolves.toBe(1);
+    const actions = await mongoose.models.Action.find({}).lean();
+    expect(actions.map((action) => action.agent_id)).toEqual([originalAgentId, originalAgentId]);
   });
 
   it('strips sensitive metadata fields from duplicated actions', async () => {

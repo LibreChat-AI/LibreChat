@@ -331,7 +331,7 @@ describe('UserConnectionManager.backfillResolvedInstructions', () => {
 
   const connectionWith = (instructions?: string): MCPConnection =>
     ({
-      client: { getInstructions: () => instructions },
+      getInstructions: () => instructions,
     }) as unknown as MCPConnection;
 
   const backfill = (

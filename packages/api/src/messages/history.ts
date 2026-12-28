@@ -87,6 +87,7 @@ type StoredRow = {
   isCreatedByUser?: boolean;
   createdAt?: Date | string | null;
   contextUpdates?: readonly IContextEntry[] | null;
+  contextAnchor?: readonly IContextEntry[] | null;
 };
 
 export interface ReusedUserMessage {
@@ -94,6 +95,8 @@ export interface ReusedUserMessage {
   createdAt?: Date | string;
   /** The changes the turn context announced with the stored message. */
   contextUpdates?: readonly IContextEntry[];
+  /** The reset anchor opened on the stored message, if it started a new segment. */
+  contextAnchor?: readonly IContextEntry[];
 }
 
 /** Reuse the index needed by the history walk rather than searching the rows again. */
@@ -167,6 +170,9 @@ function restoreCreatedAt(reused: ReusedUserMessage, row: StoredRow | undefined)
   }
   if (row.contextUpdates != null) {
     reused.contextUpdates = row.contextUpdates;
+  }
+  if (row.contextAnchor != null) {
+    reused.contextAnchor = row.contextAnchor;
   }
 }
 
@@ -275,7 +281,7 @@ export async function loadHistoryRows<T extends StoredRow>({
       const rows = await getMessages(
         { conversationId, user, messageId: { $in: [reusedUserMessage.id] } },
         turnContext
-          ? 'messageId isCreatedByUser createdAt contextUpdates'
+          ? 'messageId isCreatedByUser createdAt contextUpdates contextAnchor'
           : 'messageId isCreatedByUser createdAt',
       );
       restoreCreatedAt(reusedUserMessage, rows?.[0]);

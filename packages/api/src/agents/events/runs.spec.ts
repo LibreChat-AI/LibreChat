@@ -1,5 +1,7 @@
+import { ContentTypes, ErrorTypes } from 'librechat-data-provider';
 import { completedOutcome } from '~/schedules/outcome';
 import { runSettings, RUN_DEFAULTS } from './settings';
+import { A2ARunError } from '~/agents/a2a/errors';
 import { runReason } from './subject';
 
 describe('runSettings', () => {
@@ -64,5 +66,17 @@ describe('runReason', () => {
     expect(runReason('provider said: SECRET-MARKER')).toBe('run_failed');
     expect(runReason(undefined)).toBeUndefined();
     expect(runReason('')).toBeUndefined();
+  });
+
+  it('keeps the A2A error code from both error parts and thrown A2A errors', () => {
+    const fromPart = completedOutcome({
+      content: [
+        { type: ContentTypes.ERROR, error: JSON.stringify({ type: ErrorTypes.A2A_TOO_LARGE }) },
+      ],
+    });
+    expect(runReason(fromPart.error)).toBe(ErrorTypes.A2A_TOO_LARGE);
+    expect(runReason(new A2ARunError(ErrorTypes.A2A_UNAVAILABLE).message)).toBe(
+      ErrorTypes.A2A_UNAVAILABLE,
+    );
   });
 });

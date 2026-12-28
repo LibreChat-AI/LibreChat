@@ -4,9 +4,10 @@ import * as Ariakit from '@ariakit/react';
 import { Check, ChevronDown, Download, Pencil } from 'lucide-react';
 import { CopyButton, langFromPath, useLazyHighlight } from '@librechat/chat/components';
 import { Button, Spinner, DropdownPopup, RetryableError, useToastContext } from '@librechat/client';
-import type { TArtifactVersion } from 'librechat-data-provider';
+import type { TArtifactBuildError, TArtifactVersion } from 'librechat-data-provider';
 import type { MenuItemProps } from '~/common/menus';
-import type { Edit } from './edit/useEdit';
+import type { Edit, Ended } from './edit/useEdit';
+import type { Cursor } from './edit/Field';
 import { useArtifactFileQuery, useSaveArtifactFileMutation } from '~/data-provider/Exhibits';
 import useLocalize from '~/hooks/useLocalize';
 import { toEditable } from './edit/text';
@@ -100,14 +101,21 @@ function Text({ path, text }: { path: string; text: string }) {
   );
 }
 
+const linesOf = (errors: TArtifactBuildError[], path: string): number[] =>
+  Array.from(
+    new Set(errors.flatMap((error) => (error.path === path && error.line ? [error.line] : []))),
+  ).sort((a, b) => a - b);
+
 interface CodeProps {
   artifactId: string;
-  version: TArtifactVersion;
+  version: Pick<TArtifactVersion, 'number' | 'entry' | 'files'>;
   /** The file that was chosen. Another version may not have it, and then shows its entry. */
   path: string | null;
   onChoose: (path: string) => void;
-  /** For a person who may change the artifact. */
+  /** For a person who may change the artifact, and for one with edits that are not saved. */
   edit?: Edit;
+  /** Why those can no longer be saved. */
+  ended?: Ended;
   /** The newest version, which saving publishes on top of. */
   newest?: number;
   /** An agent is changing the artifact: saving waits. */
@@ -121,29 +129,38 @@ export default function Code({
   path,
   onChoose,
   edit,
+  ended,
   newest,
   isChanging = false,
 }: CodeProps) {
   const localize = useLocalize();
   const menuId = useId();
   const [isOpen, setOpen] = useState(false);
-  const { files, entry, number } = version;
+  const [jump, setJump] = useState<(Cursor & { path: string }) | null>(null);
+  const { entry, number } = version;
+  /** Once saving is over, what is left to read and copy is what the person changed. */
+  const files =
+    ended && edit ? version.files.filter((one) => edit.changed.includes(one.path)) : version.files;
   const file =
     files.find((one) => one.path === path) ?? files.find((one) => one.path === entry) ?? files[0];
   const isLarge = (file?.size ?? 0) > SHOWN_SIZE;
+  /** The draft of this version, while the person edits it. */
+  const draft = edit?.draft?.from === number ? edit.draft : undefined;
+  /** A changed file is drawn from the draft, also when the file can no longer be asked for. */
+  const own = file && draft?.files[file.path];
   const { data, isError, refetch } = useArtifactFileQuery(
     artifactId,
     number,
     file?.path ?? '',
-    file !== undefined && !isLarge,
+    file !== undefined && !isLarge && !own,
   );
   if (!file) {
     return null;
   }
-  /** The draft of this version, while the person edits it. */
-  const draft = edit?.draft?.from === number ? edit.draft : undefined;
   /** Mixed line endings could not be given back as they were, so such a file is only shown. */
-  const editable = data?.text != null && !isLarge ? toEditable(data.text, data.bom) : null;
+  const read = data?.text != null && !isLarge ? toEditable(data.text, data.bom) : null;
+  const editable = own ? { text: own.original, crlf: own.crlf, bom: own.bom } : read;
+  const copied = own?.text ?? data?.text;
 
   const items: MenuItemProps[] = files.map((one) => ({
     id: `${menuId}-${one.path}`,
@@ -151,11 +168,28 @@ export default function Code({
     ariaChecked: one === file,
     icon: one === file ? <Check /> : <span />,
     label: one.path,
-    onClick: () => onChoose(one.path),
+    onClick: () => {
+      setJump(null);
+      onChoose(one.path);
+    },
   }));
 
+  /** The lines of the file with an error, while its text is still the one that did not build. */
+  const failure = edit?.failure?.kind === 'build' ? edit.failure : null;
+  const marked =
+    failure && failure.texts[file.path] === draft?.files[file.path]?.text
+      ? linesOf(failure.errors, file.path)
+      : undefined;
+  const openAt = ({ path: target, line = 1, column }: TArtifactBuildError) => {
+    if (target !== undefined) {
+      onChoose(target);
+      setJump({ path: target, line, column });
+    }
+  };
+
   const draw = () => {
-    if (isLarge || data?.text === null) {
+    /** The person's own text is shown, whatever has become of the file. */
+    if (!own && (isLarge || data?.text === null)) {
       return (
         <Hidden
           key={file.path}
@@ -173,11 +207,14 @@ export default function Code({
           key={file.path}
           path={file.path}
           text={draft.files[file.path]?.text ?? original}
+          readOnly={ended !== undefined}
+          marked={marked}
+          cursor={jump?.path === file.path ? jump : undefined}
           onChange={(text) => edit.write(file.path, text, { original, crlf, bom })}
         />
       );
     }
-    if (data) {
+    if (data && data.text !== null) {
       return <Text key={file.path} path={file.path} text={data.text} />;
     }
     if (isError) {
@@ -240,10 +277,19 @@ export default function Code({
               {localize('com_ui_edit')}
             </Button>
           )}
-          {data?.text && <Copy key={file.path} text={draft?.files[file.path]?.text ?? data.text} />}
+          {copied && <Copy key={file.path} text={copied} />}
         </span>
       </div>
-      {draft && edit && <Bar edit={edit} artifactId={artifactId} isChanging={isChanging} />}
+      {draft && edit && (
+        <Bar
+          edit={edit}
+          files={files}
+          ended={ended}
+          onOpen={openAt}
+          artifactId={artifactId}
+          isChanging={isChanging}
+        />
+      )}
       {draw()}
     </>
   );

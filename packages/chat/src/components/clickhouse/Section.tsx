@@ -2,6 +2,8 @@ import { cn } from '@librechat/client';
 import { ChevronDown } from 'lucide-react';
 import { Panel, Text } from '@clickhouse/click-ui';
 import type { ReactElement, ReactNode } from 'react';
+import useLazyCollapseBody from '../../react/parts/useLazyCollapseBody';
+import useExpandCollapse from '../parts/useExpandCollapse';
 
 /** A bordered row that opens to show what it holds. */
 export function Section({
@@ -18,6 +20,8 @@ export function Section({
   onToggle: () => void;
   children: ReactNode;
 }): ReactElement {
+  const { ref } = useExpandCollapse(open);
+  const { shouldRenderBody, handleTransitionEnd } = useLazyCollapseBody(open);
   return (
     <Panel padding="none" gap="none" radii="sm" hasBorder orientation="vertical" fillWidth>
       <button
@@ -44,7 +48,16 @@ export function Section({
           />
         </div>
       </button>
-      {open && children}
+      <div
+        className="part-expand w-full"
+        data-expanded={open}
+        aria-hidden={!open}
+        onTransitionEnd={handleTransitionEnd}
+      >
+        <div ref={ref} className="min-h-0 min-w-0 overflow-hidden">
+          {(open || shouldRenderBody) && children}
+        </div>
+      </div>
     </Panel>
   );
 }

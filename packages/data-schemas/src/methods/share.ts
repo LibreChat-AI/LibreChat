@@ -5,7 +5,9 @@ import {
   Constants,
   ContentTypes,
   FileSources,
+  A2A_STEP_TOOL,
   artifactShownBy,
+  hideA2AStepHost,
   isConfiguredSender,
   lockArtifactResult,
   holdsArtifactContent,
@@ -683,6 +685,7 @@ const ARTIFACT_CALL_FIELDS = [
   'progress',
   'runStepStatus',
   'runStepDurationMs',
+  'cause',
 ] as const;
 
 function pickFields(source: Record<string, unknown>): Record<string, unknown> {
@@ -748,7 +751,8 @@ function shownArtifacts(messages: readonly t.IMessage[]): ArtifactVersionRef[] {
 /**
  * Calls as everyone with the link may see them. A skill call's `skillId` names a record in the
  * author's library, which a shared view never opens, so a link (and a copy continued from it)
- * carries only the output the call recorded. For artifacts see `toPublicArtifactCall`.
+ * carries only the output the call recorded. The step of a remote agent does not say where that
+ * agent runs. For artifacts see `toPublicArtifactCall`.
  * Subagent transcripts nest calls of their own. Returns the same array when nothing changes.
  */
 function toPublicCalls(content: unknown[], included?: ReadonlySet<string>): unknown[] {
@@ -763,6 +767,7 @@ function toPublicCalls(content: unknown[], included?: ReadonlySet<string>): unkn
       skillId,
       skillLearning,
       subagent_content: transcript,
+      rating,
       ...rest
     } = call as Record<string, unknown>;
     if (holdsArtifactContent(rest.name)) {
@@ -770,8 +775,18 @@ function toPublicCalls(content: unknown[], included?: ReadonlySet<string>): unkn
       result[i] = toPublicArtifactCall(part, rest, included);
       continue;
     }
+    if (rest.name === A2A_STEP_TOOL) {
+      result ??= [...content];
+      result[i] = { ...part, tool_call: { ...rest, args: hideA2AStepHost(rest.args) } };
+      continue;
+    }
     const nested = Array.isArray(transcript) ? toPublicCalls(transcript, included) : transcript;
-    if (skillId === undefined && skillLearning === undefined && nested === transcript) {
+    if (
+      skillId === undefined &&
+      skillLearning === undefined &&
+      rating === undefined &&
+      nested === transcript
+    ) {
       continue;
     }
     result ??= [...content];
@@ -1454,7 +1469,11 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
             projectId: projectId ?? null,
             ...activeExpirationFilter<t.ISharedLink>(),
           })
-        : SharedLink.findOne({ shareId, ...activeExpirationFilter<t.ISharedLink>() });
+        : SharedLink.findOne({
+            shareId,
+            projectId: projectId ?? null,
+            ...activeExpirationFilter<t.ISharedLink>(),
+          });
 
       const share = await loadSettledShare(SharedLink, () =>
         query
@@ -2240,6 +2259,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
     const SharedLink = mongoose.models.SharedLink as Model<t.ISharedLink>;
     const share = (await SharedLink.findOne({
       shareId,
+      projectId: null,
       ...activeExpirationFilter<t.ISharedLink>(),
     })
       .select('fileSnapshots snapshotFiles user')
@@ -2269,6 +2289,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       const share = await loadSettledShare(SharedLink, () =>
         SharedLink.findOne({
           shareId,
+          projectId: null,
           ...activeExpirationFilter<t.ISharedLink>(),
         })
           .populate({ path: 'messages', select: '-_id -__v -user' })

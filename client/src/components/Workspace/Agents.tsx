@@ -1,31 +1,22 @@
 import { useRef, useId, useState, useEffect, useCallback } from 'react';
-import { Plus } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
-import {
-  Button,
-  Spinner,
-  EmptyState,
-  FilterInput,
-  SectionIcons,
-  TooltipAnchor,
-} from '@librechat/client';
-import {
-  QueryKeys,
-  PermissionBits,
-  PermissionTypes,
-  Permissions,
-  SystemRoles,
-} from 'librechat-data-provider';
-import type { ApiError } from '~/components/Agents/ErrorDisplay';
+import { EmptyState, FilterInput, SectionIcons } from '@librechat/client';
+import { PermissionBits, PermissionTypes, Permissions, SystemRoles } from 'librechat-data-provider';
 import { useOnline, useDebounce, useLocalize, useHasAccess, useAuthContext } from '~/hooks';
 import { AgentPanelProvider, useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import AgentAdminSettings from '~/components/SidePanel/Agents/AdminSettings';
+import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
 import { WorkspaceActions, WorkspaceSearch } from './presentation';
 import AgentPanel from '~/components/SidePanel/Agents/AgentPanel';
 import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import { useListAgentsInfiniteQuery } from '~/data-provider';
+import useRetryDelays from '~/components/Marketplace/delays';
 import ErrorDisplay from '~/components/Agents/ErrorDisplay';
+import LoadError from '~/components/ui/LoadError';
+import useAnchor from '~/components/ui/anchor';
+import { insertUserName } from '~/utils/name';
+import { TileSkeletons } from './Skeletons';
+import CreateButton from './CreateButton';
 import { TileGrid, Tile } from './Tile';
 import { cn } from '~/utils';
 
@@ -70,43 +61,27 @@ export default function Agents() {
     permissionType: PermissionTypes.AGENTS,
     permission: Permissions.CREATE,
   });
-  const queryClient = useQueryClient();
   const listParams = {
     requiredPermission: PermissionBits.VIEW,
     ...(query ? { search: query } : {}),
     limit: 25,
   };
   const agents = useListAgentsInfiniteQuery(listParams, { enabled: !agentId });
+  const failure = useLoadFailure(agents);
+  const stale = useStaleFailure(agents);
+  const delays = useRetryDelays();
+  const rows = agents.data?.pages.flatMap((page) => page.data) ?? [];
+  const anchor = useAnchor<HTMLDivElement>(rows.length === 0);
   if (agentId === 'new' && !canCreate) {
     return <EmptyState icon={SectionIcons.agents} title={localize('com_ui_no_read_access')} />;
   }
-  const rows = agents.data?.pages.flatMap((page) => page.data) ?? [];
   /** Queries here keep retrying while offline, so without this the list would show a spinner
    *  through every retry. The browser's offline flag is only trusted when it says offline. */
   const offline =
     rows.length === 0 && (agents.fetchStatus === 'paused' || (!online && agents.isLoading));
-  const errorCard = (
-    <div className="w-full pt-2 pb-5">
-      <ErrorDisplay
-        error={
-          offline
-            ? { code: 'ERR_NETWORK', message: 'Network Error' }
-            : ((agents.error as ApiError | null) ?? localize('com_ui_error'))
-        }
-        onRetry={() => {
-          /* Rows on screen do not mean a page failed: a refresh on focus or reconnect fails
-             the same way, and only a failed page asks for the next cursor again. */
-          const meta: { fetchMore?: { direction?: string } } | undefined =
-            queryClient.getQueryState([QueryKeys.agents, listParams])?.fetchMeta;
-          void (meta?.fetchMore?.direction === 'forward'
-            ? agents.fetchNextPage({ cancelRefetch: false })
-            : agents.refetch({ cancelRefetch: false }));
-        }}
-        isRetrying={agents.isFetching}
-        context={{ searchQuery: query }}
-      />
-    </div>
-  );
+  /* An empty list whose refresh failed says so too, rather than that there are none. */
+  const lost = failure ?? (rows.length === 0 ? stale : null);
+  const kept = rows.length > 0 ? (stale ?? failure) : null;
   return (
     <section className="flex h-full min-h-0 flex-col" aria-label={localize('com_ui_agents')}>
       {/* The editor has nothing to search, so its bar leads back to the list instead. */}
@@ -118,6 +93,12 @@ export default function Agents() {
               label={localize('com_ui_workspace_search_agents')}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
+              resultCount={
+                query !== search || agents.isLoading || agents.isError || agents.isPreviousData
+                  ? undefined
+                  : rows.length
+              }
+              hasMoreResults={agents.hasNextPage === true}
             />
           </div>
         </WorkspaceSearch>
@@ -128,20 +109,9 @@ export default function Agents() {
             the list rather than inside one agent. */}
           {isAdmin && <AgentAdminSettings iconOnly />}
           {canCreate && (
-            <TooltipAnchor
-              description={localize('com_ui_create_new_agent')}
-              side="bottom"
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-8 shrink-0"
-                  aria-label={localize('com_ui_create_new_agent')}
-                  onClick={() => setParams({ agent: 'new' })}
-                >
-                  <Plus className="size-4" aria-hidden="true" />
-                </Button>
-              }
+            <CreateButton
+              label={localize('com_ui_agent_new')}
+              onClick={() => setParams({ agent: 'new' })}
             />
           )}
         </WorkspaceActions>
@@ -156,18 +126,38 @@ export default function Agents() {
       ) : (
         <>
           <div className="relative flex min-h-0 flex-1 flex-col">
-            <div className={cn('min-h-0 flex-1 overflow-y-auto', fadeInset)}>
-              {agents.isLoading && !offline && (
-                <div className="flex justify-center py-10">
-                  <Spinner aria-label={localize('com_ui_loading')} />
-                </div>
+            <div
+              className={cn(
+                'min-h-0 flex-1 overflow-y-auto has-[>[data-empty-state]]:flex has-[>[data-empty-state]]:flex-col',
+                fadeInset,
+              )}
+            >
+              {agents.isLoading && !offline && !failure && (
+                <>
+                  <span className="sr-only" role="status">
+                    {localize('com_ui_loading')}
+                  </span>
+                  <TileSkeletons />
+                </>
               )}
               {/* Offline, React Query pauses the request instead of failing it, which would
                 otherwise leave a spinner up for as long as the connection is gone. */}
-              {offline && errorCard}
-              {/* With nothing loaded the card stands in for the list; after a failed page it
-                sits below the rows already shown, and retries that page rather than the list. */}
-              {!agents.isLoading && agents.isError && rows.length === 0 && errorCard}
+              {offline && (
+                <div ref={anchor} className="w-full pt-2 pb-5">
+                  <ErrorDisplay
+                    error={{ code: 'ERR_NETWORK', message: 'Network Error' }}
+                    onRetry={() => void agents.refetch({ cancelRefetch: false })}
+                    isRetrying={agents.isFetching}
+                  />
+                </div>
+              )}
+              {!offline && lost && (
+                <LoadError
+                  title={localize('com_ui_agents_load_error')}
+                  failure={lost}
+                  retryDelaysMs={delays}
+                />
+              )}
               {!agents.isLoading && !agents.isError && rows.length === 0 && query !== '' && (
                 <EmptyState
                   icon={SectionIcons.agents}
@@ -178,7 +168,8 @@ export default function Agents() {
               {!agents.isLoading && !agents.isError && rows.length === 0 && query === '' && (
                 <EmptyState
                   icon={SectionIcons.agents}
-                  title={localize('com_agents_empty_state_heading')}
+                  title={localize('com_agents_none_title')}
+                  description={canCreate ? localize('com_agents_none_hint') : undefined}
                 />
               )}
               {rows.length > 0 && (
@@ -197,13 +188,17 @@ export default function Agents() {
                       icon={SectionIcons.agents}
                       image={agent.avatar?.filepath}
                       title={agent.name ?? ''}
-                      description={agent.description ?? undefined}
+                      description={insertUserName(agent.description ?? '', user?.name) || undefined}
                       onClick={() => setParams({ agent: agent.id })}
                     />
                   ))}
                 </TileGrid>
               )}
-              {rows.length > 0 && agents.isError && errorCard}
+              {kept && (
+                <div className="pt-2 pb-5">
+                  <LoadError beside title={localize('com_ui_agents_load_error')} failure={kept} />
+                </div>
+              )}
             </div>
             <EdgeFades surface="page" />
           </div>

@@ -43,7 +43,7 @@ const InfoHoverCard = ({
   text,
   content,
   label,
-  icon = 'help',
+  icon = 'info',
   disabled = false,
   onOpenChange,
   className,

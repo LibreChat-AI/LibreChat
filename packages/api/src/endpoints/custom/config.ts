@@ -10,6 +10,7 @@ import {
 import type { TCustomEndpoints, TEndpoint } from 'librechat-data-provider';
 import type { TCustomEndpointsConfig } from '~/types/endpoints';
 import { resolveEndpointProviderId, providerFromBaseURL } from './providers';
+import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { isUserProvided } from '~/utils';
 
 /**
@@ -157,6 +158,43 @@ function* selectCustomEndpoint(
 }
 
 /**
+ * Evaluates the same OpenAI request shaper used at execution to determine whether enabling
+ * `web_search` with `useResponsesApi` unset switches this custom endpoint to the Responses API.
+ * Publishes only a boolean so `addParams`, `directEndpoint`, and URLs stay server-side.
+ */
+function resolveWebSearchResponsesApi(
+  endpoint: Pick<TEndpoint, 'provider' | 'directEndpoint' | 'addParams' | 'dropParams'>,
+  name: string,
+  resolvedBaseURL: string,
+  resolvedCustomParams: TEndpoint['customParams'],
+): boolean {
+  if (endpoint.provider === EModelEndpoint.anthropic) {
+    return false;
+  }
+  const baseURL = isUserProvided(resolvedBaseURL) ? 'https://user-url.invalid/v1' : resolvedBaseURL;
+  const probe = (webSearch: boolean) =>
+    getOpenAIConfig(
+      'route-policy',
+      {
+        streaming: true,
+        silent: true,
+        reverseProxyUrl: baseURL,
+        directEndpoint: endpoint.directEndpoint,
+        addParams: endpoint.addParams,
+        dropParams: endpoint.dropParams,
+        customParams: resolvedCustomParams,
+        modelOptions: { model: '', web_search: webSearch },
+      },
+      name,
+    ).llmConfig.useResponsesApi === true;
+  try {
+    return !probe(false) && probe(true);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Load config endpoints from the cached configuration object
  * @param customEndpointsConfig - The configuration object
  */
@@ -184,6 +222,7 @@ export function loadCustomEndpointsConfig(
         modelLabels,
         customParams,
         provider,
+        addParams,
         dropParams,
       } = endpoint;
 
@@ -202,14 +241,28 @@ export function loadCustomEndpointsConfig(
         resolvedBaseURL,
       );
 
+      let nativeWebSearch: boolean | undefined;
+      if (dropParams?.includes('web_search')) {
+        nativeWebSearch = false;
+      } else if (typeof addParams?.web_search === 'boolean') {
+        nativeWebSearch = addParams.web_search;
+      }
+
       customEndpointsConfig[name] = {
         type: EModelEndpoint.custom,
         userProvide: isUserProvided(resolvedApiKey) || userProvideURL,
         userProvideURL,
         customParams: resolvedCustomParams,
+        webSearchResponsesApi: resolveWebSearchResponsesApi(
+          endpoint,
+          name,
+          resolvedBaseURL,
+          resolvedCustomParams,
+        ),
         modelDisplayLabel,
         modelLabels,
         iconURL,
+        ...(nativeWebSearch !== undefined && { nativeWebSearch }),
         providerId: resolveEndpointProviderId({
           name,
           baseURL: resolvedBaseURL,

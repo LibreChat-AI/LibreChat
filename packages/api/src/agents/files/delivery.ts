@@ -1,5 +1,6 @@
 import {
   mergeFileConfig,
+  hasModelReadableText,
   getEndpointFileConfig,
   resolveUseResponsesApi,
   getCustomEndpointProvider,
@@ -88,7 +89,9 @@ export function applyTurnDelivery<T extends TurnDeliveryFile>(
  */
 export function applyCheckpointDelivery<T extends TurnDeliveryFile>(files: T[]): T[] {
   return files.map((file) =>
-    hasInferredLLMDeliveryPath(file) && file.llmDeliveryPath === 'none' && file.text
+    hasInferredLLMDeliveryPath(file) &&
+    file.llmDeliveryPath === 'none' &&
+    hasModelReadableText(file)
       ? { ...file, llmDeliveryPath: 'text' }
       : file,
   );
@@ -156,7 +159,9 @@ export function resolveScopedTurnAttachments<T extends TurnDeliveryFile & { file
     for (const [fileId, file] of sharedAgents.has(agentId) ? candidates : []) {
       if (files.has(fileId)) continue;
       const path = resolveTurnLLMDeliveryPath(agent.deliveryRouting, file, agent.fileConsumers);
-      if (path === 'text' && file.text) files.set(fileId, { ...file, llmDeliveryPath: path });
+      if (path === 'text' && hasModelReadableText(file)) {
+        files.set(fileId, { ...file, llmDeliveryPath: path });
+      }
     }
     result.set(agentId, [...files.values()]);
   }

@@ -1,8 +1,10 @@
 const path = require('path');
+const axios = require('axios');
 const multer = require('multer');
 const express = require('express');
 const {
   createImportHandler,
+  createSkillRepoDownload,
   createSkillUploadHandler,
   createSkillBlobReserver,
   createSkillBufferWriter,
@@ -125,7 +127,7 @@ const resolveSkillStorage = (req, options) => resolveSkillStorageForConfig(req.c
 // ---------------------------------------------------------------------------
 // Import handler (zip/md/skill → create skill + files)
 // ---------------------------------------------------------------------------
-const importHandler = createImportHandler({
+const importDeps = {
   limits: (req) => ({
     maxZipBytes: getSkillImportSizeLimit(req),
   }),
@@ -144,7 +146,7 @@ const importHandler = createImportHandler({
     return deleteFile(req, file);
   },
   grantPermission,
-});
+};
 
 // ---------------------------------------------------------------------------
 // Per-file upload handler (add a single file to an existing skill)
@@ -179,7 +181,15 @@ router.post(
   fileUploadUserLimiter,
   skillUpload,
   restoreTenantContextFromReq,
-  importHandler,
+  createImportHandler(importDeps),
+);
+
+router.post(
+  '/import/github',
+  checkSkillCreate,
+  fileUploadIpLimiter,
+  fileUploadUserLimiter,
+  createImportHandler({ ...importDeps, download: createSkillRepoDownload(axios) }),
 );
 
 router.get('/', maybeStartRequestSkillSync, handlers.list);
@@ -250,6 +260,7 @@ router.delete(
 // Legacy upload and revision-checked editing. Older servers have no POST wildcard route.
 router.post(
   ['/:id/files', '/:id/files/*relativePath'],
+  checkSkillCreate,
   canAccessSkillResource({ requiredPermission: PermissionBits.EDIT }),
   fileUploadIpLimiter,
   fileUploadUserLimiter,
@@ -270,6 +281,7 @@ router.get(
 
 router.delete(
   '/:id/files/*relativePath',
+  checkSkillCreate,
   canAccessSkillResource({ requiredPermission: PermissionBits.EDIT }),
   handlers.deleteFile,
 );

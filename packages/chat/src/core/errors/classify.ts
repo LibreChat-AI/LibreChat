@@ -1,5 +1,11 @@
 // file deepcode ignore HardcodedNonCryptoSecret: No hardcoded secrets
-import { ErrorTypes, ViolationTypes, parseLangChainErrorCode } from 'librechat-data-provider';
+import {
+  ErrorTypes,
+  ViolationTypes,
+  ImageEditErrorCode,
+  APPROVAL_EXPIRED_ERROR,
+  parseLangChainErrorCode,
+} from 'librechat-data-provider';
 import type { CodeWorkspaceSelectionErrorReason } from 'librechat-data-provider';
 import type { ErrorPayload } from './payload';
 import { readObject, readString } from './payload';
@@ -37,6 +43,11 @@ function errorCopy(): Record<string, string> {
     [ErrorTypes.ASSISTANT_OUTPUT_BLOCKED]: 'com_error_assistant_output_blocked',
     [ErrorTypes.AGENT_ACCESS]: 'com_error_agent_access',
     [ErrorTypes.AGENT_NOT_FOUND]: 'com_error_agent_not_found',
+    [ErrorTypes.ENDPOINT_ADDRESS_BLOCKED]: 'com_error_endpoint_address_blocked',
+    [ErrorTypes.CODE_ENVIRONMENT_REFUSED]: 'com_error_code_environment_refused',
+    [ErrorTypes.CODE_FILES_REFUSED]: 'com_error_code_files_refused',
+    [ErrorTypes.CODE_FILES_RATE_LIMITED]: 'com_error_code_files_rate_limited',
+    [ErrorTypes.RUN_PROCESS_LOST]: 'com_error_run_process_lost',
     [ErrorTypes.MODERATION]: 'com_error_moderation',
     [ErrorTypes.INVALID_ACTION]: 'com_error_invalid_action_error',
     [ErrorTypes.MODELS_NOT_LOADED]: 'com_error_models_not_loaded',
@@ -45,6 +56,8 @@ function errorCopy(): Record<string, string> {
     [ErrorTypes.RESOURCE_RECOVERY_REQUIRED]: 'com_error_resource_recovery_required',
     [ErrorTypes.STATEFUL_CODE_ENVIRONMENT_NOT_ALLOWED]:
       'com_error_stateful_code_environment_not_allowed',
+    [ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE]:
+      'com_error_code_interpreter_spreadsheet_unavailable',
     [ErrorTypes.STREAM_EXPIRED]: 'com_error_stream_expired',
     [ErrorTypes.SUBSCRIPTION_RUN_REFUSED]: 'com_error_subscription_run_refused',
     [ErrorTypes.MODEL_STREAM_CLOSED]: 'com_error_model_stream_closed',
@@ -57,6 +70,20 @@ function errorCopy(): Record<string, string> {
     [ErrorTypes.TOOL_CALL_TRUNCATED]: 'com_error_tool_call_truncated',
     [ErrorTypes.MODEL_TOOL_CALL_FAILED]: 'com_error_model_tool_call_failed',
     [ErrorTypes.MODEL_NO_ANSWER]: 'com_error_model_no_answer',
+    [ErrorTypes.SDK_RUNTIME_INVALID]: 'com_error_sdk_runtime_invalid',
+    [ErrorTypes.SDK_RUNTIME_FORBIDDEN]: 'com_error_sdk_runtime_forbidden',
+    [ErrorTypes.SDK_RUNTIME_UNAVAILABLE]: 'com_error_sdk_runtime_unavailable',
+    [ErrorTypes.SDK_RUNTIME_TOOLS_UNSUPPORTED]: 'com_error_sdk_runtime_tools_unsupported',
+    [ErrorTypes.SDK_RUNTIME_COMPOSITION_UNSUPPORTED]:
+      'com_error_sdk_runtime_composition_unsupported',
+    [ErrorTypes.A2A_ANSWER_REVISED]: 'com_error_a2a_answer_revised',
+    [ErrorTypes.A2A_FILES_UNSUPPORTED]: 'com_error_a2a_files_unsupported',
+    [ErrorTypes.A2A_HISTORY_UNSUPPORTED]: 'com_error_a2a_history_unsupported',
+    [ErrorTypes.A2A_QUESTION_UNSUPPORTED]: 'com_error_a2a_question_unsupported',
+    [ErrorTypes.A2A_REJECTED]: 'com_error_a2a_rejected',
+    [ErrorTypes.A2A_TASK_FAILED]: 'com_error_a2a_task_failed',
+    [ErrorTypes.A2A_TOO_LARGE]: 'com_error_a2a_too_large',
+    [ErrorTypes.A2A_UNAVAILABLE]: 'com_error_a2a_unavailable',
     [ErrorTypes.AUTH_FAILED]: 'com_error_auth_failed',
     [ErrorTypes.AUTH_RATE_LIMITED]: 'com_error_auth_rate_limited',
     [ErrorTypes.AUTH_BANNED]: 'com_error_auth_banned',
@@ -71,6 +98,13 @@ function errorCopy(): Record<string, string> {
     [ViolationTypes.VERIFY_EMAIL_LIMIT]: 'com_error_verify_email_limit',
     [ViolationTypes.NON_BROWSER]: 'com_error_non_browser',
     [ViolationTypes.GENERAL]: 'com_error_request_blocked',
+    [ImageEditErrorCode.invalid]: 'com_error_image_edit_invalid',
+    [ImageEditErrorCode.sourceNotFound]: 'com_error_image_edit_source_not_found',
+    [ImageEditErrorCode.unsupportedImage]: 'com_error_image_edit_unsupported_image',
+    [ImageEditErrorCode.imageTooLarge]: 'com_error_image_edit_image_too_large',
+    [ImageEditErrorCode.checkFailed]: 'com_error_image_edit_check_failed',
+    [ImageEditErrorCode.notQueueable]: 'com_error_image_edit_not_queueable',
+    [ImageEditErrorCode.notSupported]: 'com_error_image_edit_not_supported',
   };
   return copyKeys;
 }
@@ -95,6 +129,8 @@ export const codeWorkspaceErrorKeys: Record<CodeWorkspaceSelectionErrorReason, s
 export type ErrorTextClass =
   /** A LangChain failure an older server persisted as prose; `key` localizes it. */
   | { kind: 'langchain'; key: string }
+  /** A sentence of this app's own that is stored as prose; `key` localizes it. */
+  | { kind: 'sentence'; key: string }
   /** Prose with no JSON payload in it. */
   | { kind: 'prose' }
   /**
@@ -108,6 +144,10 @@ export type ErrorTextClass =
  * provider's own error body, and unclassified prose.
  */
 export function classifyErrorText(text: string): ErrorTextClass {
+  if (text === APPROVAL_EXPIRED_ERROR) {
+    return { kind: 'sentence', key: 'com_error_approval_expired' };
+  }
+
   const langChainKey = getLangChainErrorKey(text);
   if (langChainKey != null) {
     return { kind: 'langchain', key: langChainKey };

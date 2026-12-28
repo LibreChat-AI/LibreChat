@@ -19,7 +19,7 @@ const userId = new mongoose.Types.ObjectId().toString();
 beforeAll(async () => {
   process.env.JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET ?? 'refresh-secret';
   mongoServer = await MongoMemoryServer.create();
-  await mongoose.connect(mongoServer.getUri());
+  await mongoose.connect(mongoServer.getUri(), { autoIndex: false, autoCreate: false });
   Object.assign(mongoose.models, createModels(mongoose));
   methods = createSessionMethods(mongoose);
 });

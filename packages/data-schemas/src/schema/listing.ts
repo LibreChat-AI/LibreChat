@@ -48,6 +48,8 @@ const listingSchema: Schema<IListingDocument> = new Schema<IListingDocument>(
     visibilityFencedAt: { type: Date },
     visibilityFenceId: { type: String },
     visibilityFenceUntil: { type: Date },
+    audienceCount: { type: Number },
+    audienceMoves: { type: Number },
     latestVersionId: { type: Schema.Types.ObjectId, ref: 'ListingVersion' },
     latestVersion: { type: Number, min: 1 },
     landingFence: { type: [Schema.Types.ObjectId], default: undefined },

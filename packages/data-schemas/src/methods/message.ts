@@ -1,13 +1,16 @@
 import {
   Constants,
   ContentTypes,
+  A2A_STEP_TOOL,
+  RetentionMode,
+  isFailurePart,
+  isRetiredEndpoint,
   isFailedToolOutput,
+  PRIVATE_TEXT_MARKER,
+  coveredByCompaction,
   backgroundResultMetadata,
   HITL_MESSAGE_FILTER_FIELDS,
-  coveredByCompaction,
-  isRetiredEndpoint,
   isForcedTemporaryRetention,
-  RetentionMode,
 } from 'librechat-data-provider';
 import type {
   ClientSession,
@@ -18,7 +21,7 @@ import type {
   Types,
   UpdateQuery,
 } from 'mongoose';
-import type { UserSubmittedMessageFieldPath } from 'librechat-data-provider';
+import type { ToolRating, UserSubmittedMessageFieldPath } from 'librechat-data-provider';
 import type { SearchParams } from 'meilisearch';
 import type {
   PlaygroundHistory,
@@ -54,8 +57,11 @@ import { prepareSubagentContentDeletion } from './subagentContent';
 import { SERVER_AUTHORED_MESSAGE_FILTER } from '~/utils/authored';
 import { createCheckpointWriter } from './checkpointPublication';
 import { sharedFileIds, getMessagesUpToTarget } from './share';
+import { keepMarkup, mentionedMarkup } from './exhibit/markup';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { holdFiles, holdRows, holdScope } from './fileHolds';
+import { shortenStoredErrors } from '~/utils/requestErrors';
+import { storedAttachmentKey } from '~/utils/attachments';
 import { createConversationRetention } from './retention';
 import { hideTrashedMessageFiles } from './messageFiles';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
@@ -71,6 +77,7 @@ import logger from '~/config/winston';
 
 /** Simple UUID v4 regex to replace zod validation */
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const wholeMarker = new RegExp(`^${PRIVATE_TEXT_MARKER}$`);
 const HISTORY_BATCH_SIZE = 10_000;
 const MAX_STORED_USER_SUBMITTED_PATHS = 256;
 const MAX_NORMALIZED_USER_SUBMITTED_PATHS = MAX_STORED_USER_SUBMITTED_PATHS + 1;
@@ -339,11 +346,16 @@ function inspectContent(content: IMessage['content']) {
   for (let index = 0; index < content.length; index++) {
     const part = content[index] as {
       type?: string;
-      tool_call?: { output?: unknown; runStepStatus?: string; inputValidationError?: boolean };
+      tool_call?: {
+        name?: string;
+        output?: unknown;
+        runStepStatus?: string;
+        inputValidationError?: boolean;
+      };
     } | null;
     if (part?.type === 'steer') {
       paths.push(`/content/${index}`);
-    } else if (part?.type === ContentTypes.ERROR) {
+    } else if (isFailurePart(part)) {
       failed = true;
     } else if (part?.type === ContentTypes.TOOL_CALL && index === content.length - 1) {
       // A tool failure followed by a recovery is not a failed turn.
@@ -351,10 +363,22 @@ function inspectContent(content: IMessage['content']) {
       failed ||=
         call?.runStepStatus === 'failed' ||
         call?.inputValidationError === true ||
-        (typeof call?.output === 'string' && isFailedToolOutput(call.output));
+        /** What a remote agent reports of its own steps is its text, and no verdict on the turn. */
+        (call?.name !== A2A_STEP_TOOL &&
+          typeof call?.output === 'string' &&
+          isFailedToolOutput(call.output));
     }
   }
   return { paths, failed };
+}
+
+/** The stored attachments plus each added one they do not hold. */
+function addAttachments(stored: unknown[] | null | undefined, added: unknown[]): unknown[] {
+  const held = new Set((stored ?? []).map(storedAttachmentKey));
+  return [
+    ...(stored ?? []),
+    ...added.filter((attachment) => !held.has(storedAttachmentKey(attachment))),
+  ];
 }
 
 /** Mongoose omits undefined $set values. Strip identity/version inputs before any sizing callback. */
@@ -469,6 +493,7 @@ async function findOneAndMergeMessageProvenance(
     privateMessagePaths?: string;
     incomingProviderItems?: Record<string, unknown>;
     unsetProviderItems?: boolean;
+    appended?: unknown[];
     onWrite?: (inserted: boolean, id: unknown) => void;
     claimWrite?: () => Promise<void>;
   },
@@ -539,6 +564,9 @@ async function findOneAndMergeMessageProvenance(
       ...safeUpdate,
       ...provenance,
       ...(mergedProviderItems != null && { providerItems: mergedProviderItems }),
+      ...(options.appended && {
+        attachments: addAttachments(current?.attachments, options.appended),
+      }),
     };
     const admittedUpdate = options.prepareAppUpdate
       ? await options.prepareAppUpdate(current, nextUpdate)
@@ -924,6 +952,9 @@ interface MessageSaveMetadata {
   createdAtOnInsert?: Date;
   /** Context changes announced with this user message; the only way to write them. */
   contextUpdates?: IContextEntry[];
+  /** `params.attachments` are added to the stored ones instead of replacing them, for a caller
+   *  that could not read what is stored. */
+  appendAttachments?: boolean;
 }
 
 export interface MessageMethods {
@@ -1045,6 +1076,41 @@ export interface MessageMethods {
     messageId: string;
     anchor: IContextEntry[];
   }): Promise<boolean>;
+  /**
+   * Appends one error part to a paused reply whose run ended with no one left to record why.
+   * A no-op for a reply finished or rewritten after `endedAt`, or already ending with the reason.
+   * @returns whether this call added it
+   */
+  appendPausedMessageError(input: {
+    user: string;
+    conversationId: string;
+    messageId: string;
+    error: string;
+    endedAt: Date;
+  }): Promise<boolean>;
+  /**
+   * Adds a rating that came after its message was stored. A call keeps the first one it got.
+   * @returns whether the user's message holds such a call without a rating
+   */
+  addToolRating(input: {
+    userId: string;
+    conversationId: string;
+    messageId: string;
+    toolCallId: string;
+    stepId?: string;
+    rating: ToolRating;
+  }): Promise<boolean>;
+  /**
+   * Keeps with a rated tool call that its reader finds the result fine.
+   * @returns whether the user's message holds such a call
+   */
+  acceptToolRating(input: {
+    userId: string;
+    conversationId: string;
+    messageId: string;
+    toolCallId: string;
+    stepId?: string;
+  }): Promise<boolean>;
   updateToolCallResult(params: {
     userId: string;
     messageId: string;
@@ -1163,6 +1229,15 @@ export interface MessageMethods {
     from?: Date;
     to?: Date;
   }): Promise<Pick<IMessage, 'text' | 'content'> | null>;
+  /**
+   * An answer that an API key received: the one with this message id, or the key's latest in the
+   * conversation with this id. `null` when the key received none there.
+   */
+  findKeyAnswer(params: {
+    user: string;
+    keyId: string;
+    id: string;
+  }): Promise<Pick<IMessage, 'messageId' | 'conversationId'> | null>;
   getBranchLinks(
     params: { user: string; conversationId: string },
     options?: PublicationRead,
@@ -1396,6 +1471,7 @@ export function createMessageMethods(
       unsetProviderItems?: boolean;
       timestamps?: boolean;
       materializing?: boolean;
+      appended?: unknown[];
       onWrite?: (inserted: boolean, id: unknown) => void;
       claimWrite?: () => Promise<void>;
     },
@@ -1412,6 +1488,7 @@ export function createMessageMethods(
       ? await Message.findOne(identity).session(deps.saveSession).select('attachments').lean()
       : null;
     if (
+      options.appended == null &&
       !hasBoundAppSnapshots(update.attachments) &&
       !hasBoundAppSnapshots(existingApps?.attachments) &&
       options.incomingProviderItems == null &&
@@ -1692,6 +1769,10 @@ export function createMessageMethods(
           update.expiredAt instanceof Date ? update.expiredAt : retentionOnInsert?.expiredAt,
       });
 
+      const { text, content, expiredAt: ends } = update;
+      const ids = mentionedMarkup({ text, content });
+      await keepMarkup(mongoose, [{ user: userId, conversationId, expiredAt: ends, ids }]);
+
       /** A response that ends with nothing to carry must drop what an earlier
        * partial save (a disconnect snapshot) stored, or the next turn would seed
        * from stale state; omission never unsets, and the unset rides the same
@@ -1847,6 +1928,11 @@ export function createMessageMethods(
         identity.unfinished = true;
       }
       const fencedTarget = target && fence ? { generationWriteEpoch: fence.epoch } : {};
+      let appended: unknown[] | undefined;
+      if (metadata?.appendAttachments && Array.isArray(update.attachments)) {
+        appended = update.attachments;
+        delete update.attachments;
+      }
       const write = (filter: QueryFilter<IMessage>, fresh = false) =>
         writeMessage(
           filter,
@@ -1868,6 +1954,7 @@ export function createMessageMethods(
             materializing: fresh,
             unsetExpiry: fresh && unsetExpiry,
             claimWrite,
+            appended,
             stampModelOutputOnInsert: !target && !reservation && stampModelOutputOnInsert,
             unsetContextMeta,
             retentionOnInsert: target || reservation ? undefined : retentionOnInsert,
@@ -2039,7 +2126,7 @@ export function createMessageMethods(
       const scopes = claim
         ? new Map<string, { user: string; conversationId: string; retention: boolean }>()
         : undefined;
-      const bulkOps = messages.map((message) => {
+      const bulkOps = messages.map((message, index) => {
         const { user, conversationId } = message;
         if (scopes) {
           if (
@@ -2078,9 +2165,7 @@ export function createMessageMethods(
           typeof text === 'string'
         ) {
           normalizedMessage.privateTextTokens = tokens.filter(
-            (token) =>
-              /^\[(?:EMAIL|PHONE|NAME|CREDENTIAL|CUSTOM)_\d+_[a-f0-9]{32}\]$/.test(token) &&
-              text.includes(token),
+            (token) => wholeMarker.test(token) && text.includes(token),
           );
         }
         const submittedProvenance = capNormalizedProvenance(
@@ -2102,6 +2187,7 @@ export function createMessageMethods(
           normalizedMessage.isUserSubmitted = true;
         }
         return {
+          index,
           updateOne: {
             filter: {
               messageId: message.messageId,
@@ -2135,6 +2221,15 @@ export function createMessageMethods(
           user: message.user,
           expiredAt: message.expiredAt,
           ids: referencedFileIds(message as FileReferences),
+        })),
+      );
+      await keepMarkup(
+        mongoose,
+        messages.map(({ user, conversationId, expiredAt, text, content }) => ({
+          user,
+          conversationId,
+          expiredAt,
+          ids: mentionedMarkup({ text, content }),
         })),
       );
       // Keep no-App imports batched. The atomic predicate makes a race with App attachment
@@ -2230,7 +2325,7 @@ export function createMessageMethods(
           onWrite: (inserted, id) => {
             if (inserted) {
               repaired.upsertedCount++;
-              repaired.upsertedIds[bulkOps.indexOf(op)] = id;
+              repaired.upsertedIds[op.index] = id;
             } else {
               repaired.matchedCount++;
               repaired.modifiedCount++;
@@ -2241,7 +2336,7 @@ export function createMessageMethods(
       if (!guarded.length) return result;
       const upsertedIds: Record<number, unknown> = { ...repaired.upsertedIds };
       for (const [index, id] of Object.entries(result?.upsertedIds ?? {})) {
-        upsertedIds[bulkOps.indexOf(ordinary[Number(index)])] = id;
+        upsertedIds[ordinary[Number(index)]?.index ?? -1] = id;
       }
       return {
         insertedCount: 0,
@@ -2345,6 +2440,53 @@ export function createMessageMethods(
       hasResultClaim = entry.tool_call.backgroundTask?.resultClaim != null;
     }
     return candidates === 1 ? { content, hasResultClaim } : undefined;
+  }
+
+  async function addToolRating({
+    userId,
+    conversationId,
+    messageId,
+    toolCallId,
+    stepId,
+    rating,
+  }: Parameters<MessageMethods['addToolRating']>[0]): Promise<boolean> {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const call = (prefix: string): Record<string, unknown> => ({
+      [`${prefix}type`]: 'tool_call',
+      [`${prefix}tool_call.id`]: toolCallId,
+      [`${prefix}tool_call.stepId`]: stepId ?? null,
+      [`${prefix}tool_call.rating`]: null,
+    });
+    const { matchedCount } = await Message.updateOne(
+      { messageId, conversationId, user: userId, content: { $elemMatch: call('') } },
+      { $inc: { __v: 1 }, $set: { 'content.$[part].tool_call.rating': rating } },
+      /** A rating does not rewrite the reply, so the date of its last write stays. */
+      { arrayFilters: [call('part.')], timestamps: false },
+    );
+    return matchedCount > 0;
+  }
+
+  async function acceptToolRating({
+    userId,
+    conversationId,
+    messageId,
+    toolCallId,
+    stepId,
+  }: Parameters<MessageMethods['acceptToolRating']>[0]): Promise<boolean> {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    /** `null` matches a call that has no step. */
+    const call = (prefix: string): Record<string, unknown> => ({
+      [`${prefix}type`]: 'tool_call',
+      [`${prefix}tool_call.id`]: toolCallId,
+      [`${prefix}tool_call.stepId`]: stepId ?? null,
+      [`${prefix}tool_call.rating`]: { $ne: null },
+    });
+    const { matchedCount } = await Message.updateOne(
+      { messageId, conversationId, user: userId, content: { $elemMatch: call('') } },
+      { $inc: { __v: 1 }, $set: { 'content.$[part].tool_call.rating.accepted': true } },
+      { arrayFilters: [call('part.')], timestamps: false },
+    );
+    return matchedCount > 0;
   }
 
   async function settleToolCallResult(
@@ -3195,19 +3337,7 @@ export function createMessageMethods(
     kind,
     claimId,
     batchId,
-  }: {
-    userId: string;
-    conversationId: string;
-    messageId: string;
-    taskIds?: string[];
-    /** Receipt-backed results can precede the message projection. */
-    allowMissingMessage?: true;
-    /** Manual rollback must not erase a committed receipt handoff. */
-    onlyIfUnreconciled?: true;
-    batchId?: string;
-    kind: 'manual' | 'wakeup';
-    claimId: string;
-  }): Promise<boolean> {
+  }: Parameters<MessageMethods['releaseBackgroundToolResultClaims']>[0]): Promise<boolean> {
     if (onlyIfUnreconciled === true && kind !== 'manual')
       throw new TypeError('Unreconciled rollback requires a manual claim');
     if (taskIds?.length === 0) {
@@ -3281,6 +3411,50 @@ export function createMessageMethods(
       return true;
     }
     return (await Message.exists({ messageId, user, contextAnchor: { $exists: true } })) != null;
+  }
+
+  /**
+   * Saves why a paused reply ended when no run is left to record it, as one more error part.
+   * It leaves a reply that finished or was written again after `endedAt`, and one that already
+   * ends with this reason: an edited rerun carries an older one along, ahead of its own parts.
+   * The write holds only while nothing was appended since the read, so any number of servers
+   * may try.
+   */
+  async function appendPausedMessageError({
+    user,
+    conversationId,
+    messageId,
+    error,
+    endedAt,
+  }: {
+    user: string;
+    conversationId: string;
+    messageId: string;
+    error: string;
+    endedAt: Date;
+  }): Promise<boolean> {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const paused = {
+      messageId,
+      conversationId,
+      user,
+      unfinished: true,
+      updatedAt: { $lte: endedAt },
+    };
+    const reply = await Message.findOne(paused).select('content').lean();
+    if (!reply) {
+      return false;
+    }
+    const content = (reply.content ?? []) as Array<Record<string, unknown> | null>;
+    const last = content[content.length - 1];
+    if (last?.type === ContentTypes.ERROR && last[ContentTypes.ERROR] === error) {
+      return false;
+    }
+    const result = await Message.updateOne(
+      { ...paused, [`content.${content.length}`]: { $exists: false } },
+      { $push: { content: { type: ContentTypes.ERROR, [ContentTypes.ERROR]: error } } },
+    );
+    return result.modifiedCount === 1;
   }
 
   /**
@@ -4702,7 +4876,7 @@ export function createMessageMethods(
       for (const message of selectedByMessageId.values()) {
         messages.push(message);
       }
-      return messages.map((row) => {
+      const view = messages.map((row) => {
         const message = pruneProjectedThreadViewMessage(row);
         const source = sourcesByMessageId.get(message.messageId);
         if (source == null) return message;
@@ -4724,6 +4898,9 @@ export function createMessageMethods(
         delete projected.subagentTranscriptProjectionTruncated;
         return { ...projected, subagentTranscript: source.subagentTranscript };
       });
+      /** An aggregation runs no query hooks. */
+      shortenStoredErrors(view);
+      return view;
     } catch (err) {
       logger.error('Error getting bounded subagent thread messages:', err);
       throw err;
@@ -5147,6 +5324,33 @@ export function createMessageMethods(
       .lean<Pick<IMessage, 'text' | 'content'>>();
   }
 
+  async function findKeyAnswer({
+    user,
+    keyId,
+    id,
+  }: {
+    user: string;
+    keyId: string;
+    id: string;
+  }): Promise<Pick<IMessage, 'messageId' | 'conversationId'> | null> {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const received = [
+      { 'metadata.responseReceipt.keyId': keyId },
+      { 'chatCompletionReceipt.keyId': keyId },
+    ];
+    return Message.findOne(
+      {
+        $or: [
+          { messageId: id, user, isCreatedByUser: false, $or: received },
+          { conversationId: id, user, isCreatedByUser: false, $or: received },
+        ],
+      },
+      { _id: 0, messageId: 1, conversationId: 1 },
+    )
+      .sort({ createdAt: -1, _id: -1 })
+      .lean<Pick<IMessage, 'messageId' | 'conversationId'>>();
+  }
+
   /** Promote immediate children and revoke only the grants belonging to this message. */
   async function deleteMessage(
     input: { user: string; conversationId: string; messageId: string },
@@ -5566,6 +5770,8 @@ export function createMessageMethods(
         for await (const row of rows) {
           if (witness) observe(row, witness);
           if (history) redactCheckpoint(row as IMessage);
+          /** A cursor runs no query hooks. */
+          shortenStoredErrors(row);
           const size = mongoose.mongo.BSON.calculateObjectSize(row);
           if (messages.length >= limit || (messages.length > 0 && bytes + size > maxBytes)) {
             more = true;
@@ -5714,6 +5920,9 @@ export function createMessageMethods(
     settleCompactionSnapshot,
     bulkSaveMessages,
     setMessageContextAnchor,
+    appendPausedMessageError,
+    addToolRating,
+    acceptToolRating,
     updateToolCallResult,
     claimBackgroundToolResults,
     confirmBackgroundToolResultClaim,
@@ -5735,6 +5944,7 @@ export function createMessageMethods(
         ? deps.readPlaygroundMessage(identity, (witness) => getMessage(identity, witness))
         : getMessage(identity),
     getRunAnswer,
+    findKeyAnswer,
     getBranchLinks: (scope, options) =>
       readHistory(scope, (witness) => getBranchLinks(scope, witness), options),
     getMessagesByCursor: (filter, options) =>

@@ -9,13 +9,21 @@ type SendButtonProps = {
   text: string;
   /** Number of attached files; attachments allow sending without text */
   fileCount?: number;
+  /** Replies to quoted passages are staged, which are text of the message by themselves. */
+  hasReplies?: boolean;
+  /** For a button on a surface that sits above the tooltip's own layer. */
+  tooltipZIndex?: number;
 };
 
 const SubmitButton = React.memo(
-  forwardRef((props: { disabled: boolean }, ref: React.ForwardedRef<HTMLButtonElement>) => {
+  forwardRef(function Submit(
+    props: { disabled: boolean; tooltipZIndex?: number },
+    ref: React.ForwardedRef<HTMLButtonElement>,
+  ) {
     const localize = useLocalize();
     return (
       <TooltipAnchor
+        zIndex={props.tooltipZIndex}
         description={localize('com_nav_send_message')}
         render={
           <IconButton
@@ -41,8 +49,15 @@ const SendButton: React.MemoExoticComponent<
   ForwardRefExoticComponent<SendButtonProps & RefAttributes<HTMLButtonElement>>
 > = React.memo(
   forwardRef((props: SendButtonProps, ref: React.ForwardedRef<HTMLButtonElement>) => {
-    const canSubmit = isSubmittableMessage(props.text, props.fileCount);
-    return <SubmitButton ref={ref} disabled={props.disabled || !canSubmit} />;
+    const canSubmit =
+      props.hasReplies === true || isSubmittableMessage(props.text, props.fileCount);
+    return (
+      <SubmitButton
+        ref={ref}
+        disabled={props.disabled || !canSubmit}
+        tooltipZIndex={props.tooltipZIndex}
+      />
+    );
   }),
 );
 

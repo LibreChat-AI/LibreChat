@@ -13,7 +13,7 @@ import {
 } from '../protection/files';
 import { extractFileContent } from '../protection/adapters/submissions';
 import { ContentFilterError } from '../middleware/contentFilter';
-import { inspectContent } from '../protection/runtime';
+import { inspectLargeContent } from '../protection/runtime';
 import { isBinaryBuffer } from '../skills/binary';
 import { tryDecodeTextBuffer } from './decode';
 import { isMarkdownFile } from './mime';
@@ -37,6 +37,8 @@ export interface UploadContentPolicyInput {
   readonly ragConfigured: boolean;
   readonly rawFileMode?: 'materialize' | 'opaque';
   readonly readFile?: (path: string) => Promise<Buffer>;
+  /** Ends the check of a large text when the upload is cancelled. */
+  readonly signal?: AbortSignal;
 }
 
 /** Applies upload policy before any provider, parser, or persistence work starts. */
@@ -128,7 +130,11 @@ export async function assertUploadContentAllowed(input: UploadContentPolicyInput
     }
   }
 
-  const finding = inspectContent(extractFileContent(submittedFile), { filters: input.filters });
+  const finding = await inspectLargeContent(
+    extractFileContent(submittedFile),
+    { filters: input.filters },
+    input.signal,
+  );
   if (finding != null) {
     throw new ContentFilterError(finding);
   }

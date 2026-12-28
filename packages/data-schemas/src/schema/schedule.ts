@@ -1,6 +1,10 @@
 import { Schema } from 'mongoose';
-import { scheduledMCPEnrollmentSchema } from 'librechat-data-provider';
 import { scheduleTargets, SCHEDULE_CRON_MAX_LENGTH } from 'librechat-data-provider';
+import {
+  runMissedReasons,
+  scheduleWaitActions,
+  scheduledMCPEnrollmentSchema,
+} from 'librechat-data-provider';
 import type { IScheduleDocument } from '~/types/schedule';
 import { mcpOutcomeSchema } from './mcpOutcome';
 
@@ -84,6 +88,8 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
           return !isStructuredCadence.call(this);
         },
       },
+      /** The one moment a one-time schedule runs; see `StoredCadence`. */
+      at: { type: Date, default: undefined },
     },
     timezone: {
       type: String,
@@ -151,7 +157,22 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
         'project_deleted',
         'project_required',
         'sign_in_required',
+        'missed',
       ],
+    },
+    endsAt: {
+      type: Date,
+    },
+    finishedAt: {
+      type: Date,
+    },
+    origin: {
+      type: {
+        conversationId: { type: String, required: true },
+        place: { type: Number },
+      },
+      default: undefined,
+      _id: false,
     },
     nextRunAt: {
       type: Date,
@@ -253,11 +274,55 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
         status: { type: String, required: true },
         error: { type: String },
         mcp: { type: [mcpOutcomeSchema], default: undefined },
+        stopped: { type: Boolean },
         firedAt: { type: Date, required: true },
         scheduledFor: { type: Date },
       },
       default: undefined,
       _id: false,
+    },
+    /** Occurrences given up for lateness whose run row and card are not written yet. Pushed
+     *  by the same write that moves `nextRunAt`, pulled once both are. */
+    pendingMissed: {
+      type: [
+        {
+          _id: false,
+          scheduledFor: { type: Date, required: true },
+          reason: { type: String, enum: runMissedReasons, required: true },
+          revision: { type: Number },
+        },
+      ],
+      default: undefined,
+    },
+    /** When a due occurrence of this schedule last found every run place taken. */
+    capacityFullAt: {
+      type: Date,
+    },
+    /** The latest stretches over which they were found taken; a server being away splits them. */
+    capacityWaits: {
+      type: [
+        {
+          _id: false,
+          from: { type: Date, required: true },
+          to: { type: Date, required: true },
+        },
+      ],
+      default: undefined,
+    },
+    /** The due occurrence waits for a server that could not be reached; not claimed before. */
+    retryAt: {
+      type: Date,
+    },
+    /** What the due occurrence waits for; about that occurrence only, so it is never cleared. */
+    mcpWait: {
+      type: {
+        _id: false,
+        scheduledFor: { type: Date, required: true },
+        until: { type: Date, required: true },
+        servers: { type: [String], required: true },
+        decision: { type: String, enum: scheduleWaitActions },
+      },
+      default: undefined,
     },
     runCount: {
       type: Number,
@@ -322,7 +387,32 @@ scheduleSchema.index(
   { unique: true, partialFilterExpression: { clientRequestId: { $exists: true } } },
 );
 
+// How many unfinished schedules agents may make from one chat, held like the slots above.
+scheduleSchema.index(
+  { user: 1, 'origin.conversationId': 1, 'origin.place': 1 },
+  {
+    unique: true,
+    partialFilterExpression: { deleting: false, 'origin.place': { $exists: true } },
+  },
+);
+
+// The sweep that finishes schedules with no run left, and the one that removes them later.
+scheduleSchema.index(
+  { 'cadence.at': 1 },
+  { partialFilterExpression: { 'cadence.at': { $exists: true } } },
+);
+scheduleSchema.index({ endsAt: 1 }, { partialFilterExpression: { endsAt: { $exists: true } } });
+scheduleSchema.index(
+  { finishedAt: 1 },
+  { partialFilterExpression: { finishedAt: { $exists: true } } },
+);
+
 // Erasure sweeps read `deleting: true` ordered by last attempt (rotation).
 scheduleSchema.index({ deleting: 1, eraseAttemptedAt: 1 });
+// Missed occurrences still to be written; only rows that hold one are in it.
+scheduleSchema.index(
+  { 'pendingMissed.scheduledFor': 1 },
+  { partialFilterExpression: { 'pendingMissed.scheduledFor': { $exists: true } } },
+);
 
 export default scheduleSchema;

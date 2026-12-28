@@ -1,11 +1,12 @@
 import { FileSources, getCodeEnvRefs } from 'librechat-data-provider';
 import type { ClearFileEmbeddingsParams, FileStorageCleanupParams } from '@librechat/data-schemas';
 import type { CodeEnvReferenceSet } from 'librechat-data-provider';
+import type { FileDeleteStorage, StuckSearchUploads } from './operations';
 import type { FileStorageDeletionObserver } from './dispatch';
-import type { FileDeleteStorage } from './operations';
+import { assertRetainedFileCleanup, assertVectorOwnership } from './eligibility';
 import { withFileDeletion, isDefinitiveFileStorageFailure } from './operations';
-import { assertRetainedFileCleanup } from './eligibility';
 import { getSafeErrorMetadata } from '../utils/errors';
+import { getSearchSettledBefore } from './locks';
 
 const MISSING_STORAGE_CODES = new Set<string | number>([
   404,
@@ -74,12 +75,22 @@ function readEmbeddedEntities(value: unknown): string[] | undefined {
   return value;
 }
 
+function isDeleted(result: unknown): boolean {
+  return (
+    result != null && typeof result === 'object' && 'deleted' in result && result.deleted === true
+  );
+}
+
 /** Keep the primary readable until every secondary has settled successfully or is already absent. */
 export function createDeleteFileWithSecondaryStorage<
   TRequest extends {
     user: { id: string; tenantId?: string };
     config?: {
-      fileConfig?: { retainedFileCleanup?: boolean; vectorOwnershipTrackingStart?: string };
+      fileConfig?: {
+        retainedFileCleanup?: boolean;
+        vectorOwnershipTrackingStart?: string;
+        vectorUploadSettleHours?: number;
+      };
     };
   },
   TFile extends StorageFile,
@@ -113,8 +124,25 @@ export function createDeleteFileWithSecondaryStorage<
       primaryDeleted: (confirmed?: boolean) => void,
       onOutcomeUnknown: () => void,
       complete?: true,
+      stuckSearch?: StuckSearchUploads,
     ): Promise<void> => {
       if (complete) return;
+      if (stuckSearch) {
+        if (file.embedded === true) {
+          // The scope of this delete also covers recorded vectors, so it needs the same proof.
+          assertVectorOwnership(file, req.config?.fileConfig?.vectorOwnershipTrackingStart);
+          onOutcomeUnknown();
+        }
+        const vectors = await getDeleteFile(FileSources.vectordb)(req, {
+          ...file,
+          embedded: true,
+          embeddingOwnersComplete: true,
+          unrecordedUpload: true,
+          metadata: { embeddedEntities: stuckSearch.namespaces },
+        });
+        if (!isDeleted(vectors)) throw new Error('Vector deletion was not confirmed');
+        await stuckSearch.release();
+      }
       const secondaries: Array<DeleteStorageFile<TRequest, TFile>> = [];
       let vectorIndex = -1;
       if (file.embedded === true && source !== FileSources.vectordb) {
@@ -265,6 +293,7 @@ export function createDeleteFileWithSecondaryStorage<
       userId: req.user.id,
       storage: fileStorage,
       rememberCompletion: source === FileSources.openai || source === FileSources.azure,
+      searchSettledBefore: getSearchSettledBefore(req.config?.fileConfig?.vectorUploadSettleHours),
       operation: deleteStorage,
     });
   };

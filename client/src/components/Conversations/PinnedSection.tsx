@@ -26,7 +26,6 @@ import {
 } from '~/data-provider';
 import useFavoritesData from '~/components/Nav/Favorites/useFavoritesData';
 import FavoriteItem from '~/components/Nav/Favorites/FavoriteItem';
-import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { useLocalize, useLocalStorage } from '~/hooks';
 import { getSpecAgentAvatarURL, cn } from '~/utils';
 import { NotificationSeverity } from '~/common';
@@ -736,7 +735,6 @@ const PinnedSection = ({
           aria-expanded={isExpanded}
         >
           <span className="truncate select-none">{localize('com_ui_pinned')}</span>
-          {/* The reveal and the turn sit on a wrapper: the icon owns its own motion. */}
           <span
             aria-hidden="true"
             className={cn(
@@ -744,7 +742,7 @@ const PinnedSection = ({
               isExpanded ? '' : '-rotate-90 rtl:rotate-90',
             )}
           >
-            <SidebarIcon icon={ChevronDown} className="h-3 w-3" />
+            <ChevronDown className="h-3 w-3" />
           </span>
         </button>
       </div>

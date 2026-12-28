@@ -13,6 +13,7 @@ import type { ReactNode } from 'react';
 import { usePlaygroundMessageEdit } from '~/components/Chat/Playground/state';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
+import useReportLosses from '~/components/Update/useReportLosses';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -98,6 +99,7 @@ export default function EditContentParts({
     () => changedParts.some((part) => (drafts[part.index] ?? '').trim() === ''),
     [changedParts, drafts],
   );
+  useReportLosses({ text: changedParts.length > 0 });
   const editedMessage = findMessageById(getMessages(), messageId);
   const isBusy = isSubmitting || isSaving;
   /** A rerun replays the parent as the turn's user message, so a model turn with no
@@ -249,9 +251,10 @@ export default function EditContentParts({
           },
           {
             overrideFiles: editedMessage.files ?? [],
-            overrideManualSkills: editedMessage.manualSkills,
-            overrideQuotes: editedMessage.quotes,
+            overrideManualSkills: editedMessage.manualSkills ?? [],
+            overrideQuotes: editedMessage.quotes ?? [],
             overrideReasoning: editedMessage.reasoningOverride ?? null,
+            overrideImageEdit: editedMessage.imageEdit,
             addedConvo: getAddedConvo() || undefined,
           },
         ) === false;
@@ -274,8 +277,8 @@ export default function EditContentParts({
             {
               isRegenerate: true,
               targetResponseMessageId: messageId,
-              overrideManualSkills: parentMessage.manualSkills,
-              overrideQuotes: parentMessage.quotes,
+              overrideManualSkills: parentMessage.manualSkills ?? [],
+              overrideQuotes: parentMessage.quotes ?? [],
               overrideReasoning: parentMessage.reasoningOverride ?? null,
               addedConvo: getAddedConvo() || undefined,
             },
@@ -301,8 +304,8 @@ export default function EditContentParts({
               editedMessageId: messageId,
               isRegenerate: true,
               isEdited: true,
-              overrideManualSkills: parentMessage.manualSkills,
-              overrideQuotes: parentMessage.quotes,
+              overrideManualSkills: parentMessage.manualSkills ?? [],
+              overrideQuotes: parentMessage.quotes ?? [],
               overrideReasoning: parentMessage.reasoningOverride ?? null,
               addedConvo: getAddedConvo() || undefined,
             },

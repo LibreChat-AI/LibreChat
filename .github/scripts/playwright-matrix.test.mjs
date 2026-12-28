@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { rmSync, mkdirSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { condition, interpolate } from './expressions.mjs';
 import { groups } from '../../e2e/setup/tooling.ts';
 
@@ -67,10 +67,14 @@ function resolve(github, { inputs = {}, coverage = {}, vars = {} } = {}) {
       shards: runs('e2e_shards'),
       tooling: runs('e2e_tooling'),
       mcp: runs('mcp_tool_list_changed'),
+      recovery: runs('replica_recovery'),
+      host: runs('agent_host'),
       apps: runs('mcp_apps'),
       gate: runs('e2e'),
+      window: runs('window'),
     },
     matrix: interpolate(shards.strategy.matrix, context, functions),
+    toolingMatrix: interpolate(workflow.jobs.e2e_tooling.strategy.matrix, context, functions),
     group: interpolate(workflow.concurrency.group, context, functions),
     cancels: interpolate(workflow.concurrency['cancel-in-progress'], context, functions),
   };
@@ -81,8 +85,11 @@ const everyLane = {
   shards: true,
   tooling: true,
   mcp: true,
+  recovery: true,
+  host: true,
   apps: true,
   gate: true,
+  window: false,
 };
 
 /** True when the gate's last step runs, which is the step that fails the required check. */
@@ -94,22 +101,24 @@ function gateFails(results, event = 'push') {
       e2e_shards: { result: results.shards ?? 'success' },
       mcp_apps: { result: results.apps ?? 'success' },
       mcp_tool_list_changed: { result: results.mcp ?? 'success' },
+      replica_recovery: { result: results.recovery ?? 'success' },
+      agent_host: { result: results.host ?? 'success' },
       e2e_tooling: { result: results.tooling ?? 'success' },
     },
   });
 }
 
-test('the pull request profile uses thirty-six memory shards and four Redis transport shards', () => {
+test('the pull request profile splits memory and redis transport across 54 workers=1 lanes', () => {
   assert.equal(defaults.length, 3);
-  assert.equal(prMatrix.include.length, 40);
-  assertPartition(prMatrix, 'memory', 'full', 36);
-  assertPartition(prMatrix, 'redis', 'transport', 4);
+  assert.equal(prMatrix.include.length, 54);
+  assertPartition(prMatrix, 'memory', 'full', 48);
+  assertPartition(prMatrix, 'redis', 'transport', 6);
 });
 
 test('nightly and default manual runs retain full-suite coverage on both stores', () => {
   assert.equal(workflow.on.workflow_dispatch.inputs.coverage.default, 'full');
-  assert.equal(fullNight.include.length, 46);
-  assertPartition(fullNight, 'memory', 'full', 36);
+  assert.equal(fullNight.include.length, 58);
+  assertPartition(fullNight, 'memory', 'full', 48);
   assertPartition(fullNight, 'redis', 'full', 10);
 });
 
@@ -236,13 +245,18 @@ test('every shard has a unique job name and artifact namespace', () => {
   }
 });
 
-test('every lane plans its shard from the recorded timings in its own config, on one worker', () => {
+test('every lane plans its shard statically and runs with workers=1', () => {
   const step = shards.steps.find((entry) => entry.id === 'suite');
   assert.equal(step.if, undefined);
-  assert.match(step.run, /playwright-shards\.mjs plan[\s\S]*--shard '\$\{\{ matrix\.shard \}\}'/);
-  assert.match(step.run, /--config="\$E2E_CONFIG" --list/);
-  assert.match(step.run, /--config="\$E2E_CONFIG" --test-list=e2e\/\.generated\/shard-tests\.txt/);
-  assert.doesNotMatch(step.run, /--workers/);
+  assert.match(
+    step.run,
+    /playwright-shards\.mjs plan[\s\S]*--dir e2e\/specs\/mock[\s\S]*--config "\$E2E_CONFIG"[\s\S]*--project all[\s\S]*--shard '\$\{\{ matrix\.shard \}\}'/,
+  );
+  assert.doesNotMatch(step.run, /--list/);
+  assert.match(
+    step.run,
+    /npx playwright test --config="\$E2E_CONFIG" --test-list=e2e\/\.generated\/shard-tests\.txt/,
+  );
   /** Every shard runs its whole partition; no step subtracts specs from the plan. */
   assert.doesNotMatch(step.run, /--skip/);
   assert.equal(step.env.E2E_SKIP, undefined);
@@ -273,6 +287,16 @@ test('every lane plans its shard from the recorded timings in its own config, on
   );
   assert.match(config, /workers: 1,/);
   assert.equal(shards['runs-on'], 'ubuntu-latest');
+  /** Shards restore caches read-only on PRs and save only from shard 1 on push to dev/main. */
+  const cacheSteps = shards.steps.filter((entry) => /^actions\/cache(@|\/)/.test(entry.uses ?? ''));
+  assert.ok(cacheSteps.length > 0);
+  for (const entry of cacheSteps) {
+    assert.doesNotMatch(entry.uses, /^actions\/cache@/, `${entry.name} must split restore/save`);
+    if (entry.uses.startsWith('actions/cache/save@')) {
+      assert.match(entry.if, /github\.event_name == 'push'/, entry.name);
+      assert.match(entry.if, /matrix\.artifact == 'memory-1-of-48'/, entry.name);
+    }
+  }
 });
 
 const timingsStep = shards.steps.find((entry) => entry.id === 'timings');
@@ -291,7 +315,7 @@ function resolveTimings(
   {
     artifacts = [],
     recorded = '{"files":{"a.spec.ts":2}}',
-    lane = 'memory-3-of-36',
+    lane = 'memory-3-of-48',
     fail = '',
     failures = 99,
   } = {},
@@ -395,7 +419,7 @@ test('every lane of every matrix reports its plan under its own output name', ()
   const lanes = [
     ...new Set(defaults.flatMap((matrix) => matrix.include.map((lane) => lane.artifact))),
   ];
-  assert.equal(lanes.length, 50);
+  assert.equal(lanes.length, 64);
   assert.deepEqual(
     shards.outputs,
     Object.fromEntries(
@@ -417,7 +441,7 @@ test('shards resolve the newest dev timings created ten minutes before their run
   ];
   const recorded = JSON.stringify({ files: { 'a.spec.ts': 2, 'gone.spec.ts': 'slow' } }, null, 2);
   const planned = '{"files":{"a.spec.ts":2}}\n';
-  const plans = ['memory-3-of-36', 'redis-transport-2-of-4'].map((lane) => {
+  const plans = ['memory-3-of-48', 'redis-transport-2-of-6'].map((lane) => {
     const resolved = resolveTimings(t, { artifacts, recorded, lane });
     assert.equal(resolved.status, 0, resolved.log);
     assert.equal(resolved.fetched, 'repos/fixture/repo/actions/artifacts/2/zip\n');
@@ -470,7 +494,7 @@ test('missing or malformed recorded timings put every shard on the committed fil
     assert.equal(resolved.outputs.file, 'e2e/timings.mock.json');
     assert.equal(resolved.planned, COMMITTED);
     assert.equal(
-      resolved.outputs.memory_3_of_36,
+      resolved.outputs.memory_3_of_48,
       `${sha(COMMITTED)} the committed e2e/timings.mock.json`,
     );
   }
@@ -502,14 +526,14 @@ function agreement(plans) {
 }
 
 test('the gate fails a run whose shards planned from different timings', () => {
-  const same = { memory_1_of_36: 'abc artifact 2', memory_2_of_36: 'abc artifact 2' };
+  const same = { memory_1_of_48: 'abc artifact 2', memory_2_of_48: 'abc artifact 2' };
   assert.equal(agreement(same).status, 0);
   /** Two artifacts with the same content plan the same partition. */
-  assert.equal(agreement({ ...same, memory_3_of_36: 'abc artifact 9' }).status, 0);
+  assert.equal(agreement({ ...same, memory_3_of_48: 'abc artifact 9' }).status, 0);
   assert.equal(agreement({}).status, 0);
-  const split = agreement({ ...same, memory_3_of_36: 'def the committed e2e/timings.mock.json' });
+  const split = agreement({ ...same, memory_3_of_48: 'def the committed e2e/timings.mock.json' });
   assert.equal(split.status, 1);
-  assert.match(split.stdout, /memory_3_of_36: def/);
+  assert.match(split.stdout, /memory_3_of_48: def/);
   assert.match(split.stdout + split.stderr, /re-run all jobs/);
 });
 
@@ -549,6 +573,8 @@ test('the required gate still waits for all shards and rejects failures without 
     'coverage',
     'e2e_shards',
     'mcp_tool_list_changed',
+    'replica_recovery',
+    'agent_host',
     'mcp_apps',
     'e2e_tooling',
   ]);
@@ -558,6 +584,8 @@ test('the required gate still waits for all shards and rejects failures without 
   const verify = gate.steps.at(-1);
   assert.match(verify.if, /needs\.e2e_shards\.result != 'success'/);
   assert.match(verify.if, /needs\.mcp_apps\.result != 'success'/);
+  assert.match(verify.if, /needs\.replica_recovery\.result != 'success'/);
+  assert.match(verify.if, /needs\.agent_host\.result != 'success'/);
   assert.match(verify.if, /needs\.mcp_tool_list_changed\.result != 'success'/);
   assert.equal(verify.run, 'exit 1');
   assert.equal(resolve(pullRequest('synchronize')).cancels, true);
@@ -567,7 +595,13 @@ test('no lane waits for a codegraph decision', () => {
   const text = readFileSync(new URL('../workflows/playwright-mock.yml', import.meta.url), 'utf8');
   assert.doesNotMatch(text, /codegraph/i);
   assert.deepEqual(shards.needs, ['coverage']);
-  for (const id of ['mcp_tool_list_changed', 'mcp_apps', 'e2e_tooling']) {
+  for (const id of [
+    'mcp_tool_list_changed',
+    'replica_recovery',
+    'agent_host',
+    'mcp_apps',
+    'e2e_tooling',
+  ]) {
     assert.equal(workflow.jobs[id].needs, undefined, id);
   }
 });
@@ -576,14 +610,19 @@ test('a push to dev runs every lane on the pull request matrix with nothing narr
   assert.deepEqual(workflow.on.push.branches, ['dev']);
   assert.deepEqual(workflow.on.push.paths, workflow.on.pull_request.paths);
   const { jobs, matrix } = resolve(pushToDev);
-  assert.deepEqual(jobs, everyLane);
+  assert.deepEqual(jobs, { ...everyLane, window: true });
   assert.deepEqual(matrix, prMatrix);
   assert.equal(gateFails({}), false);
   assert.equal(gateFails({ shards: 'failure' }), true);
   assert.equal(gateFails({ apps: 'failure' }), true);
   assert.equal(gateFails({ mcp: 'failure' }), true);
-  /** No event skips the MCP lanes, so a skipped one is always a fault. */
+  assert.equal(gateFails({ recovery: 'failure' }), true);
+  /** No event skips the MCP or recovery lanes, so a skipped one is always a fault. */
   assert.equal(gateFails({ mcp: 'skipped' }), true);
+  assert.equal(gateFails({ recovery: 'skipped' }), true);
+  /** Like a tooling lane, this one succeeds when nothing it exercises changed. */
+  assert.equal(gateFails({ host: 'failure' }), true);
+  assert.equal(gateFails({ host: 'skipped' }), true);
   /** A tooling lane with nothing to check still succeeds, so a skipped one is always a fault. */
   assert.equal(gateFails({ tooling: 'failure' }), true);
   assert.equal(gateFails({ tooling: 'skipped' }), true);
@@ -604,9 +643,12 @@ function levels(github, options) {
     coverage: jobs.coverage,
     e2e_shards: jobs.shards,
     mcp_tool_list_changed: jobs.mcp,
+    replica_recovery: jobs.recovery,
+    agent_host: jobs.host,
     mcp_apps: jobs.apps,
     e2e_tooling: jobs.tooling,
     e2e: jobs.gate,
+    window: jobs.window,
   };
   assert.deepEqual(Object.keys(ids).sort(), Object.keys(workflow.jobs).sort());
   const depth = (id) => {
@@ -627,17 +669,62 @@ test('every run but the nightly waits for two job levels: the lanes, then the ga
   assert.equal(levels(nightly), 3);
 });
 
-test('each tooling lane selects its own group of e2e/setup/tooling.ts', () => {
+test('the two-process lane runs on pull requests that touch it and on every other event', () => {
+  const { steps, if: starts } = workflow.jobs.agent_host;
+  assert.equal(starts, workflow.jobs.replica_recovery.if);
+  const [paths, ...rest] = steps;
+  assert.equal(paths.id, 'paths');
+  assert.equal(paths.if, "github.event_name == 'pull_request'");
+  const runs = (step, event_name, hosted) => {
+    const scope = {
+      github: { event_name },
+      steps: {
+        paths: { outputs: { hosted } },
+        'cache-node-modules': { outputs: {} },
+        'cache-client-app': { outputs: {} },
+        'cache-ffmpeg': { outputs: {} },
+      },
+    };
+    const text = String(step.if).replace(/^\$\{\{([\s\S]*)\}\}$/, '$1');
+    return Boolean(condition(text, scope, { cancelled: () => false, failure: () => false }));
+  };
+  for (const step of rest.filter((step) => step.if !== 'failure()')) {
+    const label = step.name ?? step.uses;
+    assert.equal(runs(step, 'pull_request', 'false'), false, label);
+    assert.equal(runs(step, 'pull_request', 'true'), true, label);
+    for (const event of ['push', 'merge_group', 'schedule', 'workflow_dispatch']) {
+      assert.equal(runs(step, event, undefined), true, `${label} on ${event}`);
+    }
+  }
+  /** A path that no longer exists would quietly stop the lane from running. */
+  const { hosted } = yaml.load(paths.with.filters);
+  for (const path of hosted.filter((path) => !path.startsWith('!'))) {
+    const [fixed] = path.split('*');
+    const parent = fixed.slice(0, fixed.lastIndexOf('/'));
+    const target = fixed === path ? path : parent;
+    assert.ok(existsSync(new URL(`../../${target}`, import.meta.url)), path);
+  }
+});
+
+test('tooling collapses to one runner on PRs and keeps the 3-way matrix on push/merge_group/schedule', () => {
   const tooling = workflow.jobs.e2e_tooling;
   const names = Object.keys(groups);
   assert.equal(tooling.needs, undefined);
-  assert.deepEqual(tooling.strategy.matrix.group, names);
+  assert.deepEqual(resolve(pullRequest('opened')).toolingMatrix, { group: ['pr'] });
+  for (const github of [
+    pushToDev,
+    nightly,
+    manual,
+    event('merge_group', 'refs/heads/gh-readonly-queue/dev/pr-1'),
+  ]) {
+    assert.deepEqual(resolve(github).toolingMatrix, { group: names }, github.event_name);
+  }
   assert.equal(tooling.if, shards.if.replace(/^!cancelled\(\) &&\s*\(([\s\S]*)\)$/, '$1'));
   const paths = tooling.steps.find((step) => step.id === 'paths');
   assert.deepEqual(Object.keys(yaml.load(paths.with.filters)), names);
   assert.equal(paths.if, "github.event_name == 'pull_request'");
   const scope = tooling.steps.find((step) => step.id === 'scope');
-  /** Every step after the decision runs only for a selected group. */
+  /** Every step after the decision runs only when at least one group is selected. */
   const after = tooling.steps.slice(tooling.steps.indexOf(scope) + 1);
   assert.ok(after.length > 10);
   for (const step of after) {
@@ -658,16 +745,110 @@ test('each tooling lane selects its own group of e2e/setup/tooling.ts', () => {
       },
     });
     assert.equal(result.status, 0, result.stderr);
-    const decided = readFileSync(output, 'utf8');
+    const decided = Object.fromEntries(
+      readFileSync(output, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
+    );
     rmSync(dirname(output), { recursive: true, force: true });
-    return decided === 'run=true\n';
+    return decided;
   };
-  assert.equal(decide('pull_request', '["inline","theme"]', 'theme'), true);
-  assert.equal(decide('pull_request', '["inline"]', 'baseline'), false);
-  assert.equal(decide('pull_request', '[]', 'inline'), false);
+  assert.deepEqual(decide('pull_request', '["inline","theme"]', 'pr'), {
+    run: 'true',
+    groups: 'inline theme',
+  });
+  assert.deepEqual(decide('pull_request', '["baseline"]', 'pr'), {
+    run: 'true',
+    groups: 'baseline',
+  });
+  assert.deepEqual(decide('pull_request', '[]', 'pr'), {});
   for (const event of ['push', 'merge_group', 'schedule', 'workflow_dispatch']) {
-    assert.equal(decide(event, '', 'baseline'), true, event);
+    assert.deepEqual(decide(event, '', 'baseline'), { run: 'true', groups: 'baseline' }, event);
   }
+
+  /** Restored client-package dist timestamps are refreshed so static-checks does not rebuild mid-run. */
+  const refreshClientDist = tooling.steps.find(
+    (step) => step.name === 'Refresh restored client-package dist timestamps',
+  );
+  assert.ok(refreshClientDist, 'e2e_tooling must refresh restored client-package dist timestamps');
+  assert.match(refreshClientDist.if, /steps\.cache-client-package\.outputs\.cache-hit == 'true'/);
+
+  /** Multiple matched PR groups run pre-push.spec.ts solo first (it rebuilds dist/), then concurrently. */
+  const runStep = tooling.steps.find((step) => step.id === 'run-tooling');
+  assert.ok(runStep, 'e2e_tooling must have a run-tooling step');
+  const repoRootDir = join(scriptsDir, '..', '..');
+  const runTooling = (groupsValue, failMatch = '') => {
+    const dir = mkdtempSync(join(scriptsDir, '.playwright-matrix-test-'));
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, 'npx'),
+      [
+        '#!/usr/bin/env bash',
+        'echo "$E2E_TOOLING_GROUP:$*" >> "$RAN_FILE"',
+        'echo "ran:$E2E_TOOLING_GROUP:$*"',
+        'if [ -n "$FAIL_MATCH" ] && [[ "$E2E_TOOLING_GROUP:$*" == *"$FAIL_MATCH"* ]]; then exit 1; fi',
+        '',
+      ].join('\n'),
+      { mode: 0o700 },
+    );
+    const ranFile = join(dir, 'ran');
+    const result = spawnSync('bash', ['-e', '-c', runStep.run], {
+      cwd: repoRootDir,
+      encoding: 'utf8',
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        GROUPS: groupsValue,
+        RUNNER_TEMP: dir,
+        RAN_FILE: ranFile,
+        FAIL_MATCH: failMatch,
+      },
+    });
+    const calls = readFileSync(ranFile, 'utf8').split('\n').filter(Boolean);
+    rmSync(dir, { recursive: true, force: true });
+    return { status: result.status, stdout: result.stdout, calls };
+  };
+  const single = runTooling('inline');
+  assert.equal(single.status, 0);
+  assert.equal(single.calls.length, 1);
+  assert.match(
+    single.calls[0],
+    /^inline:playwright test --config=e2e\/playwright\.config\.tooling\.ts$/,
+  );
+
+  const multi = runTooling('inline baseline theme');
+  assert.equal(multi.status, 0);
+  assert.equal(multi.calls.length, 4);
+  assert.match(
+    multi.calls[0],
+    /^inline:playwright test --config=e2e\/playwright\.config\.tooling\.ts scenarios\/pre-push\.spec\.ts$/,
+    'pre-push.spec.ts must finish before concurrent tooling groups start',
+  );
+  const inlineRestCall = multi.calls.slice(1).find((call) => call.startsWith('inline:'));
+  assert.ok(inlineRestCall, 'remaining inline specs must still run');
+  assert.doesNotMatch(inlineRestCall, /pre-push\.spec\.ts/);
+  assert.match(inlineRestCall, /suppression-inline\.spec\.ts/);
+  assert.deepEqual(
+    multi.calls
+      .slice(1)
+      .map((call) => call.split(':')[0])
+      .sort(),
+    ['baseline', 'inline', 'theme'],
+  );
+  assert.match(multi.stdout, /::group::e2e tooling \(baseline\) \[exit 0\]/);
+
+  const noInline = runTooling('baseline theme');
+  assert.equal(noInline.status, 0);
+  assert.deepEqual(noInline.calls.map((call) => call.split(':')[0]).sort(), ['baseline', 'theme']);
+
+  const failedConcurrent = runTooling('inline baseline theme', 'baseline:');
+  assert.equal(failedConcurrent.status, 1);
+  assert.match(failedConcurrent.stdout, /::group::e2e tooling \(baseline\) \[exit 1\]/);
+
+  const failedPrepush = runTooling('inline baseline theme', 'scenarios/pre-push.spec.ts');
+  assert.equal(failedPrepush.status, 1);
+  assert.match(failedPrepush.stdout, /e2e tooling \(inline pre-push\.spec\.ts\) \[exit 1\]/);
 });
 
 test('dev pushes never cancel each other and share no group with any other event', () => {
@@ -689,6 +870,91 @@ test('dev pushes never cancel each other and share no group with any other event
   assert.ok(others.every(({ cancels }) => cancels === true));
 });
 
+/** Runs a step of the window job against a fake `gh` and a `sleep` that records its argument. */
+function hold(t, id, gh) {
+  const scratch = mkdtempSync(join(scriptsDir, '.playwright-matrix-test-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  for (const file of ['summary', 'slept', 'asked']) writeFileSync(join(scratch, file), '');
+  const script = (name, body) =>
+    writeFileSync(join(scratch, name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o700 });
+  script('gh', `echo "$2" >> asked\n${gh}`);
+  script('sleep', 'echo "$1" > slept');
+  const step = workflow.jobs.window.steps.find((entry) => entry.id === id);
+  assert.equal(step['continue-on-error'], true, id);
+  const result = spawnSync('bash', ['-e', '-c', step.run], {
+    cwd: scratch,
+    encoding: 'utf8',
+    timeout: 10000,
+    env: {
+      PATH: `${scratch}:${process.env.PATH}`,
+      REPO: 'fixture/repo',
+      SHA: 'b'.repeat(40),
+      JOBS: 'repos/fixture/repo/actions/runs/7/attempts/1/jobs',
+      WINDOW_MINUTES: String(step.env.WINDOW_MINUTES),
+      GITHUB_STEP_SUMMARY: join(scratch, 'summary'),
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const read = (file) => readFileSync(join(scratch, file), 'utf8').trim();
+  return { slept: Number(read('slept')), summary: read('summary'), asked: read('asked') };
+}
+
+test('a dev run stays in progress until an hour after its first job started', (t) => {
+  const { window } = workflow.jobs;
+  assert.deepEqual(window.needs, ['e2e']);
+  assert.match(window.if, /!cancelled\(\)/, 'a red run holds the window too');
+  assert.ok(window['timeout-minutes'] > 60);
+  const started = (minutes) =>
+    `echo ${new Date(Date.now() - minutes * 60_000).toISOString().replace(/\.\d+/, '')}`;
+  const near = (actual, minutes) =>
+    assert.ok(Math.abs(actual - minutes * 60) <= 15, `${actual}s is not about ${minutes} min`);
+  const held = hold(t, 'wait', started(20));
+  near(held.slept, 40);
+  assert.equal(held.asked, 'repos/fixture/repo/actions/runs/7/attempts/1/jobs?per_page=100');
+  /** A run that waited for runners past the hour lets the next one start. */
+  assert.equal(hold(t, 'wait', started(75)).slept, 0);
+  /** A failed or empty lookup still holds, for the rest of the hour after a usual run. */
+  near(hold(t, 'wait', 'exit 1').slept, 40);
+  near(hold(t, 'wait', 'true').slept, 40);
+});
+
+test('a dev run lists the merges since the last green one', (t) => {
+  const base = 'a'.repeat(40);
+  const listed = hold(
+    t,
+    'merges',
+    `case "$2" in *compare*) echo "- 1234567890 fix: One (#1)";; *) echo ${base};; esac`,
+  );
+  assert.deepEqual(listed.asked.split('\n'), [
+    'repos/fixture/repo/actions/workflows/playwright-mock.yml/runs?branch=dev&event=push&status=success&per_page=1',
+    `repos/fixture/repo/compare/${base}...${'b'.repeat(40)}`,
+  ]);
+  assert.match(listed.summary, /last green run on dev \(aaaaaaaaaa\):\n\n- 1234567890 fix: One/);
+  assert.equal(hold(t, 'merges', 'true').summary, '');
+});
+
+test('a draft runs no lane and no gate until it is marked ready', () => {
+  assert.deepEqual(workflow.on.pull_request.types, [
+    'opened',
+    'synchronize',
+    'reopened',
+    'ready_for_review',
+  ]);
+  const none = Object.fromEntries(Object.keys(everyLane).map((lane) => [lane, false]));
+  const withDraft = (action, draft) => {
+    const github = pullRequest(action);
+    github.event.pull_request.draft = draft;
+    return resolve(github);
+  };
+  for (const action of ['opened', 'synchronize', 'reopened']) {
+    assert.deepEqual(withDraft(action, true).jobs, none, action);
+    assert.deepEqual(withDraft(action, false).jobs, everyLane, action);
+  }
+  const ready = withDraft('ready_for_review', false);
+  assert.deepEqual(ready.jobs, everyLane);
+  assert.deepEqual(ready.matrix, prMatrix);
+});
+
 test('pull request, nightly and manual runs resolve as they did without the push trigger', () => {
   /** Opening a pull request and pushing to it run the same lanes on the same matrix. */
   for (const action of ['opened', 'synchronize']) {
@@ -703,8 +969,11 @@ test('pull request, nightly and manual runs resolve as they did without the push
     shards: false,
     tooling: false,
     mcp: false,
+    recovery: false,
+    host: false,
     apps: false,
     gate: false,
+    window: false,
   });
   const sameRepositoryBot = resolve(pullRequest('opened', 'NONE'));
   assert.deepEqual(sameRepositoryBot.jobs, everyLane);

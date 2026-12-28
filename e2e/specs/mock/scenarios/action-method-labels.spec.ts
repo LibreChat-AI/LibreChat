@@ -166,7 +166,7 @@ async function selectAgentInBuilder(page: Page, name: string): Promise<Locator> 
 async function openNewActionTable(page: Page, agentName: string): Promise<Locator> {
   const form = await selectAgentInBuilder(page, agentName);
   await form.getByRole('button', { name: 'Add tools' }).click();
-  const toolLibrary = page.getByRole('dialog', { name: 'Tool Library' });
+  const toolLibrary = page.getByRole('dialog', { name: 'Tool library' });
   await expect(toolLibrary).toBeVisible();
 
   await toolLibrary.getByRole('button', { name: 'Create new…' }).click();

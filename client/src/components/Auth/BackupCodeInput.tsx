@@ -1,5 +1,7 @@
-import { Input, floatingLabel } from '@librechat/client';
+import { Input } from '@librechat/client';
+import type { InputProps } from '@librechat/client';
 import { useLocalize } from '~/hooks';
+import AuthField from './AuthField';
 
 export const isBackupCode = (code: string): boolean =>
   /^(?:[a-f0-9]{8}|[a-f0-9]{32})$/.test(code.trim());
@@ -17,30 +19,19 @@ export default function BackupCodeInput({
   floating?: boolean;
 }) {
   const localize = useLocalize();
-  const input = (
-    <Input
-      id={floating ? 'backup-code' : undefined}
-      variant={floating ? 'floating' : undefined}
-      placeholder={floating ? ' ' : undefined}
-      aria-label={localize('com_ui_backup_code_verification_required')}
-      aria-invalid={invalid || undefined}
-      aria-describedby={invalid ? 'two-factor-error' : undefined}
-      value={value}
-      onChange={(event) => onChange(event.target.value.trim())}
-      autoComplete="one-time-code"
-      autoCapitalize="none"
-      spellCheck={false}
-    />
-  );
-  if (!floating) {
-    return input;
-  }
-  return (
-    <div className="relative w-full">
-      {input}
-      <label htmlFor="backup-code" className={floatingLabel}>
-        {localize('com_auth_backup_code')}
-      </label>
-    </div>
+  const props = {
+    'aria-label': localize('com_ui_backup_code_verification_required'),
+    'aria-invalid': invalid || undefined,
+    'aria-describedby': invalid ? 'two-factor-error' : undefined,
+    value,
+    onChange: (event) => onChange(event.target.value.trim()),
+    autoComplete: 'one-time-code',
+    autoCapitalize: 'none',
+    spellCheck: false,
+  } satisfies InputProps;
+  return floating ? (
+    <AuthField {...props} id="backup-code" label={localize('com_auth_backup_code')} />
+  ) : (
+    <Input {...props} />
   );
 }

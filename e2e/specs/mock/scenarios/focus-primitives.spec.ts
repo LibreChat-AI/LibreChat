@@ -18,7 +18,7 @@ const RING_CLASSES =
 const HIDDEN_CLASSES =
   'focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-control';
 const UTILITY_CLASSES =
-  'focus-visible:outline-focus-subtle focus-visible:outline focus-visible:outline-2';
+  'focus-visible:outline-focus-control focus-visible:outline focus-visible:outline-2';
 
 const PROBE = 'focus-primitives-probe';
 
@@ -138,7 +138,7 @@ test.describe('primitives focus ring', () => {
       if (check === 'utility') {
         const { outlineStyle, outlineColor } = await keyboardFocus(page, UTILITY_CLASSES);
         expect(outlineStyle).toBe('solid');
-        expect(outlineColor).toBe(mode === 'dark' ? 'rgb(89, 89, 89)' : 'rgb(153, 150, 150)');
+        expect(outlineColor).toBe(mode === 'dark' ? 'rgb(236, 236, 236)' : 'rgb(33, 33, 33)');
         return;
       }
       const { outlineStyle, outlineColor } = await keyboardFocus(page, '');

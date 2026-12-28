@@ -80,6 +80,33 @@ describe('Agent queued-turn HTTP admission receipts', () => {
     },
   );
 
+  it('stores and returns that a turn was sent after a stop, and replays it without the field', async () => {
+    const saved = { ...turn('queued'), afterStop: true };
+    const enqueue = jest.fn(async () => ({ turn: saved, replayed: false }));
+    const getConvo = jest.fn(async () => ({ agent_id: 'agent_1', endpoint: 'agents' }));
+    const methods = {
+      getConvo,
+      getAgentQueuedTurnByClientRequestId: jest
+        .fn()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(saved),
+      enqueueAgentQueuedTurn: enqueue,
+      listActiveAgentQueuedTurns: jest.fn(async () => [saved]),
+    } as unknown as AgentQueuedTurnMethods & { getConvo: typeof getConvo };
+    const deps = {
+      methods,
+      checkAgentAccess: jest.fn(async () => true),
+      lifecycle: { schedule: jest.fn(), cancel: jest.fn() },
+    } satisfies AgentQueuedTurnHttpDeps;
+    for (const body of [{ ...requestBody(), afterStop: true }, requestBody()]) {
+      await expect(
+        handleAgentQueuedTurnEnqueue({ id: USER_ID }, body, deps),
+      ).resolves.toMatchObject({ status: 202, body: { receipt: { afterStop: true } } });
+    }
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ afterStop: true }));
+  });
+
   it('resolves trusted previews and preserves them on list and different-snippet replays', async () => {
     const text = ` \n${'trusted stored paste '.repeat(30)}`;
     const files = [

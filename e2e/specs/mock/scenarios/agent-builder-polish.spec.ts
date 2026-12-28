@@ -7,7 +7,7 @@ import { probeStyle } from './style.helpers';
 /**
  * The Agent Builder, Tools and Skills panels after they moved onto the shared pieces: the empty
  * state, tooltip buttons in place of native titles, the card choice, the reserved scrollbar band
- * and the one-turn spin on the reset icon.
+ * and reset feedback in the sidebar.
  */
 
 /** Tooltips open on a pointer that hovers, and the panels sit in the desktop rail. */
@@ -16,7 +16,7 @@ test.use({ viewport: { width: 1280, height: 800 }, hasTouch: false, isMobile: fa
 async function openToolLibrary(page: Page) {
   const form = await openAgentBuilder(page);
   await form.getByRole('button', { name: 'Add tools' }).click();
-  const library = page.getByRole('dialog', { name: 'Tool Library' });
+  const library = page.getByRole('dialog', { name: 'Tool library' });
   await expect(library).toBeVisible();
   return library;
 }
@@ -34,10 +34,10 @@ test('an empty Skills panel shows the shared empty state @scenario:skills-panel-
   await page.goto(NEW_CHAT_PATH, { timeout: 10_000 });
   await page.getByRole('button', { name: 'Skills', exact: true }).first().click();
 
-  const panel = page.getByRole('complementary', { name: 'Control Panel' });
+  const panel = page.getByRole('complementary', { name: 'Control panel' });
   await expect(panel.getByText('No skills yet', { exact: true })).toBeVisible();
   await expect(
-    panel.getByText('Add a skill to give your agent reusable instructions.'),
+    panel.getByText('Add a skill to give your agent reusable instructions'),
   ).toBeVisible();
 });
 
@@ -65,7 +65,7 @@ test('the Memory tool offers where memories are kept as two cards @scenario:memo
     .filter({ has: page.getByRole('button', { name: /^Memory/ }) });
   await card.hover();
   await card.getByRole('button', { name: /^(Configure|Tool details)$/ }).click();
-  const dialog = page.getByRole('dialog').filter({ hasNotText: 'Tool Library' }).last();
+  const dialog = page.getByRole('dialog').filter({ hasNotText: 'Tool library' }).last();
   await expect(dialog).toBeVisible();
 
   const scope = dialog.getByRole('radiogroup');
@@ -101,24 +101,17 @@ test('the builder column reserves its scrollbar band @scenario:builder-column-re
   expect(bands).toContain(reserved);
 });
 
-test('pressing Reset Model Parameters spins its icon once @scenario:reset-model-parameters-spins-its-icon-once', async ({
+test('resetting model parameters announces success without spinning the sidebar icon @scenario:sidebar-model-parameters-reset', async ({
   page,
 }) => {
   const form = await openAgentBuilder(page);
   await selectMockModel(page);
 
   const reset = form.getByRole('button', { name: 'Reset Model Parameters' });
-  const animation = () =>
-    reset.locator('svg').evaluate((icon) => {
-      const style = getComputedStyle(icon);
-      return { name: style.animationName, count: style.animationIterationCount };
-    });
-  expect((await animation()).name).toBe('none');
-
   await reset.click();
-  expect(await animation()).toEqual({ name: 'reset-spin', count: '1' });
-
-  /** The icon is replaced on every press, so each press plays the turn again. */
-  await reset.click();
-  expect((await animation()).name).toBe('reset-spin');
+  const moving = await reset.evaluate((button) =>
+    button.getAnimations({ subtree: true }).some((effect) => !(effect instanceof CSSTransition)),
+  );
+  expect(moving).toBe(false);
+  await expect(page.getByText('Model parameters have been reset.', { exact: true })).toBeAttached();
 });

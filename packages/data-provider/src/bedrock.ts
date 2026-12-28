@@ -116,21 +116,28 @@ function parseOpusVersion(model: string): ClaudeVersion | null {
 }
 
 /**
- * Opus 5.5 and later, and the Mythos-class line (Fable/Mythos), run thinking
- * always on and bound to the conversation prefix: both `disabled` and
- * `between_tools` are rejected (400), so the toggle is hidden and effort is
- * the only lever. Unlike Opus 5, which needs an explicit `disabled`.
+ * Opus 5.5 and later, Sonnet 5.6 and later, and the Mythos-class line
+ * (Fable/Mythos), run thinking always on and bound to the conversation prefix:
+ * both `disabled` and `between_tools` are rejected (400), so the toggle is
+ * hidden and effort is the only lever. Unlike Opus 5, which needs an explicit
+ * `disabled`.
+ *
+ * See https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide#turn-off-up-front-thinking
  */
 export function hasAlwaysOnThinking(model: string): boolean {
-  return isAtLeast(parseOpusVersion(model), 5, 5) || s.isMythosClassModel(model);
+  return (
+    isAtLeast(parseOpusVersion(model), 5, 5) ||
+    isAtLeast(parseSonnetVersion(model), 5, 6) ||
+    s.isMythosClassModel(model)
+  );
 }
 
 /**
- * Sonnet 5.5 and later share the conversation-bound thinking contract but keep
- * a lowest setting, `between_tools`, in place of `disabled`.
+ * Sonnet 5.5 shares the conversation-bound thinking contract but keeps a lowest
+ * setting, `between_tools`, in place of `disabled`. Sonnet 5.6 removed it.
  */
 export function hasBetweenToolsThinkingFloor(model: string): boolean {
-  return isAtLeast(parseSonnetVersion(model), 5, 5);
+  return isAtLeast(parseSonnetVersion(model), 5, 5) && !hasAlwaysOnThinking(model);
 }
 
 /** LibreChat permits edits and compaction of earlier turns; drop only invalidated blocks. */
@@ -150,7 +157,7 @@ export function bindsThinkingBlocks(model: string): boolean {
 export const BETWEEN_TOOLS_THINKING = { type: 'between_tools' } as const;
 
 /**
- * Resolves the wire config for a user's "thinking off" choice. Sonnet 5.5+
+ * Resolves the wire config for a user's "thinking off" choice. Sonnet 5.5
  * rejects `disabled` and offers `between_tools` as its floor; Sonnet 5 and
  * Opus 5 need an explicit `disabled`; the rest turn thinking off by omission
  * (`undefined`). Always-on models never reach here because their toggle is hidden.
@@ -265,7 +272,7 @@ export function omitsSamplingParameters(model: string): boolean {
  * by default, so honoring a user who turns thinking off means sending the
  * disabled config explicitly. Opus 4.7/4.8 run without thinking when the field
  * is omitted, and Fable/Mythos, Opus 5.5+ and Sonnet 5.5+ reject an explicit
- * disabled config (400), so those are excluded — Sonnet 5.5+ falls back to
+ * disabled config (400), so those are excluded — Sonnet 5.5 falls back to
  * `between_tools` via `resolveThinkingOffConfig`.
  *
  * See https://platform.claude.com/docs/en/about-claude/models/migration-guide#migrating-to-claude-sonnet-5
@@ -292,7 +299,7 @@ const EFFORTS_REJECTED_WHEN_THINKING_DISABLED = new Set<string>([
  *
  * Opus 5 rejects `xhigh`/`max` in that combination with a 400: "output_config
  * .effort 'xhigh' is not supported when thinking is disabled on this model. Use
- * effort 'high' or below, or enable thinking." Sonnet 5.5+ returns the same
+ * effort 'high' or below, or enable thinking." Sonnet 5.5 returns the same
  * error for `between_tools`, and Haiku 5.5+ for `disabled`. Opus 4.7/4.8,
  * Sonnet 5, and Sonnet 4.6 accept every effort level they otherwise support
  * with thinking off. Always-on
@@ -912,7 +919,11 @@ function resolveThinkingMaxTokens(data: AnthropicInput): number {
   if (typeof explicit === 'number' && explicit > 0) {
     return explicit;
   }
-  const model = typeof data.model === 'string' ? data.model : '';
+  return getBedrockClaudeMaxOutput(typeof data.model === 'string' ? data.model : '');
+}
+
+/** The output limit that a Claude model on Bedrock gets when none is set. */
+export function getBedrockClaudeMaxOutput(model: string): number {
   if (isBedrockClaudeSonnet46(model)) {
     return BEDROCK_CLAUDE_SONNET_4_6_MAX_OUTPUT;
   }

@@ -43,6 +43,7 @@ export function createRunGrantHandlers<
           consent_forbidden: 403,
           consent_changed: 409,
           consent_invalid: 400,
+          consent_limit: 400,
           consent_unavailable: 503,
         };
         const status = statuses[code];

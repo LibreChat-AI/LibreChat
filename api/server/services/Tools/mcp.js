@@ -327,6 +327,7 @@ async function reinitMCPServer({
         error: err,
         serverConfig,
         oauthRequired,
+        customUserVars,
       });
 
       if (connectFailureReason === MCP_REINITIALIZE_FAILURE_REASONS.OAUTH_REQUIRED) {
@@ -447,6 +448,7 @@ async function reinitMCPServer({
       oauthRequired,
       availableTools,
       oauthExpiresAt,
+      customUserVars,
       connectFailureReason,
       connected: connection != null,
     });

@@ -1,7 +1,9 @@
+import { SecretInput } from '@librechat/client';
 import { UIResourceRenderer as LegacyUIResourceRenderer } from '@mcp-ui/client';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TStartupConfig, UIResource } from 'librechat-data-provider';
 import { MCPAppsPolicyProvider } from '~/Providers/MCPAppsPolicyContext';
+import LiveAnnouncer from '~/a11y/LiveAnnouncer';
 import UIResourceRenderer from '../Renderer';
 
 /** The SDK renders raw HTML as an inline iframe, so its stand-in may sit inside a paragraph too. */
@@ -91,6 +93,40 @@ describe('UIResourceRenderer', () => {
     expect(screen.getAllByTestId('legacy-ui-resource')).toHaveLength(3);
     expect(screen.queryByText('Loading interactive view...')).not.toBeInTheDocument();
     expect(nestingWarnings()).toEqual([]);
+  });
+
+  it('closes for the focus in a field for a secret and keeps a message that waits', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const resource: UIResource = {
+      resourceId: 'form',
+      uri: 'ui://form',
+      mimeType: 'text/html',
+      text: '<p>form</p>',
+    };
+    const page = (hasField: boolean) => (
+      <LiveAnnouncer>
+        <p>
+          <UIResourceRenderer resource={resource} onSubmit={jest.fn()} />
+        </p>
+        {hasField && <SecretInput aria-label="Key" />}
+      </LiveAnnouncer>
+    );
+    const view = renderEnabled(page(true));
+    fireEvent.click(await screen.findByTestId('legacy-ui-resource'));
+    expect(await screen.findByText('First request')).toBeInTheDocument();
+
+    act(() => screen.getByLabelText('Key').focus());
+    expect(screen.queryByTestId('legacy-ui-resource')).not.toBeInTheDocument();
+    expect(screen.getByText('The interactive view is closed for now')).toBeInTheDocument();
+    expect(screen.getByText('First request')).toBeInTheDocument();
+    expect(
+      consoleError.mock.calls.filter(([message]) => String(message).includes('validateDOMNesting')),
+    ).toEqual([]);
+
+    view.rerender(page(false));
+    expect(await screen.findByTestId('legacy-ui-resource')).toBeInTheDocument();
+    expect(screen.queryByText('The interactive view is closed for now')).not.toBeInTheDocument();
+    expect(screen.getByText('First request')).toBeInTheDocument();
   });
 
   it.each([

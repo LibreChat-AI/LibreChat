@@ -75,6 +75,8 @@ export function createIoRedisSubscriber(client: Redis | Cluster, label: string):
     client: subscriber,
     intervalMs: cacheConfig.REDIS_SUBSCRIBER_PING_INTERVAL * 1000,
     timeoutMs: cacheConfig.REDIS_PING_TIMEOUT,
+    connectTimeoutMs: cacheConfig.REDIS_CONNECT_TIMEOUT,
+    subscriber: true,
     label,
   });
   // An already-closed reconnecting socket need not emit another `end`.

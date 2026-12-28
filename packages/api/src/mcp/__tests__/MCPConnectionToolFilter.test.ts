@@ -1,4 +1,5 @@
 import type { MCPOptions } from 'librechat-data-provider';
+import { serveTools } from './helpers/serveTools';
 import { MCPConnection } from '~/mcp/connection';
 import { mcpConfig } from '~/mcp/mcpConfig';
 
@@ -46,7 +47,7 @@ function createConnection(toolFilter?: MCPOptions['toolFilter']): MCPConnection 
     serverConfig,
     useSSRFProtection: false,
   });
-  conn.client.listTools = jest.fn().mockResolvedValue({ tools: SERVER_TOOLS });
+  serveTools(conn, jest.fn().mockResolvedValue({ tools: SERVER_TOOLS }));
   return conn;
 }
 
@@ -88,7 +89,7 @@ describe('MCPConnection.fetchTools toolFilter', () => {
   it('filters across paginated tools/list without letting excluded tools exhaust TOOLS_LIST_MAX_TOOLS', async () => {
     mcpConfig.TOOLS_LIST_MAX_TOOLS = 2;
     const conn = createConnection({ include: ['searchConfluence', 'searchJira'] });
-    conn.client.listTools = jest
+    const listTools = jest
       .fn()
       .mockResolvedValueOnce({
         tools: [
@@ -102,10 +103,12 @@ describe('MCPConnection.fetchTools toolFilter', () => {
         tools: [{ name: 'searchConfluence', description: '', inputSchema: { type: 'object' } }],
       });
 
+    serveTools(conn, listTools);
+
     const snapshot = await conn.fetchOrderedToolsSnapshot();
 
     expect(snapshot.complete).toBe(true);
     expect(toolNames(snapshot.tools)).toEqual(['searchConfluence', 'searchJira']);
-    expect(conn.client.listTools).toHaveBeenCalledTimes(2);
+    expect(listTools).toHaveBeenCalledTimes(2);
   });
 });
