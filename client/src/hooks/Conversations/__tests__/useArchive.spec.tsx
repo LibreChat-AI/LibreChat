@@ -8,6 +8,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { dataService, EModelEndpoint, QueryKeys } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
+import { getNewConversationDraftId, setDraft } from '~/utils';
 import useNavigateToConvo from '../useNavigateToConvo';
 import { SetConvoProvider } from '~/Providers';
 import { mainTextareaId } from '~/common';
@@ -65,7 +66,7 @@ function App() {
   );
 }
 
-function open(id: string, { saveDrafts = true, address = id } = {}) {
+function open(id: string, { address = id } = {}) {
   window.history.pushState({}, '', `/c/${address}`);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData([QueryKeys.endpoints], { [EModelEndpoint.openAI]: { order: 0 } });
@@ -75,7 +76,6 @@ function open(id: string, { saveDrafts = true, address = id } = {}) {
         initializeState={({ set }) => {
           set(store.queriesEnabled, false);
           set(store.conversationByIndex(0), chat(id));
-          set(store.saveDrafts, saveDrafts);
         }}
       >
         <BrowserRouter>
@@ -91,6 +91,8 @@ function open(id: string, { saveDrafts = true, address = id } = {}) {
 }
 
 const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+const write = (value: string) =>
+  fireEvent.change(screen.getByLabelText('Message'), { target: { value } });
 const undos = () => screen.queryAllByRole('button', { name: 'Undo' });
 const archiveRow = async (id: string) => {
   const before = undos().length;
@@ -107,12 +109,13 @@ beforeEach(() => {
 });
 
 /** The store outlives a test, and so would the toasts of the one before. */
-afterEach(() =>
+afterEach(() => {
+  localStorage.clear();
   act(() => {
     getDefaultStore().set(toastsAtom, []);
     getDefaultStore().set(sideChatAtom, null);
-  }),
-);
+  });
+});
 
 it('reopens the chat that archiving took off the screen, once its row is gone', async () => {
   open('a');
@@ -159,18 +162,24 @@ it('does not pull the reader back from a chat they chose since, even while it lo
   expect(at()).toBe('/c/new');
 });
 
+it('reopens the chat when the message being written is kept as a draft', async () => {
+  open('a');
+  await archiveRow('a');
+  write('Next question');
+  setDraft({ id: getNewConversationDraftId(), value: 'Next question' });
+
+  press('Undo');
+  await waitFor(() => expect(at()).toBe('/c/a'));
+});
+
 it.each([
-  [
-    'a message being written when drafts are not saved',
-    () =>
-      fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Next question' } }),
-  ],
+  ['a message that is not kept as a draft', () => write('Next question')],
   [
     'a chat opened beside the new one',
     () => act(() => getDefaultStore().set(sideChatAtom, { conversation: chat('beside') })),
   ],
 ])('stays with %s', async (_name, start) => {
-  open('a', { saveDrafts: false });
+  open('a');
   await archiveRow('a');
   start();
 

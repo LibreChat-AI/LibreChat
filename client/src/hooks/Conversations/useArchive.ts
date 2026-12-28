@@ -6,6 +6,7 @@ import { Constants } from 'librechat-data-provider';
 import { useToastContext } from '@librechat/client';
 import { filesFamily, isSubmittingFamily, sideChatAtom } from '@librechat/chat/react';
 import type { TConversation } from 'librechat-data-provider';
+import { getDraft, getFilesDraft, getNewConversationDraftId, isNotFoundError } from '~/utils';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { mainTextareaId, NotificationSeverity } from '~/common';
 import { navigationGenerationAtom } from '~/store/navigation';
@@ -14,7 +15,6 @@ import useNavigateToConvo from './useNavigateToConvo';
 import { useLiveAnnouncer } from '~/Providers';
 import useNewConvo from '~/hooks/useNewConvo';
 import useLocalize from '~/hooks/useLocalize';
-import { isNotFoundError } from '~/utils';
 import store from '~/store';
 
 const { NEW_CONVO } = Constants;
@@ -23,6 +23,26 @@ const { NEW_CONVO } = Constants;
 const busy = new Set<string>();
 
 const generation = () => getDefaultStore().get(navigationGenerationAtom);
+
+/**
+ * Whether going back to a chat would take something from the new chat on screen. Reads the draft
+ * itself: the setting, a temporary chat and another tab's claim all decide what is kept there.
+ */
+const wouldLose = () => {
+  const atoms = getDefaultStore();
+  if (atoms.get(isSubmittingFamily(0)) || atoms.get(sideChatAtom) != null) {
+    return true;
+  }
+  const id = getNewConversationDraftId();
+  const composer = document.getElementById(mainTextareaId) as HTMLTextAreaElement | null;
+  if (composer?.value.trim() && getDraft(id) !== composer.value) {
+    return true;
+  }
+  const { fileIds, pendingPastes } = getFilesDraft(id);
+  return Array.from(atoms.get(filesFamily(0))).some(
+    ([key, file]) => pendingPastes[key] == null && !(fileIds.includes(key) && file.progress >= 1),
+  );
+};
 
 /** Archives and restores one chat, the same from the sidebar, the header menu and the keyboard. */
 export default function useArchive(onDone?: () => void): {
@@ -54,23 +74,6 @@ export default function useArchive(onDone?: () => void): {
           return id;
         }
         return snapshot.getLoadable(store.conversationIdByIndex(0)).valueMaybe() ?? NEW_CONVO;
-      },
-    [],
-  );
-
-  /** Whether going back to a chat would take something from the new chat on screen. */
-  const wouldLose = useRecoilCallback(
-    ({ snapshot }) =>
-      () => {
-        const atoms = getDefaultStore();
-        if (atoms.get(isSubmittingFamily(0)) || atoms.get(sideChatAtom) != null) {
-          return true;
-        }
-        if (snapshot.getLoadable(store.saveDrafts).valueMaybe()) {
-          return false;
-        }
-        const composer = document.getElementById(mainTextareaId) as HTMLTextAreaElement | null;
-        return !!composer?.value.trim() || atoms.get(filesFamily(0)).size > 0;
       },
     [],
   );
@@ -129,16 +132,7 @@ export default function useArchive(onDone?: () => void): {
         },
         failRestore,
       ),
-    [
-      request,
-      failRestore,
-      getOpenId,
-      wouldLose,
-      navigateToConvo,
-      announcePolite,
-      showToast,
-      localize,
-    ],
+    [request, failRestore, getOpenId, navigateToConvo, announcePolite, showToast, localize],
   );
 
   const archive = useCallback(
