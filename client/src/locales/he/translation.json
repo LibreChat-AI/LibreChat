@@ -2144,5 +2144,6 @@
   "com_ui_update_shared_link_confirm_description": "פעולה זו מפרסמת את ההודעות העדכניות ואת בחירת שיתוף הקבצים הנוכחית שלך לקישור הקיים. הכתובת נשארת זהה, וכל מי שיש לו גישה יוכל לראות את התמונה המעודכנת.",
   "com_ui_update_shared_link_confirm_title": "לעדכן את קישור השיתוף?",
   "com_ui_workspace_changes": "שינויים בסביבת העבודה",
-  "com_ui_share_everyone": "שתף עם כולם"
+  "com_ui_share_everyone": "שתף עם כולם",
+  "com_ui_langfuse_save_error": "שמירת החיבור ל-Langfuse נכשלה"
 }

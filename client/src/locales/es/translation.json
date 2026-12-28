@@ -4452,5 +4452,6 @@
   "com_ui_schedule_prompt_placeholder": "Resume las principales noticias de IA de las últimas 24 horas y destaca lo que merezca la pena tener en cuenta.",
   "com_ui_share_everyone": "Compartir con todos",
   "com_ui_skill_files_load_error": "No se pudieron cargar los archivos de esta habilidad.",
-  "com_ui_tools_mcp_deselect_all": "Deseleccionar todo"
+  "com_ui_tools_mcp_deselect_all": "Deseleccionar todo",
+  "com_ui_langfuse_save_error": "No se pudo guardar la conexión con Langfuse"
 }

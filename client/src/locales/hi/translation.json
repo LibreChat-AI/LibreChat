@@ -3441,5 +3441,6 @@
   "com_ui_zoom_level": "ज़ूम स्तर",
   "com_ui_zoom_out": "ज़ूम आउट करें",
   "com_user_message": "आप",
-  "com_ui_share_everyone": "सभी के साथ शेयर करें"
+  "com_ui_share_everyone": "सभी के साथ शेयर करें",
+  "com_ui_langfuse_save_error": "Langfuse कनेक्शन सहेजा नहीं जा सका"
 }
