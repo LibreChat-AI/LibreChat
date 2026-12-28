@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useAtom } from 'jotai';
 import { getReasoningStateKey, returnedDraftFamily } from '@librechat/chat/react';
 import type { ComposerRestore } from './useComposerRestore';
@@ -31,6 +31,8 @@ export default function useReturnedDraft({
     returnedDraftFamily(getReasoningStateKey(conversationId, index)),
   );
 
+  const [landed, setLanded] = useState(false);
+
   useEffect(() => {
     if (draft == null || isSubmitting) {
       return;
@@ -42,11 +44,20 @@ export default function useReturnedDraft({
       return;
     }
     setDraft(null);
+    setLanded(true);
+  }, [draft, isSubmitting, methods, editToComposer, setDraft]);
+
+  /** A value set from code raises no event, and the saved draft follows events. One render later:
+   *  as a send ends, the box still saves under the send's key, not yet under the chat's. */
+  useEffect(() => {
+    if (!landed) {
+      return;
+    }
+    setLanded(false);
     const textArea = textAreaRef.current;
     if (textArea) {
-      /** A value set from code raises no event, and the saved draft follows events. */
       textArea.dispatchEvent(new Event('input', { bubbles: true }));
       forceResize(textArea);
     }
-  }, [draft, isSubmitting, methods, editToComposer, setDraft, textAreaRef]);
+  }, [landed, textAreaRef]);
 }
