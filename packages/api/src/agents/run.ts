@@ -4399,6 +4399,7 @@ export async function createRun({
     appConfig?.endpoints?.[EModelEndpoint.agents],
     previewFollow,
     conversationId ?? requestBody?.conversationId,
+    reviewedToolApprovals,
   );
 
   const preparedCodeFileAgents = new WeakSet(codeFileAgents.values());

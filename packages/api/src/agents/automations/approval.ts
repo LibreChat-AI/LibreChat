@@ -13,6 +13,7 @@ import type {
   TToolApprovalPolicy,
 } from 'librechat-data-provider';
 import type { HookCallback, LCTool, PreToolUseHookOutput } from '@librechat/agents';
+import type { ReviewedToolApprovals } from '~/agents/hitl/modes';
 import type { AgentBuilderRunApproval } from '~/agents/builder';
 import type { ToolHolder } from '~/agents/holders';
 import type { Reply } from './toolkit';
@@ -31,6 +32,7 @@ import {
   SCHEDULE_WRITE_TOOL_NAMES,
   SCHEDULE_TOOL_DESCRIPTIONS,
 } from '~/schedules/names';
+import { getToolApprovalExecutionScope } from '~/tools/approval';
 import { isToolAllowAlwaysEligible } from '~/agents/hitl/allow';
 import { heldTools, removeHeldTools } from '~/agents/holders';
 import { resolveScheduleToolLimits } from './settings';
@@ -200,10 +202,15 @@ export function createAutomationReview(
   config?: RunApprovalInput['config'],
   preview?: PreviewFollow,
   conversationId?: string,
+  reviewed?: ReviewedToolApprovals,
 ): HookCallback<'PreToolUse'> | undefined {
   const families = FAMILIES.filter((family) => asks.includes(family.asks));
   if (families.length === 0) return undefined;
-  return ({ toolName, toolInput: input, executingAgentId }, signal) => {
+  const replay = new Set(reviewed?.decisions.map((answer) => answer.tool_call_id));
+  return (
+    { toolName, toolInput: input, executingAgentId, toolUseId, executionContext },
+    signal,
+  ) => {
     const family = families.find((candidate) => candidate.asks === toolName);
     if (family == null) return {};
     const agent = agentOf(executingAgentId);
@@ -212,6 +219,19 @@ export function createAutomationReview(
     if (family === SUBSCRIBE_FAMILY) {
       if (!agent?.id || !preview || !family.isOwn(agent.toolRegistry?.get(toolName))) {
         return { decision: 'deny', reason: 'Subscriptions are unavailable for this agent.' };
+      }
+      // Resume rebuilds the interrupt to consume the person's answer. Keep it an ask,
+      // including for rejection. Execution rechecks access and can refresh a sign-in.
+      const binding = reviewed?.bindings?.[toolUseId];
+      if (
+        replay.has(toolUseId) &&
+        (!binding ||
+          (binding.agentId === agent.id &&
+            binding.toolName === toolName &&
+            binding.executionScope === getToolApprovalExecutionScope(executionContext)))
+      ) {
+        replay.delete(toolUseId);
+        return ask();
       }
       return reviewFollow(preview, name || agent.id, {
         agentId: agent.id,

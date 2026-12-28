@@ -165,6 +165,26 @@ describe('subscribe beside schedule', () => {
     expect(names(agent)).toEqual(expect.arrayContaining([CREATE_SCHEDULE, UNSUBSCRIBE]));
   });
 
+  it('replays a pending question once even if the account now needs a refresh', async () => {
+    const agent = await both();
+    const review = createAutomationReview(
+      [SUBSCRIBE],
+      () => agent,
+      undefined,
+      async () => ({ error: { code: 'refresh_needed', message: 'Refresh' } }),
+      'chat',
+      { decisions: [{ tool_call_id: 'pending', decision: 'approve' }] },
+    );
+    const run = (toolUseId: string) =>
+      review?.(
+        { toolName: SUBSCRIBE, toolUseId, toolInput: {} } as never,
+        new AbortController().signal,
+      );
+    expect(await run('new')).toMatchObject({ decision: 'deny' });
+    expect(await run('pending')).toMatchObject({ decision: 'ask' });
+    expect(await run('pending')).toMatchObject({ decision: 'deny' });
+  });
+
   it('asks only after checking the follow and names the terms', async () => {
     const agent = await both();
     const terms = { days: 2, bots: false, actors: 'write' as const };
