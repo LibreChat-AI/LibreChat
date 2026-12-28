@@ -1846,7 +1846,7 @@ describe('marketplace install takedown and repair', () => {
           skillStates: { [skill.body.targetId]: true },
         }),
       );
-      return result.activeSkills.length;
+      return result.listedSkills.length;
     };
     expect(await catalog()).toBe(1);
 

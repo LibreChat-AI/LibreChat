@@ -61,6 +61,8 @@ export function skipAgentCheck(req?: ServerRequest): boolean {
   return !isAgentsEndpoint(req.body.endpoint);
 }
 
+type AccessRole = Pick<IRole, 'permissions'>;
+
 export interface CheckAccessParams<TRequest extends object = ServerRequest> {
   /** Only what a role check reads of its user. */
   user: Pick<RequestUser, 'id' | 'role'>;
@@ -71,7 +73,10 @@ export interface CheckAccessParams<TRequest extends object = ServerRequest> {
   checkObject?: object;
   /** If skipCheck function is provided and returns true, skip permission checking */
   skipCheck?: (req?: TRequest) => boolean;
-  getRoleByName: (roleName: string, fieldsToSelect?: string | string[]) => Promise<IRole | null>;
+  getRoleByName: (
+    roleName: string,
+    fieldsToSelect?: string | string[],
+  ) => Promise<AccessRole | null>;
 }
 
 /** `req` is only what the results are remembered on: a request, or the scope of a chat run. */
@@ -81,7 +86,7 @@ export type CheckAccessWithRequestCacheParams = Omit<
 >;
 
 type RequestPermissionCache = Map<string, Promise<boolean>>;
-type RequestRoleCache = Map<string, Promise<IRole | null>>;
+type RequestRoleCache = Map<string, Promise<AccessRole | null>>;
 
 const requestPermissionCacheKey = '__librechatRequestPermissionCache';
 const requestRoleCacheKey = '__librechatRequestRoleCache';
@@ -97,7 +102,7 @@ function getRequestRoleCache(req?: object): RequestRoleCache | null {
 
   if (!reqWithCache[requestRoleCacheKey]) {
     Object.defineProperty(reqWithCache, requestRoleCacheKey, {
-      value: new Map<string, Promise<IRole | null>>(),
+      value: new Map<string, Promise<AccessRole | null>>(),
       enumerable: false,
     });
   }
@@ -113,7 +118,7 @@ async function getRoleForAccess({
   req?: object;
   roleName: string;
   getRoleByName: CheckAccessParams['getRoleByName'];
-}): Promise<IRole | null> {
+}): Promise<AccessRole | null> {
   const cache = getRequestRoleCache(req);
   if (!cache) {
     return await getRoleByName(roleName);

@@ -6,6 +6,7 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { Agent } from 'librechat-data-provider';
 import type {
   ToolEndCallback,
+  SkillHost,
   ToolExecuteOptions,
   ToolEndCallbackData,
   EventActorDetachedActionLifecycle,
@@ -101,27 +102,28 @@ export interface ChatToolsDeps<TToolContext extends ChatToolContext> {
   emitAttachment: ToolExecuteOptions['emitAttachment'];
   emitPtcProgress: ToolExecuteOptions['emitPtcProgress'];
   emitToolProgress: ToolExecuteOptions['emitToolProgress'];
-  skillTools: Omit<
-    ToolExecuteOptions,
-    | 'scheduledMCPExecution'
-    | 'runContext'
-    | 'runSignal'
-    | 'foregroundRunId'
-    | 'attachedCommandStepIds'
-    | 'skillCalls'
-    | 'ordinaryToolCancellation'
-    | 'backgroundCompletionResultMaxChars'
-    | 'loadTools'
-    | 'toolEndCallback'
-    | 'eventActorDetachedAction'
-    | 'persistBackgroundCodeResult'
-    | 'backgroundToolCompletion'
-    | 'emitAttachment'
-    | 'emitPtcProgress'
-    | 'emitToolProgress'
-    | 'onSkillResolved'
-    | 'provisionFiles'
-  >;
+  skillTools: SkillHost &
+    Omit<
+      ToolExecuteOptions,
+      | 'scheduledMCPExecution'
+      | 'runContext'
+      | 'runSignal'
+      | 'foregroundRunId'
+      | 'attachedCommandStepIds'
+      | 'skillCalls'
+      | 'ordinaryToolCancellation'
+      | 'backgroundCompletionResultMaxChars'
+      | 'loadTools'
+      | 'toolEndCallback'
+      | 'eventActorDetachedAction'
+      | 'persistBackgroundCodeResult'
+      | 'backgroundToolCompletion'
+      | 'emitAttachment'
+      | 'emitPtcProgress'
+      | 'emitToolProgress'
+      | 'onSkillResolved'
+      | 'provisionFiles'
+    >;
   primer: Pick<WorkspaceAttachmentDeps, 'getAuthHeaders' | 'digestFile' | 'recordImport'>;
   createRunFiles: (input: {
     contexts: Map<string, TToolContext>;
