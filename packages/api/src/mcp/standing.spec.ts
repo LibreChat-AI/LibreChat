@@ -1,6 +1,7 @@
 import { PermissionBits, ResourceType, appendAgentIdSuffix } from 'librechat-data-provider';
 import type { StandingDependencies } from './standing';
 import type { MCPKeepAccess } from './questions';
+import { capabilityStore, generateCapabilityCheck } from '~/middleware/capabilities';
 import { withStanding } from './standing';
 
 const keep: MCPKeepAccess = {
@@ -59,6 +60,23 @@ describe('whether a person may still use a waiting call', () => {
       checkPermission: jest.fn(async () => false),
     });
     await expect(ask(deps)).resolves.toBe(true);
+  });
+
+  it('notices that somebody no longer manages all agents, whatever the request remembers', async () => {
+    let isManager = true;
+    const { hasCapability } = generateCapabilityCheck({
+      getUserPrincipals: async () => [],
+      hasCapabilityForPrincipals: async () => isManager,
+    });
+    const { deps } = create({
+      hasCapability: jest.fn(hasCapability),
+      checkPermission: jest.fn(async () => false),
+    });
+    await capabilityStore.run({ principals: new Map(), results: new Map() }, async () => {
+      await expect(ask(deps)).resolves.toBe(true);
+      isManager = false;
+      await expect(ask(deps)).resolves.toBe(false);
+    });
   });
 
   it('finds the saved agent of a second one in the same chat', async () => {
