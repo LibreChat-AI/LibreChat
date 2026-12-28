@@ -93,6 +93,8 @@ export interface StoredResponseRecord {
   fingerprint: string;
   agentId: string;
   sourceKeyId?: string;
+  /** The server made that key for an integration, so it is nobody's personal key. */
+  sourceKeyBound?: true;
   requestJSON: string;
   conversationId: string;
   parentMessageId: string;
@@ -147,6 +149,7 @@ export function createStoredResponseModel(
       fingerprint: { type: String, required: true },
       agentId: { type: String, required: true },
       sourceKeyId: String,
+      sourceKeyBound: { type: Boolean },
       requestJSON: { type: String, required: true },
       conversationId: { type: String, required: true },
       parentMessageId: { type: String, required: true },

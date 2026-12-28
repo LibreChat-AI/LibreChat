@@ -13,8 +13,11 @@ import type { RunGrantService } from '~/agents/authority/service';
 import type { RunGrantOfferDeps } from '~/agents/authority/offer';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { ApiKeyAuthRequest } from './middleware';
+import {
+  getBackgroundResponseWorkerRecord,
+  getBackgroundResponseWorkerAdmission,
+} from '~/agents/responses/worker';
 import { createRunGrantExecution, grantExecution } from '~/agents/authority/execution';
-import { getBackgroundResponseWorkerRecord } from '~/agents/responses/worker';
 import { findMCPRequestContext, getMCPRequestContext } from '~/mcp/request';
 import { createRunGrantTargetResolver } from '~/agents/authority/offer';
 import { createRunGrantHandlers } from '~/agents/authority/handlers';
@@ -64,7 +67,8 @@ export function getRemoteRunKeyId(
 
 /**
  * Whether a run is limited to what an API key was granted: one under a key's grant, however the
- * key started it, or one that names a personal key where the operator delegates to keys.
+ * key started it, or one that names a personal key where the operator delegates to keys. A key the
+ * server made for an integration holds no grants and is not one of them.
  */
 export function isDelegatedKeyRun(
   req: Parameters<typeof getRemoteRunKeyId>[0],
@@ -72,6 +76,7 @@ export function isDelegatedKeyRun(
 ): boolean {
   const identity = grantExecution(findMCPRequestContext(req))?.identity;
   if (identity != null && 'keyId' in identity) return true;
+  if (getBackgroundResponseWorkerAdmission(req)?.sourceKeyBound) return false;
   return (
     getRemoteRunKeyId(req) != null && resolveRemoteIntegrations(appConfig).mode === 'delegated'
   );
