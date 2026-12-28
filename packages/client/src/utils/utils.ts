@@ -72,6 +72,8 @@ const twMerge = extendTailwindMerge({
             'theme-auth-control',
             'theme-auth-action',
             'theme-checkbox',
+            'theme-popover',
+            'theme-popover-inset',
           ],
         },
       ],
