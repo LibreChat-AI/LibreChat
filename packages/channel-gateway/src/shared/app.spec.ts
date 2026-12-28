@@ -839,6 +839,31 @@ describe('callback addresses that name no app', () => {
     },
   );
 
+  it('keeps a native review open with guidance when its agent is gone', async () => {
+    current.setUnmapped();
+    const body = new URLSearchParams({
+      payload: JSON.stringify({
+        type: 'view_submission',
+        api_app_id: 'A1',
+        team: { id: 'T1' },
+        user: { id: 'UACTOR' },
+        view: {
+          callback_id: 'channel_native_review',
+          private_metadata: JSON.stringify({ runId: 'run-a' }),
+        },
+      }),
+    }).toString();
+    const response = await send('/slack/interactions/org.a/A1', body);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      response_action: 'update',
+      view: {
+        title: { text: 'Review unavailable' },
+        blocks: [{ text: { text: expect.stringContaining('No agent is configured') } }],
+      },
+    });
+  });
+
   it('returns the address check only when a saved secret signed it', async () => {
     current.setSigner({ signed: false });
     expect((await send('/slack/events/org.a', check)).status).toBe(401);

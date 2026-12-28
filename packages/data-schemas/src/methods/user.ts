@@ -150,6 +150,7 @@ export function createUserMethods(
     fieldsToSelect?: string | string[] | null,
     options?: { limit?: number; offset?: number; sort?: Record<string, 1 | -1> },
   ) => Promise<IUser[]>;
+  findExistingUserIds: (ids: string[]) => Promise<Set<string>>;
   findOwnerContactUsers: (
     ownerIds: string[],
   ) => Promise<Array<Pick<IUser, '_id' | 'name' | 'username'>>>;
@@ -305,6 +306,17 @@ export function createUserMethods(
     }
     return await query.lean<IUser[]>();
   }
+  /** A missing owner can permanently end delivery. A lagging secondary cannot decide that. */
+  async function findExistingUserIds(ids: string[]): Promise<Set<string>> {
+    if (!ids.length) return new Set();
+    const User = mongoose.models.User as mongoose.Model<IUser>;
+    const users = await User.find({ _id: { $in: ids } })
+      .select('_id')
+      .read('primary')
+      .lean<Array<Pick<IUser, '_id'>>>();
+    return new Set(users.map((user) => user._id.toString()));
+  }
+
   async function findOwnerContactUsers(
     ownerIds: string[],
   ): Promise<Array<Pick<IUser, '_id' | 'name' | 'username'>>> {
@@ -1271,6 +1283,7 @@ export function createUserMethods(
     findScheduleOwner,
     findUser,
     findUsers,
+    findExistingUserIds,
     findOwnerContactUsers,
     countUsers,
     countUsersForBootstrap,

@@ -56,7 +56,7 @@ const home = createSlackWorkspaceHomeHandlers({
   home: homeStorage,
   resolveWorkspaceActor: authority.resolveWorkspaceActor,
   canViewAgent: authority.canViewAgent,
-  getAgent: (id) => db.getAgent({ id }),
+  getAgent: (id) => db.getAgent({ id }, undefined, { primary: true }),
   serviceToken: () => process.env.CHANNEL_SERVICE_TOKEN,
   publicBaseUrl: process.env.DOMAIN_CLIENT || 'http://localhost:3080',
   logError: (metadata) => logger.error('[SlackHome] Operation failed', metadata),

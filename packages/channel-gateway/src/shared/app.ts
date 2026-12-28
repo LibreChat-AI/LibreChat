@@ -26,6 +26,7 @@ import { ingressReaders, resolveGatewayConfig } from '../config';
 import { GatewayApp, interactionSchema } from '../app';
 import { Answers, sendNotice, told } from '../notice';
 import { recorded, ignoredReason } from '../record';
+import { unavailableReview } from '../review';
 import { ServiceError } from '../transport';
 import { WorkspaceClient } from './client';
 import { slackRouteLookup } from './route';
@@ -493,6 +494,13 @@ export class SharedGatewayApp {
               };
             }
             const callback = parsedShortcut.data;
+            if (
+              callback?.type === 'view_submission' &&
+              callback.view?.callback_id === 'channel_native_review'
+            ) {
+              record.decide(decision);
+              return { status: 200, body: unavailableReview(routeMessage) };
+            }
             const channel = callback?.container?.channel_id ?? callback?.channel?.id;
             if (
               channel &&

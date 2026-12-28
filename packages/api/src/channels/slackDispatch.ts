@@ -82,14 +82,11 @@ export interface SlackDirectory {
 }
 
 export function createSlackDirectory(
-  db: Pick<AllMethods, 'findAgentIdentity' | 'findUsers'>,
+  db: Pick<AllMethods, 'findAgentIdentity' | 'findExistingUserIds'>,
 ): SlackDirectory {
   return {
     hasAgent: async (id) => (await db.findAgentIdentity(id)) != null,
-    owners: async (ids) => {
-      const users = await db.findUsers({ _id: { $in: ids } }, '_id');
-      return new Set(users.map((user) => String(user._id)));
-    },
+    owners: db.findExistingUserIds,
   };
 }
 
