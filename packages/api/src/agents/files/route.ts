@@ -1,4 +1,4 @@
-import { Tools, PermissionTypes, AgentCapabilities } from 'librechat-data-provider';
+import { Tools, isActionTool, PermissionTypes, AgentCapabilities } from 'librechat-data-provider';
 import type {
   CodeCapabilityConfigLoader,
   resolveCodeExecutionWorkspaceContext,
@@ -7,10 +7,14 @@ import type { CheckToolRolePermissionParams } from '~/tools/rolePermissions';
 import type { RequestAgentCodeExecutionParams } from '~/code/agent';
 import type { CodeExecutionContext } from '~/agents/execution';
 import type { RequestBody, ServerRequest } from '~/types';
+import { isRunFileCodeTool, requiresCodeWorkspaceCapabilities } from '~/agents/tools';
 import { resolveAgentCodeExecution, withRequestCodeInputs } from '~/code/agent';
+import { supportsProgrammaticCodeExecution } from '~/code/capabilities';
 import { getRunFileAgent, resolveRunFileBatchRoute } from './host';
-import { requiresCodeWorkspaceCapabilities } from '~/agents/tools';
+import { resolveBashWorkspaceCapabilities } from '~/code/command';
 import { checkToolRolePermission } from '~/tools/rolePermissions';
+import { inspectExecutionActions } from '~/actions/update';
+import { createToolPreparation } from '../preparation';
 
 /**
  * The code route of one batch of tool calls, under the per-agent rule of initialization. It covers
@@ -45,30 +49,33 @@ export async function resolveToolBatchRoute({
   getAppConfig?: CodeCapabilityConfigLoader;
   resolveWorkspace: typeof resolveCodeExecutionWorkspaceContext;
 }): Promise<{
-  context: CodeExecutionContext;
+  context?: CodeExecutionContext;
   codeExecutionEnabled: boolean;
   unavailable?: ReadonlyMap<string, string>;
 }> {
   const executing = getRunFileAgent(agent ?? undefined, shared != null ? started : undefined);
-  /** Short-circuits before the role read, so an agent without `execute_code` or a
-   *  deployment with the capability off pays nothing for the check. */
-  const allowed =
-    capabilities?.has(AgentCapabilities.execute_code) === true &&
-    executing?.tools?.includes(Tools.execute_code) === true &&
-    (await checkToolRolePermission({
-      req,
-      user: req.user,
-      permissionType: PermissionTypes.RUN_CODE,
-      getRoleByName,
-      context: 'loadToolsForExecution',
-    }));
-
   let enabled = false;
+  let denied = false;
   const { context, unavailable } = await resolveRunFileBatchRoute({
     toolNames,
     signal,
     shared,
-    resolve: () => {
+    resolve: async () => {
+      /** Short-circuits before the role read, so an agent without `execute_code` or a
+       *  deployment with the capability off pays nothing for the check. */
+      const allowed =
+        capabilities?.has(AgentCapabilities.execute_code) === true &&
+        executing?.tools?.includes(Tools.execute_code) === true &&
+        (await checkToolRolePermission({
+          req,
+          user: req.user,
+          permissionType: PermissionTypes.RUN_CODE,
+          getRoleByName,
+          context: 'loadToolsForExecution',
+          throwOnError: true,
+        }));
+
+      denied = !allowed && executing?.tools?.includes(Tools.execute_code) === true;
       const { codeEnvAvailable, context: base } = resolveAgentCodeExecution(
         withRequestCodeInputs({
           req,
@@ -91,5 +98,109 @@ export async function resolveToolBatchRoute({
       });
     },
   });
+  if (denied && !unavailable) {
+    // The host can answer file calls without looking up a loaded tool.
+    const names = toolNames.filter(isRunFileCodeTool);
+    return {
+      context,
+      codeExecutionEnabled: false,
+      unavailable: new Map(
+        names.map((name) => [name, 'Code execution is not permitted. This tool was not run.']),
+      ),
+    };
+  }
   return { context, unavailable, codeExecutionEnabled: unavailable == null && enabled };
+}
+
+/** One execution-time decision for direct calls and the tools reachable through programmatic calls. */
+export async function prepareToolBatch<
+  T extends { metadata: { domain: string; raw_spec?: string } },
+>({
+  readCapabilities,
+  readActions,
+  inspect,
+  domains,
+  actionsEnabled,
+  toolRegistry,
+  ptcToolNames,
+  ...route
+}: Omit<Parameters<typeof resolveToolBatchRoute>[0], 'capabilities'> & {
+  readCapabilities: () => Promise<Set<string>>;
+  readActions: (names: string[]) => Promise<T[]>;
+  inspect: (actions: T[]) => Promise<T[]>;
+  domains: Parameters<typeof inspectExecutionActions>[3];
+  actionsEnabled?: boolean;
+  toolRegistry?: ReadonlyMap<string, unknown>;
+  ptcToolNames: string[];
+}): Promise<
+  ReturnType<typeof createToolPreparation> & {
+    codeExecutionContext?: CodeExecutionContext;
+    codeExecutionEnabled: boolean;
+    bash?: ReturnType<typeof resolveBashWorkspaceCapabilities>;
+    actionsEnabled: boolean;
+    preparedActionSnapshot?: Awaited<ReturnType<typeof inspectExecutionActions<T>>>;
+    isPTC: boolean;
+    canLoadPTC: boolean;
+  }
+> {
+  const { signal, toolNames, req, agent } = route;
+  const batch = createToolPreparation(signal);
+  const capabilities = await batch.capabilities(toolNames, actionsEnabled, readCapabilities);
+  const actions = actionsEnabled ?? capabilities?.has(AgentCapabilities.actions) === true;
+  const { context, codeExecutionEnabled, unavailable } = await resolveToolBatchRoute({
+    ...route,
+    capabilities,
+  });
+  for (const [name, reason] of unavailable ?? []) {
+    if (!batch.unavailable.has(name)) batch.unavailable.set(name, reason);
+  }
+
+  const isPTC =
+    toolRegistry != null &&
+    ptcToolNames.length > 0 &&
+    codeExecutionEnabled &&
+    capabilities?.has(AgentCapabilities.programmatic_tools) === true;
+  const canLoadPTC =
+    isPTC &&
+    (await batch.prepare(ptcToolNames, () =>
+      supportsProgrammaticCodeExecution(
+        context,
+        req.config?.endpoints?.agents?.statefulCodeSessions?.environments,
+        route.getAppConfig,
+      ),
+    )) === true;
+
+  let preparedActionSnapshot: Awaited<ReturnType<typeof inspectExecutionActions<T>>> | undefined;
+  if (agent && actions) {
+    const names = new Set(toolNames.filter((name) => isActionTool(name)));
+    if (canLoadPTC && toolRegistry) {
+      for (const name of toolRegistry.keys()) {
+        if (isActionTool(name)) names.add(name);
+      }
+    }
+    if (names.size) {
+      const requested = [...names];
+      const reason = 'The action did not pass the required checks.';
+      preparedActionSnapshot = await batch.prepare(
+        requested,
+        async () => {
+          const stored = await readActions(requested);
+          return inspectExecutionActions(stored, requested, inspect, domains, (affected, error) =>
+            batch.refuse(affected, error, reason),
+          );
+        },
+        reason,
+      );
+    }
+  }
+  return {
+    ...batch,
+    codeExecutionContext: context,
+    codeExecutionEnabled,
+    bash: context && resolveBashWorkspaceCapabilities(context),
+    actionsEnabled: actions,
+    preparedActionSnapshot,
+    isPTC,
+    canLoadPTC,
+  };
 }

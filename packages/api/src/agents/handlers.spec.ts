@@ -109,6 +109,44 @@ function invokeHandler(
   });
 }
 
+describe('tool preparation failures', () => {
+  const calls = [
+    { id: 'code', name: Constants.EXECUTE_CODE, args: {} },
+    { id: 'lookup', name: 'lookup', args: {} },
+  ];
+
+  it('keeps a failed child batch separate from a concurrent batch and a resumed call', async () => {
+    let resumed = false;
+    const handler = createToolExecuteHandler({
+      loadTools: async (names, id) => {
+        if (id === 'child' && !resumed) throw new Error('https://private/key');
+        return { loadedTools: names.map((name) => createMockTool(name, [])) as never[] };
+      },
+    });
+    const [child, parent] = await Promise.all(
+      ['child', 'parent'].map((id) => invokeHandler(handler, calls, undefined, id)),
+    );
+    expect(child.map((r) => r.status)).toEqual(['error', 'error']);
+    expect(JSON.stringify(child)).not.toContain('private');
+    expect(parent.map((r) => r.status)).toEqual(['success', 'success']);
+    resumed = true;
+    const results = await invokeHandler(handler, calls, undefined, 'child');
+    expect(results.map((r) => r.status)).toEqual(['success', 'success']);
+  });
+
+  it('propagates Stop during loading', async () => {
+    const controller = new AbortController();
+    const handler = createToolExecuteHandler({
+      runSignal: controller.signal,
+      loadTools: async () => {
+        controller.abort(new Error('Stopped'));
+        throw controller.signal.reason;
+      },
+    });
+    await expect(invokeHandler(handler, calls)).rejects.toThrow('Stopped');
+  });
+});
+
 function invokeHandlerWithConfig(
   handler: ReturnType<typeof createToolExecuteHandler>,
   toolCalls: ToolCallRequest[],
@@ -3561,6 +3599,24 @@ describe('createToolExecuteHandler', () => {
         ...(params.options ?? {}),
       });
     }
+
+    it('loads stored instructions when the agent has no sandbox access', async () => {
+      const handler = makeHandler({
+        batchUploadCodeEnvFiles: jest.fn(),
+        options: {
+          loadTools: async () => ({
+            loadedTools: [],
+            configurable: { accessibleSkillIds: skillsInScope(), codeEnvAvailable: false },
+            unavailable: new Map([[Constants.SKILL_TOOL, 'Code execution is not permitted.']]),
+          }),
+        },
+      });
+      const [result] = await invokeHandler(handler, [
+        { id: 'skill', name: Constants.SKILL_TOOL, args: { skillName: 'brand-kit' } },
+      ]);
+      expect(result.status).toBe('success');
+      expect(JSON.stringify(result.injectedMessages)).toContain('skill body');
+    });
 
     it('still reads a stored skill file while the run refuses its file tools', async () => {
       const message = 'The environment changed. This tool was not run.';

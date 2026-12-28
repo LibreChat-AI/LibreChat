@@ -115,6 +115,7 @@ import {
   isCodeFileToolName,
   isCodeSessionToolName,
   isFileResourceToolName,
+  isRunFileCodeTool,
   unknownFileToolArguments,
 } from './tools';
 import {
@@ -226,6 +227,7 @@ import { applyHostTextEdits } from './files/processing';
 import { deleteSkillWithRetry } from '~/skills/cleanup';
 import { createToolProgressReporter } from './progress';
 import { checkBackgroundTask } from './backgroundWait';
+import { createToolPreparation } from './preparation';
 import { resolveDownloadPath } from '~/storage/path';
 import { isMCPTool } from '~/tools/classification';
 import { getShutdownSignal } from '~/app/shutdown';
@@ -6126,19 +6128,32 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             calls.know(loadTools.given?.(toolNames, agentId, executionContext) ?? []);
 
             const runFileSharingActive = runFiles?.isActive() === true;
-            if (runFileSharingActive) {
-              if (!agentId) throw new Error('Shared-file tools require an executing agent.');
-              await runFiles!.prepareTools(
-                agentId,
-                executionContext,
-                runSignal ?? new AbortController().signal,
-                toolNames.some(isFileResourceToolName) ? 'refresh' : 'snapshot',
+            if (runFileSharingActive && !agentId) {
+              runSignal?.throwIfAborted();
+              resolve(
+                toolCalls.map((tc) =>
+                  reportResult(
+                    preloadedNameBlocks.get(tc) ??
+                      errorResult(
+                        tc,
+                        'The executing agent could not be verified. This tool was not run.',
+                      ),
+                  ),
+                ),
               );
+              return;
             }
-            /** Calls whose files did not arrive, with what the model is told instead. */
-            const unavailableFileNotes = new Map<ToolCallRequest, string>();
+            const files = createToolPreparation(runSignal);
             let provisionedCodeFiles: CodeEnvFile[] | void = undefined;
             try {
+              if (runFileSharingActive && agentId) {
+                await runFiles!.prepareTools(
+                  agentId,
+                  executionContext,
+                  runSignal ?? new AbortController().signal,
+                  toolNames.some(isFileResourceToolName) ? 'refresh' : 'snapshot',
+                );
+              }
               provisionedCodeFiles = await provisionFiles?.(
                 toolNames,
                 agentId,
@@ -6146,19 +6161,31 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 executionContext,
               );
             } catch (error) {
-              if (!(error instanceof FilesUnavailableError)) {
-                throw error;
-              }
               runSignal?.throwIfAborted();
-              provisionedCodeFiles = error.files;
-              for (const tc of allowedToolCalls) {
-                const note = readsSkillFile(tc) ? undefined : error.noteFor(tc.name);
-                if (note != null) {
-                  unavailableFileNotes.set(tc, note);
+              if (error instanceof FilesUnavailableError) {
+                provisionedCodeFiles = error.files;
+                for (const name of toolNames) {
+                  const note = error.noteFor(name);
+                  if (note != null) files.unavailable.set(name, note);
                 }
+              } else {
+                files.refuse(
+                  toolNames.filter(
+                    (name) => isFileResourceToolName(name) || isRunFileCodeTool(name),
+                  ),
+                  error,
+                  'The required files could not be prepared.',
+                );
               }
-              allowedToolCalls = allowedToolCalls.filter((tc) => !unavailableFileNotes.has(tc));
             }
+            const storedSkill = (tc: ToolCallRequest) =>
+              SKILL_FILE_TOOLS.has(tc.name) && readsSkillFile(tc);
+            allowedToolCalls = allowedToolCalls.filter(
+              (tc) =>
+                !files.unavailable.has(tc.name) ||
+                storedSkill(tc) ||
+                tc.name === Constants.SKILL_TOOL,
+            );
             const codeProvisionNotice = getProvisionedCodeFileNotice(provisionedCodeFiles);
             const withCodeProvisionNotice = (
               tc: ToolCallRequest,
@@ -6202,6 +6229,35 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               return content;
             };
 
+            const requested = files.unavailable.size
+              ? [...new Set(allowedToolCalls.map((tc) => tc.name))]
+              : toolNames;
+            const batch = createToolPreparation(runSignal);
+            const loaded = await batch.prepare(requested, () =>
+              loadTools(
+                requested,
+                agentId,
+                sourceConfigurable,
+                callerCapabilityProjection,
+                runSignal,
+                executionContext,
+              ),
+            );
+            if (!loaded) {
+              // No trusted agent context. Even host tools and stored skills must stay blocked.
+              resolve(
+                toolCalls.map((tc) =>
+                  reportResult(
+                    preloadedNameBlocks.get(tc) ??
+                      errorResult(
+                        tc,
+                        batch.unavailable.get(tc.name) ?? files.unavailable.get(tc.name)!,
+                      ),
+                  ),
+                ),
+              );
+              return;
+            }
             const {
               loadedTools,
               mcpSignIns,
@@ -6209,14 +6265,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               refused,
               unavailable,
               configurable: toolConfigurable,
-            } = await loadTools(
-              toolNames,
-              agentId,
-              sourceConfigurable,
-              callerCapabilityProjection,
-              runSignal,
-              executionContext,
-            );
+            } = loaded;
             /* Answered here, before the executor's own tools (`skill`, `read_file`, the file
              * tools) would run one of them without looking it up. */
             if (refused != null) {
@@ -6231,10 +6280,12 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 `[ON_TOOL_EXECUTE] Tools not given to agent ${agentId ?? 'unknown'} (${TOOL_NOT_SELECTED}): ${[...refused].map((name) => `"${name}"`).join(', ')}`,
               );
             }
+            const instructionsOnly = (tc: ToolCallRequest) =>
+              tc.name === Constants.SKILL_TOOL && toolConfigurable?.codeEnvAvailable === false;
             if (unavailable != null) {
               allowedToolCalls = allowedToolCalls.filter((tc) => {
                 const message = unavailable.get(tc.name);
-                if (message == null || (SKILL_FILE_TOOLS.has(tc.name) && readsSkillFile(tc))) {
+                if (message == null || storedSkill(tc) || instructionsOnly(tc)) {
                   return true;
                 }
                 preloadedNameBlocks.set(tc, errorResult(tc, message));
@@ -7511,8 +7562,8 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 if (filteredName != null) {
                   return reportResult(filteredName);
                 }
-                const unavailableFileNote = unavailableFileNotes.get(tc);
-                if (unavailableFileNote != null) {
+                const unavailableFileNote = files.unavailable.get(tc.name);
+                if (unavailableFileNote != null && !storedSkill(tc) && !instructionsOnly(tc)) {
                   const unavailable = errorResult(tc, unavailableFileNote);
                   return reportResult(
                     filteredToolOutputResult(

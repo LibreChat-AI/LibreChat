@@ -25,7 +25,6 @@ const {
   hasOpenAIImageEditTool,
   hasImageEditResourceTool,
   buildToolClassification,
-  supportsProgrammaticCodeExecution,
   getCodeFileLocation,
   getMissingCustomUserVars,
   getCodeApiAuthHeaders,
@@ -65,7 +64,6 @@ const {
   createAttachedWorkspaceBashTool,
   loadWorkspaceLifecycleTools,
   WORKTREE_LIFECYCLE_TOOLS,
-  resolveBashWorkspaceCapabilities,
   createRepositoryInstructionSource,
   createRepositoryInstructionLoader,
   resolveAttachedWorkspaceCommandTimeoutMax,
@@ -76,11 +74,8 @@ const {
   withRequestCodeInputs,
   resolveAgentCodeExecution,
   resolveCodeExecutionWorkspaceContext,
-  requiresCodeExecutionCapabilities,
-  resolveToolBatchRoute,
+  prepareToolBatch,
   resolveCallerCapabilityProjectionSnapshot,
-  CREATE_FILE_TOOL_NAME,
-  EDIT_FILE_TOOL_NAME,
   resolveToolRolePermissions,
   resolveMCPClientCapabilityProfile,
   getOutboundTimeoutMs,
@@ -1804,87 +1799,59 @@ async function loadToolsForExecution({
     AgentConstants.BASH_PROGRAMMATIC_TOOL_CALLING,
     AgentConstants.PROGRAMMATIC_TOOL_CALLING,
   ].filter((name) => toolNames.includes(name));
-  const isPTCRequested = ptcToolNames.length > 0;
   const isBashToolRequested = toolNames.includes(AgentConstants.BASH_TOOL);
-  const isCodeExecutionToolRequested = requiresCodeExecutionCapabilities(toolNames);
-  const isSkillToolRequested = toolNames.includes(AgentConstants.SKILL_TOOL);
-  const isSandboxFileToolRequested = toolNames.some((name) =>
-    [AgentConstants.READ_FILE, CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME].includes(name),
-  );
-
-  let enabledCapabilities;
-  if (
-    actionsEnabled === undefined ||
-    isPTCRequested ||
-    isCodeExecutionToolRequested ||
-    isSkillToolRequested ||
-    isSandboxFileToolRequested
-  ) {
-    enabledCapabilities = await resolveAgentCapabilities(req, appConfig, agent?.id);
-  }
-  if (actionsEnabled === undefined) {
-    actionsEnabled = enabledCapabilities.has(AgentCapabilities.actions);
-  }
   const {
-    context: codeExecutionContext,
-    codeExecutionEnabled,
+    prepare,
+    refuse,
     unavailable,
-  } = await resolveToolBatchRoute({
+    regular,
+    actionTools: constructActions,
+    codeExecutionContext,
+    codeExecutionEnabled,
+    bash,
+    actionsEnabled: allowActions,
+    preparedActionSnapshot,
+    isPTC,
+    canLoadPTC,
+  } = await prepareToolBatch({
     req,
     agent,
     toolNames,
     signal,
     conversationId,
     requestBody: runtimeRequestBody,
-    capabilities: enabledCapabilities,
     shared: runFileCodeExecutionContext,
     started: provisionContext,
     getRoleByName,
     getAppConfig,
     resolveWorkspace: resolveCodeExecutionWorkspaceContext,
+    actionsEnabled,
+    toolRegistry,
+    ptcToolNames,
+    readCapabilities: () => resolveAgentCapabilities(req, appConfig, agent?.id),
+    readActions: (tools) => loadAgentActionSets({ ...agent, tools }, loadActionSets),
+    domains: {
+      allowedDomains: appConfig?.actions?.allowedDomains,
+      allowedAddresses: appConfig?.actions?.allowedAddresses,
+      domainParser,
+      isActionDomainAllowed,
+    },
+    inspect: (actions) =>
+      prepareStoredActionsForUse({ actions, filters: req.config?.filters, decrypt: true }),
   });
   configurable.codeExecutionContext = codeExecutionContext;
-
-  const isPTC =
-    isPTCRequested &&
-    enabledCapabilities.has(AgentCapabilities.programmatic_tools) &&
-    codeExecutionEnabled;
-  const requestedActionToolNames = toolNames.filter((name) => isActionTool(name));
-  const orchestratedActionToolNames =
-    isPTC && toolRegistry
-      ? Array.from(toolRegistry.keys()).filter((name) => isActionTool(name))
-      : [];
-  const preflightActionToolNames = [
-    ...new Set([...requestedActionToolNames, ...orchestratedActionToolNames]),
-  ];
-  const preparedActionSnapshot =
-    agent && actionsEnabled
-      ? await prepareActionSnapshotForTools({
-          agent,
-          toolNames: preflightActionToolNames,
-          filters: req.config?.filters,
-          decrypt: true,
-        })
-      : null;
 
   logger.debug(
     `[loadToolsForExecution] isToolSearch: ${isToolSearch}, toolRegistry: ${toolRegistry?.size ?? 'undefined'}`,
   );
 
   if (isToolSearch && toolRegistry) {
-    const toolSearchTool = createLocalToolSearch(createToolSearch, { toolRegistry, toolDispatch });
-    allLoadedTools.push(toolSearchTool);
+    await prepare([AgentConstants.TOOL_SEARCH], () =>
+      allLoadedTools.push(createLocalToolSearch(createToolSearch, { toolRegistry, toolDispatch })),
+    );
     configurable.toolRegistry = toolRegistry;
   }
 
-  const canLoadPTC =
-    isPTC &&
-    toolRegistry != null &&
-    (await supportsProgrammaticCodeExecution(
-      codeExecutionContext,
-      req.config?.endpoints?.agents?.statefulCodeSessions?.environments,
-      getAppConfig,
-    ));
   if (canLoadPTC) {
     configurable.toolRegistry = toolRegistry;
     try {
@@ -1906,11 +1873,10 @@ async function loadToolsForExecution({
         allLoadedTools.push(ptcTool);
       }
     } catch (error) {
-      logger.error('[loadToolsForExecution] Error creating PTC tool:', getSafeErrorMetadata(error));
+      refuse(ptcToolNames, error);
     }
   }
 
-  const bash = resolveBashWorkspaceCapabilities(codeExecutionContext);
   const isBashTool =
     isBashToolRequested &&
     codeExecutionEnabled &&
@@ -1986,25 +1952,24 @@ async function loadToolsForExecution({
             });
       allLoadedTools.push(bashTool);
     } catch (error) {
-      logger.error(
-        '[loadToolsForExecution] Failed to create bash_tool',
-        getSafeErrorMetadata(error),
-      );
+      refuse([AgentConstants.BASH_TOOL], error);
     }
   }
 
   allLoadedTools.push(
-    ...loadWorkspaceLifecycleTools({
-      enabled: codeExecutionEnabled,
-      names: toolNames,
-      registry: toolRegistry,
-      context: codeExecutionContext,
-      authHeaders: () =>
-        codeExecutionAuthHeaders(
-          (bridgeWorkerId) => getCodeApiAuthHeaders(req, bridgeWorkerId),
-          codeExecutionContext,
-        ),
-    }),
+    ...((await prepare(WORKTREE_LIFECYCLE_TOOLS, () =>
+      loadWorkspaceLifecycleTools({
+        enabled: codeExecutionEnabled,
+        names: toolNames,
+        registry: toolRegistry,
+        context: codeExecutionContext,
+        authHeaders: () =>
+          codeExecutionAuthHeaders(
+            (bridgeWorkerId) => getCodeApiAuthHeaders(req, bridgeWorkerId),
+            codeExecutionContext,
+          ),
+      }),
+    )) ?? []),
   );
 
   const fileAuthoringToolNames = new Set(
@@ -2067,7 +2032,7 @@ async function loadToolsForExecution({
       ? createOnSearchResults(res, streamId, jobCreatedAt)
       : undefined;
 
-    const { loadedTools } = await loadTools({
+    const loadedTools = await regular(loadTools, {
       agent,
       signal,
       userMCPAuthMap,
@@ -2106,26 +2071,27 @@ async function loadToolsForExecution({
       imageOutputType: appConfig?.imageOutputType,
     });
 
-    if (loadedTools) {
-      allLoadedTools.push(...loadedTools);
-    }
+    allLoadedTools.push(...loadedTools);
   }
 
-  if (actionToolNames.length > 0 && agent && actionsEnabled) {
-    const actionTools = await loadActionToolsForExecution({
-      req,
-      res,
-      appConfig,
-      streamId,
-      jobCreatedAt,
-      unattended,
-      actionToolNames,
-      preparedActionSnapshot,
-    });
-    allLoadedTools.push(...actionTools);
-  } else if (actionToolNames.length > 0 && agent && !actionsEnabled) {
+  if (actionToolNames.length > 0 && agent && allowActions) {
+    const actionTools = await prepare(actionToolNames, () =>
+      loadActionToolsForExecution({
+        req,
+        res,
+        appConfig,
+        streamId,
+        jobCreatedAt,
+        unattended,
+        actionToolNames,
+        constructActions,
+        preparedActionSnapshot,
+      }),
+    );
+    allLoadedTools.push(...(actionTools ?? []));
+  } else if (actionToolNames.length > 0 && agent && !allowActions) {
     logger.warn(
-      `[loadToolsForExecution] Capability "${AgentCapabilities.actions}" disabled. ` +
+      `[loadToolsForExecution] Capability "${AgentCapabilities.actions}" unavailable. ` +
         `Skipping action tool execution. User: ${req.user.id} | Agent: ${agent.id} | Tools: ${actionToolNames.join(', ')}`,
     );
   }
@@ -2150,7 +2116,7 @@ async function loadToolsForExecution({
     configurable,
     mcpSignIns,
     mcpRefused: selection.mcpRefused,
-    unavailable,
+    unavailable: unavailable.size ? unavailable : undefined,
     loadedTools: allLoadedTools,
   };
 }
@@ -2164,7 +2130,7 @@ async function loadToolsForExecution({
  * @param {string|null} params.streamId - Stream ID
  * @param {number} [params.jobCreatedAt] - The generation epoch that owns emitted tool events
  * @param {string[]} params.actionToolNames - Action tool names to load
- * @param {{storedActions: Array, actionSets: Array}} params.preparedActionSnapshot - Pre-inspected action snapshot
+ * @param {Array} params.preparedActionSnapshot - Pre-inspected action snapshot
  * @returns {Promise<Array>} Loaded action tools
  */
 async function loadActionToolsForExecution({
@@ -2175,39 +2141,19 @@ async function loadActionToolsForExecution({
   jobCreatedAt,
   unattended,
   actionToolNames,
+  constructActions,
   preparedActionSnapshot,
 }) {
-  const loadedActionTools = [];
-
-  const { storedActions, actionSets } = preparedActionSnapshot ?? {
-    storedActions: [],
-    actionSets: [],
-  };
-  if (storedActions.length === 0) {
-    return loadedActionTools;
-  }
-
-  // See registerActionTools for the key-shape rationale.
   const toolToAction = new Map();
   const allowedDomains = appConfig?.actions?.allowedDomains;
   const allowedAddresses = appConfig?.actions?.allowedAddresses;
-
-  const domainResults = await resolveActionDomains(actionSets, {
-    allowedDomains,
-    allowedAddresses,
-    domainParser,
-    isActionDomainAllowed,
-  });
-
-  for (let index = 0; index < actionSets.length; index++) {
-    const action = actionSets[index];
-    const storedAction = storedActions[index];
-    const { domain, spec, refusal } = domainResults[index];
+  for (const { action, storedAction, destination, definitions } of preparedActionSnapshot ?? []) {
+    const { domain, refusal } = destination;
     const normalizedDomain = domain.replace(domainSeparatorRegex, '_');
     const legacyDomain = legacyDomainEncode(action.metadata.domain);
     const legacyNormalized = legacyDomain.replace(domainSeparatorRegex, '_');
 
-    if (!spec) {
+    if (!definitions) {
       logger.warn(refusal);
       continue;
     }
@@ -2217,7 +2163,7 @@ async function loadActionToolsForExecution({
       oauth_client_secret: storedAction.metadata.oauth_client_secret,
     };
 
-    const { requestBuilders, functionSignatures, zodSchemas } = openapiToFunction(spec, true);
+    const { requestBuilders, functionSignatures, zodSchemas } = definitions;
 
     registerActionTools({
       toolToAction,
@@ -2234,42 +2180,30 @@ async function loadActionToolsForExecution({
     });
   }
 
-  for (const toolName of actionToolNames) {
-    const entry = toolToAction.get(normalizeActionToolName(toolName));
-    if (!entry) {
-      continue;
-    }
-
-    const { action, encrypted, zodSchema, requestBuilder, functionSignature } = entry;
-    const tool = await createActionTool({
-      userId: req.user.id,
-      res,
-      action,
-      streamId,
-      jobCreatedAt,
-      unattended,
-      zodSchema,
-      encrypted,
-      requestBuilder,
-      name: toolName,
-      description: functionSignature.description,
-      useSSRFProtection: true,
-      allowedAddresses,
-      allowedDomains,
-      operatorDomains: appConfig?.config?.actions?.allowedDomains,
-      maxResponseBytes: appConfig?.actions?.maxResponseBytes,
-      timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
-    });
-
-    if (!tool) {
-      logger.warn(`[Actions] Failed to create action tool: ${toolName}`);
-      continue;
-    }
-
-    loadedActionTools.push(tool);
-  }
-
-  return loadedActionTools;
+  return constructActions(
+    actionToolNames,
+    (name) => toolToAction.get(normalizeActionToolName(name)),
+    (toolName, { action, encrypted, zodSchema, requestBuilder, functionSignature }) =>
+      createActionTool({
+        userId: req.user.id,
+        res,
+        action,
+        streamId,
+        jobCreatedAt,
+        unattended,
+        zodSchema,
+        encrypted,
+        requestBuilder,
+        name: toolName,
+        description: functionSignature.description,
+        useSSRFProtection: true,
+        allowedAddresses,
+        allowedDomains,
+        operatorDomains: appConfig?.config?.actions?.allowedDomains,
+        maxResponseBytes: appConfig?.actions?.maxResponseBytes,
+        timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
+      }),
+  );
 }
 
 module.exports = {

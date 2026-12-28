@@ -1,5 +1,3 @@
-import { Constants } from '@librechat/agents';
-import { logger } from '@librechat/data-schemas';
 import {
   Tools,
   EToolResources,
@@ -21,14 +19,10 @@ import type { RunFileSession, RunFileSessionDeps } from './session';
 import type { CodeExecutionContext } from '~/agents/execution';
 import type { ServerRequest } from '~/types';
 import {
-  isCodeFileToolName,
-  isCodeArtifactToolOutput,
-  requiresCodeExecutionCapabilities,
-} from '~/agents/tools';
-import {
   getCodeFileDestination,
   sortCodeFilesByDestinationPriority,
 } from '~/files/code/destinations';
+import { isCodeFileToolName, isCodeArtifactToolOutput, isRunFileCodeTool } from '~/agents/tools';
 import { createProvisionFilesCallback } from '~/files/provision/callback';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { addFileToResource, primeResources } from '~/agents/resources';
@@ -38,7 +32,7 @@ import { resolveResendToolResources } from '~/agents/initialize';
 import { isUnsharedMember, UNSHARED_AGENT } from './members';
 import { CodeWorkspaceSelectionError } from '~/code/errors';
 import { getMCPFileArtifacts } from '~/mcp/fileTransfer';
-import { getSafeErrorMetadata } from '~/utils/errors';
+import { createToolPreparation } from '../preparation';
 import { toCodeEnvFile } from '~/files/code/priming';
 import { createRunFileSession } from './session';
 
@@ -139,15 +133,6 @@ export function getRunFileAgent<T extends Pick<Agent, 'tools'>>(
   return { ...agent, tools: started.codeEnvAvailable ? [Tools.execute_code] : [] };
 }
 
-/** Whether a tool works in a code environment, which a shared-file run holds to its own. */
-export function isRunFileCodeTool(name: string): boolean {
-  return (
-    requiresCodeExecutionCapabilities([name]) ||
-    isCodeFileToolName(name) ||
-    name === Constants.SKILL_TOOL
-  );
-}
-
 /**
  * Where the tools of one batch run. In a shared-file run only a batch with code tools derives its
  * route again, and a route that is no longer the run's refuses those tools rather than the batch.
@@ -162,25 +147,23 @@ export async function resolveRunFileBatchRoute({
   shared?: CodeExecutionContext;
   signal?: AbortSignal;
   resolve: () => Promise<CodeExecutionContext>;
-}): Promise<{ context: CodeExecutionContext; unavailable?: ReadonlyMap<string, string> }> {
-  if (shared == null) return { context: await resolve() };
+}): Promise<{ context?: CodeExecutionContext; unavailable?: ReadonlyMap<string, string> }> {
   const names = toolNames.filter(isRunFileCodeTool);
-  if (names.length === 0) return { context: { ...shared } };
+  if (shared && names.length === 0) return { context: { ...shared } };
   try {
     return { context: resolveRunFileCodeExecutionContext(await resolve(), shared) };
   } catch (error) {
-    signal?.throwIfAborted();
+    const fallback = shared
+      ? 'The shared-file execution environment could not be confirmed.'
+      : 'The code environment is unavailable.';
     const reason =
       error instanceof RunFileEnvironmentChangedError ||
       error instanceof CodeWorkspaceSelectionError
         ? error.message
-        : 'The shared-file execution environment could not be confirmed.';
-    logger.warn(
-      `[resolveRunFileBatchRoute] Refused ${names.join(', ')}: ${reason}`,
-      getSafeErrorMetadata(error),
-    );
-    const message = `${reason} This tool was not run.`;
-    return { context: { ...shared }, unavailable: new Map(names.map((name) => [name, message])) };
+        : fallback;
+    const { refuse, unavailable } = createToolPreparation(signal);
+    refuse(names, error, reason);
+    return { context: shared && { ...shared }, unavailable };
   }
 }
 

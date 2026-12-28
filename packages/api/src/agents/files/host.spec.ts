@@ -386,6 +386,52 @@ async function codeCall(
 describe('run file execution host', () => {
   afterEach(() => jest.restoreAllMocks());
 
+  it.each(['unsupported', 'expired', 'database', 'provisioning'])(
+    'keeps unrelated tools available when a child cannot prepare files (%s)',
+    async (failure) => {
+      const clock = jest.spyOn(Date, 'now');
+      const h = harness({ inputs: [file('input', { bytes: 2_000_000 })], setup: [] });
+      await h.prepare();
+      if (failure === 'unsupported') {
+        h.req.config!.fileConfig = { endpoints: { openAI: { totalSizeLimit: 1 } } };
+      } else if (failure === 'expired') {
+        const expired = Date.now() + h.req.config!.endpoints!.agents!.fileSharing!.ttlMs + 1;
+        clock.mockReturnValue(expired);
+      } else if (failure === 'database') {
+        h.listPublications.mockRejectedValueOnce(new Error('/private/db'));
+      }
+      const lookup = tool(async () => 'ok', {
+        name: 'lookup',
+        description: 'Look up',
+        schema: z.object({}),
+      });
+      const handler = createToolExecuteHandler({
+        runFiles: h.host.session,
+        provisionFiles: async () => {
+          if (failure === 'provisioning') throw new Error('/private/storage');
+        },
+        loadTools: async () => ({ loadedTools: [lookup] }),
+      });
+      const results = await new Promise<ToolExecuteResult[]>((resolve, reject) => {
+        void handler.handle('on_tool_execute', {
+          agentId: 'worker',
+          executionContext: identity(),
+          signal: h.signal,
+          toolCalls: [
+            { id: 'code', name: Constants.EXECUTE_CODE, args: {} },
+            { id: 'search', name: EToolResources.file_search, args: {} },
+            { id: 'lookup', name: 'lookup', args: {} },
+          ],
+          resolve,
+          reject,
+        } as ToolExecuteBatchRequest & { executionContext: SubagentExecutionContext });
+      });
+      expect(results.map((result) => result.status)).toEqual(['error', 'error', 'success']);
+      expect(results[0].errorMessage).toMatch(/files/i);
+      expect(JSON.stringify(results)).not.toContain('/private');
+    },
+  );
+
   it.each([true, false])(
     'gives a subagent a file uploaded to the code environment, parent code execution=%s',
     async (parentCode) => {
