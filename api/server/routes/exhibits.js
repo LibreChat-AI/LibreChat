@@ -17,7 +17,7 @@ const {
   liveHandlers,
   slotHandlers,
 } = require('~/server/services/Exhibits');
-const { requireJwtAuth, checkBan, strictConfigMiddleware } = require('~/server/middleware');
+const { requireJwtAuth, strictConfigMiddleware } = require('~/server/middleware');
 const { getRoleByName } = require('~/models');
 
 const router = express.Router();
@@ -41,7 +41,6 @@ const checkCreate = generateCheckAccess({
 });
 
 router.use(requireJwtAuth);
-router.use(checkBan);
 /** A failed lookup must not bring back the base config: an override may switch this off. */
 router.use(strictConfigMiddleware);
 /** Before the checks below, so that people can take back consent when they may use nothing any more. */

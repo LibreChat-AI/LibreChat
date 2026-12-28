@@ -13,7 +13,7 @@ const {
 const isBanned = require('~/cache/accountBan');
 const { distributedLock } = require('~/cache/distributedLock');
 const { installers, listingMCP } = require('~/server/services/MarketplaceInstallers');
-const { requireJwtAuth, checkBan } = require('~/server/middleware');
+const { requireJwtAuth } = require('~/server/middleware');
 const configMiddleware = require('~/server/middleware/config/app');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const {
@@ -29,7 +29,6 @@ const db = require('~/models');
 const router = express.Router();
 
 router.use(requireJwtAuth);
-router.use(checkBan);
 router.use(configMiddleware);
 router.use(
   createMarketplaceRouter({

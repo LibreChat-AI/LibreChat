@@ -283,7 +283,6 @@ describe('browser setup HTTP protocol boundary', () => {
           Object.assign(req, { user: { id: owner } });
           next();
         },
-        checkBan: (_req, _res, next) => next(),
         requireSameOrigin: createSameOriginGuard({ trustedOrigins: [instance] }),
         banStore: { get: async () => undefined },
       }),
@@ -652,7 +651,6 @@ describe('browser setup HTTP protocol boundary', () => {
       },
       registry: () => createCodeEnvironmentRegistry(mongoose),
       requireJwtAuth: (_req, _res, next) => next(),
-      checkBan: (_req, _res, next) => next(),
       requireSameOrigin: createSameOriginGuard({ trustedOrigins: [instance] }),
       banStore: { get: async () => undefined },
     });

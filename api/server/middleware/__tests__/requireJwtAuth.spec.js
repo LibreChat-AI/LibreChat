@@ -12,6 +12,13 @@ const jwt = require('jsonwebtoken');
 
 // ── Mocks ──────────────────────────────────────────────────────────────
 
+jest.mock('../checkBan', () => (req, res, next) => {
+  if (req.user?.id === 'blocked') {
+    return res.status(403).json({ message: 'Blocked' });
+  }
+  next();
+});
+
 let mockPassportError = null;
 let mockRegisteredStrategies = new Set(['jwt']);
 /** The post-mint retirement read; defaults to an account no recovery has touched. */
@@ -81,6 +88,7 @@ jest.mock('@librechat/api', () => {
     normalizeContextValue(req.headers?.['x-correlation-id']);
   return {
     isEnabled: jest.fn(() => false),
+    continueAfterAccountCheck: actualApi.continueAfterAccountCheck,
     createRequiredTwoFactorGate: actualApi.createRequiredTwoFactorGate,
     createTermsAcceptanceGate: actualApi.createTermsAcceptanceGate,
     createTermsRouteGate: actualApi.createTermsRouteGate,
@@ -211,6 +219,20 @@ describe('requireJwtAuth tenant context chaining', () => {
     expect(err).toBeInstanceOf(Error);
     expect(err.message).toBe('JWT signature invalid');
     expect(getTenantId()).toBeUndefined();
+  });
+
+  it('applies the account block to signed-in reads and allows logout', async () => {
+    const visit = (method, baseUrl, path) =>
+      new Promise((resolve) => {
+        const req = mockReq({ id: 'blocked' }, { method, baseUrl, path });
+        const res = mockRes();
+        res.json.mockImplementation((body) => resolve(body));
+        requireJwtAuth(req, res, () => resolve('allowed'));
+      });
+
+    await expect(visit('GET', '/api/messages', '/')).resolves.toEqual({ message: 'Blocked' });
+    await expect(visit('GET', '/api/share', '/')).resolves.toEqual({ message: 'Blocked' });
+    await expect(visit('POST', '/api/auth', '/logout')).resolves.toBe('allowed');
   });
 
   it('sets ALS tenant context after passport auth succeeds', async () => {

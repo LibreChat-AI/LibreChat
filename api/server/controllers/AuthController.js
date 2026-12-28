@@ -60,7 +60,8 @@ const {
 } = require('~/server/services/OpenIDRefreshRecovery');
 const OpenIDRefreshFlight = require('~/server/services/OpenIDRefreshFlight');
 
-const AUTH_REFRESH_USER_PROJECTION = '-password -__v -totpSecret -backupCodes -federatedTokens';
+const AUTH_REFRESH_USER_PROJECTION =
+  '-password -__v -totpSecret -backupCodes -federatedTokens +agentTriggerDeletionStartedAt';
 const azureEndpoint = getAzureResponseEndpoint(process.env);
 /**
  * Max age (ms) LibreChat reuses a cached OpenID session token before forcing an IdP refresh.
