@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
-import { logger, UserNotDeletedError } from '@librechat/data-schemas';
+import { logger, tenantStorage, UserNotDeletedError } from '@librechat/data-schemas';
 import { FileSources, getCodeEnvRefs, PrincipalType } from 'librechat-data-provider';
 import type { TCheckpointerConfig, TFileConfig, MCPOptions, TFile } from 'librechat-data-provider';
 import type { AllMethods, FileClaims, IMongoFile } from '@librechat/data-schemas';
@@ -672,11 +672,12 @@ async function runErasure<File extends ErasureSnapshot>(
   await deps.deleteUserArtifacts(userId);
   await deleteUserMCPServers(userId, deps, tenantId);
   await deps.deleteActions({ user: userId });
+  // Self-service, admin and command-line deletion all need the departing person's
+  // tenant and grant until their webhooks and authorization have been released.
+  await tenantStorage.run({ tenantId, userId }, () => deps.withdrawTokenConnections(userId));
   await deps.deleteUserIntegrationAccounts?.(userId, tenantId);
   await deps.deleteTokens({ userId });
   await deps.removeUserFromAllGroups(userId, tenantId);
-  /** Before the access entries, so a failure in between leaves no usable connection unowned. */
-  await deps.withdrawTokenConnections(userId);
   await ownership.deleteAclEntriesForUser(userId);
   await deps.deleteSchedulesByUser(userId);
   await deps.deleteSubscriptions(userId);
