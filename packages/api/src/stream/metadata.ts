@@ -153,6 +153,8 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
   if (metadata.eventProject) patch.eventProject = metadata.eventProject;
   if (metadata.ephemeralRun) patch.ephemeralRun = metadata.ephemeralRun;
   if (metadata.codeApprovalMode) patch.codeApprovalMode = metadata.codeApprovalMode;
+  if (metadata.codeApprovalModeSentAt != null)
+    patch.codeApprovalModeSentAt = metadata.codeApprovalModeSentAt;
   if (metadata.sender) {
     patch.sender = metadata.sender;
   }

@@ -205,6 +205,14 @@ describe('the mode a run reports to a client that attaches to it', () => {
     }
   });
 
+  test('counts from the time a queued message was sent, although a trigger started it', async () => {
+    const metadata = { codeApprovalModeSentAt: 500, trigger: {} };
+    const read = jest.fn().mockResolvedValue({ mode: 'fullAccess', changedAt: 500 });
+    await expect(running(read, metadata)).resolves.toBe('fullAccess');
+    read.mockResolvedValue({ mode: 'fullAccess', changedAt: 499 });
+    await expect(running(read, metadata)).resolves.toBe('ask');
+  });
+
   test('a settled run, an unattended run and an older job report without reading the conversation', async () => {
     const read = jest.fn();
     await expect(running(read, { scheduleId: 'schedule-1' })).resolves.toBe('ask');

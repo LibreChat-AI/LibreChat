@@ -372,6 +372,7 @@ describe('createSubagentCompletionWakeupResolver', () => {
 
       expect(prepared?.status).toBe('ready');
       expect(prepared?.status === 'ready' && prepared.codeApprovalMode).toBe(mode);
+      expect(prepared).toMatchObject({ codeApprovalModeSentAt: expect.any(Number) });
     },
   );
 

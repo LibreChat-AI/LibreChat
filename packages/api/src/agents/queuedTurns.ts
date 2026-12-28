@@ -681,6 +681,7 @@ function createAgentQueuedTurnResolver({
     }
 
     const userId = envelope.principal.userId;
+    const conversationReadAt = now();
     const conversation = await methods.getConvo(userId, envelope.target.conversationId);
     if (
       conversation == null ||
@@ -905,6 +906,10 @@ function createAgentQueuedTurnResolver({
       claim.sessionTarget != null
         ? (conversation.codeApprovalMode ?? 'ask')
         : claim.codeApprovalMode;
+    const codeApprovalModeSentAt =
+      claim.sessionTarget != null
+        ? conversationReadAt
+        : (claim.codeApprovalModeSentAt ?? claim.createdAt).getTime();
 
     return {
       status: 'ready',
@@ -918,6 +923,7 @@ function createAgentQueuedTurnResolver({
       ...(claim.pluginContext != null && { pluginContext: claim.pluginContext }),
       ...(claim.manualSkills != null && { manualSkills: claim.manualSkills }),
       ...(codeApprovalMode != null && { codeApprovalMode }),
+      codeApprovalModeSentAt,
       ...(claim.reasoningOverride != null && { reasoningOverride: claim.reasoningOverride }),
       ...(claim.ephemeralRun != null && { ephemeral: toEphemeralRequest(claim.ephemeralRun) }),
       ...(claim.sessionTarget && { sessionRecipient: true as const }),

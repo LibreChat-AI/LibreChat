@@ -187,6 +187,35 @@ describe('Agent queued-turn continuation', () => {
     },
   );
 
+  it.each([undefined, NOW - 1_500])(
+    'hands over the mode a message was sent with, and when: %s',
+    async (sentAt) => {
+      const { methods, spies } = resolverMethods();
+      spies.getConvo.mockResolvedValue({
+        tenantId: 'tenant-1',
+        agent_id: 'agent-1',
+        ...{ codeApprovalMode: 'ask' },
+      });
+      const turn = {
+        ...claim(),
+        codeApprovalMode: 'fullAccess' as const,
+        ...(sentAt != null && { codeApprovalModeSentAt: new Date(sentAt) }),
+      };
+      spies.claimNextAgentQueuedTurn.mockResolvedValue({ outcome: 'acquired', claim: turn });
+      const resolve = createAgentQueuedTurnResolver({
+        methods,
+        getGenerationJob: async () => null,
+      });
+      await expect(
+        resolve(envelope(), { idempotencyKey: 'delivery-1' } as never),
+      ).resolves.toMatchObject({
+        status: 'ready',
+        codeApprovalMode: 'fullAccess',
+        codeApprovalModeSentAt: sentAt ?? turn.createdAt.getTime(),
+      });
+    },
+  );
+
   it.each([undefined, 'ask', 'acceptEdits', 'fullAccess'] as const)(
     'uses the recipient conversation approval mode %s for an agent-sent turn',
     async (codeApprovalMode) => {

@@ -42,6 +42,8 @@ export type RequestBody = {
   /** Browser IANA timezone used to resolve local-time prompt variables (e.g. `{{current_datetime}}`). */
   timezone?: string;
   codeApprovalMode?: CodeApprovalMode;
+  /** Epoch ms of `codeApprovalMode`, for a turn the server starts later than that. */
+  codeApprovalModeSentAt?: number;
   codeEnvironmentMode?: CodeEnvironmentMode;
   codeWorkspaces?: CodeWorkspaceSelection[];
   /** On a resume: the pending action it decides, and the generation the browser saw it in. */

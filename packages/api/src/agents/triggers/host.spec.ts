@@ -995,6 +995,7 @@ describe('createAgentTriggerExecutionHost continue adapter', () => {
             input: 'durable result',
             parentMessageId: 'response-1',
             codeApprovalMode: mode,
+            codeApprovalModeSentAt: 5,
           }),
         }),
       );
@@ -1004,6 +1005,7 @@ describe('createAgentTriggerExecutionHost continue adapter', () => {
       const body = JSON.parse(String(fetcher.mock.calls[0][1]?.body));
       expect(body.codeApprovalMode).toBe(mode);
       if (mode === undefined) expect(body).not.toHaveProperty('codeApprovalMode');
+      expect(body.codeApprovalModeSentAt).toBe(5);
     },
   );
 

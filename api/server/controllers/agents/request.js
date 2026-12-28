@@ -81,7 +81,7 @@ const {
   getSafeErrorMetadata,
   shouldPersistEventInitializationError,
   getInitializedAgentJobMetadata,
-  getStartedCodeApprovalMode,
+  getStartedCodeApproval,
   assistantBatchJob,
   partialAssistantFields,
   ensureEventTurnConversation,
@@ -1910,7 +1910,7 @@ async function continueRequest({
         agent_id: endpointOption.agent_id ?? req.body?.agent_id,
         // A model-only run's settings, which turns queued or promoted behind it replay.
         ephemeralRun: toEphemeralRun(req.body, req.config?.modelSpecs),
-        codeApprovalMode: getStartedCodeApprovalMode(req.body?.codeApprovalMode),
+        ...getStartedCodeApproval(req),
         // Persist temporary-chat state so a HITL resume keeps the resumed response
         // non-persisted instead of trusting the resume request to re-send the flag.
         ...resolveResumableRetention(req, createChatExpirationDate),
