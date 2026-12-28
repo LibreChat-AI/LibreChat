@@ -95,6 +95,7 @@ beforeAll(async () => {
     channels: db,
     identityStorage: createChannelIdentityStorage(mongoose),
     findUser: (id) => db.findUser({ _id: id }),
+    readSlackProfile: async () => ({ email: 'participant@example.test' }),
     getRole: (name) => db.getRoleByName(name),
     getConfig: async () => ({ enabled: true }),
     isPrincipalActive: db.isAgentTriggerPrincipalActive,
@@ -104,6 +105,7 @@ beforeAll(async () => {
   await scope(async () => {
     participant = await mongoose.models.User.create({
       email: 'participant@example.test',
+      emailVerified: true,
       role: 'USER',
       provider: 'local',
       tenantId,
