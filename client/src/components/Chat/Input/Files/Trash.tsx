@@ -164,18 +164,20 @@ export default function Trash() {
                     <p dir="auto" className="truncate" title={file.filename}>
                       {file.filename}
                     </p>
-                    {file.deletion && (
+                    {file.deletion ? (
                       <p className="text-text-secondary text-xs">
                         {localize(
                           running ? 'com_files_trash_deleting' : 'com_files_trash_delete_failed',
                         )}
+                        <span className="sm:hidden"> · {formatFileSize(file.bytes)}</span>
+                      </p>
+                    ) : (
+                      <p className="text-text-secondary text-xs sm:hidden">
+                        {timestamp}
+                        {' · '}
+                        {formatFileSize(file.bytes)}
                       </p>
                     )}
-                    <p className="text-text-secondary text-xs sm:hidden">
-                      {timestamp}
-                      {timestamp && ' · '}
-                      {formatFileSize(file.bytes)}
-                    </p>
                   </div>
                   <span className="hidden w-36 text-sm sm:block">{timestamp}</span>
                   <span className="hidden w-24 text-sm sm:block">{formatFileSize(file.bytes)}</span>
@@ -186,6 +188,7 @@ export default function Trash() {
                     mountByState
                     trigger={
                       <MenuButton
+                        disabled={running}
                         render={<Button variant="row-action" size="icon-xs" />}
                         aria-label={localize('com_files_action_for', {
                           action: localize('com_files_actions'),

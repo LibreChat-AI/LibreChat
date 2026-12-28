@@ -89,6 +89,15 @@ it('keeps a file whose deletion failed, without offering restore', async () => {
         purgeAfter: past,
         deletion: 'failed',
       },
+      {
+        file_id: 'going',
+        filename: 'going.txt',
+        bytes: 5,
+        type: 'text/plain',
+        trashedAt: past,
+        purgeAfter: past,
+        deletion: 'running',
+      },
     ],
     nextCursor: null,
   });
@@ -100,7 +109,8 @@ it('keeps a file whose deletion failed, without offering restore', async () => {
         </QueryClientProvider>
       </Provider>,
     );
-    expect(await screen.findByText('com_files_trash_delete_failed')).toBeInTheDocument();
+    expect(await screen.findByText(/com_files_trash_delete_failed/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_files_actions: going.txt' })).toBeDisabled();
     await userEvent.click(screen.getByRole('button', { name: 'com_files_actions: notes.txt' }));
     expect(await screen.findByRole('menuitem', { name: 'com_files_restore' })).toHaveAttribute(
       'aria-disabled',
