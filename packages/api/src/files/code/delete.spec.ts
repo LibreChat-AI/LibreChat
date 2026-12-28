@@ -97,6 +97,8 @@ it('invalidates a confirmed code pointer even when a later vector deletion fails
   const retained = {
     file_id: 'stored-file',
     embedded: true,
+    embeddingOwnersComplete: true,
+    unrecordedUpload: true as const,
     metadata: { codeEnvRef: ref },
   };
   const primary = jest.fn();

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { getE2EUser } from '../../../setup/user';
 import {
   deleteConversations,
@@ -23,6 +23,18 @@ const ARTIFACT_TEXT = [
   '</main>',
   ':::',
 ].join('\n');
+
+/** The pane mounts closed, then fades in while it slides. Its place is final once both have ended. */
+async function waitForRest(panel: Locator) {
+  await expect
+    .poll(() =>
+      panel.evaluate((node) => ({
+        opacity: getComputedStyle(node).opacity,
+        running: node.getAnimations().length,
+      })),
+    )
+    .toEqual({ opacity: '1', running: 0 });
+}
 
 async function openMobileArtifact(page: Page, title: string) {
   const conversationId = randomUUID();
@@ -47,6 +59,7 @@ async function openMobileArtifact(page: Page, title: string) {
   const panel = page.locator('#artifact-viewer');
   await expect(panel).toBeVisible({ timeout: 15000 });
   await expect(panel).toHaveAttribute('role', 'dialog');
+  await waitForRest(panel);
   return { conversationId, trigger, panel };
 }
 
@@ -86,7 +99,6 @@ test.describe('mobile artifact sheet drag and dismissal', () => {
       try {
         const separator = panel.getByRole('separator');
         await expect(separator).toHaveAttribute('aria-valuenow', '90');
-        await page.waitForTimeout(350);
 
         const initialStyles = await panel.evaluate((node) => {
           const backdrop = node.previousElementSibling as HTMLElement | null;
@@ -194,7 +206,6 @@ test.describe('mobile artifact sheet drag and dismissal', () => {
       );
       try {
         const separator = panel.getByRole('separator');
-        await page.waitForTimeout(350);
 
         /* 1) pointercancel below 30% must snap back to 90%, never dismiss. */
         await dragHandle(page, 700, 10, 10);
@@ -245,7 +256,6 @@ test.describe('mobile artifact sheet drag and dismissal', () => {
       );
       try {
         const separator = panel.getByRole('separator');
-        await page.waitForTimeout(350);
 
         /* 1) Touch swipe inside the modal sheet must not open the background navigation drawer. */
         const drawer = page.locator('#mobile-drawer');
@@ -326,8 +336,6 @@ test.describe('mobile artifact sheet drag and dismissal', () => {
         'Mobile sheet viewport parity',
       );
       try {
-        await page.waitForTimeout(350);
-
         /* Rotate to landscape phone viewport mid-session and verify clean bounds. */
         await page.setViewportSize({ width: 844, height: 390 });
         await expect(panel).toBeVisible();
@@ -343,6 +351,8 @@ test.describe('mobile artifact sheet drag and dismissal', () => {
         await page.setViewportSize({ width: 1280, height: 800 });
         await expect(panel).toHaveAttribute('role', 'region');
         await expect(page.locator('* + #artifact-viewer')).toHaveCount(0);
+        /* The docked panel is a new one, so it opens again. */
+        await waitForRest(panel);
         const desktopStyles = await panel.evaluate((node) => {
           const cs = getComputedStyle(node);
           return {
@@ -373,7 +383,6 @@ test.describe('mobile artifact sheet drag and dismissal', () => {
       try {
         const separator = panel.getByRole('separator');
         await expect(separator).toHaveAttribute('aria-valuenow', '90');
-        await page.waitForTimeout(350);
 
         const readFrame = () =>
           panel.evaluate((node) => {

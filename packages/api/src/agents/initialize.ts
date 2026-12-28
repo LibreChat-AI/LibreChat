@@ -2674,6 +2674,8 @@ export async function initializeAgent(
   const workspaceSecrets = {
     names: trustedCodeExecutionContext.commandSecrets,
     supported: trustedCodeExecutionContext.codeWorkspace?.commandSecrets === true,
+    disabled:
+      trustedCodeExecutionContext.codeEnvironmentConfigSchema?.workspaces?.commandSecrets === false,
   };
   let toolDefinitions = loadedToolDefinitions;
   let toolRegistry = loadedToolRegistry;

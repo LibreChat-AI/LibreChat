@@ -40,6 +40,7 @@ export function createCodeFileDeleter({
   req: TurnCaller,
   file: {
     file_id?: string;
+    deletionToken?: string;
     context?: string;
     user?: { toString(): string };
     tenantId?: string;
@@ -57,6 +58,7 @@ export function createCodeFileDeleter({
           file_id: file.file_id,
           userId: file.user?.toString() ?? req.user?.id ?? '',
           tenantId: file.tenantId,
+          deletionToken: file.deletionToken,
           refs: refs.map(([routeKey, ref]) => ({ routeKey, ref })),
         }))
       ) {
@@ -145,6 +147,7 @@ export function createCodeFileDeleter({
               file_id: file.file_id,
               userId: file.user?.toString() ?? req.user?.id ?? '',
               tenantId: file.tenantId,
+              deletionToken: file.deletionToken,
               refs: [{ routeKey: executionRouteKey, ref }],
             }))
           ) {

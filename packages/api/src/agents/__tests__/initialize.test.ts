@@ -5210,6 +5210,90 @@ describe('initializeAgent — execute_code capability expansion', () => {
   );
 
   it.each([
+    { name: 'an outdated computer', secrets: ['SHOP_TOKEN'], unusable: true, hint: true },
+    {
+      name: 'secrets the operator turned off',
+      secrets: ['SHOP_TOKEN'],
+      workspaces: { allowCheckoutSelection: false, commandSecrets: false },
+      unusable: true,
+      hint: false,
+    },
+    { name: 'an agent without secrets', secrets: [], unusable: false, hint: false },
+  ])(
+    'tells the model about an update only where one can help: $name',
+    async ({ secrets, workspaces, unusable, hint }) => {
+      const { agent, req, res, loadTools, db } = createMocks();
+      agent.tools = ['execute_code'];
+      agent.stateful_code_sessions = true;
+      agent.code_environment_id = 'personal-vm';
+      const baseURL = 'https://code.example.com/v1';
+      req.config = {
+        endpoints: {
+          [EModelEndpoint.agents]: {
+            statefulCodeSessions: {
+              environments: [
+                {
+                  id: 'personal-vm',
+                  name: 'Personal VM',
+                  type: 'attached',
+                  baseURL,
+                  owner: 'deployment',
+                  workerId: 'worker-a',
+                  configSchema: { workspaces },
+                },
+              ],
+            },
+          },
+        },
+      } as NonNullable<typeof req.config>;
+      const codeExecutionContext: CodeExecutionContext = {
+        baseUrl: baseURL,
+        codeSessionKey: 'execute_code:stateful:route:session',
+        executionProfile: 'stateful',
+        statefulSessions: true,
+        environmentId: 'personal-vm',
+        environmentType: 'attached',
+        bridgeWorkerId: 'worker-a',
+        codeEnvironmentConfigSchema: { workspaces },
+        commandSecrets: secrets.map((name) => ({ name, hosts: ['api.example.com'] })),
+        codeWorkspace: {
+          environmentId: 'personal-vm',
+          workspaceId: 'project-a',
+          operations: ['read_file', 'execute_command'],
+        },
+      };
+      loadTools.mockResolvedValue({
+        tools: [],
+        toolContextMap: {},
+        dynamicToolContextMap: {},
+        toolDefinitions: [],
+        hasDeferredTools: false,
+        codeExecutionContext,
+      });
+
+      const { toolDefinitions } = await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+          codeEnvAvailable: true,
+          statefulSessionsAvailable: true,
+        },
+        db,
+      );
+
+      const description = toolDefinitions?.find(({ name }) => name === 'bash_tool')?.description;
+      expect(description).toBeDefined();
+      expect(description?.includes('cannot use: SHOP_TOKEN')).toBe(unusable);
+      expect(description?.includes('@librechat/code@latest')).toBe(hint);
+    },
+  );
+
+  it.each([
     { ['q' + '_mcp_z'.repeat(4000)]: { approval_mode: 'ask' as const } },
     Object.fromEntries(
       Array.from({ length: 1025 }, (_, i) => [`${i}`, { approval_mode: 'ask' as const }]),

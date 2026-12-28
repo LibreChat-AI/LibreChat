@@ -482,6 +482,16 @@ describe('createAgentTriggerExecutionHost fire adapter', () => {
     ).rejects.toMatchObject({ notTaken: false, certainty: 'ambiguous' });
   });
 
+  it('records a refused start in words when its body carries the typed chat text', async () => {
+    const error = JSON.stringify({ type: 'host_error', message: 'Failed to start generation' });
+    const fetcher = fetchMock(async () => response({ error }, { status: 500 }));
+    const host = createAgentTriggerExecutionHost(deps(fetcher));
+
+    await expect(host.dispatch(createFireEnvelope())).rejects.toThrow(
+      'Agent trigger fire was rejected (500): Failed to start generation',
+    );
+  });
+
   it('does not mark an authorization rejection retryable', async () => {
     expect.hasAssertions();
     const fetcher = fetchMock(async () => response({ code: 'FORBIDDEN' }, { status: 403 }));

@@ -5,13 +5,21 @@ type VectorOwnership = {
   metadata?: { embeddedEntities?: string[] };
 };
 
+/** A check that refused a deletion before any request left for storage. */
+export class FileCleanupRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'FileCleanupRefusedError';
+  }
+}
+
 export function assertRetainedFileCleanup(
   embedded: boolean | undefined,
   hasCodeEnvRef: boolean,
   enabled: boolean | undefined,
 ): void {
   if ((embedded === true || hasCodeEnvRef) && enabled !== true) {
-    throw new Error('Retained file cleanup requires upgraded readers');
+    throw new FileCleanupRefusedError('Retained file cleanup requires upgraded readers');
   }
 }
 
@@ -25,10 +33,10 @@ export function assertVectorOwnership(
     entities != null &&
     (!Array.isArray(entities) || entities.some((id) => typeof id !== 'string' || !id))
   ) {
-    throw new Error('Invalid file embedding snapshot');
+    throw new FileCleanupRefusedError('Invalid file embedding snapshot');
   }
   if (file.embeddingOwnersComplete !== true) {
-    throw new Error('Complete vector ownership must be recorded before deletion');
+    throw new FileCleanupRefusedError('Complete vector ownership must be recorded before deletion');
   }
   if (file.unrecordedUpload !== true) {
     const start = ownershipTrackingStart == null ? NaN : Date.parse(ownershipTrackingStart);
@@ -45,7 +53,7 @@ export function assertVectorOwnership(
       trackedAt < start ||
       trackedAt > now
     ) {
-      throw new Error('Vector ownership predates the safe writer rollout');
+      throw new FileCleanupRefusedError('Vector ownership predates the safe writer rollout');
     }
   }
 }

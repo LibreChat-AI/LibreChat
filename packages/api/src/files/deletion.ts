@@ -6,6 +6,8 @@ export type FileDeletionOutcome = {
   failedFileIds?: string[];
   /** The failed files that an upload still holds. */
   lockedFiles?: FileLock[];
+  /** The failed files of which nothing was removed. */
+  intactFileIds?: string[];
 };
 
 /** The `{ tool_resource, file_id }` pair an agent resource unlink takes. */
