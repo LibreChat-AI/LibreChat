@@ -14,6 +14,7 @@ import { createHash } from 'node:crypto';
 import { ContentTypes } from 'librechat-data-provider';
 import type { ResponsesToolSchemaLimits } from 'librechat-data-provider';
 import type { ProcessedToolCall } from '@librechat/agents';
+import type { FilePlace } from '@librechat/data-schemas';
 import type { Response as ServerResponse } from 'express';
 import type {
   FunctionCallOutputItemParam,
@@ -64,7 +65,7 @@ import {
   type StreamHandlerConfig,
 } from './handlers';
 import { declaredClientToolNames, validateClientTools } from './clientTools';
-import { isResponseItemId, submittedFileIds, submittedResponseItem } from './replayItem';
+import { isResponseItemId, submittedFiles, submittedResponseItem } from './replayItem';
 import { extractFileContent } from '~/protection/adapters/submissions';
 import { describeInvalidCodeDecision } from '~/code/decision';
 import { createMcpServerNameResolver } from '../mcpIdentity';
@@ -421,7 +422,7 @@ export type InternalToolCallPart = {
  */
 export type InternalMessage = {
   [submittedResponseItem]?: string;
-  [submittedFileIds]?: string[];
+  [submittedFiles]?: FilePlace[];
   messageId?: string;
   role: 'system' | 'user' | 'assistant';
   content: string | Array<InternalContentPart | InternalToolCallPart>;
@@ -478,13 +479,13 @@ export function convertInputToMessages(
       const messageItem = item;
 
       let content: InternalMessage['content'];
-      let fileIds: string[] = [];
+      let named: FilePlace[] = [];
 
       if (typeof messageItem.content === 'string') {
         content = messageItem.content;
       } else if (Array.isArray(messageItem.content)) {
         content = convertContentParts(messageItem.content, files);
-        fileIds = messageItem.role === 'user' ? readPartFileIds(messageItem.content) : [];
+        named = messageItem.role === 'user' ? readFilePlaces(messageItem.content) : [];
       } else {
         content = '';
       }
@@ -506,7 +507,7 @@ export function convertInputToMessages(
       messages.push({
         role,
         content,
-        ...(fileIds.length && { [submittedFileIds]: fileIds }),
+        ...(named.length && { [submittedFiles]: named }),
         ...(messageItem.role === 'assistant' &&
           isResponseItemId(messageItem.id) && { [submittedResponseItem]: messageItem.id }),
       });
@@ -565,6 +566,17 @@ export function convertInputToMessages(
   }
 
   return messages;
+}
+
+/** The stored files that content parts name, by their places in what `convertContentParts` makes. */
+function readFilePlaces(parts: (InputContent | ModelContent)[]): FilePlace[] {
+  let part = 0;
+  return parts.flatMap((source) => {
+    if (!convertContentParts([source]).length) return [];
+    const named = readPartFileIds([source]).map((file_id) => ({ file_id, part }));
+    part += 1;
+    return named;
+  });
 }
 
 /** Maps Open Responses content parts to the content parts LibreChat persists. */

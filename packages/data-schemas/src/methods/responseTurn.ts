@@ -1,6 +1,6 @@
 import { isAllDataRetention, isForcedTemporaryRetention } from 'librechat-data-provider';
+import type { AppConfig, FilePlace, IMessage } from '~/types';
 import type { ConversationMethods } from './conversation';
-import type { AppConfig, IMessage } from '~/types';
 import type { MessageMethods } from './message';
 import { createConversationMethods } from './conversation';
 import { createMessageMethods } from './message';
@@ -46,7 +46,7 @@ export interface ResponseTurnWrites {
     | 'contextUpdates'
   > & {
     /** The stored files that a message of the person names. */
-    namedFileIds?: string[];
+    namedFiles?: readonly FilePlace[];
   })[];
 }
 

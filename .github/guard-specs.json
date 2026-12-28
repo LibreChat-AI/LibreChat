@@ -93,6 +93,12 @@
       "packages/api/src/admin/connections.ts",
       "packages/api/src/agents/events/"
     ],
+    "packages/api/src/agents/hitl/boundary.spec.ts": [
+      "api/app/",
+      "api/server/",
+      "packages/api/src/",
+      "packages/channel-gateway/src/"
+    ],
     "packages/api/src/agents/host/secrets.spec.ts": [".env.example"],
     "packages/api/src/agents/tools.spec.ts": ["e2e/setup/fake-model.js"],
     "packages/api/src/channels/deployment.spec.ts": [".env.example"],

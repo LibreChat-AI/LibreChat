@@ -1,5 +1,5 @@
 import { useMemo, Fragment } from 'react';
-import { ContentTypes } from 'librechat-data-provider';
+import { ContentTypes, withoutFilePlaceholders } from 'librechat-data-provider';
 import { withoutQuietGuide, shouldShowUnfinishedNotice } from '@librechat/chat';
 import { ContentFilterNotice, isContentFilteredMessage } from '@librechat/chat/components';
 import { MessageContext, MessagePartIndex, useMessageContext } from '@librechat/chat/react';
@@ -58,7 +58,7 @@ const SearchContent = ({
   const showUnfinished = shouldShowUnfinishedNotice(message);
 
   if (Array.isArray(message.content) && message.content.length > 0) {
-    const shown = withoutQuietGuide(message.content) ?? [];
+    const shown = withoutQuietGuide(withoutFilePlaceholders(message.content, message.files)) ?? [];
     const parts = shown.flatMap((part, index) => (part != null ? [{ part, index }] : []));
     /** Active agent from the latest preceding AGENT_UPDATE: post-steer content
      *  after a handoff belongs to that agent, not the message-level author.

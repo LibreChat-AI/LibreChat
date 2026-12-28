@@ -100,6 +100,26 @@ describe('SearchContent', () => {
     expect(screen.queryByTestId('markdown-lite')).not.toBeInTheDocument();
   });
 
+  it('leaves what stands for a file to its card, where the row has one', () => {
+    const content = [
+      { type: ContentTypes.TEXT, text: 'Look at this' },
+      { type: ContentTypes.TEXT, text: '[Image]' },
+    ] as TMessageContentParts[];
+    const shown = (files?: TMessage['files']) => {
+      const row = message({ isCreatedByUser: true, content, files });
+      const view = render(
+        <RecoilRoot>
+          <SearchContent message={row} />
+        </RecoilRoot>,
+      );
+      const text = view.container.textContent;
+      view.unmount();
+      return text;
+    };
+    expect(shown([{ file_id: 'a', parts: [1] }])).toBe('Look at this');
+    expect(shown()).toBe('Look at this[Image]');
+  });
+
   it('keeps rendering an ordinary text-only row as markdown', () => {
     render(
       <RecoilRoot>

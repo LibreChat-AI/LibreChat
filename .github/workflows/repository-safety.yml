@@ -49,3 +49,25 @@ jobs:
         run: node --test scripts/casing.test.mts
       - name: Reject paths that collide on case-insensitive file systems
         run: node scripts/casing.mts
+
+  # A workflow that starts on `pull_request_target` gives a fork's pull request a token that can
+  # write. target-rules.mjs names the two that may and what they may do. Runs on every pull
+  # request: a path filter could leave out the one that breaks a rule.
+  targets:
+    name: Hold the rules for pull_request_target
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.24.0'
+      - name: Install the YAML parser of the check
+        run: |
+          version=$(node -p "require('./package-lock.json').packages['node_modules/js-yaml'].version")
+          npm install --no-save --no-package-lock --ignore-scripts --no-audit --prefix "$RUNNER_TEMP/yaml" "js-yaml@$version"
+          ln -s "$RUNNER_TEMP/yaml/node_modules" node_modules
+      - name: Check the workflows
+        run: node --test .github/scripts/target-rules.test.mjs

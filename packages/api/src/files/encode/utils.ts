@@ -64,6 +64,21 @@ export type MissingAttachment = Pick<IMongoFile, 'file_id' | 'filename'>;
  */
 export type MissingAttachmentHandler = (file: MissingAttachment) => void;
 
+/** Receives each file whose content went into the prompt. */
+export type SentAttachmentHandler = (file: { file_id?: string }) => void;
+
+/** The ids of the files whose content is in the prompt with a message. A symbol, so that writing the
+ *  message as JSON leaves them out. */
+export const sentFileIds: unique symbol = Symbol('sentFileIds');
+export type SentFiles = { [sentFileIds]?: Set<string> };
+
+/** Notes on a message which of its files went into the prompt. */
+export function noteSentFiles(message: SentFiles): SentAttachmentHandler {
+  return ({ file_id }) => {
+    if (file_id) (message[sentFileIds] ??= new Set()).add(file_id);
+  };
+}
+
 /** Reports a storage miss to a tolerant caller; rethrows every other failure and strict misses. */
 export function skipMissingAttachment(
   error: unknown,

@@ -1,4 +1,4 @@
-import { ContentTypes } from 'librechat-data-provider';
+import { ContentTypes, withoutFilePlaceholders } from 'librechat-data-provider';
 import type { SearchResultData, StoredContentPart, TMessage } from 'librechat-data-provider';
 import {
   SPAN_REGEX,
@@ -201,7 +201,7 @@ export function getMessageClipboardSource(message?: TMessage | null): MessageCli
   }
   return {
     text: message?.text,
-    content: message?.content,
+    content: withoutFilePlaceholders(message?.content, message?.files),
     isCreatedByUser: message?.isCreatedByUser,
     error: message?.error,
   };

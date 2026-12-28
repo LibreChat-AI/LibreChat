@@ -27,6 +27,7 @@ import type { MCPRequestContext } from '~/mcp/request';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { ToolInputResumeValue } from './input';
 import type { MCPOAuthTokens } from '~/mcp/oauth';
+import type { ToolApprovalHook } from './hooks';
 import { createMCPRequestContext, cleanupMCPRequestContext } from '~/mcp/request';
 import { buildHITLRunWiring, buildToolApprovalExecutionConfig } from './runtime';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
@@ -275,9 +276,29 @@ const createTool = (toolName: string) =>
 async function build(
   saver: MemorySaver,
   tools: readonly string[] = [],
-  { waits = true, maxToolInputRounds = 5, approval = false, isFiltered = false } = {},
+  {
+    waits = true,
+    maxToolInputRounds = 5,
+    approval = false,
+    isFiltered = false,
+    hook,
+  }: {
+    waits?: boolean;
+    maxToolInputRounds?: number;
+    approval?: boolean;
+    isFiltered?: boolean;
+    hook?: ToolApprovalHook;
+  } = {},
 ) {
-  const wiring = approval ? buildHITLRunWiring({ enabled: true, ask: ['*'] }) : undefined;
+  const wiring =
+    approval || hook
+      ? buildHITLRunWiring(
+          { enabled: true, mode: 'bypass', ...(approval && { ask: ['*'] }) },
+          {},
+          [],
+          hook ? [{ hook }] : [],
+        )
+      : undefined;
   const handler = createToolExecuteHandler({
     loadTools: async () => ({
       loadedTools: [createTool('book'), createTool('look')],
@@ -374,6 +395,13 @@ const getOutputs = (run: TestRun) =>
 
 const accept = { action: 'accept', content: { day: 'Friday' } };
 
+const denies: ToolApprovalHook = () => ({ decision: 'deny', reason: 'not any more' });
+const asks: ToolApprovalHook = () => ({ decision: 'ask' });
+const changes: ToolApprovalHook = () => ({ updatedInput: { title: 'Dinner' } });
+const fails: ToolApprovalHook = () => {
+  throw new Error('broken');
+};
+
 describe('a question of an MCP server during a tool call', () => {
   it('waits, and sends the same call again with the answer and the state', async () => {
     book = ({ answers }) => (answers ? text('booked') : ask('opaque ✓ state'));
@@ -451,6 +479,59 @@ describe('a question of an MCP server during a tool call', () => {
     expect(third.getInterrupt()).toBeUndefined();
     expect(received).toHaveLength(2);
     expect(getOutputs(third)[nameOf('book')]).toContain('booked');
+  });
+
+  it.each<[string, boolean, ToolApprovalHook, number]>([
+    ['denies the call', false, denies, 1],
+    ['wants an approval', false, asks, 1],
+    ['fails', false, fails, 1],
+    ['changes the arguments', false, changes, 1],
+    ['denies the call', true, denies, 1],
+    ['changes the arguments', true, changes, 1],
+    ['wants an approval', true, asks, 2],
+    ['fails', true, fails, 2],
+  ])(
+    'judges the call again after the answer, when a rule %s (approved before: %s)',
+    async (_what, approval, hook, sent) => {
+      book = ({ answers }) => (answers ? text('booked') : ask());
+      const saver = new MemorySaver();
+      const first = await build(saver, ['book'], { approval });
+      await start(first);
+      let asking = first;
+      if (approval) {
+        asking = await build(saver, [], { approval });
+        await asking.resume({ 'call-book': { type: 'approve' } }, config);
+      }
+      const payload = getQuestion(asking);
+      expect(received).toHaveLength(1);
+
+      const last = await build(saver, [], { approval, hook });
+      await last.resume(answer(payload, accept), config);
+      expect(received).toHaveLength(sent);
+      expect(last.getInterrupt()).toBeUndefined();
+      const output = getOutputs(last)[nameOf('book')];
+      if (sent === 2) expect(output).toContain('booked');
+      else expect(output).not.toContain('booked');
+    },
+  );
+
+  it('takes no answer for an approval, and no approval for an answer', async () => {
+    book = ({ answers }) => (answers ? text('booked') : ask());
+    const saver = new MemorySaver();
+    const first = await build(saver, ['book'], { approval: true });
+    await start(first);
+    const answers = { 'call-book': accept };
+    const second = await build(saver, [], { approval: true });
+    await second.resume({ type: 'tool_input', id: 'other', answers }, config);
+    expect(received).toEqual([]);
+
+    const other = new MemorySaver();
+    await start(await build(other, ['book']));
+    expect(received).toHaveLength(1);
+    const third = await build(other);
+    await third.resume({ 'call-book': { type: 'approve' } }, config);
+    expect(received).toHaveLength(1);
+    expect(getQuestion(third).requests).toHaveLength(1);
   });
 
   it('fails a call that asks too often, and says so to the model', async () => {
@@ -714,6 +795,57 @@ describe('a server of an older revision that asks while its call stays open', ()
     expect(received).toHaveLength(1);
     expect(getOutputs(third)[nameOf('book')]).toContain('Friday');
   });
+
+  it.each<[string, boolean, ToolApprovalHook, boolean]>([
+    ['denies the call', false, denies, false],
+    ['wants an approval', false, asks, false],
+    ['fails', false, fails, false],
+    ['changes the arguments', false, changes, false],
+    ['denies the call', true, denies, false],
+    ['changes the arguments', true, changes, false],
+    ['wants an approval', true, asks, true],
+    ['fails', true, fails, true],
+  ])(
+    'gets no answer when a rule %s after it (approved before: %s), unless that was approved',
+    async (_what, approval, hook, isAnswered) => {
+      const saver = new MemorySaver();
+      const first = await build(saver, ['book'], { approval });
+      await start(first);
+      let asking = first;
+      if (approval) {
+        asking = await build(saver, [], { approval });
+        await asking.resume({ 'call-book': { type: 'approve' } }, config);
+      }
+      const last = await build(saver, [], { approval, hook });
+      await last.resume(answer(getQuestion(asking), pick, 'question'), config);
+      expect(last.getInterrupt()).toBeUndefined();
+      expect(received).toHaveLength(1);
+      const output = getOutputs(last)[nameOf('book')];
+      if (isAnswered) expect(output).toContain('Friday');
+      else expect(output).not.toContain('Friday');
+    },
+  );
+
+  it.each<[string, ToolApprovalHook | undefined, number]>([
+    ['accepts', undefined, 1],
+    ['denies', denies, 0],
+    ['cannot judge', fails, 0],
+  ])(
+    'runs with the arguments a person edited when the check %s them',
+    async (_what, hook, sent) => {
+      const saver = new MemorySaver();
+      await start(await build(saver, ['book'], { approval: true }));
+      const second = await build(saver, [], { approval: true, hook });
+      const edited = { type: 'edit' as const, updatedInput: { title: 'Dinner' } };
+      await second.resume({ 'call-book': edited }, config);
+      expect(received).toEqual(sent ? [{ tool: 'book', args: { title: 'Dinner' } }] : []);
+      if (!sent) return expect(second.getInterrupt()).toBeUndefined();
+      const third = await build(saver, [], { approval: true });
+      await third.resume(answer(getQuestion(second), pick, 'question'), config);
+      expect(received).toHaveLength(1);
+      expect(getOutputs(third)[nameOf('book')]).toContain('Friday');
+    },
+  );
 
   it('ends the call when a filter keeps the question from the person', async () => {
     question = { ...question, message: 'Is it PROTECTED-ROOM?' };
