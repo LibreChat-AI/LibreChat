@@ -5,7 +5,6 @@ import {
   PermissionBits,
   PermissionTypes,
 } from 'librechat-data-provider';
-import type { IUser } from '@librechat/data-schemas';
 import type { LoadedSkillStates, LoadSkillStatesParams } from './skillStates';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { SkillScope } from '~/agents/skills';
@@ -163,7 +162,7 @@ async function loadSkillUser<TPrincipal>(
   }
   const role = user.role ?? undefined;
   const allowed = await checkAccess({
-    user: { id: userId, role } as IUser,
+    user: { id: userId, role },
     permissionType: PermissionTypes.SKILLS,
     permissions: [Permissions.USE],
     getRoleByName,

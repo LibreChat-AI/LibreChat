@@ -104,10 +104,7 @@ const skillCheck = () =>
     getUserById: methods.getUserById,
     getUserPrincipals: methods.getUserPrincipals,
     hasPermission: methods.hasPermission,
-    getRoleByName: async (role) =>
-      ({ permissions: { SKILLS: { USE: role !== 'RESTRICTED' } } }) as unknown as Awaited<
-        ReturnType<AllMethods['getRoleByName']>
-      >,
+    getRoleByName: async (role) => ({ permissions: { SKILLS: { USE: role !== 'RESTRICTED' } } }),
   });
 
 async function run(accessibleSkillIds: Types.ObjectId[], options: RunOptions = {}) {

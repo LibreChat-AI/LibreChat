@@ -1,4 +1,3 @@
-import type { IRole } from '@librechat/data-schemas';
 import type { SkillUseCheck } from './access';
 import { createSkillUseCheck } from './access';
 
@@ -11,7 +10,7 @@ export const allowSkillUse: SkillUseCheck = ({ req }) => ({
 /** Unit fixtures supply the stored user and grants. The catalog suite uses MongoDB. */
 export const learningUse = createSkillUseCheck({
   getUserById: async () => ({ role: 'USER' }),
-  getRoleByName: async () => ({ permissions: { SKILLS: { USE: true } } }) as IRole,
+  getRoleByName: async () => ({ permissions: { SKILLS: { USE: true } } }),
   getUserPrincipals: async ({ userId }) => [userId],
   hasPermission: async () => true,
 });
