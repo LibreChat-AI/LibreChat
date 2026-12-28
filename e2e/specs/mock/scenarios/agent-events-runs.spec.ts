@@ -114,7 +114,7 @@ test.describe('agent events that start runs', () => {
     });
     await expect(follows).toContainText(`Watching ${item}`);
     await expect(follows.getByRole('listitem')).toHaveCount(1);
-    const conversations = await conversationIds(staged.userId);
+    const conversations = await conversationIds(staged.userId, staged.agent.id);
     const replies = page.getByText(EVENT_REPLY, { exact: true });
     await expect(replies).toHaveCount(0);
 
@@ -134,7 +134,7 @@ test.describe('agent events that start runs', () => {
     });
     await expect(replies).toHaveCount(2, { timeout: 60_000 });
     await drained(subscription.id);
-    expect(await conversationIds(staged.userId)).toEqual(conversations);
+    expect(await conversationIds(staged.userId, staged.agent.id)).toEqual(conversations);
     expect(page.url()).toContain(watching);
 
     /** The agent stops watching: the row goes, and the next review starts a chat of its own. */
@@ -145,7 +145,9 @@ test.describe('agent events that start runs', () => {
     const later = await deliver(request, 'pull_request_review', review(60, 6003));
     expect(later.body).toMatchObject({ code: 'routed', enqueued: 1, skipped: {} });
     await expect
-      .poll(async () => (await conversationIds(staged.userId)).length, { timeout: 60_000 })
+      .poll(async () => (await conversationIds(staged.userId, staged.agent.id)).length, {
+        timeout: 60_000,
+      })
       .toBe(conversations.length + 1);
     await drained(subscription.id);
     expect(await thread(watching)).toEqual(before);
@@ -169,7 +171,7 @@ test.describe('agent events that start runs', () => {
       window: { ms: 4000 },
     });
     await allowTools(request, token, subscription.id);
-    const conversations = await conversationIds(staged.userId);
+    const conversations = await conversationIds(staged.userId, staged.agent.id);
 
     /** A review, a comment on it and the checks, all on #50 and all inside four seconds. */
     for (const [event, payload] of [
@@ -185,7 +187,7 @@ test.describe('agent events that start runs', () => {
     await settled(request, token, subscription.id, ['success']);
 
     /** One conversation, one run on record, one turn that names all three. */
-    const after = await conversationIds(staged.userId);
+    const after = await conversationIds(staged.userId, staged.agent.id);
     expect(after).toHaveLength(conversations.length + 1);
     const started = after.filter((id) => !conversations.includes(id))[0];
     await page.goto(`/c/${encodeURIComponent(started)}`);
@@ -228,7 +230,7 @@ test.describe('agent events that start runs', () => {
       group: { by: 'item' },
     });
     await allowTools(request, token, subscription.id);
-    const conversations = await conversationIds(staged.userId);
+    const conversations = await conversationIds(staged.userId, staged.agent.id);
 
     /** The review starts the pull request's conversation; the comment and the checks arrive
      *  before the window closes and join that start instead of waiting to continue it. */
@@ -245,7 +247,7 @@ test.describe('agent events that start runs', () => {
     await settled(request, token, subscription.id, ['success']);
 
     /** One conversation, one run, and its one turn names all three events. */
-    const after = await conversationIds(staged.userId);
+    const after = await conversationIds(staged.userId, staged.agent.id);
     expect(after).toHaveLength(conversations.length + 1);
     const started = after.filter((id) => !conversations.includes(id))[0];
     await page.goto(`/c/${encodeURIComponent(started)}`);
@@ -273,13 +275,13 @@ test.describe('agent events that start runs', () => {
     });
     await allowTools(request, token, subscription.id);
     expect((await listSubscriptions(request, token, staged.agent.id)).placeholders).toBe(true);
-    const conversations = await conversationIds(staged.userId);
+    const conversations = await conversationIds(staged.userId, staged.agent.id);
 
     const answer = await deliver(request, 'pull_request_review', review(51, 5101));
     expect(answer.body).toMatchObject({ code: 'routed', enqueued: 1 });
     await drained(subscription.id);
     await settled(request, token, subscription.id, ['success']);
-    const started = (await conversationIds(staged.userId)).filter(
+    const started = (await conversationIds(staged.userId, staged.agent.id)).filter(
       (id) => !conversations.includes(id),
     )[0];
 
@@ -316,7 +318,7 @@ test.describe('agent events that start runs', () => {
     });
     expect(subscription.when?.rules).toHaveLength(1);
     await allowTools(request, token, subscription.id);
-    const before = await conversationIds(staged.userId);
+    const before = await conversationIds(staged.userId, staged.agent.id);
 
     /** The fixture pull request carries `needs-agent`, so its review starts a run. */
     const ran = await deliver(request, 'pull_request_review', review(45, 4501));
@@ -333,7 +335,7 @@ test.describe('agent events that start runs', () => {
 
     await drained(subscription.id);
     await settled(request, token, subscription.id, ['success']);
-    expect(await conversationIds(staged.userId)).toHaveLength(before.length + 1);
+    expect(await conversationIds(staged.userId, staged.agent.id)).toHaveLength(before.length + 1);
     const editor = await openAgentEventEditor(page, staged.agent.name);
     await expect(editor.getByRole('button', { name: /Conditions/ })).toContainText('1 rule');
   });
@@ -461,15 +463,19 @@ test.describe('agent events that start runs', () => {
     });
     await allowTools(request, token, subscription.id);
     const item = `${REPO}#70`;
-    const before = await conversationIds(staged.userId);
+    const before = await conversationIds(staged.userId, staged.agent.id);
 
     /** The review starts a chat, which then follows the pull request for the subscription. */
     const reviewed = await deliver(request, 'pull_request_review', review(70, 7001));
     expect(reviewed.body).toMatchObject({ code: 'routed', enqueued: 1, skipped: {} });
     await expect
-      .poll(async () => (await conversationIds(staged.userId)).length, { timeout: 60_000 })
+      .poll(async () => (await conversationIds(staged.userId, staged.agent.id)).length, {
+        timeout: 60_000,
+      })
       .toBe(before.length + 1);
-    const [started] = (await conversationIds(staged.userId)).filter((id) => !before.includes(id));
+    const [started] = (await conversationIds(staged.userId, staged.agent.id)).filter(
+      (id) => !before.includes(id),
+    );
 
     /** The checks finishing on it: a second turn in that chat, not a second chat. */
     const checked = await deliver(request, 'check_suite', checks(70, 7002));
@@ -478,7 +484,7 @@ test.describe('agent events that start runs', () => {
     await expect
       .poll(() => thread(started), { timeout: 90_000, intervals: [250, 500, 1000] })
       .toEqual({ count: 4, settled: true });
-    expect(await conversationIds(staged.userId)).toHaveLength(before.length + 1);
+    expect(await conversationIds(staged.userId, staged.agent.id)).toHaveLength(before.length + 1);
 
     await page.goto(`/c/${encodeURIComponent(started)}`);
     await expect(page.getByText(EVENT_REPLY, { exact: true })).toHaveCount(2);
@@ -502,12 +508,14 @@ test.describe('agent events that start runs', () => {
       connection: staged.connection,
       agentId: staged.agent.id,
     });
-    const before = await conversationIds(staged.userId);
+    const before = await conversationIds(staged.userId, staged.agent.id);
     const reviewed = await deliver(request, 'pull_request_review', review(75, 7501));
     expect(reviewed.body).toMatchObject({ code: 'routed', enqueued: 1 });
     await drained(subscription.id);
     await settled(request, token, subscription.id, ['success']);
-    const [started] = (await conversationIds(staged.userId)).filter((id) => !before.includes(id));
+    const [started] = (await conversationIds(staged.userId, staged.agent.id)).filter(
+      (id) => !before.includes(id),
+    );
 
     await page.goto(`/c/${encodeURIComponent(started)}`);
     const turn = page.getByTestId('event-turn');

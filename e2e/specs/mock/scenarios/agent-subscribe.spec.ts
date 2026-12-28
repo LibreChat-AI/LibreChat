@@ -92,8 +92,9 @@ test.describe('subscriptions an agent makes in a chat', () => {
     expect(subscriptions).toHaveLength(1);
     expect(subscriptions[0]).toMatchObject({ madeBy: 'agent', enabled: true });
 
-    /** The review is answered here, and in no other chat. */
-    const chats = await conversationIds(userId);
+    /** The review is answered here, and in no other chat of the agent's. */
+    const chats = await conversationIds(userId, agent.id);
+    expect(chats.map((id) => `/c/${id}`)).toEqual([chat]);
     const delivered = await deliver(page.request, 'pull_request_review', review(60, 6101));
     expect(delivered.body).toMatchObject({ code: 'routed', enqueued: 1 });
     await expect(messagesView(page).getByText(EVENT_REPLY, { exact: true })).toHaveCount(1, {
@@ -106,7 +107,7 @@ test.describe('subscriptions an agent makes in a chat', () => {
         { timeout: 60_000 },
       )
       .toEqual(['success']);
-    expect(await conversationIds(userId)).toEqual(chats);
+    expect(await conversationIds(userId, agent.id)).toEqual(chats);
 
     /** A pull request no chat follows starts nothing. */
     const other = await deliver(page.request, 'pull_request_review', review(61, 6102));
