@@ -33,7 +33,10 @@ const edge = (side: 'start' | 'end') => ({ 'data-part': `edge-${side}` });
 
 interface Drawing {
   motion: string;
-  icon: LucideIcon;
+  name: string;
+  nodes: IconNode;
+  /** Built on first use: nothing from `lucide-react` is called while the module loads. */
+  icon?: LucideIcon;
 }
 
 /**
@@ -46,45 +49,49 @@ const drawings = new Map<LucideIcon, Drawing>([
     Folders,
     {
       motion: 'projects',
-      icon: createLucideIcon('folders', [
+      name: 'folders',
+      nodes: [
         path(
           'front',
           'M20 17a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3.9a2 2 0 0 1-1.69-.9l-.81-1.2a2 2 0 0 0-1.67-.9H8a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2Z',
         ),
         path('side', 'M4 21a2 2 0 0 1-2-2V8', drawn),
         path('base', 'M4 21h14', drawn),
-      ]),
+      ],
     },
   ],
   [
     Workflow,
     {
       motion: 'automations',
-      icon: createLucideIcon('workflow', [
+      name: 'workflow',
+      nodes: [
         box('first', '3', '3'),
         box('second', '13', '13'),
         path('down', 'M7 11v4', butt),
         path('turn', 'M7 15a2 2 0 0 0 2 2'),
         path('across', 'M9 17h4', butt),
-      ]),
+      ],
     },
   ],
   [
     ChartNoAxesColumn,
     {
       motion: 'insights',
-      icon: createLucideIcon('chart-no-axes-column', [
+      name: 'chart-no-axes-column',
+      nodes: [
         path('low', 'M6 20V4', bar('10')),
         path('tall', 'M12 20V4', bar('0')),
         path('mid', 'M18 20V4', bar('6')),
-      ]),
+      ],
     },
   ],
   [
     BookOpen,
     {
       motion: 'prompts',
-      icon: createLucideIcon('book-open', [
+      name: 'book-open',
+      nodes: [
         path('spine', 'M12 7v14'),
         path('head-start', 'M3 3H8a4 4 0 0 1 4 4', cover('start')),
         path('foot-start', 'M3 18H9a3 3 0 0 1 3 3', cover('start')),
@@ -92,14 +99,15 @@ const drawings = new Map<LucideIcon, Drawing>([
         path('head-end', 'M21 3H16a4 4 0 0 0-4 4', cover('end')),
         path('foot-end', 'M21 18H15a3 3 0 0 0-3 3', cover('end')),
         path('side-end', 'M21 18a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1', edge('end')),
-      ]),
+      ],
     },
   ],
   [
     Cable,
     {
       motion: 'mcp',
-      icon: createLucideIcon('cable', [
+      name: 'cable',
+      nodes: [
         path('low-body', 'M17 19a1 1 0 0 1-1-1v-2a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2a1 1 0 0 1-1 1z'),
         path('low-left', 'M17 21v-2'),
         path('low-right', 'M21 21v-2'),
@@ -108,7 +116,7 @@ const drawings = new Map<LucideIcon, Drawing>([
         path('high-body', 'M4 10a2 2 0 0 1-2-2V6a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2a2 2 0 0 1-2 2z'),
         path('cord-high', 'M12 12v5.5a3.5 3.5 0 0 1-7 0V10', cord),
         path('cord-low', 'M12 12V6.5a3.5 3.5 0 0 1 7 0V14', cord),
-      ]),
+      ],
     },
   ],
 ]);
@@ -116,6 +124,6 @@ const drawings = new Map<LucideIcon, Drawing>([
 /** Renders an icon with the parts its movement needs; other icons pass through. */
 export function ActionIcon({ icon, motionEnabled = true, ...props }: Props): ReactElement {
   const drawing = motionEnabled ? drawings.get(icon) : undefined;
-  const Icon = drawing?.icon ?? icon;
+  const Icon = drawing ? (drawing.icon ??= createLucideIcon(drawing.name, drawing.nodes)) : icon;
   return <Icon {...props} data-icon-motion={motionEnabled ? drawing?.motion : 'off'} />;
 }
