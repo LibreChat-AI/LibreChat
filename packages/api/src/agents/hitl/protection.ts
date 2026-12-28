@@ -55,6 +55,7 @@ import {
 } from '~/protection/adapters/nested';
 import { getResumeAgentSnapshot, getResumeContentInspection } from './inspection';
 import { extractStoredMessageContent } from '~/protection/adapters/submissions';
+import { getChatErrorText, getChatFallbackText } from '../failures/host';
 import { isValidInstructionsPromptLink } from '../instructions/linked';
 import { LIBRECHAT_CHECKPOINT_NAMESPACE_KEY } from '../checkpointer';
 import { AttachmentObjectNotFoundError } from '~/files/encode/utils';
@@ -62,6 +63,7 @@ import { ASK_USER_QUESTION_TOOL_NAME } from './askUserQuestionTool';
 import { ContentFilterError } from '~/middleware/contentFilter';
 import { getMemoryAccess, getMemoryAgentId } from '../memory';
 import { applyCheckpointDelivery } from '../files/delivery';
+import { getMCPFailureText } from '../authority/readiness';
 import { hasActiveFilePolicy } from '~/protection/files';
 import { parseSkillMarkdown } from '../../skills/parse';
 import { inspectContent } from '~/protection/runtime';
@@ -1177,10 +1179,12 @@ export function getUserFacingResumeError(
   if (getRunRefusal(error) != null) {
     return JSON.stringify({ type: ErrorTypes.SUBSCRIPTION_RUN_REFUSED });
   }
-  if (hasResumeContentProtection(appConfig)) {
-    return GENERIC_RESUME_ERROR;
+  const mcp = getMCPFailureText(error);
+  if (mcp != null) return mcp;
+  if (hasResumeContentProtection(appConfig) || typeof error?.message !== 'string') {
+    return getChatFallbackText(error, GENERIC_RESUME_ERROR);
   }
-  return typeof error?.message === 'string' ? redactKeys(error.message) : GENERIC_RESUME_ERROR;
+  return getChatErrorText(error, redactKeys(error.message));
 }
 
 export const mergeUserSubmittedPaths = (

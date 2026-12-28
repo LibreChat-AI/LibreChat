@@ -157,7 +157,9 @@ describe('rejectChangedResumeProjectContext', () => {
         deps,
       ),
     ).resolves.toBe(true);
-    expect(deps.finalizeJob).toHaveBeenCalledWith(PROJECT_CONTEXT_CHANGED_REASON);
+    expect(deps.finalizeJob).toHaveBeenCalledWith(
+      JSON.stringify({ type: 'host_error', message: PROJECT_CONTEXT_CHANGED_REASON }),
+    );
   });
 
   it('finalizes and prunes a changed resume', async () => {
@@ -165,7 +167,9 @@ describe('rejectChangedResumeProjectContext', () => {
     await expect(
       rejectChangedResumeProjectContext({ ...params, req: createReq() }, deps),
     ).resolves.toBe(true);
-    expect(deps.finalizeJob).toHaveBeenCalledWith(PROJECT_CONTEXT_CHANGED_REASON);
+    expect(deps.finalizeJob).toHaveBeenCalledWith(
+      JSON.stringify({ type: 'host_error', message: PROJECT_CONTEXT_CHANGED_REASON }),
+    );
     expect(deps.deleteCheckpoint).toHaveBeenCalledTimes(1);
   });
 

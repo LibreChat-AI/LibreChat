@@ -3476,7 +3476,11 @@ describe('ResumableAgentController resume metadata', () => {
     );
     expect(mockGenerationJobManager.completeJob).toHaveBeenCalledWith(
       'conversation-123',
-      'An attached file could not be read from storage. Try again or upload it again.',
+      JSON.stringify({
+        type: ErrorTypes.HOST_ERROR,
+        code: 'ATTACHMENT_STORAGE_ERROR',
+        message: new AttachmentStorageError().message,
+      }),
       1000,
       expect.objectContaining({ beforeErrorPublication: expect.any(Function) }),
     );
@@ -3510,6 +3514,7 @@ describe('ResumableAgentController resume metadata', () => {
     expect(JSON.parse(stored)).toEqual({
       status: 403,
       code: 'subscription_run_refused',
+      type: ErrorTypes.HOST_ERROR,
       error: 'subscription_run_refused: binding_mismatch',
     });
     expect(stored).not.toContain('mcp_');
@@ -3581,13 +3586,16 @@ describe('ResumableAgentController resume metadata', () => {
 
     expect(mockGenerationJobManager.completeJob).toHaveBeenCalledWith(
       'conversation-123',
-      'Generation failed',
+      '{"type":"host_error","message":"Generation failed"}',
       1000,
       expect.objectContaining({ beforeErrorPublication: expect.any(Function) }),
     );
     expect(mockSaveMessage).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 'user-123' }),
-      expect.objectContaining({ error: true, text: 'Generation failed' }),
+      expect.objectContaining({
+        error: true,
+        text: '{"type":"host_error","message":"Generation failed"}',
+      }),
       expect.any(Object),
     );
     expect(JSON.stringify(mockGenerationJobManager.completeJob.mock.calls)).not.toContain(
@@ -3723,6 +3731,11 @@ describe('ResumableAgentController resume metadata', () => {
     await nextTick();
 
     const safeError = new AttachmentStorageError();
+    const text = JSON.stringify({
+      type: ErrorTypes.HOST_ERROR,
+      code: safeError.code,
+      message: safeError.message,
+    });
     expect(getDownloadStream).toHaveBeenCalledWith(req, file.storageKey, {
       signal: expect.any(AbortSignal),
     });
@@ -3732,13 +3745,13 @@ describe('ResumableAgentController resume metadata', () => {
     );
     expect(mockGenerationJobManager.completeJob).toHaveBeenCalledWith(
       'conversation-123',
-      safeError.message,
+      text,
       1000,
       expect.objectContaining({ beforeErrorPublication: expect.any(Function) }),
     );
     expect(mockSaveMessage).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 'user-123' }),
-      expect.objectContaining({ error: true, text: safeError.message }),
+      expect.objectContaining({ error: true, text }),
       expect.any(Object),
     );
     expect(mockDecrementPendingRequest).toHaveBeenCalled();
@@ -3772,6 +3785,7 @@ describe('ResumableAgentController resume metadata', () => {
     expect(res.json).toHaveBeenCalledWith({
       status: 409,
       code: ErrorTypes.RESOURCE_RECOVERY_REQUIRED,
+      type: ErrorTypes.HOST_ERROR,
       error: 'Attached resources could not be restored',
       generationProtocolVersion: 1,
     });
@@ -3812,6 +3826,7 @@ describe('ResumableAgentController resume metadata', () => {
       JSON.stringify({
         status: 409,
         code: ErrorTypes.RESOURCE_RECOVERY_REQUIRED,
+        type: ErrorTypes.HOST_ERROR,
         error: 'Attached resources could not be restored',
       }),
       1000,
@@ -3889,6 +3904,7 @@ describe('ResumableAgentController resume metadata', () => {
       JSON.stringify({
         status: 403,
         code: ErrorTypes.STATEFUL_CODE_ENVIRONMENT_NOT_ALLOWED,
+        type: ErrorTypes.HOST_ERROR,
         error: 'Stateful code environment is not allowed by this deployment: conversation',
       }),
       1000,
@@ -5613,6 +5629,7 @@ describe('ResumableAgentController resume metadata', () => {
         'conversation-123',
         JSON.stringify({
           ...metadata,
+          type: ErrorTypes.HOST_ERROR,
           error: error.message,
         }),
         1000,

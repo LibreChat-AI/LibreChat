@@ -29,6 +29,7 @@ import { PROJECT_RESOURCES_CHANGED } from '~/projects/turn';
 import { readRunTrigger } from '~/agents/authority/trigger';
 import { SESSION_START_SOURCE } from '../sessions/origin';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { getPlainErrorText } from '../failures/host';
 import { fill } from '~/agents/events/placeholders';
 import { dispatchAgentTrigger } from './dispatch';
 import { PLACE_REFUSED, waits } from './wait';
@@ -471,7 +472,7 @@ function errorMessage(value: unknown): string | undefined {
     if (key in record) {
       const message = record[key];
       if (typeof message === 'string' && message.length > 0) {
-        return message;
+        return getPlainErrorText(message);
       }
     }
   }

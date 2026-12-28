@@ -11,6 +11,9 @@ import { responseTenantId } from './scope';
 
 type RequestedAgent = NonNullable<Parameters<typeof validateResponseRequest>[1]>['agent'];
 
+/** A request as key sign-in leaves it. */
+type KeyRequest = Request & { apiKeyId?: { toString(): string }; apiKeyBound?: boolean };
+
 export interface BackgroundResponseHttpDependencies {
   /** Fail before any durable reservation; ordinary and worker execution do not use producer admission. */
   isAdmissionReady?: () => boolean;
@@ -90,7 +93,7 @@ export function createBackgroundResponseHttpHandlers(deps: BackgroundResponseHtt
           'invalid_request',
         );
       const principal = owner(req);
-      const key = (req as Request & { apiKeyId?: { toString(): string } }).apiKeyId;
+      const { apiKeyId: key, apiKeyBound }: KeyRequest = req;
       if (!principal || !key)
         return void sendResponsesErrorResponse(
           res,
@@ -117,7 +120,7 @@ export function createBackgroundResponseHttpHandlers(deps: BackgroundResponseHtt
         });
         return send(
           res,
-          await deps.service(req).create(envelope, idempotency, key.toString()),
+          await deps.service(req).create(envelope, idempotency, key.toString(), apiKeyBound),
           true,
         );
       } catch (error) {

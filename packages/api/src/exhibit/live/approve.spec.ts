@@ -4,7 +4,7 @@ import type { PreToolUseHookOutput } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
 import { clearToolApprovalHooks, registerToolApprovalHook } from '~/agents/hitl/hooks';
 import { setPluginHookSource } from '~/agents/hooks/source';
-import { approveTool } from './approve';
+import { checkTool, approveTool } from './approve';
 
 const user = { id: 'viewer', role: 'USER', idOnTheSource: null };
 let base: AppConfig;
@@ -18,14 +18,21 @@ afterEach(() => {
   setPluginHookSource(undefined);
 });
 
-const approve = (toolApproval?: Record<string, unknown>, tool = 'run', server = 'My Warehouse') => {
+const ask = <T>(
+  rules: (...call: Parameters<typeof checkTool>) => Promise<T>,
+  toolApproval?: Record<string, unknown>,
+  tool = 'run',
+  server = 'My Warehouse',
+): Promise<T> => {
   const agents =
     toolApproval &&
     agentsEndpointSchema.parse({ toolApproval: { enabled: true, ...toolApproval } });
   const config = agents ? { ...base, endpoints: { ...base.endpoints, agents } } : base;
   const { signal } = new AbortController();
-  return approveTool({ user, config }, { server, tool, args: { limit: 1 } }, signal);
+  return rules({ user, config }, { server, tool, args: { limit: 1 } }, signal);
 };
+const approve = (toolApproval?: Record<string, unknown>, tool?: string, server?: string) =>
+  ask(approveTool, toolApproval, tool, server);
 
 const addPluginHook = (answer: () => Promise<PreToolUseHookOutput>) =>
   setPluginHookSource({
@@ -91,5 +98,46 @@ describe('approveTool', () => {
     addPluginHook(hook);
     expect(await approve()).toBe(expected);
     expect(await approve({ mode: 'bypass' })).toBe(expected);
+  });
+});
+
+describe('checkTool', () => {
+  it.each([
+    ['allows', { mode: 'default', allow: ['run_mcp_*'] }, 'allow'],
+    ['asks', { mode: 'default' }, 'ask'],
+    ['denies', { mode: 'default', deny: ['run_mcp_*'] }, 'deny'],
+  ])('tells apart a policy that %s', async (_what, policy, expected) => {
+    expect(await ask(checkTool, policy)).toBe(expected);
+  });
+
+  it('takes the strictest answer to the names of a tool', async () => {
+    const policy = { mode: 'default', deny: ['warehouse_run_mcp_warehouse'] };
+    expect(await ask(checkTool, policy, 'warehouse_run', 'warehouse')).toBe('deny');
+  });
+
+  it.each<[string, () => Promise<PreToolUseHookOutput>]>([
+    ['changes the arguments', async () => ({ updatedInput: { limit: 2 } })],
+    ['fails', () => Promise.reject(new Error('broken'))],
+  ])('denies a tool when a plugin %s', async (_what, hook) => {
+    addPluginHook(hook);
+    expect(await ask(checkTool)).toBe('deny');
+    expect(await ask(checkTool, { mode: 'bypass' })).toBe('deny');
+  });
+
+  it.each<[string, () => Promise<PreToolUseHookOutput>, string]>([
+    ['fails', () => Promise.reject(new Error('broken')), 'deny'],
+    ['asks', async () => ({ decision: 'ask', reason: 'Check the amount.' }), 'ask'],
+  ])('answers for a hook beside the policy that %s', async (_what, hook, expected) => {
+    registerToolApprovalHook(() => hook);
+    expect(await ask(checkTool, { mode: 'bypass' })).toBe(expected);
+    /** The policy asks first here, and its reason is the one that is kept. */
+    expect(await ask(checkTool, { mode: 'default' })).toBe(expected);
+  });
+
+  it('tells plugins that nobody can answer their question', async () => {
+    const register = jest.fn(() => 0);
+    setPluginHookSource({ hasHooks: () => true, register });
+    await ask(checkTool);
+    expect(register).toHaveBeenCalledWith(expect.objectContaining({ askDecisionSupported: false }));
   });
 });

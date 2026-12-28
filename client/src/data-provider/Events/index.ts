@@ -443,11 +443,17 @@ export function useEventSetupAccess(enabled = true) {
 }
 
 /** The tenant's connections as whoever sets events up sees them. Needs `read:events`. */
+/** A removed connection stays in the answer until its webhooks are gone; no list shows it. */
+const kept = (list: AdminConnections): AdminConnections => ({
+  ...list,
+  connections: list.connections.filter((one) => !one.removing),
+});
+
 export function useEventSetupConnections(enabled = true) {
   return useQuery<AdminConnections>(
     [QueryKeys.agentEventSetupConnections],
     () => dataService.getAgentEventSetupConnections(),
-    { enabled, retry: false, refetchOnWindowFocus: true },
+    { enabled, retry: false, refetchOnWindowFocus: true, select: kept },
   );
 }
 

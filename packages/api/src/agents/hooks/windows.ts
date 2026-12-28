@@ -6,10 +6,16 @@ import type { ChildProcess, SpawnOptions } from 'node:child_process';
  * Windows PowerShell owns the only handle to an unnamed, non-inheritable job.
  * The kernel closes it on any shell exit, including forced termination. Attach
  * before running plugin code so even a short-lived shell cannot orphan a worker.
+ *
+ * The modules of the built-in commands are loaded by path. Left to look for one, PowerShell reads
+ * every module on the machine, which takes seconds, and a hook's shell ends too soon to save what
+ * it found.
  */
 function setup(blocking: boolean): string {
   return `try {
-  Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Utility.psd1')) -ErrorAction Stop
+  foreach ($name in 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Management') {
+    Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', $name, "$name.psd1")) -ErrorAction Stop
+  }
   Add-Type -ErrorAction Stop -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;

@@ -429,6 +429,9 @@ describe('servers whose sign-in was refused', () => {
       servers: ['sales'],
     });
     const waiting = refused({ user: { id: 'owner' } }, ['warehouse']);
-    expect(getInitializationFailure(asMCPLoadError(waiting, missing))).toEqual(answer);
+    expect(getInitializationFailure(asMCPLoadError(waiting, missing))).toEqual({
+      ...answer,
+      type: ErrorTypes.HOST_ERROR,
+    });
   });
 });

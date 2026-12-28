@@ -297,6 +297,7 @@ import { buildLangfuseConfig } from '~/langfuse/config';
 import { createRunFileMembers } from './files/members';
 import { getCustomEndpointConfig } from '~/app/config';
 import { isStableContextEnabled } from './promptCache';
+import { applyRulesToCode } from '~/agents/hitl/code';
 import { getToolDispatch } from './turnContext/tools';
 import { applySessionSpend } from './sessions/budget';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -5531,6 +5532,7 @@ export async function createRun({
   }
   runHandlers = reportCauses(runHandlers, toolHandler, signal, sessionSpend ? undefined : rater);
   runHandlers = redactSubagentFailures(runHandlers);
+  runHandlers = applyRulesToCode(runHandlers, hooks, hitl != null || a2aChildHost.canAsk);
   if (protection != null) {
     runHandlers = {
       ...runHandlers,

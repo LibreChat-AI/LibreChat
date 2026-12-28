@@ -8587,6 +8587,11 @@ export enum ErrorTypes {
    */
   CODE_FILES_RATE_LIMITED = 'code_files_rate_limited',
   /**
+   * A failure LibreChat raised itself, so no model provider is named for it. The payload carries
+   * the failure's `code` and `message` where they may be shown.
+   */
+  HOST_ERROR = 'host_error',
+  /**
    * The server that was writing the answer is gone.
    */
   RUN_PROCESS_LOST = 'run_process_lost',

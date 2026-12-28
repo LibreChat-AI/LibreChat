@@ -38,6 +38,17 @@ supply missing permissions or credentials. Hosts without a supported approval re
 calls requiring review. An inner/programmatic path that cannot evaluate the agent policy refuses
 execution rather than treating an automatic mode as a bypass. Input/output scripts are not part of this feature.
 
+## Tools called from code and from MCP Apps
+
+The rules and hooks of a run also decide about tools that its code calls through
+`run_tools_with_bash` or `run_tools_with_code`, in subagents too. Code cannot wait for a person,
+so a tool they would ask about is refused there, and the program receives the reason. List tools
+that code may use without a question under `allow`.
+
+A tool that an MCP App calls follows the endpoint's rules and hooks. The person confirms each of
+these calls in the App's view, so a rule that asks is already met. A denied tool is not called,
+and neither is one whose check fails or whose arguments a hook would change.
+
 ## Compatibility and rollback
 
 Existing agents inherit policy. Disabling `agentModes` disables authoring and remembered grants;

@@ -199,6 +199,7 @@ const {
   resolveGoogleVideoError,
   getMCPNote,
   getUserFacingRequestError,
+  getAttachmentRejectionText,
   hasGenerationContentProtection,
   decrementPendingRequest,
   maybePrewarmCodeSandbox,
@@ -4582,7 +4583,7 @@ class AgentClient extends BaseClient {
           this.modelBoundCurrentFiles = [];
           this.contentParts.push({
             type: ContentTypes.ERROR,
-            [ContentTypes.ERROR]: assistantFailureNotice(appConfig) ?? err.message,
+            [ContentTypes.ERROR]: getAttachmentRejectionText(err, appConfig),
           });
         } else if (isAgentRunCancellation(err, abortController.signal)) {
           logger.debug(
