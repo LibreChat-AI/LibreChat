@@ -6,6 +6,7 @@ const { getBufferString, HumanMessage } = require('@librechat/agents/langchain/m
 const {
   isEnabled,
   settleOutputTruncation,
+  noteSentFiles,
   checkAccess,
   logToolError,
   payloadParser,
@@ -1924,6 +1925,7 @@ class AgentClient extends BaseClient {
         agentEndpoint: this.options.agent.endpoint,
         imageDetail: this.options.imageDetail,
         onMissingFile,
+        onSentFile: noteSentFiles(message),
       },
       VisionModes.agents,
     );

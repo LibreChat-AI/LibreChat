@@ -1,16 +1,21 @@
 import type { StoredContentPart, TMessageContentParts } from './types/content';
+import type { PlacedFile } from './placeholders';
 import type { TFile } from './types/files';
 import type { TMessage } from './types';
 import { ContentTypes } from './types/runs';
 
 /** File-library records enrich a message without overwriting its turn-specific display metadata. */
-export function mergeMessageFile(file: Partial<TFile>, stored?: TFile): Partial<TFile> {
+export function mergeMessageFile(
+  file: Partial<TFile> & PlacedFile,
+  stored?: TFile,
+): Partial<TFile> & PlacedFile {
   if (!stored) return file;
   const textPreview = file.textPreview ?? stored.textPreview;
   const llmDeliveryPath = file.llmDeliveryPath ?? stored.llmDeliveryPath;
-  if (stored.textPreview === textPreview && stored.llmDeliveryPath === llmDeliveryPath)
+  const { parts } = file;
+  if (!parts && stored.textPreview === textPreview && stored.llmDeliveryPath === llmDeliveryPath)
     return stored;
-  return { ...stored, textPreview, llmDeliveryPath };
+  return { ...stored, textPreview, llmDeliveryPath, ...(parts && { parts }) };
 }
 
 /** A generated reasoning title describes the text as it existed at generation time.

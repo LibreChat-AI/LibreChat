@@ -458,8 +458,11 @@ test('a stored question shows its file as one of the web chat does', async () =>
         'file_id',
         'filename',
         'llmDeliveryPath',
+        'parts',
         'type',
       ]);
+      /** Copies keep the place beside the file, and the text that it points at. */
+      for (const { parts } of [own[0], link[0], project[0]]) assert.deepEqual(parts, [1], route);
     }
     /** Deleted, it is gone from the shared chats too; the question still names it. */
     const files = [{ file_id: file.file_id, filepath: file.filepath }];

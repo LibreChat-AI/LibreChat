@@ -321,3 +321,18 @@ describe('formatMessageCSVText', () => {
     );
   });
 });
+
+describe('a question that names its files', () => {
+  it('is exported without what stands for them', () => {
+    const message = {
+      sender: 'User',
+      content: [
+        { type: ContentTypes.TEXT, text: 'Look at this' },
+        { type: ContentTypes.TEXT, text: '[Image]' },
+      ],
+      files: [{ file_id: 'file-1', parts: [1] }],
+    } as Partial<TMessage>;
+    expect(formatMessageText({ message, localize })).toBe('>> User:\nLook at this');
+    expect(formatMessageCSVText({ message, localize })).toBe('Look at this');
+  });
+});

@@ -407,6 +407,13 @@ describe('mergeMessageFile', () => {
     expect(stored).not.toHaveProperty('textPreview');
   });
 
+  it('keeps the places that the file has in the message', () => {
+    const stored = { file_id: 'a', filename: 'a.pdf' } as TFile;
+    const merged = mergeMessageFile({ file_id: 'a', parts: [1] }, stored);
+    expect(merged).toMatchObject({ filename: 'a.pdf', parts: [1] });
+    expect(stored).not.toHaveProperty('parts');
+  });
+
   it('reuses the stored object when the message adds no display metadata', () => {
     const stored = { file_id: 'paste', textPreview: 'stored excerpt' } as TFile;
     expect(mergeMessageFile({ file_id: 'paste' }, stored)).toBe(stored);

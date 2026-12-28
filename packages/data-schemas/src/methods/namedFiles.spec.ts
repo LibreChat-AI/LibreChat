@@ -37,21 +37,22 @@ const add = async (fields: object = {}) => {
   return file_id;
 };
 
-const save = async (namedFileIds: string[], isCreatedByUser = true) => {
+const save = async (ids: string[], isCreatedByUser = true) => {
   const messageId = randomUUID();
   const message = { messageId, conversationId: randomUUID(), isCreatedByUser, text: 'Read it' };
   const { saveMessage } = createMessageMethods(mongoose);
-  await saveMessage({ userId: user }, message, { namedFileIds });
+  const namedFiles = ids.map((file_id, part) => ({ file_id, part }));
+  await saveMessage({ userId: user }, message, { namedFiles });
   return mongoose.models.Message.findOne({ messageId }).lean<{ files?: object[] }>();
 };
 
 describe('a question that names stored files', () => {
-  it('keeps what shows them, in their order, without address or text', async () => {
+  it('keeps what shows them and their places, in their order, without address or text', async () => {
     const [first, second] = [await add(), await add({ filename: 'more.txt' })];
     const shown = { type: 'text/plain', bytes: 18 };
     expect((await save([second, first, second]))?.files).toEqual([
-      { file_id: second, filename: 'more.txt', ...shown },
-      { file_id: first, filename: 'notes.txt', ...shown },
+      { file_id: second, filename: 'more.txt', ...shown, parts: [0, 2] },
+      { file_id: first, filename: 'notes.txt', ...shown, parts: [1] },
     ]);
   });
 

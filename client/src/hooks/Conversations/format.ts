@@ -1,5 +1,10 @@
 import { getActivityLabelPart, getActivityLabelText } from '@librechat/chat';
-import { ContentTypes, ToolCallTypes, stripOpaqueReasoning } from 'librechat-data-provider';
+import {
+  ContentTypes,
+  ToolCallTypes,
+  stripOpaqueReasoning,
+  withoutFilePlaceholders,
+} from 'librechat-data-provider';
 import type { StoredContentPart, TMessage, TMessageContentParts } from 'librechat-data-provider';
 import type { LocalizeFunction } from '~/common';
 
@@ -232,11 +237,12 @@ export function formatMessageText({
     return `**${sender}**\n${text}`;
   };
 
-  if (!message.content) {
+  const content = withoutFilePlaceholders(message.content, message.files);
+  if (!content) {
     return formatText(message.sender || '', message.text || '');
   }
 
-  return message.content
+  return content
     .filter((content) => content != null)
     .map((content) =>
       formatMessageContent({
@@ -262,12 +268,13 @@ export function formatMessageCSVText({
     return '';
   }
 
-  if (!message.content || message.content.length === 0) {
+  const content = withoutFilePlaceholders(message.content, message.files);
+  if (!content || content.length === 0) {
     return message.text || '';
   }
 
   const sender = message.sender || '';
-  const formatted = message.content
+  const formatted = content
     .filter((content) => content != null)
     .map((content) =>
       formatMessageContent({
