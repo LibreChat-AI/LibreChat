@@ -29,6 +29,7 @@ type Row = {
   isCreatedByUser?: boolean;
   userSubmittedPaths?: string[];
   playgroundOrigin?: boolean;
+  pluginContext?: PluginNote[];
 };
 type Dependencies = {
   getMessages: (
@@ -70,7 +71,7 @@ export async function handleMessageEdit(
     const message = (
       await deps.getMessages(
         { messageId, conversationId, user: req.user.id },
-        'conversationId content tokenCount quotes isCreatedByUser userSubmittedPaths playgroundOrigin',
+        'conversationId content tokenCount quotes isCreatedByUser userSubmittedPaths playgroundOrigin pluginContext',
       )
     )?.[0];
     if (!message || message.conversationId !== conversationId) {
@@ -88,20 +89,26 @@ export async function handleMessageEdit(
     if (index !== undefined && (typeof index !== 'number' || index < 0)) {
       return res.status(400).json({ error: 'Invalid index' });
     }
-    /** Plugins read what a person wrote, once the content rules have let it pass. */
-    const admit = async (): Promise<SubmissionAdmission> =>
-      message.isCreatedByUser === true
-        ? deps.admitSubmission(
-            {
-              text,
-              canAsk: true,
-              userId: req.user.id,
-              sessionId: conversationId,
-              sendUnchecked: req.body.sendUnchecked === true,
-            },
-            req.config,
-          )
-        : { ok: true };
+    /** Plugins read what a person wrote, once the content rules have let it pass. What they added
+     *  to the earlier text goes with it. */
+    const admit = async (): Promise<SubmissionAdmission> => {
+      if (message.isCreatedByUser !== true) {
+        return { ok: true };
+      }
+      const admission = await deps.admitSubmission(
+        {
+          text,
+          canAsk: true,
+          userId: req.user.id,
+          sessionId: conversationId,
+          sendUnchecked: req.body.sendUnchecked === true,
+        },
+        req.config,
+      );
+      return admission.ok && message.pluginContext?.length
+        ? { pluginContext: [], ...admission }
+        : admission;
+    };
     const reqCtx = { userId: req?.user?.id, interfaceConfig: req?.config?.interfaceConfig };
 
     if (index === undefined) {

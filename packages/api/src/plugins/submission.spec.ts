@@ -41,7 +41,7 @@ async function writePlugin(
   await fs.promises.writeFile(
     path.join(root, 'plugin.json'),
     JSON.stringify({
-      $schema: pluginSchemaId('plugin', '1.0.0'),
+      $schema: pluginSchemaId('plugin', '1.1.0'),
       name,
       ...(display && { displayName: display }),
     }),
