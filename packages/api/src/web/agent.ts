@@ -18,6 +18,7 @@ const WEB_SEARCH_URL_KEYS = [
   'tavilySearchUrl',
   'tavilyExtractUrl',
   'keenableApiUrl',
+  'kagiApiUrl',
 ] as const;
 
 /**

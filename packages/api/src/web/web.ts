@@ -62,6 +62,7 @@ type WebSearchOptionBlock =
   | 'tavilySearchOptions'
   | 'tavilyScraperOptions'
   | 'keenableSearchOptions'
+  | 'kagiSearchOptions'
   | 'keenableScraperOptions';
 
 const WEB_SEARCH_OPTION_BLOCKS: readonly WebSearchOptionBlock[] = [
@@ -70,6 +71,7 @@ const WEB_SEARCH_OPTION_BLOCKS: readonly WebSearchOptionBlock[] = [
   'tavilySearchOptions',
   'tavilyScraperOptions',
   'keenableSearchOptions',
+  'kagiSearchOptions',
   'keenableScraperOptions',
 ];
 
@@ -1126,6 +1128,10 @@ export async function loadWebSearchAuth({
   authResult.keenableSearchOptions = pickOptionFields(
     'keenableSearchOptions',
     webSearchConfig?.keenableSearchOptions,
+  );
+  authResult.kagiSearchOptions = pickOptionFields(
+    'kagiSearchOptions',
+    webSearchConfig?.kagiSearchOptions,
   );
   authResult.keenableScraperOptions = getKeenableScraperOptions(
     pickOptionFields('keenableScraperOptions', webSearchConfig?.keenableScraperOptions),

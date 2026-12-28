@@ -26,6 +26,11 @@ export const webSearchAuth = {
       keenableApiKey: 0 as const,
       keenableApiUrl: 0 as const,
     },
+    kagi: {
+      kagiApiKey: 1 as const,
+      /** Optional (0) */
+      kagiApiUrl: 0 as const,
+    },
   },
   scrapers: {
     firecrawl: {
@@ -95,6 +100,7 @@ export const webSearchUrlApiKeys: ReadonlyMap<TWebSearchKeys, TWebSearchKeys> = 
   ['tavilySearchUrl', 'tavilyApiKey'],
   ['tavilyExtractUrl', 'tavilyApiKey'],
   ['keenableApiUrl', 'keenableApiKey'],
+  ['kagiApiUrl', 'kagiApiKey'],
 ]);
 
 /** Every web search URL that receives an API key, and every key sent to one. */

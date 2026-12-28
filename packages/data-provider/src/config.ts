@@ -6192,6 +6192,7 @@ export enum SearchProviders {
   SEARXNG = 'searxng',
   TAVILY = 'tavily',
   KEENABLE = 'keenable',
+  KAGI = 'kagi',
 }
 
 export enum ScraperProviders {
@@ -6246,6 +6247,9 @@ export const webSearchSchema = z.object({
   keenableApiKey: z.string().optional().default('${KEENABLE_API_KEY}'),
   keenableApiKeyPreview: apiKeyPreviewSchema,
   keenableApiUrl: z.string().optional().default('${KEENABLE_API_URL}'),
+  kagiApiKey: z.string().optional().default('${KAGI_API_KEY}'),
+  kagiApiKeyPreview: apiKeyPreviewSchema,
+  kagiApiUrl: z.string().optional().default('${KAGI_API_URL}'),
   jinaApiKey: z.string().optional().default('${JINA_API_KEY}'),
   jinaApiKeyPreview: apiKeyPreviewSchema,
   jinaApiUrl: z.string().optional().default('${JINA_API_URL}'),
@@ -6333,6 +6337,13 @@ export const webSearchSchema = z.object({
       maxResults: z.number().int().min(1).max(20).optional(),
       site: z.string().optional(),
       attributionTitle: z.string().optional(),
+      timeout: z.number().int().nonnegative().max(120000).optional(),
+    })
+    .optional(),
+  /** Extraction replaces top-result snippets with page markdown; billable per unit, so off unless requested. */
+  kagiSearchOptions: z
+    .object({
+      extractPages: z.number().int().min(1).max(10).optional(),
       timeout: z.number().int().nonnegative().max(120000).optional(),
     })
     .optional(),

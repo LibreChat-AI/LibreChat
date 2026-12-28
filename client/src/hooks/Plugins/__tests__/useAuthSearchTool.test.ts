@@ -26,12 +26,40 @@ const emptyForm = (): SearchApiKeyFormData => ({
   tavilyApiKey: '',
   keenableApiKey: '',
   keenableApiUrl: '',
+  kagiApiKey: '',
+  kagiApiUrl: '',
   jinaApiKey: '',
   jinaApiUrl: '',
   cohereApiKey: '',
 });
 
 describe('useAuthSearchTool', () => {
+  it('forwards an explicitly empty Kagi URL as a clear operation', () => {
+    const { result } = renderHook(() => useAuthSearchTool());
+
+    act(() => result.current.installTool(emptyForm(), { kagiApiUrl: true }));
+
+    expect(mockMutate).toHaveBeenCalledWith({
+      pluginKey: Tools.web_search,
+      action: 'install',
+      auth: { kagiApiUrl: '' },
+      isEntityTool: true,
+    });
+  });
+
+  it('omits a pristine empty Kagi URL', () => {
+    const { result } = renderHook(() => useAuthSearchTool());
+
+    act(() => result.current.installTool(emptyForm()));
+
+    expect(mockMutate).toHaveBeenCalledWith({
+      pluginKey: Tools.web_search,
+      action: 'install',
+      auth: {},
+      isEntityTool: true,
+    });
+  });
+
   it('forwards an explicitly empty Keenable URL as a clear operation', () => {
     const { result } = renderHook(() => useAuthSearchTool());
 

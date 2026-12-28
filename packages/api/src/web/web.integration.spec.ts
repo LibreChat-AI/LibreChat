@@ -14,6 +14,7 @@ import {
 } from '@librechat/data-schemas';
 import type { TCustomConfig, TWebSearchConfigInput } from 'librechat-data-provider';
 import type { AppConfig, IConfig } from '@librechat/data-schemas';
+import type { SearchToolConfig } from '@librechat/agents';
 import type { AddressInfo } from 'node:net';
 import { encryptConfigSecretFields } from '~/admin/secrets';
 import { resolveWebSearchSSRFAgents } from './agent';
@@ -150,7 +151,8 @@ describe('web search credentials reach the search library', () => {
     /** Firecrawl's option block is typed looser than the library's and no case here sets it. */
     const { firecrawlOptions: _firecrawlOptions, ...searchConfig } = authResult;
     const agents = resolveWebSearchSSRFAgents(authResult, webSearchConfig?.allowedAddresses);
-    const tool = createSearchTool({ ...searchConfig, ...agents, logger });
+    /** The Kagi provider is new here; the installed agents union does not know it yet. */
+    const tool = createSearchTool({ ...(searchConfig as SearchToolConfig), ...agents, logger });
     await tool.invoke({ query: 'librechat' });
     return requests.splice(0);
   }
@@ -690,8 +692,9 @@ describe('web search rerankerTimeout reaches the reranker', () => {
 
     const { firecrawlOptions: _firecrawlOptions, ...searchConfig } = authResult;
     const agents = resolveWebSearchSSRFAgents(authResult, webSearchConfig?.allowedAddresses);
+    /** The Kagi provider is new here; the installed agents union does not know it yet. */
     const tool = createSearchTool({
-      ...searchConfig,
+      ...(searchConfig as SearchToolConfig),
       ...agents,
       logger,
     });

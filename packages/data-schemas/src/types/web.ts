@@ -12,6 +12,8 @@ export type TWebSearchKeys =
   | 'tavilyExtractUrl'
   | 'keenableApiKey'
   | 'keenableApiUrl'
+  | 'kagiApiKey'
+  | 'kagiApiUrl'
   | 'jinaApiKey'
   | 'jinaApiUrl'
   | 'cohereApiKey';

@@ -164,6 +164,24 @@ function ApiKeyDialogContent({
         },
       },
     },
+    {
+      key: SearchProviders.KAGI,
+      label: localize('com_ui_web_search_provider_kagi'),
+      inputs: {
+        kagiApiKey: {
+          placeholder: localize('com_ui_enter_api_key'),
+          type: 'password' as const,
+          link: {
+            url: 'https://kagi.com/settings/account',
+            text: localize('com_ui_web_search_provider_kagi_key'),
+          },
+        },
+        kagiApiUrl: {
+          placeholder: localize('com_ui_web_search_kagi_url'),
+          type: 'text' as const,
+        },
+      },
+    },
   ];
 
   const rerankerOptions: DropdownOption[] = [

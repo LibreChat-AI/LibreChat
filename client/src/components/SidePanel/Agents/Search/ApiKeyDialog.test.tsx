@@ -356,6 +356,26 @@ describe('ApiKeyDialog', () => {
     expectLink('com_ui_web_search_reranker_cohere_key');
   });
 
+  it('shows the Kagi key and custom URL inputs when Kagi is selected', () => {
+    mockUseGetStartupConfig.mockReturnValue({ data: {} });
+    render(<ApiKeyDialog {...defaultProps} />);
+
+    fireEvent.click(screen.getByText('com_ui_web_search_provider_kagi'));
+
+    expect(screen.getByPlaceholderText('com_ui_enter_api_key')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('com_ui_web_search_kagi_url')).toBeInTheDocument();
+  });
+
+  it('shows static text for a pinned Kagi provider without a dropdown', () => {
+    mockUseGetStartupConfig.mockReturnValue({
+      data: { webSearch: { searchProvider: SearchProviders.KAGI } },
+    });
+    render(<ApiKeyDialog {...defaultProps} />);
+
+    expect(screen.getByText('com_ui_web_search_provider_kagi')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /provider/i })).not.toBeInTheDocument();
+  });
+
   it('does not render provider section if SYSTEM_DEFINED', () => {
     mockUseGetStartupConfig.mockReturnValue({ data: {} });
     const props = {
