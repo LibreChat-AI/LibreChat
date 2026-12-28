@@ -16,6 +16,7 @@ export async function finalizeFileDeletion(
   {
     deletedFileIds,
     failedFileIds,
+    removedFileIds,
     files,
     userId,
     tenantId,
@@ -23,6 +24,8 @@ export async function finalizeFileDeletion(
   }: {
     deletedFileIds: string[];
     failedFileIds: string[];
+    /** Files of which something may be gone. Without it, no failed file counts as intact. */
+    removedFileIds?: Iterable<string>;
     files: FileDeletionSnapshot[];
     userId: string;
     tenantId?: string;
@@ -33,6 +36,7 @@ export async function finalizeFileDeletion(
     deleteFiles,
     getClaimedFiles,
     removeAgentResourceFilesFromAllAgents,
+    failTrashedFiles,
     logger,
   }: {
     deleteFiles: (
@@ -42,13 +46,37 @@ export async function finalizeFileDeletion(
     ) => Promise<DeleteFilesResult>;
     getClaimedFiles?: FileLockDeps['getClaimedFiles'];
     removeAgentResourceFilesFromAllAgents: (params: { file_ids: string[] }) => Promise<unknown>;
+    /** Withholds restore from the files in Trash of which something may be gone. */
+    failTrashedFiles?: (
+      targets: Array<{ fileId: string; userId: string; tenantId?: string | null }>,
+    ) => Promise<void>;
     logger: { error: (message: string, metadata: unknown) => void };
   },
 ): Promise<FinalizedDeletion> {
   const failed = new Set(failedFileIds);
+  const removed = removedFileIds && new Set(removedFileIds);
   const pending = [...new Set(deletedFileIds)].filter((id) => !failed.has(id));
   const finish = async (deletedFileIds: string[]): Promise<FinalizedDeletion> => {
-    const outcome = { deletedFileIds, failedFileIds: [...failed] };
+    const intactFileIds = removed ? [...failed].filter((id) => !removed.has(id)) : [];
+    const outcome = {
+      deletedFileIds,
+      failedFileIds: [...failed],
+      ...(intactFileIds.length > 0 && { intactFileIds }),
+    };
+    const partial = files
+      .filter((file) => failed.has(file.file_id) && removed?.has(file.file_id))
+      .map((file) => ({
+        fileId: file.file_id,
+        userId: file.user?.toString() ?? userId,
+        tenantId: file.tenantId,
+      }));
+    if (partial.length > 0 && failTrashedFiles) {
+      try {
+        await failTrashedFiles(partial);
+      } catch (error) {
+        logger.error('Error marking partly deleted files in Trash', getSafeErrorMetadata(error));
+      }
+    }
     if (failed.size === 0 || !getClaimedFiles) return outcome;
     const lockedFiles = await findFileLocks(
       { userId, tenantId, fileIds: outcome.failedFileIds, settleHours },

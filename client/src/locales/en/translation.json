@@ -1765,6 +1765,8 @@
   "com_files_locked_admin": "Some files were kept because an upload is still using them or was interrupted. Try again in a few minutes. If that doesn't help, ask your administrator to release them.",
   "com_files_locked_until": "Some files were kept because it's not certain that adding them to file search has finished. You can delete them after {{date}} at the latest.",
   "com_files_trash_change_error": "Some files could not be updated. Try again.",
+  "com_files_trash_delete_failed": "Deleting didn't finish, so this file can't be restored. Delete it again, or ask your administrator.",
+  "com_files_trash_deleting": "Being deleted",
   "com_files_load_error": "Your files could not be loaded",
   "com_files_filters": "Filters",
   "com_files_empty_library": "You have no files yet",

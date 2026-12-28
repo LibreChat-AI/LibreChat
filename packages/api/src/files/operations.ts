@@ -8,6 +8,7 @@ import type {
   FileSearchUpload,
 } from '@librechat/data-schemas';
 
+import { FileCleanupRefusedError } from './eligibility';
 import { RagEmbeddingError } from './rag/errors';
 
 export type FileStorageUploadObserver = (outcome?: 'rejected') => void;
@@ -131,6 +132,7 @@ export function isDefinitiveFileStorageFailure(error: unknown): boolean {
   // RAG wraps the HTTP failure; inspect at most two nested causes.
   for (let depth = 0; depth < 3; depth++) {
     if (typeof current !== 'object' || current === null) return false;
+    if (current instanceof FileCleanupRefusedError) return true;
     if (current instanceof RagEmbeddingError) {
       return current.code === 'RAG_EMBEDDING_REFUSED';
     }

@@ -37,7 +37,7 @@ type TrashRecord = {
 };
 
 interface PurgeDependencies {
-  retryTrashedFile: (file: TrashRecord) => Promise<void>;
+  retryTrashedFile: (file: TrashRecord, untouched?: boolean) => Promise<void>;
   claimTrashedFile: (
     now: Date,
     target?: Target,
@@ -46,7 +46,12 @@ interface PurgeDependencies {
   processDeleteRequest: (params: {
     req: ReturnType<typeof createExpiredFileSweepRequest>;
     files: TrashRecord[];
-  }) => Promise<{ deletedFileIds: string[]; failedFileIds: string[] }>;
+  }) => Promise<{
+    deletedFileIds: string[];
+    failedFileIds: string[];
+    /** Failed files of which nothing was removed. */
+    intactFileIds?: string[];
+  }>;
 }
 
 async function removeClaimedFile(
@@ -55,6 +60,7 @@ async function removeClaimedFile(
   appConfig?: AppConfig,
   loadAppConfig?: () => Promise<AppConfig | undefined>,
 ) {
+  let untouched = false;
   try {
     const config = await resolveExpiredFileSweepConfig({ appConfig, file, loadAppConfig });
     const req = createExpiredFileSweepRequest({ appConfig: config, file, userId: file.user });
@@ -64,11 +70,12 @@ async function removeClaimedFile(
       !result.failedFileIds.includes(file.file_id)
     )
       return true;
+    untouched = result.intactFileIds?.includes(file.file_id) === true;
   } catch (error) {
     await deps.retryTrashedFile(file);
     throw error;
   }
-  await deps.retryTrashedFile(file);
+  await deps.retryTrashedFile(file, untouched);
   return false;
 }
 
@@ -263,6 +270,7 @@ export function createTrashHandlers(
           tenantId: req.user.tenantId,
           limit: resolvedLimit,
           includeTotal: true,
+          leaseHours: req.config?.fileTrashPurgeLeaseHours,
           cursorFormat: wantsOpaqueCursor ? 'opaque' : 'legacy',
           ...(resolvedSortOrder !== 'desc' && { sortOrder: resolvedSortOrder }),
           ...(typeof search === 'string' && search.length > 0 && { search }),

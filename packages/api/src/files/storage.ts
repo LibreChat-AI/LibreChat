@@ -3,7 +3,11 @@ import type { ClearFileEmbeddingsParams, FileStorageCleanupParams } from '@libre
 import type { CodeEnvReferenceSet } from 'librechat-data-provider';
 import type { FileDeleteStorage, StuckSearchUploads } from './operations';
 import type { FileStorageDeletionObserver } from './dispatch';
-import { assertRetainedFileCleanup, assertVectorOwnership } from './eligibility';
+import {
+  assertVectorOwnership,
+  FileCleanupRefusedError,
+  assertRetainedFileCleanup,
+} from './eligibility';
 import { withFileDeletion, isDefinitiveFileStorageFailure } from './operations';
 import { getSafeErrorMetadata } from '../utils/errors';
 import { getSearchSettledBefore } from './locks';
@@ -103,6 +107,7 @@ export function createDeleteFileWithSecondaryStorage<
   isFileStorageClean,
   fileStorage,
   logger,
+  onRemoval,
 }: {
   source: string;
   deleteFile: DeleteStorageFile<TRequest, TFile, TClient>;
@@ -111,7 +116,11 @@ export function createDeleteFileWithSecondaryStorage<
   isFileStorageClean: (data: FileStorageCleanupParams) => Promise<boolean>;
   fileStorage: FileDeleteStorage;
   logger: { warn: (message: string, error: unknown) => void };
+  /** Called once something of the file may be gone. Silence means a failure removed nothing. */
+  onRemoval?: () => void;
 }): DeleteStorageFile<TRequest, TFile, TClient> {
+  /** These hold several copies, so one refused request says nothing about the others. */
+  const copies = new Set<string>([FileSources.vectordb, FileSources.execute_code]);
   return async (req, file, client) => {
     const hasCodeEnvRef =
       getCodeEnvRefs(file.metadata as CodeEnvReferenceSet | undefined).length > 0;
@@ -133,15 +142,26 @@ export function createDeleteFileWithSecondaryStorage<
           assertVectorOwnership(file, req.config?.fileConfig?.vectorOwnershipTrackingStart);
           onOutcomeUnknown();
         }
-        const vectors = await getDeleteFile(FileSources.vectordb)(req, {
-          ...file,
-          embedded: true,
-          embeddingOwnersComplete: true,
-          unrecordedUpload: true,
-          metadata: { embeddedEntities: stuckSearch.namespaces },
-        });
+        let vectors: unknown;
+        try {
+          vectors = await getDeleteFile(FileSources.vectordb)(req, {
+            ...file,
+            embedded: true,
+            embeddingOwnersComplete: true,
+            unrecordedUpload: true,
+            metadata: { embeddedEntities: stuckSearch.namespaces },
+          });
+        } catch (error) {
+          if (!(error instanceof FileCleanupRefusedError)) onRemoval?.();
+          throw error;
+        }
         if (!isDeleted(vectors)) throw new Error('Vector deletion was not confirmed');
+        onRemoval?.();
         await stuckSearch.release();
+      }
+      /* The copy deletes run side by side, so a vector refusal must come before the code copy goes. */
+      if (file.embedded === true && hasCodeEnvRef) {
+        assertVectorOwnership(file, req.config?.fileConfig?.vectorOwnershipTrackingStart);
       }
       const secondaries: Array<DeleteStorageFile<TRequest, TFile>> = [];
       let vectorIndex = -1;
@@ -154,25 +174,36 @@ export function createDeleteFileWithSecondaryStorage<
       }
 
       let primaryStarted = false;
+      /** Whether a failed request certainly left every byte in place. */
+      const keptAll = (error: unknown, primary: boolean): boolean => {
+        if (error instanceof FileCleanupRefusedError) return true;
+        if (!primary || copies.has(source)) return false;
+        return !primaryStarted || isDefinitiveFileStorageFailure(error);
+      };
       const remove = async (
         operation: () => Promise<unknown>,
-        primary = false,
+        { primary = false, skips = false }: { primary?: boolean; skips?: boolean } = {},
       ): Promise<unknown> => {
+        let result: unknown;
         try {
-          return await operation();
+          result = await operation();
         } catch (error) {
           if (!isMissingStorageError(error)) {
             if ((!primary || primaryStarted) && !isDefinitiveFileStorageFailure(error)) {
               onOutcomeUnknown();
             }
+            if (!keptAll(error, primary)) onRemoval?.();
             throw error;
           }
           logger.warn(
             'File storage was already missing during delete',
             getSafeErrorMetadata(error),
           );
-          return { deleted: true };
+          result = { deleted: true };
         }
+        /* The vector deleter answers nothing only when it sent nothing. */
+        if (!skips || result !== undefined) onRemoval?.();
+        return result;
       };
 
       const reconcileVectors = async (): Promise<void> => {
@@ -198,7 +229,9 @@ export function createDeleteFileWithSecondaryStorage<
         delete file.metadata.embeddedEntities;
       };
       const results = await Promise.allSettled(
-        secondaries.map((deleteSecondary) => remove(() => deleteSecondary(req, file))),
+        secondaries.map((deleteSecondary, index) =>
+          remove(() => deleteSecondary(req, file), { skips: index === vectorIndex }),
+        ),
       );
       const vectors = results[vectorIndex];
       if (vectorIndex >= 0 && vectors?.status === 'fulfilled') {
@@ -267,7 +300,7 @@ export function createDeleteFileWithSecondaryStorage<
       if (!marked) onDelete();
       const primary = await remove(
         () => (marked ? deleteFile(req, file, client, onDelete) : deleteFile(req, file, client)),
-        true,
+        { primary: true, skips: source === FileSources.vectordb },
       );
       if (
         ((source === FileSources.vectordb && file.embedded === true) ||

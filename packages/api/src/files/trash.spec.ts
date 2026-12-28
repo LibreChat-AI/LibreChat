@@ -78,7 +78,7 @@ it('keeps failed provider deletes retryable and returns success only after confi
     failedFileIds: ['report'],
   });
   await request(app).delete('/trash/report').expect(503);
-  expect(deps.retryTrashedFile).toHaveBeenCalledWith(file);
+  expect(deps.retryTrashedFile).toHaveBeenCalledWith(file, false);
   deps.processDeleteRequest.mockResolvedValueOnce({
     deletedFileIds: ['report'],
     failedFileIds: [],

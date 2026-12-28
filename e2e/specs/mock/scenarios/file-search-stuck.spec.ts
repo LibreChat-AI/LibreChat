@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import type { UploadedFile } from '../helpers';
 import {
   RAG_API_BASE,
@@ -18,7 +18,8 @@ import { withMongo } from '../db';
 
 /**
  * A file whose first file_search upload fails without a clear outcome stays locked, because
- * vectors may exist for it. These scenarios cover what a person can do with it afterwards.
+ * vectors may exist for it, and a permanent delete can fail. These scenarios cover what a person
+ * can do with such a file afterwards.
  */
 
 const setEmbedMode = (page: Page, mode: 'fail' | 'drop') =>
@@ -27,12 +28,12 @@ const setEmbedMode = (page: Page, mode: 'fail' | 'drop') =>
 const readFile = (fileId: string) =>
   withMongo((db) => db.collection('files').findOne({ file_id: fileId }));
 
-/** Attaches a file and lets a file_search call try, and fail, to index it. */
-async function failIndexing(page: Page, mode: 'fail' | 'drop') {
+/** Attaches a file for File Search; nothing indexes it until a search runs. */
+async function uploadForFileSearch(page: Page, mode?: 'fail' | 'drop') {
   await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
   await selectMockEndpoint(page, MOCK_ENDPOINTS[1]);
   await resetProvisioning(page);
-  await setEmbedMode(page, mode);
+  if (mode) await setEmbedMode(page, mode);
   await enableFileSearch(page);
   const name = `${uniqueName('stuck')}.csv`;
   const response = await uploadViaUnifiedButton(page, {
@@ -42,6 +43,12 @@ async function failIndexing(page: Page, mode: 'fail' | 'drop') {
   });
   expect(response.ok()).toBeTruthy();
   const { file_id: fileId = '' } = (await response.json()) as UploadedFile;
+  return { name, fileId };
+}
+
+/** Attaches a file and lets a file_search call try, and fail, to index it. */
+async function failIndexing(page: Page, mode: 'fail' | 'drop') {
+  const { name, fileId } = await uploadForFileSearch(page, mode);
   await sendMessage(page, `E2E_FILE_SEARCH:${uniqueName('search')}`);
   await expect
     .poll(async () => (await getRagEmbedded(page)).map((e) => e.file_id), { timeout: 30000 })
@@ -195,4 +202,70 @@ test('an account with a file that cannot be deleted yet keeps its chats and says
   } finally {
     await context.close();
   }
+});
+
+/** Opens the Trash of the file library the dialog is showing. */
+async function showTrash(dialog: Locator) {
+  await dialog.getByRole('radio', { name: 'Trash', exact: true }).click();
+}
+
+test('a file that cannot be deleted for good stays in Trash and can be restored @scenario:file-trash-delete-refused-kept', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(120000);
+  const { name, fileId } = await uploadForFileSearch(page);
+  await sendMessage(page, `E2E_FILE_SEARCH:${uniqueName('search')}`);
+  await expect.poll(async () => (await readFile(fileId))?.embedded, { timeout: 30000 }).toBe(true);
+
+  const { dialog } = await moveToTrash(page, name);
+  await showTrash(dialog);
+  await dialog.getByRole('button', { name: `Actions: ${name}` }).click();
+  await page.getByRole('menuitem', { name: 'Delete permanently' }).click();
+  await page
+    .getByRole('dialog', { name: 'Delete permanently', exact: true })
+    .getByRole('button', { name: 'Delete permanently' })
+    .click();
+
+  await expect(dialog.getByRole('alert')).toContainText('Some files could not be updated');
+  await expect(dialog.getByRole('listitem').filter({ hasText: name })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('refused-kept.png') });
+  await dialog.getByRole('button', { name: `Actions: ${name}` }).click();
+  await page.getByRole('menuitem', { name: 'Restore' }).click();
+  await expect(dialog.getByRole('listitem').filter({ hasText: name })).toHaveCount(0);
+  await expect.poll(async () => (await readFile(fileId))?.trashedAt ?? null).toBeNull();
+});
+
+test('a half deleted file is listed in Trash without Restore and can be deleted again @scenario:file-trash-half-deleted-listed', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(120000);
+  const { name, fileId } = await uploadForFileSearch(page);
+  await moveToTrash(page, name);
+  // What an older server left behind: claimed, past its deadline and marked for another try.
+  const before = new Date(Date.now() - 86_400_000);
+  await withMongo((db) =>
+    db
+      .collection('files')
+      .updateOne(
+        { file_id: fileId },
+        { $set: { purgeAfter: before, purgeStartedAt: before, purgeRetryable: true } },
+      ),
+  );
+  await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
+  await page.getByTestId('nav-user').click();
+  await page.getByRole('menu').getByRole('menuitem', { name: 'File library', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'File library', exact: true });
+  await showTrash(dialog);
+
+  const row = dialog.getByRole('listitem').filter({ hasText: name });
+  await expect(row).toContainText("this file can't be restored");
+  await page.screenshot({ path: testInfo.outputPath('half-deleted.png') });
+  await dialog.getByRole('button', { name: `Actions: ${name}` }).click();
+  await expect(page.getByRole('menuitem', { name: 'Restore' })).toBeDisabled();
+  await page.getByRole('menuitem', { name: 'Delete permanently' }).click();
+  await page
+    .getByRole('dialog', { name: 'Delete permanently', exact: true })
+    .getByRole('button', { name: 'Delete permanently' })
+    .click();
+  await expect.poll(() => readFile(fileId), { timeout: 15000 }).toBeNull();
 });
