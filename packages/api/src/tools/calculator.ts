@@ -7,11 +7,13 @@ import {
   isParenthesisNode,
   isSymbolNode,
   parse,
+  round,
 } from 'mathjs';
 import type { MathNode } from 'mathjs';
 
 // Bound parser work and evaluation depth on the server's event loop, independent of configuration.
-const MAX_EXPRESSION_LENGTH = 512;
+// It leaves room to add up a long column of numbers.
+const MAX_EXPRESSION_LENGTH = 4096;
 // 170! is the largest factorial representable as a finite JavaScript number.
 const MAX_FACTORIAL_INPUT = 170;
 const INVALID_EXPRESSION = "I don't know how to do that.";
@@ -31,9 +33,13 @@ const unaryOperators = new Map<string, (value: number) => number>([
   ['factorial', factorial],
 ]);
 
-const scalarExtrema = new Map<string, (...values: number[]) => number>([
+const sum = (...values: number[]): number => values.reduce((total, value) => total + value, 0);
+
+const listFunctions = new Map<string, (...values: number[]) => number>([
   ['min', Math.min],
   ['max', Math.max],
+  ['sum', sum],
+  ['mean', (...values) => sum(...values) / values.length],
 ]);
 
 const unaryFunctions = new Map<string, (value: number) => number>([
@@ -41,18 +47,29 @@ const unaryFunctions = new Map<string, (value: number) => number>([
   ['acos', Math.acos],
   ['asin', Math.asin],
   ['atan', Math.atan],
+  ['cbrt', Math.cbrt],
   ['ceil', Math.ceil],
   ['cos', Math.cos],
   ['exp', Math.exp],
+  ['factorial', factorial],
+  ['fix', Math.trunc],
   ['floor', Math.floor],
   ['ln', Math.log],
   ['log', Math.log],
   ['log10', Math.log10],
-  ['round', Math.round],
+  ['log2', Math.log2],
+  // Halves go away from zero, unlike with Math.round.
+  ['round', (value) => round(value)],
+  ['sign', Math.sign],
   ['sin', Math.sin],
   ['sqrt', Math.sqrt],
   ['tan', Math.tan],
 ]);
+
+function modulo(left: number, right: number): number {
+  const remainder = left % right;
+  return remainder !== 0 && remainder < 0 !== right < 0 ? remainder + right : remainder;
+}
 
 const binaryOperators = new Map<string, (left: number, right: number) => number>([
   ['add', (left, right) => left + right],
@@ -60,13 +77,14 @@ const binaryOperators = new Map<string, (left: number, right: number) => number>
   ['multiply', (left, right) => left * right],
   ['divide', (left, right) => left / right],
   ['pow', (left, right) => left ** right],
-  [
-    'mod',
-    (left, right) => {
-      const remainder = left % right;
-      return remainder !== 0 && remainder < 0 !== right < 0 ? remainder + right : remainder;
-    },
-  ],
+  ['mod', modulo],
+]);
+
+const binaryFunctions = new Map<string, (left: number, right: number) => number>([
+  ['log', (value, base) => Math.log(value) / Math.log(base)],
+  ['mod', modulo],
+  ['pow', (base, exponent) => base ** exponent],
+  ['round', (value, decimals) => round(value, decimals)],
 ]);
 
 function evaluateExpression(root: MathNode): number {
@@ -104,9 +122,13 @@ function evaluateNumber(node: MathNode, evaluate: (node: MathNode) => number): n
     if (node.args.length === 1 && operation != null) {
       return operation(evaluate(node.args[0]));
     }
-    const extremum = scalarExtrema.get(node.fn.name);
-    if (node.args.length > 0 && extremum != null) {
-      return extremum(...node.args.map(evaluate));
+    const pair = binaryFunctions.get(node.fn.name);
+    if (node.args.length === 2 && pair != null) {
+      return pair(evaluate(node.args[0]), evaluate(node.args[1]));
+    }
+    const list = listFunctions.get(node.fn.name);
+    if (node.args.length > 0 && list != null) {
+      return list(...node.args.map(evaluate));
     }
   }
   throw new Error('Unsupported calculator expression');
