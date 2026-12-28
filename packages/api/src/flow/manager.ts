@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { logger } from '@librechat/data-schemas';
 import type { StoredDataNoRaw } from 'keyv';
 import type { FlowSeal, FlowState, FlowMetadata, FlowManagerOptions } from './types';
+import { PRESERVE_EMPTY_ARRAYS_LUA } from '../mcp/registry/cache/preserveEmptyArraysLua';
 import { registerShutdownTask } from '../app/shutdown';
 import { math } from '~/utils/math';
 
@@ -57,58 +58,51 @@ redis.call('DEL', KEYS[1])
 return 1
 `;
 
-const GUARDED_FAIL_FLOW = `
+const GUARDED_FLOW = `
+${PRESERVE_EMPTY_ARRAYS_LUA}
 local raw = redis.call('GET', KEYS[1])
 if not raw then return 0 end
-local data = cjson.decode(raw)
+-- Include the expected state, result or error message, and optional error name.
+local sentinel = emptyArraySentinel(raw, ARGV[2], ARGV[3], ARGV[6])
+local data = cjson.decode(protectEmptyArrays(raw, sentinel))
 local flow = data.value
 if flow.createdAt ~= tonumber(ARGV[1]) then return -1 end
 local state = flow.metadata and flow.metadata.state or ''
 if state ~= ARGV[2] then return -1 end
+`;
+
+const SAVE_FLOW = `
+data.expires = tonumber(ARGV[4]) + tonumber(ARGV[5])
+redis.call('SET', KEYS[1], restoreEmptyArrays(cjson.encode(data), sentinel), 'PX', ARGV[5])
+return 1
+`;
+
+const GUARDED_FAIL_FLOW = `
+${GUARDED_FLOW}
 if flow.status ~= 'PENDING' then return -1 end
 flow.status = 'FAILED'
 flow.error = ARGV[3]
 flow.errorName = ARGV[6]
 flow.failedAt = tonumber(ARGV[4])
-data.expires = tonumber(ARGV[4]) + tonumber(ARGV[5])
-redis.call('SET', KEYS[1], cjson.encode(data), 'PX', ARGV[5])
-return 1
+${SAVE_FLOW}
+`;
+
+const COMPLETE_FLOW = `
+flow.status = 'COMPLETED'
+flow.result = cjson.decode(protectEmptyArrays(ARGV[3], sentinel))
+flow.completedAt = tonumber(ARGV[4])
+${SAVE_FLOW}
 `;
 
 const GUARDED_COMPLETE_FLOW = `
-local raw = redis.call('GET', KEYS[1])
-if not raw then return 0 end
-local data = cjson.decode(raw)
-local flow = data.value
-if flow.createdAt ~= tonumber(ARGV[1]) then return -1 end
-local state = flow.metadata and flow.metadata.state or ''
-if state ~= ARGV[2] then return -1 end
+${GUARDED_FLOW}
 if flow.status ~= 'PENDING' then return -1 end
-flow.status = 'COMPLETED'
-flow.result = cjson.decode(ARGV[3])
-flow.completedAt = tonumber(ARGV[4])
-data.expires = tonumber(ARGV[4]) + tonumber(ARGV[5])
-redis.call('SET', KEYS[1], cjson.encode(data), 'PX', ARGV[5])
-return 1
+${COMPLETE_FLOW}
 `;
 
 /** Replaces either a pending or completed result for the exact observed attempt. This is used
  * when a fresher durable credential must win a race with the handler that loaded the old one. */
-const GUARDED_SETTLE_FLOW = `
-local raw = redis.call('GET', KEYS[1])
-if not raw then return 0 end
-local data = cjson.decode(raw)
-local flow = data.value
-if flow.createdAt ~= tonumber(ARGV[1]) then return -1 end
-local state = flow.metadata and flow.metadata.state or ''
-if state ~= ARGV[2] then return -1 end
-flow.status = 'COMPLETED'
-flow.result = cjson.decode(ARGV[3])
-flow.completedAt = tonumber(ARGV[4])
-data.expires = tonumber(ARGV[4]) + tonumber(ARGV[5])
-redis.call('SET', KEYS[1], cjson.encode(data), 'PX', ARGV[5])
-return 1
-`;
+const GUARDED_SETTLE_FLOW = `${GUARDED_FLOW}${COMPLETE_FLOW}`;
 
 /** Installs a new attempt only while the key is absent or still holds the attempt the caller
  * observed and decided to replace, so concurrent replacements run a single handler. The status

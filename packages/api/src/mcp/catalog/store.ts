@@ -91,6 +91,12 @@ redis.call('PSETEX', KEYS[2], ARGV[4], cjson.encode({value=ARGV[2], expires=tonu
 return 1
 `;
 
+/** Wrap the validated JSON verbatim. CJSON would turn [] into {}, and scanning every
+ * byte for placeholders would block Redis for large catalogues. */
+function catalogEnvelope(value: number, expires: number): string {
+  return `'{"value":' .. ARGV[${value}] .. ',"expires":' .. cjson.encode(tonumber(ARGV[${expires}])) .. '}'`;
+}
+
 const MIGRATE_USER_TOOLS_IF_OWNER_SCRIPT = `
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return -1 end
 ${legacyOwnershipCheck(5, -1)}
@@ -102,9 +108,9 @@ if rawGeneration then
 else
   redis.call('PSETEX', KEYS[3], ARGV[4], cjson.encode({value=ARGV[2], expires=tonumber(ARGV[3])}))
 end
-local decodedEntry, entry = pcall(cjson.decode, ARGV[5])
+local decodedEntry = pcall(cjson.decode, ARGV[5])
 if not decodedEntry then return redis.error_reply('Invalid MCP tools migration entry') end
-redis.call('PSETEX', KEYS[4], ARGV[7], cjson.encode({value=entry, expires=tonumber(ARGV[6])}))
+redis.call('PSETEX', KEYS[4], ARGV[7], ${catalogEnvelope(5, 6)})
 return 1
 `;
 
@@ -125,18 +131,18 @@ local decoded, value = pcall(cjson.decode, raw)
 if not decoded or type(value) ~= 'table' or value['value'] ~= ARGV[1] then return 0 end
 value['expires'] = tonumber(ARGV[2])
 redis.call('PSETEX', KEYS[1], ARGV[3], cjson.encode(value))
-local decodedEntry, entry = pcall(cjson.decode, ARGV[4])
+local decodedEntry = pcall(cjson.decode, ARGV[4])
 if not decodedEntry then return redis.error_reply('Invalid MCP tools cache entry') end
-redis.call('PSETEX', KEYS[2], ARGV[6], cjson.encode({value=entry, expires=tonumber(ARGV[5])}))
+redis.call('PSETEX', KEYS[2], ARGV[6], ${catalogEnvelope(4, 5)})
 return 1
 `;
 
 const WRITE_GLOBAL_IF_OWNER_SCRIPT = `
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
 ${legacyOwnershipCheck(3, 0)}
-local decoded, tools = pcall(cjson.decode, ARGV[2])
+local decoded = pcall(cjson.decode, ARGV[2])
 if not decoded then return redis.error_reply('Invalid global tools catalog') end
-redis.call('PSETEX', KEYS[2], ARGV[4], cjson.encode({value=tools, expires=tonumber(ARGV[3])}))
+redis.call('PSETEX', KEYS[2], ARGV[4], ${catalogEnvelope(2, 3)})
 return 1
 `;
 
@@ -162,10 +168,10 @@ if rawCurrentEntry then
     if storedRevisionNumber and storedRevisionNumber > tonumber(ARGV[1]) then return 0 end
   end
 end
-local decodedEntry, entry = pcall(cjson.decode, ARGV[2])
+local decodedEntry = pcall(cjson.decode, ARGV[2])
 if not decodedEntry then return redis.error_reply('Invalid MCP app tools cache entry') end
 redis.call('PSETEX', KEYS[1], ARGV[5], ARGV[1])
-redis.call('PSETEX', KEYS[2], ARGV[4], cjson.encode({value=entry, expires=tonumber(ARGV[3])}))
+redis.call('PSETEX', KEYS[2], ARGV[4], ${catalogEnvelope(2, 3)})
 return 1
 `;
 
