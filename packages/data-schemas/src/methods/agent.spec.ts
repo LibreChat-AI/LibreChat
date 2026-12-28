@@ -785,6 +785,20 @@ describe('Agent Methods', () => {
       expect(byId.get(plain.id)).not.toHaveProperty('skills_scope');
     });
 
+    test('getAgentGraphNodes says where each agent runs its code', async () => {
+      const base = { provider: 'test', model: 'test-model', author: new mongoose.Types.ObjectId() };
+      const place = {
+        stateful_code_sessions: true,
+        stateful_code_environment: 'user' as const,
+        code_environment_id: 'machine-a',
+        code_environment_ids: ['machine-a', 'machine-b'],
+      };
+      const lasting = await createAgent({ ...base, ...place, id: `agent_${uuidv4()}` });
+      await expect(methods.getAgentGraphNodes([lasting.id])).resolves.toEqual([
+        expect.objectContaining(place),
+      ]);
+    });
+
     test('getAgentModelSummaries loads only the models list fields', async () => {
       const { agentId, authorId } = createTestIds();
       const agent = await createAgent({

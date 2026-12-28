@@ -661,6 +661,7 @@ export async function runRemoteResponse(
         signal: execution.signal,
         agentId: primaryConfig.id,
         accessibleSkillIds,
+        skillScopes: modelBoundAgents.flatMap((agent) => agent.skillScope ?? []),
         executionProfiles: collectCodeExecutionProfileRoutes(runAgents, {
           userId: principal.userId,
           conversationId,

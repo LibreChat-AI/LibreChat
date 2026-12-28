@@ -35,6 +35,7 @@ import type { ResponseAggregator } from './service';
 import type { OutputItem, Response } from './types';
 import type { ServerRequest } from '~/types/http';
 import type { ResponseFileWrites } from './files';
+import type { KeyRunRequest } from '../keyRuns';
 import type { RunSlots } from '../limits/slots';
 import {
   buildAggregatedResponse,
@@ -50,6 +51,7 @@ import { createResponsePersistence, loadForegroundResponseHistory } from './fore
 import { buildPendingBackgroundResponse, canonicalResponseJSON } from './background';
 import { MCP_NOT_READY_MESSAGE, AgentRunBalanceError } from '~/agents/errors';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
+import { createOwnAccessContext, keyRunContext } from '../keyRuns';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
 import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
 import { PreflightError } from '~/agents/authority/preflight';
@@ -70,6 +72,7 @@ import { createAgentRunBalance } from '../balance';
 import { asTurn } from '~/agents/chat/turn.helper';
 import { executeAgentRun } from '../remote/host';
 import { createRunSlots } from '../limits/slots';
+import { requireOwnAccess } from '../ownAccess';
 import { GenerationJobManager } from '~/stream';
 import { createResponseTurn } from './turn';
 
@@ -1775,6 +1778,49 @@ it('cancels the exact running response and waits for actual execution settlement
   expect(cancelled.status).toBe(200);
   await f.readUntil(created.body.id, 'cancelled');
   expect(f.inputs).toHaveLength(1);
+});
+
+describe('a channel run whose access cannot be checked', () => {
+  it('fails with a code, a sentence and a stored reason of its own', async () => {
+    const f = await fixture();
+    const read = db.getAgentApiKeyById;
+    jest.spyOn(db, 'getAgentApiKeyById').mockImplementation(async (keyId, userId) => {
+      const key = await read(keyId, userId);
+      return key && { ...key, binding: { kind: 'channel_run', id: 'channel/run' } };
+    });
+    const ownAccess = createOwnAccessContext({
+      allowOwnAccess: async () => {
+        throw new Error('not authorized on the database');
+      },
+      isPublicRun: async () => true,
+      findAccessibleResources: async () => [],
+    });
+    f.setWorkerGate((req, res, next) => {
+      const run = req as unknown as KeyRunRequest;
+      keyRunContext(run, res, () => ownAccess(run, res, next));
+    });
+    f.setGenerate(async () => {
+      await requireOwnAccess();
+      return 'unreachable';
+    });
+    const created = await f.client
+      .post('/api/agents/v1/responses')
+      .auth(f.credential.key, { type: 'bearer' })
+      .set('Idempotency-Key', 'channel:0123456789abcdef')
+      .send({ model: 'agent', input: 'Ask a question', background: true, store: true })
+      .expect(202);
+
+    const failed = await f.readUntil(created.body.id, 'failed');
+
+    expect(failed.body.error).toEqual({
+      type: 'server_error',
+      code: 'own_access_unchecked',
+      message: 'Could not check what this run may use. Please try again.',
+    });
+    const owner = { userId: String(user._id), tenantId };
+    const stored = await scoped(() => storage.read(owner, created.body.id));
+    expect(JSON.parse(stored?.responseJSON ?? '{}').reason).toBe('access_unchecked');
+  });
 });
 
 describe('a stopped run keeps its output', () => {

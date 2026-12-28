@@ -2,6 +2,8 @@ import { logger } from '@librechat/data-schemas';
 import type { AllMethods } from '@librechat/data-schemas';
 import { decryptCredential } from '~/crypto/credentials';
 import { getRunSecrets } from '~/agents/host/context';
+import { requireOwnAccess } from '~/agents/ownAccess';
+import { isSearchSelection } from '~/web/web';
 
 export const PLUGIN_AUTH_NOT_FOUND = 'PLUGIN_AUTH_NOT_FOUND';
 
@@ -27,17 +29,22 @@ export type ToolValueReader = (
 export function createToolValueReader({
   findOnePluginAuth,
 }: Pick<AllMethods, 'findOnePluginAuth'>): ToolValueReader {
+  /** A saved value is the person's own; which search service they chose is not. */
+  const guard = async (field: string) => {
+    if (!isSearchSelection(field)) await requireOwnAccess();
+  };
+
+  /** Whether a value exists is looked up first: only one that does is the person's access. */
   async function read(userId: string, field: string, plugin?: string): Promise<string> {
-    const secrets = getRunSecrets();
-    if (secrets) {
-      const value = await secrets.value({ field, plugin });
-      if (value != null) return value;
-      throw new ToolValueNotFoundError(userId, field, plugin);
-    }
     const query = { userId, authField: field, ...(plugin && { pluginKey: plugin }) };
     const stored = await findOnePluginAuth(query);
     if (!stored) throw new ToolValueNotFoundError(userId, field, plugin);
-    return decryptCredential(stored.value);
+    await guard(field);
+    const secrets = getRunSecrets();
+    if (!secrets) return decryptCredential(stored.value);
+    const value = await secrets.value({ field, plugin });
+    if (value == null) throw new ToolValueNotFoundError(userId, field, plugin);
+    return value;
   }
 
   return async (userId, field, throwError = true, plugin) => {

@@ -7,17 +7,14 @@ jest.mock('@librechat/data-schemas', () => ({
   logger: { error: mockLoggerError },
 }));
 
-jest.mock('@librechat/api', () => {
-  const { encryptCredential, createToolValueReader } = jest.requireActual('@librechat/api');
-  return { encryptCredential, createToolValueReader };
-});
-
 jest.mock('~/models', () => ({
   findOnePluginAuth: (...args) => mockFindOnePluginAuth(...args),
   updatePluginAuth: (...args) => mockUpdatePluginAuth(...args),
   deletePluginAuth: jest.fn(),
 }));
 
+const { encryptCredential } = require('@librechat/api');
+const { inPublicRun } = require('~/test/helpers/publicRun');
 const { getUserPluginAuthValue, updateUserPluginAuth } = require('./PluginService');
 
 describe('getUserPluginAuthValue', () => {
@@ -45,6 +42,15 @@ describe('getUserPluginAuthValue', () => {
 
     expect(mockLoggerError).toHaveBeenCalledWith('[getUserPluginAuthValue]', error);
   });
+});
+
+it('reads the choice of a search service in a run that others can read, and no saved key', async () => {
+  const read = (field) => inPublicRun(() => getUserPluginAuthValue('user-id', field));
+  mockFindOnePluginAuth.mockResolvedValue({ value: await encryptCredential('plain') });
+
+  const choice = await read('LIBRECHAT_WEB_SEARCH_PROVIDER');
+  expect(choice).toEqual({ result: 'plain', stopped: false });
+  await expect(read('API_KEY')).rejects.toMatchObject({ code: 'own_access_refused' });
 });
 
 describe('plugin auth encryption', () => {

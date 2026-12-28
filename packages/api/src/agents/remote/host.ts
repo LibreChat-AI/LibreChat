@@ -10,6 +10,7 @@ import type { AgentRunEnvelope } from '../envelope';
 import type { KeyRunRecord } from '../keyRuns';
 import { enrollAgentExecution, enrollResumedAgentExecution } from './lifecycle';
 import { withBalanceReservations } from '~/middleware/checkBalance';
+import { onOwnAccessRefused } from '~/agents/ownAccess';
 
 /** Transport connection observed by the execution host for cancellation only. */
 export interface AgentExecutionConnection {
@@ -123,6 +124,7 @@ async function hostAgentRun<Result>(
   const agentId = envelope.payload.model;
   let execution: AgentExecutionEnrollment | undefined;
   let executionError: unknown;
+  let unchecked: Error | undefined;
   let settlementFailure: unknown;
   let recorded = false;
   let responseClosed = connection?.isClosed() ?? false;
@@ -156,6 +158,10 @@ async function hostAgentRun<Result>(
       if (responseClosed || connection?.isClosed() === true) {
         execution.abort();
       }
+      onOwnAccessRefused((failure) => {
+        unchecked ??= failure;
+        execution?.abort(failure);
+      });
       await onEnrolled?.(execution);
       await execution.beginProviderExecution();
       // A start-rejected duplicate never gets here, so only the run that executes is recorded.
@@ -163,13 +169,16 @@ async function hostAgentRun<Result>(
         recorded = true;
         await record.start();
       }
-      return await execute(execution);
+      const result = await execute(execution);
+      /** A caller may have caught the error and gone on. The run still did not finish. */
+      if (unchecked) throw unchecked;
+      return result;
     } catch (error) {
-      executionError = error;
+      executionError = unchecked ?? error;
       if (handleExecutionError != null) {
-        return await handleExecutionError(error, execution?.signal);
+        return await handleExecutionError(executionError, execution?.signal);
       }
-      throw error;
+      throw executionError;
     } finally {
       removeCloseListener();
     }

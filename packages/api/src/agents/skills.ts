@@ -430,6 +430,10 @@ export function hasSelectedSkills(
   );
 }
 
+/** Told to an agent that may use every skill of the person, when a run has to go without them. */
+export const OWN_SKILLS_WITHHELD =
+  "The person's own skills are not available in this channel, and no skill can be saved or changed here. They work in a direct message with you.";
+
 export interface AgentSkillAuthoringParams {
   /** Agent being initialized. Reads its id and skill enablement flags. */
   agent: Pick<Agent, 'id' | 'skills_enabled' | 'skill_authoring_enabled'>;
@@ -492,6 +496,17 @@ export function canAuthorSkillFiles({
     }) &&
     (scopedEditableSkillIds.length > 0 || skillCreateAllowed === true)
   );
+}
+
+/**
+ * The skills an agent may draw on in this run. Where others read the answer, `sharedSkillIds` is
+ * set, and only the selection of the agent's author reaches further.
+ */
+export function visibleSkillIds<Id>(
+  agent: Pick<Agent, 'id' | 'skills' | 'skills_enabled' | 'skills_scope'>,
+  { accessibleSkillIds, sharedSkillIds }: { accessibleSkillIds: Id[]; sharedSkillIds?: Id[] },
+): Id[] {
+  return hasSelectedSkills(agent) ? accessibleSkillIds : (sharedSkillIds ?? accessibleSkillIds);
 }
 
 /** What one agent's set-up decided about skills that a later call has to know. */

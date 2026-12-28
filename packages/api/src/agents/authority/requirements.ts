@@ -27,11 +27,15 @@ export type RequirementDeps = Pick<
 > & {
   getModelsConfig: (user: IUser) => Promise<TModelsConfig>;
 };
+
+/** The agents reach further than a run may; the runtime refuses the same graph. */
+export class RequirementLimitError extends Error {}
+
 export interface Requirements {
   tools: Array<{ name: string; agentId: string }>;
   serverHints: Set<string>;
   candidates: Array<{ name: string; agentId: string }>;
-  /** Every agent a run could use, by id. */
+  /** Every agent the run can reach, itself included, by id. */
   agents: Map<string, AgentGraphNode>;
 }
 
@@ -189,7 +193,7 @@ export async function resolveRequirements(
   const addGraphBudgetMember = (id: string): void => {
     if (id === agentId || subagentGraphIds.has(id)) return;
     if (subagentGraphIds.size >= MAX_SUBAGENT_GRAPH_NODES) {
-      throw new Error(
+      throw new RequirementLimitError(
         `Subagent graph exceeds the maximum of ${MAX_SUBAGENT_GRAPH_NODES} unique agents.`,
       );
     }
@@ -198,7 +202,7 @@ export async function resolveRequirements(
   const countExpandedSubagentConfig = (): void => {
     expandedSubagentConfigs += 1;
     if (expandedSubagentConfigs > MAX_SUBAGENT_RUN_CONFIGS) {
-      throw new Error(
+      throw new RequirementLimitError(
         `Subagent run configuration exceeds the maximum of ${MAX_SUBAGENT_RUN_CONFIGS} expanded entries.`,
       );
     }
@@ -224,7 +228,7 @@ export async function resolveRequirements(
     );
     const staged = memberIds.filter((id) => !subagentGraphIds.has(id));
     if (subagentGraphIds.size + staged.length > MAX_SUBAGENT_GRAPH_NODES) {
-      throw new Error(
+      throw new RequirementLimitError(
         `Subagent graph exceeds the maximum of ${MAX_SUBAGENT_GRAPH_NODES} unique agents.`,
       );
     }
@@ -250,7 +254,7 @@ export async function resolveRequirements(
       (id) => id.length > 0 && id !== agent.id,
     );
     if (directIds.length > 0 && depth >= MAX_SUBAGENT_DEPTH) {
-      throw new Error(
+      throw new RequirementLimitError(
         `Subagent graph exceeds the maximum depth of ${MAX_SUBAGENT_DEPTH} at agent ${agent.id}.`,
       );
     }
@@ -312,7 +316,7 @@ export async function resolveRequirements(
     const count = (): void => {
       state.count += 1;
       if (state.count > MAX_SUBAGENT_RUN_CONFIGS) {
-        throw new Error(
+        throw new RequirementLimitError(
           `Subagent run configuration exceeds the maximum of ${MAX_SUBAGENT_RUN_CONFIGS} expanded entries.`,
         );
       }

@@ -1,11 +1,17 @@
 import { logger, runAsSystem, tenantStorage } from '@librechat/data-schemas';
-import { EModelEndpoint, readScheduleMCPOutcomes } from 'librechat-data-provider';
+import {
+  ResourceType,
+  EModelEndpoint,
+  PermissionBits,
+  readScheduleMCPOutcomes,
+} from 'librechat-data-provider';
 import type {
   StoredResponseStatus,
   StoredResponseRecord,
   AgentKeyRunIdentity,
   AgentKeyRunMethods,
   AgentKeyRunEntry,
+  ChannelRunStorage,
   AgentKeyRunEnd,
   ResponseOwner,
   KeySpend,
@@ -29,6 +35,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { getMCPLoad } from './authority/readiness';
 import { readResumeJob } from '~/schedules/resume';
 import { isTriggered } from '~/agents/chat/origin';
+import { withOwnAccessCheck } from './ownAccess';
 
 type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0];
 
@@ -129,6 +136,57 @@ export function createKeyRunResume(
       return;
     }
     enter(req, res, keyId, next);
+  };
+}
+
+export interface OwnAccessContextDeps
+  extends Pick<ChannelRunStorage, 'allowOwnAccess' | 'isPublicRun'> {
+  /** What a person can see, without what was given to them alone when `shared` is set. */
+  findAccessibleResources: (params: {
+    userId: string;
+    role?: string | null;
+    resourceType: ResourceType;
+    requiredPermissions: number;
+    shared?: true;
+  }) => Promise<Array<{ toString(): string }>>;
+}
+
+/** The stored MCP servers a person has together with others: through a group, a role or everybody. */
+export async function findSharedServers(
+  { id: userId, role }: { id: string; role?: string | null },
+  { findAccessibleResources }: Pick<OwnAccessContextDeps, 'findAccessibleResources'>,
+): Promise<ReadonlySet<string>> {
+  const servers = await findAccessibleResources({
+    userId,
+    role,
+    resourceType: ResourceType.MCPSERVER,
+    requiredPermissions: PermissionBits.VIEW,
+    shared: true,
+  });
+  return new Set(servers.map(String));
+}
+
+/**
+ * Lets a run of an API key use its person's own access only where the channel run it belongs to
+ * allows it. Place it after the middleware above that marks the run, on every route that runs an
+ * agent.
+ */
+export function createOwnAccessContext(deps: OwnAccessContextDeps) {
+  return (req: KeyRunRequest, _res: Reply, next: NextFunction): void => {
+    const apiKeyId = runs.get(req)?.keyId;
+    if (!apiKeyId) {
+      next();
+      return;
+    }
+    const key = { apiKeyId, userId: req.user.id, tenantId: req.user.tenantId || '_' };
+    withOwnAccessCheck(
+      {
+        allow: () => deps.allowOwnAccess(key, Date.now()),
+        isPublic: () => deps.isPublicRun(key),
+        findSharedServers: () => findSharedServers(req.user, deps),
+      },
+      () => next(),
+    );
   };
 }
 

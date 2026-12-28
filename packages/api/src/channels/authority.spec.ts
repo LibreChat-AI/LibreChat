@@ -211,6 +211,7 @@ beforeEach(async () => {
     })),
   };
   const runs = createChannelRunHandlers({
+    usesOwnAccess: async () => false,
     now: () => fakeNow ?? Date.now(),
     interactive,
     responseCredential,
@@ -460,7 +461,8 @@ async function scan(verify: () => Promise<SlackIdentity | null>) {
   return onError;
 }
 const named = async () => ({ teamId: 'T1', appId: 'A1', botUserId: 'UBOT' });
-const claim = (channelId = 'channel') => post('runs/claim', channelId).send({ owner: 'worker' });
+const claim = (channelId = 'channel') =>
+  post('runs/claim', channelId).send({ owner: 'worker', private: true });
 
 it(
   'keeps a run while more channels wait for Slack than one scan checks, and starts it afterwards',
@@ -580,7 +582,7 @@ it(
       'U1',
       String(users[0]._id),
     );
-    expect((await post('runs/claim').send({ owner: 'worker' })).status).toBe(204);
+    expect((await post('runs/claim').send({ owner: 'worker', private: true })).status).toBe(204);
 
     requireSignIn.mockRejectedValueOnce(new Error('store unavailable'));
     expect((await post('runs').send(event())).status).toBeGreaterThanOrEqual(500);
@@ -593,7 +595,9 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const { body: lease } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const { body: lease } = await post('runs/claim')
+      .send({ owner: 'worker', private: true })
+      .expect(200);
     const prepare = `runs/${admitted.body.runId}/response/prepare`;
     requireSignIn.mockRejectedValueOnce(new BackgroundSignInRequiredError('expired'));
     const { body } = await post(prepare).send({ fence: lease.fence }).expect(200);
@@ -626,7 +630,9 @@ it(
     await link('U2', users[1]);
     const stopEvent = event('U2', 'Ev-U2-cancel');
     const stopped = await post('runs').send(stopEvent).expect(201);
-    const { body: stopLease } = await post('runs/claim').send({ owner: 'worker-2' }).expect(200);
+    const { body: stopLease } = await post('runs/claim')
+      .send({ owner: 'worker-2', private: true })
+      .expect(200);
     await post(`runs/${stopped.body.runId}/cancel`)
       .send({ actor: stopEvent.actor, revision: 'revision-1', externalChannelId: 'C1' })
       .expect(202);
@@ -652,7 +658,9 @@ it(
     responseCredential.mockImplementation(credentials.provision);
     retireCredential.mockImplementation(credentials.retire);
     const admitted = await post('runs').send(event()).expect(201);
-    const { body: lease } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const { body: lease } = await post('runs/claim')
+      .send({ owner: 'worker', private: true })
+      .expect(200);
     const prepare = `runs/${admitted.body.runId}/response/prepare`;
     await post(prepare).send({ fence: lease.fence }).expect(200);
     const refused = 'background_sign_in_required';
@@ -750,7 +758,7 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     const run = await storage.prepareExecution(tenantId, claimed.body.fence, Date.now());
     const credentials = responseCredentials();
     const keys = await Promise.all([
@@ -781,7 +789,7 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     const route = `runs/${admitted.body.runId}/response`;
     const prepared = await post(`${route}/prepare`).send({ fence: claimed.body.fence }).expect(200);
     expect(prepared.body).toEqual({
@@ -855,7 +863,7 @@ it(
     retireCredential.mockImplementation(credentials.retire);
     const admitted = await post('runs').send(event()).expect(201);
     const { runId } = admitted.body;
-    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     const route = `runs/${runId}/response/prepare`;
     await post(route).send({ fence: claimed.body.fence }).expect(200);
     const { apiKeyId } = (await storage.read(tenantId, 'channel', runId))!.execution!;
@@ -936,13 +944,13 @@ it(
     retireCredential.mockImplementation(credentials.retire);
     const admitted = await post('runs').send(event()).expect(201);
     const next = await post('runs').send(event('U1', 'Ev-next')).expect(201);
-    const { body } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const { body } = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     const { fence } = body;
     const run = `runs/${admitted.body.runId}`;
     const prepare = `${run}/response/prepare`;
     await post(prepare).send({ fence }).expect(200);
     await post(prepare).send({ fence, refused: 'private detail' }).expect(400);
-    await post('runs/claim').send({ owner: 'worker' }).expect(204);
+    await post('runs/claim').send({ owner: 'worker', private: true }).expect(204);
 
     const ended = await post(prepare).send({ fence, refused: 'access_denied' }).expect(200);
     // A gateway that restarted before it planned the reply no longer knows the refusal.
@@ -967,7 +975,7 @@ it(
       at,
     );
     expect((await storage.commitDelivery(tenantId, fence, at)).state).toBe('failed');
-    const following = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const following = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     expect(following.body.run.runId).toBe(next.body.runId);
   }),
 );
@@ -980,7 +988,7 @@ it(
     responseCredential.mockImplementation(credentials.provision);
     retireCredential.mockImplementation(credentials.retire);
     const admitted = await post('runs').send(event()).expect(201);
-    const { body } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const { body } = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     const run = `runs/${admitted.body.runId}`;
     await post(`${run}/response/prepare`).send({ fence: body.fence }).expect(200);
     await post(`${run}/cancel`).send({ actor: event().actor, revision: 'revision-1' }).expect(202);
@@ -1001,7 +1009,7 @@ it(
     retireCredential.mockImplementation(credentials.retire);
     const admitted = await post('runs').send(event()).expect(201);
     const { runId } = admitted.body;
-    const { body } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const { body } = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     const prepare = `runs/${runId}/response/prepare`;
     await post(prepare).send({ fence: body.fence }).expect(200);
     const { execution } = (await storage.read(tenantId, 'channel', runId))!;
@@ -1040,7 +1048,7 @@ it(
     responseCredential.mockImplementation(credentials.provision);
     const admitted = await post('runs').send(event()).expect(201);
     const { runId } = admitted.body;
-    const { body } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const { body } = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     const prepare = `runs/${runId}/response/prepare`;
     const prepared = await post(prepare).send({ fence: body.fence }).expect(200);
     const { memory, ...earlier } = prepared.body.request;
@@ -1079,7 +1087,7 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     const route = `runs/${admitted.body.runId}/response`;
     const unbound = await storage.prepareExecution(tenantId, claimed.body.fence, Date.now());
     await responseCredentials().provision(unbound);
@@ -1140,7 +1148,7 @@ it.each(['per_user', 'shared'] as const)(
       const linked = await link('U1', users[0]);
       await link('U2', users[0]);
       const admitted = await post('runs').send(event()).expect(201);
-      const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+      const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
       const base = `runs/${admitted.body.runId}`;
       const prepared = await post(`${base}/response/prepare`)
         .send({ fence: claimed.body.fence })
@@ -1241,7 +1249,7 @@ it.each([500, 300_000, 300_001])(
       await link('U1', users[0]);
       const admission = event();
       const admitted = await post('runs').send(admission).expect(201);
-      await post('runs/claim').send({ owner: 'worker' }).expect(200);
+      await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
       fakeNow = Date.now() + 10;
       const accepted = lead <= 300_000;
       await post('runs/stop-thread')
@@ -1265,7 +1273,7 @@ it(
     await link('U2', users[1]);
     const admission = event();
     const admitted = await post('runs').send(admission).expect(201);
-    await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     const stop = {
       actor: admission.actor,
       externalThreadKey: admission.externalThreadKey,
@@ -1301,7 +1309,7 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     const route = `runs/${admitted.body.runId}/advance`;
     const body = { fence: claimed.body.fence };
     await post(route).send(body).expect(200);
@@ -1322,7 +1330,7 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     const route = `runs/${admitted.body.runId}`;
     const fence = claimed.body.fence;
     await post(`${route}/preview/begin`).send({ fence, extra: 1 }).expect(400);
@@ -1354,7 +1362,7 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     const route = `runs/${admitted.body.runId}/advance`;
     nextLive = { text: 'Partial answer', length: 14 };
     const running = await post(route).send({ fence: claimed.body.fence }).expect(200);
@@ -1374,7 +1382,7 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     nextSnapshot = { status: 'completed', text: 'Answer', elapsedMs: 12 };
     summarize.mockRejectedValue(new Error('Private database failure'));
     const response = await post(`runs/${admitted.body.runId}/advance`)
@@ -1391,7 +1399,7 @@ it(
   scoped(async () => {
     const linked = await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     nextSnapshot = { status: 'completed', text: 'Do not deliver', elapsedMs: 12 };
     summarize.mockImplementation(async () => {
       value(
@@ -1419,7 +1427,7 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     nextSnapshot = { status: 'completed', text: 'Do not deliver', elapsedMs: 12 };
     const lookup = jest.spyOn(db, 'findUser');
     summarize.mockImplementation(async () => {
@@ -1445,7 +1453,7 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker-A' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker-A', private: true }).expect(200);
     advanceError = new ChannelExecutionError('dispatch_outcome_unknown');
     advanceError.message = 'sensitive provider details must remain private';
     const response = await post(`runs/${admitted.body.runId}/advance`)
@@ -1464,7 +1472,7 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker-A' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker-A', private: true }).expect(200);
     const fence = claimed.body.fence;
     await post(`runs/${admitted.body.runId}/advance`).send({ fence }).expect(200);
     await bindFixtureResponse(
@@ -1522,7 +1530,7 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker-A' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker-A', private: true }).expect(200);
     const fence = claimed.body.fence;
     const route = `runs/${admitted.body.runId}`;
     await post(`${route}/advance`).send({ fence }).expect(200);
@@ -1555,7 +1563,7 @@ it(
     await storage.savePlan(tenantId, fence, plan, Date.now());
     // Delivery leases are reclaimed on expiry; the polling-only yield route does not release them.
     fakeNow = claimed.body.leaseExpiresAt + 1;
-    const lease = await post('runs/claim').send({ owner: 'worker-B' }).expect(200);
+    const lease = await post('runs/claim').send({ owner: 'worker-B', private: true }).expect(200);
     expect(lease.body.run.plan.parts).toHaveLength(CHANNEL_DELIVERY_PARTS_HARD_MAX);
     expect(lease.body.fence.owner).toBe('worker-B');
     for (const bytes of [
@@ -1586,7 +1594,7 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     const run = await storage.prepareExecution(tenantId, claimed.body.fence, Date.now());
     await models.ChannelRun.updateOne(
       { tenantId, runId: run.runId },
@@ -1618,7 +1626,7 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     const run = await storage.prepareExecution(tenantId, claimed.body.fence, Date.now());
     await models.ChannelRun.updateOne(
       { tenantId, runId: run.runId },
@@ -1687,9 +1695,13 @@ it(
     await link('U2', users[1]);
     const a = await post('runs').send(event()).expect(201);
     const b = await post('runs').send(event('U2')).expect(201);
-    const claimedA = await post('runs/claim').send({ owner: 'worker-A' }).expect(200);
+    const claimedA = await post('runs/claim')
+      .send({ owner: 'worker-A', private: true })
+      .expect(200);
     await post(`runs/${a.body.runId}/advance`).send({ fence: claimedA.body.fence }).expect(200);
-    const claimedB = await post('runs/claim').send({ owner: 'worker-B' }).expect(200);
+    const claimedB = await post('runs/claim')
+      .send({ owner: 'worker-B', private: true })
+      .expect(200);
     await post(`runs/${b.body.runId}/advance`).send({ fence: claimedB.body.fence }).expect(200);
     expect(invoked.map((run) => run.principal.userId)).toEqual([users[0].id, users[1].id]);
     expect(invoked[0].execution?.conversationId).not.toBe(invoked[1].execution?.conversationId);
@@ -1760,7 +1772,7 @@ it(
   scoped(async () => {
     const linked = await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     acl.set(users[0].id, 0);
     await post(`runs/${admitted.body.runId}/advance`)
       .send({ fence: claimed.body.fence })
@@ -1768,7 +1780,7 @@ it(
     expect((await storage.read(tenantId, 'channel', admitted.body.runId))?.state).toBe('cancelled');
     acl.set(users[0].id, PermissionBits.VIEW);
     const next = await post('runs').send(event('U1', 'after-acl-restored')).expect(201);
-    const nextClaim = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const nextClaim = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     value(
       await authority.identity.revoke(
         { tenantId, userId: users[0].id, accountLabel: 'A' },
@@ -1795,7 +1807,7 @@ it(
         linked.revision,
       ),
     );
-    await post('runs/claim').send({ owner: 'cleanup-worker' }).expect(204);
+    await post('runs/claim').send({ owner: 'cleanup-worker', private: true }).expect(204);
     expect(retired).toHaveLength(1);
     expect(retired[0]).toMatchObject({
       runId: a.body.runId,
@@ -1804,7 +1816,7 @@ it(
     });
     expect(retired[0].execution).toBeUndefined();
     expect((await storage.read(tenantId, 'channel', a.body.runId))?.state).toBe('cancelled');
-    const next = await post('runs/claim').send({ owner: 'next-worker' }).expect(200);
+    const next = await post('runs/claim').send({ owner: 'next-worker', private: true }).expect(200);
     expect(next.body.run.runId).toBe(b.body.runId);
     expect(invoked).toHaveLength(0);
   }),
@@ -1816,7 +1828,7 @@ it(
     await link('U1', users[0]);
     await link('U2', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     acl.set(users[0].id, 0);
     await post(`runs/${admitted.body.runId}/cancel`)
       .send({ actor: event('U2').actor, revision: 'revision-1' })
@@ -1845,7 +1857,7 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     const lookup = jest
       .spyOn(db, 'getActiveAgentChannel')
       .mockRejectedValueOnce(new Error('database unavailable'));
@@ -1888,7 +1900,7 @@ it.each(['revoked', 'renewed', 'expired', 'replaced'] as const)(
     scoped(async () => {
       const linked = await link('U1', users[0]);
       await post('runs').send(event()).expect(201);
-      const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+      const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
       const fence = claimed.body.fence;
       const run = await storage.prepareExecution(tenantId, fence, Date.now());
       await bindFixtureResponse(run, 'response');
@@ -1983,7 +1995,7 @@ it.each(['expired', 'revoked', 'changed-binding'] as const)(
     scoped(async () => {
       await link('U1', users[0]);
       await post('runs').send(event()).expect(201);
-      const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+      const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
       const run = await storage.prepareExecution(tenantId, claimed.body.fence, Date.now());
       const credentials = responseCredentials();
       await credentials.provision(run);
@@ -2019,7 +2031,7 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const claim = await post('runs/claim').send({ owner: 'first' }).expect(200);
+    const claim = await post('runs/claim').send({ owner: 'first', private: true }).expect(200);
     const run = (await storage.read(tenantId, 'channel', admitted.body.runId))!;
     const metrics = await summarize(run, { status: 'completed', text: 'Answer', elapsedMs: 12 });
     let allowed = true;
@@ -2058,7 +2070,9 @@ it(
     expect(replay.body.plan.parts).toEqual([answer]);
     expect(replay.body.snapshot.summary.costUSD).toEqual(first.body.snapshot.summary.costUSD);
     fakeNow = Date.now() + 60001;
-    const retry = await post('runs/claim').send({ owner: 'replacement' }).expect(200);
+    const retry = await post('runs/claim')
+      .send({ owner: 'replacement', private: true })
+      .expect(200);
     expect(JSON.stringify(retry.body)).not.toContain(traceUrl);
     await post(`${route}/begin`)
       .send({ fence: retry.body.fence, operationId: 'trace' })
@@ -2089,7 +2103,7 @@ it.each(['revoked', 'expired', 'foreign-binding'] as const)(
     scoped(async () => {
       await link('U1', users[0]);
       await post('runs').send(event()).expect(201);
-      const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+      const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
       const run = await storage.prepareExecution(tenantId, claimed.body.fence, Date.now());
       const credentials = responseCredentials();
       await credentials.provision(run);
@@ -2147,7 +2161,7 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     const run = await storage.prepareExecution(tenantId, claimed.body.fence, Date.now());
     const credentials = responseCredentials();
     await credentials.provision(run);
@@ -2177,7 +2191,7 @@ it.each([false, true])(
     scoped(async () => {
       await link('U1', users[0]);
       await post('runs').send(event()).expect(201);
-      const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+      const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
       const run = await storage.prepareExecution(tenantId, claimed.body.fence, Date.now());
       await responseCredentials().provision(run);
       const saved = (await storage.read(tenantId, 'channel', run.runId))!;
@@ -2226,7 +2240,7 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const first = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const first = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     const next = await post('runs').send(event('U1', 'next')).expect(201);
     const route = `runs/${admitted.body.runId}`;
     nextSnapshot = { status: 'completed', text: 'Answer', elapsedMs: 1 };
@@ -2253,7 +2267,9 @@ it(
       .send({ fence: first.body.fence, operationId: 'answer' })
       .expect(409);
     fakeNow = (await storage.read(tenantId, 'channel', admitted.body.runId))!.leaseExpiresAt + 1;
-    const replacement = await post('runs/claim').send({ owner: 'reconciler' }).expect(200);
+    const replacement = await post('runs/claim')
+      .send({ owner: 'reconciler', private: true })
+      .expect(200);
     const fence = replacement.body.fence;
     const verified = { ...receipt, outcome: 'confirmed', externalMessageKey: 'C1:verified' };
     await post(`${route}/delivery/reconcile`)
@@ -2281,7 +2297,9 @@ it(
       externalMessageKey: 'C1:verified',
     });
     expect(invoked).toHaveLength(1);
-    const nextClaim = await post('runs/claim').send({ owner: 'next-worker' }).expect(200);
+    const nextClaim = await post('runs/claim')
+      .send({ owner: 'next-worker', private: true })
+      .expect(200);
     expect(nextClaim.body.run.runId).toBe(next.body.runId);
   }),
 );
@@ -2291,7 +2309,7 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     const fence = claimed.body.fence;
     const route = `runs/${admitted.body.runId}/progress`;
     await post(`${route}/plan`)
@@ -2327,7 +2345,7 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     const run = await storage.prepareExecution(tenantId, claimed.body.fence, Date.now());
     await responseCredentials().provision(run);
     const saved = (await storage.read(tenantId, 'channel', run.runId))!;
@@ -2353,7 +2371,7 @@ it(
   scoped(async () => {
     const linked = await link('U1', users[0]);
     await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     const run = await storage.prepareExecution(tenantId, claimed.body.fence, Date.now());
     const credentials = responseCredentials();
     const key = await credentials.provision(run);
@@ -2477,7 +2495,7 @@ it(
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const claimed = await post('runs/claim').send({ owner: 'worker', private: true }).expect(200);
     expect(Object.keys(claimed.body).sort()).toEqual(['fence', 'leaseExpiresAt', 'run']);
     const base = `runs/${admitted.body.runId}`;
     const renewed = await post(`${base}/renew`).send({ fence: claimed.body.fence }).expect(200);
@@ -2507,7 +2525,7 @@ it.each([0, 1])('keeps Stop retries bound across relinking to account %i', (targ
     fakeNow = Date.now() + 1000;
     const admission = event();
     await post('runs').send(admission).expect(201);
-    await post('runs/claim').send({ owner: 'first-worker' }).expect(200);
+    await post('runs/claim').send({ owner: 'first-worker', private: true }).expect(200);
     const stop = {
       actor: admission.actor,
       externalThreadKey: admission.externalThreadKey,
@@ -2525,7 +2543,9 @@ it.each([0, 1])('keeps Stop retries bound across relinking to account %i', (targ
     await link('U1', users[target]);
     fakeNow += 1000;
     const second = await post('runs').send(event('U1', 'after-relink')).expect(201);
-    const claimed = await post('runs/claim').send({ owner: 'second-worker' }).expect(200);
+    const claimed = await post('runs/claim')
+      .send({ owner: 'second-worker', private: true })
+      .expect(200);
     expect(claimed.body.run.runId).toBe(second.body.runId);
     await post('runs/stop-thread').send(stop).expect(200, { cancellationRequested: false });
     expect(
@@ -2538,7 +2558,7 @@ describe('after the chat of a thread was deleted', () => {
   /** A message that the gateway claimed and started, up to its stored response. */
   async function start(eventId: string) {
     await post('runs').send(event('U1', eventId)).expect(201);
-    const { body } = await post('runs/claim').send({ owner: eventId }).expect(200);
+    const { body } = await post('runs/claim').send({ owner: eventId, private: true }).expect(200);
     await post(`runs/${body.fence.runId}/response/prepare`).send({ fence: body.fence }).expect(200);
     const run = await storage.read(tenantId, 'channel', body.fence.runId);
     if (!run) throw new Error('The run is gone');
@@ -2549,7 +2569,7 @@ describe('after the chat of a thread was deleted', () => {
   }
   const prepare = async (eventId: string) => {
     await post('runs').send(event('U1', eventId)).expect(201);
-    const { body } = await post('runs/claim').send({ owner: eventId }).expect(200);
+    const { body } = await post('runs/claim').send({ owner: eventId, private: true }).expect(200);
     return post(`runs/${body.fence.runId}/response/prepare`).send({ fence: body.fence });
   };
 
@@ -2604,7 +2624,7 @@ describe('after the chat of a thread was deleted', () => {
       await db.deleteConvos(users[0].id, { conversationId });
 
       await post(`runs/${fence.runId}/advance`).send({ fence }).expect(409);
-      const { body } = await post('runs/claim').send({ owner: 'again' }).expect(200);
+      const { body } = await post('runs/claim').send({ owner: 'again', private: true }).expect(200);
       expect(body.fence.runId).toBe(fence.runId);
       const prepared = await post(`runs/${fence.runId}/response/prepare`)
         .send({ fence: body.fence })

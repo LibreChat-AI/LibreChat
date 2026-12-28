@@ -185,6 +185,8 @@ export function createUserGroupMethods(
       userId: string | Types.ObjectId;
       role?: string | null;
       idOnTheSource?: string | null;
+      /** Leaves out the user, keeping what they are together with others. */
+      shared?: boolean;
     },
     session?: ClientSession,
   ) => Promise<Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>>;
@@ -862,16 +864,17 @@ export function createUserGroupMethods(
       userId: string | Types.ObjectId;
       role?: string | null;
       idOnTheSource?: string | null;
+      shared?: boolean;
     },
     session?: ClientSession,
   ): Promise<Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>> {
-    const { userId, role, idOnTheSource } = params;
+    const { userId, role, idOnTheSource, shared } = params;
     /** `userId` must be an `ObjectId` for USER principal since ACL entries store `ObjectId`s */
     const userObjectId = typeof userId === 'string' ? new Types.ObjectId(userId) : userId;
     const principals: Array<{
       principalType: PrincipalType;
       principalId?: string | Types.ObjectId;
-    }> = [{ principalType: PrincipalType.USER, principalId: userObjectId }];
+    }> = shared ? [] : [{ principalType: PrincipalType.USER, principalId: userObjectId }];
 
     let userRole = role;
     let memberIdOnTheSource = idOnTheSource;

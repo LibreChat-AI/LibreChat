@@ -14,8 +14,10 @@ import {
   InMemoryTokenStore,
   createOAuthMCPServer,
 } from '~/mcp/__tests__/helpers/oauthTestServer';
+import { inPublicRun } from '~/agents/__tests__/helpers/publicRun';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { getMCPServerGeneration } from '~/mcp/oauth/cleanup';
+import { OwnAccessRefusedError } from '~/agents/ownAccess';
 import { digestToken, mintRunTicket } from './ticket';
 import { FlowStateManager } from '~/flow/manager';
 import { loadCurrentUserVars } from '~/mcp/auth';
@@ -237,6 +239,20 @@ describe('a person signed in at a server', () => {
     expect(tokens).toMatchObject({ access_token: stored.access_token });
     expect(tokens).not.toHaveProperty('refresh_token');
     expect(renewals()).toHaveLength(0);
+  });
+
+  it('has no token asked for by a run that may not use the sign-in', async () => {
+    await signIn();
+    const tokens = jest.fn(secrets.servers.tokens);
+    const lent = { secrets: { ...secrets, servers: { ...secrets.servers, tokens } } };
+    const { ticket } = mintRunTicket(claims, signing);
+    const discover = () =>
+      MCPConnectionFactory.discoverTools({ serverName: NAME, serverConfig: config }, inRun());
+
+    await expect(inPublicRun(() => withRunTicket(ticket, discover, lent))).rejects.toThrow(
+      OwnAccessRefusedError,
+    );
+    expect(tokens).not.toHaveBeenCalled();
   });
 
   it('has the token renewed once for two runs that need it at the same time', async () => {

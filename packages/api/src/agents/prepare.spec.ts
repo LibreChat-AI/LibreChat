@@ -1,10 +1,16 @@
-import { AgentCapabilities, EModelEndpoint, actionDelimiter } from 'librechat-data-provider';
+import {
+  AgentCapabilities,
+  EModelEndpoint,
+  SkillsScope,
+  actionDelimiter,
+} from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Agent } from 'librechat-data-provider';
 import type { AgentRun, AgentRunHost, RunTurn } from './prepare';
 import type { InitializedAgent } from './initialize';
 import { createRunGrantExecution } from './authority/execution';
 import { createToolLoader, prepareAgentRun } from './prepare';
+import { inPublicRun } from './__tests__/helpers/publicRun';
 import { loadAgentActionSets } from '~/actions/update';
 import { getMCPRequestContext } from '~/mcp/request';
 import { initializeAgent } from './initialize';
@@ -122,6 +128,34 @@ describe('prepareAgentRun', () => {
       );
     },
   );
+
+  it.each([
+    [
+      'may use every skill only those shared with others too',
+      { skills_enabled: true, skills_scope: SkillsScope.all },
+      ['team'],
+    ],
+    [
+      'has selected skills all that its author selected',
+      { skills_enabled: true, skills_scope: SkillsScope.selected, skills: ['own'] },
+      ['own'],
+    ],
+  ])('in a run that others can read, gives an agent that %s', async (_name, settings, given) => {
+    const { run, host } = setup();
+    host.admit.mockResolvedValue({ id: 'agent_saved', provider: 'openAI', ...settings } as Agent);
+    const find = async ({ shared }: { shared?: boolean }) => (shared ? ['team'] : ['own', 'team']);
+    const skillHost = { ...host.skills, findAccessibleResources: find };
+    await inPublicRun(() =>
+      prepareAgentRun(run, { ...host, skills: skillHost } as unknown as typeof host),
+    );
+    expect(host.initializeAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        accessibleSkillIds: given,
+        skillAuthoringAvailable: false,
+        ownSkillsWithheld: true,
+      }),
+    );
+  });
 });
 
 describe('createToolLoader and initializeAgent action propagation', () => {

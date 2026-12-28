@@ -25,6 +25,7 @@ import {
 } from '~/agents/responses/background';
 import { createChannelResponseProjection, createChannelResponseRetirement } from './responses';
 import { createResponseRetirement } from '~/agents/responses/retirement';
+import { REVIEW_EXPIRED } from '~/agents/responses/expiry';
 import { GenerationJobManager } from '~/stream';
 
 let mongo: MongoMemoryReplSet;
@@ -569,6 +570,11 @@ describe('the answer so far', () => {
       'the reason of a failed run',
       { status: 'failed', reason: 'model_sign_in' },
       { failureCode: 'model_sign_in', retryable: undefined },
+    ],
+    [
+      'that nobody answered a request in time',
+      { status: 'failed', error: REVIEW_EXPIRED },
+      { failureCode: 'review_expired', retryable: true },
     ],
     [
       'a failure that may pass as retryable',

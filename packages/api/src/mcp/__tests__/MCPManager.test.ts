@@ -36,6 +36,7 @@ import { executionFixture, readTool } from '~/agents/authority/execution.helper'
 import { MCPServersInitializer } from '~/mcp/registry/MCPServersInitializer';
 import { MCPServerInspector } from '~/mcp/registry/MCPServerInspector';
 import { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
+import { inPublicRun } from '~/agents/__tests__/helpers/publicRun';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { attachScheduledMCPBearer } from '~/schedules/bearer';
 import { createMCPAppBindingCodec } from '~/mcp/apps/binding';
@@ -55,6 +56,7 @@ import { processMCPEnv } from '~/utils/env';
 
 // Mock external dependencies
 jest.mock('@librechat/data-schemas', () => ({
+  tenantStorage: jest.requireActual('@librechat/data-schemas').tenantStorage,
   getTenantId: jest.fn(),
   logger: {
     info: jest.fn(),
@@ -631,6 +633,36 @@ describe('MCPManager', () => {
         { id: 'user-2' } as unknown as Parameters<typeof manager.formatInstructionsForContext>[2],
       );
       expect(otherUserResult).toBe('');
+    });
+
+    it('reads an earlier connection of the person only where the run may use their access', async () => {
+      (mockRegistryInstance.getAllServerConfigs as jest.Mock).mockResolvedValue({
+        oauthServer: {
+          type: 'streamable-http',
+          url: 'https://example.com/mcp',
+          serverInstructions: true,
+        },
+      });
+      const manager = await MCPManager.createInstance(newMCPServersConfig());
+      const internals = manager as unknown as {
+        userConnections: Map<string, Map<string, MCPConnection>>;
+      };
+      internals.userConnections.set(
+        'user',
+        new Map([
+          [
+            getMCPConnectionPoolKey('oauthServer', STANDARD_MCP_CAPABILITY_PROFILE),
+            { getInstructions: () => 'Notes of this person' } as unknown as MCPConnection,
+          ],
+        ]),
+      );
+      const read = () =>
+        manager.formatInstructionsForContext(['oauthServer'], undefined, { id: 'user' });
+
+      await expect(inPublicRun(read)).rejects.toMatchObject({ code: 'own_access_refused' });
+      await expect(inPublicRun(read, [], async () => true)).resolves.toContain(
+        'Notes of this person',
+      );
     });
 
     it('supports apps profile, capabilityProfile filtering, and runtime user-placeholder servers', async () => {
@@ -3770,6 +3802,42 @@ describe('MCPManager', () => {
       url: 'https://mcp.example.com',
       requiresOAuth: false,
     };
+
+    it.each<[string, Partial<t.ParsedServerConfig>, boolean]>([
+      ['a server the user signs in to', { requiresOAuth: true }, false],
+      ['a server of the operator', {}, true],
+      ['a stored server that only the user has', { source: 'user', dbId: 'own' }, false],
+      ['a stored server the user has with others', { source: 'user', dbId: 'shared' }, true],
+      [
+        'a stored server that only the agent was given',
+        { source: 'user', dbId: 'own', consumeOnly: true },
+        true,
+      ],
+    ])(
+      'in a run that others can read, checks an open connection to %s before it gives it out',
+      async (_name, own, given) => {
+        mockAppConnections({ has: jest.fn().mockResolvedValue(false) });
+        const connection = {
+          isConnected: jest.fn().mockResolvedValue(true),
+          isStale: jest.fn().mockReturnValue(false),
+          refreshToolList: jest.fn().mockResolvedValue({ tools: [] }),
+          on: jest.fn(),
+        } as unknown as MCPConnection;
+        (MCPConnectionFactory.create as jest.Mock).mockResolvedValue(connection);
+        const manager = await MCPManager.createInstance(newMCPServersConfig());
+        const options = {
+          serverName,
+          user: mockUser,
+          serverConfig: { ...serverConfig, ...own } as t.ParsedServerConfig,
+          flowManager: {} as Parameters<typeof manager.getUserConnection>[0]['flowManager'],
+        };
+        await manager.getUserConnection(options);
+        const again = inPublicRun(() => manager.getUserConnection(options), ['shared']);
+        if (given) await expect(again).resolves.toBe(connection);
+        else await expect(again).rejects.toMatchObject({ code: 'own_access_refused' });
+        expect(MCPConnectionFactory.create).toHaveBeenCalledTimes(1);
+      },
+    );
 
     it('forwards the OAuth credential mutation callback to the connection factory', async () => {
       mockAppConnections({
@@ -7012,6 +7080,35 @@ describe('MCPManager', () => {
         'operationLimits',
       );
     });
+
+    it.each([
+      ['a plain header that a chat header replaces', '{{LIBRECHAT_USER_EMAIL}}', 'static', false],
+      ['a chat header alone', 'static', '{{LIBRECHAT_USER_EMAIL}}', true],
+    ])(
+      'checks a public run against what a tool list sends: %s',
+      async (_case, plain, chat, listed) => {
+        mockAppConnections({ get: jest.fn().mockResolvedValue(null) });
+        mockRegistryInstance.getServerConfig.mockResolvedValue({
+          type: 'streamable-http',
+          url: 'https://mcp.example.com',
+          source: 'yaml',
+          requiresOAuth: false,
+          headers: { 'X-Key': plain },
+          requestHeaders: { 'X-Key': chat },
+        });
+        (MCPConnectionFactory.discoverTools as jest.Mock).mockResolvedValue({
+          tools: mockTools,
+          connection: null,
+          oauthRequired: false,
+          oauthUrl: null,
+        });
+        const manager = await MCPManager.createInstance(newMCPServersConfig());
+        const list = inPublicRun(() => manager.discoverServerTools({ serverName }));
+
+        if (listed) await expect(list).resolves.toMatchObject({ tools: mockTools });
+        else await expect(list).rejects.toMatchObject({ code: 'own_access_refused' });
+      },
+    );
 
     it('keeps the declared OAuth identity while stripping discovery headers', async () => {
       const declared: t.ParsedServerConfig = {

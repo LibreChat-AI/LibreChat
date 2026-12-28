@@ -72,6 +72,38 @@ describe('createLazyAgentHistoryResolver', () => {
     expect(metadata.historicalToolNames).toEqual(expect.arrayContaining(['skill', 'read_file']));
   });
 
+  it('lists a child only the shared skills where others read the answer', async () => {
+    const own = new Types.ObjectId();
+    const resolver = createLazyAgentHistoryResolver({
+      accessibleSkillIds: [own],
+      sharedSkillIds: [],
+      editableSkillIds: [],
+      skillsCapabilityEnabled: true,
+      ephemeralSkillsToggle: false,
+      userId,
+      listSkillsByAccess: async ({ accessibleIds }) => ({
+        skills: accessibleIds.map((_id) => ({
+          _id,
+          name: 'own',
+          description: 'Only mine.',
+          author: new Types.ObjectId(userId),
+        })),
+      }),
+      deferredToolsAvailable: false,
+      programmaticToolsAvailable: false,
+      backgroundToolsAvailable: false,
+    });
+
+    const metadata = await resolver.resolve({
+      agent,
+      codeExecutionAvailable: false,
+      memoryAvailable: false,
+    });
+
+    expect(metadata.historicalToolNames).not.toContain('skill');
+    expect(metadata.historicalToolNames).not.toContain('read_file');
+  });
+
   it('keeps a skill one child selected out of a child that may use all of them', async () => {
     const skillId = new Types.ObjectId();
     const shared = { _id: skillId, name: 'analysis', author: new Types.ObjectId() };

@@ -135,6 +135,7 @@ export interface DiscoverConnectedAgentsParams<TRequest extends TurnSource = Ser
   /** Deployment policy for stateful workspace scopes, forwarded unchanged to every referenced agent. */
   allowedStatefulCodeEnvironments?: InitializeAgentParams['allowedStatefulCodeEnvironments'];
   memoryAvailable?: InitializeAgentParams['memoryAvailable'];
+  ownSkillsWithheld?: InitializeAgentParams['ownSkillsWithheld'];
   /**
    * Explicitly enables the authoritative ChatProject guidance/resources for
    * every discovered handoff and saved graph member. This is intentionally
@@ -340,6 +341,7 @@ export async function initializeLoadedAgent(
         statefulSessionsAvailable: params.statefulSessionsAvailable,
         allowedStatefulCodeEnvironments: params.allowedStatefulCodeEnvironments,
         memoryAvailable: params.memoryAvailable,
+        ownSkillsWithheld: params.ownSkillsWithheld,
         signal: params.signal,
       },
       deps.db,

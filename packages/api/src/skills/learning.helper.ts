@@ -1,3 +1,4 @@
+import { PrincipalType } from 'librechat-data-provider';
 import type { SkillUseCheck } from './access';
 import { createSkillUseCheck } from './access';
 
@@ -11,6 +12,8 @@ export const allowSkillUse: SkillUseCheck = ({ req }) => ({
 export const learningUse = createSkillUseCheck({
   getUserById: async () => ({ role: 'USER' }),
   getRoleByName: async () => ({ permissions: { SKILLS: { USE: true } } }),
-  getUserPrincipals: async ({ userId }) => [userId],
+  getUserPrincipals: async ({ userId }) => [
+    { principalType: PrincipalType.USER, principalId: userId },
+  ],
   hasPermission: async () => true,
 });

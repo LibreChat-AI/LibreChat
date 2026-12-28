@@ -45,7 +45,8 @@ export interface RemoteRunSetup extends RemoteRunAgents<RemoteToolContext> {
   primaryConfig: InitializedAgent;
   /** What each agent of the run is told about the person. */
   memories: ReturnType<RemoteAgentServices['openMemories']>;
-  /** Every skill the caller may see, also outside the scope of this agent. */
+  /** Every skill the caller may see, also outside the scope of this agent. When others read the
+   *  answer, only the ones that the agents of the run may use. */
   accessibleSkillIds: NonNullable<InitializeAgentParams['accessibleSkillIds']>;
   /** Every agent whose own content reaches a model: the run's agents and their subagents. */
   modelBoundAgents: InitializedAgent[];
@@ -217,7 +218,6 @@ export async function setUpRemoteAgentRun(
     },
   );
   const { access, primaryConfig } = prepared;
-  const { accessibleSkillIds } = access;
   const memories = services.openMemories({
     primary: primaryConfig,
     withheld: payload.memory === 'none',
@@ -261,13 +261,16 @@ export async function setUpRemoteAgentRun(
     tenantId: services.user?.tenantId,
     tokenConfigStore: deps.getTokenConfigStore(),
   });
+  const loadedAgents = collectLoadedAgents(discovered.runAgents);
   return {
     ...discovered,
     turnUsage,
     primaryConfig,
     memories,
-    accessibleSkillIds,
-    modelBoundAgents: collectLoadedAgents(discovered.runAgents),
+    accessibleSkillIds: access.sharedSkillIds
+      ? loadedAgents.flatMap((agent) => agent.accessibleSkillIds ?? [])
+      : access.accessibleSkillIds,
+    modelBoundAgents: loadedAgents,
     resolveEndpointTokenConfig,
   };
 }

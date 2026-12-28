@@ -1,0 +1,686 @@
+import express from 'express';
+import request from 'supertest';
+import mongoose from 'mongoose';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
+import { channelConfigSchema } from 'librechat-data-provider';
+import {
+  createModels,
+  createMethods,
+  tenantStorage,
+  runAsSystem,
+  createChannelRunStorage,
+} from '@librechat/data-schemas';
+import type {
+  ChannelRunFence,
+  ChannelRunSnapshot,
+  ChannelDeliveryPart,
+} from 'librechat-data-provider';
+import type {
+  ChannelRunRecord,
+  ChannelRunStorage,
+  AgentChannelRecord,
+} from '@librechat/data-schemas';
+import type { NextFunction, Request, Response } from 'express';
+import type { ChannelArtifactService } from './artifacts';
+import type { KeyRunRequest } from '~/agents/keyRuns';
+import { OwnAccessRefusedError, requireOwnAccess } from '~/agents/ownAccess';
+import { createOwnAccessContext, keyRunContext } from '~/agents/keyRuns';
+import { createChannelRunHandlers } from './runs';
+
+const tenantId = 'private-runs';
+const channel: AgentChannelRecord = {
+  tenantId,
+  channelId: 'channel',
+  agentId: 'agent',
+  createdBy: 'owner',
+  type: 'slack',
+  status: 'active',
+  credentialMode: 'shared',
+  revision: 'v1',
+  slack: { teamId: 'T1', appId: 'A1', botUserId: 'B1', appIdVerified: true },
+};
+const plan = {
+  revision: 'r1',
+  rendererVersion: 'v1',
+  parts: [{ operationId: 'part-1', kind: 'message', required: true, text: 'the answer' }],
+};
+
+let mongo: MongoMemoryReplSet;
+let storage: ChannelRunStorage;
+let app: express.Express;
+let clock: number;
+let linked: Set<string>;
+const usesOwnAccess = jest.fn<Promise<boolean>, [ChannelRunRecord]>();
+const warn = jest.fn();
+const advance = jest.fn();
+const missing = jest.fn();
+const actor = (externalUserId = 'U1') => ({ teamId: 'T1', appId: 'A1', externalUserId });
+const runs = () => mongoose.models.ChannelRun;
+const lanes = () => mongoose.models.ChannelLane;
+const scoped = (work: () => Promise<void>) => () => tenantStorage.run({ tenantId }, work);
+const post = (path: string, body: object) => request(app).post(path).send(body);
+const stored = (runId: string) => runs().findOne({ runId }).lean<ChannelRunRecord>();
+
+beforeAll(async () => {
+  mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+  await mongoose.connect(mongo.getUri(), { autoIndex: false });
+  createModels(mongoose);
+  await Promise.all([runs().init(), lanes().init()]);
+  storage = createChannelRunStorage(mongoose);
+});
+afterAll(async () => {
+  await mongoose.disconnect();
+  await mongo?.stop();
+});
+beforeEach(async () => {
+  await runAsSystem(async () => {
+    const { AgentChannel, ChannelScope, StoredResponse } = mongoose.models;
+    for (const model of [runs(), lanes(), AgentChannel, ChannelScope, StoredResponse])
+      await model.deleteMany({});
+    await createMethods(mongoose).createAgentChannel(channel);
+  });
+  clock = Date.now();
+  linked = new Set(['U1', 'U2']);
+  warn.mockReset();
+  usesOwnAccess.mockReset().mockResolvedValue(true);
+  missing.mockReset().mockResolvedValue([]);
+  const handlers = createChannelRunHandlers({
+    storage,
+    usesOwnAccess,
+    warn,
+    now: () => clock,
+    getMaxWaitMs: async () => 60_000,
+    guard: (handler) => (req, res, next) => {
+      handler(req, res, channel, channelConfigSchema.parse({ enabled: true })).catch(next);
+    },
+    resolvePrincipal: async (_channel, { externalUserId }) =>
+      linked.has(externalUserId)
+        ? { userId: `user-${externalUserId}`, channelRevision: 'v1' }
+        : null,
+    responseCredential: async () => {
+      throw new Error('A run must not start here');
+    },
+    advance,
+    artifacts: { missing } as unknown as ChannelArtifactService,
+    retireForAuthorityLoss: async () => 'stopped',
+  });
+  app = express();
+  app.use(express.json());
+  app.post('/runs', handlers.admit);
+  app.post('/claim', handlers.claim);
+  app.post('/:runId/advance', handlers.advance);
+  app.post('/:runId/tell', handlers.tell);
+  app.post('/:runId/post', handlers.post);
+  app.post('/:runId/plan', handlers.plan);
+  app.post('/:runId/yield', handlers.yieldLease);
+  app.post('/:runId/shown', handlers.shown);
+  app.post('/:runId/prepare', handlers.prepareResponse);
+  app.post('/:runId/progress/plan', handlers.planProgress);
+  app.post('/:runId/progress/begin', handlers.beginProgress);
+  app.post('/:runId/progress/settle', handlers.settleProgress);
+  app.post('/:runId/progress/reconcile', handlers.reconcileProgress);
+  app.post('/:runId/preview/begin', handlers.beginPreview);
+  app.post('/:runId/preview/settle', handlers.settlePreview);
+  app.post('/:runId/delivery/begin', handlers.begin);
+  app.post('/:runId/delivery/settle', handlers.settle);
+  app.post('/:runId/delivery/reconcile', handlers.reconcileDelivery);
+  app.post('/:runId/delivery/checkpoint', handlers.checkpointUpload);
+  app.post('/:runId/artifact/:artifactId', handlers.artifact);
+  app.post('/:runId/commit', handlers.commit);
+  app.use((_error: Error, _req: Request, res: Response, _next: NextFunction) => {
+    res.status(500).end();
+  });
+});
+
+const claim = () => post('/claim', { owner: 'worker', private: true });
+async function start(eventId: string, { user = 'U1', place = 'C1' } = {}) {
+  await post('/runs', {
+    eventId,
+    externalChannelId: place,
+    externalThreadKey: `${place}:1`,
+    externalMessageKey: `${place}:${eventId}`,
+    actor: actor(user),
+    input: 'What is on my calendar?',
+  }).expect(201);
+  const { body } = await claim().expect(200);
+  return body.fence as ChannelRunFence;
+}
+/** The run once its response is going, under the key `key-<runId>`. */
+async function execute(fence: ChannelRunFence) {
+  const { runId } = fence;
+  await storage.prepareExecution(tenantId, fence, clock);
+  await runs().updateOne({ runId }, { $set: { 'execution.apiKeyId': `key-${runId}` } });
+  const run = (await stored(runId))!;
+  const { conversationId, parentMessageId } = run.execution!;
+  const root = parentMessageId === '00000000-0000-0000-0000-000000000000';
+  await mongoose.models.StoredResponse.create({
+    tenantId,
+    sourceKeyId: `key-${runId}`,
+    userId: run.principal.userId,
+    responseId: `answer-${runId}`,
+    requestKey: `channel:${runId}`,
+    fingerprint: 'request',
+    agentId: 'agent',
+    requestJSON: JSON.stringify({
+      model: 'agent',
+      input: run.admission.input,
+      background: true,
+      store: true,
+      ...(root ? {} : { previous_response_id: parentMessageId }),
+    }),
+    conversationId,
+    parentMessageId,
+    status: 'queued',
+    revision: 0,
+  });
+  await storage.bindResponse(tenantId, fence, `answer-${runId}`, clock);
+  await mongoose.models.Message.create({
+    tenantId,
+    conversationId,
+    messageId: `answer-${runId}`,
+    user: run.principal.userId,
+    isCreatedByUser: false,
+  });
+}
+async function answer(
+  fence: ChannelRunFence,
+  status: ChannelRunSnapshot['status'] = 'completed',
+  files: ChannelDeliveryPart[] = [],
+) {
+  await execute(fence);
+  const artifacts = files.map(({ artifactId = '', text }) => ({
+    artifactId,
+    filename: text,
+    mediaType: 'text/csv',
+    bytes: 1,
+    sha256: 'sha',
+  }));
+  await storage.saveSnapshot(
+    tenantId,
+    fence,
+    { responseId: `answer-${fence.runId}`, status, text: 'the answer', elapsedMs: 1, artifacts },
+    clock,
+  );
+  await post(`/${fence.runId}/plan`, {
+    fence,
+    plan: { ...plan, parts: [...plan.parts, ...files] },
+  }).expect(200);
+}
+async function show(eventId: string) {
+  const fence = await start(eventId);
+  await answer(fence);
+  await post(`/${fence.runId}/shown`, { fence, delivered: true }).expect(200);
+  return fence.runId;
+}
+const press = (runId: string, user = 'U1', more: object = {}) =>
+  post(`/${runId}/post`, { actor: actor(user), revision: 'v1', ...more });
+async function deliver(held?: ChannelRunFence) {
+  const fence = held ?? ((await claim().expect(200)).body.fence as ChannelRunFence);
+  await post(`/${fence.runId}/delivery/begin`, { fence, operationId: 'part-1' }).expect(200);
+  const receipt = { operationId: 'part-1', attempts: 1 };
+  await post(`/${fence.runId}/delivery/settle`, {
+    fence,
+    receipt: { ...receipt, outcome: 'confirmed', externalMessageKey: 'C1:posted' },
+  }).expect(200);
+  return post(`/${fence.runId}/commit`, { fence }).expect(200);
+}
+
+const part = { operationId: 'part-1', attempts: 1 };
+const message = { attempts: 1, externalMessageKey: 'C1:9' };
+const sent = { ...message, outcome: 'confirmed' };
+/** Everything that writes, or records something written, where others read. */
+const publicSteps: Array<[string, object]> = [
+  ['progress/plan', { revision: 1, rendererVersion: 'v1', text: 'Reading your calendar' }],
+  ['progress/begin', { revision: 1 }],
+  ['progress/settle', { revision: 1, receipt: sent }],
+  ['progress/reconcile', { revision: 1, receipt: sent }],
+  ['preview/begin', {}],
+  ['preview/settle', { receipt: sent }],
+  ['delivery/begin', { operationId: 'part-1' }],
+  ['delivery/settle', { receipt: { ...sent, operationId: 'part-1' } }],
+  ['delivery/reconcile', { receipt: { ...sent, operationId: 'part-1' } }],
+  ['delivery/checkpoint', { ...part, upload: { fileId: 'F1', stage: 'allocated' } }],
+  ['artifact/file-1', {}],
+  ['commit', {}],
+];
+
+describe('nothing of a private run reaches the channel before its person posts it', () => {
+  const conditions: Array<[string, (runId: string) => Promise<unknown>]> = [
+    ['private', async () => undefined],
+    ['not decided', (runId) => runs().updateOne({ runId }, { $unset: { privacy: 1 } })],
+    ['unreadable', (runId) => runs().updateOne({ runId }, { $set: { privacy: {} } })],
+  ];
+  it.each(conditions)('refuses every public step of a run that is %s', (_name, change) =>
+    tenantStorage.run({ tenantId }, async () => {
+      const phases = [async () => undefined, execute, answer];
+      for (const [index, reach] of phases.entries()) {
+        await runs().deleteMany({});
+        await lanes().deleteMany({});
+        await mongoose.models.StoredResponse.deleteMany({});
+        const fence = await start(`Ev${index}`);
+        await reach(fence);
+        await change(fence.runId);
+        const before = await stored(fence.runId);
+        for (const [step, body] of publicSteps) {
+          const { status } = await post(`/${fence.runId}/${step}`, { fence, ...body });
+          expect([step, status]).toEqual([step, 409]);
+        }
+        expect(await stored(fence.runId)).toEqual(before);
+      }
+    }),
+  );
+
+  it(
+    'refuses them in storage as well, whoever calls it',
+    scoped(async () => {
+      const fence = await start('Ev1');
+      await answer(fence);
+      const progress = { revision: 1, rendererVersion: 'v1', text: '' };
+      for (const step of [
+        () => storage.planProgress(tenantId, fence, progress, clock),
+        () => storage.beginProgress(tenantId, fence, 1, clock),
+        () => storage.beginPreview(tenantId, fence, clock),
+        () => storage.beginDelivery(tenantId, fence, 'part-1', clock),
+        () => storage.commitDelivery(tenantId, fence, clock),
+      ])
+        await expect(step()).rejects.toMatchObject({ code: 'private_run' });
+    }),
+  );
+
+  it(
+    'keeps the thread private for its person only, and continues from what they saw',
+    scoped(async () => {
+      const first = await show('Ev1');
+      usesOwnAccess.mockResolvedValue(false);
+      const next = await start('Ev2');
+      expect((await stored(next.runId))?.privacy).toEqual({ private: true });
+      await execute(next);
+      expect((await stored(next.runId))?.execution?.parentMessageId).toBe(`answer-${first}`);
+      const other = await start('Ev3', { user: 'U2' });
+      expect((await stored(other.runId))?.privacy).toEqual({ private: false });
+    }),
+  );
+
+  it(
+    'leaves direct messages as they are',
+    scoped(async () => {
+      const fence = await start('Ev1', { place: 'D1' });
+      expect((await stored(fence.runId))?.privacy).toEqual({ private: false });
+      expect(usesOwnAccess).not.toHaveBeenCalled();
+    }),
+  );
+
+  it(
+    'decides again when it could not find out, and gives out nothing until then',
+    scoped(async () => {
+      usesOwnAccess.mockRejectedValueOnce(new Error('database down'));
+      await post('/runs', {
+        eventId: 'Ev1',
+        externalChannelId: 'C1',
+        externalThreadKey: 'C1:1',
+        externalMessageKey: 'C1:2',
+        actor: actor(),
+        input: 'hello',
+      }).expect(201);
+      await claim().expect(500);
+      clock += 120_000;
+      const { body } = await claim().expect(200);
+      expect(body.run.privacy).toEqual({ private: true, first: true });
+    }),
+  );
+
+  it(
+    'stays private when a server stopped after marking the thread and before marking the run',
+    scoped(async () => {
+      usesOwnAccess.mockResolvedValue(false);
+      const { runId } = await start('Ev1');
+      await lanes().updateOne({ activeRunId: runId }, { $set: { private: { runId } } });
+      clock += 120_000;
+      const { body } = await claim().expect(200);
+      expect(body.run.privacy).toEqual({ private: true, first: true });
+    }),
+  );
+});
+
+it(
+  'keeps a message waiting for the one before it in the thread, whichever of them is private',
+  scoped(async () => {
+    for (const [index, first] of [true, false].entries()) {
+      const place = `C${index}`;
+      usesOwnAccess.mockResolvedValue(first);
+      const running = await start(`Ev1-${place}`, { place });
+      usesOwnAccess.mockResolvedValue(!first);
+      await post('/runs', {
+        eventId: `Ev2-${place}`,
+        externalChannelId: place,
+        externalThreadKey: `${place}:1`,
+        externalMessageKey: `${place}:2`,
+        actor: actor(),
+        input: 'And then?',
+      }).expect(201);
+      await claim().expect(204);
+      await answer(running);
+      if (first) await post(`/${running.runId}/shown`, { fence: running, delivered: true });
+      else await deliver(running);
+      expect((await claim().expect(200)).body.run.runId).not.toBe(running.runId);
+    }
+  }),
+);
+
+it(
+  'gives the gateway nothing of what a private run writes or does before its answer',
+  scoped(async () => {
+    advance.mockResolvedValue({
+      snapshot: { status: 'running', text: '', elapsedMs: 1 },
+      live: { text: 'Your calendar says' },
+      tasks: [{ id: 'a', title: 'calendar', status: 'in_progress' }],
+    });
+    const views: Array<Record<string, unknown>> = [];
+    for (const own of [true, false]) {
+      usesOwnAccess.mockResolvedValue(own);
+      const fence = await start(`Ev-${own}`, { place: own ? 'C1' : 'C2' });
+      await execute(fence);
+      views.push((await post(`/${fence.runId}/advance`, { fence }).expect(200)).body);
+    }
+    expect(views[0]).not.toHaveProperty('live');
+    expect(views[0]).not.toHaveProperty('tasks');
+    expect(views[1]).toMatchObject({ live: { text: 'Your calendar says' }, tasks: [{ id: 'a' }] });
+  }),
+);
+
+it(
+  'says how many messages wait in the thread while a private run asks for input',
+  scoped(async () => {
+    const fence = await start('Ev1');
+    await execute(fence);
+    const responseId = `answer-${fence.runId}`;
+    const pendingAction = { actionId: 'a', kind: 'tool_approval', expiresAt: clock + 60_000 };
+    advance.mockResolvedValue({
+      snapshot: { responseId, status: 'requires_action', text: '', elapsedMs: 1, pendingAction },
+    });
+    const ask = async () => (await post(`/${fence.runId}/advance`, { fence }).expect(200)).body;
+    expect(await ask()).toMatchObject({ state: 'requires_action', waiting: 0 });
+    await post('/runs', {
+      eventId: 'Ev2',
+      externalChannelId: 'C1',
+      externalThreadKey: 'C1:1',
+      externalMessageKey: 'C1:Ev2',
+      actor: actor(),
+      input: 'Are you there?',
+    }).expect(201);
+    expect(await ask()).toMatchObject({ waiting: 1 });
+  }),
+);
+
+describe('Post here', () => {
+  it(
+    'posts once, for the person who saw the answer, and leaves the thread where it was',
+    scoped(async () => {
+      const runId = await show('Ev1');
+      await press(runId, 'U2').expect(403, { error: 'channel_action_forbidden' });
+      linked.delete('U1');
+      await press(runId).expect(403, { error: 'channel_authority_changed' });
+      linked.add('U1');
+      const second = await show('Ev2');
+      const thread = await lanes().findOne({ userId: 'user-U1' }).lean<{ private: object }>();
+
+      const presses = await Promise.all([press(runId), press(runId)]);
+      expect(presses.map(({ status }) => status)).toEqual([202, 202]);
+      const { body } = await deliver();
+      expect(body).toMatchObject({ runId, state: 'delivered' });
+      await press(runId).expect(409, { error: 'run_already_posted' });
+      expect(await lanes().findOne({ userId: 'user-U1' }).lean()).toMatchObject({
+        private: { ...thread!.private, responseId: `answer-${second}` },
+      });
+    }),
+  );
+
+  it(
+    'says that an answer could not be posted, or is not there any more',
+    scoped(async () => {
+      const runId = await show('Ev1');
+      await press(runId).expect(202);
+      await runs().updateOne({ runId }, { $set: { state: 'failed' } });
+      expect((await press(runId).expect(409)).body).toEqual({ error: 'run_post_failed' });
+      const failed = await start('Ev2');
+      await answer(failed, 'failed');
+      await post(`/${failed.runId}/shown`, { fence: failed, delivered: true }).expect(200);
+      expect((await press(failed.runId).expect(409)).body).toEqual({ error: 'run_answer_gone' });
+    }),
+  );
+
+  it(
+    'tells the operator when Slack refused every private way, and ends the run',
+    scoped(async () => {
+      const fence = await start('Ev1');
+      await answer(fence);
+      const { body } = await post(`/${fence.runId}/shown`, { fence, delivered: false }).expect(200);
+      expect(body).toMatchObject({ state: 'delivered', privacy: { undelivered: true } });
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('Slack took a private answer neither'),
+        {
+          channelId: 'channel',
+          runId: fence.runId,
+        },
+      );
+      // Also with a file that is gone: that does not matter for an answer nobody can post.
+      missing.mockResolvedValue([{ operationId: 'file-1', text: 'report.csv' }]);
+      await press(fence.runId).expect(409, { error: 'run_answer_gone' });
+    }),
+  );
+
+  it(
+    'names the files that are gone, and posts the answer without them once the person says so',
+    scoped(async () => {
+      const file: ChannelDeliveryPart = {
+        operationId: 'file-1',
+        kind: 'artifact',
+        required: false,
+        text: 'report.csv',
+        artifactId: 'file:sha',
+      };
+      const fence = await start('Ev1');
+      await answer(fence, 'completed', [file]);
+      const { runId } = fence;
+      await post(`/${runId}/shown`, { fence, delivered: true }).expect(200);
+      missing.mockResolvedValue([file]);
+
+      expect((await press(runId).expect(200)).body).toMatchObject({
+        run: { runId, state: 'delivered' },
+        missing: ['report.csv'],
+      });
+      expect((await stored(runId))?.privacy?.postedAt).toBeUndefined();
+
+      await press(runId, 'U1', { withoutFiles: true }).expect(202);
+      expect((await deliver()).body).toMatchObject({ runId, state: 'delivered' });
+    }),
+  );
+
+  it(
+    'says whose answer was not posted when they lose their access after the press',
+    scoped(async () => {
+      const runId = await show('Ev1');
+      await press(runId).expect(202);
+      linked.delete('U1');
+      const { body } = await claim().expect(200);
+      expect(body).toMatchObject({ unposted: { admission: { actor: { externalUserId: 'U1' } } } });
+      await claim().expect(204);
+      linked.add('U1');
+      await press(runId).expect(409, { error: 'run_post_failed' });
+    }),
+  );
+});
+
+describe('a public run that turns out to use the access of its person', () => {
+  /** Runs `work` the way a request with the key of the run does. */
+  const underKey = <T>(runId: string, work: () => Promise<T>) =>
+    new Promise<T>((resolve, reject) => {
+      const req = {
+        apiKeyId: `key-${runId}`,
+        user: { id: 'user-U1', tenantId },
+      } as unknown as KeyRunRequest;
+      keyRunContext(req, { statusCode: 200 }, () =>
+        createOwnAccessContext({ ...storage, findAccessibleResources: async () => [] })(
+          req,
+          {} as Response,
+          () => work().then(resolve, reject),
+        ),
+      );
+    });
+
+  it(
+    'refuses the access, with run and thread private before the person can be told',
+    scoped(async () => {
+      usesOwnAccess.mockResolvedValue(false);
+      const fence = await start('Ev1');
+      const { runId } = fence;
+      await execute(fence);
+      let marks: unknown;
+      await underKey(runId, async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        const refusal = await requireOwnAccess().catch((error) => error);
+        expect(refusal).toBeInstanceOf(OwnAccessRefusedError);
+        marks = [(await stored(runId))?.privacy, await lanes().findOne().lean()];
+      });
+      expect(marks).toMatchObject([
+        { private: true, first: true, stopped: true },
+        { private: { runId } },
+      ]);
+      expect((await stored(runId))?.cancellationRequested).toBe(true);
+      await post(`/${runId}/preview/begin`, { fence }).expect(409, { error: 'private_run' });
+      await post(`/${runId}/tell`, { fence }).expect(200, { told: false });
+    }),
+  );
+
+  it(
+    'takes nothing it writes afterwards for an answer, even when the refusal was swallowed',
+    scoped(async () => {
+      const seen = await show('Ev1');
+      const lane = async () => (await lanes().findOne().lean<{ private: object }>())?.private;
+      const before = await lane();
+      const fence = await start('Ev2');
+      const { runId } = fence;
+      await execute(fence);
+      await runs().updateOne({ runId }, { $set: { privacy: { private: false } } });
+      await underKey(runId, async () => {
+        await requireOwnAccess().catch(() => undefined);
+        await expect(requireOwnAccess()).rejects.toBeInstanceOf(OwnAccessRefusedError);
+      });
+      await storage.saveSnapshot(
+        tenantId,
+        fence,
+        {
+          responseId: `answer-${runId}`,
+          status: 'completed',
+          text: 'written anyway',
+          elapsedMs: 1,
+        },
+        clock,
+      );
+      expect((await stored(runId))?.snapshot).toMatchObject({ status: 'cancelled', text: '' });
+      await post(`/${runId}/shown`, { fence, delivered: true }).expect(200);
+      await press(runId).expect(409, { error: 'private_run' });
+      expect(await lane()).toMatchObject({ ...before, responseId: `answer-${seen}` });
+    }),
+  );
+
+  it(
+    'gives one answer to all that is asked of it once it is stopped, and can be ended at once',
+    scoped(async () => {
+      usesOwnAccess.mockResolvedValue(false);
+      const fence = await start('Ev1');
+      const { runId } = fence;
+      await execute(fence);
+      const file = { artifactId: 'file:sha', filename: 'a.csv', mediaType: 'text/csv', bytes: 1 };
+      await storage.saveSnapshot(
+        tenantId,
+        fence,
+        {
+          responseId: `answer-${runId}`,
+          status: 'completed',
+          text: 'the answer',
+          elapsedMs: 1,
+          artifacts: [{ ...file, sha256: 'sha' }],
+        },
+        clock,
+      );
+      await underKey(runId, () => requireOwnAccess().catch(() => undefined));
+      const { artifactId } = file;
+      const part = { operationId: 'file-1', kind: 'artifact', required: false, text: 'a.csv' };
+      const withFile = { ...plan, parts: [...plan.parts, { ...part, artifactId }] };
+      const steps: Array<[string, object]> = [
+        ['plan', { plan }],
+        ['plan', { plan: withFile }],
+        ...publicSteps.filter(([step]) => !/settle|reconcile/.test(step)),
+      ];
+      for (const [step, body] of steps) {
+        const answered = await post(`/${runId}/${step}`, { fence, ...body });
+        expect([step, answered.status, answered.body]).toEqual([
+          step,
+          409,
+          { error: 'private_run' },
+        ]);
+      }
+      await press(runId).expect(409, { error: 'private_run' });
+      expect((await stored(runId))?.plan).toBeUndefined();
+
+      await post(`/${runId}/yield`, { fence }).expect(204);
+      clock += 60_000;
+      const { body } = await claim().expect(200);
+      expect(body.run).toMatchObject({ runId, privacy: { stopped: true }, state: 'delivering' });
+      await post(`/${runId}/shown`, { fence: body.fence, delivered: true }).expect(200);
+      expect((await stored(runId))?.state).toBe('cancelled');
+    }),
+  );
+
+  it(
+    'lets a private run and a request of no channel use it',
+    scoped(async () => {
+      const fence = await start('Ev1');
+      await execute(fence);
+      await expect(underKey(fence.runId, requireOwnAccess)).resolves.toBeUndefined();
+      await expect(underKey('elsewhere', requireOwnAccess)).resolves.toBeUndefined();
+      await expect(requireOwnAccess()).resolves.toBeUndefined();
+    }),
+  );
+});
+
+it(
+  'serves a gateway from before private answers as before, in the channel',
+  scoped(async () => {
+    const { runId } = await start('Ev1');
+    usesOwnAccess.mockClear();
+    await runs().updateOne({ runId }, { $unset: { privacy: 1 } });
+    await lanes().updateOne({ activeRunId: runId }, { $unset: { private: 1 } });
+    clock += 120_000;
+    const { body } = await post('/claim', { owner: 'old-worker' }).expect(200);
+    expect(body.run.privacy).toEqual({ private: false });
+    expect(usesOwnAccess).not.toHaveBeenCalled();
+  }),
+);
+
+it(
+  'answers a message that waited too long with a plain reason instead of a late run',
+  scoped(async () => {
+    const fence = await start('Ev1');
+    clock += 50_000;
+    await post(`/${fence.runId}/prepare`, { fence }).expect(500);
+    clock += 11_000;
+    const { body } = await claim().expect(200);
+    const settled = await post(`/${fence.runId}/prepare`, { fence: body.fence }).expect(200);
+    expect(settled.body.settled).toMatchObject({
+      state: 'delivering',
+      snapshot: { status: 'failed', failureCode: 'waited_too_long' },
+    });
+  }),
+);
+
+it(
+  'tells the person once that a private run works',
+  scoped(async () => {
+    const fence = await start('Ev1');
+    const tell = async () => (await post(`/${fence.runId}/tell`, { fence }).expect(200)).body;
+    expect(await tell()).toEqual({ told: true });
+    expect(await tell()).toEqual({ told: false });
+  }),
+);

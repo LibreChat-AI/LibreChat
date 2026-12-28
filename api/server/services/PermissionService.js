@@ -249,6 +249,7 @@ const getResourcePermissionsMap = async ({ userId, role, resourceType, resourceI
  * be absent" (local user); only `undefined` makes `getUserPrincipals` read the user document.
  * @param {string} params.resourceType - Type of resource (e.g., 'agent')
  * @param {number} params.requiredPermissions - The minimum permission bits required (e.g., 1 for VIEW, 3 for VIEW+EDIT)
+ * @param {boolean} [params.shared] - Leaves out what was given to the user alone
  * @returns {Promise<Array>} Array of resource IDs
  */
 const findAccessibleResources = async ({
@@ -257,6 +258,7 @@ const findAccessibleResources = async ({
   idOnTheSource,
   resourceType,
   requiredPermissions,
+  shared,
 }) => {
   try {
     if (typeof requiredPermissions !== 'number' || requiredPermissions < 1) {
@@ -266,7 +268,7 @@ const findAccessibleResources = async ({
     validateResourceType(resourceType);
 
     // Get all principals for the user (user + groups + public)
-    const principalsList = await db.getUserPrincipals({ userId, role, idOnTheSource });
+    const principalsList = await db.getUserPrincipals({ userId, role, idOnTheSource, shared });
 
     if (principalsList.length === 0) {
       return [];

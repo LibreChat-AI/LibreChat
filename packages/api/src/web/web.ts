@@ -411,6 +411,10 @@ function allowKeyless(
   return { field: key, variable: resolved.get(key)?.field, reason: 'missing' };
 }
 
+/** Whether a saved value only says which search service to use, and gives access to nothing. */
+export const isSearchSelection = (field: string): boolean =>
+  Object.values<string>(webSearchSelectionFields).includes(field);
+
 function mapWebSearchSelection(key: string, value: string): [string, string] | undefined {
   if (key === 'selectedProvider' && SEARCH_PROVIDER_VALUES.has(value)) {
     return [webSearchSelectionFields.selectedProvider, value];
@@ -530,7 +534,7 @@ interface KeenableAuthResolution {
 const MISSING_VALUE_CODE = 'PLUGIN_AUTH_NOT_FOUND';
 
 /** Whether a credential lookup failed because a value is missing rather than unreadable. */
-function isMissingValueError(error: unknown): boolean {
+export function isMissingValueError(error: unknown): boolean {
   return (
     typeof error === 'object' &&
     error != null &&

@@ -1,5 +1,6 @@
-import { PermissionBits, ResourceType } from 'librechat-data-provider';
-import { loadSkillAccess } from './access';
+import { PermissionBits, PrincipalType, ResourceType } from 'librechat-data-provider';
+import { inPublicRun } from '~/agents/__tests__/helpers/publicRun';
+import { createSkillUseCheck, loadSkillAccess } from './access';
 
 function makeDeps() {
   return {
@@ -65,5 +66,54 @@ describe('loadSkillAccess', () => {
       resourceType: ResourceType.SKILL,
       requiredPermissions: PermissionBits.VIEW,
     });
+  });
+
+  it('for an answer that others read, tells the shared skills apart and gives none to change', async () => {
+    const deps = makeDeps();
+    const find = async ({
+      requiredPermissions,
+      shared,
+    }: {
+      requiredPermissions: number;
+      shared?: boolean;
+    }) => {
+      if (requiredPermissions === PermissionBits.EDIT) return ['own'];
+      return shared ? ['team'] : ['own', 'team'];
+    };
+    const access = await loadSkillAccess(
+      { enabled: true, userId: 'user-1', role: 'USER', isPublic: Promise.resolve(true) },
+      { ...deps, findAccessibleResources: find },
+    );
+    expect(access).toMatchObject({
+      accessibleSkillIds: ['own', 'team', 'deployment-1'],
+      sharedSkillIds: ['team', 'deployment-1'],
+      editableSkillIds: [],
+      skillCreateAllowed: false,
+    });
+  });
+});
+
+describe('createSkillUseCheck in a run that others read', () => {
+  it('takes a skill its author did not select only while more than the person have it', async () => {
+    const check = createSkillUseCheck({
+      getUserById: async () => ({ role: 'USER' }),
+      getRoleByName: async () => ({ permissions: { SKILLS: { USE: true } } }) as never,
+      getUserPrincipals: async () => [
+        { principalType: PrincipalType.USER },
+        { principalType: PrincipalType.PUBLIC },
+      ],
+      /* Unshared since the run's list was made: only the person's own grant is left. */
+      hasPermission: async (principals) =>
+        principals.some(({ principalType }) => principalType === PrincipalType.USER),
+    });
+    const accepts = (selectedByAgent: boolean) =>
+      check({
+        req: { user: { id: 'user' } },
+        scopes: [{ ids: ['skill'], selectedByAgent }],
+      }).accept({ _id: 'skill', author: 'user' });
+
+    await expect(
+      inPublicRun(async () => [await accepts(false), await accepts(true)]),
+    ).resolves.toEqual([false, true]);
   });
 });
