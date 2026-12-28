@@ -314,7 +314,7 @@ export default function ToolCall({
   const progressText = phase === 'running' ? describeProgress(progress, localize, language) : '';
   const canOpen = hasInfo || progressText !== '';
 
-  const [expandedInfo, setShowInfo] = useToolExpansion(
+  const [expandedInfo, setShowInfo, closed] = useToolExpansion(
     soleTool ? hasInfo : (output?.length ?? 0) > 0,
   );
   /** A generated title can replace even a named MCP or action row. */
@@ -325,6 +325,7 @@ export default function ToolCall({
   /** The cheap, identity and phase checks run first: a streaming call re-renders
    *  on every argument delta, and the panel check parses its payload. */
   const bare =
+    !closed &&
     title == null &&
     (phase === 'completed' || (generatedLabel && phase === 'failed')) &&
     (generatedLabel ||

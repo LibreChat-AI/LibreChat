@@ -1,9 +1,10 @@
-import { useId, useState } from 'react';
+import { useId } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { cn, Button, useLocalize } from '@librechat/client';
 import type { ReactNode } from 'react';
 import type { ErrorPayload, ErrorSource } from '../../core/errors';
 import useExpandCollapse from '../parts/useExpandCollapse';
+import { usePanelChoice } from '../../react/parts/panel';
 import { formatNumber } from '../../core/errors';
 
 export type ErrorRendererProps = {
@@ -46,7 +47,7 @@ export function ErrorDetails({
   label: string;
   children: ReactNode;
 }): ReactNode {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = usePanelChoice(`error:${label}`);
   const panelId = useId();
   const { ref: panelRef } = useExpandCollapse(open);
 
@@ -54,7 +55,7 @@ export function ErrorDetails({
     <div className="min-w-0">
       <button
         type="button"
-        onClick={() => setOpen((expanded) => !expanded)}
+        onClick={() => setOpen(!open)}
         aria-expanded={open}
         aria-controls={panelId}
         className="text-text-secondary hover:text-text-primary focus-visible:ring-text-primary flex max-w-full items-center gap-1 rounded-md text-start text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-hidden"

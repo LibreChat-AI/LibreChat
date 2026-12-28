@@ -3,11 +3,13 @@
  */
 import React from 'react';
 import { ContentTypes } from 'librechat-data-provider';
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import type { ParentSubagentSummary, SubagentDigest, TMessage } from 'librechat-data-provider';
 import type { BackgroundTaskView } from '../../../core/parts/background';
 import BackgroundTaskCard, { taskOutcome, endedTaskDurationMs } from '../BackgroundTaskCard';
+import { createReplyMemories, ReplyContext } from '../../../react/parts/memory';
 import { MessageContext, useMessageContext } from '../../../react/message';
+import { ToolDisclosureKeyContext } from '../../../react/parts/disclosure';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { createMessagesHost } from '../../../__fixtures__/messagesHost';
 import { MessagesHostProvider } from '../../../react/messages/host';
@@ -357,4 +359,27 @@ describe('SubagentProgress timeline', () => {
     expect(lists[0]).toHaveTextContent('Turns 1 · Tool calls 1');
     expect(lists[1]).toHaveTextContent('Listing files');
   });
+});
+
+it('opens the error details of one task of a list at a time', () => {
+  const reply = { memory: createReplyMemories().read('answer'), keyAt: String };
+  const failure = 'Error: [search] tool call failed: unavailable';
+  const task = (taskId: string): BackgroundTaskView => ({
+    taskId,
+    toolName: 'bash_tool',
+    status: 'failed',
+    error: failure,
+  });
+  render(
+    <MessagePartsHostProvider host={createMessagePartsHost()}>
+      <ReplyContext.Provider value={reply}>
+        <ToolDisclosureKeyContext.Provider value="call">
+          <BackgroundTaskCard task={task('task-1')} />
+          <BackgroundTaskCard task={task('task-2')} />
+        </ToolDisclosureKeyContext.Provider>
+      </ReplyContext.Provider>
+    </MessagePartsHostProvider>,
+  );
+  fireEvent.click(screen.getAllByRole('button', { name: 'Details' })[0]);
+  expect(screen.getAllByText(failure)).toHaveLength(1);
 });

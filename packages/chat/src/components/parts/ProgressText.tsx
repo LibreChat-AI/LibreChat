@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useContext, useRef } from 'react';
 import { useStore } from 'jotai';
 import { ChevronDown } from 'lucide-react';
 import { isReportableRunStepDuration } from 'librechat-data-provider';
@@ -11,11 +11,13 @@ import {
   PopoverTrigger,
   disclosureChevronVariants,
 } from '@librechat/client';
-import type { ReactElement, ReactNode, RefObject } from 'react';
+import type { ReactElement, ReactNode, Ref } from 'react';
 import type { ToolCallPhase } from '../../core/parts/toolCallPhase';
 import { PROGRESS_TEXT_CONTENT, PROGRESS_TEXT_WRAPPER, ROW_GLYPH_SLOT } from './rows';
+import { ToolDisclosureKeyContext } from '../../react/parts/disclosure';
 import { getRunStepDurationLabels } from '../messages/duration';
 import { phaseReceipts } from '../../react/stream/receipt';
+import { useKeptFocus } from '../../react/parts/memory';
 import { ElapsedTimer } from '../messages/Elapsed';
 import { useToolPreparation } from './preparation';
 import { QuietNote, useToolNote } from './note';
@@ -35,7 +37,7 @@ const Wrapper = ({
   children,
 }: {
   popover: boolean;
-  rootRef: RefObject<HTMLDivElement>;
+  rootRef: Ref<HTMLDivElement>;
   children: ReactNode;
 }): ReactElement => {
   if (popover) {
@@ -138,6 +140,8 @@ export default function ProgressText({
   }
   const localPhaseStart = receivedAt ?? phaseTimer.current?.receivedAt;
   const rootRef = useRef<HTMLDivElement>(null);
+  const partKey = useContext(ToolDisclosureKeyContext);
+  const setRoot = useKeptFocus(partKey == null ? undefined : `row:${partKey}`, rootRef);
   /** A header above asked for its failures. This control is the disclosure
    *  every card renders, so answering here reaches a failed bash, code,
    *  memory or file card the same as a generic one: open through the card's
@@ -220,7 +224,7 @@ export default function ProgressText({
         ];
 
   return (
-    <Wrapper popover={popover} rootRef={rootRef}>
+    <Wrapper popover={popover} rootRef={setRoot}>
       <Button
         type="button"
         variant="disclosure"

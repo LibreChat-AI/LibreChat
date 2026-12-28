@@ -5,6 +5,7 @@ import type { ReactElement, ReactNode } from 'react';
 import type { EntityGroup, PeriodGroup } from './periods';
 import type { CostEntry } from './types';
 import { countDays, groupByEntity, groupByPeriod, parseLocalDate, sumCosts } from './periods';
+import { usePanelChoice } from '../../react/parts/panel';
 import { formatCredits } from './format';
 import { Section } from './Section';
 import { Fade } from './Fade';
@@ -36,21 +37,24 @@ function Breakdown({ entry }: { entry: CostEntry }): ReactElement | null {
 }
 
 function CostSection({
+  name,
   label,
   total,
   children,
 }: {
+  /** Tells this section from the others of the result; labels can repeat. */
+  name: string;
   label: string;
   total: number;
   children: ReactNode;
 }): ReactElement {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = usePanelChoice(`cost:${name}`);
   return (
     <Section
       label={label}
       detail={formatCredits(total)}
       open={open}
-      onToggle={() => setOpen((current) => !current)}
+      onToggle={() => setOpen(!open)}
     >
       <div className="w-full">{children}</div>
     </Section>
@@ -94,7 +98,8 @@ function DayCost({ entry, nested }: { entry: CostEntry; nested?: boolean }): Rea
 
 function PeriodSection({ group }: { group: PeriodGroup }): ReactElement {
   return (
-    <CostSection label={group.label} total={group.total}>
+    /** A week and its first day start on the same date, and only the label tells them apart. */
+    <CostSection name={`${group.key}:${group.label}`} label={group.label} total={group.total}>
       {group.isLeaf ? (
         group.children.map((entry, i) => (
           <div key={`${entry.entityId}-${i}`}>
@@ -119,7 +124,7 @@ function EntitySection({ group, weekly }: { group: EntityGroup; weekly: boolean 
     [group, weekly],
   );
   return (
-    <CostSection label={group.name} total={group.total}>
+    <CostSection name={group.id} label={group.name} total={group.total}>
       <div className="px-3 py-1.5">
         <span className="bg-surface-tertiary text-text-secondary rounded-full px-2.5 py-0.5 text-xs">
           {group.type}

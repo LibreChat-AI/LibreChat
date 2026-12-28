@@ -329,6 +329,8 @@ export {
   toolPanelSpacingClassName,
   ReasoningDisclosureContext,
 } from './react/parts/disclosure';
+export { usePanelChoice, usePanelState } from './react/parts/panel';
+export { ReplyMemoriesProvider } from './react/parts/memory';
 export type {
   ToolDisclosures,
   ToolContentQuery,
