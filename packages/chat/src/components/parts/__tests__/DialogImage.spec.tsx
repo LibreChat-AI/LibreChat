@@ -167,6 +167,29 @@ describe('DialogImage watermark controls', () => {
     expect(screen.queryByRole('checkbox', { name: 'Add AI label' })).not.toBeInTheDocument();
   });
 
+  it('picks AI label position with the visual corner grid', () => {
+    render(
+      <DialogImage
+        isOpen
+        onOpenChange={jest.fn()}
+        src="/media.png"
+        downloadImage={jest.fn()}
+        showWatermarkControls
+        canEditWatermark
+        onWatermarkChange={jest.fn()}
+        watermarkConfig={configurableWatermark}
+      />,
+    );
+
+    const group = screen.getByRole('radiogroup', { name: 'AI label position' });
+    expect(group.querySelectorAll('[role="radio"]')).toHaveLength(4);
+    expect(screen.getByRole('radio', { name: 'Bottom right' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(document.querySelector('input[name="watermark-position"]')).not.toBeInTheDocument();
+  });
+
   it('saves AI label position with the upstream position values', () => {
     const onWatermarkChange = jest.fn();
     render(

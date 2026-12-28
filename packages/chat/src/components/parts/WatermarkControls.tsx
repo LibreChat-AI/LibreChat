@@ -1,10 +1,6 @@
 import React from 'react';
 import { Switch, useLocalize } from '@librechat/client';
-import {
-  IMAGE_WATERMARK_COLORS,
-  IMAGE_WATERMARK_POSITIONS,
-  IMAGE_WATERMARK_SIZES,
-} from 'librechat-data-provider';
+import { IMAGE_WATERMARK_COLORS, IMAGE_WATERMARK_SIZES } from 'librechat-data-provider';
 import type {
   ImageWatermarkColor,
   ImageWatermarkPosition,
@@ -17,6 +13,7 @@ import {
   resolveWatermarkLanguageChoices,
   resolveWatermarkOptions,
 } from './watermark';
+import WatermarkPositionPicker from './WatermarkPositionPicker';
 
 const COLOR_LABELS: Record<
   ImageWatermarkColor,
@@ -158,22 +155,19 @@ export default function WatermarkControls({
           </label>
         ))}
       </fieldset>
-      <fieldset disabled={!canEdit || !enabled} className="flex flex-col gap-2">
-        <legend className="text-text-primary text-sm font-medium">
-          {localize('com_ui_watermark_position')}
-        </legend>
-        {IMAGE_WATERMARK_POSITIONS.map((position) => (
-          <label key={position} className="text-text-secondary flex items-center gap-2 text-sm">
-            <input
-              type="radio"
-              name="watermark-position"
-              checked={resolved.position === position}
-              onChange={() => update({ position: position as ImageWatermarkPosition })}
-            />
-            {localize(POSITION_LABELS[position])}
-          </label>
-        ))}
-      </fieldset>
+      <WatermarkPositionPicker
+        title={localize('com_ui_watermark_position')}
+        titleId="watermark-position"
+        value={resolved.position}
+        disabled={!canEdit || !enabled}
+        onChange={(position) => update({ position })}
+        labels={{
+          'top-left': localize(POSITION_LABELS['top-left']),
+          'top-right': localize(POSITION_LABELS['top-right']),
+          'bottom-left': localize(POSITION_LABELS['bottom-left']),
+          'bottom-right': localize(POSITION_LABELS['bottom-right']),
+        }}
+      />
       {languages.length > 1 && (
         <fieldset disabled={!canEdit || !enabled} className="flex flex-col gap-2">
           <legend className="text-text-primary text-sm font-medium">
