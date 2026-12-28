@@ -14,6 +14,7 @@ import {
   selectMockEndpoint,
   uploadViaUnifiedButton,
 } from '../helpers';
+import { openSidebar } from './sidebar';
 import { withMongo } from '../db';
 
 /**
@@ -64,6 +65,7 @@ async function failIndexing(page: Page, mode: 'fail' | 'drop') {
 /** Selects the file in the file library and confirms moving it to Trash. */
 async function moveToTrash(page: Page, name: string) {
   await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
+  await openSidebar(page);
   await page.getByTestId('nav-user').click();
   await page.getByRole('menu').getByRole('menuitem', { name: 'File library', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'File library', exact: true });
@@ -241,17 +243,24 @@ test('a half deleted file is listed in Trash without Restore and can be deleted 
   test.setTimeout(120000);
   const { name, fileId } = await uploadForFileSearch(page);
   await moveToTrash(page, name);
-  // What an older server left behind: claimed, past its deadline and marked for another try.
+  // A server stopped after claiming the file, before it could mark the purge retryable.
   const before = new Date(Date.now() - 86_400_000);
   await withMongo((db) =>
-    db
-      .collection('files')
-      .updateOne(
-        { file_id: fileId },
-        { $set: { purgeAfter: before, purgeStartedAt: before, purgeRetryable: true } },
-      ),
+    db.collection('files').updateOne(
+      { file_id: fileId },
+      {
+        $set: {
+          purgeAfter: before,
+          purgeStartedAt: new Date(),
+          'storageOperations.deleting': randomUUID(),
+          'storageOperations.heartbeat': before,
+          'storageOperations.deletionPending': true,
+        },
+      },
+    ),
   );
   await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
+  await openSidebar(page);
   await page.getByTestId('nav-user').click();
   await page.getByRole('menu').getByRole('menuitem', { name: 'File library', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'File library', exact: true });

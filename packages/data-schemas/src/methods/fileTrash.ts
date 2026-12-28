@@ -7,7 +7,8 @@ import type {
 import type { QueryFilter, Model, SortOrder } from 'mongoose';
 import type { IMongoFile } from '~/types';
 import { buildCursorPredicate, decodeFileCursor, encodeFileCursor } from './fileCursor';
-import { getSettledSearchUploads } from './fileStorage';
+import { deletionCutoff, getSettledSearchUploads } from './fileStorage';
+import { createDatabaseClock } from './resourceLock';
 import { escapeRegExp } from '~/utils/string';
 
 type Scope = { userId: string; tenantId?: string | null };
@@ -28,7 +29,7 @@ type StoredTrash = Omit<TrashedFile, 'trashedAt' | 'purgeAfter' | 'deletion'> & 
   purgeAfter: Date;
   purgeStartedAt?: Date | null;
   purgeRetryable?: boolean;
-  storageOperations?: { deletionPending?: boolean };
+  storageOperations?: { deletionPending?: boolean; heartbeat?: Date };
 };
 
 const DEFAULT_LEASE_HOURS = 24;
@@ -41,7 +42,11 @@ function getLeaseEnd(now: Date, leaseHours = DEFAULT_LEASE_HOURS): Date {
 function getDeletionState(
   { purgeStartedAt, purgeRetryable, storageOperations }: StoredTrash,
   leaseEnd: Date,
+  heartbeatCutoff?: Date,
 ): TrashedFile['deletion'] {
+  if (storageOperations?.heartbeat && heartbeatCutoff) {
+    return storageOperations.heartbeat > heartbeatCutoff ? 'running' : 'failed';
+  }
   if (purgeStartedAt != null) {
     return !purgeRetryable && purgeStartedAt > leaseEnd ? 'running' : 'failed';
   }
@@ -76,6 +81,7 @@ interface FileTrashMethods {
 }
 
 export function createFileTrashMethods(mongoose: typeof import('mongoose')): FileTrashMethods {
+  const readTime = createDatabaseClock(mongoose);
   const files = () => mongoose.models.File as Model<IMongoFile>;
   const owner = ({ userId, tenantId }: Scope) => ({ user: userId, tenantId: tenantId ?? null });
 
@@ -261,7 +267,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
         .find(pageFilter)
         .select(
           'file_id filename originalName context type bytes trashedAt purgeAfter ' +
-            'purgeStartedAt purgeRetryable storageOperations.deletionPending',
+            'purgeStartedAt purgeRetryable storageOperations.deletionPending storageOperations.heartbeat',
         )
         .sort({ trashedAt: direction, _id: direction })
         .limit(limit + 1)
@@ -271,6 +277,9 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
 
     const more = rows.length > limit;
     if (more) rows.pop();
+    const cutoff = rows.some((row) => row.storageOperations?.heartbeat)
+      ? deletionCutoff(await readTime())
+      : undefined;
     const last = rows[rows.length - 1];
     let nextCursor: string | null = null;
     if (more && last) {
@@ -287,7 +296,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     }
     return {
       files: rows.map((stored) => {
-        const deletion = getDeletionState(stored, leaseEnd);
+        const deletion = getDeletionState(stored, leaseEnd, cutoff);
         const {
           _id,
           purgeStartedAt: _startedAt,
@@ -320,11 +329,22 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
             : { purgeAfter: { $lte: now } }),
           trashedAt: { $ne: null },
           $or: [
-            { purgeStartedAt: null },
-            { purgeStartedAt: { $lte: leaseEnd } },
-            target
-              ? { purgeRetryable: true }
-              : { purgeRetryable: true, purgeStartedAt: { $lt: now } },
+            {
+              'storageOperations.heartbeat': { $lte: deletionCutoff(await readTime()) },
+              ...(target
+                ? {}
+                : { $or: [{ purgeStartedAt: null }, { purgeStartedAt: { $lt: now } }] }),
+            },
+            {
+              'storageOperations.heartbeat': null,
+              $or: [
+                { purgeStartedAt: null },
+                { purgeStartedAt: { $lte: leaseEnd } },
+                target
+                  ? { purgeRetryable: true }
+                  : { purgeRetryable: true, purgeStartedAt: { $lt: now } },
+              ],
+            },
           ],
         },
         { $set: { purgeStartedAt: now }, $min: { purgeAfter: now }, $unset: { purgeRetryable: 1 } },

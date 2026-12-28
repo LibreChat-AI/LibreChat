@@ -41,6 +41,8 @@ export type FileProvisionCommit = {
 };
 
 export type FileStorageDeleteClaim = FileStorageClaim & {
+  /** The caller can still hold a sandbox pointer the original delete has already cleared. */
+  unverifiedCodeRef?: true;
   updatedAt?: Date | string;
   /** The deadline the deleter saw. An expiry-driven delete only claims a file still dated so. */
   expiredAt?: Date | string | null;
@@ -50,6 +52,7 @@ export type FileStorageDeleteClaim = FileStorageClaim & {
 
 /** Content snapshot whose primary and secondary storage cleanup must agree. */
 export type FileStorageCleanupParams = {
+  deletionToken?: string;
   file_id: string;
   userId: string;
   tenantId?: string | null;
@@ -78,6 +81,7 @@ export type DeleteFilesOptions = {
 };
 
 export type ClearFileCodeEnvRefsParams = {
+  deletionToken?: string;
   file_id: string;
   userId: string;
   tenantId?: string;
@@ -249,6 +253,10 @@ export interface IMongoFile extends Omit<Document, 'model'> {
     provisioning?: string[];
     searchUploads?: FileSearchUpload[];
     deleting?: string;
+    heartbeat?: Date;
+    observedToken?: string;
+    firstSeen?: Date;
+    deletionReceipt?: string;
     deletionPending?: boolean;
     deletionComplete?: boolean;
   };

@@ -290,3 +290,32 @@ it.each([
 
   expect(await listed(app(false))).toMatchObject([{ file_id: 'notes', deletion }]);
 });
+
+it.each([
+  ['before the first copy', { ...codeCopy }],
+  ['after the code copy', {}],
+  ['after the vectors', { ...codeCopy, embedded: false }],
+  ['after the primary', { embedded: false }],
+] as const)('resumes an interrupted purge %s without permitting restore', async (stage, copies) => {
+  const server = app(true);
+  await addFile({
+    ...copies,
+    trashedAt: new Date(0),
+    purgeStartedAt: new Date(),
+    purgeAfter: new Date(0),
+    storageOperations: { deleting: 'stopped', deletionPending: true, heartbeat: new Date() },
+  });
+  if (stage === 'after the primary') await rm(bytes());
+  expect(await listed(server)).toMatchObject([{ deletion: 'running' }]);
+  await File.collection.updateOne(
+    { file_id: 'notes' },
+    { $set: { 'storageOperations.heartbeat': new Date(0) } },
+  );
+  expect(await listed(server)).toMatchObject([{ deletion: 'failed' }]);
+  await request(server).post('/trash/notes/restore').expect(404);
+  await request(server).delete('/trash/notes').expect(204);
+  expect(await listed(server)).toEqual([]);
+  expect(await File.exists({ file_id: 'notes' })).toBeNull();
+  if ('metadata' in copies) expect(codeCopies).toBe(0);
+  await expect(readFile(bytes())).rejects.toMatchObject({ code: 'ENOENT' });
+});

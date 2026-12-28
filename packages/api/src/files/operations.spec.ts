@@ -1177,3 +1177,32 @@ describe('deletion token recovery', () => {
     expect([...deleting.values()]).toEqual(['foreign']);
   });
 });
+
+it('keeps a slow deletion leased while storage is pending and stops renewing on release', async () => {
+  jest.useFakeTimers();
+  const { storage, deleting } = setup();
+  const waiting = barrier();
+  let renewedAt = Date.now();
+  const live = {
+    ...storage,
+    renewFileDeletion: async (claim: FileStorageClaim) => {
+      if (deleting.get(key(claim)) !== claim.token) return false;
+      renewedAt = Date.now();
+      return true;
+    },
+  };
+  const result = withFileDeletion({
+    file,
+    userId: 'caller',
+    storage: live,
+    operation: async (removed) => {
+      await waiting.wait;
+      removed();
+    },
+  });
+  await jest.advanceTimersByTimeAsync(31 * 60_000);
+  expect(Date.now() - renewedAt).toBeLessThan(15 * 60_000);
+  waiting.release();
+  await result;
+  expect(jest.getTimerCount()).toBe(0);
+});

@@ -63,6 +63,7 @@ export type WorkspaceImportRecord = {
 };
 
 export type ClearFileEmbeddingsParams = {
+  deletionToken?: string;
   file_id: string;
   userId: string;
   tenantId?: string | null;
@@ -1924,6 +1925,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     const File = mongoose.models.File as Model<IMongoFile>;
     /* Tenant middleware adds its own predicate; it must not replace the snapshot scope. */
     const query: QueryFilter<IMongoFile> = {
+      ...(data.deletionToken && { 'storageOperations.deleting': data.deletionToken }),
       file_id: data.file_id,
       user: data.userId,
       $and: [{ tenantId: data.tenantId ?? null }],
@@ -2009,6 +2011,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
           ]
         : [];
     const query: QueryFilter<IMongoFile> = {
+      ...(data.deletionToken && { 'storageOperations.deleting': data.deletionToken }),
       file_id: data.file_id,
       user: data.userId,
       $and: [{ tenantId: data.tenantId ?? null }],
@@ -2058,7 +2061,8 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   async function isFileStorageClean(data: FileStorageCleanupParams): Promise<boolean> {
     const File = mongoose.models.File as Model<IMongoFile>;
     const filter = fileStorageCleanupFilter(data);
-    delete filter['storageOperations.deleting'];
+    if (data.deletionToken) filter['storageOperations.deleting'] = data.deletionToken;
+    else delete filter['storageOperations.deleting'];
     if ((await File.exists(filter)) != null) return true;
     if (
       !data.allowMissingFileRecord ||
@@ -2412,6 +2416,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
         if (!file) throw new Error('Missing file deletion snapshot');
         return {
           file_id: id,
+          deletionToken: file.deletionToken,
           userId: file.user?.toString() ?? options.userId,
           tenantId: file.tenantId,
           updatedAt: file.updatedAt,
@@ -2420,7 +2425,13 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
           embeddedEntities: file.metadata?.embeddedEntities,
         };
       });
-      const deleteQuery = { $or: scopes.map(fileStorageCleanupFilter) };
+      // Storage is released before batch finalization. Only its last successful owner may finish.
+      const deleteQuery = {
+        $or: scopes.map((scope) => ({
+          ...fileStorageCleanupFilter(scope),
+          'storageOperations.deletionReceipt': scope.deletionToken ?? null,
+        })),
+      };
       const candidates = await File.find(deleteQuery)
         .select({ _id: 1, file_id: 1, user: 1, tenantId: 1, trashedAt: 1 })
         .lean<Pick<IMongoFile, '_id' | 'file_id' | 'user' | 'tenantId' | 'trashedAt'>[]>();

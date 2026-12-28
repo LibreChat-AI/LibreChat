@@ -462,6 +462,7 @@ describe('createDeleteFileWithSecondaryStorage', () => {
       expect(primary).toHaveBeenCalledTimes(1);
       expect(clearFileEmbeddings).toHaveBeenCalledTimes(1);
       expect(clearFileEmbeddings).toHaveBeenCalledWith({
+        deletionToken: expect.any(String),
         file_id: retained.file_id,
         userId: retained.user,
         tenantId: retained.tenantId,
@@ -534,6 +535,7 @@ describe('createDeleteFileWithSecondaryStorage', () => {
 
     await expect(remove(req, retained)).rejects.toBe(failure);
     expect(clearFileEmbeddings).toHaveBeenCalledWith({
+      deletionToken: expect.any(String),
       file_id: 'attachment',
       userId: 'owner',
       tenantId: 'tenant-a',
