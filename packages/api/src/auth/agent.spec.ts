@@ -167,6 +167,19 @@ describe('createSSRFSafeNodeProxyAgent', () => {
   });
 });
 
+/** Everything Jest can fake but `setTimeout` and `clearTimeout`. */
+const REAL_TIMERS: FakeableAPI[] = [
+  'Date',
+  'hrtime',
+  'nextTick',
+  'performance',
+  'queueMicrotask',
+  'setImmediate',
+  'clearImmediate',
+  'setInterval',
+  'clearInterval',
+];
+
 describe('createSSRFSafeProxyAgent', () => {
   it.each(['socks4', 'socks5', 'socks5h'])('says a %s proxy is not supported here', (scheme) => {
     expect(() => createSSRFSafeProxyAgent(`${scheme}://127.0.0.1:1080`, undefined)).toThrow(
@@ -214,6 +227,8 @@ describe('createSSRFSafeProxyAgent', () => {
   });
 
   it.each(['cancel', 'deadline'])('bounds CONNECT retries by the %s signal', async (mode) => {
+    /* Only the deadline runs on this clock, so how long the tunnels really take cannot matter. */
+    jest.useFakeTimers({ doNotFake: REAL_TIMERS });
     const controller = new AbortController();
     let connections = 0;
     let closed = 0;
@@ -223,6 +238,8 @@ describe('createSSRFSafeProxyAgent', () => {
       connections++;
       sockets.add(socket);
       socket.on('end', () => socket.end());
+      /* The client may leave with a reset. */
+      socket.on('error', () => socket.destroy());
       socket.on('close', () => {
         sockets.delete(socket);
         closed++;
@@ -230,10 +247,11 @@ describe('createSSRFSafeProxyAgent', () => {
       if (mode === 'cancel') {
         controller.abort();
       } else if (connections === 1) {
-        const reply = setTimeout(() => {
-          socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
-        }, 100);
-        socket.on('close', () => clearTimeout(reply));
+        jest.advanceTimersByTime(100);
+        socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+      } else {
+        /* What the first tunnel left of the 175 ms. */
+        jest.advanceTimersByTime(75);
       }
       // Drain the socket so the server observes a client-side disconnect while it withholds a reply.
       socket.resume();
@@ -259,9 +277,14 @@ describe('createSSRFSafeProxyAgent', () => {
           dispatcher: agent,
           signal: controller.signal,
         }),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject(
+        mode === 'cancel'
+          ? { name: 'AbortError' }
+          : { cause: expect.objectContaining({ message: 'Proxy tunnel timed out' }) },
+      );
       // No third tunnel can start. Cancellation stops after the in-flight tunnel.
       expect(connections).toBe(mode === 'cancel' ? 1 : 2);
+      jest.useRealTimers();
       await new Promise<void>((resolve, reject) => {
         const poll = setInterval(() => {
           if (closed !== connections) return;
@@ -275,6 +298,7 @@ describe('createSSRFSafeProxyAgent', () => {
         }, 700);
       });
     } finally {
+      jest.useRealTimers();
       await agent.destroy();
       for (const socket of sockets) socket.destroy();
       proxy.close();

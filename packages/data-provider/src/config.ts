@@ -1061,6 +1061,9 @@ export enum AgentCapabilities {
    * in `endpoints.agents.capabilities`. Also needs `endpoints.agents.events`. Limits:
    * `endpoints.agents.subscribe`. */
   subscribe = 'subscribe',
+  /** Lets an agent's editors save secrets that its commands use without reading them. Without it,
+   * none is saved or used. Limits: `endpoints.agents.secrets`. */
+  secrets = 'secrets',
 }
 
 /**
@@ -1267,6 +1270,7 @@ export const defaultAgentCapabilities = [
   AgentCapabilities.ask_user_question,
   AgentCapabilities.tools,
   AgentCapabilities.ocr,
+  AgentCapabilities.secrets,
 ];
 
 const LOCAL_REMOTE_OIDC_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -1761,6 +1765,8 @@ export const channelConfigSchema = channelStorageConfigSchema.extend({
     .strict()
     .prefault({}),
   enabled: z.boolean().default(false),
+  /** Require a matching verified Slack email before a new account link can be activated. */
+  requireSlackLinkEmailMatch: z.boolean().default(false),
   /** Assert one non-overlapping API process, including during restarts. Ignored with Redis streams. */
   singleProcess: z.boolean().default(false),
   transport: channelGatewayPolicySchema.shape.transport.default(
@@ -2352,6 +2358,9 @@ export const codeEnvironmentUserConfigSchema = z
          * commands, so it stops holding its worktree while it runs. Omission allows it;
          * `false` keeps every command holding its worktree until it ends. */
         detachedCommands: z.boolean().optional(),
+        /** Send the secrets of an agent with its commands when the worker advertises them. Omission
+         * allows it; `false` keeps every secret away from this environment. */
+        commandSecrets: z.boolean().optional(),
         /** Permit explicit per-conversation checkout choices after every API replica supports
          * them. Omission preserves automatic worker isolation and hides the selector. */
         allowCheckoutSelection: z.boolean().optional().default(false),
@@ -2656,6 +2665,18 @@ export const subscribeToolsConfigSchema = automationLimitsSchema
     unattended: z.boolean().optional(),
   });
 export type TSubscribeToolsConfig = z.infer<typeof subscribeToolsConfigSchema>;
+
+/** Limits for the secrets of an agent when the operator sets none. */
+export const AGENT_SECRET_LIMITS = { maxPerAgent: 20, maxNoteLength: 300 } as const;
+
+/** `endpoints.agents.secrets`: limits for the secrets that editors save for an agent. */
+export const agentSecretsConfigSchema = z.object({
+  /** Secrets of one agent. A connected computer takes at most 20 for one command. */
+  maxPerAgent: z.number().int().min(1).max(20).default(AGENT_SECRET_LIMITS.maxPerAgent),
+  /** Characters in the note that people see where they enter a value of their own. */
+  maxNoteLength: z.number().int().min(0).max(2000).default(AGENT_SECRET_LIMITS.maxNoteLength),
+});
+export type TAgentSecretsConfig = z.infer<typeof agentSecretsConfigSchema>;
 
 /** Deployment ceilings keep recursive parsing and hashing bounded even when tuned. */
 export const responsesToolSchemaLimitsSchema = z.object({
@@ -3309,6 +3330,7 @@ export const agentsEndpointSchema = baseEndpointSchema
       builder: agentBuilderConfigSchema.optional(),
       schedule: scheduleToolsConfigSchema.optional(),
       subscribe: subscribeToolsConfigSchema.optional(),
+      secrets: agentSecretsConfigSchema.optional(),
       /** Controls which workspace-sharing scopes users may select for stateful code sessions.
        *  Omit this block to preserve the legacy behavior of allowing every scope. */
       statefulCodeSessions: z

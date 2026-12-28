@@ -17,6 +17,7 @@ import { getMemoryChoice, getMemoryFields } from '../../items/memory';
 import OrchestrationHub from '../../../Advanced/OrchestrationHub';
 import { replaceOtherArtifacts } from '../../items/mutations';
 import { useVerifyAgentToolAuth } from '~/data-provider';
+import CodingSecrets from '~/components/Secrets/Coding';
 import CodeBackground from '../../../Code/Background';
 import CodeSettings from '../../../Code/Settings';
 import SearchAction from '../../../Search/Action';
@@ -249,6 +250,7 @@ export default function BuiltinSection({
         <CodeSettings />
         <CodeBackground />
         <CodeFiles agent_id={agentId} files={codeFiles} />
+        <CodingSecrets agentId={agentId} />
       </div>
     );
   } else if (builtinId === 'web_search') {

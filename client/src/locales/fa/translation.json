@@ -2153,5 +2153,6 @@
   "com_ui_you_answered": "پاسخ شما:",
   "com_ui_your_answer": "پاسخت رو بنویس…",
   "com_ui_your_projects": "پروژه‌های شما",
-  "com_ui_share_everyone": "اشتراک با همه"
+  "com_ui_share_everyone": "اشتراک با همه",
+  "com_ui_langfuse_save_error": "ذخیره اتصال Langfuse انجام نشد"
 }

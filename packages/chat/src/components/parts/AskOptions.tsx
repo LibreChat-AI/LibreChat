@@ -77,7 +77,9 @@ export default function AskOptions({
             >
               {isChecked ? <Check className="size-3.5" aria-hidden="true" /> : index + 1}
             </span>
-            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{option.label}</span>
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere] whitespace-pre-wrap">
+              {option.label}
+            </span>
           </Button>
         );
       })}

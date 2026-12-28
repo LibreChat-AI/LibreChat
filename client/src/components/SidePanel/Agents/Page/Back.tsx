@@ -7,10 +7,13 @@ import { useLocalize } from '~/hooks';
 export default function Back({
   name,
   onSaveAndLeave,
+  onBack,
 }: {
   name: string;
   /** Saves, then calls back once the save has landed. */
   onSaveAndLeave: (leave: () => void) => void;
+  /** Set while the agent's secrets are open, and leads from them to the agent. */
+  onBack?: () => void;
 }) {
   const localize = useLocalize();
   const unsaved = useUnsaved();
@@ -23,6 +26,13 @@ export default function Back({
       unsaved={unsaved}
       onLeave={() => setParams({})}
       onSaveAndLeave={onSaveAndLeave}
+      within={
+        onBack && {
+          name: localize('com_ui_secrets'),
+          backLabel: localize('com_ui_back_to_builder'),
+          onBack,
+        }
+      }
     />
   );
 }

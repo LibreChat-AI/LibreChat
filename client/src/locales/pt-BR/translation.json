@@ -4673,5 +4673,6 @@
   "com_ui_your_answer": "Digite sua resposta…",
   "com_ui_your_projects": "Seus projetos",
   "com_ui_events_test_target_new": "Iniciaria uma nova conversa.",
-  "com_ui_share_everyone": "Compartilhar com todos"
+  "com_ui_share_everyone": "Compartilhar com todos",
+  "com_ui_langfuse_save_error": "Falha ao salvar a conexão Langfuse"
 }

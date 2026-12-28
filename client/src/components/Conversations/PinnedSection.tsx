@@ -461,6 +461,9 @@ const PinnedSection = ({
    * drag cannot clobber the in-flight arrangement. */
   const dragEntriesRef = useRef<PinnedEntry[]>(orderedEntries);
   const dragMembershipRef = useRef(naturalEntries);
+  /* Whether that list is the user's own arrangement. `liveEntries` says so only once it has
+   * rendered, and a finished request can render the section before a hover's update does. */
+  const heldRef = useRef(false);
   const [liveEntries, setLiveEntries] = useState<PinnedEntry[] | null>(null);
   const [announcement, setAnnouncement] = useState('');
   /** `RenameForm` has no blur cancellation, so a second row's form can open
@@ -483,7 +486,7 @@ const PinnedSection = ({
     });
   }, []);
 
-  if (orderedEntries !== dragEntriesRef.current && liveEntries === null) {
+  if (!heldRef.current) {
     dragEntriesRef.current = orderedEntries;
     dragMembershipRef.current = naturalEntries;
   }
@@ -524,6 +527,7 @@ const PinnedSection = ({
     const [moved] = list.splice(from, 1);
     list.splice(to, 0, moved);
     dragEntriesRef.current = list;
+    heldRef.current = true;
     hasReorderedRef.current = true;
     arrangementRef.current += 1;
     setLiveEntries(list);
@@ -548,6 +552,7 @@ const PinnedSection = ({
       const [moved] = list.splice(from, 1);
       list.splice(to, 0, moved);
       dragEntriesRef.current = list;
+      heldRef.current = true;
       hasReorderedRef.current = true;
       arrangementRef.current += 1;
       setLiveEntries(list);
@@ -580,6 +585,7 @@ const PinnedSection = ({
         /* The drop filed the chat into a project or back into Chats. The rows
          * the pointer crossed on the way shifted only incidentally, so that
          * movement is discarded rather than saved as a deliberate reorder. */
+        heldRef.current = false;
         setLiveEntries(null);
         return;
       }
@@ -629,6 +635,7 @@ const PinnedSection = ({
           if (arrangementRef.current !== arrangement) {
             return;
           }
+          heldRef.current = false;
           setLiveEntries(null);
         },
       });

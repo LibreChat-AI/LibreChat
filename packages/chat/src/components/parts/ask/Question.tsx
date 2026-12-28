@@ -410,11 +410,11 @@ function AskUserQuestionSingle({
             <MessageCircleQuestion className="size-4" />
           </span>
           <div className="flex min-h-8 min-w-0 flex-1 flex-col justify-center">
-            <p className="text-text-primary text-sm font-medium wrap-anywhere">
+            <p className="text-text-primary text-sm font-medium wrap-anywhere whitespace-pre-wrap">
               {question.question}
             </p>
             {question.description != null && question.description.length > 0 && (
-              <p className="text-text-secondary mt-0.5 text-xs wrap-anywhere">
+              <p className="text-text-secondary mt-0.5 text-xs wrap-anywhere whitespace-pre-wrap">
                 {question.description}
               </p>
             )}

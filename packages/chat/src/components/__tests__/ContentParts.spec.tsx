@@ -2158,6 +2158,29 @@ describe('ContentParts: host slots', () => {
     expect(screen.getByTestId(`real-part-${ContentTypes.TEXT}`)).toBeInTheDocument();
   });
 
+  it('draws a row under the latest reply only, once it has settled', () => {
+    const content = [tool('tool-1')];
+    const renderAfter = jest.fn(() => <div data-testid="after" />);
+    const draw = (props: Partial<ContentPartsProps>) => (
+      <ChatContentParts
+        {...baseProps}
+        content={content}
+        isLatestMessage
+        {...props}
+        slots={{ renderAfter }}
+      />
+    );
+    const { rerender } = render(draw({ isSubmitting: true }));
+    expect(screen.queryByTestId('after')).toBeNull();
+    rerender(draw({}));
+    expect(screen.getByTestId('after')).toBeInTheDocument();
+    expect(renderAfter).toHaveBeenLastCalledWith({ content, messageId: 'msg-1' });
+    rerender(draw({ isLatestMessage: false }));
+    expect(screen.queryByTestId('after')).toBeNull();
+    rerender(draw({ isCreatedByUser: true }));
+    expect(screen.queryByTestId('after')).toBeNull();
+  });
+
   it('never asks about subagent files when the host has no query for them', () => {
     mockUseSubagentAttachmentCallsQueries.mockClear();
     render(<ChatContentParts {...baseProps} content={[tool('tool-1')]} />);

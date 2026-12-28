@@ -3448,5 +3448,6 @@
   "com_ui_zoom_in": "Zoom inn",
   "com_ui_zoom_level": "Zoomnivå",
   "com_ui_zoom_out": "Zoom ut",
-  "com_ui_share_everyone": "Del med alle"
+  "com_ui_share_everyone": "Del med alle",
+  "com_ui_langfuse_save_error": "Vi klarte ikke å lagre Langfuse-tilkoblingen"
 }

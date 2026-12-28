@@ -2285,5 +2285,6 @@
   "com_ui_web_search_images": "Bildresultat",
   "com_ui_web_search_places": "Platser",
   "com_ui_web_search_shopping": "Shoppingresultat",
-  "com_ui_share_everyone": "Dela med alla"
+  "com_ui_share_everyone": "Dela med alla",
+  "com_ui_langfuse_save_error": "Kunde inte spara Langfuse-anslutningen"
 }

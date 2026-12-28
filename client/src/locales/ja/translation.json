@@ -2334,5 +2334,6 @@
   "com_ui_updated_file": "更新されました {{0}}",
   "com_ui_web_search_shopping": "ショッピング検索結果",
   "com_ui_workspace_changes": "ワークスペースの変更",
-  "com_ui_share_everyone": "みんなと共有する"
+  "com_ui_share_everyone": "みんなと共有する",
+  "com_ui_langfuse_save_error": "Langfuse接続の保存に失敗しました"
 }

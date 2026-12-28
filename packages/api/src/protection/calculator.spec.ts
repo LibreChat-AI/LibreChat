@@ -10,7 +10,6 @@ import {
   setPiiRegexProgramSizer,
 } from 'librechat-data-provider';
 import {
-  Calculator,
   CalculatorToolDefinition,
   createContentAggregator,
   GraphEvents,
@@ -30,6 +29,7 @@ import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createToolExecuteHandler } from '~/agents/handlers';
 import { protectCalculatorHandler } from './calculator';
+import { BoundedCalculator } from '~/tools/calculator';
 import { getPiiRegexProgramSize } from './programSize';
 import { createRun } from '~/agents/run';
 
@@ -92,7 +92,7 @@ beforeEach(() => {
 async function fixture(
   overrides: Partial<Parameters<typeof createRun>[0]> = {},
   manager?: GenerationJobManagerClass,
-  loader = jest.fn(async () => ({ loadedTools: [new Calculator()] })),
+  loader = jest.fn(async () => ({ loadedTools: [new BoundedCalculator()] })),
 ) {
   const controller = new AbortController();
   const { messages } = formatAgentMessages([
@@ -180,7 +180,7 @@ it('releases approved text to model reuse, events, and the job snapshot only aft
   try {
     const { run, stream, resume, loader, toolEndCallback, event, modelStream, contentParts } =
       await fixture({}, manager);
-    const invoke = jest.spyOn(Calculator.prototype, '_call');
+    const invoke = jest.spyOn(BoundedCalculator.prototype, '_call');
     const policy = run.Graph!.toolResultProtection!;
     const inspect = policy.inspect;
     let start!: () => void;
@@ -232,7 +232,7 @@ it.each([
   ['overflow', 'a'.repeat(81)],
 ] as const)('withholds %s results before any completion or model reuse', async (code, text) => {
   const { stream, toolEndCallback, event, modelStream } = await fixture();
-  const invoke = jest.spyOn(Calculator.prototype, '_call').mockResolvedValue(text);
+  const invoke = jest.spyOn(BoundedCalculator.prototype, '_call').mockResolvedValue(text);
   await expect(stream()).rejects.toMatchObject({ code });
   expect(invoke).toHaveBeenCalledTimes(1);
   expect(toolEndCallback).not.toHaveBeenCalled();
@@ -293,7 +293,7 @@ it('leaves unprotected calculator results on the existing path', async () => {
   const { stream, contentParts, modelStream } = await fixture({
     appConfig: { fileStrategy: FileSources.local, imageOutputType: 'png', config: {} },
   });
-  jest.spyOn(Calculator.prototype, '_call').mockResolvedValue(canary);
+  jest.spyOn(BoundedCalculator.prototype, '_call').mockResolvedValue(canary);
   await stream();
   expect(decide).not.toHaveBeenCalled();
   expect(JSON.stringify(contentParts)).toContain(canary);
@@ -324,7 +324,9 @@ it('does not fall back when the SDK inspector is unavailable or times out', asyn
 
 it('does not publish tool exceptions and sends a separate stable error code', async () => {
   const { stream, toolEndCallback, event } = await fixture();
-  const invoke = jest.spyOn(Calculator.prototype, '_call').mockRejectedValue(new Error(canary));
+  const invoke = jest
+    .spyOn(BoundedCalculator.prototype, '_call')
+    .mockRejectedValue(new Error(canary));
   const error: unknown = await stream().catch((error) => error);
   expect(error).toBeInstanceOf(ToolResultProtectionError);
   expect(error).toMatchObject({ code: 'unavailable' });
@@ -344,7 +346,7 @@ it('serializes only safe terminal diagnostics after a protected calculator failu
     response: { status: 502, data: { result: canary, error: body } },
     cause: { details: [{ output: canary, stack }] },
   });
-  const invoke = jest.spyOn(Calculator.prototype, '_call').mockRejectedValue(failure);
+  const invoke = jest.spyOn(BoundedCalculator.prototype, '_call').mockRejectedValue(failure);
   const source = '[Protected calculator fixture]';
   const observer = createTerminalRunErrorObserver({ logger, source, protectionEnabled: true });
   const lines: string[] = [];
@@ -411,7 +413,7 @@ it('serializes only safe terminal diagnostics after a protected calculator failu
 
 it('does not execute the same call after rejection or publish a late result after Stop', async () => {
   const controller = new AbortController();
-  const loader = jest.fn(async () => ({ loadedTools: [new Calculator()] }));
+  const loader = jest.fn(async () => ({ loadedTools: [new BoundedCalculator()] }));
   const handler = protectCalculatorHandler(
     createToolExecuteHandler({ loadTools: loader }),
     agent.id,
@@ -422,7 +424,7 @@ it('does not execute the same call after rejection or publish a late result afte
   const started = new Promise<void>((resolve) => {
     start = resolve;
   });
-  const invoke = jest.spyOn(Calculator.prototype, '_call').mockImplementation(() => {
+  const invoke = jest.spyOn(BoundedCalculator.prototype, '_call').mockImplementation(() => {
     start();
     return new Promise<string>((resolve) => {
       finish = resolve;
@@ -507,8 +509,8 @@ describe('required calculator protection with child topology', () => {
         .spyOn(ChatOpenAI.prototype, '_streamResponseChunks')
         .mockImplementation(unexpected);
       const generate = jest.spyOn(ChatOpenAI.prototype, '_generate').mockImplementation(unexpected);
-      const loader = jest.fn(async () => ({ loadedTools: [new Calculator()] }));
-      const calculate = jest.spyOn(Calculator.prototype, '_call');
+      const loader = jest.fn(async () => ({ loadedTools: [new BoundedCalculator()] }));
+      const calculate = jest.spyOn(BoundedCalculator.prototype, '_call');
 
       const refused = fixture({ agents: [root] }, undefined, loader);
       await expect(refused).rejects.toBeInstanceOf(ToolResultProtectionError);
