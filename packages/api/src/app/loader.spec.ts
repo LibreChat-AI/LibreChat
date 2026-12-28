@@ -574,6 +574,38 @@ describe('createCustomConfigLoader source errors', () => {
     expect(error).toHaveBeenCalledWith(expected);
     expect(inspect([failure, error.mock.calls], { depth: Infinity })).not.toContain(secret);
   });
+
+  it.each([
+    [
+      'refused',
+      { response: { status: 404 } },
+      `Deployment config unavailable for storage selection. Failed to fetch the remote config file from ${address}, HTTP 404`,
+    ],
+    [
+      'timed out',
+      { code: 'ECONNABORTED' },
+      `Timed out fetching the remote config file from ${address}`,
+    ],
+  ])(
+    'names a remote file without its credentials when the fetch is %s',
+    async (_case, fields, expected) => {
+      process.env.CONFIG_PATH = `https://user:${secret}@config.example/librechat.yaml?private_token=${secret}#${secret}`;
+      const load = createCustomConfigLoader({
+        loadLocal: loadYaml,
+        defaultConfigPath: fixture('valid'),
+        fetchRemote: async (url) => {
+          throw Object.assign(new Error('Request failed'), fields, { config: { url } });
+        },
+      });
+
+      const failure = await load(false, { storageSelection: true }).catch(
+        (cause: unknown) => cause,
+      );
+
+      expect(failure).toMatchObject({ message: expected });
+      expect(inspect(failure, { depth: Infinity })).not.toContain(secret);
+    },
+  );
 });
 
 describe('createCustomConfigLoader onLoad', () => {

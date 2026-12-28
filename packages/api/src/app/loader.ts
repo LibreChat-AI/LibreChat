@@ -130,6 +130,22 @@ function isRemoteConfigPath(configPath: string): boolean {
   return /^https?:\/\//.test(configPath);
 }
 
+/**
+ * The config path as messages may name it. A remote address can carry a credential in its user
+ * info, query or fragment, so only its origin and path are kept.
+ */
+function describeConfigPath(configPath: string): string {
+  if (!isRemoteConfigPath(configPath)) {
+    return configPath;
+  }
+  try {
+    const { origin, pathname } = new URL(configPath);
+    return `${origin}${pathname}`;
+  } catch {
+    return 'the CONFIG_PATH address';
+  }
+}
+
 function reportPolicyLinkCheck(configPath: string, dropped: string[]): void {
   if (dropped.length === 0) {
     return;
@@ -282,6 +298,7 @@ export function createCustomConfigLoader({
   ): Promise<TCustomConfig | null> {
     const mode = options.mode ?? 'startup';
     const configPath = process.env.CONFIG_PATH || defaultConfigPath;
+    const address = describeConfigPath(configPath);
     const previousMaxSubagents = getMaxSubagents();
     let loadedSuccessfully = false;
 
@@ -323,11 +340,9 @@ export function createCustomConfigLoader({
         } catch (error) {
           if (isFetchTimeout(error)) {
             /** Booting on defaults would drop policy such as `registration.allowedDomains`. */
-            throw new Error(`Timed out fetching the remote config file from ${configPath}`, {
-              cause: error,
-            });
+            throw new Error(`Timed out fetching the remote config file from ${address}`);
           }
-          return failSourceLoad(`Failed to fetch the remote config file from ${configPath}`, error);
+          return failSourceLoad(`Failed to fetch the remote config file from ${address}`, error);
         }
       } else {
         loadedConfig = loadLocal(configPath);
@@ -346,7 +361,7 @@ export function createCustomConfigLoader({
             loadedConfig != null &&
             ('reason' in loadedConfig || 'stack' in loadedConfig))
         ) {
-          return failSourceLoad(`Config file YAML format is invalid: ${configPath}`, loadedConfig);
+          return failSourceLoad(`Config file YAML format is invalid: ${address}`, loadedConfig);
         }
       }
 
@@ -354,11 +369,7 @@ export function createCustomConfigLoader({
         try {
           loadedConfig = yaml.load(loadedConfig);
         } catch (error) {
-          return failSourceLoad(
-            `Failed to parse the YAML config from ${configPath}`,
-            error,
-            'info',
-          );
+          return failSourceLoad(`Failed to parse the YAML config from ${address}`, error, 'info');
         }
       }
 
@@ -376,13 +387,13 @@ export function createCustomConfigLoader({
       const parsedConfig = loadedConfig;
       const themeCheck = checkConfigTheme(loadedConfig);
       loadedConfig = themeCheck.config;
-      reportThemeCheck(configPath, themeCheck.errors, themeCheck.warnings);
+      reportThemeCheck(address, themeCheck.errors, themeCheck.warnings);
       const linkCheck = checkConfigPolicyLinks(loadedConfig);
       loadedConfig = linkCheck.config;
-      reportPolicyLinkCheck(configPath, linkCheck.dropped);
-      reportRetiredScheduleToolPolicy(configPath, loadedConfig);
-      reportUngrantableKeyRuns(configPath, loadedConfig);
-      reportUnservedA2A(configPath, loadedConfig);
+      reportPolicyLinkCheck(address, linkCheck.dropped);
+      reportRetiredScheduleToolPolicy(address, loadedConfig);
+      reportUngrantableKeyRuns(address, loadedConfig);
+      reportUnservedA2A(address, loadedConfig);
 
       setMaxSubagents(getConfiguredMaxSubagents(loadedConfig));
       /* `filters` PII patterns are sized by RE2, which the shared schema cannot carry. Every
@@ -413,7 +424,7 @@ export function createCustomConfigLoader({
         throw new ConfigReloadError('Invalid configuration containing output protection');
       }
       if (!result.success) {
-        const message = `Invalid custom config file at ${configPath}:\n${JSON.stringify(result.error, null, 2)}`;
+        const message = `Invalid custom config file at ${address}:\n${JSON.stringify(result.error, null, 2)}`;
         logger.error(message);
         const speechError = result.error.issues.find(
           (error) =>
@@ -474,7 +485,7 @@ export function createCustomConfigLoader({
       return customConfig;
     } catch (error) {
       if (mode === 'reload' && !(error instanceof ConfigReloadError)) {
-        throw new ConfigReloadError(`Failed to reload custom config from ${configPath}`, error);
+        throw new ConfigReloadError(`Failed to reload custom config from ${address}`, error);
       }
       throw error;
     } finally {
