@@ -100,6 +100,10 @@ export function parseSelectedChannelId(raw?: string): string | null {
   }
 }
 
+export function noAgentMessage(appTitle: string): string {
+  return `No agent is configured for this Slack conversation. Ask your ${appTitle} administrator to connect one under Settings, Integrations, Slack.`;
+}
+
 /**
  * Builds the Slack App Home view (`type: 'home'`) using plain_text for all untrusted names,
  * descriptions, and account labels so user-authored strings cannot inject Slack mrkdwn or mentions.
@@ -149,7 +153,11 @@ export function buildAppHomeView(snapshot: SlackHomeSnapshot, appTitle = 'LibreC
   if (!snapshot.agents.length) {
     blocks.push({
       type: 'section',
-      text: plain('No authorized agents are currently connected to this Slack workspace.'),
+      text: plain(
+        snapshot.missingAgent
+          ? noAgentMessage(appTitle)
+          : 'No authorized agents are currently connected to this Slack workspace.',
+      ),
     });
   } else if (snapshot.agents.length <= MAX_INLINE_AGENT_BUTTONS) {
     for (const agent of snapshot.agents) {
@@ -270,7 +278,8 @@ export function buildAgentPickerResponse(
     }
     const agents = result.agents ?? [];
     let heading: string;
-    if (result.error === 'ambiguous')
+    if (result.missingAgent) heading = noAgentMessage(appTitle);
+    else if (result.error === 'ambiguous')
       heading = 'Multiple authorized agents matched. Choose one below:';
     else if (result.error === 'not_found')
       heading = 'No authorized agent matched that name. Choose an available agent below:';
