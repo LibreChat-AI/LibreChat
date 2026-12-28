@@ -469,6 +469,9 @@ export const scheduleMCPOutcomeSchema = z.object({
   agentId: z.string().optional(),
   /** Additional diagnosis; older clients ignore unknown keys and retain the known status. */
   detail: z.enum(['unattended_auth_required']).optional(),
+  /** The sign-in was not started, because the server's sign-in provider could not be confirmed.
+   *  Signing in again does not help until an administrator allows the provider. */
+  signInRefused: z.literal(true).optional(),
   reason: runGrantFailureReasonSchema.optional(),
   recovery: z.enum(['authorize', 'configure', 'restore_permission', 'retry_later']).optional(),
   automaticReplay: z.literal(false).optional(),

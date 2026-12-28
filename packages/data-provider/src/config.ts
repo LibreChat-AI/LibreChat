@@ -8751,6 +8751,10 @@ export enum ErrorTypes {
    */
   REASONING_TOOLS_REFUSED = 'reasoning_tools_refused',
   /**
+   * An agent got none of its MCP tools, and the sign-in of the servers in `servers` was refused
+   */
+  MCP_SIGN_IN_REFUSED = 'mcp_sign_in_refused',
+  /**
    * An agent model provider failed and the run could not recover.
    */
   UPSTREAM_MODEL_ERROR = 'upstream_model_error',
