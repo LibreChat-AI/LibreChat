@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
+import { randomUUID } from 'node:crypto';
 import type { Json } from './json.mts';
 import { ask, Remote } from './remote.mts';
 import { Case, setup } from './harness.mts';
@@ -194,7 +195,7 @@ test('a message for a running answer, and one for after it', { timeout }, async 
   const steer = (words: string, extra: Json = {}) =>
     chat.post('/api/agents/chat/steer', {
       ...place,
-      clientSteerId: `golden-${words}`,
+      clientSteerId: randomUUID(),
       text: words,
       ...extra,
     });
@@ -202,7 +203,7 @@ test('a message for a running answer, and one for after it', { timeout }, async 
     chat.post('/api/agents/chat/queued-turns/v2', {
       ...place,
       parentMessageId: text(started.reply.body, 'responseMessageId'),
-      clientRequestId: `golden-${words}`,
+      clientRequestId: randomUUID(),
       text: words,
     });
   try {
