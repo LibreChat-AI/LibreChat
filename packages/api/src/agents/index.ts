@@ -95,6 +95,7 @@ export * from './backgroundCompletionWakeup';
 export * from './completionBranch';
 export * from './initialize';
 export * from './instructions';
+export { collectSemanticIntentToolNames } from './intent';
 export * from './legacy';
 export * from './limits';
 export * from './listing';

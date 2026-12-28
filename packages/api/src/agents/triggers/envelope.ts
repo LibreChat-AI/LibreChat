@@ -326,6 +326,12 @@ export function createAgentTriggerEnvelope(
 }
 
 /**
+ * An envelope as its delivery keeps it. Where the text of its owner had something in it to replace,
+ * `input` has the markers and `sealedInput` the original (`text.ts`). Parsing leaves it out.
+ */
+export type StoredAgentTriggerEnvelope = AgentTriggerEnvelope & { sealedInput?: string };
+
+/**
  * Validates and detaches an envelope received from a queue or another process.
  * Unknown versions, modes, and malformed v1 fields fail closed before dispatch.
  */

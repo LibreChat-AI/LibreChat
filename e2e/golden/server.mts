@@ -166,6 +166,8 @@ export interface Setup {
   host?: boolean;
   /** Prompts stay the same from turn to turn (`promptCache.stableContext`). */
   stable?: boolean;
+  /** Models may say with a call what it is for (the `tool_intents` capability). */
+  labelled?: boolean;
   /** Prompts state when each message of the person was sent (`promptMessageTimestamps`). */
   timed?: boolean;
   /** How long a run waits for an approval. */
@@ -200,6 +202,8 @@ export interface Setup {
   reported?: boolean;
   /** Addresses in a person's own text are replaced before anything reads it. */
   redacted?: boolean;
+  /** A schedule may write into a chat that exists. */
+  fixed?: boolean;
   /** Decisions on tool calls are recorded in the audit log. */
   audited?: boolean;
   /** Another checkout whose build this server runs, such as the one before a change. */

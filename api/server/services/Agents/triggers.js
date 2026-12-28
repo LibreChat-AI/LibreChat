@@ -8,6 +8,7 @@ const {
   createManualActivity,
   createDeadLetters,
   createCheckpointDeletionReclaimer,
+  createTriggerText,
   createAgentContinuationResolver,
   createAgentEventContinueResolver,
   createSubagentCompletionWakeupResolver,
@@ -130,6 +131,12 @@ service = createAgentTriggerService({
         idOnTheSource,
         failClosed: true,
       }),
+  }),
+  text: createTriggerText({
+    getUser: methods.getUserById,
+    getAppConfig: (...args) => require('~/server/services/Config/app').getAppConfig(...args),
+    getKey: () => process.env.CREDS_KEY ?? '',
+    store: methods,
   }),
   recordManualActivity: createManualActivity({
     getSubscription: subscriptions.get,

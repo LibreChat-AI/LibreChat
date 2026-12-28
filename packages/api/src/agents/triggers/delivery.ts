@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1 } from '@librechat/data-schemas';
 import type { AgentTriggerWait } from '@librechat/data-schemas';
-import type { AgentTriggerEnvelope } from './envelope';
+import type { AgentTriggerEnvelope, StoredAgentTriggerEnvelope } from './envelope';
 import { getAgentTriggerIdempotencyKey, parseAgentTriggerEnvelope } from './envelope';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { fixedDispatchAnchor } from '../../schedules/dispatch';
@@ -53,7 +53,7 @@ export interface PreparedAgentTriggerDelivery {
   deliveryKey: string;
   fingerprint: string;
   orderingKey: string;
-  envelope: AgentTriggerEnvelope;
+  envelope: StoredAgentTriggerEnvelope;
   user: string;
   tenantId?: string;
   availableAt: Date;
@@ -224,6 +224,16 @@ function orderingIdentity(
   ])}`;
 }
 
+/**
+ * What a repeated delivery is compared by. `requestId` and `receivedAt` identify an ingress
+ * attempt, not the logical source-event-to-target delivery: without them a retried ingress can use
+ * a fresh request trace, and other content is still found.
+ */
+export function fingerprintOf(envelope: AgentTriggerEnvelope): string {
+  const { requestId: _requestId, receivedAt: _receivedAt, ...durableIdentity } = envelope;
+  return digest(durableIdentity);
+}
+
 /** Validates, bounds, detaches, and fingerprints one durable source delivery. */
 export function prepareAgentTriggerDelivery(
   value: unknown,
@@ -245,10 +255,6 @@ export function prepareAgentTriggerDelivery(
     );
   }
 
-  // requestId and receivedAt identify an ingress attempt, not the logical
-  // source-event-to-target delivery. Excluding them lets a retried ingress use
-  // a fresh request trace without weakening content-conflict detection.
-  const { requestId: _requestId, receivedAt: _receivedAt, ...durableIdentity } = envelope;
   const requestedAvailableAt = requireAvailableAt(options.availableAt);
   const producerLeaseUntil = optionalDate(options.producerLeaseUntil, 'producerLeaseUntil');
   if (producerLeaseUntil != null && options.requiredWorkerCapability == null) {
@@ -285,7 +291,7 @@ export function prepareAgentTriggerDelivery(
         );
   return {
     deliveryKey: getAgentTriggerIdempotencyKey(envelope),
-    fingerprint: digest(durableIdentity),
+    fingerprint: fingerprintOf(envelope),
     orderingKey: orderingIdentity(envelope, options.orderingKey),
     envelope,
     user: envelope.principal.userId,
