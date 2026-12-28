@@ -206,6 +206,23 @@ describe('createAgentRunBalance against a real balance store', () => {
     ).resolves.toBeUndefined();
   });
 
+  it('holds a long prompt at the price of the tier it will be charged at', async () => {
+    const { balance } = setup();
+    const user = await owner(10_000_000);
+    const model = 'vendor/tiered';
+    const endpointTokenConfig = {
+      [model]: { prompt: 2, completion: 4, context: 1_000_000, 'prompt@272000': 4 },
+    };
+    const turn = { req: {}, res: {}, user, appConfig: enabled, model, endpointTokenConfig };
+
+    const long = await balance.admitTurn({ ...turn, tokens: 300_000 });
+    expect(await reserved(user)).toBe(1_200_000);
+    await long?.release();
+    const short = await balance.admitTurn({ ...turn, tokens: 272_000 });
+    expect(await reserved(user)).toBe(544_000);
+    await short?.release();
+  });
+
   it('keeps the amounts of a refused web chat turn, which the chat page shows', async () => {
     const { balance } = setup();
     const user = await owner(10);

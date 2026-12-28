@@ -1047,11 +1047,13 @@ describe('Meta Models Tests', () => {
         prompt: 10,
         completion: 30,
         context: 4000,
+        listed: 1,
       });
       expect(result.llama3).toEqual({
         prompt: 20,
         completion: 40,
         context: 8000,
+        listed: 1,
       });
     });
   });
