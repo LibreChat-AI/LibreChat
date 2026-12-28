@@ -1,9 +1,13 @@
-import { logger, tenantStorage } from '@librechat/data-schemas';
+import { logger, runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import { EModelEndpoint, readScheduleMCPOutcomes } from 'librechat-data-provider';
 import type {
+  StoredResponseStatus,
+  StoredResponseRecord,
   AgentKeyRunIdentity,
+  AgentKeyRunMethods,
   AgentKeyRunEntry,
   AgentKeyRunEnd,
+  ResponseOwner,
   KeySpend,
 } from '@librechat/data-schemas';
 import type { TAgentsEndpoint } from 'librechat-data-provider';
@@ -13,6 +17,7 @@ import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { ResponseStatus } from './responses/types';
 import type { DeliveryRuns } from './events/outcome';
 import type { JobSource } from './events/subject';
+import type { LostWorkEnder } from './presence';
 import {
   getSourceKey,
   restoreExecutionContext,
@@ -36,6 +41,7 @@ export type KeyRunRequest = TriggerRequest & {
 export const DEFAULT_KEY_RUN_RETENTION_DAYS = 90;
 
 const DAY_MS = 86_400_000;
+const ENDED_RESPONSES: StoredResponseStatus[] = ['completed', 'failed', 'incomplete', 'cancelled'];
 /** A reason a run failed, kept only when it is a stable code rather than free text. */
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
@@ -148,6 +154,8 @@ export interface KeyRunRecorderDeps {
   endAgentKeyRun: (run: AgentKeyRunIdentity, end: AgentKeyRunEnd, expiresAt: Date) => Promise<void>;
   /** Where a resumed turn that reports no outcome left its generation. */
   jobs?: JobSource;
+  /** This process's presence id, so that a run it dies with can be ended. */
+  processId?: () => Promise<string | undefined>;
   /** Where the delivery that started an event run reports how the run went. */
   deliveries?: Pick<DeliveryRuns, 'record' | 'resume'>;
 }
@@ -300,7 +308,11 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
       return {
         async start() {
           try {
-            await deps.startAgentKeyRun(identity, expiresAt(run));
+            const processId = await deps.processId?.();
+            await deps.startAgentKeyRun(
+              { ...identity, ...(processId && { processId }) },
+              expiresAt(run),
+            );
           } catch (error) {
             logger.error('[agents] could not record a key run', getSafeErrorMetadata(error));
           }
@@ -344,5 +356,60 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
         if (turn != null && run.request != null) turns.set(run.request, turn);
       },
     },
+  };
+}
+
+const LOST_PAGE = 100;
+
+export interface LostKeyRunDependencies {
+  listProcessKeyRuns: AgentKeyRunMethods['listProcessKeyRuns'];
+  closeProcessKeyRun: AgentKeyRunMethods['closeProcessKeyRun'];
+  /** The stored response of a background run, which shares its run's id. */
+  readResponse: (
+    owner: ResponseOwner,
+    responseId: string,
+  ) => Promise<Pick<StoredResponseRecord, 'status' | 'resume'> | null>;
+  onError: (error: unknown) => void;
+}
+
+/** How a run ended whose process is gone: as its stored response says, else it was lost. */
+function lostEnd(status?: StoredResponseStatus): Pick<AgentKeyRunEnd, 'state' | 'reason'> {
+  if (status === 'completed' || status === 'incomplete') return { state: 'succeeded' };
+  if (status === 'cancelled') return { state: 'cancelled' };
+  return { state: 'failed', reason: 'run_process_lost' };
+}
+
+/** Ends the records of the runs a gone process was executing, after their responses. */
+export function createLostKeyRunEnder(deps: LostKeyRunDependencies): LostWorkEnder {
+  return async (processId) => {
+    let left = false;
+    let after: string | undefined;
+    for (;;) {
+      const page = await runAsSystem(() => deps.listProcessKeyRuns(processId, after, LOST_PAGE));
+      for (const run of page) {
+        await tenantStorage.run({ tenantId: run.tenantId, userId: run.user }, async () => {
+          try {
+            const owner = { userId: run.user, tenantId: run.tenantId };
+            const response =
+              run.entry === 'responses' ? await deps.readResponse(owner, run.runId) : null;
+            const open = response != null && !ENDED_RESPONSES.includes(response.status);
+            /* A pause waits for its owner; the server can die before it wrote that here. */
+            const paused = response?.status === 'requires_action' && !response.resume;
+            /* Any other open response ends first, whoever ends it. */
+            if (open && !paused) {
+              left = true;
+              return;
+            }
+            const end = paused ? { state: 'paused' as const } : lostEnd(response?.status);
+            await deps.closeProcessKeyRun(run.id, processId, { ...end, endedAt: new Date() });
+          } catch (error) {
+            left = true;
+            deps.onError(error);
+          }
+        });
+      }
+      if (page.length < LOST_PAGE) return left;
+      after = page[page.length - 1].id;
+    }
   };
 }
