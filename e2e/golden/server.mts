@@ -169,6 +169,8 @@ export interface Setup {
   host?: boolean;
   /** Prompts stay the same from turn to turn (`promptCache.stableContext`). */
   stable?: boolean;
+  /** Models may say with a call what it is for (the `tool_intents` capability). */
+  labelled?: boolean;
   /** Prompts state when each message of the person was sent (`promptMessageTimestamps`). */
   timed?: boolean;
   /** How long a run waits for an approval. */
@@ -205,6 +207,8 @@ export interface Setup {
   redacted?: boolean;
   /** A schedule may write into a chat that exists. */
   fixed?: boolean;
+  /** Agents can be asked in Slack, whose gateway a test plays (`slack.mts`). */
+  slack?: boolean;
   /** Decisions on tool calls are recorded in the audit log. */
   audited?: boolean;
   /** Another checkout whose build this server runs, such as the one before a change. */
@@ -384,7 +388,7 @@ export class Server {
       }),
       ...(this.setup.rare && { USER_PRINCIPALS_CACHE_TTL_MS: '0' }),
       ...(this.setup.counted && COUNTED.env),
-      ...(this.setup.redacted && { CHANNEL_SERVICE_TOKEN: CHANNEL_TOKEN }),
+      ...(this.setup.slack && { CHANNEL_SERVICE_TOKEN: CHANNEL_TOKEN }),
       ...(this.setup.programs && SPLIT),
     };
     this.boot = this.setup.root

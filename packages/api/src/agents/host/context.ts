@@ -69,6 +69,8 @@ export interface RunSecrets {
   approvals: RunApprovals;
   /** Has the person made the owner of what the run made for them. */
   own: (question: RunOwnQuestion) => Promise<void>;
+  /** Whether the key of a queued response, made for one message, may still run its agent. */
+  binding: (question: RunBindingQuestion) => Promise<boolean>;
   /** Has the web process post the answer of an event run that ended. */
   answer: (row: EventRow) => Promise<void>;
   /** Has the web process look up an item that the run wants to follow. */
@@ -77,6 +79,11 @@ export interface RunSecrets {
   automate: (call: AutomationCall, signal?: AbortSignal) => Promise<Record<string, unknown>>;
   /** The opened credentials of the settings that apply to the user now, by their stored form. */
   settings: () => Promise<Map<string, string>>;
+}
+
+export interface RunBindingQuestion {
+  keyId: string;
+  agentId: string;
 }
 
 export interface RunOwnQuestion {

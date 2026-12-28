@@ -8,10 +8,11 @@ import type { Document } from 'mongodb';
 import type { Route } from './remote.mts';
 import type { Json } from './json.mts';
 import { ask, ENTRIES, over, PATHS, Remote, ROUTES } from './remote.mts';
+import { connectSlack } from './slack.mts';
 import { Case, setup } from './harness.mts';
 import { at, parse, text } from './json.mts';
 import { A2A, message, state } from './a2a.mts';
-import { CHANNEL_TOKEN, REDIS_URI } from './server.mts';
+import { REDIS_URI } from './server.mts';
 import { Chat, ROOT } from './chat.mts';
 
 /**
@@ -23,6 +24,7 @@ const harness = setup({
   redacted: true,
   granted: true,
   fixed: true,
+  slack: true,
   replicated: true,
   redis: true,
 });
@@ -534,92 +536,25 @@ test('an API request without an address asks for no key', async () => {
   }
 });
 
-/** A Slack connection of an agent, and the account that its owner linked to a person in Slack. */
-async function connect(agent: string) {
-  const { db } = harness.store;
-  const channelId = randomUUID();
-  const slack = { teamId: 'T1', appId: 'A1' };
-  const actor = { ...slack, externalUserId: `U${channelId.slice(0, 8)}` };
-  const owned = { tenantId: '_', revision: 'one' };
-  await db.collection('agentchannels').insertOne({
-    channelId,
-    agentId: agent,
-    createdBy: harness.owner.id,
-    type: 'slack',
-    status: 'active',
-    credentialMode: 'per_user',
-    revision: 'one',
-    slack: { ...slack, botUserId: 'B1', appIdVerified: true },
-    createdAt: new Date(),
-  });
-  await db.collection('channelidentities').insertOne({
-    ...owned,
-    identity: { ...actor, tenantId: '_', channelId, channelRevision: 'one', agentId: agent },
-    scope: 'workspace',
-    originChannelId: channelId,
-    linkId: randomUUID(),
-    state: 'active',
-    ticketHash: randomUUID(),
-    ticketExpiresAtMs: Date.now(),
-    expiresAtMs: Date.now() + 3_600_000,
-    userId: harness.owner.id,
-  });
-  const post = (path: string, body: Json) =>
-    harness.client.expect(`/api/channels/service/${channelId}/runs${path}`, {
-      token: CHANNEL_TOKEN,
-      body,
-    });
-  const ask = (eventId: string, input: string) =>
-    post('', {
-      eventId,
-      externalChannelId: 'D1',
-      externalThreadKey: `D1:${eventId}`,
-      externalMessageKey: `D1:${eventId}`,
-      actor,
-      input,
-    });
-  /** The next run, as the gateway takes it, and what the gateway may send for it. */
-  const prepare = async (threadContext: string) => {
-    const claimed = await post('/claim', { owner: 'gateway' });
-    const fence = at(claimed, 'fence') as Json;
-    const path = `/${text(fence, 'runId')}`;
-    const prepared = await post(`${path}/response/prepare`, { fence, threadContext });
-    return { fence, path, claimed, prepared };
-  };
-  return { ask, post, prepare };
-}
-
 test('a message in Slack, and the thread it was asked in', async () => {
-  const { ask: say, post, prepare } = await connect(await agentThatSays('Fine'));
+  const { say, prepare, answer } = await connectSlack(harness, await agentThatSays('Fine'));
   /* Slack sends an event again when it hears no answer in time. */
   const admitted = [await say('1.1', FOUND), await say('1.1', FOUND)];
   assert.deepEqual(
     admitted.map((one) => at(one, 'duplicate')),
     [false, true],
   );
-  const { fence, path, claimed, prepared } = await prepare(`[Bob]: ${ADDRESS} has not answered`);
-  const response = await harness.client.expect('/api/agents/v1/responses', {
-    token: text(prepared, 'apiKey'),
-    headers: { 'Idempotency-Key': text(prepared, 'requestKey') },
-    body: at(prepared, 'request') as Json,
-  });
-  const responseId = text(response, 'id');
-  const seen = [await post(`${path}/response/bind`, { fence, responseId })];
-  const deadline = Date.now() + 30_000;
-  while (at(seen.at(-1), 'snapshot', 'status') !== 'completed') {
-    if (Date.now() > deadline) throw new Error(`Not answered: ${JSON.stringify(seen.at(-1))}`);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    seen.push(await post(`${path}/advance`, { fence }));
-  }
+  const taken = await prepare(`[Bob]: ${ADDRESS} has not answered`);
+  const answered = await answer(taken);
   marker();
   await harness.store.settled(() => chat.idle());
-  await assertHidden([admitted, claimed, prepared, response, seen]);
+  await assertHidden([admitted, taken, answered]);
 });
 
 test('a message in Slack that cannot be protected ends without its text', async () => {
   const { attempts } = harness.provider;
   const before = attempts.length;
-  const { ask: say, prepare } = await connect(await agentThatSays());
+  const { say, prepare } = await connectSlack(harness, await agentThatSays());
   const admitted = await say('2.1', `${FOUND} ${'and wait '.repeat(8_000)}`);
   const { claimed, prepared } = await prepare('[Bob]: Hello');
   assert.equal(at(prepared, 'settled', 'snapshot', 'failureCode'), 'content_blocked');
