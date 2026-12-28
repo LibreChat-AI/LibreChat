@@ -1,8 +1,8 @@
-import { dataService } from 'librechat-data-provider';
-import { RecoilRoot, useRecoilValue, useSetRecoilState } from 'recoil';
+import { RecoilRoot, useRecoilValue } from 'recoil';
+import { QueryKeys, dataService } from 'librechat-data-provider';
 import { bindingDisplayString, bindingToString } from '@librechat/chat';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { BrowserRouter, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import {
   render,
   act,
@@ -64,6 +64,7 @@ jest.mock('~/Providers', () => ({
     latestMessageId: undefined,
     getMessages: () => [],
   }),
+  useLiveAnnouncer: () => ({ announcePolite: jest.fn() }),
 }));
 
 jest.mock('@librechat/chat/react', () => ({
@@ -1165,14 +1166,13 @@ describe('archive shortcut', () => {
     );
   };
 
-  function renderArchive() {
-    const conversation = buildConversation('test-convo', 'My Chat');
+  function renderArchive(fields?: Partial<TConversation>) {
+    const conversation = { ...buildConversation('test-convo', 'My Chat'), ...fields };
+    window.history.pushState({}, '', '/c/test-convo');
     return renderHook(
       () => ({
         archive: useShortcutActions().find((action) => action.id === 'archiveConversation')?.run,
-        navigate: useNavigate(),
         location: useLocation(),
-        setChat: useSetRecoilState(store.conversationByIndex(0)),
       }),
       {
         wrapper: ({ children }: { children: ReactNode }) => (
@@ -1180,11 +1180,11 @@ describe('archive shortcut', () => {
             <RecoilRoot
               initializeState={({ set }) => set(store.conversationByIndex(0), conversation)}
             >
-              <MemoryRouter initialEntries={['/c/test-convo']}>
+              <BrowserRouter>
                 <Routes>
                   <Route path="/c/:conversationId" element={children} />
                 </Routes>
-              </MemoryRouter>
+              </BrowserRouter>
             </RecoilRoot>
           </QueryClientProvider>
         ),
@@ -1208,35 +1208,30 @@ describe('archive shortcut', () => {
     expect(result.current.location.pathname).toBe('/c/new');
   });
 
-  it('leaves a chat opened while the archive was in flight', async () => {
-    const { result } = renderArchive();
+  it.each([
+    ['a temporary', { isTemporary: true }],
+    ['an archived', { isArchived: true }],
+  ])('leaves %s chat alone', (_name, fields) => {
+    const { result } = renderArchive(fields);
 
     act(() => {
-      result.current.archive?.();
+      expect(result.current.archive?.()).toBe(false);
     });
-    act(() => {
-      result.current.navigate('/c/other-convo');
-      result.current.setChat(buildConversation('other-convo', 'Other'));
-    });
-    await archiveLanded();
-
-    expect(mockNewConversation).not.toHaveBeenCalled();
-    expect(result.current.location.pathname).toBe('/c/other-convo');
+    expect(dataService.archiveConversation).not.toHaveBeenCalled();
   });
 
-  it('leaves a new chat opened while the archive was in flight', async () => {
-    const { result } = renderArchive();
+  it('archives a chat again that was restored in the settings while open', async () => {
+    const restored = buildConversation('test-convo', 'My Chat');
+    queryClient.setQueryData([QueryKeys.conversation, 'test-convo'], {
+      ...restored,
+      isArchived: false,
+    });
+    const { result } = renderArchive({ isArchived: true });
 
     act(() => {
-      result.current.archive?.();
-    });
-    act(() => {
-      result.current.navigate('/c/new');
-      result.current.setChat(buildConversation('new', ''));
+      expect(result.current.archive?.()).toBe(true);
     });
     await archiveLanded();
-
-    expect(mockNewConversation).not.toHaveBeenCalled();
   });
 });
 

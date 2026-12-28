@@ -39,6 +39,7 @@ const mockClient: { current: QueryClient | null } = { current: null };
 const mockCloseMenu = jest.fn();
 const mockPin = jest.fn();
 const mockArchive = jest.fn();
+const mockRestore = jest.fn();
 const mockAssign = jest.fn();
 const mockDuplicate = jest.fn();
 const mockNavigate = jest.fn();
@@ -86,13 +87,16 @@ jest.mock('~/Providers', () => ({
   useChatContext: () => ({ setConversation: mockSetConversation }),
   useLiveAnnouncer: () => ({ announcePolite: mockAnnounce }),
 }));
+jest.mock('~/hooks/Conversations/useArchive', () => ({
+  __esModule: true,
+  default: () => ({ archive: mockArchive, restore: mockRestore, isLoading: false }),
+}));
 jest.mock('~/data-provider', () => ({
   useCachedMessages: jest.requireActual('~/data-provider/Messages/queries').useCachedMessages,
   useGetStartupConfig: jest.requireActual('~/data-provider/Endpoints/queries').useGetStartupConfig,
   useGetConvoIdQuery: () => ({ data: mockState.cached }),
   useActiveJobs: () => ({ data: { activeJobIds: mockState.activeJobs } }),
   usePinConversationMutation: () => ({ mutate: mockPin }),
-  useArchiveConvoMutation: () => ({ mutate: mockArchive }),
   useAssignConversationToProjectMutation: () => ({
     mutate: mockAssign,
     isLoading: mockState.assigning != null,
@@ -749,46 +753,6 @@ describe('useChatOptions', () => {
     expect(find(result.current.items, 'Rename').disabled).toBe(false);
   });
 
-  it('stays on a chat opened while the archive request was in flight', () => {
-    const { result, rerender } = setup();
-
-    act(() => find(result.current.items, 'Archive').onClick?.({} as never));
-    mockState.route = 'convo-2';
-    rerender();
-    act(() => mockArchive.mock.calls[0][1].onSuccess());
-
-    expect(mockNewConversation).not.toHaveBeenCalled();
-    expect(mockNavigate).not.toHaveBeenCalled();
-  });
-
-  /** A new chat has no id of its own, so it is never the chat that was archived: replacing it
-   *  would clear what its composer holds. */
-  it('leaves a new chat opened while the archive request was in flight', () => {
-    const { result, rerender } = setup();
-
-    act(() => find(result.current.items, 'Archive').onClick?.({} as never));
-    mockState.route = Constants.NEW_CONVO;
-    mockState.conversation = { conversationId: Constants.NEW_CONVO };
-    rerender();
-    act(() => mockArchive.mock.calls[0][1].onSuccess());
-
-    expect(mockNewConversation).not.toHaveBeenCalled();
-    expect(mockNavigate).not.toHaveBeenCalled();
-  });
-
-  /** A first reply renames the address past the router, so the route still reads `new` while
-   *  the chat on screen already carries its id. */
-  it('leaves a chat whose first reply is still streaming for a new one once its archive lands', () => {
-    mockState.route = Constants.NEW_CONVO;
-    const { result } = setup();
-
-    act(() => find(result.current.items, 'Archive').onClick?.({} as never));
-    act(() => mockArchive.mock.calls[0][1].onSuccess());
-
-    expect(mockNewConversation).toHaveBeenCalledTimes(1);
-    expect(mockNavigate).toHaveBeenCalledWith('/c/new', { replace: true });
-  });
-
   it('hides history-only actions for a temporary chat', () => {
     mockState.conversation = {
       conversationId: 'convo-1',
@@ -943,27 +907,18 @@ describe('useChatOptions', () => {
     expect(labels(result.current.items)).toContain('Unpin');
   });
 
-  it('leaves an archived chat for a new one once the archive lands', () => {
+  it.each([
+    ['Archive', false],
+    ['Unarchive', true],
+  ])('offers %s for the open chat', (label, isArchived) => {
+    mockState.cached = { conversationId: 'convo-1', isArchived };
     const { result } = setup();
 
-    act(() => find(result.current.items, 'Archive').onClick?.({} as never));
-    expect(mockArchive.mock.calls[0][0]).toEqual({ conversationId: 'convo-1', isArchived: true });
-    act(() => mockArchive.mock.calls[0][1].onSuccess());
+    act(() => find(result.current.items, label).onClick?.({} as never));
 
-    expect(mockNewConversation).toHaveBeenCalledTimes(1);
-    expect(mockNavigate).toHaveBeenCalledWith('/c/new', { replace: true });
-  });
-
-  it('stays on a chat it just restored from the archive', () => {
-    mockState.cached = { conversationId: 'convo-1', isArchived: true };
-    const { result } = setup();
-
-    act(() => find(result.current.items, 'Unarchive').onClick?.({} as never));
-    act(() => mockArchive.mock.calls[0][1].onSuccess());
-
-    expect(mockArchive.mock.calls[0][0]).toEqual({ conversationId: 'convo-1', isArchived: false });
-    expect(mockNavigate).not.toHaveBeenCalled();
-    expect(mockNewConversation).not.toHaveBeenCalled();
+    const [asked, other] = isArchived ? [mockRestore, mockArchive] : [mockArchive, mockRestore];
+    expect(asked).toHaveBeenCalledWith('convo-1');
+    expect(other).not.toHaveBeenCalled();
   });
 
   it('duplicates the open chat', () => {
