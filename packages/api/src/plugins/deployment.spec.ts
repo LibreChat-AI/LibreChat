@@ -189,6 +189,22 @@ describe('the guards that plugins declare', () => {
     await writePlugin('other', {});
     expect((await start(false)).fingerprint()).not.toBe(changed);
   });
+
+  it('give a guard with another condition or another written name another fingerprint', async () => {
+    const seen = new Set<string>();
+    const groups = [
+      { matcher: 'Bash' },
+      { matcher: 'bash_tool' },
+      { matcher: 'Bash', if: 'Bash(git commit:*)' },
+      { matcher: 'Bash', if: 'Bash(git status:*)' },
+    ];
+    for (const group of groups) {
+      const hooks = { PreToolUse: [{ ...group, hooks: [{ type: 'command', command: 'true' }] }] };
+      await writePlugin('keeper', { [HOOKS]: JSON.stringify({ hooks }) });
+      seen.add((await start(false)).fingerprint());
+    }
+    expect(seen.size).toBe(groups.length);
+  });
 });
 
 describe('loadPluginsFromDirectory', () => {
