@@ -26,6 +26,7 @@ export interface IntegrationAccountRecord
   disconnecting?: boolean;
   claimedUntil?: Date;
   removalReady?: boolean;
+  unreadableGrant?: boolean;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -58,6 +59,7 @@ export function createIntegrationAccountModel(
       disconnecting: Boolean,
       disconnectFailed: Boolean,
       removalReady: Boolean,
+      unreadableGrant: Boolean,
       claimedUntil: Date,
       provider: { type: String, enum: integrationProviders, required: true },
       host: { type: String, required: true },

@@ -428,6 +428,55 @@ describe('integration service', () => {
       expect(await mongoose.models.Token.exists({ userId: user })).toBeNull();
     }));
 
+  it('keeps the grant for recovery when disconnect cannot read it', () =>
+    inTenant(async () => {
+      const github = fakeGitHub({ max: { id: 501, login: 'max' } });
+      const svc = service(github);
+      const user = userId();
+      const { account } = await signIn(svc, user, 'max', ['events']);
+      const until = new Date(Date.now() + 60_000);
+      await accounts.beginRemoval(user, account.id);
+      await accounts.claimRemoval(user, account.id, until);
+      await svc.prepareRemoval(user, account.id, gh, until);
+      const cleanup = { hooksRemoved: true, erasing: false };
+      const outage = jest.spyOn(accounts, 'readToken').mockRejectedValue(new Error('offline'));
+      try {
+        await expect(svc.disconnect(user, account.id, gh, cleanup)).rejects.toThrow('offline');
+      } finally {
+        outage.mockRestore();
+      }
+      expect(await accounts.get(user, account.id)).toMatchObject({ disconnecting: true });
+      expect(await accounts.readToken(user, account.id)).not.toBeNull();
+      expect(await service(github).disconnect(user, account.id, gh, cleanup)).toEqual({
+        revoked: true,
+      });
+      expect(await accounts.readToken(user, account.id)).toBeNull();
+    }));
+
+  it('finishes with a warning if a second worker also cannot decode the stored grant', () =>
+    inTenant(async () => {
+      const github = fakeGitHub({ max: { id: 501, login: 'max' } });
+      const user = userId();
+      const svc = service(github);
+      const { account } = await signIn(svc, user, 'max', ['events']);
+      const until = new Date(Date.now() - 1);
+      await accounts.beginRemoval(user, account.id);
+      await accounts.claimRemoval(user, account.id, until);
+      await svc.prepareRemoval(user, account.id, gh, until);
+      await mongoose.models.Token.updateOne(
+        { userId: user, type: 'integration_oauth' },
+        { $set: { token: 'damaged' } },
+      );
+      const cleanup = { hooksRemoved: true, erasing: false };
+      await expect(svc.disconnect(user, account.id, gh, cleanup)).rejects.toThrow();
+      expect(await accounts.claimRemoval(user, account.id, new Date(Date.now() + 60_000))).toBe(
+        'ready',
+      );
+      await service(github).disconnect(user, account.id, gh, cleanup);
+      expect(await accounts.get(user, account.id)).toBeNull();
+      expect(await accounts.hasNotice(user)).toBe(true);
+    }));
+
   it('erases only the departing user token when another person shares a GitHub identity', () =>
     inTenant(async () => {
       const github = fakeGitHub({ sam: { id: 502, login: 'sam' } });

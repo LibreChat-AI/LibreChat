@@ -38,6 +38,15 @@ const MISSING_ERR = { ok: false, error: { code: 'missing' } } as const;
 const CONFLICT_ERR = { ok: false, error: { code: 'conflict' } } as const;
 
 type Row = IntegrationAccountRecord;
+
+/** The token exists but could not be decoded. A failed query is a separate, retryable error. */
+export class UnreadableIntegrationToken extends Error {
+  constructor() {
+    super('The integration credential could not be decoded');
+    this.name = 'UnreadableIntegrationToken';
+  }
+}
+
 export type IntegrationAccountRef =
   | string
   | { provider: IntegrationProvider; host?: string; accountId: string };
@@ -89,6 +98,7 @@ export interface IntegrationAccounts {
     result: { ok: true; lineage?: string } | { ok: false },
   ): Promise<boolean>;
   pendingRemovals(limit: number): Promise<IntegrationAccount[]>;
+  deferUnreadable(user: string, id: string): Promise<boolean>;
   shared(
     account: IntegrationAccount,
     departing?: { scope: string; generation: string },
@@ -347,6 +357,21 @@ export function createIntegrationAccounts(
           : { $set: { disconnectFailed: true }, $unset: { disconnecting: 1, claimedUntil: 1 } },
       );
       return saved.matchedCount === 1;
+    },
+    async deferUnreadable(user, id) {
+      // Give a different worker a chance to read the credential after this lease expires.
+      const result = await Model.updateOne(
+        {
+          user: requireUser(user),
+          id,
+          disconnecting: true,
+          removalReady: true,
+          unreadableGrant: { $ne: true },
+          ...mine(),
+        },
+        { $set: { unreadableGrant: true } },
+      );
+      return result.modifiedCount === 1;
     },
     async pendingRemovals(limit) {
       return runAsSystem(async () =>
@@ -751,8 +776,14 @@ export function createIntegrationAccounts(
       const expiresAt = new Date(row.expiresAt);
       if (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= now.getTime())
         return null;
-      const token = row.token.startsWith('v3:') ? decryptV3(row.token) : await decryptV2(row.token);
-      return { token, raw: row.token, expiresAt };
+      try {
+        const token = row.token.startsWith('v3:')
+          ? decryptV3(row.token)
+          : await decryptV2(row.token);
+        return { token, raw: row.token, expiresAt };
+      } catch {
+        throw new UnreadableIntegrationToken();
+      }
     },
 
     async deleteToken(user, id, expectedRaw) {

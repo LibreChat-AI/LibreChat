@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
-import { decryptV2, logger } from '@librechat/data-schemas';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { decryptV2, logger, UnreadableIntegrationToken } from '@librechat/data-schemas';
 import { integrationFeatures, DEFAULT_INTEGRATION_RETENTION_DAYS } from 'librechat-data-provider';
 import type {
   IntegrationAccountReason,
@@ -836,22 +836,26 @@ export function createIntegrationService({
       const { account, credential } = held;
       const read = async () => {
         const row = await accounts.readToken(userId, id, new Date(now()));
-        return { row, record: row != null ? pullRequestGrants.parse(row.token) : null };
-      };
-      // An unreadable grant cannot be revoked. Retry a read failure once before local
-      // removal, without ever unlinking a legacy sign-in of unknown lineage.
-      const grant = async () => {
-        if (!cleanup) return read();
         try {
-          return await read();
+          return { row, record: row != null ? pullRequestGrants.parse(row.token) : null };
         } catch {
-          return read().catch((error: unknown) => {
-            logger.warn('[Integrations] Grant unavailable on removal', getSafeErrorMetadata(error));
-            return { row: null, record: null };
-          });
+          throw new UnreadableIntegrationToken();
         }
       };
-      let { row, record } = await grant();
+      // Query failures leave the durable job and its token for recovery. Only a
+      // persistently undecodable credential can finish without a successful read.
+      const grant = async () => {
+        try {
+          return await read();
+        } catch (error) {
+          if (!cleanup || !(error instanceof UnreadableIntegrationToken)) throw error;
+          if (!cleanup.erasing && (await accounts.deferUnreadable(userId, id))) throw error;
+          logger.warn('[Integrations] Grant unavailable on removal', getSafeErrorMetadata(error));
+          return 'unreadable' as const;
+        }
+      };
+      let result = await grant();
+      let record = result === 'unreadable' ? null : result.record;
       // A pulls-only account may have no hooks to refresh an idle GitHub App grant.
       if (
         gh?.revoke &&
@@ -866,13 +870,15 @@ export function createIntegrationService({
             getSafeErrorMetadata(error),
           ),
         );
-        ({ row, record } = await grant());
+        result = await grant();
+        record = result === 'unreadable' ? null : result.record;
       }
+      const row = result === 'unreadable' ? null : result.row;
       /** A shared `pr_oauth` row that now holds another sign-in is not this account's to end. */
       const ours = credential.lineage == null || record?.lineage === credential.lineage;
       // An integration consent can supersede a linked pulls sign-in without
       // replacing its token. Leaving it behind would link the account on the next read.
-      let confirmed = true;
+      let confirmed = result !== 'unreadable';
       let superseded: string | undefined;
       if (credential.type === 'integration_oauth') {
         try {
