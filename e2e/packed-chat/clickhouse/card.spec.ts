@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import { phrase } from '../texts';
 
 /** A host that has installed the optional peer: the card arrives on demand and keeps to itself. */
 test('loads Click UI with the first card and leaves the page as it was', async ({ page }) => {
@@ -25,7 +26,7 @@ test('loads Click UI with the first card and leaves the page as it was', async (
   expect(loaded.filter((path) => /Content-.*\.css$/.test(path))).toHaveLength(1);
 
   const tab = page.getByRole('tab', { selected: true });
-  await expect(tab).toHaveText('Chart');
+  await expect(tab).toHaveText(phrase('com_ch_tab_chart'));
   await expect(tab).toHaveCSS('border-bottom-width', '2px');
   await page.getByRole('tab').nth(1).click();
   await expect(page.locator('.ch-code .hljs-keyword').first()).toHaveText('SELECT');
@@ -46,7 +47,7 @@ async function enterTable(page: Page) {
     .getByRole('button', { name: /run_select_query/ })
     .first()
     .click();
-  await page.getByRole('tab', { name: 'Résultat' }).click();
+  await page.getByRole('tab', { name: phrase('com_ui_result') }).click();
   await page.getByText('North').click();
   await expect(focused(page)).toHaveText('North');
 }
@@ -69,7 +70,7 @@ test('Tab leaves the table of a result in both directions', async ({ context, pa
   await page.keyboard.press('Shift+Tab');
   await expect(focused(page)).toHaveText('80');
   await page.keyboard.press('Shift+Tab');
-  await expect(page.getByRole('tab', { name: 'Résultat' })).toBeFocused();
+  await expect(page.getByRole('tab', { name: phrase('com_ui_result') })).toBeFocused();
 });
 
 test('Tab leaves the table and stays in the dialog around it', async ({ page }) => {
@@ -81,5 +82,5 @@ test('Tab leaves the table and stays in the dialog around it', async ({ page }) 
   await page.keyboard.press('Shift+Tab');
   await expect(focused(page)).toHaveText('North');
   await page.keyboard.press('Shift+Tab');
-  await expect(page.getByRole('tab', { name: 'Résultat' })).toBeFocused();
+  await expect(page.getByRole('tab', { name: phrase('com_ui_result') })).toBeFocused();
 });

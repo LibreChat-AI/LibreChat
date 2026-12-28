@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import { phrase } from './texts';
 
 /** Picks the agent a turn runs as, from the panel's agent menu. */
 async function pickAgent(page: Page, name: string) {
@@ -49,7 +50,7 @@ test('packed renderer leaves the surrounding page unchanged', async ({ page }) =
   await expect(page.locator('#store')).toHaveText('false');
   await page.getByRole('button', { name: 'Toggle host atom' }).click();
   await expect(page.locator('#store')).toHaveText('true');
-  await expect(page.getByTestId('locale')).toHaveText('Copier le code');
+  await expect(page.getByTestId('locale')).toHaveText(phrase('com_ui_copy_code'));
   await expect(page.getByTestId('inside-utility')).toBeHidden();
   await expect(scope).toHaveClass(/\blight\b/);
   await expect(scope).toHaveCSS('font-family', /Inter/);
@@ -159,7 +160,7 @@ test('recovers conversation history after a failed first request', async ({ page
   await page.goto('/?theme=parity');
   await page.getByRole('button', { name: 'Mount chat' }).click();
   await failure;
-  const history = page.getByRole('region', { name: 'Conversations' });
+  const history = page.getByRole('region', { name: phrase('com_ui_chats') });
   await expect(history.getByRole('button', { name: 'First conversation' })).toBeVisible();
 });
 
@@ -177,9 +178,9 @@ test('retries the failed history cursor without reloading the first page', async
   );
   await page.goto('/?theme=parity');
   await page.getByRole('button', { name: 'Mount chat' }).click();
-  const history = page.getByRole('region', { name: 'Conversations' });
-  await history.getByRole('button', { name: 'Charger davantage' }).click();
-  const retry = history.getByRole('button', { name: 'Réessayer' });
+  const history = page.getByRole('region', { name: phrase('com_ui_chats') });
+  await history.getByRole('button', { name: phrase('com_ui_load_more') }).click();
+  const retry = history.getByRole('button', { name: phrase('com_ui_retry') });
   await expect(retry).toBeEnabled({ timeout: 15_000 });
   await expect(history.getByRole('alert')).toBeVisible();
   await expect(history.getByRole('button', { name: first })).toBeVisible();
@@ -228,7 +229,7 @@ test('drops cached history and cancels pagination when the account changes', asy
   const next = page.waitForRequest(
     (request) => new URL(request.url()).searchParams.get('cursor') === 'first-cursor',
   );
-  await page.getByRole('button', { name: 'Charger davantage' }).click();
+  await page.getByRole('button', { name: phrase('com_ui_load_more') }).click();
   const request = await next;
   const cancelled = page.waitForEvent('requestfailed', (failed) => failed === request);
   try {
@@ -266,7 +267,10 @@ test('uses the scoped dark foreground for conversation history', async ({ page }
     return color;
   });
   expect(color).not.toBe('rgb(0, 0, 0)');
-  await expect(page.getByRole('region', { name: 'Conversations' })).toHaveCSS('color', color);
+  await expect(page.getByRole('region', { name: phrase('com_ui_chats') })).toHaveCSS(
+    'color',
+    color,
+  );
   await expect(page.getByRole('button', { name: 'First conversation' })).toHaveCSS('color', color);
 });
 
@@ -276,14 +280,14 @@ test('sends from the packed composer and reloads tool and MCP cards from history
   await page.goto('/?theme=parity');
   await page.getByRole('button', { name: 'Mount chat' }).click();
   await expect(page.locator('.librechat')).toHaveAttribute('data-theme', 'clickhouse');
-  await page.getByRole('button', { name: 'Charger davantage' }).click();
+  await page.getByRole('button', { name: phrase('com_ui_load_more') }).click();
   await page.getByRole('button', { name: 'Fixture history' }).click();
   await expect(page.getByText('Stored reply')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Fixture history' })).toHaveAttribute(
     'aria-current',
     'true',
   );
-  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  const field = page.getByRole('textbox', { name: phrase('com_ui_message_input') });
   const send = page.getByTestId('composer-send-button');
   await field.fill('Send parity');
   await expect(send).toBeDisabled();
@@ -330,7 +334,7 @@ test('sends from the packed composer and reloads tool and MCP cards from history
   await expect(page.getByRole('region', { name: 'MCP resource' })).toHaveText('Summary resource');
   await page.reload();
   await page.getByRole('button', { name: 'Mount chat' }).click();
-  await page.getByRole('button', { name: 'Charger davantage' }).click();
+  await page.getByRole('button', { name: phrase('com_ui_load_more') }).click();
   await page.getByRole('button', { name: 'Fixture history' }).click();
   await expect(page.getByText('Reloaded final reply')).toBeVisible();
   await expect(page.getByRole('region', { name: 'MCP resource' })).toBeVisible();
@@ -520,7 +524,7 @@ test('clears an unsaved first turn when retry missed the abort final', async ({ 
   await page.getByRole('button', { name: 'Mount chat' }).click();
   const prompt = page.getByText('Unsaved first turn');
   await expect(prompt).toBeVisible();
-  const retry = page.getByRole('button', { name: 'Réessayer' });
+  const retry = page.getByRole('button', { name: phrase('com_ui_retry') });
   await expect(retry).toBeVisible();
   inactive = true;
   await retry.click();
@@ -566,7 +570,7 @@ for (const scenario of ['successful reconciliation', 'a reconciliation retry']) 
     );
     await page.goto('/?theme=transcript');
     await page.getByRole('button', { name: 'Mount chat' }).click();
-    const retry = page.getByRole('button', { name: 'Réessayer' });
+    const retry = page.getByRole('button', { name: phrase('com_ui_retry') });
     const saved = page.getByText('Saved failure response');
     if (unavailable) {
       await expect.poll(() => refused).toBeGreaterThan(0);
@@ -631,7 +635,7 @@ for (const terminal of ['a server error', 'a control-only final']) {
     await page.getByRole('button', { name: 'Mount chat' }).click();
     await absent;
     await expect(page.getByText('Unsaved failed prompt')).toHaveCount(0, { timeout: 15_000 });
-    await expect(page.getByRole('button', { name: 'Réessayer' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: phrase('com_ui_retry') })).toHaveCount(0);
   });
 }
 
@@ -719,7 +723,7 @@ test('hydrates a stored tool result through the packed root', async ({ page }) =
   );
   await page.goto('/?theme=parity');
   await page.getByRole('button', { name: 'Mount chat' }).click();
-  await page.getByRole('button', { name: 'Charger davantage' }).click();
+  await page.getByRole('button', { name: phrase('com_ui_load_more') }).click();
   await page.getByRole('button', { name: 'Fixture history' }).click();
   const result = page.getByText('Complete stored tool result', { exact: true });
   const phase = page.getByRole('button', { name: 'Checked stored records' });
@@ -767,10 +771,12 @@ test('runs the whole packed panel without host-owned chat orchestration', async 
   await page.goto('/?theme=panel');
   await page.getByRole('button', { name: 'Mount chat' }).click();
   await expect(page.locator('.librechat')).toHaveAttribute('data-theme', 'clickhouse');
-  await page.getByRole('button', { name: 'Charger davantage' }).click();
+  await page.getByRole('button', { name: phrase('com_ui_load_more') }).click();
   await page.getByRole('button', { name: 'Fixture history' }).click();
   await expect(page.getByText('Stored reply')).toBeVisible();
-  const thumbnail = page.getByRole('button', { name: 'View chart.png in dialog' });
+  const thumbnail = page.getByRole('button', {
+    name: phrase('com_ui_view_image_in_dialog', { 0: 'chart.png' }),
+  });
   await expect(thumbnail).toHaveCount(1);
   await expect(thumbnail.locator('img')).toHaveAttribute(
     'src',
@@ -784,13 +790,16 @@ test('runs the whole packed panel without host-owned chat orchestration', async 
   await page.getByRole('button', { name: /notes\.txt/ }).click();
   expect((await notes).suggestedFilename()).toBe('notes.txt');
   await pickAgent(page, 'Second agent');
-  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  const field = page.getByRole('textbox', { name: phrase('com_ui_message_input') });
   await field.fill('Send parity');
   await field.press('Enter');
   await expect(page.getByText('Streaming fixture reply')).toBeVisible();
+  const tool = { 0: 'lookup_records' };
   await expect(
     page
-      .getByText(/(?:Préparation de|Appel de|Running) lookup_records/)
+      .getByText(phrase('com_ui_tool_preparing', tool))
+      .or(page.getByText(phrase('com_ui_tool_calling', tool)))
+      .or(page.getByText(phrase('com_ui_running_var', tool)))
       .filter({ visible: true })
       .first(),
   ).toBeVisible();
@@ -834,7 +843,7 @@ test('runs the whole packed panel without host-owned chat orchestration', async 
     });
   }
   await expect(field).toHaveValue('');
-  await page.getByRole('button', { name: 'Afficher 2 fichiers' }).click();
+  await page.getByRole('button', { name: phrase('com_ui_show_n_files', { 0: 2 }) }).click();
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: /result\.csv/ }).click();
   expect((await download).suggestedFilename()).toBe('result.csv');
@@ -869,11 +878,11 @@ test('recovers a new panel conversation when its first stream cannot open', asyn
   await page.goto('/?theme=panel');
   await page.getByRole('button', { name: 'Mount chat' }).click();
   await pickAgent(page, 'Second agent');
-  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  const field = page.getByRole('textbox', { name: phrase('com_ui_message_input') });
   await field.fill('Start a new chat');
   await expect(page.getByTestId('composer-send-button')).toBeEnabled();
   await field.press('Enter');
-  await page.getByRole('button', { name: 'Réessayer' }).click();
+  await page.getByRole('button', { name: phrase('com_ui_retry') }).click();
   await expect(page.getByText('Saved first reply')).toBeVisible();
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
@@ -892,10 +901,10 @@ for (const pause of ['ask', 'approval']) {
     }
     await page.goto(`/?theme=panel&pause=${pause}`);
     await page.getByRole('button', { name: 'Mount chat' }).click();
-    await page.getByRole('button', { name: 'Charger davantage' }).click();
+    await page.getByRole('button', { name: phrase('com_ui_load_more') }).click();
     await page.getByRole('button', { name: 'Fixture history' }).click();
     await pickAgent(page, 'Second agent');
-    const field = page.getByRole('textbox', { name: 'Saisie du message' });
+    const field = page.getByRole('textbox', { name: phrase('com_ui_message_input') });
     await field.fill('Send parity');
     const start = page.waitForResponse(
       (response) =>
@@ -908,15 +917,11 @@ for (const pause of ['ask', 'approval']) {
     if (pause === 'ask') {
       await page.getByRole('button', { name: /Staging/ }).click();
     } else {
-      await page.getByRole('button', { name: 'Approuver', exact: true }).click();
+      await page.getByRole('button', { name: phrase('com_ui_approve'), exact: true }).click();
       await pickAgent(page, 'Fixture agent');
-      const submit = page.getByRole('button', { name: 'Soumettre', exact: true });
+      const submit = page.getByRole('button', { name: phrase('com_ui_submit'), exact: true });
       await submit.click();
-      await expect(
-        page.getByText(
-          'Une erreur s’est produite lors de l’envoi de votre décision. Veuillez réessayer.',
-        ),
-      ).toBeVisible();
+      await expect(page.getByText(phrase('com_ui_approval_error'))).toBeVisible();
       /* The paused turn is still running: the composer offers Stop, not Send. */
       await expect(page.getByTestId('composer-stop-button')).toBeVisible();
       await expect(page.getByTestId('composer-send-button')).toHaveCount(0);
@@ -1034,19 +1039,19 @@ test('opens and retries an authenticated file preview without a host renderer', 
   });
   await page.goto('/?theme=parity');
   await page.getByRole('button', { name: 'Mount chat' }).click();
-  await page.getByRole('button', { name: 'Charger davantage' }).click();
+  await page.getByRole('button', { name: phrase('com_ui_load_more') }).click();
   await page.getByRole('button', { name: 'Fixture history' }).click();
   const file = page.getByRole('button', { name: /report\.txt/ });
   await expect(file).toBeVisible();
   expect(reads).toBe(0);
-  const draft = page.getByRole('textbox', { name: 'Saisie du message' });
+  const draft = page.getByRole('textbox', { name: phrase('com_ui_message_input') });
   await draft.fill('Keep this draft');
   await page.getByRole('button', { name: 'Replace preview backend' }).click();
   await expect(draft).toHaveValue('Keep this draft');
   await file.click();
   const dialog = page.getByRole('dialog', { name: 'report.txt' });
   await expect(dialog.getByRole('alert')).toBeVisible();
-  await dialog.getByRole('button', { name: 'Réessayer' }).click();
+  await dialog.getByRole('button', { name: phrase('com_ui_retry') }).click();
   await expect(dialog.getByText('<b>Extracted report</b>', { exact: true })).toBeVisible();
   await expect(dialog.getByRole('alert')).toHaveCount(0);
   await page.keyboard.press('Escape');
