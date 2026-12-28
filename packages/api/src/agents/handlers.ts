@@ -3007,6 +3007,12 @@ async function resolveAuthorSkillForCurrentUser({
   if (!isSkillKnownToCurrentRun(skillName, mergedConfigurable)) {
     return null;
   }
+  // Recovery must respect the same name reservation as the original lookup.
+  const deployment = options.getDeploymentSkillIdByName?.(skillName);
+  const scope = mergedConfigurable.skillScope as SkillScope | undefined;
+  if (deployment && scope?.ids.includes(deployment)) {
+    return null;
+  }
   const skill = await options.getAuthorSkillByName({ req, name: skillName });
   const authoredId = getAuthoredSkillId(skillName, mergedConfigurable);
   if (!skill || (authoredId != null && skill._id.toString() !== authoredId)) {

@@ -506,6 +506,7 @@ describe('a stored skill named like a deployment skill', () => {
     expect((await on.skill('shadowed')).injectedMessages?.[0].content).toContain('Deployment');
 
     await setUser({ skillStates: { [deployment.toString()]: false } });
+    expect(await on.ways('shadowed')).toEqual(refused('shadowed'));
     const off = await run(ids, { skillStates: { [deployment.toString()]: false } });
     expect(off.listed).toEqual(['plain']);
     expect((await off.skill('shadowed')).errorMessage).toBe(
