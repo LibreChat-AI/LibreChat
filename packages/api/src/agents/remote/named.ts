@@ -1,4 +1,5 @@
 import type { ChatCompletionRunEnvelope, ResponsesRunEnvelope } from '../envelope';
+import { readPartFileIds } from './fileIds';
 
 type Envelope =
   | Pick<ChatCompletionRunEnvelope, 'protocol' | 'payload'>
@@ -22,10 +23,6 @@ function readParts(envelope: Envelope): object[] {
  * than `limit` is refused there, so none of them is looked up before.
  */
 export function readNamedFileIds(envelope: Envelope, limit = 0): string[] {
-  const ids = readParts(envelope).flatMap((part) => {
-    const source = 'file' in part && part.file ? part.file : part;
-    const id = typeof source === 'object' && 'file_id' in source ? source.file_id : undefined;
-    return typeof id === 'string' && id ? [id] : [];
-  });
+  const ids = readPartFileIds(readParts(envelope));
   return limit > 0 && ids.length > limit ? [] : [...new Set(ids)];
 }

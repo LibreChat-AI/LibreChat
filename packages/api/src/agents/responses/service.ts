@@ -3,6 +3,7 @@ import type { UsageRecord } from '../meter';
 import { hasNothingToSend, invokesSkill, NOTHING_TO_SEND_MESSAGE } from '../remote/empty';
 import { hasNonPersistableDocumentUrl } from '../remote/documentUrl';
 import { describeInvalidParameter } from '../remote/ranges';
+import { readPartFileIds } from '../remote/fileIds';
 /**
  * Open Responses API Service
  *
@@ -63,7 +64,7 @@ import {
   type StreamHandlerConfig,
 } from './handlers';
 import { declaredClientToolNames, validateClientTools } from './clientTools';
-import { isResponseItemId, submittedResponseItem } from './replayItem';
+import { isResponseItemId, submittedFileIds, submittedResponseItem } from './replayItem';
 import { extractFileContent } from '~/protection/adapters/submissions';
 import { describeInvalidCodeDecision } from '~/code/decision';
 import { createMcpServerNameResolver } from '../mcpIdentity';
@@ -418,6 +419,7 @@ export type InternalToolCallPart = {
  */
 export type InternalMessage = {
   [submittedResponseItem]?: string;
+  [submittedFileIds]?: string[];
   messageId?: string;
   role: 'system' | 'user' | 'assistant';
   content: string | Array<InternalContentPart | InternalToolCallPart>;
@@ -474,11 +476,13 @@ export function convertInputToMessages(
       const messageItem = item;
 
       let content: InternalMessage['content'];
+      let fileIds: string[] = [];
 
       if (typeof messageItem.content === 'string') {
         content = messageItem.content;
       } else if (Array.isArray(messageItem.content)) {
         content = convertContentParts(messageItem.content, files);
+        fileIds = messageItem.role === 'user' ? readPartFileIds(messageItem.content) : [];
       } else {
         content = '';
       }
@@ -500,6 +504,7 @@ export function convertInputToMessages(
       messages.push({
         role,
         content,
+        ...(fileIds.length && { [submittedFileIds]: fileIds }),
         ...(messageItem.role === 'assistant' &&
           isResponseItemId(messageItem.id) && { [submittedResponseItem]: messageItem.id }),
       });

@@ -3,6 +3,10 @@ import type { InputItem } from './types';
 
 /** Public item identity is meaningful only in this submitted transcript. */
 export const submittedResponseItem: unique symbol = Symbol('submittedResponseItem');
+
+/** The stored files that a message of a request names. A symbol, so that writing the message as
+ *  JSON never writes the ids in plain text. */
+export const submittedFileIds: unique symbol = Symbol('submittedFileIds');
 export const formattedResponseItems: WeakMap<BaseMessage, string> = new WeakMap();
 
 export function isResponseItemId(value: unknown): value is string {

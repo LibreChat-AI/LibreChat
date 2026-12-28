@@ -382,6 +382,147 @@ test('background responses: code finds the named file before and after an approv
   assert.deepEqual((await harness.code.inputs()).slice(before), [['table.csv'], ['table.csv']]);
 });
 
+/** What people see of the file that a question names, wherever its chat can be read. */
+interface Views {
+  /** For its owner, as stored. */
+  own: Json[];
+  /** Behind a shared link, and in a project the chat is shared with. */
+  link: Json[];
+  project: Json[];
+  /** How the link and the project answer a request for the file itself. */
+  opens: number[];
+}
+
+const carried = (messages: unknown): Json[] =>
+  (messages as Json[]).flatMap(({ files }) => (files as Json[] | undefined) ?? []);
+
+async function view(conversation: string, change?: () => Promise<unknown>): Promise<Views> {
+  const { client, owner } = harness;
+  const { token } = owner;
+  const own = carried(await client.expect(`/api/messages/${conversation}`, { token }));
+  const shared = await client.expect(`/api/share/${conversation}`, { token, body: {} });
+  const link = `/api/share/${text(shared, 'shareId')}`;
+  const project = await client.expect('/api/projects', { token, body: { name: label() } });
+  const chats = `/api/projects/${text(project, '_id')}/chats`;
+  const body = { conversationId: conversation };
+  const place = { projectId: text(project, '_id') };
+  await client.expect(`/api/projects/conversations/${conversation}`, {
+    token,
+    method: 'PUT',
+    body: place,
+  });
+  const added = await client.expect(chats, { token, method: 'PUT', body });
+  const chatPath = `${chats}/${text(added, 'chatId')}`;
+  const views = {
+    own,
+    link: carried(at(await client.expect(link, { token }), 'messages')),
+    project: carried(at(await client.expect(chatPath, { token }), 'messages')),
+  };
+  await change?.();
+  const { file_id } = own[0];
+  const opens = [`${link}/files/${file_id}`, `${chatPath}/files/${file_id}`].map(
+    async (path) => (await client.send(path, { token })).status,
+  );
+  return { ...views, opens: await Promise.all(opens) };
+}
+
+/** The file as a reader sees it: which one, and whether its address is that of the shared chat. */
+const shown = (files: Json[]) =>
+  files.map(({ file_id, filename, type, bytes, filepath }) => ({
+    filename,
+    type,
+    bytes,
+    routed: String(filepath).endsWith(`/files/${file_id}`),
+  }));
+
+const ASKED = ['responses', 'streamed responses', 'background responses'];
+
+test('a stored question shows its file as one of the web chat does', async () => {
+  const { token } = harness.owner;
+  const seen: Record<string, unknown> = {};
+  for (const route of ['web chat', ...ASKED]) {
+    const current = begin();
+    const agent = await current.agent('main');
+    const file = await upload(agent);
+    current.script('main', { text: ['Done'] });
+    const extra = route === 'web chat' ? { files: [file] } : { input: naming(file.file_id) };
+    const { conversation } = await ROUTES[route](agent, undefined, extra);
+    const { own, link, project, opens } = await view(conversation);
+    assert.deepEqual(
+      own.map(({ file_id }) => file_id),
+      [file.file_id],
+    );
+    if (route !== 'web chat') {
+      assert.deepEqual(Object.keys(own[0]).sort(), [
+        'bytes',
+        'file_id',
+        'filename',
+        'llmDeliveryPath',
+        'type',
+      ]);
+    }
+    /** Deleted, it is gone from the shared chats too; the question still names it. */
+    const files = [{ file_id: file.file_id, filepath: file.filepath }];
+    await harness.client.expect('/api/files', { token, method: 'DELETE', body: { files } });
+    const left = await harness.client.expect(`/api/messages/${conversation}`, { token });
+    seen[route] = {
+      own: own.map(({ filename, type, bytes }) => ({ filename, type, bytes })),
+      link: shown(link),
+      project: shown(project),
+      opens,
+      left: carried(left).map(({ filename }) => filename),
+    };
+  }
+  for (const route of ASKED) assert.deepEqual(seen[route], seen['web chat'], route);
+});
+
+for (const route of ASKED) {
+  test(`${route}: later turns find the file that a question named`, async () => {
+    const current = begin();
+    const agent = await current.agent('main', { tools: ['execute_code'] });
+    const file = await upload(agent);
+    current.script('main', { text: ['Done'] });
+    const first = await ROUTES[route](agent, undefined, { input: naming(file.file_id) });
+    for (const next of [route, 'web chat']) {
+      const { files } = await take(current, ROUTES[next], table, agent, first);
+      assert.deepEqual(files, ['table.csv'], next);
+    }
+  });
+}
+
+test('nothing in the database but the question names the file of an API request', async () => {
+  for (const route of ASKED) {
+    const current = begin();
+    const agent = await current.agent('main');
+    const file = await upload(agent);
+    current.script('main', { text: ['Done'] });
+    await ROUTES[route](agent, undefined, { input: naming(file.file_id) });
+    const { db } = harness.store;
+    const holders: string[] = [];
+    for (const { name } of await db.listCollections().toArray()) {
+      if (name === 'files' || name.startsWith('system.')) continue;
+      const rows = await db.collection(name).find().toArray();
+      const holds = rows.filter((row) => JSON.stringify(row).includes(String(file.file_id)));
+      holders.push(...holds.map((row) => `${name}: ${row.isCreatedByUser}`));
+    }
+    assert.deepEqual(holders, ['messages: true'], route);
+  }
+});
+
+test('a request that is not to be stored leaves no question', async () => {
+  const current = begin();
+  const agent = await current.agent('main');
+  const file = await upload(agent);
+  current.script('main', { text: ['Done'] });
+  const messages = harness.store.db.collection('messages');
+  const before = await messages.countDocuments();
+  const body = { model: agent, input: naming(file.file_id), store: false };
+  const reply = await remote.post('responses', body);
+  assert.equal(reply.status, 200, JSON.stringify(reply.body));
+  assert.equal(await messages.countDocuments(), before);
+  assert.equal(await messages.countDocuments({ 'files.file_id': file.file_id }), 0);
+});
+
 const NOT_FOUND = { responses: 'File not found.', completions: 'File not found.' };
 const SMALLER = 'Remove some attachments or use smaller files and try again.';
 const COUNT = `This turn exceeds the configured attachment count limit (11 > 10). ${SMALLER}`;
@@ -431,6 +572,8 @@ for (const [name, { change, count = 1, status, says }] of Object.entries(REFUSED
         assert.equal(text(reply.body, 'error', 'message'), says[route]);
       }
       assert.equal(harness.provider.attempts.length, 0);
+      const messages = harness.store.db.collection('messages');
+      assert.equal(await messages.countDocuments({ 'files.file_id': file_id }), 0);
       assert.equal((await harness.code.inputs()).length, before);
     }
   });

@@ -55,6 +55,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { getTurnSentAt } from '../contextUpdates';
 import { describeTextParts } from './annotations';
 import { storedClientToolCalls } from './stored';
+import { submittedFileIds } from './replayItem';
 import { storedFinishReason } from './segments';
 
 /** Names the conversation of an agent that has no name. */
@@ -472,7 +473,12 @@ export async function saveForegroundResponseInputs<WriteContext>(
         endpoint: string;
         model: string;
       },
-      options: { context: string; responseFileReplay?: string; createdAtOnInsert?: Date },
+      options: {
+        context: string;
+        responseFileReplay?: string;
+        namedFileIds?: string[];
+        createdAtOnInsert?: Date;
+      },
     ) => Promise<unknown>;
   },
 ): Promise<void> {
@@ -512,6 +518,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
           context: 'Responses API - save response input',
           ...(sentAt && { createdAtOnInsert: sentAt }),
           ...(message.responseFileReplay && { responseFileReplay: message.responseFileReplay }),
+          ...(message[submittedFileIds] && { namedFileIds: message[submittedFileIds] }),
         },
       ),
       { messageId: message.messageId, conversationId: input.conversationId },
