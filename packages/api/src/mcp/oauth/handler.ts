@@ -2,13 +2,14 @@ import { randomBytes } from 'crypto';
 import { logger } from '@librechat/data-schemas';
 import { OAuthMetadataSchema } from '@modelcontextprotocol/sdk/shared/auth.js';
 import {
-  InvalidScopeError,
-  InvalidClientMetadataError,
-} from '@modelcontextprotocol/sdk/server/auth/errors.js';
-import {
   checkResourceAllowed,
   resourceUrlFromServerUrl,
 } from '@modelcontextprotocol/sdk/shared/auth-utils.js';
+import {
+  InvalidScopeError,
+  InvalidRequestError,
+  InvalidClientMetadataError,
+} from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import {
   registerClient,
   startAuthorization,
@@ -979,7 +980,13 @@ export class MCPOAuthHandler {
         );
         return { client: existing, scope };
       }
-      if (!(error instanceof InvalidScopeError || error instanceof InvalidClientMetadataError)) {
+      if (
+        !(
+          error instanceof InvalidScopeError ||
+          error instanceof InvalidClientMetadataError ||
+          error instanceof InvalidRequestError
+        )
+      ) {
         throw error;
       }
       const client = await register(scope);
@@ -1695,7 +1702,7 @@ export class MCPOAuthHandler {
           this.FLOW_TYPE,
           observedFlowState.createdAt,
           typeof observedMetadata?.state === 'string' ? observedMetadata.state : '',
-          error as Error,
+          errorCode === 'invalid_scope' ? errorCode : (error as Error),
         );
       }
       throw error;

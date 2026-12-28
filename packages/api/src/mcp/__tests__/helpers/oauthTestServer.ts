@@ -75,7 +75,7 @@ export interface OAuthTestServerOptions {
   scopesSupported?: string[];
   /** Override the resource list independently of the issuer. */
   resourceScopes?: string[];
-  rejectOfflineAccess?: boolean;
+  rejectOfflineAccess?: 'registration' | 'exchange';
   /** When true, /authorize and /token reject requests that omit the MCP resource parameter. */
   requireResourceParameter?: boolean;
   /** Number of refresh-grant access tokens the MCP resource should reject after issuance. */
@@ -305,7 +305,10 @@ export async function createOAuthMCPServer(
         scope?: string;
         token_endpoint_auth_method?: string;
       };
-      if (options.rejectOfflineAccess && parseScopes(data.scope).includes('offline_access')) {
+      if (
+        options.rejectOfflineAccess === 'registration' &&
+        parseScopes(data.scope).includes('offline_access')
+      ) {
         writeJson(res, 400, { error: 'invalid_scope' });
         return;
       }
@@ -425,6 +428,10 @@ export async function createOAuthMCPServer(
 
         const accessToken = randomUUID();
         const scopes = parseScopes(codeData.scope);
+        if (options.rejectOfflineAccess === 'exchange' && scopes.includes('offline_access')) {
+          writeJson(res, 400, { error: 'invalid_scope' });
+          return;
+        }
         issuedTokens.add(accessToken);
         tokenIssueTimes.set(accessToken, Date.now());
         accessTokenScopes.set(accessToken, scopes);

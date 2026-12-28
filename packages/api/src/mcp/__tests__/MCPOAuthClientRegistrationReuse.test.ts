@@ -112,44 +112,63 @@ describe('MCPOAuthHandler - client registration reuse on reconnection', () => {
   });
 
   describe('Client reuse via findToken on reconnection', () => {
-    it('uses the resource scopes on the next sign-in after the issuer rejects the added scope', async () => {
-      server = await createOAuthMCPServer({
-        issueRefreshTokens: true,
-        resourceScopes: ['read'],
-        scopesSupported: ['read', 'offline_access'],
-      });
-      const flows = new FlowStateManager<MCPOAuthTokens | null>(new Keyv(), {
-        ttl: 30000,
-        retainedFailureTypes: ['mcp_oauth'],
-        ci: true,
-      });
-      const signIn = MCPConnectionFactory.openStoredSignIn(
-        { serverName: 'test-server', serverConfig: { type: 'streamable-http', url: server.url } },
-        { user: { id: 'user-1' } as IUser, flowManager: flows, useOAuth: true },
-      );
-      const first = new URL((await signIn.begin())!).searchParams;
-      expect(first.get('scope')).toBe('read offline_access');
-      const id = MCPOAuthHandler.generateFlowId('user-1', 'test-server');
-      const flow = await flows.getFlowState(id, 'mcp_oauth');
-      await flows.failFlowIfCurrent(
-        id,
-        'mcp_oauth',
-        flow!.createdAt,
-        first.get('state')!,
-        'invalid_scope',
-      );
-      const retry = new URL((await signIn.begin())!).searchParams;
-      await flows.completeFlow(id, 'mcp_oauth', null);
-      expect(retry.get('scope')).toBe('read');
-      expect(retry.has('prompt')).toBe(false);
-    });
+    it.each(['redirect', 'exchange'])(
+      'uses resource scopes on retry after invalid_scope at %s',
+      async (stage) => {
+        server = await createOAuthMCPServer({
+          issueRefreshTokens: true,
+          resourceScopes: ['read'],
+          scopesSupported: ['read', 'offline_access'],
+          rejectOfflineAccess: 'exchange',
+        });
+        const flows = new FlowStateManager<MCPOAuthTokens>(new Keyv(), {
+          ttl: 30000,
+          retainedFailureTypes: ['mcp_oauth'],
+          ci: true,
+        });
+        const signIn = MCPConnectionFactory.openStoredSignIn(
+          { serverName: 'test-server', serverConfig: { type: 'streamable-http', url: server.url } },
+          { user: { id: 'user-1' } as IUser, flowManager: flows, useOAuth: true },
+        );
+        const url = new URL((await signIn.begin())!);
+        const first = url.searchParams;
+        expect(first.get('scope')).toBe('read offline_access');
+        const id = MCPOAuthHandler.generateFlowId('user-1', 'test-server');
+        if (stage === 'exchange') {
+          const response = await fetch(url, { redirect: 'manual' });
+          const code = new URL(response.headers.get('location')!).searchParams.get('code')!;
+          await expect(MCPOAuthHandler.completeOAuthFlow(id, code, flows, {})).rejects.toThrow(
+            'invalid_scope',
+          );
+        } else {
+          const flow = await flows.getFlowState(id, 'mcp_oauth');
+          await flows.failFlowIfCurrent(
+            id,
+            'mcp_oauth',
+            flow!.createdAt,
+            first.get('state')!,
+            'invalid_scope',
+          );
+        }
+        const retry = new URL((await signIn.begin())!).searchParams;
+        await flows.failFlow(id, 'mcp_oauth', 'cancelled');
+        expect(retry.get('scope')).toBe('read');
+        expect(retry.has('prompt')).toBe(false);
+        const resumed = new URL((await signIn.begin())!).searchParams;
+        await flows.failFlow(id, 'mcp_oauth', 'invalid_scope');
+        expect(resumed.get('scope')).toBe('read');
+        const fresh = new URL((await signIn.begin())!).searchParams;
+        await flows.failFlow(id, 'mcp_oauth', 'cancelled');
+        expect(fresh.get('scope')).toBe('read offline_access');
+      },
+    );
 
     it.each([false, true])(
       'keeps sign-in working when upgrading a resource-only client (refused: %s)',
       async (rejectOfflineAccess) => {
         server = await createOAuthMCPServer({
           issueRefreshTokens: true,
-          rejectOfflineAccess,
+          rejectOfflineAccess: rejectOfflineAccess ? 'registration' : undefined,
           resourceScopes: ['read'],
           scopesSupported: ['read', 'write', 'offline_access'],
         });

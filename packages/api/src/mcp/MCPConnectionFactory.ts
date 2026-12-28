@@ -1867,12 +1867,20 @@ export class MCPConnectionFactory {
 
   /** Retry a rejected supplemental scope only on the next sign-in the user starts. */
   private offlineAccessRefused(flow: FlowState | null | undefined): boolean {
+    if (!flow || flow.status === 'COMPLETED') {
+      return false;
+    }
+    const meta = flow.metadata as MCPOAuthFlowMetadata;
+    // An interrupted retry retains the refusal. If even the resource scopes were
+    // rejected, the error no longer singles out the supplemental scope.
+    const refused =
+      flow.status === 'FAILED' && flow.error === 'invalid_scope'
+        ? meta.addedOfflineAccess === true
+        : meta.clientInfo?.offlineAccess === false;
     return (
-      flow?.status === 'FAILED' &&
-      flow.error === 'invalid_scope' &&
-      flow.metadata.addedOfflineAccess === true &&
-      flow.metadata.tenantId === this.tenantId &&
-      flow.metadata.serverGeneration ===
+      refused &&
+      meta.tenantId === this.tenantId &&
+      meta.serverGeneration ===
         getMCPServerGeneration(this.serverDefinition as t.ParsedServerConfig)
     );
   }
