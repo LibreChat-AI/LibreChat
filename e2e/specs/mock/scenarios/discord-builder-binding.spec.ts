@@ -57,8 +57,17 @@ test('recovers into Settings with the keyboard and manages an existing agent bin
       (r) => r.fulfill({ json: { configured: false, canManage: false, workspaces: [] } }),
     );
     await page.route('**/api/agents/' + id + '/channels', (r) => r.fulfill({ json: [] }));
+    const app = {
+      applicationId,
+      revision,
+      name: 'Support',
+      botUserId: '55',
+      publicKey: 'ab'.repeat(32),
+    };
     await page.route('**/api/channels/discord/apps', (r) =>
-      r.fulfill({ json: { applications: [], setup: { oauthCallbackUrl: '/callback' } } }),
+      r.fulfill({
+        json: { applications: installed ? [app] : [], setup: { oauthCallbackUrl: '/callback' } },
+      }),
     );
     await page.route('**/api/channels/discord/guilds**', (r) =>
       r.fulfill({ json: { guilds: installed ? [guild] : [] } }),
