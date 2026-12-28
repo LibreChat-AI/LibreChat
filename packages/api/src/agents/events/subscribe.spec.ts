@@ -320,10 +320,15 @@ describe('before asking to follow', () => {
 
   it('keeps a refreshable account distinct from no account and an outage', async () => {
     const { preview, see } = await open();
-    see.mockResolvedValue({ ok: false, error: { code: 'unavailable', refresh: true } });
+    see.mockResolvedValue({ ok: false, error: { code: 'unavailable', recovery: 'refresh' } });
     expect(await preview()).toMatchObject({
       decision: 'deny',
       reason: expect.stringContaining('find_subscriptions'),
+    });
+    see.mockResolvedValue({ ok: false, error: { code: 'unlinked', recovery: 'reconnect' } });
+    expect(await preview()).toMatchObject({
+      decision: 'deny',
+      reason: expect.stringContaining('Reconnect your account'),
     });
   });
 

@@ -34,7 +34,7 @@ export type Unseen = 'unset' | 'unlinked' | 'hidden' | 'unavailable';
 
 export type Sight =
   | { ok: true; value: Seen }
-  | { ok: false; error: { code: Unseen; refresh?: boolean } };
+  | { ok: false; error: { code: Unseen; recovery?: 'refresh' | 'reconnect' } };
 
 /** A person's own sign-in at a provider. */
 export interface Account {
@@ -130,12 +130,14 @@ export function createPeople(deps: PeopleDeps): People {
         seen = await source.see(account.token, target);
         if (seen.ok) return seen;
         if (seen.error.code === 'credential') {
-          if (preview) throw new RefreshNeeded();
+          if (preview) {
+            return { ok: false, error: { code: 'unlinked', recovery: 'reconnect' } };
+          }
           await account.reject();
         }
       } catch (error) {
         if (preview && error instanceof RefreshNeeded) {
-          return { ok: false, error: { code: 'unavailable', refresh: true } };
+          return { ok: false, error: { code: 'unavailable', recovery: 'refresh' } };
         }
         logger.warn('[events] A person could not be asked about at a provider', {
           provider,

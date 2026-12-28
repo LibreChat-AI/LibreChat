@@ -312,11 +312,17 @@ async function subscribe(
     run.preview,
   );
   if (!seen.ok) {
-    if (seen.error.refresh) {
+    if (seen.error.recovery === 'reconnect') {
+      return refuse(
+        'unlinked',
+        'GitHub refused the sign-in. Reconnect your account under Settings, Integrations, then try again.',
+      );
+    }
+    if (seen.error.recovery === 'refresh') {
       return refuse(
         'refresh_needed',
         run.isShared
-          ? 'Check your GitHub sign-in under Settings, Integrations, then try again.'
+          ? 'Refresh your GitHub sign-in in a private chat with `find_subscriptions`, or reconnect under Settings, Integrations.'
           : 'Call `find_subscriptions` to refresh the GitHub sign-in, then try once more. If this persists, reconnect under Settings, Integrations.',
       );
     }
