@@ -155,11 +155,11 @@ function QuestionPanel({
       >
         <div className="text-text-secondary flex shrink-0 items-start justify-between gap-2 p-1 ps-2">
           <div className="max-h-[24vh] min-w-0 overflow-y-auto pt-1">
-            <p className="text-text-primary text-sm font-medium wrap-anywhere">
+            <p className="text-text-primary text-sm font-medium wrap-anywhere whitespace-pre-wrap">
               {liveAsk.question.question}
             </p>
             {liveAsk.question.description != null && liveAsk.question.description.length > 0 && (
-              <p className="text-text-secondary mt-1 text-sm wrap-anywhere">
+              <p className="text-text-secondary mt-1 text-sm wrap-anywhere whitespace-pre-wrap">
                 {liveAsk.question.description}
               </p>
             )}
