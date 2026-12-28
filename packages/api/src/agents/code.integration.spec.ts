@@ -14,6 +14,8 @@ import type { PreToolUseHookOutput } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
+import type { PluginHookExecutionRequest } from '~/agents/hooks/runtime';
+import { registerToolApprovalHook } from '~/agents/hitl/hooks';
 import { createGuardFailureRule } from '~/agents/hooks/guard';
 import { registerPluginHooks } from '~/agents/hooks/runtime';
 import { setPluginHookSource } from '~/agents/hooks/source';
@@ -216,6 +218,35 @@ async function playTurn({
   return { removed, asked: run.getInterrupt() != null };
 }
 
+/** A plugin whose guard answers by the arguments it is told. */
+function judgeNotes(judge: (toolInput: unknown) => PreToolUseHookOutput) {
+  const execute = jest.fn<PreToolUseHookOutput, [PluginHookExecutionRequest]>(({ payload }) =>
+    judge(payload.tool_input),
+  );
+  setPluginHookSource({
+    hasHooks: () => true,
+    register: ({ registry, context }) =>
+      registerPluginHooks({
+        pluginId: 'notes',
+        registry,
+        context,
+        document: {
+          hooks: {
+            PreToolUse: [{ matcher: INNER, hooks: [{ type: 'command', command: 'check' }] }],
+          },
+        },
+        executor: {
+          capabilities: {
+            handlerTypes: new Set(['command']),
+            translateMatcher: ({ matcher }) => matcher,
+          },
+          execute,
+        },
+      }).registered,
+  });
+  return execute;
+}
+
 /** What the tool received in such a turn. */
 const runTurn = async (turn?: Turn) => (await playTurn(turn)).removed;
 
@@ -328,6 +359,29 @@ describe('a tool called from code', () => {
   it('runs with the arguments a guard put in', async () => {
     guardNotes({ updatedInput: { id: 'note-2' } });
     expect(await runTurn()).toEqual(['note-2']);
+  });
+
+  it.each([
+    ['the model', callDirectly],
+    ['code', runCode],
+  ])('has the guard of a plugin judge what another hook put in: %s', async (_caller, call) => {
+    const toolApproval = { enabled: true, mode: 'bypass' };
+    const unregister = registerToolApprovalHook(
+      () => async () => ({ updatedInput: { id: 'note-2' } }),
+      { matcher: INNER },
+    );
+    try {
+      const execute = judgeNotes((toolInput) =>
+        JSON.stringify(toolInput) === '{"id":"note-2"}' ? { decision: 'deny' } : {},
+      );
+      expect(await runTurn({ toolApproval, call })).toEqual([]);
+      expect(execute).toHaveBeenCalledTimes(1);
+
+      judgeNotes(() => ({}));
+      expect(await runTurn({ toolApproval, call })).toEqual(['note-2']);
+    } finally {
+      unregister();
+    }
   });
 
   describe.each(['fails', 'runs out of time'] as const)(

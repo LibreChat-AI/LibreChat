@@ -143,7 +143,26 @@
     }
   ],
   "stored": {
-    "conversations": [],
+    "conversations": [
+      {
+        "agent_id": "<agent main>",
+        "chatProjectId": null,
+        "codeEnvironmentMode": "without_attached",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "files": [],
+        "initial_agent_id": "<agent main>",
+        "isArchived": false,
+        "isTemporary": false,
+        "messages": [],
+        "model": "golden-main",
+        "tags": [],
+        "title": "Golden main",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
     "keyRuns": [
       {
         "agentId": "<agent main>",
@@ -160,7 +179,34 @@
         "user": "<user>"
       }
     ],
-    "messages": [],
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "Take your time",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "isUserSubmitted": true,
+        "messageId": "<id:2>",
+        "metadata": {
+          "responseInputRole": "user"
+        },
+        "model": "<agent main>",
+        "parentMessageId": "00000000-0000-0000-0000-000000000000",
+        "sender": "User",
+        "text": "Take your time",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
     "usage": [
       {
         "context": "abort",

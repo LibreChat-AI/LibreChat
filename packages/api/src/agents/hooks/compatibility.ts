@@ -1,6 +1,7 @@
 import { MAX_PATTERN_LENGTH, hasNestedQuantifier } from '@librechat/agents';
 import type { HookEvent } from '@librechat/agents';
 import type { PluginHookHandler, PluginHooksDocument } from './schema';
+import { findPartialName } from './names';
 
 const EVENT_MAP = new Map<string, HookEvent>([
   ['RunStart', 'RunStart'],
@@ -128,6 +129,8 @@ export interface PluginHookCapabilities {
   translateMatcher?: (
     input: PluginHookMatcherTranslation,
   ) => string | PluginHookMatcherTranslationResult | undefined;
+  /** The runtime tools that a hook without a matcher is told by their names in the source namespace. */
+  wildcardToolNames?: readonly string[];
   /** Maps a LibreChat runtime tool name back into the plugin's source namespace. */
   toPluginToolName?: (input: PluginHookToolNameTranslation) => string;
   /** Presents a runtime tool input under the plugin's source field names. */
@@ -414,15 +417,20 @@ function planMatcher(
      * A matcherless (or wildcard) declaration carries no namespace evidence
      * of its own, so it inherits the document's: hook documents are Claude
      * artifacts, and a wildcard guard inspecting standard Claude names or
-     * fields must receive them. Declaration-wide translation (no produced
-     * names) presents every aliased runtime tool in the plugin namespace.
+     * fields must receive them. Without `wildcardToolNames` every aliased
+     * runtime tool is presented in the plugin namespace.
      */
     if (
       targetEvent !== undefined &&
       TOOL_PAYLOAD_EVENTS.has(targetEvent) &&
       capabilities.toPluginToolName !== undefined
     ) {
-      return { requiresToolNameTranslation: true, issues: [] };
+      const { wildcardToolNames } = capabilities;
+      return {
+        requiresToolNameTranslation: true,
+        ...(wildcardToolNames && { translatedToolNames: [...wildcardToolNames] }),
+        issues: [],
+      };
     }
     return { issues: [] };
   }
@@ -464,6 +472,22 @@ function planMatcher(
       sourceMatcher,
       matcher,
       issues: runtimeValidationIssue ? [runtimeValidationIssue] : [],
+    };
+  }
+  const partial =
+    TOOL_NAME_EVENTS.has(targetEvent) && matcherSemantics.kind === 'exact'
+      ? findPartialName(matcherSemantics.values)
+      : undefined;
+  if (partial !== undefined) {
+    return {
+      sourceMatcher,
+      issues: [
+        {
+          code: 'unmapped_matcher',
+          severity: 'error',
+          message: `"${partial}" fits no tool; write "${partial.replace(/_+$/, '')}__.*" for every tool of the server`,
+        },
+      ],
     };
   }
   if (!capabilities.translateMatcher) {

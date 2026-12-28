@@ -1,4 +1,5 @@
 import type { ResponseStageInput, ResponsePersistenceDependencies } from './foreground';
+import type { AgentExecutionEnrollment } from '../remote/lifecycle';
 import type { ResponseExecutionRuntime } from './runtime';
 import type { ResponseFileWrites } from './files';
 import type { Response } from './types';
@@ -7,6 +8,7 @@ import {
   createResponsePersistence,
   stageResponseResult,
 } from './foreground';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { savedResponseFiles } from './files';
 
 type TurnSaved = Awaited<ReturnType<ReturnType<typeof createResponsePersistence>['saveOutput']>>;
@@ -19,6 +21,12 @@ interface TurnSources {
   fileWrites?: ResponseFileWrites;
 }
 
+type OpenInput = Omit<
+  ResponseStageInput,
+  'terminal' | 'response' | 'transport' | 'files' | 'asked' | 'onStored'
+> &
+  TurnSources;
+
 export interface ResponseTurn {
   hooks: Omit<
     ResponseExecutionRuntime['hooks'],
@@ -28,11 +36,18 @@ export interface ResponseTurn {
   beforeSettle: TurnTerminal['beforeSettle'];
   /** Call before the model runs: a run that is stopped or fails never gets to `stage`. */
   open(
-    input: Omit<ResponseStageInput, 'terminal' | 'response' | 'transport' | 'files' | 'onStored'> &
-      TurnSources & {
-        /** The answer as far as it is written. */
-        written: () => Response;
-      },
+    input: OpenInput & {
+      /** The answer as far as it is written. */
+      written: () => Response;
+      /** Told when a turn that `ask` stored ends without an answer. Must not throw. */
+      onUnanswered?: () => void;
+    },
+    deps: ResponsePersistenceDependencies,
+  ): void;
+  /** Stores what was asked, once, so that it is kept even if this server dies. Call when the
+   *  model is about to answer. Does not throw: what fails here is stored when the run ends. */
+  ask(
+    execution: Pick<AgentExecutionEnrollment, 'signal' | 'track'>,
     deps: ResponsePersistenceDependencies,
   ): void;
   stage(
@@ -52,22 +67,32 @@ export function createResponseTurn({
     ...options,
     completion: runtime.completion,
   });
+  let opened: { input: OpenInput; onUnanswered?: () => void } | undefined;
+  let question: Promise<boolean> | undefined;
+  const asked = () => question;
   return {
     hooks: {
       ...runtime.hooks,
       beforeSettle: terminal.beforeSettle,
-      afterSettle: terminal.afterSettle,
+      async afterSettle(execution, error) {
+        const { terminalOutcome: outcome } = execution;
+        if (question && (error != null || outcome === 'error' || outcome === 'aborted'))
+          opened?.onUnanswered?.();
+        return terminal.afterSettle(execution, error);
+      },
       onSettlementError: terminal.onSettlementError,
     },
     beforeSettle: terminal.beforeSettle,
     open(input, deps) {
-      const { fileWrites, agents, written, ...turn } = input;
+      const { fileWrites, agents, written, onUnanswered, ...turn } = input;
+      opened = { input: { ...turn, agents }, onUnanswered };
       let persistence: ReturnType<typeof createResponsePersistence> | undefined;
       /** Most runs end as they should and never ask for it. */
       const keep = () =>
         (persistence ??= createResponsePersistence(
           {
             ...turn,
+            asked,
             mcpIdentityRoots: turn.mcpIdentityRoots ?? agents,
             ...(fileWrites && {
               files: async () =>
@@ -87,11 +112,35 @@ export function createResponseTurn({
         },
       });
     },
+    ask(execution, deps) {
+      const stores = options.requestedStore === true || runtime.completion != null;
+      /** A resumed run stored it when it paused. */
+      if (question || !opened || !stores || runtime.hooks.resume || execution.signal.aborted)
+        return;
+      const { agents, ...turn } = opened.input;
+      const store = async () => {
+        const persistence = createResponsePersistence(
+          { ...turn, mcpIdentityRoots: turn.mcpIdentityRoots ?? agents },
+          deps,
+        );
+        await persistence.saveConversation();
+        await persistence.saveInput();
+        return true;
+      };
+      question = store().catch((error) => {
+        options.logger.error(
+          '[Responses API] Error storing the question early',
+          getSafeErrorMetadata(error),
+        );
+        return false;
+      });
+      execution.track(question);
+    },
     stage(
       input: Omit<Parameters<typeof stageResponseTurn>[0], 'runtime' | 'terminal'>,
       deps: ResponsePersistenceDependencies,
     ) {
-      return stageResponseTurn({ ...input, runtime, terminal }, deps);
+      return stageResponseTurn({ ...input, asked, runtime, terminal }, deps);
     },
   };
 }

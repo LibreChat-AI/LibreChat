@@ -548,6 +548,48 @@ describe('registerPluginHooks', () => {
     expect(hookExecutor.execute).toHaveBeenCalledTimes(1);
   });
 
+  test('runs a shared guard again for the next check of a call, whatever id the call has', async () => {
+    const registry = new HookRegistry();
+    const hookExecutor = executor();
+    const shared = { type: 'command', command: 'check' };
+    registerPluginHooks({
+      pluginId: 'shared-guard',
+      registry,
+      executor: hookExecutor,
+      document: document({
+        PreToolUse: [
+          { matcher: '^write_file$', hooks: [shared] },
+          { matcher: '^(write_file|bash_tool)$', hooks: [{ ...shared }] },
+          { matcher: '^bash_tool$', hooks: [{ ...shared }] },
+        ],
+      }),
+    });
+    const inputs = [
+      ['write_file', { path: 'a' }],
+      ['write_file', { path: 'b' }],
+      ['bash_tool', { command: 'ls' }],
+      ['write_file', { path: 'b' }],
+    ] as const;
+
+    for (const [toolName, toolInput] of inputs) {
+      await executeHooks({
+        registry,
+        matchQuery: toolName,
+        input: {
+          hook_event_name: 'PreToolUse',
+          runId: 'run-shared',
+          toolName,
+          toolInput,
+          toolUseId: 'call_0',
+        },
+      });
+    }
+
+    expect(hookExecutor.execute.mock.calls.map(([{ payload }]) => payload.tool_input)).toEqual(
+      inputs.map(([, toolInput]) => toolInput),
+    );
+  });
+
   test('filters and deduplicates SessionStart while registering RunStart', async () => {
     const registry = new HookRegistry();
     const hookExecutor = executor({ additionalContext: 'Loaded project context' });
