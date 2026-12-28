@@ -2,6 +2,7 @@ import { performance } from 'node:perf_hooks';
 import { applyTextEdits, HostEditError } from './files/matching';
 import { allowSkillUse } from '~/skills/learning.helper';
 import * as hostEditProcessing from './files/processing';
+import { resolveToolBatchRoute } from './files/route';
 import { createTurnUsage } from '~/insights/record';
 jest.mock('./prewarm', () => ({
   markSandboxReady: jest.fn(),
@@ -108,6 +109,44 @@ function invokeHandler(
     handler.handle('on_tool_execute', request);
   });
 }
+
+describe('tool preparation failures', () => {
+  const calls = [
+    { id: 'code', name: Constants.EXECUTE_CODE, args: {} },
+    { id: 'lookup', name: 'lookup', args: {} },
+  ];
+
+  it('keeps a failed child batch separate from a concurrent batch and a resumed call', async () => {
+    let resumed = false;
+    const handler = createToolExecuteHandler({
+      loadTools: async (names, id) => {
+        if (id === 'child' && !resumed) throw new Error('https://private/key');
+        return { loadedTools: names.map((name) => createMockTool(name, [])) as never[] };
+      },
+    });
+    const [child, parent] = await Promise.all(
+      ['child', 'parent'].map((id) => invokeHandler(handler, calls, undefined, id)),
+    );
+    expect(child.map((r) => r.status)).toEqual(['error', 'error']);
+    expect(JSON.stringify(child)).not.toContain('private');
+    expect(parent.map((r) => r.status)).toEqual(['success', 'success']);
+    resumed = true;
+    const results = await invokeHandler(handler, calls, undefined, 'child');
+    expect(results.map((r) => r.status)).toEqual(['success', 'success']);
+  });
+
+  it('propagates Stop during loading', async () => {
+    const controller = new AbortController();
+    const handler = createToolExecuteHandler({
+      runSignal: controller.signal,
+      loadTools: async () => {
+        controller.abort(new Error('Stopped'));
+        throw controller.signal.reason;
+      },
+    });
+    await expect(invokeHandler(handler, calls)).rejects.toThrow('Stopped');
+  });
+});
 
 function invokeHandlerWithConfig(
   handler: ReturnType<typeof createToolExecuteHandler>,
@@ -3562,27 +3601,80 @@ describe('createToolExecuteHandler', () => {
       });
     }
 
-    it('still reads a stored skill file while the run refuses its file tools', async () => {
-      const message = 'The environment changed. This tool was not run.';
+    it.each(['role', 'capability'])(
+      'reads stored skill paths without a code %s grant',
+      async (gate) => {
+        const handler = makeHandler({
+          batchUploadCodeEnvFiles: jest.fn(),
+          options: {
+            loadTools: async (toolNames) => {
+              const { unavailable } = await resolveToolBatchRoute({
+                req: { user: { id: 'user-1', role: 'USER' } } as ServerRequest,
+                agent: { tools: [Constants.EXECUTE_CODE] },
+                toolNames,
+                capabilities: new Set(gate === 'role' ? [Constants.EXECUTE_CODE] : []),
+                getRoleByName: jest
+                  .fn()
+                  .mockResolvedValue({ permissions: { RUN_CODE: { USE: false } } }),
+                resolveWorkspace: async ({ context }) => context,
+              });
+              return {
+                loadedTools: [],
+                configurable: { accessibleSkillIds: skillsInScope(), codeEnvAvailable: false },
+                unavailable,
+              };
+            },
+            getSkillFileByPath: async (_, relativePath) => ({
+              relativePath,
+              filepath: relativePath,
+              content: 'reference text',
+              bytes: 14,
+              mimeType: 'text/markdown',
+              source: 'local',
+            }),
+          },
+        });
+        const [skill, body, ref, sandbox] = await invokeHandler(handler, [
+          { id: 'skill', name: Constants.SKILL_TOOL, args: { skillName: 'my-skill' } },
+          { id: 'body', name: Constants.READ_FILE, args: { path: 'my-skill/SKILL.md' } },
+          { id: 'ref', name: Constants.READ_FILE, args: { path: 'my-skill/references/x.md' } },
+          { id: 'sandbox', name: Constants.READ_FILE, args: { path: '/mnt/data/private' } },
+        ]);
+        expect(JSON.stringify(skill.injectedMessages)).toContain('skill body');
+        expect(body.content).toContain('skill body');
+        expect(ref.content).toContain('reference text');
+        expect(sandbox.status).toBe('error');
+      },
+    );
+
+    it('keeps explicit stored skills but blocks sandbox reads and writes after revocation', async () => {
+      const message = 'Code execution is not permitted. This tool was not run.';
       const handler = makeHandler({
         batchUploadCodeEnvFiles: jest.fn(),
         options: {
-          loadTools: async () => ({
+          loadTools: async (names) => ({
             loadedTools: [],
-            configurable: { accessibleSkillIds: skillsInScope(), codeEnvAvailable: true },
-            unavailable: new Map([[Constants.READ_FILE, message]]),
+            configurable: {
+              accessibleSkillIds: skillsInScope(),
+              codeEnvAvailable: true,
+              fileAuthoringToolNames: new Set(['create_file', 'edit_file']),
+            },
+            unavailable: new Map(names.map((name) => [name, message])),
           }),
         },
       });
 
-      const [stored, sandbox] = await invokeHandler(handler, [
+      const [stored, ...blocked] = await invokeHandler(handler, [
         { id: 'skill', name: Constants.READ_FILE, args: { path: 'skills/brand-kit/SKILL.md' } },
         { id: 'sandbox', name: Constants.READ_FILE, args: { path: '/mnt/data/notes.txt' } },
+        { id: 'implicit', name: Constants.READ_FILE, args: { path: 'unknown/notes.txt' } },
+        { id: 'create', name: 'create_file', args: { path: 'notes.txt', content: 'hello' } },
+        { id: 'edit', name: 'edit_file', args: { path: 'workspace/notes.txt' } },
       ]);
-
-      expect(stored).toMatchObject({ status: 'success' });
       expect(stored.content).toContain('skill body');
-      expect(sandbox).toMatchObject({ status: 'error', errorMessage: message });
+      for (const result of blocked) {
+        expect(result).toMatchObject({ status: 'error', errorMessage: message });
+      }
     });
 
     it('injects the files a skill just uploaded into an execute_code call in the same batch', async () => {
