@@ -23,6 +23,7 @@ import { startedUnasked } from '~/agents/authority/pause';
 import { readRuntime } from '~/exhibit/tools/register';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getRunSecrets } from '~/agents/host/context';
+import { isDelegatedKeyRun } from '~/apiKeys/grants';
 import { toToolParameters } from '~/tools/schema';
 import { automationApproval } from './approval';
 import { readRunFacts } from './run';
@@ -184,9 +185,9 @@ interface AutomationToolsInput<D, L> {
   tools: ReadonlyArray<ToolSpec<D, L>>;
   limits: (config: AppConfig | undefined, agent: TAutomationLimits | undefined) => L;
   /** Why a run may create nothing whatever the operator allows, if there is a reason. */
-  stops?: (req: AutomationRequest, config?: AppConfig) => Refused['error'] | undefined;
+  stops?: (req: RunRequest) => Refused['error'] | undefined;
   /** What the person is told where a run may create nothing. */
-  words: Record<'unattended' | 'blocked' | 'role' | 'nobody', string>;
+  words: Record<'unattended' | 'delegated' | 'blocked' | 'role' | 'nobody', string>;
 }
 
 /** The tools behind one automation capability: who gets which, and under what limits. */
@@ -211,8 +212,12 @@ export function createAutomationTools<D, L extends TAutomationLimits>({
     config: AppConfig | undefined,
     req: AutomationRequest | undefined,
   ): Refused['error'] | undefined {
-    const stopped = req && stops?.(req, config);
+    const stopped = req && stops?.(req);
     if (stopped) return stopped;
+    /** A key limited to its grants sets up nothing that runs for its owner later on. */
+    if (req && isDelegatedKeyRun(req, config)) {
+      return refuse('delegated_api_key', words.delegated).error;
+    }
     const approval = automationApproval(config?.endpoints?.agents?.toolApproval, create);
     if (startedUnasked(req) && (!mayWriteUnasked(config) || approval !== 'allow')) {
       return refuse('unattended_run', words.unattended).error;
