@@ -15,7 +15,10 @@ const MAX_MESSAGE = 300;
 /** Longer than this it says nothing about progress, and the filters would have to read all of it. */
 const MAX_READ = 10_000;
 
-/** Control and format characters, line breaks, and marks that turn the direction of the text. */
+/**
+ * Control characters, line breaks, and characters that embed, override or isolate a direction.
+ * Others that cannot be seen stay: emoji and some scripts need them.
+ */
 const UNSEEN = /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069\s]+/gu;
 /** Half of a character that was cut in two. */
 const CUT = /[\uD800-\uDBFF]$/;

@@ -1839,8 +1839,9 @@ describe('createToolExecuteHandler', () => {
       const run = async (
         options: Partial<ToolExecuteOptions>,
         work: (report?: Report) => Promise<unknown>,
+        mcp = true,
       ) => {
-        const reporting = createMockTool('reporting', []);
+        const reporting = Object.assign(createMockTool('reporting', []), { mcp });
         reporting.invoke.mockImplementation(async (_args, config) => {
           await work((config.toolCall as { onProgress?: Report }).onProgress);
           return { content: 'done', artifact: { session_id: '', files: [] } };
@@ -1887,6 +1888,18 @@ describe('createToolExecuteHandler', () => {
         const seen: unknown[] = [];
         await run({}, async (report) => seen.push(report));
         expect(seen).toEqual([undefined]);
+      });
+
+      it('gives a tool that is not an MCP tool nothing to report to', async () => {
+        const seen: unknown[] = [];
+        const events: ToolProgressEvent[] = [];
+        await run(
+          { emitToolProgress: (event) => events.push(event) },
+          async (report) => seen.push(report),
+          false,
+        );
+        expect(seen).toEqual([undefined]);
+        expect(events).toEqual([]);
       });
     });
 

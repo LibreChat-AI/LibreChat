@@ -225,6 +225,7 @@ import { deleteSkillWithRetry } from '~/skills/cleanup';
 import { createToolProgressReporter } from './progress';
 import { checkBackgroundTask } from './backgroundWait';
 import { resolveDownloadPath } from '~/storage/path';
+import { isMCPTool } from '~/tools/classification';
 import { getShutdownSignal } from '~/app/shutdown';
 import { TOOL_NOT_SELECTED } from '~/tools/scope';
 import { HostEditError } from './files/matching';
@@ -8219,18 +8220,22 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     }
                     calls.start(tc.id);
                     const progress =
-                      emitToolProgress &&
-                      createToolProgressReporter({
-                        toolCallId: tc.id,
-                        runId: (metadata as Record<string, unknown>)?.run_id as string | undefined,
-                        mayShow: (message) =>
-                          filteredToolOutputResult(
-                            tc,
-                            mergedConfigurable?.req as ServerRequest | undefined,
-                            { content: message },
-                          ) == null,
-                        emit: emitToolProgress,
-                      });
+                      emitToolProgress && isMCPTool(tool)
+                        ? createToolProgressReporter({
+                            toolCallId: tc.id,
+                            runId: (metadata as Record<string, unknown>)?.run_id as
+                              | string
+                              | undefined,
+                            mayShow: (message) =>
+                              filteredToolOutputResult(
+                                tc,
+                                mergedConfigurable?.req as ServerRequest | undefined,
+                                { content: message },
+                              ) == null,
+                            emit: emitToolProgress,
+                          })
+                        : undefined;
+                    /** Other tools may send this object to the browser, so they get no function. */
                     if (progress) toolCallConfig.onProgress = progress.report;
                     const result = await observeToolExecution(
                       toolTelemetryIdentity(tc, 'foreground'),
