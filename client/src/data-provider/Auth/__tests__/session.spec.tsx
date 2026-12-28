@@ -97,6 +97,7 @@ afterEach(() => {
   localStorage.clear();
   request.clearAuthSessionIdentity();
   document.cookie = 'session_hint=; path=/; max-age=0';
+  document.cookie = 'provider_sign_in=; path=/; max-age=0';
 });
 
 it.each([
@@ -161,6 +162,22 @@ it('leaves the tab signed out while the logout request has no answer', async () 
     await finish();
   }
 });
+
+it.each(['failed logout', 'logout', 'delete'])(
+  'keeps a second provider sign-in by the same person when the old %s finishes',
+  async (operation) => {
+    const { finish } = await start(operation);
+    document.cookie = 'provider_sign_in=second; path=/';
+    document.cookie = 'session_hint=1900000000000~:alice; path=/';
+    claimLocalStorage('alice');
+    localStorage.setItem(draft, 'new draft');
+    const replace = jest.spyOn(window.location, 'replace').mockImplementation(() => {});
+    await finish('https://idp.example/logout');
+    expect(isLogoutPending()).toBe(false);
+    expect(localStorage.getItem(draft)).toBe('new draft');
+    expect(replace).not.toHaveBeenCalled();
+  },
+);
 
 it('stays signed out after a failed logout if another tab renewed the same session', async () => {
   const { finish } = await start('failed logout');

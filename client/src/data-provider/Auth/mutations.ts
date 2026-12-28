@@ -27,10 +27,14 @@ function hintOwner() {
   return hint && parseSessionHint(hint)?.owner;
 }
 
+/** Only the provider callback changes this marker. Silent refresh renews the hint. */
+const providerSignIn = () => /(?:^|;\s*)provider_sign_in=([^;]+)/.exec(document.cookie)?.[1];
+
 function session() {
   const generation = request.getAuthGeneration();
   const owner = hintOwner();
   const claim = getStorageSession();
+  const provider = providerSignIn();
   return {
     current: () => generation === request.getAuthGeneration(),
     expired: () =>
@@ -39,7 +43,10 @@ function session() {
     ownsStorage: () => {
       const current = hintOwner();
       return (
-        canWriteAccountStorage() && getStorageSession() === claim && (!current || current === owner)
+        canWriteAccountStorage() &&
+        getStorageSession() === claim &&
+        providerSignIn() === provider &&
+        (!current || current === owner)
       );
     },
   };
