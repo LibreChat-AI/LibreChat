@@ -205,6 +205,7 @@ describe('subscribe beside schedule', () => {
     expect(await ask(SUBSCRIBE)).toMatchObject({
       decision: 'ask',
       reason: subscribeReason('Release helper', terms),
+      updatedInput: { days: 2 },
     });
     expect(ask(CREATE_SCHEDULE)).toEqual({});
     expect(createAutomationReview([CREATE_AGENT_TOOL_NAME], () => undefined)).toBeUndefined();

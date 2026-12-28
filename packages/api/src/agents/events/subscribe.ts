@@ -401,6 +401,7 @@ async function subscribe(
         days,
         actors: onlyChecks ? 'any' : actors,
         bots: onlyChecks || bots,
+        ...(subscription?.when && { conditions: true }),
         ...(types.length < requested.length && { events: types }),
         ...(actorless.includes('github.check_suite.completed') && { checks: true }),
       },

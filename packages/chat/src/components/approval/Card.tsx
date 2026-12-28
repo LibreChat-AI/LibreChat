@@ -190,7 +190,7 @@ function ScheduleTerms({
 
 /** What reaches the chat and for how long, and what the agent may do there without being asked. */
 function SubscribeTerms({
-  subscribe: { events, days, actors, bots, checks },
+  subscribe: { events, days, actors, bots, checks, conditions },
   agent,
   localize,
 }: {
@@ -219,6 +219,7 @@ function SubscribeTerms({
           'com_ui_approval_subscribe_events',
           [
             types == null ? localize('com_ui_approval_subscribe_events_all') : types.join(' · '),
+            ...(conditions ? [localize('com_ui_approval_subscribe_conditions')] : []),
             ...(checks && from ? [localize('com_ui_approval_subscribe_checks')] : []),
           ].join(' · '),
         ],

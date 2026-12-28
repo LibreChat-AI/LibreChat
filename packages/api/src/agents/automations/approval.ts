@@ -31,10 +31,12 @@ import {
   SCHEDULE_WRITE_TOOL_NAMES,
   SCHEDULE_TOOL_DESCRIPTIONS,
 } from '~/schedules/names';
+import { DEFAULT_HOOK_TIMEOUT_MS, HOOK_TIMEOUT_GRACE_MS } from '~/agents/hitl/hooks';
 import { getToolApprovalExecutionScope } from '~/tools/approval';
 import { isToolAllowAlwaysEligible } from '~/agents/hitl/allow';
 import { heldTools, removeHeldTools } from '~/agents/holders';
 import { resolveScheduleToolLimits } from './settings';
+import { withTimeout } from '~/utils/promise';
 
 type Roots = readonly (ToolHolder | null | undefined)[];
 
@@ -173,14 +175,22 @@ async function reviewFollow(
   resuming: boolean,
 ) {
   try {
-    const reply = await preview(input);
+    // Finish before the SDK converts a timed-out hook into an unverified question.
+    const reply = await withTimeout(
+      preview(input),
+      DEFAULT_HOOK_TIMEOUT_MS - HOOK_TIMEOUT_GRACE_MS,
+    );
     const terms = followTermsSchema.safeParse(reply && 'terms' in reply && reply.terms);
     if (terms.success) {
       // Adding a newly viable call would invalidate every reviewed proposal in this batch.
       if (resuming) {
         return { decision: 'deny' as const, reason: 'This follow was not reviewed. Ask again.' };
       }
-      return ask(subscribeReason(agent, terms.data));
+      // Preserve the approved upper bound even if an operator raises the limit during the pause.
+      return {
+        ...ask(subscribeReason(agent, terms.data)),
+        updatedInput: { ...input.args, days: terms.data.days },
+      };
     }
     if (reply && ('error' in reply || 'following' in reply)) {
       return { decision: 'deny' as const, reason: JSON.stringify(reply) };

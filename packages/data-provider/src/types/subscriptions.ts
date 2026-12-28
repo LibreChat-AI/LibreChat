@@ -28,14 +28,16 @@ export const followTermsSchema = z.object({
   actors: z.enum(subscriptionActors),
   bots: z.boolean(),
   checks: z.boolean().optional(),
+  conditions: z.boolean().optional(),
   events: z.array(z.string()).optional(),
 });
 export type FollowTerms = z.infer<typeof followTermsSchema>;
 
 /** Keep the terms before the free-form name, so a name cannot supply or override them. */
 export function subscribeReason(agent: string, terms: FollowTerms): string {
+  const conditions = terms.conditions ? ' Conditions apply.' : '';
   const events = terms.events ? ` Events: ${terms.events.join(',')}.` : '';
-  return `Follow for ${terms.days} ${terms.days === 1 ? 'day' : 'days'}. Actors: ${terms.actors}. Bots: ${terms.bots ? 'yes' : 'no'}.${terms.checks ? ' Checks exempt.' : ''}${events} Agent: ${agent}`;
+  return `Follow for ${terms.days} ${terms.days === 1 ? 'day' : 'days'}. Actors: ${terms.actors}. Bots: ${terms.bots ? 'yes' : 'no'}.${terms.checks ? ' Checks exempt.' : ''}${events}${conditions} Agent: ${agent}`;
 }
 
 export function readSubscribeReason(
@@ -45,7 +47,7 @@ export function readSubscribeReason(
   if (text.startsWith(SUBSCRIBE_AGENT_LABEL))
     return { agent: text.slice(SUBSCRIBE_AGENT_LABEL.length) };
   const match =
-    /^Follow for (\d+) days?\. Actors: (write|linked|any)\. Bots: (yes|no)\.( Checks exempt\.)?(?: Events: ([a-z0-9_.,]+)\.)? Agent: /.exec(
+    /^Follow for (\d+) days?\. Actors: (write|linked|any)\. Bots: (yes|no)\.( Checks exempt\.)?(?: Events: ([a-z0-9_.,]+)\.)?( Conditions apply\.)? Agent: /.exec(
       text,
     );
   if (!match) return;
@@ -55,6 +57,7 @@ export function readSubscribeReason(
     bots: match[3] === 'yes',
     ...(match[4] && { checks: true }),
     ...(match[5] && { events: match[5].split(',') }),
+    ...(match[6] && { conditions: true }),
   });
   if (terms.success) return { agent: text.slice(match[0].length), terms: terms.data };
 }
