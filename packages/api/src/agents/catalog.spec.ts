@@ -93,34 +93,23 @@ interface RunOptions {
   contextWindowTokens?: number;
   userId?: string;
   defaultActiveOnShare?: boolean;
-  /** Which lookup fails on this call. */
-  outage?: () => 'user' | 'permission' | undefined;
   missing?: 'scope' | 'check';
 }
 
 /** The use check over the real user, roles and permissions of the test database. */
-const skillCheck = (outage?: RunOptions['outage']) =>
+const skillCheck = () =>
   createSkillUseCheck({
-    getUserById: async (id, select) => {
-      if (outage?.() === 'user') {
-        throw new Error('database unavailable');
-      }
-      return methods.getUserById(id, select);
-    },
+    getUserById: methods.getUserById,
+    getUserPrincipals: methods.getUserPrincipals,
+    hasPermission: methods.hasPermission,
     getRoleByName: async (role) =>
       ({ permissions: { SKILLS: { USE: role !== 'RESTRICTED' } } }) as unknown as Awaited<
         ReturnType<AllMethods['getRoleByName']>
       >,
-    checkPermission: async ({ resourceType, resourceId, requiredPermission }) => {
-      if (outage?.() === 'permission') {
-        throw new Error('database unavailable');
-      }
-      return methods.hasPermission([me], resourceType, resourceId, requiredPermission);
-    },
   });
 
 async function run(accessibleSkillIds: Types.ObjectId[], options: RunOptions = {}) {
-  const { outage, missing, contextWindowTokens = 200_000, ...catalogOptions } = options;
+  const { missing, contextWindowTokens = 200_000, ...catalogOptions } = options;
   const agent = { id: 'agent_catalog' } as unknown as Agent;
   /* The deployment registry is empty unless a test loads one. */
   const skills = createDeploymentSkillMethods({
@@ -164,7 +153,7 @@ async function run(accessibleSkillIds: Types.ObjectId[], options: RunOptions = {
       grant(skillId as Types.ObjectId, PermissionBits.VIEW | PermissionBits.EDIT),
     canCreateSkill: async ({ user, req }) => (user ?? req.user).role === 'USER',
     canEditSkill: async () => true,
-    checkSkillUse: missing === 'check' ? undefined : skillCheck(outage),
+    checkSkillUse: missing === 'check' ? undefined : skillCheck(),
     loadTools: async () => ({ loadedTools: [], configurable }),
   } as ToolExecuteOptions);
   const call = async (name: string, args: Record<string, string>): Promise<ToolExecuteResult> => {
@@ -254,22 +243,23 @@ describe('whether a skill may be used is decided when it is used', () => {
     expect(await agent.ways('lent')).toEqual(refused('lent'));
   });
 
-  it.each(['user', 'permission'] as const)(
-    'reports a failed %s lookup and retries on the next call',
+  it.each(['getUserById', 'getUserPrincipals', 'hasPermission'] as const)(
+    'reports a failure in %s and retries on the next call',
     async (lookup) => {
       const id = await createSkill('lent', { author: otherId });
-      let outage = true;
-      const agent = await run([id], {
-        skillStates: { [id.toString()]: true },
-        outage: () => (outage ? lookup : undefined),
-      });
-      await setUser({ skillStates: { [id.toString()]: true } });
-
-      expect((await agent.ways('lent')).skill).toBe(
-        'Could not check skill access. Please try again.',
-      );
-      outage = false;
-      expect((await agent.ways('lent')).skill).toBe('loaded');
+      const skillStates = { [id.toString()]: true };
+      await setUser({ skillStates });
+      const read = jest.spyOn(methods, lookup);
+      try {
+        const agent = await run([id], { skillStates });
+        read.mockRejectedValueOnce(new Error('database unavailable'));
+        expect((await agent.skill('lent')).errorMessage).toBe(
+          'Could not check skill access. Please try again.',
+        );
+        expect((await agent.skill('lent')).status).toBe('success');
+      } finally {
+        read.mockRestore();
+      }
     },
   );
 

@@ -295,7 +295,8 @@ const skillToolDeps = {
   getDeploymentSkillIdByName,
   getSkillByName: deploymentSkillMethods.getSkillByName,
   checkSkillUse: createSkillUseCheck({
-    checkPermission,
+    getUserPrincipals: db.getUserPrincipals,
+    hasPermission: db.hasPermission,
     getRoleByName: db.getRoleByName,
     getUserById: db.getUserById,
   }),

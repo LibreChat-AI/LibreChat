@@ -120,13 +120,13 @@ export interface SkillUseParams {
 export interface SkillUse {
   /** The user as stored now, when they still exist and their role may use skills. */
   user: () => Promise<SkillUser | null>;
-  /** Whether the user may use this skill now. A check that cannot be made says no. */
+  /** Whether the user may use this skill now. Failed lookups throw a safe error. */
   accept: (skill: SkillCandidate) => Promise<boolean>;
 }
 
 export type SkillUseCheck = (params: SkillUseParams) => SkillUse;
 
-export interface SkillUseDeps {
+export interface SkillUseDeps<TPrincipal> {
   getUserById: (
     id: string,
     select: string,
@@ -140,20 +140,22 @@ export interface SkillUseDeps {
     | undefined
   >;
   getRoleByName: CheckAccessParams['getRoleByName'];
-  /** Whether the user holds `requiredPermission` on this one resource. */
-  checkPermission: (params: {
+  getUserPrincipals: (params: {
     userId: string;
     role?: string;
-    idOnTheSource?: string | null;
-    resourceType: ResourceType;
-    resourceId: string;
-    requiredPermission: number;
-  }) => Promise<boolean>;
+    idOnTheSource: string | null;
+  }) => Promise<TPrincipal[]>;
+  hasPermission: (
+    principals: TPrincipal[],
+    resourceType: ResourceType,
+    resourceId: string,
+    requiredPermission: number,
+  ) => Promise<boolean>;
 }
 
-async function loadSkillUser(
+async function loadSkillUser<TPrincipal>(
   userId: string,
-  { getUserById, getRoleByName }: SkillUseDeps,
+  { getUserById, getRoleByName }: SkillUseDeps<TPrincipal>,
 ): Promise<SkillUser | null> {
   const user = await getUserById(userId, 'role skillStates idOnTheSource');
   if (!user) {
@@ -183,10 +185,11 @@ async function loadSkillUser(
  * switch, and their access to it. The user is read once for each use check made, so ask for
  * one with every call.
  */
-export function createSkillUseCheck(deps: SkillUseDeps): SkillUseCheck {
+export function createSkillUseCheck<TPrincipal>(deps: SkillUseDeps<TPrincipal>): SkillUseCheck {
   return ({ req, scopes, made }) => {
     const userId = req?.user?.id;
     let loaded: Promise<SkillUser | null> | undefined;
+    let membership: Promise<TPrincipal[]> | undefined;
     const unavailable = (error: unknown): never => {
       logger.warn('[skillUse] Could not check access to a skill', getSafeErrorMetadata(error));
       throw new Error('Could not check skill access. Please try again.');
@@ -227,16 +230,20 @@ export function createSkillUseCheck(deps: SkillUseDeps): SkillUseCheck {
       if (skill.deployment === true) {
         return true;
       }
-      return deps
-        .checkPermission({
+      try {
+        membership ??= deps.getUserPrincipals({
           userId: user.id,
           role: user.role,
           idOnTheSource: user.idOnTheSource,
-          resourceType: ResourceType.SKILL,
-          resourceId: id,
-          requiredPermission: PermissionBits.VIEW,
-        })
-        .catch(unavailable);
+        });
+        const principals = await membership;
+        return (
+          principals.length > 0 &&
+          (await deps.hasPermission(principals, ResourceType.SKILL, id, PermissionBits.VIEW))
+        );
+      } catch (error) {
+        return unavailable(error);
+      }
     };
 
     return { user: load, accept };
