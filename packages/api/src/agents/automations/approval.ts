@@ -3,7 +3,8 @@ import {
   scheduleReason,
   CREATE_SCHEDULE,
   AgentCapabilities,
-  SUBSCRIBE_AGENT_LABEL,
+  followTermsSchema,
+  subscribeReason,
 } from 'librechat-data-provider';
 import type {
   Agent,
@@ -11,9 +12,10 @@ import type {
   TAutomationLimits,
   TToolApprovalPolicy,
 } from 'librechat-data-provider';
-import type { HookCallback, LCTool } from '@librechat/agents';
+import type { HookCallback, LCTool, PreToolUseHookOutput } from '@librechat/agents';
 import type { AgentBuilderRunApproval } from '~/agents/builder';
 import type { ToolHolder } from '~/agents/holders';
+import type { Reply } from './toolkit';
 import {
   removeAgentBuilderTools,
   getAgentBuilderWriteApproval,
@@ -59,7 +61,7 @@ export interface AutomationToolFamily {
   writes: readonly string[];
   descriptions: Readonly<Record<string, string>>;
   /** Words the question about a call of `asks`. */
-  reason: (
+  reason?: (
     agent: string,
     call: {
       input: Record<string, unknown>;
@@ -92,7 +94,6 @@ export const SUBSCRIBE_FAMILY: AutomationToolFamily = {
   asks: SUBSCRIBE,
   writes: SUBSCRIBE_WRITE_TOOL_NAMES,
   descriptions: SUBSCRIBE_TOOL_DESCRIPTIONS,
-  reason: (agent) => `${SUBSCRIBE_AGENT_LABEL}${agent}`,
   isOwn: isSubscribeTool,
 };
 
@@ -150,6 +151,41 @@ export function resolveRunApproval(input: RunApprovalInput): AgentBuilderRunAppr
   };
 }
 
+export type PreviewFollow = (input: {
+  agentId: string;
+  conversationId?: string;
+  args: Record<string, unknown>;
+  limits?: TAutomationLimits;
+  signal: AbortSignal;
+}) => Promise<Reply | null>;
+
+const ask = (reason?: string): PreToolUseHookOutput => ({
+  decision: 'ask',
+  allowedDecisions: ['approve', 'reject', 'respond'],
+  ...(reason && { reason }),
+});
+
+async function reviewFollow(
+  preview: PreviewFollow,
+  agent: string,
+  input: Parameters<PreviewFollow>[0],
+) {
+  try {
+    const reply = await preview(input);
+    const terms = followTermsSchema.safeParse(reply && 'terms' in reply && reply.terms);
+    if (terms.success) return ask(subscribeReason(agent, terms.data));
+    if (reply?.error != null || (reply && 'following' in reply)) {
+      return { decision: 'deny' as const, reason: JSON.stringify(reply) };
+    }
+  } catch {
+    // No provider or broker diagnostics belong in the model's answer.
+  }
+  return {
+    decision: 'deny' as const,
+    reason: 'The service cannot be reached at the moment. Try again later.',
+  };
+}
+
 /**
  * Words the question for a new automation, or undefined for a run that asks about none: it names
  * the agent that will run and an end that the server adds, which the call's arguments do not. It
@@ -160,22 +196,32 @@ export function createAutomationReview(
   asks: readonly string[],
   agentOf: (
     agentId: string | undefined,
-  ) => Pick<Partial<Agent>, 'name' | 'tool_options'> | undefined,
+  ) => (Pick<Partial<Agent>, 'id' | 'name' | 'tool_options'> & ToolHolder) | undefined,
   config?: RunApprovalInput['config'],
+  preview?: PreviewFollow,
+  conversationId?: string,
 ): HookCallback<'PreToolUse'> | undefined {
   const families = FAMILIES.filter((family) => asks.includes(family.asks));
   if (families.length === 0) return undefined;
-  return ({ toolName, toolInput: input, executingAgentId }) => {
+  return ({ toolName, toolInput: input, executingAgentId }, signal) => {
     const family = families.find((candidate) => candidate.asks === toolName);
     if (family == null) return {};
     const agent = agentOf(executingAgentId);
     const name = agent?.name || executingAgentId;
     const limits = agent?.tool_options?.[family.capability]?.limits;
-    return {
-      decision: 'ask',
-      allowedDecisions: ['approve', 'reject', 'respond'],
-      ...(name && { reason: family.reason(name, { input, config, limits }) }),
-    };
+    if (family === SUBSCRIBE_FAMILY) {
+      if (!agent?.id || !preview || !family.isOwn(agent.toolRegistry?.get(toolName))) {
+        return { decision: 'deny', reason: 'Subscriptions are unavailable for this agent.' };
+      }
+      return reviewFollow(preview, name || agent.id, {
+        agentId: agent.id,
+        conversationId,
+        args: input,
+        limits,
+        signal,
+      });
+    }
+    return ask(name && family.reason?.(name, { input, config, limits }));
   };
 }
 

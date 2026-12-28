@@ -43,6 +43,7 @@ export interface ToolRun<L> extends Omit<AutomationCall, 'tool' | 'args' | 'limi
   /** The operator's limits and the agent's own, combined. */
   limits: L;
   signal?: AbortSignal;
+  preview?: boolean;
 }
 
 type Execute = (input: Record<string, unknown>, runtime: unknown) => Promise<Reply>;
@@ -167,6 +168,12 @@ export interface AutomationTools<D> {
 
 interface AutomationToolsInput<D, L> {
   family: AutomationToolFamily;
+  /** Separate broker operation so an older web process can never execute a preview. */
+  preview?: {
+    name: string;
+    /** A role lookup that never creates a missing role. */
+    role: (deps: D) => CheckAccessParams['getRoleByName'];
+  };
   permissionType: PermissionTypes;
   /** The tool that says what there is, and why the run may create nothing. */
   list: string;
@@ -181,6 +188,7 @@ interface AutomationToolsInput<D, L> {
 /** The tools behind one automation capability: who gets which, and under what limits. */
 export function createAutomationTools<D, L extends TAutomationLimits>({
   family,
+  preview,
   permissionType,
   list,
   tools,
@@ -302,18 +310,25 @@ export function createAutomationTools<D, L extends TAutomationLimits>({
     createCaller:
       ({ getDeps, getRoleByName, getAppConfig, app }) =>
       async (user, { tool: name, args, ...run }) => {
-        const spec = specs.get(name);
+        const checking = preview != null && name === preview.name;
+        const spec = specs.get(checking ? create : name);
         if (!spec) return null;
         const { id: userId, role, tenantId, idOnTheSource } = user;
+        const deps = getDeps();
+        const roleLookup = checking ? preview.role(deps) : getRoleByName;
         const [isPermitted, config] = await Promise.all([
-          isAllowed({ user, getRoleByName }, spec.permissions),
+          isAllowed({ user, getRoleByName: roleLookup }, spec.permissions),
           getAppConfig({ userId, role, tenantId, idOnTheSource }),
         ]);
         if (!config.endpoints?.agents?.capabilities?.includes(capability)) {
           return refuse('unavailable', 'This tool is turned off on this server.');
         }
         if (!isPermitted) return refuse('not_permitted', words.role);
-        return spec.run(getDeps(), { ...run, user, app, limits: limits(config, run.limits) }, args);
+        return spec.run(
+          deps,
+          { ...run, preview: checking, user, app, limits: limits(config, run.limits) },
+          args,
+        );
       },
   };
 }

@@ -190,7 +190,7 @@ function ScheduleTerms({
 
 /** What reaches the chat and for how long, and what the agent may do there without being asked. */
 function SubscribeTerms({
-  subscribe: { events, days },
+  subscribe: { events, days, actors, bots },
   agent,
   localize,
 }: {
@@ -198,6 +198,14 @@ function SubscribeTerms({
   agent?: string;
   localize: ApprovalReviewCopy;
 }): ReactElement {
+  let from: string | undefined;
+  if (actors === 'write') {
+    from = bots ? 'com_ui_approval_subscribe_write' : 'com_ui_approval_subscribe_people_write';
+  } else if (actors === 'linked') {
+    from = bots ? 'com_ui_approval_subscribe_linked' : 'com_ui_approval_subscribe_people_linked';
+  } else if (bots === false) {
+    from = 'com_ui_approval_subscribe_people';
+  }
   const types = events?.map((type) =>
     Object.prototype.hasOwnProperty.call(EVENT_LABELS, type) ? localize(EVENT_LABELS[type]) : type,
   );
@@ -211,6 +219,7 @@ function SubscribeTerms({
           'com_ui_approval_subscribe_events',
           types == null ? localize('com_ui_approval_subscribe_events_all') : types.join(' · '),
         ],
+        ...(from ? [['com_ui_approval_subscribe_from', localize(from)] as const] : []),
         [
           'com_ui_approval_subscribe_until',
           days == null

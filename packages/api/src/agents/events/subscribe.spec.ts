@@ -30,15 +30,18 @@ import type { EventConfig } from './settings';
 import type { Sight, Unseen } from './person';
 import type { ServerRequest } from '~/types';
 import {
+  createFollowPreview,
   createSubscribeCaller,
   createSubscribeToolResolver,
   registerSubscribeTools,
 } from './subscribe';
 import { DISCORD_ASK_EVENT, DISCORD_EVENT_SOURCE } from '~/agents/chat/origin';
 import { getBackgroundResponseWorkerRecord } from '~/agents/responses/worker';
+import { createAutomationReview } from '~/agents/automations/approval';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { withRunTicket } from '~/agents/host/context';
 import { asTurn } from '~/agents/chat/turn.helper';
+import { RefreshNeeded } from '~/pulls/oauth';
 import { createProviders } from './providers';
 
 jest.mock('@librechat/data-schemas', () => ({
@@ -90,7 +93,7 @@ interface Setup {
   userId?: string;
   events?: Partial<EventConfig>;
   subscribe?: TSubscribeToolsConfig;
-  toolApproval?: { allow?: string[] };
+  toolApproval?: { allow?: string[]; enabled?: boolean };
   agentLimits?: TAutomationLimits;
   permissions?: Partial<Record<Permissions, boolean>>;
   capability?: boolean;
@@ -134,7 +137,12 @@ async function open(setup: Setup = {}) {
   const events = { enabled: true, github, ...setup.events };
   const config = {
     endpoints: {
-      agents: { events, subscribe: setup.subscribe, toolApproval: setup.toolApproval },
+      agents: {
+        events,
+        capabilities: [AgentCapabilities.subscribe],
+        subscribe: setup.subscribe,
+        toolApproval: setup.toolApproval,
+      },
     },
   } as unknown as AppConfig;
   const req = {
@@ -169,6 +177,19 @@ async function open(setup: Setup = {}) {
     subscriptions,
     getAppConfig: async () => config,
     connections: createConnections(mongoose),
+    findRolesByNames: async () => [
+      {
+        name: 'USER',
+        permissions: {
+          [PermissionTypes.AGENT_EVENTS]: {
+            USE: true,
+            CREATE: true,
+            ...setup.permissions,
+            ...setup.web?.role,
+          },
+        },
+      } as never,
+    ],
     people: { see, linked: async () => 'linked' },
     providers: {
       list: real.list,
@@ -227,6 +248,25 @@ async function open(setup: Setup = {}) {
     execute(req.user!, JSON.parse(JSON.stringify(asked))),
   );
   const secrets = { automate } as unknown as RunSecrets;
+  const review = createAutomationReview(
+    [SUBSCRIBE],
+    () => ({ ...agent, toolRegistry }),
+    undefined,
+    createFollowPreview(req, {
+      getDeps: () => deps,
+      getRoleByName,
+      getAppConfig: async () => config,
+    }),
+    conversationId,
+  )!;
+  const preview = (args: object = {}) => {
+    const invoke = async () =>
+      review(
+        { toolName: SUBSCRIBE, toolInput: { item: PULL, ...args } } as never,
+        new AbortController().signal,
+      );
+    return setup.web ? withRunTicket('ticket', invoke, { secrets }) : invoke();
+  };
   let calls = 0;
   const call = async (name: string, args: object): Promise<Outcome> => {
     const tool = await resolve({ tool: name, req, agent, toolRegistry })?.();
@@ -240,6 +280,7 @@ async function open(setup: Setup = {}) {
     return JSON.parse(String(result.content ?? result));
   };
   return {
+    preview,
     see,
     find,
     automate,
@@ -255,6 +296,66 @@ async function open(setup: Setup = {}) {
     made: () => subscriptions.list(userId),
   };
 }
+
+describe('before asking to follow', () => {
+  it.each<[Setup, object, string]>([
+    [{}, { item: '61' }, 'invalid_item'],
+    [{}, { item: 'https://other.example/acme/widget/pull/42' }, 'invalid_item'],
+    [{ request: { body: { isTemporary: true } } }, {}, 'no_chat'],
+    [{ see: 'hidden' }, {}, 'hidden'],
+    [{ see: 'unlinked' }, {}, 'unlinked'],
+    [{ see: 'unavailable', web: {} }, {}, 'unavailable'],
+    [{ events: { maxPerUser: 0 } }, {}, 'person_limit_reached'],
+    [{ web: { role: { CREATE: false } } }, {}, 'not_permitted'],
+  ])('refuses %j %j with %s', async (setup, args, code) => {
+    await connect();
+    const { preview, held, made } = await open(setup);
+    expect(await preview(args)).toMatchObject({
+      decision: 'deny',
+      reason: expect.stringContaining(code),
+    });
+    expect(await held()).toEqual([]);
+    expect(await made()).toEqual([]);
+  });
+
+  it('keeps a refreshable account distinct from no account and an outage', async () => {
+    const { preview, see } = await open();
+    see.mockResolvedValue({ ok: false, error: { code: 'unavailable', refresh: true } });
+    expect(await preview()).toMatchObject({
+      decision: 'deny',
+      reason: expect.stringContaining('find_subscriptions'),
+    });
+  });
+
+  it('tries another connection when a shared sign-in needs refreshing', async () => {
+    await connect('1');
+    const { preview, find } = await open();
+    find.mockRejectedValueOnce(new RefreshNeeded());
+    expect(await preview()).toMatchObject({
+      decision: 'deny',
+      reason: expect.stringContaining('refresh_needed'),
+    });
+    await connect('2', 'other');
+    find.mockRejectedValueOnce(new RefreshNeeded());
+    expect(await preview()).toMatchObject({ decision: 'ask' });
+  });
+
+  it('checks sight again after a successful read-only preview', async () => {
+    await connect();
+    const { preview, subscribe, see, made, held } = await open({
+      web: {},
+      agentLimits: { maxDays: 2 },
+    });
+    expect(await preview({ days: 10 })).toMatchObject({
+      decision: 'ask',
+      reason: expect.stringContaining('2 days'),
+    });
+    expect(await made()).toEqual([]);
+    expect(await held()).toEqual([]);
+    see.mockResolvedValue({ ok: false, error: { code: 'unlinked' } });
+    expect((await subscribe({ days: 10 })).error?.code).toBe('unlinked');
+  });
+});
 
 describe('subscribe in a run that was handed over', () => {
   it('is executed by the web process, with what the request says of the chat', async () => {
@@ -361,7 +462,7 @@ describe('subscribe', () => {
 
   it('says which events never arrive as the person has set the trigger by then', async () => {
     await connect();
-    const { subscribe, made, userId } = await open();
+    const { preview, subscribe, made, userId } = await open();
     expect((await subscribe()).not_delivered).toBe(
       'Events by bots, and by people who may not write to the repository.',
     );
@@ -380,6 +481,10 @@ describe('subscribe', () => {
       'Events by people who may not write to the repository, and that do not meet the conditions the person set at the link.',
     );
     expect(await change({ actors: 'any', when: null })).toBeUndefined();
+    expect(await preview()).toMatchObject({
+      decision: 'ask',
+      reason: expect.stringContaining('Actors: any. Bots: yes'),
+    });
   });
 
   it('runs every item of one connection under the same trigger', async () => {
@@ -393,8 +498,17 @@ describe('subscribe', () => {
 
   it('renews and changes what it follows already, whatever the limit', async () => {
     await connect();
-    const { subscribe, held } = await open({ subscribe: { maxPerChat: 1 } });
+    const { preview, subscribe, held } = await open({ subscribe: { maxPerChat: 1 } });
     await subscribe({ instructions: 'First', days: 1 });
+    expect(await preview({ item: 'acme/widget#43' })).toMatchObject({
+      decision: 'deny',
+      reason: expect.stringContaining('chat_limit_reached'),
+    });
+    expect(await preview()).toMatchObject({
+      decision: 'ask',
+      reason: expect.stringContaining('14 days'),
+    });
+    expect((await held())[0].instructions).toBe('First');
     const again = await subscribe({ events: ['github.pull_request.closed'] });
     expect(again.renewed).toBe(true);
     const [watch, ...others] = await held();
@@ -406,7 +520,7 @@ describe('subscribe', () => {
 
   it('changes nothing where the person’s own trigger follows the item already', async () => {
     const connection = await connect();
-    const { subscribe, watches, held, made, userId } = await open();
+    const { preview, subscribe, watches, held, made, userId } = await open();
     await watches.add(
       userId,
       {
@@ -419,6 +533,10 @@ describe('subscribe', () => {
       },
       { max: 5, ttlMs: DAY },
     );
+    expect(await preview()).toMatchObject({
+      decision: 'deny',
+      reason: expect.stringContaining('Nothing was changed'),
+    });
     const outcome = await subscribe();
     expect(outcome).toMatchObject({ following: { item: 'Acme/Widget#42' } });
     expect((await held())[0].madeBy).toBeUndefined();
@@ -525,19 +643,28 @@ describe('limits', () => {
 
   it('holds the count for simultaneous calls', async () => {
     await connect();
-    const { subscribe, held } = await open({ subscribe: { maxPerChat: 2 } });
-    await Promise.all([1, 2, 3, 4, 5, 6].map((n) => subscribe({ item: `acme/widget#${n}` })));
-    expect(await held()).toHaveLength(2);
+    const { preview, subscribe, held } = await open({ subscribe: { maxPerChat: 1 } });
+    const calls = [{ item: 'acme/widget#1' }, { item: 'acme/widget#2' }];
+    const reviews = await Promise.all(calls.map(preview));
+    expect(reviews.map(({ decision }) => decision)).toEqual(['ask', 'ask']);
+    const results = await Promise.all(calls.map(subscribe));
+    expect(results.map((result) => result.error?.code)).toContain('chat_limit_reached');
+    expect(await held()).toHaveLength(1);
   });
 
   it.each<[string, Setup, object, number]>([
+    ['the default', {}, {}, 14],
     ['the operator', { subscribe: { maxDays: 2 }, agentLimits: { maxDays: 9 } }, {}, 2],
     ['the agent', { subscribe: { maxDays: 9 }, agentLimits: { maxDays: 3 } }, { days: 30 }, 3],
     ['the call', { subscribe: { maxDays: 9 } }, { days: 1 }, 1],
     ['the events config', { events: { watch: { ttlDays: 4 } } }, { days: 60 }, 4],
   ])('ends after the days %s allows', async (_name, setup, args, days) => {
     await connect();
-    const { subscribe, held } = await open(setup);
+    const { preview, subscribe, held } = await open(setup);
+    expect(await preview(args)).toMatchObject({
+      decision: 'ask',
+      reason: expect.stringContaining(`for ${days} day`),
+    });
     await subscribe(args);
     expect(daysLeft((await held())[0])).toBeCloseTo(days, 1);
   });
@@ -633,6 +760,12 @@ describe('who gets the tools', () => {
 
   it('gives all three in a chat', async () => {
     expect((await open()).toolNames).toEqual(ALL);
+  });
+
+  it('does not ask or offer subscribe when approval is off', async () => {
+    const run = await open({ toolApproval: { enabled: false } });
+    expect(run.toolNames).not.toContain(SUBSCRIBE);
+    expect((await run.find_all()).cannot_subscribe?.code).toBe('approval_off');
   });
 
   it('keeps subscribing from a role that may not create', async () => {

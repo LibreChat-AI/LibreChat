@@ -1,13 +1,13 @@
 import { SUBSCRIBE, SUBSCRIBE_INSTRUCTIONS_MAX } from 'librechat-data-provider';
 
+import type { FollowTerms } from 'librechat-data-provider';
+
 /** What a `subscribe` call asks for, read from its arguments. */
-export interface SubscribeRequest {
+export interface SubscribeRequest extends Partial<FollowTerms> {
   item: string;
   /** Only these event types. Absent: everything about the item. */
   events?: string[];
   instructions?: string;
-  /** Absent: as long as the server allows. */
-  days?: number;
 }
 
 const FIELDS = new Set(['item', 'events', 'instructions', 'days']);

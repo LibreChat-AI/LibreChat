@@ -114,9 +114,9 @@ function tokenAccess(client: TokenClient, store: TokenStore, ttlMs: number, deps
 /** Following a pull request or an issue through a token connection: its webhooks must cover the repository. */
 function tokenWatching(client: TokenClient, store: TokenStore): Watching {
   return {
-    async find(installation, reference, kind) {
+    async find(installation, reference, kind, preview) {
       const ref = parsePullRequest(reference);
-      const held = ref == null ? null : await store.held(installation);
+      const held = ref == null ? null : await store.held(installation, undefined, preview);
       if (
         ref == null ||
         held == null ||
@@ -150,7 +150,11 @@ export function openGitHub(settings: GitHubSettings, deps: SourceDeps): Source {
       ...(deps.now && { now: deps.now }),
     });
   const tokens = deps.tokens;
-  const store = tokens && { ...tokens, held: (id: string) => tokens.held(id, settings.host) };
+  const store = tokens && {
+    ...tokens,
+    held: (id: string, _host?: string, preview?: boolean) =>
+      tokens.held(id, settings.host, preview),
+  };
   const person = createTokenClient(
     { host: settings.host, timeoutMs: settings.timeoutMs, pages: settings.hookPages },
     deps,
@@ -188,10 +192,10 @@ export function openGitHub(settings: GitHubSettings, deps: SourceDeps): Source {
   const watch: Watching | undefined =
     appWatch || tokenWatch
       ? {
-          find: (installation, reference, kind) => {
+          find: (installation, reference, kind, preview) => {
             const found = isToken(installation) ? tokenWatch : appWatch;
             return found
-              ? found.find(installation, reference, kind)
+              ? found.find(installation, reference, kind, preview)
               : Promise.resolve({ ok: false, error: { code: 'missing' } });
           },
         }

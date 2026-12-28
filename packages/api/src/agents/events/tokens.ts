@@ -334,7 +334,7 @@ export function createTokenStore(deps: {
    * no longer give one (disconnected, expired, needing reconnect). Throws while it cannot be
    * read for now, so the pass that asked retries later.
    */
-  integration?: (connection: Connection, host: string) => Promise<string | null>;
+  integration?: (connection: Connection, host: string, preview?: boolean) => Promise<string | null>;
   subscriptions: Pick<Subscriptions, 'listening'>;
   watches: Pick<Watches, 'labels'>;
   /** Removes a removed connection's access entries. */
@@ -344,7 +344,7 @@ export function createTokenStore(deps: {
   const origin = (deps.env.DOMAIN_SERVER || 'http://localhost:3080').replace(/\/+$/, '');
   return {
     canChangeHooks: deps.connections.canChangeHooks,
-    async held(id, host) {
+    async held(id, host, preview) {
       const stored = await deps.connections.held(id);
       if (stored == null) return null;
       // A legacy link may retain its original token. The account now owns access.
@@ -353,10 +353,10 @@ export function createTokenStore(deps: {
       let token: string | null = null;
       try {
         if (stored.connection.integration != null && deps.integration != null && host != null) {
-          token = await deps.integration(stored.connection, host);
+          token = await deps.integration(stored.connection, host, preview);
         }
       } finally {
-        if (token == null) await deps.connections.deferHooks(id);
+        if (!preview && token == null) await deps.connections.deferHooks(id);
       }
       if (token != null) return { ...stored, token };
       // A withdrawn connection without a grant can only be removed locally.

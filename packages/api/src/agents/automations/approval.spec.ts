@@ -8,7 +8,7 @@ import {
   SCHEDULE_AGENT_LABEL,
   SUBSCRIBE,
   UNSUBSCRIBE,
-  SUBSCRIBE_AGENT_LABEL,
+  subscribeReason,
   CREATE_AGENT_TOOL_NAME,
 } from 'librechat-data-provider';
 import type { TToolApprovalPolicy } from 'librechat-data-provider';
@@ -165,13 +165,20 @@ describe('subscribe beside schedule', () => {
     expect(names(agent)).toEqual(expect.arrayContaining([CREATE_SCHEDULE, UNSUBSCRIBE]));
   });
 
-  it('words its own question', () => {
-    const review = createAutomationReview([SUBSCRIBE], () => ({ name: 'Release helper' }));
+  it('asks only after checking the follow and names the terms', async () => {
+    const agent = await both();
+    const terms = { days: 2, bots: false, actors: 'write' as const };
+    const review = createAutomationReview(
+      [SUBSCRIBE],
+      () => ({ ...agent, name: 'Release helper' }),
+      undefined,
+      async () => ({ terms }),
+    );
     const ask = (toolName: string) =>
       review?.({ toolName, toolInput: {} } as never, new AbortController().signal);
-    expect(ask(SUBSCRIBE)).toMatchObject({
+    expect(await ask(SUBSCRIBE)).toMatchObject({
       decision: 'ask',
-      reason: `${SUBSCRIBE_AGENT_LABEL}Release helper`,
+      reason: subscribeReason('Release helper', terms),
     });
     expect(ask(CREATE_SCHEDULE)).toEqual({});
     expect(createAutomationReview([CREATE_AGENT_TOOL_NAME], () => undefined)).toBeUndefined();

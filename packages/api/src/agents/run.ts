@@ -3920,6 +3920,7 @@ export async function createRun({
   resolvedToolApprovalHooks,
   skillLearning,
   toolApprovalStorage,
+  previewFollow,
   reviewedToolApprovals,
   grantExecution,
   granted = false,
@@ -4122,6 +4123,7 @@ export async function createRun({
   /** Skill learning gate for this request (`resolveSkillLearningRun`); absent when disabled. */
   skillLearning?: SkillLearningRun;
   toolApprovalStorage?: ToolApprovalGrantStorage;
+  previewFollow?: Parameters<typeof createAutomationReview>[3];
   reviewedToolApprovals?: ReviewedToolApprovals;
   grantExecution?: RunGrantExecution<RunGrantIdentity>;
   /**
@@ -4395,6 +4397,8 @@ export async function createRun({
     runApproval.asks,
     (id) => codeFileAgents.get(id ?? agents[0].id),
     appConfig?.endpoints?.[EModelEndpoint.agents],
+    previewFollow,
+    conversationId ?? requestBody?.conversationId,
   );
 
   const preparedCodeFileAgents = new WeakSet(codeFileAgents.values());
