@@ -130,16 +130,17 @@ function isRemoteConfigPath(configPath: string): boolean {
   return /^https?:\/\//.test(configPath);
 }
 
-/** A scheme of two characters or more, so a drive letter stays a path, or a leading `//`. */
-const ADDRESS_PATTERN = /^\s*(?:[a-z][a-z0-9+.-]+:|\/\/)/i;
+/** From the root of a disk, which `//host/...` is not. */
+const ABSOLUTE_FILE_PATH = /^(?:\/(?!\/)|[a-z]:[\\/])/i;
 
 /**
  * The config path as messages may name it. An address can carry a credential in its user info,
- * query or fragment, so only its scheme, host and path are kept. This does not depend on whether
- * the loader fetches it: a mistyped or unsupported address is read as a file and still named.
+ * query or fragment, however it is spelled and whether or not the loader fetches it. So only an
+ * absolute path, or a name with no `@` or `:`, is shown as written, less any query. Anything else
+ * is named by its scheme, host and path, or not at all.
  */
 function describeConfigPath(configPath: string): string {
-  if (!ADDRESS_PATTERN.test(configPath)) {
+  if (ABSOLUTE_FILE_PATH.test(configPath) || !/[@:]/.test(configPath)) {
     return configPath.replace(/\?[\s\S]*/, '');
   }
   try {

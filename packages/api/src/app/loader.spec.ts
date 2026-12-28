@@ -586,6 +586,9 @@ describe('createCustomConfigLoader source errors', () => {
     [`config.example/librechat.yaml?token=${secret}`, 'config.example/librechat.yaml'],
     [`user:${secret}@config.example/librechat.yaml`, 'the CONFIG_PATH address'],
     [`//user:${secret}@config.example/librechat.yaml`, 'the CONFIG_PATH address'],
+    [`u:${secret}@config.example/librechat.yaml`, 'the CONFIG_PATH address'],
+    [`${secret}@config.example/librechat.yaml`, 'the CONFIG_PATH address'],
+    ['/home/admin@corp/librechat.yaml', '/home/admin@corp/librechat.yaml'],
     ['C:\\librechat\\librechat.yaml', 'C:\\librechat\\librechat.yaml'],
   ])('names %s safely when it is read as a file', async (configPath, name) => {
     process.env.CONFIG_PATH = configPath;
