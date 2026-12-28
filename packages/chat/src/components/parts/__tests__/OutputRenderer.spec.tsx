@@ -5,7 +5,11 @@ import React from 'react';
 import copy from 'copy-to-clipboard';
 import { ImageDelivery } from 'librechat-data-provider';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { ToolContentPendingContext } from '../../../react/parts/disclosure';
+import {
+  ToolContentPendingContext,
+  ToolDisclosureKeyContext,
+} from '../../../react/parts/disclosure';
+import { createReplyMemories, ReplyContext } from '../../../react/parts/memory';
 import { imageVerdict, isError } from '../../../core/parts/output';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import OutputRenderer from '../OutputRenderer';
@@ -141,6 +145,21 @@ describe('OutputRenderer', () => {
       scrollHeight.mockRestore();
       clientHeight.mockRestore();
     }
+  });
+
+  it('opens the error details of one output of a card at a time', () => {
+    const failure = 'Error: [search] tool call failed: unavailable';
+    const reply = { memory: createReplyMemories().read('answer'), keyAt: String };
+    render(
+      <ReplyContext.Provider value={reply}>
+        <ToolDisclosureKeyContext.Provider value="call">
+          <OutputRenderer name="result" text={failure} />
+          <OutputRenderer name="error" text={failure} />
+        </ToolDisclosureKeyContext.Provider>
+      </ReplyContext.Provider>,
+    );
+    fireEvent.click(screen.getAllByRole('button', { name: 'Details' })[0]);
+    expect(screen.getAllByText(failure)).toHaveLength(1);
   });
 
   it('keeps whitespace-only terminal output', () => {

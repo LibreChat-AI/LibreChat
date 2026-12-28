@@ -31,6 +31,8 @@ export interface OutputRendererProps {
   /** Terminal output split into styled runs whose texts join to `text` (for example stdout,
    *  stderr and an exit trailer). Rendered in place of the plain text. */
   segments?: OutputSegment[];
+  /** Tells apart the outputs one card draws, so each keeps its own error details open. */
+  name?: string;
 }
 
 export default function OutputRenderer({
@@ -39,6 +41,7 @@ export default function OutputRenderer({
   error: forceError = false,
   variant = 'default',
   segments,
+  name = '',
 }: OutputRendererProps): React.JSX.Element | null {
   const localize = useLocalize();
   const terminal = variant === 'terminal';
@@ -63,11 +66,7 @@ export default function OutputRenderer({
   }, [text, variant, terminal, localize]);
   const { text: displayText, rawError, isJson } = extracted;
   const error = extracted.error || forceError;
-  /** A card can draw several outputs, so each error's panel is named by how it starts, which a
-   *  preview and the full text loaded in its place share. */
-  const [showErrorDetails, setShowErrorDetails] = usePanelChoice(
-    `error:${displayText.slice(0, 48)}`,
-  );
+  const [showErrorDetails, setShowErrorDetails] = usePanelChoice(`output:${name}`);
   const [isCopied, setIsCopied] = useState(false);
   const outputRef = useRef<HTMLPreElement>(null);
   /** Whether the reader is at the bottom of the box; scrolling up stops the follow. */

@@ -260,6 +260,33 @@ describe('the result', () => {
     expect(onBoundaryError).not.toHaveBeenCalled();
   });
 
+  it('opens one of two services with the same name', async () => {
+    const costs = ['a', 'b'].map((entityId) => ({
+      date: '2026-01-05',
+      entityId,
+      entityName: 'default',
+      entityType: 'service',
+      totalCHC: 1,
+      metrics: { computeCHC: 1 },
+    }));
+    const reply = { memory: createReplyMemories().read('answer'), keyAt: String };
+    render(
+      <ReplyContext.Provider value={reply}>
+        <ToolDisclosureKeyContext.Provider value="call">
+          <Page
+            functionName="get_organization_cost"
+            args="{}"
+            output={JSON.stringify({ grandTotalCHC: 2, costs })}
+          />
+        </ToolDisclosureKeyContext.Provider>
+      </ReplyContext.Provider>,
+    );
+    const [first, second] = await screen.findAllByRole('button', { name: /default/ });
+    fireEvent.click(first);
+    expect(first).toHaveAttribute('aria-expanded', 'true');
+    expect(second).toHaveAttribute('aria-expanded', 'false');
+  });
+
   it('adds up costs by entity and by day', async () => {
     const cost = (date: string, entityId: string, totalCHC: number) => ({
       date,

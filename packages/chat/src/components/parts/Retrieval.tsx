@@ -531,7 +531,7 @@ export default function RetrievalCall({
                     />
                     {item.content && (
                       <div className="border-border-inset border-t px-3 py-3">
-                        <OutputRenderer text={item.content} />
+                        <OutputRenderer name={String(i)} text={item.content} />
                       </div>
                     )}
                   </div>
