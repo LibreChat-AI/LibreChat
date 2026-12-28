@@ -280,6 +280,7 @@ import { getReasoningReplayTarget } from './reasoningReplay';
 import { usesVertexAI } from '~/endpoints/anthropic/vertex';
 import { getPluginHookSource } from '~/agents/hooks/source';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
+import { isSkillPrimeCall, skillPrimeBody } from './skills';
 import { createMCPSignInToolTracker } from './hitl/signin';
 import { createStepBudgetHook } from '~/agents/stepBudget';
 import { buildHITLRunWiring } from '~/agents/hitl/runtime';
@@ -302,7 +303,6 @@ import { frameDynamicInstructions } from './tail';
 import { getToolNameAliases } from '~/mcp/alias';
 import { reportCauses } from '~/insights/tools';
 import { getRunSecrets } from './host/context';
-import { skillPrimeBody } from './skills';
 
 /** Expected shape of JSON tool search results */
 interface ToolSearchJsonResult {
@@ -431,10 +431,12 @@ export function getRunDiscoveredTools(run: RunDiscoverySnapshot): string[] {
  * Works with TPayload (raw message objects) so it can run before formatAgentMessages.
  *
  * @param payload - The raw conversation message payload
+ * @param picked - Collects user-picked names during the same pass.
  * @returns Set of skill names that were previously invoked
  */
 export function extractInvokedSkillsFromPayload(
   payload: Array<Partial<{ role: string; content: unknown }>>,
+  picked?: Set<string>,
 ): Set<string> {
   const invokedSkills = new Set<string>();
 
@@ -456,7 +458,8 @@ export function extractInvokedSkillsFromPayload(
       ) {
         continue;
       }
-      const toolCall = (part as { tool_call?: { name?: string; args?: unknown } }).tool_call;
+      const toolCall = (part as { tool_call?: { id?: string; name?: string; args?: unknown } })
+        .tool_call;
       if (toolCall?.name !== Constants.SKILL_TOOL) {
         continue;
       }
@@ -474,6 +477,9 @@ export function extractInvokedSkillsFromPayload(
       const skillName = args?.skillName;
       if (typeof skillName === 'string' && skillName.length > 0) {
         invokedSkills.add(skillName);
+        if (picked && isSkillPrimeCall(toolCall.id ?? '')) {
+          picked.add(skillName);
+        }
       }
     }
   }

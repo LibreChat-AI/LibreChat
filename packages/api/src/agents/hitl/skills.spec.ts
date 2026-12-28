@@ -29,10 +29,7 @@ describe('primeResumeSkills', () => {
     await expect(
       primeResumeSkills({ seedContent, skillNames: ['earlier', 'earlier', 'another'], prime }),
     ).resolves.toBe(sessions);
-    expect(prime).toHaveBeenCalledWith(
-      [{ role: 'assistant', content: seedContent }],
-      ['earlier', 'another'],
-    );
+    expect(prime).toHaveBeenCalledWith([], ['earlier', 'another', 'paused']);
   });
 
   it('primes the stored skills when the paused turn invoked none', async () => {
@@ -44,7 +41,7 @@ describe('primeResumeSkills', () => {
   it("primes the paused turn's skills alone for a job paused without stored names", async () => {
     const prime = jest.fn().mockResolvedValue({ initialSessions: sessions });
     await primeResumeSkills({ seedContent, skillNames: undefined, prime });
-    expect(prime).toHaveBeenCalledWith([{ role: 'assistant', content: seedContent }], []);
+    expect(prime).toHaveBeenCalledWith([], ['paused']);
   });
 
   it('keeps only string names read back from the job store', async () => {
@@ -55,7 +52,7 @@ describe('primeResumeSkills', () => {
 
     prime.mockClear();
     await primeResumeSkills({ seedContent, skillNames: 'earlier' as unknown as string[], prime });
-    expect(prime).toHaveBeenCalledWith([{ role: 'assistant', content: seedContent }], []);
+    expect(prime).toHaveBeenCalledWith([], ['paused']);
   });
 
   it('primes nothing when skills are not enabled for the run', async () => {

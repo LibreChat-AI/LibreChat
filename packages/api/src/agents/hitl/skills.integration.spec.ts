@@ -57,9 +57,11 @@ function primeWith(accessibleSkillIds: Types.ObjectId[]) {
       payload,
       skillNames,
       accessibleSkillIds,
+      /* Access is narrowed by the ids here; the use check has its own table. */
+      checkSkillUse: () => ({ user: async () => null, accept: async () => true }),
       codeEnvAvailable: true,
-      getSkillByName: async (name, ids) => {
-        const skill = await methods.getSkillByName(name, ids);
+      getSkillByName: async (name, ids, options) => {
+        const skill = await methods.getSkillByName(name, ids, options);
         return skill ? { ...skill, fileCount: 1 } : null;
       },
       listSkillFiles: async () => [

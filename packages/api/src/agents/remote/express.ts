@@ -99,6 +99,7 @@ type ResponseRuntimeStorage = NonNullable<ResponseRuntimeOptions['toolApprovalSt
 /** How the skills of earlier turns and their files are read. */
 type SkillPrimeDeps = Pick<
   PrimeInvokedSkillsForProfilesDeps,
+  | 'checkSkillUse'
   | 'getSkillByName'
   | 'listSkillFiles'
   | 'getSessionInfo'

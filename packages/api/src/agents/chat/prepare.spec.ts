@@ -440,6 +440,8 @@ describe('skills a chat turn loads itself', () => {
           typeof primeInvokedSkillsForProfiles
         >[0]['req'],
         uploadRegistry: createCodeApiUploadRegistry(),
+        /* The use check has its own table. */
+        checkSkillUse: () => ({ user: async () => null, accept: async () => true }),
         getSkillByName: lookup,
         listSkillFiles: db.listSkillFiles,
         getStrategyFunctions: () => ({
