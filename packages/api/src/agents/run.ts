@@ -5259,6 +5259,9 @@ export async function createRun({
           const found = sessionTools.find(
             ({ entry }) => (entry.name ?? SEND_MESSAGE) === input.toolName,
           );
+          // Session writes pause separately before event tools. A rejected write has no
+          // completion hook, so consume its replay marker here for every decision.
+          if (found) followReplay?.delete(input.toolUseId);
           const reads = isSessionReadTool(input.toolName) ? sessionReadHook : undefined;
           return (found?.hook ?? reads ?? automationReview)?.(input, signal) ?? {};
         }
