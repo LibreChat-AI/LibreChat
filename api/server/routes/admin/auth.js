@@ -21,8 +21,8 @@ const {
   exchangeAdminCode,
   createSetBalanceConfig,
   storeAndStripChallenge,
-  consumeAdminPkceChallenge,
-  PKCE_CHALLENGE_TTL,
+  bindAdminOAuthState,
+  createRequireAdminPkceChallenge,
   tenantContextMiddleware,
   preAuthTenantMiddleware,
   applyAdminRefresh,
@@ -209,48 +209,10 @@ function generateState() {
   return crypto.randomBytes(32).toString('hex');
 }
 
-function adminStateCookie(req, provider) {
-  const secure = req.secure;
-  return {
-    name: `${secure ? '__Host-' : ''}librechat_admin_oauth_${provider}`,
-    options: {
-      path: '/',
-      httpOnly: true,
-      secure,
-      sameSite: secure && provider === 'apple' ? 'none' : 'lax',
-    },
-  };
-}
-
-function bindAdminOAuthState(req, res, provider, state) {
-  const { name, options } = adminStateCookie(req, provider);
-  res.cookie(name, state, { ...options, maxAge: PKCE_CHALLENGE_TTL });
-}
-
-/** Requires the provider-bound PKCE challenge associated with the authorization start. */
-function requirePkceChallenge(provider) {
-  return async (req, res, next) => {
-    const fail = () =>
-      res.redirect(`${getAdminPanelUrl()}/auth/${provider}/callback?error=auth_failed`);
-    if (!req.oauthState) return fail();
-    // SAML already verifies its signed browser relay before this middleware.
-    if (provider !== 'saml') {
-      const { name, options } = adminStateCookie(req, provider);
-      if (req.cookies?.[name] !== req.oauthState) return fail();
-      res.clearCookie(name, options);
-    }
-    try {
-      const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
-      const challenge = await consumeAdminPkceChallenge(cache, req.oauthState, provider);
-      if (!challenge) return fail();
-      req.pkceChallenge = challenge;
-    } catch (err) {
-      logger.error(`[admin/oauth/${provider}/callback] Failed to retrieve PKCE challenge:`, err);
-      return fail();
-    }
-    next();
-  };
-}
+const requirePkceChallenge = createRequireAdminPkceChallenge({
+  getCache: () => getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE),
+  getAdminPanelUrl,
+});
 
 /* ──────────────────────────────────────────────
  * OpenID Admin Routes

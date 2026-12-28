@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { Keyv } from 'keyv';
 import { logger } from '@librechat/data-schemas';
+import type { CookieOptions, Request, RequestHandler, Response } from 'express';
 import type { IUser } from '@librechat/data-schemas';
 import { consumeCacheEntry } from '../cache/consume';
 
@@ -288,6 +289,64 @@ export async function consumeAdminPkceChallenge(
   if (typeof state !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(state)) return;
   const challenge = (await consumeCacheEntry<string>(cache, `pkce:${provider}:${state}`))?.value;
   if (typeof challenge === 'string' && PKCE_CHALLENGE_PATTERN.test(challenge)) return challenge;
+}
+
+function adminStateCookie(
+  req: Request,
+  provider: string,
+): { name: string; options: CookieOptions } {
+  const secure = req.secure;
+  return {
+    name: `${secure ? '__Host-' : ''}librechat_admin_oauth_${provider}`,
+    options: {
+      path: '/',
+      httpOnly: true,
+      secure,
+      sameSite: secure && provider === 'apple' ? 'none' : 'lax',
+    },
+  };
+}
+
+export function bindAdminOAuthState(
+  req: Request,
+  res: Response,
+  provider: string,
+  state: string,
+): void {
+  const { name, options } = adminStateCookie(req, provider);
+  res.cookie(name, state, { ...options, maxAge: PKCE_CHALLENGE_TTL });
+}
+
+type AdminOAuthRequest = Request & { oauthState?: string; pkceChallenge?: string };
+
+/** Requires the provider-bound PKCE challenge associated with the authorization start. */
+export function createRequireAdminPkceChallenge({
+  getCache,
+  getAdminPanelUrl,
+}: {
+  getCache: () => Keyv;
+  getAdminPanelUrl: () => string;
+}): (provider: string) => RequestHandler {
+  return (provider) => async (req: AdminOAuthRequest, res, next) => {
+    const fail = () =>
+      res.redirect(`${getAdminPanelUrl()}/auth/${provider}/callback?error=auth_failed`);
+    if (!req.oauthState) return fail();
+    // SAML already verifies its signed browser relay before this middleware.
+    if (provider !== 'saml') {
+      const { name, options } = adminStateCookie(req, provider);
+      if (req.cookies?.[name] !== req.oauthState) return fail();
+      res.clearCookie(name, options);
+    }
+    try {
+      const challenge = await consumeAdminPkceChallenge(getCache(), req.oauthState, provider);
+      if (!challenge) return fail();
+      req.pkceChallenge = challenge;
+    } catch (err) {
+      logger.error(`[admin/oauth/${provider}/callback] Failed to retrieve PKCE challenge:`, err);
+      return fail();
+    }
+    next();
+  };
 }
 
 /** The part of an `openid-client` configuration's server metadata that reports PKCE support. */

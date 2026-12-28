@@ -44,12 +44,10 @@ jest.mock('@librechat/api', () => {
   return {
     ...jest.requireActual('@librechat/api'),
     isEnabled: jest.fn(),
-    PKCE_CHALLENGE_TTL: 300000,
     getAdminPanelUrl: jest.fn(() => 'http://admin.example.com'),
     exchangeAdminCode: jest.fn(),
     createSetBalanceConfig: jest.fn(() => (req, res, next) => next()),
     storeAndStripChallenge: jest.fn(),
-    consumeAdminPkceChallenge: jest.fn(),
     tenantContextMiddleware: jest.fn((req, res, next) => next()),
     preAuthTenantMiddleware: jest.fn((req, res, next) => next()),
     applyAdminRefresh: jest.fn(),
@@ -126,7 +124,6 @@ const {
   applyAdminRefresh,
   applyGoogleAdminRefresh,
   storeAndStripChallenge,
-  consumeAdminPkceChallenge,
   buildOpenIDRefreshParams,
 } = require('@librechat/api');
 const { getOpenIdConfig } = require('~/strategies');
@@ -619,14 +616,12 @@ describe('admin auth social route availability', () => {
 
   it('rejects an unrecognized callback before invoking the provider strategy', async () => {
     passport._strategy.mockReturnValue({ name: 'googleAdmin' });
-    consumeAdminPkceChallenge.mockResolvedValue('a'.repeat(64));
 
     const response = await request(app).get('/api/admin/oauth/google/callback?state=invalid');
 
     expect(response.status).toBe(302);
     expect(response.headers.location).toContain('/auth/google/callback?error=auth_failed');
     expect(passport.authenticate).not.toHaveBeenCalled();
-    expect(consumeAdminPkceChallenge).not.toHaveBeenCalled();
   });
 
   it('starts admin login when the strategy is registered', async () => {
