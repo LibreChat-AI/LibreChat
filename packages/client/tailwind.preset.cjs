@@ -197,6 +197,10 @@ module.exports = {
         'theme-control-round': 'var(--theme-round-control-radius, 9999px)',
         'theme-surface': 'var(--theme-surface-radius, 1rem)',
         'theme-popover': 'var(--theme-popover-radius, 1rem)',
+        /** Inner corner of a control 8px inside the border of a `rounded-theme-popover` card,
+         *  concentric with it, clamped at 0px for sharp themes. */
+        'theme-popover-inset':
+          'max(0px, calc(var(--theme-popover-radius, 1rem) - var(--theme-popover-inset, calc(0.5rem + 1px))))',
         'theme-menu-panel': 'var(--theme-menu-panel-radius, 0.75rem)',
         'theme-compact-panel': 'var(--theme-compact-panel-radius, 0.5rem)',
         'theme-composer-action': 'var(--theme-composer-action-radius, 9999px)',

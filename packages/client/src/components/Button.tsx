@@ -92,7 +92,16 @@ type ButtonVariantOptions =
         | 'stack'
         | null
         | undefined;
-      shape?: 'default' | 'soft' | 'auth-action' | 'theme' | 'round' | 'nested' | null | undefined;
+      shape?:
+        | 'default'
+        | 'soft'
+        | 'auth-action'
+        | 'theme'
+        | 'round'
+        | 'nested'
+        | 'popover-inset'
+        | null
+        | undefined;
     } & ClassProp)
   | undefined;
 
@@ -447,6 +456,8 @@ const buttonVariantRecipe = cva(
         /** One step tighter than the default, for a control set inside a card whose own corner is
          *  the default's, such as the action under a failed reply. */
         nested: 'rounded-md',
+        /** Concentric inner corner for a control set close to the edge of a popover card. */
+        'popover-inset': 'rounded-theme-popover-inset',
         unset: '',
       },
     },
