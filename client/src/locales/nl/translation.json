@@ -3262,5 +3262,6 @@
   "com_ui_zoom_in": "Inzoomen",
   "com_ui_zoom_level": "Zoomniveau",
   "com_ui_zoom_out": "Uitzoomen",
-  "com_ui_share_everyone": "Delen met iedereen"
+  "com_ui_share_everyone": "Delen met iedereen",
+  "com_ui_langfuse_save_error": "Opslaan van de Langfuse-verbinding mislukt"
 }

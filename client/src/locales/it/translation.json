@@ -2436,5 +2436,6 @@
   "com_ui_web_search_scraper_keenable": "API Keenable Fetch",
   "com_ui_web_search_shopping": "Risultati shopping",
   "com_ui_workspace_changes": "Modifiche all'area di lavoro",
-  "com_ui_share_everyone": "Condividere con tutti"
+  "com_ui_share_everyone": "Condividere con tutti",
+  "com_ui_langfuse_save_error": "Impossibile salvare la connessione Langfuse"
 }

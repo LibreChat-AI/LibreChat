@@ -3403,5 +3403,6 @@
   "com_ui_web_search_sources": "{{count}} 个来源",
   "com_ui_web_searched": "已搜索网络",
   "com_ui_workspace_changes": "工作区更改",
-  "com_ui_share_everyone": "与所有人共享"
+  "com_ui_share_everyone": "与所有人共享",
+  "com_ui_langfuse_save_error": "无法保存 Langfuse 连接"
 }
