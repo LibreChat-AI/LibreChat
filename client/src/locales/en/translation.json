@@ -1624,6 +1624,7 @@
   "com_error_google_error": "Google rejected this request.",
   "com_error_google_tool_conflict": "Built-in Google tools cannot be used together with external tools. Disable one of the two and try again.",
   "com_error_google_video_unprocessable": "The linked video could not be processed. It is most likely too long for this model, but it may also be unavailable in this region or restricted. Try a shorter video, or describe the relevant parts in your message instead.",
+  "com_error_host": "This request could not be completed.",
   "com_error_heic_conversion": "Failed to convert HEIC image to JPEG. Please try converting the image manually or use a different format.",
   "com_error_illegal_model_request": "The model \"{{0}}\" is not available for {{1}}. Please select a different model.",
   "com_error_input_length": "Your message needs {{0}} tokens, but this conversation allows {{1}}.",
