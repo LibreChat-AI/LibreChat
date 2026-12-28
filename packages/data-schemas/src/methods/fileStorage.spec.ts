@@ -811,3 +811,26 @@ it.each([
   expect(await methods.acquireFileDeletion({ ...deletion, expiredAt })).toBeNull();
   expect((await read())?.storageOperations.deleting).toBe('old');
 });
+
+it('resumes an output re-uploaded into its own code session', async () => {
+  await seed({
+    context: FileContext.execute_code,
+    metadata: {
+      codeEnvRefs: {
+        default: { storage_session_id: 'fresh', file_id: 'copy', provisionedAt: 100 },
+      },
+    },
+    storageOperations: { deleting: 'old', deletionPending: true, heartbeat: new Date(0) },
+  });
+  expect(await methods.acquireFileDeletion(deletion)).toMatchObject({ resumed: true });
+});
+
+it('does not release settled search uploads on behalf of a superseded delete', async () => {
+  await seed({
+    storageOperations: { deleting: 'winner', deletionPending: true, provisioning: ['search'] },
+  });
+  expect(
+    await methods.releaseFileProvision({ ...claim, token: 'search', deletionToken: 'old' }),
+  ).toBe(false);
+  expect((await read())?.storageOperations.provisioning).toEqual(['search']);
+});

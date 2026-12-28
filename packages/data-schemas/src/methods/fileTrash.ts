@@ -8,6 +8,7 @@ import type { QueryFilter, Model, SortOrder } from 'mongoose';
 import type { IMongoFile } from '~/types';
 import { buildCursorPredicate, decodeFileCursor, encodeFileCursor } from './fileCursor';
 import { deletionCutoff, getSettledSearchUploads } from './fileStorage';
+import { createDatabaseClock } from './resourceLock';
 import { escapeRegExp } from '~/utils/string';
 
 type Scope = { userId: string; tenantId?: string | null };
@@ -29,7 +30,6 @@ type StoredTrash = Omit<TrashedFile, 'trashedAt' | 'purgeAfter' | 'deletion'> & 
   purgeStartedAt?: Date | null;
   purgeRetryable?: boolean;
   storageOperations?: { deletionPending?: boolean; heartbeat?: Date };
-  heartbeatCutoff: Date;
 };
 
 const DEFAULT_LEASE_HOURS = 24;
@@ -40,10 +40,11 @@ function getLeaseEnd(now: Date, leaseHours = DEFAULT_LEASE_HOURS): Date {
 
 /** A trashed record that still exists was not deleted. Says what became of an attempt. */
 function getDeletionState(
-  { purgeStartedAt, purgeRetryable, storageOperations, heartbeatCutoff }: StoredTrash,
+  { purgeStartedAt, purgeRetryable, storageOperations }: StoredTrash,
   leaseEnd: Date,
+  heartbeatCutoff?: Date,
 ): TrashedFile['deletion'] {
-  if (storageOperations?.heartbeat) {
+  if (storageOperations?.heartbeat && heartbeatCutoff) {
     return storageOperations.heartbeat > heartbeatCutoff ? 'running' : 'failed';
   }
   if (purgeStartedAt != null) {
@@ -80,6 +81,7 @@ interface FileTrashMethods {
 }
 
 export function createFileTrashMethods(mongoose: typeof import('mongoose')): FileTrashMethods {
+  const readTime = createDatabaseClock(mongoose);
   const files = () => mongoose.models.File as Model<IMongoFile>;
   const owner = ({ userId, tenantId }: Scope) => ({ user: userId, tenantId: tenantId ?? null });
 
@@ -267,7 +269,6 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
           'file_id filename originalName context type bytes trashedAt purgeAfter ' +
             'purgeStartedAt purgeRetryable storageOperations.deletionPending storageOperations.heartbeat',
         )
-        .select({ heartbeatCutoff: deletionCutoff })
         .sort({ trashedAt: direction, _id: direction })
         .limit(limit + 1)
         .lean<StoredTrash[]>(),
@@ -276,6 +277,9 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
 
     const more = rows.length > limit;
     if (more) rows.pop();
+    const cutoff = rows.some((row) => row.storageOperations?.heartbeat)
+      ? deletionCutoff(await readTime())
+      : undefined;
     const last = rows[rows.length - 1];
     let nextCursor: string | null = null;
     if (more && last) {
@@ -292,13 +296,12 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     }
     return {
       files: rows.map((stored) => {
-        const deletion = getDeletionState(stored, leaseEnd);
+        const deletion = getDeletionState(stored, leaseEnd, cutoff);
         const {
           _id,
           purgeStartedAt: _startedAt,
           purgeRetryable: _retryable,
           storageOperations: _operations,
-          heartbeatCutoff: _cutoff,
           ...row
         } = stored;
         return {
@@ -327,8 +330,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
           trashedAt: { $ne: null },
           $or: [
             {
-              'storageOperations.heartbeat': { $type: 'date' },
-              $expr: { $lte: ['$storageOperations.heartbeat', deletionCutoff] },
+              'storageOperations.heartbeat': { $lte: deletionCutoff(await readTime()) },
               ...(target
                 ? {}
                 : { $or: [{ purgeStartedAt: null }, { purgeStartedAt: { $lt: now } }] }),

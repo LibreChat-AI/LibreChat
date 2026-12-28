@@ -9,6 +9,7 @@ import type {
   IMongoFile,
 } from '~/types/file';
 
+import { createDatabaseClock } from './resourceLock';
 import { fileContentUpdate } from './fileContent';
 
 function claimFilter(data: FileStorageClaim): QueryFilter<IMongoFile> {
@@ -66,11 +67,10 @@ type DeleteRelease = FileStorageClaim & {
   complete?: true;
 };
 
-/** MongoDB evaluates this in the same write that changes ownership. */
-export const deletionCutoff: { $subtract: [string, number] } = {
-  $subtract: ['$$NOW', 15 * 60_000],
-};
-const legacyCutoff = { $subtract: ['$$NOW', 24 * 3_600_000] };
+/** Legacy workers never renew. Start their longer grace period on first observation. */
+export function deletionCutoff(now: Date, legacy = false): Date {
+  return new Date(now.getTime() - (legacy ? 24 * 3_600_000 : 15 * 60_000));
+}
 
 type ProvisionRelease = FileStorageClaim & { deletionToken?: string };
 
@@ -86,6 +86,8 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
   /** The files among these, all of one owner, that an upload still holds. */
   getClaimedFiles: (data: FileClaimsQuery) => Promise<FileClaims[]>;
 } {
+  const readTime = createDatabaseClock(mongoose);
+
   async function acquireFileProvision(data: FileProvisionClaim): Promise<boolean> {
     const File = mongoose.models.File as Model<IMongoFile>;
     const result = await File.updateOne(
@@ -138,8 +140,10 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
       'storageOperations.deleting': { $exists: false },
     };
     for (;;) {
-      const deleted = await File.deleteOne({ ...scope, ...disposable });
-      if (deleted.deletedCount === 1) return true;
+      if (!data.deletionToken) {
+        const deleted = await File.deleteOne({ ...scope, ...disposable });
+        if (deleted.deletedCount === 1) return true;
+      }
       const result = await File.updateOne(
         // A concurrent release can leave us as the last claimant after the delete missed.
         { ...scope, $nor: [disposable] },
@@ -152,6 +156,7 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
         { timestamps: false },
       );
       if (result.matchedCount === 1) return true;
+      if (data.deletionToken) return false;
       // A lost delete acknowledgement must be safe to retry without recreating the row.
       if ((await File.exists(scope)) == null) return true;
     }
@@ -265,7 +270,14 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
     let result = await claim({ ...free, ...idle });
     let takeover = false;
     if (!result) {
-      const held = await File.findOne(snapshot).select({ storageOperations: 1 }).lean();
+      const held = await File.findOne(snapshot)
+        .select({
+          storageOperations: 1,
+          context: 1,
+          'metadata.codeEnvRef': 1,
+          'metadata.codeEnvRefs': 1,
+        })
+        .lean();
       if (!held) return null;
       const ops = held.storageOperations;
       const settled = getSettledSearchUploads(ops, data.searchSettledBefore);
@@ -277,6 +289,15 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
       if (!ops?.deleting) {
         result = await claim({ ...free, ...provisioning });
       } else {
+        // Re-uploaded copies have their own sessions. An older output can instead point to
+        // a mutable sandbox path, so do not overlap its delete without an upload receipt.
+        if (held.context === FileContext.execute_code) {
+          const refs = [
+            held.metadata?.codeEnvRef,
+            ...Object.values(held.metadata?.codeEnvRefs ?? {}),
+          ];
+          if (refs.some((ref) => ref && !Number.isFinite(ref.provisionedAt))) return null;
+        }
         const owner = { _id: held._id, 'storageOperations.deleting': ops.deleting };
         if (!ops.heartbeat && (ops.observedToken !== ops.deleting || !ops.firstSeen)) {
           // A legacy release may leave our observation behind for an entirely different token.
@@ -298,31 +319,21 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
           );
           return null;
         }
+        const now = await readTime();
         const stale = ops.heartbeat
           ? {
-              'storageOperations.heartbeat': ops.heartbeat,
-              $expr: { $lte: ['$storageOperations.heartbeat', deletionCutoff] },
+              'storageOperations.heartbeat': { $eq: ops.heartbeat, $lte: deletionCutoff(now) },
             }
           : {
               'storageOperations.heartbeat': null,
               'storageOperations.observedToken': ops.deleting,
-              'storageOperations.firstSeen': ops.firstSeen,
-              $expr: { $lte: ['$storageOperations.firstSeen', legacyCutoff] },
+              'storageOperations.firstSeen': {
+                $eq: ops.firstSeen,
+                $lte: deletionCutoff(now, true),
+              },
             };
         takeover = true;
-        result = await claim(
-          {
-            ...owner,
-            ...provisioning,
-            ...stale,
-            // Older code outputs can point at a mutable sandbox path reused by another turn.
-            $or: [
-              { context: { $ne: FileContext.execute_code } },
-              { 'metadata.codeEnvRef': null, 'metadata.codeEnvRefs': { $in: [null, {}] } },
-            ],
-          },
-          true,
-        );
+        result = await claim({ ...owner, ...provisioning, ...stale }, true);
       }
     }
     if (!result) return null;
