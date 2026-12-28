@@ -3346,19 +3346,7 @@ export function createMessageMethods(
     kind,
     claimId,
     batchId,
-  }: {
-    userId: string;
-    conversationId: string;
-    messageId: string;
-    taskIds?: string[];
-    /** Receipt-backed results can precede the message projection. */
-    allowMissingMessage?: true;
-    /** Manual rollback must not erase a committed receipt handoff. */
-    onlyIfUnreconciled?: true;
-    batchId?: string;
-    kind: 'manual' | 'wakeup';
-    claimId: string;
-  }): Promise<boolean> {
+  }: Parameters<MessageMethods['releaseBackgroundToolResultClaims']>[0]): Promise<boolean> {
     if (onlyIfUnreconciled === true && kind !== 'manual')
       throw new TypeError('Unreconciled rollback requires a manual claim');
     if (taskIds?.length === 0) {

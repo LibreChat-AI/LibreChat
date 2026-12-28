@@ -66,6 +66,8 @@ import {
   type OpenIDRefreshFlightMethods,
 } from './openidRefreshFlight';
 import { createResourceLockMethods, type ResourceLockMethods } from './resourceLock';
+import { createProcessPresenceMethods, type ProcessPresenceMethods } from './processPresence';
+export type { ProcessPresenceMethods };
 export {
   createMCPAuthorizationFenceRetryStorage,
   type MCPAuthorizationFenceRetryStorage,
@@ -137,7 +139,12 @@ export type {
   ChannelSummaryScope,
   ChannelSummaryRow,
 } from './channelSummary';
-export type { AgentKeyRunIdentity, AgentKeyRunEnd, AgentKeyRunMethods } from './agentKeyRun';
+export type {
+  AgentKeyRunIdentity,
+  AgentKeyRunEnd,
+  AgentKeyRunMethods,
+  ProcessKeyRun,
+} from './agentKeyRun';
 export type {
   ChannelRunStorage,
   ChannelExecutionContext,
@@ -154,6 +161,7 @@ import { createMCPServerMethods, type MCPServerMethods } from './mcpServer';
 import { createCodeEnvironmentMethods, type CodeEnvironmentMethods } from './codeEnvironment';
 /* Plugin Auth */
 import { createPluginAuthMethods, type PluginAuthMethods } from './pluginAuth';
+import { createAgentSecretMethods, type AgentSecretMethods } from './agentSecret';
 /* Permissions */
 import { createAccessRoleMethods, type AccessRoleMethods } from './accessRole';
 import { createUserGroupMethods, type UserGroupMethods, type UserGroupDeps } from './userGroup';
@@ -415,6 +423,7 @@ export type AllMethods = {
   RunBudgetMethods &
   AgentKeyRunMethods &
   ResourceLockMethods &
+  ProcessPresenceMethods &
   PasskeyMethods &
   UserTextKeyMethods &
   RoleMethods &
@@ -435,6 +444,7 @@ export type AllMethods = {
   ShareMethods &
   AccessRoleMethods &
   PluginAuthMethods &
+  AgentSecretMethods &
   ActionMethods &
   LegacyMethods &
   HandoffMethods &
@@ -709,6 +719,7 @@ export function createMethods(
     ...createRefreshTokenBridgeMethods(mongoose),
     ...createOpenIDRefreshFlightMethods(mongoose),
     ...createResourceLockMethods(mongoose),
+    ...createProcessPresenceMethods(mongoose),
     ...createRunBudgetMethods(mongoose),
     ...createAgentKeyRunMethods(mongoose),
     ...createSubagentContentMethods(mongoose),
@@ -736,6 +747,7 @@ export function createMethods(
     ...createAuditLogMethods(mongoose),
     ...createShareMethods(mongoose),
     ...createPluginAuthMethods(mongoose),
+    ...createAgentSecretMethods(mongoose),
     /* Tier 1 */
     ...actionMethods,
     ...createLegacyMethods(mongoose),
@@ -889,6 +901,7 @@ export type {
   SharedLinkAccessRecord,
   AccessRoleMethods,
   PluginAuthMethods,
+  AgentSecretMethods,
   ActionMethods,
   LegacyMethods,
   HandoffMethods,

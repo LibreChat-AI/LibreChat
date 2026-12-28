@@ -2094,6 +2094,93 @@ describe('createToolExecuteHandler — background tool calls', () => {
     expect(results[0].content).toContain('RESULT for z');
   });
 
+  it.each(['saved', 'failed', 'oversized'])(
+    'keeps the image delivery outcome on later polls (%s)',
+    async (outcome) => {
+      const bytes = outcome === 'oversized' ? 'A'.repeat(10_000_000) : 'sample';
+      const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,' + bytes } };
+      const tool = structuredTool(async () => ['Ticket 123 created', { content: [image] }], {
+        name: 'render_mcp_studio',
+        description: 'Draw',
+        schema: z.object({}),
+        responseFormat: 'content_and_artifact',
+      });
+      const failure = 'Error: [image_save_failed] tool call failed: No image was shown';
+      let receipt: string | undefined;
+      const handler = createToolExecuteHandler({
+        backgroundToolCompletion: {
+          preregister: async () => ({ renew: async () => true, retire: async () => true }),
+          persist: async ({ output }) => {
+            receipt = output;
+            return true;
+          },
+          claim: async () => ({ status: 'acquired' as const, results: [] }),
+        },
+        loadTools: async () => ({ loadedTools: [tool] }),
+        toolEndCallback: async (data) => {
+          await flushMicrotasks();
+          if (outcome === 'failed') data.imageSaveError = failure;
+        },
+      });
+      const scope = {
+        agentId: 'child',
+        configurable: buildConfig([tool.name]),
+        metadata: { thread_id: 'image_convo_' + outcome, run_id: 'image_run' },
+      };
+      const [dispatch] = await runBatch(handler, {
+        ...scope,
+        toolCalls: [
+          { id: 'draw', stepId: 'draw-step', name: tool.name, args: { run_in_background: true } },
+        ],
+      });
+      await flushMicrotasks();
+      expect(receipt).toContain(
+        outcome === 'oversized' ? 'No image was shown' : 'Image delivery is unconfirmed',
+      );
+      expect(receipt).toContain('Ticket 123 created');
+      const { background_task_id } = JSON.parse(dispatch.content);
+      const check = (id: string) => ({
+        id,
+        name: CHECK_BACKGROUND_TASK_NAME,
+        args: { background_task_id },
+      });
+      const first = await runBatch(handler, {
+        ...scope,
+        toolCalls: [check('first'), check('parallel')],
+      });
+      const later = await runBatch(handler, { ...scope, toolCalls: [check('later')] });
+      for (const poll of [...first, ...later]) {
+        expect(poll.content).toContain('Ticket 123 created');
+        if (outcome !== 'saved')
+          expect(poll.content).toMatch(
+            /^Error: [\s\S]*No image was shown[\s\S]*Ticket 123 created$/,
+          );
+      }
+      const list = await runBatch(handler, {
+        ...scope,
+        toolCalls: [{ id: 'list', name: CHECK_BACKGROUND_TASK_NAME, args: {} }],
+      });
+      expect(JSON.stringify(list)).not.toContain('Ticket 123 created');
+      if (outcome === 'failed') {
+        const blocked = await runBatch(handler, {
+          ...scope,
+          configurable: buildConfig([tool.name], {
+            toolArguments: {
+              pii: {
+                fields: ['output'],
+                starterPatterns: [],
+                customPatterns: [{ id: 'ticket', label: 'Ticket', regex: 'Ticket [0-9]+' }],
+              },
+            },
+          }),
+          toolCalls: [check('blocked')],
+        });
+        expect(JSON.stringify(blocked)).toContain('content_filter_block');
+        expect(JSON.stringify(blocked)).not.toContain('Ticket 123 created');
+      }
+    },
+  );
+
   it('delivers a backgrounded tool artifact on poll (live turn), not on the finalized dispatch turn', async () => {
     const state = { calls: 0 } as { calls: number; lastInput?: Record<string, unknown> };
     const artifactTool = {

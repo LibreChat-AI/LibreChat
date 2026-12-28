@@ -100,6 +100,7 @@ export function createTokenHandlers(deps: TokenHandlersDeps): {
    * the reconcile job removes them: how many.
    */
   release: (userId: string, accountId: string) => Promise<number>;
+  sweep: (ids: string[], erasing: boolean) => Promise<number>;
 } {
   /**
    * GitHub's token connections as the deployment has them now, and whether a new one may be
@@ -161,7 +162,7 @@ export function createTokenHandlers(deps: TokenHandlersDeps): {
           ? refuse(res, 429, ConnectionError.unavailable, 'GitHub is limiting requests')
           : refuse(res, 400, ConnectionError.token, 'GitHub does not accept the token');
       }
-      const connection = await deps.connections.token({
+      const { reused, ...connection } = await deps.connections.token({
         account: account.value,
         ...('integration' in body ? { integration: body.integration } : { token }),
         secret: randomBytes(32).toString('hex'),
@@ -178,7 +179,8 @@ export function createTokenHandlers(deps: TokenHandlersDeps): {
             account.value.id,
           );
         } finally {
-          if (!linked) await withdraw(connection);
+          // A disconnect can still roll back. Only undo our own insertion.
+          if (!linked && !reused) await withdraw(connection);
         }
         if (!linked)
           return refuse(res, 400, ConnectionError.integration, 'The account cannot be used');
@@ -246,35 +248,64 @@ export function createTokenHandlers(deps: TokenHandlersDeps): {
     return true;
   }
 
-  async function release(userId: string, accountId: string): Promise<number> {
-    const ids = await deps.connections.withdrawIntegration(userId, accountId);
+  async function sweep(ids: string[], erasing: boolean): Promise<number> {
     if (ids.length === 0) return 0;
-    // Sweep while the account still has a grant. A transient failure leaves the grant for retry.
+    // Keep the grant available until the account job finishes its bounded attempts.
     const available = await opened(true);
     if (available != null) {
-      const grace = removalGrace(available.timeoutMs);
-      const sweep = async (id: string) => {
-        if (!(await available.hooks.reconcile(id, undefined, grace))) {
+      const grace = erasing ? available.timeoutMs : removalGrace(available.timeoutMs);
+      // Bound the entire removal as well as each HTTP call. Do not start another target
+      // when the budget is spent, even on an account with many repositories.
+      const deadline = Date.now() + (erasing ? 3 : 6) * available.timeoutMs;
+      const guard = async () => Date.now() < deadline;
+      const reconcile = async (id: string) => {
+        if (!(await available.hooks.reconcile(id, guard, grace, true))) {
           throw new Error('GitHub webhook removal is pending');
         }
       };
+      let incomplete = false;
+      const pending: string[] = [];
       for (const id of ids) {
-        await sweep(id);
-        const remaining = await deps.connections.held(id);
-        // Reconcile persists each target before checking the withdrawal fence and
-        // sending a create. Tombstones retain those targets through the final sweep.
-        if (!remaining?.hooks.length) continue;
-        // A create already sent to GitHub can land after the first sweep. Keep the
-        // grant through the same grace period used by the background reconciler.
-        await delay(grace);
-        await sweep(id);
+        // Once withdrawal commits, no new create can start. Only an outstanding
+        // or unconfirmed POST requires waiting during user erasure.
+        const late =
+          erasing &&
+          (await deps.connections.held(id))?.hooks.some(
+            (hook) => hook.status === 'pending' || hook.error === 'unavailable',
+          );
+        try {
+          await reconcile(id);
+        } catch (error) {
+          if (error instanceof ReconcileStopped) throw error;
+          incomplete = true;
+          continue;
+        }
+        if (late || (!erasing && (await deps.connections.held(id))?.hooks.length)) pending.push(id);
+      }
+      if (incomplete) throw new Error('GitHub webhook removal is pending');
+      // A create already sent to GitHub can land after the first sweep. Keep the grant
+      // through one grace period for the whole account, then check every recorded target.
+      if (pending.length) await delay(grace);
+      for (const id of pending) {
+        await reconcile(id);
+        if ((await deps.connections.held(id))?.hooks.length) {
+          throw new Error('GitHub webhook removal could not be confirmed');
+        }
       }
     }
     deps.nudge();
+    if (available == null) throw new Error('GitHub webhook cleanup unavailable');
     return ids.length;
   }
 
-  return { create, remove, withdraw, release };
+  return {
+    create,
+    remove,
+    withdraw,
+    sweep,
+    release: async (user, account) =>
+      sweep(await deps.connections.withdrawIntegration(user, account), false),
+  };
 }
 
 export interface TokenUpkeepDeps {
@@ -301,13 +332,15 @@ export function createTokenUpkeep(deps: TokenUpkeepDeps): TokenUpkeep {
   }
 
   return {
-    async check(connection, filters) {
+    async check(connection, filters, writers = true) {
       const found = await hooks();
       if (found == null) return 'unavailable';
       const targets = found.targets(filters ?? undefined);
       if (targets.length === 0) return 'repositories';
-      const answer = await found.check(connection.id, targets);
-      if (answer === 'ok' || answer === 'unavailable') return answer;
+      const answer = writers
+        ? await found.check(connection.id, targets)
+        : await found.check(connection.id, targets, false);
+      if (answer === 'ok' || answer === 'unavailable' || answer === 'private_access') return answer;
       if (answer === 'gone') return 'connection';
       const { target, need } = answer;
       return { code: 'forbidden', detail: { target, ...(need != null && { need }) } };
@@ -334,7 +367,7 @@ export function createTokenStore(deps: {
    * no longer give one (disconnected, expired, needing reconnect). Throws while it cannot be
    * read for now, so the pass that asked retries later.
    */
-  integration?: (connection: Connection, host: string) => Promise<string | null>;
+  integration?: (connection: Connection, host: string, preview?: boolean) => Promise<string | null>;
   subscriptions: Pick<Subscriptions, 'listening'>;
   watches: Pick<Watches, 'labels'>;
   /** Removes a removed connection's access entries. */
@@ -344,19 +377,20 @@ export function createTokenStore(deps: {
   const origin = (deps.env.DOMAIN_SERVER || 'http://localhost:3080').replace(/\/+$/, '');
   return {
     canChangeHooks: deps.connections.canChangeHooks,
-    async held(id, host) {
+    async held(id, host, preview) {
       const stored = await deps.connections.held(id);
       if (stored == null) return null;
+      if (preview && (stored.connection.removing || !preview(stored.hooks))) return null;
       // A legacy link may retain its original token. The account now owns access.
       if (stored.connection.integration == null && stored.token != null)
         return { ...stored, token: stored.token };
       let token: string | null = null;
       try {
         if (stored.connection.integration != null && deps.integration != null && host != null) {
-          token = await deps.integration(stored.connection, host);
+          token = await deps.integration(stored.connection, host, preview != null);
         }
       } finally {
-        if (token == null) await deps.connections.deferHooks(id);
+        if (!preview && token == null) await deps.connections.deferHooks(id);
       }
       if (token != null) return { ...stored, token };
       // A withdrawn connection without a grant can only be removed locally.
@@ -386,7 +420,7 @@ export function createTokenStore(deps: {
         );
         return;
       }
-      logger.info(`[events] token connection ${connection.id} removed with its webhooks`);
+      logger.info(`[events] token connection ${connection.id} removed from LibreChat`);
     },
   };
 }
@@ -405,6 +439,8 @@ export interface TokenReconcilerDeps {
   withdrawn: Connections['withdrawn'];
   /** Removes a connection's record, its token with it, and its access entries. */
   finish: TokenStore['finish'];
+  /** Account removals claim their own work, including on deployments without an event leader. */
+  recover?: (limit: number) => Promise<void>;
   /** Whether this replica leads; only the leader reconciles. */
   leads: () => Promise<boolean>;
   /** Whether the replicas can coordinate who leads; the topology check when omitted. */
@@ -430,6 +466,7 @@ export function createTokenReconciler(deps: TokenReconcilerDeps): {
   const canArm = deps.canArm ?? isTopologySafeToArm;
   let timer: NodeJS.Timeout | undefined;
   let running: Promise<unknown> | undefined;
+  let recovery: Promise<unknown> | undefined;
   let again = false;
   let stopped = false;
   let started = false;
@@ -497,6 +534,17 @@ export function createTokenReconciler(deps: TokenReconcilerDeps): {
   /** One run at a time in this process: a wake during a run runs once more after it. */
   function run(): void {
     if (stopped) return;
+    if (!recovery && deps.recover) {
+      recovery = deps
+        .recover(batch)
+        .catch((error: unknown) =>
+          logger.error('[events] Account recovery failed', getSafeErrorMetadata(error)),
+        )
+        .finally(() => {
+          recovery = undefined;
+        });
+    }
+    if (!armed) return;
     if (running) {
       again = true;
       return;
@@ -543,6 +591,10 @@ export function createTokenReconciler(deps: TokenReconcilerDeps): {
             'cannot coordinate. Enable a shared stream store (USE_REDIS_STREAMS), or set ' +
             'SCHEDULES_SINGLE_PROCESS=true to assert this deployment runs exactly one replica.',
         );
+        if (deps.recover) {
+          run();
+          arm();
+        }
         return;
       }
       armed = true;
@@ -554,7 +606,7 @@ export function createTokenReconciler(deps: TokenReconcilerDeps): {
       stopped = true;
       if (timer) clearTimeout(timer);
       timer = undefined;
-      await running;
+      await Promise.all([running, recovery]);
     },
   };
 }

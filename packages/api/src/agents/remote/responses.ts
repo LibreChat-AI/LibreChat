@@ -639,6 +639,7 @@ export async function runRemoteResponse(
         skillNames: [...skillNames, ...responseRuntime.pausedSkills()],
         payload: previousMessages,
         signal: execution.signal,
+        agentId: primaryConfig.id,
         accessibleSkillIds,
         executionProfiles: collectCodeExecutionProfileRoutes(runAgents, {
           userId: principal.userId,
@@ -761,6 +762,7 @@ export async function runRemoteResponse(
         inputChainMessages,
         reasonState,
       } = prepareResponseReasoningPrompt(prompt, {
+        checkpointInstructions: responseRuntime.checkpointInstructions,
         principal,
         primaryConfig,
         runAgents,

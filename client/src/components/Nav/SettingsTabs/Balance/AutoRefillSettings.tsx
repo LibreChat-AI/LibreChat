@@ -1,14 +1,13 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Label, InfoHoverCard, ESide } from '@librechat/client';
-
 import type {
   BalanceRefillMode,
   RefillIntervalUnit,
   TBalanceResponse,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
-
+import type { refillTrigger } from '~/utils';
 import { useLocalize, useClockFormat } from '~/hooks';
 
 function ensureExhaustive(value: never): void {
@@ -80,6 +79,8 @@ interface AutoRefillSettingsProps {
   lastRefill?: TBalanceResponse['lastRefill'] | number | null;
   /** When the next refill becomes eligible — the same date the balance summary counts down to */
   nextRefill: Date | null;
+  /** What a refill that is already due waits for; its date has passed, so this shows instead */
+  trigger?: ReturnType<typeof refillTrigger>;
   /** Formatted in the deployment's display mode; null hides the row (percent-only) */
   refillAmount: string | null;
   refillIntervalUnit: RefillIntervalUnit;
@@ -90,6 +91,7 @@ const AutoRefillSettings: React.FC<AutoRefillSettingsProps> = ({
   refillMode = 'add',
   lastRefill,
   nextRefill,
+  trigger = null,
   refillAmount,
   refillIntervalUnit,
   refillIntervalValue,
@@ -105,6 +107,14 @@ const AutoRefillSettings: React.FC<AutoRefillSettingsProps> = ({
   const displayNextRefill = parsedLastRefill.isSentinel
     ? null
     : parseRefillTimestamp(nextRefill).date;
+  let next = displayNextRefill?.toLocaleString(locale, { hour12 }) ?? '-';
+  if (displayNextRefill != null && trigger != null) {
+    next = localize(
+      trigger === 'message'
+        ? 'com_nav_balance_next_refill_message'
+        : 'com_nav_balance_next_refill_empty',
+    );
+  }
   const formattedIntervalValue = Number.isFinite(refillIntervalValue)
     ? new Intl.NumberFormat(locale).format(refillIntervalValue)
     : String(refillIntervalValue);
@@ -182,7 +192,7 @@ const AutoRefillSettings: React.FC<AutoRefillSettingsProps> = ({
         </div>
 
         <span className="text-text-primary text-end text-sm font-medium tabular-nums" role="note">
-          {displayNextRefill ? displayNextRefill.toLocaleString(locale, { hour12 }) : '-'}
+          {next}
         </span>
       </div>
     </div>

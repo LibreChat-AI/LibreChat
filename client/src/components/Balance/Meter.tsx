@@ -7,6 +7,7 @@ import {
   formatBalanceAmount,
   formatResetDate,
   formatTimeUntil,
+  refillTrigger,
   usageFigure,
 } from '~/utils/balance';
 import useLocalize from '~/hooks/useLocalize';
@@ -41,7 +42,7 @@ export function useRefillText(summary: BalanceSummary, currency?: CurrencyConfig
   /** Re-render once a minute so "in 5 minutes" counts down while the view stays open */
   useTimeTick();
 
-  const { display, refillAmount, refillMode, nextRefill, anchored } = summary;
+  const { display, credits, refillAmount, refillMode, nextRefill, anchored } = summary;
   if (refillAmount == null) {
     return localize('com_ui_balance_no_refill');
   }
@@ -63,12 +64,23 @@ export function useRefillText(summary: BalanceSummary, currency?: CurrencyConfig
       ? localize('com_ui_balance_reset_amount_in', { 0: amount, 1: when })
       : localize('com_ui_balance_reset_amount_due', { 0: amount });
   }
+  const ready = refillTrigger(summary, new Date()) === 'message';
+  /** The refill is added to what is owed and never leaves less than zero, so none is left to spend */
+  if (ready && credits + refillAmount <= 0) {
+    return localize('com_ui_balance_refill_owed');
+  }
   if (display === 'percent') {
+    if (ready) {
+      return localize('com_ui_balance_refill_due');
+    }
     return when != null
       ? localize('com_ui_balance_refill_in', { 0: when })
       : localize('com_ui_balance_refill_when_empty');
   }
   const amount = formatBalanceAmount(refillAmount, display, currency);
+  if (ready) {
+    return localize('com_ui_balance_refill_amount_due', { 0: amount });
+  }
   return when != null
     ? localize('com_ui_balance_refill_amount_in', { 0: amount, 1: when })
     : localize('com_ui_balance_refill_amount_when_empty', { 0: amount });

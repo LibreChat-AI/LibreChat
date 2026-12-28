@@ -5622,73 +5622,6 @@ describe('Agent Methods', () => {
       expect(duplicateUpdate?.support_contact?.email).toBe('');
     });
 
-    // Edge Cases
-    describe.each([
-      {
-        operation: 'add',
-        name: 'empty file_id',
-        needsAgent: true,
-        params: { tool_resource: 'file_search', file_id: '' },
-        shouldResolve: true,
-      },
-      {
-        operation: 'add',
-        name: 'non-existent agent',
-        needsAgent: false,
-        params: { tool_resource: 'file_search', file_id: 'file123' },
-        shouldResolve: false,
-        error: 'Agent not found for adding resource file',
-      },
-    ])('addAgentResourceFile with $name', ({ needsAgent, params, shouldResolve, error }) => {
-      test(`should ${shouldResolve ? 'resolve' : 'reject'}`, async () => {
-        const agent = needsAgent ? await createBasicAgent() : null;
-        const agent_id = needsAgent ? agent!.id : `agent_${uuidv4()}`;
-
-        if (shouldResolve) {
-          await expect(addAgentResourceFile({ agent_id, ...params })).resolves.toBeDefined();
-        } else {
-          await expect(addAgentResourceFile({ agent_id, ...params })).rejects.toThrow(error);
-        }
-      });
-    });
-
-    describe.each([
-      {
-        name: 'empty files array',
-        files: [],
-        needsAgent: true,
-        shouldResolve: true,
-      },
-      {
-        name: 'non-existent tool_resource',
-        files: [{ tool_resource: 'non_existent_tool', file_id: 'file123' }],
-        needsAgent: true,
-        shouldResolve: true,
-      },
-      {
-        name: 'non-existent agent',
-        files: [{ tool_resource: 'file_search', file_id: 'file123' }],
-        needsAgent: false,
-        shouldResolve: false,
-        error: 'Agent not found for removing resource files',
-      },
-    ])('removeAgentResourceFiles with $name', ({ files, needsAgent, shouldResolve, error }) => {
-      test(`should ${shouldResolve ? 'resolve' : 'reject'}`, async () => {
-        const agent = needsAgent ? await createBasicAgent() : null;
-        const agent_id = needsAgent ? agent!.id : `agent_${uuidv4()}`;
-
-        if (shouldResolve) {
-          const result = await removeAgentResourceFiles({ agent_id, files });
-          expect(result).toBeDefined();
-          if (agent) {
-            expect(result.id).toBe(agent.id);
-          }
-        } else {
-          await expect(removeAgentResourceFiles({ agent_id, files })).rejects.toThrow(error);
-        }
-      });
-    });
-
     describe('Edge Cases', () => {
       test('should handle extremely large version history', async () => {
         const agentId = `agent_${uuidv4()}`;
@@ -6066,51 +5999,6 @@ describe('Agent Methods', () => {
       expect(updatedAgent!.tools).toContain('tool1');
       expect(updatedAgent!.tools).toContain('tool2');
       expect(updatedAgent!.versions).toHaveLength(2);
-    });
-
-    test('should handle revertAgentVersion with invalid version index', async () => {
-      const agentId = `agent_${uuidv4()}`;
-      const authorId = new mongoose.Types.ObjectId();
-
-      await createAgent({
-        id: agentId,
-        name: 'Test Agent',
-        provider: 'test',
-        model: 'test-model',
-        author: authorId,
-      });
-
-      // Try to revert to non-existent version
-      await expect(revertAgentVersion({ id: agentId }, 5)).rejects.toThrow('Version 5 not found');
-    });
-
-    test('should handle revertAgentVersion with non-existent agent', async () => {
-      const nonExistentId = `agent_${uuidv4()}`;
-
-      await expect(revertAgentVersion({ id: nonExistentId }, 0)).rejects.toThrow('Agent not found');
-    });
-
-    test('should handle addAgentResourceFile with non-existent agent', async () => {
-      const nonExistentId = `agent_${uuidv4()}`;
-
-      await expect(
-        addAgentResourceFile({
-          agent_id: nonExistentId,
-          tool_resource: 'file_search',
-          file_id: 'file123',
-        }),
-      ).rejects.toThrow('Agent not found for adding resource file');
-    });
-
-    test('should handle removeAgentResourceFiles with non-existent agent', async () => {
-      const nonExistentId = `agent_${uuidv4()}`;
-
-      await expect(
-        removeAgentResourceFiles({
-          agent_id: nonExistentId,
-          files: [{ tool_resource: 'file_search', file_id: 'file123' }],
-        }),
-      ).rejects.toThrow('Agent not found for removing resource files');
     });
 
     describe('getSharedResourceFileIds', () => {

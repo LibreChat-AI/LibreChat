@@ -198,6 +198,54 @@ describe('error text', () => {
     expect(screen.queryByText('content_filter_block')).not.toBeInTheDocument();
   });
 
+  it.each([
+    [{ rule: 'payment_card' }, 'Found: payment card number. Remove it and try again.'],
+    [{ rule: 'phone_north_america' }, 'Found: phone number. Remove it and try again.'],
+    [{ label: 'project name' }, 'Found: project name. Remove it and try again.'],
+    [
+      { rule: 'private-text' },
+      'Private details could not be protected. Nothing was sent to the model.',
+    ],
+    [{ rule: 'constructor' }, 'The sentence of the server.'],
+    [{}, 'The sentence of the server.'],
+  ])('says in the language of the reader what was found: %j', (found, sentence) => {
+    const block = getStreamStartFailureText({
+      error: 'content_filter_block',
+      message: 'The sentence of the server.',
+      ...found,
+    });
+    draw(<ErrorText text={block} message={row} />);
+
+    expect(screen.getByText(sentence)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['the text a failed run keeps', (text: string) => text],
+    ['a failed start that carries it', (error: string) => getStreamStartFailureText({ error })],
+  ])('says that a run was stopped, not that its message was not sent: %s', (_name, wrap) => {
+    const text = wrap(
+      JSON.stringify({
+        error: 'content_filter_block',
+        message: 'Submitted content contains a phone number. Remove it and try again.',
+        source: 'memory',
+        field: 'value',
+        rule: 'phone_international',
+        started: true,
+      }),
+    );
+    draw(<ErrorText text={text} message={row} />);
+
+    expect(screen.getByText('This response was stopped by a content filter.')).toBeInTheDocument();
+    expect(screen.getByText('Found: phone number. Remove it and try again.')).toBeInTheDocument();
+  });
+
+  it('shows the sentence that an older server kept of a refused run', () => {
+    const text = 'Submitted content contains a phone number. Remove it and try again.';
+    draw(<ErrorText text={text} message={row} />);
+
+    expect(screen.getByText(text, { exact: false })).toBeInTheDocument();
+  });
+
   it('says a chat start refused for its agent is an access problem, not a provider failure', () => {
     /* The body the agents chat route answers a refused agent with, as a failed start keeps it. */
     const refusal = getStreamStartFailureText({

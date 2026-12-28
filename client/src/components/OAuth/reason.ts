@@ -13,6 +13,7 @@ const reasons: Partial<Record<string, TranslationKeys>> = {
   missing_state: 'com_ui_oauth_error_missing_state',
   invalid_state: 'com_ui_oauth_error_invalid_state',
   callback_failed: 'com_ui_oauth_error_callback_failed',
+  issuer_mismatch: 'com_ui_oauth_error_issuer_mismatch',
   session_required: 'com_ui_oauth_error_session_required',
   csrf_validation_failed: 'com_ui_oauth_error_session_required',
   access_denied: 'com_ui_oauth_error_access_denied',

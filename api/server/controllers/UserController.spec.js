@@ -69,6 +69,7 @@ jest.mock('~/models', () => {
     deleteConfig: jest.fn().mockResolvedValue(null),
     deleteUserById: jest.fn().mockResolvedValue({ deletedCount: 1 }),
     deleteAllUserPluginAuths: jest.fn().mockResolvedValue(undefined),
+    loseAgentSecretsOfUser: jest.fn().mockResolvedValue(0),
     beginAgentTriggerUserDeletion: jest.fn().mockResolvedValue('acquired'),
     isAgentTriggerUserDeletionOwner: jest.fn().mockResolvedValue(true),
     cancelAgentTriggerUserDeletion: jest.fn().mockResolvedValue(true),

@@ -364,6 +364,9 @@
               }
             ],
             "previousResponseId": null,
+            "settings": {
+              "max_output_tokens": 8192
+            },
             "status": "completed",
             "toolsJson": "[{\"type\":\"function\",\"name\":\"lookup\",\"description\":null,\"parameters\":{\"type\":\"object\"},\"strict\":false}]",
             "usage": {
@@ -542,6 +545,9 @@
               }
             ],
             "previousResponseId": "<resp:2>",
+            "settings": {
+              "max_output_tokens": 8192
+            },
             "status": "completed",
             "toolsJson": "[{\"type\":\"function\",\"name\":\"lookup\",\"description\":null,\"parameters\":{\"type\":\"object\"},\"strict\":false}]",
             "usage": {

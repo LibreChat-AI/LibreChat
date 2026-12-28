@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const {
   createWatches,
   createConnections,
+  createIntegrationAccounts,
   createSubscriptions,
 } = require('@librechat/data-schemas');
 const {
@@ -12,9 +13,10 @@ const {
   createTokenHandlers,
   createProxyAwareFetch,
   createTokenReconciler,
+  createAccountRemoval,
 } = require('@librechat/api');
 
-const { events: integrations } = require('~/server/services/Integrations');
+const { events: integrations, service } = require('~/server/services/Integrations');
 
 const getAppConfig = (options) => require('~/server/services/Config/app').getAppConfig(options);
 const connections = createConnections(mongoose);
@@ -39,6 +41,7 @@ const reconciler = createTokenReconciler({
   withdrawn: connections.withdrawn,
   finish: tokens.finish,
   leads: isLeader,
+  recover: (limit) => removal.recover(limit),
 });
 
 const handlers = createTokenHandlers({
@@ -55,6 +58,16 @@ const handlers = createTokenHandlers({
   nudge: reconciler.nudge,
 });
 
+const removal = createAccountRemoval({
+  getAppConfig,
+  env: process.env,
+  accounts: createIntegrationAccounts(mongoose),
+  service,
+  connections,
+  sweep: handlers.sweep,
+  forget: tokens.finish,
+});
+
 const upkeep = createTokenUpkeep({
   getAppConfig,
   env: process.env,
@@ -67,7 +80,7 @@ module.exports = {
   create: handlers.create,
   remove: handlers.remove,
   withdraw: handlers.withdraw,
-  release: handlers.release,
+  removal,
   upkeep,
   reconciler,
 };

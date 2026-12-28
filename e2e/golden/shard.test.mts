@@ -43,16 +43,16 @@ test('golden shard partitioning is deterministic and spreads the heaviest suites
   assert.deepEqual(firstRun, secondRun);
 
   const shardOf = (name: string) => firstRun.findIndex((files) => files.includes(name));
-  const heaviest = ['unstarted.test.mts', 'entries.test.mts', 'limits.test.mts'];
+  const heaviest = ['away.test.mts', 'unstarted.test.mts', 'entries.test.mts'];
   assert.equal(new Set(heaviest.map(shardOf)).size, 3);
 
   const topSix = [
+    'away.test.mts',
     'unstarted.test.mts',
     'entries.test.mts',
     'limits.test.mts',
     'worker.test.mts',
     'api.test.mts',
-    'redis.test.mts',
   ];
   const counts = [0, 0, 0];
   for (const name of topSix) {

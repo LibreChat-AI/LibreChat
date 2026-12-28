@@ -17,11 +17,13 @@ import type {
 import type { Agent, AgentSubagentsConfig, CodeEnvRef, TFile } from 'librechat-data-provider';
 import type { FileProvisionCommit } from '@librechat/data-schemas';
 import type { ProvisionCallbackDeps } from '~/files/provision/callback';
+import type { CodeExecutionContext } from '~/agents/execution';
 import type { RunFileSessionDeps } from './session';
 import type { RunFileToolContext } from './host';
 import type { ServerRequest } from '~/types';
 import { createRunFileHost, resolveRunFileCodeExecutionContext } from './host';
 import { createFileProvisionRecovery } from '../../files/operations';
+import { allowSkillUse } from '~/skills/learning.helper';
 import { createToolExecuteHandler } from '../handlers';
 import * as sessionModule from './session';
 
@@ -384,6 +386,108 @@ async function codeCall(
 
 describe('run file execution host', () => {
   afterEach(() => jest.restoreAllMocks());
+
+  it.each(['unsupported', 'expired', 'timer', 'database', 'provisioning', 'unregistered child'])(
+    'limits file preparation failures to the authorized scope (%s)',
+    async (failure) => {
+      if (failure === 'timer') jest.useFakeTimers();
+      const clock = failure === 'expired' ? jest.spyOn(Date, 'now') : undefined;
+      const h = harness({ inputs: [file('input', { bytes: 2_000_000 })], setup: [] });
+      await h.prepare();
+      if (failure === 'unsupported') {
+        h.req.config!.fileConfig = { endpoints: { openAI: { totalSizeLimit: 1 } } };
+      } else if (failure === 'expired') {
+        const expired = Date.now() + h.req.config!.endpoints!.agents!.fileSharing!.ttlMs + 1;
+        clock!.mockReturnValue(expired);
+      } else if (failure === 'timer') {
+        try {
+          await jest.advanceTimersByTimeAsync(
+            h.req.config!.endpoints!.agents!.fileSharing!.ttlMs + 1,
+          );
+        } finally {
+          jest.useRealTimers();
+        }
+      } else if (failure === 'database') {
+        h.listPublications.mockRejectedValueOnce(new Error('/private/db'));
+      }
+      const lookup = tool(async () => 'ok', {
+        name: 'lookup',
+        description: 'Look up',
+        schema: z.object({}),
+      });
+      const handler = createToolExecuteHandler({
+        runFiles: h.host.session,
+        checkSkillUse: allowSkillUse,
+        getSkillByName: async (name, [id]) => ({
+          _id: id,
+          name,
+          body: 'Stored instructions',
+          version: 1,
+          fileCount: 0,
+        }),
+        provisionFiles: async () => {
+          if (failure === 'provisioning') throw new Error('/private/storage');
+        },
+        loadTools: async () => {
+          if (!h.host.getContext('worker', identity())) throw new Error('Missing execution');
+          return {
+            loadedTools: [lookup],
+            configurable: { codeEnvAvailable: false, accessibleSkillIds: ['skill-id'] },
+          };
+        },
+      });
+      const results = await new Promise<ToolExecuteResult[]>((resolve, reject) => {
+        void handler.handle('on_tool_execute', {
+          agentId: 'worker',
+          executionContext:
+            failure === 'unregistered child'
+              ? { ...identity(), rootRunId: 'other-run' }
+              : identity(),
+          signal: h.signal,
+          toolCalls: [
+            { id: 'code', name: Constants.EXECUTE_CODE, args: {} },
+            { id: 'search', name: EToolResources.file_search, args: {} },
+            { id: 'lookup', name: 'lookup', args: {} },
+            { id: 'skill', name: 'read_file', args: { path: 'my-skill/SKILL.md' } },
+          ],
+          resolve,
+          reject,
+        } as ToolExecuteBatchRequest & { executionContext: SubagentExecutionContext });
+      });
+      if (failure === 'unregistered child') {
+        expect(results.map((result) => result.status)).toEqual([
+          'error',
+          'error',
+          'error',
+          'error',
+        ]);
+        expect(results[2].errorMessage).toMatch(/agent could not be verified/);
+        return;
+      }
+      expect(results.map((result) => result.status)).toEqual([
+        'error',
+        'error',
+        'success',
+        'success',
+      ]);
+      expect(results[3].content).toContain('Stored instructions');
+      if (failure === 'expired' || failure === 'timer') {
+        const { session } = h.host;
+        expect(session.recordFiles?.('worker', identity(), [file('mcp-output')])).toEqual([]);
+        const child = {
+          executionContext: identity(),
+          memberAgentIds: ['worker'],
+          signal: h.signal,
+          resumed: false,
+        };
+        const answer = { content: 'Done' };
+        await expect(session.complete(child, answer)).resolves.toEqual(answer);
+        await expect(session.list('parent')).rejects.toThrow('expired');
+      }
+      expect(results[0].errorMessage).toMatch(/files/i);
+      expect(JSON.stringify(results)).not.toContain('/private');
+    },
+  );
 
   it.each([true, false])(
     'gives a subagent a file uploaded to the code environment, parent code execution=%s',
@@ -1300,8 +1404,39 @@ describe('run file execution host', () => {
       resolveRunFileCodeExecutionContext({ ...context, executionRouteKey: 'other' }, shared),
     ).toThrow('environment changed');
     context.environmentType = 'attached';
-    await expect(h.prepare()).rejects.toThrow('isolated managed');
+    await expect(h.prepare()).rejects.toThrow('connected computer');
     expect(h.loadFiles).not.toHaveBeenCalled();
+  });
+
+  it('keeps an agent on its own attached computer and refuses another computer or workspace', () => {
+    const context: CodeExecutionContext = {
+      ...harness().contexts.get('worker')!.codeExecutionContext!,
+      environmentType: 'attached',
+      environmentId: 'laptop',
+      bridgeWorkerId: 'machine-a',
+      codeWorkspace: {
+        environmentId: 'laptop',
+        workspaceId: 'project-a',
+        operations: ['read_file'],
+      },
+    };
+
+    expect(resolveRunFileCodeExecutionContext(context, context)).toEqual(context);
+    expect(() =>
+      resolveRunFileCodeExecutionContext({ ...context, bridgeWorkerId: 'machine-b' }, context),
+    ).toThrow('environment changed');
+    expect(() =>
+      resolveRunFileCodeExecutionContext(
+        { ...context, codeWorkspace: { ...context.codeWorkspace!, workspaceId: 'project-b' } },
+        context,
+      ),
+    ).toThrow('environment changed');
+    expect(() =>
+      resolveRunFileCodeExecutionContext(context, {
+        ...context,
+        codeWorkspace: { ...context.codeWorkspace!, workspaceInstanceId: 'worktree-of-the-chat' },
+      }),
+    ).toThrow('environment changed');
   });
 });
 

@@ -101,10 +101,8 @@ const {
   isStepLimitError,
   deleteAgentCheckpoint,
   LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
-  LIBRECHAT_EVENT_ACTOR_INVOCATION_KEY,
-  LIBRECHAT_CHECKPOINT_OWNER_KEY,
+  createEventActorConfig,
   LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY,
-  LIBRECHAT_LEGACY_CHECKPOINT_KEY,
   checkpointOwnerNamespacePrefix,
   isAskUserQuestionAdminDisabled,
   attachAskUserQuestionArgs,
@@ -199,6 +197,7 @@ const {
   buildInitialToolSessions,
   addYouTubeVideos,
   resolveGoogleVideoError,
+  getMCPNote,
   getUserFacingRequestError,
   hasGenerationContentProtection,
   decrementPendingRequest,
@@ -1919,6 +1918,7 @@ class AgentClient extends BaseClient {
       {
         provider: this.options.agent.provider,
         endpoint: this.options.endpoint,
+        agentEndpoint: this.options.agent.endpoint,
         imageDetail: this.options.imageDetail,
         onMissingFile,
       },
@@ -3186,6 +3186,7 @@ class AgentClient extends BaseClient {
      *   contextUsage?: import('librechat-data-provider').TContextUsageEvent,
      *   usage?: import('librechat-data-provider').TResponseUsage,
      *   promptCacheReset?: string[],
+     *   mcpRefused?: string[],
      * }} */
     const metadata = {};
     const signatures = this.collectedThoughtSignatures;
@@ -3204,7 +3205,7 @@ class AgentClient extends BaseClient {
         stoppedAtToolLimit: this.stepLimitReached === true,
       }),
     );
-    Object.assign(metadata, this.turnContextMetadata);
+    Object.assign(metadata, this.turnContextMetadata, getMCPNote(this.options?.req));
     return Object.keys(metadata).length > 0 ? metadata : undefined;
   }
 
@@ -3979,20 +3980,12 @@ class AgentClient extends BaseClient {
           ...(this.eventActorCheckpointId == null
             ? {}
             : { checkpoint_id: this.eventActorCheckpointId }),
-          ...(this.eventActorInvocationId == null
-            ? {}
-            : {
-                [LIBRECHAT_EVENT_ACTOR_INVOCATION_KEY]: this.eventActorInvocationId,
-                [LIBRECHAT_CHECKPOINT_OWNER_KEY]: checkpointOwnerNamespacePrefix(
-                  this.options.req.user.id,
-                  readEventBinding(this.options.req)?.tenantId,
-                ),
-                ...(this.eventActorCheckpointId == null
-                  ? {}
-                  : { [LIBRECHAT_LEGACY_CHECKPOINT_KEY]: this.eventActorCheckpointId }),
-                event_actor_invocation_id: this.eventActorInvocationId,
-                event_actor_depth: 1,
-              }),
+          ...createEventActorConfig({
+            user: this.options.req.user.id,
+            tenantId: readEventBinding(this.options.req)?.tenantId,
+            invocationId: this.eventActorInvocationId,
+            checkpointId: this.eventActorCheckpointId,
+          }),
           last_agent_index: this.agentConfigs?.size ?? 0,
           user_id: this.user ?? this.options.req.user?.id,
           hide_sequential_outputs: this.options.agent.hide_sequential_outputs,
@@ -4339,6 +4332,7 @@ class AgentClient extends BaseClient {
           approvalCard: showsApprovalCard(this.options.req),
           pauseGap: pause.missing,
           toolApprovalStorage: db,
+          previewFollow: require('~/server/services/Events/preview')(this.options.req),
           resolvedToolApprovalHooks,
           skillLearning,
           toolApprovalAllows: resolveRunToolApprovalAllows(
@@ -4811,6 +4805,12 @@ class AgentClient extends BaseClient {
                   resolveRequestTenantId(this.options.req),
                 )
               : undefined,
+          ...createEventActorConfig({
+            user: this.options.req.user.id,
+            tenantId: readEventBinding(this.options.req)?.tenantId,
+            invocationId: this.eventActorInvocationId,
+            checkpointId: this.eventActorCheckpointId,
+          }),
           last_agent_index: this.agentConfigs?.size ?? 0,
           user_id: this.user ?? this.options.req.user?.id,
           hide_sequential_outputs: this.options.agent.hide_sequential_outputs,
@@ -5104,8 +5104,10 @@ class AgentClient extends BaseClient {
         // The resumed run can pause AGAIN (another tool, a follow-up question), and this
         // controller owns that lifecycle, so it must keep the HITL wiring on the rebuilt run.
         hitlCapable: true,
+        eventActorCheckpointing: this.eventActorInvocationId != null,
         approvalCard: showsApprovalCard(this.options.req),
         toolApprovalStorage: db,
+        previewFollow: require('~/server/services/Events/preview')(this.options.req),
         reviewedToolApprovals,
         skillLearning: resolveChatSkillLearning({
           client: this,

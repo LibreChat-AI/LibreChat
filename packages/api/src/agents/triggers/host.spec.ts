@@ -453,6 +453,35 @@ describe('createAgentTriggerExecutionHost fire adapter', () => {
     });
   });
 
+  it.each([
+    ['says so', 503, { 'x-lc-run-not-taken': '1' }, true],
+    ['does not say so', 503, {}, false],
+    ['answers with another status', 502, { 'x-lc-run-not-taken': '1' }, false],
+  ])(
+    'knows that no run process took a run when the route %s',
+    async (_name, status, headers, is) => {
+      const host = createAgentTriggerExecutionHost(
+        deps(fetchMock(async () => response({ code: 'SERVER_NOT_READY' }, { status, headers }))),
+      );
+      await expect(host.dispatch(createFireEnvelope())).rejects.toMatchObject({ notTaken: is });
+    },
+  );
+
+  it('does not know that no run process took a run whose request it cut off itself', async () => {
+    const controller = new AbortController();
+    const fetcher = fetchMock(
+      (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+          controller.abort();
+        }),
+    );
+    const host = createAgentTriggerExecutionHost(deps(fetcher));
+    await expect(
+      host.dispatch(createFireEnvelope(), { signal: controller.signal }),
+    ).rejects.toMatchObject({ notTaken: false, certainty: 'ambiguous' });
+  });
+
   it('does not mark an authorization rejection retryable', async () => {
     expect.hasAssertions();
     const fetcher = fetchMock(async () => response({ code: 'FORBIDDEN' }, { status: 403 }));
@@ -1236,6 +1265,51 @@ describe('createAgentTriggerExecutionHost continue adapter', () => {
       });
     },
   );
+
+  describe('a prepared message while no run process takes it', () => {
+    const waiting = async (headers: Record<string, string>, inDoubt?: true, fails = false) => {
+      const releaseWhileWaiting = jest.fn(async () => {
+        if (fails) throw new Error('store is away');
+      });
+      const releaseOnDefiniteFailure = jest.fn(async () => undefined);
+      const host = createAgentTriggerExecutionHost(
+        deps(
+          fetchMock(async () => response({ code: 'SERVER_NOT_READY' }, { status: 503, headers })),
+          {
+            prepareContinue: async () => ({
+              status: 'ready',
+              input: 'queued message',
+              parentMessageId: 'response-1',
+              releaseOnDefiniteFailure,
+              releaseWhileWaiting,
+            }),
+          },
+        ),
+      );
+      const error = await host
+        .dispatch(createContinueEnvelope(), inDoubt && { inDoubt })
+        .catch((failure: unknown) => failure);
+      expect(releaseOnDefiniteFailure).not.toHaveBeenCalled();
+      return { error, released: releaseWhileWaiting.mock.calls.length };
+    };
+    const says = { 'x-lc-run-not-taken': '1' };
+
+    it('is given back, so that its sender can cancel it', async () => {
+      const { error, released } = await waiting(says);
+      expect(error).toMatchObject({ notTaken: true });
+      expect(released).toBe(1);
+    });
+
+    it('stays claimed when this or an earlier try may have started it', async () => {
+      expect((await waiting({})).released).toBe(0);
+      expect((await waiting(says, true)).released).toBe(0);
+    });
+
+    it('waits also when it cannot be given back', async () => {
+      const { error } = await waiting(says, undefined, true);
+      expect(error).toMatchObject({ notTaken: true });
+    });
+  });
 
   it('releases a prepared durable result after a definite admission rejection', async () => {
     const releaseOnDefiniteFailure = jest.fn(async () => undefined);

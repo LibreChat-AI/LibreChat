@@ -59,6 +59,12 @@ export type ContentPartsSlots = {
    * files leave the rows beside the tool calls that wrote them; without it they stay there.
    */
   renderWorkspaceChanges?: (changes: WorkspaceChangeAttachment[]) => ReactNode;
+  /**
+   * Draws a row under the latest reply once it has settled, from its parts as they are stored.
+   * It is called while rendering and is not a component: return an element for anything that
+   * holds state.
+   */
+  renderAfter?: (props: { content: ContentPartsProps['content']; messageId: string }) => ReactNode;
   /** Draws a message in edit mode. Without it a message asked to edit draws read-only. */
   renderEdit?: (props: ContentEditProps) => ReactNode;
   /** Draws the sources of a web search above a reply that splits into columns. */

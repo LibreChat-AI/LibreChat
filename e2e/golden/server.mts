@@ -28,6 +28,8 @@ const MONGO_MS = 60_000;
 /** What the child may keep of this process's environment: never a developer's credentials. */
 const KEPT = ['PATH', 'HOME', 'TEMP', 'TMP', 'TMPDIR', 'SYSTEMROOT', 'USERPROFILE', 'LOCALAPPDATA'];
 
+/** What the gateway of a Slack connection shows for itself. */
+export const CHANNEL_TOKEN = 'golden-channel-service-token-golden';
 export const REDIS_URI = process.env.GOLDEN_REDIS_URI ?? 'redis://127.0.0.1:6379/15';
 /** `E2E_REQUIRE_REDIS_STREAMS` stops a server that would fall back to memory. */
 const REDIS = {
@@ -101,6 +103,7 @@ const LOGIN = {
   JWT_REFRESH_SECRET: undefined,
   RAG_JWT_SECRET: undefined,
   CODEAPI_JWT_PRIVATE_KEY: undefined,
+  CHANNEL_SERVICE_TOKEN: undefined,
   GOLDEN_SPLIT: undefined,
 };
 /** The settings of the OpenID sign-in, which is the web process's as well. */
@@ -164,6 +167,8 @@ export interface Setup {
   redis?: boolean;
   /** Runs of the agents API execute in a process of their own, which needs `redis`. */
   host?: boolean;
+  /** With `host`: the minutes that queued runs wait for that process (`startWithinMinutes`). */
+  waits?: number;
   /** Prompts stay the same from turn to turn (`promptCache.stableContext`). */
   stable?: boolean;
   /** Models may say with a call what it is for (the `tool_intents` capability). */
@@ -204,6 +209,8 @@ export interface Setup {
   redacted?: boolean;
   /** A schedule may write into a chat that exists. */
   fixed?: boolean;
+  /** Agents can be asked in Slack, whose gateway a test plays (`slack.mts`). */
+  slack?: boolean;
   /** Decisions on tool calls are recorded in the audit log. */
   audited?: boolean;
   /** Another checkout whose build this server runs, such as the one before a change. */
@@ -324,7 +331,15 @@ export class Server {
     const settings = createConfig(
       urls,
       this.setup,
-      host ? { url: this.link?.url ?? host, webUrl: origin, tokenFile, ticketGraceMs } : undefined,
+      host
+        ? {
+            url: this.link?.url ?? host,
+            webUrl: origin,
+            tokenFile,
+            ticketGraceMs,
+            ...(this.setup.waits != null && { startWithinMinutes: this.setup.waits }),
+          }
+        : undefined,
     );
     const config = path.join(this.home, 'librechat.yaml');
     fs.writeFileSync(config, JSON.stringify(settings, null, 2));
@@ -344,7 +359,7 @@ export class Server {
       E2E_RUNTIME_ENV_PATH: path.join(this.home, 'runtime.json'),
       E2E_SCHEDULE_TICK: 'true',
       ...(this.setup.redis && { ...REDIS, REDIS_KEY_PREFIX: this.prefix }),
-      ...(this.setup.host && SIGNING),
+      ...(this.setup.host && { ...SIGNING, GOLDEN_JOINS: urls.provider }),
       ...(urls.code && {
         LIBRECHAT_CODE_BASEURL: urls.code,
         LIBRECHAT_CODE_API_KEY: 'golden-code-key',
@@ -383,6 +398,7 @@ export class Server {
       }),
       ...(this.setup.rare && { USER_PRINCIPALS_CACHE_TTL_MS: '0' }),
       ...(this.setup.counted && COUNTED.env),
+      ...(this.setup.slack && { CHANNEL_SERVICE_TOKEN: CHANNEL_TOKEN }),
       ...(this.setup.programs && SPLIT),
     };
     this.boot = this.setup.root

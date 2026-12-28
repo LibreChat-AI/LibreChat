@@ -44,6 +44,7 @@ import type { AgentParameterConfig } from './parameters';
 import type { AgentForm, StringOption } from '~/common';
 import type { SaveState } from './Page/Status';
 import {
+  cn,
   createProviderOption,
   getAvailableAgentSelection,
   getDefaultAgentFormValues,
@@ -67,6 +68,7 @@ import { pruneAgentModelParameters, resolveAgentParameterSettings } from './para
 import { WorkspaceActions, useWorkspace } from '~/components/Workspace/presentation';
 import { useSelectAgent, useLocalize, useAuthContext, useHasAccess } from '~/hooks';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
+import { allowsSecrets, isStoredAgent } from '~/components/Secrets/shown';
 import { useResourcePermissions } from '~/hooks/useResourcePermissions';
 import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import { resolveCapabilityTools } from './Tools/items/capabilities';
@@ -75,10 +77,12 @@ import { useModelCatalog } from '~/data-provider/Endpoints/models';
 import ResetApprovals from '~/components/Agents/ResetApprovals';
 import { canWriteAccountStorage } from '~/utils/storageOwner';
 import { Section } from '~/components/Workspace/Page/Section';
+import BackButton from '~/components/SidePanel/BackButton';
 import Failed from '~/components/Workspace/Page/Failed';
 import { LoadError } from './InstructionsPromptFields';
 import AgentPanelSkeleton from './AgentPanelSkeleton';
 import { agentHistoryOpenAtom } from './Page/state';
+import SecretsPage from '~/components/Secrets/Page';
 import { PanelTransition } from '~/components/ui';
 import VersionPanel from './Version/VersionPanel';
 import { hasUnsavedEdits } from './Page/unsaved';
@@ -595,7 +599,7 @@ export default function AgentPanel() {
   });
   const { showToast } = useToastContext();
   const {
-    activePanel,
+    activePanel: chosenPanel,
     revealChat,
     agentsConfig,
     startupConfig,
@@ -1210,6 +1214,20 @@ export default function AgentPanel() {
     return hasEditorAccess;
   }, [agentQuery.data?.id, hasEditorAccess]);
 
+  /** The secrets are a page of their own, for a stored agent and those who edit it. The form
+   *  stays as it is behind it, with its edits, so to the form the builder is still open. */
+  const mayOpenSecrets = hasEditorAccess && agentsConfig != null && isStoredAgent(current_agent_id);
+  const secretsOpen = chosenPanel === Panel.secrets && mayOpenSecrets && selectionReady;
+  const activePanel = chosenPanel === Panel.secrets ? Panel.builder : chosenPanel;
+  const closeSecrets = () => setActivePanel(Panel.builder);
+  const secretsPage = secretsOpen && current_agent_id && (
+    <SecretsPage
+      key={current_agent_id}
+      agentId={current_agent_id}
+      isOff={!allowsSecrets(agentsConfig)}
+    />
+  );
+
   const showChannels =
     (activePanel === Panel.builder || workspace) &&
     !agentQuery.isInitialLoading &&
@@ -1431,7 +1449,7 @@ export default function AgentPanel() {
       })}
     </>
   );
-  const footer = canEditAgent && selectionReady && !agentQuery.isInitialLoading && (
+  const footer = canEditAgent && selectionReady && !agentQuery.isInitialLoading && !secretsOpen && (
     <AgentFooter
       formId={formId}
       save={saveState}
@@ -1454,7 +1472,11 @@ export default function AgentPanel() {
        first line moves when one appears. */
     return (
       <FormProvider {...methods}>
-        <Back name={agentName ?? ''} onSaveAndLeave={saveThen} />
+        <Back
+          name={agentName ?? ''}
+          onSaveAndLeave={saveThen}
+          onBack={secretsOpen ? closeSecrets : undefined}
+        />
         <div
           data-workspace-wide=""
           data-page=""
@@ -1471,7 +1493,12 @@ export default function AgentPanel() {
               }}
             />
           )}
-          <div data-page-panes="">
+          {secretsPage && (
+            <div className="min-h-0 flex-1 overflow-y-auto px-(--page-gutter) py-4">
+              {secretsPage}
+            </div>
+          )}
+          <div data-page-panes="" className={secretsOpen ? 'hidden!' : undefined}>
             <form
               ref={formRef}
               id={formId}
@@ -1578,10 +1605,21 @@ export default function AgentPanel() {
   return (
     <FormProvider {...methods}>
       <Leaving onSaveAndLeave={saveThen} />
+      {secretsPage && (
+        <PanelTransition id={Panel.secrets}>
+          <div className="px-3 pt-2 pb-3">
+            <BackButton onClick={closeSecrets} />
+            {secretsPage}
+          </div>
+        </PanelTransition>
+      )}
       <form
         id={formId}
         onSubmit={handleSubmit(onSubmit)}
-        className="flex flex-1 scrollbar-gutter-stable flex-col ps-3 pe-1 pt-2 pb-3"
+        className={cn(
+          'flex flex-1 scrollbar-gutter-stable flex-col ps-3 pe-1 pt-2 pb-3',
+          secretsOpen && 'hidden',
+        )}
         aria-label="Agent configuration form"
         data-workspace-editor=""
       >

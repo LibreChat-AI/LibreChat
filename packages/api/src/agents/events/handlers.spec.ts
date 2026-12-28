@@ -1206,6 +1206,77 @@ describe('a subscription on a GitHub token connection', () => {
     expect(res.body).toEqual({ code: 'subscription_invalid' });
   });
 
+  it.each([true, false])(
+    'replaces only a removed connection and preserves enabled=%s',
+    async (enabled) => {
+      const app = build(undefined, upkeep('ok'));
+      const original = await token();
+      const replacement = await token();
+      const made = await request(app)
+        .post('/subscriptions')
+        .send(body(original, { enabled, filters: { repositories: ['octo/widgets'] } }));
+      const path = '/subscriptions/' + made.body.id;
+      const patch = { replacement, expectedRevision: made.body.revision };
+      expect((await request(app).patch(path).send(patch)).status).toBe(400);
+      await connections.withdraw(original);
+      const list = await request(app).get('/subscriptions');
+      expect(list.body.subscriptions[0]).toMatchObject({ connectionRemoved: true });
+      const saved = await request(app).patch(path).send(patch);
+      expect(saved.body).toMatchObject({ connection: replacement, enabled });
+      expect((await request(app).patch(path).send(patch)).status).toBe(409);
+    },
+  );
+
+  it('can turn following from chat back on after the last watch expires', async () => {
+    const app = build(undefined, upkeep('repositories'));
+    const entry = await subscriptions.create(OWNER, {
+      agentId: AGENT,
+      connection: await token(),
+      events: ['github.pull_request.closed'],
+      target: 'new',
+      prompt: 'Go on',
+      actors: 'write',
+      bots: false,
+      enabled: true,
+      watch: true,
+      group: { by: 'item', only: true },
+      madeBy: 'agent',
+    });
+    const path = `/subscriptions/${entry.id}`;
+    await request(app).patch(path).send({ enabled: false }).expect(200);
+    const resumed = await request(app).patch(path).send({ enabled: true }).expect(200);
+    expect(resumed.body).toMatchObject({ enabled: true, group: { only: true } });
+  });
+
+  it('finishes moving a followed pull request after an interrupted replacement', async () => {
+    const app = build(undefined, upkeep('ok'));
+    const original = await token();
+    const replacement = await token();
+    const made = await request(app)
+      .post('/subscriptions')
+      .send(body(original, { filters: { repositories: ['octo/widgets'] } }));
+    const subscription = made.body.id;
+    await connections.withdraw(original);
+    // Restart after the subscription write but before its watches moved.
+    await mongoose.models.AgentEventWatch.collection.insertOne({
+      id: subscription,
+      subscription,
+      user: new mongoose.Types.ObjectId(OWNER),
+      connection: original,
+      label: 'octo/widgets#7',
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    await mongoose.models.AgentEventSubscription.updateOne(
+      { id: subscription },
+      { $set: { connection: replacement, previousConnection: original }, $inc: { revision: 1 } },
+    );
+    const list = await request(app).get('/subscriptions');
+    expect(list.body.subscriptions[0].connection).toBe(replacement);
+    expect(await mongoose.models.AgentEventWatch.findOne({ subscription })).toMatchObject({
+      connection: replacement,
+    });
+  });
+
   it('is saved only where its token may make its webhooks, and makes them at once', async () => {
     const connection = await token();
     const ok = upkeep('ok');
@@ -1235,6 +1306,7 @@ describe('a subscription on a GitHub token connection', () => {
       ['repositories', 400, { code: 'subscription_repositories' }],
       // Where and what the token lacks go with the code, as names the client words itself.
       [forbidden, 403, { code: 'subscription_hooks', detail: forbidden.detail }],
+      ['private_access', 403, { code: 'subscription_token_access' }],
       ['unavailable', 503, { code: 'connection_unavailable' }],
       // The token connection is no longer held: not a refusal of the token.
       ['connection', 404, { code: 'connection_not_found' }],

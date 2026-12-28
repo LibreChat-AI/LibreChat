@@ -18,7 +18,8 @@ export interface InstallVersion {
  */
 export interface DependencyResult {
   /** `changed`: the version the user reviewed is no longer the one that would install. */
-  state: 'ready' | 'needs_auth' | 'pending' | 'unavailable' | 'changed';
+  state: 'ready' | 'needs_auth' | 'pending' | 'unavailable' | 'changed' | 'forbidden';
+  kind?: ListingKind;
   /** The installed copy, for kinds whose install makes one. */
   targetId?: string;
   /** Set when this call created the install, so a dependency the user already had keeps its own state. */
@@ -90,7 +91,9 @@ export interface InstallTarget {
 }
 
 /** `needsAuth` is for kinds whose copy still needs the user's credentials; prompts and skills never do. */
-export type InstallOutcome = { ok: true; needsAuth?: boolean } | { ok: false; code: string };
+export type InstallOutcome =
+  | { ok: true; needsAuth?: boolean }
+  | { ok: false; code: string; kind?: ListingKind };
 
 /**
  * One installable kind. A kind joins the install flow by adding a module that implements this

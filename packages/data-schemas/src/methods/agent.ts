@@ -337,6 +337,8 @@ export const RESTORE_PROTECTED_FIELDS = [
   'tenantId',
   'favoriteCount',
   'favoriteRaisedAt',
+  /** Follows the secrets, which a version does not contain. */
+  'secret_tools',
 ] as const;
 
 export const RESTORE_UNSET_FIELDS = [
@@ -1023,6 +1025,8 @@ export interface AgentGraphNode {
   skills?: IAgent['skills'];
   skills_enabled?: IAgent['skills_enabled'];
   skills_scope?: IAgent['skills_scope'];
+  /** The tools and servers that use a secret of the agent. */
+  secret_tools?: IAgent['secret_tools'];
 }
 
 export interface AgentGraphAccess {
@@ -1363,6 +1367,7 @@ function toVersionState(agent: Record<string, unknown>): Record<string, unknown>
     versions: _versions,
     author: _author,
     marketplace: _marketplace,
+    secret_tools: _secretTools,
     ...state
   } = agent;
   return state;
@@ -1856,6 +1861,7 @@ export function createAgentMethods(
         skills: 1,
         skills_enabled: 1,
         skills_scope: 1,
+        secret_tools: 1,
       },
     ).lean<
       Array<
@@ -1873,6 +1879,7 @@ export function createAgentMethods(
           | 'skills'
           | 'skills_enabled'
           | 'skills_scope'
+          | 'secret_tools'
         >
       >
     >();
@@ -1901,6 +1908,7 @@ export function createAgentMethods(
         skills,
         skills_enabled,
         skills_scope,
+        secret_tools,
       }) => ({
         id,
         provider,
@@ -1913,6 +1921,7 @@ export function createAgentMethods(
         ...(skills_enabled != null && { skills_enabled }),
         ...(skills_scope != null && { skills_scope }),
         ...(skills != null && skills.length > 0 && { skills }),
+        ...(secret_tools != null && secret_tools.length > 0 && { secret_tools }),
       }),
     );
   }
@@ -2496,6 +2505,14 @@ export function createAgentMethods(
     await Action.deleteMany({ agent_id: { $in: ids }, tenantId });
   }
 
+  /** The secrets of agents that are being deleted, in the agents' own tenant. */
+  async function removeAgentSecrets(ids: string[], tenantId: string | null): Promise<void> {
+    if (!ids.length) return;
+    const { AgentSecret, OwnAgentSecret } = mongoose.models;
+    const query = { agentId: { $in: ids }, tenantId };
+    await Promise.all([AgentSecret.deleteMany(query), OwnAgentSecret.deleteMany(query)]);
+  }
+
   /**
    * Deletes an agent based on the provided search parameter.
    */
@@ -2505,6 +2522,7 @@ export function createAgentMethods(
     const agent = await Agent.findOne(searchParameter);
     if (agent) {
       await removeActionCredentials([agent.id], agent.tenantId ?? null);
+      await removeAgentSecrets([agent.id], agent.tenantId ?? null);
       /** A marketplace copy lets go of the skills it keeps on before it goes, so a failure keeps it for the retry. */
       let released: boolean | undefined;
       try {
@@ -2528,6 +2546,8 @@ export function createAgentMethods(
         throw new Error('Failed to remove marketplace references');
       }
       await Agent.deleteOne({ _id: agent._id });
+      /** One can be saved up to here. A later save finds no agent and takes it back. */
+      await removeAgentSecrets([agent.id], agent.tenantId ?? null);
       const { id, tenantId } = agent;
       await endWaitingRuns(mongoose, { agentIds: [id], tenantId }, 'START_DENIED');
       await purgeUsage(mongoose, 'agent', [agent.id], agent.tenantId ?? null);
@@ -2645,6 +2665,7 @@ export function createAgentMethods(
 
       for (const [tenant, ids] of idsByTenant) {
         await removeActionCredentials(ids, tenant);
+        await removeAgentSecrets(ids, tenant);
       }
       let released: boolean | undefined;
       try {
@@ -2663,6 +2684,7 @@ export function createAgentMethods(
       await untrackInstalls(mongoose, ResourceType.AGENT, aclResourceIds);
       await Agent.deleteMany({ _id: { $in: agentObjectIds } });
       for (const [tenantId, agentIds] of idsByTenant) {
+        await removeAgentSecrets(agentIds, tenantId);
         await endWaitingRuns(mongoose, { agentIds, tenantId }, 'START_DENIED');
         await purgeUsage(mongoose, 'agent', agentIds, tenantId);
       }

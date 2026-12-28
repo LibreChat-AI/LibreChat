@@ -13,7 +13,6 @@ const {
   runAsSystem,
   tenantStorage,
   SystemCapabilities,
-  createConnections,
   createSubscriptions,
   ownsDiscordApplication,
 } = require('@librechat/data-schemas');
@@ -63,7 +62,7 @@ const resolveErasure = createErasureResolver({
   openCheckpointDeletion,
   deleteSharedLinks: (userId) => deleteAllSharedLinksWithCleanup(userId, { awaitCleanup: true }),
   deleteSubscriptions: createSubscriptions(mongoose).purge,
-  withdrawTokenConnections: createConnections(mongoose).withdrawAdded,
+  withdrawTokenConnections: (id) => require('~/server/services/Events/tokens').removal.erase(id),
 });
 
 const requireAdminAccess = requireCapability(SystemCapabilities.ACCESS_ADMIN);

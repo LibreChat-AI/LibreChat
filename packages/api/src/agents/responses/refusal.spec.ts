@@ -43,6 +43,7 @@ describe('refusalError', () => {
     [401, 'invalid_response_worker', 'invalid_request', 'response_authority_changed'],
     [401, RESPONSE_WORKER_TOKEN_EXPIRED, 'server_error', 'execution_failed'],
     [503, 'its_code', 'server_error', 'execution_failed'],
+    [503, 'START_EXPIRED', 'server_error', 'not_started_in_time'],
     [undefined, 'its_code', 'server_error', 'execution_failed'],
   ])('answers %s %s as %s %s', (status, given, type, code) => {
     const error = refusalError(failure(status, given));

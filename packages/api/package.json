@@ -134,7 +134,7 @@
     "@azure/storage-blob": "^12.30.0",
     "@contentauth/c2pa-wasm": "0.15.5",
     "@keyv/redis": "5.1.6",
-    "@librechat/agents": "^4.2.43",
+    "@librechat/agents": "^4.2.44",
     "@librechat/data-schemas": "*",
     "@modelcontextprotocol/client": "^2.6.0",
     "@modelcontextprotocol/sdk": "^1.32.1",

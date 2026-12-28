@@ -15,6 +15,7 @@ const DEFAULT_WEIGHT = 5;
  * Unlisted files default to DEFAULT_WEIGHT so newly added tests balance automatically.
  */
 export const GOLDEN_WEIGHTS: Readonly<Record<string, number>> = {
+  'away.test.mts': 145,
   'entries.test.mts': 90,
   'limits.test.mts': 85,
   'worker.test.mts': 75,
@@ -61,9 +62,11 @@ export const GOLDEN_WEIGHTS: Readonly<Record<string, number>> = {
   'dates.test.mts': 6,
   'sent.test.mts': 8,
   'failed.test.mts': 8,
+  'slack.test.mts': 8,
   'repeat.test.mts': 5,
   'picked.test.mts': 8,
   'continued.test.mts': 8,
+  'kept.test.mts': 5,
   'reasoned.test.mts': 5,
   'forged.test.mts': 6,
   'port.test.mts': 4,

@@ -1,33 +1,60 @@
-# Navigation icon motion
+# Action icon motion
 
-The sidebar rail, navigation search, drawer navigation and portaled account and Help menus
-opt in with `data-icon-motion-scope`. The same glyphs in panel lists, headers, dialogs
-and other unmarked surfaces stay static. Keep panel disclosures instantaneous and retain
-hover colors, focus indicators, loading feedback and panel transitions.
+`IconMotion` mounts once at the application boundary. Icons are static by default.
+Only the sidebar rail, drawer navigation and portaled account and Help menus declare
+`data-icon-motion-scope`. Portals need their own scope; a trigger's scope does not
+carry into its popup. Removing a scope cancels its active animations.
+
+Canonical Lucide SVGs retain their paths, sizes, colors, accessible names and
+interactive hosts. Custom glyphs select a recipe with `data-icon-motion`, which
+does not enable motion outside a scope. Use `off` to veto motion inside a scope.
+`ActionIcon` redraws Projects, Automations, Insights, Prompts and MCP with the
+same artwork cut into parts; they keep their Lucide class and select a recipe by
+their own `data-icon-motion` name, so a plain Lucide copy of the glyph stays still.
+
+The recipe registry is an explicit list of moving SVG parts. Its selectors refer
+to the installed Lucide 0.528 artwork. Check those selectors, and the drawings in
+`ActionIcon`, when updating Lucide. Do not add a fallback animation for unknown
+graphics. Model-provider logos, status indicators, loading spinners, individual
+folder icons, overflow dots and disclosure chevrons remain static. The usage
+gauge, account avatar and overflow menus stay static. State feedback such as Copy
+to Check is not hover motion: `MorphIcon` morphs it on every surface, and reduced
+motion swaps it instantly.
 
 ## Motion language
 
-- One 360 ms gesture per fine-pointer entry. Parts share a clock and can use different
-  windows within it. Each returns to its starting pose, even while the pointer stays put.
-- For example, the chat bubbles answer each other, the robot blinks and the store door
-  swings inward. Transform only the artwork so the control and label never move.
-- Recipes target the installed Lucide 0.528 SVG parts. Check their order when updating
-  Lucide. The custom gear names its own recipe. The usage button names its own
-  recipe so the gauge can respond without changing the shared component.
-  Unknown graphics get no fallback animation.
-- Leaving mid-gesture reverses the current playhead. Re-entry during reversal reuses it.
-  Completion releases the animations and observer. Pressing a hovered control never
-  delays the action or changes playback speed.
-- Require `(hover: hover) and (pointer: fine)` and a non-touch pointer. Keyboard focus,
-  keyboard activation and touch do not start motion. Reduced motion cancels active
-  effects immediately. Missing Web Animations support leaves the controls static.
-- Apply SVG transform origins once and restore them on cleanup. Each active control
-  observes its own subtree and the direct ancestor chain only. Disable, detach, glyph
-  changes, document hiding and window blur cancel affected effects.
+- Small movements inside a stable icon; no loops.
+- Recipes animate `transform` and `strokeDashoffset`. Sidebar, account and Help
+  movements never change opacity, color or brightness.
+- A `held` part (Projects, Skills, Automations, Insights, Prompts, MCP) springs to
+  a pose and stays while the pointer does. Entering and leaving each spring forward
+  from wherever the part is, so the way back starts at once.
+- A `once` part (New chat, Chats, Agents, Bookmarks, Marketplace, Exhibits) plays
+  to its end even when the pointer leaves first, and ends as it rests.
+- Every other part returns to rest by itself and runs backwards from its current
+  playhead when the pointer leaves early.
+- Fine-pointer hover only (`(hover: hover) and (pointer: fine)` with non-touch pointer).
+  Keyboard focus (`Tab` / `:focus-visible`), keyboard activation (`Enter` / `Space`), and touch
+  interactions stay immediate and static so focus feedback and taps remain responsive apart from
+  hover. A press during a fine-pointer hover changes nothing.
+- Transform origins use SVG view-box coordinates applied statically on the target element (and
+  restored on cleanup) rather than animated per frame. No custom frame loop, timer, React hover
+  state or per-icon hooks; icons stay static if WAAPI is unavailable or rejects a keyframe
+  property.
+- Reduced motion suppresses motion and cancels any active effect immediately.
+- Disable, detach, change glyph, hide the document, or blur the window: cancel
+  affected effects. Each active control observes only its own subtree and non-subtree ancestor chain
+  (never `document.documentElement` with `subtree: true`), and disconnects immediately on disposal
+  or once nothing is left to move, hold or reverse.
+
+The New chat, Chats, Projects, Agents, Skills and Bookmarks movements follow
+[lucide-animated](https://github.com/pqoqubbw/icons) (MIT).
 
 ## Verification
 
-Run the controller tests, then check native playback in the app. Exercise rapid
-exit and re-entry, the account and Help portals, reduced motion, keyboard navigation
-and a touch viewport. Check both the Projects navigation icon and a project row to
-confirm that only the navigation icon moves.
+Controller tests cover delegation, fine-pointer hover vs touch and keyboard modality, held and
+play-once movements, scoped
+observer isolation and cleanup, static transform-origin restoration, interruption, nested controls,
+reduced motion, disabled/detached controls, state swaps, portals, WAAPI fallback and cleanup.
+Check native animation playback in the running application as well: jsdom tests
+cannot prove browser interpolation or subjective motion quality.

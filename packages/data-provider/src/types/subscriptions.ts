@@ -9,6 +9,13 @@ import { renewRunGrantSchema, scheduleAuthorizationSchema } from './runGrant';
 import { subscriptionWhenSchema } from '../events/fields';
 import { partialWithoutDefaults } from '../zod';
 
+/**
+ * Whose events may start a run: accounts linked to a user here, accounts with write access
+ * to the item's repository, or anyone.
+ */
+export const subscriptionActors = ['linked', 'write', 'any'] as const;
+export type SubscriptionActors = (typeof subscriptionActors)[number];
+
 /** The tools behind the `subscribe` capability. */
 export const FIND_SUBSCRIPTIONS = 'find_subscriptions';
 export const SUBSCRIBE = 'subscribe';
@@ -16,6 +23,42 @@ export const UNSUBSCRIBE = 'unsubscribe';
 /** Starts the description of a `subscribe` approval, before the name of the agent. The agent
  *  reads it too, as the answer to a call that the person refused. */
 export const SUBSCRIBE_AGENT_LABEL = 'Follows only with approval. Agent: ';
+export const followTermsSchema = z.object({
+  days: z.number().int().positive(),
+  actors: z.enum(subscriptionActors),
+  bots: z.boolean(),
+  checks: z.boolean().optional(),
+  conditions: z.boolean().optional(),
+});
+export type FollowTerms = z.infer<typeof followTermsSchema>;
+
+/** Keep the terms before the free-form name, so a name cannot supply or override them. */
+export function subscribeReason(agent: string, terms: FollowTerms): string {
+  const conditions = terms.conditions ? ' Conditions apply.' : '';
+  return `Follow for ${terms.days} ${terms.days === 1 ? 'day' : 'days'}. Actors: ${terms.actors}. Bots: ${terms.bots ? 'yes' : 'no'}.${terms.checks ? ' Checks exempt.' : ''}${conditions} Agent: ${agent}`;
+}
+
+export function readSubscribeReason(
+  text?: string,
+): { agent: string; terms?: FollowTerms } | undefined {
+  if (text == null) return;
+  if (text.startsWith(SUBSCRIBE_AGENT_LABEL))
+    return { agent: text.slice(SUBSCRIBE_AGENT_LABEL.length) };
+  const match =
+    /^Follow for (\d+) days?\. Actors: (write|linked|any)\. Bots: (yes|no)\.( Checks exempt\.)?( Conditions apply\.)? Agent: /.exec(
+      text,
+    );
+  if (!match) return;
+  const terms = followTermsSchema.safeParse({
+    days: Number(match[1]),
+    actors: match[2],
+    bots: match[3] === 'yes',
+    ...(match[4] && { checks: true }),
+    ...(match[5] && { conditions: true }),
+  });
+  if (terms.success) return { agent: text.slice(match[0].length), terms: terms.data };
+}
+
 /** Longest instructions an agent may leave itself for the events of one item. */
 export const SUBSCRIBE_INSTRUCTIONS_MAX = 2000;
 
@@ -25,13 +68,6 @@ export const SUBSCRIBE_INSTRUCTIONS_MAX = 2000;
  */
 export const subscriptionTargets = ['new'] as const;
 export type SubscriptionTarget = (typeof subscriptionTargets)[number];
-
-/**
- * Whose events may start a run: accounts linked to a user here, accounts with write access
- * to the item's repository, or anyone.
- */
-export const subscriptionActors = ['linked', 'write', 'any'] as const;
-export type SubscriptionActors = (typeof subscriptionActors)[number];
 
 /**
  * Bounds on what one subscription stores. They keep a row and its index entries small; the
@@ -358,13 +394,14 @@ export type SubscriptionCreate = z.infer<typeof subscriptionCreateSchema>;
 export type SubscriptionCreateInput = z.input<typeof subscriptionCreateSchema>;
 
 /**
- * An edit. A subscription stays on the connection and agent it was created for. `null`
+ * An edit keeps the agent. Only a removed connection can be replaced. `null`
  * clears a field that may be left out, and the deployment's value then applies.
  */
 export const subscriptionUpdateSchema = partialWithoutDefaults(
   subscriptionCreateSchema.omit({ connection: true, agentId: true, authorization: true }),
 )
   .extend({
+    replacement: subscriptionCreateSchema.shape.connection.optional(),
     filters: subscriptionFiltersSchema.nullable().optional(),
     when: subscriptionWhenSchema.nullable().optional(),
     /** `null` clears it: every event then starts a conversation of its own. */
@@ -408,6 +445,8 @@ export interface Subscription {
   tenantId?: string;
   /** The connection whose deliveries it listens to. */
   connection: string;
+  /** Derived for an owner listing, never accepted on write. */
+  connectionRemoved?: boolean;
   agentId: string;
   events: string[];
   filters?: SubscriptionFilters;

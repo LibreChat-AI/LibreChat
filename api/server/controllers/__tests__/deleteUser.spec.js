@@ -16,6 +16,7 @@ const mockUpdateUser = jest.fn();
 const mockFindToken = jest.fn();
 const mockVerifyOTPOrBackupCode = jest.fn();
 const mockDeleteAllUserPluginAuths = jest.fn();
+const mockLoseAgentSecretsOfUser = jest.fn().mockResolvedValue(0);
 const mockProcessDeleteRequest = jest.fn();
 const mockDeleteToolCalls = jest.fn();
 const mockDeleteUserAgents = jest.fn();
@@ -50,9 +51,13 @@ jest.mock('@librechat/data-schemas', () => ({
   logger: { error: jest.fn(), info: jest.fn(), warn: jest.fn() },
   webSearchKeys: [],
   getSettledSearchUploads: () => [],
-  createConnections: () => ({ withdrawAdded: mockWithdrawConnections }),
+  tenantStorage: new (require('node:async_hooks').AsyncLocalStorage)(),
   createSubscriptions: () => ({ purge: mockPurgeSubscriptions }),
   UserNotDeletedError: class UserNotDeletedError extends Error {},
+}));
+
+jest.mock('~/server/services/Events/tokens', () => ({
+  removal: { erase: mockWithdrawConnections },
 }));
 
 jest.mock('librechat-data-provider', () => ({
@@ -123,6 +128,7 @@ jest.mock('~/models', () => ({
   updateUserPlugins: (...args) => mockUpdateUserPlugins(...args),
   deleteUserById: (...args) => mockDeleteUserById(...args),
   deleteAllUserPluginAuths: (...args) => mockDeleteAllUserPluginAuths(...args),
+  loseAgentSecretsOfUser: (...args) => mockLoseAgentSecretsOfUser(...args),
   beginAgentTriggerUserDeletion: (...args) => mockBeginAgentTriggerUserDeletion(...args),
   isAgentTriggerUserDeletionOwner: jest.fn().mockResolvedValue(true),
   cancelAgentTriggerUserDeletion: (...args) => mockCancelAgentTriggerUserDeletion(...args),
@@ -419,6 +425,7 @@ describe('deleteUserController - 2FA enforcement', () => {
     );
     expect(mockDeletePasskeysByUser).toHaveBeenCalledWith(USER_ID);
     expect(mockDeleteAllUserPluginAuths).toHaveBeenCalledWith(USER_ID);
+    expect(mockLoseAgentSecretsOfUser).toHaveBeenCalledWith(USER_ID);
     expect(mockDeleteAllSharedLinksWithCleanup).toHaveBeenCalledWith(USER_ID, {
       awaitCleanup: true,
     });

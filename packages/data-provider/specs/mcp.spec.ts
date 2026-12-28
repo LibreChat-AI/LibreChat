@@ -691,6 +691,16 @@ describe('MCP schemas', () => {
       expect(result.success).toBe(false);
     });
 
+    it('accepts the exception from the issuer check only from an admin', () => {
+      const server = {
+        type: 'streamable-http',
+        url: 'https://mcp-server.com/http',
+        oauth: { skip_issuer_check: true },
+      };
+      expect(MCPServerUserInputSchema.safeParse(server).success).toBe(false);
+      expect(MCPOptionsSchema.parse(server).oauth?.skip_issuer_check).toBe(true);
+    });
+
     it('should continue accepting non-audience OAuth fields from user-managed configuration', () => {
       const result = MCPServerUserInputSchema.safeParse({
         type: 'streamable-http',

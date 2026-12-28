@@ -208,6 +208,7 @@ describe('setUpRemoteAgentRun', () => {
       actions,
       model: 'gpt-4o',
       tool_options: undefined,
+      secret_tools: undefined,
       tool_resources: undefined,
       codeExecutionContext: {} as never,
     });

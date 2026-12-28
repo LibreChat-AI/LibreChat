@@ -1262,11 +1262,13 @@ describe('AgentClient - interrupt discovery persistence', () => {
         loadedTools: [],
         configurable: {
           req: authorReq,
+          skillScope: { ids: [], selectedByAgent: false },
           accessibleSkillIds: [],
           skillAuthoringAvailable: true,
           fileAuthoringToolNames: new Set(['create_file', 'edit_file']),
         },
       }),
+      checkSkillUse: () => ({ user: async () => authorReq.user, accept: async () => false }),
       getSkillByName: async () => null,
       canCreateSkill: async () => true,
       createSkill: async () => ({ skill: authoredSkill, warnings: [] }),

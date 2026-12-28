@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import { ErrorTypes } from 'librechat-data-provider';
 import type { AppConfig, UserRecord } from '@librechat/data-schemas';
@@ -10,6 +11,7 @@ import type {
   CreateUserIfAbsent,
   LoginUserResolution,
 } from './provision';
+import { profileEmail, profileText } from './profile';
 import { withBootstrapRole } from './bootstrap';
 import { createUserOnce } from './provision';
 
@@ -29,8 +31,9 @@ export function resolveLdapId(entry: Record<string, unknown>, configured?: strin
   const attributes = configured ? [configured, ...LDAP_ID_ATTRIBUTES] : LDAP_ID_ATTRIBUTES;
   const attribute = attributes.find((name) => entry[name]);
   const value = attribute && entry[attribute];
+  // The ID must stay pinned to the first value even when later values are usable.
   const id: unknown = Array.isArray(value) ? value[0] : value;
-  if (typeof id === 'string' && id) {
+  if (typeof id === 'string' && id.trim()) {
     return id;
   }
   logger.error(
@@ -39,25 +42,87 @@ export function resolveLdapId(entry: Record<string, unknown>, configured?: strin
   return null;
 }
 
+function first(value: unknown): unknown {
+  const present = (item: unknown) =>
+    item != null && (typeof item !== 'string' || item.trim() !== '');
+  if (Array.isArray(value)) return value.find(present);
+  return present(value) ? value : undefined;
+}
+
+function idAddress(ldapId: string): string {
+  // ldapjs supplies ;binary attributes as base64. Preserve the exact lookup key, including case.
+  return createHash('sha256').update(ldapId).digest('hex') + '@ldap.local';
+}
+
+export function ldapProfile(
+  entry: Record<string, unknown>,
+  ldapId: string,
+  fields: { fullName?: string; username?: string; email?: string },
+): { name?: string; username: string; email: string; generated: boolean } | null {
+  const name = fields.fullName
+    ? fields.fullName
+        .split(',')
+        .map((field) => profileText(entry[field.trim()]))
+        .filter(Boolean)
+        .join(' ')
+    : profileText(entry.cn) ||
+      profileText(entry.name) ||
+      profileText(entry.commonname) ||
+      profileText(entry.displayName);
+  const username =
+    (fields.username && profileText(first(entry[fields.username]))) ||
+    profileText(first(entry.givenName)) ||
+    profileText(first(entry.mail));
+  const configured = fields.email && first(entry[fields.email]);
+  const mail = configured || first(entry.mail);
+  if (mail != null) {
+    return profileEmail(mail)
+      ? { name: name || undefined, username, email: mail, generated: false }
+      : null;
+  }
+
+  const usable =
+    username.length <= 64 &&
+    !/^[a-f0-9]{64}$/i.test(username) &&
+    username.split('.').every((part) => /^[a-z0-9_+'-]+$/i.test(part));
+  return {
+    name: name || undefined,
+    username,
+    email: usable ? username + '@ldap.local' : idAddress(ldapId),
+    generated: true,
+  };
+}
+
 type LdapDone = (error: unknown, user?: unknown, info?: { message: string }) => void;
 
 /**
  * Builds the LDAP verify callback: `login` runs only for a directory entry with a usable account
  * id, and any other sign-in is refused before a lookup.
  */
-export function createLdapVerify<T extends Record<string, unknown>>(
-  login: (entry: T, ldapId: string, done: LdapDone) => Promise<void>,
-  configured?: string,
+export function createLdapVerify(
+  login: (
+    profile: NonNullable<ReturnType<typeof ldapProfile>>,
+    ldapId: string,
+    done: LdapDone,
+  ) => Promise<void>,
+  fields: Parameters<typeof ldapProfile>[2] & { id?: string },
 ) {
-  return async (entry: T | null | undefined, done: LdapDone): Promise<void> => {
+  return async (
+    entry: Record<string, unknown> | null | undefined,
+    done: LdapDone,
+  ): Promise<void> => {
     if (!entry) {
       return done(null, false, { message: 'Invalid credentials' });
     }
-    const ldapId = resolveLdapId(entry, configured);
+    const ldapId = resolveLdapId(entry, fields.id);
     if (!ldapId) {
       return done(null, false, { message: ErrorTypes.AUTH_FAILED });
     }
-    return login(entry, ldapId, done);
+    const profile = ldapProfile(entry, ldapId, fields);
+    if (!profile) {
+      return done(null, false, { message: ErrorTypes.AUTH_FAILED });
+    }
+    return login(profile, ldapId, done);
   };
 }
 
@@ -72,7 +137,7 @@ export async function findLdapUser({
   findUser: FindUserByFields;
   ldapId: string;
 }): Promise<LoginUserResolution> {
-  if (typeof ldapId !== 'string' || !ldapId) {
+  if (typeof ldapId !== 'string' || !ldapId.trim()) {
     return { user: null, error: ErrorTypes.AUTH_FAILED };
   }
   const user = await findUser({ ldapId });
@@ -96,6 +161,7 @@ export async function provisionLdapUser({
   user,
   ldapId,
   email,
+  generated,
   username,
   name,
   appConfig,
@@ -112,7 +178,8 @@ export async function provisionLdapUser({
   ldapId: string;
   email: string;
   username: string;
-  name: string;
+  name?: string;
+  generated?: boolean;
   appConfig: AppConfig;
   getAppConfig: GetAppConfig;
   getBalanceConfig: GetBalanceConfig;
@@ -140,10 +207,18 @@ export async function provisionLdapUser({
           getAppConfig,
           getBalanceConfig,
           strategyName: 'ldapStrategy',
-          lookup: () => findLdapUser({ findUser, ldapId }),
-          createUserIfAbsent: async (...args) => {
+          lookup: async () => {
+            const found = await findLdapUser({ findUser, ldapId });
+            return found.user ? found : { user: null, error: ErrorTypes.AUTH_FAILED };
+          },
+          createUserIfAbsent: async (data, balance) => {
             await fence?.();
-            return createUserIfAbsent(...args);
+            const created = await createUserIfAbsent(data, balance);
+            if (created.ok || !generated || email === idAddress(ldapId)) return created;
+            // Let the unique index arbitrate simultaneous first logins with the same username.
+            // Both candidates have the same domain and are subject to the same policy.
+            await fence?.();
+            return createUserIfAbsent({ ...data, email: idAddress(ldapId) }, balance);
           },
           findBalanceByUser,
         }),
@@ -153,10 +228,36 @@ export async function provisionLdapUser({
     accountConfig = result.appConfig;
   }
 
+  if (generated && account.email?.endsWith('@ldap.local')) {
+    email = account.email;
+  }
   const directoryValues = { provider: 'ldap', ldapId, email, username, name };
   return {
     user: Object.assign({}, account, directoryValues),
     appConfig: accountConfig,
     error: null,
   };
+}
+
+/** A returning user may lose their mail attribute after another user claimed the username address. */
+export async function finishLdapLogin(
+  account: UserRecord,
+  generated: boolean,
+  update: (id: string, fields: Partial<UserRecord>) => Promise<UserRecord | null>,
+  done: LdapDone,
+): Promise<void> {
+  const { _id, provider, ldapId, email, username, name } = account;
+  if (!ldapId) return done(null, false, { message: ErrorTypes.AUTH_FAILED });
+  const save = async (address: string, retry: boolean): Promise<UserRecord | null> => {
+    try {
+      return await update(_id.toString(), { provider, ldapId, email: address, username, name });
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 11000)) throw error;
+      if (!retry || address === idAddress(ldapId)) return null;
+      return save(idAddress(ldapId), false);
+    }
+  };
+  const user = await save(email, generated);
+  if (!user) return done(null, false, { message: ErrorTypes.AUTH_FAILED });
+  done(null, user);
 }

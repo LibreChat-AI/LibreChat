@@ -499,6 +499,19 @@ describe('a sign-in and the connections under way in the browser', () => {
     await expect(same.finish('first')).resolves.toEqual({ either: true, both: true });
   });
 
+  it('marks each provider sign-in by the same person but leaves the marker alone on refresh', async () => {
+    const { signIn } = browser('/oauth/openid/callback', openid);
+    const marker = async (issue: typeof signIn) => {
+      const response = await issue('alice');
+      return response.get('Set-Cookie')?.find((cookie) => cookie.startsWith('provider_sign_in='));
+    };
+    const first = await marker(signIn);
+    expect(first).toBeDefined();
+    expect(first).not.toContain('HttpOnly');
+    expect(await marker(signIn)).not.toBe(first);
+    expect(await marker(browser('/api/auth/refresh', openid).signIn)).toBeUndefined();
+  });
+
   it('completes a connection started after a provider sign-in, across a refresh', async () => {
     const { signIn, start, finish } = browser('/oauth/google/callback', local);
     await signIn('first');

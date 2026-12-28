@@ -66,6 +66,8 @@ export type QueuedMessage = {
   server?: {
     id?: string;
     status: 'sending' | 'uncertain' | 'indeterminate' | 'rejected' | 'queued' | 'claimed';
+    /** Nothing could run the turn yet, and the server goes on trying. */
+    waiting?: true;
     errorCode?: string;
     errorMessage?: string;
     /** Observation time for a transport-ambiguous enqueue. The logical item

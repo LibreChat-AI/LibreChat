@@ -137,7 +137,7 @@ export default function Integrations() {
   const langfuseRef = useRef<HTMLDivElement>(null);
   const triggers = useRef(new Map<Key, HTMLButtonElement | null>());
 
-  const connections = list.data?.connections ?? [];
+  const connections = (list.data?.connections ?? []).filter((one) => !one.removing);
   const named = (provider: 'github' | 'linear') =>
     connections.filter((one) => one.provider === provider);
   const suspended = (provider: 'github' | 'linear') =>
@@ -180,7 +180,18 @@ export default function Integrations() {
         ...named('github').map((one) => one.name ?? one.account.name),
       ]),
     ).join(', ') || undefined;
+  const sharedOnly =
+    named('github').length > 0 &&
+    githubAccounts.length === 0 &&
+    !integrations.isError &&
+    integrations.data != null &&
+    !pull.isError &&
+    (pullProvider !== 'github' || (pull.data != null && !pullConnected));
+  const canConnect = signsIn || (pullShown && pullProvider === 'github');
   const githubAttention =
+    (githubAccounts.some((one) => one.disconnecting)
+      ? localize('com_ui_pr_account_disconnecting')
+      : undefined) ??
     attention('github') ??
     (githubAccounts.some((one) => one.status !== 'active')
       ? localize('com_ui_integrations_account_reconnect_needed')
@@ -208,13 +219,21 @@ export default function Integrations() {
     (canList && githubOffered) ||
     (pullShown && pullProvider === 'github') ||
     signsIn ||
+    integrations.data?.cleanupFailed ||
     githubAccounts.length > 0
   ) {
     entries.push({
       key: 'github',
       name: localize('com_ui_pr_provider_github'),
       icon: <Mark Icon={GithubIcon} />,
-      detail: githubNames,
+      detail: sharedOnly
+        ? localize(
+            canConnect
+              ? 'com_ui_integrations_github_shared_connect'
+              : 'com_ui_integrations_github_shared',
+            { names: githubNames },
+          )
+        : githubNames,
       connected:
         named('github').length > 0 ||
         githubAccounts.length > 0 ||

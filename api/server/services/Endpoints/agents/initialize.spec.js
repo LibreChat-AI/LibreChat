@@ -1,3 +1,4 @@
+const http = require('node:http');
 const mongoose = require('mongoose');
 const {
   ResourceType,
@@ -9,6 +10,8 @@ const {
   MAX_SUBAGENT_RUN_CONFIGS,
   Constants,
   ErrorTypes,
+  agentsEndpointSchema,
+  appendAgentIdSuffix,
 } = require('librechat-data-provider');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { readChatTurnState } = require('@librechat/api');
@@ -112,6 +115,12 @@ jest.mock('./linkedInstructions', () => ({
 jest.mock('~/cache', () => ({
   logViolation: jest.fn(),
   getLogStores: jest.fn(),
+}));
+
+/** Only the logger is mocked elsewhere; loading real tools also needs the managers. */
+jest.mock('~/config', () => ({
+  ...jest.requireActual('~/config'),
+  logger: require('@librechat/data-schemas').logger,
 }));
 
 const { createInitializeClient, initializeClient } = require('./initialize');
@@ -5498,5 +5507,171 @@ describe('initializeClient — subagent loading', () => {
     /** Only one initializeAgent call — for the primary. No subagent loaded. */
     expect(mockInitializeAgent).toHaveBeenCalledTimes(1);
     expect(agentClientArgs.agent.subagentAgentConfigs).toEqual([]);
+  });
+});
+
+describe('initializeClient: tool batches of a run that shares files', () => {
+  const real = jest.requireActual('@librechat/api');
+  const service = jest.requireActual('~/server/services/ToolService');
+  let mongoServer;
+  let testUser;
+
+  beforeAll(async () => {
+    mongoServer = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
+    await mongoose.connect(mongoServer.getUri());
+  });
+
+  afterAll(async () => {
+    await mongoose.disconnect();
+    await mongoServer?.stop();
+  });
+
+  beforeEach(async () => {
+    await mongoose.connection.dropDatabase();
+    jest.clearAllMocks();
+    await db.seedDatabase();
+    testUser = await User.create({ email: 'batch@example.com', name: 'Batch', role: 'USER' });
+    mockValidateAgentModel.mockResolvedValue({ isValid: true });
+    mockInitializeAgent.mockImplementation(real.initializeAgent);
+    loadAgentTools.mockImplementation(service.loadAgentTools);
+    mockLoadToolsForExecution.mockImplementation(service.loadToolsForExecution);
+    require('~/cache').getLogStores.mockImplementation(jest.requireActual('~/cache').getLogStores);
+  });
+
+  /** Starts a run as the web chat does and returns how its model's tool calls are answered. */
+  const startRun = async ({ baseURL = 'https://code-a.example.com/v1', added = false } = {}) => {
+    const environment = {
+      id: 'managed',
+      name: 'Managed',
+      type: 'managed',
+      baseURL,
+      default: true,
+    };
+    const config = {
+      endpoints: {
+        agents: agentsEndpointSchema.parse({
+          fileSharing: { enabled: true },
+          capabilities: ['tools', 'execute_code', 'stateful_code_sessions', 'subagents'],
+          statefulCodeSessions: {
+            allowedEnvironments: ['user'],
+            environments: [environment],
+          },
+        }),
+      },
+    };
+    mockGetAppConfig.mockResolvedValue(config);
+    const req = {
+      user: { id: testUser._id.toString(), role: 'USER' },
+      body: { conversationId: 'conv_1', files: [] },
+      resolvedConversation: null,
+      config,
+      ...asTurn({ streamId: 'stream-1' }),
+    };
+    const agent = await createAgent({
+      id: PRIMARY_ID,
+      name: 'Primary',
+      provider: 'openAI',
+      model: 'gpt-4',
+      author: testUser._id,
+      tools: ['calculator', 'execute_code'],
+      stateful_code_sessions: true,
+      subagents: { enabled: true, shareFiles: true, agent_ids: [] },
+    });
+    const beside =
+      added &&
+      (await createAgent({
+        id: 'agent_beside',
+        name: 'Beside',
+        provider: 'openAI',
+        model: 'gpt-4',
+        author: testUser._id,
+        tools: ['calculator', 'execute_code'],
+        stateful_code_sessions: true,
+      }));
+    if (added) {
+      processAddedConvo.mockImplementationOnce(
+        jest.requireActual('./addedConvo').processAddedConvo,
+      );
+    }
+    const controller = new AbortController();
+    await initializeClient({
+      req,
+      res: {},
+      signal: controller.signal,
+      endpointOption: {
+        agent: Promise.resolve(agent.toObject?.() ?? agent),
+        agent_id: PRIMARY_ID,
+        model_parameters: { model: 'gpt-4' },
+        endpoint: 'agents',
+        ...(beside && {
+          addedConvo: { agent_id: beside.id, endpoint: 'agents', model: 'gpt-4' },
+        }),
+      },
+    });
+    const agentIds = beside ? [PRIMARY_ID, appendAgentIdSuffix(beside.id, 1)] : [PRIMARY_ID];
+    capturedToolExecuteOptions.runFiles.activate('run-1', 'conv_1', agentIds, controller.signal);
+    const handler = real.createToolExecuteHandler(capturedToolExecuteOptions);
+    const call = (...toolCalls) =>
+      new Promise((resolve, reject) => {
+        handler.handle('on_tool_execute', {
+          toolCalls,
+          agentId: agentIds.at(-1),
+          configurable: { req, thread_id: 'conv_1' },
+          metadata: { thread_id: 'conv_1' },
+          signal: controller.signal,
+          resolve,
+          reject,
+        });
+      });
+    return { call, environment: config.endpoints.agents.statefulCodeSessions.environments[0] };
+  };
+
+  const sum = { id: 'call_sum', name: 'calculator', args: { input: '2+3' } };
+  const shell = { id: 'call_shell', name: 'bash_tool', args: { command: 'true' } };
+
+  it('answers a tool outside the code environment of a stateful agent', async () => {
+    const { call } = await startRun();
+
+    await expect(call(sum)).resolves.toEqual([
+      expect.objectContaining({ toolCallId: 'call_sum', status: 'success', content: '5' }),
+    ]);
+  });
+
+  it('runs a code call of a stateful agent added beside the first', async () => {
+    const service = http.createServer((request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ session_id: 's', stdout: 'ran', stderr: '', files: [] }));
+    });
+    await new Promise((resolve) => service.listen(0, '127.0.0.1', resolve));
+    try {
+      const { call } = await startRun({
+        baseURL: `http://127.0.0.1:${service.address().port}/v1`,
+        added: true,
+      });
+
+      await expect(call(shell)).resolves.toEqual([
+        expect.objectContaining({ toolCallId: 'call_shell', status: 'success' }),
+      ]);
+    } finally {
+      await new Promise((resolve) => service.close(resolve));
+    }
+  });
+
+  it('refuses only the code call once its route is no longer that of the run', async () => {
+    const { call, environment } = await startRun();
+    environment.baseURL = 'https://code-b.example.com/v1';
+
+    const results = await call(shell, sum);
+
+    expect(results).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          toolCallId: 'call_shell',
+          status: 'error',
+          errorMessage: expect.stringContaining('environment changed during this run'),
+        }),
+        expect.objectContaining({ toolCallId: 'call_sum', status: 'success', content: '5' }),
+      ]),
+    );
   });
 });

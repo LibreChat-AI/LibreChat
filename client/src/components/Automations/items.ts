@@ -201,7 +201,10 @@ export function eventItem(
       ? grantLabels[grantState as keyof typeof grantLabels]
       : undefined;
   let attention: AttentionState | undefined;
-  if (subscription.suspended != null) {
+  if (subscription.connectionRemoved) {
+    const label = localize('com_ui_events_connection_gone');
+    attention = { tone: 'warning', label, detail: label };
+  } else if (subscription.suspended != null) {
     const count = subscription.suspended.failures;
     attention = {
       tone: 'error',
@@ -242,7 +245,8 @@ export function eventItem(
     provider: connection?.provider,
     when:
       connection != null ? connectionText(connection) : localize('com_ui_events_connection_gone'),
-    enabled: subscription.enabled && subscription.suspended == null,
+    enabled:
+      !subscription.connectionRemoved && subscription.enabled && subscription.suspended == null,
     note: access,
     attention,
     codeWorkspaces: connection?.shape?.codeWorkspaces === true,

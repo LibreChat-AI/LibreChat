@@ -12,7 +12,7 @@ import type { ServerRequest } from '../types/http';
 import type { ConversationClaim } from './claim';
 import { canSettleScheduleInitialization, registerFixedOccurrenceJob } from './occurrence';
 import { isValidMessageId, MAX_RESPONSE_MESSAGE_ID_LENGTH } from '../utils/message';
-import { classifyTurnFailure } from '../agents/authority/settle';
+import { AGENT_GONE, classifyTurnFailure } from '../agents/authority/settle';
 import { verifyFixedScheduleToken } from '../crypto/jwt';
 import { isRedisOutage } from '../stream/redisOutage';
 import { isManualFire } from '../agents/chat/origin';
@@ -459,7 +459,8 @@ export function createScheduleDispatch(
       const settleOutcome = async ({
         status,
         error,
-        clearConversationId = false,
+        /** A new chat whose agent is gone was never made. */
+        clearConversationId = isNew && error === AGENT_GONE,
         onlyStarted,
       }: Outcome) => {
         const {

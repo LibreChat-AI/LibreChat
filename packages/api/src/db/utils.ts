@@ -9,22 +9,44 @@ import type { mongo } from 'mongoose';
  */
 export async function ensureCollectionExists(db: mongo.Db, collectionName: string): Promise<void> {
   try {
-    const collections = await db.listCollections({ name: collectionName }).toArray();
-    if (collections.length === 0) {
-      await db.createCollection(collectionName);
-      logger.info(`Created collection: ${collectionName}`);
-    } else {
+    const collections = await db
+      .listCollections({ name: collectionName }, { nameOnly: true, authorizedCollections: true })
+      .toArray();
+    if (collections.length > 0) {
       logger.debug(`Collection already exists: ${collectionName}`);
+      return;
     }
-  } catch (error) {
-    logger.error(`Failed to check/create "${collectionName}" collection:`, error);
-    // If listCollections fails, try alternative approach
+  } catch {
+    // Restricted roles may be able to read a collection but not list or create it.
+    const collection = db.collection(collectionName);
     try {
-      // Try to access the collection directly - this will create it in MongoDB if it doesn't exist
-      await db.collection(collectionName).findOne({}, { projection: { _id: 1 } });
-    } catch (createError) {
-      logger.error(`Could not ensure collection ${collectionName} exists:`, createError);
+      if ((await collection.indexes()).length > 0) {
+        return;
+      }
+    } catch {
+      // A document proves existence, but an empty read cannot.
+      const readable = await collection
+        .findOne({}, { projection: { _id: 1 } })
+        .then(Boolean, () => false);
+      if (readable) {
+        return;
+      }
     }
+  }
+
+  try {
+    await db.createCollection(collectionName);
+    logger.info(`Created collection: ${collectionName}`);
+  } catch (error) {
+    // Another process may have created it since the check.
+    if (
+      error instanceof Error &&
+      (('code' in error && error.code === 48) ||
+        ('codeName' in error && error.codeName === 'NamespaceExists'))
+    ) {
+      return;
+    }
+    throw error;
   }
 }
 

@@ -100,7 +100,10 @@ export class Chat {
       headers: PROTOCOL,
       step: again ? 'second stream' : 'stream',
     });
-    this.harness.provider.followed?.open();
+    const { provider, server } = this.harness;
+    /* With a process of its own for runs, the server says so itself, once it has joined the run. */
+    if (server.host && stream.status === 200) await provider.followed?.opened;
+    else provider.followed?.open();
     return stream;
   }
 

@@ -128,7 +128,7 @@ export interface ListingInstallMethods {
     attempts?: number;
     /** The reviewed dependency versions this attempt installs; `null` clears an earlier attempt's map. */
     dependencies?: Record<string, string> | null;
-    error?: { code: string };
+    error?: IInstall['error'];
   }) => Promise<InstallRow | null>;
   withInstallGrant: (
     targetId: Id,
@@ -484,21 +484,9 @@ export function createListingInstallMethods(
     }
   }
 
-  async function setInstallState(params: {
-    id: Id;
-    state: InstallState;
-    from?: InstallState[];
-    versionId?: Id;
-    /** Moves the row to a new copy id, for a rebuild that cannot reuse the old one. */
-    targetId?: Id;
-    /** Applies only while the row still points at this copy id, so a stale worker cannot overwrite a successor. */
-    fromTargetId?: Id;
-    /** Restarts the repair budget, for a rebuild onto a fresh copy. */
-    attempts?: number;
-    /** The reviewed dependency versions this attempt installs; `null` clears an earlier attempt's map. */
-    dependencies?: Record<string, string> | null;
-    error?: { code: string };
-  }): Promise<InstallRow | null> {
+  async function setInstallState(
+    params: Parameters<ListingInstallMethods['setInstallState']>[0],
+  ): Promise<InstallRow | null> {
     const map = params.dependencies;
     const dependencies = map
       ? Object.entries(map).map(([listingId, versionId]) => ({ listingId, versionId }))

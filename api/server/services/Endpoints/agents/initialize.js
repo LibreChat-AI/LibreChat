@@ -25,6 +25,7 @@ const {
   createChatSdkFileSession,
   createA2AFileHost,
   createArtifactChannel,
+  createToolProgressEmitter,
   getCodeApiAuthHeaders,
   hasEntityEmbeddings,
   prepareChatRun,
@@ -273,6 +274,11 @@ const initializeClientWithProvider = async ({
         },
         emitAttachment: createAttachmentEmitter({ streamId, jobCreatedAt }),
         emitPtcProgress: createPtcProgressEmitter({ streamId, jobCreatedAt }),
+        emitToolProgress: createToolProgressEmitter({
+          streamId,
+          jobCreatedAt,
+          streams: GenerationJobManager,
+        }),
         skillTools: getSkillToolDeps(),
         primer: {
           getAuthHeaders: (workerId) => getCodeApiAuthHeaders(req, workerId),

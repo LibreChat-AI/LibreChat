@@ -1335,7 +1335,7 @@ export const ContentParts: NamedExoticComponent<ContentPartsProps> = memo(functi
       },
     [props.slots],
   );
-  const { renderApp, renderResource, renderSources, renderWorkspaceChanges } = slots;
+  const { renderApp, renderAfter, renderResource, renderSources, renderWorkspaceChanges } = slots;
   const summarized = renderWorkspaceChanges != null;
   const useAppsEnabled = slots.useAppsEnabled ?? useAppsAllowed;
   const appsEnabled = useAppsEnabled() && renderApp != null;
@@ -1633,6 +1633,11 @@ export const ContentParts: NamedExoticComponent<ContentPartsProps> = memo(functi
                     </AppSuppressionContext.Provider>
                   )}
                 </SubagentAttachmentsContext.Provider>
+                {!props.edit &&
+                  !props.isCreatedByUser &&
+                  !props.isSubmitting &&
+                  isLatestMessage === true &&
+                  renderAfter?.({ content: props.content, messageId })}
               </ToolDisclosureContext.Provider>
             </ReasoningDisclosureContext.Provider>
           </ResourceContext.Provider>

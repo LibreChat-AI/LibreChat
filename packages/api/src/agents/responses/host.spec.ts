@@ -64,6 +64,7 @@ import { bufferSubagentUpdate } from '../aggregation';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createAgentRunEnvelope } from '../envelope';
 import { selfOriginFromAddress } from '~/app/origin';
+import { createProcessPresence } from '../presence';
 import { buildPendingAction } from '../hitl/policy';
 import { createAgentRunBalance } from '../balance';
 import { asTurn } from '~/agents/chat/turn.helper';
@@ -165,6 +166,7 @@ async function fixture(
     credentialId: string,
   ) => Promise<void>,
   concurrency?: AgentRunConcurrency,
+  presence?: BackgroundResponsesHostDependencies['presence'],
 ) {
   const config: AppConfig = {
     config: {},
@@ -212,6 +214,7 @@ async function fixture(
     balance: { holdDecision, releaseDecision },
     interactive,
     runs: concurrency,
+    presence,
     storage: new Proxy(storage, {
       get(target, property, receiver) {
         if (property === 'reserve')
@@ -2486,6 +2489,209 @@ it('preserves ordinary synchronous Responses and defaults background execution o
   expect(denied.status).toBe(403);
   expect(f.inputs).toHaveLength(1);
 });
+
+/**
+ * Two servers that share only the database: `ran` executes the run, `other` is the one that is
+ * left after it, or a second one beside it. The host under test acts as both.
+ */
+function servers() {
+  const open = () => {
+    const presence = createProcessPresence({
+      renewProcessPresence: db.renewProcessPresence,
+      isProcessGone: db.isProcessGone,
+      listGoneProcesses: db.listGoneProcesses,
+      removeGoneProcess: db.removeGoneProcess,
+      onError: () => {},
+      ttlMs: 1500,
+      beatMs: 50,
+    });
+    cleanup.push(async () => presence.stop());
+    return presence;
+  };
+  const ran = open();
+  const other = open();
+  return {
+    ran,
+    other,
+    open,
+    presence: {
+      id: ran.id,
+      isGone: other.isGone,
+      onGone: other.onGone,
+      start: () => {
+        ran.start();
+        other.start();
+      },
+    },
+  };
+}
+
+const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The server dies: it stops renewing, and its jobs are gone with its memory. */
+async function kill(server: ReturnType<typeof servers>['ran'], responseId: string) {
+  server.stop();
+  await GenerationJobManager.getJobStore().deleteJob(responseId);
+}
+
+it('names a server for a run only once the record of that server is stored', async () => {
+  let down = true;
+  const presence = createProcessPresence({
+    renewProcessPresence: async (processId, ttlMs) => {
+      if (down) throw new Error('The database is away');
+      return db.renewProcessPresence(processId, ttlMs);
+    },
+    isProcessGone: db.isProcessGone,
+    listGoneProcesses: db.listGoneProcesses,
+    removeGoneProcess: db.removeGoneProcess,
+    onError: () => {},
+  });
+  cleanup.push(async () => presence.stop());
+  expect(await presence.id()).toBeUndefined();
+  down = false;
+  const id = (await presence.id())!;
+  // A grace into the future matches any stored row, however fresh.
+  expect(await db.isProcessGone(id, -3_600_000)).toBe(true);
+});
+
+it('renews a record that has run out before a new run names it', async () => {
+  const presence = createProcessPresence({
+    renewProcessPresence: db.renewProcessPresence,
+    isProcessGone: db.isProcessGone,
+    listGoneProcesses: db.listGoneProcesses,
+    removeGoneProcess: db.removeGoneProcess,
+    onError: () => {},
+    ttlMs: 500,
+    // No beat of its own comes in time, as after an outage.
+    beatMs: 60_000,
+  });
+  cleanup.push(async () => presence.stop());
+  const id = (await presence.id())!;
+  await settle(700);
+  expect(await db.isProcessGone(id, 0)).toBe(true);
+
+  expect(await presence.id()).toBe(id);
+
+  expect(await db.isProcessGone(id, 0)).toBe(false);
+});
+
+it('ends nothing that a gone server left while it drains its own runs', async () => {
+  let draining = true;
+  const ended: string[] = [];
+  const presence = createProcessPresence({
+    renewProcessPresence: db.renewProcessPresence,
+    isProcessGone: db.isProcessGone,
+    listGoneProcesses: db.listGoneProcesses,
+    removeGoneProcess: db.removeGoneProcess,
+    onError: () => {},
+    isDraining: () => draining,
+    ttlMs: 500,
+    beatMs: 50,
+  });
+  cleanup.push(async () => presence.stop());
+  presence.onGone(async (processId) => {
+    ended.push(processId);
+    return false;
+  });
+  await db.renewProcessPresence('left-while-draining', -3_600_000);
+  presence.start();
+  await settle(900);
+  expect(ended).not.toContain('left-while-draining');
+
+  draining = false;
+
+  while (!ended.includes('left-while-draining')) await settle(50);
+});
+
+it('does not call a server gone when the database failed while it was asked', async () => {
+  let away = false;
+  let failing = false;
+  const presence = createProcessPresence({
+    renewProcessPresence: async (processId, ttlMs) => {
+      if (away) throw new Error('The database is away');
+      return db.renewProcessPresence(processId, ttlMs);
+    },
+    isProcessGone: async () => {
+      if (failing) {
+        away = true;
+        await settle(200);
+        away = false;
+      }
+      return true;
+    },
+    listGoneProcesses: db.listGoneProcesses,
+    removeGoneProcess: db.removeGoneProcess,
+    onError: () => {},
+    ttlMs: 500,
+    beatMs: 50,
+  });
+  cleanup.push(async () => presence.stop());
+  presence.start();
+  while (!(await presence.isGone('another'))) await settle(50);
+  failing = true;
+  expect(await presence.isGone('another')).toBe(false);
+});
+
+it('ends a background response once its server is gone, and never while it lives', async () => {
+  const { ran, other, open, presence } = servers();
+  const f = await fixture(undefined, undefined, '127.0.0.1', undefined, undefined, presence);
+  let finish!: (text: string) => void;
+  f.setGenerate(() => new Promise<string>((resolve) => (finish = resolve)));
+  const created = await f.client
+    .post('/api/agents/v1/responses')
+    .auth(f.credential.key, { type: 'bearer' })
+    .send({ model: 'agent', input: 'Long work', background: true, store: true })
+    .expect(202);
+  const id = created.body.id as string;
+  const read = () =>
+    f.client.get(`/api/agents/v1/responses/${id}`).auth(f.credential.key, { type: 'bearer' });
+
+  // Well past a lease: the second server has looked, and the run's server still renews.
+  await settle(3500);
+  expect((await read()).body.status).toBe('in_progress');
+
+  const runner = (await ran.id())!;
+  await kill(ran, id);
+  // A server that just started has not watched long enough to say so.
+  expect(await open().isGone(runner)).toBe(false);
+  const lost = await f.readUntil(id, 'failed');
+  expect(lost.body.error).toMatchObject({
+    code: 'execution_failed',
+    message: 'The server stopped before the Agent finished this request.',
+  });
+  expect(await other.isGone(runner)).toBe(false);
+  finish('Nobody is left to hear this');
+}, 30_000);
+
+it('publishes the whole answer that a server had prepared before it died', async () => {
+  const { ran, presence } = servers();
+  const f = await fixture(undefined, undefined, '127.0.0.1', undefined, undefined, presence);
+  let prepared!: () => void;
+  let release!: () => void;
+  const reached = new Promise<void>((resolve) => (prepared = resolve));
+  f.holdAfterSettle(() => {
+    prepared();
+    return new Promise<void>((resolve) => (release = resolve));
+  });
+  const created = await f.client
+    .post('/api/agents/v1/responses')
+    .auth(f.credential.key, { type: 'bearer' })
+    .send({ model: 'agent', input: 'Short work', background: true, store: true })
+    .expect(202);
+  const id = created.body.id as string;
+  await reached;
+  await kill(ran, id);
+  let response = created;
+  for (let attempt = 0; attempt < 100 && response.body.status !== 'completed'; attempt++) {
+    await settle(100);
+    response = await f.client
+      .get(`/api/agents/v1/responses/${id}`)
+      .auth(f.credential.key, { type: 'bearer' });
+  }
+  expect(response.body).toMatchObject({ status: 'completed' });
+  expect(response.body.output[0].content[0].text).toBe('# Real Responses lifecycle');
+  release();
+}, 30_000);
 
 async function reserveUnstarted(credentialId: string, conversationId = 'delayed-conversation') {
   const result = await scoped(() =>

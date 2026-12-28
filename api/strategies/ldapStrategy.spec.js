@@ -12,6 +12,7 @@ jest.mock('@librechat/data-schemas', () => ({
 
 jest.mock('@librechat/api', () => ({
   checkStoredAccountBan: jest.requireActual('@librechat/api').checkStoredAccountBan,
+  finishLdapLogin: jest.requireActual('@librechat/api').finishLdapLogin,
   findLdapUser: jest.requireActual('@librechat/api').findLdapUser,
   createLdapVerify: jest.requireActual('@librechat/api').createLdapVerify,
   provisionLdapUser: jest.requireActual('@librechat/api').provisionLdapUser,
@@ -137,6 +138,47 @@ describe('ldapStrategy', () => {
     expect(strategy.options.server).not.toHaveProperty('starttls');
   });
 
+  it('keeps the original fallback only for its owner until mail arrives', async () => {
+    const original = {
+      _id: 'owner',
+      provider: 'ldap',
+      ldapId: 'one',
+      email: 'undefined@ldap.local',
+    };
+    findUser.mockImplementation(async ({ ldapId }) => (ldapId === 'one' ? original : null));
+    const first = await callVerify({ uid: 'one' });
+    const second = await callVerify({ uid: 'two' });
+    const changed = await callVerify({ uid: 'one', mail: 'one@example.com' });
+
+    expect(first.user).toMatchObject(original);
+    expect(second.user.email).toMatch(/^[a-f0-9]{64}@ldap[.]local$/);
+    expect(second.user._id).not.toBe(original._id);
+    expect(changed.user).toMatchObject({ _id: original._id, email: 'one@example.com' });
+  });
+
+  it('keeps the same account if mail disappears and the username address is taken', async () => {
+    findUser.mockResolvedValue({
+      _id: 'owner',
+      provider: 'ldap',
+      ldapId: 'one',
+      email: 'old@example.com',
+    });
+    updateUser.mockRejectedValueOnce(Object.assign(new Error('duplicate'), { code: 11000 }));
+    const { user } = await callVerify({ uid: 'one', givenName: 'Alex' });
+    expect(user._id).toBe('owner');
+    expect(user.email).toMatch(/^[a-f0-9]{64}@ldap[.]local$/);
+  });
+
+  it('accepts multiple given names as a scalar username', async () => {
+    const { user } = await callVerify({
+      uid: 'one',
+      mail: 'one@example.com',
+      givenName: ['Alice', 'Anne'],
+    });
+
+    expect(user.username).toBe('Alice');
+  });
+
   it('uses the first email when LDAP returns multiple emails (array)', async () => {
     const userinfo = {
       uid: 'uid123',
@@ -169,6 +211,7 @@ describe('ldapStrategy', () => {
 
   it.each([
     ['no id attribute', {}],
+    ['a blank id', { uid: '   ' }],
     ['an empty list', { uid: [] }],
     ['an empty first value', { uid: ['', 'uid456'] }],
   ])('refuses the login before any lookup when the entry has %s', async (_case, attributes) => {

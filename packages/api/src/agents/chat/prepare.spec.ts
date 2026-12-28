@@ -82,6 +82,7 @@ function setup({ strict = false }: { strict?: boolean } = {}) {
       backgroundCompletion: { persist: jest.fn(async () => true), claim: jest.fn() },
       emitAttachment: jest.fn(),
       emitPtcProgress: jest.fn(),
+      emitToolProgress: jest.fn(),
       skillTools: {},
       primer: {
         getAuthHeaders: jest.fn(async () => ({})),
@@ -143,6 +144,7 @@ const toolLoad = {
   model: 'gpt-test',
   tools: ['web_search'],
   tool_options: undefined,
+  secret_tools: undefined,
   tool_resources: undefined,
   codeExecutionContext: makeConfig(makeAgent(PRIMARY_ID)).codeExecutionContext,
 };
@@ -439,6 +441,8 @@ describe('skills a chat turn loads itself', () => {
           typeof primeInvokedSkillsForProfiles
         >[0]['req'],
         uploadRegistry: createCodeApiUploadRegistry(),
+        /* The use check has its own table. */
+        checkSkillUse: () => ({ user: async () => null, accept: async () => true }),
         getSkillByName: lookup,
         listSkillFiles: db.listSkillFiles,
         getStrategyFunctions: () => ({

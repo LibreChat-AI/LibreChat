@@ -72,6 +72,13 @@ const recordCommands = async (run: () => Promise<unknown>): Promise<CommandStart
 };
 
 describe('backfillAgentFavoriteCounts', () => {
+  it('repairs a stored null count even when the agent has no favourites', async () => {
+    await agents().insertOne(agent('legacy', { favoriteCount: null }));
+    expect(await backfill()).toEqual({ pending: 1, updated: 1 });
+    expect(await countOf('legacy')).toBe(0);
+    expect(await backfill()).toEqual({ pending: 0, updated: 0 });
+  });
+
   it('stores the number of users who favourited each agent, zero for the rest', async () => {
     await agents().insertMany([agent('popular'), agent('liked'), agent('ignored')]);
     await users().insertMany([

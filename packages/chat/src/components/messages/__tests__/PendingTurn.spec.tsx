@@ -12,6 +12,7 @@ import type { RevealedQueuedTurn } from '../../../react';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { createMessagesHost } from '../../../__fixtures__/messagesHost';
 import { revealedQueuedTurnFamily } from '../../../react/steer/rows';
+import { queuedMessagesByConvoId } from '../../../react/steer/queue';
 import { MessagesHostProvider } from '../../../react/messages/host';
 import { MessagePartsHostProvider } from '../../../react/host';
 import { ChatContext } from '../../../react/chat/context';
@@ -109,6 +110,22 @@ describe('PendingTurn', () => {
     expect(row).toHaveTextContent('queued follow-up');
     expect(screen.getByRole('status')).toHaveTextContent('Starting as the next turn');
     expect(container.querySelectorAll('button')).toHaveLength(0);
+  });
+
+  it('says that the turn waits while no run process takes it', () => {
+    const { store } = renderPendingTurn({ revealed: reveal() });
+    act(() =>
+      store.set(queuedMessagesByConvoId(CONVO_ID), [
+        {
+          id: 'q1',
+          text: 'queued follow-up',
+          createdAt: 1,
+          clientRequestId: 'client-request-1',
+          server: { id: 'server-q1', status: 'queued', waiting: true },
+        },
+      ]),
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('Waiting until agents are available');
   });
 
   it('labels the turn with the signed-in name when the viewer asks for it', () => {

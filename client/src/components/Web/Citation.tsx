@@ -9,6 +9,7 @@ import FilePreviewDialog from '~/components/Chat/Messages/Content/FilePreviewDia
 import { CitationContext, useCitation, useCompositeCitations } from './Context';
 import { useOptionalMessagesConversation } from '~/Providers';
 import { useLocalize } from '~/hooks';
+import cn from '~/utils/cn';
 
 interface FileCitationMetadata {
   fileBytes?: number;
@@ -119,6 +120,57 @@ export function CompositeCitation(props: CompositeCitationProps) {
     }
   };
 
+  const pager = totalPages > 1 && (
+    <div
+      className={cn(
+        'border-border-light',
+        isFileType && 'mt-2',
+        'flex items-center gap-1 border-t pt-2',
+      )}
+    >
+      <Button
+        size="icon"
+        variant="ghost"
+        onClick={handlePrevPage}
+        disabled={currentPage === 0}
+        className="size-7"
+        aria-label={localize('com_sources_previous')}
+      >
+        <ChevronLeft className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
+      </Button>
+      {sources.map((source, i) => (
+        <button
+          key={i}
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setCurrentPage(i);
+          }}
+          className={`flex size-6 items-center justify-center rounded text-xs transition-colors ${
+            i === currentPage
+              ? 'bg-surface-hover text-text-primary font-medium'
+              : 'text-text-secondary hover:bg-surface-hover'
+          }`}
+          aria-label={localize('com_sources_number', { number: i + 1 })}
+          aria-current={i === currentPage ? 'true' : undefined}
+        >
+          {i + 1}
+        </button>
+      ))}
+      <Button
+        size="icon"
+        variant="ghost"
+        onClick={handleNextPage}
+        disabled={currentPage === totalPages - 1}
+        className="size-7"
+        aria-label={localize('com_sources_next')}
+      >
+        <ChevronRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
+      </Button>
+    </div>
+  );
+
   return (
     <>
       <SourceHovercard
@@ -161,50 +213,7 @@ export function CompositeCitation(props: CompositeCitationProps) {
                 {currentSource.snippet}
               </p>
             )}
-            {totalPages > 1 && (
-              <div className="border-border-light mt-2 flex items-center gap-1 border-t pt-2">
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  onClick={handlePrevPage}
-                  disabled={currentPage === 0}
-                  className="size-7"
-                  aria-label={localize('com_sources_previous')}
-                >
-                  <ChevronLeft className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
-                </Button>
-                {sources.map((source, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setCurrentPage(i);
-                    }}
-                    className={`flex size-6 items-center justify-center rounded text-xs transition-colors ${
-                      i === currentPage
-                        ? 'bg-surface-hover text-text-primary font-medium'
-                        : 'text-text-secondary hover:bg-surface-hover'
-                    }`}
-                    aria-label={localize('com_sources_number', { number: i + 1 })}
-                    aria-current={i === currentPage ? 'true' : undefined}
-                  >
-                    {i + 1}
-                  </button>
-                ))}
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  onClick={handleNextPage}
-                  disabled={currentPage === totalPages - 1}
-                  className="size-7"
-                  aria-label={localize('com_sources_next')}
-                >
-                  <ChevronRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
-                </Button>
-              </div>
-            )}
+            {pager}
           </>
         ) : (
           <>
@@ -230,50 +239,7 @@ export function CompositeCitation(props: CompositeCitationProps) {
                 {currentSource.snippet}
               </p>
             )}
-            {totalPages > 1 && (
-              <div className="border-border-light flex items-center gap-1 border-t pt-2">
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  onClick={handlePrevPage}
-                  disabled={currentPage === 0}
-                  className="size-7"
-                  aria-label={localize('com_sources_previous')}
-                >
-                  <ChevronLeft className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
-                </Button>
-                {sources.map((source, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setCurrentPage(i);
-                    }}
-                    className={`flex size-6 items-center justify-center rounded text-xs transition-colors ${
-                      i === currentPage
-                        ? 'bg-surface-hover text-text-primary font-medium'
-                        : 'text-text-secondary hover:bg-surface-hover'
-                    }`}
-                    aria-label={localize('com_sources_number', { number: i + 1 })}
-                    aria-current={i === currentPage ? 'true' : undefined}
-                  >
-                    {i + 1}
-                  </button>
-                ))}
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  onClick={handleNextPage}
-                  disabled={currentPage === totalPages - 1}
-                  className="size-7"
-                  aria-label={localize('com_sources_next')}
-                >
-                  <ChevronRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
-                </Button>
-              </div>
-            )}
+            {pager}
           </>
         )}
       </SourceHovercard>

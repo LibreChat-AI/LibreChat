@@ -45,11 +45,23 @@ export function formatCredits(value: number): string {
   return `${value.toLocaleString(undefined, { minimumFractionDigits: 3, maximumFractionDigits: 3 })} CHC`;
 }
 
+/** Share one formatter across a batch of cells, then let the next batch pick up locale changes. */
+let numbers: Intl.NumberFormat | undefined;
+
 /** Every digit of a number, grouped for the reader. `toLocaleString` rounds to three decimals by
  *  itself, which shows `0.00001` as `0`. */
 function formatNumber(value: number): string {
   const text = String(value);
-  return text.includes('e') ? text : value.toLocaleString(undefined, { maximumFractionDigits: 20 });
+  if (text.includes('e')) {
+    return text;
+  }
+  if (!numbers) {
+    numbers = new Intl.NumberFormat(undefined, { maximumFractionDigits: 20 });
+    queueMicrotask(() => {
+      numbers = undefined;
+    });
+  }
+  return numbers.format(value);
 }
 
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[.,](\d+))?/;

@@ -186,6 +186,35 @@
       {
         "data": {
           "data": {
+            "bytes": 91,
+            "context": "image_generation",
+            "conversationId": "<id:1>",
+            "createdAt": "<time>",
+            "embeddingOwnersComplete": true,
+            "embeddingOwnersTrackedAt": "<time>",
+            "file_id": "<id:4>",
+            "filename": "<id:4>-draw_mcp_plain_img_<name:1>.png",
+            "filepath": "/images/<user>/<id:4>-draw_mcp_plain_img_<name:1>.png",
+            "height": 1,
+            "llmDeliveryPath": "provider",
+            "messageId": "<id:3>",
+            "object": "file",
+            "originalName": "draw_mcp_plain_img_<name:1>.png",
+            "source": "local",
+            "toolCallId": "call_golden_101_1",
+            "type": "image/png",
+            "updatedAt": "<time>",
+            "usage": 0,
+            "user": "<user>",
+            "width": 1
+          },
+          "event": "attachment"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
             "result": {
               "completed_at": "<time>",
               "id": "<step:2>",
@@ -251,35 +280,6 @@
             "runId": "<id:3>"
           },
           "event": "on_context_usage"
-        },
-        "event": "message"
-      },
-      {
-        "data": {
-          "data": {
-            "bytes": 91,
-            "context": "image_generation",
-            "conversationId": "<id:1>",
-            "createdAt": "<time>",
-            "embeddingOwnersComplete": true,
-            "embeddingOwnersTrackedAt": "<time>",
-            "file_id": "<id:4>",
-            "filename": "<id:4>-draw_mcp_plain_img_<name:1>.png",
-            "filepath": "/images/<user>/<id:4>-draw_mcp_plain_img_<name:1>.png",
-            "height": 1,
-            "llmDeliveryPath": "provider",
-            "messageId": "<id:3>",
-            "object": "file",
-            "originalName": "draw_mcp_plain_img_<name:1>.png",
-            "source": "local",
-            "toolCallId": "call_golden_101_1",
-            "type": "image/png",
-            "updatedAt": "<time>",
-            "usage": 0,
-            "user": "<user>",
-            "width": 1
-          },
-          "event": "attachment"
         },
         "event": "message"
       },

@@ -160,6 +160,8 @@ test('fake-model hook routes the history marker without changing ordinary replie
     }
   }
   const dependencies = {
+    'node:fs': require('node:fs'),
+    'node:path': path,
     sharp: () => assert.fail('no history scenario renders an image'),
     '@librechat/agents': { FakeChatModel },
     '@langchain/core/outputs': { ChatGenerationChunk: class {} },
@@ -174,6 +176,7 @@ test('fake-model hook routes the history marker without changing ordinary replie
       }),
     },
     '../fixtures/subagent-history.cjs': history,
+    '../fixtures/calculator.cjs': require('./calculator.cjs'),
   };
   const sandbox = {
     module: { exports: {} },

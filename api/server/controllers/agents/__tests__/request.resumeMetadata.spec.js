@@ -262,6 +262,7 @@ jest.mock('@librechat/data-schemas', () => ({
 
 jest.mock('@librechat/api', () => ({
   imageAreaMessageFields: jest.requireActual('@librechat/api').imageAreaMessageFields,
+  isPausedForApproval: jest.requireActual('@librechat/api').isPausedForApproval,
   bindViolationReporter: jest.requireActual('@librechat/api').bindViolationReporter,
   classifyTurnFailure: jest.requireActual('@librechat/api').classifyTurnFailure,
   isTriggered: jest.requireActual('@librechat/api').isTriggered,
@@ -4771,7 +4772,7 @@ describe('ResumableAgentController resume metadata', () => {
         expect(client.sendMessage).toHaveBeenCalledTimes(1);
         expect(mockGenerationJobManager.completeJob).toHaveBeenCalledWith(
           conversationId,
-          rejection.message,
+          JSON.stringify({ ...rejection.body, started: true }),
           1000,
           expect.objectContaining({ beforeErrorPublication: expect.any(Function) }),
         );

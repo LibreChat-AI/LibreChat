@@ -1,6 +1,7 @@
 import express from 'express';
 import { createServer } from 'node:http';
 import { generateKeyPairSync } from 'node:crypto';
+import { exportCommandSecretsKey } from '@librechat/code/secrets';
 import { AuthTypeEnum, ErrorTypes, PermissionBits } from 'librechat-data-provider';
 import type { IAction, IAgent, IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
@@ -10,22 +11,31 @@ import type { RunSecretDependencies } from './secret';
 import type { RunFindDependencies } from './find';
 import type { RunTicketClaims } from './ticket';
 import type { RunSecrets } from './context';
+import { createServerKeyReader, digestServerTarget } from '../credentials/server';
 import { getRunSecrets, nameRunProject, withRunTicket } from './context';
+import { AgentCredentialError } from '~/agents/credentials/errors';
+import { createAgentSecretReader } from '../credentials/store';
+import { createRunSecrets, RUN_SECRET_PATH } from './secret';
+import { encryptCredential } from '~/crypto/credentials';
 import { encryptSensitiveValue } from '~/actions/crypto';
 import { ToolValueNotFoundError } from '~/tools/value';
 import { openActionMetadata } from '~/actions/tokens';
 import { generateRagToken } from '~/crypto/jwt';
 import { createRunQueueRouter } from './queue';
-import { createRunSecrets } from './secret';
 import { createRunAsker } from './question';
 import { mintRunTicket } from './ticket';
 import { deriveRunKeys } from './keys';
 
-jest.mock('@librechat/data-schemas', () => ({
-  ...jest.requireActual('@librechat/data-schemas'),
-  encryptV2: async (value: string) => `sealed:${value}`,
-  decryptV2: async (value: string) => value.replace(/^sealed:/, ''),
-}));
+jest.mock('@librechat/data-schemas', () => {
+  /** The package reads its key while it loads, so a made-up one has to be there before. */
+  process.env.CREDS_KEY ??= 'a'.repeat(64);
+  process.env.CREDS_IV ??= 'b'.repeat(32);
+  return {
+    ...jest.requireActual('@librechat/data-schemas'),
+    encryptV2: async (value: string) => `sealed:${value}`,
+    decryptV2: async (value: string) => value.replace(/^sealed:/, ''),
+  };
+});
 
 const token = 'service-token-'.repeat(4);
 const signing = 'web-only-secret';
@@ -48,8 +58,13 @@ const deps = {
     getAgent: jest.fn<Promise<IAgent | null>, unknown[]>(),
     getChatProjectGrant: mocked<RunSecretDependencies['db']['getChatProjectGrant']>(),
     getUserKey: mocked<RunSecretDependencies['db']['getUserKey']>(),
+    listAgentSecrets: mocked<RunSecretDependencies['db']['listAgentSecrets']>(),
+    findCodingSecrets: mocked<RunSecretDependencies['db']['findCodingSecrets']>(),
   },
   readValue: mocked<RunSecretDependencies['readValue']>(),
+  readAgentSecret: mocked<RunSecretDependencies['readAgentSecret']>(),
+  readServerKey: mocked<RunSecretDependencies['readServerKey']>(),
+  resolveServers: mocked<RunSecretDependencies['resolveServers']>(),
   hasCapability: mocked<RunSecretDependencies['hasCapability']>(),
   getEffectivePermissions: mocked<RunSecretDependencies['getEffectivePermissions']>(),
   readActionToken: mocked<RunSecretDependencies['readActionToken']>(),
@@ -195,6 +210,120 @@ describe('what a run asks the web process to open', () => {
   });
 });
 
+describe('the key of an agent for a tool', () => {
+  const question = { agentId: 'agent-1', tool: 'flux' };
+
+  it('is opened for a user who may run the agent, or there is none', async () => {
+    deps.readAgentSecret.mockResolvedValueOnce({ FLUX_API_KEY: 'made-up' });
+    await expect(run((ask) => ask.agentValues(question))).resolves.toEqual({
+      FLUX_API_KEY: 'made-up',
+    });
+    expect(deps.readAgentSecret).toHaveBeenCalledWith(question);
+    expect(deps.readValue).not.toHaveBeenCalled();
+    deps.readAgentSecret.mockResolvedValueOnce(null);
+    await expect(run((ask) => ask.agentValues(question))).resolves.toBeNull();
+  });
+
+  it.each([
+    ['an API run', api],
+    ['a chat', chat],
+  ])('is refused to %s whose user may not run the agent, before it is read', async (_name, of) => {
+    deps.getEffectivePermissions.mockResolvedValue(0);
+    deps.hasCapability.mockResolvedValue(false);
+    await expect(run((ask) => ask.agentValues(question), of)).rejects.toMatchObject({
+      code: 'agent_not_allowed',
+    });
+    expect(deps.readAgentSecret).not.toHaveBeenCalled();
+  });
+
+  it('is asked for by the tool that runs elsewhere, which reads no store', async () => {
+    const findToolSecrets = jest.fn();
+    const read = createAgentSecretReader({ findToolSecrets });
+    deps.readAgentSecret.mockResolvedValueOnce({ FLUX_API_KEY: 'made-up' });
+    await expect(run(() => read(question))).resolves.toEqual({ FLUX_API_KEY: 'made-up' });
+    expect(findToolSecrets).not.toHaveBeenCalled();
+  });
+});
+
+describe('the key of an agent for an MCP server', () => {
+  const found = {
+    type: 'streamable-http',
+    url: 'https://files.example.test',
+    requiresOAuth: false,
+    customUserVars: { KEY: { title: 'Key', description: '' } },
+  } as const;
+  const question = { agentId: 'agent-1', server: 'files', target: digestServerTarget(found) };
+
+  it('is read for the server as the web process finds it, not as the run describes it', async () => {
+    deps.resolveServers.mockResolvedValue({ files: found });
+    deps.readServerKey.mockResolvedValueOnce({ KEY: 'made-up' });
+    await expect(run((ask) => ask.serverValues(question))).resolves.toEqual({
+      values: { KEY: 'made-up' },
+    });
+    expect(deps.readServerKey).toHaveBeenCalledWith({
+      agentId: 'agent-1',
+      serverName: 'files',
+      server: found,
+    });
+  });
+
+  it('is none where the server has changed since', async () => {
+    deps.resolveServers.mockResolvedValue({ files: found });
+    deps.readServerKey.mockRejectedValueOnce(new AgentCredentialError('server_changed'));
+    await expect(run((ask) => ask.serverValues(question))).resolves.toEqual({
+      code: 'server_changed',
+    });
+  });
+
+  it('is not given to a run that would send it where the server was before', async () => {
+    const moved = { ...found, url: 'https://moved.example.test' };
+    deps.resolveServers.mockResolvedValue({ files: moved });
+    const read = createServerKeyReader({ findToolSecrets: jest.fn() });
+    const ask = { agentId: 'agent-1', serverName: 'files' };
+    await expect(run(() => read({ ...ask, server: found }))).rejects.toMatchObject({
+      code: 'server_changed',
+    });
+    expect(deps.readServerKey).not.toHaveBeenCalled();
+    deps.readServerKey.mockResolvedValueOnce({ KEY: 'made-up-new' });
+    await expect(run(() => read({ ...ask, server: moved }))).resolves.toEqual({
+      KEY: 'made-up-new',
+    });
+  });
+
+  it('is refused for a server that the user cannot reach', async () => {
+    deps.resolveServers.mockResolvedValue({});
+    await expect(run((ask) => ask.serverValues(question))).rejects.toMatchObject({
+      code: 'server_not_allowed',
+    });
+    expect(deps.readServerKey).not.toHaveBeenCalled();
+  });
+
+  it('is refused to a user who may not run the agent', async () => {
+    deps.resolveServers.mockResolvedValue({ files: found });
+    deps.getEffectivePermissions.mockResolvedValue(0);
+    deps.hasCapability.mockResolvedValue(false);
+    await expect(run((ask) => ask.serverValues(question))).rejects.toMatchObject({
+      code: 'agent_not_allowed',
+    });
+    expect(deps.readServerKey).not.toHaveBeenCalled();
+  });
+});
+
+describe('a kind of question that the web process does not know', () => {
+  it('is refused, and nothing is opened for it', async () => {
+    const { port } = server.address() as AddressInfo;
+    const web = { url: `http://127.0.0.1:${port}`, token };
+    const ask = createRunAsker({ web, tokenTimeoutMs: 1000 });
+    const want = { kind: 'made-up-later-kind', agentId: 'agent-1', server: 'files' };
+    await expect(run(() => ask(RUN_SECRET_PATH, { want }))).rejects.toMatchObject({
+      code: 'invalid_token_request',
+    });
+    expect(deps.readValue).not.toHaveBeenCalled();
+    expect(deps.readServerKey).not.toHaveBeenCalled();
+    expect(deps.readAgentSecret).not.toHaveBeenCalled();
+  });
+});
+
 describe('the credentials of an action', () => {
   const action = { agentId: 'agent-1', actionId: 'action-1' };
 
@@ -320,6 +449,65 @@ describe('the state of a worker', () => {
   it('is nothing where the web process cannot tell', async () => {
     deps.readWorker.mockResolvedValueOnce(null);
     await expect(run((ask) => ask.worker(question))).resolves.toBeNull();
+  });
+});
+
+describe('the secrets of an agent for a command', () => {
+  const { publicKey } = generateKeyPairSync('x25519');
+  const key = exportCommandSecretsKey(publicKey).toString('base64url');
+  const hosts = ['api.example.com'];
+  const worker = { environmentId: 'env', workerId: 'worker', baseUrl: 'https://bridge.test' };
+  const environments = [{ id: 'env', type: 'attached', owner: 'deployment', workerId: 'worker' }];
+  const question = {
+    worker,
+    agentId: 'agent-1',
+    requestId: 'request-0123456789',
+    request: { workspaceId: 'shop', command: 'curl' },
+  };
+
+  beforeEach(async () => {
+    const value = await encryptCredential('made-up-shop-token');
+    deps.getEffectivePermissions.mockResolvedValue(PermissionBits.VIEW);
+    deps.getConfig.mockResolvedValue({
+      endpoints: { agents: { statefulCodeSessions: { environments } } },
+    } as unknown as Awaited<ReturnType<RunSecretDependencies['getConfig']>>);
+    deps.readWorker.mockResolvedValue({ status: 'ready', commandSecrets: { publicKey: key } });
+    deps.db.findCodingSecrets.mockResolvedValue({
+      secrets: [{ name: 'SHOP', hosts, setBy: 'editor', value }],
+      own: [],
+    });
+    deps.db.listAgentSecrets.mockResolvedValue([
+      { agentId: 'agent-1', name: 'SHOP', hosts, uses: { coding: true }, setBy: 'editor' },
+    ]);
+  });
+
+  it('reach the run as names, and sealed for the worker that its user may use', async () => {
+    await expect(run((ask) => ask.commands.list('agent-1'))).resolves.toEqual([
+      { name: 'SHOP', hosts },
+    ]);
+    const answer = await run((ask) => ask.commands.seal(question));
+    expect(answer).toMatchObject({ sealed: { version: 1 }, own: [], unavailable: [] });
+    expect(JSON.stringify(answer)).not.toContain('made-up-shop-token');
+    expect(deps.db.findCodingSecrets).toHaveBeenCalledWith({
+      agentId: 'agent-1',
+      userId: 'user-1',
+    });
+  });
+
+  it('are refused for an agent that the user may not run', async () => {
+    deps.getEffectivePermissions.mockResolvedValue(0);
+    await expect(run((ask) => ask.commands.list('agent-1'))).rejects.toThrow();
+    await expect(run((ask) => ask.commands.seal(question))).rejects.toThrow();
+    expect(deps.db.findCodingSecrets).not.toHaveBeenCalled();
+  });
+
+  it("are not sealed for a worker that is not among the user's", async () => {
+    const other = { ...question, worker: { ...worker, environmentId: 'other' } };
+    await expect(run((ask) => ask.commands.seal(other))).resolves.toEqual({
+      sealed: null,
+      own: [],
+      unavailable: [],
+    });
   });
 });
 

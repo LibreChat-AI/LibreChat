@@ -38,7 +38,13 @@ export interface AgentToolLoad
   signal: AbortSignal;
   agent: Pick<
     LoadToolsInput,
-    'tools' | 'actions' | 'model' | 'provider' | 'tool_options' | 'repositoryInstructions'
+    | 'tools'
+    | 'actions'
+    | 'model'
+    | 'provider'
+    | 'tool_options'
+    | 'secret_tools'
+    | 'repositoryInstructions'
   > & { id: string };
 }
 
@@ -138,6 +144,7 @@ export function createToolLoader(
     agentId,
     provider,
     tool_options,
+    secret_tools,
     tool_resources,
     repositoryInstructions,
     prefetchRepositoryInstructions,
@@ -153,6 +160,7 @@ export function createToolLoader(
       provider,
       model,
       tool_options,
+      secret_tools,
       repositoryInstructions,
     };
     try {

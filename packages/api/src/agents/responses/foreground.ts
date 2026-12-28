@@ -21,6 +21,7 @@ import type {
   ResponseAccounting,
   FunctionCallItem,
   ResponseStatus,
+  ResponseSettings,
 } from './types';
 import type { TurnConversationRequest, ConversationWriteContext } from '~/conversations/save';
 import type { StoredResponseMessage, StoredResponseOutputLayout } from './persistence';
@@ -54,6 +55,7 @@ import { sendResponsesErrorResponse } from './service';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getTurnSentAt } from '../contextUpdates';
 import { describeTextParts } from './annotations';
+import { pickReportedSettings } from './settings';
 import { storedClientToolCalls } from './stored';
 import { submittedFileIds } from './replayItem';
 import { storedFinishReason } from './segments';
@@ -370,6 +372,7 @@ export function projectStoredResponseMessage(
     responseReceipt: Pick<Response, 'accounting' | 'usage' | 'status' | 'error' | 'background'> & {
       keyId?: string;
       toolsJson?: string;
+      settings?: Partial<ResponseSettings>;
       incompleteDetails?: Response['incomplete_details'];
       previousResponseId: Response['previous_response_id'];
       createdAt: number;
@@ -380,6 +383,7 @@ export function projectStoredResponseMessage(
 } {
   const pending = pendingResponseCalls(response);
   const message = projectResponseMessage(response, mcpServerNames);
+  const settings = pickReportedSettings(response);
   if (skillCards) message.content.unshift(...skillCards);
   // The chat says why it ended, as after a failed answer there.
   if (response.status === 'failed' && response.error)
@@ -394,6 +398,7 @@ export function projectStoredResponseMessage(
       responseReceipt: {
         ...(keyId && { keyId }),
         ...(response.tools?.length && { toolsJson: JSON.stringify(response.tools) }),
+        ...(settings && { settings }),
         outputLayout: response.output
           .flatMap((item): StoredResponseOutputLayout[] => {
             const cut = item.status === 'incomplete' && { status: item.status };

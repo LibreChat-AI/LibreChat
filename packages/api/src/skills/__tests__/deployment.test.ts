@@ -358,6 +358,46 @@ describe('loadDeploymentSkillsFromDirectory', () => {
 });
 
 describe('createDeploymentSkillMethods', () => {
+  it('puts deployment skills into the model list, and counts them against its limit', async () => {
+    const root = await makeTempRoot();
+    await writeDeploymentSkill(root, {
+      skillsDir: 'config/skills',
+      name: 'kit-one',
+      frontmatter: `---\nname: kit-one\ndescription: ${DESCRIPTION}\n---\n\nKit body`,
+    });
+    await initializeDeploymentSkills({
+      projectRoot: root,
+      env: { [DEPLOYMENT_SKILLS_DIR_ENV]: 'config/skills' },
+    });
+    const stored = {
+      _id: new Types.ObjectId(),
+      name: 'db-skill',
+      description: 'A persisted skill.',
+      author: new Types.ObjectId(),
+      version: 1,
+      fileCount: 0,
+    };
+    const methods = createDeploymentSkillMethods({
+      listSkillsByAccess: async (
+        _params: Parameters<NonNullable<DeploymentSkillBaseMethods['listSkillsByAccess']>>[0],
+      ) => ({
+        skills: [stored],
+        has_more: false,
+        after: null,
+      }),
+    });
+    const accessibleIds = mergeDeploymentSkillIds([stored._id]);
+    const listed = { on: [], off: [], allOn: true };
+
+    const whole = await methods.listSkillsByAccess?.({ accessibleIds, limit: 2, listed });
+    const cut = await methods.listSkillsByAccess?.({ accessibleIds, limit: 1, listed });
+
+    expect(whole?.skills.map((skill) => skill.name)).toEqual(['kit-one', 'db-skill']);
+    expect(whole?.has_more).toBe(false);
+    expect(cut?.skills.map((skill) => skill.name)).toEqual(['kit-one']);
+    expect(cut?.has_more).toBe(true);
+  });
+
   it('merges deployment skills into read paths while stripping them from DB calls', async () => {
     const root = await makeTempRoot();
     await writeDeploymentSkill(root, {

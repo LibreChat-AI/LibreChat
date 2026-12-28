@@ -112,6 +112,7 @@ export function createConfig(
     reported,
     redacted,
     fixed,
+    slack,
     delegated,
     exhibits,
     signIn,
@@ -131,7 +132,13 @@ export function createConfig(
     priced,
     programs,
   }: Setup,
-  runHost?: { url: string; webUrl: string; tokenFile: string; ticketGraceMs: number },
+  runHost?: {
+    url: string;
+    webUrl: string;
+    tokenFile: string;
+    ticketGraceMs: number;
+    startWithinMinutes?: number;
+  },
 ): Record<string, unknown> {
   const { host } = new URL(urls.mcp);
   const server = (path: string, headers?: Record<string, string>, initTimeout?: number) => ({
@@ -276,6 +283,7 @@ export function createConfig(
         ...(runHost && { host: runHost }),
         ...(holds && { redisGenerationLease: { startWithinMs: 75_000 } }),
         ...((granted || bounded) && { events: { enabled: true } }),
+        ...(slack && { channels: { enabled: true } }),
         capabilities: [
           'deferred_tools',
           'subagents',

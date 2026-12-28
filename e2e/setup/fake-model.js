@@ -12,7 +12,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const sharp = require('sharp');
-const { Calculator, FakeChatModel } = require('@librechat/agents');
+const { FakeChatModel } = require('@librechat/agents');
 const { ChatGenerationChunk } = require('@langchain/core/outputs');
 const { AIMessageChunk } = require('@langchain/core/messages');
 const { tryBindReplay } = require('./model-replay');
@@ -5040,8 +5040,9 @@ const calculatorAudits = new Map();
 
 function observeCalculator(prompt, input) {
   if (calculatorAudits.size === 0) {
-    const call = Calculator.prototype._call;
-    Calculator.prototype._call = function (input) {
+    const { BoundedCalculator } = require('@librechat/api');
+    const call = BoundedCalculator.prototype._call;
+    BoundedCalculator.prototype._call = function (input) {
       const audit = calculatorAudits.get(input);
       if (audit) fs.appendFileSync(audit, 'call\n');
       return call.call(this, input);

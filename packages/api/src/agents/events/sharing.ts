@@ -103,7 +103,11 @@ export interface ConnectionSharing {
   /** Adopts every connection, in every tenant, that nobody owns yet. Returns how many. */
   migrate: () => Promise<number>;
   /** Whether the user may use the connection: subscribe or watch through it, or run from it. */
-  usable: (connection: Pick<Connection, 'resourceId'>, user: SharingUser) => Promise<boolean>;
+  usable: (
+    connection: Pick<Connection, 'resourceId'>,
+    user: SharingUser,
+    mode?: 'preview' | 'follow',
+  ) => Promise<boolean>;
   /** Which connection ACL resources the caller can read now, without the execution cache. */
   visible: (resourceIds: string[], user: SharingUser) => Promise<ReadonlySet<string>>;
   /**
@@ -254,13 +258,17 @@ export function createConnectionSharing(deps: ConnectionSharingDeps): Connection
   async function usable(
     connection: Pick<Connection, 'resourceId'>,
     user: SharingUser,
+    mode?: 'preview' | 'follow',
   ): Promise<boolean> {
     const resourceId = connection.resourceId;
     if (!resourceId || !user.id) return false;
     const key = `${user.tenantId ?? ''}\n${user.id}\n${resourceId}`;
-    const until = held.get(key);
-    if (until != null && until > now()) return true;
-    held.delete(key);
+    // A follow checks the share on both sides of the approval, even inside the delivery TTL.
+    if (!mode) {
+      const until = held.get(key);
+      if (until != null && until > now()) return true;
+      held.delete(key);
+    }
     const capability = ResourceCapabilityMap[ResourceType.EVENT_CONNECTION];
     const bypass = await deps.hasCapability(user, capability).catch((error: unknown) => {
       logger.warn('[events] connection capability check failed, denying bypass', {
@@ -277,6 +285,17 @@ export function createConnectionSharing(deps: ConnectionSharingDeps): Connection
         requiredPermission: PermissionBits.VIEW,
       });
     let allowed = bypass || (await check());
+    if (mode === 'preview') {
+      if (allowed) return true;
+      // Mirror the initial grants of an older connection without claiming or adopting it.
+      const [item] = await deps.unowned([resourceId]);
+      return (
+        item != null &&
+        item.tenantId === user.tenantId &&
+        (item.kind !== 'github_token' ||
+          (Types.ObjectId.isValid(item.createdBy) && item.createdBy === user.id))
+      );
+    }
     if (!allowed) {
       // A connection a replica on an earlier release bound has no owner yet: it is adopted
       // here, as the startup migration would, and asked about again.

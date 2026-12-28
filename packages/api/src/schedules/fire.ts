@@ -11,8 +11,8 @@ import {
 } from '../agents/triggers/envelope';
 import { hasEnd, onceAt, readCadence, computeNextRunAt, cadenceIntervalMinutes } from './cadence';
 import { AgentTriggerServiceUnavailableError } from '../agents/triggers/service';
+import { decisionOf, latestStart, onlyUnreachable, recheckAt } from './wait';
 import { AgentTriggerDeliveryError } from '../agents/triggers/delivery';
-import { decisionOf, onlyUnreachable, recheckAt } from './wait';
 import { PreflightError } from '~/agents/authority/preflight';
 import { skipUnready } from '~/agents/authority/readiness';
 import { renderSchedulePrompt } from './placeholders';
@@ -122,10 +122,10 @@ function buildScheduleTriggerEnvelope(
 async function enqueueScheduleTrigger(
   deps: ScheduleEngineDeps,
   envelope: AgentTriggerEnvelope,
-  orderingKey: string,
+  options: { orderingKey: string; startBy?: Date },
 ): Promise<void> {
   try {
-    await deps.enqueueTrigger(envelope, { orderingKey });
+    await deps.enqueueTrigger(envelope, options);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const definite =
@@ -874,7 +874,16 @@ export async function fireSchedule(
     }
 
     try {
-      await enqueueScheduleTrigger(deps, triggerEnvelope, schedule.id);
+      await enqueueScheduleTrigger(deps, triggerEnvelope, {
+        orderingKey: schedule.id,
+        /** A run that a person asked for just now is not late for anything. */
+        ...(options?.manual !== true && {
+          startBy: latestStart(schedule, scheduledFor, {
+            once: ownerLimits.once,
+            startWithinMinutes: deploymentLimits.startWithinMinutes,
+          }),
+        }),
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const ambiguous = error instanceof ScheduleFireError && error.ambiguous;

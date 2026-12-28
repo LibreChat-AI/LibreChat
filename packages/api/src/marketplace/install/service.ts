@@ -2,6 +2,7 @@ import { Types } from 'mongoose';
 import { logger, COUNTED_INSTALL_STATES } from '@librechat/data-schemas';
 import { ListingErrorCodes, PermissionBits, getMarketplaceConfig } from 'librechat-data-provider';
 import type {
+  ListingKind,
   UninstallCopy,
   ListingErrorCode,
   TListingInstall,
@@ -9,12 +10,13 @@ import type {
   TListingRequirement,
 } from 'librechat-data-provider';
 import type {
+  InstallOutcome,
   InstallContext,
   InstallerRegistry,
   DependencyResult,
   MarketplaceInstaller,
 } from './types';
-import type { InstallDb, InstallRow, InstallPrincipal } from './db';
+import type { InstallDb, InstallRow, InstallPrincipal, InstallableVersion } from './db';
 import type { PermissionParams } from '../publish/service';
 import type { DistributedLock } from '~/cache/lock';
 import type { ListingReadDeps } from '../read';
@@ -63,7 +65,7 @@ export const principalsOf =
 
 export type InstallResult =
   | { ok: true; value: TListingInstall; joined?: boolean }
-  | { ok: false; error: { code: ListingErrorCode } };
+  | { ok: false; error: { code: ListingErrorCode; kind?: ListingKind } };
 
 /** Default for `marketplace.install.lockMs`. */
 export const INSTALL_LOCK_MS = 60_000;
@@ -117,7 +119,8 @@ export async function withInstallLock<T>(
     await lock.release(key, token).catch(() => false);
   }
 }
-const fail = (code: ListingErrorCode) => ({ ok: false, error: { code } }) as const;
+const fail = (code: ListingErrorCode, kind?: ListingKind) =>
+  ({ ok: false, error: { code, ...(kind && { kind }) } }) as const;
 const counted = (state: string): boolean =>
   (COUNTED_INSTALL_STATES as readonly string[]).includes(state);
 const KEPT_STATES = ['orphaned', 'disabled'];
@@ -130,7 +133,7 @@ export function toInstall(row: Row, version?: number, latest?: number): TListing
     state: row.state,
     targetId: row.targetId,
     ...(version !== undefined && { version }),
-    ...(row.error && { error: { code: row.error.code } }),
+    ...(row.error && { error: { code: row.error.code, kind: row.error.kind } }),
     ...(row.updating && installed && { updateIncomplete: true }),
     ...(latest !== undefined && { latestVersion: latest }),
     updateAvailable:
@@ -174,6 +177,11 @@ export interface InstallService {
   ) => Promise<
     { ok: true; copy: UninstallCopy } | { ok: false; error: { code: ListingErrorCode } }
   >;
+  /** The right missing from an otherwise installable dependency of this approved version. */
+  refusedDependency: (
+    caller: InstallCaller,
+    version: InstallableVersion,
+  ) => Promise<ListingKind | undefined>;
   /** Runs one stored install row through the state machine; the repair sweep calls it. */
   settle: (
     context: SettleContext,
@@ -339,7 +347,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       return current;
     }
     /** A takedown that landed while the copy was being made must not leave a usable copy. */
-    const outcome =
+    const outcome: InstallOutcome =
       created.ok && (await db.getListing(row.listingId, { primary: true }))?.state === 'removed'
         ? ({ ok: false, code: ListingErrorCodes.REMOVED } as const)
         : created;
@@ -400,7 +408,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         state: 'failed',
         from,
         fromTargetId: targetId,
-        error: { code: outcome.code },
+        error: { code: outcome.code, kind: outcome.kind },
       });
       return 'failed';
     }
@@ -572,6 +580,10 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       ? await service.update(caller, listingId, reviewed)
       : await service.install(caller, listingId, key, reviewed);
     if (!result.ok) {
+      /** A fresh request or the repair sweep may no longer hold a right the original request had. */
+      if (result.error.code === ListingErrorCodes.KIND_FORBIDDEN) {
+        return { state: 'forbidden', kind: found.value.listing.kind };
+      }
       /** The user reviewed another version: the parent fails with it, so they review again. */
       if (result.error.code === ListingErrorCodes.VERSION_CHANGED) {
         return { state: 'changed' };
@@ -579,7 +591,11 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       /** A temporary failure (a busy lock, a server not reachable): the parent stays pending for repair. */
       return { state: RETRYABLE.has(result.error.code) ? 'pending' : 'unavailable' };
     }
-    if (result.value.state === 'failed' && RETRYABLE.has(result.value.error?.code ?? '')) {
+    /** A retry holding the lock may not yet have reset the previous attempt's failed row. */
+    if (
+      result.value.state === 'failed' &&
+      (result.joined || RETRYABLE.has(result.value.error?.code ?? ''))
+    ) {
       return { state: 'pending' };
     }
     /** The returned install is what counts, not the row read before the call. */
@@ -603,8 +619,8 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
   /** Where each dependency of a version stands for the caller, for the install dialog. */
   async function requirements(
     caller: InstallCaller,
-    requires: Array<{ listingId: { toString(): string }; minVersion: number }>,
-  ): Promise<TListingRequirement[]> {
+    requires: NonNullable<InstallableVersion['requires']>,
+  ): Promise<Array<TListingRequirement & { kind?: ListingKind }>> {
     const viewer = { userId: caller.user.id, principals: caller.principals };
     /** Bounded: an agent may name many dependencies, and the detail view polls this. */
     return mapWithConcurrency(
@@ -632,19 +648,23 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
             }));
         }
         let state: TListingRequirement['state'] = 'unavailable';
+        let forbidden = false;
         const behind = live && (status.version ?? 0) < minVersion;
         if (live && !behind) {
           state = 'installed';
         } else if (
           found.ok &&
+          found.value.listing.kind !== 'agent' &&
           !(behind && found.value.listing.kind !== 'mcpServer') &&
           found.value.version.version >= minVersion &&
           deps.installers.get(found.value.listing.kind) &&
-          caller.config.kinds.includes(found.value.listing.kind) &&
-          (await deps.canInstall(caller.req, found.value.listing.kind))
+          caller.config.kinds.includes(found.value.listing.kind)
         ) {
           /** The same gates `install` applies, so the label matches what an install would allow. */
-          state = 'installable';
+          forbidden = !(await deps.canInstall(caller.req, found.value.listing.kind));
+          if (!forbidden) {
+            state = 'installable';
+          }
         }
         const kind = found.ok ? found.value.listing.kind : installer?.kind;
         return {
@@ -652,6 +672,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           minVersion,
           state,
           ...seen,
+          ...(state === 'unavailable' && { forbidden }),
           ...(state === 'installed'
             ? { kind, capabilities: status.capabilities ?? [] }
             : found.ok && { capabilities: found.value.version.capabilities ?? [] }),
@@ -663,6 +684,15 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         };
       },
     );
+  }
+
+  /** Check the approved version under the parent lock, even when the request omitted its version map. */
+  async function refusedDependency(caller: InstallCaller, version: InstallableVersion) {
+    if (!version.requires?.length) {
+      return;
+    }
+    const items = await requirements(caller, version.requires);
+    return items.find((item) => item.forbidden)?.kind;
   }
 
   async function view(row: Row): Promise<TListingInstall> {
@@ -681,7 +711,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     row: Row,
     version: InstallContext['version'],
     held: () => boolean,
-  ): Promise<{ ok: true } | { ok: false; code: ListingErrorCode }> {
+  ): Promise<{ ok: true } | { ok: false; code: ListingErrorCode; kind?: ListingKind }> {
     const outcome = await installer
       .update({
         ...settleBase,
@@ -703,14 +733,14 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           },
         }),
       })
-      .catch((error) => {
+      .catch((error): InstallOutcome => {
         if (error instanceof InstallPendingError) {
-          return { ok: false, code: ListingErrorCodes.INSTALL_CONFLICT } as const;
+          return { ok: false, code: ListingErrorCodes.INSTALL_CONFLICT };
         }
         throw error;
       });
     if (!outcome.ok) {
-      return { ok: false, code: outcome.code as ListingErrorCode };
+      return { ok: false, code: outcome.code as ListingErrorCode, kind: outcome.kind };
     }
     if (!held()) {
       return { ok: false, code: ListingErrorCodes.INSTALL_CONFLICT };
@@ -740,6 +770,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
   }
 
   const service: InstallService = {
+    refusedDependency,
     settle,
     async resume(base, row, version, held) {
       const installer = deps.installers.get(base.kind) as MarketplaceInstaller;
@@ -794,6 +825,23 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         if (reviewed !== undefined && reviewed !== latest.value.version._id.toString()) {
           return fail(ListingErrorCodes.VERSION_CHANGED);
         }
+        const denied = await refusedDependency(caller, latest.value.version);
+        if (denied) {
+          /** Repeating an install of a live copy does not apply the latest version's new dependencies. */
+          const existing = await db.getInstall(caller.user.id, listingId);
+          if (
+            existing &&
+            (existing.state === 'active' || existing.state === 'needs_auth') &&
+            (await installer.exists({
+              targetId: existing.targetId,
+              userId: caller.user.id,
+              listingId,
+            }))
+          ) {
+            return { ok: true, value: await view(existing) };
+          }
+          return fail(ListingErrorCodes.KIND_FORBIDDEN, denied);
+        }
         /** The version read can outlast the lease: a worker that lost it writes no row. */
         if (!held()) {
           return fail(ListingErrorCodes.INSTALL_CONFLICT);
@@ -821,7 +869,11 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           },
           held,
         );
-        return { ok: true, value: await view(row) };
+        const value = await view(row);
+        if (value.error?.code === ListingErrorCodes.KIND_FORBIDDEN) {
+          return fail(ListingErrorCodes.KIND_FORBIDDEN, value.error.kind);
+        }
+        return { ok: true, value };
       };
       /**
        * Another request holds the lock: report the row it is working on. With no row yet there is
@@ -900,6 +952,10 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         if (!installer.sharedTarget && !(await can(caller, row, PermissionBits.EDIT))) {
           return fail(ListingErrorCodes.FORBIDDEN);
         }
+        const denied = await refusedDependency(caller, version);
+        if (denied) {
+          return fail(ListingErrorCodes.KIND_FORBIDDEN, denied);
+        }
         const files = (version.files ?? []).map(({ path, sha256 }) => ({ path, sha256 }));
         if (!held()) {
           return fail(ListingErrorCodes.INSTALL_CONFLICT);
@@ -911,7 +967,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           { id: version._id.toString(), version: version.version, payload: version.payload, files },
           held,
         );
-        return applied.ok ? { ok: true, value: await view(row) } : fail(applied.code);
+        return applied.ok ? { ok: true, value: await view(row) } : fail(applied.code, applied.kind);
       };
       return locked(lockKey(caller, listingId), caller.config.install.lockMs, run, async () =>
         fail(ListingErrorCodes.INSTALL_CONFLICT),

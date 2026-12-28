@@ -414,6 +414,12 @@ async function cleanup(
   },
 ): Promise<void> {
   if (resources.conversationId) {
+    await requestResult(request, {
+      path: '/api/agents/chat/abort',
+      token,
+      method: 'POST',
+      data: { streamId: resources.conversationId, conversationId: resources.conversationId },
+    }).catch(() => undefined);
     await deleteMessagesByConversation([resources.conversationId]);
     await deleteConversations([resources.conversationId]);
   }

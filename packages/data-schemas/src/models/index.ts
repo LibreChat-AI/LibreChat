@@ -22,6 +22,7 @@ import {
   createChannelFeedbackModel,
 } from './channelFeedback';
 import { createAgentQueuedTurnModel, createAgentQueuedTurnSequenceModel } from './queuedTurn';
+import { createAgentSecretModel, createOwnAgentSecretModel } from './agentSecret';
 import { createChannelRunModel, createChannelLaneModel } from './channelRun';
 import { createAgentTriggerLaneSequenceModel } from './triggerLaneSequence';
 import { createScheduleModel, createScheduleRunModel } from './schedule';
@@ -42,6 +43,7 @@ import { createChannelIdentityModel } from './channelIdentity';
 import { createSkillSyncStatusModel } from './skillSyncStatus';
 import { createConversationTagModel } from './conversationTag';
 import { createCodeEnvironmentModel } from './codeEnvironment';
+import { createProcessPresenceModel } from './processPresence';
 import { createSkillRevisionModel } from './skillRevision';
 import { createSkillDeletionModel } from './skillDeletion';
 import { createAgentCategoryModel } from './agentCategory';
@@ -130,6 +132,8 @@ export function createModels(mongoose: typeof import('mongoose')): {
   Banner: ReturnType<typeof createBannerModel>;
   Key: ReturnType<typeof createKeyModel>;
   PluginAuth: ReturnType<typeof createPluginAuthModel>;
+  AgentSecret: ReturnType<typeof createAgentSecretModel>;
+  OwnAgentSecret: ReturnType<typeof createOwnAgentSecretModel>;
   Transaction: ReturnType<typeof createTransactionModel>;
   AgentKeyRun: ReturnType<typeof createAgentKeyRunModel>;
   Preset: ReturnType<typeof createPresetModel>;
@@ -185,6 +189,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   ItemUsage: ReturnType<typeof createUsageModel>;
   RunBudget: ReturnType<typeof createRunBudgetModel>;
   ResourceLock: ReturnType<typeof createResourceLockModel>;
+  ProcessPresence: ReturnType<typeof createProcessPresenceModel>;
 } {
   const models = {
     User: createUserModel(mongoose),
@@ -221,6 +226,8 @@ export function createModels(mongoose: typeof import('mongoose')): {
     Banner: createBannerModel(mongoose),
     Key: createKeyModel(mongoose),
     PluginAuth: createPluginAuthModel(mongoose),
+    AgentSecret: createAgentSecretModel(mongoose),
+    OwnAgentSecret: createOwnAgentSecretModel(mongoose),
     Transaction: createTransactionModel(mongoose),
     AgentKeyRun: createAgentKeyRunModel(mongoose),
     Preset: createPresetModel(mongoose),
@@ -276,6 +283,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     UsageCoverage: createUsageCoverageModel(mongoose),
     RunBudget: createRunBudgetModel(mongoose),
     ResourceLock: createResourceLockModel(mongoose),
+    ProcessPresence: createProcessPresenceModel(mongoose),
   };
   /**
    * Background index builds fail silently unless an 'index' listener is

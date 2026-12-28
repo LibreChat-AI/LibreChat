@@ -81,6 +81,37 @@ export function isMCPTransportAuthenticationError(error: unknown): boolean {
   return status === 401 || status === 403;
 }
 
+function retryAfterMessage(value: string | null): string {
+  if (!value) return '';
+  if (/^\d+$/.test(value)) {
+    const seconds = Number(value);
+    if (!Number.isSafeInteger(seconds)) return '';
+    return ` The server requested a wait of ${seconds} second${seconds === 1 ? '' : 's'}.`;
+  }
+  // Date.parse accepts partial dates and arbitrary trailing text. Only disclose a canonical date.
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime()) || date.toUTCString() !== value) return '';
+  return ` The server requested a wait until ${date.toUTCString()}.`;
+}
+
+export class MCPToolRateLimitError extends Error {
+  readonly errorKind = 'environment';
+
+  constructor(retryAfter: string | null) {
+    super(`MCP server rate limit reached (HTTP 429).${retryAfterMessage(retryAfter)}`);
+    this.name = 'MCPToolRateLimitError';
+  }
+}
+
+/** These errors already carry the message intended for the agent. */
+export function isMCPToolFailure(error: unknown): boolean {
+  return (
+    error instanceof MCPToolRateLimitError ||
+    error instanceof MCPAuthenticationRefreshError ||
+    error instanceof MCPAuthenticationRejectedError
+  );
+}
+
 /** Preserves the actual HTTP status before legacy SSE reduces a failed POST to plain text. */
 export class MCPTransportAuthenticationError extends Error {
   constructor(public readonly status: 401 | 403) {

@@ -233,6 +233,25 @@ it('does not settle an unbound scheduled initialization and stages a bound failu
   expect(trigger).not.toHaveBeenCalled();
 });
 
+it.each([
+  [true, 'no_access', true],
+  [false, 'no_access', false],
+  [true, 'provider exploded', false],
+])(
+  'names the chat of a failed run unless it was never made (%s, %s)',
+  async (isNew, error, clear) => {
+    const { dispatch, record } = setup(false);
+    const outcome = dispatch.outcome({
+      scheduled: true,
+      isNew,
+      read: () => ({ ...owner, scheduleId: 'schedule', scheduledFor }),
+      trigger: jest.fn(),
+    });
+    await outcome.settle({ status: 'error', error });
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ clearConversationId: clear }));
+  },
+);
+
 it('records a public schedule terminal once without suppressing pause updates', async () => {
   const { dispatch, record } = setup(false);
   const outcome = dispatch.outcome({

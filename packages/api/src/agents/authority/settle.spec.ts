@@ -1,5 +1,6 @@
 import type { SubjectAdapter } from './subject';
 import { classifyTurnFailure, createRunSettler, settleStoppedTurn } from './settle';
+import { AgentNotFoundError } from '~/agents/errors';
 import { asTurn } from '~/agents/chat/turn.helper';
 
 type Adapter = Pick<SubjectAdapter, 'claims' | 'settle'>;
@@ -166,6 +167,13 @@ describe('classifyTurnFailure', () => {
       error: 'connect ECONNREFUSED 10.0.0.1:443',
     });
     expect(classifyTurnFailure({})).toEqual({ status: 'error', error: 'Generation failed' });
+  });
+
+  it('says of a run that found its agent gone what a refused one says', () => {
+    expect(classifyTurnFailure(new AgentNotFoundError())).toEqual({
+      status: 'error',
+      error: 'no_access',
+    });
   });
 
   it('keeps keys off the run record', () => {

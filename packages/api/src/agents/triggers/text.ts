@@ -11,7 +11,7 @@ import { createUserTextKeys } from '~/protection/private/keys';
 import { SUBSCRIPTION_SOURCE } from '../authority/context';
 import { parseAgentTriggerEnvelope } from './envelope';
 import { AgentTriggerExecutionError } from './host';
-import { getMessageFilterPii } from '../policy';
+import { readTextPolicy } from '../policy';
 
 /** The code of a delivery that ended because its original cannot be opened any more. */
 export const PRIVATE_TEXT_GONE = 'PRIVATE_TEXT_GONE';
@@ -78,7 +78,7 @@ export function createTriggerText(options: TriggerTextOptions): TriggerText {
         ...getAppConfigOptionsFromUser({ ...owner, id: userId }),
         failClosed: true,
       });
-      return { filters: config.filters, legacyPii: getMessageFilterPii(config) };
+      return readTextPolicy(config);
     },
     async seal(envelope, policy) {
       const marked = await mark(envelope.principal.userId, envelope.input, policy);

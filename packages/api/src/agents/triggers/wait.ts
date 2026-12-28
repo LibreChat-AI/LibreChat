@@ -39,7 +39,7 @@ export type StartGivenUp = typeof START_NO_CAPACITY | typeof START_EXPIRED;
 export const STARTS_GIVEN_UP: ReadonlySet<string> = new Set([START_NO_CAPACITY, START_EXPIRED]);
 
 /** How late a delivery that was never refused may still be tried, as after a server was away. */
-const UNTRIED_GRACE_MS = 5 * 60_000;
+export const UNTRIED_GRACE_MS: number = 5 * 60_000;
 
 /** Whether an outside system's event starts the run: one a key posted or a subscription matched. */
 export function fromOutside(event: unknown): boolean {
@@ -64,14 +64,14 @@ export function waits(envelope: unknown): boolean {
 }
 
 /** What a delivery's wait is judged by. */
-interface Waiting {
+export interface Waiting {
   attempts: number;
   requeueCount?: number;
   wait?: AgentTriggerWait;
   history?: ReadonlyArray<{
     attempt: number;
     outcome: string;
-    error?: Pick<AgentTriggerDeliveryFailure, 'certainty'>;
+    error?: Pick<AgentTriggerDeliveryFailure, 'certainty' | 'status'>;
   }>;
 }
 
@@ -84,7 +84,7 @@ export function waitOf(delivery: Waiting, now: number, windowMs: number): AgentT
  * Whether an attempt may have started the run without saying so: a server that went away while
  * it tried, or an answer that never came. Only trying again settles it, with the same key.
  */
-function inDoubt({ attempts, history, wait }: Waiting): boolean {
+export function inDoubt({ attempts, history, wait }: Waiting): boolean {
   if (attempts === 0 || wait?.clear === attempts) return false;
   const last = history?.[history.length - 1];
   return !(
