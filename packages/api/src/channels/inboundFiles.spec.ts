@@ -137,6 +137,20 @@ describe('createChannelInboundFileService', () => {
     );
   });
 
+  it('stores raster attachments with the detected format even when the name has an active extension', async () => {
+    const { service, saveBuffer } = makeDeps();
+
+    const result = await service.ingest(makeRun(), makeRef({ filename: 'chart.html' }), PNG_BYTES);
+
+    expect(result).toMatchObject({
+      status: 'ingested',
+      file: { filename: 'chart.html', mediaType: 'image/png' },
+    });
+    expect(saveBuffer).toHaveBeenCalledWith(
+      expect.objectContaining({ fileName: expect.stringMatching(/__chart\.png$/) }),
+    );
+  });
+
   it('rejects SVG uploads and spoofed magic bytes without writing to storage', async () => {
     const { service, saveBuffer, createFile } = makeDeps();
 
