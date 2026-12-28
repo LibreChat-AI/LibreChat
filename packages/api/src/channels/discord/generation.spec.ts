@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { AdmittedInteraction } from './commands';
 import { createDiscordAskGeneration } from './generation';
+import copy from './locales/en.json';
 
 describe.each([false, true])('Discord answer visibility public=%s', (visible) => {
   const conversationId = randomUUID();
@@ -88,6 +89,26 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
         content: 'Respond in LibreChat: <' + url + '>',
       });
       expect(message).not.toHaveBeenCalled();
+    },
+  );
+  it.each(['', 'private draft'])(
+    'reports a saved stop after job cleanup (text %j)',
+    async (text) => {
+      job.mockResolvedValue(undefined);
+      const draft = {
+        conversationId,
+        isCreatedByUser: false,
+        unfinished: true,
+        error: false,
+        text,
+      };
+      message.mockResolvedValue(draft);
+      expect(await generation.answer(receipt, 'owner', 'https://chat.test', false)).toBeNull();
+
+      message.mockResolvedValue({ ...draft, metadata: { stopped: true } });
+      expect(await generation.answer(receipt, 'owner', 'https://chat.test', false)).toEqual({
+        content: copy.stoppedAnswer,
+      });
     },
   );
   it('lets the same conversation finish after cutoff', async () => {
