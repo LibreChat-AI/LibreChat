@@ -427,13 +427,23 @@ export function chatCases(harness: Harness, pick?: Pick): void {
       subagents: { enabled: true, allowSelf: false, agent_ids: [child] },
     });
     const args = { description: 'Look', subagent_type: child, run_in_background: true };
+    const started = new Gate();
     const parted = new Gate();
-    run.script('main', { tools: [{ name: 'subagent', args }] }, { text: ['It is on its way'] });
+    run.script(
+      'main',
+      { tools: [{ name: 'subagent', args }] },
+      { text: ['It is on its way'], wait: started },
+    );
     run.script('child', { text: ['Found it'], wait: parted });
     /* The run that the finished subagent wakes. */
     run.script('main', { tools: [{ name: 'echo_mcp_bound', args: { value: 'one' } }] });
     run.script('main', { text: ['It was found'] });
-    const { seen } = await chat.run(chat.turn(agent, 'Delegate'));
+    /* The child stores its prompt before calling the model. Let the parent finish after that
+     * write, but before the child answers, as in the recording. */
+    const [{ seen }] = await Promise.all([
+      chat.run(chat.turn(agent, 'Delegate')),
+      harness.timeline.reached('provider', 'golden-child').then(started.open),
+    ]);
     parted.open();
     await harness.timeline.reached('provider', 'golden-main', 4);
     return seen;
