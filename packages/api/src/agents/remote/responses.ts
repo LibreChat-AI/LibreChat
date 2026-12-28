@@ -580,14 +580,16 @@ export async function runRemoteResponse(
         messages: [...toA2ARequestMessages(previousMessages), ...inputMessages],
       });
       const added = 'pluginContext' in asked ? asked.pluginContext : undefined;
-      const pluginContext = request.previous_response_id
-        ? await keepStartNotes(
-            added ?? [],
-            previousMessages,
-            () => deps.db.findStartNotes(principal.userId, conversationId),
-            filterConfig,
-          )
-        : added;
+      /** The checkpoint of a resumed run has them. */
+      const pluginContext =
+        request.previous_response_id && !isResume
+          ? await keepStartNotes(
+              added ?? [],
+              previousMessages,
+              () => deps.db.findStartNotes(principal.userId, conversationId),
+              filterConfig,
+            )
+          : added;
       const submitted = withNotes(
         bindStoredClientResults(inputMessages, previousMessages, previousMessageId),
         pluginContext,
