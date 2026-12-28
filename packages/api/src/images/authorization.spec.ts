@@ -129,7 +129,10 @@ describe('createImageAuthorizationMiddleware', () => {
         Object.assign(req, { session: { openidTokens: { refreshToken: 'provider-refresh' } } });
         next();
       });
-      app.use(createImageAuthorizationMiddleware({}, deps), (_req, res) => res.sendStatus(200));
+      app.use(createImageAuthorizationMiddleware({}, deps));
+      app.use((_req, res) => {
+        res.sendStatus(200);
+      });
       const token = signUser(OWNER_ID);
       for (const cookie of [
         `refreshToken=${token}`,
