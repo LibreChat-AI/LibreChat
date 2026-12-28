@@ -163,7 +163,7 @@ describe('createDeleteFileWithSecondaryStorage', () => {
         embeddingOwnersTrackedAt: '2026-10-18T00:00:00.000Z',
         metadata: { ...file.metadata, embeddedEntities: ['agent-a'] },
       };
-      await expect(remove(req, damaged)).rejects.toThrow('safe writer rollout');
+      await expect(remove(req, damaged)).rejects.toThrow('vectorOwnershipTrackingStart');
       expect(httpClient.delete).not.toHaveBeenCalled();
       expect(clearFileEmbeddings).not.toHaveBeenCalled();
       if (source === FileSources.local) expect(primary).not.toHaveBeenCalled();

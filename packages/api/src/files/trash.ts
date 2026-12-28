@@ -29,7 +29,8 @@ interface TrashRequest extends Request {
   config?: AppConfig;
 }
 
-type TrashRecord = {
+/** A stored record, with what says whether this server may delete its copies. */
+type TrashRecord = Parameters<typeof getCleanupRefusal>[0] & {
   file_id: string;
   user: string;
   tenantId?: string;

@@ -422,7 +422,7 @@ describe('createVectorFileDeleter receipts', () => {
       embeddingOwnersTrackedAt: tracked,
       metadata: { embeddedEntities: ['agent-a'] },
     };
-    await expect(remove(req, damaged)).rejects.toThrow('safe writer rollout');
+    await expect(remove(req, damaged)).rejects.toThrow('vectorOwnershipTrackingStart');
     expect(mockedAxios.delete).not.toHaveBeenCalled();
   });
 

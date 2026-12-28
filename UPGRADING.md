@@ -1,5 +1,43 @@
 # Upgrading LibreChat
 
+## Deleting files from File Search and the Code Interpreter
+
+A file in File Search or the Code Interpreter has a second copy in the vector
+store or the code service. LibreChat deletes such a file only after an
+administrator has said that it is safe to. Until then, deleting the file or
+removing it from an agent fails, it stays in Trash, and the account that owns it
+cannot be deleted. Other files are not affected.
+
+```yaml
+fileConfig:
+  retainedFileCleanup: true
+  vectorOwnershipTrackingStart: '2027-01-15T00:00:00Z'
+```
+
+- `retainedFileCleanup` covers both kinds of file. Set it once every running
+  server, and every version you might roll back to, is v0.8.9 or newer. Older
+  versions do not understand the records that a partly finished deletion leaves.
+- `vectorOwnershipTrackingStart` is also needed for File Search files. It is the
+  UTC time from which every server has been v0.8.9 or newer, so that each upload
+  since then recorded who owns the file in the vector store. Use the time the
+  last older server stopped. A time that is too early can leave a file's vectors
+  behind; a time in the future is refused.
+
+Both settings apply to every user. The server log says which one a refused
+deletion needs.
+
+Files in File Search whose owners were recorded before that time, or not at all,
+stay refused. The server log of a refused account deletion lists the File `_id`
+of each. For each one:
+
+1. Stop all LibreChat and RAG API processes.
+2. In the vector store, delete the vectors of that file record, in every
+   namespace, and verify that none remain. Do not delete the vectors of other
+   files that share its `file_id`.
+3. Run `npm run recover-file-embeddings -- <File _id> <user id> <tenant id or
+   --no-tenant> --confirm-offline-vectors-absent`.
+4. Start LibreChat again and delete the file or the account.
+
 ## Agent API calls whose model gives no answer
 
 After v0.9.0-rc1, a Chat Completions or Responses call ends with an error when
