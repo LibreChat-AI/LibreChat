@@ -6260,5 +6260,6 @@
   "com_ui_web_search_uses_responses_api": "Die Web-Suche stellt diesen Endpunkt von Chat Completions auf die Responses API um.",
   "com_ui_workspace_no_chats": "Keine Chats zum Anzeigen.",
   "com_ui_workspace_search_agents": "Agenten suchen",
-  "com_ui_wrap_lines": "Zeilen umbrechen"
+  "com_ui_wrap_lines": "Zeilen umbrechen",
+  "com_ui_langfuse_save_error": "Die Langfuse-Verbindung konnte nicht gespeichert werden."
 }

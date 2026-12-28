@@ -5664,5 +5664,6 @@
   "com_ui_usage_credits_used": "crédits utilisés",
   "com_ui_usage_explainer": "Chaque message consomme des crédits en fonction du modèle et de la longueur de la conversation. Votre quota est réinitialisé aux échéances définies par votre administrateur.",
   "com_ui_usage_remaining": "restants",
-  "com_ui_usage_used": "utilisés"
+  "com_ui_usage_used": "utilisés",
+  "com_ui_langfuse_save_error": "Impossible d’enregistrer la connexion Langfuse"
 }

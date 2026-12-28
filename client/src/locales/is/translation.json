@@ -5890,5 +5890,6 @@
   "com_ui_wakeup_task_cancelled": "Hætt við bakgrunnsverkefni",
   "com_ui_web_search_firecrawl_key": "Sláðu inn API-lykil (valfrjálst fyrir sjálfhýsta vefslóð)",
   "com_ui_workspace_no_chats": "Engin samtöl til að sýna.",
-  "com_ui_workspace_search_agents": "Leita að fulltrúum"
+  "com_ui_workspace_search_agents": "Leita að fulltrúum",
+  "com_ui_langfuse_save_error": "Tókst ekki að vista Langfuse-tengingu"
 }

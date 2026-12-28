@@ -3448,5 +3448,6 @@
   "com_ui_you_answered": "Du svarte:",
   "com_ui_your_answer": "Skriv svaret ditt …",
   "com_ui_your_projects": "Prosjekta dine",
-  "com_ui_share_everyone": "Del med alle"
+  "com_ui_share_everyone": "Del med alle",
+  "com_ui_langfuse_save_error": "Vi klarte ikkje å lagre Langfuse-tilkoplinga"
 }
