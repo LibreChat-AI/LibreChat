@@ -31,9 +31,11 @@ export default function Row({
   const label = useAppLabel();
   const unanswered = !notice && manageable && workspace.unrouted === true;
   const resume = unanswered ? onResume : undefined;
-  const named = app ? `${workspace.teamName} · ${label(app.name, app.appId)}` : workspace.teamName;
+  const named = app
+    ? localize('com_ui_channel_links_in', { 0: label(app.name, app.appId), 1: workspace.teamName })
+    : workspace.teamName;
   return (
-    <li aria-label={workspace.teamName} className="flex items-center gap-3 py-2">
+    <li aria-label={workspace.teamName} className="flex items-center gap-3">
       <div className="min-w-0 flex-1">
         {/* The notice sits beside the name, and under it where there is no room. */}
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">

@@ -2,7 +2,7 @@
 export default function Initials({ name }: { name: string }) {
   return (
     <span
-      className="bg-surface-tertiary text-text-secondary text-2xs flex size-6 shrink-0 items-center justify-center rounded-full font-medium uppercase"
+      className="bg-surface-tertiary text-text-secondary flex size-10 shrink-0 items-center justify-center rounded-full text-sm font-medium uppercase"
       aria-hidden="true"
     >
       {name.replace(/^[@#]/, '').slice(0, 2)}

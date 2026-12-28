@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Search, Link2 } from 'lucide-react';
+import { Search } from 'lucide-react';
 import { useQueries } from '@tanstack/react-query';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import {
@@ -18,7 +18,7 @@ import type {
   ChannelProviderLink,
   ChannelLinkProvider,
 } from 'librechat-data-provider';
-import type { ReactNode, RefObject } from 'react';
+import type { RefObject } from 'react';
 import {
   useRevokeAll,
   failureLabel,
@@ -27,19 +27,20 @@ import {
   useProviderLinks,
 } from './queries';
 import { useBackgroundSignInQuery } from '~/data-provider/BackgroundSignIn';
+import Confirm from '~/components/Nav/SettingsTabs/Integrations/Confirm';
 import { failedRead } from '~/utils/reload';
 import { ErrorCard } from '~/components/ui';
 import ProviderIcon from './ProviderIcon';
 import { useLocalize } from '~/hooks';
 import useNotify from '../useNotify';
 import Loading from '../Loading';
+import Hint from './Hint';
 import Row from './Row';
 
 /** The filter appears only once there are more rows than fit at a glance. */
 export const FILTER_THRESHOLD = 5;
 
 interface ManageProps {
-  children?: ReactNode;
   principalKey: string;
   summary: ChannelProviderSummary;
   open: boolean;
@@ -47,7 +48,7 @@ interface ManageProps {
   triggerRef: RefObject<HTMLButtonElement | null>;
 }
 
-/** Slack rows name their agent; a name that cannot be read keeps the id, so rows stay distinct. */
+/** Slack rows name their agent; an unreadable name uses a human label. */
 function useAgentNames(links: ChannelProviderLink[], provider: ChannelLinkProvider) {
   const ids =
     provider === 'slack'
@@ -65,57 +66,60 @@ function useAgentNames(links: ChannelProviderLink[], provider: ChannelLinkProvid
       staleTime: 5000,
     })),
   });
-  return new Map(ids.map((id, index) => [id, results[index]?.data?.name ?? id]));
+  return new Map(ids.map((id, index) => [id, results[index]?.data?.name]));
 }
 
-export default function Manage({
-  children,
+export function useAccounts({
   principalKey,
-  summary,
+  provider,
   open,
   onOpenChange,
-  triggerRef,
-}: ManageProps) {
+  linkable = false,
+}: {
+  principalKey: string;
+  provider: ChannelLinkProvider;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  linkable?: boolean;
+}) {
   const localize = useLocalize();
   const notify = useNotify();
   const id = useId();
-  const { provider } = summary;
+
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const bulkRef = useRef<HTMLButtonElement | null>(null);
-  const bulkConfirmRef = useRef<HTMLButtonElement | null>(null);
   const bulkAsked = useRef(false);
-  /** Set when Disconnect all succeeded: its button is about to go, whatever this render shows. */
+  /** Set when Unlink active succeeded: its button is about to go, whatever this render shows. */
   const bulkDone = useRef(false);
   /** Set when a close was asked for while a write was in flight; the write's outcome decides it. */
   const closing = useRef(false);
   const buttons = useRef(new Map<string, HTMLButtonElement>());
-  const filterRef = useRef<HTMLInputElement>(null);
-  const [filterOpen, setFilterOpen] = useState(false);
+  const [section, setSection] = useState<HTMLElement | null>(null);
+  const boundary = section?.closest<HTMLElement>('[role="dialog"]') ?? null;
   const [filter, setFilter] = useState('');
-  useEffect(() => {
-    if (filterOpen) filterRef.current?.focus();
-  }, [filterOpen]);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [bulk, setBulk] = useState(false);
   const [after, setAfter] = useState<string | null>(null);
   /** The error count left by a failed Load more; a later refresh failure raises the count. */
   const [nextError, setNextError] = useState<number | null>(null);
-  const links = useProviderLinks(principalKey, provider, open);
+  const counts = useLinksSummary(open ? principalKey : '');
+  const summary = counts.data?.providers.find((row) => row.provider === provider);
+  const activeCount = summary?.activeCount ?? 0;
+  const links = useProviderLinks(principalKey, provider, open && !!summary);
   const revoke = useRevokeLink(principalKey, provider);
   const revokeAll = useRevokeAll(principalKey, provider);
   const busy = revoke.isLoading || revokeAll.isLoading;
   // After a failed read (a reconciling reread included) the rows may hold revisions the server
   // already moved past, so writes wait for a successful Retry; closing the dialog does not.
   const locked = busy || links.isError;
-  // Disconnect all sends the summary's active count; a summary that failed to refresh may count
+  // Unlink active sends the summary's active count; a summary that failed to refresh may count
   // links already revoked, so the bulk action waits until it is read again.
-  const counts = useLinksSummary(principalKey);
   const stale = locked || counts.isError;
-  const listed = failedRead(links) ? undefined : links.data;
+  const listed = !summary || failedRead(links) ? undefined : links.data;
   const items = useMemo(() => listed?.pages.flatMap((page) => page.items) ?? [], [listed]);
   const names = useAgentNames(items, provider);
   const slack = provider === 'slack';
-  const signIn = useBackgroundSignInQuery(open);
+  const signIn = useBackgroundSignInQuery(open && !!summary);
   const consequence = signIn.data?.connected
     ? localize('com_ui_channel_links_background_sign_in')
     : undefined;
@@ -131,12 +135,11 @@ export default function Manage({
         setNextError(next.isError ? next.errorUpdateCount : null);
       },
     );
-  const title = localize(
-    slack ? 'com_ui_channel_links_slack_title' : 'com_ui_channel_links_discord_title',
-  );
+  const title = localize(slack ? 'com_ui_slack_workspaces_title' : 'com_ui_discord_name');
+  if (bulk && !busy && activeCount < 2) setBulk(false);
   const bulkLabel = localize(
     slack ? 'com_ui_channel_links_slack_revoke_all' : 'com_ui_channel_links_discord_revoke_all',
-    { count: summary.activeCount },
+    { count: activeCount },
   );
 
   const label = (link: ChannelProviderLink) => {
@@ -144,7 +147,7 @@ export default function Manage({
       if (link.scopeType === 'workspace') {
         return link.workspaceName || localize('com_ui_channels_slack');
       }
-      return names.get(link.agentId ?? '') ?? link.agentId ?? '';
+      return names.get(link.agentId ?? '') ?? localize('com_ui_channel_link_agent_fallback');
     }
     return link.channelName
       ? '#' + link.channelName.replace(/^#/, '')
@@ -160,12 +163,12 @@ export default function Manage({
         return localize('com_ui_channel_links_slack_user_in', { 0: workspace, 1: actor });
       return workspace ?? (actor && localize('com_ui_channel_links_slack_user', { 0: actor }));
     }
-    return (
-      [link.workspaceName, link.actorHandle && '@' + link.actorHandle.replace(/^@/, '')]
-        .filter(Boolean)
-        .join(' · ') || undefined
-    );
+    const handle = link.actorHandle && '@' + link.actorHandle.replace(/^@/, '');
+    if (handle && link.workspaceName)
+      return localize('com_ui_channel_links_in', { 0: handle, 1: link.workspaceName });
+    return handle || link.workspaceName;
   };
+  const filterable = items.length > FILTER_THRESHOLD || filter.length > 0;
   const query = filter.trim().toLowerCase();
   const visible = query
     ? items.filter((link) =>
@@ -187,13 +190,8 @@ export default function Manage({
     setAfter(null);
   }, [after, visible]);
 
-  /** The footer confirmation takes focus, and gives it back to Disconnect all, or to the title
-   *  after a successful Disconnect all, even if the refreshed summary has not rendered yet. */
   useEffect(() => {
-    // A row confirmation opened while this one was asking keeps the focus it took.
-    const inRow = document.activeElement?.closest('li') != null;
-    if (bulk) bulkConfirmRef.current?.focus();
-    else if (bulkAsked.current && !inRow)
+    if (!bulk && bulkAsked.current)
       ((bulkDone.current ? null : bulkRef.current) ?? headingRef.current)?.focus();
     bulkAsked.current = bulk;
     bulkDone.current = false;
@@ -204,7 +202,6 @@ export default function Manage({
     setConfirm(null);
     setBulk(false);
     setFilter('');
-    setFilterOpen(false);
     revoke.reset();
     revokeAll.reset();
     onOpenChange(false);
@@ -225,10 +222,198 @@ export default function Manage({
     closing.current = false;
   };
 
+  const escape = (event: KeyboardEvent) => {
+    if (busy) return;
+    if (confirm || bulk) {
+      event.preventDefault();
+      setConfirm(null);
+      setBulk(false);
+    }
+  };
+  const body = (
+    <section ref={setSection} className="flex flex-col gap-3">
+      <h3 className={labelVariants({ variant: 'section' })}>
+        {localize('com_ui_integrations_accounts')}
+      </h3>
+      {filterable && (
+        <FilterInput
+          disabled={busy}
+          inputId={`${id}-filter`}
+          surface="transparent"
+          label={localize('com_ui_channel_links_filter')}
+          value={filter}
+          onChange={(event) => {
+            setBulk(false);
+            setConfirm(null);
+            setFilter(event.target.value);
+          }}
+          resultCount={listed ? visible.length : undefined}
+          hasMoreResults={links.hasNextPage === true}
+        />
+      )}
+      {(counts.isLoading || (summary && links.isLoading)) && <Loading />}
+      {summary && links.isError && (
+        <ErrorCard
+          message={localize(
+            failureLabel(
+              links.error,
+              slack ? 'com_ui_channel_links_read_error' : 'com_ui_discord_links_read_error',
+            ),
+          )}
+          action={{
+            label: localize('com_ui_retry'),
+            onClick: () =>
+              links.data && nextError === links.errorUpdateCount ? more() : void links.refetch(),
+          }}
+        />
+      )}
+      {counts.isError && (!summary || !links.isError) && (
+        <ErrorCard
+          message={localize(failureLabel(counts.error))}
+          action={{ label: localize('com_ui_retry'), onClick: () => void counts.refetch() }}
+        />
+      )}
+      {!counts.isError &&
+        counts.data &&
+        (!summary || (listed && !links.isError && !items.length && !links.hasNextPage)) &&
+        (linkable ? (
+          <Hint provider={provider} />
+        ) : (
+          <p className="text-text-secondary text-center text-sm">
+            {localize(slack ? 'com_ui_channel_link_empty' : 'com_ui_discord_links_empty')}
+          </p>
+        ))}
+      {visible.length > 0 && (
+        <ul aria-label={title} className="flex flex-col gap-3">
+          {visible.map((link) => (
+            <Row
+              key={link.linkId}
+              boundary={boundary}
+              link={link}
+              provider={localize(slack ? 'com_ui_slack_workspaces_title' : 'com_ui_discord_name')}
+              label={label(link)}
+              scope={scope(link) || undefined}
+              confirming={confirm === link.linkId}
+              busy={locked}
+              consequence={consequence}
+              register={(node) => {
+                if (node) buttons.current.set(link.linkId, node);
+                else buttons.current.delete(link.linkId);
+              }}
+              onAsk={() => {
+                revoke.reset();
+                revokeAll.reset();
+                setBulk(false);
+                setConfirm(link.linkId);
+              }}
+              onCancel={() => setConfirm(null)}
+              onConfirm={() =>
+                revoke.mutate(link, {
+                  onSuccess: () => {
+                    setConfirm(null);
+                    setAfter(link.linkId);
+                    notify.success('com_ui_channel_links_disconnected');
+                    settle(true);
+                  },
+                  onError: (error) => {
+                    setConfirm(null);
+                    notify.error(failureLabel(error));
+                    settle(false);
+                  },
+                })
+              }
+            />
+          ))}
+        </ul>
+      )}
+      {query && items.length > 0 && visible.length === 0 && (
+        <EmptyState
+          icon={Search}
+          title={localize(
+            links.hasNextPage ? 'com_ui_channel_links_filter_loaded' : 'com_ui_no_results_found',
+          )}
+        />
+      )}
+      {summary && links.hasNextPage && !links.isError && (
+        <Button
+          variant="outline"
+          className="self-center"
+          disabled={links.isFetchingNextPage || busy}
+          onClick={more}
+        >
+          {localize('com_ui_load_more')}
+        </Button>
+      )}
+    </section>
+  );
+  const footer = (
+    <OGDialogFooter className="items-center empty:hidden">
+      <Confirm
+        open={bulk}
+        title={bulkLabel}
+        action={localize('com_ui_channel_unlink')}
+        pending={busy}
+        disabled={stale || activeCount < 2}
+        onPendingEscape={() => close(false)}
+        onOpenChange={setBulk}
+        onConfirm={() =>
+          revokeAll.mutate(activeCount, {
+            onSuccess: () => {
+              bulkDone.current = true;
+              notify.success('com_ui_channel_links_disconnected_all');
+              settle(true);
+            },
+            onError: (error) => {
+              notify.error(failureLabel(error));
+              settle(false);
+            },
+            onSettled: () => setBulk(false),
+          })
+        }
+      >
+        <p>{localize('com_ui_channel_unlink_accounts', { 0: title, count: activeCount })}</p>
+        {!slack && <p className="mt-2">{localize('com_ui_discord_cancel_pending_approvals')}</p>}
+        {consequence && <p className="mt-2">{consequence}</p>}
+      </Confirm>
+      {!query && !confirm && listed && items.length > 0 && activeCount > 1 && (
+        <Button
+          ref={bulkRef}
+          variant="outline"
+          disabled={stale}
+          onClick={() => {
+            revoke.reset();
+            revokeAll.reset();
+            setConfirm(null);
+            setBulk(true);
+          }}
+        >
+          {localize('com_ui_channel_links_disconnect_all', { count: activeCount })}
+        </Button>
+      )}
+    </OGDialogFooter>
+  );
+  const empty = counts.isSuccess && !counts.isFetching && !summary;
+  return { body, footer, headingRef, busy, close, escape, title, empty, filterable, boundary };
+}
+
+export default function Manage({
+  principalKey,
+  summary,
+  open,
+  onOpenChange,
+  triggerRef,
+}: ManageProps) {
+  const provider = summary.provider;
+  const { body, footer, headingRef, busy, close, escape, title } = useAccounts({
+    principalKey,
+    provider,
+    open,
+    onOpenChange,
+  });
   return (
     <OGDialog open={open} onOpenChange={close} triggerRef={triggerRef}>
       <OGDialogContent
-        className="w-11/12 max-w-lg"
+        className="w-11/12 max-w-xl"
         data-testid="channel-provider-links-manage"
         showCloseButton={!busy}
         onOpenAutoFocus={(event) => {
@@ -241,222 +426,16 @@ export default function Manage({
           triggerRef.current?.focus();
         }}
         aria-describedby={undefined}
-        onEscapeKeyDown={(event) => {
-          if (busy) return;
-          if (confirm) {
-            event.preventDefault();
-            setConfirm(null);
-          } else if (bulk) {
-            event.preventDefault();
-            setBulk(false);
-          }
-        }}
+        onEscapeKeyDown={escape}
       >
         <OGDialogHeader className="flex-row items-center gap-3 pe-10 text-start">
           <ProviderIcon provider={provider} />
-          <OGDialogTitle ref={headingRef} tabIndex={-1}>
+          <OGDialogTitle focusOutline="hidden" ref={headingRef} tabIndex={-1}>
             {title}
           </OGDialogTitle>
         </OGDialogHeader>
-        <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto">
-          <h3 className={labelVariants({ variant: 'section' })}>
-            {localize('com_ui_integrations_accounts')}
-          </h3>
-          {(items.length > FILTER_THRESHOLD || filterOpen) && (
-            <Button
-              variant="outline"
-              disabled={busy}
-              aria-expanded={filterOpen}
-              onClick={() => {
-                setFilterOpen(!filterOpen);
-                setFilter('');
-                setBulk(false);
-              }}
-            >
-              {localize('com_ui_channel_links_filter')}
-            </Button>
-          )}
-          {filterOpen && (
-            <FilterInput
-              ref={filterRef}
-              disabled={busy}
-              inputId={`${id}-filter`}
-              surface="transparent"
-              label={localize('com_ui_channel_links_filter')}
-              value={filter}
-              onChange={(event) => {
-                setBulk(false);
-                setConfirm(null);
-                setFilter(event.target.value);
-              }}
-              resultCount={listed ? visible.length : undefined}
-              hasMoreResults={links.hasNextPage === true}
-            />
-          )}
-          {links.isLoading && <Loading />}
-          {links.isError && (
-            <ErrorCard
-              message={localize(
-                failureLabel(
-                  links.error,
-                  slack ? 'com_ui_channel_links_read_error' : 'com_ui_discord_links_read_error',
-                ),
-              )}
-              action={{
-                label: localize('com_ui_retry'),
-                onClick: () =>
-                  links.data && nextError === links.errorUpdateCount
-                    ? more()
-                    : void links.refetch(),
-              }}
-            />
-          )}
-          {counts.isError && !links.isError && (
-            <ErrorCard
-              message={localize(failureLabel(counts.error))}
-              action={{ label: localize('com_ui_retry'), onClick: () => void counts.refetch() }}
-            />
-          )}
-          {listed && items.length === 0 && (
-            <EmptyState
-              icon={Link2}
-              title={localize(slack ? 'com_ui_channel_link_empty' : 'com_ui_discord_links_empty')}
-            />
-          )}
-          {visible.length > 0 && (
-            <ul aria-label={title} className="flex flex-col gap-5">
-              {visible.map((link) => (
-                <Row
-                  key={link.linkId}
-                  link={link}
-                  provider={localize(
-                    slack ? 'com_ui_slack_workspaces_title' : 'com_ui_discord_name',
-                  )}
-                  label={label(link)}
-                  scope={scope(link) || undefined}
-                  confirming={confirm === link.linkId}
-                  busy={locked}
-                  consequence={consequence}
-                  register={(node) => {
-                    if (node) buttons.current.set(link.linkId, node);
-                    else buttons.current.delete(link.linkId);
-                  }}
-                  onAsk={() => {
-                    revoke.reset();
-                    revokeAll.reset();
-                    setBulk(false);
-                    setConfirm(link.linkId);
-                  }}
-                  onCancel={() => setConfirm(null)}
-                  onConfirm={() =>
-                    revoke.mutate(link, {
-                      onSuccess: () => {
-                        setConfirm(null);
-                        setAfter(link.linkId);
-                        notify.success('com_ui_channel_links_disconnected');
-                        settle(true);
-                      },
-                      onError: (error) => {
-                        setConfirm(null);
-                        notify.error(failureLabel(error));
-                        settle(false);
-                      },
-                    })
-                  }
-                />
-              ))}
-            </ul>
-          )}
-          {query && items.length > 0 && visible.length === 0 && (
-            <EmptyState
-              icon={Search}
-              title={localize(
-                links.hasNextPage
-                  ? 'com_ui_channel_links_filter_loaded'
-                  : 'com_ui_no_results_found',
-              )}
-            />
-          )}
-          {links.hasNextPage && !links.isError && (
-            <Button
-              variant="outline"
-              className="self-center"
-              disabled={links.isFetchingNextPage || busy}
-              onClick={more}
-            >
-              {localize('com_ui_load_more')}
-            </Button>
-          )}
-          {children}
-        </div>
-        <OGDialogFooter className="items-center pt-2 empty:hidden">
-          {bulk ? (
-            <div
-              role="group"
-              aria-label={bulkLabel}
-              className="flex flex-wrap items-center justify-end gap-2"
-            >
-              <span className="text-text-primary text-sm" aria-hidden="true">
-                {bulkLabel}
-              </span>
-              {consequence && (
-                <p
-                  id={`${id}-consequence`}
-                  className="text-text-secondary order-first w-full text-xs text-pretty"
-                >
-                  {consequence}
-                </p>
-              )}
-              <Button variant="outline" size="sm" disabled={busy} onClick={() => setBulk(false)}>
-                {localize('com_ui_cancel')}
-              </Button>
-              <Button
-                ref={bulkConfirmRef}
-                variant="destructive"
-                size="sm"
-                aria-describedby={consequence ? `${id}-consequence` : undefined}
-                disabled={stale}
-                onClick={() =>
-                  revokeAll.mutate(summary.activeCount, {
-                    onSuccess: () => {
-                      bulkDone.current = true;
-                      notify.success('com_ui_channel_links_disconnected_all');
-                      settle(true);
-                    },
-                    onError: (error) => {
-                      notify.error(failureLabel(error));
-                      settle(false);
-                    },
-                    onSettled: () => setBulk(false),
-                  })
-                }
-              >
-                {localize('com_ui_channel_link_revoke')}
-              </Button>
-            </div>
-          ) : (
-            !query &&
-            !confirm &&
-            listed &&
-            items.length > 0 &&
-            summary.activeCount > 0 &&
-            (summary.activeCount > 1 || !items.some((link) => link.state === 'active')) && (
-              <Button
-                ref={bulkRef}
-                variant="outline"
-                disabled={stale}
-                onClick={() => {
-                  revoke.reset();
-                  revokeAll.reset();
-                  setConfirm(null);
-                  setBulk(true);
-                }}
-              >
-                {localize('com_ui_channel_links_disconnect_all', { count: summary.activeCount })}
-              </Button>
-            )
-          )}
-        </OGDialogFooter>
+        <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto">{body}</div>
+        {footer}
       </OGDialogContent>
     </OGDialog>
   );

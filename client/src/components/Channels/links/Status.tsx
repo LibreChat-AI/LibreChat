@@ -5,21 +5,22 @@ import type { LucideIcon } from 'lucide-react';
 import type { TranslationKeys } from '~/hooks';
 import { useLocalize } from '~/hooks';
 
-type Tone = 'success' | 'warning' | 'info' | 'neutral';
-type Kind = ChannelProviderSummary['status'] | ChannelProviderLink['state'];
+type Tone = 'success' | 'warning' | 'error' | 'neutral';
+type Kind = ChannelProviderSummary['status'] | ChannelProviderLink['state'] | 'soon';
 
-const kinds: Record<Kind, { tone: Tone; icon: LucideIcon; label: TranslationKeys }> = {
+export const kinds: Record<Kind, { tone: Tone; icon: LucideIcon; label: TranslationKeys }> = {
   active: { tone: 'success', icon: CircleCheck, label: 'com_ui_channel_link_active' },
   attention: { tone: 'warning', icon: TriangleAlert, label: 'com_ui_channel_links_attention' },
   inactive: { tone: 'neutral', icon: CircleMinus, label: 'com_ui_channel_links_inactive' },
-  pending: { tone: 'info', icon: Clock, label: 'com_ui_channel_link_status_accepted' },
+  soon: { tone: 'warning', icon: Clock, label: 'com_ui_channel_links_soon' },
+  pending: { tone: 'warning', icon: Clock, label: 'com_ui_channel_link_status_accepted' },
   unavailable: {
-    tone: 'warning',
+    tone: 'error',
     icon: TriangleAlert,
     label: 'com_ui_channels_workspace_unavailable_status',
   },
-  expired: { tone: 'neutral', icon: TimerOff, label: 'com_ui_channel_link_status_expired' },
-  revoked: { tone: 'neutral', icon: Ban, label: 'com_ui_channel_link_revoked' },
+  expired: { tone: 'error', icon: TimerOff, label: 'com_ui_channel_link_status_expired' },
+  revoked: { tone: 'neutral', icon: Ban, label: 'com_ui_channel_link_revoked_status' },
 };
 
 const reasons: Partial<Record<NonNullable<ChannelProviderLink['reason']>, TranslationKeys>> = {

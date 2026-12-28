@@ -78,25 +78,41 @@ test('preview is read-only, clears the fragment, and requires explicit acceptanc
     }),
   );
   expect(await screen.findByRole('status')).toHaveTextContent('com_ui_channel_link_confirm_slack');
+  await waitFor(() =>
+    expect(screen.getByRole('heading', { name: 'com_ui_channel_link_finish_title' })).toHaveFocus(),
+  );
   expect(
     screen.queryByRole('button', { name: 'com_ui_channel_link_accept' }),
   ).not.toBeInTheDocument();
 });
 
-test('identifies the Slack account by its ids, and a name it chose only beside them', async () => {
+test('a failed press focuses the heading with the error and offers a retry', async () => {
+  const user = userEvent.setup();
+  api.accept.mockRejectedValueOnce(new Error('failed'));
+  renderPage(<Link api={api} accountLabel="Account A" principalKey="a" ticket="ticket" />);
+  await user.click(await screen.findByRole('button', { name: 'com_ui_channel_link_accept' }));
+  const title = await screen.findByRole('heading', { name: 'com_ui_channel_link_title' });
+  await waitFor(() => expect(title).toHaveFocus());
+  expect(title).toHaveAccessibleDescription('com_ui_channel_link_error');
+  expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeEnabled();
+});
+
+test('keeps Slack IDs folded with and without a display name', async () => {
   api.preview.mockResolvedValue({ ok: true, value: { ...pending, actorName: 'Account A' } });
   const props = { api, accountLabel: 'Account A', principalKey: 'tenant:user-a', ticket: 'ticket' };
   const { unmount } = renderPage(<Link {...props} />);
-  expect(await screen.findByText('com_ui_channel_link_slack_identity:U1,T1')).toBeInTheDocument();
-  expect(screen.getByText('com_ui_channel_link_slack_name:Account A')).toBeInTheDocument();
+  expect(await screen.findByText('U1')).not.toBeVisible();
+  expect(screen.getByText('T1')).not.toBeVisible();
+  expect(screen.getByText('com_ui_channel_link_slack_name:Account A')).toBeVisible();
   expect(screen.queryByText(/com_ui_channel_link_slack_email/)).not.toBeInTheDocument();
   expect(screen.getByText('com_ui_channel_link_slack_caution')).toBeInTheDocument();
   unmount();
 
-  api.preview.mockResolvedValue({ ok: true, value: pending });
+  api.preview.mockResolvedValue({ ok: true, value: { ...pending, scope: 'workspace' } });
   renderPage(<Link {...props} />);
-  expect(await screen.findByText('com_ui_channel_link_slack_identity:U1,T1')).toBeInTheDocument();
-  expect(screen.queryByText(/com_ui_channel_link_slack_name/)).not.toBeInTheDocument();
+  expect(await screen.findByText('U1')).not.toBeVisible();
+  expect(screen.getByText('T1')).not.toBeVisible();
+  expect(screen.getByText('com_ui_channel_link_unknown')).toBeVisible();
   expect(screen.getByText('com_ui_channel_link_slack_caution')).toBeInTheDocument();
 });
 
@@ -123,7 +139,7 @@ test('expired or failed tickets cannot activate a link or expose server error te
   renderPage(
     <Link api={api} accountLabel="Account A" principalKey="tenant:user-a" ticket="ticket" />,
   );
-  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channel_link_expired');
+  expect(await screen.findByText('com_ui_channel_link_expired')).toBeVisible();
   expect(
     screen.queryByRole('button', { name: 'com_ui_channel_link_accept' }),
   ).not.toBeInTheDocument();
@@ -132,7 +148,7 @@ test('expired or failed tickets cannot activate a link or expose server error te
 
 test('missing ticket cannot issue any link API calls', () => {
   renderPage(<Link api={api} accountLabel="Account A" principalKey="tenant:user-a" />);
-  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_channel_link_invalid');
+  expect(screen.getByText('com_ui_channel_link_invalid')).toBeVisible();
   expect(api.preview).not.toHaveBeenCalled();
   expect(api.accept).not.toHaveBeenCalled();
 });
@@ -193,7 +209,7 @@ test('does not stick on the loading view when preview is disabled or principalKe
 });
 
 test.each([
-  ['active', 'com_ui_channel_link_active'],
+  ['active', 'com_ui_channel_link_connected_description'],
   ['expired', 'com_ui_channel_link_expired'],
   ['revoked', 'com_ui_channel_link_revoked'],
   ['unavailable', 'com_ui_channel_link_unavailable'],
@@ -226,7 +242,7 @@ test.each(['expired', 'revoked'] as const)(
     await act(async () => {
       await client.invalidateQueries([QueryKeys.channelLinkTicket]);
     });
-    expect(await screen.findByRole('alert')).toHaveTextContent(`com_ui_channel_link_${code}`);
+    expect(await screen.findByText(`com_ui_channel_link_${code}`)).toBeVisible();
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   },
 );
@@ -236,7 +252,7 @@ test('an expired successful preview explains how to recover without offering acc
   renderPage(
     <Link api={api} accountLabel="Account A" principalKey="tenant:user-a" ticket="ticket" />,
   );
-  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channel_link_expired');
+  expect(await screen.findByText('com_ui_channel_link_expired')).toBeVisible();
   expect(
     screen.queryByRole('button', { name: 'com_ui_channel_link_accept' }),
   ).not.toBeInTheDocument();
@@ -364,11 +380,13 @@ test('a delayed acceptance acknowledgement cannot replace a newer active preview
   await act(async () => {
     await client.invalidateQueries([QueryKeys.channelLinkTicket]);
   });
-  expect(await screen.findByRole('status')).toHaveTextContent('com_ui_channel_link_active');
+  expect(await screen.findByRole('status')).toHaveTextContent(
+    'com_ui_channel_link_connected_description',
+  );
   await act(async () => {
     accept({ ok: true, value: { ...pending, state: 'accepted' } });
   });
-  expect(screen.getByRole('status')).toHaveTextContent('com_ui_channel_link_active');
+  expect(screen.getByRole('status')).toHaveTextContent('com_ui_channel_link_connected_description');
   expect(screen.queryByText('com_ui_channel_link_confirm_slack')).not.toBeInTheDocument();
 });
 
@@ -383,7 +401,7 @@ test('a lost acknowledgement reconciles successful acceptance without offering a
   );
   await user.click(await screen.findByRole('button', { name: 'com_ui_channel_link_accept' }));
   expect(await screen.findByRole('status')).toHaveTextContent('com_ui_channel_link_confirm_slack');
-  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_error')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
 });
 
@@ -424,7 +442,7 @@ test('accepted consent clearly points back to the verified Slack workspace witho
     'slack://open?team=T1',
   );
   expect(screen.getByRole('status')).toHaveTextContent('com_ui_channel_link_confirm_slack');
-  expect(screen.queryByText('com_ui_channel_link_active')).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_connected_description')).not.toBeInTheDocument();
 });
 
 test('directs an invalid Discord ticket back to Discord', async () => {

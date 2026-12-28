@@ -25,6 +25,8 @@ export default function Confirm({
   connection,
   action,
   pending,
+  disabled,
+  onPendingEscape,
   error,
   triggerRef,
   onOpenChange,
@@ -36,6 +38,8 @@ export default function Confirm({
   connection?: string;
   action: string;
   pending: boolean;
+  disabled?: boolean;
+  onPendingEscape?: () => void;
   error?: string;
   /** The button that asked, which takes the focus back: no `AlertDialogTrigger` opens this. */
   triggerRef?: RefObject<HTMLButtonElement | null>;
@@ -58,6 +62,7 @@ export default function Confirm({
           event.preventDefault();
           triggerRef.current?.focus();
         }}
+        onEscapeKeyDown={pending ? onPendingEscape : undefined}
       >
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
@@ -82,7 +87,7 @@ export default function Confirm({
           <Button
             type="button"
             variant="destructive"
-            disabled={pending}
+            disabled={pending || disabled}
             aria-busy={pending}
             onClick={() => onConfirm()}
           >

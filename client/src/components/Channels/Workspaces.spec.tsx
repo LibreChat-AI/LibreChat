@@ -12,12 +12,16 @@ import type {
 } from 'librechat-data-provider';
 import Workspaces from './Workspaces';
 
+jest.mock('~/data-provider/BackgroundSignIn', () => ({
+  useBackgroundSignInQuery: () => ({ data: undefined }),
+}));
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   return {
     ...actual,
     dataService: {
       ...actual.dataService,
+      getChannelLinksSummary: async () => ({ providers: [] }),
       getSlackWorkspaces: jest.fn(),
       getSlackApps: jest.fn(),
       connectSlackWorkspace: jest.fn(),

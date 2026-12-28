@@ -112,20 +112,20 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await editor.getByLabel('Bot token').fill('fixture-token');
   await editor.getByLabel('Client secret', { exact: true }).fill('fixture-secret');
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
-  // The bot row's dot names what needs attention and its fix, in its tooltip on focus as on hover.
+  // The bot row's dot names what needs attention and its fix, in its status card on focus as on hover.
   const bot = directory.getByRole('listitem', { name: 'Support' });
   const conflicted = /^Remove or rename \/ask in the Discord/;
-  const dot = bot.getByRole('img', { name: conflicted });
-  // Keyboard focus, not a programmatic one: the tooltip answers focus-visible.
+  const dot = bot.getByRole('button', { name: conflicted });
+  // Keyboard focus, not a programmatic one: the card opens on focus.
   await dot.focus();
   await page.keyboard.press('Shift+Tab');
   await page.keyboard.press('Tab');
   await expect(dot).toBeFocused();
-  await expect(page.getByRole('tooltip')).toHaveText(conflicted);
+  await expect(page.getByText(conflicted)).toBeVisible();
   await directory.getByRole('button', { name: 'Manage Support' }).click();
   const app = page.getByRole('dialog', { name: 'Support', exact: true });
   // The bot dialog carries no commands dot: the state lives on the bot row only.
-  await expect(app.getByRole('img', { name: conflicted })).toHaveCount(0);
+  await expect(app.getByRole('button', { name: conflicted })).toHaveCount(0);
   await expect(app.getByRole('button', { name: 'Register commands' })).toHaveCount(0);
   conflict = false;
   await app.getByRole('button', { name: 'Refresh', exact: true }).click();
@@ -142,7 +142,7 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await credentials.getByRole('button', { name: 'Save', exact: true }).click();
   // The bot dialog's X closes it back to the list under it.
   await app.getByRole('button', { name: 'Close' }).click();
-  await expect(bot.getByRole('img', { name: 'Ready · Slash commands active' })).toBeVisible();
+  await expect(bot.getByRole('button', { name: /^Ready\s+Slash commands active$/ })).toBeVisible();
   // On a phone the confirmation keeps its desktop footer: one row, spaced, never stacked bars.
   await page.setViewportSize({ width: 390, height: 844 });
   await directory.getByRole('button', { name: 'Manage Support' }).click();

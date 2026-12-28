@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
+import { Button } from '@librechat/client';
 import { useSearchParams } from 'react-router-dom';
-import { Alert, Button, ThemeSelector } from '@librechat/client';
 import type { TranslationKeys } from '~/hooks';
 import { discardExpiredLink, readLinkTicket } from '~/utils/linkTicket';
+import { ErrorMessage } from '~/components/Auth/ErrorMessage';
+import LinkLayout from '~/components/Channels/LinkLayout';
 import { withBasePath } from '~/utils/redirect';
 import { useLocalize } from '~/hooks';
 
@@ -45,9 +47,14 @@ export default function ChannelLinkResult() {
     resumable.includes(code) &&
     pending?.ticket.startsWith('discord.');
   return (
-    <main className="bg-surface-primary text-text-primary flex min-h-screen flex-col items-center justify-center px-4 py-8">
-      <section className="w-full max-w-lg space-y-5 p-2 sm:p-5">
-        <h1 ref={title} tabIndex={-1} className="text-2xl font-semibold tracking-tight">
+    <LinkLayout titleId="link-result">
+      <div className="space-y-5">
+        <h1
+          id="link-result"
+          ref={title}
+          tabIndex={-1}
+          className="text-2xl font-semibold tracking-tight text-balance focus:outline-none"
+        >
           {localize(
             linked
               ? 'com_ui_discord_link_result_title_linked'
@@ -55,29 +62,26 @@ export default function ChannelLinkResult() {
           )}
         </h1>
         {linked ? (
-          <Alert variant="success" role="status">
-            {localize('com_ui_discord_link_result_linked')}
-          </Alert>
+          <p role="status">{localize('com_ui_discord_link_result_linked')}</p>
         ) : (
-          <Alert variant="error">
+          <ErrorMessage>
             {localize(message)}
             {!retry && resumable.includes(code) && ' ' + localize('com_ui_discord_link_restart')}
-          </Alert>
+          </ErrorMessage>
         )}
-        {retry && (
-          <Button asChild size="lg" className="w-full">
-            <a href={withBasePath('/channels/link')}>
-              {localize('com_ui_discord_link_result_retry')}
-            </a>
+        <div className="flex flex-wrap justify-end gap-2">
+          {retry && (
+            <Button asChild variant="submit">
+              <a href={withBasePath('/channels/link')}>
+                {localize('com_ui_discord_link_result_retry')}
+              </a>
+            </Button>
+          )}
+          <Button asChild variant={linked ? 'submit' : 'outline'}>
+            <a href={withBasePath('/')}>{localize('com_ui_channel_link_go_home')}</a>
           </Button>
-        )}
-        <Button asChild size="lg" variant={linked ? 'default' : 'outline'} className="w-full">
-          <a href={withBasePath('/')}>{localize('com_ui_channel_link_go_home')}</a>
-        </Button>
-      </section>
-      <div className="mt-6">
-        <ThemeSelector returnThemeOnly />
+        </div>
       </div>
-    </main>
+    </LinkLayout>
   );
 }

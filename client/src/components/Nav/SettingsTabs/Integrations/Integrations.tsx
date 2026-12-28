@@ -309,12 +309,12 @@ export default function Integrations() {
     user != null && (slackOpen || failedSlack || offersSlack || workspaces.length > 0);
   const hasSlackLinks = links.data?.providers.some((row) => row.provider === 'slack');
   const hasDiscordLinks = links.data?.providers.some((row) => row.provider === 'discord');
-  if (showSlack && !links.isInitialLoading && !hasSlackLinks) {
+  if (showSlack && !links.isInitialLoading) {
     entries.push({
       key: 'slack',
       name: localize('com_ui_slack_workspaces_title'),
       icon: null,
-      connected: workspaces.some((one) => one.status === 'active'),
+      connected: !!hasSlackLinks || workspaces.some((one) => one.status === 'active'),
       row: <Workspaces onOpenChange={setSlackOpen} />,
     });
   }
@@ -345,11 +345,11 @@ export default function Integrations() {
       key={principalKey}
       principalKey={principalKey}
       summary={links}
-      slack={showSlack && <Workspaces hint="row" onOpenChange={setSlackOpen} />}
-      discord={showDiscord && <DiscordSettings hint="row" />}
+      embedded={{ slack: showSlack, discord: showDiscord }}
     />
   );
-  if (hasSlackLinks || hasDiscordLinks) {
+  const standalone = (hasSlackLinks && !showSlack) || (hasDiscordLinks && !showDiscord);
+  if (standalone) {
     entries.push({
       key: 'links',
       name: localize('com_ui_channel_link_personal'),
@@ -358,13 +358,13 @@ export default function Integrations() {
       row: accounts,
     });
   }
-  if (showDiscord && !links.isInitialLoading && !hasDiscordLinks) {
+  if (showDiscord && !links.isInitialLoading) {
     entries.push({
       key: 'discord',
       name: localize('com_ui_discord_name'),
       icon: null,
-      connected: discord.hasApplications && !serverless,
-      row: <DiscordSettings />,
+      connected: !!hasDiscordLinks || (discord.hasApplications && !serverless),
+      row: <DiscordSettings principalKey={principalKey} />,
     });
   }
   const sourceCount = sources.data?.sources.length ?? 0;
@@ -482,7 +482,7 @@ export default function Integrations() {
   };
 
   /** A failed read hides what it would list, so it says so and offers to read again. */
-  const linkStatus = !hasSlackLinks && !hasDiscordLinks && accounts;
+  const linkStatus = !standalone && accounts;
   const failed = (integrations.isError || access.isError || (canList && list.isError)) && (
     <ErrorCard
       message={localize(

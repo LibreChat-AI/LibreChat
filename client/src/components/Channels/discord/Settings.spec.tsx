@@ -7,12 +7,16 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { announceInstall } from './settled';
 import Settings from './Settings';
 
+jest.mock('~/data-provider/BackgroundSignIn', () => ({
+  useBackgroundSignInQuery: () => ({ data: undefined }),
+}));
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   return {
     ...actual,
     dataService: {
       ...actual.dataService,
+      getChannelLinksSummary: async () => ({ providers: [] }),
       getDiscordGuilds: jest.fn(),
       disconnectDiscordGuild: jest.fn(),
       getDiscordCommands: jest.fn(),
@@ -156,11 +160,11 @@ it.each([true, false])(
     const region = await screen.findByRole('listitem', { name: app.name });
     const other = screen.getByRole('listitem', { name: 'Other' });
     expect(
-      within(other).queryByRole('img', { name: 'com_ui_discord_app_token_rejected' }),
+      within(other).queryByRole('button', { name: 'com_ui_discord_app_token_rejected' }),
     ).not.toBeInTheDocument();
     expect(
-      within(region).getByRole('img', { name: 'com_ui_discord_app_token_rejected' }),
-    ).toHaveAttribute('tabindex', '0');
+      within(region).getByRole('button', { name: 'com_ui_discord_app_token_rejected' }),
+    ).toBeEnabled();
     await openApp();
     if (enabled) {
       expect(screen.getByText('com_ui_discord_token_invalid')).toBeVisible();
@@ -609,7 +613,7 @@ it("names a bot's missing step on its dot and connects servers from its view", a
   const client = await page();
   const row = await screen.findByRole('listitem', { name: app.name });
   expect(
-    await within(row).findByRole('img', { name: 'com_ui_discord_app_no_servers' }),
+    await within(row).findByRole('button', { name: 'com_ui_discord_app_no_servers' }),
   ).toBeVisible();
   lookup.mockResolvedValue({
     guilds: [
@@ -625,7 +629,9 @@ it("names a bot's missing step on its dot and connects servers from its view", a
   });
   await client.invalidateQueries({ queryKey: [QueryKeys.discordGuilds] });
   // The dot is the row's only status: its name, read on focus and shown in its tooltip.
-  expect(await within(row).findByRole('img', { name: 'com_ui_discord_app_ready' })).toBeVisible();
+  expect(
+    await within(row).findByRole('button', { name: 'com_ui_discord_app_ready_status' }),
+  ).toBeVisible();
   await openApp();
   const url = 'https://discord.com/oauth2/authorize?client_id=123';
   jest

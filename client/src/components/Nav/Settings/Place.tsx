@@ -81,21 +81,27 @@ export function Picture({
   name,
   avatar,
   square = false,
+  compact = false,
+  fallback,
   dim = false,
 }: {
   name: string;
   avatar?: string;
   square?: boolean;
+  compact?: boolean;
+  fallback?: ReactNode;
   /** Fades the picture of what is not working. Initials keep their contrast. */
   dim?: boolean;
 }) {
   const [failed, setFailed] = useState<string>();
   const src = resolveAppUrl(avatar);
+  if (fallback && (!src || src === failed)) return fallback;
   return (
     <span
       aria-hidden="true"
       className={cn(
-        'bg-surface-tertiary text-text-secondary flex size-8 shrink-0 items-center justify-center overflow-hidden text-xs font-medium uppercase',
+        'bg-surface-tertiary text-text-secondary flex shrink-0 items-center justify-center overflow-hidden font-medium uppercase',
+        compact ? 'text-2xs size-6' : 'size-8 text-xs',
         shape(square),
       )}
     >

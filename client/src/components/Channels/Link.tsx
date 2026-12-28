@@ -1,17 +1,8 @@
 import { useEffect, useId, useState, useRef } from 'react';
 import { CopyButton, useCopyCode } from '@librechat/chat/components';
-import { Alert, Button, Spinner, ThemeSelector } from '@librechat/client';
+import { Button, Spinner, SlackIcon, DiscordIcon } from '@librechat/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  Bot,
-  Hash,
-  Check,
-  AtSign,
-  UserRound,
-  ShieldCheck,
-  ChevronDown,
-  ExternalLink,
-} from 'lucide-react';
+import { Check, TriangleAlert, ArrowRight, ChevronDown, ExternalLink } from 'lucide-react';
 import {
   MutationKeys,
   QueryKeys,
@@ -26,9 +17,12 @@ import type {
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { discordAuthorizeURL, withBasePath } from '~/utils/redirect';
+import { ErrorMessage } from '~/components/Auth/ErrorMessage';
+import { Picture } from '~/components/Nav/Settings/Place';
 import { failedRead, useReload } from '~/utils/reload';
 import Logo from '~/components/Brand/Logo';
 import { useLocalize } from '~/hooks';
+import LinkLayout from './LinkLayout';
 import { cn } from '~/utils';
 
 export const linkErrorKeys: Record<ChannelIdentityError, TranslationKeys> = {
@@ -43,25 +37,6 @@ export const linkErrorKeys: Record<ChannelIdentityError, TranslationKeys> = {
   unavailable: 'com_ui_channel_link_error',
 };
 
-const pageCopy = {
-  pending: {
-    title: 'com_ui_channel_link_title',
-    description: 'com_ui_channel_link_description',
-  },
-  accepted: {
-    title: 'com_ui_channel_link_finish_title',
-    description: 'com_ui_channel_link_finish_description',
-  },
-  active: {
-    title: 'com_ui_channel_link_connected_title',
-    description: 'com_ui_channel_link_connected_description',
-  },
-  unusable: {
-    title: 'com_ui_channel_link_unusable_title',
-    description: 'com_ui_channel_link_unusable_description',
-  },
-} as const;
-
 /** A Discord ticket this browser accepted whose OAuth identity proof did not finish. */
 export function resumable(view: ChannelConsentView): boolean {
   return view.state === 'accepted' && 'authMode' in view && view.authMode === 'oauth';
@@ -72,6 +47,7 @@ const fatalErrors: ChannelIdentityError[] = ['invalid_ticket', 'expired', 'revok
 interface LinkProps {
   api: ChannelIdentityClient;
   accountLabel: string;
+  avatar?: string;
   agentLabel?: string;
   appTitle?: string;
   principalKey: string;
@@ -89,6 +65,7 @@ export default function Link(props: LinkProps) {
 function OwnedLink({
   api,
   accountLabel,
+  avatar,
   agentLabel,
   appTitle = 'LibreChat',
   principalKey,
@@ -225,47 +202,42 @@ function OwnedLink({
   const slackView = data && 'identity' in data ? data : undefined;
   const slack = slackView?.identity;
   const workspaceScoped = slackView?.scope === 'workspace';
-  const slackHandle = sanitizeSlackActorHandle(slackView?.actorHandle);
-  const actorName = slackHandle ? undefined : slackView?.actorName;
-  const emailMatches = slackView?.emailMatches;
-  let copy: { title: TranslationKeys; description: TranslationKeys } = pageCopy.pending;
-  if (unusable) copy = pageCopy.unusable;
-  else if (accepted || active) copy = pageCopy[data.state];
-  else if (workspaceScoped) {
-    copy = {
-      title: 'com_ui_channel_link_title',
-      description: slackView.hasPendingPrompt
-        ? 'com_ui_channel_link_workspace_description_replay'
-        : 'com_ui_channel_link_workspace_description',
-    };
-  }
-  const linked = {
-    title: 'com_ui_discord_link_result_title_linked' as const,
-    description: 'com_ui_discord_link_result_linked' as const,
-  };
-  const waiting = active
-    ? linked
-    : {
-        title: 'com_ui_discord_consent_title' as const,
-        description: modal
-          ? ('com_ui_discord_pin_disclosure' as const)
-          : ('com_ui_discord_consent_disclosure' as const),
-      };
-  const discordCopy = unusable
-    ? { title: pageCopy.unusable.title, description: 'com_ui_discord_consent_expired' as const }
-    : waiting;
+  const handle =
+    proof?.actorHandle?.replace(/^@/, '') || sanitizeSlackActorHandle(slackView?.actorHandle);
+  const name = handle ? '@' + handle : slackView?.actorName?.trim();
+  const actor = name?.replace(/^@/, '') === slack?.externalUserId ? undefined : name;
   const code = modal && accepted && !unusable ? proof.pin : undefined;
-  const destination =
+  const account =
+    proof?.accountLabel ?? (discord ? '' : accountLabel || localize('com_ui_channel_link_account'));
+  const workspace =
     proof?.workspaceName && proof.channelName
       ? localize('com_ui_discord_link_destination', {
           0: proof.workspaceName,
           1: proof.channelName,
         })
-      : (proof?.workspaceName ?? localize('com_ui_channel_links_server_unavailable'));
-  let display: { title: TranslationKeys; description: TranslationKeys } = discord
-    ? discordCopy
-    : copy;
-  if (code) display = { title: 'com_ui_discord_pin_code', description: 'com_ui_discord_pin_ready' };
+      : (proof?.workspaceName ?? slackView?.workspaceName);
+  let place = workspace === slack?.teamId ? undefined : workspace;
+  if (discord && !place) place = localize('com_ui_channel_links_server_unavailable');
+  if (slack && !workspaceScoped)
+    place = agentLabel || localize('com_ui_channel_link_agent_fallback');
+  const unnamed = slack && !actor && !place;
+  let title: TranslationKeys = discord
+    ? 'com_ui_discord_consent_title'
+    : 'com_ui_channel_link_title';
+  if (error === 'already_linked') title = 'com_ui_channel_link_exists_title';
+  else if (
+    discord &&
+    (error === 'expired' || timedOut || data?.state === 'expired' || (!ticket && expiredDiscord))
+  )
+    title = 'com_ui_discord_link_expired_title';
+  else if (unusable) title = 'com_ui_channel_link_unusable_title';
+  else if (active)
+    title = discord
+      ? 'com_ui_discord_link_result_title_linked'
+      : 'com_ui_channel_link_connected_title';
+  else if (code) title = 'com_ui_discord_pin_code';
+  else if ((accepted && !discord) || error === 'confirmation_required')
+    title = 'com_ui_channel_link_finish_title';
   let step: TranslationKeys = 'com_ui_channel_link_step_slack';
   if (discord) step = modal ? 'com_ui_discord_pin_step' : 'com_ui_discord_consent_step';
   let confirmAlertKey: TranslationKeys = 'com_ui_channel_link_confirm_slack';
@@ -280,13 +252,36 @@ function OwnedLink({
   }
   const canReturnToSlack = Boolean(slackReturnHref) && nextStep && !error && !failed;
   const acceptFailed = accept.isError && (data?.state === 'pending' || discord);
-  const reauthenticate = mutationError === 'reauthenticate';
+  const reauthenticate = error === 'reauthenticate';
   let verifyLabel: TranslationKeys = 'com_ui_channel_link_accept';
   if (resume) verifyLabel = 'com_ui_discord_link_continue';
   else if (proof?.authMode === 'oauth') verifyLabel = 'com_ui_discord_link_verify';
   else if (modal) verifyLabel = 'com_ui_discord_pin_approve';
   const retryable =
-    !reauthenticate && (failed || acceptFailed || Boolean(mutationError) || error === 'changed');
+    !reauthenticate &&
+    (failed ||
+      acceptFailed ||
+      Boolean(mutationError) ||
+      error === 'changed' ||
+      error === 'unavailable');
+
+  let problem: TranslationKeys | undefined;
+  if (discord && unusable && error !== 'forbidden') problem = 'com_ui_discord_consent_expired';
+  else if (!ticket) problem = 'com_ui_channel_link_invalid';
+  else if (error) problem = linkErrorKeys[error];
+  else if (failed || acceptFailed) problem = 'com_ui_channel_link_error';
+  else if (timedOut || data?.state === 'expired') problem = 'com_ui_channel_link_expired';
+  else if (data?.state === 'revoked') problem = 'com_ui_channel_link_revoked';
+  else if (data?.state === 'unavailable') problem = 'com_ui_channel_link_unavailable';
+
+  const heading = useRef<HTMLHeadingElement>(null);
+  const submitted = useRef(false);
+  // Acceptance can advance the page before the follow-up read settles.
+  useEffect(() => {
+    if (!submitted.current || (!nextStep && !problem)) return;
+    submitted.current = false;
+    heading.current?.focus();
+  }, [nextStep, problem]);
 
   if (ticket && Boolean(principalKey) && enabled && preview.isLoading) {
     return (
@@ -303,380 +298,288 @@ function OwnedLink({
   }
 
   return (
-    <main
-      className="bg-surface-primary text-text-primary flex min-h-screen flex-col items-center justify-center px-4 py-8"
-      aria-labelledby={`${id}-title`}
-    >
-      <div className="w-full max-w-lg">
-        <div className="mb-6 flex items-center justify-center gap-2.5">
-          <Logo className="size-7" alt="" />
-          <span className="text-lg font-semibold">{appTitle}</span>
-        </div>
-        <section className="border-border-light bg-surface-secondary overflow-hidden rounded-2xl border shadow-sm">
-          <div className="space-y-5 p-6 sm:p-7">
-            {!unusable && !(modal && nextStep) && (
-              <ol
-                className="text-text-secondary flex items-center gap-3 text-xs font-medium"
-                aria-label={localize('com_ui_channel_link_steps')}
+    <LinkLayout appTitle={appTitle} titleId={code ? undefined : `${id}-title`}>
+      <div className="space-y-5">
+        {data && !unusable && !failed && error !== 'already_linked' && !(modal && nextStep) && (
+          <ol
+            className="text-text-secondary flex items-center gap-3 text-xs font-medium"
+            aria-label={localize('com_ui_channel_link_steps')}
+          >
+            <li
+              className="aria-[current=step]:text-text-primary flex items-center gap-2"
+              aria-current={!nextStep ? 'step' : undefined}
+            >
+              <span
+                className={cn(
+                  'flex size-6 shrink-0 items-center justify-center rounded-full',
+                  nextStep
+                    ? 'bg-surface-tertiary text-text-primary'
+                    : 'bg-button-primary text-text-inverted',
+                )}
               >
-                <li
-                  className="aria-[current=step]:text-text-primary flex items-center gap-2"
-                  aria-current={!nextStep ? 'step' : undefined}
-                >
-                  <span
-                    className={cn(
-                      'flex size-6 shrink-0 items-center justify-center rounded-full',
-                      nextStep
-                        ? 'bg-surface-tertiary text-text-primary'
-                        : 'bg-button-primary text-text-inverted',
-                    )}
-                  >
-                    {nextStep ? <Check className="size-3.5" aria-hidden="true" /> : '1'}
-                  </span>
-                  {localize('com_ui_channel_link_step_account')}
-                </li>
-                <li
-                  className="aria-[current=step]:text-text-primary flex flex-1 items-center gap-2"
-                  aria-current={accepted ? 'step' : undefined}
-                >
-                  <span className="bg-border-light me-1 h-px flex-1" aria-hidden="true" />
-                  <span
-                    className={cn(
-                      'flex size-6 shrink-0 items-center justify-center rounded-full',
-                      accepted
-                        ? 'bg-button-primary text-text-inverted'
-                        : 'bg-surface-tertiary text-text-primary',
-                    )}
-                  >
-                    {active ? <Check className="size-3.5" aria-hidden="true" /> : '2'}
-                  </span>
-                  {localize(step)}
-                </li>
-              </ol>
-            )}
+                {nextStep ? <Check className="size-3.5" aria-hidden="true" /> : '1'}
+              </span>
+              {localize('com_ui_channel_link_step_account')}
+              {nextStep && <span className="sr-only">, {localize('com_ui_done')}</span>}
+            </li>
+            <li
+              className="aria-[current=step]:text-text-primary flex flex-1 items-center gap-2"
+              aria-current={accepted ? 'step' : undefined}
+            >
+              <span className="bg-border-light me-1 h-px flex-1" aria-hidden="true" />
+              <span
+                className={cn(
+                  'flex size-6 shrink-0 items-center justify-center rounded-full',
+                  accepted
+                    ? 'bg-button-primary text-text-inverted'
+                    : 'bg-surface-tertiary text-text-primary',
+                )}
+              >
+                {active ? <Check className="size-3.5" aria-hidden="true" /> : '2'}
+              </span>
+              {localize(step)}
+              {active && <span className="sr-only">, {localize('com_ui_done')}</span>}
+            </li>
+          </ol>
+        )}
 
-            <header className="space-y-3">
-              <h1 id={`${id}-title`} className="text-2xl font-semibold tracking-tight text-balance">
-                {localize(display.title)}
-              </h1>
-              <p
-                role={discord && unusable ? 'alert' : undefined}
-                className="text-text-secondary text-sm leading-6"
-              >
-                {localize(display.description)}
+        <h1
+          ref={heading}
+          tabIndex={-1}
+          id={`${id}-title`}
+          aria-describedby={problem ? `${id}-problem` : undefined}
+          className="text-2xl font-semibold tracking-tight text-balance focus:outline-none"
+        >
+          {localize(title)}
+        </h1>
+        {!unusable && unnamed && (
+          <p className="[overflow-wrap:anywhere]">
+            {localize('com_ui_channel_link_unknown', { 0: account })}
+          </p>
+        )}
+        {!unusable && data && !unnamed && !code && (
+          <div className="flex flex-wrap items-start gap-2 font-medium [overflow-wrap:anywhere] max-sm:text-xs max-sm:leading-6">
+            <span className="flex min-w-0 items-start gap-2 max-sm:gap-1">
+              <Picture
+                compact
+                name={account}
+                avatar={discord ? undefined : avatar}
+                fallback={<Logo className="size-6 shrink-0" alt={appTitle} />}
+              />
+              <bdi>{account}</bdi>
+            </span>
+            <span className="flex min-w-0 items-start gap-2 max-sm:gap-1">
+              <ArrowRight
+                className="text-text-secondary mt-1 size-4 shrink-0 rtl:rotate-180"
+                aria-hidden="true"
+              />
+              {discord ? (
+                <DiscordIcon className="size-6 shrink-0" aria-hidden="true" />
+              ) : (
+                <SlackIcon className="size-6 shrink-0" aria-hidden="true" />
+              )}
+              <span>
+                <bdi>
+                  {actor ||
+                    localize(
+                      discord ? 'com_ui_discord_link_handle' : 'com_ui_channel_link_slack_account',
+                    )}
+                </bdi>
+                {place && (
+                  <span className="text-text-secondary font-normal">
+                    {' '}
+                    {discord && !workspace
+                      ? '·'
+                      : localize(
+                          discord || workspaceScoped
+                            ? 'com_ui_channel_link_in'
+                            : 'com_ui_channel_link_with',
+                        )}{' '}
+                    <bdi>{place}</bdi>
+                  </span>
+                )}
+              </span>
+            </span>
+          </div>
+        )}
+        {!unusable && !problem && data?.state === 'pending' && (
+          <div className="space-y-2">
+            {slack && !actor && place && (
+              <p>{localize('com_ui_channel_link_unknown', { 0: account })}</p>
+            )}
+            {!handle && actor && <p>{localize('com_ui_channel_link_slack_name', { 0: actor })}</p>}
+            {slackView?.emailMatches === false && (
+              <p className="text-status-warning flex items-start gap-2 font-medium">
+                <TriangleAlert className="mt-1 size-4 shrink-0" aria-hidden="true" />
+                {localize('com_ui_channel_link_slack_email_differs')}
               </p>
-            </header>
-
-            {modal && !nextStep && !unusable && (
-              <div className="space-y-3">
-                <div className="flex gap-3">
-                  <AtSign className="text-text-secondary mt-1 size-4 shrink-0" aria-hidden="true" />
-                  <p className="text-base leading-6 font-medium text-pretty [overflow-wrap:anywhere]">
-                    {proof.actorHandle
-                      ? localize('com_ui_discord_pin_request', {
-                          0: proof.actorHandle.replace(/^@/, ''),
-                          1: destination,
-                          2: proof.accountLabel,
-                        })
-                      : localize('com_ui_discord_pin_request_unknown', {
-                          0: destination,
-                          1: proof.accountLabel,
-                        })}
-                  </p>
-                </div>
-                {data?.state === 'pending' && (
-                  <Alert variant="warning">{localize('com_ui_discord_pin_caution')}</Alert>
+            )}
+            <p>
+              {localize(
+                discord ? 'com_ui_discord_pin_caution' : 'com_ui_channel_link_slack_caution',
+              )}
+            </p>
+            {slackView?.hasPendingPrompt && (
+              <p>{localize('com_ui_channel_link_workspace_description_replay')}</p>
+            )}
+            {discord && (
+              <p className="text-text-secondary">
+                {localize(
+                  modal ? 'com_ui_discord_pin_disclosure' : 'com_ui_discord_consent_disclosure',
                 )}
-              </div>
-            )}
-
-            {!unusable && (!discord || data?.accountLabel) && !modal && (
-              <div className="flex flex-col gap-4">
-                <div className="flex items-center gap-3">
-                  <UserRound className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-                  <div className="min-w-0">
-                    <p className="text-text-secondary text-xs">
-                      {localize('com_ui_channel_link_account')}
-                    </p>
-                    <p className="mt-0.5 text-sm font-medium [overflow-wrap:anywhere]">
-                      {discord ? data?.accountLabel : accountLabel}
-                    </p>
-                  </div>
-                </div>
-                {slack && (
-                  <div className="flex items-center gap-3">
-                    <AtSign className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-                    <div className="min-w-0">
-                      <p className="text-text-secondary text-xs">
-                        {localize('com_ui_channel_link_slack_account')}
-                      </p>
-                      <p className="mt-0.5 text-sm font-medium [overflow-wrap:anywhere]">
-                        {localize('com_ui_channel_link_slack_identity', {
-                          0: slack.externalUserId,
-                          1: slack.teamId,
-                        })}
-                      </p>
-                      {actorName && (
-                        <p className="text-text-secondary mt-0.5 text-xs [overflow-wrap:anywhere]">
-                          {localize('com_ui_channel_link_slack_name', { 0: actorName })}
-                        </p>
-                      )}
-                      {emailMatches != null && (
-                        <p
-                          className={cn(
-                            'mt-0.5 text-xs',
-                            emailMatches ? 'text-text-secondary' : 'text-text-primary font-medium',
-                          )}
-                        >
-                          {localize(
-                            emailMatches
-                              ? 'com_ui_channel_link_slack_email_matches'
-                              : 'com_ui_channel_link_slack_email_differs',
-                          )}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                )}
-                {proof && (
-                  <div className="flex items-center gap-3">
-                    <Hash className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-                    <div className="min-w-0">
-                      <p className="text-text-secondary text-xs">
-                        {localize('com_ui_discord_link_where')}
-                      </p>
-                      <p className="mt-0.5 text-sm font-medium [overflow-wrap:anywhere]">
-                        {destination}
-                      </p>
-                    </div>
-                  </div>
-                )}
-                {proof?.actorHandle && (
-                  <div className="flex items-center gap-3">
-                    <AtSign className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-                    <div className="min-w-0">
-                      <p className="text-text-secondary text-xs">
-                        {localize('com_ui_discord_link_handle')}
-                      </p>
-                      <p className="mt-0.5 text-sm font-medium [overflow-wrap:anywhere]">
-                        {'@' + proof.actorHandle.replace(/^@/, '')}
-                      </p>
-                    </div>
-                  </div>
-                )}
-                {!unusable && workspaceScoped && (
-                  <div className="flex items-center gap-3">
-                    <Hash className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-                    <div className="min-w-0">
-                      <p className="text-text-secondary text-xs">
-                        {localize('com_ui_channel_link_workspace')}
-                      </p>
-                      <p className="mt-0.5 text-sm font-medium [overflow-wrap:anywhere]">
-                        {slackView.workspaceName || localize('com_ui_channels_slack')}
-                      </p>
-                    </div>
-                  </div>
-                )}
-                {!unusable && slack && slackHandle && (
-                  <div className="flex items-center gap-3">
-                    <AtSign className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-                    <div className="min-w-0">
-                      <p className="text-text-secondary text-xs">
-                        {localize('com_ui_channel_link_handle')}
-                      </p>
-                      <p className="mt-0.5 text-sm font-medium [overflow-wrap:anywhere]">
-                        {'@' + slackHandle}
-                      </p>
-                    </div>
-                  </div>
-                )}
-                {!unusable && slack && !workspaceScoped && (
-                  <div className="flex items-center gap-3">
-                    <Bot className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-                    <div className="min-w-0">
-                      <p className="text-text-secondary text-xs">
-                        {localize('com_ui_channel_link_agent')}
-                      </p>
-                      <p className="mt-0.5 text-sm font-medium [overflow-wrap:anywhere]">
-                        {agentLabel || localize('com_ui_channel_link_agent_fallback')}
-                      </p>
-                    </div>
-                  </div>
-                )}
-                {slack && data?.state === 'pending' && (
-                  <Alert variant="warning">{localize('com_ui_channel_link_slack_caution')}</Alert>
-                )}
-              </div>
-            )}
-
-            {!ticket && !discord && (
-              <Alert variant="error">{localize('com_ui_channel_link_invalid')}</Alert>
-            )}
-            {error && !(discord && (error === 'invalid_ticket' || error === 'expired')) && (
-              <Alert variant="error">{localize(linkErrorKeys[error])}</Alert>
-            )}
-            {(failed || acceptFailed) && (
-              <Alert variant="error">{localize('com_ui_channel_link_error')}</Alert>
-            )}
-            {code && (
-              <section
-                role="status"
-                aria-labelledby={`${id}-code`}
-                className="space-y-3 py-2 text-center"
-              >
-                <h2 id={`${id}-code`} className="sr-only">
-                  {localize('com_ui_discord_pin_code')}
-                </h2>
-                <p
-                  ref={codeRef}
-                  className="font-mono text-3xl font-semibold tracking-widest break-all select-all sm:text-4xl"
-                >
-                  {code}
-                </p>
-                <div className="flex justify-center">
-                  <CopyButton
-                    ref={pin.buttonRef}
-                    isCopied={pin.isCopied}
-                    className="ms-0"
-                    label={localize('com_ui_discord_pin_copy')}
-                    copiedLabel={localize('com_ui_copied')}
-                    onClick={pin.handleCopy}
-                  />
-                </div>
-                <p className="text-text-secondary text-sm leading-6">
-                  {localize('com_ui_discord_pin_instructions')}
-                </p>
-              </section>
-            )}
-            {accepted && !acceptFailed && !code && !resume && (
-              <Alert variant="info" role="status">
-                {localize(confirmAlertKey)}
-              </Alert>
-            )}
-            {!discord && (data?.state === 'expired' || timedOut) && (
-              <Alert variant="warning">{localize('com_ui_channel_link_expired')}</Alert>
-            )}
-            {data?.state === 'revoked' && (
-              <Alert variant="neutral" role="status">
-                {localize('com_ui_channel_link_revoked')}
-              </Alert>
-            )}
-            {data?.state === 'unavailable' && (
-              <Alert variant="warning" role="status">
-                {localize('com_ui_channel_link_unavailable')}
-              </Alert>
-            )}
-            {active && (
-              <Alert variant="success" role="status">
-                {localize('com_ui_channel_link_active')}
-              </Alert>
-            )}
-
-            {resume && !acceptFailed && (
-              <Alert variant="info" role="status">
-                {localize('com_ui_discord_link_resume')}
-              </Alert>
-            )}
-            {(data?.state === 'pending' || resume) && (
-              <Button
-                type="button"
-                size="lg"
-                className="w-full"
-                disabled={
-                  !enabled ||
-                  failed ||
-                  accept.isLoading ||
-                  redirecting ||
-                  Boolean(mutationError) ||
-                  accept.isError ||
-                  data.expiresAtMs <= Date.now()
-                }
-                onClick={() => accept.mutate()}
-              >
-                {(accept.isLoading || redirecting) && <Spinner className="size-4" />}
-                {localize(verifyLabel)}
-              </Button>
-            )}
-            {reauthenticate && onReauthenticate && (
-              <Button type="button" size="lg" className="w-full" onClick={onReauthenticate}>
-                {localize('com_auth_session_check_sign_in_again')}
-              </Button>
-            )}
-            {canReturnToSlack && slackReturnHref && (
-              <Button asChild size="lg" className="w-full">
-                <a href={slackReturnHref}>
-                  {localize('com_ui_channel_link_open_slack')}
-                  <ExternalLink className="size-4" aria-hidden="true" />
-                </a>
-              </Button>
-            )}
-            {unusable && (
-              <Button asChild size="lg" variant="outline" className="w-full">
-                <a href={withBasePath('/')}>{localize('com_ui_channel_link_go_home')}</a>
-              </Button>
-            )}
-            {retryable && (
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full"
-                disabled={!enabled || accept.isLoading}
-                onClick={() => {
-                  accept.reset();
-                  void preview.refetch();
-                }}
-              >
-                {localize('com_ui_retry')}
-              </Button>
-            )}
-
-            {!unusable && slack && (
-              <details className="group">
-                <summary className="text-text-secondary hover:text-text-primary focus-visible:outline-focus-control flex cursor-pointer list-none items-center justify-between gap-2 rounded-sm text-xs focus-visible:outline-2 focus-visible:outline-offset-4">
-                  {localize('com_ui_channel_link_details')}
-                  <ChevronDown
-                    className="size-3.5 transition-transform group-open:rotate-180 motion-reduce:transition-none"
-                    aria-hidden="true"
-                  />
-                </summary>
-                <dl className="text-text-secondary mt-4 grid gap-3 text-xs">
-                  <div>
-                    <dt>{localize('com_ui_channel_link_workspace')}</dt>
-                    <dd className="text-text-primary mt-1 font-mono break-all">{slack.teamId}</dd>
-                  </div>
-                  <div>
-                    <dt>{localize('com_ui_channel_link_actor')}</dt>
-                    <dd className="text-text-primary mt-1 font-mono break-all">
-                      {slack.externalUserId}
-                    </dd>
-                  </div>
-                  {!workspaceScoped && (
-                    <div>
-                      <dt>{localize('com_ui_channel_link_agent')}</dt>
-                      <dd className="text-text-primary mt-1 font-mono break-all">
-                        {slack.agentId}
-                      </dd>
-                    </div>
-                  )}
-                </dl>
-              </details>
+              </p>
             )}
           </div>
-          {!unusable && (
-            <footer className="text-text-secondary flex gap-2.5 px-6 pb-6 text-xs leading-5 sm:px-7 sm:pb-7">
-              <ShieldCheck className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              <p>
-                {localize(
-                  discord ? 'com_ui_discord_consent_boundary' : 'com_ui_channel_link_boundary',
-                )}
-              </p>
-            </footer>
+        )}
+        {problem &&
+          (error === 'already_linked' || error === 'confirmation_required' ? (
+            <p id={`${id}-problem`} role="status">
+              {localize(problem)}
+            </p>
+          ) : (
+            <ErrorMessage>
+              {discord && (error === 'revoked' || data?.state === 'revoked') && (
+                <span>{localize('com_ui_channel_link_revoked')} </span>
+              )}
+              <span id={`${id}-problem`}>{localize(problem)}</span>
+            </ErrorMessage>
+          ))}
+        {code && (
+          <section role="status" className="space-y-3 py-2 text-center">
+            <p
+              ref={codeRef}
+              className="font-mono text-3xl font-semibold tracking-widest break-all select-all sm:text-4xl"
+            >
+              {code}
+            </p>
+            <div className="flex justify-center">
+              <CopyButton
+                ref={pin.buttonRef}
+                isCopied={pin.isCopied}
+                className="ms-0"
+                label={localize('com_ui_discord_pin_copy')}
+                copiedLabel={localize('com_ui_copied')}
+                onClick={pin.handleCopy}
+              />
+            </div>
+            <p>{localize('com_ui_discord_pin_ready')}</p>
+            <p className="text-text-secondary text-sm leading-6">
+              {localize('com_ui_discord_pin_instructions')}
+            </p>
+          </section>
+        )}
+        {accepted && !acceptFailed && !code && !resume && (
+          <p role="status">{localize(confirmAlertKey)}</p>
+        )}
+        {active && (
+          <p role="status">
+            {localize(
+              discord
+                ? 'com_ui_discord_link_result_linked'
+                : 'com_ui_channel_link_connected_description',
+            )}
+          </p>
+        )}
+        {resume && !acceptFailed && <p role="status">{localize('com_ui_discord_link_resume')}</p>}
+        <div className="flex flex-wrap justify-end gap-2 empty:hidden">
+          {!unusable && !problem && (data?.state === 'pending' || resume) && (
+            <Button
+              type="button"
+              variant="submit"
+              disabled={
+                !enabled ||
+                failed ||
+                accept.isLoading ||
+                redirecting ||
+                Boolean(mutationError) ||
+                accept.isError ||
+                data.expiresAtMs <= Date.now()
+              }
+              onClick={() => {
+                submitted.current = true;
+                accept.mutate();
+              }}
+            >
+              {(accept.isLoading || redirecting) && <Spinner className="size-4" />}
+              {localize(verifyLabel)}
+              {proof?.authMode === 'oauth' && (
+                <ExternalLink className="size-4" aria-hidden="true" />
+              )}
+            </Button>
           )}
-        </section>
+          {reauthenticate && onReauthenticate && (
+            <Button type="button" variant="submit" onClick={onReauthenticate}>
+              {localize('com_auth_session_check_sign_in_again')}
+            </Button>
+          )}
+          {canReturnToSlack && slackReturnHref && (
+            <Button variant="submit" asChild>
+              <a href={slackReturnHref}>
+                {localize('com_ui_channel_link_open_slack')}
+                <ExternalLink className="size-4" aria-hidden="true" />
+              </a>
+            </Button>
+          )}
+          {(unusable || error === 'already_linked') && (
+            <Button asChild variant="outline">
+              <a href={withBasePath('/')}>{localize('com_ui_channel_link_go_home')}</a>
+            </Button>
+          )}
+          {retryable && !unusable && error !== 'already_linked' && (
+            <Button
+              type="button"
+              variant="submit"
+              disabled={!enabled || accept.isLoading}
+              onClick={() => {
+                accept.reset();
+                void preview.refetch();
+              }}
+            >
+              {localize('com_ui_retry')}
+            </Button>
+          )}
+        </div>
+        {!unusable && slack && (
+          <details className="group">
+            <summary className="text-text-secondary hover:text-text-primary focus-visible:outline-focus-control flex cursor-pointer list-none items-center justify-between gap-2 rounded-sm text-xs focus-visible:outline-2 focus-visible:outline-offset-4">
+              {localize('com_ui_channel_link_details')}
+              <ChevronDown
+                className="size-3.5 transition-transform group-open:rotate-180 motion-reduce:transition-none"
+                aria-hidden="true"
+              />
+            </summary>
+            <dl className="text-text-secondary mt-4 grid gap-3 text-xs">
+              <div>
+                <dt>{localize('com_ui_channel_link_workspace')}</dt>
+                <dd className="text-text-primary mt-1 font-mono break-all">{slack.teamId}</dd>
+              </div>
+              <div>
+                <dt>{localize('com_ui_channel_link_actor')}</dt>
+                <dd className="text-text-primary mt-1 font-mono break-all">
+                  {slack.externalUserId}
+                </dd>
+              </div>
+              {!workspaceScoped && (
+                <div>
+                  <dt>{localize('com_ui_channel_link_agent')}</dt>
+                  <dd className="text-text-primary mt-1 font-mono break-all">{slack.agentId}</dd>
+                </div>
+              )}
+            </dl>
+            <div className="text-text-secondary mt-3 space-y-1 text-xs leading-5">
+              {slackView.emailMatches && (
+                <p>{localize('com_ui_channel_link_slack_email_matches')}</p>
+              )}
+              <p>{localize('com_ui_channel_link_boundary')}</p>
+            </div>
+          </details>
+        )}
       </div>
-      <div className="mt-6">
-        <ThemeSelector returnThemeOnly />
-      </div>
-    </main>
+      {!unusable && data && (
+        <p className="text-text-secondary mt-3 text-xs leading-5">
+          {localize('com_ui_channel_link_unlink')}
+        </p>
+      )}
+    </LinkLayout>
   );
 }

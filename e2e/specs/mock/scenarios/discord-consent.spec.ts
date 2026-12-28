@@ -136,20 +136,21 @@ for (const viewport of [
         await route.abort();
       });
       await page.goto(appURL(baseURL, 'channels/link') + '#' + ticket);
+      await expect(page.getByText('Sam Owner')).toBeVisible();
+      await expect(page.getByText('@sam_01')).toBeVisible();
+      await expect(page.getByText('Example Guild / #support')).toBeVisible();
       await expect(
         page.getByText(
-          '@sam_01 in Example Guild / #support is asking to link your LibreChat account Sam Owner.',
+          'Continue only if this is your own Discord account, since messages in this channel act as you.',
         ),
-      ).toBeVisible();
-      await expect(
-        page.getByText('Only approve if this is your own Discord account.'),
       ).toBeVisible();
       await expect(page.getByText(pin)).toHaveCount(0);
       await axe(page);
       const pending = shot(`modal-pending-${viewport.name}`);
       if (pending) await page.screenshot(pending);
       await page.getByRole('button', { name: 'Approve', exact: true }).click();
-      const code = page.getByRole('status', { name: 'Linking code' });
+      await expect(page.getByRole('heading', { name: 'Linking code' })).toBeVisible();
+      const code = page.getByRole('status');
       await expect(code).toContainText(pin);
       await expect(code).toContainText(
         'Return to Discord and select 2. Enter code, then type this code.',
@@ -179,7 +180,7 @@ for (const viewport of [
         appURL(baseURL, 'channels/link/result') + '?provider=discord&error=identity_mismatch',
       );
       await expect(page.getByRole('heading', { name: 'Discord account not linked' })).toBeFocused();
-      await expect(page.getByRole('alert')).toContainText(
+      await expect(page.locator('main section').getByRole('alert')).toContainText(
         'Switch to the Discord account that ran /link, then run /link again.',
       );
       await expect(page.getByRole('link', { name: 'Go to LibreChat' })).toBeVisible();

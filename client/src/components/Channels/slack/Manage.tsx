@@ -18,11 +18,12 @@ import type { SetupView, Outcome } from './setup/steps';
 import { useSlackApps, useSlackWorkspaces } from '../useSlackWorkspaces';
 import { checked, previousSetup, target } from './setup/steps';
 import { ScrollSentinel, ErrorCard } from '~/components/ui';
+import ProviderIcon from '../links/ProviderIcon';
+import { useAccounts } from '../links/Manage';
 import { useLocalize } from '~/hooks';
 import AddButton from '../AddButton';
 import Workspace from './Workspace';
 import Loading from '../Loading';
-import Hint from '../links/Hint';
 import { Body } from '../Frame';
 import Line from './setup/Line';
 import Empty from '../Empty';
@@ -75,7 +76,6 @@ export default function Manage({
   onOpenChange,
   triggerRef,
   principalKey,
-  showLink,
   busy,
   connections,
   outcome,
@@ -88,8 +88,6 @@ export default function Manage({
   onOpenChange: (open: boolean) => void;
   triggerRef: RefObject<HTMLButtonElement | null>;
   principalKey: string;
-  /** Show the line on linking an account; Integrations renders its own control. */
-  showLink: boolean;
   /** A Slack connection is in progress; actions that start another wait. */
   busy: boolean;
   /** Counts finished connections; each one returns the dialog to its first page. */
@@ -97,7 +95,7 @@ export default function Manage({
   /** How the last connection ended without one, said inside the setup. */
   outcome: Outcome | null;
   /** The dialog's title, where focus goes when the control that had it has gone. */
-  titleRef: RefObject<HTMLHeadingElement>;
+  titleRef: MutableRefObject<HTMLHeadingElement | null>;
   /** The setup step's heading, which takes focus before the title. */
   headingRef: MutableRefObject<HTMLHeadingElement | null>;
   /** The person moved on, so the last connection's outcome no longer says anything. */
@@ -121,10 +119,18 @@ export default function Manage({
       useIsMutating({ mutationKey: [MutationKeys.slackWorkspaceTest, principalKey] }) +
       useIsMutating({ mutationKey: [MutationKeys.slackWorkspaceRoutes, principalKey] }) >
     0;
-  const locked = busy || saving;
+
   const first = status.data?.pages[0];
   const workspaces = status.data?.pages.flatMap((page) => page.workspaces) ?? [];
   const linkable = first != null && connected(workspaces, first.configured);
+  const accounts = useAccounts({
+    principalKey,
+    provider: 'slack',
+    open,
+    onOpenChange: (next) => (next ? onOpenChange(true) : close()),
+    linkable,
+  });
+  const locked = busy || saving || accounts.busy;
   const addable = first?.canManage === true && first.configured;
   const empty = first != null && workspaces.length === 0 && !status.hasNextPage;
   let emptyHint:
@@ -147,13 +153,14 @@ export default function Manage({
   const read =
     since != null && apps.dataUpdatedAt !== since.apps && status.dataUpdatedAt !== since.workspaces;
   /* With no app saved there is nothing to pick from: Add workspace is the setup's first step, and
-   * with no workspace either the dialog opens on it. Only a read of this opening can say so; until
+   * without links or workspaces the dialog opens on it. Only a read of this opening can say so; until
    * then an empty cache is still loading. */
   const bare = apps.data != null && saved.length === 0 && !apps.hasNextPage;
   const none = bare && read;
   const rereading = bare && !read && (apps.isFetching || status.isFetching);
+  const fresh = open && addable && empty && none && accounts.empty;
+  if (view.kind === 'list' && fresh) setView({ kind: 'setup' });
   if (view.kind === 'add' && none) setView({ kind: 'setup', from: view.from });
-  if (open && view.kind === 'list' && addable && empty && none) setView({ kind: 'setup' });
   if (view.kind === 'setup') {
     /* The workspace Add to workspace made is the setup's from now on, so losing it is said. */
     const made = view.workspaceId ? undefined : target(view, workspaces);
@@ -212,7 +219,7 @@ export default function Manage({
   const reached = app ? checked(app, workspaces) : current?.lastEventAt != null || undefined;
   /** A view to lead back to: one that can go on, and does not leave for another one at once. */
   const alive = (at: View) => {
-    if (at.kind === 'list') return !(addable && empty && none);
+    if (at.kind === 'list') return !fresh;
     return !why(at) && !(at.kind === 'add' && none);
   };
   const nearest = (from: View | undefined): View | undefined => {
@@ -282,11 +289,11 @@ export default function Manage({
     </AddButton>
   );
   const lines = unfinished.length > 0 && (
-    <section className="flex flex-col gap-1">
+    <section className="flex flex-col gap-3">
       <h3 className={labelVariants({ variant: 'section' })}>
         {localize('com_ui_slack_apps_title')}
       </h3>
-      <ul className="flex flex-col">
+      <ul className="flex flex-col gap-3">
         {unfinished.map((app) => (
           <Line
             key={app.appId}
@@ -308,11 +315,19 @@ export default function Manage({
       open={open}
       triggerRef={triggerRef}
       onOpenChange={(next) => {
-        if (next) onOpenChange(next);
-        else if (!locked) close();
+        if (!busy && !saving) accounts.close(next);
       }}
     >
-      <OGDialogContent ref={setDialog} className="flex w-11/12 max-w-xl flex-col" showCloseButton>
+      <OGDialogContent
+        ref={setDialog}
+        className="flex w-11/12 max-w-xl flex-col"
+        showCloseButton={!locked}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          titleRef.current?.focus();
+        }}
+        onEscapeKeyDown={listed ? accounts.escape : undefined}
+      >
         <OGDialogHeader className="me-10 min-w-0 flex-row items-center gap-3 space-y-0 text-start">
           {back && (
             <Button
@@ -327,9 +342,16 @@ export default function Manage({
               <ChevronLeft className="size-4" aria-hidden="true" />
             </Button>
           )}
-          {(!back || view.kind === 'setup') && <Mark icon={SlackIcon} />}
+          {listed ? (
+            <ProviderIcon provider="slack" />
+          ) : (
+            (!back || view.kind === 'setup') && <Mark icon={SlackIcon} />
+          )}
           <OGDialogTitle
-            ref={titleRef}
+            ref={(node) => {
+              accounts.headingRef.current = node;
+              titleRef.current = node;
+            }}
             tabIndex={-1}
             focusOutline="hidden"
             className="min-w-0 truncate [overflow-wrap:anywhere]"
@@ -414,7 +436,7 @@ export default function Manage({
             />
           )}
           {!blocked && (view.kind === 'add' || listed) && (
-            <Body>
+            <Body fade={listed && accounts.filterable}>
               {view.kind === 'add' && (rereading || (discovering && !isError)) && <Loading />}
               {view.kind === 'add' && discovering && isError && (
                 <ErrorCard
@@ -435,7 +457,8 @@ export default function Manage({
                 />
               )}
               {listed && (
-                <div className="flex flex-col gap-3">
+                <div className="flex flex-col gap-6">
+                  {accounts.body}
                   {(status.isLoading ||
                     (addable && empty && (apps.isInitialLoading || rereading))) && <Loading />}
                   {status.isError && (
@@ -447,31 +470,34 @@ export default function Manage({
                       }}
                     />
                   )}
-                  {first && empty && unfinished.length === 0 && !(addable && !apps.isError) && (
-                    <Empty
-                      icon={SlackIcon}
-                      title={localize('com_ui_slack_empty')}
-                      description={emptyHint && localize(emptyHint)}
-                      action={
-                        addable && (
-                          <Button type="button" disabled={locked} onClick={add}>
-                            <Plus className="size-4" aria-hidden="true" />
-                            {localize('com_ui_slack_add_workspace')}
-                          </Button>
-                        )
-                      }
-                    />
-                  )}
+                  {first &&
+                    empty &&
+                    unfinished.length === 0 &&
+                    !(addable && (apps.isInitialLoading || rereading)) && (
+                      <Empty
+                        icon={SlackIcon}
+                        title={localize('com_ui_slack_empty')}
+                        description={emptyHint && localize(emptyHint)}
+                        action={
+                          addable && (
+                            <Button type="button" disabled={locked} onClick={add}>
+                              <Plus className="size-4" aria-hidden="true" />
+                              {localize('com_ui_slack_add_workspace')}
+                            </Button>
+                          )
+                        }
+                      />
+                    )}
                   {first && empty && lines}
                   {first && !empty && (
                     <div className="flex flex-col gap-6">
-                      <section className="flex flex-col gap-1">
+                      <section className="flex flex-col gap-3">
                         <h3 className={labelVariants({ variant: 'section' })}>
                           {localize('com_ui_slack_workspaces_list')}
                         </h3>
                         <ul
                           aria-label={localize('com_ui_slack_workspaces_list')}
-                          className="flex flex-col empty:hidden"
+                          className="flex flex-col gap-3 empty:hidden"
                         >
                           {workspaces.map((workspace) => {
                             /* Two apps can join one Slack team; the app name tells them apart. */
@@ -521,7 +547,6 @@ export default function Manage({
                           disabled={status.isError}
                           onReach={() => void status.fetchNextPage({ cancelRefetch: false })}
                         />
-                        {showLink && linkable && <Hint provider="slack" />}
                         {!lines && addButton}
                         {!first.canManage && (
                           <p className="text-text-secondary text-xs">
@@ -536,6 +561,7 @@ export default function Manage({
               )}
             </Body>
           )}
+          {listed && accounts.footer}
         </div>
       </OGDialogContent>
     </OGDialog>

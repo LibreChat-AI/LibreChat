@@ -96,7 +96,8 @@ export default function Workspace({
   if (detail.data?.gatewaySeen === false) gatewayFault = 'com_ui_slack_gateway_offline';
   else if (detail.data?.gatewayOutdated) gatewayFault = 'com_ui_slack_gateway_outdated';
   const RetireIcon = disconnected ? Trash2 : Unplug;
-  const removing = (confirm ?? workspace).status === 'disconnected';
+  const subject = confirm ?? workspace;
+  const removing = subject.status === 'disconnected';
   const action = removing ? 'com_ui_slack_workspaces_remove' : 'com_ui_slack_workspaces_disconnect';
   const named = `${workspace.teamName} (${workspace.workspaceId})`;
 
@@ -256,9 +257,11 @@ export default function Workspace({
             ? 'com_ui_slack_workspaces_remove_title'
             : 'com_ui_slack_workspaces_disconnect_title',
         )}
-        subject={[(confirm ?? workspace).teamName, (confirm ?? workspace).appName]
-          .filter(Boolean)
-          .join(' · ')}
+        subject={
+          subject.appName
+            ? localize('com_ui_channel_links_in', { 0: subject.appName, 1: subject.teamName })
+            : subject.teamName
+        }
         description={localize(
           removing ? 'com_ui_slack_workspaces_remove_confirm' : 'com_ui_slack_workspaces_confirm',
         )}
