@@ -79,6 +79,7 @@ import type {
   OCRResult,
 } from '~/types';
 import { logger as mockLogger } from '@librechat/data-schemas';
+import { EmptyExtractedTextError } from '~/files/upload/errors';
 import { decryptConfigSecret, isEncryptedSecretPayload } from '~/admin/secrets';
 import { logAxiosError } from '~/utils/axios';
 import { readFileAsBuffer } from '~/utils/files';
@@ -733,6 +734,75 @@ describe('MistralOCR Service', () => {
           signal: { aborted: true },
         });
       }
+    });
+
+    it('rejects multi-page OCR output whose pages have no readable text and still deletes the uploaded file', async () => {
+      mockLoadAuthValues.mockResolvedValue({
+        OCR_API_KEY: 'test-api-key',
+        OCR_BASEURL: 'https://api.mistral.ai/v1',
+      });
+      mockAxios.post!.mockResolvedValueOnce({
+        data: {
+          id: 'file-blank',
+          object: 'file',
+          bytes: 512,
+          created_at: Date.now(),
+          filename: 'blank.pdf',
+          purpose: 'ocr',
+        } as MistralFileUploadResponse,
+      });
+      mockAxios.get!.mockResolvedValueOnce({
+        data: {
+          url: 'https://signed-url.com/blank.pdf',
+          expires_at: Date.now() + 86400000,
+        } as MistralSignedUrlResponse,
+      });
+      mockAxios.post!.mockResolvedValueOnce({
+        data: {
+          model: 'mistral-ocr-latest',
+          pages: [
+            {
+              index: 0,
+              markdown: '',
+              images: [],
+              dimensions: { dpi: 300, height: 100, width: 100 },
+            },
+            {
+              index: 1,
+              markdown: '   \n\t ',
+              images: [],
+              dimensions: { dpi: 300, height: 100, width: 100 },
+            },
+          ],
+          document_annotation: '',
+          usage_info: { pages_processed: 2, doc_size_bytes: 512 },
+        },
+      });
+      mockAxios.delete!.mockResolvedValueOnce({ data: {} });
+
+      const req = {
+        user: { id: 'user123' },
+        config: {
+          ocr: { apiKey: '${OCR_API_KEY}', baseURL: '${OCR_BASEURL}' },
+        },
+      } as unknown as ServerRequest;
+      const file = {
+        path: '/tmp/upload/blank.pdf',
+        originalname: 'blank.pdf',
+        mimetype: 'application/pdf',
+      } as Express.Multer.File;
+
+      await expect(
+        uploadMistralOCR({
+          req,
+          file,
+          loadOCRAuthValues: mockLoadOCRAuthValues,
+        }),
+      ).rejects.toBeInstanceOf(EmptyExtractedTextError);
+      expect(mockAxios.delete).toHaveBeenCalledWith(
+        'https://api.mistral.ai/v1/files/file-blank',
+        expect.anything(),
+      );
     });
 
     it('should process OCR for an image file and use image_url type', async () => {

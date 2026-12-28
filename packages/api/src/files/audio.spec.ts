@@ -1,5 +1,6 @@
 import fs from 'fs';
 import type { FileObject, ServerRequest, STTService } from '~/types';
+import { EmptyExtractedTextError } from '~/files/upload/errors';
 import { UninspectableFileError } from '~/protection/files';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { processAudioFile } from './audio';
@@ -87,6 +88,14 @@ describe('processAudioFile transcript inspection coverage', () => {
     await expect(
       processAudioFile({ req: createRequest('block'), file, sttService }),
     ).rejects.toBeInstanceOf(UninspectableFileError);
+  });
+
+  it('rejects empty transcription without strict policy instead of storing blank text', async () => {
+    const sttService = createSttService(jest.fn().mockResolvedValue('   \n'));
+
+    await expect(
+      processAudioFile({ req: {} as ServerRequest, file, sttService }),
+    ).rejects.toBeInstanceOf(EmptyExtractedTextError);
   });
 
   it('returns a produced transcript for downstream inspection under strict policy', async () => {
