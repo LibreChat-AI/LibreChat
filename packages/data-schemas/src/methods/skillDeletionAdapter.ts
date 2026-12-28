@@ -27,6 +27,11 @@ export interface SkillDeletionFileRecord {
   tenantId?: string;
 }
 
+type IntentRow = Pick<
+  ISkillUploadIntent,
+  'skillId' | 'author' | 'fileId' | 'source' | 'storageKey' | 'tenantId' | 'state' | 'cleanedAt'
+>;
+
 type Source = {
   iterateSkillCleanupFiles: (
     id: string,
@@ -39,24 +44,7 @@ type Source = {
       >
     >
   >;
-  iterateSkillCleanupIntents: (
-    id: string,
-    batchSize: number,
-  ) => AsyncIterable<
-    Array<
-      Pick<
-        ISkillUploadIntent,
-        | 'skillId'
-        | 'author'
-        | 'fileId'
-        | 'source'
-        | 'storageKey'
-        | 'tenantId'
-        | 'state'
-        | 'cleanedAt'
-      >
-    >
-  >;
+  iterateSkillCleanupIntents: (id: string, batchSize: number) => AsyncIterable<IntentRow[]>;
   hasInFlightSkillUploads: (id: string) => Promise<boolean>;
   listExistingSkillFileIds: (id: string, fileIds: string[]) => Promise<string[]>;
   beginSkillDeletion: (
@@ -66,41 +54,8 @@ type Source = {
   listSkillDeletionTombstones: (
     limit: number,
   ) => Promise<Array<Pick<ISkillDeletion, 'skillId' | 'completedAt'>>>;
-  listSkillUploadIntents: (
-    id: string,
-    options?: { cleanupOnly?: boolean },
-  ) => Promise<
-    Array<
-      Pick<
-        ISkillUploadIntent,
-        | 'skillId'
-        | 'author'
-        | 'fileId'
-        | 'source'
-        | 'storageKey'
-        | 'tenantId'
-        | 'state'
-        | 'cleanedAt'
-      >
-    >
-  >;
-  listAbandonedSkillUploadIntents: (
-    limit: number,
-  ) => Promise<
-    Array<
-      Pick<
-        ISkillUploadIntent,
-        | 'skillId'
-        | 'author'
-        | 'fileId'
-        | 'source'
-        | 'storageKey'
-        | 'tenantId'
-        | 'state'
-        | 'cleanedAt'
-      >
-    >
-  >;
+  listSkillUploadIntents: (id: string, options?: { cleanupOnly?: boolean }) => Promise<IntentRow[]>;
+  listAbandonedSkillUploadIntents: (limit: number) => Promise<IntentRow[]>;
   listSkillFiles: (
     id: string,
   ) => Promise<
@@ -117,12 +72,7 @@ function journal(row: Pick<ISkillDeletion, 'skillId' | 'completedAt'>): SkillDel
   return { skillId: row.skillId.toString(), completedAt: row.completedAt };
 }
 
-function intent(
-  row: Pick<
-    ISkillUploadIntent,
-    'skillId' | 'author' | 'fileId' | 'source' | 'storageKey' | 'tenantId' | 'state' | 'cleanedAt'
-  >,
-): SkillUploadIntentRecord {
+function intent(row: IntentRow): SkillUploadIntentRecord {
   return {
     skillId: row.skillId.toString(),
     author: row.author.toString(),

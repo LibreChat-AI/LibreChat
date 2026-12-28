@@ -700,6 +700,30 @@ export type UpdateSkillInput = {
   sourceMetadata?: Record<string, unknown>;
 };
 
+type SkillLookupOptions = {
+  /**
+   * Manual paths (`$` popover, always-apply once Phase 5 lands) set
+   * this so a same-name newer `userInvocable: false` duplicate can't
+   * shadow the older user-invocable doc the popover surfaced.
+   * Disable-model-invocation status is irrelevant here. Manually-
+   * primed disabled skills are explicitly supported (iter 4).
+   */
+  preferUserInvocable?: boolean;
+  /**
+   * Model paths (`skill` / `read_file` tool handlers) set this so a
+   * same-name newer `disable-model-invocation: true` duplicate can't
+   * shadow the cataloged model-invocable doc. User-invocability is
+   * irrelevant here. `userInvocable: false` skills are model-only
+   * and remain valid model-invocation targets.
+   *
+   * Both flags fall back to the newest match when no preferred doc
+   * exists, so handlers can still fire their explicit-rejection
+   * error paths (e.g. "cannot be invoked by the model" in the
+   * disabled-only case).
+   */
+  preferModelInvocable?: boolean;
+};
+
 export type GetAuthorSkillByNameParams = {
   name: string;
   author: Types.ObjectId | string;
@@ -1136,29 +1160,7 @@ export function createSkillMethods(
   getSkillByName: (
     name: string,
     accessibleIds: Types.ObjectId[],
-    options?: {
-      /**
-       * Manual paths (`$` popover, always-apply once Phase 5 lands) set
-       * this so a same-name newer `userInvocable: false` duplicate can't
-       * shadow the older user-invocable doc the popover surfaced.
-       * Disable-model-invocation status is irrelevant here — manually-
-       * primed disabled skills are explicitly supported (iter 4).
-       */
-      preferUserInvocable?: boolean;
-      /**
-       * Model paths (`skill` / `read_file` tool handlers) set this so a
-       * same-name newer `disable-model-invocation: true` duplicate can't
-       * shadow the cataloged model-invocable doc. User-invocability is
-       * irrelevant here — `userInvocable: false` skills are model-only
-       * and remain valid model-invocation targets.
-       *
-       * Both flags fall back to the newest match when no preferred doc
-       * exists, so handlers can still fire their explicit-rejection
-       * error paths (e.g. "cannot be invoked by the model" in the
-       * disabled-only case).
-       */
-      preferModelInvocable?: boolean;
-    },
+    options?: SkillLookupOptions,
   ) => Promise<(ISkill & { _id: Types.ObjectId }) | null>;
   getAuthorSkillByName: (
     params: GetAuthorSkillByNameParams,
@@ -1435,29 +1437,7 @@ export function createSkillMethods(
   async function getSkillByName(
     name: string,
     accessibleIds: Types.ObjectId[],
-    options?: {
-      /**
-       * Manual paths (`$` popover, always-apply once Phase 5 lands) set
-       * this so a same-name newer `userInvocable: false` duplicate can't
-       * shadow the older user-invocable doc the popover surfaced.
-       * Disable-model-invocation status is irrelevant here — manually-
-       * primed disabled skills are explicitly supported (iter 4).
-       */
-      preferUserInvocable?: boolean;
-      /**
-       * Model paths (`skill` / `read_file` tool handlers) set this so a
-       * same-name newer `disable-model-invocation: true` duplicate can't
-       * shadow the cataloged model-invocable doc. User-invocability is
-       * irrelevant here — `userInvocable: false` skills are model-only
-       * and remain valid model-invocation targets.
-       *
-       * Both flags fall back to the newest match when no preferred doc
-       * exists, so handlers can still fire their explicit-rejection
-       * error paths (e.g. "cannot be invoked by the model" in the
-       * disabled-only case).
-       */
-      preferModelInvocable?: boolean;
-    },
+    options?: SkillLookupOptions,
   ): Promise<(ISkill & { _id: Types.ObjectId }) | null> {
     const Skill = mongoose.models.Skill as Model<ISkillDocument>;
     const preferUserInvocable = options?.preferUserInvocable === true;
