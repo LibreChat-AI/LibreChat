@@ -409,8 +409,10 @@ describe('AutomationsPanel', () => {
       provider: 'linear',
     });
 
-    jotaiStore.set(settingsOpenAtom, false);
-    jotaiStore.set(eventConnectionsDialogAtom, null);
+    act(() => {
+      jotaiStore.set(settingsOpenAtom, false);
+      jotaiStore.set(eventConnectionsDialogAtom, null);
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Connections' }));
     expect(jotaiStore.get(settingsOpenAtom)).toBe(true);
     expect(jotaiStore.get(eventConnectionsDialogAtom)).toBeNull();

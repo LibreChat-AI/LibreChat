@@ -91,12 +91,16 @@ describe('EventSubscription', () => {
     const fork = renderHook(appMessagesHost.useForkConversation, {
       wrapper: ({ children }) => <Provider store={store}>{children}</Provider>,
     });
-    store.set(playgroundSession, { conversationId: 'event-chat', saving: true });
+    act(() => {
+      store.set(playgroundSession, { conversationId: 'event-chat', saving: true });
+    });
     const request = { conversationId: 'event-chat', messageId: 'event-turn' };
     const callbacks = { onSuccess: jest.fn(), onError: jest.fn() };
     fork.result.current?.(request, callbacks);
     expect(mockFork).not.toHaveBeenCalled();
-    store.set(playgroundSession, null);
+    act(() => {
+      store.set(playgroundSession, null);
+    });
     fork.result.current?.(request, callbacks);
     expect(mockFork).toHaveBeenCalledWith(request);
 

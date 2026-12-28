@@ -198,9 +198,11 @@ it('approves without a choice when there is only one place to add the computer',
 it('does not move a choice already made to the only one that is left', async () => {
   const { queryClient } = setup();
   fireEvent.click(await screen.findByRole('radio', { name: 'My control plane' }));
-  queryClient.setQueryData(DynamicQueryKeys.codeSetupAttempt('attempt-1', 'user-1'), {
-    ...initialAttempt,
-    controlPlanes: [{ id: 'plane-2', name: 'Second plane' }],
+  act(() => {
+    queryClient.setQueryData(DynamicQueryKeys.codeSetupAttempt('attempt-1', 'user-1'), {
+      ...initialAttempt,
+      controlPlanes: [{ id: 'plane-2', name: 'Second plane' }],
+    });
   });
   await waitFor(() =>
     expect(screen.queryByRole('radio', { name: 'My control plane' })).not.toBeInTheDocument(),
@@ -449,9 +451,11 @@ it('disables a selected plane when it is no longer authorized', async () => {
   expect(
     screen.getByRole('button', { name: mockTranslations.com_ui_code_setup_approve }),
   ).toBeEnabled();
-  queryClient.setQueryData(DynamicQueryKeys.codeSetupAttempt('attempt-1', 'user-1'), {
-    ...initialAttempt,
-    controlPlanes: [],
+  act(() => {
+    queryClient.setQueryData(DynamicQueryKeys.codeSetupAttempt('attempt-1', 'user-1'), {
+      ...initialAttempt,
+      controlPlanes: [],
+    });
   });
   await waitFor(() =>
     expect(

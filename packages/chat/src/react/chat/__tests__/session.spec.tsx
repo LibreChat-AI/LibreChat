@@ -254,7 +254,9 @@ describe('ChatSessionProvider', () => {
         'convo-1',
         expect.objectContaining({ isStreaming: false }),
       );
-      getDefaultStore().set(isSubmittingFamily(1), false);
+      act(() => {
+        getDefaultStore().set(isSubmittingFamily(1), false);
+      });
     });
 
     it('still calls a pane given as a function with the messages on every change', () => {

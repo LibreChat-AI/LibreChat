@@ -453,7 +453,9 @@ describe('ExpandedPanel', () => {
         act(() => asked[0]());
         expect(mockNewConversation).toHaveBeenCalledTimes(1);
       } finally {
-        getDefaultStore().set(leaveGuardAtom, null);
+        act(() => {
+          getDefaultStore().set(leaveGuardAtom, null);
+        });
       }
     });
 

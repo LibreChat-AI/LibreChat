@@ -427,7 +427,9 @@ describe('replica-independent Connect results', () => {
     const raw = {
       connectionStatus: { [name]: { ...cold, authorizationGeneration: 'observed-before-connect' } },
     };
-    hook.queryClient.setQueryData([QueryKeys.mcpConnectionStatus], raw);
+    act(() => {
+      hook.queryClient.setQueryData([QueryKeys.mcpConnectionStatus], raw);
+    });
     try {
       await act(async () => {
         await hook.result.current.initializeServer(name);
