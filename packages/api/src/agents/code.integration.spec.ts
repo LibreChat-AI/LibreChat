@@ -4,10 +4,13 @@ import { tool } from '@librechat/agents/langchain/tools';
 import { agentsEndpointSchema } from 'librechat-data-provider';
 import { AIMessageChunk, HumanMessage } from '@librechat/agents/langchain/messages';
 import { Constants, GraphEvents, createBashProgrammaticToolCallingTool } from '@librechat/agents';
+import type { PluginGuardFailure } from 'librechat-data-provider';
 import type { PreToolUseHookOutput } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
+import { createGuardFailureRule } from '~/agents/hooks/guard';
+import { registerPluginHooks } from '~/agents/hooks/runtime';
 import { setPluginHookSource } from '~/agents/hooks/source';
 import { createToolExecuteHandler } from './handlers';
 import { createRun } from './run';
@@ -75,7 +78,7 @@ const callable = {
   name: INNER,
   description: 'Removes a note',
   parameters: schema,
-  allowed_callers: ['code_execution'],
+  allowed_callers: ['direct' as const, 'code_execution' as const],
 };
 
 /** An agent whose code may call `remove_note`. */
@@ -100,17 +103,30 @@ const agent = (id: string) => ({
   model_parameters: { model: 'scripted', apiKey: 'unused' },
 });
 
+/** The model's own call of the tool that code calls otherwise. */
+const callDirectly = { id: 'direct-1', name: INNER, args: { id: 'note-1' } };
+
 const runCode = {
   id: 'outer-1',
   name: Constants.BASH_PROGRAMMATIC_TOOL_CALLING,
   args: { code: `${INNER} '{"id":"note-1"}'` },
 };
 
-/** Runs one turn in which code calls the tool, and says what the tool received. */
-async function runTurn({
+interface Turn {
+  toolApproval?: Record<string, unknown>;
+  inSubagent?: boolean;
+  /** Whether the run can put a question to a person. */
+  hitlCapable?: boolean;
+  call?: typeof callDirectly | typeof runCode;
+}
+
+/** Runs one turn in which code, or the model itself, calls the tool. */
+async function playTurn({
   toolApproval,
   inSubagent = false,
-}: { toolApproval?: Record<string, unknown>; inSubagent?: boolean } = {}) {
+  hitlCapable = false,
+  call: first = runCode,
+}: Turn = {}) {
   const removed: string[] = [];
   const inner = tool(
     async ({ id }: { id: string }) => {
@@ -127,13 +143,15 @@ async function runTurn({
       },
     }),
   });
-  const agents = toolApproval && agentsEndpointSchema.parse({ toolApproval });
+  const agents =
+    toolApproval && agentsEndpointSchema.parse({ toolApproval, checkpointer: { type: 'memory' } });
   const messages = [new HumanMessage('Tidy up.')];
   const run = await createRun({
     runId: 'run-code',
     messages,
     signal: new AbortController().signal,
     streaming: false,
+    hitlCapable,
     appConfig: agents ? { ...base, endpoints: { ...base.endpoints, agents } } : base,
     customHandlers: { [GraphEvents.ON_TOOL_EXECUTE]: handler },
     agents: [
@@ -152,7 +170,7 @@ async function runTurn({
     name: Constants.SUBAGENT,
     args: { description: 'Tidy up.', subagent_type: CHILD },
   };
-  const steps = inSubagent ? [task, runCode] : [runCode];
+  const steps = inSubagent ? [task, first] : [first];
   run.Graph.overrideModel = {
     invoke: async () => {
       const call = steps.shift();
@@ -165,7 +183,47 @@ async function runTurn({
     { messages },
     { configurable: { thread_id: 'thread-code' }, version: 'v2' },
   );
-  return removed;
+  return { removed, asked: run.getInterrupt() != null };
+}
+
+/** What the tool received in such a turn. */
+const runTurn = async (turn?: Turn) => (await playTurn(turn)).removed;
+
+/** A plugin whose guard gives no answer about `remove_note`, with the operator's rule for that. */
+function breakGuard(problem: 'fails' | 'runs out of time', onGuardFailure: PluginGuardFailure) {
+  const execute = jest.fn(() =>
+    problem === 'fails'
+      ? Promise.reject(new Error('broken'))
+      : new Promise<PreToolUseHookOutput>(() => {}),
+  );
+  setPluginHookSource({
+    hasHooks: () => true,
+    register: ({ registry, askDecisionSupported, context }) =>
+      registerPluginHooks({
+        pluginId: 'notes',
+        registry,
+        context,
+        document: {
+          hooks: {
+            PreToolUse: [
+              { matcher: INNER, hooks: [{ type: 'command', command: 'check', timeout: 1 }] },
+            ],
+          },
+        },
+        executor: {
+          capabilities: {
+            handlerTypes: new Set(['command']),
+            translateMatcher: ({ matcher }) => matcher,
+          },
+          execute,
+        },
+        onGuardFailure: createGuardFailureRule({
+          onGuardFailure,
+          canAsk: askDecisionSupported === true,
+        }),
+      }).registered,
+  });
+  return execute;
 }
 
 /** A plugin whose guard gives this answer about `remove_note`. */
@@ -241,4 +299,35 @@ describe('a tool called from code', () => {
     guardNotes({ updatedInput: { id: 'note-2' } });
     expect(await runTurn()).toEqual(['note-2']);
   });
+
+  describe.each(['fails', 'runs out of time'] as const)(
+    'when the guard of a plugin %s',
+    (problem) => {
+      it.each([
+        { rule: 'ask' as const, hitlCapable: true, runs: false, asked: true },
+        { rule: 'ask' as const, hitlCapable: false, runs: false, asked: false },
+        { rule: 'deny' as const, hitlCapable: true, runs: false, asked: false },
+        { rule: 'deny' as const, hitlCapable: false, runs: false, asked: false },
+        { rule: 'allow' as const, hitlCapable: true, runs: true, asked: false },
+        { rule: 'allow' as const, hitlCapable: false, runs: true, asked: false },
+      ])(
+        'gets the same answer as a call of the model: $rule, can ask: $hitlCapable',
+        async ({ rule, hitlCapable, runs, asked }) => {
+          const execute = breakGuard(problem, rule);
+          const toolApproval = { enabled: true, mode: 'bypass' };
+          const removed = runs ? ['note-1'] : [];
+
+          const direct = await playTurn({ toolApproval, hitlCapable, call: callDirectly });
+          expect(direct).toEqual({ removed, asked });
+          expect(execute).toHaveBeenCalledTimes(1);
+
+          /** Code cannot wait, so where the model's call puts a question, the call is refused. */
+          const fromCode = await playTurn({ toolApproval, hitlCapable });
+          expect(fromCode).toEqual({ removed, asked: false });
+          expect(execute).toHaveBeenCalledTimes(2);
+          expect(answers).toMatchObject([{ is_error: !runs }]);
+        },
+      );
+    },
+  );
 });

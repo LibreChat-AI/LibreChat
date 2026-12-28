@@ -124,6 +124,16 @@ describe('checkTool', () => {
     expect(await ask(checkTool, { mode: 'bypass' })).toBe('deny');
   });
 
+  it.each<[string, () => Promise<PreToolUseHookOutput>, string]>([
+    ['fails', () => Promise.reject(new Error('broken')), 'deny'],
+    ['asks', async () => ({ decision: 'ask', reason: 'Check the amount.' }), 'ask'],
+  ])('answers for a hook beside the policy that %s', async (_what, hook, expected) => {
+    registerToolApprovalHook(() => hook);
+    expect(await ask(checkTool, { mode: 'bypass' })).toBe(expected);
+    /** The policy asks first here, and its reason is the one that is kept. */
+    expect(await ask(checkTool, { mode: 'default' })).toBe(expected);
+  });
+
   it('tells plugins that nobody can answer their question', async () => {
     const register = jest.fn(() => 0);
     setPluginHookSource({ hasHooks: () => true, register });

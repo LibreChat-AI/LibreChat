@@ -6,6 +6,7 @@ import type { MCPOptions, TMCPAppOperationLimits } from 'librechat-data-provider
 import type { RequestHandler, Response } from 'express';
 import type { MCPAppsControllerDependencies } from './controller';
 import type { MCPAppsProxyManager } from '../apps';
+import { clearToolApprovalHooks, registerToolApprovalHook } from '~/agents/hitl/hooks';
 import { createMCPAppsController } from './controller';
 import { checkTool } from '~/exhibit/live/approve';
 import { MCPAppOperationBudget } from './budget';
@@ -136,6 +137,8 @@ const makeManager = (): jest.Mocked<MCPAppsProxyManager> => ({
 });
 
 describe('createMCPAppsController', () => {
+  afterEach(() => clearToolApprovalHooks());
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockGetPluginAuthMap.mockResolvedValue({ mcp_srv: { API_KEY: 'secret' } });
@@ -505,15 +508,8 @@ describe('createMCPAppsController', () => {
     expect(dependencies.logger.error).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['refuses a tool the policy denies', { mode: 'bypass', deny: ['remove_mcp_srv'] }, false],
-    [
-      'calls a tool the policy asks about, which the person has confirmed',
-      { mode: 'default' },
-      true,
-    ],
-    ['calls a tool where rules are switched off', { enabled: false, deny: ['*'] }, true],
-  ])('%s', async (_what, rules, runs) => {
+  /** An App calls a tool that the real rules decide about. */
+  const callUnderRules = async (rules: Record<string, unknown>) => {
     const manager = makeManager();
     manager.appToolCall.mockResolvedValue({ content: [] });
     const base = await AppService({ config: {} });
@@ -530,9 +526,20 @@ describe('createMCPAppsController', () => {
       config: { mcpSettings: { apps: true } },
     });
     const response = makeResponse();
-
     await controller.appToolCall(asHandlerRequest(request), asHandlerResponse(response), jest.fn());
+    return { manager, response };
+  };
 
+  it.each([
+    ['refuses a tool the policy denies', { mode: 'bypass', deny: ['remove_mcp_srv'] }, false],
+    [
+      'calls a tool the policy asks about, which the person has confirmed',
+      { mode: 'default' },
+      true,
+    ],
+    ['calls a tool where rules are switched off', { enabled: false, deny: ['*'] }, true],
+  ])('%s', async (_what, rules, runs) => {
+    const { manager, response } = await callUnderRules(rules);
     expect(manager.appToolCall).toHaveBeenCalledTimes(runs ? 1 : 0);
     if (runs) {
       expect(response.json).toHaveBeenCalledWith({ content: [] });
@@ -542,6 +549,21 @@ describe('createMCPAppsController', () => {
     expect(response.json).toHaveBeenCalledWith(
       expect.objectContaining({ error: 'tool_not_allowed' }),
     );
+  });
+
+  it.each([
+    ['fails', () => Promise.reject(new Error('broken'))],
+    ['gives no valid answer', async () => ({ decision: 'maybe' }) as never],
+  ])('refuses a tool when a hook beside the policy %s', async (_what, hook) => {
+    registerToolApprovalHook(() => hook);
+    for (const rules of [{ mode: 'bypass' }, { mode: 'default' }]) {
+      const { manager, response } = await callUnderRules(rules);
+      expect(manager.appToolCall).not.toHaveBeenCalled();
+      expect(response.status).toHaveBeenCalledWith(403);
+      expect(response.json).toHaveBeenCalledWith(
+        expect.objectContaining({ error: 'tool_not_allowed' }),
+      );
+    }
   });
 
   it('logs the kind of a failed tool call without the words of the server', async () => {
