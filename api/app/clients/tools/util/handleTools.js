@@ -1,6 +1,7 @@
 const { logger, getTenantId } = require('@librechat/data-schemas');
-const { Calculator, createSearchTool, createCodeExecutionTool } = require('@librechat/agents');
+const { createSearchTool, createCodeExecutionTool } = require('@librechat/agents');
 const {
+  BoundedCalculator,
   checkAccess,
   createGitHubCompareTool,
   getProxyDispatcher,
@@ -198,7 +199,7 @@ const loadTools = async ({
 }) => {
   const toolConstructors = {
     flux: FluxAPI,
-    calculator: Calculator,
+    calculator: BoundedCalculator,
     google: GoogleSearchAPI,
     open_weather: OpenWeather,
     wolfram: StructuredWolfram,
