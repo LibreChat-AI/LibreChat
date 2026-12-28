@@ -4330,6 +4330,7 @@ class AgentClient extends BaseClient {
           approvalCard: showsApprovalCard(this.options.req),
           pauseGap: pause.missing,
           toolApprovalStorage: db,
+          previewFollow: require('~/server/services/Events/preview')(this.options.req),
           resolvedToolApprovalHooks,
           skillLearning,
           toolApprovalAllows: resolveRunToolApprovalAllows(
@@ -5104,6 +5105,7 @@ class AgentClient extends BaseClient {
         eventActorCheckpointing: this.eventActorInvocationId != null,
         approvalCard: showsApprovalCard(this.options.req),
         toolApprovalStorage: db,
+        previewFollow: require('~/server/services/Events/preview')(this.options.req),
         reviewedToolApprovals,
         skillLearning: resolveChatSkillLearning({
           client: this,

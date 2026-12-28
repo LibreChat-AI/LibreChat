@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { createHash } from 'node:crypto';
 import {
   SUBSCRIBE,
   UNSUBSCRIBE,
@@ -8,16 +9,30 @@ import {
   SUBSCRIPTION_SHAPES,
   SUBSCRIBE_INSTRUCTIONS_MAX,
 } from 'librechat-data-provider';
+import type {
+  Subscriptions,
+  Connections,
+  AppConfig,
+  Watches,
+  IRole,
+} from '@librechat/data-schemas';
 import type { AgentEventProvider, Subscription, Connection, Watch } from 'librechat-data-provider';
-import type { Subscriptions, Connections, AppConfig, Watches } from '@librechat/data-schemas';
-import type { AutomationTools, Refused, Reply, ToolRun } from '~/agents/automations/toolkit';
+import type {
+  AutomationCallerDeps,
+  AutomationTools,
+  Refused,
+  Reply,
+  ToolRun,
+} from '~/agents/automations/toolkit';
 import type { SubscribeLimits } from '~/agents/automations/settings';
+import type { PreviewFollow } from '~/agents/automations/approval';
 import type { Described, Providers, Referred } from './providers';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { People, Person, Unseen } from './person';
 import type { Followed, Follows } from './provider';
 import type { EventSettings } from './settings';
 import type { TokenUpkeep } from './handlers';
+import type { ServerRequest } from '~/types';
 import {
   READ,
   WRITE,
@@ -29,10 +44,14 @@ import { DEFAULT_MAX_PER_USER, eventSettings, followLimits } from './settings';
 import { resolveSubscribeToolLimits } from '~/agents/automations/settings';
 import { SUBSCRIBE_FAMILY } from '~/agents/automations/approval';
 import { hasChannelName } from '~/agents/responses/person';
+import { readRunFacts } from '~/agents/automations/run';
 import { isChannelMessage } from '~/agents/chat/origin';
+import { getRunSecrets } from '~/agents/host/context';
+import { RefreshNeeded } from '~/pulls/oauth';
 import { ProviderError } from './provider';
 import { pauseOf } from './controls';
 
+const PREVIEW_SUBSCRIBE = 'preview_subscribe';
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** The most connections asked about one item. The one of the item's own account is asked first. */
 const ASKED = 10;
@@ -65,6 +84,12 @@ const subscribeSchema = z
     days: z.number().int().min(1).optional().describe('How long to follow. Default: the longest'),
   })
   .strict();
+const approvedSchema = subscribeSchema.extend({
+  approvalKey: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+});
 const unsubscribeSchema = z.object({ item }).strict();
 
 export interface SubscribeToolDeps {
@@ -74,12 +99,14 @@ export interface SubscribeToolDeps {
   providers: Pick<Providers, 'refer' | 'list'>;
   people: Pick<People, 'see' | 'linked'>;
   connections: Pick<Connections, 'list'>;
-  subscriptions: Pick<Subscriptions, 'adopt' | 'get'>;
+  findRolesByNames: (names: string[]) => Promise<Pick<IRole, 'name' | 'permissions'>[]>;
+  subscriptions: Pick<Subscriptions, 'adopt' | 'get' | 'list'>;
   watches: Pick<Watches, 'add' | 'list' | 'remove'>;
   /** Whether the person may use a connection: one not shared with them follows nothing. */
   usable: (
     connection: Connection,
     user: { id: string; role?: string; tenantId?: string },
+    mode?: 'preview' | 'follow',
   ) => Promise<boolean>;
   /** Asks for a token connection's webhooks to deliver what is followed through it now. */
   changed: TokenUpkeep['changed'];
@@ -89,7 +116,7 @@ export interface SubscribeToolDeps {
 }
 
 type SubscribeRun = ToolRun<SubscribeLimits>;
-type SubscribeArgs = z.output<typeof subscribeSchema>;
+type SubscribeArgs = z.output<typeof approvedSchema>;
 
 const linkTo = ({ clientUrl }: SubscribeToolDeps, query: string): string =>
   `${(clientUrl ?? '').replace(/\/+$/, '')}/workspace/automations/activity?${query}`;
@@ -168,7 +195,8 @@ async function findConnection(
   user: Person,
   { provider, reference, watch }: Referred,
   kind: string,
-): Promise<{ connection: Connection; found: Followed } | 'none' | 'unavailable'> {
+  preview?: boolean,
+): Promise<{ connection: Connection; found: Followed | null } | 'none' | 'unavailable'> {
   if (watch == null) return 'none';
   const { id, role, tenantId } = user;
   const owner = reference.split('/', 1)[0].toLowerCase();
@@ -180,13 +208,25 @@ async function findConnection(
   let asked = 0;
   for (const connection of active) {
     if (asked === ASKED) break;
-    if (!(await deps.usable(connection, { id, role: role ?? undefined, tenantId }))) continue;
+    if (
+      !(await deps.usable(
+        connection,
+        { id, role: role ?? undefined, tenantId },
+        preview ? 'preview' : 'follow',
+      ))
+    )
+      continue;
     asked++;
     try {
-      const found = await watch.find(connection.installation, reference, kind);
+      const found = await watch.find(connection.installation, reference, kind, preview);
       if (found.ok) return { connection, found: found.value };
       isDown ||= found.error.code === 'limited';
     } catch (error) {
+      if (preview && error instanceof RefreshNeeded) {
+        // The person's sight and the connection's saved hook coverage are known.
+        // Keep the same connection priority and trigger terms as execution, which can rotate.
+        return { connection, found: null };
+      }
       if (!(error instanceof ProviderError)) throw error;
       isDown = true;
     }
@@ -234,6 +274,22 @@ function undelivered({ bots, actors, when }: Subscription): string | undefined {
 const sameItem = (watch: Watch, reference: string): boolean =>
   watch.label.toLowerCase() === reference.toLowerCase();
 
+/** The trigger adopt would reuse, without creating one or changing its hourly cap. */
+async function previewTrigger(
+  deps: SubscribeToolDeps,
+  owner: string,
+  agentId: string,
+  connection: string,
+  max: number,
+): Promise<Subscription | 'limit' | undefined> {
+  const all = await deps.subscriptions.list(owner);
+  return (
+    all.find(
+      (row) => row.madeBy === 'agent' && row.agentId === agentId && row.connection === connection,
+    ) ?? (all.length >= max ? 'limit' : undefined)
+  );
+}
+
 async function subscribe(
   deps: SubscribeToolDeps,
   run: SubscribeRun,
@@ -256,10 +312,32 @@ async function subscribe(
     return UNFILLED;
   }
 
-  const seen = await deps.people.see(user, named.provider, { reference: named.reference });
-  if (!seen.ok) return refuse(seen.error.code, UNSEEN[seen.error.code]);
+  const seen = await deps.people.see(
+    user,
+    named.provider,
+    { reference: named.reference },
+    run.preview,
+  );
+  if (!seen.ok) {
+    if (seen.error.recovery === 'reconnect') {
+      return refuse(
+        'unlinked',
+        'GitHub refused the sign-in. Reconnect your account under Settings, Integrations, then try again.',
+      );
+    }
+    if (seen.error.recovery === 'refresh') {
+      return refuse(
+        'refresh_needed',
+        run.isShared
+          ? 'Refresh your GitHub sign-in in a private chat with `find_subscriptions`, or reconnect under Settings, Integrations.'
+          : 'Call `find_subscriptions` to refresh the GitHub sign-in, then try once more. If this persists, reconnect under Settings, Integrations.',
+      );
+    }
+    return refuse(seen.error.code, UNSEEN[seen.error.code]);
+  }
   const { kind, reference } = seen.value;
-  const events = readEvents(args, Object.keys(follows.kinds[kind]?.events ?? {}));
+  const known = Object.keys(follows.kinds[kind]?.events ?? {});
+  const events = readEvents(args, known);
   if ('error' in events) return events;
 
   const held = await deps.watches.list(userId, conversationId);
@@ -273,7 +351,7 @@ async function subscribe(
   }
   if (existing == null && held.length >= allowed.maxPerChat) return LIMIT;
 
-  const match = await findConnection(deps, user, { ...named, reference }, kind);
+  const match = await findConnection(deps, user, { ...named, reference }, kind, run.preview);
   if (match === 'unavailable') return refuse('unavailable', UNSEEN.unavailable);
   if (match === 'none') {
     return refuse(
@@ -282,33 +360,71 @@ async function subscribe(
     );
   }
   const { connection, found } = match;
-  const subscription = await deps.subscriptions.adopt(
-    userId,
-    {
-      agentId,
-      connection: connection.id,
-      events: everyEvent(follows),
-      target: 'new',
-      prompt: PROMPT,
-      actors: SUBSCRIPTION_SHAPES[named.provider].actors.includes('write') ? 'write' : 'any',
-      bots: false,
-      group: { by: 'item', only: true },
-      watch: true,
-      enabled: true,
-      ...(limits.maxPerHour != null && { cap: { perHour: limits.maxPerHour } }),
-    },
-    setup.maxPerUser,
-  );
+  const days = Math.min(args.days ?? allowed.maxDays, allowed.maxDays);
+  const draft = {
+    agentId,
+    connection: connection.id,
+    events: everyEvent(follows),
+    target: 'new',
+    prompt: PROMPT,
+    actors: SUBSCRIPTION_SHAPES[named.provider].actors.includes('write') ? 'write' : 'any',
+    bots: false,
+    group: { by: 'item', only: true },
+    watch: true,
+    enabled: true,
+    ...(limits.maxPerHour != null && { cap: { perHour: limits.maxPerHour } }),
+  } as const;
+  // The SDK restores approved arguments on resume. This key can only restrict a call.
+  // A new trigger and its unedited defaults must agree when two follows race to create it.
+  const key = (trigger?: Subscription) =>
+    createHash('sha256')
+      .update(
+        JSON.stringify([
+          agentId,
+          connection.id,
+          days,
+          trigger?.revision ? [trigger.id, trigger.revision] : null,
+        ]),
+      )
+      .digest('hex');
+  const changed = () => refuse('follow_changed', 'The follow settings changed. Ask again.');
+  if (args.approvalKey) {
+    const current = await previewTrigger(deps, userId, agentId, connection.id, setup.maxPerUser);
+    if (current !== 'limit' && key(current) !== args.approvalKey) return changed();
+  }
+  const subscription =
+    run.preview || !found
+      ? await previewTrigger(deps, userId, agentId, connection.id, setup.maxPerUser)
+      : await deps.subscriptions.adopt(userId, draft, setup.maxPerUser);
   if (subscription === 'limit') {
     return refuse(
       'person_limit_reached',
       `The person has as many event triggers as they may. They can remove one: ${linkTo(deps, '')}`,
     );
   }
-  const link = subscriptionLink(deps, subscription.id);
-  if (!subscription.enabled || !subscription.watch) {
+  if (args.approvalKey && key(subscription) !== args.approvalKey) return changed();
+  if (subscription != null && (!subscription.enabled || !subscription.watch)) {
+    const link = subscriptionLink(deps, subscription.id);
     return refuse('turned_off', `Following from chats is turned off for you. To allow it: ${link}`);
   }
+  if (run.preview || subscription == null || !found) {
+    // Explicit watches route by their own event selection, independent of the trigger's list.
+    const types = events.types ?? known;
+    const { actors, bots } = subscription ?? draft;
+    const actorless = types.filter((type) => service.actorless?.some((event) => event === type));
+    const onlyChecks = actorless.length === types.length;
+    return {
+      approvalKey: key(subscription),
+      terms: {
+        days,
+        actors: onlyChecks ? 'any' : actors,
+        bots: onlyChecks || bots,
+        ...(subscription?.when && { conditions: true }),
+        ...(actorless.includes('github.check_suite.completed') && { checks: true }),
+      },
+    };
+  }
+  const link = subscriptionLink(deps, subscription.id);
   const added = await deps.watches.add(
     userId,
     {
@@ -325,7 +441,7 @@ async function subscribe(
     },
     {
       max: allowed.maxPerChat,
-      ttlMs: Math.min(args.days ?? allowed.maxDays, allowed.maxDays) * DAY_MS,
+      ttlMs: days * DAY_MS,
     },
   );
   if (!added.ok) return LIMIT;
@@ -447,6 +563,13 @@ const tools: AutomationTools<SubscribeToolDeps> = createAutomationTools<
   SubscribeLimits
 >({
   family: SUBSCRIBE_FAMILY,
+  preview: {
+    name: PREVIEW_SUBSCRIBE,
+    role:
+      ({ findRolesByNames }) =>
+      async (name) =>
+        (await findRolesByNames([name])).find((role) => role.name === name) ?? null,
+  },
   permissionType: PermissionTypes.AGENT_EVENTS,
   list: FIND_SUBSCRIPTIONS,
   tools: [
@@ -458,7 +581,8 @@ const tools: AutomationTools<SubscribeToolDeps> = createAutomationTools<
     }),
     defineTool(SUBSCRIBE_FAMILY, {
       name: SUBSCRIBE,
-      schema: subscribeSchema,
+      schema: approvedSchema,
+      publicSchema: subscribeSchema,
       permissions: WRITE,
       run: subscribe,
     }),
@@ -489,3 +613,27 @@ export const createSubscribeCaller: AutomationTools<SubscribeToolDeps>['createCa
   tools.createCaller;
 export const createSubscribeToolResolver: AutomationTools<SubscribeToolDeps>['createResolver'] =
   tools.createResolver;
+
+/** The web process owns both the person's account and the connection. */
+export function createFollowPreview(
+  req: ServerRequest,
+  deps: Omit<AutomationCallerDeps<SubscribeToolDeps>, 'app'>,
+): PreviewFollow {
+  return async ({ agentId, conversationId, args, limits, signal }) => {
+    if (!req.user?.id) return refuse('not_permitted', 'No signed-in user.');
+    const parsed = subscribeSchema.safeParse(args);
+    if (!parsed.success)
+      return refuse('invalid_arguments', 'Check the item, events, instructions and days.');
+    const call = {
+      ...readRunFacts(req),
+      agentId,
+      conversationId,
+      args: parsed.data,
+      limits: limits ?? {},
+      tool: PREVIEW_SUBSCRIBE,
+    };
+    const secrets = getRunSecrets();
+    if (secrets) return secrets.automate(call, signal);
+    return createSubscribeCaller({ ...deps, app: req.app })(req.user, call);
+  };
+}

@@ -137,6 +137,7 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
   balance: Pick<AgentRunBalance, 'admit' | 'takeDecision'>;
   prepareGrant: AgentKeyMCPGrantHost['prepare'];
   skillLearningDeps?: ResponseRuntimeOptions['skillLearningDeps'];
+  previewFollow?: (req: ServerRequest) => ResponseRuntimeOptions['previewFollow'];
   cancelPausedA2A?: ResponseRuntimeOptions['cancelPausedA2A'];
   canCreateSkill(params: Pick<Http, 'req'>): Promise<boolean>;
   getSkillToolDeps(): ReturnType<RemoteAgentDeps['getSkillToolDeps']> & SkillPrimeDeps;
@@ -446,6 +447,7 @@ function bindResponsesOutput(
         toolApprovalStorage: wiring.db,
         addConvoToolApprovalAllows: wiring.db.addConvoToolApprovalAllows,
         skillLearningDeps: wiring.skillLearningDeps,
+        previewFollow: wiring.previewFollow?.(req as ServerRequest),
         getAgentApiKeyById: wiring.db.getAgentApiKeyById,
         cancelPausedA2A: wiring.cancelPausedA2A,
       }),

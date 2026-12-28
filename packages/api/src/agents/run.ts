@@ -17,6 +17,7 @@ import {
   KnownEndpoints,
   EModelEndpoint,
   FIND_SUBSCRIPTIONS,
+  SUBSCRIBE,
   ReasoningEffort,
   MAX_SUBAGENT_DEPTH,
   MAX_SUBAGENT_RUN_CONFIGS,
@@ -210,6 +211,12 @@ import {
   isSteerTerminalContinuationSupported,
 } from '~/agents/steering/runtime';
 import {
+  removeRunTools,
+  resolveRunApproval,
+  createFollowCheck,
+  createAutomationReview,
+} from '~/agents/automations/approval';
+import {
   assertCalculatorSurface,
   createCalculatorProtection,
   protectCalculatorHandler,
@@ -234,11 +241,6 @@ import {
   ASK_USER_QUESTION_TOOL_NAME,
   createAskUserQuestionTool,
 } from '~/agents/hitl/askUserQuestionTool';
-import {
-  removeRunTools,
-  resolveRunApproval,
-  createAutomationReview,
-} from '~/agents/automations/approval';
 import {
   createRunFileTools,
   eventOnlyRunFileTools,
@@ -2982,7 +2984,7 @@ type CallbackClientOptions = {
 
 type RunModelCallback =
   | {
-      name: 'librechat-skill-usage';
+      name: 'librechat-skill-usage' | 'librechat-follow-replay';
       handleChatModelStart: ModelBoundChatModelCallback['handleChatModelStart'];
     }
   | ModelBoundChatModelCallback
@@ -3926,6 +3928,7 @@ export async function createRun({
   resolvedToolApprovalHooks,
   skillLearning,
   toolApprovalStorage,
+  previewFollow,
   reviewedToolApprovals,
   grantExecution,
   granted = false,
@@ -4128,6 +4131,7 @@ export async function createRun({
   /** Skill learning gate for this request (`resolveSkillLearningRun`); absent when disabled. */
   skillLearning?: SkillLearningRun;
   toolApprovalStorage?: ToolApprovalGrantStorage;
+  previewFollow?: Parameters<typeof createAutomationReview>[3];
   reviewedToolApprovals?: ReviewedToolApprovals;
   grantExecution?: RunGrantExecution<RunGrantIdentity>;
   /**
@@ -4397,10 +4401,25 @@ export async function createRun({
     allows: toolApprovalAllows,
   });
   removeRunTools([...codeFileAgents.values()], runApproval.removed);
+  const proposals = runApproval.asks.includes(SUBSCRIBE)
+    ? new Map<string, Record<string, unknown>>()
+    : undefined;
+  const followReplay =
+    reviewedToolApprovals &&
+    new Map(
+      reviewedToolApprovals.decisions.map(({ tool_call_id: id }) => [
+        id,
+        reviewedToolApprovals.bindings?.[id],
+      ]),
+    );
   const automationReview = createAutomationReview(
     runApproval.asks,
     (id) => codeFileAgents.get(id ?? agents[0].id),
     appConfig?.endpoints?.[EModelEndpoint.agents],
+    previewFollow,
+    conversationId ?? requestBody?.conversationId,
+    followReplay,
+    proposals,
   );
 
   const preparedCodeFileAgents = new WeakSet(codeFileAgents.values());
@@ -4570,6 +4589,19 @@ export async function createRun({
           },
         }
       : shapedSummarization;
+
+    // Direct graph tools do not emit PostToolBatch. Once the model starts another
+    // turn its calls are new proposals, even if the previous batch was all direct.
+    // Team identity includes model callbacks, so the set must match before and after a pause.
+    if (proposals) {
+      const completed: RunModelCallback = {
+        name: 'librechat-follow-replay',
+        handleChatModelStart(_model, _messages, _id, _parent, _extra, _tags, metadata) {
+          if (metadata?.summarization !== true) followReplay?.clear();
+        },
+      };
+      agentCallbacks = [...(agentCallbacks ?? []), completed];
+    }
 
     // Isolated children receive their own skill instructions. Graph construction alone
     // does not mean a member ran, so count them on its first non-summary model call.
@@ -5233,12 +5265,38 @@ export async function createRun({
           const found = sessionTools.find(
             ({ entry }) => (entry.name ?? SEND_MESSAGE) === input.toolName,
           );
+          // Session writes pause separately before event tools. A rejected write has no
+          // completion hook, so consume its replay marker here for every decision.
+          if (found) followReplay?.delete(input.toolUseId);
           const reads = isSessionReadTool(input.toolName) ? sessionReadHook : undefined;
           return (found?.hook ?? reads ?? automationReview)?.(input, signal) ?? {};
         }
       : undefined,
     (input) => signInTools.covers(input),
   );
+  if (proposals) {
+    approvalWiring?.hooks.register('PreToolUse', {
+      final: true,
+      hooks: [createFollowCheck(proposals)],
+    });
+  }
+  if (followReplay?.size && proposals) {
+    // Direct calls finish before event tools are previewed in the same model turn.
+    const completed = ({ toolUseId }: { toolUseId: string }) => {
+      followReplay.delete(toolUseId);
+      return {};
+    };
+    approvalWiring?.hooks.register('PostToolUse', { hooks: [completed] });
+    approvalWiring?.hooks.register('PostToolUseFailure', { hooks: [completed] });
+    approvalWiring?.hooks.register('PostToolBatch', {
+      hooks: [
+        ({ entries }) => {
+          if (entries.some(({ toolUseId }) => followReplay.has(toolUseId))) followReplay.clear();
+          return {};
+        },
+      ],
+    });
+  }
   approvalWiring?.hooks.register('PostToolUse', { hooks: [agentApprovalSession.rememberHook] });
   if (skillLearning) {
     /** Any untrusted result, success or failure, stops later edits from applying unreviewed. */
