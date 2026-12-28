@@ -354,6 +354,19 @@ test('with no workspace, an admin reads why and can add one', async () => {
   expect(screen.getByRole('button', { name: 'com_ui_slack_add_workspace' })).toBeEnabled();
 });
 
+test.each([
+  ['a member with a workspace to reconnect', [{ ...workspace, status: 'disconnected' as const }]],
+  ['a member whose first page holds no workspace', []],
+])('offers %s Manage, never Set up', async (_, workspaces) => {
+  mockUser = { id: 'member', tenantId: 'org-a' };
+  response = { configured: true, canManage: false, workspaces, next: 'next-page' };
+  await page(false);
+  const open = await screen.findByRole('button', { name: /com_ui_manage|com_ui_slack_setup/ });
+  /* The button waits for the first page, which is what decides its word. */
+  await waitFor(() => expect(open).toBeEnabled());
+  expect(open).toHaveAccessibleName('com_ui_manage');
+});
+
 test('a member with no workspace gets no row that leads nowhere', async () => {
   mockUser = { id: 'member', tenantId: 'org-a' };
   response = { configured: true, canManage: false, workspaces: [] };
