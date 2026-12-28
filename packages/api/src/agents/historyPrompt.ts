@@ -1,13 +1,16 @@
 import { formatMessage } from '@librechat/agents';
+import { ContentTypes } from 'librechat-data-provider';
 import type { MessageContentComplex } from '@librechat/agents';
 import type { TMessage } from 'librechat-data-provider';
 import type { HistoryContextInput, HistoryLedger } from './contextUpdates';
 import type { TextPolicy } from '~/protection/private/redact';
 import type { countFormattedMessageTokens } from './client';
+import type { NoteFilters } from './hooks/submission';
 import type { EventTrigger } from './events/turn';
 import {
   appendEvent,
   prependQuotes,
+  appendPluginNotes,
   prependFileContext,
   prependContextText,
   applyAttachmentOnlyText,
@@ -15,11 +18,12 @@ import {
 import { dropUnresolvedToolCallParts, stripUnresolvedToolCallParts } from './truncation';
 import { createHistoryContextNote } from './contextUpdates';
 import { dropUnusableSummaryParts } from './compaction';
+import { filterPluginNotes } from './hooks/submission';
 import { isStableContextEnabled } from './promptCache';
 import { readTextPolicy } from './policy';
 
 type HistoryRow = Parameters<typeof formatMessage>[0]['message'] &
-  Pick<TMessage, 'tokenCount' | 'files' | 'quotes' | 'trigger'> & {
+  Pick<TMessage, 'tokenCount' | 'files' | 'quotes' | 'trigger' | 'pluginContext'> & {
     id?: string;
     messageId?: string;
     fileContext?: string | null;
@@ -34,19 +38,29 @@ export type PromptRow = {
   messageId?: string;
 };
 
-/** Adds what the model reads with a message's text: its files, quotes and event. */
+/** Adds what the model reads with a message's text: its files, quotes, event and plugin notes. */
 export function addMessageExtras(
   message: PromptRow,
-  row: Pick<HistoryRow, 'fileContext' | 'quotes'> & { trigger?: EventTrigger },
+  row: Pick<HistoryRow, 'fileContext' | 'quotes' | 'pluginContext'> & { trigger?: EventTrigger },
   files: TMessage['files'],
   policy: TextPolicy,
+  config: NoteFilters | undefined,
 ): ReturnType<typeof appendEvent> {
   if (row.fileContext) prependFileContext(message, row.fileContext);
   if (Array.isArray(row.quotes) && row.quotes.length > 0) prependQuotes(message, row.quotes);
   const event = appendEvent(message, row.trigger, policy);
   applyAttachmentOnlyText(message, files);
-  return event;
+  const notes = appendPluginNotes(message, filterPluginNotes(row.pluginContext, config));
+  return {
+    recount: event.recount || notes.recount,
+    memoryCopy: event.memoryCopy || notes.memoryCopy,
+  };
 }
+
+/** Whether the steers of an answer carry what plugins added, which memory does not learn from. */
+const hasSteerNotes = (content: PromptRow['content']): boolean =>
+  Array.isArray(content) &&
+  content.some((part) => part?.type === ContentTypes.STEER && 'pluginContext' in part);
 
 function positiveCount(count: number): number {
   return Number.isFinite(count) && count > 0 ? count : 0;
@@ -63,8 +77,10 @@ export function createHistoryPrompt({
   userName,
   assistantName,
   isVisionModel,
-}: Omit<HistoryContextInput, 'messages'> & {
-  req: { config?: Parameters<typeof readTextPolicy>[0] };
+}: Omit<HistoryContextInput, 'messages' | 'req'> & {
+  req: HistoryContextInput['req'] & {
+    config?: NoteFilters & Parameters<typeof readTextPolicy>[0];
+  };
   messages: readonly HistoryRow[];
   encoding: Parameters<typeof countFormattedMessageTokens>[1];
   countTokens: typeof countFormattedMessageTokens;
@@ -120,7 +136,7 @@ export function createHistoryPrompt({
       const message = base(row);
       const hasFile = Boolean(row.fileContext);
       const hasQuotes = Array.isArray(row.quotes) && row.quotes.length > 0;
-      const event = addMessageExtras(message, row, files, policy);
+      const event = addMessageExtras(message, row, files, policy, req?.config);
 
       const isDeferred = deferAll ? row.isCreatedByUser === true : i === deferred;
       if (isDeferred) {
@@ -132,7 +148,8 @@ export function createHistoryPrompt({
       const droppedSummary = dropUnusableSummaryParts(message);
       const droppedToolCalls = dropUnresolvedToolCallParts(message);
       const differs = hasFile || droppedSummary || droppedToolCalls || context != null;
-      needsMemory ||= hasFile || event.memoryCopy || context != null || isDeferred;
+      needsMemory ||=
+        hasFile || event.memoryCopy || context != null || isDeferred || hasSteerNotes(before);
 
       const db = positiveCount(Number(row.tokenCount));
       const recounted =

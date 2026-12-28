@@ -1149,6 +1149,11 @@ export const tMessageTriggerSchema = z.object({
 
 export type TMessageTrigger = z.infer<typeof tMessageTriggerSchema>;
 
+/** Text that a plugin gave the model along with a message. Only the server writes it. */
+export const pluginNoteSchema = z.object({ plugin: z.string(), text: z.string() });
+
+export type PluginNote = z.infer<typeof pluginNoteSchema>;
+
 export const tMessageSchema = z.object({
   playgroundOrigin: z.boolean().optional(),
   messageId: z.string(),
@@ -1253,6 +1258,7 @@ export const tMessageSchema = z.object({
    * request time and counted in the user message token count.
    */
   quotes: z.array(z.string()).optional(),
+  pluginContext: z.array(pluginNoteSchema).optional(),
   /** The area of an image this turn asks to change; kept so a retry edits the same area. */
   imageEdit: imageEditSchema.optional(),
   /** Request-scoped reasoning selection that produced this user turn. */

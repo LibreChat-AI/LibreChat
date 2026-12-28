@@ -5,6 +5,7 @@ import type { ErrorRequestHandler, Request, RequestHandler, Response } from 'exp
 import type { IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
+import type { MessageReaders } from '../hooks/source';
 import type { RunHandoverRequest } from './handover';
 import type { ChatTurnOrigin } from '../chat/origin';
 import type { RunSignIn, RunTicket } from './ticket';
@@ -25,11 +26,11 @@ import { DISCORD_EVENT_SOURCE, readChatTurnOrigin, restoreChatTurnOrigin } from 
 import { putResponseToolParameters, takeResponseToolParameters } from '~/middleware/sanitize';
 import { createTextKey, createUserTextCipher } from '~/protection/private/crypto';
 import { readFixedDispatch, restoreFixedDispatch } from '~/schedules/dispatch';
+import { getMessageReaders, getRunGrant, getRunTicket } from './context';
 import { digestToken, mintRunTicket, readRunTicket } from './ticket';
 import { createRunIntake, requireServiceToken } from './intake';
 import { readUpstreamTokens } from '~/auth/openid/upstream';
 import { FIXED_STOP_HEADER } from '~/schedules/private';
-import { getRunGrant, getRunTicket } from './context';
 import { createTurnSignInReader } from './person';
 import { createRunIngress } from './ingress';
 import { announceTurn } from './generation';
@@ -83,19 +84,21 @@ const readGrant = jest.fn(async () => ({ ...grant, balance }));
 interface Caller {
   identity?: Partial<RunHandoverRequest>;
   end?: (ticketId: string) => Promise<void>;
+  listReaders?: () => MessageReaders | undefined;
 }
 
 /** A web process whose own route must stay unused while a host is set. */
 async function web(
   target?: RunHostTarget,
   local: RequestHandler = (_req, res) => void res.send('here'),
-  { identity, end = async () => {} }: Caller = {},
+  { identity, end = async () => {}, listReaders }: Caller = {},
 ) {
   const tickets = { end, follow: async () => {} };
   const ingress = createRunIngress({
     signingSecret: () => secret,
     readTurnSignIn,
     readGrant,
+    listReaders,
     tickets,
   });
   ingress.configure(target);
@@ -709,6 +712,38 @@ describe('a run on a host', () => {
         issuedAt: expect.any(Number),
       },
     });
+  });
+
+  it('says which plugins read messages, in a record that an older host refuses', async () => {
+    const readers: MessageReaders = {
+      hooks: [{ plugin: 'Guard', demand: 'deny' }, { plugin: 'Audit' }],
+      onGuardFailure: 'allow',
+    };
+    const seen: Array<MessageReaders | undefined> = [];
+    const url = await host((_req, res) => {
+      seen.push(getMessageReaders());
+      res.json({});
+    });
+    const target = { url, token };
+    await post(await web(target, undefined, { listReaders: () => readers }), { model: 'agent-1' });
+    await post(await web(target, undefined, { listReaders: () => undefined }), {});
+    expect(seen).toEqual([readers, undefined]);
+
+    const input = {
+      protocol: 'chat.completions' as const,
+      requestId: 'request-1',
+      ticket: 'ticket',
+      grant: packRunGrant(grant),
+    };
+    const req = { headers: {}, body: {}, user: person() } as unknown as RunHandoverRequest;
+    const plain = createRunHandover(req, input);
+    const read = createRunHandover(req, { ...input, readers });
+    expect([plain.version, read.version]).toEqual([RUN_HANDOVER_VERSION, 3]);
+    expect(parseRunHandover(read).ok).toBe(true);
+    const invalid = { ok: false, error: { code: 'invalid_run_handover' } };
+    expect(parseRunHandover({ ...read, version: 1 })).toEqual(invalid);
+    expect(parseRunHandover({ ...plain, version: 3 })).toEqual(invalid);
+    expect(parseRunHandover({ ...read, readers: { hooks: [] } })).toEqual(invalid);
   });
 
   it.each<[string, Partial<RunHandoverRequest>, RunSignIn]>([

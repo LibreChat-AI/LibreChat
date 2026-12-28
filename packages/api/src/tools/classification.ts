@@ -32,6 +32,7 @@ import type {
 import type { AgentGitIdentity, AgentToolOptions } from 'librechat-data-provider';
 import type { CodeEnvironmentConfig, CodeExecutionContext } from '~/agents/execution';
 import type { CodeCapabilityConfigLoader } from '~/code/capabilities';
+import type { MCPToolAlias } from '~/agents/hitl/names';
 import { supportsProgrammaticCodeExecution } from '~/code/capabilities';
 import { createContextProgrammaticBashTool } from '~/code/command';
 import { sanitizeGeminiSchema } from '~/mcp/zod';
@@ -52,20 +53,7 @@ export interface ToolDefinition {
   currentToolName?: string;
 }
 
-/**
- * A tool name plus its OTHER spelling (legacy for stripped instances, current for legacy-named
- * ones). Tools of actions have two as well.
- */
-export interface MCPToolAlias {
-  name: string;
-  aliasName: string;
-  /**
-   * Set for the tool of an action: which of the two is its name today. The older one says little
-   * about the server, so other actions can share it. `deny` and `ask` hold for both names, while a
-   * permission or an option holds only for the name it was given to.
-   */
-  present?: string;
-}
+export type { MCPToolAlias };
 
 /**
  * Collects both directions of identity aliases from MCP tool definitions, so

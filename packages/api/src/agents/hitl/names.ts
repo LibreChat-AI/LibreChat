@@ -1,5 +1,19 @@
 import type { HookCallback } from '@librechat/agents';
-import type { MCPToolAlias } from '~/tools/classification';
+
+/**
+ * A tool name plus its OTHER spelling (legacy for stripped instances, current for legacy-named
+ * ones). Tools of actions have two as well.
+ */
+export interface MCPToolAlias {
+  name: string;
+  aliasName: string;
+  /**
+   * Set for the tool of an action: which of the two is its name today. The older one says little
+   * about the server, so other actions can share it. `deny` and `ask` hold for both names, while a
+   * permission or an option holds only for the name it was given to.
+   */
+  present?: string;
+}
 
 /**
  * Every spelling the runtime can present for one tool: the name itself plus the other MCP

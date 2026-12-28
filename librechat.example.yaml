@@ -2526,6 +2526,13 @@ endpoints:
 # fileTrashBatchSize: 100
 
 # fileConfig:
+#   # Needed before files in File Search or the Code Interpreter can be deleted, and before the
+#   # accounts that own them can be. Off by default. Read "Deleting files from File Search and the
+#   # Code Interpreter" in UPGRADING.md before setting either key.
+#   # Turn on once every server, and every version you might roll back to, is v0.8.9 or newer.
+#   retainedFileCleanup: true
+#   # File Search files also need this: a UTC time from which every server has been v0.8.9 or newer.
+#   vectorOwnershipTrackingStart: '2027-01-15T00:00:00Z'
 #   # Responses file_url requires an exact public HTTPS origin. Omit to disable downloads.
 #   # remoteDocumentOrigins: [https://documents.example.org]
 #   skills:

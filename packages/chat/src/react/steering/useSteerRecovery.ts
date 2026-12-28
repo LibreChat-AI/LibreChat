@@ -1,10 +1,11 @@
 import { useCallback } from 'react';
 import { useStore } from 'jotai';
-import type { PendingSteer } from '../../core';
+import type { PendingSteer, PluginRefusal } from '../../core';
 import {
   getSteerErrorCode,
   canPromoteLeftover,
   carriedSteerContext,
+  readPluginRefusalError,
   isDefiniteSteerRejection,
   isLegacyDeliveryUncertain,
 } from '../../core';
@@ -23,8 +24,8 @@ import { useSteerHost } from '../steer/host';
  */
 /** The actions a failed or uncertain steer row offers. */
 export type SteerRecoveryActions = {
-  /** Resend the steer into the run it was written for. */
-  retry: (steerId: string) => void;
+  /** Resend the steer into the run it was written for, on request without the check that failed. */
+  retry: (steerId: string, options?: { sendUnchecked?: boolean }) => void;
   /** Move a failed steer into the queue: it sends when the reply finishes. */
   sendAsNew: (steerId: string) => void;
 };
@@ -64,17 +65,23 @@ export default function useSteerRecovery(conversationId: string): SteerRecoveryA
     return held;
   }, [conversationId, getPaneConversations, jotaiStore]);
 
-  const markStatus = useCallback(
-    (steerId: string, status: PendingSteer['status']) => {
+  const markSending = useCallback(
+    (steerId: string) => {
       jotaiStore.set(pendingSteersByConvoId(conversationId), (prev) =>
-        prev.map((steer) => (steer.steerId === steerId ? { ...steer, status } : steer)),
+        prev.map((steer) => {
+          if (steer.steerId !== steerId) {
+            return steer;
+          }
+          const { refusal: _refusal, ...rest } = steer;
+          return { ...rest, status: 'sending' };
+        }),
       );
     },
     [conversationId, jotaiStore],
   );
 
   const markFailure = useCallback(
-    (steerId: string, deliveryUncertain: boolean) => {
+    (steerId: string, deliveryUncertain: boolean, refusal: PluginRefusal | null) => {
       jotaiStore.set(pendingSteersByConvoId(conversationId), (prev) =>
         prev.map((steer) => {
           if (steer.steerId !== steerId) {
@@ -85,6 +92,7 @@ export default function useSteerRecovery(conversationId: string): SteerRecoveryA
             ...rest,
             status: 'failed',
             ...(deliveryUncertain && { deliveryUncertain: true }),
+            ...(refusal != null && { refusal }),
           };
         }),
       );
@@ -152,14 +160,15 @@ export default function useSteerRecovery(conversationId: string): SteerRecoveryA
   );
 
   const retry = useCallback(
-    (steerId: string) => {
-      const steer = jotaiStore
+    (steerId: string, options?: { sendUnchecked?: boolean }) => {
+      const found = jotaiStore
         .get(pendingSteersByConvoId(conversationId))
         .find((item) => item.steerId === steerId);
-      if (!steer || isLegacyDeliveryUncertain(steer)) {
+      if (!found || isLegacyDeliveryUncertain(found)) {
         return;
       }
-      markStatus(steerId, 'sending');
+      const { refusal: _refusal, ...steer } = found;
+      markSending(steerId);
       /* Resolved through the promise rather than through `mutate`'s
            per-call callbacks, which react-query drops once the observer has no
            listeners. This hook lives in the block that unmounts the moment the
@@ -186,6 +195,7 @@ export default function useSteerRecovery(conversationId: string): SteerRecoveryA
           generationCreatedAt: steer.generationCreatedAt,
         }),
         ...(steer.preempt === true && { preempt: true }),
+        ...(options?.sendUnchecked === true && { sendUnchecked: true }),
         ...(canPromoteLeftover(steer) && {
           promoteLeftover: true,
           ...(steer.codeApprovalMode != null && { codeApprovalMode: steer.codeApprovalMode }),
@@ -294,7 +304,7 @@ export default function useSteerRecovery(conversationId: string): SteerRecoveryA
             queueSteer(steer, false);
             return;
           }
-          markFailure(steerId, !isDefiniteSteerRejection(error));
+          markFailure(steerId, !isDefiniteSteerRejection(error), readPluginRefusalError(error));
         });
     },
     [
@@ -303,7 +313,7 @@ export default function useSteerRecovery(conversationId: string): SteerRecoveryA
       cancelSteer,
       rehomeSteer,
       jotaiStore,
-      markStatus,
+      markSending,
       markFailure,
       acknowledgeRetry,
       queueSteer,

@@ -1976,19 +1976,20 @@ export const listMessages = (params?: q.MessagesListParams): Promise<q.MessagesL
   return request.get(endpoints.messages(params ?? {}));
 };
 
-export function updateMessage(payload: t.TUpdateMessageRequest): Promise<unknown> {
-  const { conversationId, messageId, text } = payload;
+export function updateMessage(payload: t.TUpdateMessageRequest): Promise<t.TUpdatedMessage> {
+  const { conversationId, messageId, text, sendUnchecked } = payload;
   if (!conversationId) {
     throw new Error('conversationId is required');
   }
 
   return request.put(endpoints.messages({ conversationId, messageId }), {
     text,
+    ...(sendUnchecked === true && { sendUnchecked }),
   });
 }
 
-export function updateMessageContent(payload: t.TUpdateMessageContent): Promise<unknown> {
-  const { conversationId, messageId, index, text } = payload;
+export function updateMessageContent(payload: t.TUpdateMessageContent): Promise<t.TUpdatedMessage> {
+  const { conversationId, messageId, index, text, sendUnchecked } = payload;
   if (!conversationId) {
     throw new Error('conversationId is required');
   }
@@ -1996,6 +1997,7 @@ export function updateMessageContent(payload: t.TUpdateMessageContent): Promise<
   return request.put(endpoints.messages({ conversationId, messageId }), {
     text,
     index,
+    ...(sendUnchecked === true && { sendUnchecked }),
   });
 }
 

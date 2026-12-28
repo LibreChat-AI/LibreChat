@@ -2,6 +2,7 @@ import { RetentionMode } from 'librechat-data-provider';
 import { PlaygroundHistoryBusy } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import { createPlaygroundAuthor, playgroundHandler } from './playground';
+import { setPluginHookSource } from '../agents/hooks/source';
 import { sendHistoryReadError } from './history';
 
 const state = { revision: null, covered: [], manual: [], shared: [] };
@@ -56,6 +57,43 @@ it('refuses tool and accounting fields before acquiring a lease', async () => {
     res,
   );
   expect(res.sendStatus).toHaveBeenCalledWith(400);
+  expect(deps.changePlayground).not.toHaveBeenCalled();
+});
+
+it('stores nothing of a message that a plugin refuses', async () => {
+  setPluginHookSource({
+    hasHooks: () => true,
+    register: () => 0,
+    submissionPlugins: () => ({ limitMs: 5_000, unanswered: [], onGuardFailure: undefined }),
+    checkSubmission: async () => ({
+      ok: false,
+      code: 'prompt_refused',
+      plugin: 'Guard',
+      reason: 'No.',
+    }),
+  });
+  const res = response();
+  await playgroundHandler(true, deps)(
+    {
+      ...req,
+      config: { interfaceConfig: { playground: true } },
+      body: {
+        action: 'insert',
+        parentMessageId: 'parent',
+        role: 'user',
+        text: 'Manual text',
+        requestId: '78ebd2a3-b7cd-45fd-b5b9-ba3ddbd629cc',
+        revision: null,
+      },
+    },
+    res,
+  );
+  setPluginHookSource(undefined);
+  expect(res.status).toHaveBeenCalledWith(400);
+  expect(res.json).toHaveBeenCalledWith(
+    expect.objectContaining({ code: 'plugin_refused', plugin: 'Guard', reason: 'No.' }),
+  );
+  expect(deps.lease.acquireResourceLock).not.toHaveBeenCalled();
   expect(deps.changePlayground).not.toHaveBeenCalled();
 });
 

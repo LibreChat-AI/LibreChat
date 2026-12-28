@@ -581,6 +581,24 @@ describe('the answer so far', () => {
       { failureCode: undefined, retryable: true },
     ],
     [
+      'what a plugin said about a message it refused, cut to a length',
+      {
+        status: 'failed',
+        reason: 'plugin_refused',
+        error: { type: 'invalid_request', code: 'plugin_refused', message: 'x'.repeat(600) },
+      },
+      { failureCode: 'plugin_refused', failureReason: 'x'.repeat(500), retryable: undefined },
+    ],
+    [
+      'a failed check of a plugin as retryable, without its message',
+      {
+        status: 'failed',
+        reason: 'plugin_check_failed',
+        error: { type: 'invalid_request', code: 'plugin_check_failed', message: 'Not checked.' },
+      },
+      { failureCode: 'plugin_check_failed', failureReason: undefined, retryable: true },
+    ],
+    [
       'the tools an answer did without',
       { status: 'completed', mcp: [skipped, { server: 'docs', status: 'ready' }] },
       { toolsLeftOut: 'tool_unavailable' },

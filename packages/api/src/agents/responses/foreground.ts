@@ -12,6 +12,7 @@ import type {
   ResponseTurnWrites,
   IAgentEventActorContextMeta,
 } from '@librechat/data-schemas';
+import type { PluginNote } from 'librechat-data-provider';
 import type { Response as HttpResponse } from 'express';
 import type { RequestHandler } from 'express';
 import type {
@@ -89,6 +90,7 @@ export interface WebMessageExtras {
   files?: { file_id: string }[];
   quotes?: string[];
   trigger?: EventTrigger;
+  pluginContext?: PluginNote[];
 }
 
 /** Reads the extras of a stored message. */
@@ -114,7 +116,7 @@ function readWebExtras({
 
 export interface ResponseHistoryMessage
   extends StoredResponseMessage,
-    Pick<IMessage, 'files' | 'quotes' | 'trigger'> {
+    Pick<IMessage, 'files' | 'quotes' | 'trigger' | 'pluginContext'> {
   content?: unknown;
   metadata?: Record<string, unknown>;
   contextMeta?: Partial<IAgentEventActorContextMeta>;
@@ -338,6 +340,8 @@ export async function loadForegroundResponseHistory(
         isCreatedByUser: message.isCreatedByUser === true,
         ...(message.createdAt && { createdAt: message.createdAt }),
         ...(message.isCreatedByUser && !message.isUserSubmitted && readWebExtras(message)),
+        ...(message.isCreatedByUser &&
+          message.pluginContext?.length && { pluginContext: message.pluginContext }),
         ...(message.text !== undefined && { text: message.text }),
         ...(typeof message.isUserSubmitted === 'boolean' && {
           isUserSubmitted: message.isUserSubmitted,
@@ -451,7 +455,11 @@ export async function saveForegroundResponseInputs<WriteContext>(
   input: {
     context: WriteContext;
     conversationId: string;
-    messages: (InternalMessage & { messageId: string; parentMessageId: string })[];
+    messages: (InternalMessage & {
+      messageId: string;
+      parentMessageId: string;
+      pluginContext?: PluginNote[];
+    })[];
     agentId: string;
     /** The turn, when its prompt can state when its messages were sent. */
     turn?: Parameters<typeof getTurnSentAt>[0];
@@ -472,6 +480,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
           responseClientToolOrigin?: InternalMessage['clientToolOrigin'];
         };
         text: string;
+        pluginContext?: PluginNote[];
         content: Exclude<InternalMessage['content'], string>;
         sender: string;
         endpoint: string;
@@ -509,6 +518,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
                   message.clientToolOrigin,
                   mcpServerNames,
                 ),
+          ...(message.pluginContext?.length && { pluginContext: message.pluginContext }),
           sender: inputSenders[message.role],
           endpoint: EModelEndpoint.agents,
           model: input.agentId,

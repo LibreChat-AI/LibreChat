@@ -144,6 +144,8 @@ export function useSubmitAskAnswerMutation() {
 }
 
 export interface SteerMessageParams {
+  /** Its writer sends it although a plugin could not check it. */
+  sendUnchecked?: boolean;
   conversationId: string;
   /** Exact live generation being steered. */
   generationCreatedAt?: number;

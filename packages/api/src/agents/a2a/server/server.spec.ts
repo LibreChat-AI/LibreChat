@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { EModelEndpoint } from 'librechat-data-provider';
+import { ErrorTypes, EModelEndpoint } from 'librechat-data-provider';
 import { Role, TaskState, ListTasksRequest, SendMessageRequest } from '@a2a-js/sdk';
 import type { StreamResponse, Task } from '@a2a-js/sdk';
 import type { IUser } from '@librechat/data-schemas';
@@ -15,6 +15,7 @@ import {
   stopDatabase,
   startDatabase,
 } from './serving.helper';
+import { SubmissionRefusedError } from '~/agents/hooks/refusal';
 import { GenerationJobManager } from '~/stream';
 
 jest.setTimeout(60_000);
@@ -489,6 +490,23 @@ describe('a pause', () => {
     });
     expect(statusText(ended)).toContain('review_expired');
   });
+});
+
+it('tells a caller what a plugin said about its message', async () => {
+  const { connect, state } = await serve();
+  const client = await connect(key.key);
+  const message = 'The plugin "Guard" refused this message: Name a version.';
+  state.generate = async () => {
+    throw new SubmissionRefusedError({
+      code: ErrorTypes.PLUGIN_REFUSED,
+      plugin: 'Guard',
+      message,
+    });
+  };
+  const refused = await send(client, 'Ship it');
+  expect(refused.status?.state).toBe(FAILED);
+  expect(refused.status?.message?.parts[0].content).toEqual({ $case: 'text', value: message });
+  expect(statusText(refused)).toContain('plugin_refused');
 });
 
 it('tells a caller nothing of what went wrong, or of how the answer was made', async () => {

@@ -6,6 +6,8 @@ export type FileDeletionOutcome = {
   failedFileIds?: string[];
   /** The failed files that an upload still holds. */
   lockedFiles?: FileLock[];
+  /** The failed files this server is not set up to delete. */
+  blockedFileIds?: string[];
   /** The failed files of which nothing was removed. */
   intactFileIds?: string[];
 };
@@ -74,6 +76,7 @@ export const buildDeleteFilesResponse = (
     deletedFileIds,
     failedFileIds,
     ...(result?.lockedFiles?.length && { lockedFiles: result.lockedFiles }),
+    ...(result?.blockedFileIds?.length && { blockedFileIds: result.blockedFileIds }),
   };
 };
 

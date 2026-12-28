@@ -1,4 +1,5 @@
 import type {
+  PluginNote,
   TImageEdit,
   TFeedbackRating,
   TFeedbackTag,
@@ -203,6 +204,8 @@ export interface IMessage extends Document {
   alwaysAppliedSkills?: string[];
   /** Verbatim excerpts the user quoted to reference on this turn. UI-only metadata for `MessageQuotes`. */
   quotes?: string[];
+  /** Server-written: what plugins told the model along with this message. */
+  pluginContext?: PluginNote[];
   /** The area of an image this user turn asks to change. */
   imageEdit?: TImageEdit;
   /** Request-scoped reasoning selection that produced this user turn. */

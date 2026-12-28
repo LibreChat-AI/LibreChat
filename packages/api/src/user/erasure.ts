@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
+import { FileSources, PrincipalType } from 'librechat-data-provider';
 import { logger, tenantStorage, UserNotDeletedError } from '@librechat/data-schemas';
-import { FileSources, getCodeEnvRefs, PrincipalType } from 'librechat-data-provider';
 import type { TCheckpointerConfig, TFileConfig, MCPOptions, TFile } from 'librechat-data-provider';
 import type { AllMethods, FileClaims, IMongoFile } from '@librechat/data-schemas';
 import type {
@@ -16,7 +16,7 @@ import {
   cleanupDeletedMCPServerOAuthUsers,
   prepareMCPServerOAuthDeletion,
 } from '../mcp/oauth/cleanup';
-import { assertRetainedFileCleanup, assertVectorOwnership } from '../files/eligibility';
+import { getCleanupRefusal } from '../files/eligibility';
 import { describeFileLock } from '../files/locks';
 import { AccountFilesError } from './files';
 
@@ -540,25 +540,15 @@ function preflightFiles(
       kept.push({ ...lock, filename: file.filename, locked: true });
       continue;
     }
-    try {
-      assertRetainedFileCleanup(
-        file.embedded,
-        getCodeEnvRefs(file.metadata).length > 0,
-        config?.retainedFileCleanup,
-      );
-      if (file.embedded === true) {
-        if (!ragEnabled) throw new Error('RAG API is not configured');
-        assertVectorOwnership(file, config?.vectorOwnershipTrackingStart);
-      }
-    } catch (error) {
-      if (!(error instanceof Error)) throw error;
+    const reason = getCleanupRefusal(file, config, Boolean(ragEnabled));
+    if (reason != null) {
       blocked.push({
         recordId: file._id?.toString(),
         fileId: file.file_id,
         tenantId: file.tenantId ?? null,
-        reason: error.message,
+        reason,
       });
-      kept.push({ file_id: file.file_id, filename: file.filename, locked: false });
+      kept.push({ file_id: file.file_id, filename: file.filename, locked: false, reason });
     }
   }
   if (blocked.length > 0) {

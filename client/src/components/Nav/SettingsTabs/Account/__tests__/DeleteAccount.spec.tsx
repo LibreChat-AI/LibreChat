@@ -71,6 +71,11 @@ it.each([
     failure(500, { code: 'ACCOUNT_FILES_NOT_DELETED', count: 7, filenames: ['a.csv', 'b.csv'] }),
     'com_nav_delete_account_files a.csv, b.csv, and com_nav_delete_account_more 5',
   ],
+  [
+    'a server that is not set up to delete the files',
+    failure(500, { code: 'ACCOUNT_FILES_BLOCKED', count: 1, filenames: ['a.csv'] }),
+    'com_nav_delete_account_setup a.csv',
+  ],
   ['a wrong second factor', failure(400, { message: 'Invalid' }), 'com_ui_2fa_invalid'],
   ['an unknown failure', failure(500, { message: 'no' }), 'com_nav_delete_account_failed'],
   ['no answer', new Error('offline'), 'com_nav_delete_account_failed'],

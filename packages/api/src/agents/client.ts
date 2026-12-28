@@ -14,8 +14,8 @@ import {
   markTokenCounterCacheCompatible,
 } from '@librechat/agents';
 import type { MessageContentComplex, TokenCounter } from '@librechat/agents';
+import type { Agent, PluginNote, TMessage } from 'librechat-data-provider';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
-import type { Agent, TMessage } from 'librechat-data-provider';
 import type { TextPolicy } from '~/protection/private/redact';
 import type { KeptSideCallOptions } from './sideCall';
 import type { EventTrigger } from './events/turn';
@@ -292,6 +292,26 @@ export function appendEvent(
     return NONE;
   }
   appendContextText(formattedMessage, block);
+  return EVENT;
+}
+
+/** What plugins told the model along with a message, labelled with their names. */
+export function describePluginNotes(notes: readonly PluginNote[]): string {
+  return notes.map(({ plugin, text }) => `[Added by the plugin "${plugin}"]\n${text}`).join('\n\n');
+}
+
+/**
+ * Appends what plugins told the model along with a message, labelled with their names. It is
+ * outside text like an event's: the message is counted again and memory gets copies without it.
+ */
+export function appendPluginNotes(
+  formattedMessage: FormattedMessageWithContent,
+  notes: readonly PluginNote[],
+): AddedContext {
+  if (notes.length === 0) {
+    return NONE;
+  }
+  appendContextText(formattedMessage, describePluginNotes(notes));
   return EVENT;
 }
 
