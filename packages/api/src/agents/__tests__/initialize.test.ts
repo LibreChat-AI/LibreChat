@@ -4671,6 +4671,74 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
   });
 });
 
+describe('initializeAgent — files that the messages name', () => {
+  async function initializeNamed(
+    params: Partial<InitializeAgentParams>,
+    tools: string[],
+    resendFiles = true,
+  ) {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.tools = tools;
+    mockExtractLibreChatParams.mockReturnValueOnce({
+      resendFiles,
+      maxContextTokens: undefined,
+      modelOptions: { model: agent.model },
+    });
+    const lookups = {
+      getToolFilesByIds: jest.fn().mockResolvedValue([]),
+      getUserCodeFiles: jest.fn().mockResolvedValue([]),
+      getDeferredProvisionFiles: jest.fn().mockResolvedValue([]),
+    };
+    const getMessages = jest.fn().mockResolvedValue([
+      { messageId: 'reply', parentMessageId: 'question', files: [] },
+      { messageId: 'question', parentMessageId: null, files: [{ file_id: 'earlier' }] },
+    ]);
+    const { getThreadData } = jest.requireActual<typeof import('~/utils')>('~/utils');
+    mockGetThreadData.mockImplementationOnce(getThreadData);
+    await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        conversationId: 'conversation-1',
+        namedFileIds: ['named', 'earlier'],
+        allowedProviders: new Set([Providers.OPENAI]),
+        fileSearchAvailable: true,
+        codeEnvAvailable: true,
+        ...params,
+      },
+      { ...db, ...lookups, getMessages },
+    );
+    return Object.values(lookups).map(({ mock }) => mock.calls.map(([ids]) => ids));
+  }
+
+  it('looks them up for the tools with those of the branch, each once', async () => {
+    const tools = [Tools.execute_code, Tools.file_search];
+    const both = [['earlier', 'named']];
+    await expect(initializeNamed({ parentMessageId: 'reply' }, tools)).resolves.toEqual([
+      both,
+      both,
+      both,
+    ]);
+  });
+
+  it('looks them up in a conversation that begins', async () => {
+    const named = [['named', 'earlier']];
+    await expect(initializeNamed({}, [Tools.execute_code])).resolves.toEqual([named, named, named]);
+  });
+
+  it('looks them up when files are not sent again', async () => {
+    const [, code, deferred] = await initializeNamed({}, [Tools.execute_code], false);
+    expect([code, deferred]).toEqual([[], [['named', 'earlier']]]);
+  });
+
+  it('looks up nothing for an agent without a tool that takes files', async () => {
+    const [, code, deferred] = await initializeNamed({}, []);
+    expect([code, deferred]).toEqual([[], []]);
+  });
+});
+
 describe('initializeAgent — execute_code capability expansion', () => {
   beforeEach(() => {
     jest.clearAllMocks();

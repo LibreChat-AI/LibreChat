@@ -16,13 +16,18 @@ jest.mock('@librechat/api', () => ({
   tenantContextMiddleware: (...args) => mockTenantContextMiddleware(...args),
 }));
 
+jest.mock('~/cache/accountBan', () => async (id) => {
+  if (id === 'unavailable') throw new Error('unavailable');
+  return id === 'blocked';
+});
+
 const optionalJwtAuth = require('./optionalJwtAuth');
 
-const run = (user) => {
+const run = async (user) => {
   const req = { headers: {}, _mockUser: user };
   const res = {};
   const next = jest.fn();
-  optionalJwtAuth(req, res, next);
+  await optionalJwtAuth(req, res, next);
   return { req, res, next };
 };
 
@@ -35,10 +40,10 @@ describe('optionalJwtAuth', () => {
     });
   });
 
-  it('establishes authenticated context when enrollment is not required', () => {
+  it('establishes authenticated context when enrollment is not required', async () => {
     const user = { id: 'viewer-1', provider: 'local', twoFactorEnabled: true };
 
-    const { req, next } = run(user);
+    const { req, next } = await run(user);
 
     expect(req.user).toBe(user);
     expect(req.authStrategy).toBe('jwt');
@@ -46,11 +51,11 @@ describe('optionalJwtAuth', () => {
     expect(next).toHaveBeenCalledTimes(1);
   });
 
-  it('treats a viewer with incomplete required enrollment as unauthenticated', () => {
+  it('treats a viewer with incomplete required enrollment as unauthenticated', async () => {
     const user = { id: 'viewer-required', provider: 'local', twoFactorEnabled: false };
     mockIsTwoFactorEnrollmentRequired.mockReturnValue(true);
 
-    const { req, res, next } = run(user);
+    const { req, res, next } = await run(user);
 
     expect(req.user).toBeUndefined();
     expect(req.authStrategy).toBeUndefined();
@@ -63,8 +68,20 @@ describe('optionalJwtAuth', () => {
     expect(next).toHaveBeenCalledTimes(1);
   });
 
-  it('continues anonymously when authentication does not resolve a user', () => {
-    const { req, next } = run(undefined);
+  it('continues as a visitor for a blocked viewer', async () => {
+    const { req } = await run({ id: 'blocked', tenantId: 'private' });
+    expect(req.user).toBeUndefined();
+    expect(req.authStrategy).toBeUndefined();
+  });
+
+  it('keeps CDN cookies and uses the visitor view when account state is unavailable', async () => {
+    const { req } = await run({ id: 'unavailable' });
+    expect(req.user).toBeUndefined();
+    expect(mockClearCloudFrontCookies).not.toHaveBeenCalled();
+  });
+
+  it('continues anonymously when authentication does not resolve a user', async () => {
+    const { req, next } = await run(undefined);
 
     expect(req.user).toBeUndefined();
     expect(mockTenantContextMiddleware).not.toHaveBeenCalled();

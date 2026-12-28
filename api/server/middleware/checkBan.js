@@ -1,21 +1,11 @@
-const { Keyv } = require('keyv');
 const uap = require('ua-parser-js');
 const { logger } = require('@librechat/data-schemas');
 const { ErrorTypes, ViolationTypes } = require('librechat-data-provider');
-const {
-  isEnabled,
-  denyEvent,
-  keyvMongo,
-  getBanIp,
-  getBanBody,
-  checkRequestBans,
-} = require('@librechat/api');
+const { isEnabled, denyEvent, getBanIp, getBanBody, checkRequestBans } = require('@librechat/api');
 const { getLogStores } = require('~/cache');
 const { isOAuthNavigation, redirectOAuthFailure } = require('./oauthNavigation');
 const denyRequest = require('./denyRequest');
 
-// Discard cache entries created before bans were bound to their own identities.
-const banCache = new Keyv({ store: keyvMongo, namespace: 'ban-cache-v2', ttl: 0 });
 const message = 'Your account has been temporarily banned due to violations of our service.';
 const AGENT_CHAT_PATH = '/api/agents/chat';
 const AGENT_CHAT_POST_CONTROL_ROUTES = new Set(['abort', 'steer']);
@@ -79,10 +69,11 @@ const banResponse = async (req, res) => {
  * @param {Object} req - Express request object.
  * @param {Object} res - Express response object.
  * @param {import('express').NextFunction} next - Next middleware function.
+ * @param {string | null} [userId] - Pass null to check only the address after optional sign-in.
  *
- * @returns {Promise<function|Object>} - Returns a Promise which when resolved calls next middleware if user or source IP is not banned. Otherwise calls `banResponse()` and sets ban details in `banCache`.
+ * @returns {Promise<function|Object>} - Returns a Promise which when resolved calls next middleware if user or source IP is not banned. Otherwise calls `banResponse()`.
  */
-const checkBan = async (req, res, next = () => {}) => {
+const checkBan = async (req, res, next = () => {}, userId = req.user?.id ?? req.user?._id) => {
   try {
     const { BAN_VIOLATIONS } = process.env ?? {};
 
@@ -92,8 +83,7 @@ const checkBan = async (req, res, next = () => {}) => {
 
     const banned = await checkRequestBans({
       ip: getBanIp(req),
-      userId: req.user?.id ?? req.user?._id,
-      cache: banCache,
+      userId,
       getLog: () => getLogStores(ViolationTypes.BAN),
     });
     if (!banned) {

@@ -5,7 +5,6 @@ const {
   configMiddleware,
   requireJwtAuth,
   uaParser,
-  checkBan,
 } = require('~/server/middleware');
 const {
   isFileMetadataPath,
@@ -26,7 +25,6 @@ const initialize = async () => {
   const router = express.Router();
   router.use(requireJwtAuth);
   router.use(configMiddleware);
-  router.use(checkBan);
   router.use(uaParser);
 
   const upload = await createMulterInstance();

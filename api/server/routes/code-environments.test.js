@@ -79,7 +79,6 @@ jest.mock('~/server/middleware/roles/capabilities', () => ({
 jest.mock('~/server/middleware', () => ({
   requireJwtAuth: mockRequireJwtAuth,
   requireSameOrigin: jest.fn((_req, _res, next) => next()),
-  checkBan: jest.fn((_req, _res, next) => next()),
 }));
 jest.mock('~/cache/getLogStores', () => jest.fn(() => ({ get: jest.fn() })));
 jest.mock('~/server/services/Config', () => ({
@@ -117,7 +116,6 @@ describe('code environment routes', () => {
     expect(mockGetCodeEnvironmentRegistry).not.toHaveBeenCalled();
     expect(mockSetupDeps.requireJwtAuth).toBe(mockRequireJwtAuth);
     expect(mockSetupDeps.requireSameOrigin).toEqual(expect.any(Function));
-    expect(mockSetupDeps.checkBan).toEqual(expect.any(Function));
   });
 
   it('allows authenticated discovery without the management capability', async () => {

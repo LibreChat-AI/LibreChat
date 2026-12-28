@@ -67,6 +67,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { describeTextParts } from './annotations';
 import { pickReportedSettings } from './settings';
 import { storedClientToolCalls } from './stored';
+import { submittedFileIds } from './replayItem';
 import { storedFinishReason } from './segments';
 
 /** Names the conversation of an agent that has no name. */
@@ -525,6 +526,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
       options: {
         context: string;
         responseFileReplay?: string;
+        namedFileIds?: string[];
         createdAtOnInsert?: Date;
         contextUpdates?: IMessage['contextUpdates'];
       },
@@ -570,6 +572,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
           ...(sentAt && { createdAtOnInsert: sentAt }),
           ...(contextUpdates && { contextUpdates }),
           ...(message.responseFileReplay && { responseFileReplay: message.responseFileReplay }),
+          ...(message[submittedFileIds] && { namedFileIds: message[submittedFileIds] }),
         },
       ),
       { messageId: message.messageId, conversationId: input.conversationId },

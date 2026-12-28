@@ -9,8 +9,8 @@ import {
   matchStoredURL,
   ResourceCapabilityMap,
 } from '@librechat/data-schemas';
+import type { IAgent, IUser, StoredBlobFile, SystemCapability } from '@librechat/data-schemas';
 import type { IRouter, Request, Response, NextFunction, RequestHandler } from 'express';
-import type { IAgent, StoredBlobFile, SystemCapability } from '@librechat/data-schemas';
 import type { QueryFilter, ProjectionType, Types } from 'mongoose';
 import type { TokenIssuance, TwoFactorAccount, TwoFactorTokenCredential } from '~/auth/twoFactor';
 import type { AzureImage, AzureImageAccess } from '~/cdn/azure-images';
@@ -20,12 +20,13 @@ import {
   isTwoFactorEnrollmentRequired,
   TOKEN_RETIREMENT_FIELDS,
 } from '~/auth/twoFactor';
-import { getAuthorizingCredential } from '~/auth/gates';
+import { AUTH_USER_DELETION_FENCE_FIELD, isAuthUserDeletionFenced } from '~/auth/userDocCache';
+import { getAuthorizingCredential, isAnonymousViewer } from '~/auth/gates';
 
 const MAX_URL_LENGTH = 2048;
 const OBJECT_ID_PATTERN = /^[0-9a-f]{24}$/i;
 const AGENT_AVATAR_PATTERN = /^agent-(.+)-avatar-\d+\.[^/]+$/;
-const IMAGE_USER_PROJECTION = `role tenantId idOnTheSource avatar provider twoFactorEnabled ${TOKEN_RETIREMENT_FIELDS}`;
+const IMAGE_USER_PROJECTION = `role tenantId idOnTheSource avatar provider twoFactorEnabled ${TOKEN_RETIREMENT_FIELDS} ${AUTH_USER_DELETION_FENCE_FIELD}`;
 
 type Principal = {
   principalType: PrincipalType;
@@ -35,12 +36,13 @@ type Principal = {
 type ImageUser = Pick<
   TwoFactorAccount,
   'provider' | 'twoFactorEnabled' | 'twoFactorEnrolledAt' | 'credentialsChangedAt'
-> & {
-  role?: string | null;
-  tenantId?: string;
-  idOnTheSource?: string | null;
-  avatar?: string | null;
-};
+> &
+  Pick<IUser, 'agentTriggerDeletionStartedAt'> & {
+    role?: string | null;
+    tenantId?: string;
+    idOnTheSource?: string | null;
+    avatar?: string | null;
+  };
 
 type ImagePath = {
   ownerId: string;
@@ -69,6 +71,7 @@ export interface ImageAuthorizationDeps {
   canReadFile?: (viewer: FileViewer, file: ReadableFile) => Promise<boolean>;
   parseCookies: (cookieHeader: string) => Record<string, string | undefined>;
   isOpenIdReuseEnabled: () => boolean;
+  isBanned: (id: string) => Promise<boolean>;
   getBasePath: () => string;
   findSession: (query: { userId: string; refreshToken: string }) => Promise<unknown | null>;
   getUserById: (userId: string, select: string) => Promise<ImageUser | null>;
@@ -228,7 +231,7 @@ async function authenticateRequest(
   deps: ImageAuthorizationDeps,
 ): Promise<ImageAuthResult> {
   const cookieHeader = req.headers.cookie;
-  if (!cookieHeader) {
+  if (!cookieHeader || isAnonymousViewer(req)) {
     return { status: 'missing' };
   }
 
@@ -576,15 +579,27 @@ export function createImageAuthorizationMiddleware(
       let viewer: ImageUser | null = null;
       if (auth.status === 'authenticated') {
         const { userId } = auth;
-        viewer = userId === imagePath.ownerId ? owner : await readUser(userId);
-        if (
-          !viewer ||
-          (bearerId && bearer?.tenantId !== viewer.tenantId) ||
-          isTokenRetired(auth, viewer) ||
-          isTwoFactorEnrollmentRequired(viewer)
+        // Bearer sign-in already checked the account. A cookie may only establish a viewer here.
+        const [account, blocked] = await Promise.all([
+          userId === imagePath.ownerId ? owner : readUser(userId),
+          bearerId
+            ? false
+            : deps.isBanned(userId).catch(() => {
+                logger.warn('[imageAuthorization] Account check unavailable');
+                return true;
+              }),
+        ]);
+        if (blocked || (account && isAuthUserDeletionFenced(account))) {
+          auth = { status: 'missing' };
+        } else if (
+          !account ||
+          (bearerId && bearer?.tenantId !== account.tenantId) ||
+          isTokenRetired(auth, account) ||
+          isTwoFactorEnrollmentRequired(account)
         ) {
           auth = { status: 'invalid' };
-          viewer = null;
+        } else {
+          viewer = account;
         }
       }
       const viewerId = auth.status === 'authenticated' ? auth.userId : undefined;

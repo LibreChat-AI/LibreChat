@@ -34,7 +34,8 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
       pendingOAuthPrompts: [{ authURL: 'private', serverName: 'hidden' }],
     });
     expect(await generation.answer(receipt, 'owner', 'https://chat.test', false)).toEqual({
-      content: 'Respond in LibreChat: <' + url + '>',
+      input: { content: 'Respond in LibreChat: <' + url + '>' },
+      responseMessageId: receipt.responseMessageId,
     });
     expect(resume).toHaveBeenCalledWith('stream', 20);
   });
@@ -86,7 +87,8 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
         metadata: { userId: 'owner', pendingAction: { type } },
       });
       expect(await generation.answer(receipt, 'owner', 'https://chat.test', false)).toEqual({
-        content: 'Respond in LibreChat: <' + url + '>',
+        input: { content: 'Respond in LibreChat: <' + url + '>' },
+        responseMessageId: receipt.responseMessageId,
       });
       expect(message).not.toHaveBeenCalled();
     },

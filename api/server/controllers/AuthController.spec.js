@@ -1180,7 +1180,7 @@ describe('refreshController – OpenID path', () => {
     expect(storeRefreshTokenBridge).not.toHaveBeenCalled();
     expect(getUserById).toHaveBeenCalledWith(
       'user-db-id',
-      '-password -__v -totpSecret -backupCodes -federatedTokens',
+      '-password -__v -totpSecret -backupCodes -federatedTokens +agentTriggerDeletionStartedAt',
     );
     expect(mockRunAsSystem).toHaveBeenCalledTimes(1);
     expect(setCloudFrontAuthCookies).toHaveBeenCalledWith(req, res, user);
@@ -1332,7 +1332,7 @@ describe('refreshController – OpenID path', () => {
 
     expect(getUserById).toHaveBeenCalledWith(
       'user-db-id',
-      '-password -__v -totpSecret -backupCodes -federatedTokens',
+      '-password -__v -totpSecret -backupCodes -federatedTokens +agentTriggerDeletionStartedAt',
     );
     expect(setCloudFrontAuthCookies).not.toHaveBeenCalled();
     expectOpenIDRefreshGrant();
@@ -1508,7 +1508,7 @@ describe('refreshController – OpenID path', () => {
 
     expect(getUserById).toHaveBeenCalledWith(
       'user-db-id',
-      '-password -__v -totpSecret -backupCodes -federatedTokens',
+      '-password -__v -totpSecret -backupCodes -federatedTokens +agentTriggerDeletionStartedAt',
     );
     expect(setCloudFrontAuthCookies).not.toHaveBeenCalled();
     expectOpenIDRefreshGrant();
@@ -2200,7 +2200,7 @@ describe('refreshController – OpenID path', () => {
 
     expect(getUserById).toHaveBeenCalledWith(
       'user-db-id',
-      '-password -__v -totpSecret -backupCodes -federatedTokens',
+      '-password -__v -totpSecret -backupCodes -federatedTokens +agentTriggerDeletionStartedAt',
     );
     expect(getRefreshTokenBridge).toHaveBeenCalledWith({
       oldRefreshToken: 'stored-refresh',

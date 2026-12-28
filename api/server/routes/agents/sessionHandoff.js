@@ -17,7 +17,6 @@ const {
 const {
   requireJwtAuth,
   strictConfigMiddleware,
-  checkBan,
   uaParser,
   moderateText,
   messageIpLimiter,
@@ -92,7 +91,6 @@ module.exports = function sessionHandoff(readiness) {
     readiness,
     requireJwtAuth,
     strictConfigMiddleware,
-    checkBan,
     uaParser,
     captureOrigin,
   );

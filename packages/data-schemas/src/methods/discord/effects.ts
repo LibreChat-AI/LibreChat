@@ -259,6 +259,28 @@ export function createDiscordEffectStorage(
       );
       return result.modifiedCount === 1;
     },
+    /** Release a generation poll without charging a retry. Record a delivered input link
+     * under the same lease so another worker can continue from the original receipt. */
+    async poll(
+      fence: DiscordEffectLease,
+      availableAt: Date,
+      encryptedReply?: string,
+    ): Promise<boolean> {
+      const now = await readServerTime(db);
+      const result = await model.updateOne(
+        { ...owned(fence, now), state: 'reply' },
+        {
+          $set: {
+            availableAt: z.date().parse(availableAt),
+            ...(encryptedReply != null && {
+              encryptedReply: discordInboxCiphertext.parse(encryptedReply),
+            }),
+          },
+          $unset: { leaseId: '', leaseUntil: '' },
+        },
+      );
+      return result.modifiedCount === 1;
+    },
     async defer(
       fence: DiscordEffectLease,
       availableAt: Date,

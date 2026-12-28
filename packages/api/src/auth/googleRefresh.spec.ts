@@ -276,6 +276,18 @@ describe('applyGoogleAdminRefresh', () => {
     expect(deps.canAccessAdmin).not.toHaveBeenCalled();
   });
 
+  it('refuses Google admin refresh during account deletion', async () => {
+    fetchMock.mockResolvedValueOnce(
+      makeOkJson({ access_token: 'new-access', id_token: makeIdToken() }),
+    );
+    deps.findUsers.mockResolvedValue([makeUser({ agentTriggerDeletionStartedAt: new Date() })]);
+
+    await expect(applyGoogleAdminRefresh(deps, baseOptions)).rejects.toMatchObject({
+      code: 'USER_NOT_FOUND',
+      status: 401,
+    });
+  });
+
   it('throws USER_NOT_FOUND when no admin user matches the refreshed googleId', async () => {
     fetchMock.mockResolvedValueOnce(
       makeOkJson({ access_token: 'new-access', id_token: makeIdToken() }),
