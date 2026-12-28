@@ -25,6 +25,7 @@ const text = (value: unknown): string | undefined =>
  *
  * Code cannot wait for a person, so a tool the rules would ask about is refused. `asks` says that
  * the run can put a question, and then a rule that fails refuses the call instead of passing it.
+ * Called once every rule of the run is registered: a run without any keeps its own handler.
  */
 export function applyRulesToCode(
   handlers: Record<string, EventHandler> | undefined,
@@ -32,20 +33,19 @@ export function applyRulesToCode(
   asks: boolean,
 ): Record<string, EventHandler> | undefined {
   const execute = handlers?.[GraphEvents.ON_TOOL_EXECUTE];
-  if (!execute || !registry) return handlers;
+  if (!execute || !registry?.hasHookFor('PreToolUse')) return handlers;
   return {
     ...handlers,
     [GraphEvents.ON_TOOL_EXECUTE]: {
       handle(event, data: ToolExecuteBatchRequest, metadata, graph) {
-        const runId = text(data.configurable?.run_id) ?? text(data.metadata?.run_id) ?? '';
-        if (!data.toolCalls.some(runsCode) || !registry.hasHookFor('PreToolUse', runId)) {
+        if (!data.toolCalls.some(runsCode)) {
           return execute.handle(event, data, metadata, graph);
         }
         const batch: CodeToolBatch = {
           ...data,
           codeRules: {
             registry,
-            runId,
+            runId: text(data.configurable?.run_id) ?? text(data.metadata?.run_id) ?? '',
             denyOnHookError: asks,
             threadId: text(data.configurable?.thread_id),
             executingAgentId: data.agentId,
