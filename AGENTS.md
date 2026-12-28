@@ -25,7 +25,15 @@ Still link related issues in the PR (for example, `Related to #N`) so the work r
 traceable. `Fixes #N` does not close an issue on a `dev` or `canary` merge — GitHub honors closing
 keywords only on the default branch. Close resolved issues by hand after merging. Worktrees share
 one stash stack, so never use a bare `git stash pop`. Prefer a WIP commit; if a stash is necessary,
-apply the specific tagged entry. The `target: main` label and release-bound upstream branches are
+apply the specific tagged entry.
+
+In a worktree, install packages from the shared store instead of running `npm ci`, which copies
+several gigabytes each time: `npx -y "bun@$(cat .bun-version)" run b:shared`. Before
+`git worktree remove`, delete the worktree's `node_modules` as described in
+`.claude/skills/worktree-installs/SKILL.md`; read that file too before you add or update a package.
+CI, Docker images and releases keep `npm ci`.
+
+The `target: main` label and release-bound upstream branches are
 exempt from the main-to-dev retarget workflow; do not use either to backport ordinary work.
 
 Keep each PR focused on one independently reviewable change. When implementation, review, or
