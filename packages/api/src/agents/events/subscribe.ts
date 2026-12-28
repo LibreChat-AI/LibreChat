@@ -171,7 +171,7 @@ const UNSEEN: Record<Unseen, string> = {
   unset:
     'This server does not let people connect their account at this service, so it cannot check what the person may see.',
   unlinked:
-    'The person has to connect their own account first, under Settings, Integrations. Only what they may see there can be followed.',
+    'The person’s own account is not connected, or its sign-in has ended. They can connect or reconnect it under Settings, Integrations. Only what they may see there can be followed.',
   hidden:
     "The person's account cannot see this item, or there is none. Private items may need more access for their connected account.",
   unavailable: 'The service cannot be reached at the moment. Try again later.',
@@ -189,14 +189,19 @@ async function isKept(deps: SubscribeToolDeps, run: SubscribeRun): Promise<boole
   return chat != null && !('isTemporary' in chat && chat.isTemporary === true);
 }
 
-/** A connection of the person's tenant that receives the item's events and that they may use. */
+/**
+ * A connection of the person's tenant that receives the item's events and that they may use.
+ * `unwatched`: a connected account is there, but no webhook of it covers the item.
+ */
 async function findConnection(
   deps: SubscribeToolDeps,
   user: Person,
   { provider, reference, watch }: Referred,
   kind: string,
   preview?: boolean,
-): Promise<{ connection: Connection; found: Followed | null } | 'none' | 'unavailable'> {
+): Promise<
+  { connection: Connection; found: Followed | null } | 'none' | 'unwatched' | 'unavailable'
+> {
   if (watch == null) return 'none';
   const { id, role, tenantId } = user;
   const owner = reference.split('/', 1)[0].toLowerCase();
@@ -205,6 +210,7 @@ async function findConnection(
     .filter((entry) => entry.provider === provider && entry.status === 'active')
     .sort((a, b) => Number(isOwn(b)) - Number(isOwn(a)));
   let isDown = false;
+  let isUnwatched = false;
   let asked = 0;
   for (const connection of active) {
     if (asked === ASKED) break;
@@ -221,6 +227,7 @@ async function findConnection(
       const found = await watch.find(connection.installation, reference, kind, preview);
       if (found.ok) return { connection, found: found.value };
       isDown ||= found.error.code === 'limited';
+      isUnwatched ||= connection.kind === 'github_token' && found.error.code === 'missing';
     } catch (error) {
       if (preview && error instanceof RefreshNeeded) {
         // The person's sight and the connection's saved hook coverage are known.
@@ -231,7 +238,8 @@ async function findConnection(
       isDown = true;
     }
   }
-  return isDown ? 'unavailable' : 'none';
+  if (isDown) return 'unavailable';
+  return isUnwatched ? 'unwatched' : 'none';
 }
 
 /** Those of the provider's events the arguments ask for, or the types it has for this kind. */
@@ -353,6 +361,12 @@ async function subscribe(
 
   const match = await findConnection(deps, user, { ...named, reference }, kind, run.preview);
   if (match === 'unavailable') return refuse('unavailable', UNSEEN.unavailable);
+  if (match === 'unwatched') {
+    return refuse(
+      'not_connected',
+      `The person can see it, but no ${service.title} connection that they may use here sends this repository's events. A connected account sends them only while its sign-in works, and only for repositories with an event trigger. The person can reconnect it under Settings, Integrations if it has ended, or add a trigger for this repository in Automations, then ask again: ${linkTo(deps, '')}`,
+    );
+  }
   if (match === 'none') {
     return refuse(
       'not_connected',
@@ -485,7 +499,8 @@ function describeFor(
 
 const ACCOUNTS: Record<Awaited<ReturnType<People['linked']>>, string> = {
   linked: 'connected',
-  unlinked: 'not connected: the person connects it under Settings, Integrations',
+  unlinked:
+    'not connected, or signed out: the person connects or reconnects it under Settings, Integrations',
   unset: 'cannot be connected on this server',
   unavailable: 'cannot be checked at the moment',
 };

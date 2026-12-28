@@ -523,6 +523,23 @@ describe('integration service', () => {
       expect(await service(github).list(user, gh)).toEqual([]);
     }));
 
+  it('still disconnects with the integration off, leaving an unidentified older sign-in', () =>
+    inTenant(async () => {
+      const profile = { id: 8, login: 'alex' };
+      const github = fakeGitHub({ old: profile, fresh: profile });
+      const user = userId();
+      const svc = service(github);
+      await pullRequest(github).legacySignIn(user, 'old');
+      const { account } = await signIn(svc, user, 'fresh', ['events']);
+      const until = new Date(Date.now() + 60_000);
+      await accounts.beginRemoval(user, account.id);
+      await accounts.claimRemoval(user, account.id, until);
+      expect(await svc.prepareRemoval(user, account.id, null, until)).toBe(true);
+      await svc.disconnect(user, account.id, null);
+      expect(await accounts.readToken(user, account.id)).toBeNull();
+      expect(await mongoose.models.Token.exists({ userId: user, type: 'pr_oauth' })).not.toBeNull();
+    }));
+
   it('leaves both sign-ins connected if GitHub cannot identify the older one before removal', () =>
     inTenant(async () => {
       const profile = { id: 8, login: 'alex' };

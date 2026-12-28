@@ -374,7 +374,10 @@ export function createIntegrationService({
     if (credential.legacyLineage === prior.record.lineage) return prior;
     // Another account already owns this sign-in, even if its access token expired.
     if (await accounts.linked(user, prior.record.lineage)) return null;
-    if (gh?.host !== account.host || gh.clientId !== prior.record.clientId) {
+    // With the integration off there is nothing to ask GitHub with, now or later. The older
+    // sign-in is left alone and listed as its own, so only the account asked about goes.
+    if (gh == null) return null;
+    if (gh.host !== account.host || gh.clientId !== prior.record.clientId) {
       throw new Error('Cannot identify the previous GitHub sign-in');
     }
     if (prior.record.refreshToken && !isLive(prior.record, 0)) {

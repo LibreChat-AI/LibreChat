@@ -589,6 +589,31 @@ describe('subscribe', () => {
     expect(await made()).toHaveLength(0);
   });
 
+  it('asks for an event trigger where a connected account does not send the repository yet', async () => {
+    const app = await connect();
+    const byToken: Connection = { ...app, kind: 'github_token' };
+    const { subscribe } = await open({
+      found: { ok: false, error: { code: 'missing' } },
+      deps: { connections: { list: async () => [byToken] } },
+    });
+    const { error } = await subscribe();
+    expect(error?.code).toBe('not_connected');
+    expect(error?.message).toContain('event trigger');
+    /** An expired account looks the same from here, so the way back is named too. */
+    expect(error?.message).toContain('reconnect');
+    expect(error?.message).not.toContain('can connect it');
+  });
+
+  it('says an ended sign-in is reconnected rather than connected', async () => {
+    const { subscribe } = await open({ see: 'unlinked' });
+    expect((await subscribe()).error?.message).toContain('reconnect');
+    const gone = await open({
+      deps: { people: { see: jest.fn(), linked: async () => 'unlinked' as const } },
+    });
+    const [service] = (await gone.find_all()).services ?? [];
+    expect(service).toHaveProperty('account_of_the_person', expect.stringContaining('reconnect'));
+  });
+
   it('asks the connection of the item’s own account first', async () => {
     await connect('1', 'other');
     await connect('2', 'Acme');

@@ -25,11 +25,25 @@ const base: FollowState = {
   tokens: false,
 };
 const member = { canManage: false, installable: false };
+/** A person's own account: it sends only the repositories an event trigger watches. */
+const byToken = one({ id: 'c2', kind: 'github_token' });
 
 describe('followText', () => {
   it.each<[string, Partial<FollowState>, string | null]>([
     ['both are there', {}, 'ready'],
     ['one of two organizations is paused', { connections: [paused, one()] }, 'ready'],
+    ['only a connected account sends events', { connections: [byToken] }, 'triggers'],
+    ['an organization sends events too', { connections: [byToken, one()] }, 'ready'],
+    [
+      'the account behind the only trigger is signed out',
+      { connections: [one({ kind: 'github_token', integration: 'a2' })], lapsed: new Set(['a2']) },
+      'reconnect',
+    ],
+    [
+      'only a connected account is paused',
+      { connections: [one({ ...paused, kind: 'github_token' })] },
+      'paused',
+    ],
     ['the account is missing', { account: 'none' }, 'connect'],
     ['the sign-in ended', { account: 'ended' }, 'reconnect'],
     [

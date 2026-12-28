@@ -149,6 +149,21 @@ describe('Connections', () => {
     expect(rows[1]).toHaveTextContent('com_ui_events_connection_suspended');
   });
 
+  it('does not list a removed connection as suspended while the server cleans it up', async () => {
+    listed([
+      connection(),
+      connection({
+        id: 'conn_2',
+        account: { id: 'acct-2', name: 'widgets' },
+        status: 'suspended',
+        removing: true,
+      }),
+    ]);
+    renderConnections();
+    expect(await screen.findByText('acme')).toBeInTheDocument();
+    expect(screen.queryByText('widgets')).not.toBeInTheDocument();
+  });
+
   it('names the owner and offers sharing to whoever may share the connection', async () => {
     const access = { resourceId: 'r1', owner: { id: 'user-1', name: 'Dana' }, permissions: 15 };
     listed([connection({ access })]);
