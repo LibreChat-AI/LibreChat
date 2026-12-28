@@ -159,6 +159,7 @@ describe('createToolLoader and initializeAgent action propagation', () => {
       actions: [attachedRef],
       model: 'gpt-4o',
       tool_options: undefined,
+      secret_tools: ['mcp_files'],
       tool_resources: undefined,
       codeExecutionContext: {} as never,
     });
@@ -168,6 +169,7 @@ describe('createToolLoader and initializeAgent action propagation', () => {
         id: 'agent-1',
         actions: [attachedRef],
         tools: [attachedTool],
+        secret_tools: ['mcp_files'],
       }),
     ]);
     expect(result?.toolDefinitions).toEqual([{ name: 'act-attached' }]);

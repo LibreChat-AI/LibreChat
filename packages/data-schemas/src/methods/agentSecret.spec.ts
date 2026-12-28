@@ -126,8 +126,10 @@ describe('the secrets of an agent', () => {
     await expect(
       methods.listOwnAgentSecrets({ userId: 'person-1', agentId: 'agent_2' }),
     ).resolves.toEqual([]);
+    const change = { agentId: 'agent_2', name: key.name, ...settings, actor: 'e' };
+    await expect(methods.changeAgentSecret(change)).resolves.toMatchObject(settings);
     await expect(
-      methods.changeAgentSecret({ agentId: 'agent_2', name: key.name, ...settings, actor: 'e' }),
+      methods.changeAgentSecret({ ...change, hosts: [...settings.hosts, 'other.example.com'] }),
     ).resolves.toBeNull();
   });
 
@@ -187,5 +189,148 @@ describe('the value of a person for a secret of an agent', () => {
     await expect(methods.deleteOwnAgentSecret({ ...own, userId: 'x' })).resolves.toBe(false);
     await expect(methods.deleteOwnAgentSecret({ ...own, value: 'other' })).resolves.toBe(false);
     await expect(methods.deleteOwnAgentSecret(own)).resolves.toBe(true);
+  });
+});
+
+describe('secrets that fill the fields of tools', () => {
+  const files = { tool: 'mcp_files', field: 'KEY', target: 'files-1' };
+  const search = { tool: 'tavily_search_results_json', field: 'TAVILY_API_KEY' };
+  const using = (...fields: { tool: string; field: string; target?: string }[]) => ({
+    hosts: [],
+    uses: { coding: false, fields },
+  });
+  const named = async (id = key.agentId) => {
+    const agent = await mongoose.models.Agent.findOne({ id }).lean<{ secret_tools?: string[] }>();
+    return (agent?.secret_tools ?? []).sort();
+  };
+  const find = (tool: string) => methods.findToolSecrets({ agentId: key.agentId, tool });
+
+  beforeEach(async () => {
+    await mongoose.models.Agent.deleteMany({});
+    for (const id of ['agent_1', 'agent_2']) {
+      const author = new mongoose.Types.ObjectId();
+      await mongoose.models.Agent.create({ id, provider: 'p', model: 'm', author });
+    }
+  });
+
+  it('are found by tool, and the agent names each tool as long as one is used', async () => {
+    await methods.createAgentSecret({ ...input, ...using(files, search) });
+    await expect(named()).resolves.toEqual(['mcp_files', 'tavily_search_results_json']);
+    await expect(find('mcp_files')).resolves.toEqual([
+      expect.objectContaining({
+        name: key.name,
+        field: 'KEY',
+        target: 'files-1',
+        value: 'sealed-one',
+      }),
+    ]);
+    await expect(find('mcp_other')).resolves.toEqual([]);
+
+    await methods.changeAgentSecret({ ...key, ...using(search), actor: 'editor-2' });
+    await expect(named()).resolves.toEqual(['tavily_search_results_json']);
+    await methods.deleteAgentSecret(key);
+    await expect(named()).resolves.toEqual([]);
+  });
+
+  it('are sent to a new place only by the one who saved, or with a new value', async () => {
+    await methods.createAgentSecret({ ...input, ...using(files) });
+    const moved = { ...files, target: 'files-2' };
+    for (const fields of [[files, search], [moved], [{ tool: files.tool, field: files.field }]]) {
+      await expect(
+        methods.changeAgentSecret({ ...key, ...using(...fields), actor: 'editor-2' }),
+      ).resolves.toBeNull();
+    }
+    await expect(named()).resolves.toEqual(['mcp_files']);
+    await expect(
+      methods.changeAgentSecret({ ...key, ...using(files), actor: 'editor-2' }),
+    ).resolves.not.toBeNull();
+    await expect(
+      methods.changeAgentSecret({ ...key, ...using(moved), actor: 'editor-1' }),
+    ).resolves.not.toBeNull();
+    await expect(
+      methods.replaceAgentSecret({ ...input, ...using(files, search), setBy: 'editor-2' }),
+    ).resolves.toMatchObject({ setBy: 'editor-2', uses: { fields: [files, search] } });
+  });
+
+  it('take a field from the secret that filled it before', async () => {
+    await methods.createAgentSecret({ ...input, ...using(files, search) });
+    await methods.createAgentSecret({ ...input, name: 'OTHER', ...using(files) });
+    await expect(find('mcp_files')).resolves.toEqual([expect.objectContaining({ name: 'OTHER' })]);
+    const [other, first] = await methods.listAgentSecrets([key.agentId]);
+    expect(other.uses.fields).toEqual([expect.objectContaining(files)]);
+    expect(first.uses.fields).toEqual([expect.objectContaining(search)]);
+  });
+
+  it('are one for each field, whoever chose at the same time', async () => {
+    const names = ['FIRST', 'SECOND', 'THIRD'];
+    for (const name of names) await methods.createAgentSecret({ ...input, name, ...using() });
+    for (let round = 0; round < 20; round += 1) {
+      const answers = await Promise.all(
+        names.map((name) =>
+          methods.changeAgentSecret({ ...key, name, ...using(files, search), actor: 'editor-1' }),
+        ),
+      );
+      expect(answers).not.toContain(null);
+      for (const { tool } of [files, search]) await expect(find(tool)).resolves.toHaveLength(1);
+      const rows = await methods.listAgentSecrets([key.agentId]);
+      expect(rows.flatMap(({ uses }) => uses.fields ?? [])).toHaveLength(2);
+      await expect(named()).resolves.toEqual(['mcp_files', 'tavily_search_results_json']);
+      const off = names[round % names.length];
+      await methods.changeAgentSecret({ ...key, name: off, ...using(), actor: 'editor-1' });
+    }
+  });
+
+  it('do not take a field back with a save that only kept it', async () => {
+    const first = await methods.createAgentSecret({ ...input, ...using(files) });
+    await methods.createAgentSecret({ ...input, name: 'OTHER', ...using(files) });
+    const kept = await methods.changeAgentSecret({
+      ...key,
+      hosts: [],
+      uses: { coding: false, fields: first?.uses.fields },
+      actor: 'editor-1',
+    });
+    expect(kept?.uses.fields).toEqual([]);
+    await expect(find('mcp_files')).resolves.toEqual([expect.objectContaining({ name: 'OTHER' })]);
+  });
+
+  it('fill a field with the later choice while the earlier one is still there', async () => {
+    for (const [name, rank] of [
+      ['OTHER', 2],
+      [key.name, 1],
+    ] as const) {
+      const uses = { coding: false, fields: [{ ...files, rank }] };
+      await mongoose.models.AgentSecret.create({ ...input, name, hosts: [], uses });
+    }
+    await expect(find('mcp_files')).resolves.toEqual([expect.objectContaining({ name: 'OTHER' })]);
+  });
+
+  it('keep naming the tool where the value is lost or was not copied', async () => {
+    await methods.createAgentSecret({ ...input, ...using(files) });
+    await methods.copyAgentSecrets('agent_1', 'agent_2');
+    await expect(named('agent_2')).resolves.toEqual(['mcp_files']);
+    await methods.loseAgentSecretsOfUser('editor-1');
+    await expect(named()).resolves.toEqual(['mcp_files']);
+    const [lost] = await find('mcp_files');
+    expect(lost).toMatchObject({ lost: 'account_deleted' });
+    expect(lost.value).toBeUndefined();
+  });
+
+  it('name the tool also when it is switched on and off at the same time', async () => {
+    await methods.createAgentSecret({ ...input, ...using(files) });
+    await methods.createAgentSecret({ ...input, name: 'OTHER', ...using() });
+    await Promise.all([
+      methods.changeAgentSecret({ ...key, ...using(), actor: 'editor-1' }),
+      methods.changeAgentSecret({ ...key, name: 'OTHER', ...using(files), actor: 'editor-1' }),
+    ]);
+    const used = (await find('mcp_files')).length > 0;
+    await expect(named()).resolves.toEqual(used ? ['mcp_files'] : []);
+  });
+
+  it('do not make a new revision of the agent', async () => {
+    const read = () =>
+      mongoose.models.Agent.findOne({ id: key.agentId }).lean<{ updatedAt: Date }>();
+    const before = await read();
+    await methods.createAgentSecret({ ...input, ...using(files) });
+    expect((await read())?.updatedAt).toEqual(before?.updatedAt);
   });
 });

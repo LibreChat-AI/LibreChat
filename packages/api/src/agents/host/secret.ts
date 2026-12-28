@@ -11,11 +11,17 @@ import type { GetRemoteAgentPermissionsDeps } from '~/apiKeys/service';
 import type { CommandSecretName, SealAnswer } from '../secrets/types';
 import type { Admitted, RunAnswers, RunAsker } from './question';
 import type { WorkerStatusReader } from '~/code/capabilities';
+import type { AgentSecretReader } from '../credentials/store';
+import type { ServerKeyReader } from '../credentials/server';
 import type { CodeBridgeWorkerStatus } from '~/code/bridge';
+import type { ParsedServerConfig } from '~/mcp/types';
 import type { ToolValueReader } from '~/tools/value';
 import type { createRunGrantReader } from './grant';
 import type { Lent, RunSecrets } from './context';
+import { AgentCredentialError, agentCredentialErrorCodes } from '../credentials/errors';
 import { listCommandSecrets, sealAgentSecrets } from '../secrets/command';
+import { agentSecretValuesSchema } from '../credentials/store';
+import { digestServerTarget } from '../credentials/server';
 import { checkRemoteAgentAccess } from '~/apiKeys/service';
 import { decryptActionMetadata } from '~/actions/tokens';
 import { getOutboundTimeoutMs } from '~/utils/timeouts';
@@ -62,6 +68,19 @@ const secretRequest = runQuestion.extend({
       field: z.string().min(1),
       plugin: z.string().min(1).optional(),
     }),
+    /** A kind of its own: a web process that does not know it refuses the question, where one
+     *  that dropped an unknown field of `value` would answer with the person's value. */
+    z.object({
+      kind: z.literal('agentValues'),
+      agentId: z.string().min(1),
+      tool: z.string().min(1),
+    }),
+    z.object({
+      kind: z.literal('serverValues'),
+      agentId: z.string().min(1),
+      server: z.string().min(1),
+      target: z.string().min(1),
+    }),
     z.object({ kind: z.literal('action'), ...actionQuestion }),
     z.object({ kind: z.literal('actionToken'), ...actionQuestion }),
     z.object({ kind: z.literal('sandbox'), worker: z.string().min(1).optional() }),
@@ -93,6 +112,11 @@ const secretRequest = runQuestion.extend({
 type Want = z.infer<typeof secretRequest>['want'];
 
 const valueSchema = z.object({ value: z.string().nullable() });
+const agentValuesSchema = z.object({ values: agentSecretValuesSchema.nullable() });
+const serverValuesSchema = z.union([
+  z.object({ values: agentSecretValuesSchema }),
+  z.object({ code: z.enum(agentCredentialErrorCodes) }),
+]);
 /** By name, or by the stored form for the credentials of the settings. */
 const credentialsSchema = z.record(z.string(), z.string());
 const actionTokenSchema: z.ZodType<ActionToken | null> = z
@@ -146,6 +170,10 @@ export function createRunSecrets(ask: RunAsker): RunSecrets {
       return value;
     },
     value: async (question) => valueSchema.parse(await want({ kind: 'value', ...question })).value,
+    agentValues: async (question) =>
+      agentValuesSchema.parse(await want({ kind: 'agentValues', ...question })).values,
+    serverValues: async (question) =>
+      serverValuesSchema.parse(await want({ kind: 'serverValues', ...question })),
     action: async (question) =>
       credentialsSchema.parse(await want({ kind: 'action', ...question })),
     actionToken: async (question, signal) =>
@@ -187,6 +215,13 @@ export interface RunSecretDependencies {
     | 'findCodingSecrets'
   >;
   readValue: ToolValueReader;
+  readAgentSecret: AgentSecretReader;
+  readServerKey: ServerKeyReader;
+  /** The MCP servers of a person, by name. */
+  resolveServers: (
+    userId: string,
+    user: IUser,
+  ) => Promise<Record<string, ParsedServerConfig | undefined>>;
   hasCapability: AuthorizeAgentDeps<AgentAccessRecord, AgentAccessUser>['hasCapability'];
   getEffectivePermissions: GetRemoteAgentPermissionsDeps['getEffectivePermissions'];
   readActionToken: ActionTokenReader;
@@ -289,6 +324,28 @@ export function addRunSecretCalls(
           return { value: await deps.readValue(userId, field, true, plugin) };
         } catch (error) {
           if (error instanceof ToolValueNotFoundError) return { value: null };
+          throw error;
+        }
+      }
+      case 'agentValues': {
+        const { agentId, tool } = want;
+        await requireAgent(admitted, agentId);
+        return { values: await deps.readAgentSecret({ agentId, tool }) };
+      }
+      case 'serverValues': {
+        const { agentId, server: serverName, target } = want;
+        const [servers] = await Promise.all([
+          deps.resolveServers(userId, user),
+          requireAgent(admitted, agentId),
+        ]);
+        const { [serverName]: server } = servers;
+        if (!server) throw new RunRefusal('server_not_allowed', runId);
+        /** The run may still use the server as it was before an editor saved the key again. */
+        if (digestServerTarget(server) !== target) return { code: 'server_changed' };
+        try {
+          return { values: await deps.readServerKey({ agentId, serverName, server }) };
+        } catch (error) {
+          if (error instanceof AgentCredentialError) return { code: error.code };
           throw error;
         }
       }

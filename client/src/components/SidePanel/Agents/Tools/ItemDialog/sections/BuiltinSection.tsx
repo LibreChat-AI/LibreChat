@@ -13,6 +13,7 @@ import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentForm, ExtendedFile } from '~/common';
 import type { MemoryChoice } from '../../items/memory';
 import type { BuiltinId } from '../../items/types';
+import Choices, { useToolSecrets } from '~/components/Secrets/Choices';
 import { getMemoryChoice, getMemoryFields } from '../../items/memory';
 import OrchestrationHub from '../../../Advanced/OrchestrationHub';
 import { replaceOtherArtifacts } from '../../items/mutations';
@@ -209,16 +210,23 @@ function MemoryPlace({ value, onChange }: MemoryPlaceProps) {
   );
 }
 
-function WebSearchConfig() {
+function WebSearchConfig({ agentId, onUse }: { agentId: string; onUse: () => void }) {
   const { data } = useVerifyAgentToolAuth({ toolId: Tools.web_search }, { retry: 1 });
+  /** With a secret of the agent, nobody's own keys are used. */
+  const { isUsed } = useToolSecrets(agentId, Tools.web_search);
   return (
-    <SearchAction
-      authTypes={data?.authTypes}
-      isToolAuthenticated={data?.authenticated}
-      searchProvider={data?.searchProvider}
-      scraperProvider={data?.scraperProvider}
-      rerankerType={data?.rerankerType}
-    />
+    <div className="flex flex-col gap-5">
+      {!isUsed && (
+        <SearchAction
+          authTypes={data?.authTypes}
+          isToolAuthenticated={data?.authenticated}
+          searchProvider={data?.searchProvider}
+          scraperProvider={data?.scraperProvider}
+          rerankerType={data?.rerankerType}
+        />
+      )}
+      <Choices agentId={agentId} toolKey={Tools.web_search} onUse={onUse} />
+    </div>
   );
 }
 
@@ -254,7 +262,12 @@ export default function BuiltinSection({
       </div>
     );
   } else if (builtinId === 'web_search') {
-    body = <WebSearchConfig />;
+    body = (
+      <WebSearchConfig
+        agentId={agentId}
+        onUse={() => setValue(AgentCapabilities.web_search, true, { shouldDirty: true })}
+      />
+    );
   } else if (builtinId === 'file_search') {
     body = <FileSearch agent_id={agentId} files={knowledgeFiles} showHeader={false} />;
   } else if (builtinId === 'artifacts') {

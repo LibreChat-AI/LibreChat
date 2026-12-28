@@ -79,6 +79,8 @@ export interface IAgent extends Omit<Document, 'model'> {
   marketplace?: { listingId: Types.ObjectId; disabled?: boolean };
   /** Per-tool configuration (defer_loading, allowed_callers, run_in_background, describe_intent) */
   tool_options?: AgentToolOptions;
+  /** The tools and MCP servers that use a secret of this agent. Kept by the secrets' own methods. */
+  secret_tools?: string[];
   /** Subagent spawning configuration — isolated-context child agents. */
   subagents?: AgentSubagentsConfig;
   /** Memory partition: 'agent' isolates memories per (user, agent); default shared pool */

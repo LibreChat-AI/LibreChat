@@ -14,6 +14,7 @@ import type { RequestHandler } from 'express';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import type { AgentSecretHandler, AgentSecretRequestContext } from './refusal';
+import type { ParsedServerConfig } from '~/mcp/types';
 import { decryptCredential } from '~/crypto/credentials';
 import { createAgentSecretHandlers } from './handlers';
 import { createOwnAgentSecretHandlers } from './own';
@@ -39,6 +40,14 @@ let open: string[];
 let db: ReturnType<typeof createMethods>;
 let config: AgentSecretRequestContext['config'];
 let beforeSave: (() => Promise<unknown>) | undefined;
+let servers: Record<string, ParsedServerConfig>;
+const manifest = {
+  flux: {
+    name: 'Flux',
+    pluginKey: 'flux',
+    authConfig: [{ authField: 'FLUX_API_KEY', label: 'Flux key', description: '' }],
+  },
+};
 
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create();
@@ -56,7 +65,15 @@ beforeAll(async () => {
       return db.saveOwnAgentSecret(...input);
     },
   };
-  const editors = createAgentSecretHandlers({ db: hooked, recordAuditEntry });
+  const editors = createAgentSecretHandlers({
+    db: hooked,
+    recordAuditEntry,
+    tools: {
+      env: {},
+      manifest,
+      mcp: { canUse: async () => true, resolve: async () => servers },
+    },
+  });
   const own = createOwnAgentSecretHandlers({
     db: hooked,
     findAccessibleResources: async () =>
@@ -122,6 +139,7 @@ beforeEach(async () => {
   recordAuditEntry.mockClear();
   beforeSave = undefined;
   config = undefined;
+  servers = {};
   editor = await addUser('Mira Example');
   actor = editor;
   open = [AGENT];
@@ -159,6 +177,7 @@ describe('the secrets of an agent, for its editors', () => {
     expect(saved.status).toBe(201);
     const expected: AgentSecret = {
       ...body,
+      uses: { coding: true, fields: [] },
       name: 'SHOP_TOKEN',
       note: 'From the settings of the shop',
       saved: true,
@@ -271,8 +290,15 @@ describe('the secrets of an agent, for its editors', () => {
     await create();
     await db.loseAgentSecretsOfUser(editor);
     const [secret] = (await list()).secrets;
-    expect(secret).toEqual({ ...body, name: 'SHOP_TOKEN', saved: false, lost: 'account_deleted' });
-    expect((await update()).body.code).toBe('value_needed');
+    expect(secret).toEqual({
+      ...body,
+      uses: { coding: true, fields: [] },
+      name: 'SHOP_TOKEN',
+      saved: false,
+      lost: 'account_deleted',
+    });
+    expect((await update({ note: 'New' })).status).toBe(200);
+    expect((await update({ hosts: ['eu.example.com'] })).body.code).toBe('value_needed');
   });
 
   it('are removed, and each change is recorded without the value', async () => {
@@ -284,7 +310,7 @@ describe('the secrets of an agent, for its editors', () => {
     expect(entries).toEqual([
       expect.objectContaining({
         action: 'agent_secret.set',
-        metadata: { secret: 'SHOP_TOKEN', hosts: 'api.example.com' },
+        metadata: { secret: 'SHOP_TOKEN', hosts: 'api.example.com', uses: 'coding' },
       }),
       expect.objectContaining({ action: 'agent_secret.removed' }),
     ]);
@@ -316,6 +342,153 @@ describe('the secrets of an agent, for its editors', () => {
       grant(ResourceType.AGENT, new mongoose.Types.ObjectId()),
     ]);
     expect((await list()).audience).toEqual({ public: false, users: 2, groups: 0, roles: 0 });
+  });
+});
+
+describe('the tools that a secret of an agent is for', () => {
+  const files = {
+    type: 'streamable-http',
+    title: 'Team files',
+    url: 'https://files.example.test/mcp',
+    requiresOAuth: false,
+    headers: { 'X-Key': '{{KEY}}', 'X-Account': '{{ACCOUNT}}' },
+    customUserVars: {
+      KEY: { title: 'Station key', description: '' },
+      ACCOUNT: { title: 'Account', description: '' },
+    },
+  } as unknown as ParsedServerConfig;
+  const filesKey = { tool: 'mcp_files', field: 'KEY' };
+  const fluxKey = { tool: 'flux', field: 'FLUX_API_KEY' };
+  const uses = (...fields: object[]) => ({ hosts: [], uses: { coding: false, fields } });
+  const secretTools = async () => (await db.getAgent({ id: AGENT }))?.secret_tools ?? [];
+  const read = (tool: string) => db.findToolSecrets({ agentId: AGENT, tool });
+
+  beforeEach(async () => {
+    servers = {
+      files,
+      calendar: { ...files, title: 'Calendar', requiresOAuth: true } as ParsedServerConfig,
+      open: {
+        ...files,
+        title: 'Open data',
+        headers: undefined,
+        customUserVars: undefined,
+      } as ParsedServerConfig,
+    };
+    await mongoose.models.Agent.updateOne(
+      { id: AGENT },
+      {
+        tools: [
+          'flux',
+          'calculator',
+          'read_mcp_files',
+          'write_mcp_files',
+          'x_mcp_calendar',
+          'y_mcp_open',
+        ],
+      },
+    );
+  });
+
+  it('are listed with what each asks for, and why some cannot use one', async () => {
+    await create(uses(fluxKey));
+    const { tools } = await list();
+    expect(tools.map(({ tool, blocked }) => [tool, blocked])).toEqual([
+      ['flux', undefined],
+      ['mcp_files', undefined],
+      ['mcp_calendar', 'signs_in'],
+      ['mcp_open', 'no_key'],
+    ]);
+    expect(tools[0]).toEqual({
+      ...{ tool: 'flux', kind: 'builtin', name: 'Flux', attached: true, combines: false },
+      fields: [{ name: 'FLUX_API_KEY', title: 'Flux key', required: true, sensitive: true }],
+    });
+    expect(tools[1]).toMatchObject({ kind: 'mcp', name: 'Team files', combines: true });
+  });
+
+  it('can be asked for before the agent has one', async () => {
+    await mongoose.models.Agent.updateOne({ id: AGENT }, { tools: [] });
+    const { body: asked } = await send('GET', `/${AGENT}/secrets?tool=mcp_files`);
+    expect(asked.tools).toMatchObject([{ tool: 'mcp_files', name: 'Team files', attached: false }]);
+    const unknown = await send('GET', `/${AGENT}/secrets?tool=constructor`);
+    expect(unknown.body.tools).toEqual([]);
+  });
+
+  it('are switched on and off, and the agent names those that use one', async () => {
+    const saved = await create(uses(filesKey, fluxKey));
+    expect(saved.body.uses).toEqual({ coding: false, fields: [filesKey, fluxKey] });
+    expect((await secretTools()).sort()).toEqual(['flux', 'mcp_files']);
+    await expect(read('mcp_files')).resolves.toMatchObject([
+      { field: 'KEY', target: expect.stringMatching(/^[0-9a-f]{64}$/) },
+    ]);
+    await update(uses(fluxKey));
+    await expect(secretTools()).resolves.toEqual(['flux']);
+    await send('DELETE', `/${AGENT}/secrets/SHOP_TOKEN`);
+    await expect(secretTools()).resolves.toEqual([]);
+  });
+
+  it('stay as they are where a change does not name them', async () => {
+    await create(uses(filesKey));
+    const changed = await update({ hosts: [], uses: { coding: false }, note: 'New' });
+    expect(changed.body).toMatchObject({ note: 'New', uses: { fields: [filesKey] } });
+  });
+
+  it('have one secret for a field, the one that was chosen last', async () => {
+    await create(uses(fluxKey));
+    await create({ name: 'OTHER', ...uses(fluxKey) });
+    const { secrets } = await list();
+    expect(secrets.map(({ name, uses: { fields } }) => [name, fields])).toEqual([
+      ['OTHER', [fluxKey]],
+      ['SHOP_TOKEN', []],
+    ]);
+    await expect(secretTools()).resolves.toEqual(['flux']);
+  });
+
+  it.each([
+    ['a field it does not ask for', { tool: 'flux', field: 'OTHER' }],
+    ['a tool that needs none', { tool: 'calculator', field: 'KEY' }],
+    ['a server that signs people in', { tool: 'mcp_calendar', field: 'KEY' }],
+    ['a server that is not there', { tool: 'mcp_missing', field: 'KEY' }],
+    ['a name that every object has', { tool: 'constructor', field: 'name' }],
+  ])('are refused for %s', async (_name, use) => {
+    expect((await create(uses(use))).body.code).toBe('invalid_tool');
+    await expect(secretTools()).resolves.toEqual([]);
+  });
+
+  it('need the value again when another editor switches one on', async () => {
+    await create(uses(fluxKey));
+    actor = await addUser('Noor Example');
+    expect((await update(uses(fluxKey, filesKey))).body.code).toBe('value_needed');
+    await expect(secretTools()).resolves.toEqual(['flux']);
+    const own = await update({ ...uses(fluxKey, filesKey), value: 'the-second-made-up' });
+    expect(own.status).toBe(200);
+    expect((await update(uses())).status).toBe(200);
+  });
+
+  it('are switched off by a new address of the server until an editor allows it', async () => {
+    await create(uses(filesKey));
+    const [{ target }] = await read('mcp_files');
+    servers.files = { ...files, url: 'https://moved.example.test/mcp' } as ParsedServerConfig;
+    const changed = { ...filesKey, changed: true };
+    expect((await list()).secrets[0].uses.fields).toEqual([changed]);
+    /** Any other change of the secret leaves it that way. */
+    expect((await update({ ...uses(filesKey), note: 'New' })).body.uses.fields).toEqual([changed]);
+    await expect(read('mcp_files')).resolves.toMatchObject([{ target }]);
+
+    const renewed = uses({ ...filesKey, renew: true });
+    actor = await addUser('Noor Example');
+    expect((await update(renewed)).body.code).toBe('value_needed');
+    actor = editor;
+    expect((await update(renewed)).body.uses.fields).toEqual([filesKey]);
+  });
+
+  it('stay listed while a secret is on for one that the agent no longer has', async () => {
+    await create(uses(filesKey));
+    await mongoose.models.Agent.updateOne({ id: AGENT }, { tools: [] });
+    const { tools } = await list();
+    expect(tools).toMatchObject([{ tool: 'mcp_files', attached: false }]);
+    servers = {};
+    expect((await list()).tools).toMatchObject([{ tool: 'mcp_files', blocked: 'unavailable' }]);
+    expect((await update(uses(filesKey))).status).toBe(200);
   });
 });
 

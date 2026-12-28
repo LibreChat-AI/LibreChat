@@ -1,15 +1,34 @@
+import { useState } from 'react';
+import { resolveAppUrl } from 'librechat-data-provider';
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { cn } from '~/utils';
 
-export const Glyph = ({ icon: Icon }: { icon: LucideIcon }) => (
-  <span
-    aria-hidden="true"
-    className="bg-surface-tertiary text-text-secondary flex size-7 shrink-0 items-center justify-center rounded-md"
-  >
-    <Icon className="size-3.5" />
-  </span>
-);
+export function Glyph({ icon: Icon, image }: { icon: LucideIcon; image?: string }) {
+  const [failed, setFailed] = useState(false);
+  const hasImage = image != null && image !== '' && !failed;
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        'text-text-secondary flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-md',
+        /** Behind a picture the same in every theme, as in the list of tools. */
+        hasImage ? 'bg-surface-fixed' : 'bg-surface-tertiary',
+      )}
+    >
+      {hasImage ? (
+        <img
+          src={resolveAppUrl(image)}
+          alt=""
+          className="size-full object-cover"
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        <Icon className="size-3.5" />
+      )}
+    </span>
+  );
+}
 
 export const Name = ({ children, className }: { children: ReactNode; className?: string }) => (
   <span className={cn('font-mono text-sm font-medium wrap-anywhere', className)}>{children}</span>

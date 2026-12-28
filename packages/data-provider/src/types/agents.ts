@@ -1281,6 +1281,8 @@ export type Agent = {
   owner_contact?: AgentOwnerContact;
   /** Per-tool configuration options (deferred loading, allowed callers, etc.) */
   tool_options?: AgentToolOptions;
+  /** The tools and MCP servers that use one of its secrets. The server keeps this list. */
+  secret_tools?: string[];
   /** Attached action registrations, each `${encodedDomain}${actionDelimiter}${action_id}` */
   actions?: string[];
   /** Optional allowlist of skill ObjectIds. Only applies when `skills_enabled`. */
@@ -1306,6 +1308,40 @@ export type Agent = {
 export interface AgentSecretUses {
   /** Commands on connected computers, which find it in the variable of its name. */
   coding: boolean;
+  /** The fields of built-in tools and MCP servers that it fills. */
+  fields?: AgentSecretFieldUse[];
+}
+
+export interface AgentSecretFieldUse {
+  /** A built-in tool by its key, or an MCP server with its prefix. */
+  tool: string;
+  field: string;
+  /** The server has another address or other headers now, so it does not get the value. */
+  changed?: true;
+}
+
+/** Something that a tool asks for, and that a secret can fill. */
+export interface AgentSecretField {
+  name: string;
+  title?: string;
+  required: boolean;
+  /** Whether the value is a secret. An address or an index name is not. */
+  sensitive: boolean;
+}
+
+/** A tool or MCP server of the agent, and what a secret can do for it. */
+export interface AgentSecretTool {
+  tool: string;
+  kind: 'mcp' | 'builtin';
+  name?: string;
+  icon?: string;
+  /** Whether the agent still has the tool. One without it stays listed while a secret is on. */
+  attached: boolean;
+  fields: AgentSecretField[];
+  /** Whether a field without a secret is filled by each person. Otherwise it stays empty. */
+  combines: boolean;
+  /** Why no secret can be switched on for it. */
+  blocked?: 'signs_in' | 'no_key' | 'unavailable';
 }
 
 /** A secret of an agent, as its editors see it. It never holds the value or a part of it. */
@@ -1335,6 +1371,7 @@ export interface AgentSecretAudience {
 
 export interface AgentSecretsResponse {
   secrets: AgentSecret[];
+  tools: AgentSecretTool[];
   audience: AgentSecretAudience;
   limits: { maxPerAgent: number; maxNoteLength: number };
 }
@@ -1344,12 +1381,17 @@ export interface AgentSecretRequest {
   name: string;
 }
 
-/** Without a value, the one that is saved stays. */
+/** Without a value, the one that is saved stays. Without `fields`, they stay as they are. */
 export interface SaveAgentSecretRequest extends AgentSecretRequest {
   hosts: string[];
-  uses: AgentSecretUses;
+  uses: { coding: boolean; fields?: SaveAgentSecretFieldUse[] };
   note?: string;
   value?: string;
+}
+
+export interface SaveAgentSecretFieldUse extends Pick<AgentSecretFieldUse, 'tool' | 'field'> {
+  /** Allows the server where it is now, after it changed. */
+  renew?: true;
 }
 
 /** Why a request for a secret was refused. The client has a text for each. */
@@ -1361,6 +1403,7 @@ export type AgentSecretRefusal =
   | 'invalid_name'
   | 'invalid_value'
   | 'invalid_hosts'
+  | 'invalid_tool'
   | 'hosts_needed'
   | 'note_too_long'
   | 'name_taken'

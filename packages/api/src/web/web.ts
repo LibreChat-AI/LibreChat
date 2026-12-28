@@ -25,7 +25,7 @@ import { REFUSED_ADDRESS } from '~/endpoints/address';
 /**
  * URL keys that require explicit admin opt-in before user-provided values may pass through.
  */
-const USER_PROVIDED_OPT_IN_URL_KEYS = new Set<TWebSearchKeys>([
+export const USER_PROVIDED_OPT_IN_URL_KEYS: ReadonlySet<TWebSearchKeys> = new Set<TWebSearchKeys>([
   'tavilySearchUrl',
   'tavilyExtractUrl',
 ]);
@@ -105,8 +105,11 @@ interface KeylessKey {
   absent: 'unset' | 'user';
 }
 
-function isUserProvidedEnabled(field: string): boolean {
-  return process.env[field] === AuthType.USER_PROVIDED;
+/** The variables of the deployment, by name. */
+export type WebSearchEnv = Readonly<Record<string, string | undefined>>;
+
+export function isUserProvidedEnabled(field: string, env: WebSearchEnv): boolean {
+  return env[field] === AuthType.USER_PROVIDED;
 }
 
 /**
@@ -181,7 +184,7 @@ function getCredentialSource(value?: string): CredentialSource | undefined {
  * variable), `user` when the variable is `user_provided`, which asks each user
  * for one. A key the deployment holds, or one it cannot read, is neither.
  */
-function getAbsentKey(value?: string): 'unset' | 'user' | undefined {
+function getAbsentKey(env: WebSearchEnv, value?: string): 'unset' | 'user' | undefined {
   if (typeof value !== 'string' || value.trim() === '') {
     return 'unset';
   }
@@ -189,7 +192,7 @@ function getAbsentKey(value?: string): 'unset' | 'user' | undefined {
   if (field == null) {
     return undefined;
   }
-  const envValue = process.env[field]?.trim();
+  const envValue = env[field]?.trim();
   if (!envValue) {
     return 'unset';
   }
@@ -198,6 +201,7 @@ function getAbsentKey(value?: string): 'unset' | 'user' | undefined {
 
 /** The required key a service may go without at its own URL, when the deployment holds none. */
 function getKeylessKey(
+  env: WebSearchEnv,
   requiredKeys: TWebSearchKeys[],
   config: TCustomConfig['webSearch'] | undefined,
 ): KeylessKey | undefined {
@@ -206,7 +210,7 @@ function getKeylessKey(
     if (own == null) {
       continue;
     }
-    const absent = getAbsentKey(config?.[key]);
+    const absent = getAbsentKey(env, config?.[key]);
     if (absent != null) {
       return { key, ...own, absent };
     }
@@ -293,6 +297,7 @@ function pickOptionFields<B extends WebSearchOptionBlock>(
 async function isCredentialUsable(
   credential: ResolvedCredential,
   credentials: ReadonlyMap<TWebSearchKeys, ResolvedCredential>,
+  env: WebSearchEnv,
   allowedAddresses?: string[] | null,
 ): Promise<boolean> {
   const { key, field, value, origin } = credential;
@@ -320,7 +325,7 @@ async function isCredentialUsable(
     return true;
   }
   const isOptIn = USER_PROVIDED_OPT_IN_URL_KEYS.has(key);
-  if (isOptIn && (field == null || !isUserProvidedEnabled(field))) {
+  if (isOptIn && (field == null || !isUserProvidedEnabled(field, env))) {
     return false;
   }
   if (await isSSRFUrl(value, allowedAddresses)) {
@@ -365,6 +370,7 @@ function getServiceCredentials(
 function resolveCredentials(
   credentials: ServiceCredential[],
   authValues: Record<string, string>,
+  env: WebSearchEnv,
 ): Map<TWebSearchKeys, ResolvedCredential> {
   const resolved = new Map<TWebSearchKeys, ResolvedCredential>();
   for (const { key, required, source } of credentials) {
@@ -373,7 +379,7 @@ function resolveCredentials(
       continue;
     }
     const value = authValues[source.field];
-    const origin = value != null && process.env[source.field] !== value ? 'user' : 'env';
+    const origin = value != null && env[source.field] !== value ? 'user' : 'env';
     resolved.set(key, { key, required, origin, value, field: source.field });
   }
   return resolved;
@@ -575,6 +581,7 @@ export async function loadWebSearchAuth({
   webSearchConfig,
   loadAuthValues,
   throwError = true,
+  env = process.env,
 }: {
   userId: string;
   webSearchConfig: TCustomConfig['webSearch'];
@@ -587,6 +594,8 @@ export async function loadWebSearchAuth({
     failOnOptionalError?: boolean;
   }) => Promise<Record<string, string>>;
   throwError?: boolean;
+  /** Says which values are the deployment's own. */
+  env?: WebSearchEnv;
 }): Promise<WebSearchAuthResult> {
   let authenticated = true;
   const authResult: WebSearchAuthValues = {};
@@ -658,7 +667,7 @@ export async function loadWebSearchAuth({
 
       for (const { key: originalKey, field } of authEntries) {
         const value = authValues[field];
-        const envValue = process.env[field];
+        const envValue = env[field];
         const normalizedEnvValue = envValue?.trim();
         const isFieldUserProvided =
           normalizedEnvValue == null ||
@@ -898,7 +907,7 @@ export async function loadWebSearchAuth({
       if (requiredKeys.length === 0) continue;
 
       const name = service as string;
-      const keyless = getKeylessKey(requiredKeys, webSearchConfig);
+      const keyless = getKeylessKey(env, requiredKeys, webSearchConfig);
       const credentials = getServiceCredentials(
         requiredKeys,
         optionalKeys,
@@ -938,7 +947,7 @@ export async function loadWebSearchAuth({
                 ...(keyless != null && { failOnOptionalError: true }),
               })
             : {};
-        const resolved = resolveCredentials(credentials, authValues);
+        const resolved = resolveCredentials(credentials, authValues, env);
 
         let miss: WebSearchAuthGap | undefined;
         for (const credential of resolved.values()) {
@@ -952,7 +961,12 @@ export async function loadWebSearchAuth({
             break;
           }
           if (
-            !(await isCredentialUsable(credential, resolved, webSearchConfig?.allowedAddresses))
+            !(await isCredentialUsable(
+              credential,
+              resolved,
+              env,
+              webSearchConfig?.allowedAddresses,
+            ))
           ) {
             if (credential.required) {
               miss = { category, service: name, field, variable, reason: 'rejected' };

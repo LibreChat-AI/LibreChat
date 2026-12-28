@@ -1,3 +1,17 @@
+/** A field of a tool that a secret fills. */
+export interface AgentSecretFieldUse {
+  /** A built-in tool by its key, or an MCP server with its prefix. */
+  tool: string;
+  field: string;
+  /**
+   * Names where a server sent its values when an editor chose this. The value is used for nothing
+   * else, so a server that has moved since does not receive it.
+   */
+  target?: string;
+  /** Higher for a later choice. Where two secrets were chosen for one field, the higher one stays. */
+  rank?: number;
+}
+
 /** A secret that an agent's editors saved, one row for each name. */
 export interface IAgentSecret {
   agentId: string;
@@ -7,7 +21,7 @@ export interface IAgentSecret {
   value?: string;
   /** Exact host names, the only ones that receive the value from a command. */
   hosts: string[];
-  uses: { coding: boolean };
+  uses: { coding: boolean; fields?: AgentSecretFieldUse[] };
   /** Shown to people who enter a value of their own. */
   note?: string;
   setBy?: string;
@@ -58,6 +72,12 @@ export type OwnAgentSecretRecord = Omit<IOwnAgentSecret, 'value'>;
 export interface OwnAgentSecretKey extends AgentSecretKey {
   userId: string;
 }
+
+/** The secrets that fill the fields of one tool, with the values still encrypted. */
+export type ToolSecret = Pick<IAgentSecret, 'name' | 'value' | 'lost'> & { field: string } & Pick<
+    AgentSecretFieldUse,
+    'target'
+  >;
 
 /** What a command of one person may use of an agent's secrets, with the values still encrypted. */
 export interface CodingSecrets {

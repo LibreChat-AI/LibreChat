@@ -6,11 +6,24 @@ const {
   strictConfigMiddleware,
   canAccessAgentResource,
 } = require('~/server/middleware');
+const { resolveAllMcpConfigs, userCanUseMCPServers } = require('~/server/services/MCP');
 const { findAccessibleResources } = require('~/server/services/PermissionService');
+const { manifestToolMap } = require('~/app/clients/tools/manifest');
 const db = require('~/models');
 
 const editors = express.Router({ mergeParams: true });
-const handlers = createAgentSecretHandlers({ db, recordAuditEntry: db.recordAuditEntry });
+const handlers = createAgentSecretHandlers({
+  db,
+  tools: {
+    env: process.env,
+    manifest: manifestToolMap,
+    mcp: {
+      canUse: (req) => userCanUseMCPServers(req.user, req),
+      resolve: resolveAllMcpConfigs,
+    },
+  },
+  recordAuditEntry: db.recordAuditEntry,
+});
 editors.use(canAccessAgentResource({ requiredPermission: PermissionBits.EDIT }));
 editors.get('/', configMiddleware, handlers.list);
 editors.post('/', strictConfigMiddleware, handlers.create);
