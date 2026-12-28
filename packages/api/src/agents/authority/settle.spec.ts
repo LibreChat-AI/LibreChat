@@ -168,6 +168,15 @@ describe('classifyTurnFailure', () => {
     expect(classifyTurnFailure({})).toEqual({ status: 'error', error: 'Generation failed' });
   });
 
+  it('keeps keys off the run record', () => {
+    const failed = new Error('401 {"api-key":"MADEUPVALUE0000"} was rejected');
+    for (const aborted of [false, true]) {
+      expect(classifyTurnFailure(failed, aborted).error).toBe(
+        '401 {"api-key":"[REDACTED]"} was rejected',
+      );
+    }
+  });
+
   it('settles a stopped turn, or one whose schedule ended, as interrupted', () => {
     expect(classifyTurnFailure(balance, true)).toEqual({
       status: 'interrupted',

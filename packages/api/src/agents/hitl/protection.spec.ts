@@ -1084,6 +1084,13 @@ describe('getUserFacingResumeError', () => {
     expect(getUserFacingResumeError(null, open)).toBe('Resume failed');
   });
 
+  it('removes keys from the text of a failure', () => {
+    const error = new Error('401 Invalid key AIzaMADEUP-0000000000000 for gemini-pro');
+    expect(getUserFacingResumeError(error, open)).toBe(
+      '401 Invalid key AIza[REDACTED] for gemini-pro',
+    );
+  });
+
   it.each(['ended', 'binding_mismatch', 'provider_missing', 'rbac_denied', 'blocked'] as const)(
     'tells a resume its subscription refused (%s) by the code the client has words for',
     (refusal) => {

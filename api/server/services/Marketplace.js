@@ -3,7 +3,9 @@ const { CacheKeys } = require('librechat-data-provider');
 const { getLogStores } = require('~/cache');
 const { distributedLock } = require('~/cache/distributedLock');
 const { getAppConfig } = require('~/server/services/Config');
-const { checkBan } = require('~/server/middleware');
+/* Not `~/server/middleware`: it also builds the rate limiters, which have to wait until the startup
+ * checks have applied `rateLimits` from librechat.yaml. */
+const checkBan = require('~/server/middleware/checkBan');
 const { checkPermission } = require('~/server/services/PermissionService');
 const { installers, listingMCP } = require('./MarketplaceInstallers');
 const db = require('~/models');

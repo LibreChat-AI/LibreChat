@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import { PII_MARKER_TYPES } from 'librechat-data-provider';
 import type { FiltersConfig, MessageFilterPiiConfig } from 'librechat-data-provider';
@@ -82,10 +83,12 @@ export const markerOf =
     `[${type}_1_${toLetters(cipher.revision(['value', type, value]))}]`;
 
 /**
- * The same data with a marker such as `[EMAIL_1]` in its strings where `redact` finds something:
- * for what other people wrote, whose original the model never needs. The markers are numbered by
- * the data alone, so whoever reads it again gets the same ones. Data that cannot be replaced comes
- * back as it is, for the check of the model's input to refuse.
+ * The same data with a marker such as `[EMAIL_1_<16 letters>]` in its strings where `redact` finds
+ * something: for what other people wrote, whose original the model never needs. The markers depend
+ * on the data alone, so whoever reads it again gets the same ones. The letters tell the values of
+ * one event from those of another in the same conversation. They are made from the data without its
+ * private details, so they say nothing about these. Data that cannot be replaced comes back as it
+ * is, for the check of the model's input to refuse.
  */
 export function markValues<T>(data: T, policy: TextPolicy): T {
   if (!replacesText(policy)) return data;
@@ -95,11 +98,11 @@ export function markValues<T>(data: T, policy: TextPolicy): T {
     return value;
   });
   try {
-    const marked = findPrivateTexts(texts, policy)?.write(
-      ({ type, index }) => `[${type}_${index}]`,
-    );
-    if (!marked) return data;
-    const next = marked.values();
+    const found = findPrivateTexts(texts, policy);
+    if (!found) return data;
+    const rest = found.write(({ type, index }) => `[${type}_${index}]`);
+    const letters = toLetters(createHash('sha256').update(JSON.stringify(rest)).digest('hex'));
+    const next = found.write(({ type, index }) => `[${type}_${index}_${letters}]`).values();
     return JSON.parse(
       JSON.stringify(data, (_key, value) =>
         typeof value === 'string' ? next.next().value : value,

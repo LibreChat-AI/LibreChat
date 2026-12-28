@@ -1,12 +1,19 @@
+import { redactKeys } from '@librechat/data-schemas';
 import { stripLangChainTroubleshootingUrl } from 'librechat-data-provider';
 import { getProviderStatus } from '~/utils/errors';
 
 /** A longer body is left as it is, so reading one never costs more than cutting it did. */
 const MAX_BODY_CHARS = 32 * 1024;
+/** How much of a longer one is kept, far past the longest text a failure shows. */
+const MAX_LONG_CHARS = 4 * MAX_BODY_CHARS;
+/** Read past that cut, so a key lying across it is removed before the text is shortened. */
+const KEY_MARGIN = 4096;
 
 const GOOGLE_PREFIX = '[GoogleGenerativeAI Error]: ';
-/** Vertex states the status in a sentence of its own and appends the response body. */
-const VERTEX_BODY = /^Google request failed with status code (\d{3}):(?:\s+|$)/;
+/** Vertex states the status in a sentence of its own, with the response body after it if any. */
+const VERTEX_BODY = /^Google request failed with status code (\d{3})(?::(?:\s+|$)|$)/;
+/** What Google's own transport writes when the response holds no message, as a gateway page does. */
+const GOOGLE_STATUS_LINE = /^Google request failed: \d{3}(?: [A-Za-z' -]+)?$/;
 /** OpenAI and Anthropic open their messages with the status. */
 const STATUS_PREFIX = /^(\d{3})(?:\s+|$)/;
 /** What the SDKs write themselves when there is nothing in the response to quote. */
@@ -94,11 +101,7 @@ export type StatusDrop = 'echoed' | 'any';
  * not know is returned as it came, keeping its status unless `drop` asks otherwise, and
  * `undefined` means there is nothing of the provider's to read (an HTML page, no body).
  */
-export function getProviderSentence(
-  raw: string,
-  status?: number,
-  drop?: StatusDrop,
-): string | undefined {
+function readSentence(raw: string, status?: number, drop?: StatusDrop): string | undefined {
   if (raw.length > MAX_BODY_CHARS) {
     /** Only the start is read, past what a library writes in front of the body. */
     const start = raw
@@ -110,7 +113,8 @@ export function getProviderSentence(
     if (HTML_PAGE.test(start)) {
       return undefined;
     }
-    return drop != null ? raw.replace(STATUS_PREFIX, '') : raw;
+    const long = raw.slice(0, MAX_LONG_CHARS + KEY_MARGIN);
+    return drop != null ? long.replace(STATUS_PREFIX, '') : long;
   }
   if (raw.includes(UNPARSED)) {
     return undefined;
@@ -129,7 +133,8 @@ export function getProviderSentence(
   }
   const prefix = STATUS_PREFIX.exec(text);
   const body = prefix == null ? text : text.slice(prefix[0].length).trim();
-  if (body === '' || NOTHING_SAID.has(body) || HTML_PAGE.test(body)) {
+  const silent = body === '' || NOTHING_SAID.has(body) || GOOGLE_STATUS_LINE.test(body);
+  if (silent || HTML_PAGE.test(body)) {
     return undefined;
   }
   const fromResponse = prefix != null && (status == null || Number(prefix[1]) === status);
@@ -137,4 +142,17 @@ export function getProviderSentence(
   const echoed = prefix != null && Number(prefix[1]) === (status ?? 429);
   const dropped = prefix != null && (drop === 'any' || (drop === 'echoed' && echoed));
   return readBody(body, fromResponse) ?? (dropped ? body : text);
+}
+
+/**
+ * The provider's sentence as it may be shown or saved. A provider or gateway can repeat a key in
+ * it, so keys are removed here, before any caller cuts it to length.
+ */
+export function getProviderSentence(
+  raw: string,
+  status?: number,
+  drop?: StatusDrop,
+): string | undefined {
+  const sentence = readSentence(raw, status, drop);
+  return sentence == null ? undefined : redactKeys(sentence).slice(0, MAX_LONG_CHARS);
 }

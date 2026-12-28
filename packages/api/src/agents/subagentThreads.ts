@@ -82,10 +82,14 @@ import {
   getWorkspaceDispatchLease,
   withDetachedWorkspaceDispatch,
 } from '~/stream/internal/providerLease';
+import {
+  describeStackFrames,
+  describeErrorCauses,
+  redactSubagentUpdate,
+} from './failures/subagent';
 import { boundSubagentActivityUpdate, SubagentActivityStream } from './subagentActivity';
 import { createSubagentAttemptKey, createSubagentThreadId } from './subagentThreadIds';
 import { SubagentContentJournal, subagentContentFrame } from './subagentContent';
-import { describeErrorCauses, describeStackFrames } from './failures/subagent';
 import { ActivityRecorder, activityTreeFromProjection } from './digest';
 import { runWithDetachedSubagentUsage } from './subagentTaskContext';
 import { SUBAGENT_COMPLETION_DELIVERY } from './subagentDelivery';
@@ -1924,7 +1928,8 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
               };
               const activityRuntime: SubagentTaskRuntime = {
                 ...runtime,
-                reportProgress: (event) => {
+                reportProgress: (reported) => {
+                  const event = redactSubagentUpdate(reported);
                   const {
                     phase: _phase,
                     data: _data,

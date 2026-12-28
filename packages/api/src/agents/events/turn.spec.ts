@@ -521,7 +521,10 @@ describe('private details in the data of an event', () => {
     const content = read(redact, about());
     expect(content).not.toMatch(/lovelace|hopper/);
     const plain = read(undefined, about());
-    expect(content).toBe(plain.replaceAll(ADA, '[EMAIL_1]').replaceAll(GRACE, '[EMAIL_2]'));
+    const [, letters] = content.match(/\[EMAIL_1_([a-p]{16})\]/) ?? [];
+    expect(content).toBe(
+      plain.replaceAll(ADA, `[EMAIL_1_${letters}]`).replaceAll(GRACE, `[EMAIL_2_${letters}]`),
+    );
     expect(data(content)).toMatchObject({ repository: 'acme/widgets', pull_request: 17 });
   });
 
@@ -531,6 +534,19 @@ describe('private details in the data of an event', () => {
     expect(read(redact, JSON.parse(JSON.stringify(about())))).toBe(first);
   });
 
+  it('tells the people of one event from those of another', () => {
+    const sent = (from: string, second: number) =>
+      read(redact, {
+        event: { type: 'webhook.received', occurredAt: `2026-11-30T10:00:0${second}.000Z` },
+        subject: { kind: 'subscription', id: 'sub_1' },
+        notice: { text: from, bytes: from.length },
+      }).match(/\[EMAIL_1_[a-p]{16}\]/)?.[0];
+    expect(sent(ADA, 1)).toBeDefined();
+    expect(sent(ADA, 1)).not.toBe(sent(GRACE, 2));
+    /* Nothing about the value can be read from the marker. */
+    expect(sent(ADA, 1)).toBe(sent('ada@example.org'.padStart(ADA.length, 'x'), 1));
+  });
+
   it('covers what was posted to a webhook', () => {
     const text = JSON.stringify({ from: ADA });
     const content = read(redact, {
@@ -538,7 +554,7 @@ describe('private details in the data of an event', () => {
       subject: { kind: 'subscription', id: 'sub_1' },
       notice: { text, bytes: text.length },
     });
-    expect(data(content).body).toBe('{"from":"[EMAIL_1]"}');
+    expect(data(content).body).toMatch(/^\{"from":"\[EMAIL_1_[a-p]{16}\]"\}$/);
   });
 
   it.each([
