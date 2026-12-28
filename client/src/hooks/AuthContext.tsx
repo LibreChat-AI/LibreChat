@@ -168,8 +168,8 @@ const AuthContextProvider = ({
    * update only repeats the user this tab already shows, so it never claims the storage. The
    * refresh answer can carry the account's `_id` without the `id` a login answer has. */
   const claimStorage = useCallback(
-    (account?: Partial<Pick<t.TUser, 'id'>> & { _id?: string }) => {
-      if (!claimLocalStorage(account?.id ?? account?._id)) {
+    (account?: Partial<Pick<t.TUser, 'id'>> & { _id?: string }, signIn = false) => {
+      if (!claimLocalStorage(account?.id ?? account?._id, { signIn })) {
         return;
       }
       getDefaultStore().set(resetCodeApprovalPreferenceAtom);
@@ -261,7 +261,7 @@ const AuthContextProvider = ({
       clearLogoutPending();
       signInRequiredRef.current = false;
       setError(undefined);
-      claimStorage(user);
+      claimStorage(user, true);
       request.setAuthSessionIdentity(user, token);
       const redirect =
         getPostLoginRedirect(new URLSearchParams(window.location.search)) ?? '/c/new';
@@ -297,7 +297,7 @@ const AuthContextProvider = ({
       clearTwoFactorSetupToken();
       clearLogoutPending();
       signInRequiredRef.current = false;
-      claimStorage(authenticatedUser);
+      claimStorage(authenticatedUser, true);
       request.setAuthSessionIdentity(authenticatedUser, authenticatedToken);
       if (hasOutlivedWrites(queryClient)) {
         window.location.replace(withBasePath(redirect));

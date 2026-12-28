@@ -6,6 +6,7 @@ import {
   dataService,
   request,
   readSessionHint,
+  parseSessionHint,
 } from 'librechat-data-provider';
 import type { UseMutationOptions, UseMutationResult } from '@tanstack/react-query';
 import type * as t from 'librechat-data-provider';
@@ -13,6 +14,7 @@ import {
   clearAllConversationStorage,
   canWriteAccountStorage,
   getStorageSession,
+  markLogoutPending,
   trackLogout,
 } from '~/utils';
 import { useClearSessionState } from '~/hooks/Auth/useClearSessionState';
@@ -20,9 +22,14 @@ import store from '~/store';
 
 /** A page generation changes even if the same person signs in again. Another tab can
  * replace the browser session without changing this page. Logout itself removes the hint. */
+function hintOwner() {
+  const hint = readSessionHint(document.cookie);
+  return hint && parseSessionHint(hint)?.owner;
+}
+
 function session() {
   const generation = request.getAuthGeneration();
-  const hint = readSessionHint(document.cookie);
+  const owner = hintOwner();
   const claim = getStorageSession();
   return {
     current: () => generation === request.getAuthGeneration(),
@@ -30,9 +37,9 @@ function session() {
       request.getAuthGeneration() === generation + 1 &&
       (request.getAuthSessionIdentity() == null || request.isAuthRedirectInProgress()),
     ownsStorage: () => {
-      const current = readSessionHint(document.cookie);
+      const current = hintOwner();
       return (
-        canWriteAccountStorage() && getStorageSession() === claim && (!current || current === hint)
+        canWriteAccountStorage() && getStorageSession() === claim && (!current || current === owner)
       );
     },
   };
@@ -59,8 +66,15 @@ export const useLogoutUserMutation = (options?: {
       trackLogout(controller, response);
       leave();
       const owner = session();
-      const data = await response;
-      if (!controller.signal.aborted && owner.current() && owner.ownsStorage()) {
+      const current = () => !controller.signal.aborted && owner.current() && owner.ownsStorage();
+      const data = await response.catch((error) => {
+        /** A concurrent OpenID refresh can renew the departing session's hint. */
+        if (current()) {
+          markLogoutPending();
+        }
+        throw error;
+      });
+      if (current()) {
         options?.onSuccess(data);
       }
       return data;

@@ -1,29 +1,28 @@
 /** @jest-environment @happy-dom/jest-environment */
 import React from 'react';
+import axios from 'axios';
 import { RecoilRoot } from 'recoil';
 import { MemoryRouter } from 'react-router-dom';
 import { act, renderHook } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { request, dataService, QueryKeys, LocalStorageKeys } from 'librechat-data-provider';
+import { request, QueryKeys, LocalStorageKeys, setTokenHeader } from 'librechat-data-provider';
 import type { TUser, TLogoutResponse } from 'librechat-data-provider';
 import { AuthContextProvider, useAuthContext } from '~/hooks/AuthContext';
 import { claimLocalStorage } from '~/utils/localStorage';
 import { useDeleteUserMutation } from '../mutations';
 import { isLogoutPending } from '~/utils/logout';
 
-jest.mock('~/data-provider', () => ({
-  ...jest.requireActual('../mutations'),
-  useGetUserQuery: () => ({}),
-  useGetRole: () => ({}),
-  setPullRequestSessionOwner: jest.fn(),
-}));
-
-jest.mock('librechat-data-provider', () => {
-  const actual = jest.requireActual('librechat-data-provider');
-  return {
-    ...actual,
-    dataService: { ...actual.dataService, logout: jest.fn(), deleteUser: jest.fn() },
-  };
+const adapter = axios.defaults.adapter;
+const account = (id: string): TUser => ({
+  id,
+  username: id,
+  email: `${id}@example.com`,
+  name: id,
+  avatar: '',
+  role: 'USER',
+  provider: 'local',
+  createdAt: '',
+  updatedAt: '',
 });
 
 const draft = `${LocalStorageKeys.TEXT_DRAFT}new`;
@@ -32,8 +31,21 @@ const messages = [QueryKeys.messages, 'new'];
 async function start(operation = 'logout', beforeRequest?: () => void) {
   document.cookie = 'session_hint=1800000000000~:alice; path=/';
   const answer = Promise.withResolvers<TLogoutResponse>();
-  jest.mocked(dataService.logout).mockReturnValue(answer.promise);
-  jest.mocked(dataService.deleteUser).mockReturnValue(answer.promise);
+  let user: TUser;
+  axios.defaults.adapter = async (config) => {
+    const ok = (data: object) => ({ data, status: 200, statusText: 'OK', headers: {}, config });
+    switch (config.url) {
+      case '/api/user':
+        return ok(user);
+      case '/api/roles/USER':
+        return ok({ name: 'USER', permissions: {} });
+      case '/api/auth/logout':
+      case '/api/user/delete':
+        return ok(await answer.promise);
+      default:
+        throw new Error(`Unexpected request to ${config.url}`);
+    }
+  };
   const client = new QueryClient();
   const { result, unmount } = renderHook(
     () => {
@@ -55,10 +67,11 @@ async function start(operation = 'logout', beforeRequest?: () => void) {
       ),
     },
   );
-  const signIn = (id: string) => {
-    act(() => result.current.auth.completeAuthentication(id, { id, role: 'USER' } as TUser));
+  const signIn = async (id: string) => {
+    user = account(id);
+    await act(async () => result.current.auth.completeAuthentication(id, user));
   };
-  signIn('alice');
+  await signIn('alice');
   beforeRequest?.();
   await act(async () => {
     if (operation.includes('delete')) {
@@ -79,6 +92,8 @@ async function start(operation = 'logout', beforeRequest?: () => void) {
 }
 
 afterEach(() => {
+  axios.defaults.adapter = adapter;
+  setTokenHeader(undefined);
   localStorage.clear();
   request.clearAuthSessionIdentity();
   document.cookie = 'session_hint=; path=/; max-age=0';
@@ -103,11 +118,12 @@ it.each([
         );
       });
     }
-    signIn(next);
+    await signIn(next);
     client.setQueryData(messages, ['new turn']);
     localStorage.setItem(draft, 'new draft');
     await finish(operation === 'provider logout' ? 'https://idp.example/logout' : undefined);
     expect(request.getAuthSessionIdentity()?.userId).toBe(next);
+    expect(client.getQueryData([QueryKeys.user])).toMatchObject({ id: next });
     expect(client.getQueryData(messages)).toEqual(['new turn']);
     expect(localStorage.getItem(draft)).toBe('new draft');
     expect(isLogoutPending()).toBe(false);
@@ -119,12 +135,13 @@ it.each([
   ['delete', 'bob'],
   ['logout', 'bob'],
   ['failed logout', 'bob'],
+  ['failed logout', 'alice'],
   ['logout', 'alice'],
   ['delete', 'alice'],
 ])('keeps another tab’s draft when %s settles for %s', async (operation, next) => {
   const { finish } = await start(operation);
   document.cookie = `session_hint=1900000000000~:${next}; path=/`;
-  claimLocalStorage(next);
+  claimLocalStorage(next, { signIn: true });
   localStorage.setItem(draft, 'other tab');
   if (operation === 'delete') {
     /** The server removes the hint before the success callback runs. */
@@ -143,6 +160,24 @@ it('leaves the tab signed out while the logout request has no answer', async () 
   } finally {
     await finish();
   }
+});
+
+it('stays signed out after a failed logout if another tab renewed the same session', async () => {
+  const { finish } = await start('failed logout');
+  document.cookie = 'session_hint=1900000000000~:alice; path=/';
+  claimLocalStorage('alice');
+  await finish();
+  expect(isLogoutPending()).toBe(true);
+});
+
+it('keeps the provider redirect when another tab renews the same session during logout', async () => {
+  const { finish } = await start();
+  document.cookie = 'session_hint=1900000000000~:alice; path=/';
+  claimLocalStorage('alice');
+  const replace = jest.spyOn(window.location, 'replace').mockImplementation(() => {});
+  await finish('https://idp.example/logout');
+  expect(replace).toHaveBeenCalledWith('https://idp.example/logout');
+  expect(isLogoutPending()).toBe(false);
 });
 
 it('follows the provider redirect for the session that signed out', async () => {
