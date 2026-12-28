@@ -335,6 +335,50 @@ it.each([
 });
 
 it.each([
+  ['an expired heartbeat', false],
+  ['a legacy token without a RAG API', true],
+] as const)('reports missing setup before and after takeover of %s', async (_case, legacy) => {
+  await addFile({
+    ...codeCopy,
+    trashedAt: new Date(0),
+    purgeStartedAt: new Date(0),
+    purgeAfter: new Date(0),
+    storageOperations: {
+      deleting: 'stopped',
+      deletionPending: true,
+      ...(!legacy && { heartbeat: new Date(0) }),
+    },
+  });
+
+  const expectBlocked = async (server: express.Express) => {
+    await request(server).delete('/trash/notes').expect(503, { code: 'FILE_CLEANUP_BLOCKED' });
+    expect(await listed(server)).toMatchObject([{ file_id: 'notes', deletion: 'failed' }]);
+    await request(server).post('/trash/notes/restore').expect(404);
+    expect(codeCopies).toBe(1);
+    await expect(readFile(bytes(), 'utf8')).resolves.toBe('notes');
+  };
+
+  // Disabled cleanup refuses before acquisition. A legacy token must first be observed.
+  await expectBlocked(legacy ? app(true, false) : app(false));
+  const held = await File.findOne({ file_id: 'notes' }).lean();
+  expect(held?.storageOperations?.deleting).toBe('stopped');
+  if (legacy) {
+    await File.collection.updateOne(
+      { file_id: 'notes' },
+      { $set: { 'storageOperations.firstSeen': new Date(0) } },
+    );
+  }
+  // Missing ownership tracking or a missing RAG API refuses after the new owner takes over.
+  await expectBlocked(legacy ? app(true, false) : app('cleanup'));
+  const released = await File.findOne({ file_id: 'notes' }).lean();
+  expect(released?.storageOperations?.deleting).toBeUndefined();
+
+  const configured = app(true);
+  await request(configured).delete('/trash/notes').expect(204);
+  expect(await listed(configured)).toEqual([]);
+});
+
+it.each([
   ['names the files this server is not set up to delete', false, false, ['notes']],
   ['leaves an outage unnamed', true, true, undefined],
 ] as const)('%s', async (_case, switchedOn, down, blocked) => {
