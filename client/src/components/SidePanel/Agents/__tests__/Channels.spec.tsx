@@ -2216,11 +2216,24 @@ describe('organization workspace connections', () => {
       within(library).queryByRole('button', { name: /com_ui_discord_name/ }),
     ).not.toBeInTheDocument();
   });
-  test('shows Discord in the channel library when management access succeeds', async () => {
-    jest.mocked(dataService.getDiscordApplications).mockResolvedValueOnce({
-      applications: [],
-      setup: { oauthCallbackUrl: '/callback' },
-    });
+  test.each([
+    [
+      'no app is set up',
+      () =>
+        jest.mocked(dataService.getDiscordApplications).mockResolvedValue({
+          applications: [],
+          setup: { oauthCallbackUrl: '/callback' },
+        }),
+    ],
+    [
+      'the app list cannot be read',
+      () =>
+        jest
+          .mocked(dataService.getDiscordApplications)
+          .mockRejectedValue(new Error('private-error')),
+    ],
+  ])('offers Discord under Add, with no manage button, when %s', async (_case, answer) => {
+    answer();
     const user = userEvent.setup();
     renderChannels({ discord: true });
     const add = await screen.findByRole('button', { name: 'com_ui_channels_add' });
@@ -2228,7 +2241,41 @@ describe('organization workspace connections', () => {
     await user.click(add);
     const library = await screen.findByRole('dialog', { name: 'com_ui_channels_title' });
     expect(
-      await within(library).findByRole('button', { name: /com_ui_discord_name/ }),
+      await within(library).findByRole(
+        'button',
+        { name: /com_ui_discord_name/ },
+        { timeout: 3000 },
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText('com_ui_discord_manage_channels')).not.toBeInTheDocument();
+  });
+  test('offers to manage Discord channels only once a list with an app arrives', async () => {
+    let finish!: (value: Awaited<ReturnType<typeof dataService.getDiscordApplications>>) => void;
+    jest.mocked(dataService.getDiscordApplications).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    renderChannels({ discord: true });
+    await waitFor(() => expect(dataService.getDiscordApplications).toHaveBeenCalled());
+    expect(screen.queryByText('com_ui_discord_manage_channels')).not.toBeInTheDocument();
+    await act(async () =>
+      finish({
+        applications: [
+          {
+            applicationId: '100000000000000001',
+            revision: 'revision-1',
+            botUserId: '100000000000000002',
+            publicKey: 'public-key',
+            name: 'Support bot',
+          },
+        ],
+        setup: { oauthCallbackUrl: '/callback' },
+      }),
+    );
+    expect(
+      await screen.findByRole('button', { name: 'com_ui_discord_manage_channels' }),
     ).toBeVisible();
   });
   test('unmounts Radix channel dialogs before handing off from Discord setup recovery to Settings', async () => {
