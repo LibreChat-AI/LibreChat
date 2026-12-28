@@ -99,6 +99,7 @@ export async function handleMessageEdit(
         {
           text,
           canAsk: true,
+          quotes: message.quotes,
           userId: req.user.id,
           sessionId: conversationId,
           sendUnchecked: req.body.sendUnchecked === true,

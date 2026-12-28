@@ -176,6 +176,124 @@ test(
   },
 );
 
+/** Marks a turn that carries new words as one that goes on with an answer or changes one. */
+const MARKS: Record<string, Json> = {
+  'goes on': { isContinued: true },
+  'goes on with a change': { isContinued: true, editedContent: '' },
+  'has no change': { editedContent: '' },
+  'has zero as its change': { editedContent: 0 },
+};
+
+for (const [name, mark] of Object.entries(MARKS)) {
+  test(`new words are read in a turn that ${name}`, { timeout }, async () => {
+    const agent = await agentThatSays('Fine', 'Fine');
+    const first = await chat.start(chat.turn(agent, REFUSED, mark));
+    assert.equal(at(first.reply.body, 'code'), 'plugin_refused', JSON.stringify(first.reply));
+    const { started } = await chat.run(chat.turn(agent, 'Hello'));
+    await harness.store.settled(() => chat.idle());
+    const own = (await rows('messages')).find(
+      (row) => row.conversationId === started.conversation && row.isCreatedByUser,
+    );
+    const later = await chat.start(
+      chat.turn(agent, REFUSED, {
+        ...mark,
+        isRegenerate: true,
+        overrideUserMessageId: undefined,
+        overrideParentMessageId: own?.messageId,
+        conversationId: started.conversation,
+      }),
+    );
+    assert.equal(at(later.reply.body, 'code'), 'plugin_refused', JSON.stringify(later.reply));
+    await assertGone(REFUSED);
+  });
+}
+
+test('the text beside a changed answer is used nowhere', { timeout }, async () => {
+  const agent = await agentThatSays('Fine', 'Fine');
+  const editedContent = { index: 0, type: 'text', text: 'Green' };
+  const { started } = await chat.run(chat.turn(agent, 'Hello'));
+  await harness.store.settled(() => chat.idle());
+  const stored = await rows('messages');
+  const own = stored.find(
+    (row) => row.conversationId === started.conversation && row.isCreatedByUser,
+  );
+  const answer = stored.find((row) => row.parentMessageId === own?.messageId);
+  const before = reads().length;
+  const places: Json[] = [
+    /* An answer that is stored, and one that is not. */
+    { conversationId: started.conversation, responseMessageId: answer?.messageId },
+    { conversationId: started.conversation, responseMessageId: randomUUID() },
+    {},
+  ];
+  for (const isContinued of [false, true]) {
+    for (const place of places) {
+      const parentMessageId = place.conversationId ? own?.messageId : undefined;
+      await chat
+        .run(
+          chat.turn(agent, REFUSED, {
+            ...place,
+            isContinued,
+            editedContent,
+            overrideUserMessageId: undefined,
+            ...(parentMessageId && { parentMessageId, overrideParentMessageId: parentMessageId }),
+          }),
+        )
+        .catch(() => undefined);
+      await harness.store.settled(() => chat.idle());
+      await assertGone(REFUSED);
+    }
+  }
+  assert.equal(reads().length, before, 'read although no text of a person came in');
+});
+
+test("a change to an answer never changes a person's message", { timeout }, async () => {
+  const agent = await agentThatSays('Fine', 'Fine');
+  const { started } = await chat.run(chat.turn(agent, 'Hello'));
+  await harness.store.settled(() => chat.idle());
+  const { conversation: conversationId } = started;
+  const own = (await rows('messages')).find(
+    (row) => row.conversationId === conversationId && row.isCreatedByUser,
+  );
+  const { _id, ...copy } = own ?? {};
+  const responseMessageId = randomUUID();
+  const saved = await harness.client.send(`/api/messages/${conversationId}`, {
+    token: harness.owner.token,
+    body: {
+      ...copy,
+      messageId: responseMessageId,
+      parentMessageId: own?.messageId,
+      content: [{ type: 'text', text: 'Hello again' }],
+    },
+  });
+  assert.equal(saved.status, 201, JSON.stringify(saved.body));
+  for (const isContinued of [false, true]) {
+    await chat
+      .run(
+        chat.turn(agent, 'Hello', {
+          isContinued,
+          conversationId,
+          responseMessageId,
+          overrideUserMessageId: undefined,
+          overrideParentMessageId: own?.messageId,
+          editedContent: { index: 0, type: 'text', text: REFUSED },
+        }),
+      )
+      .catch(() => undefined);
+    await harness.store.settled(() => chat.idle());
+    await assertGone(REFUSED);
+  }
+});
+
+test('a plugin reads quotes as a model does', { timeout }, async () => {
+  const agent = await agentThatSays('Fine');
+  const refused = await chat.start(chat.turn(agent, 'Why?', { quotes: [REFUSED] }));
+  assert.equal(at(refused.reply.body, 'code'), 'plugin_refused', JSON.stringify(refused.reply));
+  await assertGone(REFUSED);
+  await chat.run(chat.turn(agent, 'Why?', { quotes: ['It is late'] }));
+  await harness.store.settled(() => chat.idle());
+  assert.equal(reads().at(-1)?.prompt, '> It is late\n\nWhy?');
+});
+
 test('the plugin reads the text as the content rules leave it', { timeout }, async () => {
   const agent = await agentThatSays('Fine');
   await chat.run(chat.turn(agent, `Write to ${ADDRESS}`));
@@ -207,19 +325,22 @@ test('a message for a running answer, and one for after it', { timeout }, async 
       text: words,
       ...extra,
     });
-  const queue = (words: string) =>
+  const queue = (words: string, extra: Json = {}) =>
     chat.post('/api/agents/chat/queued-turns/v2', {
       ...place,
       parentMessageId: text(started.reply.body, 'responseMessageId'),
       clientRequestId: randomUUID(),
       text: words,
+      ...extra,
     });
   try {
     for (const send of [steer, queue]) {
-      const { status, body } = await send(REFUSED);
-      assert.equal(status, 400, JSON.stringify(body));
-      assert.equal(at(body, 'code'), 'plugin_refused');
-      assert.equal(at(body, 'reason'), REASON);
+      for (const reply of [await send(REFUSED), await send('Why?', { quotes: [REFUSED] })]) {
+        const { status, body } = reply;
+        assert.equal(status, 400, JSON.stringify(body));
+        assert.equal(at(body, 'code'), 'plugin_refused');
+        assert.equal(at(body, 'reason'), REASON);
+      }
     }
     const failed = await steer(BROKEN);
     assert.equal(at(failed.body, 'canSend'), true, JSON.stringify(failed.body));
@@ -255,7 +376,21 @@ test('edit and save, and a message saved without a run', { timeout }, async () =
   const body = { ...copy, messageId: `${own?.messageId}-2`, text: REFUSED };
   const saved = await harness.client.send(place, { token, body });
   assert.equal(saved.status, 400, JSON.stringify(saved.body));
+  const quoted = { ...body, text: '', quotes: [REFUSED] };
+  const savedQuote = await harness.client.send(place, { token, body: quoted });
+  assert.equal(savedQuote.status, 400, JSON.stringify(savedQuote.body));
   await assertGone(REFUSED);
+  const quotes = ['It is late'];
+  const kept = { ...body, text: 'Why?', quotes };
+  assert.equal((await harness.client.send(place, { token, body: kept })).status, 201);
+  assert.equal(reads().at(-1)?.prompt, '> It is late\n\nWhy?');
+  const again = await harness.client.send(`${place}/${kept.messageId}`, {
+    token,
+    method: 'PUT',
+    body: { text: 'And now?', model: 'gpt-4o' },
+  });
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.equal(reads().at(-1)?.prompt, '> It is late\n\nAnd now?');
   assert.equal((await edit(BROKEN)).status, 400);
   assert.equal((await edit(BROKEN, { sendUnchecked: true })).status, 200);
 });

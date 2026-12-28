@@ -123,6 +123,7 @@ export function playgroundHandler(
                 sendUnchecked,
                 canAsk: true,
                 text: change.text,
+                quotes: undefined,
                 userId: scope.user,
                 sessionId: scope.conversationId,
               },

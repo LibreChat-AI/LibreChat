@@ -425,6 +425,7 @@ export async function handleAgentQueuedTurnEnqueue(
   const admission = await admitSubmission(
     {
       text,
+      quotes,
       canAsk,
       userId: user.id,
       sessionId: input.conversationId,

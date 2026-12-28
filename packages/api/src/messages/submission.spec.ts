@@ -98,6 +98,8 @@ describe('saving a message without a run', () => {
   it.each([
     ['its text', { text: 'FORBIDDEN' }],
     ['a part of it', { text: 'Fine', content: [{ type: 'text', text: 'FORBIDDEN' }] }],
+    ['a quote', { text: 'Fine', quotes: ['FORBIDDEN'] }],
+    ['a quote alone', { quotes: ['FORBIDDEN'] }],
     ['a structured part', { content: [{ type: 'text', text: { value: 'FORBIDDEN' } }] }],
   ])('stores nothing when a plugin refuses %s', async (_name, body) => {
     const { sent, saveConvo, saveMessage } = await save({ ...body, sendUnchecked: true });
@@ -198,6 +200,14 @@ describe('editing a message', () => {
     setPluginHookSource(undefined);
     expect((await edit({ text: 'Fine' }, earlier)).update).toMatchObject({ pluginContext: [] });
     expect((await edit({ text: 'Fine' })).update).not.toHaveProperty('pluginContext');
+  });
+
+  it('shows the stored quotes with the new text', async () => {
+    const quotes = ['It is late'];
+    expect((await edit({ text: 'And now?' }, { quotes })).sent.status).toBe(200);
+    expect(read).toEqual(['> It is late\n\nAnd now?']);
+    const refused = await edit({ text: 'Fine' }, { quotes: ['FORBIDDEN'] });
+    expect(refused.sent).toMatchObject({ status: 400, body: refusal });
   });
 
   it('asks nobody about a changed answer', async () => {

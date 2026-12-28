@@ -25,7 +25,7 @@ const said = (plugin: string, rest: Partial<PluginAnswer> = {}): PluginAnswer =>
 const crashed = said('Release guard', { failures: [{}] });
 const pii: Parameters<typeof admitSubmission>[1] = { filters: { messages: { pii: {} } } };
 
-const check = { sessionId: 'chat-1', userId: 'user-1', canAsk: true };
+const check = { sessionId: 'chat-1', userId: 'user-1', canAsk: true, quotes: undefined };
 
 function install(checker: SubmissionChecker, plugins: Partial<SubmissionPlugins> = {}): void {
   setPluginHookSource({

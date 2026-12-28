@@ -14,6 +14,7 @@ import type {
 import type { TextContentFragment } from '~/protection/types';
 import type { SubmissionRefusal } from './refusal';
 import { createConfiguredContentInspector } from '~/protection/runtime';
+import { mergeQuotedTextForCount } from '~/utils/quotes';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getMessageReaders } from '../host/context';
 import { getMessageFilterPii } from '../policy';
@@ -227,15 +228,22 @@ function toRefusal(verdict: Extract<SubmissionVerdict, { ok: false }>): Submissi
   };
 }
 
+/** A person's message. `quotes` as they came or are stored, `undefined` where there are none. */
+type Submitted = Omit<SubmissionCheck, 'prompt'> & { text: string; quotes: unknown };
+
 /**
- * Lets plugins read a message where it comes in, before it is stored, queued or used. Comes after
- * the content rules and moderation. Costs nothing where no plugin reads messages.
+ * Lets plugins read a message where it comes in, before it is stored, queued or used. They get the
+ * quotes in front of the text, as the model does. Comes after the content rules and moderation.
+ * Costs nothing where no plugin reads messages.
  */
 export async function admitSubmission(
-  { text, ...check }: Omit<SubmissionCheck, 'prompt'> & { text: string },
+  { text, quotes, ...check }: Submitted,
   config: NoteFilters | undefined,
 ): Promise<SubmissionAdmission> {
-  const verdict = await checkSubmission({ ...check, prompt: text });
+  const verdict = await checkSubmission({
+    ...check,
+    prompt: mergeQuotedTextForCount(text, quotes, true),
+  });
   if (verdict === undefined) {
     return { ok: true };
   }

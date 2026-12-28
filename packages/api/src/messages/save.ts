@@ -4,6 +4,7 @@ import type { PluginNote } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { admitSubmission } from '../agents/hooks/submission';
 import { withoutServerRecords } from '../utils/message';
+import { getReferencedQuotes } from '../utils/quotes';
 
 interface SaveRequest extends Request<{ conversationId: string }> {
   user: { id: string };
@@ -38,6 +39,7 @@ interface Dependencies {
 interface PostedMessage {
   text?: unknown;
   model?: unknown;
+  quotes?: unknown;
   content?: unknown;
   iconURL?: unknown;
   endpoint?: unknown;
@@ -84,10 +86,12 @@ export async function handleMessageSave(
     } = withoutServerRecords<PostedMessage>({ ...req.body, conversationId });
     let pluginContext: PluginNote[] | undefined;
     const text = readMessageText(message);
-    if (text.length > 0) {
+    const quotes = getReferencedQuotes(message.quotes);
+    if (text.length > 0 || quotes !== null) {
       const admission = await deps.admitSubmission(
         {
           text,
+          quotes,
           canAsk: true,
           userId: req.user.id,
           sessionId: conversationId,

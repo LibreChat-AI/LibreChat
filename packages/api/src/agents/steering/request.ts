@@ -611,6 +611,7 @@ async function handleSteerRequestInternal(
   const admission = await admitSubmission(
     {
       text,
+      quotes,
       canAsk,
       userId: user.id,
       sessionId: conversationId,

@@ -1,5 +1,24 @@
 import { ContentTypes } from 'librechat-data-provider';
-import { describeCreatedTurn } from './turn';
+import { assertAnswer, isAnswerEdit, describeCreatedTurn } from './turn';
+
+describe('a turn that changes an answer', () => {
+  it.each([undefined, null, '', 0, false])('is not one with %p as its change', (editedContent) => {
+    expect(isAnswerEdit({ editedContent })).toBe(false);
+  });
+
+  it('is one with a change', () => {
+    expect(isAnswerEdit({ editedContent: { index: 0, type: ContentTypes.TEXT, text: '' } })).toBe(
+      true,
+    );
+    expect(isAnswerEdit()).toBe(false);
+  });
+
+  it('changes nothing that a person wrote', () => {
+    expect(() => assertAnswer({ isCreatedByUser: true })).toThrow(/Only an answer/);
+    expect(() => assertAnswer({ isCreatedByUser: false })).not.toThrow();
+    expect(() => assertAnswer(undefined)).not.toThrow();
+  });
+});
 
 describe('describeCreatedTurn', () => {
   it('names only the reply for a plain new turn', () => {

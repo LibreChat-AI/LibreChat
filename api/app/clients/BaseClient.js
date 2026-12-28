@@ -53,6 +53,7 @@ const {
   selectReusedUserMessage,
   stampMessageTrigger,
   pluginNoteFields,
+  assertAnswer,
   readChatTurnState,
 } = require('@librechat/api');
 const {
@@ -477,6 +478,9 @@ class BaseClient {
       this.skipSaveUserMessage,
     );
     this.currentMessages = (await this.loadHistory(conversationId, head, reusedUserMessage)) ?? [];
+    if (isEdited) {
+      assertAnswer(this.currentMessages.at(-1));
+    }
     this.conversationId = conversationId;
     this.reusedUserMessage = reusedUserMessage;
 

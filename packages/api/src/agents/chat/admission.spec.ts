@@ -70,11 +70,24 @@ describe('admitChatTurn', () => {
 
   it.each([
     ['a chat that is made shorter', { compact: true }],
-    ['an answer that goes on', { isContinued: true }],
     ['an answer that was changed', { editedContent: { index: 0, type: 'text', text: 'Hi' } }],
   ])('does not ask for %s', async (_, body) => {
     await admitChatTurn(request(undefined, body), turn);
     expect(checker).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['goes on with an answer', { isContinued: true }],
+    ['has an empty change', { isContinued: true, editedContent: '' }],
+    ['has zero as its change', { editedContent: 0 }],
+  ])('asks for the message of a turn that %s', async (_, body) => {
+    await admitChatTurn(request(undefined, body), turn);
+    expect(checker.mock.calls[0][0]).toMatchObject({ prompt: 'hello' });
+  });
+
+  it('shows the quotes in front of the text, as the model gets them', async () => {
+    await admitChatTurn(request(undefined, { quotes: ['one', ' '] }), turn);
+    expect(checker.mock.calls[0][0]).toMatchObject({ prompt: '> one\n\nhello' });
   });
 
   it('does not ask again for a message read when it was queued', async () => {

@@ -14,7 +14,9 @@ export async function admitRemoteMessage(
   config: Parameters<typeof admitSubmission>[1],
 ): Promise<SubmissionAdmission> {
   const text = readTypedText(messages[findPersonIndex(messages)]?.content);
-  return text.length > 0 ? admitSubmission({ ...ids, text, canAsk: false }, config) : { ok: true };
+  return text.length > 0
+    ? admitSubmission({ ...ids, text, quotes: undefined, canAsk: false }, config)
+    : { ok: true };
 }
 
 /** Keeps with the person's newest message what plugins added, so that it is stored with it. */
