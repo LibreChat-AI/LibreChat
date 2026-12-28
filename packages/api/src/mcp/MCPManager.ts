@@ -68,6 +68,19 @@ import {
   waitUntilDeadline,
 } from './utils';
 import {
+  followState,
+  isAnswerNeeded,
+  isMCPQuestion,
+  toLinkRequest,
+  toAnswerParams,
+  toQuestionError,
+  mayAskQuestions,
+  assertLinksOpened,
+  MCPQuestionError,
+  MCPQuestionRefusedError,
+  MCPQuestionDeclinedError,
+} from './questions';
+import {
   getMCPConnectionPoolKey,
   getMCPUserConnectionPoolKey,
   MCP_APPS_CAPABILITY_PROFILE,
@@ -88,15 +101,6 @@ import {
   isMCPInitializationError,
   createScheduledMCPTransportError,
 } from './errors';
-import {
-  followState,
-  isAnswerNeeded,
-  isMCPQuestion,
-  toAnswerParams,
-  toQuestionError,
-  MCPQuestionError,
-  MCPQuestionRefusedError,
-} from './questions';
 import {
   projectMCPAppRuntimeTarget,
   type MCPAppBindingCodec,
@@ -2411,21 +2415,16 @@ export class MCPManager extends UserConnectionManager {
           );
           const { questionMeta } = connection!;
           const reply = question?.reply;
-          if (reply && !questionMeta) {
-            throw new MCPQuestionRefusedError(
-              serverName,
-              toolName,
-              'an answer it can no longer read',
-            );
-          }
+          if (reply && !questionMeta) assertLinksOpened(reply, serverName, toolName);
+          const mayRequireLinks = question && !questionMeta && mayAskQuestions(declaredConfig);
           return withMCPRequestSignal(
             options?.signal,
             (signal) =>
               observeToolCall(turnUsage, serverName, declaredConfig, options?.signal, () =>
                 withDeadline(connection!.maxTimeout, signal, (limits) =>
                   followState(
-                    (answer) =>
-                      connection!.request(
+                    (answer) => {
+                      const sent = connection!.request(
                         {
                           method: 'tools/call',
                           params: {
@@ -2442,8 +2441,15 @@ export class MCPManager extends UserConnectionManager {
                           onprogress: onprogress ?? limits.onprogress,
                           allowInputRequired: true,
                         },
-                      ),
-                    reply && toAnswerParams(reply),
+                      );
+                      if (!mayRequireLinks) return sent;
+                      return sent.catch((error: unknown) => {
+                        const asked = toLinkRequest(error);
+                        if (asked) return asked;
+                        throw error;
+                      });
+                    },
+                    reply && questionMeta && toAnswerParams(reply),
                     { resend: connection!.resend, signal: limits.signal },
                   ),
                 ),
@@ -2460,6 +2466,7 @@ export class MCPManager extends UserConnectionManager {
           result = await requestTool();
         } catch (error) {
           if (error instanceof RunGrantPolicyError) throw error;
+          if (error instanceof MCPQuestionDeclinedError) throw error;
           if (isScheduledMCPBearer(requestScopedConnections) && directBearerRecovery) {
             if (isMCPTransportAuthenticationError(error)) {
               const failure = createScheduledMCPTransportError(
@@ -2752,6 +2759,9 @@ export class MCPManager extends UserConnectionManager {
           toolResult?.isError === true,
         );
       } catch (thrown) {
+        if (thrown instanceof MCPQuestionDeclinedError) {
+          return formatToolContent({ content: [{ type: 'text', text: thrown.message }] }, provider);
+        }
         const unanswered = !question && isAnswerNeeded(thrown);
         const failure = unanswered
           ? new MCPQuestionError({ server: serverName, questions: [] }, toolName)
