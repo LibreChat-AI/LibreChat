@@ -169,6 +169,82 @@ describe('resolveCodeWorkspace', () => {
     ).toEqual({});
   });
 
+  describe('while a new chat does not know its workspaces yet', () => {
+    const loading: CodeEnvironmentStatusSnapshot = { isLoading: true, isError: false };
+    const pendingStatus = (overrides: Partial<CodeWorkspaceInputs> = {}) =>
+      inputs({ statuses: { 'personal-vm': loading }, ...overrides });
+
+    it.each<[string, CodeWorkspaceInputs]>([
+      ['the status of its machine is loading', pendingStatus()],
+      ['the status has not been asked for', pendingStatus({ statuses: {} })],
+      ['the configuration is loading', inputs({ configurationLoaded: false })],
+      [
+        'the catalog may still name one of its subagents',
+        inputs({
+          capabilities: ['execute_code', 'stateful_code_sessions', 'subagents'],
+          primaryAgent: agent({
+            id: 'agent_primary',
+            code_environment_id: 'personal-vm',
+            subagents: { enabled: true, agent_ids: ['reviewer'] },
+          }),
+          agentsMap: undefined,
+          catalogPending: true,
+        }),
+      ],
+    ])('holds the send when %s', (_case, snapshot) => {
+      const result = resolveCodeWorkspace(snapshot);
+      expect(result.state).toBe('loading');
+      expect(result.mode).toBeUndefined();
+      expect(result.canSubmit).toBe(false);
+      expect(result.visible).toBe(true);
+      expect(result.resolveSubmission()).toBeUndefined();
+    });
+
+    it('sends at once when its owner chose to go without a workspace', () => {
+      const result = resolveCodeWorkspace(
+        pendingStatus({ conversation: conversation({ codeEnvironmentMode: 'without_attached' }) }),
+      );
+      expect(result.canSubmit).toBe(true);
+      expect(result.resolveSubmission(undefined, 'without_attached')).toEqual({
+        codeEnvironmentMode: 'without_attached',
+      });
+    });
+
+    it('sends at once for an agent without an attached machine', () => {
+      const result = resolveCodeWorkspace(
+        pendingStatus({ primaryAgent: agent({ id: 'agent_primary' }), catalogPending: true }),
+      );
+      expect(result.required).toBe(false);
+      expect(result.resolveSubmission()).toEqual({});
+    });
+
+    it('stops holding the send once the status failed, also while it is asked for again', () => {
+      for (const status of [
+        { isLoading: false, isError: true, isFetched: true },
+        { isLoading: true, isError: false, isFetched: true },
+      ]) {
+        const result = resolveCodeWorkspace(inputs({ statuses: { 'personal-vm': status } }));
+        expect(result.state).toBe('unavailable');
+        expect(result.resolveSubmission()).toEqual({ codeEnvironmentMode: 'without_attached' });
+      }
+    });
+
+    it('stops waiting for an agent the loaded catalog does not name', () => {
+      const result = resolveCodeWorkspace(
+        inputs({
+          capabilities: ['execute_code', 'stateful_code_sessions', 'subagents'],
+          primaryAgent: agent({
+            id: 'agent_primary',
+            subagents: { enabled: true, agent_ids: ['reviewer'] },
+          }),
+          catalogPending: false,
+        }),
+      );
+      expect(result.state).toBe('unavailable');
+      expect(result.canSubmit).toBe(true);
+    });
+  });
+
   it('sends without attached workspaces only when the API supports decisions', () => {
     const saved = conversation({
       conversationId: 'saved',
