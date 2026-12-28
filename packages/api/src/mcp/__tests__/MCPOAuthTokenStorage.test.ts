@@ -2699,6 +2699,40 @@ describe('MCPTokenStorage', () => {
       },
     );
 
+    it('remembers a newer spent refresh when sign-in replaces an older spent record', async () => {
+      const serverName = 'sign-in-during-outage';
+      await seedRefreshableTokens(serverName);
+      const params = refreshParams(async () => rotatedTokens(2), serverName);
+      const lostLease = {
+        ...params,
+        coordinateRefresh: false,
+        flowManager: {
+          getLeaseGeneration: async () => 1,
+          acquireLease: async () => null,
+        },
+      };
+      await expect(MCPTokenStorage.forceRefreshTokens(lostLease)).resolves.toBeNull();
+      await MCPTokenStorage.storeTokens({
+        ...params,
+        tokens: rotatedTokens(3),
+        clientInfo: { client_id: 'signed-in' },
+        metadata: storedBindingMetadata,
+        onStoreCommitted: async () => {
+          await expect(
+            MCPTokenStorage.forceRefreshTokens({
+              ...lostLease,
+              updateToken: async () => {
+                throw new Error('offline');
+              },
+            }),
+          ).resolves.toBeNull();
+        },
+      });
+      await expect(MCPTokenStorage.forceRefreshTokens(params)).rejects.toThrow(
+        ReauthenticationRequiredError,
+      );
+    });
+
     it('lets an interactive sign-in finish when renewal cannot take its lease', async () => {
       const serverName = 'sign-in-during-renewal';
       await seedRefreshableTokens(serverName);

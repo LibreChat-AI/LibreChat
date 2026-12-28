@@ -1163,7 +1163,12 @@ export class MCPTokenStorage {
       await onStoreCommitted?.(storedTokens);
       if (!redemption && existingRefreshToken) {
         const owner = getMCPOAuthLeaseId(userId, serverName);
-        if (this.rotation(owner, existingRefreshToken)?.pending === false) {
+        const entry = this.spent.get(owner);
+        if (
+          entry &&
+          !entry.pending &&
+          entry.fingerprint === this.fingerprint(existingRefreshToken)
+        ) {
           this.spent.delete(owner);
         }
       }
