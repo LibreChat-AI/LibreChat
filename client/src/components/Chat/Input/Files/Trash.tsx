@@ -6,7 +6,14 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArchiveRestore, Ellipsis, Trash2 } from 'lucide-react';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, EmptyState, DropdownPopup, FileIcon } from '@librechat/client';
+import {
+  Alert,
+  Button,
+  EmptyState,
+  DropdownPopup,
+  FileIcon,
+  disabledInkClasses,
+} from '@librechat/client';
 import type { TrashedFile } from 'librechat-data-provider';
 import useFileTrash from '~/hooks/Files/useFileTrash';
 import { formatFileSize, cn } from '~/utils';
@@ -19,7 +26,7 @@ import Loading from './Loading';
 const isListed = (file: TrashedFile, now: number) =>
   file.deletion != null || Date.parse(file.purgeAfter) > now;
 
-const disabledRow = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50';
+const disabledRow = `${disabledInkClasses} aria-disabled:cursor-not-allowed aria-disabled:opacity-50`;
 
 export default function Trash() {
   const localize = useLocalize();

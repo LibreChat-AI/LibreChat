@@ -71,6 +71,7 @@ interface FileTrashMethods {
   listTrashedFiles(scope: ListTrashedFilesOptions, now?: Date): Promise<TrashPage>;
   /** `untouched` says the attempt removed nothing, which returns the file to plain Trash. */
   retryTrashedFile(record: TrashRecord, untouched?: boolean): Promise<void>;
+  failTrashedFiles(fileIds: string[]): Promise<void>;
   claimTrashedFile(now: Date, target?: Target, leaseHours?: number): Promise<TrashRecord | null>;
 }
 
