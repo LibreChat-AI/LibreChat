@@ -9,6 +9,7 @@ import {
   submissionByIndex,
   useBranchRecall,
   ChatSessionProvider,
+  LiveAskPausesContext,
   useScrollbarGutterSeed,
   useChatSessionMessages,
   ComposerRestoreProvider,
@@ -32,7 +33,7 @@ import ProjectBadge from '~/components/Projects/ProjectBadge';
 import { OwnerTextProvider } from './Messages/PrivateText';
 import { TargetContext } from '~/Providers/TargetContext';
 import useScheduledAnswer from '~/hooks/Chat/scheduled';
-import AskHost, { MessagesAskHost } from './AskHost';
+import AskHost, { useDrawnAskPauses } from './AskHost';
 import PlaygroundHost from './Playground/Host';
 import { branchMemory } from '~/utils/branch';
 import useTarget from '~/hooks/Chat/target';
@@ -119,6 +120,7 @@ function ChatViewScreen({
   submission,
 }: ChatViewScreenProps) {
   const { messages, isLoading, isFetching } = useChatSessionMessages(conversationId, index);
+  const pauses = useDrawnAskPauses(messages);
   useBranchRecall({
     conversationId,
     messages,
@@ -128,7 +130,7 @@ function ChatViewScreen({
     memory: branchMemory,
   });
   return (
-    <MessagesAskHost messages={messages}>
+    <LiveAskPausesContext.Provider value={pauses}>
       <ChatScreen
         index={index}
         conversationId={conversationId}
@@ -182,7 +184,7 @@ function ChatViewScreen({
           <Lia bandRef={bandRef} landing={landing} submission={submission} />
         )}
       />
-    </MessagesAskHost>
+    </LiveAskPausesContext.Provider>
   );
 }
 

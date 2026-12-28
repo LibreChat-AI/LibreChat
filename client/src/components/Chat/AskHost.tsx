@@ -1,7 +1,7 @@
 import { useContext, useMemo, useRef } from 'react';
 import { replaceEqualDeep } from '@tanstack/react-query';
 import { collectLiveAskToolCallIds } from '@librechat/chat';
-import { AskAnswerHostProvider, useAskAnswerHost } from '@librechat/chat/react';
+import { AskAnswerHostProvider } from '@librechat/chat/react';
 import type { LiveAskPauses } from '@librechat/chat/react';
 import type { TMessage } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
@@ -40,28 +40,17 @@ export default function AskHost({
 const noPauses: LiveAskPauses = { ids: [], hasUnattributed: false };
 
 /**
- * The ask host of the message list: its pauses come from the messages the list draws, not from
- * {@link AskHost}, which reads their cache for itself. The cache tells its readers of a change a
- * moment later, and a reader that redraws in between already has the new messages, so the two can
- * differ and the list would draw a question twice.
+ * The live pauses in the messages a list draws, for the list to provide over {@link AskHost}'s,
+ * which reads their cache for itself. The cache tells its readers of a change a moment later, and
+ * a reader that redraws in between already has the new messages, so the two can differ and the
+ * list would draw a question twice. A hook, as the list draws every frame of a reply: a component
+ * around it would be drawn with each.
  */
-export function MessagesAskHost({
-  messages,
-  children,
-}: {
-  messages: TMessage[] | null;
-  children?: ReactNode;
-}) {
-  const saveDrafts = useAskAnswerHost();
+export function useDrawnAskPauses(messages: TMessage[] | null): LiveAskPauses {
   /** Kept while its content is the same, so a frame of a reply redraws no progress card. */
   const previous = useRef(noPauses);
-  const pauses = useMemo(() => {
+  return useMemo(() => {
     previous.current = replaceEqualDeep(previous.current, collectLiveAskToolCallIds(messages));
     return previous.current;
   }, [messages]);
-  return (
-    <AskAnswerHostProvider saveDrafts={saveDrafts} liveAskPauses={pauses}>
-      {children}
-    </AskAnswerHostProvider>
-  );
 }

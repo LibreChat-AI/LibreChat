@@ -1,10 +1,10 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
 import { AskUserQuestionProgress } from '@librechat/chat/components';
-import { useAskAnswerHost, useLiveAskPauses } from '@librechat/chat/react';
+import { useAskAnswerHost, useLiveAskPauses, LiveAskPausesContext } from '@librechat/chat/react';
 import type { LiveAskPauses } from '@librechat/chat/react';
 import type { TMessage } from 'librechat-data-provider';
-import AskHost, { MessagesAskHost } from '../AskHost';
+import AskHost, { useDrawnAskPauses } from '../AskHost';
 import { ChatContext } from '~/Providers/ChatContext';
 
 let mockPauses = { ids: [] as string[], hasUnattributed: false };
@@ -56,7 +56,7 @@ describe('AskHost live pauses', () => {
   });
 });
 
-describe('MessagesAskHost', () => {
+describe('useDrawnAskPauses', () => {
   const reply = (content: TMessage['content']): TMessage[] => [
     {
       messageId: 'reply-1',
@@ -78,11 +78,25 @@ describe('MessagesAskHost', () => {
         },
       },
     ]);
+  /** Provides the pauses as the chat's screen does. */
+  function DrawnList({
+    messages,
+    children,
+  }: {
+    messages: TMessage[] | null;
+    children: React.ReactNode;
+  }) {
+    return (
+      <LiveAskPausesContext.Provider value={useDrawnAskPauses(messages)}>
+        {children}
+      </LiveAskPausesContext.Provider>
+    );
+  }
   const view = (messages: TMessage[] | null) => (
     <AskHost saveDrafts={false}>
-      <MessagesAskHost messages={messages}>
+      <DrawnList messages={messages}>
         <AskUserQuestionProgress args='{"question":"Ready?"}' toolCallId="call-1" />
-      </MessagesAskHost>
+      </DrawnList>
     </AskHost>
   );
 
@@ -116,9 +130,9 @@ describe('MessagesAskHost', () => {
       }
       const probe = (messages: TMessage[]) => (
         <AskHost saveDrafts={saveDrafts}>
-          <MessagesAskHost messages={messages}>
+          <DrawnList messages={messages}>
             <Probe />
-          </MessagesAskHost>
+          </DrawnList>
         </AskHost>
       );
       const { rerender } = render(probe(paused('call-1')));
