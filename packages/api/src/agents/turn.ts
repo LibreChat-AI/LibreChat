@@ -18,9 +18,12 @@ export type TurnRequest = {
 export const isAnswerEdit = (turn?: { editedContent?: unknown }): boolean =>
   Boolean(turn?.editedContent);
 
-/** Fails when the message that such a turn is to change was written by a person. */
-export function assertAnswer(message?: { isCreatedByUser?: boolean } | null): void {
-  if (message?.isCreatedByUser === true) {
+/** Fails when the last message, which such a turn is to change, was written by a person. */
+export function assertAnswer(
+  edits: boolean | undefined,
+  messages: readonly { isCreatedByUser?: boolean }[],
+): void {
+  if (edits && messages[messages.length - 1]?.isCreatedByUser === true) {
     throw Object.assign(new Error('Only an answer can be changed this way.'), {
       statusCode: 400,
       code: 'NOT_AN_ANSWER',

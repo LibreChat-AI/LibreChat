@@ -478,9 +478,7 @@ class BaseClient {
       this.skipSaveUserMessage,
     );
     this.currentMessages = (await this.loadHistory(conversationId, head, reusedUserMessage)) ?? [];
-    if (isEdited) {
-      assertAnswer(this.currentMessages.at(-1));
-    }
+    assertAnswer(isEdited, this.currentMessages);
     this.conversationId = conversationId;
     this.reusedUserMessage = reusedUserMessage;
 

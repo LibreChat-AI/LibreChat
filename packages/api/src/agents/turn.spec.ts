@@ -14,9 +14,11 @@ describe('a turn that changes an answer', () => {
   });
 
   it('changes nothing that a person wrote', () => {
-    expect(() => assertAnswer({ isCreatedByUser: true })).toThrow(/Only an answer/);
-    expect(() => assertAnswer({ isCreatedByUser: false })).not.toThrow();
-    expect(() => assertAnswer(undefined)).not.toThrow();
+    const [question, answer] = [{ isCreatedByUser: true }, { isCreatedByUser: false }];
+    expect(() => assertAnswer(true, [answer, question])).toThrow(/Only an answer/);
+    expect(() => assertAnswer(true, [question, answer])).not.toThrow();
+    expect(() => assertAnswer(true, [])).not.toThrow();
+    expect(() => assertAnswer(false, [answer, question])).not.toThrow();
   });
 });
 
