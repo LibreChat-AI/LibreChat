@@ -1,6 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import { ErrorTypes } from 'librechat-data-provider';
-import { findLdapUser, resolveLdapId } from './ldap';
+import { findLdapUser, ldapProfile, resolveLdapId } from './ldap';
 
 describe('resolveLdapId', () => {
   const entry = { employeeId: 'e1', uid: 'u1', sAMAccountName: 's1', mail: 'm1@example.com' };
@@ -20,6 +20,50 @@ describe('resolveLdapId', () => {
       expect.stringMatching(/employeeId, uid, sAMAccountName, mail.*LDAP_ID/),
     );
     error.mockRestore();
+  });
+});
+
+describe('ldapProfile', () => {
+  it('keeps opaque IDs distinct and produces stable bounded addresses', () => {
+    const ids = [
+      'A',
+      'a',
+      ' a ',
+      'cn=Lee,ou=Users',
+      'é'.repeat(1000),
+      Buffer.from([255, 0, 1]).toString('base64'),
+    ];
+    const addresses = ids.map((id) => ldapProfile({}, id, {})?.email);
+    expect(new Set(addresses).size).toBe(ids.length);
+    for (const [i, id] of ids.entries()) {
+      expect(addresses[i]).toMatch(/^[a-f0-9]{64}@ldap[.]local$/);
+      expect(ldapProfile({}, id, {})?.email).toBe(addresses[i]);
+    }
+  });
+
+  it('falls back to mail or the ID when configured attributes are blank', () => {
+    const fields = { email: 'businessMail' };
+    const entry = { businessMail: ['  '], mail: 'alex@example.com' };
+    expect(ldapProfile(entry, 'one', fields)?.email).toBe(entry.mail);
+    expect(ldapProfile({ mail: ['', entry.mail] }, 'one', fields)?.email).toBe(entry.mail);
+    expect(ldapProfile({ ...entry, mail: ' ' }, 'one', fields)?.email).toBe(
+      ldapProfile({}, 'one', fields)?.email,
+    );
+  });
+
+  it('reads configured list attributes without flattening the whole entry', () => {
+    expect(
+      ldapProfile(
+        {
+          aliases: ['alex', 'lee'],
+          emails: ['a@example.com', 'b@example.com'],
+          first: ['Alex', 'Jo'],
+          last: 'Lee',
+        },
+        'one',
+        { username: 'aliases', email: 'emails', fullName: 'first,last' },
+      ),
+    ).toMatchObject({ username: 'alex', email: 'a@example.com', name: 'Alex Jo Lee' });
   });
 });
 

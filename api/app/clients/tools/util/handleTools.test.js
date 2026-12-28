@@ -107,7 +107,7 @@ jest.mock('~/config', () => ({
   })),
 }));
 
-const { Calculator } = require('@librechat/agents');
+const { BoundedCalculator } = require('@librechat/api');
 const { Tools, Constants } = require('librechat-data-provider');
 const { ASK_USER_QUESTION_TOOL_NAME, STANDARD_MCP_CAPABILITY_PROFILE } = require('@librechat/api');
 
@@ -210,7 +210,7 @@ describe('Tool Handlers', () => {
     let loadTool2;
     let loadTool3;
     const sampleTools = [...initialTools, 'calculator'];
-    let ToolClass2 = Calculator;
+    const ToolClass2 = BoundedCalculator;
     let remainingTools = availableTools.filter(
       (tool) => sampleTools.indexOf(tool.pluginKey) === -1,
     );

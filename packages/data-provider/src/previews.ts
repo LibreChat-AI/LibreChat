@@ -79,11 +79,14 @@ export const COMMAND_RESULT_MARKER: RegExp =
  * The exit-status trailer the attached-workspace `bash_tool` appends to its output
  * (`formatCommandResult` in `packages/api/src/code/command.ts`), anchored to the end. Shared so
  * the card that reads the verdict and the server that bounds previews agree on its extent.
- * Group 1 holds the endings, without the guidance that may follow them.
+ * Group 1 holds the endings, without the guidance that may follow them, and `own` the names of the
+ * secrets for which the person needs a value of their own.
  */
 export const COMMAND_RESULT_TRAILER: RegExp = new RegExp(
   `\\n((?:${COMMAND_RESULT_MARKER.source})+)` +
     '(?:\\nThe machine ran out of memory [^\\n]*)?' +
     '(?:\\nCommand reached timeoutMs: [^\\n]*)?' +
-    '(?:\\n\\[directory hint: [^\\n]*\\])?$',
+    '(?:\\n\\[directory hint: [^\\n]*\\])?' +
+    '(?:\\n\\[own secrets needed: (?<own>[A-Z_][A-Z0-9_]*(?:, [A-Z_][A-Z0-9_]*)*)\\.[^\\n]*\\])?' +
+    '(?:\\n\\[secrets not available: [^\\n]*\\])?$',
 );

@@ -161,6 +161,7 @@ import { createMCPServerMethods, type MCPServerMethods } from './mcpServer';
 import { createCodeEnvironmentMethods, type CodeEnvironmentMethods } from './codeEnvironment';
 /* Plugin Auth */
 import { createPluginAuthMethods, type PluginAuthMethods } from './pluginAuth';
+import { createAgentSecretMethods, type AgentSecretMethods } from './agentSecret';
 /* Permissions */
 import { createAccessRoleMethods, type AccessRoleMethods } from './accessRole';
 import { createUserGroupMethods, type UserGroupMethods, type UserGroupDeps } from './userGroup';
@@ -443,6 +444,7 @@ export type AllMethods = {
   ShareMethods &
   AccessRoleMethods &
   PluginAuthMethods &
+  AgentSecretMethods &
   ActionMethods &
   LegacyMethods &
   HandoffMethods &
@@ -745,6 +747,7 @@ export function createMethods(
     ...createAuditLogMethods(mongoose),
     ...createShareMethods(mongoose),
     ...createPluginAuthMethods(mongoose),
+    ...createAgentSecretMethods(mongoose),
     /* Tier 1 */
     ...actionMethods,
     ...createLegacyMethods(mongoose),
@@ -898,6 +901,7 @@ export type {
   SharedLinkAccessRecord,
   AccessRoleMethods,
   PluginAuthMethods,
+  AgentSecretMethods,
   ActionMethods,
   LegacyMethods,
   HandoffMethods,

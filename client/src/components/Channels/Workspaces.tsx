@@ -273,6 +273,8 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
       .filter((workspace) => workspace.status === 'active')
       .map((workspace) => workspace.teamId),
   ).size;
+  /* Set up is for whoever may connect a workspace; anyone else opens the same dialog to read it. */
+  const setsUp = count === 0 && first?.configured === true && first.canManage;
   let description = localize('com_ui_loading');
   /* A failed load says so below the row, so the row stops claiming to load. */
   if (first || status.isError) description = localize('com_ui_slack_row_description');
@@ -317,7 +319,7 @@ function OwnedWorkspaces({ principalKey, hint }: { principalKey: string; hint: '
             disabled={status.isLoading}
             onClick={() => setOpen(true)}
           >
-            {localize(count > 0 || !first?.configured ? 'com_ui_manage' : 'com_ui_slack_setup')}
+            {localize(setsUp ? 'com_ui_slack_setup' : 'com_ui_manage')}
           </Button>
         </SettingsRow>
         {status.isError && (

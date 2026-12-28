@@ -8,6 +8,7 @@ import {
   escapeRegExp,
   getAccessToken,
   messagesView,
+  mockReply,
   requestJson,
   sendMessage,
 } from '../helpers';
@@ -192,6 +193,50 @@ test.describe('ask question batch refinements', () => {
         timeout: 30000,
       });
       expect(generationStarts).toEqual([]);
+    } finally {
+      await abortPausedRun(page);
+      await cleanupAgent(page, agentId);
+    }
+  });
+
+  test('an answer written with Shift+Enter is sent and recorded as two lines @scenario:ask-batch-answer-keeps-lines', async ({
+    page,
+  }) => {
+    test.setTimeout(120000);
+    const label = `${Date.now()}-${Math.floor(Math.random() * 1e4)}`;
+    const questions = buildBatch(label);
+    let agentId: string | undefined;
+
+    try {
+      const agent = await createAgent(page);
+      agentId = agent.id;
+      const card = await openBatch(page, agent, label);
+      for (const question of questions.slice(0, 2)) {
+        const field = answerField(card, question.question);
+        await field.fill('typed-answer');
+        await field.press('Enter');
+      }
+
+      const last = answerField(card, questions[2].question);
+      await last.click();
+      await page.keyboard.type('first line');
+      await page.keyboard.press('Shift+Enter');
+      await page.keyboard.type('second line');
+      const [resume] = await Promise.all([
+        page.waitForRequest(isResumeRequest),
+        last.press('Enter'),
+      ]);
+      expect((resume.postDataJSON() as AskResumeBody).answers?.[questions[2].id]).toBe(
+        'first line\nsecond line',
+      );
+
+      await expect(mockReply(page)).toBeVisible({ timeout: 30000 });
+      await expect(page.getByTestId('stop-generation-button')).toBeHidden({ timeout: 30000 });
+      await card.getByTestId('ask-user-question-call').getByRole('button').click();
+      /* The test id marks the record's header row; the answers open beside it. */
+      const answer = card.getByText('first line');
+      await expect(answer).toBeVisible();
+      expect(await answer.innerText()).toContain('first line\nsecond line');
     } finally {
       await abortPausedRun(page);
       await cleanupAgent(page, agentId);

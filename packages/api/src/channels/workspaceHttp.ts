@@ -72,15 +72,25 @@ export interface SlackWorkspaceHandlers {
 function missing(
   workspace: Pick<SlackWorkspace, 'status' | 'scopes'>,
   nativeSessions: boolean,
+  requireSlackLinkEmailMatch?: boolean,
 ): Pick<SlackWorkspace, 'missingScopes'> {
   if (workspace.status !== 'active') return {};
-  const missingScopes = missingSlackScopes(workspace.scopes, nativeSessions);
+  const missingScopes = missingSlackScopes(
+    workspace.scopes,
+    nativeSessions,
+    requireSlackLinkEmailMatch,
+  );
   return missingScopes.length ? { missingScopes } : {};
 }
 
 /** The manifest for a registered app, whose Slack-assigned ID lets the webhook URLs be filled in. */
 function appManifest(
-  settings: { configured: boolean; nativeSessions: boolean; setup?: SlackWebhookSetup },
+  settings: {
+    configured: boolean;
+    nativeSessions: boolean;
+    requireSlackLinkEmailMatch?: boolean;
+    setup?: SlackWebhookSetup;
+  },
   tenantId: string | undefined,
   { appId, name }: Pick<SlackAppRegistration, 'appId' | 'name'>,
 ): SlackWorkspaceManifest | undefined {
@@ -91,6 +101,7 @@ function appManifest(
       name,
       redirectUri: setup.redirectUri,
       nativeSessions: settings.nativeSessions,
+      requireSlackLinkEmailMatch: settings.requireSlackLinkEmailMatch,
       tenantId: tenantId || '_',
       appId,
       eventsBaseUrl: setup.eventsBaseUrl,
@@ -113,6 +124,7 @@ export function createSlackWorkspaceHandlers(deps: {
     configured: boolean;
     /** The gateway's setting, against which stored installations are checked for missing scopes. */
     nativeSessions: boolean;
+    requireSlackLinkEmailMatch?: boolean;
     pageSize: number;
     maxBotManagers: number;
     setup?: SlackWebhookSetup;
@@ -388,7 +400,7 @@ export function createSlackWorkspaceHandlers(deps: {
         ...(settings.configured && gatewaySeen !== undefined ? { gatewaySeen } : {}),
         workspace: {
           ...workspace,
-          ...missing(workspace, settings.nativeSessions),
+          ...missing(workspace, settings.nativeSessions, settings.requireSlackLinkEmailMatch),
           canManageBot: true,
         },
       });
@@ -411,7 +423,7 @@ export function createSlackWorkspaceHandlers(deps: {
         ...workspaces,
         workspaces: workspaces.workspaces.map((workspace) => ({
           ...workspace,
-          ...missing(workspace, settings.nativeSessions),
+          ...missing(workspace, settings.nativeSessions, settings.requireSlackLinkEmailMatch),
           canManageBot: canManage || workspace.canManageBot === true,
         })),
       });

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
+import { isCommandSecretsPublicKey } from '@librechat/code/secrets';
 import {
   CODE_ENVIRONMENT_COMMAND_TIMEOUT_HARD_MAX_MS,
   CODE_WORKSPACE_ID_PATTERN,
@@ -53,6 +54,8 @@ export type CodeBridgeWorkerStatus = {
   editFileFeatures?: WorkspaceEditFileFeature[];
   /** Negotiated command features; unknown names are dropped. */
   commandFeatures?: WorkspaceCommandFeature[];
+  /** The key of this start of the worker, to seal the secrets of a command with. */
+  commandSecrets?: { publicKey: string };
   maxCommandTimeoutMs?: number;
 };
 
@@ -292,6 +295,14 @@ function knownFeatures<T extends string>(known: readonly T[], value: unknown): T
   return known.filter((feature) => value.includes(feature));
 }
 
+/** Another version is one that this server cannot seal for, which is the same as none. */
+function readCommandSecretsKey(value: unknown): CodeBridgeWorkerStatus['commandSecrets'] {
+  if (typeof value !== 'object' || value == null) return undefined;
+  if (!('version' in value) || value.version !== 1 || !('publicKey' in value)) return undefined;
+  const { publicKey } = value;
+  return isCommandSecretsPublicKey(publicKey) ? { publicKey } : undefined;
+}
+
 function validWorkspaceCapabilities(value: unknown): value is {
   protocolVersion: 1;
   /** Raw advertised names; read through `knownWorkspaceOperations`. */
@@ -300,6 +311,7 @@ function validWorkspaceCapabilities(value: unknown): value is {
   programmaticLanguages?: unknown;
   editFileFeatures?: unknown;
   commandFeatures?: unknown;
+  commandSecrets?: unknown;
 } {
   if (value == null || typeof value !== 'object' || Array.isArray(value)) return false;
   const capabilities = value as Record<string, unknown>;
@@ -506,7 +518,12 @@ export async function getCodeBridgeWorkerStatus({
     }
     let workspaceStatus: Pick<
       CodeBridgeWorkerStatus,
-      'operations' | 'workspaces' | 'programmaticLanguages' | 'editFileFeatures' | 'commandFeatures'
+      | 'operations'
+      | 'workspaces'
+      | 'programmaticLanguages'
+      | 'editFileFeatures'
+      | 'commandFeatures'
+      | 'commandSecrets'
     > = {};
     if (validWorkspaceCapabilities(capabilities?.workspaceTools)) {
       workspaceStatus = {
@@ -540,6 +557,10 @@ export async function getCodeBridgeWorkerStatus({
       );
       if (commandFeatures.length > 0) {
         workspaceStatus.commandFeatures = commandFeatures;
+      }
+      const commandSecrets = readCommandSecretsKey(capabilities.workspaceTools.commandSecrets);
+      if (commandSecrets) {
+        workspaceStatus.commandSecrets = commandSecrets;
       }
     } else if (validLegacyWorkspaceCapabilities(capabilities?.workspaceTools)) {
       workspaceStatus = {

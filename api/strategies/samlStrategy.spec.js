@@ -51,6 +51,7 @@ jest.mock('@librechat/api', () => ({
   createSamlRelayBinding: jest.requireActual('@librechat/api').createSamlRelayBinding,
   withSamlRequestCorrelation: jest.requireActual('@librechat/api').withSamlRequestCorrelation,
   createSamlRequestStore: () => ({ cacheProvider: {}, accept: mockAccept }),
+  samlProfile: jest.requireActual('@librechat/api').samlProfile,
   findSamlUser: jest.requireActual('@librechat/api').findSamlUser,
   deleteReplacedAvatar: jest.fn(),
   saveIdentityProviderAvatar: jest.requireActual('@librechat/api').saveIdentityProviderAvatar,
@@ -75,7 +76,7 @@ jest.mock('@librechat/api', () => ({
   }),
   resolveAppConfigForUser: jest.fn(async (_getAppConfig, _user) => ({})),
   resolvePreAuthAppConfig: jest.requireActual('@librechat/api').resolvePreAuthAppConfig,
-  resolveSamlSubject: jest.fn((profile) => ({ nameID: profile.nameID })),
+  resolveSamlSubject: jest.fn(jest.requireActual('@librechat/api').resolveSamlSubject),
   TRANSIENT_SAML_NAME_ID_FORMAT: 'urn:oasis:names:tc:SAML:2.0:nameid-format:transient',
 }));
 jest.mock('~/server/services/Config/EndpointService', () => ({
@@ -341,6 +342,63 @@ u7wlOSk+oFzDIO/UILIA
     resizeAvatar.mockResolvedValue(Buffer.from('safe avatar'));
 
     await setupSaml();
+  });
+
+  it('returns a regular sign-in failure for a new user without email', async () => {
+    const { user } = await validate({ nameID: 'new-person' });
+    expect(user).toBe(false);
+    expect(require('~/models').createUserIfAbsent).not.toHaveBeenCalled();
+  });
+
+  it.each([{ email: undefined }, { email: ['a@example.com', 'b@example.com'] }])(
+    'continues a bound account by NameID without a unique email: %p',
+    async ({ email }) => {
+      require('@librechat/api').isEmailDomainAllowed.mockImplementation(
+        jest.requireActual('@librechat/api').isEmailDomainAllowed,
+      );
+      findUser.mockResolvedValue({
+        _id: 'owner',
+        provider: 'saml',
+        samlId: 'one',
+        email: 'one@example.com',
+      });
+      const { user } = await validate({ nameID: 'one', username: 'login', email });
+      expect(user).toMatchObject({ _id: 'owner', email: 'one@example.com' });
+    },
+  );
+
+  it('requires a current email claim when a domain allowlist is configured', async () => {
+    require('@librechat/api').isEmailDomainAllowed.mockImplementation(
+      jest.requireActual('@librechat/api').isEmailDomainAllowed,
+    );
+    getAppConfig.mockResolvedValue({ registration: { allowedDomains: ['example.com'] } });
+    findUser.mockResolvedValue({
+      _id: 'owner',
+      provider: 'saml',
+      samlId: 'one',
+      email: 'one@example.com',
+    });
+    const { user, details } = await validate({ nameID: 'one' });
+    expect(user).toBe(false);
+    expect(details.message).toBe('Email domain not allowed');
+  });
+
+  it.each([1, 2])(
+    'uses one distinct address and scalar names from list claims (%i entries)',
+    async (count) => {
+      const { user } = await validate({
+        nameID: 'one',
+        email: Array(count).fill('one@example.com'),
+        given_name: ['Ana', 'Lee'],
+        username: ['a', 'lee'],
+      });
+      expect(user).toMatchObject({ email: 'one@example.com', name: 'Ana Lee', username: 'a_lee' });
+    },
+  );
+
+  it('refuses ambiguous addresses', async () => {
+    const { user } = await validate({ nameID: 'one', email: ['a@example.com', 'b@example.com'] });
+    expect(user).toBe(false);
   });
 
   it('requires correlation before looking up a user', async () => {
@@ -636,18 +694,21 @@ u7wlOSk+oFzDIO/UILIA
     });
   });
 
-  it.each([undefined, '', '   '])('should reject an invalid NameID value: %p', async (nameID) => {
-    const { findUser, claimSamlIdentity } = require('~/models');
-    const { resolveSamlSubject } = require('@librechat/api');
-    resolveSamlSubject.mockReturnValueOnce({ error: 'missing_name_id' });
+  it.each([undefined, '', '   ', [['one']]])(
+    'should reject an invalid NameID value: %p',
+    async (nameID) => {
+      const { findUser, claimSamlIdentity } = require('~/models');
 
-    const result = await validate({ ...baseProfile, nameID });
+      const result = await validate({ ...baseProfile, nameID });
 
-    expect(result.user).toBe(false);
-    expect(result.details.message).toBe(require('librechat-data-provider').ErrorTypes.AUTH_FAILED);
-    expect(findUser).not.toHaveBeenCalled();
-    expect(claimSamlIdentity).not.toHaveBeenCalled();
-  });
+      expect(result.user).toBe(false);
+      expect(result.details.message).toBe(
+        require('librechat-data-provider').ErrorTypes.AUTH_FAILED,
+      );
+      expect(findUser).not.toHaveBeenCalled();
+      expect(claimSamlIdentity).not.toHaveBeenCalled();
+    },
+  );
 
   it('should reject a transient NameID', async () => {
     const { findUser } = require('~/models');

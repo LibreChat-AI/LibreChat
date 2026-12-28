@@ -1302,6 +1302,100 @@ export type Agent = {
   runtime?: AgentRuntimeKind;
 };
 
+/** Who may use a secret of an agent. */
+export interface AgentSecretUses {
+  /** Commands on connected computers, which find it in the variable of its name. */
+  coding: boolean;
+}
+
+/** A secret of an agent, as its editors see it. It never holds the value or a part of it. */
+export interface AgentSecret {
+  name: string;
+  /** The only hosts that receive the value from a command, in a request header. */
+  hosts: string[];
+  uses: AgentSecretUses;
+  /** For people who enter a value of their own, who can all read it. */
+  note?: string;
+  /** Whether a value is there. */
+  saved: boolean;
+  /** Why a value that was saved is gone. */
+  lost?: 'account_deleted';
+  setAt?: string;
+  /** Who saved the value, while that account exists. */
+  setBy?: { id: string; name?: string };
+}
+
+/** Who may run the agent, and so has it use its secrets. */
+export interface AgentSecretAudience {
+  public: boolean;
+  users: number;
+  groups: number;
+  roles: number;
+}
+
+export interface AgentSecretsResponse {
+  secrets: AgentSecret[];
+  audience: AgentSecretAudience;
+  limits: { maxPerAgent: number; maxNoteLength: number };
+}
+
+export interface AgentSecretRequest {
+  agentId: string;
+  name: string;
+}
+
+/** Without a value, the one that is saved stays. */
+export interface SaveAgentSecretRequest extends AgentSecretRequest {
+  hosts: string[];
+  uses: AgentSecretUses;
+  note?: string;
+  value?: string;
+}
+
+/** Why a request for a secret was refused. The client has a text for each. */
+export type AgentSecretRefusal =
+  | 'agent_not_found'
+  | 'secret_not_found'
+  | 'secrets_disabled'
+  | 'invalid_request'
+  | 'invalid_name'
+  | 'invalid_value'
+  | 'invalid_hosts'
+  | 'hosts_needed'
+  | 'note_too_long'
+  | 'name_taken'
+  | 'too_many_secrets'
+  | 'values_too_long'
+  | 'value_needed'
+  | 'internal_error';
+
+/**
+ * A secret of an agent for which this person can save a value of their own. It is used where they
+ * run the agent on their own computer.
+ */
+export interface OwnAgentSecret {
+  agentId: string;
+  /** Missing where the person can no longer open the agent. */
+  agentName?: string;
+  name: string;
+  /** Where the value is sent. With a saved value, only the hosts that were there when it was saved. */
+  hosts: string[];
+  /** Hosts that an editor added since. The value goes there once the person saves it again. */
+  newHosts?: string[];
+  note?: string;
+  setAt?: string;
+}
+
+export interface OwnAgentSecretsResponse {
+  secrets: OwnAgentSecret[];
+}
+
+/** `hosts` are the ones the person was shown. */
+export interface SaveOwnAgentSecretRequest extends AgentSecretRequest {
+  value: string;
+  hosts: string[];
+}
+
 export type TAgentsMap = Record<string, Agent | undefined>;
 
 export type AgentCreateParams = {

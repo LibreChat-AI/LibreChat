@@ -3,6 +3,9 @@
   "ts-node": {
     "esm": false,
     "transpileOnly": true,
+    "moduleTypes": {
+      "../../vendor/code/*.js": "cjs"
+    },
     "compilerOptions": {
       "module": "commonjs"
     }

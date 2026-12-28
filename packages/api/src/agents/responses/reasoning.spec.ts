@@ -9,6 +9,7 @@ import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { Response as ServerResponse } from 'express';
 import type { Response as ResponsesBody } from './types';
 import type { BaseInitializeParams } from '~/types';
+import type { InternalMessage } from './service';
 import {
   buildAggregatedResponse,
   createAggregatorEventHandlers,
@@ -27,6 +28,7 @@ import { createPrivateTextCipher } from '~/protection/private/crypto';
 import { initializeCustom } from '~/endpoints/custom/initialize';
 import { prepareResponseReasoningPrompt } from './prompt';
 import { formatResponseMessages } from './continuation';
+import { assembleSystemPrompt } from '../systemParts';
 import { createResponseTracker } from './handlers';
 
 const owner = { userId: 'owner', tenantId: 'tenant' };
@@ -64,6 +66,93 @@ const openaiOutput = {
     },
   ],
 };
+
+it.each([
+  { instructions: 'Brief.' },
+  { instructions: 'Brief.', endpoint: 'azureOpenAI' },
+  { instructions: 'Long instructions. '.repeat(1024) },
+  { additional_instructions: 'Remember this.' },
+  { toolContextMap: { search: 'Use search.' } },
+  { dynamicToolContextMap: { clock: 'Today is Monday.' } },
+  { instructions: '' },
+  { instructions: 'Remove after turn one.', next: '' },
+  { instructions: '', next: 'Start on turn two.' },
+  { instructions: 'First.', next: 'Changed.' },
+])('keeps one copy of the current instructions across four stored questions (case %#)', (parts) => {
+  const history: (InternalMessage & {
+    responseReasoning?: ReturnType<typeof getPrivateResponseReasoning>;
+  })[] = [];
+  const expected: number[] = [];
+  const counts: number[] = [];
+  let retained = '';
+  for (let turn = 1; turn <= 4; turn++) {
+    const modelKwargs: { previous_response_id?: string; include?: string[] } = {};
+    const current = 'next' in parts && turn > 1 ? { instructions: parts.next } : parts;
+    const instructions = Object.values(assembleSystemPrompt(current)).join('');
+    const agent = {
+      ...config,
+      ...current,
+      model_parameters: { model: config.model, useResponsesApi: true, modelKwargs },
+    };
+    const question = { role: 'user' as const, content: 'Q' };
+    const { formattedMessages, reasonState } = prepareResponseReasoningPrompt(
+      {
+        formattedMessages: formatResponseMessages([...history, question], new Set(), false, true)
+          .messages,
+        modelBoundFiles: [],
+        initialSummary: undefined,
+        indexTokenCountMap: undefined,
+        hasVideo: false,
+      },
+      {
+        principal: owner,
+        primaryConfig: agent,
+        runAgents: [agent],
+        key,
+        request: {
+          input: question.content,
+          store: true,
+          previous_response_id: history[history.length - 1]?.messageId,
+        },
+        previousMessages: history,
+      },
+    );
+    // The provider retains both the system message and the exchange behind its pointer.
+    const { previous_response_id: pointer, include } = agent.model_parameters.modelKwargs;
+    expect(include).toEqual(
+      agent.endpoint === 'azureOpenAI' ? ['reasoning.encrypted_content'] : undefined,
+    );
+    if (!instructions && !('next' in parts) && turn > 1)
+      expect(pointer).toBe('resp_provider_' + (turn - 1));
+    retained =
+      (pointer ? retained : '') + instructions + formattedMessages.map((m) => m.text).join('');
+    counts.push(retained.length);
+    expected.push(instructions.length + 2 * turn - 1);
+    retained += 'A';
+
+    reasonState.capture(
+      {
+        content: 'A',
+        response_metadata: {
+          ...openaiOutput,
+          __openai_responses_origin__: 'native',
+          id: 'resp_provider_' + turn,
+          store: true,
+        },
+      },
+      { langgraph_node: 'agent=agent' },
+    );
+    const response = visible('A');
+    reasonState.append(response);
+    history.push(question, {
+      role: 'assistant',
+      content: 'A',
+      messageId: 'resp_local_' + turn,
+      responseReasoning: getPrivateResponseReasoning(response),
+    });
+  }
+  expect(counts).toEqual(expected);
+});
 
 it('round trips provider-encrypted OpenAI reasoning through a stateless caller without exposing the upstream value', async () => {
   const wire: Record<string, unknown>[] = [];

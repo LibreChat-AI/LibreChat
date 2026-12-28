@@ -157,6 +157,7 @@ export function createSlackWorkspaceRuntime(
           return buildSlackWorkspaceManifest({
             redirectUri,
             nativeSessions: channels.nativeSessions,
+            requireSlackLinkEmailMatch: channels.requireSlackLinkEmailMatch,
             ...(webhooks && {
               tenantId: getTenantId() || '_',
               eventsBaseUrl,
@@ -176,6 +177,7 @@ export function createSlackWorkspaceRuntime(
       return {
         configured,
         nativeSessions: channels.nativeSessions,
+        requireSlackLinkEmailMatch: channels.requireSlackLinkEmailMatch,
         setup: {
           redirectUri,
           eventsBaseUrl,

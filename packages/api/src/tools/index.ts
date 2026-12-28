@@ -11,3 +11,4 @@ export * from './available';
 export * from './schema';
 export * from './clamp';
 export { createToolValueReader } from './value';
+export { BoundedCalculator } from './calculator';

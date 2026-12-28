@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useReducer } from 'react';
+import { flushSync } from 'react-dom';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { DndProvider } from 'react-dnd';
@@ -549,6 +550,87 @@ describe('PinnedSection unified list', () => {
       }
     },
   );
+
+  /* A hover's update waits its turn to render, while a finished request renders
+   * the section at once. */
+  describe('when a finished request renders the section first', () => {
+    const renderRefreshable = () => {
+      const rows = [pinnedConvo('c1', 'First'), pinnedConvo('c2', 'Second')];
+      const request = { finish: () => {} };
+      const Host = () => {
+        const [, refresh] = useReducer((count: number) => count + 1, 0);
+        request.finish = () => flushSync(refresh);
+        return <PinnedSection conversations={[...rows]} toggleNav={jest.fn()} />;
+      };
+      render(
+        <DndProvider backend={HTML5Backend}>
+          <Host />
+        </DndProvider>,
+      );
+      return request;
+    };
+
+    it('saves the order a drag shows', () => {
+      const frames: FrameRequestCallback[] = [];
+      jest
+        .spyOn(window, 'requestAnimationFrame')
+        .mockImplementation((callback) => frames.push(callback));
+      const request = renderRefreshable();
+      const rowOf = (node: HTMLElement) => node.parentElement as HTMLElement;
+      const [target, source] = screen.getAllByTestId('pinned-convo').map(rowOf);
+      for (const row of [target, source]) {
+        jest.spyOn(row, 'getBoundingClientRect').mockImplementation(() => {
+          const top = screen.getAllByTestId('pinned-convo').map(rowOf).indexOf(row) * 40;
+          return new DOMRect(0, top, 100, 40);
+        });
+      }
+      const drag = (node: HTMLElement, type: string, clientY: number) =>
+        fireEvent(node, new MouseEvent(type, { bubbles: true, clientX: 10, clientY }));
+      const frame = (after = () => {}) =>
+        act(() => {
+          frames.splice(0).forEach((run) => run(0));
+          after();
+        });
+
+      drag(source, 'dragstart', 60);
+      drag(source, 'dragover', 60);
+      frame();
+      drag(target, 'dragover', 10);
+      frame();
+      /* A hover reads the pointer's position of the one before it. */
+      drag(target, 'dragover', 10);
+      frame(request.finish);
+      expect(itemLabels()).toEqual(['Second', 'First']);
+
+      drag(source, 'dragover', 10);
+      drag(source, 'drop', 10);
+      drag(source, 'dragend', 10);
+      expect(itemLabels()).toEqual(['Second', 'First']);
+      expect(mockUpdatePinnedOrder.mock.calls.map(([order]) => order)).toEqual([
+        ['convo:c2', 'convo:c1'],
+      ]);
+    });
+
+    it('goes on from the order that Alt+Arrow shows', () => {
+      const request = renderRefreshable();
+      const press = (key: string) =>
+        act(() => {
+          screen
+            .getByText('First')
+            .dispatchEvent(new KeyboardEvent('keydown', { key, altKey: true, bubbles: true }));
+          request.finish();
+        });
+
+      press('ArrowDown');
+      expect(itemLabels()).toEqual(['Second', 'First']);
+      press('ArrowUp');
+      expect(itemLabels()).toEqual(['First', 'Second']);
+      expect(mockUpdatePinnedOrder.mock.calls.map(([order]) => order)).toEqual([
+        ['convo:c2', 'convo:c1'],
+        ['convo:c1', 'convo:c2'],
+      ]);
+    });
+  });
 
   /* An arrangement that arrives while the order is reconciling is held and
    * written when the fresh order lands. The flush runs on every settle, so it

@@ -393,6 +393,39 @@ describe('code environment registry', () => {
     ).resolves.toEqual([environment]);
   });
 
+  test.each([
+    ['a person', 'user'],
+    ['the operator', 'deployment'],
+    ['nobody in particular', undefined],
+  ] as const)('says that a computer is of %s, also from the cache', async (_, type) => {
+    const registry = createCodeEnvironmentRegistry(mongoose, {
+      configurationCache: createSharedCache(),
+    });
+    const ownerId = new Types.ObjectId();
+    const actor = { userId: ownerId, role: 'USER', idOnTheSource: null };
+    await registry.register({
+      actor,
+      environment: {
+        id: 'some-computer',
+        name: 'Some computer',
+        type: 'attached',
+        baseURL: 'https://code.example.com',
+        controlPlaneId: 'shared-code-api',
+        workerId: 'some-computer',
+        ...(type && { workerPrincipal: { type, id: ownerId.toString() } }),
+      },
+    });
+    const read = async () => {
+      const [configuration] = await registry.listAccessibleConfigurations(actor);
+      return configuration.principalType;
+    };
+    await expect(read()).resolves.toBe(type);
+    await expect(read()).resolves.toBe(type);
+    const { configurations, summaries } = await registry.listAccessibleDetails(actor);
+    expect(configurations[0].principalType).toBe(type);
+    expect(summaries[0]).not.toHaveProperty('principalType');
+  });
+
   test('deletes an owner environment and its ACL after lifecycle cleanup succeeds', async () => {
     const registry = createCodeEnvironmentRegistry(mongoose);
     const ownerId = new Types.ObjectId();

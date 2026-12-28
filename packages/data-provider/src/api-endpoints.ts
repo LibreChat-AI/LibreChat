@@ -695,6 +695,21 @@ export const mcp = {
 
 export const mcpServer = (serverName: string) => `${BASE_URL}/api/mcp/servers/${serverName}`;
 
+/** The secrets of an agent, for its editors, or one of them. */
+export const agentSecrets = (agentId: string, name?: string): string =>
+  agents({
+    path: `${encodeURIComponent(agentId)}/secrets${name == null ? '' : `/${encodeURIComponent(name)}`}`,
+  });
+
+/** The values that the person saved for the secrets of agents. */
+export const ownAgentSecrets = (agentId?: string, name?: string): string =>
+  agents({
+    path: [
+      'secrets/mine',
+      ...[agentId, name].flatMap((id) => (id == null ? [] : encodeURIComponent(id))),
+    ].join('/'),
+  });
+
 export const revertAgentVersion = (agent_id: string) => `${agents({ path: `${agent_id}/revert` })}`;
 
 export const files = () => `${BASE_URL}/api/files`;
