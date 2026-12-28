@@ -1767,7 +1767,6 @@ async function loadToolsForExecution({
   const appConfig = req.config;
   const selection = splitUnselectedMCPTools(requestedToolNames, toolRegistry);
   const { toolNames, mcpSignIns } = splitMCPSignInTools(selection.toolNames, toolRegistry);
-  const allLoadedTools = [];
   const runtimeRequestBody = requestBody ?? req.body;
   const mcpRequestScopedConnections = requestScopedConnections ?? getMCPRequestContext(req, res);
   const configurable = {
@@ -1794,23 +1793,13 @@ async function loadToolsForExecution({
     configurable.intentToolNames = intentToolNames;
   }
 
-  const isToolSearch = toolNames.includes(AgentConstants.TOOL_SEARCH);
-  const ptcToolNames = [
-    AgentConstants.BASH_PROGRAMMATIC_TOOL_CALLING,
-    AgentConstants.PROGRAMMATIC_TOOL_CALLING,
-  ].filter((name) => toolNames.includes(name));
-  const isBashToolRequested = toolNames.includes(AgentConstants.BASH_TOOL);
   const {
-    prepare,
-    refuse,
+    loadedTools: allLoadedTools,
     unavailable,
     regular,
-    actionTools: constructActions,
-    codeExecutionContext,
+    loadActions,
+    configuration,
     codeExecutionEnabled,
-    bash,
-    actionsEnabled: allowActions,
-    preparedActionSnapshot,
     isPTC,
     canLoadPTC,
   } = await prepareToolBatch({
@@ -1827,7 +1816,6 @@ async function loadToolsForExecution({
     resolveWorkspace: resolveCodeExecutionWorkspaceContext,
     actionsEnabled,
     toolRegistry,
-    ptcToolNames,
     readCapabilities: () => resolveAgentCapabilities(req, appConfig, agent?.id),
     readActions: (tools) => loadAgentActionSets({ ...agent, tools }, loadActionSets),
     domains: {
@@ -1838,139 +1826,75 @@ async function loadToolsForExecution({
     },
     inspect: (actions) =>
       prepareStoredActionsForUse({ actions, filters: req.config?.filters, decrypt: true }),
-  });
-  configurable.codeExecutionContext = codeExecutionContext;
-
-  logger.debug(
-    `[loadToolsForExecution] isToolSearch: ${isToolSearch}, toolRegistry: ${toolRegistry?.size ?? 'undefined'}`,
-  );
-
-  if (isToolSearch && toolRegistry) {
-    await prepare([AgentConstants.TOOL_SEARCH], () =>
-      allLoadedTools.push(createLocalToolSearch(createToolSearch, { toolRegistry, toolDispatch })),
-    );
-    configurable.toolRegistry = toolRegistry;
-  }
-
-  if (canLoadPTC) {
-    configurable.toolRegistry = toolRegistry;
-    try {
-      /**
-       * LibreChat threads per-request Code API auth through the agents
-       * library so PTC calls share the same managed auth context.
-       */
-      for (const name of ptcToolNames) {
-        const ptcTool = createContextProgrammaticBashTool(
-          () =>
-            codeExecutionAuthHeaders(
-              (bridgeWorkerId) => getCodeApiAuthHeaders(req, bridgeWorkerId),
-              codeExecutionContext,
-            ),
-          codeExecutionContext,
-          agent?.git_identity,
-        );
-        ptcTool.name = name;
-        allLoadedTools.push(ptcTool);
-      }
-    } catch (error) {
-      refuse(ptcToolNames, error);
-    }
-  }
-
-  const isBashTool =
-    isBashToolRequested &&
-    codeExecutionEnabled &&
-    toolRegistry?.has(AgentConstants.BASH_TOOL) === true &&
-    bash.available;
-  if (isBashToolRequested && !isBashTool) {
-    logger.warn(
-      `[loadToolsForExecution] Skipping unregistered or unauthorized ${AgentConstants.BASH_TOOL}. ` +
-        `User: ${req.user.id} | Agent: ${agent?.id ?? 'unknown'}`,
-    );
-  }
-  if (isBashTool) {
-    try {
-      const authHeaders = () =>
-        codeExecutionAuthHeaders(
-          (bridgeWorkerId) => getCodeApiAuthHeaders(req, bridgeWorkerId),
-          codeExecutionContext,
-        );
-      const bashTool =
-        codeExecutionContext.environmentType === 'attached'
-          ? createAttachedWorkspaceBashTool({
-              authHeaders,
-              baseUrl: codeExecutionContext.baseUrl,
-              workspaceId: codeExecutionContext.codeWorkspace.workspaceId,
-              defaultCanExecute: bash.defaultCanExecute,
-              additionalWorkspaces: codeExecutionContext.additionalCodeWorkspaces,
-              workspaceInstanceId: codeExecutionContext.codeWorkspace.workspaceInstanceId,
-              onLaneGit: await createLaneGitRecorder({
-                ...resolvePullRequestRecording(
-                  req.config?.endpoints?.agents?.pullRequests,
-                  process.env,
-                  req.config?.integrations,
-                ),
-                user: req.user.id,
-                conversationId: conversationId ?? runtimeRequestBody?.conversationId,
-                repo: codeExecutionContext.codeWorkspace.environment?.repo,
-                workspace: {
-                  environmentId: codeExecutionContext.codeWorkspace.environmentId,
-                  workspaceId: codeExecutionContext.codeWorkspace.workspaceId,
-                },
-                admittedEpoch: req.resolvedConversation?.codeAttachmentEpoch,
-                getConvoLaneContext,
-                reserveConvoLaneGitSeq,
-                setConvoLaneGit,
-              }),
-              linkedWorktrees: codeExecutionContext.codeWorkspace.linkedWorktrees,
-              nativeSandbox: codeExecutionContext.codeWorkspace.nativeSandbox,
-              detachedCommands: codeExecutionContext.codeWorkspace.detachedCommands,
-              environment: codeExecutionContext.codeWorkspace.environment,
-              gitIdentity: agent?.git_identity,
-              maxTimeoutMs: resolveAttachedWorkspaceCommandTimeoutMax(
-                codeExecutionContext.codeEnvironmentConfigSchema,
-                codeExecutionContext.codeWorkspace?.maxCommandTimeoutMs,
-              ),
-              defaultTimeoutMs:
-                codeExecutionContext.codeEnvironmentConfigSchema?.limits?.defaultCommandTimeoutMs,
-              maxQueueWaitMs: resolveAttachedWorkspaceQueueWaitMs(
-                codeExecutionContext.codeEnvironmentConfigSchema,
-              ),
-              codeApiMaxRetryWaitMs: req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
-              maxRequestTimeoutMs: resolveAttachedWorkspaceRequestTimeoutMs(
-                codeExecutionContext.codeEnvironmentConfigSchema,
-              ),
-              ...resolveAttachedWorkspaceAdmissionOptions(
-                codeExecutionContext.codeEnvironmentConfigSchema,
-              ),
-              minCommandAdmissionMs:
-                codeExecutionContext.codeEnvironmentConfigSchema?.limits?.minCommandAdmissionMs,
-            })
-          : createBashExecutionTool({
-              authHeaders,
-              ...codeExecutionContext,
-            });
-      allLoadedTools.push(bashTool);
-    } catch (error) {
-      refuse([AgentConstants.BASH_TOOL], error);
-    }
-  }
-
-  allLoadedTools.push(
-    ...((await prepare(WORKTREE_LIFECYCLE_TOOLS, () =>
-      loadWorkspaceLifecycleTools({
-        enabled: codeExecutionEnabled,
-        names: toolNames,
-        registry: toolRegistry,
-        context: codeExecutionContext,
-        authHeaders: () =>
-          codeExecutionAuthHeaders(
-            (bridgeWorkerId) => getCodeApiAuthHeaders(req, bridgeWorkerId),
-            codeExecutionContext,
-          ),
+    getAuthHeaders: (workerId) => getCodeApiAuthHeaders(req, workerId),
+    createSearch: () => createLocalToolSearch(createToolSearch, { toolRegistry, toolDispatch }),
+    createProgrammatic: (authHeaders, context) =>
+      createContextProgrammaticBashTool(authHeaders, context, agent?.git_identity),
+    loadLifecycle: loadWorkspaceLifecycleTools,
+    bindActions: (preparedActionSnapshot) =>
+      bindActionToolsForExecution({
+        req,
+        res,
+        appConfig,
+        streamId,
+        jobCreatedAt,
+        unattended,
+        preparedActionSnapshot,
       }),
-    )) ?? []),
-  );
+    createBash: async (authHeaders, context, bash) =>
+      context.environmentType === 'attached'
+        ? createAttachedWorkspaceBashTool({
+            authHeaders,
+            baseUrl: context.baseUrl,
+            workspaceId: context.codeWorkspace.workspaceId,
+            defaultCanExecute: bash.defaultCanExecute,
+            additionalWorkspaces: context.additionalCodeWorkspaces,
+            workspaceInstanceId: context.codeWorkspace.workspaceInstanceId,
+            onLaneGit: await createLaneGitRecorder({
+              ...resolvePullRequestRecording(
+                req.config?.endpoints?.agents?.pullRequests,
+                process.env,
+                req.config?.integrations,
+              ),
+              user: req.user.id,
+              conversationId: conversationId ?? runtimeRequestBody?.conversationId,
+              repo: context.codeWorkspace.environment?.repo,
+              workspace: {
+                environmentId: context.codeWorkspace.environmentId,
+                workspaceId: context.codeWorkspace.workspaceId,
+              },
+              admittedEpoch: req.resolvedConversation?.codeAttachmentEpoch,
+              getConvoLaneContext,
+              reserveConvoLaneGitSeq,
+              setConvoLaneGit,
+            }),
+            linkedWorktrees: context.codeWorkspace.linkedWorktrees,
+            nativeSandbox: context.codeWorkspace.nativeSandbox,
+            detachedCommands: context.codeWorkspace.detachedCommands,
+            environment: context.codeWorkspace.environment,
+            gitIdentity: agent?.git_identity,
+            maxTimeoutMs: resolveAttachedWorkspaceCommandTimeoutMax(
+              context.codeEnvironmentConfigSchema,
+              context.codeWorkspace?.maxCommandTimeoutMs,
+            ),
+            defaultTimeoutMs: context.codeEnvironmentConfigSchema?.limits?.defaultCommandTimeoutMs,
+            maxQueueWaitMs: resolveAttachedWorkspaceQueueWaitMs(
+              context.codeEnvironmentConfigSchema,
+            ),
+            codeApiMaxRetryWaitMs: req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
+            maxRequestTimeoutMs: resolveAttachedWorkspaceRequestTimeoutMs(
+              context.codeEnvironmentConfigSchema,
+            ),
+            ...resolveAttachedWorkspaceAdmissionOptions(context.codeEnvironmentConfigSchema),
+            minCommandAdmissionMs:
+              context.codeEnvironmentConfigSchema?.limits?.minCommandAdmissionMs,
+          })
+        : createBashExecutionTool({
+            authHeaders,
+            ...context,
+          }),
+  });
+  Object.assign(configurable, configuration);
 
   const fileAuthoringToolNames = new Set(
     toolRegistry
@@ -2057,7 +1981,7 @@ async function loadToolsForExecution({
          *  turn already advertised. */
         accessibleMcpServerNames,
         toolRegistry,
-        codeExecutionContext,
+        codeExecutionContext: configuration.codeExecutionContext,
         runFileSharingActive: runFileCodeExecutionContext != null,
         provisionContext,
         provisionContexts,
@@ -2074,27 +1998,7 @@ async function loadToolsForExecution({
     allLoadedTools.push(...loadedTools);
   }
 
-  if (actionToolNames.length > 0 && agent && allowActions) {
-    const actionTools = await prepare(actionToolNames, () =>
-      loadActionToolsForExecution({
-        req,
-        res,
-        appConfig,
-        streamId,
-        jobCreatedAt,
-        unattended,
-        actionToolNames,
-        constructActions,
-        preparedActionSnapshot,
-      }),
-    );
-    allLoadedTools.push(...(actionTools ?? []));
-  } else if (actionToolNames.length > 0 && agent && !allowActions) {
-    logger.warn(
-      `[loadToolsForExecution] Capability "${AgentCapabilities.actions}" unavailable. ` +
-        `Skipping action tool execution. User: ${req.user.id} | Agent: ${agent.id} | Tools: ${actionToolNames.join(', ')}`,
-    );
-  }
+  allLoadedTools.push(...(await loadActions(actionToolNames)));
 
   if (isPTC && allLoadedTools.length > 0) {
     const ptcToolMap = new Map();
@@ -2122,32 +2026,28 @@ async function loadToolsForExecution({
 }
 
 /**
- * Loads action tools for event-driven execution.
+ * Binds the action registry and constructor for event-driven execution.
  * @param {Object} params
  * @param {ServerRequest} params.req - The request object
  * @param {ServerResponse} params.res - The response object
  * @param {Object} params.appConfig - App configuration
  * @param {string|null} params.streamId - Stream ID
  * @param {number} [params.jobCreatedAt] - The generation epoch that owns emitted tool events
- * @param {string[]} params.actionToolNames - Action tool names to load
  * @param {Array} params.preparedActionSnapshot - Pre-inspected action snapshot
- * @returns {Promise<Array>} Loaded action tools
  */
-async function loadActionToolsForExecution({
+function bindActionToolsForExecution({
   req,
   res,
   appConfig,
   streamId,
   jobCreatedAt,
   unattended,
-  actionToolNames,
-  constructActions,
   preparedActionSnapshot,
 }) {
   const toolToAction = new Map();
   const allowedDomains = appConfig?.actions?.allowedDomains;
   const allowedAddresses = appConfig?.actions?.allowedAddresses;
-  for (const { action, storedAction, destination, definitions } of preparedActionSnapshot ?? []) {
+  for (const { action, storedAction, destination, definitions } of preparedActionSnapshot) {
     const { domain, refusal } = destination;
     const normalizedDomain = domain.replace(domainSeparatorRegex, '_');
     const legacyDomain = legacyDomainEncode(action.metadata.domain);
@@ -2180,10 +2080,9 @@ async function loadActionToolsForExecution({
     });
   }
 
-  return constructActions(
-    actionToolNames,
-    (name) => toolToAction.get(normalizeActionToolName(name)),
-    (toolName, { action, encrypted, zodSchema, requestBuilder, functionSignature }) =>
+  return {
+    resolve: (name) => toolToAction.get(normalizeActionToolName(name)),
+    create: (toolName, { action, encrypted, zodSchema, requestBuilder, functionSignature }) =>
       createActionTool({
         userId: req.user.id,
         res,
@@ -2203,7 +2102,7 @@ async function loadActionToolsForExecution({
         maxResponseBytes: appConfig?.actions?.maxResponseBytes,
         timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
       }),
-  );
+  };
 }
 
 module.exports = {

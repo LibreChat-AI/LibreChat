@@ -1,9 +1,14 @@
+import { Constants } from '@librechat/agents';
+import { logger } from '@librechat/data-schemas';
 import { Tools, isActionTool, PermissionTypes, AgentCapabilities } from 'librechat-data-provider';
+import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
+import type { LCToolRegistry } from '@librechat/agents';
 import type {
   CodeCapabilityConfigLoader,
   resolveCodeExecutionWorkspaceContext,
 } from '~/code/capabilities';
 import type { CheckToolRolePermissionParams } from '~/tools/rolePermissions';
+import type { loadWorkspaceLifecycleTools } from '~/code/worktree-tools';
 import type { RequestAgentCodeExecutionParams } from '~/code/agent';
 import type { CodeExecutionContext } from '~/agents/execution';
 import type { RequestBody, ServerRequest } from '~/types';
@@ -13,6 +18,8 @@ import { supportsProgrammaticCodeExecution } from '~/code/capabilities';
 import { getRunFileAgent, resolveRunFileBatchRoute } from './host';
 import { resolveBashWorkspaceCapabilities } from '~/code/command';
 import { checkToolRolePermission } from '~/tools/rolePermissions';
+import { WORKTREE_LIFECYCLE_TOOLS } from '~/code/worktree-tools';
+import { codeExecutionAuthHeaders } from '~/agents/execution';
 import { inspectExecutionActions } from '~/actions/update';
 import { createToolPreparation } from '../preparation';
 
@@ -115,6 +122,7 @@ export async function resolveToolBatchRoute({
 /** One execution-time decision for direct calls and the tools reachable through programmatic calls. */
 export async function prepareToolBatch<
   T extends { metadata: { domain: string; raw_spec?: string } },
+  Entry,
 >({
   readCapabilities,
   readActions,
@@ -122,7 +130,12 @@ export async function prepareToolBatch<
   domains,
   actionsEnabled,
   toolRegistry,
-  ptcToolNames,
+  getAuthHeaders,
+  createSearch,
+  createProgrammatic,
+  createBash,
+  loadLifecycle,
+  bindActions,
   ...route
 }: Omit<Parameters<typeof resolveToolBatchRoute>[0], 'capabilities'> & {
   readCapabilities: () => Promise<Set<string>>;
@@ -130,20 +143,38 @@ export async function prepareToolBatch<
   inspect: (actions: T[]) => Promise<T[]>;
   domains: Parameters<typeof inspectExecutionActions>[3];
   actionsEnabled?: boolean;
-  toolRegistry?: ReadonlyMap<string, unknown>;
-  ptcToolNames: string[];
-}): Promise<
-  ReturnType<typeof createToolPreparation> & {
-    codeExecutionContext?: CodeExecutionContext;
-    codeExecutionEnabled: boolean;
-    bash?: ReturnType<typeof resolveBashWorkspaceCapabilities>;
-    actionsEnabled: boolean;
-    preparedActionSnapshot?: Awaited<ReturnType<typeof inspectExecutionActions<T>>>;
-    isPTC: boolean;
-    canLoadPTC: boolean;
-  }
-> {
+  toolRegistry?: LCToolRegistry;
+  getAuthHeaders: Parameters<typeof codeExecutionAuthHeaders>[0];
+  createSearch: () => StructuredToolInterface;
+  createProgrammatic: (
+    authHeaders: () => Promise<Record<string, string>>,
+    context: CodeExecutionContext,
+  ) => StructuredToolInterface;
+  createBash: (
+    authHeaders: () => Promise<Record<string, string>>,
+    context: CodeExecutionContext,
+    bash: ReturnType<typeof resolveBashWorkspaceCapabilities>,
+  ) => Promise<StructuredToolInterface>;
+  loadLifecycle: typeof loadWorkspaceLifecycleTools;
+  bindActions: (snapshot: Awaited<ReturnType<typeof inspectExecutionActions<T>>>) => {
+    resolve: (name: string) => Entry | undefined;
+    create: (name: string, entry: Entry) => Promise<StructuredToolInterface | null | undefined>;
+  };
+}): Promise<{
+  loadedTools: StructuredToolInterface[];
+  regular: ReturnType<typeof createToolPreparation>['regular'];
+  loadActions: (names: string[]) => Promise<StructuredToolInterface[]>;
+  unavailable: ReadonlyMap<string, string>;
+  configuration: { codeExecutionContext?: CodeExecutionContext; toolRegistry?: LCToolRegistry };
+  codeExecutionEnabled: boolean;
+  isPTC: boolean;
+  canLoadPTC: boolean;
+}> {
   const { signal, toolNames, req, agent } = route;
+  const ptcToolNames = [
+    Constants.BASH_PROGRAMMATIC_TOOL_CALLING,
+    Constants.PROGRAMMATIC_TOOL_CALLING,
+  ].filter((name) => toolNames.includes(name));
   const batch = createToolPreparation(signal);
   const capabilities = await batch.capabilities(toolNames, actionsEnabled, readCapabilities);
   const actions = actionsEnabled ?? capabilities?.has(AgentCapabilities.actions) === true;
@@ -193,13 +224,82 @@ export async function prepareToolBatch<
       );
     }
   }
+  const loadedTools: StructuredToolInterface[] = [];
+  const search = toolNames.includes(Constants.TOOL_SEARCH);
+  logger.debug(
+    `[loadToolsForExecution] isToolSearch: ${search}, toolRegistry: ${toolRegistry?.size ?? 'undefined'}`,
+  );
+  if (search && toolRegistry) {
+    await batch.prepare([Constants.TOOL_SEARCH], () => loadedTools.push(createSearch()));
+  }
+
+  const bash = context && resolveBashWorkspaceCapabilities(context);
+  const requestedBash = toolNames.includes(Constants.BASH_TOOL);
+  const canLoadBash =
+    requestedBash &&
+    codeExecutionEnabled &&
+    toolRegistry?.has(Constants.BASH_TOOL) &&
+    bash?.available;
+  if (requestedBash && !canLoadBash) {
+    logger.warn(
+      `[loadToolsForExecution] Skipping unregistered or unauthorized ${Constants.BASH_TOOL}. ` +
+        `User: ${req.user?.id} | Agent: ${agent?.id ?? 'unknown'}`,
+    );
+  }
+  if (context && codeExecutionEnabled) {
+    const authHeaders = () => codeExecutionAuthHeaders(getAuthHeaders, context);
+    if (canLoadPTC) {
+      for (const name of ptcToolNames) {
+        await batch.prepare([name], () => {
+          const tool = createProgrammatic(authHeaders, context);
+          tool.name = name;
+          loadedTools.push(tool);
+        });
+      }
+    }
+    if (canLoadBash && bash) {
+      await batch.prepare([Constants.BASH_TOOL], async () =>
+        loadedTools.push(await createBash(authHeaders, context, bash)),
+      );
+    }
+    const lifecycle = await batch.prepare(WORKTREE_LIFECYCLE_TOOLS, () =>
+      loadLifecycle({
+        enabled: codeExecutionEnabled,
+        names: toolNames,
+        registry: toolRegistry,
+        context,
+        authHeaders,
+      }),
+    );
+    if (lifecycle) loadedTools.push(...lifecycle);
+  }
+
+  async function loadActions(names: string[]): Promise<StructuredToolInterface[]> {
+    if (!names.length || !agent) return [];
+    if (!actions) {
+      logger.warn(
+        `[loadToolsForExecution] Capability "${AgentCapabilities.actions}" unavailable. ` +
+          `Skipping action tool execution. User: ${req.user?.id} | Agent: ${agent.id} | Tools: ${names.join(', ')}`,
+      );
+      return [];
+    }
+    const tools = await batch.prepare(names, () => {
+      const { resolve, create } = bindActions(preparedActionSnapshot ?? []);
+      return batch.actionTools(names, resolve, create);
+    });
+    return tools ?? [];
+  }
+
   return {
-    ...batch,
-    codeExecutionContext: context,
+    loadedTools,
+    regular: batch.regular,
+    loadActions,
+    unavailable: batch.unavailable,
+    configuration: {
+      codeExecutionContext: context,
+      ...((search || canLoadPTC) && toolRegistry && { toolRegistry }),
+    },
     codeExecutionEnabled,
-    bash: context && resolveBashWorkspaceCapabilities(context),
-    actionsEnabled: actions,
-    preparedActionSnapshot,
     isPTC,
     canLoadPTC,
   };
