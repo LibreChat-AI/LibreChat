@@ -14,19 +14,16 @@ const isEnabled = (value) => value === true || String(value).toLowerCase() === '
  * @param {string} staticPath - The file system path to serve static files from
  * @param {Object} [options={}] - Configuration options
  * @param {boolean} [options.noCache=false] - If true, disables caching entirely for all files
- * @param {boolean} [options.sandbox=false] - If true, disables active content in served documents
+ * @param {Function} [options.setResponseHeaders] - Optional callback for the served response
  * @param {boolean} [options.skipGzipScan=false] - If true, skips expressStaticGzip middleware
  * @returns {ReturnType<expressStaticGzip>|ReturnType<express.static>} Express middleware function for serving static files
  */
 function staticCache(staticPath, options = {}) {
-  const { noCache = false, skipGzipScan = false, sandbox = false } = options;
+  const { noCache = false, skipGzipScan = false, setResponseHeaders } = options;
   const enableBrotli = isEnabled(process.env.ENABLE_STATIC_ASSET_BROTLI);
 
   const setHeaders = (res, filePath) => {
-    if (sandbox) {
-      res.append('Content-Security-Policy', 'sandbox');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-    }
+    setResponseHeaders?.(res);
     if (res.locals?.privateImageCache) {
       res.setHeader('Cache-Control', 'private, no-store');
       res.setHeader('Vary', 'Cookie');

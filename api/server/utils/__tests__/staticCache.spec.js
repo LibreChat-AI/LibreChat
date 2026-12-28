@@ -3,6 +3,7 @@ const path = require('path');
 const express = require('express');
 const request = require('supertest');
 const zlib = require('zlib');
+const { setUploadedImageSecurityHeaders } = require('@librechat/api');
 const staticCache = require('../staticCache');
 
 const binaryParser = (res, callback) => {
@@ -228,7 +229,9 @@ describe('staticCache', () => {
   it.each([true, false])(
     'sandboxes uploaded documents with skipGzipScan=%s',
     async (skipGzipScan) => {
-      app.use(staticCache(testDir, { skipGzipScan, sandbox: true }));
+      app.use(
+        staticCache(testDir, { skipGzipScan, setResponseHeaders: setUploadedImageSecurityHeaders }),
+      );
 
       const response = await request(app).get('/index.html').expect(200);
       expect(response.headers['content-security-policy']).toContain('sandbox');
