@@ -138,9 +138,10 @@ export function createOptionalShareFileAuth(deps: ShareFileAuthDependencies) {
       }
 
       // This read precedes the share tenant, so it must use system context.
-      const user = await deps.runAsSystem(() =>
-        deps.getUserById(verified.userId, JWT_USER_PROJECTION),
-      );
+      const [user, blocked] = await Promise.all([
+        deps.runAsSystem(() => deps.getUserById(verified.userId, JWT_USER_PROJECTION)),
+        deps.isBanned(verified.userId),
+      ]);
       if (!user) {
         next();
         return;
@@ -149,7 +150,7 @@ export function createOptionalShareFileAuth(deps: ShareFileAuthDependencies) {
         (deps.enrollmentRequired ?? isTwoFactorEnrollmentRequired)(user) ||
         (deps.tokenRetired ?? isTokenRetired)(verified, user) ||
         isAuthUserDeletionFenced(user) ||
-        (await deps.isBanned(verified.userId))
+        blocked
       ) {
         clearCookies(res, user);
         next();
