@@ -126,6 +126,7 @@ import { collectTurnSkills } from '../skillFiles';
 import { admitRemoteAgentRun } from './admission';
 import { withArticle } from '~/protection/label';
 import { applyContextToAgent } from '../context';
+import { keepStartNotes } from '../hooks/start';
 import { setUpRemoteAgentRun } from './setup';
 import { getModelEndUsage } from '../usage';
 import { buildRunToolSet } from '../tools';
@@ -578,7 +579,15 @@ export async function runRemoteResponse(
         instructions: request.instructions,
         messages: [...toA2ARequestMessages(previousMessages), ...inputMessages],
       });
-      const pluginContext = 'pluginContext' in asked ? asked.pluginContext : undefined;
+      const added = 'pluginContext' in asked ? asked.pluginContext : undefined;
+      const pluginContext = request.previous_response_id
+        ? await keepStartNotes(
+            added ?? [],
+            previousMessages,
+            () => deps.db.findStartNotes(principal.userId, conversationId),
+            filterConfig,
+          )
+        : added;
       const submitted = withNotes(
         bindStoredClientResults(inputMessages, previousMessages, previousMessageId),
         pluginContext,

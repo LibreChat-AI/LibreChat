@@ -7861,7 +7861,7 @@ describe('addPluginNotes', () => {
   const notes = [{ plugin: 'Style', text: 'Be short.' }];
 
   it('goes behind what plugins said about the message before', async () => {
-    const { addPluginNotes } = createMessageMethods(mongoose);
+    const { addPluginNotes, findStartNotes } = createMessageMethods(mongoose);
     const earlier = { plugin: 'Calendar', text: 'It ships on Friday.' };
     await Message.create([
       { ...target, messageId: 'question', isCreatedByUser: true, pluginContext: [earlier] },
@@ -7874,5 +7874,19 @@ describe('addPluginNotes', () => {
     );
     const [question] = await Message.find({ messageId: 'question' }).lean();
     expect(question.pluginContext).toEqual([earlier, ...notes]);
+
+    expect(await findStartNotes(target.user, target.conversationId)).toEqual([]);
+    const start = { plugin: 'Style', text: 'Be kind.', isStart: true };
+    await Message.create({
+      ...target,
+      messageId: 'newest',
+      isCreatedByUser: true,
+      createdAt: new Date(Date.now() + 1000),
+    });
+    expect(await addPluginNotes({ ...target, notes: [start] })).toBe(true);
+    const [newest] = await Message.find({ messageId: 'newest' }).lean();
+    expect(newest.pluginContext).toEqual([start]);
+    expect(await findStartNotes(target.user, target.conversationId)).toEqual([start]);
+    expect(await findStartNotes('someone-else', target.conversationId)).toEqual([]);
   });
 });

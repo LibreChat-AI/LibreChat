@@ -98,6 +98,8 @@ export interface PluginHookSource {
   submissionPlugins?(): SubmissionPlugins | undefined;
   /** Asks them, in this process. */
   checkSubmission?: SubmissionChecker;
+  /** Whether a plugin wants to know when a chat starts. */
+  startsSessions?(): boolean;
   /** Tells plugins that a chat starts, and gives back what they tell the model. */
   startSession?(start: SessionStart): Promise<PluginNote[]>;
 }

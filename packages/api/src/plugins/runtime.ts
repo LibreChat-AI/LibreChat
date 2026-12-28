@@ -454,6 +454,9 @@ export const checkPluginSubmission: SubmissionChecker = async (check, signal) =>
   return verdict;
 };
 
+export const startsDeploymentPluginSessions = (): boolean =>
+  getPortablePlugins('SessionStart').length > 0;
+
 /** Runs the portable `SessionStart` hooks. Those of LibreChat's own format run with each run. */
 export async function startDeploymentPluginSession({
   sessionId,

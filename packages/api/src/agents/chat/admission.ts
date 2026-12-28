@@ -3,9 +3,9 @@ import { pluginNoteSchema } from 'librechat-data-provider';
 import type { AppConfig, AllMethods } from '@librechat/data-schemas';
 import type { PluginNote } from 'librechat-data-provider';
 import { admitSubmission, filterPluginNotes } from '~/agents/hooks/submission';
+import { keepStartNotes, startSession } from '~/agents/hooks/start';
 import { readChatTurnState, updateChatTurnState } from './state';
 import { SubmissionRefusedError } from '~/agents/hooks/refusal';
-import { startSession } from '~/agents/hooks/start';
 import { readChatTurnOrigin } from './origin';
 import { isAnswerEdit } from '../turn';
 
@@ -116,12 +116,24 @@ export async function admitChatTurn(
   }
 }
 
-/** What the turn's user message stores of what plugins added to it. */
-export function pluginNoteFields(
-  req?: object | null,
+/** What the turn's user message stores of what plugins added to it, and as the chat started. */
+export async function pluginNoteFields(
+  req?: (object & Pick<TurnRequest, 'config'>) | null,
   turn?: { isEdited?: boolean; isCompaction?: boolean },
-): { pluginContext?: PluginNote[] } {
-  const { pluginContext } = readChatTurnState(req);
+  branch?: {
+    history: readonly { pluginContext?: PluginNote[] | null }[];
+    findStartNotes: () => Promise<PluginNote[]>;
+  },
+): Promise<{ pluginContext?: PluginNote[] }> {
   /* An edited or compaction turn saves no new request of the person's. */
-  return pluginContext && !turn?.isEdited && !turn?.isCompaction ? { pluginContext } : {};
+  if (turn?.isEdited || turn?.isCompaction) {
+    return {};
+  }
+  const { pluginContext } = readChatTurnState(req);
+  if (!branch) {
+    return pluginContext ? { pluginContext } : {};
+  }
+  const { history, findStartNotes } = branch;
+  const notes = await keepStartNotes(pluginContext ?? [], history, findStartNotes, req?.config);
+  return notes.length > 0 || pluginContext ? { pluginContext: notes } : {};
 }

@@ -5,6 +5,7 @@ import type { SubmissionVerdict } from '~/agents/hooks/submission';
 import {
   checkPluginSubmission,
   startDeploymentPluginSession,
+  startsDeploymentPluginSessions,
   getSubmissionPlugins,
   getDeploymentPluginHookCapabilities,
 } from './runtime';
@@ -323,5 +324,6 @@ describe('plugins with portable hooks', () => {
     const isDue = jest.fn(async () => true);
     await expect(startDeploymentPluginSession({ sessionId: 'chat-1', isDue })).resolves.toEqual([]);
     expect(isDue).not.toHaveBeenCalled();
+    expect(startsDeploymentPluginSessions()).toBe(false);
   });
 });

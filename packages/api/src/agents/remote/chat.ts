@@ -384,6 +384,11 @@ export async function runRemoteChat(
         const { message, code } = asked.body;
         return output.error(asked.status, message, 'invalid_request_error', code);
       }
+      /** This route stores no message, so the last one in the chat keeps what plugins said. */
+      const started = asked.pluginContext?.filter((note) => note.isStart === true) ?? [];
+      if (request.conversation_id != null && started.length > 0) {
+        await deps.db.addPluginNotes({ user: principal.userId, conversationId, notes: started });
+      }
       const a2aTurn = resolveA2ARequestTurn(agent, appConfig?.endpoints?.agents, request);
 
       const parentMessageId = request.parent_message_id ?? null;

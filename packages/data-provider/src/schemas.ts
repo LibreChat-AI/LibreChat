@@ -1150,7 +1150,12 @@ export const tMessageTriggerSchema = z.object({
 export type TMessageTrigger = z.infer<typeof tMessageTriggerSchema>;
 
 /** Text that a plugin gave the model along with a message. Only the server writes it. */
-export const pluginNoteSchema = z.object({ plugin: z.string(), text: z.string() });
+export const pluginNoteSchema = z.object({
+  plugin: z.string(),
+  text: z.string(),
+  /** Said as the chat started, so it counts for every branch of the chat. */
+  isStart: z.boolean().optional(),
+});
 
 export type PluginNote = z.infer<typeof pluginNoteSchema>;
 

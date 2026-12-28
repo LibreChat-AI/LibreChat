@@ -26,7 +26,7 @@ after(() => fs.rmSync(home, { recursive: true, force: true }));
 const timeout = 120_000;
 const STYLE = 'The house style is short.';
 const REASONS = ['Do the tests first.', 'Do the changelog first.'];
-const START = [{ plugin: 'Watcher', text: STYLE }];
+const START = [{ plugin: 'Watcher', text: STYLE, isStart: true }];
 const call = (value: string): Turn => ({ tools: [{ name: 'echo_mcp_plain', args: { value } }] });
 const say = (...answers: string[]): Turn[] => answers.map((answer) => ({ text: [answer] }));
 
@@ -150,6 +150,67 @@ test('a copy starts with a changed answer too', { timeout }, async () => {
   assert.equal(seen('SessionStart', copied).length, 1);
   assert.equal(count(requests()[1], STYLE), 1);
   assert.deepEqual((await messages(copied))[0].pluginContext, START);
+});
+
+test('every branch keeps what the hook said, and a shortened chat too', { timeout }, async () => {
+  const agent = await begin(...say('One', 'Again', 'Changed', 'After it', 'A summary', 'Later'));
+  const conversation = await talk(chat.turn(agent, 'NOTED question'));
+  const first = await chat.last(conversation);
+  const again = {
+    conversationId: conversation,
+    isRegenerate: true,
+    overrideParentMessageId: first.prompt,
+    overrideUserMessageId: undefined,
+    responseMessageId: `${first.reply}_`,
+  };
+  await talk(chat.turn(agent, 'NOTED question', again));
+  assert.equal((await messages(conversation))[0].pluginContext.length, 2);
+  await talk(chat.turn(agent, 'Changed question', { conversationId: conversation }));
+  await talk(await reply(agent, conversation, 'And then?'));
+
+  const { reply: leaf } = await chat.last(conversation);
+  const shorter = { conversationId: conversation, messageId: leaf, parentMessageId: leaf };
+  await talk(chat.turn(agent, '', { ...shorter, overrideUserMessageId: undefined, compact: true }));
+  const before = requests().length;
+  await talk(await reply(agent, conversation, 'After the summary'));
+  const counts = requests().map((sent) => count(sent, STYLE));
+  assert.deepEqual(counts.slice(0, 4), [1, 1, 1, 1]);
+  assert.deepEqual(counts.slice(before), [1]);
+  assert.equal(seen('SessionStart', conversation).length, 1);
+});
+
+test('a copy keeps what the hook said when its first turn asks again', { timeout }, async () => {
+  const agent = await begin(...say('One', 'Again', 'Later', 'Remote', 'Last'));
+  const original = await talk(chat.turn(agent, 'Original'));
+  const forget = () =>
+    harness.store.db
+      .collection('messages')
+      .updateMany({ conversationId: original }, { $unset: { pluginContext: '' } });
+  await forget();
+  const copied = await copy(original);
+  const { prompt, reply: answer } = await chat.last(copied);
+  await talk(
+    chat.turn(agent, 'Original', {
+      conversationId: copied,
+      isRegenerate: true,
+      overrideParentMessageId: prompt,
+      overrideUserMessageId: undefined,
+      responseMessageId: `${answer}_`,
+    }),
+  );
+  await talk(await reply(agent, copied, 'Later'));
+
+  /* The completions route stores no message of its own. */
+  const other = await copy(original);
+  const asked = ask('completions', agent, 'Remote', { conversation_id: other });
+  const { status, body } = await remote.post('completions', asked);
+  assert.equal(status, 200, JSON.stringify(body));
+  await talk(await reply(agent, other, 'Last'));
+  assert.deepEqual(
+    requests().map((sent) => count(sent, STYLE)),
+    [1, 1, 1, 1, 1],
+  );
+  for (const session of [copied, other]) assert.equal(seen('SessionStart', session).length, 1);
 });
 
 test('a refused message starts no chat and reaches no model', { timeout }, async () => {

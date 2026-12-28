@@ -194,7 +194,7 @@ export interface RemoteRunDb
     Pick<LoadSkillStatesParams, 'getUserById'>,
     Pick<CheckAccessParams, 'getRoleByName'>,
     Pick<UserMethods, 'isSubagentOwnerAdmissible'>,
-    Pick<MessageMethods, 'addToolRating'>,
+    Pick<MessageMethods, 'addToolRating' | 'addPluginNotes' | 'findStartNotes'>,
     Pick<ConversationMethods, 'claimSessionStart'>,
     Pick<FileInputHost, 'getOwnedFiles'>,
     Pick<WebHistoryHost, 'getOwnedFileContents'>,

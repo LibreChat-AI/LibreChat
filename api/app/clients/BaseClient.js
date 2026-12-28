@@ -631,6 +631,10 @@ class BaseClient {
       }
     }
 
+    const noteFields = await pluginNoteFields(this.options.req, opts, {
+      history: this.currentMessages,
+      findStartNotes: () => db.findStartNotes(user, conversationId),
+    });
     Object.assign(
       userMessage,
       skillMessageFields({
@@ -641,7 +645,7 @@ class BaseClient {
         skipSaveUserMessage: this.skipSaveUserMessage,
       }),
       imageAreaMessageFields(this.options.req, opts),
-      pluginNoteFields(this.options.req, opts),
+      noteFields,
       persistedReasoningOverrideFields({
         rawReasoningOverride: this.options.req?.body?.reasoningOverride,
         isEdited: opts.isEdited,

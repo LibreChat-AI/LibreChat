@@ -2,7 +2,7 @@ import type { SessionStart } from '../hooks/source';
 import { admitRemoteMessage, withNotes } from './message';
 import { setPluginHookSource } from '../hooks/source';
 
-const START = { plugin: 'Style', text: 'Be short.' };
+const START = { plugin: 'Style', text: 'Be short.', isStart: true };
 const NOTE = { plugin: 'Calendar', text: 'It ships on Friday.' };
 const person = { role: 'user', content: 'When do we ship?' };
 const answer = { role: 'assistant', content: 'Soon.' };

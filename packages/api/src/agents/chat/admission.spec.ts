@@ -1,3 +1,4 @@
+import type { PluginNote } from 'librechat-data-provider';
 import type { SubmissionChecker } from '~/agents/hooks/submission';
 import type { SessionStart } from '~/agents/hooks/source';
 import type { ChatTurnOrigin } from './origin';
@@ -42,10 +43,12 @@ describe('admitChatTurn', () => {
     const req = request();
     await admitChatTurn(req, turn, deps);
     expect(readChatTurnState(req).pluginContext).toEqual([{ plugin: 'a', text: 'note' }]);
-    expect(pluginNoteFields(req)).toEqual({ pluginContext: [{ plugin: 'a', text: 'note' }] });
-    expect(pluginNoteFields(req, { isEdited: true })).toEqual({});
-    expect(pluginNoteFields(req, { isCompaction: true })).toEqual({});
-    expect(pluginNoteFields(request())).toEqual({});
+    expect(await pluginNoteFields(req)).toEqual({
+      pluginContext: [{ plugin: 'a', text: 'note' }],
+    });
+    expect(await pluginNoteFields(req, { isEdited: true })).toEqual({});
+    expect(await pluginNoteFields(req, { isCompaction: true })).toEqual({});
+    expect(await pluginNoteFields(request())).toEqual({});
   });
 
   it('throws what the sender is told', async () => {
@@ -116,7 +119,7 @@ describe('admitChatTurn', () => {
   });
 
   describe('tells plugins that a chat starts', () => {
-    const start = { plugin: 's', text: 'start' };
+    const start = { plugin: 's', text: 'start', isStart: true };
     const note = { plugin: 'a', text: 'note' };
 
     beforeEach(() => {
@@ -126,6 +129,7 @@ describe('admitChatTurn', () => {
         checkSubmission: checker,
         submissionPlugins: () => ({ limitMs: 5_000, unanswered: [], onGuardFailure: undefined }),
         startSession,
+        startsSessions: () => true,
       });
     });
 
@@ -176,6 +180,33 @@ describe('admitChatTurn', () => {
         notes: [start],
       });
       expect(readChatTurnState(req).pluginContext).toBeUndefined();
+    });
+
+    describe('and keeps what they said', () => {
+      const findStartNotes = jest.fn(async () => [start]);
+      const read = async (history: { pluginContext?: PluginNote[] }[]) => {
+        const req = request();
+        await admitChatTurn(req, turn, deps);
+        return pluginNoteFields(req, {}, { history, findStartNotes });
+      };
+
+      it('in a branch that lost it', async () => {
+        const { pluginContext } = await read([{ pluginContext: [note] }, {}]);
+        expect(pluginContext).toEqual([start, note]);
+      });
+
+      it('only once', async () => {
+        expect(await read([{ pluginContext: [start, note] }, {}])).toEqual({
+          pluginContext: [note],
+        });
+        expect(findStartNotes).not.toHaveBeenCalled();
+      });
+
+      it('and reads nothing where no plugin has such a hook', async () => {
+        setPluginHookSource({ hasHooks: () => true, register: () => 0 });
+        expect(await read([])).toEqual({});
+        expect(findStartNotes).not.toHaveBeenCalled();
+      });
     });
 
     it('and goes on when that fails', async () => {
