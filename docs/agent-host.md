@@ -117,8 +117,12 @@ process starts none and reaches them through the run process.
   run in `agent-host`, so without it there the hooks of plugins check no tool call.
 - With every run the run process compares its plugins, their hooks and `agentPlugins.onGuardFailure`
   with those of the web process, and writes an error to its log when they differ. The programs
-  behind the hooks are not compared. With `agentPlugins.requireGuards: true` such runs wait until
-  both have the same.
+  behind the hooks are not compared. With `agentPlugins.requireGuards: true` in either process such
+  runs are not started. A direct API call gets a 503 at once. A new chat message is sent again for a
+  short while. Scheduled, event, queued and background work is tried again for as long as
+  `startWithinMinutes` allows.
+- `agentPlugins.requireGuards` finds a setup that is wrong or outdated. An `agent-host` of a release
+  that does not know the setting compares nothing, so update it before you rely on the setting.
 - If you limit the memory of `agent-host`, count these programs, of all users.
 - When the run process restarts, its programs end, and the web process connects to them again.
 
