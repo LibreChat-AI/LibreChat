@@ -1,5 +1,6 @@
 import { memo, useState, useContext, useCallback } from 'react';
 import { Button } from '@librechat/client';
+import { toWebUrl } from '@librechat/chat';
 import { ChevronLeft, ChevronRight, FileText } from 'lucide-react';
 import type { SourceData } from '~/components/Web/SourceHovercard';
 import type { CitationProps } from './types';
@@ -8,6 +9,7 @@ import FilePreviewDialog from '~/components/Chat/Messages/Content/FilePreviewDia
 import { CitationContext, useCitation, useCompositeCitations } from './Context';
 import { useOptionalMessagesConversation } from '~/Providers';
 import { useLocalize } from '~/hooks';
+import cn from '~/utils/cn';
 
 interface FileCitationMetadata {
   fileBytes?: number;
@@ -65,7 +67,8 @@ export function CompositeCitation(props: CompositeCitationProps) {
   const { citations, citationId } = props.node?.properties ?? ({} as CitationProps);
   const { setHoveredCitationId } = useContext(CitationContext);
   const [currentPage, setCurrentPage] = useState(0);
-  const [showPreview, setShowPreview] = useState(false);
+  // Mount on first open and keep the dialog mounted for its exit animation.
+  const [showPreview, setShowPreview] = useState<boolean>();
   const sources = useCompositeCitations(citations || []);
 
   if (!sources || sources.length === 0) {
@@ -117,6 +120,57 @@ export function CompositeCitation(props: CompositeCitationProps) {
     }
   };
 
+  const pager = totalPages > 1 && (
+    <div
+      className={cn(
+        'border-border-light',
+        isFileType && 'mt-2',
+        'flex items-center gap-1 border-t pt-2',
+      )}
+    >
+      <Button
+        size="icon"
+        variant="ghost"
+        onClick={handlePrevPage}
+        disabled={currentPage === 0}
+        className="size-7"
+        aria-label={localize('com_sources_previous')}
+      >
+        <ChevronLeft className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
+      </Button>
+      {sources.map((source, i) => (
+        <button
+          key={i}
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setCurrentPage(i);
+          }}
+          className={`flex size-6 items-center justify-center rounded text-xs transition-colors ${
+            i === currentPage
+              ? 'bg-surface-hover text-text-primary font-medium'
+              : 'text-text-secondary hover:bg-surface-hover'
+          }`}
+          aria-label={localize('com_sources_number', { number: i + 1 })}
+          aria-current={i === currentPage ? 'true' : undefined}
+        >
+          {i + 1}
+        </button>
+      ))}
+      <Button
+        size="icon"
+        variant="ghost"
+        onClick={handleNextPage}
+        disabled={currentPage === totalPages - 1}
+        className="size-7"
+        aria-label={localize('com_sources_next')}
+      >
+        <ChevronRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
+      </Button>
+    </div>
+  );
+
   return (
     <>
       <SourceHovercard
@@ -159,50 +213,7 @@ export function CompositeCitation(props: CompositeCitationProps) {
                 {currentSource.snippet}
               </p>
             )}
-            {totalPages > 1 && (
-              <div className="border-border-light mt-2 flex items-center gap-1 border-t pt-2">
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  onClick={handlePrevPage}
-                  disabled={currentPage === 0}
-                  className="size-7"
-                  aria-label={localize('com_sources_previous')}
-                >
-                  <ChevronLeft className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
-                </Button>
-                {sources.map((source, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setCurrentPage(i);
-                    }}
-                    className={`flex size-6 items-center justify-center rounded text-xs transition-colors ${
-                      i === currentPage
-                        ? 'bg-surface-hover text-text-primary font-medium'
-                        : 'text-text-secondary hover:bg-surface-hover'
-                    }`}
-                    aria-label={localize('com_sources_number', { number: i + 1 })}
-                    aria-current={i === currentPage ? 'true' : undefined}
-                  >
-                    {i + 1}
-                  </button>
-                ))}
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  onClick={handleNextPage}
-                  disabled={currentPage === totalPages - 1}
-                  className="size-7"
-                  aria-label={localize('com_sources_next')}
-                >
-                  <ChevronRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
-                </Button>
-              </div>
-            )}
+            {pager}
           </>
         ) : (
           <>
@@ -215,7 +226,7 @@ export function CompositeCitation(props: CompositeCitationProps) {
                 {getCleanDomain(currentSource.link || '')}
               </span>
               <a
-                href={currentSource.link}
+                href={toWebUrl(currentSource.link)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-text-primary font-medium hover:underline"
@@ -228,54 +239,11 @@ export function CompositeCitation(props: CompositeCitationProps) {
                 {currentSource.snippet}
               </p>
             )}
-            {totalPages > 1 && (
-              <div className="border-border-light flex items-center gap-1 border-t pt-2">
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  onClick={handlePrevPage}
-                  disabled={currentPage === 0}
-                  className="size-7"
-                  aria-label={localize('com_sources_previous')}
-                >
-                  <ChevronLeft className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
-                </Button>
-                {sources.map((source, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setCurrentPage(i);
-                    }}
-                    className={`flex size-6 items-center justify-center rounded text-xs transition-colors ${
-                      i === currentPage
-                        ? 'bg-surface-hover text-text-primary font-medium'
-                        : 'text-text-secondary hover:bg-surface-hover'
-                    }`}
-                    aria-label={localize('com_sources_number', { number: i + 1 })}
-                    aria-current={i === currentPage ? 'true' : undefined}
-                  >
-                    {i + 1}
-                  </button>
-                ))}
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  onClick={handleNextPage}
-                  disabled={currentPage === totalPages - 1}
-                  className="size-7"
-                  aria-label={localize('com_sources_next')}
-                >
-                  <ChevronRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
-                </Button>
-              </div>
-            )}
+            {pager}
           </>
         )}
       </SourceHovercard>
-      {isFileType && fileId && (
+      {showPreview !== undefined && isFileType && fileId && (
         <FilePreviewDialog
           open={showPreview}
           onOpenChange={setShowPreview}
@@ -316,7 +284,7 @@ export function Citation(props: CitationComponentProps) {
   const { isFileType, fileId, fileMeta, fileName, filePages, fileRelevance, filePageRelevance } =
     getFileCitationData(refData);
 
-  const [showPreview, setShowPreview] = useState(false);
+  const [showPreview, setShowPreview] = useState<boolean>();
 
   const handleFileClick = useCallback(
     (e: React.MouseEvent) => {
@@ -354,7 +322,7 @@ export function Citation(props: CitationComponentProps) {
         filePages={filePages}
         fileRelevance={fileRelevance}
       />
-      {isFileType && fileId && (
+      {showPreview !== undefined && isFileType && fileId && (
         <FilePreviewDialog
           open={showPreview}
           onOpenChange={setShowPreview}

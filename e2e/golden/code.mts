@@ -3,7 +3,6 @@ import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { freePort } from './server.mts';
 import { at } from './json.mts';
 
 const PROGRAM = path.join(import.meta.dirname, '..', 'setup', 'fake-code-server.js');
@@ -15,19 +14,19 @@ export class Code {
 
   /** Returns the address the app reaches it at. */
   async start(): Promise<string> {
-    const port = await freePort();
-    this.origin = `http://127.0.0.1:${port}`;
     const child = spawn(process.execPath, [PROGRAM], {
       stdio: ['ignore', 'pipe', 'inherit'],
-      env: { ...process.env, E2E_CODE_API_PORT: String(port) },
+      /* It picks its own port as it binds, so no other process can take it first. */
+      env: { ...process.env, E2E_CODE_API_PORT: '0' },
     });
     this.child = child;
-    await Promise.race([
+    const [line] = await Promise.race([
       once(createInterface({ input: child.stdout }), 'line'),
       once(child, 'exit').then(() => {
         throw new Error('The code service exited early');
       }),
     ]);
+    this.origin = new URL(String(line).slice(String(line).indexOf('http://'))).origin;
     return `${this.origin}/v1`;
   }
 
@@ -36,6 +35,13 @@ export class Code {
     const seen = await (await fetch(`${this.origin}/__debug/uploads`)).json();
     const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
     return list(at(seen, 'execs')).map((exec) => list(at(exec, 'fileNames')).map(String));
+  }
+
+  /** The token that each execution was signed in with, oldest first. */
+  async bearers(): Promise<unknown[]> {
+    const seen = await (await fetch(`${this.origin}/__debug/uploads`)).json();
+    const execs = at(seen, 'execs');
+    return Array.isArray(execs) ? execs.map((exec) => at(exec, 'authorization')) : [];
   }
 
   async stop(): Promise<void> {

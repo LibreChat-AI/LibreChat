@@ -4,11 +4,13 @@ import type { AllMethods, FormattedMemoriesResult } from '@librechat/data-schema
 import type { TurnContext, TurnContextHolder } from '../turnContext/prepare';
 import type { ResumedTurnContext, ResumeDb } from '../turnContext/resume';
 import type { RunInstructions } from '../instructions/run';
+import type { MCPAccessSource } from '~/mcp/instructions';
 import type { TurnContextPin } from '../turnContext/pin';
 import type { AgentWithTools } from '../context';
 import type { AgentMemories } from './memories';
+import type { ResumeSearch } from './search';
 import type { TurnCaller } from '../scope';
-import { agentHasInlineMemoryTools, getMemoryAgentId, getRequestMemories } from '../memory';
+import { getMemoryAccess, getMemoryAgentId, getRequestMemories } from '../memory';
 import { applyTurnContext, applyTurnMemoryToAgent } from '../turnContext/anchor';
 import { scopeRunContext as scopeTurnRunContext } from '../turnContext/prepare';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
@@ -23,6 +25,8 @@ import { applyContextToAgent } from '../context';
 import { createMemoryReader } from './memories';
 import { getMessageFilterPii } from '../policy';
 import { isMemoryAgentEnabled } from '~/memory';
+import { readResumeSearch } from './search';
+import { readMemoryReader } from './state';
 
 type MemoryDeps = Pick<AllMethods, 'getRoleByName' | 'getUserMemories' | 'getFormattedMemories'>;
 
@@ -39,13 +43,18 @@ interface ResumeContextInput
   conversationId?: string;
   turnContextPin?: TurnContextPin | null;
   /** Top-level graph agents reading the conversation (primary + handoff targets, not isolated subagents). */
-  conversationAgents?: Iterable<object>;
+  conversationAgents?: Iterable<AgentWithTools>;
+  /** MCP registry (or lazy getter) used to check hidden and accessible servers for anchored tool groups. */
+  mcpRegistry?: MCPAccessSource;
+  getMCPRegistry?: () => MCPAccessSource;
+  /** The turn's files, for a chat whose prompt carried the text found in them. */
+  search?: ResumeSearch;
   /** Client target whose `pendingContextAnchor` tracks the resumed segment anchor. */
   target?: Pick<TurnContextHolder, 'pendingContextAnchor'>;
 }
 
-/** Whether the caller is currently permitted and configured to use memories on resume. */
-export async function canUseResumeMemories({
+/** Whether the person may use memories now and has them on. */
+export async function canUseMemories({
   req,
   getRoleByName,
 }: Pick<ResumeContextInput, 'req' | 'getRoleByName'>): Promise<boolean> {
@@ -67,7 +76,7 @@ async function loadMemories({
   getRoleByName,
   getFormattedMemories,
 }: ResumeContextInput): Promise<FormattedMemoriesResult | undefined> {
-  if (!(await canUseResumeMemories({ req, getRoleByName })) || !req.user) return undefined;
+  if (!(await canUseMemories({ req, getRoleByName })) || !req.user) return undefined;
   try {
     const agentId = getMemoryAgentId(primary);
     return await getRequestMemories({ req, userId: req.user.id, agentId, getFormattedMemories });
@@ -120,7 +129,7 @@ export function createChatContext({
         legacyPii: getMessageFilterPii(req.config),
         agents: [agent],
         memories,
-        files: files ? [files] : [],
+        files: [files, instructions.shared].filter((text) => text != null && text !== ''),
       });
     },
   };
@@ -144,6 +153,17 @@ export function createResumeContext(input: ResumeContextInput): ChatContext['adm
     getRoleByName,
     target,
   } = input;
+  const convoAgents = conversationAgents && new Set(conversationAgents);
+  const extracts = isMemoryAgentEnabled(req.config?.memory);
+  const reader = readMemoryReader(req);
+  const accessOf = (agent: AgentWithTools) =>
+    getMemoryAccess(agent, { first: agent === primary, extracts, reader });
+  /** An agent set to use no memories during the pause may not go on with a history that holds them.
+   *  They are in it only if all agents that read it shared them when the turn began. */
+  const withdrawn =
+    accessOf(primary) === 'none' ||
+    (turnContextPin?.keepLiveMemory !== true &&
+      [...(convoAgents ?? [])].some((agent) => accessOf(agent) === 'none'));
   const resumedTurnContext =
     input.resumedTurnContext ??
     prepareResumedTurnContext({
@@ -152,18 +172,13 @@ export function createResumeContext(input: ResumeContextInput): ChatContext['adm
       conversationId,
       pin: turnContextPin,
       db: { getConvoContextAnchor, getMessages },
-      canUseMemories: () => canUseResumeMemories({ req, getRoleByName }),
+      resolveMCPConfig,
+      readers: { mcpManager, mcpRegistry: input.mcpRegistry, getMCPRegistry: input.getMCPRegistry },
+      canUseMemories: async () => !withdrawn && (await canUseMemories({ req, getRoleByName })),
       onTraversalFailure: reportLocatorTraversalFailure,
     });
   /** Awaited when applying to the primary agent; avoid unhandled rejections before then. */
   void resumedTurnContext?.catch(() => {});
-  let convoAgents: ReadonlySet<object> | undefined;
-  if (conversationAgents instanceof Set) {
-    convoAgents = conversationAgents;
-  } else if (conversationAgents != null) {
-    convoAgents = new Set(conversationAgents);
-  }
-  const memoryAgentEnabled = isMemoryAgentEnabled(req.config?.memory);
   const startReading = () => {
     const pending = loadMemories(input).then((memories) =>
       createMemoryReader({ ...input, memories }),
@@ -177,15 +192,22 @@ export function createResumeContext(input: ResumeContextInput): ChatContext['adm
   const sharesPrimaryMemory = (agent: AgentWithTools) =>
     agent !== primary &&
     (convoAgents?.has(agent) ?? false) &&
-    (memoryAgentEnabled || agentHasInlineMemoryTools(agent)) &&
     getMemoryAgentId(agent) === getMemoryAgentId(primary) &&
-    agentHasInlineMemoryTools(agent) === agentHasInlineMemoryTools(primary);
-  const liveAdmit = createChatContext({
-    req,
-    mcpManager,
-    resolveMCPConfig,
-    readMemories: async (agent) => (await getReader())(agent),
-  }).admit;
+    accessOf(agent) === accessOf(primary);
+  const startSearching = () =>
+    input.search ? readResumeSearch(req, input.search, conversationId) : undefined;
+  let searching = resumedTurnContext == null ? startSearching() : undefined;
+  /** With a pinned turn context the checkpointed user message carries the text already. */
+  const getShared = (agent: AgentWithTools, pinned: boolean) =>
+    pinned && convoAgents?.has(agent) ? undefined : (searching ??= startSearching());
+  const liveAdmit = (shared: string | undefined) =>
+    createChatContext({
+      req,
+      shared,
+      mcpManager,
+      resolveMCPConfig,
+      readMemories: async (agent) => (await getReader())(agent),
+    }).admit;
 
   return async (agent, files) => {
     const resumed = resumedTurnContext == null ? undefined : await resumedTurnContext;
@@ -211,13 +233,17 @@ export function createResumeContext(input: ResumeContextInput): ChatContext['adm
         resolveMCPConfig,
         user: req.user,
         agentId: agent.id,
-        runContext: {
+        runContext: scopeTurnRunContext(resumed, agent, {
           agentFiles: files,
           ...(liveMemory?.context ? { memory: liveMemory.context } : {}),
-        },
+        }),
       });
       if (agent === primary) {
-        applyTurnContext(agent, resumed);
+        applyTurnContext(agent, {
+          block: resumed.block,
+          keepLiveMemory: resumed.keepLiveMemory,
+          tools: resumed.tools?.(),
+        });
       } else {
         applyTurnMemoryToAgent(agent, resumed);
       }
@@ -231,6 +257,6 @@ export function createResumeContext(input: ResumeContextInput): ChatContext['adm
       });
       return;
     }
-    return liveAdmit(agent, files);
+    return liveAdmit(await getShared(agent, resumed != null))(agent, files);
   };
 }

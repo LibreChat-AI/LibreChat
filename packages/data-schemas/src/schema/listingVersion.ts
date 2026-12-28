@@ -1,5 +1,5 @@
 import { Schema } from 'mongoose';
-import { LISTING_KINDS, LISTING_REVIEW_STATES } from 'librechat-data-provider';
+import { LISTING_AUDIENCES, LISTING_KINDS, LISTING_REVIEW_STATES } from 'librechat-data-provider';
 import type { IListingVersionDocument } from '~/types/marketplace';
 import { tenantIndex } from '~/utils/tenantIndex';
 
@@ -55,6 +55,9 @@ const listingVersionSchema: Schema<IListingVersionDocument> = new Schema<IListin
     capabilities: { type: [String], default: [] },
     approvedTools: { type: [String], default: undefined },
     changelog: { type: String, maxlength: 4000 },
+    audience: { type: String, enum: LISTING_AUDIENCES },
+    audienceSeq: { type: Number },
+    audienceRev: { type: Number },
     review: {
       state: { type: String, enum: LISTING_REVIEW_STATES, default: 'pending', required: true },
       reviewerId: { type: Schema.Types.ObjectId, ref: 'User' },

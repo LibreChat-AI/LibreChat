@@ -1,10 +1,9 @@
-import { useState } from 'react';
-import { Braces } from 'lucide-react';
+import { useId, useState } from 'react';
+import { Plus } from 'lucide-react';
 import { MenuButton } from '@ariakit/react';
 import { Button, DropdownPopup } from '@librechat/client';
 import { SCHEDULE_PLACEHOLDERS } from 'librechat-data-provider';
 import type { SchedulePlaceholder } from 'librechat-data-provider';
-import type { KeyboardEvent } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { useLocalize } from '~/hooks';
 
@@ -20,8 +19,16 @@ const labels: Record<SchedulePlaceholder, TranslationKeys> = {
  * date, time and weekday in the schedule's timezone, or its name. The same menu the event
  * dialog offers for an event's fields.
  */
-export default function Placeholders({ onInsert }: { onInsert: (placeholder: string) => void }) {
+export default function Placeholders({
+  onInsert,
+  placement,
+}: {
+  onInsert: (placeholder: string) => void;
+  /** Where the menu opens from; a trigger at the end of its row aligns the menu to that end. */
+  placement?: 'bottom-end';
+}) {
   const localize = useLocalize();
+  const menuId = useId();
   const [open, setOpen] = useState(false);
   const items = SCHEDULE_PLACEHOLDERS.map((name) => ({
     label: `${localize(labels[name])} {{${name}}}`,
@@ -31,37 +38,25 @@ export default function Placeholders({ onInsert }: { onInsert: (placeholder: str
     },
   }));
   return (
-    <div className="space-y-1">
-      {/* The dialog answers Escape first and marks it handled so that it stays open, and Ariakit
-          then leaves a handled Escape alone; the menu renders in place, so its Escape reaches
-          this element, which closes it. */}
-      <div
-        className="flex items-center gap-2"
-        onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
-          if (event.key === 'Escape' && open) setOpen(false);
-        }}
-      >
-        <DropdownPopup
-          menuId="schedule-fields"
-          portal={false}
-          focusLoop
-          unmountOnHide
-          isOpen={open}
-          setIsOpen={setOpen}
-          trigger={
-            <Button asChild size="sm" variant="outline" aria-describedby="schedule-fields-note">
-              <MenuButton data-testid="schedule-fields">
-                <Braces className="size-4" aria-hidden="true" />
-                {localize('com_ui_events_fields_insert')}
-              </MenuButton>
-            </Button>
-          }
-          items={items}
-        />
-      </div>
-      <p id="schedule-fields-note" className="text-text-secondary text-xs">
-        {localize('com_ui_schedule_fields_note')}
-      </p>
+    <div className="shrink-0">
+      <DropdownPopup
+        menuId={menuId}
+        portal
+        focusLoop
+        placement={placement}
+        unmountOnHide
+        isOpen={open}
+        setIsOpen={setOpen}
+        trigger={
+          <Button asChild size="xs" variant="section-add">
+            <MenuButton data-testid="schedule-fields">
+              <Plus className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+              {localize('com_ui_events_fields_insert')}
+            </MenuButton>
+          </Button>
+        }
+        items={items}
+      />
     </div>
   );
 }

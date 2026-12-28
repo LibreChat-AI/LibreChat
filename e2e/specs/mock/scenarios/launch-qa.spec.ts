@@ -308,7 +308,7 @@ test.describe('sidebar', () => {
 
     const heading = sectionHeading(page, 'Projects');
     await expect(heading).toHaveAttribute('aria-expanded', 'true');
-    await expect(page.getByRole('button', { name: 'New project' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'All projects' })).toBeVisible();
 
     await heading.click();
     await expect(heading).toHaveAttribute('aria-expanded', 'false');

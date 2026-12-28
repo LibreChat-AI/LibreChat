@@ -1,3 +1,4 @@
+const dns = require('node:dns');
 const express = require('express');
 const request = require('supertest');
 
@@ -7,11 +8,10 @@ const mockDomainParser = jest.fn();
 
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
+  decryptActionMetadata: mockDecryptMetadata,
   generateCheckAccess: jest.fn(() => (_req, _res, next) => next()),
-  isActionDomainAllowed: jest.fn().mockResolvedValue(true),
 }));
 jest.mock('~/server/services/ActionService', () => ({
-  decryptMetadata: mockDecryptMetadata,
   encryptMetadata: mockEncryptMetadata,
   domainParser: mockDomainParser,
 }));
@@ -69,6 +69,8 @@ function createOverflowingValue(visible) {
 describe('agent action content filters', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    /** Saving an Action looks up its host, and these names are not real. */
+    jest.spyOn(dns.promises, 'lookup').mockResolvedValue([{ address: '8.8.8.8', family: 4 }]);
     mockEncryptMetadata.mockImplementation(async (metadata) => metadata);
     mockDecryptMetadata.mockImplementation(async (metadata) => metadata);
     mockDomainParser.mockResolvedValue('encoded');
@@ -79,7 +81,9 @@ describe('agent action content filters', () => {
       author: 'owner-id',
     });
     db.getActions.mockResolvedValue([]);
-    db.getListAgentsByAccess.mockResolvedValue({ data: [{ id: 'agent-id' }] });
+    db.getListAgentsByAccess.mockResolvedValue({
+      data: [{ id: 'agent-id', actions: ['example---test_action_action-1'] }],
+    });
     findAccessibleResources.mockResolvedValue(['agent-object-id']);
     db.updateAgent.mockResolvedValue({ id: 'agent-id' });
     db.updateAction.mockResolvedValue({ metadata: { domain: 'example.test' } });

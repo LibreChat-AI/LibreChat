@@ -714,6 +714,29 @@ export function workspaceErrorKind(error: unknown): ToolErrorKind | undefined {
     : undefined;
 }
 
+const NOT_STARTED_CODES: ReadonlySet<string> = new Set([
+  'WORKSPACE_QUARANTINED',
+  'WORKER_OFFLINE',
+  'WORKER_BUSY',
+  'WORKER_QUEUE_FULL',
+  'WORKER_UNAUTHORIZED',
+]);
+
+/** What a workspace failure says about the call, when it says more than that it failed. */
+export function workspaceCause(error: unknown): 'timeout' | 'unstarted' | undefined {
+  if (!(error instanceof WorkspaceToolHttpError)) return undefined;
+  const { reason, upstreamStatus, upstreamBody, upstreamBodyTruncated, upstreamCode } = error;
+  if (reason === 'timeout') return 'timeout';
+  if (reason === 'insufficient_time' || reason === 'generation_lease_unavailable') {
+    return 'unstarted';
+  }
+  return reason === 'rejected' &&
+    (getWorkspaceAdmissionRejection(upstreamStatus, upstreamBody, upstreamBodyTruncated) != null ||
+      (upstreamCode != null && NOT_STARTED_CODES.has(upstreamCode)))
+    ? 'unstarted'
+    : undefined;
+}
+
 function waitForWorkspaceAdmission(delayMs: number, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
@@ -962,16 +985,19 @@ function isWithinRequestedPath(candidate: string, requestedPath: string | undefi
   return normalizedCandidate === prefix || normalizedCandidate.startsWith(`${prefix}/`);
 }
 
+/** Workers list depth first, segment by segment, so `src/actions/x.ts` precedes `src/actions.ts`. */
 function comparePortablePaths(left: string, right: string): number {
-  const encoder = new TextEncoder();
-  const leftBytes = encoder.encode(left);
-  const rightBytes = encoder.encode(right);
-  const sharedLength = Math.min(leftBytes.length, rightBytes.length);
-  for (let index = 0; index < sharedLength; index += 1) {
-    const difference = leftBytes[index] - rightBytes[index];
+  const leftSegments = left.split('/');
+  const rightSegments = right.split('/');
+  const shared = Math.min(leftSegments.length, rightSegments.length);
+  for (let index = 0; index < shared; index += 1) {
+    const difference = Buffer.compare(
+      Buffer.from(leftSegments[index]),
+      Buffer.from(rightSegments[index]),
+    );
     if (difference !== 0) return difference;
   }
-  return leftBytes.length - rightBytes.length;
+  return leftSegments.length - rightSegments.length;
 }
 
 async function readBoundedJson(

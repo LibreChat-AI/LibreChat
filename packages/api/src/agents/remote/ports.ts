@@ -4,7 +4,7 @@ import type {
   ToolEndCallback as GraphToolEndCallback,
 } from '@librechat/agents';
 import type { Agent, ResourceType, TAttachment, TFile } from 'librechat-data-provider';
-import type { AppConfig, UserMethods } from '@librechat/data-schemas';
+import type { AppConfig, MessageMethods, UserMethods } from '@librechat/data-schemas';
 import type {
   RemoteRunAgents,
   RemoteHandoffDeps,
@@ -42,6 +42,7 @@ import type { ChatRunFileBindings, createChatRunFileBindings } from '../files/bi
 import type { ResponseTracker, StreamHandlerConfig } from '../responses/handlers';
 import type { createResponseAccountingSnapshot } from '../responses/accounting';
 import type { resolveAdmittedCodeEnvironmentDecision } from '~/code/decision';
+import type { ResponseTitle, ResponseTitleParams } from '../responses/title';
 import type { ResolveChatProjectContextDeps } from '~/projects/context';
 import type { GetRemoteAgentPermissionsDeps } from '~/apiKeys/service';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
@@ -57,16 +58,20 @@ import type { announceReply } from '~/conversations/announce';
 import type { buildAgentScopedContext } from '../attachments';
 import type { ToolRoleGrants } from '~/tools/rolePermissions';
 import type { CheckAccessParams } from '~/middleware/access';
+import type { resolveCallerParameters } from './parameters';
+import type { TextKey } from '~/protection/private/crypto';
+import type { maybePrewarmCodeSandbox } from '../prewarm';
 import type { ProjectGrantDeps } from '~/projects/access';
-import type { buildInlineMemoryContext } from '../memory';
 import type { PreparedTools, ToolBatch } from '../batch';
 import type { AgentExecutionContext } from '../runtime';
 import type { SkillAccessDeps } from '~/skills/access';
 import type { AgentExecutionConnection } from './host';
 import type { OpenAIWriter } from '../openai/handlers';
 import type { ParsedServerConfig } from '~/mcp/types';
+import type { openRemoteMemories } from './memories';
 import type { UsageWriter } from '~/insights/record';
 import type { AgentRunAdmission } from '../balance';
+import type { WebHistoryHost } from './webHistory';
 import type { KeyRunRecorder } from '../keyRuns';
 import type { FileInputHost } from './documents';
 import type { KeyInput } from '~/apiKeys/grants';
@@ -90,7 +95,7 @@ export interface RemoteToolDefinitionsParams
   > {
   agent: Pick<
     DefinitionRequest,
-    'tools' | 'model' | 'provider' | 'tool_options' | 'repositoryInstructions'
+    'tools' | 'actions' | 'model' | 'provider' | 'tool_options' | 'repositoryInstructions'
   > & { id: string };
   agentResourceType: ResourceType.REMOTE_AGENT;
   definitionsOnly: boolean;
@@ -122,7 +127,10 @@ export interface RemoteToolEndOptions {
 /** What a run's conversation turned out to be, for every later step and for the helpers that
  *  read it from the request. A field that is given is recorded, even as `undefined`. */
 export type RemoteTurnFacts = Partial<
-  Pick<AgentExecutionContext, 'turnStartedAt' | 'resolvedConversation' | 'chatProjectContext'>
+  Pick<
+    AgentExecutionContext,
+    'turnStartedAt' | 'conversationCreatedAt' | 'resolvedConversation' | 'chatProjectContext'
+  >
 >;
 
 type SkillMethods = Required<
@@ -177,11 +185,12 @@ export interface RemoteRunFileTurn {
 /** What a run uses of the database, beside the agent initializer's own reads. */
 export interface RemoteRunDb
   extends Pick<ResolveChatProjectContextDeps, 'getConvo' | 'getProjectFiles'>,
-    Pick<OpenAIRunContextParams, 'getUserMemories' | 'getFormattedMemories'>,
     Pick<LoadSkillStatesParams, 'getUserById'>,
     Pick<CheckAccessParams, 'getRoleByName'>,
     Pick<UserMethods, 'isSubagentOwnerAdmissible'>,
+    Pick<MessageMethods, 'addToolRating'>,
     Pick<FileInputHost, 'getOwnedFiles'>,
+    Pick<WebHistoryHost, 'getOwnedFileContents'>,
     Pick<RecordUsageDeps, 'spendTokens' | 'spendStructuredTokens'>,
     Pick<ResponsePersistenceDependencies, 'saveConvo' | 'saveMessage'>,
     Pick<Parameters<typeof loadForegroundResponseHistory>[1], 'getMessages'>,
@@ -227,8 +236,10 @@ export interface RemoteAgentDeps
   getLinkedInstructionsResolver(): NonNullable<InitializeAgentParams['resolveLinkedInstructions']>;
   getTokenConfigStore(): TokenConfigStore | undefined;
   getMCPManager(): OpenAIRunContextParams['mcpManager'];
-  /** The deployment's key for what a run stores encrypted. */
-  getKey(): string | undefined;
+  /** The key for the private text a run stores encrypted. */
+  getTextKey(): TextKey | undefined;
+  /** The key that hides who used an item in the usage records. */
+  getUsageKey(): string | Buffer | undefined;
   agentLogHandler: EventHandler;
   /** Names the model, provider and agent a model call's usage belongs to. */
   contextualizeModelUsage(
@@ -263,6 +274,9 @@ export interface RemoteAgentServices
   /** What the conversation writes of this turn read: the caller, retention and project. */
   readonly turn: ResponseStageInput['request'];
   publish(facts: RemoteTurnFacts): void;
+  /** The generated title of the conversation a Responses turn starts. Nothing when titles are off
+   *  or the host generates none: the conversation is then named after its agent. */
+  prepareTitle?(params: ResponseTitleParams): ResponseTitle | undefined;
 
   openRecord(run: Parameters<KeyRunRecorder['open']>[1]): ReturnType<KeyRunRecorder['open']>;
   readonly balance: {
@@ -277,14 +291,27 @@ export interface RemoteAgentServices
   checkMCPLoad(): ReturnType<typeof checkMCPLoad>;
   resolveToolRoleGrants(): Promise<ToolRoleGrants>;
   canCreateSkill(): Promise<boolean>;
-  /** Loads the skills that earlier turns used, as far as the caller may still see them. */
+  /** Loads the skills that this turn and earlier turns use, as far as the caller may still see
+   *  them, and puts their bundled files where code runs. */
   primeSkills(
     params: Pick<
       PrimeInvokedSkillsForProfilesDeps,
-      'payload' | 'signal' | 'accessibleSkillIds' | 'executionProfiles'
+      | 'payload'
+      | 'signal'
+      | 'skillNames'
+      | 'resolvedSkills'
+      | 'accessibleSkillIds'
+      | 'executionProfiles'
     >,
   ): ReturnType<typeof primeInvokedSkillsForProfiles>;
+  /** Starts the sandboxes that the agents' code runs in, while the model writes. */
+  prewarmCode(params: Omit<Parameters<typeof maybePrewarmCodeSandbox>[0], 'req'>): void;
   getEndpointModels: RemoteHandoffParams['getEndpointModels'];
+  /** The agent's model parameters with those its caller asks for and may change; nothing when all
+   *  of the agent's own stay. */
+  resolveParameters(
+    params: Parameters<typeof resolveCallerParameters>[0],
+  ): ReturnType<typeof resolveCallerParameters>;
   getConfigServers(): Promise<Record<string, ParsedServerConfig> | undefined>;
 
   loadToolDefinitions(
@@ -305,9 +332,9 @@ export interface RemoteAgentServices
   buildScopedContext(
     params: WithoutHttp<Parameters<typeof buildAgentScopedContext>[0]>,
   ): ReturnType<typeof buildAgentScopedContext>;
-  buildMemory(
-    params: WithoutHttp<Parameters<typeof buildInlineMemoryContext>[0]>,
-  ): ReturnType<typeof buildInlineMemoryContext>;
+  openMemories(
+    params: WithoutHttp<Parameters<typeof openRemoteMemories>[0]>,
+  ): ReturnType<typeof openRemoteMemories>;
   applyContext(
     apply: PreparedOpenAIRunPrompt['applyContext'],
     params: WithoutHttp<OpenAIRunContextParams>,
@@ -340,21 +367,26 @@ export interface RemoteChatOutput extends RemoteOutput<OpenAIWriter> {
   end(): void;
   json(body: ChatCompletionResponse | undefined): void;
   /** Answers a run that failed. Once its stream is open, the answer is an error object in it
-   *  that carries `message`. */
-  executionError(error: unknown, message: string): void;
+   *  that carries `message`. A run that is `spent` has used its model, so it must not be repeated. */
+  executionError(error: unknown, message: string, spent: boolean): void;
   /** The projection behind both wire modes and the stored copy. */
   createCompletion(
-    options: Omit<Parameters<typeof createChatCompletionOutput>[0], 'req' | 'writer' | 'storage'>,
+    options: Omit<
+      Parameters<typeof createChatCompletionOutput>[0],
+      'req' | 'writer' | 'storage' | 'keyId'
+    >,
   ): ReturnType<typeof createChatCompletionOutput>;
 }
 
 type ResponseTransport = ResponseStageInput['transport'];
 
 export interface RemoteResponsesOutput extends RemoteOutput<StreamHandlerConfig['res']> {
-  /** Answers a run that failed with `message`, through `fail` once its stream is open. */
+  /** Answers a run that failed with `message`, through `fail` once its stream is open. A run that
+   *  is `spent` has used its model, so it must not be repeated. */
   executionError(
     error: unknown,
     message: string,
+    spent: boolean,
     fail?: (failure: ResponseStreamFailure) => void,
   ): void;
   /** Ends what a background worker was to finish, when its run is refused before it starts. */
@@ -363,7 +395,7 @@ export interface RemoteResponsesOutput extends RemoteOutput<StreamHandlerConfig[
   createRuntime(
     options: Pick<
       Parameters<typeof createResponseExecutionRuntime>[2],
-      'generateResponseId' | 'describeFailure'
+      'generateResponseId' | 'describeFailure' | 'failureReason'
     >,
   ): ResponseExecutionRuntime;
   /** The tool end callback of a stream, which reports attachments as events of this protocol. */

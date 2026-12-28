@@ -1,4 +1,4 @@
-/** v0.8.9 */
+/** v0.9.0-rc1 */
 const { maxWorkers } = require('../config/jest.workers.cjs');
 const swcTransformer = require.resolve('../config/jest.swc.cjs');
 
@@ -54,13 +54,14 @@ module.exports = {
   transform: {
     '\\.[jt]sx?$': [swcTransformer, { react: true, importMeta: true }],
     /** The chat package's build loads its highlighter and markdown plugins with `import()`, which
-     *  jest cannot run natively in a CommonJS file; SWC turns it into a `require`. */
-    '/packages/chat/dist/.+\\.cjs$': swcTransformer,
+     *  jest cannot run natively in a CommonJS file; SWC turns it into a `require`. Jest matches
+     *  this against the native path, and unlike its ignore patterns leaves the separators as is. */
+    '[/\\\\]packages[/\\\\]chat[/\\\\]dist[/\\\\].+\\.cjs$': swcTransformer,
     '\\.(jpg|jpeg|png|gif|eot|otf|webp|svg|ttf|woff|woff2|mp4|webm|wav|mp3|m4a|aac|oga)$':
       'jest-file-loader',
   },
   transformIgnorePatterns: [
-    '/node_modules/(?!(@ariakit/react-components|@ariakit/react-utils|@ariakit/react-store|@ariakit/components|@ariakit/store|@ariakit/utils|@zattoo/use-double-click|@dicebear|@react-dnd|react-dnd.*|dnd-core|react-vtree|react-merge-refs|filenamify|filename-reserved-regex|heic-to|lowlight|highlight\\.js|fault|lucide-react|lucide|morphicons|react-markdown|unified|bail|trough|devlop|is-.*|parse-entities|stringify-entities|character-.*|trim-lines|style-to-object|inline-style-parser|html-url-attributes|escape-string-regexp|longest-streak|zwitch|ccount|markdown-table|comma-separated-tokens|space-separated-tokens|web-namespaces|property-information|remark-.*|rehype-.*|recma-.*|hast.*|mdast-.*|unist-.*|vfile.*|micromark.*|estree-util-.*|decode-named-character-reference)/)/',
+    '/node_modules/(?!.*/node_modules/)(?!(@ariakit/react-components|@ariakit/react-utils|@ariakit/react-store|@ariakit/components|@ariakit/store|@ariakit/utils|@zattoo/use-double-click|@dicebear|@react-dnd|react-dnd.*|dnd-core|react-vtree|react-merge-refs|filenamify|filename-reserved-regex|heic-to|lowlight|highlight\\.js|fault|lucide-react|lucide|morphicons|react-markdown|unified|bail|trough|devlop|is-.*|parse-entities|stringify-entities|character-.*|trim-lines|style-to-object|inline-style-parser|html-url-attributes|escape-string-regexp|longest-streak|zwitch|ccount|markdown-table|comma-separated-tokens|space-separated-tokens|web-namespaces|property-information|remark-.*|rehype-.*|recma-.*|hast.*|mdast-.*|unist-.*|vfile.*|micromark.*|estree-util-.*|decode-named-character-reference)/)/',
   ],
   setupFiles: ['<rootDir>/test/polyfills.js'],
   setupFilesAfterEnv: ['@testing-library/jest-dom/extend-expect', '<rootDir>/test/setupTests.js'],

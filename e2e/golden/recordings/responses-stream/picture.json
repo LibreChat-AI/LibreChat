@@ -174,9 +174,11 @@
               "file_id": "<id:1>",
               "filename": "<id:1>-draw_mcp_plain_img_<name:1>.png",
               "height": 1,
+              "text": null,
+              "textFormat": null,
               "tool_call_id": "call_golden_101_1",
               "type": "image/png",
-              "url": "/images/<user>/<id:1>-draw_mcp_plain_img_<name:1>.png",
+              "url": "/api/agents/v1/files/<id:1>/content",
               "width": 1
             },
             "conversation_id": "<id:2>",
@@ -402,6 +404,10 @@
       ],
       "status": 200,
       "type": "text/event-stream"
+    },
+    "download": {
+      "status": 200,
+      "type": "application/octet-stream"
     }
   },
   "mcp": [

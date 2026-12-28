@@ -28,7 +28,7 @@ test('German chat history translates only the default title @scenario:localized-
 
   const row = (id: string) => page.locator(`[data-conversation-id="${id}"]:visible`);
   await expect(
-    row(placeholder.conversationId).getByRole('button', { name: 'Neuer Chat Konversation' }),
+    row(placeholder.conversationId).getByRole('link', { name: 'Neuer Chat Konversation' }),
   ).toHaveText('Neuer Chat');
   await expect(row(renamed.conversationId)).toHaveText('New Chat');
 });

@@ -47,11 +47,17 @@ export interface ExtractedText {
   isJson: boolean;
 }
 
-/** The text, error flag and JSON flag the default output renderer draws. */
-export function extractText(raw: string, verbatim = false): ExtractedText {
+/**
+ * How an output is read. `terminal` is command output. `data` is what somebody else's tool
+ * returned: nothing in it is a content block or an error text of ours, so nothing is left out.
+ */
+export type OutputVariant = 'default' | 'terminal' | 'data';
+
+/** The text, error flag and JSON flag the output renderer draws. */
+export function extractText(raw: string, variant: OutputVariant = 'default'): ExtractedText {
   /** Command output keeps its exact bytes, whitespace-only output included:
    *  indentation and blank lines are part of it. */
-  if (verbatim) {
+  if (variant === 'terminal') {
     return { text: raw, rawError: '', error: isError(raw.trim()), isJson: false };
   }
 
@@ -60,7 +66,9 @@ export function extractText(raw: string, verbatim = false): ExtractedText {
     return { text: '', rawError: '', error: false, isJson: false };
   }
 
+  const isData = variant === 'data';
   if (isError(trimmed)) {
+    if (isData) return { text: trimmed, rawError: '', error: true, isJson: false };
     return { text: cleanError(trimmed), rawError: trimmed, error: true, isJson: false };
   }
 
@@ -68,7 +76,7 @@ export function extractText(raw: string, verbatim = false): ExtractedText {
     try {
       const parsed: unknown = JSON.parse(trimmed);
 
-      if (Array.isArray(parsed)) {
+      if (!isData && Array.isArray(parsed)) {
         const textBlocks = parsed.filter(
           (block: ContentBlock) =>
             typeof block === 'object' && block !== null && typeof block.text === 'string',

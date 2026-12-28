@@ -102,7 +102,7 @@ describe('ShareChat', () => {
 
     expect(await screen.findByText('com_ui_project_chat_audience Launch')).toBeInTheDocument();
     expect(screen.getByText(/com_ui_project_chat_messages 4/)).toHaveTextContent(
-      'com_ui_project_chat_tools web_search',
+      'com_ui_project_chat_tools com_ui_tool_name_web_search',
     );
     await userEvent.click(screen.getByRole('switch', { name: 'com_ui_project_chat_files 2' }));
     await userEvent.click(button('com_ui_project_chat_share'));

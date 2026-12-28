@@ -420,6 +420,7 @@ export function getThreadData(
 type ServerRecords =
   | 'trigger'
   | 'providerItems'
+  | 'imageEdit'
   | 'langfuseSampled'
   | 'langfuseRunId'
   | 'langfuseDestinationIds'
@@ -428,7 +429,8 @@ type ServerRecords =
 /**
  * A message a client posted or an import carried, without the records only the server
  * writes about a row: its trace sampling, what started its turn, and the provider items the
- * next turn replays as the model's own output. Saved as it came, such a row would claim a
+ * next turn replays as the model's own output. An area selection goes too: the server stores
+ * one only for a turn it checked. Saved as it came, such a row would claim a
  * trace no run produced, a trigger that never fired, or output the model never sent.
  */
 export function withoutServerRecords<T extends object>(
@@ -437,8 +439,14 @@ export function withoutServerRecords<T extends object>(
   const {
     trigger: _trigger,
     providerItems: _items,
+    imageEdit: _area,
     ...rest
-  } = message as T & { trigger?: unknown; providerItems?: unknown; content?: unknown };
+  } = message as T & {
+    trigger?: unknown;
+    providerItems?: unknown;
+    imageEdit?: unknown;
+    content?: unknown;
+  };
   if (Array.isArray(rest.content)) {
     rest.content = stripProviderItems(rest.content);
   }
@@ -452,7 +460,9 @@ type ForkPrivateFields = 'privateText' | 'privacyRevision' | 'privateTextTokens'
 
 /**
  * Removes server-private provenance, trace refs, and provider items from a cloned message
- * before saving a conversation fork.
+ * before saving a conversation fork. A remote agent's context stays with the original too: two
+ * chats that shared it would read each other's later messages. The API key that received an answer
+ * stays there as well: it received none in the copy.
  */
 export function withoutForkPrivateFields<T extends object>(
   message: T,
@@ -462,13 +472,24 @@ export function withoutForkPrivateFields<T extends object>(
     privacyRevision: _privacyRevision,
     privateTextTokens: _privateTextTokens,
     providerItems: _providerItems,
+    contextMeta,
     ...rest
-  } = message as T & Partial<Record<ForkPrivateFields, unknown>> & { content?: unknown };
+  } = message as T &
+    Partial<Record<ForkPrivateFields, unknown>> & {
+      content?: unknown;
+      contextMeta?: { a2a?: unknown } | null;
+      metadata?: { responseReceipt?: { keyId?: string } } | null;
+    };
   if (Array.isArray(rest.content)) {
     rest.content = stripProviderItems(rest.content);
   }
-  return withoutTraceRefs(rest as Parameters<typeof withoutTraceRefs>[0]) as Omit<
-    T,
-    ForkPrivateFields
-  > & { langfuseSampled: false };
+  if (rest.metadata?.responseReceipt?.keyId != null) {
+    const { keyId: _keyId, ...responseReceipt } = rest.metadata.responseReceipt;
+    rest.metadata = { ...rest.metadata, responseReceipt };
+  }
+  const { a2a: _a2a, ...calibration } = contextMeta ?? {};
+  return {
+    ...withoutTraceRefs(rest as Parameters<typeof withoutTraceRefs>[0]),
+    ...(contextMeta != null && { contextMeta: calibration }),
+  } as Omit<T, ForkPrivateFields> & { langfuseSampled: false };
 }

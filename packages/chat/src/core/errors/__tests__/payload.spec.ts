@@ -43,9 +43,16 @@ describe('payload readers', () => {
 });
 
 describe('getProviderName', () => {
+  const localize = (key: string) => `translated ${key}`;
+
   it('names a known endpoint and passes any other id through', () => {
-    expect(getProviderName('openAI')).toBe('OpenAI');
-    expect(getProviderName('my-gateway')).toBe('my-gateway');
+    expect(getProviderName('openAI', localize)).toBe('OpenAI');
+    expect(getProviderName('my-gateway', localize)).toBe('my-gateway');
+  });
+
+  it('translates the names that are plain words', () => {
+    expect(getProviderName('agents', localize)).toBe('translated com_endpoint_my_agents');
+    expect(getProviderName('custom', localize)).toBe('translated com_ui_custom');
   });
 });
 

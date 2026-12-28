@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Shapes } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { EmptyState, Skeleton } from '@librechat/client';
+import { EmptyState, ResultsStatus, Skeleton } from '@librechat/client';
 import type { TArtifact, TArtifactEntry } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { Dialog } from './Menu';
 import { formatProjectRelativeDate, resolveProjectTimestamp } from '~/components/Projects/format';
-import { ErrorCard, PanelContent, Refresh, VirtualGrid, useRefresh } from '~/components/ui';
+import { PanelContent, VirtualGrid, useRefresh } from '~/components/ui';
 import { useRelativeClock } from '~/components/Projects/clock';
 import { useArtifactsQuery } from '~/data-provider/Exhibits';
+import { useKeptFailure } from '~/hooks/useLoadFailure';
+import LoadError from '~/components/ui/LoadError';
 import useLocalize from '~/hooks/useLocalize';
 import Dialogs from './Dialogs';
 import Row from './Row';
@@ -24,10 +26,11 @@ const EMPTY: Record<LibraryTab, TranslationKeys> = {
 const ROW_HEIGHT = 56;
 const SKELETON_ROWS = 7;
 
+/** Leaves the end of each row free for its menu, so the date stays where it first shows. */
 const skeleton = (
   <div className="flex flex-col gap-px" aria-hidden="true">
     {Array.from({ length: SKELETON_ROWS }, (_, index) => (
-      <div key={index} className="flex h-14 items-center gap-3 px-3">
+      <div key={index} className="flex h-14 items-center gap-3 ps-3 pe-15">
         <Skeleton className="size-4 shrink-0 rounded" />
         <div className="flex flex-1 flex-col gap-1.5">
           <Skeleton className="h-3.5 w-48 max-w-[60%] rounded" />
@@ -77,6 +80,7 @@ export default function List({ tab, query }: { tab: LibraryTab; query: string })
     { isError: list.isError, isFetching, refetch: isPageFailed ? loadMore : refetch },
     query,
   );
+  const failure = useKeptFailure(list.error, retry);
 
   useEffect(() => {
     scroller.current?.scrollTo?.({ top: 0 });
@@ -123,21 +127,8 @@ export default function List({ tab, query }: { tab: LibraryTab; query: string })
   const isEmpty = entries.length === 0;
   const isWaiting = !retry.failed && isEmpty && (list.isLoading || isPreviousData);
 
-  const problem = retry.failed && (
-    <ErrorCard
-      message={localize('com_ui_exhibits_error')}
-      action={{
-        label: (
-          <>
-            <Refresh spinning={retry.busy} />
-            {localize('com_ui_retry')}
-          </>
-        ),
-        onClick: retry.run,
-        disabled: retry.busy,
-        'aria-busy': retry.busy,
-      }}
-    />
+  const problem = failure && (
+    <LoadError beside={!isEmpty} title={localize('com_ui_exhibits_error')} failure={failure} />
   );
   const nothing = query ? (
     <EmptyState
@@ -174,6 +165,11 @@ export default function List({ tab, query }: { tab: LibraryTab; query: string })
         }}
         className="flex min-h-full min-w-0 flex-col focus-visible:outline-hidden"
       >
+        <ResultsStatus
+          query={query}
+          count={isPreviousData || retry.failed ? undefined : entries.length}
+          hasMore={hasNextPage === true}
+        />
         {!isEmpty && (
           <VirtualGrid
             gap={1}
@@ -200,9 +196,7 @@ export default function List({ tab, query }: { tab: LibraryTab; query: string })
             ))}
           </VirtualGrid>
         )}
-        {problem && (
-          <div className={isEmpty ? 'mx-auto my-auto w-full max-w-md' : 'mt-4 px-3'}>{problem}</div>
-        )}
+        {problem && (isEmpty ? problem : <div className="mt-4 px-3">{problem}</div>)}
         {isEmpty && !problem && nothing}
         {asking && <Dialogs {...asking} triggerRef={trigger} onClose={() => setAsking(null)} />}
       </div>

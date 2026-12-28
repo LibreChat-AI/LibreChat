@@ -1,6 +1,6 @@
 import { EToolResources } from 'librechat-data-provider';
-import { convertOcrToContextInPlace, mergeAgentOcrConversion } from './legacy';
 import type { AgentToolResources, TFile } from 'librechat-data-provider';
+import { convertOcrToContextInPlace, mergeAgentOcrConversion } from './legacy';
 
 describe('OCR to Context Conversion for updateAgentHandler', () => {
   describe('convertOcrToContextInPlace', () => {
@@ -632,8 +632,27 @@ describe('OCR to Context Conversion for updateAgentHandler', () => {
         originalUpdateData.tool_resources.file_search,
       );
 
-      // Result should only have the converted OCR resources and tools
-      expect(result.tools).toEqual(['context']);
+      // Explicit tools in updateData must not be overwritten with stored OCR tools
+      expect(result.tools).toBeUndefined();
+    });
+
+    it('preserves an explicit empty or changed tools list when migrating stored OCR resources', () => {
+      const existingAgent = {
+        tool_resources: {
+          [EToolResources.ocr]: {
+            file_ids: ['ocr1'],
+          },
+        },
+        tools: ['ocr', 'execute_code'],
+      };
+
+      expect(mergeAgentOcrConversion(existingAgent, { tools: [] }).tools).toBeUndefined();
+      expect(
+        mergeAgentOcrConversion(existingAgent, { tools: ['web_search'] }).tools,
+      ).toBeUndefined();
+      expect(
+        mergeAgentOcrConversion(existingAgent, { tools: ['ocr', 'web_search'] }).tools,
+      ).toEqual(['context', 'web_search']);
     });
 
     it('should handle all tool resources together', () => {

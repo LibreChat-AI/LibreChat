@@ -42,15 +42,15 @@ test('authors and executes a graph team independently of ordinary subagents', as
     await page.getByRole('option', { name: parent.name, exact: true }).click();
     await expect(form.getByLabel('Agent name')).toHaveValue(parent.name ?? '');
     await form.getByRole('button', { name: 'Add tools', exact: true }).click();
-    const library = page.getByRole('dialog', { name: 'Tool Library', exact: true });
+    const library = page.getByRole('dialog', { name: 'Tool library', exact: true });
     await library
       .getByRole('listitem')
-      .filter({ hasText: 'Subagent Graphs' })
+      .filter({ hasText: 'Subagent graphs' })
       .getByRole('button', { name: 'Configure', exact: true })
       .click();
     const dialog = page.getByTestId('item-dialog');
     await expect(
-      dialog.getByRole('region', { name: 'Subagent Graphs', exact: true }),
+      dialog.getByRole('region', { name: 'Subagent graphs', exact: true }),
     ).toBeVisible();
     await dialog.getByRole('button', { name: 'Add graph team', exact: true }).click();
     await dialog.getByLabel('Team name', { exact: true }).fill('Review team');
@@ -68,12 +68,12 @@ test('authors and executes a graph team independently of ordinary subagents', as
     await dialog.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(dialog).toBeHidden();
     await page
-      .getByRole('dialog', { name: 'Tool Library', exact: true, includeHidden: true })
+      .getByRole('dialog', { name: 'Tool library', exact: true, includeHidden: true })
       .getByRole('button', { name: 'Close', exact: true })
       .click();
     const graphRow = form
       .getByRole('listitem')
-      .filter({ has: page.getByText('Subagent Graphs', { exact: true }) });
+      .filter({ has: page.getByText('Subagent graphs', { exact: true }) });
     await expect(graphRow).toBeVisible();
     await expect(
       form.getByRole('listitem').filter({ has: page.getByText('Subagents', { exact: true }) }),
@@ -103,7 +103,7 @@ test('authors and executes a graph team independently of ordinary subagents', as
       ],
     });
     if (process.env.E2E_GRAPH_SUBAGENTS === 'true') {
-      await form.getByRole('button', { name: 'Select Agent', exact: true }).click();
+      await form.getByRole('button', { name: 'Select agent', exact: true }).click();
       const label = `graph-${Date.now()}`;
       const result = await sendMessageAndWaitForCompletion(
         page,
@@ -123,7 +123,7 @@ test('authors and executes a graph team independently of ordinary subagents', as
     await expect(reopened.getByLabel('Agent name')).toHaveValue(parent.name ?? '');
     await reopened
       .getByRole('listitem')
-      .filter({ has: page.getByText('Subagent Graphs', { exact: true }) })
+      .filter({ has: page.getByText('Subagent graphs', { exact: true }) })
       .getByRole('button', { name: 'Remove from agent', exact: true })
       .click();
     await Promise.all([
@@ -143,10 +143,10 @@ test('authors and executes a graph team independently of ordinary subagents', as
     });
 
     await reopened.getByRole('button', { name: 'Add tools', exact: true }).click();
-    const editLibrary = page.getByRole('dialog', { name: 'Tool Library', exact: true });
+    const editLibrary = page.getByRole('dialog', { name: 'Tool library', exact: true });
     await editLibrary
       .getByRole('listitem')
-      .filter({ hasText: 'Subagent Graphs' })
+      .filter({ hasText: 'Subagent graphs' })
       .getByRole('button', { name: 'Configure', exact: true })
       .click();
     await expect(
@@ -161,7 +161,7 @@ test('authors and executes a graph team independently of ordinary subagents', as
     await dialog.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(dialog).toBeHidden();
     await page
-      .getByRole('dialog', { name: 'Tool Library', exact: true, includeHidden: true })
+      .getByRole('dialog', { name: 'Tool library', exact: true, includeHidden: true })
       .getByRole('button', { name: 'Close', exact: true })
       .click();
     await Promise.all([
@@ -184,7 +184,7 @@ test('authors and executes a graph team independently of ordinary subagents', as
     await expect(
       reopened
         .getByRole('listitem')
-        .filter({ has: page.getByText('Subagent Graphs', { exact: true }) }),
+        .filter({ has: page.getByText('Subagent graphs', { exact: true }) }),
     ).toHaveCount(0);
   } finally {
     await cleanupAgent(page, parent?.id);

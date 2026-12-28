@@ -32,7 +32,7 @@ export function createSpreadsheetParser(
             '--max-semi-space-size=8',
             '--stack-size=1024',
           ],
-          env: { ...process.env, NODE_OPTIONS: '' },
+          env: {},
           serialization: 'advanced',
           stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         });
@@ -92,7 +92,7 @@ export function createSpreadsheetParser(
 let parser: ReturnType<typeof createSpreadsheetParser> | undefined;
 
 export function spreadsheetToText(
-  file: Express.Multer.File,
+  file: Pick<Express.Multer.File, 'path'>,
   configured?: Partial<SpreadsheetParsing>,
 ): Promise<string> {
   parser ??= createSpreadsheetParser(

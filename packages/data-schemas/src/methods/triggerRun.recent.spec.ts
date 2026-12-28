@@ -93,6 +93,27 @@ describe("a subscription's latest runs", () => {
     expect(await runs.recent(scope(), 0)).toEqual([]);
   });
 
+  it('say which ones a person stopped, not which ones were cut off', async () => {
+    const key = (n: number) => ref(`d${n}`);
+    for (const n of [1, 2, 3, 4]) await runs.reserve(key(n), fired(n));
+    expect(await runs.abort(key(1), 'stop')).toBe(true);
+    await ScheduleRun.updateOne({ deliveryKey: 'd2' }, { $set: { stopRequested: true } });
+    await runs.abort(key(4), 'stop');
+    for (const n of [1, 2, 3]) await runs.finish(key(n), { status: 'interrupted' });
+    await runs.finish(key(4), { status: 'success' });
+    await runs.skip(ref('d5'), { ...fired(5), user: owner, status: 'refused', error: 'stopped' });
+    const listed = await runs.recent(scope(), 10);
+    expect(new Map(listed.map((run) => [run.delivery.key, run.stopped]))).toEqual(
+      new Map([
+        ['d5', true],
+        ['d4', undefined],
+        ['d3', undefined],
+        ['d2', true],
+        ['d1', true],
+      ]),
+    );
+  });
+
   it('lists a delivery refused before its run began, with why', async () => {
     const written = await runs.skip(ref('refused'), {
       user: owner,

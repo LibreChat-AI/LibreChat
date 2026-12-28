@@ -76,12 +76,12 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
     });
 
     it('should reject PDF exceeding provider limit when no config provided', async () => {
-      const pdfBuffer = createMockPdfBuffer(12);
+      const pdfBuffer = createMockPdfBuffer(52);
       const result = await validatePdf(pdfBuffer, pdfBuffer.length, provider);
 
       expect(result.isValid).toBe(false);
-      expect(result.error).toContain('12MB');
-      expect(result.error).toContain('10MB');
+      expect(result.error).toContain('52MB');
+      expect(result.error).toContain('50MB');
     });
 
     it('should use configured limit when it is lower than provider limit', async () => {
@@ -95,8 +95,8 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
     });
 
     it('should allow configured limit higher than provider default', async () => {
-      const configuredLimit = 50 * 1024 * 1024; // 50MB (higher than 10MB provider default)
-      const pdfBuffer = createMockPdfBuffer(12); // Between provider default and configured limit
+      const configuredLimit = 100 * 1024 * 1024; // 100MB (higher than 50MB provider default)
+      const pdfBuffer = createMockPdfBuffer(60); // Between provider default and configured limit
       const result = await validatePdf(pdfBuffer, pdfBuffer.length, provider, configuredLimit);
 
       expect(result.isValid).toBe(true);
@@ -131,6 +131,42 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
     });
   });
 
+  it.each([
+    [Providers.OPENAI, true],
+    [Providers.OPENAI, false],
+    [Providers.GOOGLE, false],
+  ] as const)(
+    'uses the validated PDF pages for %s (Responses: %s)',
+    async (provider, useResponsesApi) => {
+      const pdf = createValidPdf(3);
+      const file = {
+        filename: 'report.pdf',
+        filepath: 'report.pdf',
+        file_id: 'report',
+        source: 'local',
+        type: 'application/pdf',
+        bytes: pdf.length,
+      };
+      const { documents } = await encodeAndFormatDocuments(
+        {},
+        [file],
+        {
+          provider,
+          useResponsesApi,
+          requireAll: true,
+          inlineContent: new Map([[file, pdf.toString('base64')]]),
+        },
+        jest.fn(),
+      );
+      const counter = await createCachedTokenCounter('o200k_base');
+      const formatted = countFormattedMessageTokens({ content: documents }, 'o200k_base');
+      const empty = countFormattedMessageTokens({ content: [] }, 'o200k_base');
+      expect(formatted - empty).toBe(4725);
+      const message = new HumanMessage({ content: documents.map((block) => ({ ...block })) });
+      expect(counter(message)).toBe(formatted);
+    },
+  );
+
   describe('validatePdf - Anthropic provider', () => {
     const provider = Providers.ANTHROPIC;
 
@@ -159,8 +195,8 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
         const counter = await createCachedTokenCounter('claude');
         const message = new HumanMessage({ content: documents.map((block) => ({ ...block })) });
         const tokens = countFormattedMessageTokens({ role: 'user', content: documents }, 'claude');
-        expect(tokens).toBeGreaterThanOrEqual(2200);
-        expect(tokens).toBeLessThan(2300);
+        const empty = countFormattedMessageTokens({ role: 'user', content: [] }, 'claude');
+        expect(tokens - empty).toBe(2310);
         expect(counter(message) - counter(new HumanMessage({ content: [] }))).toBe(2310);
 
         const graph = new StandardGraph({
@@ -190,12 +226,12 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
     });
 
     it('should reject PDF exceeding provider limit when no config provided', async () => {
-      const pdfBuffer = createMockPdfBuffer(35);
+      const pdfBuffer = createMockPdfBuffer(98);
       const result = await validatePdf(pdfBuffer, pdfBuffer.length, provider);
 
       expect(result.isValid).toBe(false);
-      expect(result.error).toContain('35MB');
-      expect(result.error).toContain('32MB');
+      expect(result.error).toContain('98MB');
+      expect(result.error).toContain('96MB');
     });
 
     it('should use configured limit when it is lower than provider limit', async () => {
@@ -209,8 +245,8 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
     });
 
     it('should allow configured limit higher than provider default', async () => {
-      const configuredLimit = mbToBytes(50); // 50MB (higher than 32MB provider default)
-      const pdfBuffer = createMockPdfBuffer(35); // Between provider default and configured limit
+      const configuredLimit = mbToBytes(200); // 200MB (higher than 96MB provider default)
+      const pdfBuffer = createMockPdfBuffer(100); // Between provider default and configured limit
       const result = await validatePdf(pdfBuffer, pdfBuffer.length, provider, configuredLimit);
 
       expect(result.isValid).toBe(true);
@@ -772,12 +808,12 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
     });
 
     it('should reject PDF exceeding provider limit when no config provided', async () => {
-      const pdfBuffer = createMockPdfBuffer(25);
+      const pdfBuffer = createMockPdfBuffer(52);
       const result = await validatePdf(pdfBuffer, pdfBuffer.length, provider);
 
       expect(result.isValid).toBe(false);
-      expect(result.error).toContain('25MB');
-      expect(result.error).toContain('20MB');
+      expect(result.error).toContain('52MB');
+      expect(result.error).toContain('50MB');
     });
 
     it('should use configured limit when it is lower than provider limit', async () => {
@@ -791,8 +827,8 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
     });
 
     it('should allow configured limit higher than provider default', async () => {
-      const configuredLimit = 50 * 1024 * 1024; // 50MB (higher than 20MB provider default)
-      const pdfBuffer = createMockPdfBuffer(25); // Between provider default and configured limit
+      const configuredLimit = 100 * 1024 * 1024; // 100MB (higher than 50MB provider default)
+      const pdfBuffer = createMockPdfBuffer(60); // Between provider default and configured limit
       const result = await validatePdf(pdfBuffer, pdfBuffer.length, provider, configuredLimit);
 
       expect(result.isValid).toBe(true);
@@ -892,11 +928,11 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
     });
 
     it('should use provider limit when configured limit is undefined', async () => {
-      const pdfBuffer = createMockPdfBuffer(12);
+      const pdfBuffer = createMockPdfBuffer(52);
       const result = await validatePdf(pdfBuffer, pdfBuffer.length, Providers.OPENAI, undefined);
 
       expect(result.isValid).toBe(false);
-      expect(result.error).toContain('10MB');
+      expect(result.error).toContain('50MB');
     });
   });
 
@@ -988,12 +1024,12 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
       });
 
       it('should reject video exceeding provider limit when no config provided', async () => {
-        const videoBuffer = createMockMediaBuffer(25);
+        const videoBuffer = createMockMediaBuffer(77);
         const result = await validateVideo(videoBuffer, videoBuffer.length, provider);
 
         expect(result.isValid).toBe(false);
-        expect(result.error).toContain('25MB');
-        expect(result.error).toContain('20MB');
+        expect(result.error).toContain('77MB');
+        expect(result.error).toContain('75MB');
       });
 
       it('should use configured limit when it is lower than provider limit', async () => {
@@ -1012,8 +1048,8 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
       });
 
       it('should allow configured limit higher than provider default', async () => {
-        const configuredLimit = mbToBytes(50); // 50MB (higher than 20MB provider default)
-        const videoBuffer = createMockMediaBuffer(25); // Between provider default and configured limit
+        const configuredLimit = mbToBytes(200); // 200MB (higher than 75MB provider default)
+        const videoBuffer = createMockMediaBuffer(120); // Between provider default and configured limit
         const result = await validateVideo(
           videoBuffer,
           videoBuffer.length,
@@ -1060,12 +1096,12 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
       });
 
       it('should reject audio exceeding provider limit when no config provided', async () => {
-        const audioBuffer = createMockMediaBuffer(25);
+        const audioBuffer = createMockMediaBuffer(77);
         const result = await validateAudio(audioBuffer, audioBuffer.length, provider);
 
         expect(result.isValid).toBe(false);
-        expect(result.error).toContain('25MB');
-        expect(result.error).toContain('20MB');
+        expect(result.error).toContain('77MB');
+        expect(result.error).toContain('75MB');
       });
 
       it('should use configured limit when it is lower than provider limit', async () => {
@@ -1084,8 +1120,8 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
       });
 
       it('should allow configured limit higher than provider default', async () => {
-        const configuredLimit = mbToBytes(50); // 50MB (higher than 20MB provider default)
-        const audioBuffer = createMockMediaBuffer(25); // Between provider default and configured limit
+        const configuredLimit = mbToBytes(200); // 200MB (higher than 75MB provider default)
+        const audioBuffer = createMockMediaBuffer(120); // Between provider default and configured limit
         const result = await validateAudio(
           audioBuffer,
           audioBuffer.length,

@@ -168,11 +168,11 @@ export async function selectMockModel(page: Page, clickBackToBuilder = false) {
   const form = page.getByRole('form', { name: 'Agent configuration form' });
 
   await form.locator('label[for="provider"] + button').click();
-  await expect(form.getByText('Model Parameters', { exact: true })).toBeVisible();
+  await expect(form.getByText('Model parameters', { exact: true })).toBeVisible();
 
   /** One selector lists each provider with its models, the one the chat header uses. */
   await form.locator('#provider').click();
-  await page.getByRole('option', { name: MOCK_ENDPOINTS[0].label }).click();
+  await page.getByRole('treeitem', { name: MOCK_ENDPOINTS[0].label }).click();
   /** A model kept from an earlier pick is announced as selected, so its name carries that. */
   await page
     .getByRole('option', { name: new RegExp(`^${MOCK_ENDPOINTS[0].model}(?: selected)?$`) })
@@ -218,7 +218,7 @@ export async function selectAgent(page: Page, name: string): Promise<void> {
   await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
   await page.getByRole('option', { name }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(name);
-  await form.getByRole('button', { name: 'Select Agent' }).click();
+  await form.getByRole('button', { name: 'Select agent' }).click();
 }
 
 /** Extracts the active conversation id from a `/c/<id>` page URL, or `null` on `/c/new`. */
@@ -228,6 +228,31 @@ export function conversationIdFromUrl(page: Page): string | null {
     return null;
   }
   return decodeURIComponent(match[1]);
+}
+
+/**
+ * Stops the open chat's run if it still waits on a question or a tool approval. A waiting run stays
+ * in `/api/agents/chat/active` after its agent is deleted, so later specs sharing the user see a run
+ * going on, and their open chats keep polling for it.
+ */
+export async function abortPausedRun(page: Page) {
+  if (page.isClosed()) {
+    return;
+  }
+  const conversationId = conversationIdFromUrl(page);
+  if (!conversationId) {
+    return;
+  }
+  try {
+    const token = await getAccessToken(page);
+    await page.request.post('/api/agents/chat/abort', {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { streamId: conversationId, conversationId },
+      failOnStatusCode: false,
+    });
+  } catch {
+    // Best-effort cleanup so a teardown error never masks the test failure.
+  }
 }
 
 /** Waits for the browser URL to settle on `/c/<id>` and returns the decoded conversation id. */

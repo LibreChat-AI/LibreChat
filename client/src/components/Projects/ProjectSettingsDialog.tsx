@@ -5,14 +5,12 @@ import {
   MAX_CHAT_PROJECT_NAME_LENGTH,
 } from 'librechat-data-provider';
 import {
+  TooltipAnchor,
   cn,
   Button,
-  Input,
-  Label,
   OGDialog,
   OGDialogTemplate,
   Spinner,
-  Textarea,
   TrashIcon,
   useToastContext,
 } from '@librechat/client';
@@ -22,6 +20,7 @@ import { useGetStartupConfig, useUpdateProjectMutation } from '~/data-provider';
 import ProjectDeleteDialog from './ProjectDeleteDialog';
 import { NotificationSeverity } from '~/common';
 import { restoreDialogFocus } from './focus';
+import ProjectFields from './ProjectFields';
 import { useLocalize } from '~/hooks';
 
 type ProjectSettingsDialogProps = {
@@ -30,6 +29,7 @@ type ProjectSettingsDialogProps = {
   project: TChatProject;
   initialField?: 'name' | 'description';
   showDelete?: boolean;
+  onDeleted?: () => void;
   triggerRef?: ComponentProps<typeof OGDialog>['triggerRef'];
   fallbackTriggerRef?: ComponentProps<typeof OGDialog>['triggerRef'];
   deletedFallbackRef?: ComponentProps<typeof OGDialog>['triggerRef'];
@@ -48,6 +48,7 @@ export default function ProjectSettingsDialog({
   project,
   initialField = 'name',
   showDelete = true,
+  onDeleted,
   triggerRef,
   fallbackTriggerRef,
   deletedFallbackRef,
@@ -76,6 +77,7 @@ export default function ProjectSettingsDialog({
     handleSubmit,
     reset,
     setFocus,
+    watch,
     formState: { errors },
   } = useForm<ProjectSettingsForm>({
     defaultValues: {
@@ -103,11 +105,6 @@ export default function ProjectSettingsDialog({
       reset(nextValues, { keepDirtyValues: true, keepErrors: true });
     }
   }, [open, project._id, project.description, project.name, reset]);
-
-  const nameId = `${formId}-name`;
-  const descriptionId = `${formId}-description`;
-  const nameErrorId = `${nameId}-error`;
-  const descriptionErrorId = `${descriptionId}-error`;
 
   const nameRegistration = register('name', {
     validate: (value) => value.trim().length > 0 || localize('com_ui_field_required'),
@@ -226,62 +223,19 @@ export default function ProjectSettingsDialog({
               aria-busy={isBusy}
               className="flex flex-col gap-4"
             >
-              <div className="grid grid-cols-[minmax(0,6.5rem)_minmax(0,1fr)] items-center gap-x-4">
-                <Label htmlFor={nameId} className="text-sm font-normal">
-                  {localize('com_ui_name')}
-                </Label>
-                <div className="min-w-0">
-                  <Input
-                    {...nameRegistration}
-                    id={nameId}
-                    required
-                    readOnly={isBusy}
-                    maxLength={MAX_CHAT_PROJECT_NAME_LENGTH}
-                    aria-invalid={errors.name ? 'true' : 'false'}
-                    aria-describedby={errors.name ? nameErrorId : undefined}
-                    className="w-full min-w-0"
-                  />
-                  {errors.name ? (
-                    <p id={nameErrorId} role="alert" className="text-text-destructive mt-1 text-xs">
-                      {errors.name.message}
-                    </p>
-                  ) : null}
-                </div>
-              </div>
-
-              <div
-                className="grid grid-cols-[minmax(0,6.5rem)_minmax(0,1fr)] items-start gap-x-4"
-                hidden={!hasDescription}
-              >
-                <Label htmlFor={descriptionId} className="mt-2 text-sm font-normal">
-                  {localize('com_ui_description')}
-                </Label>
-                <div className="min-w-0">
-                  <Textarea
-                    {...descriptionRegistration}
-                    id={descriptionId}
-                    placeholder={localize('com_ui_optional_placeholder')}
-                    rows={3}
-                    readOnly={isBusy}
-                    maxLength={
-                      storedDescription.length > descriptionLimit ? undefined : descriptionLimit
-                    }
-                    aria-invalid={errors.description ? 'true' : 'false'}
-                    aria-describedby={errors.description ? descriptionErrorId : undefined}
-                    variant="transparent"
-                    className="min-h-[5rem] w-full min-w-0 resize-none"
-                  />
-                  {errors.description ? (
-                    <p
-                      id={descriptionErrorId}
-                      role="alert"
-                      className="text-text-destructive mt-1 text-xs"
-                    >
-                      {errors.description.message}
-                    </p>
-                  ) : null}
-                </div>
-              </div>
+              <ProjectFields
+                formId={formId}
+                busy={isBusy}
+                descriptionLimit={descriptionLimit}
+                name={{ ...nameRegistration, required: true }}
+                description={{
+                  ...descriptionRegistration,
+                  maxLength:
+                    storedDescription.length > descriptionLimit ? undefined : descriptionLimit,
+                }}
+                nameError={errors.name?.message}
+                descriptionError={errors.description?.message}
+              />
             </form>
 
             {showDelete && (
@@ -292,6 +246,7 @@ export default function ProjectSettingsDialog({
                 triggerRef={deleteButtonRef}
                 onDeleted={() => {
                   deletedRef.current = true;
+                  onDeleted?.();
                   onOpenChange(false);
                 }}
               />
@@ -300,17 +255,22 @@ export default function ProjectSettingsDialog({
         }
         leftButtons={
           showDelete ? (
-            <Button
-              ref={deleteButtonRef}
-              type="button"
-              variant="destructive-soft"
-              size="icon"
-              aria-label={localize('com_ui_delete_project_action')}
-              disabled={isBusy}
-              onClick={() => setIsDeleteOpen(true)}
-            >
-              <TrashIcon aria-hidden="true" />
-            </Button>
+            <TooltipAnchor
+              description={localize('com_ui_delete_project_action')}
+              render={
+                <Button
+                  ref={deleteButtonRef}
+                  type="button"
+                  variant="destructive-soft"
+                  size="icon"
+                  aria-label={localize('com_ui_delete_project_action')}
+                  disabled={isBusy}
+                  onClick={() => setIsDeleteOpen(true)}
+                >
+                  <TrashIcon aria-hidden="true" />
+                </Button>
+              }
+            />
           ) : undefined
         }
         buttons={
@@ -318,7 +278,7 @@ export default function ProjectSettingsDialog({
             type="submit"
             form={formId}
             variant="submit"
-            disabled={isBusy}
+            disabled={isBusy || watch('name').trim() === ''}
             aria-busy={isBusy || undefined}
             aria-label={saveLabel}
           >

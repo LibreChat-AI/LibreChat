@@ -1,9 +1,13 @@
-import { AgentCapabilities, EModelEndpoint } from 'librechat-data-provider';
+import { AgentCapabilities, EModelEndpoint, actionDelimiter } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Agent } from 'librechat-data-provider';
 import type { AgentRun, AgentRunHost, RunTurn } from './prepare';
 import type { InitializedAgent } from './initialize';
-import { prepareAgentRun } from './prepare';
+import { createRunGrantExecution } from './authority/execution';
+import { createToolLoader, prepareAgentRun } from './prepare';
+import { loadAgentActionSets } from '~/actions/update';
+import { getMCPRequestContext } from '~/mcp/request';
+import { initializeAgent } from './initialize';
 
 const { skills, file_search, execute_code, run_in_background } = AgentCapabilities;
 
@@ -32,7 +36,12 @@ function setup({
       withDeploymentSkillIds: (ids) => ids,
     },
     loadTools: jest.fn(),
-    resolveToolRoleGrants: step('role', { runCode: true, fileSearch: false, webSearch: true }),
+    resolveToolRoleGrants: step('role', {
+      runCode: true,
+      fileSearch: false,
+      webSearch: true,
+      skills: true,
+    }),
     resolveMemoryAvailability: step('memory', true),
     initializeAgent: step('agent', config),
     discoverConnectedAgents: step('handoffs', {
@@ -41,7 +50,7 @@ function setup({
       skippedAgentIds: new Set<string>(),
       userMCPAuthMap: undefined,
     }),
-    onAgent: () => calls.push('tool context'),
+    toolContexts: { byAgentId: new Map(), build: () => calls.push('tool context') },
   } satisfies AgentRunHost<Agent>;
   const run: AgentRun = {
     user: { id: 'user', role: 'USER' },
@@ -90,7 +99,7 @@ describe('prepareAgentRun', () => {
     expect(access).toMatchObject({ codeEnvAvailable: true, fileSearchAvailable: false });
   });
 
-  it('does not read the role while code and file search are off', async () => {
+  it('does not read the role while code, file search and skills are off', async () => {
     const { run, host } = setup({ capabilities: [] });
     const { access } = await prepareAgentRun(run, host);
     expect(host.resolveToolRoleGrants).not.toHaveBeenCalled();
@@ -109,8 +118,142 @@ describe('prepareAgentRun', () => {
       expect(host.initializeAgent).toHaveBeenCalledWith(expect.objectContaining(alike));
       expect(host.discoverConnectedAgents).toHaveBeenCalledWith(
         expect.objectContaining({ ...alike, agent_ids }),
-        host.onAgent,
+        expect.any(Function),
       );
+    },
+  );
+});
+
+describe('createToolLoader and initializeAgent action propagation', () => {
+  it('forwards agent.actions through createToolLoader so definitions exclude detached same-domain actions', async () => {
+    const attachedRef = `api---example---com${actionDelimiter}act-attached`;
+    const attachedTool = `ping${actionDelimiter}api---example---com`;
+    const seenLoads: Array<{ id: string; actions?: string[]; tools?: string[] }> = [];
+    const loadTools = createToolLoader(new AbortController().signal, async (load) => {
+      seenLoads.push(load.agent);
+      const actions = await loadAgentActionSets(load.agent, async (query) => {
+        if (query.actionId) {
+          return [
+            {
+              action_id: 'act-attached',
+              metadata: { domain: 'api.example.com' },
+            },
+          ];
+        }
+        return [
+          { action_id: 'act-detached', metadata: { domain: 'api.example.com' } },
+          { action_id: 'act-attached', metadata: { domain: 'api.example.com' } },
+        ];
+      });
+      return {
+        toolDefinitions: actions.map((action) => ({
+          name: action.action_id,
+        })),
+      };
+    });
+
+    const result = await loadTools({
+      provider: 'openAI',
+      agentId: 'agent-1',
+      tools: [attachedTool],
+      actions: [attachedRef],
+      model: 'gpt-4o',
+      tool_options: undefined,
+      tool_resources: undefined,
+      codeExecutionContext: {} as never,
+    });
+
+    expect(seenLoads).toEqual([
+      expect.objectContaining({
+        id: 'agent-1',
+        actions: [attachedRef],
+        tools: [attachedTool],
+      }),
+    ]);
+    expect(result?.toolDefinitions).toEqual([{ name: 'act-attached' }]);
+  });
+
+  it.each([
+    { mode: 'chat', scheduled: false },
+    { mode: 'schedule', scheduled: true },
+  ])(
+    'forwards agent.actions from initializeAgent to loadTools in $mode runs',
+    async ({ scheduled }) => {
+      const attachedRef = `api---example---com${actionDelimiter}act-attached`;
+      const attachedTool = `ping${actionDelimiter}api---example---com`;
+      const loadedAgents: Array<{ id: string; actions?: string[]; tools?: string[] }> = [];
+      const req = {
+        user: { id: 'user-1', role: 'USER' },
+        config: {
+          endpoints: {
+            [EModelEndpoint.agents]: {
+              capabilities: [AgentCapabilities.actions],
+            },
+          },
+        },
+      } as never;
+      if (scheduled) {
+        const factory = createRunGrantExecution({
+          storage: { readRunGrant: async () => null } as never,
+          loadAuthorization: async () => ({ authority: {} as never }),
+        });
+        await factory.attach(
+          getMCPRequestContext(req)!,
+          { scheduleId: 'sched-1', userId: 'user-1', agentId: 'agent-1' } as never,
+          'invoke',
+          false,
+          { without: { skip: ['other'], servers: ['other'] } },
+        );
+      }
+
+      const loadTools = createToolLoader(new AbortController().signal, async (load) => {
+        loadedAgents.push(load.agent);
+        return { tools: [], toolDefinitions: [] };
+      });
+
+      const prevOpenAIKey = process.env.OPENAI_API_KEY;
+      process.env.OPENAI_API_KEY = 'sk-test';
+      try {
+        await initializeAgent(
+          {
+            req,
+            loadTools,
+            agent: {
+              id: 'agent-1',
+              provider: EModelEndpoint.openAI,
+              model: 'gpt-4o',
+              tools: [attachedTool],
+              actions: [attachedRef],
+              model_parameters: {},
+            } as Agent,
+            endpointOption: { endpoint: EModelEndpoint.openAI } as never,
+            allowedProviders: new Set([EModelEndpoint.openAI]),
+          },
+          {
+            getFiles: async () => [],
+            getUserKey: async () => JSON.stringify({ apiKey: 'sk-test' }),
+            getUserKeyValues: async () => ({ apiKey: 'sk-test' }),
+            getMessages: async () => [],
+            getConvoFiles: async () => [],
+            getToolFilesByIds: async () => [],
+            getCodeGeneratedFiles: async () => [],
+          } as never,
+        );
+      } finally {
+        if (prevOpenAIKey === undefined) {
+          delete process.env.OPENAI_API_KEY;
+        } else {
+          process.env.OPENAI_API_KEY = prevOpenAIKey;
+        }
+      }
+
+      expect(loadedAgents).toEqual([
+        expect.objectContaining({
+          id: 'agent-1',
+          actions: [attachedRef],
+          tools: [attachedTool],
+        }),
+      ]);
     },
   );
 });

@@ -3,6 +3,7 @@ import { useStore } from 'jotai';
 import {
   getReasoningStateKey,
   pendingQuotesByConvoId,
+  pendingRepliesByConvoId,
   pendingManualSkillsByConvoId,
   pendingReasoningOverrideFamily,
 } from '@librechat/chat/react';
@@ -167,6 +168,7 @@ export default function useComposerRestore({
   const hasStagedContext = useCallback(
     (convoId: string) =>
       reasoningStore.get(pendingQuotesByConvoId(convoId)).length > 0 ||
+      reasoningStore.get(pendingRepliesByConvoId(convoId)).length > 0 ||
       reasoningStore.get(pendingManualSkillsByConvoId(convoId)).length > 0 ||
       reasoningStore.get(pendingReasoningOverrideFamily(getReasoningStateKey(convoId, index))) !=
         null,

@@ -35,6 +35,15 @@ export const composerSurfaceShadow = {
   within: 'shadow-md focus-within:shadow-lg',
 } as const;
 
+/** The keyboard outline of a field inside a composer surface, drawn on the surface so that it
+ *  follows the rounded shape. The field gives up its own with `FIELD_OWN_FOCUS`, which leaves the
+ *  contrast modes theirs, so this one stays out of them. */
+export const composerSurfaceOutline: string = [
+  '[html[data-input-modality=keyboard]:not(.high-contrast)_&]:not-forced-colors:has-[textarea:focus-visible]:outline-theme-focus',
+  '[html[data-input-modality=keyboard]:not(.high-contrast)_&]:not-forced-colors:has-[textarea:focus-visible]:outline-offset-theme-focus',
+  '[html[data-input-modality=keyboard]:not(.high-contrast)_&]:not-forced-colors:has-[textarea:focus-visible]:outline-focus-control',
+].join(' ');
+
 /**
  * The composer's submit slot: send, stop, and the during-run send button that
  * takes their place while a run generates. One recipe because all three swap
@@ -74,7 +83,7 @@ export const composerControlClasses = (): string =>
     /** No elevation: a row of raised pills inside the composer competes with the
      *  composer itself. The edge stays, because a fill alone against the composer
      *  surface is under 1.2:1 and would leave the control with no visible boundary. */
-    'hover:bg-surface-hover',
+    'hover:bg-surface-hover popup-open:bg-surface-hover',
   );
 
 /**

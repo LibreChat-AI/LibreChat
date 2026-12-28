@@ -217,7 +217,7 @@ describe('ConvoOptions open beside', () => {
 
     await waitFor(() =>
       expect(showToast).toHaveBeenCalledWith(
-        expect.objectContaining({ message: "This conversation couldn't be loaded." }),
+        expect.objectContaining({ message: "This conversation couldn't be loaded" }),
       ),
     );
     expect(store.get(sideChatAtom)).toBeNull();

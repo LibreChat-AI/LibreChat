@@ -1,14 +1,7 @@
 import { createMCPAuthorizationFenceRetryStorage } from './mcpAuthorizationFenceRetry';
 
-const mockBuildIndexWithRetry = jest.fn(
-  async (build: () => Promise<unknown>, _label?: string, _options?: unknown) => build(),
-);
 const mockRunAsSystem = jest.fn(async (operation: () => Promise<unknown>) => operation());
 
-jest.mock('~/utils/retry', () => ({
-  buildIndexWithRetry: (build: () => Promise<unknown>, label?: string, options?: unknown) =>
-    mockBuildIndexWithRetry(build, label, options),
-}));
 jest.mock('~/config/tenantContext', () => ({
   runAsSystem: (operation: () => Promise<unknown>) => mockRunAsSystem(operation),
 }));
@@ -46,11 +39,6 @@ describe('MCP authorization fence retry storage', () => {
     expect(updateOne).toHaveBeenLastCalledWith(
       { _id: JSON.stringify(['tenant-a', 'user-1', 'github', 'v2']), version: 'v2' },
       { $max: { updatedAt: new Date(now.getTime() + 1) } },
-    );
-    expect(mockBuildIndexWithRetry).toHaveBeenCalledWith(
-      expect.any(Function),
-      'mcp_authorization_fence_retries.updatedAt_1',
-      undefined,
     );
     expect(createIndex).toHaveBeenCalledWith({ updatedAt: 1 }, { name: 'updatedAt_1' });
     expect(limit).toHaveBeenCalledWith(7);

@@ -45,6 +45,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('~/auth', () => ({
+  createSSRFSafeProxyAgent: jest.requireActual('~/auth/agent').createSSRFSafeProxyAgent,
   createSSRFSafeUndiciConnect: jest.fn(() => ({
     lookup: (_hostname: string, optionsOrCallback: unknown, maybeCallback?: LookupCallback) => {
       const callback =
@@ -877,7 +878,10 @@ describe('SDK transports defer redirects to the connection fetch', () => {
       try {
         await conn.connect();
         await expect(
-          conn.client.callTool({ name: 'read', arguments: {} }, undefined, { timeout: 3000 }),
+          conn.request(
+            { method: 'tools/call', params: { name: 'read', arguments: {} } },
+            { timeout: 3000 },
+          ),
         ).rejects.toThrow();
         expect(toolCallPaths).toEqual(['/mcp']);
       } finally {
@@ -2076,7 +2080,7 @@ describe('MCP SSRF protection – customFetch input shapes', () => {
     expect(mockedResolveHostnameSSRF).toHaveBeenCalledWith('203.0.113.10', null, '80');
   });
 
-  it('should reject proxied hostname targets unless explicitly allowed when SSRF protection is enabled', async () => {
+  it('should reject hostname targets behind a SOCKS proxy unless explicitly allowed', async () => {
     mockedResolveHostnameSSRF.mockClear();
 
     conn = new MCPConnection({
@@ -2084,7 +2088,7 @@ describe('MCP SSRF protection – customFetch input shapes', () => {
       serverConfig: {
         type: 'streamable-http',
         url: 'https://mcp.example.com/mcp',
-        proxy: 'http://proxy.example.com:8080',
+        proxy: 'socks5://proxy.example.com:1080',
       },
       useSSRFProtection: true,
     });
@@ -2448,7 +2452,7 @@ describe('MCP SSRF protection – customFetch input shapes', () => {
       const response = await getGuardedStreamableHTTPCustomFetch(conn)(server.url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled' }),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
       });
       await expect(response.text()).resolves.toBe(data);
     } finally {
@@ -2473,9 +2477,9 @@ describe('MCP SSRF protection – customFetch input shapes', () => {
       const response = await getGuardedStreamableHTTPCustomFetch(conn)(server.url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled' }),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
       });
-      await expect(response.text()).rejects.toThrow(
+      await expect(response.text()).resolves.toMatch(
         /MCP response exceeded byte limit.*limit=64 bytes/,
       );
     } finally {
@@ -2550,41 +2554,36 @@ describe('MCP SSRF protection – customFetch input shapes', () => {
     }
   });
 
-  it.each(['GET', 'POST'] as const)(
-    'bounds SSE-typed non-2xx %s App error bodies cumulatively',
-    async (method) => {
-      const errorEvent = 'data: {"error":"temporary"}\n\n';
-      const server = await createRawResponseServer((_req, res) => {
-        res.writeHead(503, { 'Content-Type': 'text/event-stream' });
-        res.write(errorEvent);
-        res.write(errorEvent);
-        res.end(errorEvent);
+  it('bounds SSE-typed non-2xx POST App error bodies cumulatively', async () => {
+    const errorEvent = 'data: {"error":"temporary"}\n\n';
+    const server = await createRawResponseServer((_req, res) => {
+      res.writeHead(503, { 'Content-Type': 'text/event-stream' });
+      res.write(errorEvent);
+      res.write(errorEvent);
+      res.end(errorEvent);
+    });
+    try {
+      conn = new MCPConnection({
+        serverName: 'app-profile-sse-error-cap',
+        serverConfig: { type: 'streamable-http', url: server.url },
+        useSSRFProtection: false,
+        capabilityProfile: 'apps',
+        operationLimits: { maxBytes: 64, timeoutMs: 30_000, maxActive: 16 },
       });
-      try {
-        conn = new MCPConnection({
-          serverName: 'app-profile-sse-error-cap',
-          serverConfig: { type: 'streamable-http', url: server.url },
-          useSSRFProtection: false,
-          capabilityProfile: 'apps',
-          operationLimits: { maxBytes: 64, timeoutMs: 30_000, maxActive: 16 },
-        });
-        const response = await getGuardedStreamableHTTPCustomFetch(conn)(server.url, {
-          method,
-          ...(method === 'POST' && {
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled' }),
-          }),
-        });
-        await expect(response.text()).rejects.toThrow(
-          /MCP response exceeded byte limit.*limit=64 bytes/,
-        );
-      } finally {
-        await server.close();
-      }
-    },
-  );
+      const response = await getGuardedStreamableHTTPCustomFetch(conn)(server.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled' }),
+      });
+      await expect(response.text()).rejects.toThrow(
+        /MCP response exceeded byte limit.*limit=64 bytes/,
+      );
+    } finally {
+      await server.close();
+    }
+  });
 
-  it('bounds App-profile HTTP GET error bodies before the SDK reads them', async () => {
+  it('leaves the body of a refused App-profile HTTP GET unread', async () => {
     process.env.MCP_STREAMABLE_HTTP_MAX_RESPONSE_BYTES = '0';
     const server = await createRawResponseServer((_req, res) => {
       res.writeHead(503, { 'Content-Type': 'text/plain' });
@@ -2601,9 +2600,8 @@ describe('MCP SSRF protection – customFetch input shapes', () => {
       const response = await getGuardedStreamableHTTPCustomFetch(conn)(server.url, {
         method: 'GET',
       });
-      await expect(response.text()).rejects.toThrow(
-        /MCP response exceeded byte limit.*limit=64 bytes/,
-      );
+      expect(response.status).toBe(503);
+      expect(response.body).toBeNull();
     } finally {
       await server.close();
     }
@@ -2754,9 +2752,9 @@ describe('MCP SSRF protection – customFetch input shapes', () => {
       const response = await customFetch(server.url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled' }),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
       });
-      await expect(response.text()).rejects.toThrow(
+      await expect(response.text()).resolves.toMatch(
         /MCP response contained an oversized SSE line.*lineLimit=16 bytes.*observedLine=17 bytes/,
       );
     } finally {
@@ -2782,7 +2780,7 @@ describe('MCP SSRF protection – customFetch input shapes', () => {
       const response = await customFetch(server.url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled' }),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
       });
 
       await expect(response.text()).resolves.toContain(payload.slice(0, 128));
@@ -2804,7 +2802,10 @@ describe('MCP SSRF protection – customFetch input shapes', () => {
     const startedAt = Date.now();
 
     await expect(
-      conn.client.callTool({ name: 'oversized', arguments: {} }, undefined, { timeout: 3000 }),
+      conn.request(
+        { method: 'tools/call', params: { name: 'oversized', arguments: {} } },
+        { timeout: 3000 },
+      ),
     ).rejects.toThrow(/MCP response contained an oversized SSE line/);
     expect(Date.now() - startedAt).toBeLessThan(1500);
   });

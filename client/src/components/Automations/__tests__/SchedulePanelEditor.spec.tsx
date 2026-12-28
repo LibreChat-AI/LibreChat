@@ -12,6 +12,7 @@ import {
   Permissions,
   PermissionTypes,
   QueryKeys,
+  isOnceCadence,
 } from 'librechat-data-provider';
 import type { RunGrantView, TSchedule, TUser } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
@@ -25,6 +26,12 @@ import { AuthContext } from '~/hooks/AuthContext';
 
 const mockNavigate = jest.fn();
 
+jest.mock('~/components/SidePanel/Schedules/ScheduleMCPRecovery', () => ({
+  __esModule: true,
+  default: ({ onRunAgain }: { onRunAgain?: () => void }) => (
+    <div role="status">{onRunAgain != null && <button aria-label="run again" />}</div>
+  ),
+}));
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
   useNavigate: () => mockNavigate,
@@ -56,7 +63,7 @@ jest.mock('~/hooks/useLocalize', () => ({
       com_ui_agent: 'Agent',
       com_ui_prompt: 'Prompt',
       com_ui_automations_delivery: 'Results go to',
-      com_ui_automations_active: 'Active',
+      com_ui_schedule_enabled: 'Enabled',
       com_ui_automations_recent_runs: 'Recent runs',
       com_ui_automations_view_all: 'View all',
       com_ui_automations_no_runs_yet: 'No runs yet',
@@ -67,8 +74,8 @@ jest.mock('~/hooks/useLocalize', () => ({
       com_ui_schedule_enable_blocked: 'Schedule could not be turned on.',
       com_ui_schedule_delete: 'Delete schedule',
       com_ui_schedule_consent_title: 'Tool access',
-      com_ui_schedule_mcp_strict: 'Require ready MCP servers',
-      com_ui_schedule_mcp_strict_note: 'Skip run if an MCP server is unavailable.',
+      com_ui_schedule_mcp_strict: 'If a tool is unavailable',
+      com_ui_schedule_mcp_strict_note: 'What a run does without an MCP server.',
       com_ui_schedule_time: 'Time',
       com_ui_schedule_timezone: 'Timezone',
       com_ui_schedule_daily: 'Daily',
@@ -142,6 +149,7 @@ function makeAuth(canWrite: boolean) {
       USER: {
         name: 'USER',
         permissions: {
+          [PermissionTypes.AGENTS]: { [Permissions.USE]: true },
           [PermissionTypes.SCHEDULES]: {
             [Permissions.USE]: true,
             [Permissions.CREATE]: canWrite,
@@ -275,6 +283,67 @@ describe('SchedulePanelEditor', () => {
     expect(screen.getByText('com_ui_schedule_target_locked')).toBeInTheDocument();
   });
 
+  it('gives a repeating schedule a last day, and refuses one with no run left', async () => {
+    service.getSchedules.mockResolvedValue({
+      schedules: [],
+      limits: { maxPerUser: 10, minIntervalMinutes: 5, requireProject: false, ends: true },
+    });
+    renderEditor();
+    const end = await screen.findByLabelText('com_ui_schedule_ends');
+    fireEvent.change(end, { target: { value: '2020-01-01' } });
+    expect(await screen.findByText('com_ui_schedule_no_run_left')).toHaveAttribute('role', 'alert');
+    expect(end).toBeInvalid();
+    expect(end).toHaveAccessibleDescription('com_ui_schedule_no_run_left');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+
+    fireEvent.change(end, { target: { value: '2099-07-01' } });
+    await waitFor(() => expect(end).toBeValid());
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(service.updateSchedule).toHaveBeenCalledWith(
+        'sched-1',
+        expect.objectContaining({ endsAt: expect.stringMatching(/^2099-07-0[12]T/) }),
+      ),
+    );
+  });
+
+  it('offers no last day where the server would drop it', async () => {
+    renderEditor();
+    expect(await screen.findByTestId('schedule-summary')).toBeInTheDocument();
+    expect(screen.queryByLabelText('com_ui_schedule_ends')).not.toBeInTheDocument();
+  });
+
+  it('creates a schedule that runs once, and refuses a time that has passed', async () => {
+    service.getSchedules.mockResolvedValue({
+      schedules: [],
+      limits: { maxPerUser: 10, minIntervalMinutes: 5, requireProject: false, once: true },
+    });
+    service.createSchedule.mockResolvedValueOnce(sampleSchedule);
+    const { container } = renderEditor({ schedule: undefined, agentId: 'agent-1' });
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Release check' } });
+    fireEvent.change(screen.getByLabelText(/^Prompt/), { target: { value: 'Is it out?' } });
+    fireEvent.click(await screen.findByRole('radio', { name: 'com_ui_schedule_once' }));
+
+    const date = screen.getByLabelText('com_ui_date');
+    fireEvent.change(date, { target: { value: '2020-01-01' } });
+    expect(await screen.findByText('com_ui_schedule_time_passed')).toHaveAttribute('role', 'alert');
+    expect(date).toBeInvalid();
+    expect(date).toHaveAccessibleDescription('com_ui_schedule_time_passed');
+
+    fireEvent.change(date, { target: { value: '2099-07-01' } });
+    expect(await screen.findByText(/^com_ui_schedule_too_far/)).toHaveAttribute('role', 'alert');
+
+    const day = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
+    fireEvent.change(date, { target: { value: day } });
+    await waitFor(() => expect(date).toBeValid());
+    expect(container.querySelector('#schedule-cadence-message')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() => expect(service.createSchedule).toHaveBeenCalled());
+    const { cadence } = service.createSchedule.mock.calls[0][0];
+    const at = isOnceCadence(cadence) ? Date.parse(cadence.at) : NaN;
+    expect(Math.abs(at - Date.parse(`${day}T12:00:00Z`))).toBeLessThan(86_400_000);
+  });
+
   it('auto-focuses name, expands, runs real toggle/runNow/save-revision/delete mutations, and shows Recent runs', async () => {
     let stored: TSchedule = { ...sampleSchedule, configRevision: 2 };
     service.getSchedules.mockImplementation(
@@ -316,7 +385,7 @@ describe('SchedulePanelEditor', () => {
     );
 
     // Real Active switch mutation through useScheduleActions -> useUpdateScheduleMutation
-    fireEvent.click(screen.getByRole('switch', { name: 'Active' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }));
     await waitFor(() =>
       expect(service.updateSchedule).toHaveBeenCalledWith('sched-1', { enabled: false }),
     );
@@ -349,7 +418,7 @@ describe('SchedulePanelEditor', () => {
     service.updateSchedule.mockRejectedValueOnce({ response: { status: 400 } });
     const { onBack } = renderEditor({ schedule: { ...sampleSchedule, enabled: false } });
 
-    fireEvent.click(screen.getByRole('switch', { name: 'Active' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Schedule could not be turned on.');
 
     fireEvent.change(screen.getByLabelText(/Name/i), { target: { value: 'Updated briefing' } });
@@ -366,7 +435,17 @@ describe('SchedulePanelEditor', () => {
     expect(screen.getAllByText('View only').length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Run now' })).not.toBeInTheDocument();
-    expect(screen.getByRole('switch', { name: 'Active' })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'Enabled' })).toBeDisabled();
+  });
+
+  it.each([true, false])('offers to run again only to who may, canWrite: %s', (canWrite) => {
+    const missed = { server: 'clickstack', status: 'mcp_unavailable', skipped: true } as const;
+    const lastRun = { status: 'success', firedAt: '2026-12-25T14:03:25Z', mcp: [missed] } as const;
+    renderEditor(
+      { schedule: { ...sampleSchedule, lastRun: { ...lastRun, mcp: [missed] } } },
+      { canWrite },
+    );
+    expect(screen.queryAllByRole('button', { name: 'run again' })).toHaveLength(canWrite ? 1 : 0);
   });
 
   it('registers with leaveGuardAtom when dirty so external panel switches ask before discarding', () => {
@@ -603,7 +682,7 @@ describe('SchedulePanelEditor', () => {
       limits: scheduleLimits,
     });
 
-    const activeSwitch = screen.getByRole('switch', { name: 'Active' });
+    const activeSwitch = screen.getByRole('switch', { name: 'Enabled' });
     expect(activeSwitch).toBeChecked();
     fireEvent.click(activeSwitch);
 
@@ -657,7 +736,7 @@ describe('SchedulePanelEditor', () => {
 
     await waitFor(() => expect(service.updateSchedule).toHaveBeenCalledTimes(1));
 
-    const activeSwitch = screen.getByRole('switch', { name: 'Active' });
+    const activeSwitch = screen.getByRole('switch', { name: 'Enabled' });
     const deleteButton = screen.getByRole('button', { name: 'Delete' });
     const runNowButton = screen.getByRole('button', { name: 'Run now' });
     const consentButton = screen.getByRole('button', { name: 'Tool access' });
@@ -679,7 +758,7 @@ describe('SchedulePanelEditor', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByRole('switch', { name: 'Active' })).not.toBeDisabled();
+      expect(screen.getByRole('switch', { name: 'Enabled' })).not.toBeDisabled();
     });
     expect(screen.getByRole('button', { name: 'Delete' })).not.toBeDisabled();
     expect(screen.getByRole('button', { name: 'Run now' })).not.toBeDisabled();
@@ -688,11 +767,11 @@ describe('SchedulePanelEditor', () => {
     // Symmetric race: toggling Active while editing must block Save until the toggle's revision lands
     const remountedName = screen.getByLabelText(/^Name/);
     fireEvent.change(remountedName, { target: { value: 'Third briefing' } });
-    fireEvent.click(screen.getByRole('switch', { name: 'Active' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }));
 
     await waitFor(() => expect(service.updateSchedule).toHaveBeenCalledTimes(2));
 
-    expect(screen.getByRole('switch', { name: 'Active' })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'Enabled' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Run now' })).toBeDisabled();

@@ -1,10 +1,16 @@
 import {
+  CodeUploadsNotConfiguredError,
+  UnsupportedProviderFileError,
+  UnsupportedProviderAudioError,
+  UnsupportedTextEncodingError,
+} from '~/files/upload/errors';
+import {
   sanitizeFilename,
   sanitizeArtifactPath,
   flattenArtifactPath,
   resolveUploadErrorMessage,
 } from './files';
-import { UnsupportedProviderAudioError, UnsupportedTextEncodingError } from '~/files/upload/errors';
+import { wrapCodeApiUploadError } from './axios';
 
 jest.mock('node:crypto', () => {
   const actualModule = jest.requireActual('node:crypto');
@@ -513,11 +519,28 @@ describe('resolveUploadErrorMessage', () => {
     },
   );
   it.each([false, true])(
+    'preserves the localized error of a type the model cannot read (redaction=%s)',
+    (redact) => {
+      expect(resolveUploadErrorMessage(new UnsupportedProviderFileError(), undefined, redact)).toBe(
+        'com_error_files_provider_type',
+      );
+    },
+  );
+  it.each([false, true])(
     'preserves the localized unsupported text encoding error (redaction=%s)',
     (redact) => {
       expect(
         resolveUploadErrorMessage(new UnsupportedTextEncodingError('UTF-32'), undefined, redact),
       ).toBe('com_error_files_unsupported_text_encoding');
+    },
+  );
+  it.each([false, true])(
+    'localizes a missing Code Interpreter without naming server settings (redaction=%s)',
+    (redact) => {
+      const wrapped = wrapCodeApiUploadError(new CodeUploadsNotConfiguredError(), 'Upload failed');
+      expect(resolveUploadErrorMessage(wrapped, undefined, redact)).toBe(
+        'com_error_files_code_not_configured',
+      );
     },
   );
   test('returns default message for null error', () => {
@@ -542,6 +565,12 @@ describe('resolveUploadErrorMessage', () => {
     expect(resolveUploadErrorMessage({ message: 'max file_ids reached' })).toBe(
       'Error processing file: max file_ids reached',
     );
+  });
+
+  test('removes a key from the details it preserves', () => {
+    expect(
+      resolveUploadErrorMessage({ message: 'file_ids refused for AIzaMADEUP-0000000000000' }),
+    ).toBe('Error processing file: file_ids refused for AIza[REDACTED]');
   });
 
   test('maps file_ids errors to a fixed message when redaction is enabled', () => {

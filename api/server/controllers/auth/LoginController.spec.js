@@ -28,6 +28,8 @@ jest.mock('~/server/services/twoFactorService', () => ({
   generate2FATempToken: (...args) => mockGenerate2FATempToken(...args),
 }));
 
+jest.mock('~/server/services/SignIn', () => ({ onSignIn: jest.fn() }));
+
 jest.mock('~/server/services/AuthService', () => ({
   setAuthTokens: (...args) => mockSetAuthTokens(...args),
 }));

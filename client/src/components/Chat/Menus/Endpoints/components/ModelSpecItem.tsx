@@ -25,7 +25,7 @@ interface ModelSpecItemProps {
 export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpecItemProps) {
   const localize = useLocalize();
   const lang = useLocale();
-  const { handleSelectSpec, endpointsConfig, agentsMap } = useModelSelectorContext();
+  const { handleSelectSpec, endpointsConfig, agentsMap, viewerName } = useModelSelectorContext();
   const { isFavoriteSpec, toggleFavoriteSpec } = useFavorites();
   const { showIconInMenu = true } = spec;
   const agentAvatarURL = getSpecAgentAvatarURL(spec, agentsMap);
@@ -78,7 +78,7 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
               <span data-overflow-target="" dir="auto" className="max-w-full truncate">
                 {label}
               </span>
-              <SpecDescription description={description} />
+              <SpecDescription description={description} viewerName={viewerName} />
             </div>
           </div>
           <button
@@ -87,7 +87,7 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
             onClick={handleFavoriteClick}
             aria-label={isFavorite ? localize('com_ui_unpin') : localize('com_ui_pin')}
             className={cn(
-              'hover:bg-surface-hover focus-visible:ring-ring-primary text-text-secondary rounded-md p-1 focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
+              'hover:bg-surface-hover focus-visible:ring-focus-control text-text-secondary rounded-md p-1 focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
               isFavorite
                 ? 'visible'
                 : // Visible by default so it's tappable on touch (no hover to

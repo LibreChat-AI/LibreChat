@@ -12,6 +12,7 @@ const {
   generateTOTPSecret,
   verifyBackupCode,
   getTOTPSecret,
+  matchTOTPStep,
   verifyTOTP,
 } = require('~/server/services/twoFactorService');
 const { setAuthTokens } = require('~/server/services/AuthService');
@@ -19,6 +20,7 @@ const {
   getUserById,
   updateUser,
   updateTwoFactorEnrollment,
+  consumeTOTPStep,
   findSession,
   deleteAllUserSessions,
   awaitAuthUserDocEviction,
@@ -115,7 +117,8 @@ const confirm2FA = createOptInTwoFactorConfirmation({
   endpoint: getAzureResponseEndpoint(process.env),
   getUserById,
   getTOTPSecret,
-  verifyTOTP,
+  matchTOTPStep,
+  consumeTOTPStep,
   updateUser,
   findSession,
   deleteAllUserSessions,

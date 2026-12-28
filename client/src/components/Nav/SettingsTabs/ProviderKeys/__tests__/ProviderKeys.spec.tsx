@@ -60,7 +60,7 @@ describe('ProviderKeys', () => {
     await user.click(button);
     const dialog = screen.getByRole('dialog', { name: /Azure OpenAI archived files/ });
     expect(within(dialog).getByText(/does not enable chat generation/)).toBeVisible();
-    await user.type(within(dialog).getByLabelText('API Key'), 'fixture-key');
+    await user.type(within(dialog).getByLabelText('API key'), 'fixture-key');
     const submit = within(dialog).getByRole('button', { name: 'Submit' });
     await user.click(submit);
     expect(save).not.toHaveBeenCalled();

@@ -1,0 +1,116 @@
+{{- if and .Values.agentHost.enabled .Values.agentHost.networkPolicy.enabled }}
+{{- $policy := .Values.agentHost.networkPolicy }}
+{{- $port := include "librechat.agentHost.port" . | int }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "librechat.agentHost.fullname" . }}
+  labels:
+    {{- include "librechat.agentHost.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "librechat.agentHost.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "librechat.selectorLabels" . | nindent 14 }}
+        # Its replicas pass messages for MCP servers of type stdio on to each other.
+        - podSelector:
+            matchLabels:
+              {{- include "librechat.agentHost.selectorLabels" . | nindent 14 }}
+        {{- with $policy.metricsFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: {{ $port }}
+          protocol: TCP
+  egress:
+    - to:
+        {{- toYaml $policy.dns | nindent 8 }}
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "librechat.selectorLabels" . | nindent 14 }}
+      ports:
+        - port: {{ .Values.service.containerPort | default .Values.service.port }}
+          protocol: TCP
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "librechat.agentHost.selectorLabels" . | nindent 14 }}
+      ports:
+        - port: {{ $port }}
+          protocol: TCP
+    {{- if .Values.mongodb.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "common.labels.matchLabels" (dict "customLabels" (default dict .Values.mongodb.commonLabels) "context" .Subcharts.mongodb) | nindent 14 }}
+      ports:
+        - port: 27017
+          protocol: TCP
+    {{- end }}
+    {{- if .Values.redis.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "common.labels.matchLabels" (dict "customLabels" (default dict .Values.redis.commonLabels) "context" .Subcharts.redis) | nindent 14 }}
+      ports:
+        - port: 6379
+          protocol: TCP
+    {{- end }}
+    {{- if .Values.meilisearch.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "meilisearch.selectorLabels" .Subcharts.meilisearch | nindent 14 }}
+      ports:
+        - port: 7700
+          protocol: TCP
+    {{- end }}
+    {{- if index .Values "librechat-rag-api" "enabled" }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/name: {{ include "rag.fullname" (index .Subcharts "librechat-rag-api") }}-rag
+      ports:
+        - port: 8000
+          protocol: TCP
+    {{- end }}
+    {{- if .Values.langfuseFanout.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "librechat.langfuseFanout.selectorLabels" . | nindent 14 }}
+      ports:
+        - port: 4318
+          protocol: TCP
+    {{- end }}
+    {{- with $policy.publicPorts }}
+    # Public addresses only: model providers, remote MCP servers, file storage.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+        - ipBlock:
+            cidr: ::/0
+            except: ['::1/128', 'fc00::/7', 'fe80::/10']
+      ports:
+        {{- range . }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+    {{- end }}
+    {{- with $policy.egress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

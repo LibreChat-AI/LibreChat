@@ -36,10 +36,14 @@ export interface ChannelIdentityRecord {
   identity: ChannelExternalIdentity;
   linkId: string;
   revision: string;
+  /** When a link step last wrote the record with its `revision`; incidental writes leave it. */
+  revisedAt?: Date;
   /** Workspace-scoped Slack identities apply across all authorized channels in `(tenantId, appId, teamId)`. */
   scope?: ChannelIdentityScope;
   /** Originating AgentChannel ID for workspace-scoped link callbacks and routing. */
   originChannelId?: string;
+  /** Slack vouched for the app of the originating channel. Decides once that channel is deleted. */
+  originAppVerified?: boolean;
   /** Originating Slack channel/DM ID for deep-linking back to Slack. */
   originExternalChannelId?: string;
   state: 'pending' | 'accepted' | 'active' | 'revoked';
@@ -126,8 +130,10 @@ export function createChannelIdentityModel(
       identity: { type: identity, required: true },
       linkId: { type: String, required: true },
       revision: { type: String, required: true },
+      revisedAt: Date,
       scope: { type: String, enum: ['workspace'] },
       originChannelId: String,
+      originAppVerified: Boolean,
       originExternalChannelId: String,
       state: { type: String, enum: ['pending', 'accepted', 'active', 'revoked'], required: true },
       ticketHash: { type: String, required: true, select: false },

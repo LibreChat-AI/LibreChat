@@ -13,7 +13,7 @@ const author = new Types.ObjectId().toString();
 
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-  await mongoose.connect(mongo.getUri());
+  await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
   db = createMethods(mongoose);
   await mongoose.models.PromptGroup.syncIndexes();
@@ -82,6 +82,7 @@ describe('createPromptStore', () => {
     const revisions = await store.getPrompts(group._id);
 
     expect(revisions.map((revision) => revision._id)).toEqual([draft._id, production._id]);
+    await expect(store.getPromptIds(group._id)).resolves.toEqual([draft._id, production._id]);
   });
 
   it('promotes a revision and throws for a missing revision', async () => {

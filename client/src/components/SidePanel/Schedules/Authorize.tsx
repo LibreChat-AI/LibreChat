@@ -4,6 +4,7 @@ import { Input, Label, Button, Spinner } from '@librechat/client';
 import type { ScheduleReauthorization, CodeWorkspaceSelection } from 'librechat-data-provider';
 import GrantTools, { useGrantChoice } from '~/components/MCP/GrantTools';
 import { useScheduleMCPOffer } from '~/data-provider/Schedules/consent';
+import RenewalNote from '~/components/MCP/RenewalNote';
 import { useLocalize } from '~/hooks';
 
 /** What the form needs to know: the owner's choice, and whether one is owed before creating. */
@@ -107,15 +108,19 @@ export default function Authorize({
       <p className="text-text-secondary text-sm">{localize('com_ui_schedule_consent_boundary')}</p>
       <GrantTools data={query.data} choosing state={state} busy={false} />
       <div className="space-y-1">
-        <Label htmlFor={inputId}>{localize('com_ui_schedule_consent_hours')}</Label>
+        <Label variant="field" htmlFor={inputId}>
+          {localize('com_ui_schedule_consent_hours')}
+        </Label>
         <Input
           id={inputId}
           type="number"
           min={1}
           max={offer.maxLifetimeHours}
           value={hours}
+          aria-describedby={`${inputId}-renewal`}
           onChange={(event) => setHours(Number(event.target.value))}
         />
+        <RenewalNote id={`${inputId}-renewal`} hours={hours} offer={offer} />
       </div>
       {needsCode && (
         <p className="text-text-secondary text-xs">

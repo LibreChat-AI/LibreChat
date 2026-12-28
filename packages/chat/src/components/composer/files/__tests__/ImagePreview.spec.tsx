@@ -53,6 +53,16 @@ describe('ImagePreview sources', () => {
   });
 });
 
+describe('ImagePreview while uploading', () => {
+  test('tells a screen reader how far the upload is', () => {
+    render(<ImagePreview url="/img.png" alt="chart.png" progress={0.42} />);
+
+    expect(
+      screen.getByRole('button', { name: 'View chart.png in full size, uploading: 42%' }),
+    ).toBeInTheDocument();
+  });
+});
+
 /**
  * The expand affordance is decorative (aria-hidden), so it is asserted through the
  * opacity utilities that actually drive its visibility.

@@ -21,6 +21,7 @@ export default function useDuringRunActions({
   composerDisabledRef,
   filesLoading,
   canSteer,
+  stopping,
   canControlGeneration,
   duringRunActive,
   effectiveAction,
@@ -35,6 +36,7 @@ export default function useDuringRunActions({
   composerDisabledRef: MutableRefObject<boolean>;
   filesLoading: boolean;
   canSteer: boolean;
+  stopping: boolean;
   canControlGeneration: boolean;
   duringRunActive: boolean;
   effectiveAction: DuringRunAction;
@@ -88,14 +90,19 @@ export default function useDuringRunActions({
   );
 
   /** Composer-originated queue: carries the composer's attachments, quote
-   *  chips, and manual skill picks as one unit. */
+   *  chips, and manual skill picks as one unit. Sent while a stopped run winds
+   *  down, it is marked so that stop does not hold it. */
   const queueFromComposer = useCallback(
     (text: string): boolean => {
       if (composerDisabledRef.current || filesLoading) {
         return false;
       }
       return takeComposerFiles(text.trim(), (mergedText, files) => {
-        enqueue(mergedText, { files, ...takeComposerContext() });
+        enqueue(mergedText, {
+          files,
+          ...(stopping && { afterStop: true }),
+          ...takeComposerContext(),
+        });
         takeComposerDraft();
         return true;
       });
@@ -103,6 +110,7 @@ export default function useDuringRunActions({
     [
       composerDisabledRef,
       filesLoading,
+      stopping,
       enqueue,
       takeComposerFiles,
       takeComposerContext,

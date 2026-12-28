@@ -748,6 +748,28 @@ describe('Prompt method failure contracts', () => {
     await expect(methods.makePromptProduction(promptId)).rejects.toBe(dbError);
   });
 
+  it('can list without a database read only when there are no accessible IDs', async () => {
+    jest.spyOn(PromptGroup, 'find').mockImplementation(() => {
+      throw dbError;
+    });
+
+    const empty = {
+      object: 'list',
+      data: [],
+      first_id: null,
+      last_id: null,
+      has_more: false,
+      after: null,
+    };
+    await expect(methods.getListPromptGroupsByAccess({})).resolves.toEqual(empty);
+    await expect(
+      methods.getListPromptGroupsByAccess({ accessibleIds: [], limit: 1, after: 'invalid' }),
+    ).resolves.toEqual(empty);
+    await expect(
+      methods.getListPromptGroupsByAccess({ accessibleIds: [new mongoose.Types.ObjectId()] }),
+    ).rejects.toBe(dbError);
+  });
+
   it('filters the access listing by plain name and category inputs', async () => {
     const first = await createGroupWithPrompt('Listing Alpha (v1)', 'writing');
     const second = await createGroupWithPrompt('Listing Beta', '');
@@ -803,6 +825,19 @@ describe('Prompt method failure contracts', () => {
     jest.spyOn(mongoose.models.Listing, 'updateMany').mockRejectedValueOnce(dbError);
     await expect(methods.deleteUserPrompts(String(testUsers.owner._id))).rejects.toBe(dbError);
     expect(await AclEntry.countDocuments({ resourceId: new ObjectId(groupId) })).toBeGreaterThan(0);
+  });
+
+  it('keeps the group when deleting its revisions fails, so the same delete can be repeated', async () => {
+    const { groupId } = await createGroupWithPrompt('group delete retry');
+
+    jest.spyOn(Prompt, 'deleteMany').mockRejectedValueOnce(dbError);
+    await expect(methods.deletePromptGroup({ _id: groupId })).rejects.toBe(dbError);
+    expect(await PromptGroup.findById(groupId)).not.toBeNull();
+
+    await expect(methods.deletePromptGroup({ _id: groupId })).resolves.toEqual({
+      message: 'Prompt group deleted successfully',
+    });
+    expect(await Prompt.countDocuments({ groupId: new ObjectId(groupId) })).toBe(0);
   });
 
   it('repairs an interrupted cleanup after the deleted group can no longer authorize a retry', async () => {
@@ -1333,6 +1368,75 @@ describe('createLangfusePromptGroup and findLangfusePromptGroup', () => {
     const queryPlanner = explain.queryPlanner as Record<string, unknown>;
     const winningPlan = queryPlanner.winningPlan as Record<string, unknown>;
     expect(hasIndexScan(winningPlan)).toBe(true);
+  });
+});
+
+describe('Prompt revision ordering with equal createdAt', () => {
+  const tiedAt = new Date('2026-01-01T00:00:00.000Z');
+
+  afterEach(async () => {
+    await Prompt.deleteMany({});
+    await PromptGroup.deleteMany({});
+  });
+
+  /**
+   * Creates a group whose revisions all share one `createdAt`, inserted in an
+   * order that matches neither `_id` nor creation sequence, so only an
+   * explicit `_id` tie-break can order them.
+   */
+  async function createTiedGroup(name: string) {
+    const [lowId, midId, highId] = [new ObjectId(), new ObjectId(), new ObjectId()].sort((a, b) =>
+      a.toString().localeCompare(b.toString()),
+    );
+    const group = await PromptGroup.create({
+      name,
+      author: testUsers.owner._id,
+      authorName: testUsers.owner.name,
+      productionId: highId,
+    });
+
+    for (const [id, label] of [
+      [midId, 'middle'],
+      [highId, 'newest'],
+      [lowId, 'oldest'],
+    ] as const) {
+      await Prompt.create({
+        _id: id,
+        prompt: `${name} ${label}`,
+        type: 'text',
+        author: testUsers.owner._id,
+        groupId: group._id,
+      });
+    }
+    await Prompt.collection.updateMany(
+      { groupId: group._id },
+      { $set: { createdAt: tiedAt, updatedAt: tiedAt } },
+    );
+
+    return {
+      groupId: String(group._id),
+      lowId: String(lowId),
+      midId: String(midId),
+      highId: String(highId),
+    };
+  }
+
+  it('getPrompts returns revisions newest first, breaking createdAt ties by _id', async () => {
+    const { groupId, lowId, midId, highId } = await createTiedGroup('Tied revisions');
+
+    const prompts = await methods.getPrompts({ groupId: new ObjectId(groupId) });
+
+    expect(prompts.map((prompt) => String(prompt._id))).toEqual([highId, midId, lowId]);
+    expect(await methods.getPromptIds(groupId)).toEqual([highId, midId, lowId]);
+  });
+
+  it('deletePrompt promotes the newest remaining revision, breaking createdAt ties by _id', async () => {
+    const { groupId, midId, highId } = await createTiedGroup('Tied delete');
+
+    await methods.deletePrompt({ promptId: highId, groupId });
+
+    const group = await methods.getPromptGroup({ _id: groupId });
+    expect(String(group?.productionId)).toBe(midId);
   });
 });
 

@@ -54,12 +54,14 @@ import type { CheckAccessParams } from '~/middleware/access';
 import type { AgentToolFilterDeps } from './attachable';
 import type { AgentListAccessDeps } from './listing';
 import type { ServerRequest } from '~/types';
+import type { ToolHolder } from './holders';
 import { matchesToolApprovalPatterns, resolveToolApprovalPolicy } from './hitl/policy';
 import { checkAccess, checkAccessWithRequestCache } from '~/middleware/access';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { isValidInstructionsPromptLink } from './instructions/linked';
 import { isContentFilterError } from '~/middleware/contentFilter';
 import { AGENT_SORT_CURSOR_ERROR_CODE } from './marketplace';
+import { heldTools, removeHeldTools } from './holders';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { filterAttachableTools } from './attachable';
 import { isAgentRevisionConflict } from './errors';
@@ -1192,35 +1194,8 @@ export function getAgentBuilderToolDefinitions(
   return definitions;
 }
 
-/** An agent in a run's graph, with the eager subagents and graph members it carries. */
-export interface AgentBuilderToolHolder {
-  toolDefinitions?: LCTool[];
-  toolRegistry?: LCToolRegistry;
-  subagentAgentConfigs?: readonly (AgentBuilderToolHolder | null | undefined)[];
-  subagentGraphConfigs?: readonly {
-    memberConfigs: readonly (AgentBuilderToolHolder | null | undefined)[];
-  }[];
-}
-
-/** Every agent reachable from `roots` through eager subagents and graph members, once. */
-function collectToolHolders(
-  roots: readonly (AgentBuilderToolHolder | null | undefined)[],
-): AgentBuilderToolHolder[] {
-  const visited = new Set<AgentBuilderToolHolder>();
-  const pending = [...roots];
-  for (let index = 0; index < pending.length; index++) {
-    const agent = pending[index];
-    if (agent == null || visited.has(agent)) {
-      continue;
-    }
-    visited.add(agent);
-    pending.push(...(agent.subagentAgentConfigs ?? []));
-    for (const graph of agent.subagentGraphConfigs ?? []) {
-      pending.push(...graph.memberConfigs);
-    }
-  }
-  return [...visited];
-}
+/** An agent in a run's graph that may hold builder tools. */
+export type AgentBuilderToolHolder = ToolHolder;
 
 /** How one run treats the builder write tools its config offers. */
 export interface AgentBuilderRunApproval {
@@ -1258,43 +1233,16 @@ export function resolveAgentBuilderRunApproval({
   if (configured.length === 0) {
     return { asks: [], removed: [] };
   }
-  const holders = approvalCard ? collectToolHolders(agents) : [];
-  const asks = configured.filter((name) =>
-    holders.some(
-      (agent) =>
-        isBuilderRegistryEntry(name, agent.toolRegistry) ||
-        agent.toolDefinitions?.some((def) => def.name === name && isBuilderDefinition(def)) ===
-          true,
-    ),
-  );
+  const asks = heldTools(approvalCard ? agents : [], configured, isBuilderDefinition);
   return { asks, removed: configured.filter((name) => !asks.includes(name)) };
 }
 
-/**
- * Removes the named builder tools from every agent reachable from `roots`, in place. Only the
- * builder's own definitions are removed; another tool with the same name stays. The executor
- * loads a tool from the agent's own registry, so a removed tool can neither be shown to the
- * model nor run when the model names it anyway.
- */
+/** Removes the named builder tools from every agent reachable from `roots`, in place. */
 export function removeAgentBuilderTools(
   roots: readonly (AgentBuilderToolHolder | null | undefined)[],
   names: readonly string[],
 ): void {
-  if (names.length === 0) {
-    return;
-  }
-  const removed = new Set(names);
-  const isRemoved = (def: LCTool) => removed.has(def.name) && isBuilderDefinition(def);
-  for (const agent of collectToolHolders(roots)) {
-    for (const name of names) {
-      if (isBuilderRegistryEntry(name, agent.toolRegistry)) {
-        agent.toolRegistry?.delete(name);
-      }
-    }
-    if (agent.toolDefinitions?.some(isRemoved) === true) {
-      agent.toolDefinitions = agent.toolDefinitions.filter((def) => !isRemoved(def));
-    }
-  }
+  removeHeldTools(roots, names, isBuilderDefinition);
 }
 
 /**

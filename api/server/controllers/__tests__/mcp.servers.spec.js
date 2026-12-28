@@ -101,7 +101,7 @@ const createDbConfig = (dbId) => ({
 
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
-  await mongoose.connect(mongoServer.getUri());
+  await mongoose.connect(mongoServer.getUri(), { autoIndex: false, autoCreate: false });
 
   const { createModels } = jest.requireActual('@librechat/data-schemas');
   createModels(mongoose);

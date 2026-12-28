@@ -27,6 +27,7 @@ const accessRoleSchema: Schema<IAccessRole> = new Schema<IAccessRole>(
         'artifact',
         'sharedLink',
         'eventConnection',
+        'slackBot',
         'listing',
       ],
       required: true,

@@ -35,14 +35,14 @@ describe.each([
     );
     const { rerender } = render(view(`${prefix}5`));
     expect(screen.getByRole('switch', { name: 'Thinking' })).toBeInTheDocument();
-    const unsupported = ['Thinking Budget', 'Temperature', 'Top P', 'Top K'];
+    const unsupported = ['Thinking budget', 'Temperature', 'Top P', 'Top K'];
     unsupported.forEach((name) => expect(screen.getAllByLabelText(name).length).toBeGreaterThan(0));
 
     rerender(view(`${prefix}5-5`));
     expect(screen.queryByRole('switch', { name: 'Thinking' })).not.toBeInTheDocument();
     unsupported.forEach((name) => expect(screen.queryAllByLabelText(name)).toHaveLength(0));
     expect(screen.getByText('Effort')).toBeInTheDocument();
-    expect(screen.getByText('Thought Visibility')).toBeInTheDocument();
+    expect(screen.getByText('Thought visibility')).toBeInTheDocument();
     fireEvent.keyDown(screen.getByRole('slider', { name: 'Effort' }), { key: 'End' });
     await waitFor(() => expect(commit).toHaveBeenLastCalledWith('max'));
     expect(setOption).toHaveBeenCalledWith('effort');

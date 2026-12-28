@@ -1,13 +1,7 @@
-import { Sidebar } from '@librechat/client';
+import { Sidebar, ActionIcon } from '@librechat/client';
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
-import type { ComponentType, SVGProps } from 'react';
 import type { LucideIcon } from 'lucide-react';
-
-type MotionIcon = ComponentType<
-  SVGProps<SVGSVGElement> & {
-    'data-icon-motion'?: string;
-  }
->;
+import type { ComponentType } from 'react';
 
 interface SidebarIconProps {
   icon: LucideIcon | ComponentType<{ className?: string }>;
@@ -28,8 +22,12 @@ export default function SidebarIcon({
   } else if (animation === 'panel-left-close' || icon === Sidebar) {
     resolved = PanelLeftClose;
   }
-  const Icon = resolved as MotionIcon;
   return (
-    <Icon className={className} aria-hidden="true" data-icon-motion={enabled ? undefined : 'off'} />
+    <ActionIcon
+      icon={resolved as LucideIcon}
+      className={className}
+      aria-hidden="true"
+      motionEnabled={enabled}
+    />
   );
 }

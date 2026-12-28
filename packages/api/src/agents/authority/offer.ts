@@ -20,16 +20,20 @@ import type {
 } from '@librechat/data-schemas';
 import type {
   RunGrantToolsResolver,
+  RunGrantGroupsResolver,
   RunGrantServersResolver,
   RunGrantTargetResolver,
 } from './service';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { ParsedServerConfig } from '~/mcp/types';
+import type { RunGrantGroups } from './contract';
+import type { GroupDeps } from './groups';
 import { getRunGrantPolicyRevision, isRunGrantToolItem } from './policy';
 import { getRunGrantConfigurationRevision } from './configuration';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { resolveRequirements } from './requirements';
 import { RunGrantError } from './service';
+import { expandGroups } from './groups';
 
 export interface RunGrantOfferDeps {
   findUser: (id: string) => Promise<IUser | null>;
@@ -64,6 +68,12 @@ interface OfferOptions {
    * to be allowed or left out. A grant that only limits MCP use leaves them alone.
    */
   otherTools?: 'offer' | 'ignore';
+  /**
+   * What lists the tools of a whole server and the skills behind the agents' selection of
+   * them. Given, each is offered by itself and the selection as such is not; absent, the
+   * selection is offered as one item.
+   */
+  groups?: GroupDeps;
 }
 
 interface Offer {
@@ -71,6 +81,7 @@ interface Offer {
   tools: RunGrantToolSelection[];
   /** Every MCP server the agents select a tool on, offered or not. */
   servers: string[];
+  groups?: RunGrantGroups;
 }
 
 /**
@@ -147,6 +158,7 @@ export function createRunGrantOffer<Identity extends RunGrantIdentity = Schedule
   targets: RunGrantTargetResolver<Identity>;
   tools: RunGrantToolsResolver<Identity>;
   servers: RunGrantServersResolver<Identity>;
+  groups: RunGrantGroupsResolver<Identity>;
 } {
   const pending = new Map<string, { signal?: AbortSignal; offer: Promise<Offer> }>();
   const resolve = (identity: Identity, signal?: AbortSignal): Promise<Offer> => {
@@ -185,7 +197,11 @@ export function createRunGrantOffer<Identity extends RunGrantIdentity = Schedule
     const undeclared = !mcp || Object.keys(bindings).length === 0;
     if (undeclared && options.otherTools === 'ignore')
       return { targets: [], tools: [], servers: [] };
-    const { tools, candidates: candidateTools } = await resolveRequirements(
+    const {
+      tools,
+      agents: members,
+      candidates: candidateTools,
+    } = await resolveRequirements(
       identity.agentId,
       user,
       {
@@ -292,17 +308,37 @@ export function createRunGrantOffer<Identity extends RunGrantIdentity = Schedule
       target.permittedTools.sort((a, b) => a.agentId.localeCompare(b.agentId));
       target.policyRevision = getRunGrantPolicyRevision(target.permittedTools);
     }
-    return {
+    const offered = {
       targets: [...targets.values()],
       tools: [...others]
         .map(([agentId, selected]) => ({ agentId, tools: [...selected].sort() }))
         .sort((a, b) => a.agentId.localeCompare(b.agentId)),
       servers: [...used].sort(),
     };
+    if (!options.groups) return offered;
+    const { selections, groups } = await expandGroups(
+      {
+        user,
+        signal,
+        agents: members,
+        serverNames: names,
+        selections: offered.tools,
+        timeoutMs: appConfig?.mcpSettings?.catalogRecovery?.discoveryTimeoutMs,
+        // As a run sees them: what the operator wrote is inspected first, one by one.
+        inspect: async (name) => {
+          const raw = appConfig?.mcpConfig?.[name];
+          return raw ? deps.ensureConfigServers({ [name]: raw }) : {};
+        },
+        loadServers: (inspected) => deps.getServers(user, inspected),
+      },
+      options.groups,
+    );
+    return { ...offered, tools: selections, groups };
   };
   return {
     targets: async (identity, { signal }) => (await resolve(identity, signal)).targets,
     tools: async (identity, { signal }) => (await resolve(identity, signal)).tools,
     servers: async (identity, { signal }) => (await resolve(identity, signal)).servers,
+    groups: async (identity, { signal }) => (await resolve(identity, signal)).groups,
   };
 }

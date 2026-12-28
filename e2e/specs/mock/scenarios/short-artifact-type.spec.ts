@@ -83,7 +83,7 @@ test('a short react type renders as a React artifact @scenario:short-react-type-
     /** The download is named after the panel file, `App.tsx` on the React path. */
     const [download] = await Promise.all([
       page.waitForEvent('download'),
-      panel.getByRole('button', { name: 'Download Artifact', exact: true }).click(),
+      panel.getByRole('button', { name: 'Download artifact', exact: true }).click(),
     ]);
     expect(download.suggestedFilename()).toBe('Sum.tsx');
 

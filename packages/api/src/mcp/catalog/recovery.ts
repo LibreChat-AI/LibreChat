@@ -714,6 +714,7 @@ async function discoverCandidate(
       configServers: { [serverName]: serverConfig },
       customUserVars,
       deadlineMs,
+      refusalMaxAgeMs: policy.reauthRetryMs,
       signal,
       onOAuthCredentialsChanging: trackPublications(
         deps.onOAuthCredentialsChanging,

@@ -68,6 +68,9 @@ export default function Item({ apiKey, grants = false }: ItemProps) {
               )}
             </time>
           )}
+          {apiKey.ownChatsOnly === true && (
+            <span>{localize('com_ui_api_key_own_chats_label')}</span>
+          )}
         </div>
       </div>
       <div className="ms-auto flex shrink-0 items-center gap-2 self-center">

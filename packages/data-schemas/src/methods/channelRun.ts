@@ -65,6 +65,8 @@ export {
 
 export interface ChannelExecutionContext {
   threadContext?: string;
+  /** IANA time zone of the asking person. */
+  timezone?: string;
   /** `string` when viewing a channel, `null` when cleared/absent, `undefined` when not inspected. */
   viewedChannelId?: string | null;
 }
@@ -153,7 +155,7 @@ export interface ChannelRunStorage {
     tenantId: string,
     fence: ChannelRunFence,
     now: number,
-    refusal?: ChannelRunRefusal,
+    refusal?: ChannelRunRefusal | 'content_blocked',
   ): Promise<ChannelRunRecord>;
   recordInboundFile(
     tenantId: string,
@@ -334,6 +336,41 @@ function authorityLost(run: ChannelRunRecord): Partial<ChannelRunRecord> {
       ? { progress: { ...run.progress, outcome: 'unknown' as const } }
       : {}),
     ...unsettledPreview(run),
+  };
+}
+
+/**
+ * One answer per message: the run ID that a Slack message has, whichever of Slack's events brings
+ * it. The unique run index gives an ID once. Retries and shortcuts are other requests, with IDs of
+ * their own.
+ */
+function messageRunId({ channelId, admission }: ChannelRunEnrollment): string | undefined {
+  const { eventId, actor, externalMessageKey } = admission;
+  if (!eventId.startsWith('Ev')) return undefined;
+  const { teamId, appId } = actor;
+  return digest({ channelId, teamId, appId, externalMessageKey }).replace(
+    /^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/,
+    '$1-$2-$3-$4-$5',
+  );
+}
+
+/** How far the clock of this server may be behind Slack's. */
+const CLOCK_SKEW_MS = 300_000;
+
+/** A message's run from before runs took the message's ID: it came in after the message was written. */
+function earlierMessageRun({ actor, externalMessageKey }: ChannelRunEnrollment['admission']) {
+  const colon = externalMessageKey.indexOf(':');
+  if (colon < 0) return null;
+  const ts = externalMessageKey.slice(colon + 1);
+  if (!/^\d+(?:\.\d+)?$/.test(ts)) return null;
+  const written = Number(ts) * 1000;
+  if (!Number.isFinite(written)) return null;
+  return {
+    'admission.actor.teamId': actor.teamId,
+    'admission.actor.appId': actor.appId,
+    'admission.externalMessageKey': externalMessageKey,
+    'admission.eventId': { $regex: '^Ev' },
+    receivedAt: { $gte: written - CLOCK_SKEW_MS },
   };
 }
 
@@ -747,18 +784,28 @@ export function createChannelRunStorage(
         if (erased || !allowed) throw new ChannelRunConflict('invalid_transition');
       };
       const payloadHash = digest(input.admission);
+      const messageId = messageRunId(input);
       const replay = async () => {
+        const delivery = {
+          'admission.actor.teamId': actor.teamId,
+          'admission.actor.appId': actor.appId,
+          'admission.eventId': input.admission.eventId,
+        };
+        const earlier = messageId ? earlierMessageRun(input.admission) : null;
         const existing = await runs()
           .findOne({
             tenantId,
             channelId,
-            'admission.actor.teamId': actor.teamId,
-            'admission.actor.appId': actor.appId,
-            'admission.eventId': input.admission.eventId,
+            ...(messageId
+              ? { $or: [delivery, { runId: messageId }, ...(earlier ? [earlier] : [])] }
+              : delivery),
           })
           .read('primary')
           .lean();
         if (!existing) return null;
+        /** Another event of a message that has its run already. */
+        if (existing.admission.eventId !== input.admission.eventId)
+          return { run: existing, duplicate: true };
         if (
           existing.payloadHash !== payloadHash ||
           existing.agentId !== input.agentId ||
@@ -787,7 +834,7 @@ export function createChannelRunStorage(
           .lean(),
       );
       if (!lane) throw new Error('Channel lane unavailable');
-      const runId = randomUUID();
+      const runId = messageId ?? randomUUID();
       try {
         const record = await runs().create({
           ...input,
@@ -1022,6 +1069,7 @@ export function createChannelRunStorage(
             })),
             ...(context?.threadContext ? { threadContext: context.threadContext } : {}),
             ...(viewedChannelId !== undefined ? { viewedChannelId } : {}),
+            ...(context?.timezone ? { timezone: context.timezone } : {}),
           },
         };
       });

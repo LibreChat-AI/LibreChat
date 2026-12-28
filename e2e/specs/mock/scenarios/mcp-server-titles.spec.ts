@@ -9,7 +9,7 @@ const SERVER_TITLE = 'E2E Memory';
 async function openToolLibrary(page: Page): Promise<{ form: Locator; library: Locator }> {
   const form = await openAgentBuilder(page);
   await form.getByRole('button', { name: 'Add tools', exact: true }).click();
-  const library = page.getByRole('dialog', { name: 'Tool Library', exact: true });
+  const library = page.getByRole('dialog', { name: 'Tool library', exact: true });
   await expect(library).toBeVisible();
   return { form, library };
 }

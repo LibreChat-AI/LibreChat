@@ -16,6 +16,8 @@ interface HistoryProps {
   selectionIndex: number;
   canEdit: boolean;
   onSelect: (index: number) => void;
+  /** Called when the person deploys a version themselves. */
+  onDeploy?: () => void;
   /** Offers Delete on each version that can go without taking the prompt with it. */
   canDelete?: boolean;
   /** Called once a version has been deleted. */
@@ -31,6 +33,7 @@ export default function History({
   selectionIndex,
   canEdit,
   onSelect,
+  onDeploy,
   canDelete = false,
   onDeleted,
 }: HistoryProps) {
@@ -54,6 +57,7 @@ export default function History({
     if (prompt._id == null) {
       return;
     }
+    onDeploy?.();
     makeProduction.mutate({
       id: prompt._id,
       groupId: group._id ?? '',
@@ -132,7 +136,7 @@ export default function History({
                 </div>
                 <div
                   className={cn(
-                    'group focus-within:ring-ring-primary relative ms-2 mb-2 flex flex-1 items-start gap-2 overflow-hidden rounded-xl border p-3 transition-colors focus-within:ring-2',
+                    'group focus-within:ring-focus-control relative ms-2 mb-2 flex flex-1 items-start gap-2 overflow-hidden rounded-xl border p-3 transition-colors focus-within:ring-2',
                     isLive &&
                       'border-status-success-border bg-status-success-subtle hover:border-status-success-strong',
                     !isLive &&

@@ -56,6 +56,7 @@ let mockFavoriteKeys = new Set<string>();
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
+  useAgentCapabilities: () => ({ defaultDeferLoadingEnabled: false }),
   useHasAccess: () => true,
   useCategories: () => ({ categories: [] }),
   useAuthContext: () => ({ user: { id: 'u1' } }),
@@ -116,7 +117,10 @@ jest.mock('../hooks', () => {
           fileSearch: true,
           agentBuilder: true,
           artifacts: true,
+          schedules: true,
+          events: true,
         },
+        showMemory: mockCapabilities.includes('memory'),
       });
       const selected = deriveSelectedItems(
         {
@@ -284,6 +288,26 @@ describe('ToolsMarketplaceDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${name}\\b(?!_)`) }));
 
     expect(form).toEqual(expected);
+    mockSetValue.mockReset();
+  });
+
+  test.each([
+    ['none', null],
+    [undefined, undefined],
+    ['read', 'read'],
+  ])('adding memory to an agent with the choice %s leaves %s', (memory_access, expected) => {
+    mockCapabilities = ['memory'];
+    const form: Record<string, unknown> = { tools: [], memory_access };
+    mockGetValues.mockImplementation((field: string) => form[field]);
+    mockSetValue.mockImplementation((field: string, value: unknown) => {
+      form[field] = value;
+    });
+
+    render(<ToolsMarketplaceDialog open onOpenChange={jest.fn()} agentId="a1" />);
+    fireEvent.click(screen.getByRole('button', { name: /^com_ui_memory/ }));
+
+    expect(form.memory).toBe(true);
+    expect(form.memory_access).toBe(expected);
     mockSetValue.mockReset();
   });
 

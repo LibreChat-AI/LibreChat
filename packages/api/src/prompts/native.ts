@@ -77,9 +77,9 @@ export function selectionUnavailableReason(selection: {
 }
 
 /** Native prompts stored in the LibreChat database; resolves content through the
- *  store's `getPrompt` and lists revisions through its `getPrompts`. */
+ *  store's `getPrompt` and lists revisions through its `getPromptIds`. */
 export function createNativePromptAdapter(
-  store: Pick<PromptStore, 'getPrompt' | 'getPrompts'>,
+  store: Pick<PromptStore, 'getPrompt' | 'getPromptIds'>,
 ): PromptSourceAdapter<NativePromptSelection> {
   return {
     resolvePrompt: async ({ group, selection, loadedRevision }) => {
@@ -106,19 +106,19 @@ export function createNativePromptAdapter(
     },
 
     listRevisions: async ({ group }) => {
-      // getPrompts returns revisions newest first; version is derived from position, not stored.
-      const revisions = await store.getPrompts(group._id);
-      const total = revisions.length;
+      // getPromptIds returns revisions newest first; version is derived from position, not stored.
+      const ids = await store.getPromptIds(group._id);
+      const total = ids.length;
       return {
         ok: true,
         value: {
           source: 'native',
           groupId: group._id,
-          revisions: revisions.map((revision, index) => ({
+          revisions: ids.map((promptId, index) => ({
             source: 'native',
-            promptId: revision._id,
+            promptId,
             version: total - index,
-            isProduction: revision._id === group.productionId,
+            isProduction: promptId === group.productionId,
           })),
         },
       };

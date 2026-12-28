@@ -3,6 +3,7 @@ import type { PullRequestFetch } from '~/pulls/shared';
 import type { Occurrence } from '../occurrence';
 import { ProviderError } from '../provider';
 import { openGitHub } from './source';
+import { github } from './provider';
 
 const KEY = generateKeyPairSync('rsa', { modulusLength: 2048 })
   .privateKey.export({ type: 'pkcs1', format: 'pem' })
@@ -178,7 +179,7 @@ describe('the GitHub source posting a reply', () => {
 
   it('posts nothing for a run that failed: a pull request waits on no answer', async () => {
     const { source, calls } = open('123456', () => Response.json({ id: 1 }, { status: 201 }));
-    expect(source.reply?.awaits).toBeUndefined();
+    expect(github.awaits).toBeUndefined();
     await expect(
       source.reply?.post(binding, { item: 'github:pr:7001#42' }, 'x', 'k', 'error'),
     ).resolves.toEqual({ ok: false, code: 'invalid' });

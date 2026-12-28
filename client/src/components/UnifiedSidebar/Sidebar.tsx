@@ -3,7 +3,9 @@ import type { PointerEvent, RefObject } from 'react';
 import type { NavLink } from '~/common';
 import { isRtlElement } from '~/hooks/Nav/useDirection';
 import SidePanelNav from '~/components/SidePanel/Nav';
+import { UpdateLine } from '~/components/Update';
 import ExpandedPanel from './ExpandedPanel';
+import { useLocalize } from '~/hooks';
 
 function Sidebar({
   links,
@@ -42,9 +44,10 @@ function Sidebar({
   onResizeStart: (e: PointerEvent<HTMLElement>) => void;
   onResizeKeyboard: (direction: 'shrink' | 'grow' | 'reset') => void;
 }) {
+  const localize = useLocalize();
   return (
     <>
-      <div className="flex h-full w-full">
+      <div className="flex h-full w-full overflow-hidden">
         <ExpandedPanel
           links={links}
           expanded={expanded}
@@ -61,11 +64,16 @@ function Sidebar({
             ref={navRef}
             data-sidebar-panel-fade={expanded ? 'open' : 'closed'}
             data-sidebar-transition={animateLayout ? undefined : 'none'}
-            className="border-border-light bg-surface-sidebar min-h-0 shrink-0 overflow-hidden border-e data-[sidebar-panel-fade=closed]:pointer-events-none data-[sidebar-panel-fade=closed]:z-10"
+            className="border-border-light bg-surface-sidebar min-h-0 flex-1 overflow-hidden border-e opacity-100 data-[sidebar-panel-fade=closed]:pointer-events-none data-[sidebar-panel-fade=closed]:opacity-0"
             aria-hidden={!expanded}
             inert={!expanded ? '' : undefined}
           >
-            <SidePanelNav links={links} />
+            <div className="flex h-full flex-col">
+              <div className="min-h-0 flex-1">
+                <SidePanelNav links={links} expanded={expanded} />
+              </div>
+              <UpdateLine className="mx-2 mb-2" />
+            </div>
           </nav>
         )}
       </div>
@@ -74,7 +82,7 @@ function Sidebar({
           ref={separatorRef}
           role="separator"
           aria-orientation="vertical"
-          aria-label="Resize sidebar"
+          aria-label={localize('com_nav_resize_sidebar')}
           aria-valuenow={Math.round(width)}
           aria-valuemin={Math.round(minWidth)}
           aria-valuemax={Math.round(maxWidth)}

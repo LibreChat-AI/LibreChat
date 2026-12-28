@@ -9,20 +9,20 @@ The code grants when one row holds every required bit (`hasPermission`); the per
 shows the OR of all rows (`effective`). `single_bit_agrees` proves the two agree whenever the
 requirement is a single bit, and `multi_bit_gap` shows they can differ for two bits, which is why
 `packages/api/src/acl/bits.test.ts` keeps production requirements single-bit. Bit facts are
-checked by `decide`, which tries all 32 values, so no extra axioms are needed.
+checked by `decide`, which tries all 64 values, so no extra axioms are needed.
 -/
 
 /-- The single-bit permissions in `PermissionBits`. -/
 def SingleBit (b : Bits) : Prop :=
-  b = VIEW ∨ b = EDIT ∨ b = DELETE ∨ b = SHARE ∨ b = VIEW_INSIGHTS
+  b = VIEW ∨ b = EDIT ∨ b = DELETE ∨ b = SHARE ∨ b = VIEW_INSIGHTS ∨ b = COMMENT
 
 theorem covers_single_bit {b : Bits} (hb : SingleBit b) (x : Bits) :
     covers x b = true ↔ x &&& b ≠ 0 := by
-  rcases hb with rfl | rfl | rfl | rfl | rfl <;> revert x <;> decide
+  rcases hb with rfl | rfl | rfl | rfl | rfl | rfl <;> revert x <;> decide
 
 theorem or_and_single_bit {b : Bits} (hb : SingleBit b) (a x : Bits) :
     (a ||| x) &&& b ≠ 0 ↔ a &&& b ≠ 0 ∨ x &&& b ≠ 0 := by
-  rcases hb with rfl | rfl | rfl | rfl | rfl <;> revert a x <;> decide
+  rcases hb with rfl | rfl | rfl | rfl | rfl | rfl <;> revert a x <;> decide
 
 theorem foldl_or_and {b : Bits} (hb : SingleBit b) (l : List AclEntry) (acc : Bits) :
     (l.foldl (fun acc e => acc ||| e.bits) acc) &&& b ≠ 0 ↔
@@ -58,8 +58,8 @@ theorem single_bit_agrees {scope : Scope} {acl : Acl} {ps : List Principal} {rt 
 /-- VIEW from one row and EDIT from another: effective `3`, yet no row covers `3`. -/
 theorem multi_bit_gap :
     ∃ (acl : Acl) (ps : List Principal),
-      effective .unfiltered acl ps "agent" 1 = 3#5 ∧
-        hasPermission .unfiltered acl ps "agent" 1 3#5 = false :=
+      effective .unfiltered acl ps "agent" 1 = 3#6 ∧
+        hasPermission .unfiltered acl ps "agent" 1 3#6 = false :=
   ⟨[⟨.user 1, "agent", 1, VIEW, none⟩, ⟨.pub, "agent", 1, EDIT, none⟩], [.user 1, .pub],
     by decide, by decide⟩
 

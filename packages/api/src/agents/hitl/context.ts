@@ -45,7 +45,13 @@ export function createChatResumeContext(deps: {
         res.status(404).json({ error: 'No paused generation for this conversation' });
         return;
       }
-      applyResumeRequest(req, job?.metadata.pendingAction?.resumeContext);
+      /* Saved context belongs to the run's owner. For anyone else the body stays as sent,
+       * and the later access and resume checks answer the request. */
+      const { user } = resumeRequest;
+      const tenant = job?.metadata.tenantId;
+      const owned =
+        job?.metadata.userId === user?.id && (tenant == null || tenant === user?.tenantId);
+      applyResumeRequest(req, owned ? job?.metadata.pendingAction?.resumeContext : undefined);
     } catch (error) {
       deps.onError(error);
       res.status(503).json({ error: 'resume_context_unavailable' });

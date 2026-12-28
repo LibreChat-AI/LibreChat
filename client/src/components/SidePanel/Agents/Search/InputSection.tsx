@@ -64,7 +64,7 @@ export default function InputSection({
             trigger={
               <Menu.MenuButton
                 onClick={() => setDropdownOpen(!dropdownOpen)}
-                className="border-border-light text-text-secondary flex items-center rounded-md border px-3 py-1 text-sm"
+                className="border-border-light text-text-secondary hover:bg-surface-hover popup-open:bg-surface-hover flex items-center rounded-md border px-3 py-1 text-sm"
               >
                 {selectedOption?.label}
                 <ChevronDown className="ms-1 h-4 w-4" />

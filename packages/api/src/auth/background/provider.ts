@@ -51,14 +51,32 @@ export interface OpenIDClient<Configuration> {
   ): Promise<void>;
 }
 
+/** What the operator set for an ordinary sign-in. */
+export interface OpenIDLogin {
+  /** Where the identity provider returns to: the ordinary OpenID callback. */
+  redirectUri: string;
+  scope?: string;
+  audience?: string;
+}
+
+/**
+ * Read where a sign-in needs it, not as the process starts: one that only executes runs is given
+ * none of these settings, and asks the web process instead.
+ */
+export function readOpenIDLogin(env: NodeJS.ProcessEnv): OpenIDLogin {
+  const origin = env.DOMAIN_SERVER || 'http://localhost:3080';
+  return {
+    redirectUri: `${origin}${env.OPENID_CALLBACK_URL || '/oauth/openid/callback'}`,
+    scope: env.OPENID_SCOPE,
+    audience: env.OPENID_AUDIENCE,
+  };
+}
+
 export interface OpenIDBackgroundProviderDependencies<Configuration extends OpenIDConfiguration> {
   client: OpenIDClient<Configuration>;
   /** Throws until OpenID sign-in has been set up. */
   getConfig(): Configuration;
-  redirectUri: string;
-  /** The scopes and audience of an ordinary sign-in, as the operator wrote them. */
-  scope?: string;
-  audience?: string;
+  getLogin(): OpenIDLogin;
   /** What the deployment adds when it refreshes a token. */
   getRefreshParams(): OpenIDRefreshParams;
   now?: () => number;
@@ -79,9 +97,7 @@ function requestedScope(scope: string | undefined, supported: string[] = []): st
 export function createOpenIDBackgroundProvider<Configuration extends OpenIDConfiguration>({
   client,
   getConfig,
-  redirectUri,
-  scope,
-  audience,
+  getLogin,
   getRefreshParams,
   now = Date.now,
 }: OpenIDBackgroundProviderDependencies<Configuration>): BackgroundSignInProvider {
@@ -111,6 +127,7 @@ export function createOpenIDBackgroundProvider<Configuration extends OpenIDConfi
     issuer: () => getOpenIdIssuer(config()),
     async authorizationUrl({ state, nonce, codeChallenge }) {
       const current = config();
+      const { redirectUri, scope, audience } = getLogin();
       const metadata = current.serverMetadata();
       const params = new URLSearchParams({
         state,

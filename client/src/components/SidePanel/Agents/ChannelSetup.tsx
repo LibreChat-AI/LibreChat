@@ -1,7 +1,15 @@
 import { useState } from 'react';
 import { CopyButton } from '@librechat/chat/components';
 import { ChevronDown, ExternalLink } from 'lucide-react';
-import { Button, Input, Label, Textarea, SecretInput, InfoHoverCard } from '@librechat/client';
+import {
+  Button,
+  Input,
+  Label,
+  Stepper,
+  Textarea,
+  SecretInput,
+  InfoHoverCard,
+} from '@librechat/client';
 import type { TranslationKeys } from '~/hooks';
 import { AutoHeight, Collapse, ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
@@ -9,10 +17,10 @@ import { cn } from '~/utils';
 
 export type SetupStep = 1 | 2 | 3;
 
-const STEPS: { step: SetupStep; label: TranslationKeys }[] = [
-  { step: 1, label: 'com_ui_channels_step_create' },
-  { step: 2, label: 'com_ui_channels_step_credentials' },
-  { step: 3, label: 'com_ui_channels_step_activate' },
+const STEPS: TranslationKeys[] = [
+  'com_ui_channels_step_create',
+  'com_ui_channels_step_credentials',
+  'com_ui_channels_step_activate',
 ];
 
 /** Slack opens its app-creation screen with this manifest already filled in. */
@@ -61,11 +69,16 @@ export function ManifestView({
   const localize = useLocalize();
   const [open, setOpen] = useState(defaultOpen);
   const field = (
-    <div className="space-y-2 pt-3">
-      <Label className="sr-only" htmlFor={`${id}-manifest`}>
-        {localize('com_ui_channels_manifest')}
-      </Label>
-      <Textarea id={`${id}-manifest`} rows={fallback ? 8 : 14} value={text} readOnly />
+    /* Named by aria-label: a hidden Label keeps the shared w-full and, positioned absolutely,
+     *  widens a scrolling dialog sideways. */
+    <div className="pt-3">
+      <Textarea
+        id={`${id}-manifest`}
+        aria-label={localize('com_ui_channels_manifest')}
+        rows={fallback ? 8 : 14}
+        value={text}
+        readOnly
+      />
     </div>
   );
   return (
@@ -78,7 +91,7 @@ export function ManifestView({
         />
       )}
       {text !== '' && (
-        <div className="text-sm">
+        <div className="w-full text-sm">
           <div className="flex items-center justify-between gap-2">
             <Button
               type="button"
@@ -109,7 +122,7 @@ export function ManifestView({
             </div>
           </div>
           <div id={`${id}-manifest-panel`}>
-            {fallback ? open && field : <Collapse open={open}>{field}</Collapse>}
+            <Collapse open={open}>{field}</Collapse>
           </div>
         </div>
       )}
@@ -154,38 +167,15 @@ export default function ChannelSetup({
   busy,
 }: ChannelSetupProps) {
   const localize = useLocalize();
-  const progress = ((step - 1) / (STEPS.length - 1)) * 100;
 
   return (
     <div className="space-y-5">
-      <div className="space-y-3">
-        <div
-          role="progressbar"
-          aria-label={localize('com_ui_channels_setup_progress')}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={Math.round(progress)}
-          className="bg-surface-tertiary h-1.5 overflow-hidden rounded-full"
-        >
-          <div
-            className="bg-surface-inverted dir-rtl:origin-right h-full w-full origin-left rounded-full transition-transform duration-250 ease-(--resize-ease) motion-reduce:transition-none"
-            style={{ transform: `scaleX(${progress / 100})` }}
-          />
-        </div>
-        <ol className="flex justify-between text-xs">
-          {STEPS.map((item) => (
-            <li
-              key={item.step}
-              aria-current={item.step === step ? 'step' : undefined}
-              className={
-                item.step <= step ? 'text-text-primary font-medium' : 'text-text-secondary'
-              }
-            >
-              {localize(item.label)}
-            </li>
-          ))}
-        </ol>
-      </div>
+      <Stepper
+        current={step - 1}
+        steps={STEPS.map((key) => localize(key))}
+        label={localize('com_ui_channels_setup_progress')}
+        done={localize('com_ui_done')}
+      />
 
       <AutoHeight>
         <div
@@ -228,7 +218,9 @@ export default function ChannelSetup({
                 </Button>
               </div>
               <div className="space-y-1">
-                <Label htmlFor={`${id}-app`}>{localize('com_ui_channels_app_id')}</Label>
+                <Label variant="field" htmlFor={`${id}-app`}>
+                  {localize('com_ui_channels_app_id')}
+                </Label>
                 <Input
                   id={`${id}-app`}
                   placeholder={localize('com_ui_channels_app_id_example')}
@@ -239,7 +231,9 @@ export default function ChannelSetup({
                 />
               </div>
               <div className="space-y-1">
-                <Label htmlFor={`${id}-token`}>{localize('com_ui_channels_bot_token')}</Label>
+                <Label variant="field" htmlFor={`${id}-token`}>
+                  {localize('com_ui_channels_bot_token')}
+                </Label>
                 <SecretInput
                   id={`${id}-token`}
                   placeholder={localize('com_ui_channels_bot_token_example')}
@@ -252,7 +246,9 @@ export default function ChannelSetup({
                 />
               </div>
               <div className="space-y-1">
-                <Label htmlFor={`${id}-secret`}>{localize(signingLabel)}</Label>
+                <Label variant="field" htmlFor={`${id}-secret`}>
+                  {localize(signingLabel)}
+                </Label>
                 <SecretInput
                   id={`${id}-secret`}
                   placeholder={localize('com_ui_channels_signing_secret_example')}
@@ -341,6 +337,7 @@ export function SetupActions({
       {step < 3 ? (
         <Button
           type="button"
+          variant="submit"
           disabled={busy || (step === 2 && !canActivate)}
           onClick={() => onStep((step + 1) as SetupStep)}
         >

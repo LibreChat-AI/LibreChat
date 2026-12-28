@@ -179,16 +179,6 @@ describe('useAskAnswerMode', () => {
     expect(mockSetDraft).toHaveBeenCalledWith({ id: 'draft-a1', value: '' });
   });
 
-  it('clears the saved answer of a question that expires', () => {
-    jotaiStore.set(expandedAskActionsAtom, []);
-    mockAskStatus = 'expired';
-    mockUseGetMessages.mockReturnValue({ data: liveAsk });
-
-    renderHook(() => useAskAnswerMode('conversation-1'), { wrapper: JotaiWrapper });
-
-    expect(mockSetDraft).toHaveBeenCalledWith({ id: 'draft-a1', value: '' });
-  });
-
   it('starts a live batch in the chat card without locking the composer', () => {
     jotaiStore.set(expandedAskActionsAtom, []);
     mockUseGetMessages.mockReturnValue({ data: batchAsk });
@@ -433,6 +423,114 @@ describe('useAskAnswerMode', () => {
 
     expect(mockSetComposerText).not.toHaveBeenCalled();
     expect(jotaiStore.get(releasedComposerTextAtom)).toEqual({});
+  });
+
+  it('holds on to the answer that the restored message replaces', () => {
+    jotaiStore.set(releasedComposerTextAtom, {
+      a1: { conversationId: 'conversation-1', text: 'an older message' },
+    });
+    mockUseGetMessages.mockReturnValue({ data: liveAsk });
+    const { rerender } = renderHook(() => useAskAnswerMode('conversation-1'), {
+      wrapper: JotaiWrapper,
+    });
+    mockAskStatus = 'submitting';
+    rerender();
+    mockAskStatus = 'expired';
+    rerender();
+
+    expect(mockSetComposerText).toHaveBeenCalledWith('text', 'an older message');
+    expect(jotaiStore.get(askAnswerTextAtom)).toEqual({ a1: 'answer from A' });
+    expect(jotaiStore.get(expandedAskActionsAtom)).toEqual([]);
+  });
+
+  it.each(['expired', 'removed'])(
+    'clears the typed answer from the composer when drafts are off and nothing was put aside (%s)',
+    (terminal) => {
+      let composerText = 'half-typed answer';
+      mockGetComposerText.mockImplementation(() => composerText);
+      mockSetComposerText.mockImplementation((_name: string, text: string) => {
+        composerText = text;
+      });
+      mockUseGetMessages.mockReturnValue({ data: liveAsk });
+      const { rerender } = renderHook(() => useAskAnswerMode('conversation-1'), {
+        wrapper: JotaiWrapper,
+      });
+
+      if (terminal === 'removed') {
+        mockUseGetMessages.mockReturnValue({ data: null });
+      } else {
+        mockAskStatus = terminal;
+      }
+      rerender();
+
+      expect(composerText).toBe('');
+      expect(jotaiStore.get(askAnswerTextAtom)).toEqual({ a1: 'half-typed answer' });
+      expect(jotaiStore.get(expandedAskActionsAtom)).toEqual([]);
+    },
+  );
+
+  it('keeps typed composer text when an option answer succeeds with drafts off and no stash', () => {
+    let composerText = 'but keep the old config';
+    mockGetComposerText.mockImplementation(() => composerText);
+    mockSetComposerText.mockImplementation((_name: string, text: string) => {
+      composerText = text;
+    });
+    const askWithOptions = {
+      actionId: 'a1',
+      question: {
+        question: 'Pick one',
+        options: [{ label: 'Blue', value: 'blue' }],
+        multiSelect: false,
+      },
+    } as unknown as typeof liveAsk;
+    mockUseGetMessages.mockReturnValue({ data: askWithOptions });
+    let finishAnswer: (() => void) | undefined;
+    mockSubmitAskAnswer.mockImplementation(
+      (_actionId: string, _answer: string, options?: { onSuccess?: () => void }) => {
+        finishAnswer = options?.onSuccess;
+      },
+    );
+
+    const { result, rerender } = renderHook(() => useAskAnswerMode('conversation-1'), {
+      wrapper: JotaiWrapper,
+    });
+
+    act(() => {
+      result.current.submitOption(0);
+    });
+    mockAskStatus = 'submitting';
+    rerender();
+
+    act(() => finishAnswer?.());
+    mockAskStatus = 'submitted';
+    rerender();
+
+    expect(composerText).toBe('but keep the old config');
+    expect(jotaiStore.get(askAnswerTextAtom)).toEqual({});
+  });
+
+  it('does not wipe a restored message when an answer submitted right as the run ended settles late', () => {
+    let finishAnswer: (() => void) | undefined;
+    mockSaveDrafts = true;
+    mockUseGetMessages.mockReturnValue({ data: liveAsk });
+    mockSubmitAskAnswer.mockImplementation(
+      (_actionId: string, _answer: string, options?: { onSuccess?: () => void }) => {
+        finishAnswer = options?.onSuccess;
+      },
+    );
+    const { result, rerender } = renderHook(() => useAskAnswerMode('conversation-1'), {
+      wrapper: JotaiWrapper,
+    });
+
+    expect(result.current.submitText('answer from A')).toBe(true);
+    mockUseGetMessages.mockReturnValue({ data: null });
+    mockGetComposerText.mockReturnValue('put-aside message');
+    rerender();
+
+    act(() => finishAnswer?.());
+
+    expect(mockSetDraft).toHaveBeenCalledWith({ id: 'draft-a1', value: '' });
+    expect(mockResetComposer).not.toHaveBeenCalled();
   });
 
   it('does not restore a departed conversation stash into a different composer', () => {

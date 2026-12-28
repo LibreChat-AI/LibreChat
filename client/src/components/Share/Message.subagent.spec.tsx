@@ -52,6 +52,7 @@ jest.mock('librechat-data-provider', () => {
 jest.mock('~/hooks/MCP', () => ({
   useMCPIconMap: () => new Map(),
   useMCPServerNames: () => [],
+  useMCPTitleMap: () => new Map(),
 }));
 
 /** The shared activity dialog as `ShareView` mounts it, fed by the app's open panel selection. */

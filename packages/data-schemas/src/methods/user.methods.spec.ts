@@ -157,6 +157,40 @@ describe('consumeBackupCode', () => {
   });
 });
 
+describe('consumeTOTPStep', () => {
+  const createTOTPUser = (fields: Partial<t.IUser> = {}) =>
+    User.create({ email: 'totp@example.com', totpSecret: 'secret-a', ...fields });
+
+  it('accepts one of two simultaneous uses of the same step', async () => {
+    const id = String((await createTOTPUser())._id);
+
+    const results = await Promise.all([
+      methods.consumeTOTPStep(id, 'secret-a', 100),
+      methods.consumeTOTPStep(id, 'secret-a', 100),
+    ]);
+
+    expect(results.sort()).toEqual([false, true]);
+  });
+
+  it('moves forward only, for the secret the step belongs to', async () => {
+    const id = String((await createTOTPUser({ totpLastStep: 100 }))._id);
+
+    expect(await methods.consumeTOTPStep(id, 'secret-a', 99)).toBe(false);
+    expect(await methods.consumeTOTPStep(id, 'secret-b', 101)).toBe(false);
+    expect(await methods.consumeTOTPStep(id, 'secret-a', 101)).toBe(true);
+    expect((await User.findById(id).select('+totpLastStep').lean())?.totpLastStep).toBe(101);
+  });
+
+  it('stays out of default and password-selecting reads', async () => {
+    const user = await createTOTPUser({ totpLastStep: 100 });
+
+    expect(await methods.getUserById(String(user._id))).not.toHaveProperty('totpLastStep');
+    expect(await methods.findUser({ email: user.email }, '+password')).not.toHaveProperty(
+      'totpLastStep',
+    );
+  });
+});
+
 describe('User schema indexes', () => {
   test('should define an issuer-bound idOnTheSource lookup index', async () => {
     await User.syncIndexes();
@@ -225,6 +259,15 @@ describe('User personalization', () => {
 });
 
 describe('User Methods - Database Tests', () => {
+  test('returns only current user ids and drops a deleted owner', async () => {
+    const owner = await User.create({ email: 'current@example.com', provider: 'local' });
+    const id = owner._id.toString();
+    const ids = [id, new mongoose.Types.ObjectId().toString(), id];
+    expect(await methods.findExistingUserIds(ids)).toEqual(new Set([id]));
+    await User.deleteOne({ _id: owner._id });
+    expect(await methods.findExistingUserIds(ids)).toEqual(new Set());
+  });
+
   describe('findOwnerContactUsers', () => {
     test('returns only projected owner contact rows for matching ids', async () => {
       const owner = await User.create({

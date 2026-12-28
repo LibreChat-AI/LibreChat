@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { PrincipalType, ResourceType, PermissionBits } from 'librechat-data-provider';
+import { createMCPServerModel } from '~/models/mcpServer';
 import { createAclEntryModel } from '~/models/aclEntry';
 import { OWNER_ACL_PERMISSION_BITS } from './aclEntry';
 import { tenantStorage } from '~/config/tenantContext';
@@ -252,4 +253,208 @@ it('stops promising coverage when shorter actor retention expires', async () => 
   await updateUsageCoverage(tenantId, new Date('2100-01-05'), 90);
   expect(await getUsageSince(tenantId, new Date('2100-01-08'))).toEqual(at);
   expect(await getUsageSince(tenantId, new Date('2100-01-30'))).toEqual(new Date('2100-01-03'));
+});
+
+describe('tool results', () => {
+  const tool = { ...use, kind: 'tool', itemId: 'lookup', at: now } as const;
+  const report = {
+    tenantId: 'one',
+    start: now,
+    end: new Date('2100-01-02'),
+    now,
+    limit: 10,
+    page: 1,
+    order: 'count',
+  } as const;
+  const names = ({ items }: { items: { name: string }[] }) => items.map(({ name }) => name);
+
+  it('adds up the causes and leaves the other usage reports unchanged', async () => {
+    const { getToolResults, getUsageComparison, getUsageSections } = createUsageMethods(mongoose);
+    await recordItemUsage({ ...use, at: now });
+    const scope = { ...report, order: 'desc', configured: ['server'] } as const;
+    const before = [await getUsageComparison(scope), await getUsageSections(scope)];
+    // Sent together, as for an MCP call and its tool, and one row for a person, tool and day.
+    await recordItemUsage(
+      tool,
+      { ...tool, cause: 'failed' },
+      { ...tool, cause: 'timeout' },
+      { ...tool, cause: 'empty', uses: 0 },
+    );
+    await recordItemUsage({ ...tool, userId: 'account-b', cause: 'exit' });
+    await recordItemUsage({ ...tool, userId: 'account-b', cause: 'unstarted' });
+    await recordItemUsage({ ...tool, tenantId: 'two', cause: 'failed' });
+
+    expect(await model.countDocuments({ kind: 'tool', tenantId: 'one' })).toBe(2);
+    expect(await getToolResults(report)).toEqual({
+      page: 1,
+      hasMore: false,
+      items: [
+        {
+          name: 'lookup',
+          uses: 5,
+          users: 2,
+          failed: 1,
+          timeout: 1,
+          empty: 1,
+          unstarted: 1,
+          exit: 1,
+        },
+      ],
+    });
+    expect([await getUsageComparison(scope), await getUsageSections(scope)]).toEqual(before);
+  });
+
+  it('keeps the calls of an agent in one row for everyone, beside the reports', async () => {
+    const { getToolResults, getUsageSections } = createUsageMethods(mongoose);
+    const call = { ...tool, kind: 'call', agentId: 'agent_a' } as const;
+    const scope = { ...report, order: 'desc', configured: ['server'] } as const;
+    await recordItemUsage(tool);
+    const before = [await getToolResults(report), await getUsageSections(scope)];
+    await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        recordItemUsage(
+          { ...call, userId: 'account-' + i, cause: 'failed', fault: 'auth' },
+          { ...call, userId: 'account-' + i, agentId: undefined, cause: 'exit', fault: 'busy' },
+        ),
+      ),
+    );
+    await recordItemUsage({ ...call, uses: 0, ratings: { rated: 3, cut_off: 1 } });
+    await recordItemUsage({ ...call, tenantId: 'two' });
+
+    const rows = await model.find({ kind: 'call', tenantId: 'one' }).sort({ itemId: 1 }).lean();
+    const shared = { tenantId: 'one', kind: 'call', actor: '', day: now, lastUsed: now };
+    const kept = { _id: expect.anything(), __v: 0, expiresAt: new Date('2100-04-01') };
+    expect(rows).toEqual([
+      { ...shared, ...kept, itemId: '/lookup', uses: 20, failed: 0, exit: 20, busy: 20 },
+      {
+        ...shared,
+        ...kept,
+        itemId: 'agent_a/lookup',
+        uses: 20,
+        failed: 20,
+        auth: 20,
+        rated: 3,
+        cut_off: 1,
+      },
+    ]);
+    expect([await getToolResults(report), await getUsageSections(scope)]).toEqual(before);
+  });
+
+  it('adds up the calls by agent and tool, with the days of each kind of miss', async () => {
+    const { getUsageCalls } = createUsageMethods(mongoose);
+    const agents = createAgentModel(mongoose);
+    const servers = createMCPServerModel(mongoose);
+    const author = new mongoose.Types.ObjectId();
+    const model = { provider: 'openai', model: 'any', author };
+    await agents.create(
+      { ...model, id: 'agent_caller', name: 'Support helper', tenantId: 'one' },
+      { ...model, id: 'agent_other_tenant', name: 'Not yours', tenantId: 'two' },
+    );
+    await servers.create(
+      ['one', 'two'].map((tenantId) => ({
+        tenantId,
+        author,
+        config: {},
+        serverName: tenantId === 'one' ? 'Data_mcp_Warehouse' : 'Warehouse',
+      })),
+    );
+    const yesterday = new Date(now.getTime() - 86_400_000);
+    const itemId = 'export_mcp_Data_mcp_Warehouse';
+    const call = { ...tool, kind: 'call', itemId, agentId: 'agent_caller' } as const;
+    await recordItemUsage({ ...call, at: yesterday });
+    await recordItemUsage(
+      { ...call, cause: 'failed', fault: 'auth' },
+      { ...call, cause: 'timeout' },
+      { ...call, at: yesterday, cause: 'timeout' },
+      { ...call, uses: 0, ratings: { rated: 1, cut_off: 1 } },
+      { ...call, agentId: 'agent_other_tenant', uses: 0, cause: 'timeout' },
+      { ...call, tenantId: 'two', cause: 'timeout' },
+      { ...call, at: new Date(now.getTime() - 10 * 86_400_000), cause: 'timeout' },
+    );
+
+    const { calls, ...rest } = await getUsageCalls({
+      ...report,
+      start: new Date(now.getTime() - 6 * 86_400_000),
+      configured: ['Tracker'],
+    });
+    calls.sort((a, b) => a.agentId.localeCompare(b.agentId));
+    calls[0].misses[0].days.sort((a, b) => a.getTime() - b.getTime());
+    expect(calls).toEqual([
+      {
+        agentId: 'agent_caller',
+        tool: itemId,
+        uses: 4,
+        rated: 1,
+        first: yesterday,
+        misses: [
+          { field: 'timeout', count: 2, days: [yesterday, now] },
+          { field: 'auth', count: 1, days: [now] },
+          { field: 'cut_off', count: 1, days: [now] },
+        ],
+      },
+      {
+        agentId: 'agent_other_tenant',
+        tool: itemId,
+        uses: 0,
+        rated: 0,
+        first: null,
+        misses: [{ field: 'timeout', count: 1, days: [now] }],
+      },
+    ]);
+    // Neither an agent nor a server of another tenant is named.
+    expect(rest).toEqual({
+      agents: new Map([['agent_caller', 'Support helper']]),
+      servers: ['Tracker', 'Data_mcp_Warehouse'],
+    });
+  });
+
+  it('sorts by count or by share, and puts tools with few calls last by share', async () => {
+    const { getToolResults } = createUsageMethods(mongoose);
+    const add = (itemId: string, uses: number, failed: number, exit = 0) =>
+      model.collection.insertOne({
+        tenantId: 'one',
+        kind: 'tool',
+        itemId,
+        actor: 'digest',
+        day: now,
+        uses,
+        failed,
+        exit,
+        lastUsed: now,
+        expiresAt: new Date('2100-01-03'),
+      });
+    await add('busy', 1000, 30);
+    await add('broken', 40, 20);
+    await add('rare', 2, 2);
+    await add('commands', 100, 0, 90);
+
+    expect(names(await getToolResults(report))).toEqual(['busy', 'broken', 'rare', 'commands']);
+    const share = { ...report, order: 'share' } as const;
+    expect(names(await getToolResults(share))).toEqual(['broken', 'busy', 'commands', 'rare']);
+    const second = await getToolResults({ ...share, limit: 3, page: 2 });
+    expect(second).toMatchObject({ page: 2, hasMore: false, items: [{ name: 'rare' }] });
+    expect(await getToolResults({ ...share, limit: 3 })).toMatchObject({ hasMore: true });
+  });
+
+  it('knows that tools, and the calls of agents, were counted later than the rest', async () => {
+    const { updateUsageCoverage, getUsageSince } = createUsageMethods(mongoose);
+    const tenantId = 'upgraded';
+    await mongoose.models.UsageCoverage.collection.insertOne({
+      tenantId,
+      since: new Date('2099-12-20'),
+      retentionDays: 90,
+    });
+    expect(await getUsageSince(tenantId, now, 'tool')).toBeNull();
+    await updateUsageCoverage(tenantId, now, 90);
+    await updateUsageCoverage(tenantId, new Date('2100-01-05'), 90);
+    const today = new Date('2100-01-06');
+    expect(await getUsageSince(tenantId, today, 'tool')).toEqual(now);
+    expect(await getUsageSince(tenantId, today, 'call')).toEqual(now);
+    await mongoose.models.UsageCoverage.collection.updateOne(
+      { tenantId },
+      { $unset: { calls: 1 } },
+    );
+    expect(await getUsageSince(tenantId, today, 'call')).toBeNull();
+    expect(await getUsageSince(tenantId, today)).toEqual(new Date('2099-12-20'));
+  });
 });

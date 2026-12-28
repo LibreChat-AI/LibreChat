@@ -43,6 +43,15 @@ it('takes the deadline for never-authorized schedules as an instant with an offs
   expect(parse(1798761600000)).toBe(false);
 });
 
+it('bounds the renewal that follows a sign-in', () => {
+  const parse = (signInRenewal: unknown) =>
+    configSchema.safeParse({ version: '1.3.8', endpoints: { agents: { signInRenewal } } }).success;
+  expect(parse({})).toBe(true);
+  expect(parse({ concurrency: 1, timeoutSeconds: 600 })).toBe(true);
+  expect(parse({ concurrency: 0 })).toBe(false);
+  expect(parse({ timeoutSeconds: 601 })).toBe(false);
+});
+
 it('takes the tools to ask about as an optional choice beside the allowed ones', () => {
   const parse = (ask?: unknown) =>
     confirmRunGrantSchema.safeParse({

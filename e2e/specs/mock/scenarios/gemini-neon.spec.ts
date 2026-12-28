@@ -13,7 +13,7 @@ for (const [mode, tag] of [
   ['chat', '@scenario:neon-chat-reload'],
   ['agent', '@scenario:neon-agent-reload'],
 ] as const) {
-  test(`Neon ${mode} retains its foreground budget on reload ${tag}`, async ({ page }) => {
+  test(`Neon ${mode} retains its output budget on reload ${tag}`, async ({ page }) => {
     const model = 'gemini-4-neon';
     await page.goto(NEW_CHAT_PATH);
     const agent =
@@ -27,7 +27,7 @@ for (const [mode, tag] of [
               provider: 'google',
               model,
               instructions: 'Respond briefly.',
-              model_parameters: { maxOutputTokens: 1000000, thinkingLevel: 'xhigh' },
+              model_parameters: { maxOutputTokens: 524288, thinkingLevel: 'xhigh' },
             },
           })
         : undefined;
@@ -47,7 +47,7 @@ for (const [mode, tag] of [
         const config = JSON.parse(text.slice(text.indexOf('{')));
         expect(config).toMatchObject({
           model,
-          maxOutputTokens: 65536,
+          maxOutputTokens: agent ? 524288 : 65536,
           thinkingLevel: agent ? 'XHIGH' : 'HIGH',
           location: process.env.E2E_GOOGLE_VERTEX === 'true' ? 'eu' : null,
         });

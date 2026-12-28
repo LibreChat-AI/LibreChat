@@ -82,7 +82,7 @@ export default function MemoryCreateDialog({
   const showValueError = touched.value || value !== '';
 
   const handleSave = () => {
-    if (!hasCreateAccess) {
+    if (!hasCreateAccess || isLoading) {
       return;
     }
 
@@ -124,6 +124,7 @@ export default function MemoryCreateDialog({
                 onKeyDown={handleKeyPress}
                 placeholder={localize('com_ui_enter_key')}
                 className="w-full"
+                readOnly={isLoading}
                 aria-invalid={showKeyError && keyError != null}
                 aria-describedby="memory-key-message"
               />
@@ -148,6 +149,7 @@ export default function MemoryCreateDialog({
                 placeholder={localize('com_ui_enter_value')}
                 className="text-text-primary max-h-[45vh] min-h-[11.25rem] w-full resize-y py-2"
                 rows={8}
+                readOnly={isLoading}
                 aria-invalid={showValueError && valueError != null}
                 aria-describedby="memory-value-message"
               />
@@ -166,7 +168,11 @@ export default function MemoryCreateDialog({
             disabled={isLoading || hasErrors}
             aria-label={localize('com_ui_create_memory')}
           >
-            {isLoading ? <Spinner className="size-4" /> : localize('com_ui_create')}
+            {isLoading ? (
+              <Spinner className="size-4" aria-label={localize('com_ui_creating')} />
+            ) : (
+              localize('com_ui_create')
+            )}
           </Button>
         }
       />

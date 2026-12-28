@@ -40,7 +40,7 @@ test.describe('model spec branding on landing', () => {
     await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
 
     await page.getByRole('button', { name: 'Select a model' }).first().click();
-    const option = page.getByRole('option', { name: new RegExp(BRANDED_SPEC.label) });
+    const option = page.getByRole('treeitem', { name: new RegExp(BRANDED_SPEC.label) });
     await expect(option).toContainText(BRANDED_SPEC.descriptionText);
     await expect(option.locator(`img[src$="${BRANDED_SPEC.descriptionIcon}"]`)).toBeVisible();
   });

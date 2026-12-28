@@ -14,9 +14,12 @@ import {
   TOOL_ARGUMENT_FILTER_FIELDS,
   MODEL_PARAMETER_FILTER_FIELDS,
   ACTION_METADATA_FILTER_FIELDS,
+  FILTER_PII_READY_PATTERNS,
+  outputProtectionSchema,
   hasActiveFiltersConfig,
   hasActivePiiFields,
   hasActivePiiPatterns,
+  PRIVATE_TEXT_MARKER,
   setPiiRegexProgramSizer,
 } from './filters';
 import { configSchema, messageFilterPiiSchema } from './config';
@@ -515,5 +518,33 @@ describe('filtersConfigSchema', () => {
     ).toEqual({
       customPatterns: [{ id: 'legacy', label: 'Legacy', regex: 'LEGACY-[0-9]+' }],
     });
+  });
+});
+
+describe('ready-made patterns', () => {
+  it('accepts every name in a filter and refuses an unknown one', () => {
+    const parse = (starterPatterns: readonly string[]) =>
+      filtersConfigSchema.safeParse({ files: { pii: { starterPatterns } } }).success;
+    expect(parse(FILTER_PII_READY_PATTERNS)).toBe(true);
+    expect(parse(['email'])).toBe(false);
+  });
+
+  it('keeps them out of output protection', () => {
+    const parse = (starterPatterns: readonly string[]) =>
+      outputProtectionSchema.safeParse({
+        version: 1,
+        assistantText: { timeoutMs: 1_000, starterPatterns },
+      }).success;
+    expect(parse(['sk_prefix'])).toBe(true);
+    expect(parse(['email_address'])).toBe(false);
+  });
+
+  it('gives each category a stored marker', () => {
+    const marker = new RegExp(`^${PRIVATE_TEXT_MARKER}$`);
+    const revision = 'a'.repeat(32);
+    for (const type of ['EMAIL', 'PAYMENT_CARD', 'BANK_ACCOUNT', 'GOVERNMENT_ID', 'CUSTOM']) {
+      expect(marker.exec(`[${type}_2_${revision}]`)?.[1]).toBe(revision);
+    }
+    expect(marker.test(`[OTHER_2_${revision}]`)).toBe(false);
   });
 });

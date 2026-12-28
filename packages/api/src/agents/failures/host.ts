@@ -33,8 +33,11 @@ const REFUSALS = [
 
 /** The same for errors that have a code of ours but no class. */
 const CODES: ReadonlySet<unknown> = new Set([
+  'CODE_API_RATE_LIMITED',
+  ErrorTypes.CODE_FILES_REFUSED,
   ErrorTypes.RESOURCE_RECOVERY_REQUIRED,
   ErrorTypes.STATEFUL_CODE_ENVIRONMENT_NOT_ALLOWED,
+  ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
   AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
   AGENT_TOOL_OPTIONS_LIMIT_EXCEEDED,
 ]);

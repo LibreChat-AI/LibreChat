@@ -1,6 +1,5 @@
 import { logger } from '@librechat/data-schemas';
 import {
-  Tools,
   resolveSubagents,
   AgentCapabilities,
   MAX_SUBAGENT_DEPTH,
@@ -13,7 +12,7 @@ import type {
   AgentSubagentsConfig,
   CodeWorkspaceSelectionErrorReason,
 } from 'librechat-data-provider';
-import type { SubagentResolveContext } from '@librechat/agents';
+import type { CodeEnvFile, SubagentResolveContext } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
 import type {
   SubagentCodeFlags,
@@ -27,6 +26,7 @@ import type { GraphSubagentHostConfig } from '~/agents/discovery';
 import type { LazySubagentAgent } from '~/agents/run';
 import type { RunAccess } from '~/agents/prepare';
 import type { TurnSource } from '~/agents/scope';
+import type { A2ABinding } from '~/agents/a2a';
 import {
   createViewableSubagentLoader,
   createGraphMemberInitializer,
@@ -47,9 +47,12 @@ import { createLazyAgentHistoryResolver } from '~/agents/lazyHistory';
 import { isFatalAgentInitializationError } from '~/agents/errors';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { guardRoutableSubagent } from '~/code/targets';
+import { agentHasInlineMemoryTools } from '../memory';
 import { canAuthorSkillFiles } from '~/agents/skills';
+import { SdkAgentRuntimeError } from '~/agents/sdk';
 import { detachOnAbort } from '~/utils/promises';
 import { getProviderConfig } from '~/endpoints';
+import { resolveA2AChild } from '~/agents/a2a';
 
 /** A subagent call's context; a team member set up outside a call has only a signal. */
 type SubagentCall = SubagentCodeCallContext & { signal: AbortSignal };
@@ -138,6 +141,14 @@ export interface SubagentHost<TContext> {
     config: GraphSubagentHostConfig,
     call: { signal: AbortSignal; toolContext: TContext },
   ) => Promise<void>;
+  /**
+   * Puts the files of the agent's always-apply skills where its code runs, and gives them back.
+   * Calls share an upload, so its signal is the run's, and absent when subagents outlive the run.
+   */
+  primeSkillFiles?: (
+    config: GraphSubagentHostConfig,
+    signal?: AbortSignal,
+  ) => Promise<CodeEnvFile[]>;
   /** Facts of its own for a listed child. Throws when the child may not be listed. */
   describeAgent?: (agent: Agent) => { author?: Agent['author']; learningAclId?: Agent['_id'] };
   /** The error of a call whose child is not what was listed, or is no longer shared. */
@@ -242,9 +253,13 @@ export async function setUpSubagents<TContext>(
     );
   };
 
+  /** A subagent whose runtime is refused is missing from the run, which can do without it. */
+  const isFatal = (error: unknown, callSignal: AbortSignal): boolean =>
+    !(error instanceof SdkAgentRuntimeError) &&
+    isFatalAgentInitializationError(error, { signal: callSignal });
   /** Leaves an agent out of the run, unless its error has to stop the run. */
   const leaveOut = (agentId: string, error: unknown): null => {
-    if (isFatalAgentInitializationError(error, { signal })) throw error;
+    if (isFatal(error, signal)) throw error;
     logger.error(`[setUpSubagents] Error loading subagent ${agentId}:`, describeError(error));
     skippedAgentIds.add(agentId);
     return null;
@@ -353,7 +368,8 @@ export async function setUpSubagents<TContext>(
         model_parameters: { model: agent.model_parameters?.model },
         recursion_limit: agent.recursion_limit,
         memory_scope: agent.memory_scope,
-        memoryToolsRegistered: memoryAvailable && agent.tools?.includes(Tools.memory) === true,
+        memory_access: agent.memory_access,
+        memoryToolsRegistered: memoryAvailable && agentHasInlineMemoryTools(agent),
         subagents: resolveSubagents(agent.subagents, [...capabilities]),
         configId: getLazySubagentConfigId(agent),
         ...availability,
@@ -374,7 +390,32 @@ export async function setUpSubagents<TContext>(
       },
     );
   };
-  type Description = Awaited<ReturnType<typeof describe>>;
+  /** `a2a` is set for a child that runs remotely, which brings nothing of its own into the run. */
+  type Local = Awaited<ReturnType<typeof describe>>;
+  type Common =
+    | 'id'
+    | 'name'
+    | 'description'
+    | 'provider'
+    | 'model'
+    | 'recursion_limit'
+    | 'configId';
+  type Description = Pick<Local, Common> & Partial<Local> & { a2a?: A2ABinding };
+  const describeRemote = (agent: Agent, a2a: A2ABinding): Description =>
+    copyToolApprovalAdmissionMetadata(
+      {
+        ...host.describeAgent?.(agent),
+        a2a,
+        id: agent.id,
+        name: agent.name,
+        description: agent.description,
+        provider: agent.provider,
+        model: agent.model,
+        recursion_limit: agent.recursion_limit,
+        configId: getLazySubagentConfigId(agent),
+      },
+      { id: agent.id, tools: [] },
+    );
 
   const limitListing = createConcurrencyLimiter(rules.lookups);
   const descriptions = new Map<string, Description>();
@@ -391,8 +432,14 @@ export async function setUpSubagents<TContext>(
       skippedAgentIds.add(agentId);
       return null;
     }
+    let a2a: A2ABinding | undefined;
     try {
-      const description = await describe(agent);
+      a2a = resolveA2AChild(agent, appConfig, req.user?.role);
+    } catch (error) {
+      return leaveOut(agentId, error);
+    }
+    try {
+      const description = a2a ? describeRemote(agent, a2a) : await describe(agent);
       descriptions.set(agentId, description);
       return description;
     } catch (error) {
@@ -408,6 +455,18 @@ export async function setUpSubagents<TContext>(
       describing.set(agentId, pending);
     }
     return pending;
+  };
+
+  /** The agent's skills reach it as instructions; the files they name have to be there too. */
+  const addSkillFiles = async (
+    config: GraphSubagentHostConfig,
+    callSignal: AbortSignal,
+  ): Promise<void> => {
+    const files = await detachOnAbort(
+      host.primeSkillFiles?.(config, run.endsWithRun ? signal : undefined),
+      callSignal,
+    );
+    if (files?.length) config.primedCodeFiles = [...files, ...(config.primedCodeFiles ?? [])];
   };
 
   /** Sets up an agent that was read and checked, on the machine it claims. */
@@ -452,6 +511,7 @@ export async function setUpSubagents<TContext>(
       host.prepareAgent?.(config, { signal: callSignal, toolContext }),
       callSignal,
     );
+    await addSkillFiles(config, callSignal);
     callSignal.throwIfAborted();
     return config;
   };
@@ -460,6 +520,7 @@ export async function setUpSubagents<TContext>(
     const config = await detachOnAbort(host.initializeAgent(agent, signal), signal);
     Object.assign(userMCPAuthMap, config.userMCPAuthMap);
     agentToolContexts.set(agent.id, host.buildAgentToolContext({ agent, config }));
+    await addSkillFiles(config, signal);
     return config;
   };
 
@@ -491,6 +552,10 @@ export async function setUpSubagents<TContext>(
     getFlags: getCodeFlags,
     initialize: async ({ agentId, configId, ...input }) => {
       if (getLazySubagentConfigId(input.agent) !== configId) throw host.refuse(agentId, 'changed');
+      /** The agents of a team share one graph, where only models of ours can take a turn. */
+      if (input.agent.sdk_runtime) {
+        throw new SdkAgentRuntimeError('sdk_runtime_composition_unsupported');
+      }
       return rules.placeOwnTeams ? setUp(input) : setUpUnplaced(input.agent);
     },
   });
@@ -539,7 +604,7 @@ export async function setUpSubagents<TContext>(
     isSkipped: (id) => skippedAgentIds.has(id),
     skip: (id) => skippedAgentIds.add(id),
     initialize: (input) => setUpMember({ ...input, pinned: true }),
-    isFatal: (error, callSignal) => isFatalAgentInitializationError(error, { signal: callSignal }),
+    isFatal,
   });
 
   const limitMembers = createConcurrencyLimiter(rules.lookups);
@@ -623,7 +688,7 @@ export async function setUpSubagents<TContext>(
       );
       if (!reserve(ids)) throw tooManyAgents();
       const members = await Promise.all(ids.map(loadDescription));
-      return { teams: [], members: members.filter(isPresent) };
+      return { teams: [], members: members.filter(isPresent).filter(({ a2a }) => !a2a) };
     }
     const teams: ListedTeam[] = [];
     for (const definition of definitions) {
@@ -631,7 +696,7 @@ export async function setUpSubagents<TContext>(
       const found = reserve(ids.filter((id) => !rootById.has(id)))
         ? await Promise.all(ids.map(loadDescription))
         : [];
-      const members = found.filter(isPresent);
+      const members = found.filter(isPresent).filter(({ a2a }) => !a2a);
       if (members.length === ids.length) teams.push({ definition, members });
       else logSkippedTeam(child.id, definition.type, ids.length, members.length);
     }
@@ -645,6 +710,14 @@ export async function setUpSubagents<TContext>(
     const description = await loadDescription(id);
     if (!description) return null;
     countChild(id);
+    if (description.a2a) {
+      /** It has no tools, files, skills or machine to set up, only the checks of every call. */
+      const resolve = async ({ signal: callSignal }: SubagentResolveContext) => ({
+        ...(await select(id, description.configId, callSignal)),
+        tools: undefined,
+      });
+      return copyToolApprovalAdmissionMetadata({ ...description, resolve }, description);
+    }
     const nested = await listChildren(description, path);
     const lateChildren = nested.filter(isLate);
     const loadedChildren = nested.filter(isLoaded);

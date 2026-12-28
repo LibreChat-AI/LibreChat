@@ -1,5 +1,10 @@
 import { getRequestId, getTenantId, getUserId } from '@librechat/data-schemas';
-import { Constants, EModelEndpoint, ReasoningEffort } from 'librechat-data-provider';
+import {
+  Constants,
+  EModelEndpoint,
+  ReasoningEffort,
+  MANUAL_SUBSCRIPTION_EVENT,
+} from 'librechat-data-provider';
 import type { AgentTriggerExecutionHostDeps, AgentTriggerFetch } from './host';
 import type { AgentTriggerEnvelope } from './envelope';
 import {
@@ -1449,6 +1454,27 @@ describe('createAgentTriggerExecutionHost steer adapter', () => {
       generationProtocolVersion: 2,
     });
     expect(mintToken).toHaveBeenCalledWith(envelope.principal, envelope);
+  });
+
+  it.each([
+    ['github.pull_request.opened', 'NO_FREE_PLACE'],
+    [MANUAL_SUBSCRIPTION_EVENT, 'FIRE_REJECTED'],
+  ])('tells a refusal for lack of a place apart for %s', async (type, code) => {
+    const host = createAgentTriggerExecutionHost(
+      deps(fetchMock(async () => response({ type: 'concurrent', limit: 2 }, { status: 429 }))),
+    );
+    const envelope = createAgentTriggerEnvelope({
+      mode: 'fire',
+      requestId: 'request-9',
+      deliveryId: 'delivery-9',
+      receivedAt: 30,
+      principal: { id: 'user-1' },
+      target: { agentId: 'agent-1' },
+      event: { id: 'event-9', type, occurredAt: 21, source: { id: 'sub_1', type: 'subscription' } },
+      input: 'Look at it.',
+    });
+
+    await expect(host.dispatch(envelope)).rejects.toMatchObject({ code, status: 429 });
   });
 
   it('surfaces temporary steer backpressure as a retryable definite rejection', async () => {

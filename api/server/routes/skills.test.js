@@ -1719,5 +1719,94 @@ describe('Skill routes', () => {
       const del = await request(app).delete(`/api/skills/${created.body._id}`);
       expect(del.status).toBe(403);
     });
+
+    it('requires SKILLS.CREATE on skill file mutation routes while allowing editors with SKILLS.CREATE', async () => {
+      const created = await createSkillAsOwner({ name: 'shared-file-role-skill' });
+      const skillId = created.body._id;
+      await grantPermission({
+        principalType: PrincipalType.USER,
+        principalId: testUsers.editor._id,
+        resourceType: ResourceType.SKILL,
+        resourceId: skillId,
+        accessRoleId: AccessRoleIds.SKILL_EDITOR,
+        grantedBy: testUsers.owner._id,
+      });
+
+      const { getRoleByName } = require('~/models');
+      const useOnlyRole = 'SKILL_USE_ONLY_TEST';
+      const defaultImpl = getRoleByName.getMockImplementation();
+      getRoleByName.mockImplementation((roleName) => {
+        if (roleName === useOnlyRole) {
+          return {
+            permissions: {
+              SKILLS: { USE: true, CREATE: false, SHARE: false, SHARE_PUBLIC: false },
+            },
+          };
+        }
+        return defaultImpl(roleName);
+      });
+
+      try {
+        const useOnlyEditor = {
+          ...testUsers.editor.toObject(),
+          _id: testUsers.editor._id,
+          role: useOnlyRole,
+        };
+        setTestUser(useOnlyEditor);
+
+        const addDenied = await request(app)
+          .post(`/api/skills/${skillId}/files`)
+          .field('relativePath', 'references/note.md')
+          .attach('file', Buffer.from('note'), {
+            filename: 'note.md',
+            contentType: 'text/markdown',
+          });
+        expect(addDenied.status).toBe(403);
+
+        setTestUser(testUsers.editor);
+        const added = await request(app)
+          .post(`/api/skills/${skillId}/files`)
+          .field('relativePath', 'references/note.md')
+          .attach('file', Buffer.from('note'), {
+            filename: 'note.md',
+            contentType: 'text/markdown',
+          });
+        expect(added.status).toBe(200);
+
+        setTestUser(useOnlyEditor);
+        const replaceDenied = await request(app)
+          .post(`/api/skills/${skillId}/files/references%2Fnote.md`)
+          .field('relativePath', 'references/note.md')
+          .field('expectedFileId', added.body.file_id)
+          .attach('file', Buffer.from('updated'), {
+            filename: 'note.md',
+            contentType: 'text/markdown',
+          });
+        expect(replaceDenied.status).toBe(403);
+
+        const deleteDenied = await request(app).delete(
+          `/api/skills/${skillId}/files/references%2Fnote.md`,
+        );
+        expect(deleteDenied.status).toBe(403);
+
+        setTestUser(testUsers.editor);
+        const replaced = await request(app)
+          .post(`/api/skills/${skillId}/files/references%2Fnote.md`)
+          .field('relativePath', 'references/note.md')
+          .field('expectedFileId', added.body.file_id)
+          .attach('file', Buffer.from('updated'), {
+            filename: 'note.md',
+            contentType: 'text/markdown',
+          });
+        expect(replaced.status).toBe(200);
+
+        const deleted = await request(app).delete(
+          `/api/skills/${skillId}/files/references%2Fnote.md`,
+        );
+        expect(deleted.status).toBe(200);
+      } finally {
+        getRoleByName.mockImplementation(defaultImpl);
+      }
+    });
   });
 });

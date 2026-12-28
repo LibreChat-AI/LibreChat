@@ -167,7 +167,7 @@ export default function ShareButton({
       >
         <OGDialogHeader className="shrink-0 pe-8 text-start">
           <div className="flex items-center gap-2">
-            <OGDialogTitle className="text-xl font-semibold tracking-tight">{title}</OGDialogTitle>
+            <OGDialogTitle>{title}</OGDialogTitle>
             {!hasProjects && <InfoHoverCard side={ESide.Bottom} text={description} />}
           </div>
           <OGDialogDescription className="sr-only">

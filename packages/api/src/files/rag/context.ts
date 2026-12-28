@@ -1,15 +1,15 @@
+import type { TFile } from 'librechat-data-provider';
 import type { AxiosResponse } from 'axios';
 import type axios from 'axios';
+import type { EntityFile, EntityResolverDeps } from './entity';
+import type { RagTokenSigner } from '~/crypto/jwt';
 import type { logAxiosError } from '~/utils/axios';
 import type { isEnabled } from '~/utils/common';
 import { getOutboundTimeoutMs, outboundRequestBudget } from '~/utils/timeouts';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { createEntityResolver } from './entity';
 
-interface ContextFile {
-  embedded?: boolean;
-  file_id: string;
-  filename: string;
-  type?: string;
-}
+type ContextFile = EntityFile & Partial<Pick<TFile, 'embedded' | 'type'>>;
 
 interface SearchHit {
   page_content?: string;
@@ -18,13 +18,13 @@ interface SearchHit {
 type SearchResults = [SearchHit, number][];
 type ContextResponse = AxiosResponse<string | SearchResults>;
 
-interface RagContextOptions {
-  req: { user: { id: string }; config?: { timeouts?: { ragMs?: number } } };
+interface RagContextOptions extends EntityResolverDeps {
+  req: { user: { id: string; role?: string }; config?: { timeouts?: { ragMs?: number } } };
   userMessageContent?: string;
   ragApiUrl?: string;
   fullContextSetting?: string;
   httpClient: Pick<typeof axios, 'get' | 'post'>;
-  generateShortLivedToken: (userId: string) => string;
+  generateToken: RagTokenSigner;
   isEnabled: typeof isEnabled;
   logAxiosError: typeof logAxiosError;
 }
@@ -44,9 +44,11 @@ export function createRagContextHandlers({
   ragApiUrl,
   fullContextSetting,
   httpClient,
-  generateShortLivedToken,
+  generateToken,
   isEnabled,
   logAxiosError,
+  getAgents,
+  getResourcePermissionsMap,
 }: RagContextOptions):
   | {
       processFile: (file: ContextFile) => Promise<void>;
@@ -60,19 +62,23 @@ export function createRagContextHandlers({
   const queryPromises: Array<Promise<ContextResponse>> = [];
   const processedFiles: ContextFile[] = [];
   const processedIds = new Set<string>();
-  const jwtToken = generateShortLivedToken(req.user.id);
   const useFullContext = isEnabled(fullContextSetting);
   const canSemanticSearch =
     typeof userMessageContent === 'string' && userMessageContent.trim().length > 0;
 
   const timeout = getOutboundTimeoutMs(req.config, 'ragMs');
+  const scopesFor = createEntityResolver({
+    user: req.user,
+    getAgents,
+    getResourcePermissionsMap,
+  });
 
-  const query = async (file: ContextFile): Promise<ContextResponse> => {
+  const request = async (file: ContextFile, entity_id?: string): Promise<ContextResponse> => {
+    const Authorization = `Bearer ${await generateToken(req.user.id, entity_id)}`;
     if (useFullContext) {
       return httpClient.get<string>(`${ragApiUrl}/documents/${file.file_id}/context`, {
-        headers: {
-          Authorization: `Bearer ${jwtToken}`,
-        },
+        headers: { Authorization },
+        ...(entity_id ? { params: { entity_id } } : {}),
         ...outboundRequestBudget(timeout, 'ragMs'),
       });
     }
@@ -83,15 +89,46 @@ export function createRagContextHandlers({
         file_id: file.file_id,
         query: userMessageContent,
         k: 4,
+        ...(entity_id ? { entity_id } : {}),
       },
       {
         headers: {
-          Authorization: `Bearer ${jwtToken}`,
+          Authorization,
           'Content-Type': 'application/json',
         },
         ...outboundRequestBudget(timeout, 'ragMs'),
       },
     );
+  };
+
+  const hasContent = ({ data }: ContextResponse): boolean =>
+    Array.isArray(data) ? data.length > 0 : Boolean(data);
+
+  /**
+   * Reads the file in each scope that may hold its vectors until one answers. A scope without
+   * them answers with nothing or, for the full document, with a 404. Any other failure is raised
+   * at once, so an unreachable RAG API costs one timeout however many scopes there are. When no
+   * scope answers, the outcome is that of the user's own.
+   */
+  const query = async (file: ContextFile): Promise<ContextResponse> => {
+    let own: Promise<ContextResponse> | undefined;
+    for await (const entity_id of scopesFor(file)) {
+      const pending = request(file, entity_id);
+      if (entity_id == null) {
+        own = pending;
+      }
+      try {
+        const response = await pending;
+        if (hasContent(response)) {
+          return response;
+        }
+      } catch (error) {
+        if (getSafeErrorMetadata(error).status !== 404) {
+          throw error;
+        }
+      }
+    }
+    return own ?? request(file);
   };
 
   const processFile = async (file: ContextFile): Promise<void> => {

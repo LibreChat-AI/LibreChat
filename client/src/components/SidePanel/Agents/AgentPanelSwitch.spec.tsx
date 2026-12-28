@@ -2,7 +2,9 @@ import React from 'react';
 import { RecoilRoot } from 'recoil';
 import { render } from '@testing-library/react';
 import { EModelEndpoint } from 'librechat-data-provider';
+import { createStore, Provider as JotaiProvider } from 'jotai';
 import type { TConversation } from 'librechat-data-provider';
+import { activePanelAtom } from '~/Providers/ActivePanelContext';
 import store from '~/store';
 
 const mockObserveToolAuthorization = jest.fn();
@@ -30,16 +32,20 @@ jest.mock('./Version/VersionPanel', () => () => null);
 import AgentPanelSwitch from './AgentPanelSwitch';
 
 function renderWithConversation(conversation?: TConversation) {
+  const panels = createStore();
+  panels.set(activePanelAtom, EModelEndpoint.agents);
   return render(
-    <RecoilRoot
-      initializeState={({ set }) => {
-        if (conversation != null) {
-          set(store.conversationByIndex(0), conversation);
-        }
-      }}
-    >
-      <AgentPanelSwitch />
-    </RecoilRoot>,
+    <JotaiProvider store={panels}>
+      <RecoilRoot
+        initializeState={({ set }) => {
+          if (conversation != null) {
+            set(store.conversationByIndex(0), conversation);
+          }
+        }}
+      >
+        <AgentPanelSwitch />
+      </RecoilRoot>
+    </JotaiProvider>,
   );
 }
 

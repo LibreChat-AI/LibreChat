@@ -36,12 +36,12 @@ describe('MCPConnection ping responses', () => {
     });
     connection['transport'] = clientTransport;
     connection['patchTransportSend']();
-    await connection.client.connect(clientTransport);
+    await connection['client'].connect(clientTransport);
     connection.emit('connectionChange', 'connected');
   });
 
   afterEach(async () => {
-    await connection.client.close();
+    await connection['client'].close();
     await server.close();
   });
 
@@ -51,7 +51,9 @@ describe('MCPConnection ping responses', () => {
         server.request({ method: 'ping' }, EmptyResultSchema, { timeout: 500 }),
       ).resolves.toEqual({});
     }
-    await expect(connection.client.listTools()).resolves.toEqual({ tools: [] });
+    await expect(connection.request({ method: 'tools/list', params: undefined })).resolves.toEqual({
+      tools: [],
+    });
     await expect(connection.isConnected()).resolves.toBe(true);
   });
 

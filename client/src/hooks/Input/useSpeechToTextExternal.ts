@@ -1,7 +1,11 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { useAtomValue } from 'jotai';
 import { useRecoilState } from 'recoil';
 import { useToastContext } from '@librechat/client';
+import { isSilent, END_SILENCE_MS, START_SILENCE_MS } from './silence';
+import { claimMicrophone, releaseMicrophone } from './microphone';
 import { useSpeechToTextMutation } from '~/data-provider';
+import { decibelValueAtom } from '~/store/speech';
 import useLocalize from '../useLocalize';
 import { logger } from '~/utils';
 import store from '~/store';
@@ -50,6 +54,8 @@ const useSpeechToTextExternal = (
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
 
   const audioChunksRef = useRef<Blob[]>([]);
+  /** What the silence monitor heard during the take; `null` until it has looked. */
+  const soundRef = useRef<boolean | null>(null);
   /** Read by the recorder's `stop` handler, which fires a tick after the call
    *  that ended capture and cannot otherwise tell an abort from a stop. */
   const abortedRef = useRef(false);
@@ -63,16 +69,19 @@ const useSpeechToTextExternal = (
    *  behind and could pack the blob as a format the audio is not in. */
   const audioMimeTypeRef = useRef<string>('');
   const recordingTakeIdRef = useRef<number | undefined>(undefined);
+  /** The app opened the microphone for this take, so nobody may be there to speak. */
+  const unattendedRef = useRef(false);
   /** A microphone request is in flight. A start that arrives meanwhile rides on it:
    *  a second request would resolve into a second capture that nothing owns. */
   const startingRef = useRef(false);
   /** Whether the latest start still stands. An abort clears it and a start sets it, so
    *  a request that outlives its take is released when it lands instead of recorded. */
   const wantedRef = useRef(false);
+  const self = useRef({}).current;
   const [isListening, setIsListening] = useState(false);
   const [isRequestBeingMade, setIsRequestBeingMade] = useState(false);
 
-  const [minDecibels] = useRecoilState(store.decibelValue);
+  const minDecibels = useAtomValue(decibelValueAtom);
   const [languageSTT] = useRecoilState<string>(store.languageSTT);
   const [speechToText] = useRecoilState<boolean>(store.speechToText);
   const [autoTranscribeAudio] = useRecoilState<boolean>(store.autoTranscribeAudio);
@@ -104,6 +113,7 @@ const useSpeechToTextExternal = (
    * leave behind a piece the others remember. Safe to call more than once.
    */
   const releaseCapture = useCallback(() => {
+    releaseMicrophone(self);
     audioStream.current?.getTracks().forEach((track) => track.stop());
     audioStream.current = null;
 
@@ -117,7 +127,7 @@ const useSpeechToTextExternal = (
     if (context != null && context.state !== 'closed') {
       void context.close().catch(() => undefined);
     }
-  }, []);
+  }, [self]);
 
   const getMicrophonePermission = async () => {
     try {
@@ -129,6 +139,42 @@ const useSpeechToTextExternal = (
     } catch {
       audioStream.current = null;
     }
+  };
+
+  const transcribe = (audioBlob: Blob, takeId?: number, autoSend = true) => {
+    const formData = new FormData();
+    formData.append('audio', audioBlob, `audio.${getFileExtension(audioBlob.type)}`);
+    if (languageSTT) {
+      formData.append('language', languageSTT);
+    }
+    processAudio(formData, {
+      onSuccess: (data) => {
+        if (!isMountedRef.current) {
+          return;
+        }
+        const extractedText = data.text;
+        setText(extractedText, takeId);
+        setIsRequestBeingMade(false);
+        onTranscriptionSettled(takeId);
+        if (autoSend && autoSendText > -1 && speechToText && extractedText.length > 0) {
+          if (autoSendTimerRef.current != null) {
+            clearTimeout(autoSendTimerRef.current);
+            autoSendTimerRef.current = null;
+          }
+          autoSendTimerRef.current = setTimeout(() => {
+            autoSendTimerRef.current = null;
+            onTranscriptionComplete(extractedText, takeId);
+          }, autoSendText * 1000);
+        }
+      },
+      /* The server answers a provider failure, an empty transcript and audio too
+         short to transcribe with the same bare 500, so the toast names no cause. */
+      onError: () => {
+        showToast({ message: localize('com_ui_speech_transcription_failed'), status: 'error' });
+        setIsRequestBeingMade(false);
+        onTranscriptionSettled(takeId);
+      },
+    });
   };
 
   const handleStop = (recorder: MediaRecorder) => {
@@ -151,45 +197,34 @@ const useSpeechToTextExternal = (
 
     if (audioChunksRef.current.length > 0) {
       const audioBlob = new Blob(audioChunksRef.current, { type: audioMimeTypeRef.current });
-      const fileExtension = getFileExtension(audioMimeTypeRef.current);
-
       audioChunksRef.current = [];
-
-      const formData = new FormData();
-      formData.append('audio', audioBlob, `audio.${fileExtension}`);
-      if (languageSTT) {
-        formData.append('language', languageSTT);
-      }
       setIsRequestBeingMade(true);
       cleanup();
+
       const takeId = recordingTakeIdRef.current;
-      processAudio(formData, {
-        onSuccess: (data) => {
-          if (!isMountedRef.current) {
-            return;
-          }
-          const extractedText = data.text;
-          setText(extractedText, takeId);
+      const unattended = unattendedRef.current;
+      if (soundRef.current !== false) {
+        transcribe(audioBlob, takeId);
+        return;
+      }
+
+      /* The monitor's threshold sits above soft speech, so hearing nothing is only grounds
+         to look: the recording itself decides whether there is anything to transcribe. */
+      void isSilent(audioBlob).then((silent) => {
+        /* Dropped, or the composer left, while the recording was being read. */
+        if (abortedRef.current) {
           setIsRequestBeingMade(false);
-          onTranscriptionSettled(takeId);
-          if (autoSendText > -1 && speechToText && extractedText.length > 0) {
-            if (autoSendTimerRef.current != null) {
-              clearTimeout(autoSendTimerRef.current);
-              autoSendTimerRef.current = null;
-            }
-            autoSendTimerRef.current = setTimeout(() => {
-              autoSendTimerRef.current = null;
-              onTranscriptionComplete(extractedText, takeId);
-            }, autoSendText * 1000);
-          }
-        },
-        /* The server answers a provider failure, an empty transcript and audio too
-           short to transcribe with the same bare 500, so the toast names no cause. */
-        onError: () => {
-          showToast({ message: localize('com_ui_speech_transcription_failed'), status: 'error' });
-          setIsRequestBeingMade(false);
-          onTranscriptionSettled(takeId);
-        },
+          return;
+        }
+        if (!silent) {
+          /* Soft speech or a noisy room. With nobody known to be there, the words wait in the
+             composer: sent by themselves, a room's noise could keep a conversation going. */
+          transcribe(audioBlob, takeId, !unattended);
+          return;
+        }
+        showToast({ message: localize('com_ui_speech_no_speech'), status: 'warning' });
+        setIsRequestBeingMade(false);
+        onTranscriptionSettled(takeId);
       });
     } else {
       showToast({ message: localize('com_ui_speech_too_short'), status: 'warning' });
@@ -205,6 +240,10 @@ const useSpeechToTextExternal = (
     audioContextRef.current = audioContext;
     const audioStreamSource = audioContext.createMediaStreamSource(stream);
     const analyser = audioContext.createAnalyser();
+    /* A floor at or above the ceiling (-30 dB unless moved) throws, ending the take. */
+    if (minDecibels >= analyser.maxDecibels) {
+      analyser.maxDecibels = minDecibels + 1;
+    }
     analyser.minDecibels = minDecibels;
     audioStreamSource.connect(analyser);
 
@@ -215,13 +254,15 @@ const useSpeechToTextExternal = (
     const detectSound = () => {
       analyser.getByteFrequencyData(domainData);
       const isSoundDetected = domainData.some((value) => value > 0);
+      soundRef.current = soundRef.current === true || isSoundDetected;
 
       if (isSoundDetected) {
         lastSoundTime = Date.now();
       }
 
       const timeSinceLastSound = Date.now() - lastSoundTime;
-      const isOverSilenceThreshold = timeSinceLastSound > 3000;
+      const patience = soundRef.current ? END_SILENCE_MS : START_SILENCE_MS;
+      const isOverSilenceThreshold = timeSinceLastSound > patience;
 
       if (isOverSilenceThreshold) {
         stopRecording();
@@ -234,7 +275,7 @@ const useSpeechToTextExternal = (
     animationFrameIdRef.current = window.requestAnimationFrame(detectSound);
   };
 
-  const startRecording = async (takeId?: number) => {
+  const startRecording = async (takeId?: number, unattended = false) => {
     recordingTakeIdRef.current = takeId;
     if (isRequestBeingMade) {
       showToast({ message: localize('com_ui_speech_transcription_pending'), status: 'warning' });
@@ -256,12 +297,19 @@ const useSpeechToTextExternal = (
       return;
     }
 
+    /** Another field is recording. Its take is not this one's to share or to end. */
+    if (!claimMicrophone(self)) {
+      showToast({ message: localize('com_ui_speech_in_use'), status: 'warning' });
+      return;
+    }
+
     /* The browser can take seconds to answer (a permission prompt, a headset
        switching profile) and nothing is listening yet for a Stop to reach, so a
        second start would open a second capture whose recorder overwrote the
        first and left it running with no way to stop it. Keep the take id the
        caller just moved to, and let the request already open serve it. */
     wantedRef.current = true;
+    unattendedRef.current = unattended;
     if (startingRef.current || mediaRecorderRef.current?.state === 'recording') {
       return;
     }
@@ -282,6 +330,7 @@ const useSpeechToTextExternal = (
       try {
         audioChunksRef.current = [];
         abortedRef.current = false;
+        soundRef.current = null;
         const bestMimeType = getBestSupportedMimeType();
         audioMimeTypeRef.current = bestMimeType;
 
@@ -308,6 +357,7 @@ const useSpeechToTextExternal = (
         showToast({ message: localize('com_ui_speech_recording_start_error'), status: 'error' });
       }
     } else {
+      releaseMicrophone(self);
       showToast({ message: localize('com_ui_microphone_unavailable'), status: 'error' });
     }
   };
@@ -325,13 +375,13 @@ const useSpeechToTextExternal = (
       showToast({ message: localize('com_ui_speech_not_recording'), status: 'error' });
     }
   };
-  const externalStartRecording = (takeId?: number) => {
+  const externalStartRecording = (takeId?: number, unattended?: boolean) => {
     if (isListening) {
       showToast({ message: localize('com_ui_speech_already_recording'), status: 'warning' });
       return;
     }
 
-    void startRecording(takeId);
+    void startRecording(takeId, unattended);
   };
 
   const externalStopRecording = () => {
@@ -396,7 +446,8 @@ const useSpeechToTextExternal = (
     externalStopRecording,
     externalAbortRecording,
     externalStartRecording,
-    isLoading: isProcessing,
+    /* Also covers the read of a recording before it is uploaded. */
+    isLoading: isProcessing || isRequestBeingMade,
   };
 };
 

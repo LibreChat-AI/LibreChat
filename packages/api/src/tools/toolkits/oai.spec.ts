@@ -1,18 +1,26 @@
+import sharp from 'sharp';
 import FormData from 'form-data';
+import { once } from 'node:events';
 import { Agent, request } from 'undici';
 import { createServer } from 'node:http';
+import type { IncomingMessage, RequestListener, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Dispatcher } from 'undici';
 import type { DispatcherTimeoutOptions } from '~/utils/proxy';
 import {
   oaiToolkit,
   getImageData,
+  readImageResult,
+  EMPTY_IMAGE_MESSAGE,
+  MAX_IMAGE_URL_BYTES,
+  IMAGE_DOWNLOAD_MESSAGE,
   IMAGE_SIZE_PATTERN,
   appendImageEditOptions,
   getImageGenClientOptions,
   resolveImageOutputFormat,
 } from './oai';
 import { DEFAULT_OUTBOUND_TIMEOUTS_MS } from '~/utils/timeouts';
+import { createRemoteFileDownloader } from '~/storage/url';
 
 const sizeSchemas = [
   ['image_gen_oai', oaiToolkit.image_gen_oai.schema.properties?.size],
@@ -113,6 +121,143 @@ describe('getImageData', () => {
     ['no response', undefined],
   ])('returns undefined for %s', (_label, response) => {
     expect(getImageData(response)).toBeUndefined();
+  });
+});
+
+describe('readImageResult', () => {
+  const { readRemoteFileBuffer: read } = createRemoteFileDownloader();
+  let jpeg: Buffer;
+  let webp: Buffer;
+  const servers: Server[] = [];
+  const elsewhere = jest.fn((_req: IncomingMessage, res: ServerResponse) => {
+    res.end(jpeg);
+  });
+  let baseUrl: string;
+  let otherUrl: string;
+  let headers: IncomingMessage['headers'];
+
+  async function listen(handler: RequestListener): Promise<string> {
+    const server = createServer(handler).listen(0, '127.0.0.1');
+    servers.push(server);
+    await once(server, 'listening');
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }
+
+  beforeAll(async () => {
+    jpeg = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#112233' } })
+      .jpeg()
+      .toBuffer();
+    webp = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#112233' } })
+      .webp()
+      .toBuffer();
+    otherUrl = await listen(elsewhere);
+    baseUrl = await listen((req, res) => {
+      headers = req.headers;
+      if (req.url === '/redirect') {
+        res.writeHead(302, { location: `${otherUrl}/image` }).end();
+      } else if (req.url === '/page') {
+        res.end('<html>not an image</html>');
+      } else if (req.url === '/oversized') {
+        res.write(jpeg);
+        res.end(Buffer.alloc(MAX_IMAGE_URL_BYTES));
+      } else if (req.url !== '/silent') {
+        res.end(jpeg);
+      }
+    });
+  });
+
+  afterAll(() => {
+    for (const server of servers) {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  const download = (url: string, signal?: AbortSignal) =>
+    readImageResult({
+      response: { data: [{ url }] },
+      format: 'png',
+      read,
+      baseUrl: `${baseUrl}/v1`,
+      signal,
+    });
+
+  it('downloads an image from the configured origin without any API credentials', async () => {
+    await expect(download(`${baseUrl}/image`)).resolves.toEqual({
+      ok: true,
+      url: `data:image/jpeg;base64,${jpeg.toString('base64')}`,
+    });
+    expect(headers.authorization).toBeUndefined();
+    expect(headers['api-key']).toBeUndefined();
+  });
+
+  it.each([
+    ['a private address on another origin', () => `${otherUrl}/image`],
+    ['a redirect to a private address on another origin', () => `${baseUrl}/redirect`],
+    ['a scheme other than http', () => 'file:///etc/hostname'],
+    ['content that is not an image', () => `${baseUrl}/page`],
+    ['a body over the size limit', () => `${baseUrl}/oversized`],
+  ])('refuses %s', async (_label, url) => {
+    await expect(download(url())).resolves.toEqual({ ok: false, message: IMAGE_DOWNLOAD_MESSAGE });
+    expect(elsewhere).not.toHaveBeenCalled();
+  });
+
+  it('stops the download when the request is cancelled', async () => {
+    const controller = new AbortController();
+    const result = download(`${baseUrl}/silent`, controller.signal);
+    setTimeout(() => controller.abort(), 50);
+
+    await expect(result).resolves.toEqual({ ok: false, message: IMAGE_DOWNLOAD_MESSAGE });
+  });
+
+  it('keeps valid base64 images and rejects empty, non-image, or truncated base64 data', async () => {
+    const params = { format: 'webp', read, baseUrl };
+    const encoded = webp.toString('base64');
+    const raw = Buffer.alloc(64 * 64 * 3);
+    for (let i = 0; i < raw.length; i++) {
+      raw[i] = (i * 37) & 255;
+    }
+    const png = await sharp(raw, { raw: { width: 64, height: 64, channels: 3 } })
+      .png()
+      .toBuffer();
+    const bigJpeg = await sharp(raw, { raw: { width: 64, height: 64, channels: 3 } })
+      .jpeg()
+      .toBuffer();
+    const cutPng = png.subarray(0, Math.floor(png.length * 0.4));
+    const cutJpeg = bigJpeg.subarray(0, Math.floor(bigJpeg.length * 0.4));
+
+    await expect(
+      readImageResult({ ...params, response: { data: [{ b64_json: encoded, url: otherUrl }] } }),
+    ).resolves.toEqual({ ok: true, url: `data:image/webp;base64,${encoded}` });
+    await expect(
+      readImageResult({
+        ...params,
+        response: { data: [{ b64_json: '!!!' }] },
+      }),
+    ).resolves.toEqual({ ok: false, message: EMPTY_IMAGE_MESSAGE });
+    await expect(
+      readImageResult({
+        ...params,
+        response: { data: [{ b64_json: Buffer.from('not-an-image').toString('base64') }] },
+      }),
+    ).resolves.toEqual({ ok: false, message: EMPTY_IMAGE_MESSAGE });
+    await expect(
+      readImageResult({
+        ...params,
+        response: { data: [{ b64_json: cutPng.toString('base64') }] },
+      }),
+    ).resolves.toEqual({ ok: false, message: EMPTY_IMAGE_MESSAGE });
+    await expect(
+      readImageResult({
+        ...params,
+        response: { data: [{ b64_json: cutJpeg.toString('base64') }] },
+      }),
+    ).resolves.toEqual({ ok: false, message: EMPTY_IMAGE_MESSAGE });
+    await expect(readImageResult({ ...params, response: { data: [] } })).resolves.toEqual({
+      ok: false,
+      message: EMPTY_IMAGE_MESSAGE,
+    });
+    expect(elsewhere).not.toHaveBeenCalled();
   });
 });
 

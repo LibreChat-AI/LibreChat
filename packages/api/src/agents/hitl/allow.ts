@@ -4,8 +4,8 @@ import type { PluginHookSource } from '~/agents/hooks/source';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { ToolApprovalHookContext } from './hooks';
 import { healToolApprovalPolicy, isHITLEnabled, matchesToolApprovalPatterns } from './policy';
+import { isLockedChatQuestion, SEND_MESSAGE, START_SESSION } from '../sessions/contract';
 import { buildToolApprovalHooks, resolvedToolApprovalHooksCanMatch } from './hooks';
-import { SEND_MESSAGE, START_SESSION } from '../sessions/contract';
 import { isStatefulCodeEnvironmentToolName } from './byom';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
@@ -204,10 +204,14 @@ export function markToolApprovalAllowAlways(
     payload.action_requests.map((request) => [request.tool_call_id, request.name]),
   );
   const offeredNames = new Set<string>();
+  const onceOnly = new Set(
+    payload.action_requests.filter(isLockedChatQuestion).map(({ tool_call_id }) => tool_call_id),
+  );
   let changed = false;
   const review_configs = payload.review_configs.map((config) => {
     const name = nameByToolCallId.get(config.tool_call_id);
     if (
+      onceOnly.has(config.tool_call_id) ||
       !config.allowed_decisions.includes('approve') ||
       !isToolAllowAlwaysGroupEligible(effective, name, aliases)
     ) {

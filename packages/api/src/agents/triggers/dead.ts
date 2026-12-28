@@ -6,6 +6,7 @@ import type {
 } from '@librechat/data-schemas';
 import type { AgentTriggerService } from './service';
 import { AgentTriggerServiceUnavailableError } from './service';
+import { SUBSCRIPTION_SOURCE } from '../authority/context';
 
 /**
  * Why a dead letter was left as it was: `conflict` when it is no longer in a state the
@@ -37,6 +38,8 @@ export interface DeadLetterDeps {
   >;
   /** The trigger service's requeue, which also wakes the delivery engine. */
   requeue: AgentTriggerService['requeue'];
+  /** Which of these deliveries have a run on record. A second run of one is refused. */
+  onRecord?: (deliveryKeys: readonly string[]) => Promise<ReadonlySet<string>>;
 }
 
 const CONFLICT: DeadLetterOutcome = { ok: false, error: { code: 'conflict' } };
@@ -48,30 +51,40 @@ const CONFLICT: DeadLetterOutcome = { ok: false, error: { code: 'conflict' } };
  */
 const RESERVING_SOURCES: readonly string[] = ['schedule'];
 
-function describe(letter: AgentTriggerDeadLetter): AgentTriggerDeadLetter {
-  return letter.source != null && RESERVING_SOURCES.includes(letter.source)
-    ? { ...letter, requeueable: false }
-    : letter;
-}
-
 /**
  * The queue is written by workers outside any request, so its rows are read as the system
  * and the partition is part of each query rather than taken from the caller's context.
  */
-export function createDeadLetters({ methods, requeue }: DeadLetterDeps): DeadLetters {
+export function createDeadLetters({ methods, requeue, onRecord }: DeadLetterDeps): DeadLetters {
+  /** An event that is on record cannot run again, so no requeue is offered for it. */
+  const describe = async (letters: AgentTriggerDeadLetter[]): Promise<AgentTriggerDeadLetter[]> => {
+    const keys = letters.flatMap(({ source, deliveryKey }) =>
+      source === SUBSCRIPTION_SOURCE ? [deliveryKey] : [],
+    );
+    const recorded = keys.length > 0 ? await onRecord?.(keys) : undefined;
+    return letters.map((letter) =>
+      (letter.source != null && RESERVING_SOURCES.includes(letter.source)) ||
+      recorded?.has(letter.deliveryKey)
+        ? { ...letter, requeueable: false }
+        : letter,
+    );
+  };
+  const get: DeadLetters['get'] = (tenantId, id) =>
+    runAsSystem(async () => {
+      const letter = await methods.getAgentTriggerDeadLetter(tenantId, id);
+      return letter == null ? null : (await describe([letter]))[0];
+    });
+
   return {
-    list: async (tenantId, page) => {
-      const found = await runAsSystem(async () =>
-        methods.listAgentTriggerDeadLetterPage(tenantId, page),
-      );
-      return { letters: found.letters.map(describe), total: found.total };
-    },
-    get: async (tenantId, id) => {
-      const letter = await runAsSystem(async () => methods.getAgentTriggerDeadLetter(tenantId, id));
-      return letter == null ? null : describe(letter);
-    },
+    list: (tenantId, page) =>
+      runAsSystem(async () => {
+        const found = await methods.listAgentTriggerDeadLetterPage(tenantId, page);
+        return { letters: await describe(found.letters), total: found.total };
+      }),
+    get,
     requeue: async (tenantId, id) => {
       try {
+        if (onRecord != null && (await get(tenantId, id))?.requeueable === false) return CONFLICT;
         const revived = await requeue(id, undefined, { tenantId, except: RESERVING_SOURCES });
         return revived == null ? CONFLICT : { ok: true };
       } catch (error) {

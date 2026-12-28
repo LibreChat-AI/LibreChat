@@ -1,5 +1,5 @@
 import type { Page, Route } from '@playwright/test';
-import { expect, test } from '../fixtures';
+import { expect, test, unroute } from '../fixtures';
 import { openChatHistory } from './sidebar';
 
 type SyntheticProject = {
@@ -164,19 +164,19 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     const mainAlert = page
       .getByRole('main')
       .getByRole('alert')
-      .filter({ hasText: 'Could not load projects' });
+      .filter({ hasText: "Couldn't load your projects" });
     await expect(mainAlert).toBeVisible({ timeout: 25000 });
     await expect(page.getByRole('main').getByText('No projects yet')).toHaveCount(0);
 
     failInitial = false;
-    await mainAlert.getByRole('button', { name: 'Retry', exact: true }).click();
+    await page.getByRole('main').getByRole('button', { name: 'Retry', exact: true }).click();
     await expect(page.locator('main [role="listitem"][aria-posinset] > a').first()).toBeVisible({
       timeout: 15000,
     });
     await expect(mainAlert).toHaveCount(0);
 
     // Mid-list cursor failure keeps page-1 rows and retries page 2 on demand.
-    await page.unroute((url) => url.pathname === '/api/projects');
+    await unroute(page, (url) => url.pathname === '/api/projects');
     let failPage2 = true;
     await page.route(
       (url) => url.pathname === '/api/projects',
@@ -198,7 +198,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     const page2Alert = page
       .getByRole('main')
       .getByRole('alert')
-      .filter({ hasText: 'Could not load projects' });
+      .filter({ hasText: "Couldn't load your projects" });
     await expect(page2Alert).toBeVisible({ timeout: 25000 });
     expect(await page.locator('main [role="listitem"][aria-posinset] > a').count()).toBeGreaterThan(
       0,
@@ -224,12 +224,12 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
           : fulfillJson(route, 404, { error: 'Project not found' }),
     );
     await page.goto('/projects/syn-proj-err', { timeout: 15000 });
-    const wsAlert = page.getByRole('alert').filter({ hasText: 'Could not load this project' });
+    const wsAlert = page.getByRole('alert').filter({ hasText: "Couldn't load this project" });
     await expect(wsAlert).toBeVisible({ timeout: 25000 });
     await expect(page.getByText('Project not found')).toHaveCount(0);
 
     workspaceStatus = 404;
-    await wsAlert.getByRole('button', { name: 'Retry', exact: true }).click();
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
     await expect(page.getByText('Project not found')).toBeVisible({ timeout: 25000 });
   });
 
@@ -407,7 +407,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     expect(Math.abs(loadingHeight - (await sectionHeight()))).toBeLessThanOrEqual(1);
 
     // Check the same transition in the compact theme at 125% zoom in RTL.
-    await page.unroute((url) => url.pathname === '/api/projects');
+    await unroute(page, (url) => url.pathname === '/api/projects');
     let releaseThemedEmpty: (() => void) | null = null;
     const themedEmptyGate = new Promise<void>((resolve) => {
       releaseThemedEmpty = resolve;
@@ -458,7 +458,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     releaseThemedEmpty?.();
     await expect(empty).toBeVisible();
     expect(Math.abs(themedHeight - (await sectionHeight()))).toBeLessThanOrEqual(1);
-    await page.unroute((url) => url.pathname === '/api/config');
+    await unroute(page, (url) => url.pathname === '/api/config');
     await page.evaluate(() => {
       document.documentElement.style.fontSize = '';
       document.documentElement.dir = 'ltr';
@@ -466,7 +466,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
 
     // 2. Large list with active project past index 4 and 0 chats: active project stays visible
     // and auto-expanded inline loading matches the 1-line empty state height.
-    await page.unroute((url) => url.pathname === '/api/projects');
+    await unroute(page, (url) => url.pathname === '/api/projects');
     const projects = makeSyntheticProjects(12);
     projects[8].conversationCount = 0;
     await page.route(

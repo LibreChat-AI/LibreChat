@@ -96,7 +96,7 @@ test.describe('target floor', () => {
       await expect(modePage.locator('html')).toHaveClass(
         mode === 'dark' ? /\bdark\b/ : /\blight\b/,
       );
-      await modePage.getByRole('button', { name: 'Admin Settings' }).click();
+      await modePage.getByRole('button', { name: 'Admin settings' }).click();
       const dialog = modePage.getByRole('dialog');
       await expect(dialog).toBeVisible({ timeout: 15000 });
       /** The dialog animates in, so its close control is only measurable once it settles. */

@@ -20,6 +20,7 @@ jest.mock('@librechat/api', () => {
     createSkillBlobReserver: actualApi.createSkillBlobReserver,
     createSkillBufferWriter: actualApi.createSkillBufferWriter,
     createSkillSyncTriggerOrchestrator: actualApi.createSkillSyncTriggerOrchestrator,
+    createGitHubSkillSyncSchedulerHost: actualApi.createGitHubSkillSyncSchedulerHost,
     createGitHubSkillSyncRunner: jest.fn((deps) => {
       mockRunnerDeps = deps;
       const runner = {
@@ -58,7 +59,10 @@ jest.mock('@librechat/api', () => {
       return runner;
     }),
     getStorageMetadata: jest.fn(() => ({})),
-    startGitHubSkillSyncScheduler: jest.fn(() => ({ stop: jest.fn() })),
+    startGitHubSkillSyncScheduler: jest.fn(() => ({
+      stop: jest.fn().mockResolvedValue(undefined),
+    })),
+    isShutdownInProgress: actualApi.isShutdownInProgress,
   };
 });
 
@@ -600,5 +604,43 @@ describe('GitHub skill sync service', () => {
       }),
     ).rejects.toThrow('Role skill_viewer not found');
     expect(mockGrantPermission).not.toHaveBeenCalled();
+  });
+
+  it('wires isShutdownInProgress into the scheduler and awaits concurrent stopGitHubSkillSyncScheduler calls', async () => {
+    const api = require('@librechat/api');
+    let releaseStop;
+    const stopPromise = new Promise((resolve) => {
+      releaseStop = resolve;
+    });
+    const stopMock = jest.fn(() => stopPromise);
+    api.startGitHubSkillSyncScheduler.mockReturnValueOnce({ stop: stopMock });
+
+    const service = require('./sync');
+    service.initializeGitHubSkillSync({ skillSync: undefined });
+    expect(api.startGitHubSkillSyncScheduler).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        isShuttingDown: api.isShutdownInProgress,
+      }),
+    );
+
+    let firstDone = false;
+    let secondDone = false;
+    const first = service.stopGitHubSkillSyncScheduler().then(() => {
+      firstDone = true;
+    });
+    const second = service.stopGitHubSkillSyncScheduler().then(() => {
+      secondDone = true;
+    });
+
+    await Promise.resolve();
+    expect(firstDone).toBe(false);
+    expect(secondDone).toBe(false);
+
+    releaseStop();
+    await Promise.all([first, second]);
+    expect(firstDone).toBe(true);
+    expect(secondDone).toBe(true);
+    await expect(service.stopGitHubSkillSyncScheduler()).resolves.toBeUndefined();
+    expect(stopMock).toHaveBeenCalledTimes(1);
   });
 });

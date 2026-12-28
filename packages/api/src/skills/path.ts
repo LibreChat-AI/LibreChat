@@ -1,9 +1,11 @@
+import { PACKAGE_PATH_CHARS } from '@librechat/data-schemas';
+
 /**
  * Skill file paths are stored and matched verbatim (e.g. `references/guide.md`).
  * A path is safe when it has no absolute prefix, no `.`/`..`/empty segments, and
- * uses only the restricted character set skills are imported with. Single source
- * of truth shared by import, upload, and the file-serving routes so read, write,
- * and delete stay in lockstep.
+ * no character outside `PACKAGE_PATH_CHARS`, which also fits the files of an
+ * installed plugin. This decides which paths are looked up; saving a file goes
+ * through the stricter `validateRelativePath`.
  */
 export function isSafeSkillFilePath(p: string): boolean {
   if (!p || p.startsWith('/') || p.startsWith('\\')) {
@@ -15,7 +17,7 @@ export function isSafeSkillFilePath(p: string): boolean {
       return false;
     }
   }
-  return /^[a-zA-Z0-9._\-/]+$/.test(p);
+  return PACKAGE_PATH_CHARS.test(p);
 }
 
 /**

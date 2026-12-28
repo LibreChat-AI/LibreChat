@@ -56,7 +56,7 @@ describe('MCPConnection health-probe abort', () => {
       serverConfig: { type: 'streamable-http', url: 'http://localhost/mcp' },
       useSSRFProtection: false,
     });
-    await connection.client.connect(clientTransport);
+    await connection['client'].connect(clientTransport);
     connection.emit('connectionChange', 'connected');
 
     /** The handshake used the real server; from here on it swallows every request, so the

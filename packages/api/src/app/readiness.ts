@@ -4,6 +4,7 @@ import type { TCustomConfig, TServerReadinessChecks } from 'librechat-data-provi
 import type { Request, Response, RequestHandler } from 'express';
 import type { RedisClientType } from '@redis/client';
 import type { Redis, Cluster } from 'ioredis';
+import { isShutdownInProgress } from './shutdown';
 
 type NodeRedisReadiness = Pick<RedisClientType, 'isReady'>;
 
@@ -167,8 +168,9 @@ export function createStartupReadiness(
   markReady: () => void;
 } {
   let initialized = false;
+  const isDraining = (): boolean => options.isDraining?.() ?? isShutdownInProgress();
   const gate: RequestHandler = (_req, res, next) => {
-    if (initialized && areReadinessChecksPassing(redis, options)) {
+    if (!isDraining() && initialized && areReadinessChecksPassing(redis, options)) {
       next();
       return;
     }
@@ -179,9 +181,12 @@ export function createStartupReadiness(
     });
   };
   return {
-    handler: createReadinessHandler(() => initialized, redis, options),
+    handler: createReadinessHandler(() => initialized, redis, { ...options, isDraining }),
     gate,
     markReady: () => {
+      if (isDraining()) {
+        return;
+      }
       initialized = true;
     },
   };

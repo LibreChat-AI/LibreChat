@@ -56,6 +56,22 @@ const row = (id: string, minute: number) => ({
 });
 
 describe('schedule run history', () => {
+  it('says which runs a person stopped, and why one was passed over', async () => {
+    const rows = [
+      { ...row(ID_A, 3), status: 'interrupted', abortSource: 'stop' },
+      { ...row(ID_A, 2), status: 'interrupted', abortSource: 'deletion', error: 'raw text' },
+      { ...row(ID_A, 1), status: 'skipped_overlap', error: 'previous_waiting' },
+    ];
+    const { res, captured } = respond();
+    await handlers(jest.fn().mockResolvedValue(rows)).listRunHistory(request(), res);
+    const { runs } = captured.body as { runs: Array<Record<string, unknown>> };
+    expect(runs.map(({ stopped, reason }) => ({ stopped, reason }))).toEqual([
+      { stopped: true, reason: undefined },
+      { stopped: undefined, reason: undefined },
+      { stopped: undefined, reason: 'previous_waiting' },
+    ]);
+  });
+
   it('reads the caller’s runs and hands back a cursor after a full page', async () => {
     const list = jest.fn().mockResolvedValue([row(ID_A, 2), row(ID_B, 1)]);
     const { res, captured } = respond();

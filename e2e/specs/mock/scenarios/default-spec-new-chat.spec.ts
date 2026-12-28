@@ -7,7 +7,7 @@ import { expect, test } from '../fixtures';
 const DEFAULT_SPEC = 'e2e-mock-provider-a';
 
 const runCodeChip = (page: Page) =>
-  page.getByTestId('composer-active-builtin').filter({ hasText: 'Run Code' });
+  page.getByTestId('composer-active-builtin').filter({ hasText: 'Run code' });
 
 test.describe('hard default model spec', () => {
   test('New Chat keeps the default spec capabilities without prioritize @scenario:new-chat-keeps-default-spec-capabilities', async ({

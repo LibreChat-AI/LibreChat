@@ -1,8 +1,10 @@
+import { APPROVAL_EXPIRED_ERROR } from 'librechat-data-provider';
 import type {
   Agents,
   TFile,
   TPendingSteer,
   ChatCreatedTurn,
+  TImageEdit,
   TMessageTrigger,
   ChannelRunActivity,
   ChannelRunLiveTask,
@@ -25,6 +27,7 @@ import type { EarlyBufferOverflowState } from '../../types/earlyBufferRecovery';
 import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
 import type { ReplayLimits, ReplayPublication } from '../internal/replay';
 import type { ErrorTurnSnapshot } from '~/conversations/announce';
+import type { LostProviderStore } from '../internal/lostProvider';
 import type { RedisFinalizationRecovery } from '../redisOutage';
 import type { TurnContextPin } from '~/agents/turnContext/pin';
 import type { ProviderLease } from '../internal/providerLease';
@@ -33,6 +36,7 @@ import type { AuthoredSkillBinding } from '~/agents/authored';
 import type { RunTrigger } from '~/agents/authority/trigger';
 import type { EventProjectBinding } from '~/types/stream';
 import type { MCPRuntimeRequestBody } from '~/mcp/types';
+import type { WrittenArgs } from '../internal/args';
 import type { StreamEvent } from '~/types/events';
 
 /**
@@ -103,8 +107,9 @@ export function toWireRunSteps(steps: readonly RunStep[]): Agents.RunStep[] {
  */
 export const PAUSE_PERSISTENCE_TIMEOUT_MS = 30_000;
 export const PAUSE_PERSISTENCE_TIMEOUT_ERROR = 'Paused response persistence timed out';
-export const APPROVAL_EXPIRED_ERROR = 'Approval expired before a decision was made';
+export { APPROVAL_EXPIRED_ERROR };
 export const REAPED_JOB_ERROR = 'Generation timed out';
+export const LOST_JOB_ERROR = 'Generation stopped because its server is gone';
 export const SHUTDOWN_JOB_ERROR = 'Generation interrupted because its server shut down';
 /** Maximum time a terminal provider owner may remain undrained before its
  * process is treated as lost. Terminal host settlement retains the last
@@ -132,7 +137,7 @@ export type GenerationProtocolVersion = 1 | 2;
 /** Read-only durable evidence, without attaching a runtime or recovering a slow save. */
 export type GenerationSettlementState = Pick<
   SerializableJobData,
-  'createdAt' | 'status' | 'terminalPersistencePending'
+  'createdAt' | 'completedAt' | 'status' | 'terminalPersistencePending'
 >;
 
 /** Serializable job data without object references, suitable for external storage. */
@@ -163,6 +168,10 @@ export interface SerializableJobData {
   previewLength?: number;
   previewActivity?: ChannelRunActivity;
   previewTasks?: ChannelRunLiveTask[];
+  /** See `GenerationJobMetadata.a2aAnswers`. */
+  a2aAnswers?: string;
+  /** See `GenerationJobMetadata.runTicketId`. */
+  runTicketId?: string;
   completedAt?: number;
   conversationId?: string;
   error?: string;
@@ -198,6 +207,8 @@ export interface SerializableJobData {
     /** Quoted excerpts referenced on this turn, carried so resumable/aborted
      *  reconstructions of the user message keep their `MessageQuotes`. */
     quotes?: string[];
+    /** The area of an image the turn asks to change, so a resumed tool call edits the same one. */
+    imageEdit?: TImageEdit;
     /** Skill selections, carried so a HITL-resumed turn's requestMessage keeps its pills. */
     manualSkills?: string[];
     alwaysAppliedSkills?: string[];
@@ -207,6 +218,9 @@ export interface SerializableJobData {
     /** What started the turn, when no person sent it: the row a resumed stream rebuilds
      *  is recognized by it, as the stored row is. */
     trigger?: TMessageTrigger;
+    /** Who wrote the message a compaction summarizes up to. Not set for any other turn, whose
+     *  message is always the user's. */
+    isCreatedByUser?: boolean;
   };
 
   /** Response message ID for reconnection */
@@ -313,6 +327,8 @@ export interface SerializableJobData {
    * Unlike `providerDrained`, this identity survives terminal drain so host
    * compensation can distinguish a projected-but-never-started resume. */
   providerExecutionStartedId?: string;
+  /** The execution whose owner may no longer mark or renew anything, because another took over. */
+  providerLeaseRevoked?: string;
   /** Winning start attempt within a provider segment; written only by the start CAS. */
   providerExecutionOwnerId?: string;
   /** False while the identified provider segment can still mutate user data;
@@ -453,6 +469,8 @@ export interface SerializableJobData {
    * run is waiting on. Cleared by the resume path before the job returns to `running`.
    */
   pendingAction?: Agents.PendingAction;
+  /** Server-only paused remote A2A tasks retained across approval expiry so they can be canceled. */
+  a2aPausedTasks?: Agents.PendingAction['a2aPausedTasks'];
 
   /** Durable bridge between the resume claim and content reconstruction. An
    * abort can win while the resume controller is still rebuilding the client;
@@ -614,6 +632,8 @@ export type JobMetadataPatch = Partial<
     | 'previewLength'
     | 'previewActivity'
     | 'previewTasks'
+    | 'a2aAnswers'
+    | 'runTicketId'
     | 'agentEventDeliveryKey'
     | 'agentEventInvocationKey'
     | 'agentEventInvocationGenerationCreatedAt'
@@ -658,6 +678,7 @@ export type JobMetadataPatch = Partial<
     | 'generationProtocolVersion'
     | 'resolvedAskUserQuestions'
     | 'resolvedToolApprovals'
+    | 'a2aPausedTasks'
   >
 >;
 
@@ -1137,7 +1158,10 @@ export interface ScheduleCleanupScope {
 /** The last appended delta a content snapshot holds, as an emission count per emitter. */
 export type ChunkFrontier = ReadonlyMap<string, number>;
 
-export interface IJobStore {
+export interface IJobStore
+  extends Partial<
+    Pick<LostProviderStore, 'findLostProviders' | 'claimLostProvider' | 'releaseLostProvider'>
+  > {
   revokeExpiredPausedLease?(
     streamId: string,
     createdAt: number,
@@ -1287,12 +1311,16 @@ export interface IJobStore {
     options?: { durableOnly?: boolean },
   ): Promise<{
     content: Agents.MessageContentComplex[];
+    /** The parts of a rebuilt `content` at the indexes the run gave them, with its empty slots. */
+    slots?: Agents.MessageContentComplex[];
     reconstructedEventCount?: number;
     durableEventCount?: number;
     /** The appended deltas `content` holds, when it was rebuilt from a stamped durable log. */
     frontier?: ChunkFrontier;
     /** The attachments the run has sent, in order, when `content` was rebuilt from a durable log. */
     attachments?: StreamEvent[];
+    /** What unfinished tool calls have written, which `content` leaves out, from the same log. */
+    writtenArgs?: WrittenArgs;
   } | null>;
 
   getRunSteps(
@@ -1636,12 +1664,16 @@ export interface IJobStoreV2 extends IJobStore {
     options?: { durableOnly?: boolean },
   ): Promise<{
     content: Agents.MessageContentComplex[];
+    /** The parts of a rebuilt `content` at the indexes the run gave them, with its empty slots. */
+    slots?: Agents.MessageContentComplex[];
     reconstructedEventCount?: number;
     durableEventCount?: number;
     /** The appended deltas `content` holds, when it was rebuilt from a stamped durable log. */
     frontier?: ChunkFrontier;
     /** The attachments the run has sent, in order, when `content` was rebuilt from a durable log. */
     attachments?: StreamEvent[];
+    /** What unfinished tool calls have written, which `content` leaves out, from the same log. */
+    writtenArgs?: WrittenArgs;
   } | null>;
 
   /** Atomically records the only recovery outcome for one overflow identity. */

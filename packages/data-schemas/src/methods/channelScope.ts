@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isSlackAppVerified } from 'librechat-data-provider';
 import type { ChannelIdentityRecord } from '~/models/channelIdentity';
 import type { AgentChannelRecord } from '~/models/channel';
 import { createSlackAssistantContextModel } from '~/models/slackAssistantContext';
@@ -381,7 +382,20 @@ export async function retireAgentChannel(
   // One that stores its route only now finds the scope closed and takes it back itself, and after a
   // stop the cleanup does. Until then messages follow the route it replaces.
   await routes.deleteMany({ ...own, 'replaced.channelId': { $in: [null, channelId] } });
-  await createChannelIdentityModel(mongoose).deleteMany({
+  const identities = createChannelIdentityModel(mongoose);
+  // A workspace link outlives the channel it was made in, so it keeps what that channel proved.
+  if (deleting.slack && isSlackAppVerified(deleting))
+    await identities.updateMany(
+      {
+        tenantId: tenantId || '_',
+        scope: 'workspace',
+        'identity.teamId': deleting.slack.teamId,
+        'identity.appId': deleting.slack.appId,
+        originChannelId: channelId,
+      },
+      { $set: { originAppVerified: true } },
+    );
+  await identities.deleteMany({
     tenantId: tenantId || '_',
     'identity.channelId': channelId,
     scope: { $ne: 'workspace' },

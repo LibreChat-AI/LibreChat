@@ -2,6 +2,7 @@ import type { PullRequestFetch } from '~/pulls/shared';
 import type { Occurrence } from '../occurrence';
 import type { Credentials } from '../provider';
 import { ACKNOWLEDGED, openLinear } from './source';
+import { awaitsReply } from '../reply';
 import { stableUuid } from '../post';
 
 const WORKSPACE = 'dc844923-f9a4-40a3-825c-dea7747e57d6';
@@ -67,7 +68,7 @@ describe('the Linear source posting a reply', () => {
   it("answers a session with the run's response, named by the run so a resend is the same", async () => {
     const { source, sent } = linear(activity);
     const target = { item: `linear:session:${SESSION}` };
-    expect(source.reply?.awaits?.(target)).toBe(true);
+    expect(awaitsReply(binding, target)).toBe(true);
     await expect(source.reply?.post(binding, target, 'Done.', 'run-1', 'answer')).resolves.toEqual({
       ok: true,
     });
@@ -97,7 +98,7 @@ describe('the Linear source posting a reply', () => {
   it('comments on an issue, and posts nothing to an issue for a run that failed', async () => {
     const { source, sent } = linear(commented);
     const target = { item: `linear:issue:${ISSUE}` };
-    expect(source.reply?.awaits?.(target)).toBe(false);
+    expect(awaitsReply(binding, target)).toBe(false);
     await expect(source.reply?.post(binding, target, 'Done.', 'run-2', 'answer')).resolves.toEqual({
       ok: true,
     });

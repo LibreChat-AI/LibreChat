@@ -1,4 +1,7 @@
+import { logger } from '@librechat/data-schemas';
 import {
+  configSchema,
+  FileSources,
   Verbosity,
   EModelEndpoint,
   ReasoningMode,
@@ -15,8 +18,92 @@ import {
   takesReasoningEffort,
   clearSamplingControls,
 } from './llm';
+import { getOpenAIEndpointParameters } from './parameters';
 
 describe('getOpenAILLMConfig', () => {
+  describe('built-in OpenAI addParams.useResponsesApi', () => {
+    const endpoint = EModelEndpoint.openAI;
+    const configure = (addParams: object, modelOptions = {}) => {
+      const config = configSchema.parse({ version: '1.3.0', endpoints: { openAI: { addParams } } });
+      return getOpenAILLMConfig({
+        endpoint,
+        streaming: true,
+        apiKey: 'test',
+        baseURL: 'https://gateway.internal/v1',
+        modelOptions: { model: 'gpt-6-luna', ...modelOptions },
+        ...getOpenAIEndpointParameters(
+          {
+            config: {},
+            fileStrategy: FileSources.local,
+            imageOutputType: 'png',
+            endpoints: { openAI: { addParams: config.endpoints?.openAI?.addParams } },
+          },
+          endpoint,
+        ),
+      }).llmConfig;
+    };
+
+    it('sends every request behind a reverse proxy to the Responses API', () => {
+      expect(configure({ useResponsesApi: true }).useResponsesApi).toBe(true);
+      expect(configure({ useResponsesApi: true }, { useResponsesApi: false }).useResponsesApi).toBe(
+        true,
+      );
+    });
+
+    it('leaves the choice to the request when unset', () => {
+      expect(configure({}).useResponsesApi).toBeUndefined();
+      expect(configure({}, { useResponsesApi: true }).useResponsesApi).toBe(true);
+    });
+
+    it('rejects a value that is not a boolean', () => {
+      expect(() => configure({ useResponsesApi: 'yes' })).toThrow();
+    });
+  });
+
+  describe('OpenAI prompt cache lifetime', () => {
+    const endpoint = EModelEndpoint.openAI;
+    const base = { apiKey: 'test', streaming: true, endpoint, modelOptions: { model: 'gpt-5.6' } };
+    const options = { ttl: '12h', mode: 'implicit' };
+    const addParams = { prompt_cache_options: options };
+
+    it('keeps the provider default unless the administrator sets a lifetime', () => {
+      expect(getOpenAILLMConfig(base).llmConfig.modelKwargs?.prompt_cache_options).toBeUndefined();
+      const config = configSchema.parse({ version: '1.3.0', endpoints: { openAI: { addParams } } });
+      const { llmConfig } = getOpenAILLMConfig({
+        ...base,
+        ...getOpenAIEndpointParameters(
+          {
+            config: {},
+            fileStrategy: FileSources.local,
+            imageOutputType: 'png',
+            endpoints: { openAI: { addParams: config.endpoints?.openAI?.addParams } },
+          },
+          endpoint,
+        ),
+      });
+      expect(llmConfig.modelKwargs?.prompt_cache_options).toEqual(options);
+    });
+
+    it.each([
+      { modelOptions: { model: 'gpt-5.5', useResponsesApi: true } },
+      { modelOptions: { model: 'gpt-5.6', useResponsesApi: false } },
+      { endpoint: EModelEndpoint.azureOpenAI },
+      { endpoint: 'custom', baseURL: 'https://api.openai.com/v1' },
+      { useOpenRouter: true },
+      { baseURL: 'https://proxy.example/v1' },
+      { addParams: { prompt_cache_options: { ttl: '1h' } } },
+      { addParams: { modelKwargs: { ...addParams, model: 'gpt-4o' } } },
+    ])('omits unsupported options for %j', (overrides) => {
+      const { llmConfig } = getOpenAILLMConfig({
+        ...base,
+        modelOptions: { ...base.modelOptions, useResponsesApi: true },
+        addParams,
+        ...overrides,
+      });
+      expect(llmConfig.modelKwargs?.prompt_cache_options).toBeUndefined();
+    });
+  });
+
   describe('Basic Configuration', () => {
     it('should create a basic configuration with required fields', () => {
       const result = getOpenAILLMConfig({
@@ -446,6 +533,81 @@ describe('getOpenAILLMConfig', () => {
         expect(result.tools).toEqual([]);
       },
     );
+
+    it('should log an info message when web_search switches a custom endpoint to the Responses API', () => {
+      const infoSpy = jest.spyOn(logger, 'info').mockImplementation();
+      try {
+        const result = getOpenAILLMConfig({
+          apiKey: 'test-api-key',
+          streaming: true,
+          endpoint: 'OVHcloud',
+          baseURL: 'https://custom.example.com/v1',
+          modelOptions: { model: 'qwen3.5-397b', web_search: true },
+        });
+
+        expect(result.llmConfig.useResponsesApi).toBe(true);
+        expect(result.tools).toContainEqual({ type: 'web_search' });
+        expect(infoSpy).toHaveBeenCalledWith(
+          expect.stringContaining('Enabling web_search switched endpoint "OVHcloud"'),
+        );
+      } finally {
+        infoSpy.mockRestore();
+      }
+    });
+
+    it('should suppress the Responses API switch log for first-party, already-enabled, opted-out, OpenRouter, or silent configs', () => {
+      const infoSpy = jest.spyOn(logger, 'info').mockImplementation();
+      try {
+        getOpenAILLMConfig({
+          apiKey: 'test-api-key',
+          streaming: true,
+          endpoint: EModelEndpoint.openAI,
+          modelOptions: { model: 'gpt-4.1', web_search: true },
+        });
+        getOpenAILLMConfig({
+          apiKey: 'test-api-key',
+          streaming: true,
+          endpoint: EModelEndpoint.custom,
+          baseURL: 'https://custom.example.com/v1',
+          modelOptions: { model: 'custom-model', web_search: true, useResponsesApi: true },
+        });
+        getOpenAILLMConfig({
+          apiKey: 'test-api-key',
+          streaming: true,
+          endpoint: EModelEndpoint.custom,
+          baseURL: 'https://custom.example.com/v1',
+          modelOptions: { model: 'custom-model', web_search: true, useResponsesApi: false },
+        });
+        getOpenAILLMConfig({
+          apiKey: 'test-api-key',
+          streaming: true,
+          endpoint: EModelEndpoint.custom,
+          baseURL: 'https://custom.example.com/v1',
+          dropParams: ['useResponsesApi'],
+          modelOptions: { model: 'custom-model', web_search: true },
+        });
+        getOpenAILLMConfig({
+          apiKey: 'test-api-key',
+          streaming: true,
+          endpoint: 'OpenRouter',
+          baseURL: 'https://openrouter.ai/api/v1',
+          useOpenRouter: true,
+          modelOptions: { model: 'openai/gpt-4.1', web_search: true },
+        });
+        getOpenAILLMConfig({
+          apiKey: 'test-api-key',
+          streaming: true,
+          endpoint: EModelEndpoint.custom,
+          baseURL: 'https://custom.example.com/v1',
+          silent: true,
+          modelOptions: { model: 'custom-model', web_search: true },
+        });
+
+        expect(infoSpy).not.toHaveBeenCalled();
+      } finally {
+        infoSpy.mockRestore();
+      }
+    });
   });
 
   describe('GPT-5 max_tokens Handling', () => {
@@ -1181,6 +1343,93 @@ describe('getOpenAILLMConfig', () => {
       expect(result.llmConfig.modelKwargs).toHaveProperty('reasoning_effort', ReasoningEffort.high);
       expect(result.llmConfig).not.toHaveProperty('reasoning_effort');
       expect(result.llmConfig).not.toHaveProperty('reasoning');
+    });
+
+    /** Azure takes tools on Chat Completions while no effort is sent, and refuses them with one. */
+    describe('on Azure', () => {
+      const azure = {
+        azureOpenAIApiInstanceName: 'test-instance',
+        azureOpenAIApiDeploymentName: 'production-deployment',
+        azureOpenAIApiVersion: '2024-12-01-preview',
+        azureOpenAIApiKey: 'test-api-key',
+      };
+      const configure = (overrides: Partial<Parameters<typeof getOpenAILLMConfig>[0]> = {}) =>
+        getOpenAILLMConfig({
+          azure,
+          apiKey: 'test-api-key',
+          streaming: true,
+          endpoint: EModelEndpoint.azureOpenAI,
+          modelOptions: { model: 'gpt-5.6-luna', reasoning_effort: ReasoningEffort.high },
+          ...overrides,
+        }).llmConfig;
+
+      it.each(['gpt-5.6', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna'])(
+        'defaults %s to the Responses API when an effort is sent',
+        (model) => {
+          const llmConfig = configure({
+            modelOptions: { model, max_tokens: 2048, reasoning_effort: ReasoningEffort.low },
+          });
+
+          expect(llmConfig).toMatchObject({
+            useResponsesApi: true,
+            reasoning: { effort: ReasoningEffort.low },
+            model: 'production-deployment',
+            modelKwargs: { max_output_tokens: 2048 },
+          });
+        },
+      );
+
+      it.each([
+        ['an administrator sends the effort', { addParams: { reasoning_effort: 'high' } }],
+        ['the address is a v1 URL', { baseURL: 'https://test.openai.azure.com/openai/v1' }],
+        [
+          'a resource has only a v1 URL',
+          { azure: undefined, baseURL: 'https://test.services.ai.azure.com/openai/v1' },
+        ],
+      ])('defaults to the Responses API when %s', (_name, overrides) => {
+        expect(configure(overrides).useResponsesApi).toBe(true);
+      });
+
+      const dated =
+        'https://test-instance.openai.azure.com/openai/deployments/production-deployment';
+      it.each([
+        ['no effort', { modelOptions: { model: 'gpt-5.6-luna' } }],
+        [
+          'an unset effort',
+          { modelOptions: { model: 'gpt-5.6-luna', reasoning_effort: ReasoningEffort.unset } },
+        ],
+        [
+          'the effort none',
+          { modelOptions: { model: 'gpt-5.6-luna', reasoning_effort: ReasoningEffort.none } },
+        ],
+        ['a dropped effort', { dropParams: ['reasoning_effort'] }],
+        ['a disabled format', { reasoningFormat: ReasoningParameterFormat.disabled }],
+        ['a useResponsesApi drop', { dropParams: ['useResponsesApi'] }],
+        ['a useResponsesApi added as false', { addParams: { useResponsesApi: false } }],
+        [
+          'a saved useResponsesApi: false',
+          {
+            modelOptions: {
+              model: 'gpt-5.6-luna',
+              reasoning_effort: ReasoningEffort.high,
+              useResponsesApi: false,
+            },
+          },
+        ],
+        ['a gateway', { baseURL: 'https://gateway.internal/openai/v1' }],
+        [
+          'a dated API version in the address',
+          { baseURL: `${dated}?api-version=2025-04-01-preview` },
+        ],
+        ['Azure Government', { baseURL: 'https://test-instance.openai.azure.us/openai/v1' }],
+        ['Azure in China', { baseURL: 'https://test-instance.openai.azure.cn/openai/v1' }],
+        [
+          'another model',
+          { modelOptions: { model: 'gpt-5.4', reasoning_effort: ReasoningEffort.high } },
+        ],
+      ])('keeps Chat Completions for %s', (_name, overrides) => {
+        expect(configure(overrides).useResponsesApi).not.toBe(true);
+      });
     });
 
     it.each(['gpt-5', 'gpt-5-pro', 'gpt-5.4-nano', 'gpt-5.5-preview', 'o3-mini'])(

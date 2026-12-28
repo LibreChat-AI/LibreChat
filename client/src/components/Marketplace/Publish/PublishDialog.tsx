@@ -5,6 +5,7 @@ import { useUpdateResourcePermissionsMutation } from 'librechat-data-provider/re
 import { Alert, Button, OGDialog, Spinner, OGDialogClose, InfoHoverCard } from '@librechat/client';
 import type {
   ListingKind,
+  ListingAudience,
   TPublishPreview,
   TPublishListingResponse,
 } from 'librechat-data-provider';
@@ -61,6 +62,8 @@ function Wizard({
   });
   const [changelog, setChangelog] = useState('');
   const [listingId, setListingId] = useState<string>();
+  /** Whether the listing already has an approved version, as the latest preview said. */
+  const [published, setPublished] = useState(false);
   /**
    * A new version's stored category and tags, prefilled once so they can be kept, edited or
    * cleared. `null` marks a field the author had already set when the first preview ran: its
@@ -95,7 +98,9 @@ function Wizard({
   const parsed = parseTags(draft.tags);
   const warned = (preview?.warnings.length ?? 0) > 0;
   const blocked = step === 'review' && (preview == null || (warned && !acknowledged));
-  const lastStep: Step = versionMode ? 'review' : 'visibility';
+  /** The audience is chosen until a version was approved; after that it is the listing's own sharing. */
+  const choosing = !published;
+  const lastStep: Step = choosing ? 'visibility' : 'review';
 
   /** Takes the listing id explicitly so the preview and the submission apply the same rules. */
   const buildBody = (existing?: string) => {
@@ -154,6 +159,7 @@ function Wizard({
           }
           running.current = false;
           setPreview(data);
+          setPublished(data?.published === true);
           /** Only a field this preview did not send shows the stored value; a sent one shows the author's edit. */
           if (existing != null && stored == null && data?.card != null) {
             const held = {
@@ -213,7 +219,7 @@ function Wizard({
     return () => clearTimeout(timer);
   }, [changelog, step]);
 
-  /** Shares a published listing with everyone; the dialog is not done until this settles. */
+  /** Retries the sharing the server could not apply; the dialog is not done until this settles. */
   const share = async (id: string) => {
     setShared('pending');
     try {
@@ -237,15 +243,19 @@ function Wizard({
 
   const submit = () => {
     setFailure(undefined);
-    const body = { ...buildBody(listingId), previewDigest: preview?.digest };
+    const audience: ListingAudience = visibility === 'tenant' ? 'tenant' : 'private';
+    const body = {
+      ...buildBody(listingId),
+      ...(choosing && { audience }),
+      previewDigest: preview?.digest,
+    };
     const handlers = {
-      onSuccess: async (data: TPublishListingResponse) => {
+      onSuccess: (data: TPublishListingResponse) => {
         setResult(data);
         setStep('done');
-        if (versionMode || visibility !== 'tenant' || data.listingState !== 'published') {
-          return;
+        if (data.shared != null && data.listingState === 'published') {
+          setShared(data.shared ? 'applied' : 'failed');
         }
-        await share(data.listingId);
       },
       onError: (error: unknown) => {
         const { code, findings: found = [], listingId: existing } = readFailure(error);
@@ -294,21 +304,24 @@ function Wizard({
   };
   const title = localize(titles[step]);
   let outcome: TranslationKeys = 'com_marketplace_result_pending';
-  if (versionMode) {
-    outcome = approved
-      ? 'com_marketplace_result_version_published'
-      : 'com_marketplace_result_version_pending';
-  } else if (approved) {
+  if (approved && choosing) {
     outcome =
       visibility === 'private'
         ? 'com_marketplace_result_private'
         : 'com_marketplace_result_published';
+  } else if (approved) {
+    outcome = 'com_marketplace_result_version_published';
+  } else if (versionMode) {
+    outcome = 'com_marketplace_result_version_pending';
   }
   let hint: TranslationKeys | undefined;
   if (shared === 'applied') {
     hint = 'com_marketplace_shared_tenant';
-  } else if (!versionMode && visibility !== 'private' && !approved) {
-    hint = 'com_marketplace_share_after_approval';
+  } else if (choosing && !approved && visibility !== 'private') {
+    hint =
+      visibility === 'tenant'
+        ? 'com_marketplace_tenant_after_approval'
+        : 'com_marketplace_share_after_approval';
   }
   const live = result?.slug != null && result.listingState === 'published';
 

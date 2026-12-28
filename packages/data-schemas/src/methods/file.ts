@@ -16,6 +16,7 @@ import type {
 import type { QueryFilter, PipelineStage, SortOrder, Model } from 'mongoose';
 import type {
   IMongoFile,
+  StoredBlobFile,
   RunArtifactFile,
   ResponseArtifactFile,
   ResponseArtifactQuery,
@@ -34,12 +35,13 @@ import type { ReleaseResult } from './retentionFiles';
 import { buildCursorPredicate, decodeFileCursor, encodeFileCursor } from './fileCursor';
 import { matchProjectFiles, projectFileRefs } from '~/utils/projectFiles';
 import { fileContentUpdate, writesFileContent } from './fileContent';
+import { findChatFileIds, findUsedFileIds } from './usedFiles';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
+import { escapeRegExp, matchStoredURL } from '~/utils/string';
 import { readResponseArtifactCatalog } from './artifacts';
 import { detachPurgedMessageFile } from './messageFiles';
 import { createFileTrashMethods } from './fileTrash';
 import { releaseHeldFiles } from './retentionFiles';
-import { escapeRegExp } from '~/utils/string';
 import logger from '../config/winston';
 
 /** A loaded file record, named by the fields that identify it: `file_id` is not unique alone. */
@@ -567,6 +569,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     limit?: number | null,
     options?: { includeTrashed?: boolean },
   ) => Promise<IMongoFile[] | null>;
+  getAzureFiles: (userId: string, urls: string[]) => Promise<StoredBlobFile[]>;
   getProjectFiles: (options: ProjectFilesOptions) => Promise<ProjectFileRecord[]>;
   getAvailableProjectFiles: (
     options: AvailableProjectFilesOptions,
@@ -580,6 +583,13 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     toolResourceSet?: Set<EToolResources>,
     ownerScope?: FileOwnerScope,
   ) => Promise<IMongoFile[]>;
+  getAgentUploadIds: (fileIds: string[], userId: string) => Promise<string[]>;
+  getUsedFileIds: (fileIds: string[], tenantId?: string | null) => Promise<string[]>;
+  /** The ids of the files these chats carry that this user owns. */
+  getChatFileIds: (
+    conversationIds: string[],
+    scope: { userId: string; tenantId?: string | null },
+  ) => Promise<string[]>;
   getCodeGeneratedFiles: (
     conversationId: string,
     threadFileIds?: string[],
@@ -587,6 +597,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   ) => Promise<IMongoFile[]>;
   getUserCodeFiles: (fileIds: string[], ownerScope: FileOwnerScope) => Promise<IMongoFile[]>;
   getOwnedFiles: (fileIds: string[], owner: FileOwnerScope) => Promise<OwnedFileRecord[]>;
+  getOwnedFileContents: (fileIds: string[], owner: FileOwnerScope) => Promise<IMongoFile[]>;
   getDeferredProvisionFiles: (
     fileIds: string[],
     ownerScope: FileOwnerScope,
@@ -853,6 +864,26 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     }
     return await query.sort(sortOptions).lean<IMongoFile[]>();
   }
+
+  /** A user's live Azure files stored at one of these blob URLs, whatever query each was saved with. */
+  async function getAzureFiles(userId: string, urls: string[]): Promise<StoredBlobFile[]> {
+    const files = await getFiles(
+      {
+        user: userId,
+        source: FileSources.azure_blob,
+        filepath: { $in: urls.map(matchStoredURL) },
+      },
+      null,
+      { file_id: 1, user: 1, tenantId: 1, filepath: 1 },
+    );
+    return (files ?? []).map(({ file_id, user, tenantId, filepath }) => ({
+      file_id,
+      user: user.toString(),
+      tenantId,
+      filepath,
+    }));
+  }
+
   async function listCatalogFiles({
     userId,
     tenantId,
@@ -1082,15 +1113,20 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
       return tagged.slice(0, limit + 1);
     };
 
-    const [rows, total, facetRows] = await Promise.all([
+    // Facets cover the full library, independent of filters and the page cursor.
+    const countWithFacets = includeTotal && includeFacets && !search && !source && !context;
+    const [rows, filteredTotal, facetRows] = await Promise.all([
       fetchRows(),
-      includeTotal ? File.countDocuments(baseFilter) : Promise.resolve(undefined),
+      includeTotal && !countWithFacets
+        ? File.countDocuments(baseFilter)
+        : Promise.resolve(undefined),
       includeFacets
-        ? File.aggregate<FileListFacets>([
+        ? File.aggregate<FileListFacets & { total?: number }>([
             { $match: facetsMatch },
             {
               $group: {
                 _id: null,
+                ...(countWithFacets && { total: { $sum: 1 } }),
                 sources: { $addToSet: { $ifNull: ['$source', null] } },
                 contexts: { $addToSet: { $ifNull: ['$context', null] } },
               },
@@ -1122,6 +1158,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
       });
     }
 
+    const total = countWithFacets ? (facetRows?.[0]?.total ?? 0) : filteredTotal;
     const facets =
       facetRows !== undefined
         ? {
@@ -1342,6 +1379,16 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   async function deferExpiredFile(file_id: string, deletionRetryAt: Date): Promise<void> {
     const File = mongoose.models.File as Model<IMongoFile>;
     await File.updateOne({ file_id }, { $max: { deletionRetryAt } }, { timestamps: false }).exec();
+  }
+
+  /** The ids among these that this user uploaded for an agent. */
+  async function getAgentUploadIds(fileIds: string[], userId: string): Promise<string[]> {
+    if (fileIds.length === 0) {
+      return [];
+    }
+    const filter = { file_id: { $in: fileIds }, user: userId, context: FileContext.agents };
+    const files = await getFiles(filter, null, { file_id: 1 });
+    return (files ?? []).map((file) => file.file_id);
   }
 
   /**
@@ -1604,6 +1651,12 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     }
   }
 
+  const ownedBy = (fileIds: string[], owner: FileOwnerScope): QueryFilter<IMongoFile> => ({
+    file_id: { $in: fileIds },
+    user: owner.userId,
+    $and: [{ tenantId: owner.tenantId ?? null }],
+  });
+
   /**
    * Files of exactly this user and tenant, by ID. An owner without a tenant gets only files
    * without one. A missing file is left out of the result, and a failed query throws.
@@ -1613,12 +1666,16 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     owner: FileOwnerScope,
   ): Promise<OwnedFileRecord[]> {
     if (!fileIds.length) return [];
-    const files = await getFiles({
-      file_id: { $in: fileIds },
-      user: owner.userId,
-      $and: [{ tenantId: owner.tenantId ?? null }],
-    });
-    return files ?? [];
+    return (await getFiles(ownedBy(fileIds, owner))) ?? [];
+  }
+
+  /** The same files with the text that was read from them when they were uploaded. */
+  async function getOwnedFileContents(
+    fileIds: string[],
+    owner: FileOwnerScope,
+  ): Promise<IMongoFile[]> {
+    if (!fileIds.length) return [];
+    return (await getFiles(ownedBy(fileIds, owner), null, {})) ?? [];
   }
 
   /**
@@ -2619,6 +2676,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     readResponseArtifacts: (scope, query) => readResponseArtifactCatalog(mongoose, scope, query),
     findFileById,
     getFiles,
+    getAzureFiles,
     listCatalogFiles,
     listFilesPage,
     getProjectFiles,
@@ -2628,9 +2686,14 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     deferExpiredFile,
     releaseHeldFiles: (limit, options) => releaseHeldFiles(mongoose, { limit, now: options?.now }),
     getToolFilesByIds,
+    getAgentUploadIds,
+    getUsedFileIds: (fileIds, tenantId) => findUsedFileIds(mongoose, fileIds, tenantId ?? null),
+    getChatFileIds: (conversationIds, { userId, tenantId }) =>
+      findChatFileIds(mongoose, conversationIds, { user: userId, tenantId: tenantId ?? null }),
     getCodeGeneratedFiles,
     getUserCodeFiles,
     getOwnedFiles,
+    getOwnedFileContents,
     getDeferredProvisionFiles,
     claimCodeFile,
     commitCodeFile,

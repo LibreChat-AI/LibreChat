@@ -3160,13 +3160,14 @@ describe('useResumableSSE', () => {
   });
 
   it('does not publish a completed run when synthesized persistence cannot be fetched', async () => {
+    jest.useFakeTimers();
     (request.post as jest.Mock).mockResolvedValue({
       streamId: CONV_ID,
       status: 'started',
       generationCreatedAt: 1000,
       generationProtocolVersion: 2,
     });
-    mockFetchQuery.mockRejectedValueOnce(new Error('message refetch failed'));
+    mockFetchQuery.mockRejectedValue(new Error('message refetch failed'));
     mockFetchStreamStatus.mockResolvedValue({ active: false, generationProtocolVersion: 2 });
     const submission = buildSubmission();
     const chatHelpers = buildChatHelpers();
@@ -3192,6 +3193,10 @@ describe('useResumableSSE', () => {
 
     expect(mockFinalHandler).not.toHaveBeenCalled();
     expect(mockErrorHandler).not.toHaveBeenCalled();
+    await advanceRetryTimer(30_000);
+    await advanceRetryTimer(30_000);
+    await flushMicrotasks();
+
     expect(mockSetRunEnd).toHaveBeenCalledWith(
       expect.objectContaining({ conversationId: CONV_ID, outcome: 'error' }),
     );
@@ -3729,6 +3734,38 @@ describe('useResumableSSE', () => {
     expect(mockSSEInstances).toHaveLength(1);
     expect(mockSSEInstances[0].stream).toHaveBeenCalledTimes(1);
     expect(mockErrorHandler).not.toHaveBeenCalled();
+    unmount();
+    jest.useRealTimers();
+  });
+
+  it('gives up after two minutes of a server that is not ready, and says why', async () => {
+    jest.useFakeTimers();
+    const post = request.post as jest.Mock;
+    const refusal = { code: 'SERVER_NOT_READY', error: 'Agent runs are unavailable right now.' };
+    post.mockRejectedValue({
+      response: { status: 503, data: refusal, headers: { 'retry-after': '1' } },
+    });
+    const submission = buildSubmission();
+
+    const { unmount } = renderHook(() => useResumableSSE(submission, buildChatHelpers()));
+
+    await flushMicrotasks();
+    for (let i = 0; i < 119; i++) {
+      await advanceRetryTimer(1000);
+    }
+    expect(post).toHaveBeenCalledTimes(120);
+    expect(mockErrorHandler).not.toHaveBeenCalled();
+
+    for (let i = 0; i < 10; i++) {
+      await advanceRetryTimer(1000);
+    }
+    expect(post).toHaveBeenCalledTimes(121);
+    const ids = post.mock.calls.map(([, payload]) => payload.clientRequestId);
+    expect(new Set(ids).size).toBe(1);
+    expect(mockErrorHandler).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(mockErrorHandler.mock.calls[0][0].data)).toContain(refusal.error);
+    expect(mockSSEInstances).toHaveLength(0);
+    post.mockReset();
     unmount();
     jest.useRealTimers();
   });
@@ -5265,48 +5302,89 @@ describe('useResumableSSE', () => {
     unmount();
   });
 
-  it('does not complete a terminal retry-ceiling status when persisted messages cannot be fetched', async () => {
-    jest.useFakeTimers();
-    mockFetchStreamStatus.mockResolvedValue({
-      active: false,
-      status: 'complete',
-      streamId: CONV_ID,
-      createdAt: 1000,
-      resumeState: { pendingSteers: [], aggregatedContent: [] },
-    });
-    mockFetchQuery.mockRejectedValueOnce(new Error('message refetch failed'));
-    const submission = {
-      ...buildSubmission(),
-      resumeStreamId: CONV_ID,
-      resumeGenerationCreatedAt: 1000,
-    } as TSubmission & { resumeStreamId: string; resumeGenerationCreatedAt: number };
-    const chatHelpers = buildChatHelpers();
+  it.each(['recovers', 'exhausts retries', 'unmounts', 'finds a newer active run'])(
+    '%s after a terminal history read fails at the retry ceiling',
+    async (result) => {
+      jest.useFakeTimers();
+      mockFetchStreamStatus.mockResolvedValue({
+        active: false,
+        status: 'complete',
+        streamId: CONV_ID,
+        createdAt: 1000,
+        resumeState: { pendingSteers: [], aggregatedContent: [] },
+      });
+      const persisted = [
+        { messageId: 'recovered-terminal-reply', conversationId: CONV_ID } as TMessage,
+      ];
+      mockFetchQuery.mockRejectedValue(new Error('message refetch failed'));
+      if (result === 'recovers') {
+        mockFetchQuery
+          .mockRejectedValueOnce(new Error('message refetch failed'))
+          .mockResolvedValueOnce(persisted);
+      }
+      const submission = {
+        ...buildSubmission(),
+        resumeStreamId: CONV_ID,
+        resumeGenerationCreatedAt: 1000,
+      } as TSubmission & { resumeStreamId: string; resumeGenerationCreatedAt: number };
+      const chatHelpers = buildChatHelpers();
 
-    const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
-    await flushMicrotasks();
+      const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
+      await flushMicrotasks();
 
-    for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000]) {
+      for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000]) {
+        await act(async () => {
+          getLastSSE()._emit('error');
+          await Promise.resolve();
+        });
+        await advanceRetryTimer(delay);
+      }
       await act(async () => {
         getLastSSE()._emit('error');
         await Promise.resolve();
       });
-      await advanceRetryTimer(delay);
-    }
-    await act(async () => {
-      getLastSSE()._emit('error');
-      await Promise.resolve();
-    });
-    await flushMicrotasks();
+      await flushMicrotasks();
 
-    expect(mockSetRunEnd).toHaveBeenCalledWith(
-      expect.objectContaining({ conversationId: CONV_ID, outcome: 'error' }),
-    );
-    expect(mockSetRunEnd).not.toHaveBeenCalledWith(
-      expect.objectContaining({ outcome: 'completed' }),
-    );
-    expect(mockConvertLocalSteersToQueued).not.toHaveBeenCalled();
-    unmount();
-  });
+      const historyReads = () =>
+        mockFetchQuery.mock.calls.filter(
+          ([options]) => options.queryKey?.[0] === QueryKeys.messages,
+        ).length;
+      expect(historyReads()).toBe(1);
+      expect(mockSetRunEnd).not.toHaveBeenCalled();
+      if (result === 'unmounts') unmount();
+      if (result === 'finds a newer active run') {
+        mockFetchStreamStatus.mockResolvedValue({
+          active: true,
+          status: 'running',
+          streamId: CONV_ID,
+          createdAt: 2000,
+        });
+      }
+      await advanceRetryTimer(30_000);
+      await flushMicrotasks();
+
+      if (result === 'recovers') {
+        expect(historyReads()).toBe(2);
+        expect(mockSetRunEnd).toHaveBeenCalledWith(
+          expect.objectContaining({ conversationId: CONV_ID, outcome: 'completed' }),
+        );
+      } else if (result === 'exhausts retries') {
+        expect(historyReads()).toBe(2);
+        expect(mockSetRunEnd).not.toHaveBeenCalled();
+        await advanceRetryTimer(30_000);
+        await flushMicrotasks();
+        expect(historyReads()).toBe(3);
+        expect(mockSetRunEnd).toHaveBeenCalledWith(
+          expect.objectContaining({ conversationId: CONV_ID, outcome: 'error' }),
+        );
+        expect(mockConvertLocalSteersToQueued).not.toHaveBeenCalled();
+      } else {
+        expect(historyReads()).toBe(1);
+        expect(mockSetRunEnd).not.toHaveBeenCalled();
+      }
+      if (result !== 'unmounts') unmount();
+    },
+  );
 
   /**
    * The stream runs on a raw XHR, so the interceptor that turns an enrollment 403 into the setup

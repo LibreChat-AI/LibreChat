@@ -1,7 +1,7 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { atom, useStore } from 'jotai';
 import { useTranslation } from 'react-i18next';
-import { EmptyState, SectionIcons, Spinner } from '@librechat/client';
+import { EmptyState, SectionIcons } from '@librechat/client';
 import type { TConversation } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { ChatTab, ChatSort } from '~/components/Conversations/chatFilters';
@@ -10,10 +10,13 @@ import type { TranslationKeys } from '~/hooks';
 import { formatProjectRelativeDate, resolveProjectTimestamp } from '~/components/Projects/format';
 import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import { useRelativeClock } from '~/components/Projects/clock';
-import ErrorDisplay from '~/components/Agents/ErrorDisplay';
+import { useKeptFailure } from '~/hooks/useLoadFailure';
+import { useRefresh } from '~/components/ui/Refresh';
 import Convo from '~/components/Conversations/Convo';
+import LoadError from '~/components/ui/LoadError';
 import { useActiveJobs } from '~/data-provider';
 import { VirtualGrid } from '~/components/ui';
+import { RowSkeletons } from './Skeletons';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -34,9 +37,13 @@ interface ChatListProps {
   /** The page's tab, for what an empty list says. */
   tab?: ChatTab;
   isLoading: boolean;
+  /** Any request for the list is in flight, a Retry's included. */
+  isFetching: boolean;
   isFetchingNextPage: boolean;
   hasNextPage: boolean;
   isError: boolean;
+  /** Why it failed, so a refusal is not asked again by itself. */
+  error?: unknown;
   /** The mounted rows belong to a query that is still changing: a debounce in
    *  flight, or the previous filter's pages kept on screen until the next
    *  result arrives. Paging those rows would request the wrong cursor. */
@@ -73,9 +80,11 @@ function ChatList({
   sort,
   tab = 'all',
   isLoading,
+  isFetching,
   isFetchingNextPage,
   hasNextPage,
   isError,
+  error,
   suspended,
   scrollKey,
   query = '',
@@ -186,18 +195,10 @@ function ChatList({
 
   const place = savedPlace(scrollKey);
   const pageable = hasNextPage && !suspended && !isLoading;
-  const waitingForRows = !hasRows && (isLoading || suspended || (hasNextPage && !isError));
-
-  const errorCard = (
-    <div className="w-full pt-2 pb-5" role="alert">
-      <ErrorDisplay
-        error={localize('com_ui_chats_load_error')}
-        onRetry={onRetry}
-        isRetrying={isLoading || isFetchingNextPage}
-        context={{ searchQuery: query }}
-      />
-    </div>
-  );
+  const retry = useRefresh({ isError, isFetching, refetch: onRetry }, scrollKey);
+  const failure = useKeptFailure(error, retry);
+  const waitingForRows =
+    !hasRows && !failure && (isLoading || suspended || (hasNextPage && !isError));
 
   let body: ReactNode;
   if (waitingForRows) {
@@ -206,9 +207,10 @@ function ChatList({
        caller's retry has cleared a failure. */
     body = (
       <>
-        <div role="status" className="flex justify-center py-10">
-          <Spinner aria-label={localize('com_ui_loading')} />
-        </div>
+        <span className="sr-only" role="status">
+          {localize('com_ui_loading')}
+        </span>
+        <RowSkeletons icon={true} />
         {pageable && !isError && (
           <VirtualGrid label={localize('com_ui_chats')} hasMore={true} onLoadMore={loadMore}>
             {[]}
@@ -216,8 +218,12 @@ function ChatList({
         )}
       </>
     );
-  } else if (isError && !hasRows) {
-    body = errorCard;
+  } else if (failure && !hasRows) {
+    body = (
+      <div className="flex h-full flex-col px-3">
+        <LoadError title={localize('com_ui_chats_load_error')} failure={failure} />
+      </div>
+    );
   } else if (!hasRows && query !== '') {
     body = (
       <EmptyState
@@ -261,7 +267,11 @@ function ChatList({
             />
           ))}
         </VirtualGrid>
-        {isError && errorCard}
+        {failure && (
+          <div className="px-3 pt-2 pb-5">
+            <LoadError beside title={localize('com_ui_chats_load_error')} failure={failure} />
+          </div>
+        )}
       </>
     );
   }

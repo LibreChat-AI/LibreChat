@@ -1,8 +1,21 @@
-import {
+import type {
+  TConversationTag,
   TConversationTagRequest,
   TConversationTagResponse,
   TConversationTagsResponse,
 } from 'librechat-data-provider';
+
+/** The bookmarks in the order people see them, each listed once. */
+export const orderConversationTags = (tags: TConversationTag[]): TConversationTag[] => {
+  const seen = new Set<string>();
+  return tags
+    .filter((tag) => {
+      const duplicate = seen.has(tag._id);
+      seen.add(tag._id);
+      return !duplicate;
+    })
+    .sort((a, b) => a.position - b.position);
+};
 
 export const updateConversationTag = (
   queryCache: TConversationTagsResponse,
@@ -25,31 +38,25 @@ export const updateConversationTag = (
   const oldPosition = oldData.position;
   const newPosition = response.position;
 
-  // Remove the updated data from the array
-  const filteredData = queryCache.filter((t) => t.tag !== tag);
-
   if (newPosition === undefined || oldPosition === newPosition) {
     // If the position hasn't changed, just replace the updated tag
     return queryCache.map((t) => (t.tag === tag ? response : t));
   }
 
-  // If the position has changed, update the position of the tag
-  const newData = [
-    ...filteredData.slice(0, newPosition),
-    response,
-    ...filteredData.slice(newPosition),
-  ];
-
-  if (newPosition > oldPosition) {
-    // moving down
-    for (let i = oldPosition; i < newPosition; i++) {
-      newData[i].position = i;
-    }
-  } else {
-    // moving up
-    for (let i = newPosition + 1; i < newData.length; i++) {
-      newData[i].position = i;
-    }
-  }
-  return newData;
+  /* Positions can have gaps and need not start at zero, so they are shifted as the server shifts
+     them: every bookmark between the old and the new position gives way by one. */
+  return queryCache
+    .map((t) => {
+      if (t.tag === tag) {
+        return response;
+      }
+      if (t.position > oldPosition && t.position <= newPosition) {
+        return { ...t, position: t.position - 1 };
+      }
+      if (t.position < oldPosition && t.position >= newPosition) {
+        return { ...t, position: t.position + 1 };
+      }
+      return t;
+    })
+    .sort((a, b) => a.position - b.position);
 };

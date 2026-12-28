@@ -89,6 +89,8 @@ jest.mock('../ExportAndShareMenu', () => () => null);
 jest.mock('../SubagentThreadLink', () => () => null);
 jest.mock('../Menus/BookmarkMenu', () => () => null);
 jest.mock('../AddMultiConvo', () => () => null);
+jest.mock('~/components/Update', () => ({ UpdateButton: () => null }));
+jest.mock('../Slack', () => ({ SlackChip: () => null, OpenInSlack: () => null }));
 
 describe('Header stacking', () => {
   const backgroundTasks = jest.requireMock('../BackgroundTasks').BackgroundTasksButton as jest.Mock;

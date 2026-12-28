@@ -31,6 +31,7 @@ import {
 } from './fixtures.helper';
 import { getAgentTriggerIdempotencyKey } from '~/agents/triggers/envelope';
 import { prepareAgentTriggerDelivery } from '~/agents/triggers/delivery';
+import { AgentTriggerQueueFullError } from '~/agents/triggers/wait';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { createRoute, match } from './route';
 import { normalize } from './catalog';
@@ -149,6 +150,29 @@ beforeEach(async () => {
   ]);
   access = jest.fn<ReturnType<AccessCheck>, Parameters<AccessCheck>>(async () => 'write');
   enqueue = jest.fn(store);
+});
+
+describe('an event that finds the line full', () => {
+  it('is skipped with why, asks for no redelivery, and leaves its group to the next event', async () => {
+    const connection = await bind();
+    await subscribe(connection, { group: { by: 'item' } });
+    const log = { decide: jest.fn(async () => new Set<string>()), settle: jest.fn(async () => {}) };
+    const send = (digest: string) =>
+      route({ watches: { ...watches, subscription: async () => null }, log } as never)({
+        verified: { digest },
+        occurrences: review(),
+        connection,
+        watch: { ttlMs: 60_000 },
+      });
+    enqueue.mockRejectedValueOnce(new AgentTriggerQueueFullError());
+
+    expect(await send(DIGEST)).toEqual({ enqueued: 0, duplicates: 0, skipped: { queue_full: 1 } });
+    expect(log.settle).toHaveBeenCalledWith([
+      expect.objectContaining({ outcome: 'skipped', reason: 'queue_full' }),
+    ]);
+    expect(await mongoose.models.AgentEventWatch.countDocuments({})).toBe(0);
+    expect(await send('b'.repeat(64))).toMatchObject({ enqueued: 1 });
+  });
 });
 
 describe('createRoute', () => {
@@ -605,6 +629,7 @@ describe('watches', () => {
     conversationId = 'convo_watching',
     owner = OWNER,
     tenantId?: string,
+    events?: string[],
   ) {
     const write = () =>
       watches.add(
@@ -616,6 +641,7 @@ describe('watches', () => {
           connection: subscription.connection,
           item: ITEM,
           label: 'example-org/widgets#42',
+          ...(events != null && { madeBy: 'agent', events }),
         },
         { max: 5, ttlMs: DAY },
       );
@@ -632,6 +658,22 @@ describe('watches', () => {
       },
       ...overrides,
     });
+
+  it('brings a chat only the events it asked for, and leaves the rest to the subscription', async () => {
+    const connection = await bind();
+    const subscription = await subscribe(connection, { watch: true });
+    await follow(subscription, 'convo_watching', OWNER, undefined, ['github.pull_request.closed']);
+    const delivery = { verified: { digest: DIGEST }, occurrences: review(), connection };
+    expect(await routeWatching()(delivery)).toEqual({
+      enqueued: 1,
+      duplicates: 0,
+      skipped: { event: 1 },
+    });
+    expect((await queued())[0].envelope.mode).toBe('fire');
+    await follow(subscription, 'convo_watching', OWNER, undefined, [REVIEW]);
+    const again = await routeWatching()({ ...delivery, verified: { digest: 'e'.repeat(64) } });
+    expect(again).toEqual({ enqueued: 1, duplicates: 0, skipped: { watched: 1 } });
+  });
 
   it('continues the watching conversation under its subscription instead of starting one', async () => {
     const connection = await bind();
@@ -790,6 +832,44 @@ describe('watches', () => {
     });
     expect(routed.skipped.bot).toBeGreaterThanOrEqual(1);
     expect((await queued()).some(({ envelope }) => envelope.mode === 'continue')).toBe(false);
+  });
+
+  it("holds a watch to its subscription's conditions, and starts no run in its place", async () => {
+    const connection = await bind();
+    const subscription = await subscribe(connection, {
+      watch: true,
+      bots: true,
+      when: {
+        match: 'all',
+        rules: [
+          { field: 'repo', op: 'is', value: review()[0].repo?.name ?? '' },
+          { field: 'actor', op: 'is_not', value: 'helper[bot]' },
+        ],
+      },
+    });
+    await follow(subscription);
+    const log = { decide: jest.fn(async () => new Set<string>()), settle: jest.fn(async () => {}) };
+    const by = (login: string, id: number) =>
+      review(set(reviewSubmitted(), 'review.user', user(login, id, 'Bot')));
+
+    const left = await routeWatching({ log })({
+      verified: { digest: DIGEST },
+      occurrences: by('helper[bot]', 7000),
+      connection,
+    });
+    expect(left).toEqual({ enqueued: 0, duplicates: 0, skipped: { condition: 1, watched: 1 } });
+    expect(await queued()).toHaveLength(0);
+    expect(log.decide).toHaveBeenCalledWith([
+      expect.objectContaining({ outcome: 'skipped', reason: 'condition', rule: 1 }),
+    ]);
+
+    const taken = await routeWatching()({
+      verified: { digest: 'e'.repeat(64) },
+      occurrences: by('reviewer[bot]', 7001),
+      connection,
+    });
+    expect(taken).toEqual({ enqueued: 1, duplicates: 0, skipped: { watched: 1 } });
+    expect((await queued())[0].envelope.mode).toBe('continue');
   });
 
   it('routes every event to subscriptions alone when no watches are wired', async () => {

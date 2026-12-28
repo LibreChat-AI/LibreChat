@@ -14,19 +14,27 @@ import {
   Ellipsis,
   ArchiveRestore,
 } from 'lucide-react';
-import type { TArtifact } from 'librechat-data-provider';
+import type { TArtifact, TArtifactEntry } from 'librechat-data-provider';
 import type { ButtonHTMLAttributes } from 'react';
 import type { MenuItemProps } from '~/common';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
-import { useArchiveArtifactMutation } from '~/data-provider/Exhibits';
 import useCopyToClipboard from '~/hooks/Messages/useCopyToClipboard';
 import useShareScopes from '~/hooks/Sharing/useShareScopes';
 import { usePublicLinksOffered } from '../public/offer';
 import { artifactPath, artifactUrl } from '../links';
 import useLocalize from '~/hooks/useLocalize';
+import useWaiting from '../public/useWaiting';
 import useMakeCopy from '../useMakeCopy';
+import useArchive from './useArchive';
 
-export type Dialog = 'edit' | 'share' | 'delete' | 'unlink';
+export type Dialog =
+  | 'edit'
+  | 'share'
+  | 'delete'
+  | 'unlink'
+  /** `unarchive-linked` where it is known that there is a public link. */
+  | 'unarchive'
+  | 'unarchive-linked';
 
 /**
  * What a person can do with an artifact without opening it. The server decides about each of them
@@ -40,7 +48,7 @@ export default function Menu({
   isAsking,
   onAsk,
 }: {
-  artifact: TArtifact;
+  artifact: TArtifactEntry;
   /** In the library. The page of an artifact has the link and sharing next to this menu. */
   listed?: boolean;
   /** For someone who manages artifacts without having been given this one. */
@@ -58,12 +66,12 @@ export default function Menu({
   const [isOpen, setOpen] = useState(false);
   const { canShare } = useShareScopes(ResourceType.ARTIFACT);
   const { title, artifactId, permissions } = artifact;
-  const archiving = useArchiveArtifactMutation(artifactId);
+  const { change, isArchived, isChanging } = useArchive(artifact);
+  const waiting = useWaiting(artifact, listed);
   const copy = useCopyToClipboard({ text: artifactUrl(artifactId) });
   const copying = useMakeCopy(artifact, shown ?? artifact.currentVersion);
   const navigate = useNavigate();
   const guard = useAskBeforeLeaving();
-  const isArchived = artifact.archivedAt != null;
   const can = (bit: PermissionBits): boolean => (permissions & bit) !== 0;
   const mayRemove = managed || artifact.managed === true || can(PermissionBits.DELETE);
   /** Whoever may share it ends the link in the share dialog. A manager who may not has this. */
@@ -82,20 +90,6 @@ export default function Menu({
       setOpen(false);
     }
   }, [isAsking]);
-
-  const archive = async () => {
-    try {
-      await archiving.mutateAsync(!isArchived);
-      showToast({
-        status: 'success',
-        message: localize(isArchived ? 'com_ui_exhibit_unarchived' : 'com_ui_exhibit_archived', {
-          0: title,
-        }),
-      });
-    } catch {
-      showToast({ status: 'error', message: localize('com_ui_exhibit_archive_error') });
-    }
-  };
 
   const duplicate = async () => {
     const made = await copying.make();
@@ -136,10 +130,11 @@ export default function Menu({
     },
     {
       show: mayRemove,
-      disabled: archiving.isLoading,
+      disabled: isChanging,
       label: localize(isArchived ? 'com_ui_unarchive' : 'com_ui_archive'),
       icon: isArchived ? <ArchiveRestore aria-hidden="true" /> : <Archive aria-hidden="true" />,
-      onClick: () => void archive(),
+      onClick: () => void change(!isArchived),
+      ...(waiting !== 'no' && asks(waiting === 'yes' ? 'unarchive-linked' : 'unarchive')),
     },
     {
       show: mayUnlink,

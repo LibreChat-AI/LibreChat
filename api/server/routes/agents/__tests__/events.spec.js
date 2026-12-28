@@ -26,10 +26,31 @@ jest.mock('@librechat/api', () => ({
   }),
   createAgentTriggerIngressHandlers: mockCreateAgentTriggerIngressHandlers,
   createStoredChatReader: jest.requireActual('@librechat/api').createStoredChatReader,
+  createChatContinuationCheck: jest.requireActual('@librechat/api').createChatContinuationCheck,
   createMessageFilterPii: () => (_req, _res, next) => next(),
+  createContentFilter: jest.requireActual('@librechat/api').createContentFilter,
+  createRemoteTextRedaction: jest.requireActual('@librechat/api').createRemoteTextRedaction,
+  extractEventContent: jest.requireActual('@librechat/api').extractEventContent,
+  rejectImageArea: (_req, _res, next) => next(),
   createRemoteModeration: () => (_req, _res, next) => next(),
+  createRunAdmission: () => () => [],
+  createRunIngress: jest.requireActual('@librechat/api').createRunIngress,
+  createRunGrantReader: () => jest.fn(),
+  createEventRowReader: () => jest.fn(),
+  createTurnSignInReader: () => jest.fn(),
+  createQueuedSessionReader: () => jest.fn(),
+  createRunSignInSwitch: () => ({
+    use: jest.fn(),
+    client: jest.fn(),
+    exchangeVia: (local) => local,
+  }),
+  createStoredToolContinuation: jest.fn(),
 }));
+jest.mock('~/server/services/Agents/balance', () => ({}));
+jest.mock('~/server/services/Responses', () => ({ createBackgroundResponseHandlers: () => ({}) }));
+jest.mock('~/server/controllers/agents/responses', () => ({}));
 
+jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/server/services/BackgroundSignIn', () => ({
   attach: (_req, _res, next) => next(),
 }));
@@ -39,6 +60,8 @@ jest.mock('~/models', () => ({
   getMessages: jest.fn(),
   getAgentEventBinding: jest.fn(),
   reserveSubagentThread: jest.fn(),
+  getUserTextKey: jest.fn(async () => null),
+  addUserTextKey: jest.fn(async ({ sealedKey }) => sealedKey),
 }));
 
 jest.mock('~/server/controllers/agents/openai', () => ({
@@ -62,6 +85,13 @@ jest.mock('~/server/middleware', () => {
     configMiddleware: (req, _res, next) => {
       const policy = req.get('x-test-output-policy');
       if (policy) req.config = { config: { outputProtection: { version: 1, [policy]: {} } } };
+      const action = req.get('x-test-filter');
+      if (action) {
+        const customPatterns = [{ id: 'address', label: 'address', regex: '[a-z]+@example\\.org' }];
+        req.config = {
+          filters: { messages: { pii: { action, starterPatterns: [], customPatterns } } },
+        };
+      }
       next();
     },
     requireTermsAcceptance: (_req, _res, next) => next(),
@@ -159,6 +189,48 @@ describe('Remote Agents event routes', () => {
       getDeliveryStatus: mockGetAgentTriggerDeliveryStatus,
     });
     expect(mockEnqueueEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['input', { input: 'Write to ada@example.org' }, ['block']],
+    [
+      'a payload value',
+      { input: 'Go', event: { payload: { from: [{ mail: 'ada@example.org' }] } } },
+    ],
+    ['a payload name', { input: 'Go', event: { payload: { 'ada@example.org': true } } }],
+  ])(
+    'refuses an event whose %s a filter blocks, before anything is stored',
+    async (_name, body, actions = ['block', 'redact']) => {
+      for (const action of actions) {
+        const response = await request(app)
+          .post('/api/agents/v1/events')
+          .set('x-test-filter', action)
+          .send(body);
+        expect(response.status).toBe(400);
+        expect(response.body).toMatchObject({ error: 'content_filter_block', source: 'message' });
+        expect(JSON.stringify(response.body)).not.toContain('ada@');
+      }
+      expect(mockResolveBinding).not.toHaveBeenCalled();
+      expect(mockEnqueueEvent).not.toHaveBeenCalled();
+    },
+  );
+
+  it('admits an event with the address in its input replaced', async () => {
+    const response = await request(app)
+      .post('/api/agents/v1/events')
+      .set('x-test-filter', 'redact')
+      .send({ input: 'Write to ada@example.org' });
+    expect(response.status).toBe(202);
+    expect(response.headers['x-librechat-redactions']).toBe('1');
+    const [[stored]] = mockEnqueueEvent.mock.calls;
+    expect(stored.body.input).toMatch(/^Write to \[CUSTOM_1_[a-p]{16}\]$/);
+  });
+
+  it('admits an event that no filter blocks', async () => {
+    const send = (action, input) =>
+      request(app).post('/api/agents/v1/events').set('x-test-filter', action).send({ input });
+    expect((await send('audit', 'Write to ada@example.org')).status).toBe(202);
+    expect((await send('block', 'Nothing to find')).status).toBe(202);
   });
 
   it('wires owner-scoped event status reads to the ingress handler', async () => {

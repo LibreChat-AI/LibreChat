@@ -3,6 +3,7 @@
  * (`bulkSaveConvos` / `bulkSaveMessages`, used by duplicate, fork and import).
  */
 import mongoose from 'mongoose';
+import { MeiliSearchTimeOutError } from 'meilisearch';
 import { EModelEndpoint } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
@@ -48,12 +49,16 @@ const mockIndex = jest.fn().mockReturnValue({
   getDocuments: jest.fn().mockResolvedValue({ results: [], total: 0 }),
 });
 
-jest.mock('meilisearch', () => ({
-  MeiliSearch: jest.fn().mockImplementation(() => ({
-    index: mockIndex,
-    waitForTask: mockWaitForTask,
-  })),
-}));
+jest.mock('meilisearch', () => {
+  const actual = jest.requireActual<typeof import('meilisearch')>('meilisearch');
+  return {
+    ...actual,
+    MeiliSearch: jest.fn().mockImplementation(() => ({
+      index: mockIndex,
+      waitForTask: mockWaitForTask,
+    })),
+  };
+});
 
 describe('mongoMeili bulk write indexing (duplicate, fork, import)', () => {
   let mongoServer: MongoMemoryServer;
@@ -231,6 +236,108 @@ describe('mongoMeili bulk write indexing (duplicate, fork, import)', () => {
       expect(msgProgress.pendingIndexing).toBe(1);
       expect(msgProgress.isComplete).toBe(false);
     } finally {
+      errorSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+  });
+
+  test('does not resubmit bulk writes on task wait timeout and still retries failed tasks', async () => {
+    const errorSpy = jest.spyOn(meiliLogger, 'error').mockImplementation(() => meiliLogger);
+    const warnSpy = jest.spyOn(meiliLogger, 'warn').mockImplementation(() => meiliLogger);
+    const previousTimeout = process.env.MEILI_TASK_WAIT_TIMEOUT_MS;
+    process.env.MEILI_TASK_WAIT_TIMEOUT_MS = '20000';
+    try {
+      const user = new mongoose.Types.ObjectId().toString();
+      mockAddDocuments.mockResolvedValue({ taskUid: 301 });
+      mockWaitForTask.mockRejectedValue(new MeiliSearchTimeOutError('bulk wait timed out'));
+
+      await bulkSaveConvos([
+        {
+          conversationId: 'timeout-bulk-convo',
+          user,
+          title: 'Slow Bulk Commit',
+          endpoint: EModelEndpoint.openAI,
+        },
+      ]);
+
+      await waitForCondition(() =>
+        errorSpy.mock.calls.some(
+          ([msg]) => String(msg) === '[mongoMeili] Detached bulk indexing failed:',
+        ),
+      );
+      await wait(50);
+
+      expect(mockAddDocuments).toHaveBeenCalledTimes(1);
+      expect(mockWaitForTask.mock.calls).toEqual([
+        [301, { timeOutMs: 10_000, intervalMs: 100 }],
+        [301, { timeOutMs: 10_000, intervalMs: 200 }],
+      ]);
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect((await conversationModel.getSyncProgress()).pendingIndexing).toBe(1);
+
+      mockAddDocuments.mockClear().mockResolvedValue({ taskUid: 302 });
+      mockWaitForTask
+        .mockReset()
+        .mockResolvedValueOnce({ status: 'failed' })
+        .mockResolvedValueOnce({ status: 'succeeded' });
+
+      await bulkSaveConvos([
+        {
+          conversationId: 'failed-task-bulk-convo',
+          user,
+          title: 'Retryable Failed Task',
+          endpoint: EModelEndpoint.openAI,
+        },
+      ]);
+
+      await waitForCondition(
+        async () =>
+          (await conversationModel.collection.findOne({ conversationId: 'failed-task-bulk-convo' }))
+            ?._meiliIndex === true,
+      );
+      expect(mockAddDocuments).toHaveBeenCalledTimes(2);
+
+      errorSpy.mockClear();
+      warnSpy.mockClear();
+      mockDeleteDocuments.mockClear().mockResolvedValue({ taskUid: 303 });
+      mockWaitForTask
+        .mockReset()
+        .mockRejectedValue(new MeiliSearchTimeOutError('bulk delete timed out'));
+
+      await bulkSaveConvos([
+        {
+          conversationId: 'failed-task-bulk-convo',
+          user,
+          title: 'Now Temporary With Slow Delete',
+          endpoint: EModelEndpoint.openAI,
+          isTemporary: true,
+          expiredAt: new Date(Date.now() + 3_600_000),
+        },
+      ]);
+
+      await waitForCondition(() =>
+        errorSpy.mock.calls.some(
+          ([msg]) => String(msg) === '[mongoMeili] Detached bulk indexing failed:',
+        ),
+      );
+      await wait(50);
+
+      expect(mockDeleteDocuments).toHaveBeenCalledTimes(1);
+      expect(mockWaitForTask.mock.calls).toEqual([
+        [303, { timeOutMs: 10_000, intervalMs: 100 }],
+        [303, { timeOutMs: 10_000, intervalMs: 200 }],
+      ]);
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(
+        (await conversationModel.collection.findOne({ conversationId: 'failed-task-bulk-convo' }))
+          ?._meiliIndexAttempted,
+      ).toBe(true);
+    } finally {
+      if (previousTimeout === undefined) {
+        delete process.env.MEILI_TASK_WAIT_TIMEOUT_MS;
+      } else {
+        process.env.MEILI_TASK_WAIT_TIMEOUT_MS = previousTimeout;
+      }
       errorSpy.mockRestore();
       warnSpy.mockRestore();
     }

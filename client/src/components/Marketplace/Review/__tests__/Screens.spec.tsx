@@ -8,8 +8,15 @@ import ModerationActions, { JobStatus } from '../Actions';
 import Reported from '../Reported';
 import Item from '../Item';
 
+let mockDelays: number[] | undefined;
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
+}));
+jest.mock('~/data-provider', () => ({
+  ...jest.requireActual('~/data-provider'),
+  useGetStartupConfig: () => ({
+    data: { interface: { marketplace: { retryDelaysMs: mockDelays } } },
+  }),
 }));
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
@@ -105,6 +112,15 @@ describe('Moderation screens', () => {
     await userEvent.click(screen.getByRole('button', { name: 'com_marketplace_review_item' }));
     expect(await screen.findByText('It deletes files')).toBeInTheDocument();
     expect(screen.getByText('com_marketplace_reason_malicious')).toBeInTheDocument();
+  });
+
+  it('leaves the retry of failed reports to the person where set so', async () => {
+    mockDelays = [];
+    service.getReportedListings.mockRejectedValue({ response: { status: 500 } });
+    renderWithClient(<Reported />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_marketplace_reported_error');
+    expect(screen.queryByText('com_agents_error_retry_countdown')).not.toBeInTheDocument();
   });
 
   it('offers Restore for a removed listing but not for a removed MCP server listing', () => {

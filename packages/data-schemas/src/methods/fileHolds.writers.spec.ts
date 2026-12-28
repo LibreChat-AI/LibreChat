@@ -28,7 +28,7 @@ beforeAll(async () => {
   Message = mongoose.models.Message as mongoose.Model<IMessage>;
   Conversation = mongoose.models.Conversation as mongoose.Model<IConversation>;
   methods = createMethods(mongoose);
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
 });
 
 afterAll(async () => {

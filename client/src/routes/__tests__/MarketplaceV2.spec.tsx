@@ -8,11 +8,21 @@ const mockStartup = jest.fn();
 let mockRoles: Record<string, object> = { USER: {} };
 const mockRole = { isError: false, isFetching: false, refetch: jest.fn() };
 
+/** The page's frame is real; only the chat it hosts for prompt previews is left out. */
+jest.mock('~/components/Workspace/Host', () => ({
+  __esModule: true,
+  default: ({ children }: { children: React.ReactNode }) => children,
+}));
+
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => mockStartup(),
   useGetRole: () => mockRole,
 }));
-jest.mock('~/hooks', () => ({ useHasAccess: () => true, useLocalize: () => (key: string) => key }));
+jest.mock('~/hooks', () => ({
+  usePageTitle: jest.fn(),
+  useHasAccess: () => true,
+  useLocalize: () => (key: string) => key,
+}));
 jest.mock('~/hooks/AuthContext', () => ({
   useAuthContext: () => ({ user: { role: 'USER' }, roles: mockRoles }),
 }));

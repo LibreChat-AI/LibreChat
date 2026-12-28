@@ -1,5 +1,8 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const request = require('supertest');
+const { MongoMemoryServer } = require('mongodb-memory-server');
+const { createMethods, createModels } = require('@librechat/data-schemas');
 
 let mockAppConfig = {};
 const mockGetPresets = jest.fn();
@@ -31,6 +34,95 @@ const privatePattern = {
   starterPatterns: [],
   customPatterns: [{ id: 'private', label: 'private value', regex: 'PRIVATE-[A-Z]+' }],
 };
+
+describe('POST /api/presets', () => {
+  let mongoServer;
+
+  beforeAll(async () => {
+    mongoServer = await MongoMemoryServer.create();
+    await mongoose.connect(mongoServer.getUri());
+    await createModels(mongoose).Preset.init();
+    mockSavePreset.mockImplementation(createMethods(mongoose).savePreset);
+  });
+
+  afterAll(async () => {
+    mockSavePreset.mockReset();
+    await mongoose.disconnect();
+    await mongoServer?.stop();
+  });
+
+  it('returns the saved preset with status 201', async () => {
+    const input = { presetId: 'preset-1', title: 'My preset' };
+
+    const response = await request(app).post('/api/presets').send(input).expect(201);
+
+    expect(response.body).toMatchObject({ ...input, user: 'user-1' });
+  });
+
+  it('returns a generic 500 response when the database rejects the write', async () => {
+    for (const presetId of ['original', 'existing']) {
+      await request(app).post('/api/presets').send({ presetId, title: presetId }).expect(201);
+    }
+
+    const response = await request(app)
+      .post('/api/presets')
+      .send({ presetId: 'original', newPresetId: 'existing' })
+      .expect(500);
+
+    expect(response.text).toBe('There was an error when saving the preset');
+  });
+});
+
+describe('POST /api/presets/delete', () => {
+  let mongoServer;
+
+  beforeAll(async () => {
+    mongoServer = await MongoMemoryServer.create();
+    await mongoose.connect(mongoServer.getUri());
+    await createModels(mongoose).Preset.init();
+    const methods = createMethods(mongoose);
+    mockSavePreset.mockImplementation(methods.savePreset);
+    mockGetPresets.mockImplementation(methods.getPresets);
+    mockDeletePresets.mockImplementation(methods.deletePresets);
+  });
+
+  afterAll(async () => {
+    mockSavePreset.mockReset();
+    mockGetPresets.mockReset();
+    mockDeletePresets.mockReset();
+    await mongoose.disconnect();
+    await mongoServer?.stop();
+  });
+
+  beforeEach(async () => {
+    await mongoose.models.Preset.deleteMany({});
+  });
+
+  it('rejects non-empty bodies without a valid presetId while preserving single and clear-all deletion', async () => {
+    await request(app).post('/api/presets').send({ presetId: 'preset-a', title: 'A' }).expect(201);
+    await request(app).post('/api/presets').send({ presetId: 'preset-b', title: 'B' }).expect(201);
+
+    for (const invalidPayload of [
+      { presetId: null, title: 'Unsaved draft', endpoint: 'openAI' },
+      { title: 'Missing id', endpoint: 'openAI' },
+      { presetId: '' },
+      { presetId: { $ne: '' } },
+    ]) {
+      await request(app).post('/api/presets/delete').send(invalidPayload).expect(400);
+    }
+
+    const afterInvalid = await mongoose.models.Preset.find({ user: 'user-1' }).lean();
+    expect(afterInvalid.map((p) => p.presetId).sort()).toEqual(['preset-a', 'preset-b']);
+
+    await request(app).post('/api/presets/delete').send({ presetId: 'preset-a' }).expect(201);
+    const afterSingle = await mongoose.models.Preset.find({ user: 'user-1' }).lean();
+    expect(afterSingle.map((p) => p.presetId)).toEqual(['preset-b']);
+
+    await request(app).post('/api/presets/delete').expect(201);
+    const afterClearAll = await mongoose.models.Preset.find({ user: 'user-1' }).lean();
+    expect(afterClearAll).toEqual([]);
+  });
+});
 
 describe('preset content filtering', () => {
   beforeEach(() => {

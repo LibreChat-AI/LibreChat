@@ -17,7 +17,7 @@ const VersionButton = ({ setActivePanel }: VersionButtonProps) => {
       shape="theme"
       onClick={() => setActivePanel(Panel.version)}
       aria-label={localize('com_ui_agent_version')}
-      className="h-9 w-full"
+      className="h-auto min-h-9 min-w-fit flex-1 whitespace-normal"
     >
       <History className="size-theme-icon" strokeWidth={1.75} aria-hidden="true" />
       {localize('com_ui_agent_version')}

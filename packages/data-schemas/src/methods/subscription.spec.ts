@@ -493,8 +493,13 @@ describe('indexes', () => {
       { key: { id: 1 }, unique: true },
       { key: { connection: 1, enabled: 1, events: 1 }, unique: false },
       { key: { user: 1, agentId: 1 }, unique: false },
+      { key: { user: 1, agentId: 1, connection: 1 }, unique: true },
       { key: { user: 1, tenantId: 1, slot: 1 }, unique: true },
     ]);
+    // Only what the `subscribe` tool makes is unique by connection; a person's own are not.
+    expect(indexes.find(({ name }) => name === 'user_1_agentId_1_connection_1_made')).toMatchObject(
+      { partialFilterExpression: { madeBy: { $type: 'string' } } },
+    );
     expect(indexes.find(({ name }) => name === 'user_1_tenantId_1_slot_1')).toMatchObject({
       partialFilterExpression: { slot: { $exists: true } },
     });
@@ -950,5 +955,74 @@ describe('match', () => {
       expect(await matched('pull_request.review')).toEqual([mine]);
       await expect(subscriptions.get(mine.id)).rejects.toThrow(/without tenant context/);
     });
+  });
+});
+
+describe('adopt', () => {
+  const adopt = (overrides: Partial<SubscriptionDraft> = {}, max = 5, user = owner) =>
+    as(TENANT_A, () =>
+      subscriptions.adopt(
+        user,
+        draft({ watch: true, group: { by: 'item', only: true }, ...overrides }),
+        max,
+      ),
+    );
+  const adopted = async (overrides: Partial<SubscriptionDraft> = {}): Promise<Subscription> => {
+    const value = await adopt(overrides);
+    if (value === 'limit') throw new Error('Not adopted');
+    return value;
+  };
+
+  it('makes one for an owner, an agent and a connection, also when asked at once', async () => {
+    const all = await Promise.all([adopted(), adopted(), adopted()]);
+    expect(new Set(all.map(({ id }) => id)).size).toBe(1);
+    expect(all[0]).toMatchObject({ madeBy: 'agent', watch: true, revision: 0 });
+    const next = await adopted({ connection: 'conn_2' });
+    expect(next.id).not.toBe(all[0].id);
+    expect(await stored()).toHaveLength(2);
+  });
+
+  it('leaves the subscriptions a person made alone, and takes one of their places', async () => {
+    await as(TENANT_A, () => subscriptions.createWithSlot(owner, draft({ watch: true }), 5));
+    expect((await made()).madeBy).toBeUndefined();
+    expect(await adopt({}, 2)).toBe('limit');
+    expect(await adopt({}, 3)).toMatchObject({ madeBy: 'agent' });
+  });
+
+  it('is found when the owner holds as many as they may', async () => {
+    const first = await adopted();
+    expect(await adopt({}, 1)).toMatchObject({ id: first.id });
+  });
+
+  it('follows the limit it is given until its owner edits it, then only lowers theirs', async () => {
+    const { id } = await adopted({ cap: { perHour: 10 } });
+    expect((await adopted({ cap: { perHour: 4 } })).cap).toEqual({ perHour: 4 });
+    expect((await adopted({ cap: { perHour: 8 } })).cap).toEqual({ perHour: 8 });
+    const free = await adopted();
+    expect(free.cap).toBeUndefined();
+    expect(free.revision).toBe(0);
+    await edit(id, { cap: { perHour: 6 } });
+    expect((await adopted({ cap: { perHour: 20 } })).cap).toEqual({ perHour: 6 });
+    expect((await adopted()).cap).toEqual({ perHour: 6 });
+    expect((await adopted({ cap: { perHour: 2 } })).cap).toEqual({ perHour: 2 });
+    await edit(id, { cap: null });
+    expect((await adopted({ cap: { perHour: 9 } })).cap).toEqual({ perHour: 9 });
+  });
+
+  it('comes back as its owner left it when they turned it off', async () => {
+    const { id } = await adopted();
+    await edit(id, { enabled: false });
+    expect(await adopted()).toMatchObject({ id, enabled: false });
+  });
+
+  it('is matched to no event until its owner has it start chats', async () => {
+    const { id } = await adopted();
+    const match = () =>
+      as(TENANT_A, () =>
+        subscriptions.match({ id: 'conn_1', tenantId: TENANT_A }, 'pull_request.review'),
+      );
+    expect(await match()).toEqual([]);
+    await edit(id, { group: { by: 'item' } });
+    expect((await match()).map((entry) => entry.id)).toEqual([id]);
   });
 });

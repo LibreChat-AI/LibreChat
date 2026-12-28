@@ -76,6 +76,7 @@ export default function useModelParameters() {
     provider,
     modelParameters,
     endpointsConfig,
+    startupConfig,
     parameterSettings,
     webSearchAllowed,
   };

@@ -38,7 +38,7 @@ export interface AgentToolLoad
   signal: AbortSignal;
   agent: Pick<
     LoadToolsInput,
-    'tools' | 'model' | 'provider' | 'tool_options' | 'repositoryInstructions'
+    'tools' | 'actions' | 'model' | 'provider' | 'tool_options' | 'repositoryInstructions'
   > & { id: string };
 }
 
@@ -78,14 +78,21 @@ export interface AgentRun {
   agentChain: boolean;
 }
 
+/** Where a run keeps the tool context of each of its agents. */
+export interface ToolContexts<TContext> {
+  byAgentId: Map<string, TContext>;
+  build: (input: { agent: Agent; config: InitializedAgent }) => TContext;
+}
+
 /** What differs between the entry points. Each function is already bound to the run it serves. */
-export interface AgentRunHost<TAdmitted, TTurn extends RunTurn = RunTurn>
+export interface AgentRunHost<TAdmitted, TTurn extends RunTurn = RunTurn, TContext = unknown>
   extends Pick<InitializeAgentParams, 'resolveWebSearchGrant' | 'resolveLinkedInstructions'> {
   /** The entry point's own checks and reads, which run beside the ones of the run's access. */
   admit: () => Promise<TAdmitted>;
   /** Settles what the main agent is set up from. Nothing has been loaded for an agent yet. */
   settle: (admitted: TAdmitted, access: RunAccess) => TTurn | Promise<TTurn>;
-  skills: SkillAccessDeps<SkillIds[number]>;
+  /** Whether the caller's role may use skills comes from `resolveToolRoleGrants`. */
+  skills: Omit<SkillAccessDeps<SkillIds[number]>, 'canUseSkills'>;
   resolveToolRoleGrants: () => Promise<ToolRoleGrants>;
   resolveMemoryAvailability: (capabilities: ReadonlySet<string>) => boolean | Promise<boolean>;
   loadTools: LoadTools;
@@ -94,8 +101,8 @@ export interface AgentRunHost<TAdmitted, TTurn extends RunTurn = RunTurn>
     params: ConnectedAgentsParams,
     onAgentInitialized: OnAgentInitializedCallback,
   ) => Promise<DiscoverConnectedAgentsResult>;
-  /** Told of every agent as soon as it is set up, also of one that no handoff reaches after all. */
-  onAgent: OnAgentInitializedCallback;
+  /** Each agent's tool context is built once it is set up, also for one no handoff reaches. */
+  toolContexts: ToolContexts<TContext>;
 }
 
 /** What every further agent of the run is set up with. */
@@ -125,6 +132,7 @@ export function createToolLoader(
 ): LoadTools {
   return async function loadTools({
     tools,
+    actions,
     model,
     agentId,
     provider,
@@ -137,7 +145,15 @@ export function createToolLoader(
     attachedEnvironmentOptOut,
     accessibleMcpServerNames,
   }) {
-    const agent = { id: agentId, tools, provider, model, tool_options, repositoryInstructions };
+    const agent = {
+      id: agentId,
+      tools,
+      actions,
+      provider,
+      model,
+      tool_options,
+      repositoryInstructions,
+    };
     try {
       return await load({
         agent,
@@ -189,9 +205,9 @@ function canAuthor(agent: Agent, access: RunAccess): boolean {
  * that one can hand over to. What an entry point decides itself, such as who may call, comes in
  * through `host`. Neither a request nor a response is known here, and nothing is written to one.
  */
-export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn>(
+export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn, TContext>(
   run: AgentRun,
-  host: AgentRunHost<TAdmitted, TTurn>,
+  host: AgentRunHost<TAdmitted, TTurn, TContext>,
 ): Promise<PreparedAgentRun<TTurn>> {
   const { user, signal, appConfig, requestFiles, conversationId } = run;
   const agentsConfig = appConfig?.endpoints?.[EModelEndpoint.agents];
@@ -200,7 +216,12 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn>(
   const fileSearchEnabled = capabilities.has(AgentCapabilities.file_search);
   const skillsCapabilityEnabled = capabilities.has(AgentCapabilities.skills);
 
-  /** Independent reads, so they run together. The role is not read for two tools that are off. */
+  /** Read once, and not at all while everything it decides on here is off. */
+  const roleGrants =
+    codeEnabled || fileSearchEnabled || skillsCapabilityEnabled
+      ? host.resolveToolRoleGrants()
+      : null;
+  /** Independent reads, so they run together. */
   const [memoryAvailable, skillAccess, admitted, toolRoleGrants] = await Promise.all([
     host.resolveMemoryAvailability(capabilities),
     loadSkillAccess(
@@ -211,10 +232,10 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn>(
         idOnTheSource: user.idOnTheSource,
         appConfig,
       },
-      host.skills,
+      { ...host.skills, canUseSkills: async () => (await roleGrants)?.skills === true },
     ),
     host.admit(),
-    codeEnabled || fileSearchEnabled ? host.resolveToolRoleGrants() : null,
+    roleGrants,
   ]);
 
   const access: RunAccess = {
@@ -271,7 +292,10 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn>(
     accessibleSkillIds: scopeSkills(agent, access.accessibleSkillIds, access),
     skillAuthoringAvailable: canAuthor(agent, access),
   });
-  host.onAgent(primaryConfig.id, agent, primaryConfig);
+  const onAgent: OnAgentInitializedCallback = (agentId, agent, config) => {
+    host.toolContexts.byAgentId.set(agentId, host.toolContexts.build({ agent, config }));
+  };
+  onAgent(primaryConfig.id, agent, primaryConfig);
 
   const connected: ConnectedAgentsParams = {
     ...shared,
@@ -282,7 +306,7 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn>(
   };
   const hasHandoffs = !!primaryConfig.edges?.length;
   const { edges, agentConfigs, skippedAgentIds, userMCPAuthMap } =
-    await host.discoverConnectedAgents(connected, host.onAgent);
+    await host.discoverConnectedAgents(connected, onAgent);
   primaryConfig.edges = edges;
   return {
     turn,

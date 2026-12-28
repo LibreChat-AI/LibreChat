@@ -9,9 +9,13 @@ import { auditUsage, byAttempt, Store } from './store.mts';
 import { MODELS, NATIVE, PROVIDER, THINKING } from './config.mts';
 import { Normalizer, settleOrder } from './normalize.mts';
 import { Provider } from './provider.mts';
+import { Partner } from './partner.mts';
 import { Timeline } from './timeline.mts';
 import { Client } from './client.mts';
-import { Server } from './server.mts';
+import { Search } from './search.mts';
+import { Identity } from './idp.mts';
+import { HOSTED, Server } from './server.mts';
+import { countFenced, eitherFirst, settle as timeless } from './redis.mts';
 import { text } from './json.mts';
 import { Code } from './code.mts';
 import { Mcp } from './mcp.mts';
@@ -37,11 +41,14 @@ export class Harness {
   readonly provider = new Provider(this.timeline);
   readonly mcp = new Mcp(this.timeline);
   readonly code = new Code();
+  readonly search = new Search();
+  readonly partner = new Partner();
+  readonly identity = new Identity();
   readonly server: Server;
   readonly client = new Client(() => this.server.origin, this.timeline);
   private stored: Store | undefined;
   private account: Owner | undefined;
-  private urls: { provider: string; mcp: string; code?: string } = { provider: '', mcp: '' };
+  private urls: Parameters<Server['start']>[0] = { provider: '', mcp: '' };
   private setup: Setup;
 
   constructor(setup: Setup = {}) {
@@ -64,6 +71,14 @@ export class Harness {
       provider: await this.provider.start(),
       mcp: await this.mcp.start(),
       ...(this.setup.code && { code: await this.code.start() }),
+      ...(this.setup.search && { search: await this.search.start() }),
+      ...(this.setup.limited && { partner: await this.partner.start() }),
+      ...(this.setup.signIn && {
+        identity: { issuer: await this.identity.start(), ca: this.identity.ca },
+      }),
+      ...(this.setup.stored && {
+        service: { issuer: await this.identity.start(), ca: this.identity.ca },
+      }),
     };
     await this.server.start(this.urls);
     this.stored = new Store(this.server.mongo);
@@ -79,8 +94,19 @@ export class Harness {
 
   async stop(): Promise<void> {
     await this.stored?.stop();
-    await this.server.stop();
-    await Promise.all([this.provider.stop(), this.mcp.stop(), this.code.stop()]);
+    try {
+      await this.server.stop();
+    } finally {
+      /* One that still listens keeps the file from ending, whatever has failed. */
+      await Promise.all([
+        this.provider.stop(),
+        this.mcp.stop(),
+        this.code.stop(),
+        this.search.stop(),
+        this.partner.stop(),
+        this.identity.stop(),
+      ]);
+    }
   }
 
   /** Creates an account with an API key of its own. */
@@ -94,6 +120,13 @@ export class Harness {
     const token = text(session, 'token');
     const key = await this.client.expect('/api/api-keys', { token, body: { name: 'golden' } });
     return { token, key: text(key, 'key'), id: text(session, 'user', 'id') };
+  }
+
+  /** Has everything that calls the server do so as this person, and returns who did before. */
+  become(person: Owner): Owner {
+    const last = this.owner;
+    this.account = person;
+    return last;
   }
 
   /** A normalizer that knows the names every case shares. */
@@ -127,10 +160,14 @@ export class Case {
   }
 
   /** Creates an agent through the app's own route and returns its id. */
-  async agent(label: string, options: Json & { model?: Model } = {}): Promise<string> {
+  async agent(
+    label: string,
+    options: Json & { model?: Model } = {},
+    token = this.harness.owner.token,
+  ): Promise<string> {
     const { model = 'main', ...rest } = options;
     const created = await this.harness.client.expect('/api/agents', {
-      token: this.harness.owner.token,
+      token,
       body: {
         name: `Golden ${label}`,
         provider: ENDPOINTS[model] ?? PROVIDER,
@@ -207,20 +244,23 @@ export function golden(
     const attempts = options.parallel
       ? [...provider.attempts].sort((a, b) => (a.model < b.model ? -1 : 1))
       : provider.attempts;
+    const conversations = await store.fresh('conversations');
+    const messages = await store.fresh('messages');
     const recorded = current.names.apply({
       caller: seen,
       provider: attempts,
       mcp: mcp.toolCalls(),
       stored: {
-        conversations: await store.fresh('conversations'),
-        messages: await store.fresh('messages'),
+        conversations,
+        messages,
         usage: byAttempt(transactions),
         keyRuns: await store.fresh('agentkeyruns'),
       },
     });
-    const write = UPDATE && !options.compareOnly;
-    const settle = options.settle ?? ((value) => value);
+    const write = UPDATE && !options.compareOnly && !HOSTED;
+    const settle = options.settle ?? (HOSTED ? withRedis : (value: unknown) => value);
     compare(name, options.parallel ? settleOrder(recorded) : recorded, { write, settle });
+    if (HOSTED) compareFenced(name, [...conversations, ...messages]);
   });
 }
 
@@ -240,6 +280,23 @@ function compare(
   assert.deepEqual(settle(actual), settle(recorded), `${name} changed`);
 }
 
+/** With a process of its own a run also has Redis, which the recordings were made without. */
+const withRedis = (value: unknown): unknown => eitherFirst(timeless(value));
+
+/** Compares with `recordings/redis.json` how many rows of a case note the run that owns them. */
+function compareFenced(name: string, rows: unknown[]): void {
+  const file = path.join(RECORDINGS, 'redis.json');
+  const recorded = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  const fenced = countFenced(rows);
+  if (UPDATE) {
+    const all = Object.entries({ ...recorded, [name]: fenced }).filter(([, count]) => count !== 0);
+    all.sort(([a], [b]) => (a < b ? -1 : 1));
+    fs.writeFileSync(file, `${JSON.stringify(Object.fromEntries(all), null, 2)}\n`);
+    return;
+  }
+  assert.equal(fenced, recorded[name] ?? 0, `${name}: rows that note the run that owns them`);
+}
+
 /** Starts a harness for the file that calls it, and stops it after the last test. */
 export function setup(options: Setup = {}): Harness {
   const harness = new Harness(options);
@@ -249,20 +306,29 @@ export function setup(options: Setup = {}): Harness {
 }
 
 /** As `setup`, with a second server of the same installation; `second` talks to that one. */
-export function pair(options: Setup): { harness: Harness; second: Client } {
+export function pair(
+  options: Setup,
+  { late = false } = {},
+): { harness: Harness; second: Client; log: () => string; join: () => Promise<void> } {
   const harness = new Harness(options);
   let other: Server | undefined;
+  const join = async () => {
+    ({ server: other } = await harness.beside(options));
+  };
   before(
     async () => {
       await harness.start();
-      ({ server: other } = await harness.beside(options));
+      if (!late) await join();
     },
     { timeout: 400_000 },
   );
   after(
     async () => {
-      await other?.stop();
-      await harness.stop();
+      try {
+        await other?.stop();
+      } finally {
+        await harness.stop();
+      }
     },
     { timeout: 60_000 },
   );
@@ -270,5 +336,6 @@ export function pair(options: Setup): { harness: Harness; second: Client } {
     if (!other) throw new Error('The second server has not started');
     return other.origin;
   };
-  return { harness, second: new Client(origin, harness.timeline) };
+  const log = () => other?.tail() ?? '';
+  return { harness, second: new Client(origin, harness.timeline), log, join };
 }

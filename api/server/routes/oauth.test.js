@@ -25,6 +25,10 @@ const mockCreateOAuthErrorHandler = jest.fn((options) => {
   return mockOAuthErrorHandler;
 });
 const mockPassportAuthenticate = jest.fn(() => (_req, _res, next) => next());
+const mockSetBalanceConfig = jest.fn((req, _res, next) => {
+  req.balanceSynced = true;
+  next();
+});
 
 jest.mock('passport', () => ({
   authenticate: (...args) => mockPassportAuthenticate(...args),
@@ -50,7 +54,14 @@ jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   createOAuthErrorHandler: (...args) => mockCreateOAuthErrorHandler(...args),
   createOpenIDCallbackAuthenticator: (...args) => mockCreateOpenIDCallbackAuthenticator(...args),
-  createSetBalanceConfig: jest.fn(() => (_req, _res, next) => next()),
+  createSetBalanceConfig: jest.fn(() => (req, res, next) => mockSetBalanceConfig(req, res, next)),
+}));
+
+jest.mock('~/strategies/samlStrategy', () => ({
+  samlRelay: {
+    start: (_req, _res, next) => next(),
+    verify: () => (_req, _res, next) => next(),
+  },
 }));
 
 const mockMarkOAuthNavigation = jest.fn((req, _res, next) => {
@@ -130,6 +141,14 @@ describe('OAuth route failure logging', () => {
 
     expect(mockMarkOAuthNavigation).toHaveBeenCalled();
     expect(mockOAuthHandler.mock.calls[0][0].isOAuthNavigation).toBe(true);
+  });
+
+  it('syncs the balance config before completing a SAML sign-in', async () => {
+    const app = createApp();
+
+    await request(app).post('/oauth/saml/callback').expect(204);
+
+    expect(mockOAuthHandler.mock.calls[0][0].balanceSynced).toBe(true);
   });
 
   it('wires the package OpenID callback middleware into the route', async () => {

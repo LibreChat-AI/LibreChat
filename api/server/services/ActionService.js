@@ -1,23 +1,21 @@
-const jwt = require('jsonwebtoken');
 const { nanoid } = require('nanoid');
 const { GraphEvents, sleep } = require('@librechat/agents');
 const { tool } = require('@librechat/agents/langchain/tools');
-const { logger, decryptV2 } = require('@librechat/data-schemas');
+const { logger } = require('@librechat/data-schemas');
 const {
   sendEvent,
   isAbortError,
-  logAxiosError,
-  detachOnAbort,
-  getTokenExpiresAt,
   getSafeErrorMetadata,
+  describeActionFailure,
   getOAuthCallbackUrl,
-  refreshAccessToken,
   GenerationJobManager,
-  createSSRFSafeAgents,
+  getActionTransport,
   encryptSensitiveValue,
-  decryptSensitiveValue,
+  createActionSignIn,
+  createActionTokenReader,
   validateActionOAuthMetadata,
   assertActionSignInAttended,
+  signActionSignInState,
 } = require('@librechat/api');
 const {
   Time,
@@ -31,9 +29,12 @@ const { findToken, updateToken, createToken, getActions } = require('~/models');
 const { getActionFlowStateManager } = require('~/config');
 const { getLogStores } = require('~/cache');
 
-const JWT_SECRET = process.env.JWT_SECRET;
 const protocolRegex = /^https?:\/\//;
 const replaceSeparatorRegex = new RegExp(actionDomainSeparator, 'g');
+
+const getFlows = () => getActionFlowStateManager(getLogStores(CacheKeys.FLOWS));
+const readActionToken = createActionTokenReader({ findToken, updateToken, createToken, getFlows });
+const openActionSignIn = createActionSignIn({ getFlows, read: readActionToken });
 
 /** @param {string} domain */
 function stripProtocol(domain) {
@@ -60,51 +61,22 @@ function legacyDomainEncode(domain) {
 }
 
 /**
- * Encodes or decodes a domain name to/from base64, or replacing periods with a custom separator.
+ * Encodes the hostname of an action for the name of its tools, which may only have the characters
+ * of `[a-zA-Z0-9_-]` and 64 of them. Strips the protocol first, because all `https://` URLs share
+ * the same 10 characters in base64.
  *
- * Necessary due to `[a-zA-Z0-9_-]*` Regex Validation, limited to a 64-character maximum.
- * Strips protocol prefix before encoding to prevent base64 collisions
- * (all `https://` URLs share the same 10-char base64 prefix).
- *
- * @param {string} domain - The domain name to encode/decode.
- * @param {boolean} inverse - False to decode from base64, true to encode to base64.
- * @returns {Promise<string>} Encoded or decoded domain string.
+ * @param {string} domain
+ * @returns {Promise<string | undefined>}
  */
-async function domainParser(domain, inverse = false) {
+async function domainParser(domain) {
   if (!domain) {
     return;
   }
-
-  const domainsCache = getLogStores(CacheKeys.ENCODED_DOMAINS);
-
-  if (inverse) {
-    const hostname = stripProtocol(domain);
-    const cachedDomain = await domainsCache.get(hostname);
-    if (cachedDomain) {
-      return hostname;
-    }
-
-    if (hostname.length <= Constants.ENCODED_DOMAIN_LENGTH) {
-      return hostname.replace(/\./g, actionDomainSeparator);
-    }
-
-    const modifiedDomain = Buffer.from(hostname).toString('base64');
-    const key = modifiedDomain.substring(0, Constants.ENCODED_DOMAIN_LENGTH);
-    await domainsCache.set(key, modifiedDomain);
-    return key;
+  const hostname = stripProtocol(domain);
+  if (hostname.length <= Constants.ENCODED_DOMAIN_LENGTH) {
+    return hostname.replace(/\./g, actionDomainSeparator);
   }
-
-  const cachedDomain = await domainsCache.get(domain);
-  if (!cachedDomain) {
-    return domain.replace(replaceSeparatorRegex, '.');
-  }
-
-  try {
-    return Buffer.from(cachedDomain, 'base64').toString('utf-8');
-  } catch (error) {
-    logger.error(`Failed to parse domain (possibly not base64): ${domain}`, error);
-    return domain;
-  }
+  return Buffer.from(hostname).toString('base64').substring(0, Constants.ENCODED_DOMAIN_LENGTH);
 }
 
 /**
@@ -135,6 +107,7 @@ async function loadActionSets(query) {
  * @param {boolean} [params.useSSRFProtection] - When true, uses SSRF-safe HTTP agents that validate resolved IPs at connect time.
  * @param {string[] | null} [params.allowedAddresses] - Optional admin exemption list of host:port pairs that bypass the SSRF private-IP block.
  * @param {string[] | null} [params.allowedDomains] - `actions.allowedDomains`; the OAuth endpoints must match it when it is set.
+ * @param {string[] | null} [params.operatorDomains] - librechat.yaml's own `actions.allowedDomains`, whose hosts an outbound proxy may look up.
  * @param {number} [params.maxResponseBytes] - Maximum decoded Action response size.
  * @param {number} [params.timeoutMs] - Milliseconds before an action HTTP call is abandoned.
  * @returns { Promise<typeof tool | { _call: (toolInput: Object | string) => unknown}> } An object with `_call` method to execute the tool input.
@@ -154,10 +127,13 @@ async function createActionTool({
   useSSRFProtection = false,
   allowedAddresses,
   allowedDomains,
+  operatorDomains,
   maxResponseBytes,
   timeoutMs,
 }) {
-  const ssrfAgents = useSSRFProtection ? createSSRFSafeAgents(allowedAddresses) : undefined;
+  const transport = useSSRFProtection
+    ? getActionTransport(requestBuilder.domain, allowedAddresses, operatorDomains)
+    : undefined;
   /** @type {(toolInput: Object | string, config: GraphRunnableConfig) => Promise<unknown>} */
   const _call = async (toolInput, config) => {
     try {
@@ -173,6 +149,13 @@ async function createActionTool({
 
             const action_id = action.action_id;
             const identifier = `${userId}:${action.action_id}`;
+            const signIn = openActionSignIn({
+              userId,
+              action,
+              metadata,
+              encrypted,
+              limits: { allowedAddresses, allowedDomains, operatorDomains, timeoutMs },
+            });
             const requestLogin = async () => {
               assertActionSignInAttended(unattended);
               const { args: _args, stepId, ...toolCall } = config.toolCall ?? {};
@@ -185,7 +168,7 @@ async function createActionTool({
                 action_id,
               };
 
-              const stateToken = jwt.sign(statePayload, JWT_SECRET, { expiresIn: '10m' });
+              const stateToken = signActionSignInState(statePayload, process.env);
               try {
                 const redirectUri = getOAuthCallbackUrl(
                   process.env.DOMAIN_SERVER || 'http://localhost:3080',
@@ -231,17 +214,8 @@ async function createActionTool({
                   config?.signal,
                 );
                 logger.debug('Waiting for OAuth Authorization response', { action_id, identifier });
-                /** Detached rather than signalled. This key is `userId:action_id`,
-                 *  so a second run for the same action joins this very flow and
-                 *  the browser's OAuth callback reads its metadata to exchange
-                 *  the code; `monitorFlow` deletes the key when a waiter's signal
-                 *  aborts, which would strand the other run and discard an
-                 *  authorization the user already granted. Stopping only this
-                 *  waiter leaves the flow to finish for whoever else needs it,
-                 *  while keeping a late authorization from resuming this call
-                 *  into the API request below. */
-                const result = await detachOnAbort(
-                  flowManager.createFlow(identifier, 'oauth', {
+                const token = await signIn.wait(
+                  {
                     state: stateToken,
                     userId: userId,
                     client_url: metadata.auth.client_url,
@@ -249,11 +223,12 @@ async function createActionTool({
                     token_exchange_method: metadata.auth.token_exchange_method,
                     allowedAddresses,
                     allowedDomains,
+                    operatorDomains,
                     timeout: timeoutMs,
                     /** Encrypted values */
                     encrypted_oauth_client_id: encrypted.oauth_client_id,
                     encrypted_oauth_client_secret: encrypted.oauth_client_secret,
-                  }),
+                  },
                   config?.signal,
                 );
                 logger.debug('Received OAuth Authorization response', { action_id, identifier });
@@ -268,10 +243,8 @@ async function createActionTool({
                   sendEvent(res, successEventData);
                 }
                 await sleep(3000);
-                metadata.oauth_access_token = result.access_token;
-                metadata.oauth_refresh_token = result.refresh_token;
-                const expiresAt = getTokenExpiresAt(result.expires_in);
-                metadata.oauth_token_expires_at = expiresAt?.toISOString();
+                metadata.oauth_access_token = token.access_token;
+                metadata.oauth_token_expires_at = token.expires_at;
               } catch (error) {
                 /** A stopped run is not an authentication failure. Relabelling it
                  *  loses the abort identity every downstream boundary keys on and
@@ -285,83 +258,10 @@ async function createActionTool({
               }
             };
 
-            const tokenPromises = [];
-            tokenPromises.push(findToken({ userId, type: 'oauth', identifier }));
-            tokenPromises.push(
-              findToken({
-                userId,
-                type: 'oauth_refresh',
-                identifier: `${identifier}:refresh`,
-              }),
-            );
-            const [tokenData, refreshTokenData] = await Promise.all(tokenPromises);
-
-            if (tokenData) {
-              // Valid token exists, add it to metadata for setAuth
-              metadata.oauth_access_token = await decryptV2(tokenData.token);
-              if (refreshTokenData) {
-                metadata.oauth_refresh_token = await decryptV2(refreshTokenData.token);
-              }
-              metadata.oauth_token_expires_at = tokenData.expiresAt.toISOString();
-            } else if (!refreshTokenData) {
-              // No tokens exist, need to authenticate
-              await requestLogin();
-            } else if (refreshTokenData) {
-              // Refresh token is still valid, use it to get new access token
-              try {
-                const refresh_token = await decryptV2(refreshTokenData.token);
-                const refreshTokens = async () =>
-                  await refreshAccessToken(
-                    {
-                      userId,
-                      identifier,
-                      refresh_token,
-                      client_url: metadata.auth.client_url,
-                      encrypted_oauth_client_id: encrypted.oauth_client_id,
-                      token_exchange_method: metadata.auth.token_exchange_method,
-                      encrypted_oauth_client_secret: encrypted.oauth_client_secret,
-                      allowedAddresses,
-                      allowedDomains,
-                      timeout: timeoutMs,
-                    },
-                    {
-                      findToken,
-                      updateToken,
-                      createToken,
-                    },
-                  );
-                const flowsCache = getLogStores(CacheKeys.FLOWS);
-                const flowManager = getActionFlowStateManager(flowsCache);
-                /** Also shared across this user's runs for the action; see the
-                 *  authorization flow above for why it is detached, not
-                 *  signalled. */
-                const refreshData = await detachOnAbort(
-                  flowManager.createFlowWithHandler(
-                    `${identifier}:refresh`,
-                    'oauth_refresh',
-                    refreshTokens,
-                  ),
-                  config?.signal,
-                );
-                metadata.oauth_access_token = refreshData.access_token;
-                if (refreshData.refresh_token) {
-                  metadata.oauth_refresh_token = refreshData.refresh_token;
-                }
-                const expiresAt = getTokenExpiresAt(refreshData.expires_in);
-                metadata.oauth_token_expires_at = expiresAt?.toISOString();
-              } catch (error) {
-                /** The refresh did not fail — this run stopped waiting on it.
-                 *  Falling through to `requestLogin` would emit an OAuth prompt
-                 *  and open pending authorization state for a turn that is over. */
-                if (isAbortError(error)) {
-                  throw error;
-                }
-                logger.error(
-                  'Failed to refresh token, requesting new login:',
-                  getSafeErrorMetadata(error),
-                );
-                await requestLogin();
-              }
+            const token = await signIn.read(config?.signal);
+            if (token) {
+              metadata.oauth_access_token = token.access_token;
+              metadata.oauth_token_expires_at = token.expires_at;
             } else {
               await requestLogin();
             }
@@ -376,13 +276,13 @@ async function createActionTool({
           ) {
             throw error;
           }
-          throw new Error(`Authentication failed: ${error.message}`);
+          throw new Error(`Authentication failed: ${error.message}`, { cause: error });
         }
       }
 
       const response = await preparedExecutor.execute({
         maxResponseBytes,
-        ...ssrfAgents,
+        ...transport,
         timeout: timeoutMs,
         signal: config?.signal,
       });
@@ -392,7 +292,7 @@ async function createActionTool({
       }
       return response.data;
     } catch (error) {
-      /** Surface the cancellation as a cancellation: `logAxiosError` would log it
+      /** Surface the cancellation as a cancellation: `describeActionFailure` would log it
        *  at error level and return its text as the tool's result, presenting a
        *  stopped turn as a failed API call. */
       if (isAbortError(error)) {
@@ -400,7 +300,7 @@ async function createActionTool({
         throw error;
       }
       const message = `API call to ${action.metadata.domain} failed:`;
-      return logAxiosError({ message, error });
+      return describeActionFailure(message, error);
     }
   };
 
@@ -448,42 +348,10 @@ async function encryptMetadata(metadata) {
   return encryptedMetadata;
 }
 
-/**
- * Decrypts sensitive metadata values for an action.
- *
- * @param {ActionMetadata} metadata - The action metadata to decrypt.
- * @returns {Promise<ActionMetadata>} The updated action metadata with decrypted values.
- */
-async function decryptMetadata(metadata) {
-  const decryptedMetadata = { ...metadata };
-
-  // ServiceHttp
-  if (metadata.auth && metadata.auth.type === AuthTypeEnum.ServiceHttp) {
-    if (metadata.api_key) {
-      decryptedMetadata.api_key = await decryptSensitiveValue(metadata.api_key);
-    }
-  }
-
-  // OAuth
-  else if (metadata.auth && metadata.auth.type === AuthTypeEnum.OAuth) {
-    if (metadata.oauth_client_id) {
-      decryptedMetadata.oauth_client_id = await decryptSensitiveValue(metadata.oauth_client_id);
-    }
-    if (metadata.oauth_client_secret) {
-      decryptedMetadata.oauth_client_secret = await decryptSensitiveValue(
-        metadata.oauth_client_secret,
-      );
-    }
-  }
-
-  return decryptedMetadata;
-}
-
 module.exports = {
   legacyDomainEncode,
   createActionTool,
   encryptMetadata,
-  decryptMetadata,
   loadActionSets,
   domainParser,
 };

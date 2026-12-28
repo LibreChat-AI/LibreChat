@@ -1,9 +1,18 @@
-import React, { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, {
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { RefreshCw } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
-import { Button, Spinner } from '@librechat/client';
 import { NAV_CLEARANCE } from '@librechat/chat/components';
 import { useRecoilValue, useSetRecoilState } from 'recoil';
+import { Button, Spinner, ThemeContext } from '@librechat/client';
 import type { ProcessedMermaidSvg } from '~/utils/diagram/export';
 import { isStrictlyNewer } from '~/components/Chat/Messages/Content/Parts/claim';
 import ArtifactRow from '~/components/Chat/Messages/Content/Parts/ArtifactRow';
@@ -221,6 +230,9 @@ export const MermaidRenderer = memo(function MermaidRenderer({
   showHeader = true,
 }: MermaidRendererProps) {
   const localize = useLocalize();
+  /** A diagram is drawn for the appearance it is read in, and paper is white. */
+  const paper =
+    useContext(ThemeContext).resolvedMode === 'dark' ? 'print:invert print:hue-rotate-180' : '';
   const [showCode, setShowCode] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
@@ -339,22 +351,106 @@ export const MermaidRenderer = memo(function MermaidRenderer({
     height: svgDimensions ? `${svgDimensions.height * initialScale}px` : 'auto',
   };
 
+  const renderDialog = (url: string) =>
+    showExpandButton &&
+    onExpand == null && (
+      <MermaidDialog
+        open={isDialogOpen}
+        onOpenChange={setIsDialogOpen}
+        triggerRef={expandButtonRef}
+        blobUrl={url}
+        codeContent={children}
+        exportSvg={processedSvg}
+        exportDimensions={svgDimensions}
+        exportFilename={exportFilename}
+      />
+    );
+
+  const renderCanvas = (url: string) => {
+    const layer = (
+      <div
+        ref={panLayerRef}
+        className={cn(
+          'absolute inset-0 flex items-center justify-center print:transform-none!',
+          isPanning
+            ? 'transition-none'
+            : 'transition-transform duration-100 ease-out motion-reduce:transition-none',
+        )}
+        style={{
+          transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+        }}
+      >
+        <img
+          src={url}
+          alt={localize('com_ui_mermaid_diagram')}
+          className={cn(isLoading && 'opacity-70', 'select-none', paper)}
+          style={diagramStyle}
+          draggable={false}
+        />
+      </div>
+    );
+    const controls = (
+      <ZoomControls
+        zoom={zoom}
+        pan={pan}
+        codeContent={children}
+        onZoomIn={handleZoomIn}
+        onZoomOut={handleZoomOut}
+        onReset={handleResetZoom}
+        className={cn(
+          'absolute inset-e-2 bottom-2 z-10 transition-opacity duration-200 motion-reduce:transition-none print:hidden',
+          NAV_CLEARANCE.edge,
+          showControls ? 'opacity-100' : 'pointer-events-none opacity-0',
+        )}
+      />
+    );
+
+    return (
+      <div
+        ref={bindContainerRef}
+        hidden={showCode}
+        role="group"
+        tabIndex={0}
+        aria-label={localize('com_ui_mermaid_diagram')}
+        className={cn(
+          'relative overflow-hidden',
+          isLoading && 'rounded-md',
+          'p-4 transition-colors duration-200 motion-reduce:transition-none',
+          'focus-visible:ring-text-primary focus-visible:ring-2 focus-visible:outline-hidden',
+          fillContainer && 'h-full rounded-lg',
+          fillContainer || zoom > 1 ? 'touch-none' : 'touch-pan-y',
+          'bg-surface-primary-alt',
+          isPanning ? 'cursor-grabbing' : 'cursor-grab',
+        )}
+        style={fillContainer ? undefined : { height: `${calculatedHeight}px` }}
+        data-testid={fillContainer ? 'mermaid-artifact-canvas' : undefined}
+        onPointerDown={handlePointerDown}
+        onMouseDown={handleMouseDown}
+        onKeyDown={handleKeyDown}
+      >
+        {isLoading ? (
+          <>
+            <div className="border-border-light bg-surface-secondary text-text-secondary absolute inset-s-2 top-2 z-10 flex items-center gap-1 rounded border px-2 py-1 text-xs">
+              <Spinner className="h-3 w-3" />
+            </div>
+            {layer}
+            {controls}
+          </>
+        ) : (
+          <>
+            {layer}
+            {controls}
+          </>
+        )}
+      </div>
+    );
+  };
+
   if (isLoading) {
     if (lastValidSvgRef.current && blobUrl) {
       return (
         <>
-          {showExpandButton && onExpand == null && (
-            <MermaidDialog
-              open={isDialogOpen}
-              onOpenChange={setIsDialogOpen}
-              triggerRef={expandButtonRef}
-              blobUrl={blobUrl}
-              codeContent={children}
-              exportSvg={processedSvg}
-              exportDimensions={svgDimensions}
-              exportFilename={exportFilename}
-            />
-          )}
+          {renderDialog(blobUrl)}
           <div
             className={cn(
               'relative w-full overflow-hidden rounded-lg border transition-colors duration-200 motion-reduce:transition-none',
@@ -391,63 +487,7 @@ export const MermaidRenderer = memo(function MermaidRenderer({
                 </pre>
               </div>
             )}
-            <div
-              ref={bindContainerRef}
-              hidden={showCode}
-              role="group"
-              tabIndex={0}
-              aria-label={localize('com_ui_mermaid_diagram')}
-              className={cn(
-                'relative overflow-hidden rounded-md p-4 transition-colors duration-200 motion-reduce:transition-none',
-                'focus-visible:ring-text-primary focus-visible:ring-2 focus-visible:outline-hidden',
-                fillContainer && 'h-full rounded-lg',
-                fillContainer || zoom > 1 ? 'touch-none' : 'touch-pan-y',
-                'bg-surface-primary-alt',
-                isPanning ? 'cursor-grabbing' : 'cursor-grab',
-              )}
-              style={fillContainer ? undefined : { height: `${calculatedHeight}px` }}
-              data-testid={fillContainer ? 'mermaid-artifact-canvas' : undefined}
-              onPointerDown={handlePointerDown}
-              onMouseDown={handleMouseDown}
-              onKeyDown={handleKeyDown}
-            >
-              <div className="border-border-light bg-surface-secondary text-text-secondary absolute inset-s-2 top-2 z-10 flex items-center gap-1 rounded border px-2 py-1 text-xs">
-                <Spinner className="h-3 w-3" />
-              </div>
-              <div
-                ref={panLayerRef}
-                className={cn(
-                  'absolute inset-0 flex items-center justify-center',
-                  isPanning
-                    ? 'transition-none'
-                    : 'transition-transform duration-100 ease-out motion-reduce:transition-none',
-                )}
-                style={{
-                  transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-                }}
-              >
-                <img
-                  src={blobUrl}
-                  alt={localize('com_ui_mermaid_diagram')}
-                  className="opacity-70 select-none"
-                  style={diagramStyle}
-                  draggable={false}
-                />
-              </div>
-              <ZoomControls
-                zoom={zoom}
-                pan={pan}
-                codeContent={children}
-                onZoomIn={handleZoomIn}
-                onZoomOut={handleZoomOut}
-                onReset={handleResetZoom}
-                className={cn(
-                  'absolute inset-e-2 bottom-2 z-10 transition-opacity duration-200 motion-reduce:transition-none',
-                  NAV_CLEARANCE.edge,
-                  showControls ? 'opacity-100' : 'pointer-events-none opacity-0',
-                )}
-              />
-            </div>
+            {renderCanvas(blobUrl)}
           </div>
         </>
       );
@@ -534,21 +574,10 @@ export const MermaidRenderer = memo(function MermaidRenderer({
 
   return (
     <>
-      {showExpandButton && onExpand == null && (
-        <MermaidDialog
-          open={isDialogOpen}
-          onOpenChange={setIsDialogOpen}
-          triggerRef={expandButtonRef}
-          blobUrl={blobUrl}
-          codeContent={children}
-          exportSvg={processedSvg}
-          exportDimensions={svgDimensions}
-          exportFilename={exportFilename}
-        />
-      )}
+      {renderDialog(blobUrl)}
       <div
         className={cn(
-          'border-border-light relative w-full overflow-hidden rounded-lg border transition-colors duration-200 motion-reduce:transition-none',
+          'border-border-light relative w-full overflow-hidden rounded-lg border transition-colors duration-200 motion-reduce:transition-none print:break-inside-avoid',
           fillContainer && 'h-full rounded-xl',
         )}
         {...hoverHandlers}
@@ -557,7 +586,7 @@ export const MermaidRenderer = memo(function MermaidRenderer({
         {showHeader && (
           <MermaidHeader
             className="border-border-light bg-surface-secondary border-b"
-            actionsClassName="transition-opacity duration-200 motion-reduce:transition-none"
+            actionsClassName="transition-opacity duration-200 motion-reduce:transition-none print:hidden"
             codeContent={children}
             showCode={showCode}
             showExpandButton={showExpandButton}
@@ -577,60 +606,7 @@ export const MermaidRenderer = memo(function MermaidRenderer({
             </pre>
           </div>
         )}
-        <div
-          ref={bindContainerRef}
-          hidden={showCode}
-          role="group"
-          tabIndex={0}
-          aria-label={localize('com_ui_mermaid_diagram')}
-          className={cn(
-            'relative overflow-hidden p-4 transition-colors duration-200 motion-reduce:transition-none',
-            'focus-visible:ring-text-primary focus-visible:ring-2 focus-visible:outline-hidden',
-            fillContainer && 'h-full rounded-lg',
-            fillContainer || zoom > 1 ? 'touch-none' : 'touch-pan-y',
-            'bg-surface-primary-alt',
-            isPanning ? 'cursor-grabbing' : 'cursor-grab',
-          )}
-          style={fillContainer ? undefined : { height: `${calculatedHeight}px` }}
-          data-testid={fillContainer ? 'mermaid-artifact-canvas' : undefined}
-          onPointerDown={handlePointerDown}
-          onMouseDown={handleMouseDown}
-          onKeyDown={handleKeyDown}
-        >
-          <div
-            ref={panLayerRef}
-            className={cn(
-              'absolute inset-0 flex items-center justify-center',
-              isPanning
-                ? 'transition-none'
-                : 'transition-transform duration-100 ease-out motion-reduce:transition-none',
-            )}
-            style={{
-              transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-            }}
-          >
-            <img
-              src={blobUrl}
-              alt={localize('com_ui_mermaid_diagram')}
-              className="select-none"
-              style={diagramStyle}
-              draggable={false}
-            />
-          </div>
-          <ZoomControls
-            zoom={zoom}
-            pan={pan}
-            codeContent={children}
-            onZoomIn={handleZoomIn}
-            onZoomOut={handleZoomOut}
-            onReset={handleResetZoom}
-            className={cn(
-              'absolute inset-e-2 bottom-2 z-10 transition-opacity duration-200 motion-reduce:transition-none',
-              NAV_CLEARANCE.edge,
-              showControls ? 'opacity-100' : 'pointer-events-none opacity-0',
-            )}
-          />
-        </div>
+        {renderCanvas(blobUrl)}
       </div>
     </>
   );

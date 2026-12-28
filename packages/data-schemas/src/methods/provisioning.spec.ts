@@ -16,10 +16,13 @@ describe.each([false, true])('principal storage with transactions: %s', (transac
           instanceOpts: [{ args: ['--nounixsocket'] }],
         })
       : await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-    await mongoose.connect(mongo.getUri());
+    await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
     createModels(mongoose);
     // Transactions must not race the fixture’s background collection/index initialization.
-    await Promise.all([mongoose.models.User.init(), mongoose.models.Group.init()]);
+    await Promise.all([
+      mongoose.models.User.createIndexes(),
+      mongoose.models.Group.createIndexes(),
+    ]);
     storage = createPermissionPrincipalMethods(mongoose, invalidate);
   });
   afterAll(async () => {

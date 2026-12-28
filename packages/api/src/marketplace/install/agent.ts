@@ -145,7 +145,7 @@ export interface AgentInstallDeps {
   findToken: (query: { userId: string; type: string; identifier: string }) => Promise<unknown>;
   deleteActions: (query: { agentId: string }) => Promise<unknown>;
   /** Encodes an action domain the way agent tool names and action references carry it. */
-  domainParser: (domain: string, inverse?: boolean) => Promise<string | undefined>;
+  domainParser: (domain: string) => Promise<string | undefined>;
   listingMCP: Pick<ListingMCP, 'serverFor' | 'needsAuth'>;
   findMCPServerByServerName: (
     serverName: string,
@@ -203,6 +203,9 @@ const OPTIONAL_FIELDS = [
   'recursion_limit',
   'hide_sequential_outputs',
   'end_after_tools',
+  'allow_parameter_overrides',
+  'allow_caller_instructions',
+  'memory_access',
 ] as const;
 
 /** Holds the actions' metadata and generated functions to the filters the action routes apply. */
@@ -241,6 +244,9 @@ function fieldsOf(payload: AgentPayload, resolved: Resolved): Record<string, unk
     recursion_limit: payload.recursion_limit,
     hide_sequential_outputs: payload.hide_sequential_outputs,
     end_after_tools: payload.end_after_tools,
+    allow_parameter_overrides: payload.allow_parameter_overrides,
+    allow_caller_instructions: payload.allow_caller_instructions,
+    memory_access: payload.memory_access,
   };
   return {
     name: payload.name,
@@ -509,7 +515,7 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
     action: AgentActionPayload,
   ): Promise<{ encoded: string; tools: string[] }> {
     const parsed = validateAndParseOpenAPISpec(action.raw_spec);
-    const encoded = await deps.domainParser(action.domain, true);
+    const encoded = await deps.domainParser(action.domain);
     if (!parsed.status || !parsed.spec || !encoded) {
       throw Object.assign(new Error('action spec unavailable'), {
         code: ListingErrorCodes.INVALID,

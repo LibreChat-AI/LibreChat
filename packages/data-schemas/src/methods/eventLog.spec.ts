@@ -244,6 +244,21 @@ describe('settle', () => {
     expect(rows.find((row) => row.key === 'evl_b')).toMatchObject({ outcome: 'skipped' });
     expect(rows.find((row) => row.key === 'evl_b')?.delivery).toBeUndefined();
   });
+
+  it('settles an event turned away before it was queued, but not one queued meanwhile', async () => {
+    await log.decide([pending({ key: 'evl_a' }), pending({ key: 'evl_b' })]);
+    await log.settle([{ key: 'evl_b', outcome: 'queued', delivery: 'dlv_b' }]);
+    await log.settle([
+      { key: 'evl_a', outcome: 'skipped', reason: 'queue_full' },
+      { key: 'evl_b', outcome: 'skipped', reason: 'queue_full' },
+    ]);
+    const rows = await stored();
+    expect(rows.find((row) => row.key === 'evl_a')).toMatchObject({
+      outcome: 'skipped',
+      reason: 'queue_full',
+    });
+    expect(rows.find((row) => row.key === 'evl_b')).toMatchObject({ outcome: 'queued' });
+  });
 });
 
 describe('list', () => {

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Connection, Watch } from 'librechat-data-provider';
+import type { Connection, Watch, WatchHold } from 'librechat-data-provider';
 import type { WatchRecord } from '~/models/watch';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { createAgentEventWatchModel } from '~/models/watch';
@@ -9,7 +9,16 @@ import { runAsSystem } from '~/config/tenantContext';
 /** A watch before it is stored: every field the store does not assign. */
 export type WatchDraft = Pick<
   Watch,
-  'conversationId' | 'agentId' | 'subscription' | 'connection' | 'item' | 'label' | 'url'
+  | 'conversationId'
+  | 'agentId'
+  | 'subscription'
+  | 'connection'
+  | 'item'
+  | 'label'
+  | 'url'
+  | 'madeBy'
+  | 'instructions'
+  | 'events'
 >;
 
 /** How many watches a conversation may hold, and how long a new or renewed one lasts. */
@@ -50,8 +59,14 @@ export type Watches = {
   get: (id: string, owner: string, now?: Date) => Promise<Watch | null>;
   /** The watches an owner's conversation holds that have not ended, oldest first. */
   list: (owner: string, conversationId: string, now?: Date) => Promise<Watch[]>;
+  /** The latest watches one of an owner's subscriptions has, in every conversation. */
+  under: (subscription: string, owner: string, limit: number, now?: Date) => Promise<Watch[]>;
+  /** Keeps why a watch's event did not reach its conversation; `null` once one may again. */
+  hold: (id: string, owner: string, held: WatchHold | null) => Promise<void>;
   /** Ends an owner's watch; `false` when the owner had none by that id. */
   remove: (id: string, owner: string) => Promise<boolean>;
+  /** Ends the watches the `subscribe` tool made under one of an owner's subscriptions. */
+  end: (subscription: string, owner: string) => Promise<void>;
   /** Ends the watch an owner's conversation holds on an item; `false` when there was none. */
   drop: (owner: string, conversationId: string, item: string) => Promise<boolean>;
   /**
@@ -109,6 +124,10 @@ function view(row: WatchRecord): Watch {
     ...(row.url != null && { url: row.url }),
     ...(row.origin != null && { origin: row.origin }),
     ...(row.pending === true && { pending: true }),
+    ...(row.madeBy != null && { madeBy: row.madeBy }),
+    ...(row.instructions != null && { instructions: row.instructions }),
+    ...(row.events != null && { events: row.events }),
+    ...(row.held != null && { held: row.held }),
     createdAt: new Date(row.createdAt).toISOString(),
     expiresAt: new Date(row.expiresAt).toISOString(),
   };
@@ -133,6 +152,10 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
    * no longer a claim: the agent asked to follow the item here through that subscription, and a
    * claim moved to it could collide with the claim it holds elsewhere. Its own subscription has
    * then given the item up, and its next event about it claims afresh.
+   *
+   * A watch the `subscribe` tool makes says what reaches the chat, which a claim does not, so
+   * it takes a claim's place under the same subscription too. Renewed any other way, a watch
+   * that tool made stays its own, with the access check that goes with it.
    */
   async function renew(owner: string, draft: WatchDraft, expiresAt: Date, now: Date) {
     const mine = {
@@ -141,12 +164,15 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
       item: draft.item,
       expiresAt: { $gt: now },
     };
-    const claimed = await Model.findOneAndUpdate(
-      { ...mine, origin: { $type: 'string' as const }, subscription: draft.subscription },
-      { $set: { expiresAt } },
-      { returnDocument: 'after' },
-    ).lean<WatchRecord>();
-    if (claimed != null) return claimed;
+    const { madeBy, instructions, events } = draft;
+    if (madeBy == null) {
+      const claimed = await Model.findOneAndUpdate(
+        { ...mine, origin: { $type: 'string' as const }, subscription: draft.subscription },
+        { $set: { expiresAt } },
+        { returnDocument: 'after' },
+      ).lean<WatchRecord>();
+      if (claimed != null) return claimed;
+    }
     return Model.findOneAndUpdate(
       mine,
       {
@@ -157,8 +183,19 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
           connection: draft.connection,
           label: draft.label,
           ...(draft.url != null && { url: draft.url }),
+          ...(madeBy != null && { madeBy }),
+          ...(instructions != null && { instructions }),
+          ...(events != null && { events }),
         },
-        $unset: { origin: 1, pending: 1 },
+        $unset: {
+          origin: 1,
+          pending: 1,
+          ...(madeBy != null && {
+            held: 1,
+            ...(instructions == null && { instructions: 1 }),
+            ...(events == null && { events: 1 }),
+          }),
+        },
       },
       { returnDocument: 'after' },
     ).lean<WatchRecord>();
@@ -201,6 +238,9 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
           slot,
           label: draft.label,
           ...(draft.url != null && { url: draft.url }),
+          madeBy: draft.madeBy,
+          instructions: draft.instructions,
+          events: draft.events,
           expiresAt,
         });
         return { ok: true, value: view(doc.toObject()), created: true };
@@ -231,9 +271,33 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
     return rows.map(view);
   }
 
+  async function under(
+    subscription: string,
+    owner: string,
+    limit: number,
+    now = new Date(),
+  ): Promise<Watch[]> {
+    const rows = await Model.find({ user: owner, subscription, expiresAt: { $gt: now } })
+      .sort({ createdAt: -1 })
+      .limit(limit)
+      .lean<WatchRecord[]>();
+    return rows.map(view);
+  }
+
+  async function hold(id: string, owner: string, held: WatchHold | null): Promise<void> {
+    await Model.updateOne(
+      { id, user: owner, madeBy: 'agent' },
+      held == null ? { $unset: { held: 1 } } : { $set: { held } },
+    );
+  }
+
   async function remove(id: string, owner: string): Promise<boolean> {
     const { deletedCount } = await Model.deleteOne({ id, user: owner });
     return deletedCount === 1;
+  }
+
+  async function end(subscription: string, owner: string): Promise<void> {
+    await Model.deleteMany({ user: owner, subscription, madeBy: 'agent' });
   }
 
   async function drop(owner: string, conversationId: string, item: string): Promise<boolean> {
@@ -360,5 +424,20 @@ export function createWatches(mongoose: typeof import('mongoose')): Watches {
     });
   }
 
-  return { add, get, list, remove, drop, following, count, labels, claim, publish, release };
+  return {
+    add,
+    get,
+    list,
+    under,
+    hold,
+    remove,
+    end,
+    drop,
+    following,
+    count,
+    labels,
+    claim,
+    publish,
+    release,
+  };
 }

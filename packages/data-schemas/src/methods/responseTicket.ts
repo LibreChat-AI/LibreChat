@@ -1,8 +1,10 @@
 import type { Collection, Filter } from 'mongodb';
 import type { ResponseOwner, StoredResponseRecord } from '~/models/response';
+import type { IndexedModel } from '~/utils/retry';
 import { getTenantId, SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 import { GENERATION_PLACEHOLDER_TTL_MS } from './generationFence';
-import { buildIndexWithRetry } from '~/utils/retry';
+import { createOptionalIndexGate } from '~/utils/gate';
+import { collectionIndex } from '~/utils/retry';
 
 /**
  * Recovery record of one background response whose chat turn is being written. It shares the
@@ -25,7 +27,7 @@ export interface ResponseTicket {
 }
 
 const RECHECK_AFTER_MS = 2 * 60 * 1000;
-const indexes = new WeakMap<object, Promise<unknown>>();
+const indexes = new WeakMap<object, () => Promise<void>>();
 
 export const recheckTime = (): Date => new Date(Date.now() + RECHECK_AFTER_MS);
 export const chatPlaceholder = (token: string): string => 'chat-reservation:' + token;
@@ -43,27 +45,27 @@ export function responseTickets(mongoose: typeof import('mongoose')): Collection
   return mongoose.connection.collection<ResponseTicket>('chatpublicationrepairs');
 }
 
+/** A ticket is unique by its `_id`; these indexes only speed up repair and erasure. */
+export function ticketIndexes(mongoose: typeof import('mongoose')): IndexedModel[] {
+  const tickets = () => responseTickets(mongoose);
+  return [
+    collectionIndex('chatpublicationrepairs.recheckAt', tickets, { recheckAt: 1 }),
+    collectionIndex('chatpublicationrepairs.user', tickets, { user: 1, conversationId: 1 }),
+  ];
+}
+
 export async function ensureTicketIndexes(mongoose: typeof import('mongoose')): Promise<void> {
   const database = mongoose.connection.db;
   if (!database) throw new Error('Response ticket storage unavailable');
   let ready = indexes.get(database);
   if (!ready) {
-    ready = Promise.all([
-      buildIndexWithRetry(
-        () => responseTickets(mongoose).createIndex({ recheckAt: 1 }),
-        'chatpublicationrepairs.recheckAt',
-      ),
-      buildIndexWithRetry(
-        () => responseTickets(mongoose).createIndex({ user: 1, conversationId: 1 }),
-        'chatpublicationrepairs.user',
-      ),
-    ]).catch((error) => {
-      indexes.delete(database);
-      throw error;
-    });
+    const gates = ticketIndexes(mongoose).map((index) => createOptionalIndexGate(() => index));
+    ready = async () => {
+      await Promise.all(gates.map((gate) => gate()));
+    };
     indexes.set(database, ready);
   }
-  await ready;
+  await ready();
 }
 
 /** A later publisher may have opened the same ticket with other ids: that one stays. */

@@ -2,9 +2,10 @@ import {
   StepTypes,
   ContentTypes,
   getRunStepDurationMs,
+  resolveDisplayToolCall,
   getRunStepCloseMetadata,
 } from 'librechat-data-provider';
-import type { Agents, TMessage, PartMetadata } from 'librechat-data-provider';
+import type { Agents, TMessage, ToolRating, PartMetadata } from 'librechat-data-provider';
 import { getStepMetadata, updateContent, isOAuthToolCallName } from './content';
 import { parseJsonField } from '../parts/parseJsonField';
 
@@ -25,11 +26,15 @@ const FILE_AUTHORING_TOOLS = new Set(['create_file', 'edit_file']);
  * file `path`; `file_path` is read too, as `FileAuthoringCall` does.
  */
 export function isSkillAuthoringToolCall(toolCall?: Agents.ToolCall): boolean {
-  if (!toolCall?.name || !FILE_AUTHORING_TOOLS.has(toolCall.name)) {
+  if (!toolCall) {
+    return false;
+  }
+  const resolved = resolveDisplayToolCall(toolCall);
+  if (!resolved.name || !FILE_AUTHORING_TOOLS.has(resolved.name)) {
     return false;
   }
   const filePath =
-    parseJsonField(toolCall.args, 'path') || parseJsonField(toolCall.args, 'file_path');
+    parseJsonField(resolved.args, 'path') || parseJsonField(resolved.args, 'file_path');
   return filePath.startsWith(SKILL_FILE_PREFIX);
 }
 
@@ -215,5 +220,26 @@ export function applyRunStepClosed(
       ...timing,
     },
   };
+  return { ...message, content };
+}
+
+/** Puts the rating of a call on its part. A part of another step is left alone. */
+export function applyToolRating(
+  message: TMessage,
+  { id, index }: Agents.RunStep,
+  rating: ToolRating,
+  editPrefixOffset: number,
+): TMessage | undefined {
+  const at = index + editPrefixOffset;
+  const part = message.content?.[at];
+  if (part?.type !== ContentTypes.TOOL_CALL || !part.tool_call) {
+    return undefined;
+  }
+  const step = 'stepId' in part.tool_call ? part.tool_call.stepId : undefined;
+  if (step != null && step !== id) {
+    return undefined;
+  }
+  const content = [...(message.content ?? [])];
+  content[at] = { ...part, tool_call: { ...part.tool_call, rating } };
   return { ...message, content };
 }

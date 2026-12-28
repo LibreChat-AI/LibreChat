@@ -176,9 +176,16 @@ describe('useMessageActions', () => {
   });
 
   describe('copy', () => {
-    it('reads the copy action and availability through the host', () => {
+    it('reads host availability only when the row asks for it', () => {
       const copyToClipboard = jest.fn();
-      const useMessageCopy = jest.fn(() => ({ copyToClipboard, canCopy: true }));
+      let requested = false;
+      const useMessageCopy = jest.fn(() => ({
+        copyToClipboard,
+        get canCopy() {
+          requested = true;
+          return true;
+        },
+      }));
       const searchResults = {};
       const { result } = renderHook(
         () =>
@@ -192,7 +199,9 @@ describe('useMessageActions', () => {
       );
       expect(useMessageCopy).toHaveBeenCalledWith({ message: reply, searchResults });
       expect(result.current.copyToClipboard).toBe(copyToClipboard);
+      expect(requested).toBe(false);
       expect(result.current.getCanCopy()).toBe(true);
+      expect(requested).toBe(true);
     });
   });
 

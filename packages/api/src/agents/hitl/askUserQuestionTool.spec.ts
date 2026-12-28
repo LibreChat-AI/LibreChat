@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import {
   ASK_USER_QUESTION_TOOL_NAME,
   AskUserQuestionToolDefinition,
@@ -65,6 +66,41 @@ describe('ask_user_question tool contract', () => {
       ).toBe(false);
     });
 
+    test('uses the label of an option without a value', () => {
+      const options = [{ label: 'Birthday party' }, { label: 'Wedding', value: 'wedding' }];
+      const parsed = askUserQuestionToolSchema.parse({ questions: [{ ...question(), options }] });
+      expect(parsed.questions[0].options).toEqual([
+        { label: 'Birthday party', value: 'Birthday party' },
+        { label: 'Wedding', value: 'wedding' },
+      ]);
+    });
+
+    test.each([
+      ['a missing label', { value: 'birthday' }],
+      ['an empty value', { label: 'Birthday', value: '' }],
+      ['an overlong value', { label: 'Birthday', value: 'x'.repeat(501) }],
+    ])('rejects an option with %s', (_case, option) => {
+      const input = { questions: [{ ...question(), options: [option] }] };
+      expect(askUserQuestionToolSchema.safeParse(input).success).toBe(false);
+    });
+
+    test.each([
+      ['batched', { questions: [{ ...question(), options: [{ label: 'Staging' }] }] }],
+      ['legacy', { question: 'Deploy where?', options: [{ label: 'Staging' }] }],
+    ])('asks a %s question whose option has no value', async (_shape, args) => {
+      const validationErrors = new Map();
+      /** Past validation, only the interrupt is left, and it needs a running graph. */
+      await expect(
+        createAskUserQuestionTool(validationErrors).invoke({
+          id: 'tool-1',
+          name: ASK_USER_QUESTION_TOOL_NAME,
+          type: 'tool_call',
+          args,
+        }),
+      ).rejects.toThrow('No configurable found in config');
+      expect(validationErrors.size).toBe(0);
+    });
+
     test('records an overlong option label against the real tool call', async () => {
       const validationErrors = new Map();
       await expect(
@@ -109,8 +145,27 @@ describe('ask_user_question tool contract', () => {
       expect(questions.minItems).toBe(1);
       expect(questions.maxItems).toBe(4);
       expect(questions.items.required).toEqual(['id', 'question']);
-      expect(questions.items.properties.options.items.required).toEqual(['label', 'value']);
+      expect(questions.items.properties.options.items.required).toEqual(['label']);
       expect(questions.items.properties.options.items.properties.label.maxLength).toBe(280);
+    });
+
+    test('matches the option schema a provider receives from the bound tool', () => {
+      const { label, value } =
+        AskUserQuestionToolDefinition.schema.properties.questions.items.properties.options.items
+          .properties;
+      const option = {
+        type: 'object',
+        properties: {
+          label,
+          value: { type: 'string', minLength: value.minLength, maxLength: value.maxLength },
+        },
+        required: ['label'],
+      };
+      expect(z.toJSONSchema(askUserQuestionToolSchema, { io: 'input' })).toMatchObject({
+        properties: {
+          questions: { items: { properties: { options: { items: option } } } },
+        },
+      });
     });
 
     test('describes one batched interaction and forbids sibling calls', () => {
@@ -119,6 +174,14 @@ describe('ask_user_question tool contract', () => {
       expect(instance.description).toContain('one to four related');
       expect(instance.description).toContain('ONE tool call');
       expect(instance.description).toContain('NEVER call this tool in parallel');
+    });
+
+    test('says that an option needs a label and a value, within the portable length', () => {
+      const { description } = AskUserQuestionToolDefinition;
+      expect(description).toContain('Every option needs two fields: "label"');
+      expect(description).toContain('{"label":"Birthday","value":"birthday"}');
+      /** OpenAI-compatible validators reject longer tool descriptions. */
+      expect(description.length).toBeLessThanOrEqual(1024);
     });
   });
 });

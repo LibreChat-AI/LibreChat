@@ -6,6 +6,7 @@ import type { GenerationJobManagerClass } from '~/stream';
 import type { GenerationJob } from '~/types/stream';
 import { GenerationJobManager, GenerationAdmissionDeniedError } from '~/stream';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { getRunTicketId } from '../host/context';
 
 const ACCOUNT_DELETION_ERROR = 'Account deletion is in progress';
 const REMOTE_EXECUTION_ERROR = 'Remote agent execution failed';
@@ -629,6 +630,7 @@ export async function enrollAgentExecution(
       'RUN_ALREADY_ADMITTED',
     );
   let job: GenerationJob;
+  const runTicketId = getRunTicketId();
   try {
     /** The principal predicate replaces the default guard, so admission is one post-commit read
      * and a refused run takes the manager's retire-and-purge path. */
@@ -646,6 +648,7 @@ export async function enrollAgentExecution(
         model: agentId,
         responseMessageId: runId,
         ...(params.retainTerminalPersistence && { terminalPersistenceOwner: 'external' as const }),
+        ...(runTicketId && { runTicketId }),
       },
     });
   } catch (error) {

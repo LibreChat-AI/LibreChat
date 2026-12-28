@@ -47,6 +47,9 @@ export const enqueueAgentQueuedTurnSchema = z.object({
   reasoningOverride: reasoningOverrideSchema.optional(),
   priority: z.boolean().optional(),
   expectedPredecessorCreatedAt: z.number().int().nonnegative().optional(),
+  /** Sent when the reader had already stopped the run it is queued behind, so that run's
+   * aborted end does not hold it for review. */
+  afterStop: z.boolean().optional(),
 });
 export type TEnqueueAgentQueuedTurnRequest = z.infer<typeof enqueueAgentQueuedTurnSchema>;
 

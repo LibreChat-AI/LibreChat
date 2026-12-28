@@ -1,8 +1,11 @@
 import { createHash } from 'crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { logger, getTenantId, tenantStorage } from '@librechat/data-schemas';
 import type { OAuthClientInformation } from '@modelcontextprotocol/sdk/shared/auth.js';
+import type { StdioServerParameters } from '@modelcontextprotocol/client/stdio';
 import type { TokenMethods, TenantContext } from '@librechat/data-schemas';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { Transport } from '@modelcontextprotocol/client';
 import type {
   MCPOAuthTokens,
   OAuthMetadata,
@@ -17,8 +20,11 @@ import type {
   UpstreamTokenProvider,
   UpstreamTokenProviderResolver,
 } from '~/mcp/oauth/obo';
+import type { RunServerQuestion, RunServers, RunTokenQuestion } from '~/agents/host/context';
 import type { AuthIdentityContext } from '~/utils/identity';
 import type { FlowStateManager } from '~/flow/manager';
+import type { FlowState } from '~/flow/types';
+import type { RequestBody } from '~/types';
 import type * as t from './types';
 import {
   MCPTokenStorage,
@@ -38,34 +44,43 @@ import {
   MCPAuthenticationRejectedError,
   isMCPInitializationError,
   MCPOAuthDeferredError,
+  isSignInChallenge,
 } from './errors';
 import {
   isOAuthServer,
   waitUntilDeadline,
+  signsInWithSession,
+  getMCPRequestScope,
   applyRequestHeaders,
   isClientRejectionMessage,
   createDeadlineAbortSignal,
   toCatalogConnectionConfig,
 } from './utils';
 import {
-  resolveScheduledMCPBearerConfig,
-  createScheduledMCPBearerHeaderResolver,
-  isScheduledMCPBearer,
-} from '~/schedules/bearer';
-import {
+  getAuthorizationHeader,
   isDirectOpenIDBearerRecoveryEnabled,
   resolveDirectOpenIDBearerConfig,
   usesDirectOpenIDBearerRecovery,
 } from './openid';
+import {
+  resolveScheduledMCPBearerConfig,
+  createScheduledMCPBearerHeaderResolver,
+  isScheduledMCPBearer,
+} from '~/schedules/bearer';
 import { PENDING_STALE_MS, FlowStateNotFoundError, normalizeExpiresAt } from '~/flow/manager';
 import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oauth/obo';
+import { isStdioOptions, readProgramValues } from './program';
 import { refuseUnattendedOAuth } from './oauth/unattended';
 import { invokeOAuthStart } from './oauth/publication';
+import { getRunSecrets } from '~/agents/host/context';
 import { preProcessGraphTokens } from '~/utils/graph';
+import { assertCredentialHosts } from './hosts';
 import { isAbortError } from '~/utils/errors';
 import { MCPConnection } from './connection';
+import { getServerProxy } from './proxy';
 import { processMCPEnv } from '~/utils';
 import { mcpConfig } from './mcpConfig';
+import { openServer } from './sealed';
 
 export interface ToolDiscoveryResult {
   tools: Tool[] | null;
@@ -84,6 +99,14 @@ type OAuthRequiredEvent = {
   rejectedCredentialSetId?: string | null;
 };
 
+/** What the web process does with one person's stored sign-in at one server. */
+export interface StoredSignIn {
+  current: () => Promise<MCPOAuthTokens | null>;
+  renew: (rejectedCredentialSetId?: string | null) => Promise<MCPOAuthTokens | null>;
+  reject: (credentialSetId: string) => Promise<void>;
+  begin: () => Promise<string | null>;
+}
+
 type OAuthRecoveryPhase = 'silent-refresh' | 'interactive' | 'terminal';
 
 /**
@@ -96,6 +119,7 @@ export class MCPConnectionFactory {
   protected readonly serverConfig: t.MCPOptions;
   /** Unresolved definition used for lifecycle fencing across request-specific substitutions. */
   protected readonly serverDefinition: t.MCPOptions;
+  protected readonly startProgram?: (server: StdioServerParameters) => Transport;
   protected readonly logPrefix: string;
   protected readonly useOAuth: boolean;
   protected readonly useSSRFProtection: boolean;
@@ -106,6 +130,7 @@ export class MCPConnectionFactory {
   private readonly resolveRequestHeaders?: t.MCPRequestHeaderResolver;
   protected readonly capabilityProfile: t.BasicConnectionOptions['capabilityProfile'];
   protected readonly cycles: t.BasicConnectionOptions['cycles'];
+  protected readonly listingRefusals: t.BasicConnectionOptions['listingRefusals'];
   protected readonly operationLimits: t.BasicConnectionOptions['operationLimits'];
 
   // OAuth-related properties (only set when useOAuth is true)
@@ -119,6 +144,7 @@ export class MCPConnectionFactory {
   protected returnOnOAuth?: boolean;
   protected readonly connectionTimeout?: number;
   protected readonly deadlineMs?: number;
+  protected readonly refusalMaxAgeMs?: number;
   protected readonly onOAuthCredentialsChanged?: t.UserConnectionContext['onOAuthCredentialsChanged'];
   protected readonly onOAuthCredentialsChanging?: t.UserConnectionContext['onOAuthCredentialsChanging'];
   protected readonly onDiscoveryDetached?: t.UserConnectionContext['onDiscoveryDetached'];
@@ -131,6 +157,9 @@ export class MCPConnectionFactory {
   protected readonly oboIdentityContext?: AuthIdentityContext;
   /** Why the OBO re-exchange failed, when that is more actionable than the server's 401. */
   private oboRefreshError?: Error;
+  /** Set for a run that was handed over: only the web process opens a stored sign-in. */
+  private readonly remote?: Pick<RunServers, 'tokens' | 'reject' | 'signIn'>;
+  private readonly requestBody?: RequestBody;
   private connectionReady = false;
   /**
    * Snapshot of the tenant context at factory construction time. Captured eagerly
@@ -158,9 +187,10 @@ export class MCPConnectionFactory {
   private static inflightSilentRefreshes = new Map<string, Promise<MCPOAuthTokens | null>>();
 
   /**
-   * Silent refresh is a best-effort optimization before interactive OAuth.
-   * Keep the cap short so a stalled refresh still leaves most of the factory
-   * connect budget for OAuth discovery, registration, and `oauthStart`.
+   * How long a request waits for the provider to issue new tokens. After that it waits up to
+   * `getSilentRefreshBudgetMs` in all, because the refresh has succeeded and only storing the
+   * tokens is left. Either limit ends only this wait and fails the connection as retryable, without
+   * a sign-in prompt: the shared refresh runs on, so a later request can find its tokens.
    */
   private static readonly SILENT_REFRESH_TIMEOUT_MS = 5_000;
   private static readonly SILENT_REFRESH_ABORT_GRACE_MS = 1_000;
@@ -176,7 +206,7 @@ export class MCPConnectionFactory {
      *  exactly the handling it would get in `headers`. */
     const runtime: t.BasicConnectionOptions = {
       ...basic,
-      serverConfig: applyRequestHeaders(basic.serverConfig),
+      serverConfig: applyRequestHeaders(await openServer(basic.serverConfig)),
       serverDefinition: basic.serverDefinition ?? basic.serverConfig,
     };
     const directBearerRecoveryState = runtime.directBearerRecoveryState ?? { attempted: false };
@@ -254,11 +284,11 @@ export class MCPConnectionFactory {
       logger.debug('[MCP] [Discovery] Cancelled or out of budget before discovery began');
       return { tools: null, connection: null, oauthRequired: false, oauthUrl: null };
     }
+    const serverDefinition = basic.serverDefinition ?? basic.serverConfig;
+    const serverConfig = await openServer(basic.serverConfig);
     const directBearerSourceConfig =
       basic.directBearerSourceConfig ??
-      (usesDirectOpenIDBearerRecovery(basic.serverConfig)
-        ? (basic.serverConfig as t.ParsedServerConfig)
-        : undefined);
+      (usesDirectOpenIDBearerRecovery(serverConfig) ? serverConfig : undefined);
     const discover = async (candidate: t.BasicConnectionOptions): Promise<ToolDiscoveryResult> => {
       const prepared = await this.prepareBasicConnectionOptions(
         {
@@ -267,7 +297,7 @@ export class MCPConnectionFactory {
            *  refreshed for direct-bearer recovery comes from the untouched
            *  definition and would otherwise carry the chat-only map back in. */
           serverConfig: toCatalogConnectionConfig(candidate.serverConfig),
-          serverDefinition: basic.serverDefinition ?? basic.serverConfig,
+          serverDefinition,
           directBearerSourceConfig,
         },
         options,
@@ -280,7 +310,7 @@ export class MCPConnectionFactory {
       return factory.discoverToolsInternal();
     };
 
-    const initial = await discover(basic);
+    const initial = await discover({ ...basic, serverConfig });
     if (!directBearerSourceConfig || !this.hasDiscoveryAuthenticationRejection(initial)) {
       return initial;
     }
@@ -376,14 +406,22 @@ export class MCPConnectionFactory {
     const connectionBasic = resolveRequestHeaders
       ? { ...preparedBasic, resolveRequestHeaders }
       : preparedBasic;
-    if (basic.dbSourced || !options?.graphTokenResolver) {
+    if (basic.dbSourced) {
       return connectionBasic;
     }
 
     const serverConfig = await preProcessGraphTokens(connectionBasic.serverConfig, {
-      user: options.user,
-      graphTokenResolver: options.graphTokenResolver,
+      user: options?.user,
+      signal: options?.signal,
+      serverName: basic.serverName,
       scopes: process.env.GRAPH_API_SCOPES,
+      graphTokenResolver: options?.graphTokenResolver,
+      upstreamTokenProvider: options?.upstreamTokenProvider,
+      upstreamTokenProviderResolver: options?.upstreamTokenProviderResolver,
+      ...(options &&
+        'oboIdentityContext' in options && {
+          oboIdentityContext: options.oboIdentityContext,
+        }),
     });
 
     return serverConfig === connectionBasic.serverConfig
@@ -462,6 +500,7 @@ export class MCPConnectionFactory {
         ...(this.cycles && { cycles: this.cycles }),
         ...(this.capabilityProfile && { capabilityProfile: this.capabilityProfile }),
         ...(this.operationLimits && { operationLimits: this.operationLimits }),
+        ...(this.startProgram && { startProgram: this.startProgram }),
         ...(this.directBearerRecoveryEnabled && { directBearerRecoveryEnabled: true }),
       });
 
@@ -529,6 +568,14 @@ export class MCPConnectionFactory {
       logger.debug(
         `${this.logPrefix} [Discovery] Cancelled or out of budget; skipping unauthenticated tool listing`,
       );
+      return { tools: null, connection: null, oauthRequired, oauthUrl };
+    }
+
+    if (
+      this.refusalMaxAgeMs != null &&
+      this.listingRefusals?.has(this.serverConfig, this.refusalMaxAgeMs)
+    ) {
+      logger.debug(`${this.logPrefix} [Discovery] Server lists no tools without a sign-in`);
       return { tools: null, connection: null, oauthRequired, oauthUrl };
     }
 
@@ -638,6 +685,13 @@ export class MCPConnectionFactory {
     }
   }
 
+  /** A refused key from the configuration is a fault and no missing sign-in: it is asked again. */
+  private rememberRefusal(): void {
+    if (!getAuthorizationHeader(this.serverConfig)) {
+      this.listingRefusals?.add(this.serverConfig);
+    }
+  }
+
   protected async attemptUnauthenticatedToolListing(signal?: AbortSignal): Promise<Tool[] | null> {
     const unauthConnection = new MCPConnection({
       serverName: this.serverName,
@@ -651,16 +705,20 @@ export class MCPConnectionFactory {
       ...(this.cycles && { cycles: this.cycles }),
       ...(this.capabilityProfile && { capabilityProfile: this.capabilityProfile }),
       ...(this.operationLimits && { operationLimits: this.operationLimits }),
+      ...(this.startProgram && { startProgram: this.startProgram }),
     });
 
-    unauthConnection.on('oauthRequired', () => {
+    unauthConnection.on('oauthRequired', (event?: OAuthRequiredEvent) => {
       logger.debug(
         `${this.logPrefix} [Discovery] Unauthenticated connection requires OAuth, failing fast`,
       );
-      unauthConnection.emit(
-        'oauthFailed',
-        new Error('OAuth not supported in unauthenticated discovery'),
-      );
+      const message = 'OAuth not supported in unauthenticated discovery';
+      if (!isSignInChallenge(event?.error)) {
+        unauthConnection.emit('oauthFailed', new Error(message));
+        return;
+      }
+      this.rememberRefusal();
+      unauthConnection.emit('oauthFailed', new MCPOAuthDeferredError(message));
     });
 
     try {
@@ -669,7 +727,14 @@ export class MCPConnectionFactory {
       if (await unauthConnection.isConnected(signal)) {
         const snapshot = await unauthConnection.fetchOrderedToolsSnapshot(this.deadlineMs, signal);
         await this.disposeQuietly(unauthConnection);
-        return snapshot.complete ? snapshot.tools : null;
+        if (snapshot.complete) {
+          this.listingRefusals?.delete(this.serverConfig);
+          return snapshot.tools;
+        }
+        if (isSignInChallenge(snapshot.authenticationError)) {
+          this.rememberRefusal();
+        }
+        return null;
       }
     } catch (error) {
       if (isMCPInitializationError(error)) {
@@ -679,9 +744,33 @@ export class MCPConnectionFactory {
       logger.debug(`${this.logPrefix} [Discovery] Unauthenticated connection attempt failed`);
     }
 
+    /** Some servers accept `initialize` from anybody and ask for the sign-in from the health check on. */
+    if (isSignInChallenge(unauthConnection.getLastConnectionCheckError())) {
+      this.rememberRefusal();
+    }
     await this.disposeQuietly(unauthConnection);
 
     return null;
+  }
+
+  /** Unset where the program runs in this process, and for a server that is no program. */
+  private static placeProgram(
+    { serverName, serverConfig, serverDefinition, programs }: t.BasicConnectionOptions,
+    filled: t.MCPOptions,
+    context?: t.UserConnectionContext,
+  ): ((server: StdioServerParameters) => Transport) | undefined {
+    const declared = serverDefinition ?? serverConfig;
+    if (!programs || !isStdioOptions(filled)) return;
+    if (!isStdioOptions(declared) || !isStdioOptions(serverConfig)) return;
+    const user = context?.user;
+    const values = readProgramValues({
+      user,
+      declared,
+      prepared: serverConfig,
+      body: context?.requestBody,
+      customUserVars: context?.customUserVars,
+    });
+    return (server) => programs({ serverName, user, server, values });
   }
 
   protected constructor(
@@ -700,6 +789,13 @@ export class MCPConnectionFactory {
           customUserVars: options?.customUserVars,
         });
     this.serverName = basic.serverName;
+    this.startProgram = MCPConnectionFactory.placeProgram(basic, this.serverConfig, options);
+    assertCredentialHosts({
+      serverName: this.serverName,
+      definition: this.serverDefinition,
+      destinations: this.serverConfig as { url?: string; oauth?: t.MCPOptions['oauth'] },
+      allowedDomains: basic.allowedDomains,
+    });
     this.useSSRFProtection = basic.useSSRFProtection === true;
     this.allowedDomains = basic.allowedDomains;
     this.allowedAddresses = basic.allowedAddresses;
@@ -709,9 +805,11 @@ export class MCPConnectionFactory {
     );
     this.capabilityProfile = basic.capabilityProfile;
     this.cycles = basic.cycles;
+    this.listingRefusals = basic.listingRefusals;
     this.operationLimits = basic.operationLimits;
     this.connectionTimeout = options?.connectionTimeout;
     this.deadlineMs = options?.deadlineMs;
+    this.refusalMaxAgeMs = options?.refusalMaxAgeMs;
     this.onOAuthCredentialsChanged = options?.onOAuthCredentialsChanged;
     this.onOAuthCredentialsChanging = options?.onOAuthCredentialsChanging;
     this.onDiscoveryDetached = options?.onDiscoveryDetached;
@@ -737,6 +835,16 @@ export class MCPConnectionFactory {
       this.oboTokenResolver = options.oboTokenResolver;
       this.oboTrustChecker = options.oboTrustChecker;
       this.oboIdentityContext = options.oboIdentityContext;
+      this.requestBody = options.requestBody;
+      const servers = getRunSecrets()?.servers;
+      if (servers && this.userId) {
+        /** A connection's listeners run outside the run, whose ticket every question carries. */
+        this.remote = {
+          tokens: AsyncLocalStorage.bind(servers.tokens),
+          reject: AsyncLocalStorage.bind(servers.reject),
+          signIn: AsyncLocalStorage.bind(servers.signIn),
+        };
+      }
     } else {
       this.useOAuth = false;
     }
@@ -790,7 +898,7 @@ export class MCPConnectionFactory {
     return awaitOboOperation(
       resolveOboToken(
         this.user,
-        oboConfig,
+        { mcpServer: this.serverName, scopes: oboConfig.scopes },
         this.oboTokenResolver,
         this.upstreamTokenProvider,
         this.oboIdentityContext,
@@ -856,6 +964,7 @@ export class MCPConnectionFactory {
       ...(this.cycles && { cycles: this.cycles }),
       ...(this.capabilityProfile && { capabilityProfile: this.capabilityProfile }),
       ...(this.operationLimits && { operationLimits: this.operationLimits }),
+      ...(this.startProgram && { startProgram: this.startProgram }),
       ...(this.directBearerRecoveryEnabled && {
         directBearerRecoveryEnabled: true,
       }),
@@ -901,6 +1010,8 @@ export class MCPConnectionFactory {
       if (this.oboRefreshError) {
         throw this.oboRefreshError;
       }
+      /** A stopped caller ends with its own reason, so that others who joined it go on alone. */
+      this.signal?.throwIfAborted();
       throw error;
     }
   }
@@ -1001,12 +1112,15 @@ export class MCPConnectionFactory {
     return Math.min(factoryConnectTimeout, connectionOAuthTimeout);
   }
 
+  /** The most a silent refresh may take of the connect timeout. */
+  private getSilentRefreshBudgetMs(): number {
+    return Math.max(1, Math.floor(this.getConnectionOAuthTimeoutMs() * 0.4));
+  }
+
   private getSilentRefreshTimeoutMs(): number {
-    const oauthTimeout = this.getConnectionOAuthTimeoutMs();
-    const silentRefreshBudgetMs = Math.floor(oauthTimeout * 0.4);
-    return Math.max(
-      1,
-      Math.min(MCPConnectionFactory.SILENT_REFRESH_TIMEOUT_MS, silentRefreshBudgetMs),
+    return Math.min(
+      MCPConnectionFactory.SILENT_REFRESH_TIMEOUT_MS,
+      this.getSilentRefreshBudgetMs(),
     );
   }
 
@@ -1165,8 +1279,150 @@ export class MCPConnectionFactory {
     return renewed;
   }
 
+  private getRemoteQuestion(): RunServerQuestion {
+    const definition = this.serverDefinition as t.ParsedServerConfig;
+    const { agentId, conversationId, messageId, parentMessageId } = this.requestBody ?? {};
+    const values = { agentId, conversationId, messageId, parentMessageId };
+    const needed: string[] = getMCPRequestScope(definition).requiredBodyFields;
+    const { access_token, expires_at } = this.user?.federatedTokens ?? {};
+    return {
+      server: this.serverName,
+      generation: getMCPServerGeneration(definition),
+      body: Object.fromEntries(Object.entries(values).filter(([name]) => needed.includes(name))),
+      ...(access_token &&
+        signsInWithSession(definition) && { caller: { access_token, expires_at } }),
+    };
+  }
+
+  /** A question without an answer says nothing about the sign-in, so it never leads to a prompt. */
+  private async askForTokens(
+    renewal?: Pick<RunTokenQuestion, 'renew' | 'rejected'>,
+  ): Promise<MCPOAuthTokens | null> {
+    let tokens: MCPOAuthTokens | null;
+    try {
+      tokens = await this.remote!.tokens({ ...this.getRemoteQuestion(), ...renewal }, this.signal);
+    } catch (error) {
+      if (this.signal?.aborted) {
+        throw error;
+      }
+      logger.warn(
+        `${this.logPrefix} The web process gave no tokens; deferring connection recovery`,
+      );
+      throw new MCPTokenStorageUnavailableError(this.serverName, error);
+    }
+    if (tokens) {
+      await this.adoptPublishedCredentials(tokens);
+    }
+    return tokens;
+  }
+
+  /**
+   * The web process opens the sign-in and stores what it brings. This process shows it to the
+   * person and waits, as for a sign-in of its own.
+   */
+  private async signInThroughWeb(
+    leaseId: string,
+    expectedGeneration: number,
+  ): Promise<MCPOAuthTokens | Error> {
+    try {
+      this.assertAttended();
+      const flowId = this.getBaseFlowId();
+      const url = await this.remote!.signIn(this.getRemoteQuestion(), this.signal);
+      let signedIn: MCPOAuthTokens | null | undefined;
+      if (url) {
+        const lease = await this.flowManager!.acquireLease(leaseId, { expectedGeneration });
+        if (!lease) {
+          throw new Error('OAuth initiation superseded by teardown');
+        }
+        let publication: { completed: Promise<void> };
+        try {
+          publication = await this.beginOAuthStart(flowId, url);
+        } finally {
+          await lease.release();
+        }
+        await publication.completed;
+        if (this.returnOnOAuth) {
+          return new MCPOAuthDeferredError('OAuth flow initiated - return early');
+        }
+        signedIn = await this.waitForSharedOAuthFlow(flowId);
+        await this.oauthEnd?.();
+      } else {
+        signedIn = (await this.flowManager!.getFlowState(flowId, 'mcp_oauth'))?.result;
+      }
+      /** The sign-in published a generation of its own, which the stored tokens do not name. */
+      if (signedIn) {
+        await this.adoptPublishedCredentials(signedIn);
+      }
+      const tokens = await this.askForTokens();
+      if (!tokens) {
+        throw new ReauthenticationRequiredError(this.serverName, 'binding');
+      }
+      return tokens;
+    } catch (error) {
+      logger.error(`${this.logPrefix} Failed to complete OAuth flow`);
+      return MCPConnectionFactory.isRefreshUnavailable(error) && error instanceof Error
+        ? error
+        : new Error('OAuth authentication failed');
+    }
+  }
+
+  /**
+   * The stored sign-in of one person at one server, for a run that another process executes. Every
+   * step is the one a connection of this process takes.
+   */
+  static openStoredSignIn(
+    basic: t.BasicConnectionOptions,
+    options: t.OAuthConnectionOptions,
+  ): StoredSignIn {
+    const factory = new this(basic, options);
+    return {
+      current: () => factory.getOAuthTokens(),
+      renew: (rejected) => factory.attemptSilentTokenRefresh(rejected),
+      reject: (rejected) => factory.recordRejectedOAuthAuthorization(rejected),
+      begin: () => factory.offerSignIn(),
+    };
+  }
+
+  /** The address where the person signs in, or `null` when they have just done so. */
+  private async offerSignIn(): Promise<string | null> {
+    const leaseId = getMCPOAuthLeaseId(this.userId!, this.serverName, this.tenantId);
+    const generation = await this.flowManager!.getLeaseGeneration(leaseId);
+    if (generation === null) {
+      throw new Error('OAuth teardown in progress');
+    }
+    const flow = await this.flowManager!.getFlowState(this.getBaseFlowId(), 'mcp_oauth');
+    if (flow && this.isReusableOAuthResult(flow)) {
+      return null;
+    }
+    let offered: string | undefined;
+    this.oauthStart = async (url) => {
+      offered = url;
+    };
+    const outcome = await this.openSignIn(this.getServerUrl() ?? '', leaseId, generation);
+    if (!offered) {
+      throw outcome;
+    }
+    return offered;
+  }
+
+  /** Whether the tokens of a finished sign-in can be used in place of asking for another. */
+  private isReusableOAuthResult(flow: FlowState<MCPOAuthTokens | null>): boolean {
+    const age = flow.completedAt ? Date.now() - flow.completedAt : Infinity;
+    const tokens = flow.result;
+    const isExpired =
+      tokens?.expires_at != null && normalizeExpiresAt(tokens.expires_at) < Date.now();
+    return (
+      flow.status === 'COMPLETED' &&
+      age <= PENDING_STALE_MS &&
+      tokens !== undefined &&
+      !isExpired &&
+      this.isCurrentServerOAuthFlow(flow.metadata as MCPOAuthFlowMetadata | undefined)
+    );
+  }
+
   /** Retrieves existing OAuth tokens from storage or returns null */
   protected async getOAuthTokens(): Promise<MCPOAuthTokens | null> {
+    if (this.remote) return this.askForTokens();
     if (!this.tokenMethods?.findToken) return null;
 
     try {
@@ -1219,7 +1475,7 @@ export class MCPConnectionFactory {
         throw error;
       }
       if (MCPConnectionFactory.isReauthenticationRequired(error)) {
-        logger.info(`${this.logPrefix} Reauthentication required; triggering OAuth flow`);
+        logger.info(`${this.logPrefix} No usable stored sign-in; the user has to sign in`);
         return null;
       }
       if (
@@ -1271,6 +1527,7 @@ export class MCPConnectionFactory {
         this.allowedDomains,
         this.allowedAddresses,
         signal,
+        getServerProxy(this.serverConfig),
       );
     };
   }
@@ -1293,6 +1550,9 @@ export class MCPConnectionFactory {
   protected async attemptSilentTokenRefresh(
     rejectedCredentialSetId?: string | null,
   ): Promise<MCPOAuthTokens | null> {
+    if (this.remote) {
+      return this.askForTokens({ renew: true, rejected: rejectedCredentialSetId });
+    }
     if (!this.tokenMethods?.findToken || !this.tokenMethods?.createToken) {
       return null;
     }
@@ -1315,17 +1575,25 @@ export class MCPConnectionFactory {
       return inflight;
     }
 
-    const timeoutMs = this.getSilentRefreshTimeoutMs();
+    const budgetMs = this.getSilentRefreshBudgetMs();
+    const providerMs = this.getSilentRefreshTimeoutMs();
     const abortController = new AbortController();
-    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    let providerTimeoutId: ReturnType<typeof setTimeout> | undefined;
+    let budgetTimeoutId: ReturnType<typeof setTimeout> | undefined;
     let abortGraceTimeoutId: ReturnType<typeof setTimeout> | null = null;
+    const clearTimeouts = () => {
+      clearTimeout(providerTimeoutId);
+      clearTimeout(budgetTimeoutId);
+    };
     const refreshPromise = this.runSilentRefresh(
       abortController.signal,
       bindingDigest,
+      () => clearTimeout(providerTimeoutId),
       rejectedCredentialSetId,
     );
     const promise = new Promise<MCPOAuthTokens | null>((resolve, reject) => {
-      timeoutId = setTimeout(() => {
+      const giveUp = (timeoutMs: number) => {
+        clearTimeouts();
         abortController.abort();
         abortGraceTimeoutId = setTimeout(
           releaseLock,
@@ -1340,7 +1608,9 @@ export class MCPConnectionFactory {
             new Error('Silent refresh timed out'),
           ),
         );
-      }, timeoutMs);
+      };
+      providerTimeoutId = setTimeout(giveUp, providerMs, providerMs);
+      budgetTimeoutId = setTimeout(giveUp, budgetMs, budgetMs);
 
       refreshPromise.then(resolve, (error: unknown) => {
         /** Every joiner waits on this same contended credential, so they share the retry. */
@@ -1353,11 +1623,7 @@ export class MCPConnectionFactory {
         );
         resolve(null);
       });
-    }).finally(() => {
-      if (timeoutId) {
-        clearTimeout(timeoutId);
-      }
-    });
+    }).finally(clearTimeouts);
     function releaseLock() {
       if (abortGraceTimeoutId) {
         clearTimeout(abortGraceTimeoutId);
@@ -1380,6 +1646,7 @@ export class MCPConnectionFactory {
   private async runSilentRefresh(
     signal: AbortSignal,
     singleFlightScope: string,
+    onTokensIssued: () => void,
     rejectedCredentialSetId?: string | null,
   ): Promise<MCPOAuthTokens | null> {
     try {
@@ -1398,6 +1665,7 @@ export class MCPConnectionFactory {
           coordinateRefresh: this.serverConfig.oauthRefreshCoordination,
           persistenceWaitTimeoutMs: this.serverConfig.oauthPersistenceWaitTimeout,
           signal,
+          onTokensIssued,
           /**
            * Drop any previously cached `mcp_get_tokens` result so the next
            * `getOAuthTokens` reads the freshly persisted tokens rather than the
@@ -1553,24 +1821,30 @@ export class MCPConnectionFactory {
   /**
    * Drops any cached COMPLETED `mcp_oauth` flow state so that
    * `handleOAuthRequired`'s recent-completion fast path can't re-serve the
-   * tokens that the resource server just rejected.
+   * tokens that the resource server just rejected. When none were `refused`, the sign-in can have
+   * ended since the caller found no tokens: then these are returned, and the state is kept. It is
+   * also kept, and the error thrown, when the stored tokens cannot be read.
    */
-  protected async invalidateCompletedOAuthFlow(): Promise<void> {
+  protected async invalidateCompletedOAuthFlow(refused = true): Promise<MCPOAuthTokens | null> {
     if (!this.flowManager || !this.userId) {
-      return;
+      return null;
     }
     const flowId = this.getBaseFlowId();
     try {
       const existing = await this.flowManager.getFlowState(flowId, 'mcp_oauth');
       if (!existing || existing.status !== 'COMPLETED') {
-        return;
+        return null;
       }
       const meta = existing.metadata as MCPOAuthFlowMetadata | undefined;
       if (!this.isCurrentTenantOAuthFlow(meta)) {
         logger.debug(
           `${this.logPrefix} Skipping completed mcp_oauth invalidation for a different tenant`,
         );
-        return;
+        return null;
+      }
+      const tokens = refused ? null : await this.getOAuthTokens();
+      if (tokens) {
+        return tokens;
       }
       const oldState = meta?.state;
       const result = await this.flowManager.deleteFlowIfCurrent(
@@ -1582,9 +1856,13 @@ export class MCPConnectionFactory {
       if (oldState && result === 'updated') {
         await MCPOAuthHandler.deleteStateMapping(oldState, this.flowManager);
       }
-    } catch {
+    } catch (error) {
+      if (this.signal?.aborted || MCPConnectionFactory.isRefreshUnavailable(error)) {
+        throw error;
+      }
       logger.debug(`${this.logPrefix} Failed to invalidate completed mcp_oauth cache`);
     }
+    return null;
   }
 
   private isCurrentTenantOAuthFlow(meta: MCPOAuthFlowMetadata | undefined): boolean {
@@ -1608,6 +1886,12 @@ export class MCPConnectionFactory {
     if (!MCPOAuthHandler.matchesResourceParameterDecision(meta, this.serverConfig.oauth)) {
       logger.info(
         `${this.logPrefix} Pending OAuth flow predates a send_resource_parameter change; starting a new flow`,
+      );
+      return false;
+    }
+    if (!MCPOAuthHandler.matchesPromptParameterDecision(meta, this.serverConfig.oauth)) {
+      logger.info(
+        `${this.logPrefix} Pending OAuth flow predates an OAuth prompt configuration change; starting a new flow`,
       );
       return false;
     }
@@ -1721,6 +2005,10 @@ export class MCPConnectionFactory {
     if ((renewed.credential_set_id ?? null) !== rejectedCredentialSetId) {
       return false;
     }
+    if (this.remote) {
+      const current = await this.askForTokens().catch(() => null);
+      return current?.access_token === renewed.access_token;
+    }
     return this.runWithCapturedTenant(() =>
       MCPTokenStorage.isCurrentAccessToken({
         userId: this.userId!,
@@ -1739,6 +2027,17 @@ export class MCPConnectionFactory {
 
     const expiresAt = createdAt + PENDING_STALE_MS;
     return expiresAt > Date.now() ? expiresAt : undefined;
+  }
+
+  /**
+   * Opens no flow that nobody waiting here could follow: it would stay pending, and everywhere
+   * else the person would see a sign-in under way in place of the button that starts one.
+   */
+  private assertAttended(): void {
+    const refusal = refuseUnattendedOAuth(this.oauthStart);
+    if (refusal) {
+      throw refusal;
+    }
   }
 
   /** Keep URL publication fenced; authorization completion happens after releasing the lease. */
@@ -1868,6 +2167,10 @@ export class MCPConnectionFactory {
       return;
     }
     try {
+      if (this.remote) {
+        await this.remote.reject({ ...this.getRemoteQuestion(), rejected: credentialSetId });
+        return;
+      }
       await this.runWithCapturedTenant(() =>
         MCPTokenStorage.markAuthorizationRejected({
           userId: this.userId!,
@@ -1881,6 +2184,143 @@ export class MCPConnectionFactory {
       );
     } catch (error) {
       logger.warn(`${this.logPrefix} Failed to record upstream OAuth rejection`, error);
+    }
+  }
+
+  /**
+   * Opens a sign-in, or offers the one that is under way, and leaves without waiting for it.
+   * Returns the error the caller ends with.
+   */
+  private async openSignIn(
+    serverUrl: string,
+    leaseId: string,
+    leaseGeneration: number,
+  ): Promise<Error> {
+    try {
+      const config = this.serverConfig;
+      const flowId = this.getBaseFlowId();
+      const existingFlow = await this.flowManager!.getFlowState(flowId, 'mcp_oauth');
+
+      if (existingFlow?.status === 'PENDING') {
+        const pendingAge = existingFlow.createdAt ? Date.now() - existingFlow.createdAt : Infinity;
+        const flowMeta = existingFlow.metadata as MCPOAuthFlowMetadata | undefined;
+
+        if (pendingAge < PENDING_STALE_MS && this.isReplayablePendingOAuthFlow(flowMeta)) {
+          logger.debug(
+            `${this.logPrefix} Recent PENDING OAuth flow exists (${Math.round(pendingAge / 1000)}s old), skipping new initiation`,
+          );
+          const storedAuthUrl = flowMeta?.authorizationUrl;
+          if (storedAuthUrl && typeof this.oauthStart === 'function') {
+            const expiresAt = this.getOAuthReplayExpiresAt(existingFlow.createdAt);
+            if (!expiresAt) {
+              logger.debug(`${this.logPrefix} PENDING OAuth flow expired before replay`);
+              return new Error('Pending OAuth flow expired before replay');
+            }
+            logger.info(
+              `${this.logPrefix} Re-issuing stored authorization URL while reusing PENDING flow`,
+            );
+            const replayLease = await this.flowManager!.acquireLease(leaseId, {
+              expectedGeneration: leaseGeneration,
+            });
+            if (!replayLease) {
+              return new Error('OAuth replay superseded by teardown');
+            }
+            let publication: { completed: Promise<void> };
+            try {
+              publication = await this.beginOAuthStart(flowId, storedAuthUrl);
+            } finally {
+              await replayLease.release();
+            }
+            await publication.completed;
+          }
+          return new MCPOAuthDeferredError('Pending OAuth flow reused - return early');
+        }
+
+        logger.debug(
+          `${this.logPrefix} Found stale PENDING OAuth flow (${Math.round(pendingAge / 1000)}s old), will replace`,
+        );
+      }
+
+      this.assertAttended();
+      const {
+        authorizationUrl,
+        flowId: newFlowId,
+        flowMetadata,
+      } = await this.runWithCapturedTenant(() =>
+        MCPOAuthHandler.initiateOAuthFlow(
+          this.serverName,
+          serverUrl,
+          this.userId!,
+          config?.oauth_headers ?? {},
+          config?.oauth,
+          this.allowedDomains,
+          // Only reuse stored client when deleteTokens is available for stale-client cleanup
+          this.tokenMethods?.deleteTokens ? this.tokenMethods.findToken : undefined,
+          this.allowedAddresses,
+          this.tenantId,
+          getServerProxy(this.serverConfig),
+        ),
+      );
+
+      // Store flow state BEFORE redirecting so the callback can find it
+      const metadataWithUrl = {
+        ...flowMetadata,
+        authorizationUrl,
+        tenantId: this.tenantId,
+        serverGeneration: getMCPServerGeneration(this.serverDefinition as t.ParsedServerConfig),
+        oauthPersistenceWaitTimeout: this.serverConfig.oauthPersistenceWaitTimeout,
+      };
+      const publicationLease = await this.flowManager!.acquireLease(leaseId, {
+        expectedGeneration: leaseGeneration,
+      });
+      if (!publicationLease) {
+        return new Error('OAuth initiation superseded by teardown');
+      }
+      let publication: { completed: Promise<void> } | undefined;
+      let installed = false;
+      try {
+        installed = await MCPOAuthHandler.initializeAttempt(
+          newFlowId,
+          metadataWithUrl,
+          existingFlow,
+          this.flowManager!,
+        );
+        if (installed) {
+          publication = await this.beginOAuthStart(newFlowId, authorizationUrl);
+        } else {
+          const current = await this.flowManager!.getFlowState(flowId, 'mcp_oauth');
+          const metadata = current?.metadata as MCPOAuthFlowMetadata | undefined;
+          if (
+            current?.status === 'PENDING' &&
+            metadata?.authorizationUrl &&
+            this.isReplayablePendingOAuthFlow(metadata)
+          ) {
+            publication = await this.beginOAuthStart(flowId, metadata.authorizationUrl);
+          }
+        }
+      } finally {
+        await publicationLease.release();
+      }
+      await publication?.completed;
+      if (!installed) {
+        return new MCPOAuthDeferredError('OAuth attempt already started');
+      }
+
+      // Start monitoring in background — createFlow will find the existing PENDING state
+      // written by initFlow above, so metadata arg is unused (pass {} to make that explicit)
+      this.waitForSharedOAuthFlow(newFlowId).catch(async (error) => {
+        logger.debug(`${this.logPrefix} OAuth flow monitor ended`);
+        await this.clearStaleClientIfRejected(flowMetadata.reusedClientCredentialSetId, error);
+      });
+
+      if (this.oauthStart) {
+        logger.info(`${this.logPrefix} OAuth flow started, issuing authorization URL`);
+      }
+
+      return new MCPOAuthDeferredError('OAuth flow initiated - return early');
+    } catch {
+      logger.error(`${this.logPrefix} Failed to initiate OAuth flow`);
+      return new Error('OAuth initiation failed');
     }
   }
 
@@ -2010,142 +2450,35 @@ export class MCPConnectionFactory {
       // `handleOAuthRequired`'s recent-completion fast path can't re-serve the
       // tokens the resource server just rejected (see the `PENDING_STALE_MS`
       // window in `handleOAuthRequired`).
-      await this.invalidateCompletedOAuthFlow();
+      let signedInMeanwhile: MCPOAuthTokens | null;
+      try {
+        signedInMeanwhile = await this.invalidateCompletedOAuthFlow(
+          data.skipSilentRefresh !== true || isRequestRecovery,
+        );
+      } catch (error) {
+        connection.emit('oauthFailed', error);
+        return;
+      }
+      if (signedInMeanwhile) {
+        connection.setOAuthTokens(signedInMeanwhile);
+        connection.emit('oauthHandled', 'interactive' satisfies t.OAuthHandledSource);
+        return;
+      }
 
-      if (this.returnOnOAuth) {
-        try {
-          const config = this.serverConfig;
-          const flowId = this.getBaseFlowId();
-          const existingFlow = await this.flowManager!.getFlowState(flowId, 'mcp_oauth');
-
-          if (existingFlow?.status === 'PENDING') {
-            const pendingAge = existingFlow.createdAt
-              ? Date.now() - existingFlow.createdAt
-              : Infinity;
-            const flowMeta = existingFlow.metadata as MCPOAuthFlowMetadata | undefined;
-
-            if (pendingAge < PENDING_STALE_MS && this.isReplayablePendingOAuthFlow(flowMeta)) {
-              logger.debug(
-                `${this.logPrefix} Recent PENDING OAuth flow exists (${Math.round(pendingAge / 1000)}s old), skipping new initiation`,
-              );
-              const storedAuthUrl = flowMeta?.authorizationUrl;
-              if (storedAuthUrl && typeof this.oauthStart === 'function') {
-                const expiresAt = this.getOAuthReplayExpiresAt(existingFlow.createdAt);
-                if (!expiresAt) {
-                  logger.debug(`${this.logPrefix} PENDING OAuth flow expired before replay`);
-                  failSignIn(new Error('Pending OAuth flow expired before replay'));
-                  return;
-                }
-                logger.info(
-                  `${this.logPrefix} Re-issuing stored authorization URL while reusing PENDING flow`,
-                );
-                const replayLease = await this.flowManager!.acquireLease(oauthLeaseId, {
-                  expectedGeneration: oauthLeaseGeneration,
-                });
-                if (!replayLease) {
-                  failSignIn(new Error('OAuth replay superseded by teardown'));
-                  return;
-                }
-                let publication: { completed: Promise<void> };
-                try {
-                  publication = await this.beginOAuthStart(flowId, storedAuthUrl);
-                } finally {
-                  await replayLease.release();
-                }
-                await publication.completed;
-              }
-              failSignIn(new MCPOAuthDeferredError('Pending OAuth flow reused - return early'));
-              return;
-            }
-
-            logger.debug(
-              `${this.logPrefix} Found stale PENDING OAuth flow (${Math.round(pendingAge / 1000)}s old), will replace`,
-            );
-          }
-
-          const {
-            authorizationUrl,
-            flowId: newFlowId,
-            flowMetadata,
-          } = await this.runWithCapturedTenant(() =>
-            MCPOAuthHandler.initiateOAuthFlow(
-              this.serverName,
-              data.serverUrl || '',
-              this.userId!,
-              config?.oauth_headers ?? {},
-              config?.oauth,
-              this.allowedDomains,
-              // Only reuse stored client when deleteTokens is available for stale-client cleanup
-              this.tokenMethods?.deleteTokens ? this.tokenMethods.findToken : undefined,
-              this.allowedAddresses,
-              this.tenantId,
-            ),
-          );
-
-          // Store flow state BEFORE redirecting so the callback can find it
-          const metadataWithUrl = {
-            ...flowMetadata,
-            authorizationUrl,
-            tenantId: this.tenantId,
-            serverGeneration: getMCPServerGeneration(this.serverDefinition as t.ParsedServerConfig),
-            oauthPersistenceWaitTimeout: this.serverConfig.oauthPersistenceWaitTimeout,
-          };
-          const publicationLease = await this.flowManager!.acquireLease(oauthLeaseId, {
-            expectedGeneration: oauthLeaseGeneration,
-          });
-          if (!publicationLease) {
-            failSignIn(new Error('OAuth initiation superseded by teardown'));
-            return;
-          }
-          let publication: { completed: Promise<void> } | undefined;
-          let installed = false;
-          try {
-            installed = await MCPOAuthHandler.initializeAttempt(
-              newFlowId,
-              metadataWithUrl,
-              existingFlow,
-              this.flowManager!,
-            );
-            if (installed) {
-              publication = await this.beginOAuthStart(newFlowId, authorizationUrl);
-            } else {
-              const current = await this.flowManager!.getFlowState(flowId, 'mcp_oauth');
-              const metadata = current?.metadata as MCPOAuthFlowMetadata | undefined;
-              if (
-                current?.status === 'PENDING' &&
-                metadata?.authorizationUrl &&
-                this.isReplayablePendingOAuthFlow(metadata)
-              ) {
-                publication = await this.beginOAuthStart(flowId, metadata.authorizationUrl);
-              }
-            }
-          } finally {
-            await publicationLease.release();
-          }
-          await publication?.completed;
-          if (!installed) {
-            failSignIn(new MCPOAuthDeferredError('OAuth attempt already started'));
-            return;
-          }
-
-          // Start monitoring in background — createFlow will find the existing PENDING state
-          // written by initFlow above, so metadata arg is unused (pass {} to make that explicit)
-          this.waitForSharedOAuthFlow(newFlowId).catch(async (error) => {
-            logger.debug(`${this.logPrefix} OAuth flow monitor ended`);
-            await this.clearStaleClientIfRejected(flowMetadata.reusedClientCredentialSetId, error);
-          });
-
-          if (this.oauthStart) {
-            logger.info(`${this.logPrefix} OAuth flow started, issuing authorization URL`);
-          }
-
-          failSignIn(new MCPOAuthDeferredError('OAuth flow initiated - return early'));
-          return;
-        } catch {
-          logger.error(`${this.logPrefix} Failed to initiate OAuth flow`);
-          failSignIn(new Error('OAuth initiation failed'));
+      if (this.remote) {
+        const signedIn = await this.signInThroughWeb(oauthLeaseId, oauthLeaseGeneration);
+        if (signedIn instanceof Error) {
+          failSignIn(signedIn);
           return;
         }
+        connection.setOAuthTokens(signedIn);
+        connection.emit('oauthHandled', 'interactive' satisfies t.OAuthHandledSource);
+        return;
+      }
+
+      if (this.returnOnOAuth) {
+        failSignIn(await this.openSignIn(data.serverUrl || '', oauthLeaseId, oauthLeaseGeneration));
+        return;
       }
 
       // Normal OAuth handling - wait for completion
@@ -2513,43 +2846,28 @@ export class MCPConnectionFactory {
           );
         }
 
-        if (existingFlow.status === 'COMPLETED') {
-          const completedAge = existingFlow.completedAt
-            ? Date.now() - existingFlow.completedAt
-            : Infinity;
-          const cachedTokens = existingFlow.result as MCPOAuthTokens | null | undefined;
-          const isTokenExpired =
-            cachedTokens?.expires_at != null &&
-            normalizeExpiresAt(cachedTokens.expires_at) < Date.now();
-
-          if (
-            completedAge <= PENDING_STALE_MS &&
-            cachedTokens !== undefined &&
-            !isTokenExpired &&
-            this.isCurrentServerOAuthFlow(flowMeta)
-          ) {
-            const reuseLease = await this.flowManager.acquireLease(oauthLeaseId, {
-              expectedGeneration: oauthLeaseGeneration,
-            });
-            if (!reuseLease) {
-              throw new Error('Cached OAuth result superseded by teardown');
-            }
-            logger.debug(
-              `${this.logPrefix} Found non-stale COMPLETED OAuth flow, reusing cached tokens`,
-            );
-            try {
-              return {
-                tokens: cachedTokens,
-                clientInfo: flowMeta?.clientInfo,
-                metadata: flowMeta?.metadata,
-                resourceMetadata: flowMeta?.resourceMetadata,
-                clientSource: flowMeta?.clientSource,
-                reusedStoredClient: flowMeta?.reusedStoredClient,
-                reusedClientCredentialSetId: flowMeta?.reusedClientCredentialSetId,
-              };
-            } finally {
-              await reuseLease.release();
-            }
+        if (this.isReusableOAuthResult(existingFlow)) {
+          const reuseLease = await this.flowManager.acquireLease(oauthLeaseId, {
+            expectedGeneration: oauthLeaseGeneration,
+          });
+          if (!reuseLease) {
+            throw new Error('Cached OAuth result superseded by teardown');
+          }
+          logger.debug(
+            `${this.logPrefix} Found non-stale COMPLETED OAuth flow, reusing cached tokens`,
+          );
+          try {
+            return {
+              tokens: existingFlow.result ?? null,
+              clientInfo: flowMeta?.clientInfo,
+              metadata: flowMeta?.metadata,
+              resourceMetadata: flowMeta?.resourceMetadata,
+              clientSource: flowMeta?.clientSource,
+              reusedStoredClient: flowMeta?.reusedStoredClient,
+              reusedClientCredentialSetId: flowMeta?.reusedClientCredentialSetId,
+            };
+          } finally {
+            await reuseLease.release();
           }
         }
       }
@@ -2558,6 +2876,7 @@ export class MCPConnectionFactory {
         throw new Error('OAuth attempt changed before it could be joined');
       }
 
+      this.assertAttended();
       logger.debug(`${this.logPrefix} Initiating new OAuth flow`);
       const {
         authorizationUrl,
@@ -2574,6 +2893,7 @@ export class MCPConnectionFactory {
           this.tokenMethods?.deleteTokens ? this.tokenMethods.findToken : undefined,
           this.allowedAddresses,
           this.tenantId,
+          getServerProxy(this.serverConfig),
         ),
       );
 

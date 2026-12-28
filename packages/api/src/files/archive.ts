@@ -15,7 +15,10 @@ import type { FirebaseStorage } from 'firebase/storage';
 import type { NextFunction, Response } from 'express';
 import type { FileStorageDeletionObserver } from './dispatch';
 import { extractAzureBlobPath } from '~/storage/ownedBlobDelete';
+import { withoutOpenAIVariables } from '~/endpoints/environment';
 import { isEnabled, isUserProvided } from '~/utils/common';
+import { createSSRFSafeFetchOptions } from '~/auth/agent';
+import { disposeCodeApiUploadSource } from '~/utils/code';
 import { assertPathSegment } from '~/storage/validation';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { validateEndpointURL } from '~/auth/domain';
@@ -44,11 +47,16 @@ type ArchivedFile = {
   user?: { toString(): string } | string | null;
 };
 
-type Connection = {
+type Connection = Pick<
+  ReturnType<typeof withoutOpenAIVariables>,
+  'fetch' | 'organization' | 'project'
+> & {
   apiKey: string;
   baseURL: string;
   defaultHeaders?: Record<string, string>;
   defaultQuery?: Record<string, string>;
+  /** Set for a user-provided base URL; the client must use it instead of its own transport. */
+  fetchOptions?: ReturnType<typeof createSSRFSafeFetchOptions>;
 };
 
 type Dependencies = {
@@ -394,11 +402,15 @@ async function resolveArchivedFileConnection(
     throw new ArchivedFileUnavailableError();
   }
   if (userProvidesURL) {
-    await validateEndpointURL(
-      baseURL,
-      azure ? FileSources.azure : FileSources.openai,
-      req.config?.endpoints?.allowedAddresses,
+    const allowed = req.config?.endpoints?.allowedAddresses;
+    await validateEndpointURL(baseURL, azure ? FileSources.azure : FileSources.openai, allowed);
+    const fetchOptions = createSSRFSafeFetchOptions(baseURL, allowed);
+    const { fetch, project, organization } = withoutOpenAIVariables(
+      {},
+      { authorization: `Bearer ${apiKey}` },
+      deps.env.OPENAI_CUSTOM_HEADERS,
     );
+    return { apiKey, baseURL, fetchOptions, organization, project, ...(fetch && { fetch }) };
   }
   return { apiKey, baseURL };
 }
@@ -534,7 +546,7 @@ export function createArchiveDownloadHandler(deps: {
     try {
       stream = await deps.getStream(req, file);
       if (res.destroyed || res.writableEnded) {
-        stream?.destroy();
+        disposeCodeApiUploadSource(stream);
         return;
       }
       if (!stream) {
@@ -550,7 +562,7 @@ export function createArchiveDownloadHandler(deps: {
         deps.logger.error('[DOWNLOAD ROUTE] Archive stream failed:', getSafeErrorMetadata(error)),
       );
     } catch (error) {
-      stream?.destroy();
+      disposeCodeApiUploadSource(stream);
       if (res.destroyed || res.writableEnded) return;
       if (res.headersSent) {
         res.destroy();

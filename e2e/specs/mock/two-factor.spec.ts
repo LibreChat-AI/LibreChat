@@ -25,7 +25,7 @@ test.describe('account settings · two-factor dialog', () => {
     const enabling = page.waitForResponse((response) =>
       response.url().endsWith('/api/auth/2fa/enable'),
     );
-    await page.getByRole('button', { name: 'Generate QR Code' }).click();
+    await page.getByRole('button', { name: 'Generate QR code' }).click();
     const enabled = await enabling;
     expect(enabled.status()).toBe(200);
     const authorization = enabled.request().headers().authorization;
@@ -80,7 +80,7 @@ test.describe('account settings · two-factor dialog', () => {
 
     // With the broken framer-motion build this content never renders.
     await expect(page.locator('#two-factor-authentication-dialog')).toBeVisible({ timeout: 15000 });
-    await expect(page.getByRole('button', { name: 'Generate QR Code' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Generate QR code' })).toBeVisible();
 
     expect(
       framerErrors,

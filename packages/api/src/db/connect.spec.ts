@@ -182,6 +182,18 @@ describe('createMongoConnector', () => {
     );
   });
 
+  test('has commands reported only where the caller asks for it', async () => {
+    const uri = 'mongodb://127.0.0.1:27017/test';
+    const connected = async (extra?: { monitorCommands: boolean }) => {
+      const { mongoose, connect } = createFakeMongoose();
+      await createMongoConnector({ mongoose, uri, env: {}, cacheHost: {} })(extra);
+      return connect;
+    };
+    const reported = expect.objectContaining({ monitorCommands: true });
+    expect(await connected({ monitorCommands: true })).toHaveBeenCalledWith(uri, reported);
+    expect(await connected()).not.toHaveBeenCalledWith(uri, reported);
+  });
+
   test('returns mongoose.connection and reuses cached connection while readyState is 1', async () => {
     const { mongoose, connection, connect, set } = createFakeMongoose();
     const cacheHost: { mongoose?: MongoConnectionCache<FakeConnection> } = {};

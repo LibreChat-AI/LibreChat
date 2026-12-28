@@ -9,6 +9,7 @@ import useArrivalFocus, { isFocusIdle } from '../../../react/parts/arrival';
 import { useOptionalChatSurface } from '../../../react/subagents/surface';
 import useAskQuestionsForm from '../../../react/parts/questionsForm';
 import { getSubmitFailure } from '../../../react/parts/ask';
+import { localizeQuestion } from './remote';
 import { NAV_CLEARANCE } from '../rows';
 import AutoHeight from '../AutoHeight';
 import AskOptions from '../AskOptions';
@@ -196,7 +197,7 @@ export default function AskUserQuestions({
     firstUnanswered >= 0 &&
     firstUnanswered !== activeIndex;
 
-  const question = questions[activeIndex];
+  const question = localizeQuestion(questions[activeIndex], localize);
   const { choices, otherLabel } = splitOtherOption(question.options);
   const selected = Object.prototype.hasOwnProperty.call(form.state.selected, question.id)
     ? form.state.selected[question.id]

@@ -8,7 +8,11 @@ import type { MCPServersRegistry } from './registry/MCPServersRegistry';
 import type { AuthIdentityContext } from '~/utils/identity';
 import type { UpstreamTokenProvider } from './oauth/obo';
 import type { ParsedServerConfig } from './types';
-import { MCPAuthenticationRejectedError, MCPAuthenticationRefreshError } from './errors';
+import {
+  toOpenIDReauthError,
+  MCPAuthenticationRejectedError,
+  MCPAuthenticationRefreshError,
+} from './errors';
 import { setMCPOAuthCsrfCookieFromUrl } from './oauth/callback';
 import { resolveMCPReinitializeConfig } from './reinitialize';
 import { createAuthIdentityContext } from '~/utils/identity';
@@ -260,6 +264,10 @@ export function createMCPReinitializeHandler(deps: MCPReinitializeDependencies):
         error instanceof OpenIDReauthRequiredError
       ) {
         return next(error);
+      }
+      const reauthError = toOpenIDReauthError(error);
+      if (reauthError) {
+        return next(reauthError);
       }
       logger.error('[MCP Reinitialize] Unexpected error', getSafeErrorMetadata(error));
       res.status(500).json({ error: 'Internal server error' });

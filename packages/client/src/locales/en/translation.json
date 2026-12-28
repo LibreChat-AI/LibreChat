@@ -30,5 +30,9 @@
   "com_ui_dark_theme_enabled": "Dark theme enabled",
   "com_ui_light_theme_enabled": "Light theme enabled",
   "com_ui_high_contrast_dark_theme_enabled": "High contrast dark theme enabled",
-  "com_ui_high_contrast_light_theme_enabled": "High contrast light theme enabled"
+  "com_ui_high_contrast_light_theme_enabled": "High contrast light theme enabled",
+  "com_ui_copied": "Copied",
+  "com_ui_copy_to_clipboard": "Copy to clipboard",
+  "com_ui_show_secret": "Show secret",
+  "com_ui_hide_secret": "Hide secret"
 }

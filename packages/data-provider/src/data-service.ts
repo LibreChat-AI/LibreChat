@@ -1,6 +1,26 @@
 import { isAxiosError } from 'axios';
 import type { AxiosResponse } from 'axios';
 import type {
+  AgentChannel,
+  ActivateAgentChannel,
+  SlackChannelManifest,
+  SlackAppPage,
+  SlackAppRegistration,
+  ConfigureSlackApp,
+  SlackWorkspaceStatus,
+  SlackBotManagers,
+  SlackBotManager,
+  SlackWorkspaceConnect,
+  SlackWorkspaceDetail,
+  SlackWorkspaceRoutePage,
+  SlackWorkspaceRouteStatus,
+  SetSlackWorkspaceRoute,
+  SlackChannelOptions,
+  SlackWorkspaceRoutes,
+  AssignSlackWorkspaceRoute,
+  RemoveSlackWorkspaceRoute,
+} from './types/channels';
+import type {
   ConnectionInstallRequest,
   ConnectionBindRequest,
   ConnectionMarkRequest,
@@ -17,22 +37,6 @@ import type {
   EventSources,
   EventSource,
 } from './types/connections';
-import type {
-  AgentChannel,
-  ActivateAgentChannel,
-  SlackChannelManifest,
-  SlackAppPage,
-  SlackAppRegistration,
-  ConfigureSlackApp,
-  SlackWorkspaceStatus,
-  SlackBotManagers,
-  SlackBotManager,
-  SlackWorkspaceConnect,
-  SlackWorkspaceDetail,
-  SlackWorkspaceRoutePage,
-  SlackWorkspaceRouteStatus,
-  SetSlackWorkspaceRoute,
-} from './types/channels';
 import type {
   SubscriptionCreateInput,
   SubscriptionUpdateInput,
@@ -75,6 +79,17 @@ import type {
   TInsightsConversationsResponse,
 } from './types/insights';
 import type {
+  UsageComparison,
+  ToolFixes,
+  ToolResultsPage,
+  ToolResultsParams,
+  UsageSection,
+  UsagePeriod,
+  UsageDetail,
+  UsagePage,
+  UsageKind,
+} from './types/usage';
+import type {
   ChannelIdentityClient,
   ChannelIdentityResult,
   PersonalChannelLink,
@@ -108,14 +123,6 @@ import type {
   TPublishListingResponse,
 } from './marketplace';
 import type {
-  UsageComparison,
-  UsageSection,
-  UsagePeriod,
-  UsageDetail,
-  UsagePage,
-  UsageKind,
-} from './types/usage';
-import type {
   DeadLetterDismissed,
   DeadLetterRequeued,
   DeadLetterParams,
@@ -138,6 +145,7 @@ import {
   responseCancelReceiptSchema,
 } from './types/responseReview';
 import { handoffProposalSchema, handoffConfirmationSchema, handoffReceiptSchema } from './handoff';
+import { parseAppRevision, reportAppRevision, APP_REVISION_HEADER } from './revision';
 import { codeSetupAttemptSchema, codeSetupApprovalRequestSchema } from './codeSetup';
 import { TOOL_CALL_PREVIEWS_PARAM, TOOL_CALL_PREVIEWS_VERSION } from './previews';
 import * as permissions from './accessPermissions';
@@ -358,6 +366,11 @@ export function configureSlackApp(input: ConfigureSlackApp): Promise<SlackAppReg
   return request.put(`${endpoints.slackWorkspaces()}/apps`, input).catch(channelCredentialFailure);
 }
 
+/** Tells LibreChat that a Slack app is being created, so that it answers Slack's address check. */
+export function openSlackSetup(): Promise<void> {
+  return request.post(`${endpoints.slackWorkspaces()}/apps/setup`);
+}
+
 export function removeSlackApp(appId: string, revision: string): Promise<void> {
   return request.post(`${endpoints.slackWorkspaces()}/apps/${encodeURIComponent(appId)}/remove`, {
     revision,
@@ -472,6 +485,44 @@ export function removeSlackWorkspace(workspaceId: string, revision: string): Pro
   return request.post(`${endpoints.slackWorkspaces(workspaceId)}/remove`, { revision });
 }
 
+export function getSlackWorkspaceChannels(
+  workspaceId: string,
+  query?: string,
+): Promise<SlackChannelOptions> {
+  return request.get(
+    `${endpoints.slackWorkspaces(workspaceId)}/channels${query ? `?q=${encodeURIComponent(query)}` : ''}`,
+  );
+}
+
+export function sendSlackWorkspaceTest(workspaceId: string): Promise<void> {
+  return request.post(`${endpoints.slackWorkspaces(workspaceId)}/test`, {});
+}
+
+export function getSlackWorkspaceRoutes(
+  workspaceId: string,
+  cursor?: string,
+): Promise<SlackWorkspaceRoutes> {
+  return request.get(
+    `${endpoints.slackWorkspaces(workspaceId)}/routes${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
+  );
+}
+
+export function assignSlackWorkspaceRoute(
+  workspaceId: string,
+  input: AssignSlackWorkspaceRoute,
+): Promise<{ revision: string }> {
+  return request.put(`${endpoints.slackWorkspaces(workspaceId)}/routes`, input);
+}
+
+export function removeSlackWorkspaceRoute(
+  workspaceId: string,
+  input: RemoveSlackWorkspaceRoute,
+): Promise<void> {
+  return request.deleteWithOptions(`${endpoints.slackWorkspaces(workspaceId)}/routes`, {
+    data: input,
+  });
+}
+
 export function cancelSlackWorkspaceInstall(flowId: string): Promise<void> {
   return request.delete(`${endpoints.slackWorkspaces()}/attempts/${encodeURIComponent(flowId)}`);
 }
@@ -532,6 +583,7 @@ function insightsQuery(
   params:
     | TInsightsConversationsParams
     | UsageComparison
+    | ToolResultsParams
     | (UsagePeriod & { kind: UsageKind; itemId: string }),
 ): string {
   const query = new URLSearchParams();
@@ -560,6 +612,14 @@ export function getUsageComparison(params: UsageComparison): Promise<UsagePage> 
 
 export function getUsageSections(period: UsagePeriod): Promise<UsageSection[]> {
   return request.get(`${endpoints.usage()}/sections${insightsQuery(period)}`);
+}
+
+export function getToolResults(params: ToolResultsParams): Promise<ToolResultsPage> {
+  return request.get(`${endpoints.usage()}/tools${insightsQuery(params)}`);
+}
+
+export function getToolFixes(period: UsagePeriod): Promise<ToolFixes> {
+  return request.get(`${endpoints.usage()}/fixes${insightsQuery(period)}`);
 }
 
 export function getInsights(params: TInsightsParams = {}): Promise<TInsightsResponse> {
@@ -976,12 +1036,35 @@ export const getStartupConfig = (
   }
 > => {
   return request
-    .get<config.TStartupConfig>(endpoints.config(options?.context))
-    .then((startupConfig) => {
+    .getResponse<config.TStartupConfig>(endpoints.config(options?.context))
+    .then(({ data: startupConfig, headers }) => {
       setClientLimits(startupConfig?.clientLimits);
+      if (options?.context == null) {
+        reportAppRevision(headers?.[APP_REVISION_HEADER], true);
+      }
       return startupConfig;
     });
 };
+
+/** What the server would send now and the settings it was made from. */
+export interface SettingsPeek<T> {
+  data: T;
+  settings?: string;
+}
+
+/** Reads a settings route to compare: nothing in the app starts using the reply. */
+const peek = async <T>(url: string): Promise<SettingsPeek<T>> => {
+  const { data, headers } = await request.getResponse<T>(url);
+  return { data, settings: parseAppRevision(headers?.[APP_REVISION_HEADER])?.settings };
+};
+
+export const peekStartupConfig = (): Promise<SettingsPeek<config.TStartupConfig>> =>
+  peek(endpoints.config());
+
+export const peekEndpoints = (): Promise<SettingsPeek<t.TEndpointsConfig>> =>
+  peek(endpoints.aiEndpoints());
+
+export const peekModels = (): Promise<SettingsPeek<t.TModelsConfig>> => peek(endpoints.models());
 
 export const getAIEndpoints = (): Promise<t.TEndpointsConfig> => {
   return request.get(endpoints.aiEndpoints());
@@ -1107,6 +1190,9 @@ async function changeFileTrash(path: string, fileIds: string[]): Promise<f.FileT
         const response: f.FileTrashResult = await request.post(path, { fileIds: batch });
         result.changed.push(...response.changed);
         result.failed.push(...response.failed);
+        if (response.lockedFiles) {
+          result.lockedFiles = [...(result.lockedFiles ?? []), ...response.lockedFiles];
+        }
       } catch {
         result.failed.push(...batch);
       }
@@ -1302,6 +1388,9 @@ export const deleteAgent = ({ agent_id }: m.DeleteAgentBody): Promise<void> => {
 
 export const getModelSpecHandoffs = (): Promise<ag.ModelSpecHandoffTarget[]> =>
   request.get(endpoints.agents({ path: 'handoff-targets' }));
+
+export const getA2AAgent = (id: string): Promise<ag.A2AAgentSummary> =>
+  request.get(endpoints.agents({ path: `a2a/${encodeURIComponent(id)}` }));
 
 export const listAgents = (params: ag.AgentListParams): Promise<ag.AgentListResponse> => {
   return request.get(
@@ -1525,6 +1614,18 @@ export const importConversationsFile = (data: FormData): Promise<t.TImportRespon
   return request.postMultiPart(endpoints.importConversation(), data);
 };
 
+export const inspectConversationExport = (data: FormData): Promise<t.ConversationImportJob> =>
+  request.postMultiPart(endpoints.conversationImportJobs(), data);
+
+export const getConversationImport = (): Promise<{ job: t.ConversationImportJob | null }> =>
+  request.get(endpoints.conversationImportJobs());
+
+export const updateConversationImport = (
+  id: string,
+  action: t.ConversationImportAction,
+): Promise<{ job: t.ConversationImportJob | null }> =>
+  request.post(endpoints.conversationImportJob(id), { action });
+
 export const uploadAvatar = (data: FormData): Promise<f.AvatarUploadResponse> => {
   return request.postMultiPart(endpoints.avatar(), data);
 };
@@ -1645,8 +1746,13 @@ export function deleteConversation(payload: t.TDeleteConversationRequest) {
   });
 }
 
-export function clearAllConversations(): Promise<unknown> {
-  return request.delete(endpoints.deleteAllConversation());
+export function clearAllConversations(
+  payload: t.TClearConversationsRequest = {},
+): Promise<t.TDeleteConversationResponse> {
+  if (!payload.trashFiles) {
+    return request.delete(endpoints.deleteAllConversation());
+  }
+  return request.deleteWithOptions(endpoints.deleteAllConversation(), { data: { arg: payload } });
 }
 
 export const listConversations = (
@@ -1916,7 +2022,7 @@ export function getOwnerMessageTexts(
  */
 export function getMessagesByConvoId(
   conversationId: string,
-  options?: { toolPreviews?: boolean },
+  options?: { toolPreviews?: boolean; signal?: AbortSignal },
 ): Promise<s.TMessage[]> {
   if (
     conversationId === config.Constants.NEW_CONVO ||
@@ -1925,7 +2031,9 @@ export function getMessagesByConvoId(
     return Promise.resolve([]);
   }
   const url = endpoints.messages({ conversationId });
-  return request.get(options?.toolPreviews === true ? withToolCallPreviews(url) : url);
+  return request.get(options?.toolPreviews === true ? withToolCallPreviews(url) : url, {
+    signal: options?.signal,
+  });
 }
 
 export function getToolCallPart(params: q.ToolCallPartParams): Promise<q.ToolCallPartResponse> {
@@ -2308,6 +2416,13 @@ export function deleteSchedule(id: string): Promise<{ id: string }> {
   return request.delete(endpoints.schedule(id));
 }
 
+export function decideScheduleWait(
+  id: string,
+  payload: sch.TDecideScheduleWait,
+): Promise<sch.TSchedule> {
+  return request.post(endpoints.scheduleWait(id), payload);
+}
+
 export function runScheduleNow(id: string): Promise<sch.TScheduleRunNowResponse> {
   return request.post(endpoints.runSchedule(id), {});
 }
@@ -2361,9 +2476,50 @@ export function deleteArtifact(id: string): Promise<void> {
   return request.delete(endpoints.artifact(id));
 }
 
+/** The answers come line by line as they are ready, each a `TLiveLine`. */
+export function runArtifactCalls(
+  id: string,
+  number: number,
+  payload: ex.TLiveRequest,
+  signal: AbortSignal,
+): Promise<Response> {
+  return request.authenticatedFetch(endpoints.artifactCalls(id, number), {
+    signal,
+    method: 'POST',
+    body: JSON.stringify(payload),
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+/** What the person has to be asked before the page of this version may call anything. */
+export function getArtifactQuestion(id: string, number: number): Promise<ex.TLiveQuestion> {
+  return request.get(endpoints.artifactQuestion(id, number));
+}
+
+export function answerArtifactQuestion(
+  id: string,
+  number: number,
+  payload: ex.TLiveConsent,
+): Promise<ex.TLiveQuestion> {
+  return request.post(endpoints.artifactQuestion(id, number), payload);
+}
+
+/** Takes back everything the person has allowed the pages of this artifact, if they are `user`. */
+export function withdrawArtifactConsent(id: string, user: string): Promise<ex.TLiveWithdrawal> {
+  return request.deleteWithOptions(endpoints.artifactConsent(id), { data: { user } });
+}
+
 /** Null when the artifact has no public link. */
 export function getArtifactLink(id: string): Promise<ex.TArtifactLinkState> {
   return request.get(endpoints.artifactLink(id));
+}
+
+/** The places of a version that visitors would see empty, for people who may share it. */
+export function getArtifactHidden(
+  id: string,
+  version: ex.TArtifactVersionRef,
+): Promise<ex.TArtifactHiddenPlaces> {
+  return request.get(endpoints.artifactHidden(id, version));
 }
 
 export function saveArtifactLink(
@@ -2395,6 +2551,42 @@ export function getSharedArtifact(
   version: number,
 ): Promise<ex.TPublicArtifact> {
   return request.get(endpoints.sharedArtifact(shareId, artifactId, version));
+}
+
+/** Exchanges the ticket of a place in a page for what this person may see there. */
+export function openArtifactEmbed(ticket: string): Promise<ex.TArtifactSlot> {
+  return request.post(endpoints.artifactEmbeds(), { ticket });
+}
+
+/** The same for a visitor of the public link that shows the page. */
+export function openPublicEmbed(linkId: string, ticket: string): Promise<ex.TArtifactSlot> {
+  return request.post(endpoints.publicArtifactEmbeds(linkId), { ticket });
+}
+
+/** The same for a reader of the shared chat that shows it. */
+export function openSharedEmbed(shareId: string, ticket: string): Promise<ex.TArtifactSlot> {
+  return request.post(endpoints.sharedArtifactEmbeds(shareId), { ticket });
+}
+
+/** A check that takes this long is given up, so that the next one can ask. */
+const CHECK_TIMEOUT_MS = 10_000;
+
+export function checkPublicArtifact(
+  linkId: string,
+  shown: ex.TArtifactCheckRequest,
+): Promise<ex.TArtifactCheck> {
+  return request.post(endpoints.publicArtifactCheck(linkId), shown, { timeout: CHECK_TIMEOUT_MS });
+}
+
+export function checkSharedArtifact(
+  shareId: string,
+  artifactId: string,
+  version: number,
+  shown: ex.TArtifactCheckRequest,
+): Promise<ex.TArtifactCheck> {
+  return request.post(endpoints.sharedArtifactCheck(shareId, artifactId, version), shown, {
+    timeout: CHECK_TIMEOUT_MS,
+  });
 }
 
 export function listArtifactVersions(
@@ -2439,6 +2631,35 @@ export function reportArtifact(
   return request.post(endpoints.artifactReport(id, number), report);
 }
 
+export function saveArtifactMarkup(
+  id: string,
+  number: number,
+  markup: ex.TArtifactMarkup,
+): Promise<ex.TSavedArtifactMarkup> {
+  return request.post(endpoints.artifactMarkup(id, number), markup);
+}
+
+export function getArtifactNotes(id: string): Promise<ex.TArtifactNoteList> {
+  return request.get(endpoints.artifactNotes(id));
+}
+
+export function keepArtifactNotes(
+  id: string,
+  number: number,
+  notes: ex.TKeepArtifactNotes,
+): Promise<ex.TArtifactNoteList> {
+  return request.post(endpoints.artifactVersionNotes(id, number), notes);
+}
+
+/** Whether notes on the artifact show who wrote them. */
+export function nameArtifactNotes(id: string, isNamed: boolean): Promise<ex.TArtifact> {
+  return request.put(endpoints.artifactNoteNames(id), { isNamed });
+}
+
+export function deleteArtifactNote(id: string, noteId: string): Promise<void> {
+  return request.delete(endpoints.artifactNote(id, noteId));
+}
+
 export function getArtifactFile(id: string, number: number, path: string): Promise<Blob> {
   return request.get(endpoints.artifactFile(id, number, path), { responseType: 'blob' });
 }
@@ -2462,6 +2683,12 @@ export function uploadSkillFile(skillId: string, formData: FormData): Promise<sk
  * archive, creates the skill from SKILL.md, and persists all additional files.
  * Single HTTP request — no client-side zip processing needed.
  */
+export function importGitHubSkill(
+  input: sk.GitHubSkillSource,
+): Promise<sk.TSkill | sk.GitHubSkillChoices> {
+  return request.post(endpoints.importGitHubSkill(), input);
+}
+
 export function importSkill(formData: FormData): Promise<sk.TSkill> {
   return request.postMultiPart(endpoints.importSkill(), formData);
 }
@@ -2771,6 +2998,15 @@ export function getBanner(): Promise<t.TBannerResponse> {
   return request.get(endpoints.banner());
 }
 
+/** Keeps with the message that its reader finds a tool call's result fine. */
+export function acceptRating(
+  conversationId: string,
+  messageId: string,
+  payload: t.TAcceptRatingRequest,
+): Promise<void> {
+  return request.put(endpoints.toolRating(conversationId, messageId), payload);
+}
+
 export function updateFeedback(
   conversationId: string,
   messageId: string,
@@ -2982,10 +3218,12 @@ export function getGraphApiToken(params: q.GraphTokenParams): Promise<q.GraphTok
 /* Active Jobs */
 export interface ActiveJobsResponse {
   activeJobIds: string[];
+  /** Of the chat asked about. Absent when none was, or when it cannot be read at the moment. */
+  scheduled?: sch.TScheduledChat;
 }
 
-export const getActiveJobs = (): Promise<ActiveJobsResponse> => {
-  return request.get(endpoints.activeJobs());
+export const getActiveJobs = (params?: { scheduled?: string }): Promise<ActiveJobsResponse> => {
+  return request.get(endpoints.activeJobs(params));
 };
 
 export function getScheduleMCPConsent(id: string): Promise<RunGrantView> {
@@ -3051,6 +3289,9 @@ export function deleteAgentEventSubscription(id: string): Promise<void> {
 }
 export function getAgentEventWatches(conversationId: string): Promise<WatchesResponse> {
   return request.get(endpoints.agentEventWatches(conversationId));
+}
+export function getAgentEventSubscriptionWatches(subscription: string): Promise<WatchesResponse> {
+  return request.get(endpoints.agentEventSubscriptionWatches(subscription));
 }
 export function deleteAgentEventWatch(id: string): Promise<void> {
   return request.delete(endpoints.agentEventWatch(id));
@@ -3166,6 +3407,9 @@ export function dismissAgentEventDeadLetter(id: string): Promise<DeadLetterDismi
 }
 export function getAgentEventSubscriptionGrant(id: string): Promise<RunGrantView> {
   return request.get(endpoints.agentEventSubscriptionGrant(id));
+}
+export function getAgentEventSubscriptionOffer(agentId: string): Promise<RunGrantView> {
+  return request.post(endpoints.agentEventSubscriptionOffer(), { agentId });
 }
 export function getAgentEventSubscriptionGrants(): Promise<SubscriptionGrantStates> {
   return request.get(endpoints.agentEventSubscriptionGrants());

@@ -1,13 +1,17 @@
 const fs = require('fs');
+const { createRequire } = require('module');
 const LdapStrategy = require('passport-ldapauth');
 const { logger, getTenantId } = require('@librechat/data-schemas');
 const { ErrorTypes } = require('librechat-data-provider');
 const {
   isEnabled,
   findLdapUser,
+  createLdapVerify,
   getBalanceConfig,
+  enableLdapUpgrade,
   provisionLdapUser,
   isEmailDomainAllowed,
+  shouldVerifyLdapCertificate,
   resolvePreAuthAppConfig,
   resolveAppConfigForUser,
 } = require('@librechat/api');
@@ -66,7 +70,6 @@ if (LDAP_USERNAME) {
 if (LDAP_EMAIL) {
   searchAttributes.push(LDAP_EMAIL);
 }
-const rejectUnauthorized = isEnabled(LDAP_TLS_REJECT_UNAUTHORIZED);
 const startTLS = isEnabled(LDAP_STARTTLS);
 
 const ldapOptions = {
@@ -79,7 +82,7 @@ const ldapOptions = {
     searchAttributes: [...new Set(searchAttributes)],
     ...(LDAP_CA_CERT_PATH && {
       tlsOptions: {
-        rejectUnauthorized,
+        rejectUnauthorized: shouldVerifyLdapCertificate(LDAP_TLS_REJECT_UNAUTHORIZED),
         ca: (() => {
           try {
             return [fs.readFileSync(LDAP_CA_CERT_PATH)];
@@ -90,21 +93,14 @@ const ldapOptions = {
         })(),
       },
     }),
-    ...(startTLS && { starttls: true }),
+    ...enableLdapUpgrade(startTLS, createRequire(require.resolve('passport-ldapauth'))),
   },
   usernameField: 'email',
   passwordField: 'password',
 };
 
-const ldapLogin = new LdapStrategy(ldapOptions, async (userinfo, done) => {
-  if (!userinfo) {
-    return done(null, false, { message: 'Invalid credentials' });
-  }
-
+const login = async (userinfo, ldapId, done) => {
   try {
-    const ldapId =
-      (LDAP_ID && userinfo[LDAP_ID]) || userinfo.uid || userinfo.sAMAccountName || userinfo.mail;
-
     const fullNameAttributes = LDAP_FULL_NAME && LDAP_FULL_NAME.split(',');
     const fullName =
       fullNameAttributes && fullNameAttributes.length > 0
@@ -175,12 +171,15 @@ const ldapLogin = new LdapStrategy(ldapOptions, async (userinfo, done) => {
       return done(null, false, { message: provisioned.error });
     }
 
-    const user = await updateUser(provisioned.user._id, provisioned.user);
+    const { _id, provider, email, username: savedUsername, name } = provisioned.user;
+    const user = await updateUser(_id, { provider, ldapId, email, username: savedUsername, name });
     done(null, user);
   } catch (err) {
     logger.error('[ldapStrategy]', err);
     done(err);
   }
-});
+};
+
+const ldapLogin = new LdapStrategy(ldapOptions, createLdapVerify(login, LDAP_ID));
 
 module.exports = ldapLogin;

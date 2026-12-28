@@ -2,9 +2,16 @@ import { PrincipalType, ResourceType, PermissionBits } from 'librechat-data-prov
 import type { AnyBulkWriteOperation, ObjectId } from 'mongodb';
 import type { Connection } from 'mongoose';
 import { permissionBitSupersets } from '~/methods/aclEntry';
+import logger from '~/config/winston';
+
+/** Agent ids listed per group unless the caller asks for more; the counts are always complete. */
+const DEFAULT_MAX_IDS = 20;
+/** Upper bound on the startup probe, which reads every agent with an MCP server once migrated. */
+const STARTUP_PROBE_MAX_TIME_MS = 5_000;
 
 interface AgentRow {
   _id: ObjectId;
+  id?: string;
   author?: ObjectId;
   tenantId?: string | null;
   updatedAt?: Date | null;
@@ -25,25 +32,44 @@ interface UserRow {
   idOnTheSource?: string;
 }
 
+/** Every agent a statement holds for, by number, and the first of their ids. */
+export interface AgentMCPGrantGroup {
+  count: number;
+  ids: string[];
+}
+
 export interface AgentMCPGrantMigrationResult {
   pending: number;
   /** Already-initialized agents with at least one missing grant that can be added. */
   repairs: number;
   updated: number;
   skipped: number;
+  /** Agents with at least one grant to add. */
+  granted: AgentMCPGrantGroup;
+  /** Agents left with the name of a stored server that their owner cannot use. */
+  denied: AgentMCPGrantGroup;
+  /** Agents left with a name no stored server has: a librechat.yaml server or a deleted one. */
+  unknown: AgentMCPGrantGroup;
 }
 
 const tenantFilter = (tenant: string | null | undefined) =>
   tenant ? { tenantId: tenant } : { tenantId: { $in: [null, ''] } };
 
-/** Bind legacy names and fill gaps without replacing an existing identity. */
+/**
+ * Bind legacy names and fill gaps without replacing an existing identity. A name that gets no
+ * grant stays on the agent: only a grant conveys access, and a later run or save still needs it.
+ */
 export async function migrateAgentMCPGrants(
   connection: Connection,
-  options: { dryRun?: boolean; batchSize?: number } = {},
+  options: { dryRun?: boolean; batchSize?: number; maxIds?: number } = {},
 ): Promise<AgentMCPGrantMigrationResult> {
   const size = options.batchSize ?? 100;
   if (!Number.isSafeInteger(size) || size < 1) {
     throw new RangeError('batchSize must be a positive integer');
+  }
+  const maxIds = options.maxIds ?? DEFAULT_MAX_IDS;
+  if (!Number.isSafeInteger(maxIds) || maxIds < 0) {
+    throw new RangeError('maxIds must be a non-negative integer');
   }
   const db = connection.db!;
   const agents = db.collection<AgentRow>('agents');
@@ -57,7 +83,19 @@ export async function migrateAgentMCPGrants(
     permBits: number;
     expiredAt?: Date;
   }>('aclentries');
-  const result: AgentMCPGrantMigrationResult = { pending: 0, repairs: 0, updated: 0, skipped: 0 };
+  const result: AgentMCPGrantMigrationResult = {
+    pending: 0,
+    repairs: 0,
+    updated: 0,
+    skipped: 0,
+    granted: { count: 0, ids: [] },
+    denied: { count: 0, ids: [] },
+    unknown: { count: 0, ids: [] },
+  };
+  const record = (group: AgentMCPGrantGroup, agent: AgentRow) => {
+    group.count++;
+    if (group.ids.length < maxIds) group.ids.push(agent.id ?? agent._id.toString());
+  };
   let batch: AnyBulkWriteOperation<AgentRow>[] = [];
   const flush = async () => {
     if (batch.length === 0) return;
@@ -74,6 +112,7 @@ export async function migrateAgentMCPGrants(
       {
         projection: {
           _id: 1,
+          id: 1,
           author: 1,
           tenantId: 1,
           updatedAt: 1,
@@ -151,17 +190,28 @@ export async function migrateAgentMCPGrants(
         : [];
     const allowed = new Set(acl.map((entry) => entry.resourceId.toString()));
     const grants: NonNullable<AgentRow['mcpServerGrants']> = [...(prior ?? [])];
-    const approved: string[] = [];
+    let approved = false;
+    let denied = false;
+    let unknown = false;
     for (const name of missing) {
       const candidates = byName.get(name);
-      if (!user || candidates?.length !== 1) continue;
+      if (!candidates) {
+        unknown = true;
+        continue;
+      }
       const server = candidates[0];
-      if (!allowed.has(server._id.toString())) continue;
-      approved.push(name);
+      if (!user || candidates.length !== 1 || !allowed.has(server._id.toString())) {
+        denied = true;
+        continue;
+      }
+      approved = true;
       grants.push({ name, source: 'user', dbId: server._id.toString() });
     }
+    if (approved) record(result.granted, agent);
+    if (denied) record(result.denied, agent);
+    if (unknown) record(result.unknown, agent);
     if (prior !== undefined) {
-      if (approved.length === 0) continue;
+      if (!approved) continue;
       result.repairs++;
     }
     if (options.dryRun) continue;
@@ -178,7 +228,6 @@ export async function migrateAgentMCPGrants(
         update: {
           $set: {
             mcpServerGrants: grants,
-            ...(prior === undefined && { mcpServerNames: approved }),
             /** Invalidate in-flight editor writes even if their timestamps would collide. */
             updatedAt: new Date(Math.max(Date.now(), (agent.updatedAt?.getTime() ?? 0) + 1)),
           },
@@ -189,4 +238,68 @@ export async function migrateAgentMCPGrants(
   }
   if (!options.dryRun) await flush();
   return result;
+}
+
+function formatGroup({ count, ids }: AgentMCPGrantGroup): string {
+  if (ids.length === 0) return String(count);
+  const more = count > ids.length ? `, and ${count - ids.length} more` : '';
+  return `${count} (${ids.join(', ')}${more})`;
+}
+
+/** The migration's result as the text an admin decides on: counts and agent ids only. */
+export function formatAgentMCPGrantReport(
+  result: AgentMCPGrantMigrationResult,
+  options: { dryRun?: boolean } = {},
+): string {
+  const lines = [
+    options.dryRun
+      ? `Dry run: nothing was changed. Agents not migrated yet: ${result.pending}.`
+      : `Agents updated: ${result.updated}.`,
+    `Agents that get a grant: ${formatGroup(result.granted)}`,
+    `Agents left with a server their owner cannot use: ${formatGroup(result.denied)}`,
+  ];
+  if (result.denied.count > 0) {
+    lines.push(
+      '  People who reach that server only through the agent cannot use it. Give the owner of the',
+      '  agent access to the server, then run this migration again. This does not apply to a server',
+      '  that librechat.yaml defines under the same name.',
+    );
+  }
+  lines.push(
+    `Agents left with a name that no server created in the UI has: ${formatGroup(result.unknown)}`,
+  );
+  if (result.unknown.count > 0) {
+    lines.push(
+      '  This script does not read librechat.yaml, so it cannot tell a server defined there, which',
+      '  keeps working and needs no grant, from a server that was deleted.',
+    );
+  }
+  if (result.skipped > 0) {
+    lines.push(
+      `Agents changed by someone else during the run and not updated: ${result.skipped}. Run it again.`,
+    );
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Logs a startup warning while an agent saved before MCP grants existed has not been migrated.
+ * A best-effort diagnostic: a failed check is logged and never blocks startup.
+ */
+export async function warnOnUnmigratedAgentMCPGrants(connection: Connection): Promise<void> {
+  try {
+    const agent = await connection
+      .db!.collection('agents')
+      .findOne(
+        { mcpServerNames: { $type: 'string' }, mcpServerGrants: { $exists: false } },
+        { projection: { _id: 1 }, maxTimeMS: STARTUP_PROBE_MAX_TIME_MS },
+      );
+    if (agent != null) {
+      logger.warn(
+        '[AgentMCPGrantMigration] Some agents saved by an earlier version have no MCP server grants; people who reach a server created in the UI only through a shared agent cannot use it until you run: npm run migrate:agent-mcp-grants',
+      );
+    }
+  } catch (error) {
+    logger.error('[AgentMCPGrantMigration] Failed to check the agent MCP grant migration:', error);
+  }
 }

@@ -268,6 +268,21 @@ describe('applyPendingAction — subagent-nested tool calls', () => {
 });
 
 describe('applyPendingAction — ask_user_question', () => {
+  it('shows a question of a subagent like any other, whatever is said of its origin', () => {
+    const question = { id: 'reply', question: 'Which day?', header: 'Travel (travel.example.com)' };
+    const payload = {
+      type: 'ask_user_question',
+      question,
+      questions: [question],
+      tool_call_id: 'a2a_1',
+    };
+    const subagent = { run_id: 'r1', agent_id: 'agent_travel', subagent_type: 'agent_travel' };
+    const message = msg({ content: [textPart('hi')] });
+    const result = applyPendingAction(message, askAction({ payload: { ...payload, subagent } }));
+    expect(result).toEqual(applyPendingAction(message, askAction({ payload })));
+    expect(findLiveAskUserQuestion([result])).toMatchObject({ questions: [question] });
+  });
+
   it('appends a synthetic ask-user-question part carrying the actionId and question', () => {
     const message = msg({ content: [textPart('hello')] });
     const result = applyPendingAction(message, askAction());
@@ -449,6 +464,45 @@ describe('resolveAskUserQuestionPart', () => {
     expect(getSubmittedAskAnswer('tc1')).toBe('purple');
     expect(getSubmittedAskAnswer('unknown')).toBeUndefined();
     expect(getSubmittedAskAnswer(undefined)).toBeUndefined();
+  });
+
+  it('stamps the answer and submitted cache for a dispatched ask_user_question call', () => {
+    const base = msg({
+      content: [
+        {
+          type: 'tool_call',
+          tool_call: {
+            id: 'tc_dispatched_ask',
+            name: 'call_tool',
+            args: JSON.stringify({
+              name: 'ask_user_question',
+              arguments: JSON.stringify({ question: 'Which environment?' }),
+            }),
+            dispatched: {
+              name: 'ask_user_question',
+              args: JSON.stringify({ question: 'Which environment?' }),
+            },
+            type: 'tool_call',
+          },
+        } as unknown as TMessageContentParts,
+      ],
+    });
+    const resolved = resolveAskUserQuestionPart(
+      applyPendingAction(
+        base,
+        askAction({ actionId: 'a_disp', tool_call_id: 'tc_dispatched_ask' }),
+      ),
+      'a_disp',
+      'staging',
+    );
+    const content = resolved.content as Array<{
+      type?: string;
+      tool_call?: Record<string, unknown>;
+    }>;
+    expect(content.some((part) => part?.type === 'ask_user_question')).toBe(false);
+    expect(content[0]?.tool_call?.output).toBe('staging');
+    expect(content[0]?.tool_call?.progress).toBe(1);
+    expect(getSubmittedAskAnswer('tc_dispatched_ask')).toBe('staging');
   });
 
   it('stamps the exact tool_call when the payload carried tool_call_id (multi-ask turn)', () => {

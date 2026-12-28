@@ -72,6 +72,16 @@ await enqueueAgentTrigger(
 `getAgentTriggerDeadLetters` and `requeueAgentTrigger` are intentionally trusted in-process
 operations. Exposing them through an admin API requires a separate authorization and audit layer.
 
+### Private details in a prompt
+
+Where the owner's `filters.messages.pii` says `redact`, the delivery of a schedule or a subscription
+keeps its `input` with markers, and the original beside it in `sealedInput`, encrypted with the
+owner's own key (`text.ts`). Each attempt, and each member of a batch, is opened just before its
+dispatch; the row stays as it is. The fingerprint is over the text with markers. A delivery ends for
+good with `PRIVATE_TEXT_GONE` when its original no longer opens, and with `PRIVATE_TEXT_REFUSED` when
+its text could not be protected, in which case the row has neither. A source not named in `text.ts`
+is stored as it comes.
+
 ## Idle recovery
 
 Queued-turn and maintenance scans start at a 30-second cadence and double the next idle wait
@@ -100,12 +110,12 @@ retain their separate 15-second idle cap and immediate local enqueue/requeue wak
 Configure `endpoints.agents.eventDriven.idlePolling` in `librechat.yaml`, for either standard or
 experimental clustered startup:
 
-| Setting | Default (ms) | Allowed range (ms) |
-| --- | ---: | ---: |
-| `queuedTurnMaxIntervalMs` | 120000 | 30000–300000 |
-| `maintenanceMaxIntervalMs` | 120000 | 30000–300000 |
-| `deliveryMaxIntervalMs` | 15000 | 1000–300000 |
-| `completionWaitMaxIntervalMs` | 60000 | 5000–300000 |
+| Setting                       | Default (ms) | Allowed range (ms) |
+| ----------------------------- | -----------: | -----------------: |
+| `queuedTurnMaxIntervalMs`     |       120000 |       30000–300000 |
+| `maintenanceMaxIntervalMs`    |       120000 |       30000–300000 |
+| `deliveryMaxIntervalMs`       |        15000 |        1000–300000 |
+| `completionWaitMaxIntervalMs` |        60000 |        5000–300000 |
 
 `maxIntervalMs` (1000-3600000) in the same block is one deployment-wide ceiling for every
 idle-backoff loop: while it is set it replaces `deliveryMaxIntervalMs`, `queuedTurnMaxIntervalMs`,
@@ -131,7 +141,8 @@ need recovery or a user decision never hold a wake-up: a reservation, an expired
 indeterminate admission, or a dead head awaiting dismissal. The check reads the active lane first
 and those blockers only afterwards, for a due head, so a blocker that has just cleared (a dismissed
 dead head, for example) cannot let a wake-up past the turn it was blocking; a conversation with no
-due queued turn costs one read. The answer holds for the instant of that last read: a turn that
+due queued turn costs one read. A turn sent after its predecessor was stopped (`afterStop`) goes past
+the turns which that stop holds, and is expedited once the first of them is held. The answer holds for the instant of that last read: a turn that
 becomes admissible later is ordered by the generation predecessor fence, like any later send. A
 failed precedence read is not treated as absence; the wake-up defers on it the same way. Older
 replicas skip the check, so mixed-version fleets keep the earlier first-claim race until every

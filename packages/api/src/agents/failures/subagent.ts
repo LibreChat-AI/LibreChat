@@ -1,13 +1,19 @@
-import { logger } from '@librechat/data-schemas';
-import { SubagentResolutionError } from '@librechat/agents';
-import type { SubagentResolutionFailureHandler } from '@librechat/agents';
+import { logger, redactKeys } from '@librechat/data-schemas';
+import { GraphEvents, SubagentResolutionError } from '@librechat/agents';
+import type {
+  EventHandler,
+  SubagentUpdateEvent,
+  SubagentResolutionFailureHandler,
+} from '@librechat/agents';
 import {
   MCPAuthenticationRefreshError,
   MCPAuthenticationRejectedError,
   MCPTransportAuthenticationError,
 } from '~/mcp/errors';
+import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '~/agents/errors';
 import { ReauthenticationRequiredError } from '~/mcp/oauth/tokens';
 import { CodeWorkspaceSelectionError } from '~/code/errors';
+import { refusedMCP } from '~/agents/authority/readiness';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { getSafeErrorText } from '~/utils/errors';
@@ -173,9 +179,39 @@ export function findMCPAuthenticationFailure(error: unknown): MCPAuthenticationF
 }
 
 /**
- * Logs why a subagent could not start, which the SDK otherwise reports only as a fixed
- * `cause`. Leaves the SDK's classification unchanged: its causes cannot yet say that an MCP
- * server needs re-authentication, so that reason is logged rather than shown.
+ * The SDK cause for a subagent that could not start because of its MCP servers, or undefined for
+ * any other failure. A refused tool load names the servers of every agent of the request, so only
+ * the failed subagent's own servers can ask for a sign-in.
+ */
+function classifyMCPFailure(
+  agentId: string,
+  error: unknown,
+  authentication: MCPAuthenticationFailure | undefined,
+): 'authentication_required' | 'tools_unavailable' | undefined {
+  const chain = errorChain(error);
+  const servers = chain.flatMap((link) => refusedMCP(link) ?? []);
+  const needsSignIn =
+    authentication?.retryable === false ||
+    chain.some((link) => link instanceof OpenIDReauthRequiredError) ||
+    servers.some((item) => item.agentId === agentId && item.status === 'mcp_reauth_required');
+  if (needsSignIn) {
+    return 'authentication_required';
+  }
+  const lacksTools =
+    authentication != null ||
+    servers.length > 0 ||
+    chain.some(
+      (link) =>
+        link instanceof Error &&
+        readProperty(link, 'code') === AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
+    );
+  return lacksTools ? 'tools_unavailable' : undefined;
+}
+
+/**
+ * Logs why a subagent could not start, and names the cause when its MCP servers are the reason.
+ * The SDK turns that cause into a fixed sentence for the parent agent, so no error text, server
+ * name or credential reaches it. Any other failure keeps the SDK's own classification.
  */
 export const reportSubagentResolutionFailure: SubagentResolutionFailureHandler = (
   detail,
@@ -198,6 +234,9 @@ export const reportSubagentResolutionFailure: SubagentResolutionFailureHandler =
       frames: describeStackFrames(error),
     },
   );
+  return detail.aborted
+    ? undefined
+    : classifyMCPFailure(detail.subagentType, error, mcpAuthentication);
 };
 
 function describeMCPAuthenticationFailure(failure: MCPAuthenticationFailure | undefined): string {
@@ -207,4 +246,69 @@ function describeMCPAuthenticationFailure(failure: MCPAuthenticationFailure | un
   return failure.retryable
     ? ': an MCP server it uses could not authenticate; a retry may succeed'
     : ': an MCP server it uses needs re-authentication';
+}
+
+/** How the SDK words the result it gives a parent for a failed subagent, before the child's error. */
+const SUBAGENT_ERROR_PREFIX = 'Subagent error: ';
+
+type FailureCarrier = Pick<SubagentUpdateEvent, 'label' | 'data'> & { phase: string };
+
+/**
+ * The SDK puts a failed child's error in the update that ends it, and in the completed tool call of
+ * a child that started it, so keys are removed as either arrives. Any other update is returned as
+ * it is.
+ */
+export function redactSubagentUpdate<T extends FailureCarrier>(event: T): T {
+  if (event?.phase === 'run_step_completed') {
+    const data = redactSubagentResult(event.data);
+    return data === event.data ? event : { ...event, data };
+  }
+  if (event?.phase !== 'error') return event;
+  const message = (event.data as { message?: unknown } | undefined)?.message;
+  return {
+    ...event,
+    ...(typeof event.label === 'string' && { label: redactKeys(event.label) }),
+    ...(typeof message === 'string' && {
+      data: { ...(event.data as object), message: redactKeys(message) },
+    }),
+  };
+}
+
+type CompletedStep = { result?: { tool_call?: { output?: unknown } } };
+
+/** The same for the result of the parent's tool call, which is saved with the message. */
+function redactSubagentResult<T>(data: T): T {
+  const { result } = (data ?? {}) as CompletedStep;
+  const output = result?.tool_call?.output;
+  if (typeof output !== 'string' || !output.startsWith(SUBAGENT_ERROR_PREFIX)) return data;
+  return {
+    ...data,
+    result: { ...result, tool_call: { ...result?.tool_call, output: redactKeys(output) } },
+  };
+}
+
+function cleanHandler(handler: EventHandler, clean: <T>(data: T) => T): EventHandler {
+  return {
+    handle: (event, data, metadata, graph) => handler.handle(event, clean(data), metadata, graph),
+  };
+}
+
+/** Wraps the run's handlers so that no subagent failure reaches one with a key in it. */
+export function redactSubagentFailures(
+  handlers: Record<string, EventHandler> | undefined,
+): Record<string, EventHandler> | undefined {
+  const update = handlers?.[GraphEvents.ON_SUBAGENT_UPDATE];
+  const completed = handlers?.[GraphEvents.ON_RUN_STEP_COMPLETED];
+  if (update == null && completed == null) return handlers;
+  return {
+    ...handlers,
+    ...(update != null && {
+      [GraphEvents.ON_SUBAGENT_UPDATE]: cleanHandler(update, <T>(data: T) =>
+        redactSubagentUpdate(data as T & FailureCarrier),
+      ),
+    }),
+    ...(completed != null && {
+      [GraphEvents.ON_RUN_STEP_COMPLETED]: cleanHandler(completed, redactSubagentResult),
+    }),
+  };
 }

@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useMemo, useCallback, useRef } from 'react';
 import { useIsMutating } from '@tanstack/react-query';
 import { MutationKeys } from 'librechat-data-provider';
+import type { Artifact } from '~/common';
 
 /**
  * Mutation state context - for components that need to know about save/edit status
@@ -45,6 +46,10 @@ interface MutationContextType {
  * Ending a session leaves a running save alone: the request is not the
  * session's to cancel, and nothing waits on a flag it could clear.
  *
+ * `typedCode` is the newest text typed for each artifact, the empty string
+ * included. A save's callbacks can outlive their editor and still hold an older
+ * queued edit, which must not replace what was typed or cleared since.
+ *
  * `savedContent` is what this tab knows the server holds for each artifact,
  * read and written synchronously because save callbacks run between renders.
  * It outlives a session: the server's content does not change when the pane
@@ -62,6 +67,7 @@ interface CodeContextType {
   setRejectedCode: (code: string | undefined, artifactId?: string) => void;
   clearCode: (artifactId: string) => void;
   codeSession: { current: number };
+  typedCode: { current: Record<string, string> };
   draftBases: { current: DraftBases };
   endCodeSession: () => void;
   savedContent: SavedContentLedger;
@@ -161,6 +167,7 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
   const [rejectedCode, setRejectedState] = useState<Record<string, string>>({});
   const draftBases = useRef<DraftBases>({});
   const codeSession = useRef(0);
+  const typedCode = useRef<Record<string, string>>({});
   const savedContent = useRef<Record<string, SavedContent>>({});
 
   const setCurrentCode = useCallback((code: string | undefined, artifactId?: string) => {
@@ -218,6 +225,7 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
 
   const endCodeSession = useCallback(() => {
     draftBases.current = {};
+    typedCode.current = {};
     codeSession.current += 1;
     setCodeState({ buffer: {}, retained: {} });
     setRejectedState({});
@@ -239,6 +247,7 @@ export function EditorProvider({ children }: { children: React.ReactNode }) {
       setRejectedCode,
       clearCode,
       codeSession,
+      typedCode,
       draftBases,
       endCodeSession,
       savedContent,
@@ -278,14 +287,17 @@ export function useCodeState() {
 }
 
 /**
- * The text an artifact's editing surface should show: its active buffer when
- * the artifact owns it, the copy retained when another artifact's edit
- * displaced it, and nothing when the artifact never had unsaved text. Every
- * consumer of the buffer (the editor, both tab hosts, download) resolves it
- * the same way, so the code tab, the preview and an export can never disagree
- * about which text is the artifact's own.
+ * The editor text that stands in for an artifact's content in the preview and in
+ * an export: its active buffer when the artifact owns it, or the copy retained
+ * when another artifact's edit displaced it. There is none when the artifact was
+ * never edited, or when that text is saved and the content has since changed
+ * elsewhere. Unsaved text always stands.
  */
-export function useArtifactCode(artifactId: string): string | undefined {
-  const { currentCode, codeArtifactId, retainedCode } = useCodeState();
-  return codeArtifactId === artifactId ? currentCode : retainedCode[artifactId];
+export function useArtifactCode({ id, content, revision }: Artifact): string | undefined {
+  const { currentCode, codeArtifactId, retainedCode, savedContent } = useCodeState();
+  const code = codeArtifactId === id ? currentCode : retainedCode[id];
+  if (code == null || !isSavedText(savedContent, id, code)) {
+    return code;
+  }
+  return resolveServerContent(savedContent, id, content, revision) === code ? code : undefined;
 }

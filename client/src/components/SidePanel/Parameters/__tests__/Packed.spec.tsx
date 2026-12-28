@@ -123,4 +123,21 @@ describe('Packed', () => {
     expect(screen.getByTestId('parameters-packed')).toHaveAttribute('data-columns', expected);
     expect(screen.queryAllByRole('heading')).toHaveLength(0);
   });
+
+  it('renders an optional web search notice beneath the row containing web_search', () => {
+    render(
+      <Packed
+        sections={sections}
+        setOption={() => () => undefined}
+        conversation={null}
+        webSearchNotice={<div role="status">{'Responses API notice'}</div>}
+      />,
+    );
+
+    const row = screen.getByTestId('switch-web_search').closest('.grid-cols-12');
+    expect(row).not.toBeNull();
+    expect(within(row as HTMLElement).getByRole('status')).toHaveTextContent(
+      'Responses API notice',
+    );
+  });
 });

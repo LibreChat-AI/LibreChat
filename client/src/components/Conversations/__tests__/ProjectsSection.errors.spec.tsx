@@ -4,6 +4,7 @@ import { request } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ProjectListResponse, TChatProject } from 'librechat-data-provider';
+import { stubStartupConfig } from 'test/requests';
 import ProjectsSection from '../ProjectsSection';
 import store from '~/store';
 
@@ -24,7 +25,6 @@ jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
-  useProjectsAccess: () => ({ loaded: true, canUse: true, canCreate: true }),
   useLocalize: () => (key: string) => key,
   useLocalStorage: () => [true, () => undefined],
   useNewConvo: () => ({ newConversation: () => undefined }),
@@ -39,7 +39,6 @@ jest.mock('@librechat/client', () => ({
   TooltipAnchor: ({ render: anchor }: { render: React.ReactNode }) => <>{anchor}</>,
 }));
 
-jest.mock('~/components/Projects/ProjectCreateDialog', () => () => null);
 jest.mock('~/components/Projects/ProjectDeleteDialog', () => () => null);
 
 jest.mock('../Convo', () => ({
@@ -95,6 +94,7 @@ const renderSection = ({
 
 describe('ProjectsSection real query large lists and error recovery', () => {
   let getSpy: jest.SpyInstance;
+  let configSpy: jest.SpyInstance;
   let projectRequests: URL[];
   let handleProjectsRequest: (url: URL) => Promise<ProjectListResponse>;
 
@@ -102,11 +102,9 @@ describe('ProjectsSection real query large lists and error recovery', () => {
     projectRequests = [];
     handleProjectsRequest = async () => ({ projects: [], nextCursor: null });
 
+    configSpy = stubStartupConfig({ projects: {} });
     getSpy = jest.spyOn(request, 'get').mockImplementation(async (rawUrl: string) => {
       const parsed = new URL(rawUrl, 'http://localhost');
-      if (parsed.pathname === '/api/config') {
-        return { projects: {} };
-      }
       if (parsed.pathname === '/api/agents/chat/active') {
         return { activeJobIds: [] };
       }
@@ -123,6 +121,7 @@ describe('ProjectsSection real query large lists and error recovery', () => {
 
   afterEach(() => {
     getSpy.mockRestore();
+    configSpy.mockRestore();
     localStorage.clear();
   });
 

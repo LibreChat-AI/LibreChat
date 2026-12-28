@@ -3,6 +3,7 @@ import { Tags, ChevronLeft, ChevronRight } from 'lucide-react';
 import { EmptyState, Button, useMediaQuery } from '@librechat/client';
 import type t from 'librechat-data-provider';
 import { useLocalize, TranslationKeys } from '~/hooks';
+import { OverflowTooltip } from '~/components/ui';
 import { SmartLoader } from './SmartLoader';
 import { cn } from '~/utils';
 import './motion.css';
@@ -280,34 +281,38 @@ const CategoryTabs: React.FC<CategoryTabsProps> = ({
         {categories.map((category, index) => {
           const displayName = getCategoryDisplayName(category);
           return (
-            <button
+            <OverflowTooltip
               key={category.value}
-              id={`category-tab-${category.value}`}
-              type="button"
-              title={displayName}
-              onClick={() => onChange(category.value)}
-              onKeyDown={(e) => handleKeyDown(e, category.value)}
-              className={cn(
-                'focus-visible:ring-text-primary inline-flex h-8 min-w-0 cursor-pointer items-center justify-center rounded-full border px-2.5 text-xs font-medium whitespace-nowrap select-none focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
-                isSmallScreen ? 'max-w-[min(12rem,100%)] shrink-0' : 'max-w-[min(16rem,100%)]',
-                activeTab === category.value
-                  ? 'border-border-chrome-heavy bg-surface-active-alt text-text-primary'
-                  : 'border-border-chrome bg-surface-secondary text-text-secondary hover:bg-surface-hover hover:text-text-primary',
-              )}
-              role="tab"
-              aria-selected={activeTab === category.value}
-              aria-controls={`category-panel-${category.value}`}
-              tabIndex={activeTab === category.value ? 0 : -1}
-              aria-label={localize('com_agents_category_tab_label', {
-                category: displayName,
-                position: index + 1,
-                total: categories.length,
-              })}
-            >
-              <span dir="auto" className="min-w-0 truncate">
-                {displayName}
-              </span>
-            </button>
+              description={displayName}
+              render={
+                <button
+                  id={`category-tab-${category.value}`}
+                  type="button"
+                  onClick={() => onChange(category.value)}
+                  onKeyDown={(e) => handleKeyDown(e, category.value)}
+                  className={cn(
+                    'focus-visible:ring-text-primary inline-flex h-8 min-w-0 cursor-pointer items-center justify-center rounded-full border px-2.5 text-xs font-medium whitespace-nowrap select-none focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
+                    isSmallScreen ? 'max-w-[min(12rem,100%)] shrink-0' : 'max-w-[min(16rem,100%)]',
+                    activeTab === category.value
+                      ? 'border-border-chrome-heavy bg-surface-active-alt text-text-primary'
+                      : 'border-border-chrome bg-surface-secondary text-text-secondary hover:bg-surface-hover hover:text-text-primary',
+                  )}
+                  role="tab"
+                  aria-selected={activeTab === category.value}
+                  aria-controls={`category-panel-${category.value}`}
+                  tabIndex={activeTab === category.value ? 0 : -1}
+                  aria-label={localize('com_agents_category_tab_label', {
+                    category: displayName,
+                    position: index + 1,
+                    total: categories.length,
+                  })}
+                >
+                  <span dir="auto" data-overflow-target="" className="min-w-0 truncate">
+                    {displayName}
+                  </span>
+                </button>
+              }
+            />
           );
         })}
       </div>

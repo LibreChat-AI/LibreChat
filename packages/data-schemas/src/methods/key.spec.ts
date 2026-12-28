@@ -85,6 +85,42 @@ describe('user provider keys', () => {
   });
 });
 
+describe('deleteUserKey', () => {
+  it('removes every stored copy of the named key and leaves other keys', async () => {
+    const otherUserId = new mongoose.Types.ObjectId().toString();
+    const copy = { userId, name: 'openAI', value: 'stored' };
+    await mongoose.models.Key.create([copy, copy, { ...copy, userId: otherUserId }]);
+    await methods.updateUserKey({ userId, name: 'google', value: 'sk-test' });
+
+    await methods.deleteUserKey({ userId, name: 'openAI' });
+
+    await expect(methods.getUserKeyExpiry({ userId, name: 'openAI' })).resolves.toEqual({
+      expiresAt: null,
+    });
+    await expect(methods.getUserKey({ userId, name: 'google' })).resolves.toBe('sk-test');
+    expect(await mongoose.models.Key.countDocuments({ userId: otherUserId })).toBe(1);
+  });
+});
+
+describe('a process that opens no keys itself', () => {
+  it('has each asked for, and reads none', async () => {
+    const { createKeyMethods } = await import('./key');
+    await methods.updateUserKey({ userId, name: 'openAI', value: 'sk-test' });
+    const read = jest.fn(async () => JSON.stringify({ apiKey: 'asked' }));
+    let reader: typeof read | undefined = read;
+    const remote = createKeyMethods(mongoose, { getRemoteKeyReader: () => reader });
+
+    await expect(
+      remote.getUserKeyValues({ userId, name: 'openAI', activeOnly: true }),
+    ).resolves.toEqual({ apiKey: 'asked' });
+    expect(read).toHaveBeenCalledWith({ userId, name: 'openAI', activeOnly: true });
+
+    /** The same methods, outside a run that was handed over. */
+    reader = undefined;
+    await expect(remote.getUserKey({ userId, name: 'openAI' })).resolves.toBe('sk-test');
+  });
+});
+
 describe('user key indexes', () => {
   it('reads a user key by user and name through an index', async () => {
     await mongoose.models.Key.syncIndexes();

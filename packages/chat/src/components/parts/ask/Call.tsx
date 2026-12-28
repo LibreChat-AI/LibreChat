@@ -12,6 +12,7 @@ import { toolPanelSpacingClassName, useToolExpansion } from '../../../react/part
 import { DISCLOSURE_COLLAPSE, TOOL_ROW_CLASSES } from '../rows';
 import useExpandCollapse from '../useExpandCollapse';
 import AskUserQuestionProgress from './Progress';
+import { localizeQuestion } from './remote';
 import ProgressText from '../ProgressText';
 import EmptyText from '../../EmptyText';
 import Container from '../Container';
@@ -191,24 +192,26 @@ export default function AskUserQuestionCall({
             )}
           >
             {batch != null ? (
-              batch.questions.map((item, index) => (
-                <div
-                  key={item.id}
-                  className={index > 0 ? 'border-border-inset border-t pt-4' : undefined}
-                >
-                  {item.header != null && (
-                    <p className="text-text-secondary mb-1 text-xs font-medium">{item.header}</p>
-                  )}
-                  <QuestionBody
-                    question={item.question}
-                    description={item.description}
-                    answer={batchAnswers?.[item.id]}
-                    options={item.options}
-                    multiSelect={item.multiSelect}
-                    failed={terminalFailure}
-                  />
-                </div>
-              ))
+              batch.questions
+                .map((item) => localizeQuestion(item, localize))
+                .map((item, index) => (
+                  <div
+                    key={item.id}
+                    className={index > 0 ? 'border-border-inset border-t pt-4' : undefined}
+                  >
+                    {item.header != null && (
+                      <p className="text-text-secondary mb-1 text-xs font-medium">{item.header}</p>
+                    )}
+                    <QuestionBody
+                      question={item.question}
+                      description={item.description}
+                      answer={batchAnswers?.[item.id]}
+                      options={item.options}
+                      multiSelect={item.multiSelect}
+                      failed={terminalFailure}
+                    />
+                  </div>
+                ))
             ) : (
               <QuestionBody
                 question={question?.question ?? ''}

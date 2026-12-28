@@ -6,6 +6,9 @@ import ChatList from './ChatList';
 let mockActiveJobIds: string[] = [];
 
 jest.mock('@librechat/client', () => ({
+  Alert: jest.requireActual('@librechat/client').Alert,
+  Button: jest.requireActual('@librechat/client').Button,
+  RetryableError: jest.requireActual('@librechat/client').RetryableError,
   EmptyState: ({ title, description, action }) => (
     <div>
       {title != null && <p>{title}</p>}
@@ -14,6 +17,7 @@ jest.mock('@librechat/client', () => ({
     </div>
   ),
   Spinner: () => <div data-testid="spinner" />,
+  Skeleton: () => <div data-testid="skeleton" />,
   Shimmer: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   SectionIcons: { chats: () => null },
 }));
@@ -21,11 +25,6 @@ jest.mock('@librechat/client', () => ({
 jest.mock('~/components/ui', () => ({
   GridHeading: jest.requireActual('~/components/ui/VirtualGrid').GridHeading,
   VirtualGrid: jest.requireActual('~/components/ui/VirtualGrid').default,
-}));
-
-jest.mock('~/components/Agents/ErrorDisplay', () => ({
-  __esModule: true,
-  default: ({ onRetry }) => <button type="button" aria-label="com_ui_retry" onClick={onRetry} />,
 }));
 
 jest.mock('~/hooks', () => ({
@@ -67,6 +66,7 @@ function props(over: Partial<React.ComponentProps<typeof ChatList>> = {}) {
     conversations: many,
     sort: { field: 'updatedAt', direction: 'desc' },
     isLoading: false,
+    isFetching: false,
     isFetchingNextPage: false,
     hasNextPage: true,
     isError: false,
@@ -171,7 +171,7 @@ describe('workspace chat list', () => {
 
   it('asks again when a page held no chats, and not while suspended or failed', () => {
     const waiting = renderList({ conversations: [] });
-    expect(screen.getByTestId('spinner')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('com_ui_loading');
     expect(waiting.props.onLoadMore).toHaveBeenCalled();
     waiting.unmount();
     for (const over of [{ suspended: true }, { isError: true }, { isLoading: true }]) {

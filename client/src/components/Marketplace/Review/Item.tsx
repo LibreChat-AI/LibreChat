@@ -1,7 +1,8 @@
 import { memo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Chip, Alert, Button, Spinner, OGDialog, TableRow, TableCell } from '@librechat/client';
-import type { TReviewQueueItem } from 'librechat-data-provider';
+import type { TReviewQueueItem, ListingAudience } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks';
 import type { Verdict } from './Decision';
 import { useReviewVersionQuery } from '~/data-provider/Marketplace/review';
 import { Section, ContentBody, FindingsList } from './Content';
@@ -14,6 +15,12 @@ import ModerationActions from './Actions';
 import { useLocalize } from '~/hooks';
 import { KINDS } from '../meta';
 import Dialog from '../Dialog';
+
+/** Who approving a version opens its listing to. */
+const AUDIENCES: Record<ListingAudience, TranslationKeys> = {
+  private: 'com_marketplace_audience_private',
+  tenant: 'com_marketplace_audience_tenant',
+};
 
 /** What sets a version apart at a glance: a self review, open reports or scan findings. */
 function Flags({ item, pending = true }: { item: TReviewQueueItem; pending?: boolean }) {
@@ -127,6 +134,11 @@ function Panel({
                   <FindingsList findings={item.scanWarnings} />
                 </div>
               </Alert>
+            )}
+            {item.audience != null && (
+              <Section title={localize('com_marketplace_audience')}>
+                <p className="text-text-primary text-sm">{localize(AUDIENCES[item.audience])}</p>
+              </Section>
             )}
             <Section title={localize('com_marketplace_capabilities')}>
               <Capabilities capabilities={item.capabilities} added={item.added} />

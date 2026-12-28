@@ -1,10 +1,10 @@
-require('dotenv').config();
+require('dotenv').config({ path: process.env.LIBRECHAT_ENV_PATH || '.env' });
 const mongoose = require('mongoose');
 const {
   createMongoConnector,
   buildMongoConnectionOptions,
   instrumentMongooseQueryMetrics,
-} = require('@librechat/api');
+} = require('@librechat/api/cli');
 
 instrumentMongooseQueryMetrics(mongoose);
 

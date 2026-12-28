@@ -229,7 +229,13 @@ describe('createArtifactMount', () => {
     const asked = { shareId: 'share_0123456789', artifactId, version: 1 };
     const signed = tokens?.sign({ ...asked, tenantId: 'acme' });
     const statusIn = async (tenantId?: string) => {
-      const openChatArtifact = async () => ({ tenantId, title: 'Report', kind: 'html' as const });
+      const openChatArtifact = async () => ({
+        tenantId,
+        version: 1,
+        title: 'Report',
+        kind: 'html' as const,
+        hasEmbeds: false,
+      });
       const app = await start(undefined, { openChatArtifact });
       const answer = await request(app)
         .get(`/exhibit/${signed?.token}/files/index.html`)
@@ -325,7 +331,7 @@ describe('createArtifactMount', () => {
       ['the artifact is deleted', () => db.tombstoneArtifact(made.artifact.artifactId)],
     ])('closes within half a minute once %s', async (_name, change) => {
       const { headers } = await get(app, made, 'files/index.html');
-      expect(headers['cache-control']).toBe('private, no-cache');
+      expect(headers['cache-control']).toBe('private, no-cache, no-transform');
       await inTenant(() => change(made.artifact.author.toString()));
       passTime();
       /** Also for a browser that has the file. */

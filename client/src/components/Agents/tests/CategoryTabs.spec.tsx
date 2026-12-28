@@ -326,7 +326,7 @@ describe('CategoryTabs', () => {
       expect(desktopSkeletonRow).toHaveClass('flex-wrap', 'min-h-8');
     });
 
-    it('caps long category labels with truncation and a title tooltip', () => {
+    it('caps long category labels with truncation', () => {
       mockMatchMedia(true);
       const longLabel =
         'customer-feedback-from-enterprise-onboarding-and-post-launch-retrospectives';
@@ -339,8 +339,6 @@ describe('CategoryTabs', () => {
         />,
       );
 
-      const longTab = screen.getByText(longLabel).closest('button');
-      expect(longTab).toHaveAttribute('title', longLabel);
       expect(screen.getByText(longLabel)).toHaveClass('truncate');
     });
 

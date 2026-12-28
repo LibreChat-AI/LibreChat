@@ -39,13 +39,13 @@ function storedDraftContains(page: Page, text: string): Promise<boolean> {
 async function turnOnTemporaryChat(page: Page) {
   const width = page.viewportSize()?.width ?? 0;
   if (width >= 768) {
-    const toggle = page.locator('button[aria-label="Temporary Chat"]');
+    const toggle = page.locator('button[aria-label="Temporary chat"]');
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
     return;
   }
   await page.getByRole('button', { name: 'More options' }).click();
-  const item = page.getByRole('menuitemcheckbox', { name: 'Temporary Chat' });
+  const item = page.getByRole('menuitemcheckbox', { name: 'Temporary chat' });
   await item.click();
   await expect(page.getByRole('button', { name: 'More options' })).toBeVisible();
 }
@@ -60,7 +60,7 @@ test.describe('chat settings owners', () => {
     await turnOnTemporaryChat(page);
 
     /** The landing screen and the submission both read the preference from the host. */
-    await expect(page.getByText('Temporary Chat', { exact: true }).first()).toBeVisible({
+    await expect(page.getByText('Temporary chat', { exact: true }).first()).toBeVisible({
       timeout: 20000,
     });
     const response = await sendMessage(page, `temporary-turn-${Date.now()}`);

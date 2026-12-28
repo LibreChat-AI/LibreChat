@@ -612,6 +612,16 @@ export type SkillImportFailureReason =
   /** Storage write or database row failed. */
   | 'persistence_failed';
 
+export type GitHubSkillSource = {
+  source: string;
+  selection?: { path: string; commit: string };
+};
+
+export type GitHubSkillChoices = {
+  commit: string;
+  choices: { path: string; name: string }[];
+};
+
 /** One archive entry POST `/api/skills/import` could not persist. */
 export type TSkillImportFailedFile = {
   /** Path inside the archive, relative to `SKILL.md`. */
@@ -648,6 +658,8 @@ export type TDeleteSkillResponse = {
   deleted: true;
   /** False while provider cleanup or final removal is still pending. */
   cleanupComplete: boolean;
+  /** Set when `skillDeletion.finalizationEnabled` is off, so cleanup waits by design, not after a failure. */
+  cleanupDeferred?: true;
 };
 
 /** Response from GET `/api/skills/:id/files`. */

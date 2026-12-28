@@ -15,7 +15,7 @@ import {
 } from '@librechat/client';
 import type t from 'librechat-data-provider';
 import type { MorphOffset } from './morph';
-import Description, { getPlainDescription, isHtmlDescription } from '~/components/ui/Description';
+import Description, { getViewerDescription, isHtmlDescription } from '~/components/ui/Description';
 import AgentContact, { resolveAgentContact } from './AgentContact';
 import { useMarketplaceHost } from './MarketplaceContext';
 import { useFavorites, useLocalize } from '~/hooks';
@@ -28,6 +28,8 @@ import './motion.css';
 
 interface AgentDetailContentProps {
   agent: t.Agent;
+  /** Fills `{{user.name}}` in the description. */
+  viewerName?: string;
   /**
    * Lifecycle phase for the dialog transition when hosted by the virtualized grid:
    * `open` presents the dialog, `closing` runs the compositor exit before unmount.
@@ -47,6 +49,7 @@ interface AgentDetailContentProps {
 
 const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
   agent,
+  viewerName,
   morph,
   originOffset = ZERO_MORPH_OFFSET,
   actionsUnavailable = false,
@@ -119,7 +122,8 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
   const contact = resolveAgentContact(agent);
   const richDescription = isHtmlDescription(agent.description);
   const description =
-    getPlainDescription(agent.description).trim() || localize('com_agents_description_empty');
+    getViewerDescription(agent.description, viewerName).trim() ||
+    localize('com_agents_description_empty');
 
   /**
    * When a user reopens the same card mid-close while `forceMount` still holds the
@@ -233,6 +237,7 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
                   <div className="text-text-secondary relative mt-3 text-sm leading-7 break-words whitespace-pre-wrap sm:text-base">
                     <Description
                       description={agent.description}
+                      viewer={{ name: viewerName }}
                       className="[&_a]:underline [&_a]:underline-offset-2 [&_img]:inline-block [&_img]:max-w-full"
                     />
                   </div>

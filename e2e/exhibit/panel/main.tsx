@@ -1,12 +1,23 @@
 import '~/polyfills/regeneratorRuntime';
 import { useCallback, useEffect, useState } from 'react';
 import { createStore, Provider } from 'jotai';
-import { Toast, ToastProvider, ToastViewport } from '@librechat/client';
+import { RecoilRoot } from 'recoil';
+import {
+  Input,
+  Label,
+  Button,
+  Toaster,
+  OGDialog,
+  SecretInput,
+  ToastProvider,
+  OGDialogTitle,
+  OGDialogContent,
+} from '@librechat/client';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ArtifactAddress } from '~/components/Exhibit/Viewer';
+import type { Slots } from '~/components/Exhibit/embed/slots';
 import type { Source } from './states.mts';
-import { ToastSwipeProvider } from '~/Providers/Direction';
 import {
   draftAtom,
   draftArgsAtom,
@@ -15,9 +26,14 @@ import {
 } from '~/components/Exhibit/state';
 import ArtifactPanel from '~/components/Exhibit/Panel';
 import Viewer from '~/components/Exhibit/Viewer';
+import { Dialog, DialogPanel, DialogTitle } from '@headlessui/react';
+import LiveAnnouncer from '~/a11y/LiveAnnouncer';
 import Draft from '~/components/Exhibit/Draft';
 import { initializeI18n } from '~/locales/i18n';
-import { opened, states } from './states.mts';
+import { ArtifactPreview } from '~/components/Artifacts/ArtifactPreview';
+import { MCPAppsPolicyProvider } from '~/Providers/MCPAppsPolicyContext';
+import UIResourceRenderer from '~/components/MCPUIResource/Renderer';
+import { BUNDLER, FOCUSING, opened, states } from './states.mts';
 import { written } from './written.mts';
 import '@librechat/client/style.css';
 import '~/style.css';
@@ -51,6 +67,9 @@ const answer = (item: Case, source: Source): ArtifactAddress => {
   return { status: source };
 };
 
+/** These pages show no others. */
+const slots: Slots = { open: async () => ({ isShown: false }) };
+
 function Panel({ item, name, onClose }: { item: Case; name: string; onClose: () => void }) {
   const { first, then } = states[name] ?? { first: 'now', then: 'now' };
   const [address, setAddress] = useState(() => answer(item, first));
@@ -66,6 +85,7 @@ function Panel({ item, name, onClose }: { item: Case; name: string; onClose: () 
       kind={item.kind}
       title={item.title}
       artifactId={item.id}
+      slots={slots}
       address={address}
       onRenew={renew}
       onFindings={() => {}}
@@ -88,15 +108,56 @@ function Versioned({ name, onClose }: { name: string; onClose: () => void }) {
     }
   }, [id, name, isChanging]);
   const [version, setVersion] = useState(first);
+  const [asked, setAsked] = useState('');
   return (
-    <ArtifactPanel
-      kind="html"
-      artifactId={id}
-      version={version}
-      title="Garden shop report"
-      onShow={setVersion}
-      onClose={onClose}
+    <div className="flex h-full flex-col">
+      <ArtifactPanel
+        kind="html"
+        artifactId={id}
+        version={version}
+        title="Garden shop report"
+        onShow={setVersion}
+        onClose={onClose}
+        canMark={query.has('mark')}
+        canNote={query.has('notes')}
+        onAsk={query.has('mark') ? (text) => setAsked(text) : undefined}
+      />
+      {asked && (
+        <pre data-testid="asked" className="p-3 text-sm whitespace-pre-wrap">
+          {asked}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+const quoted = { 'App.tsx': 'export default () => null;' };
+const bundler = { bundlerURL: BUNDLER };
+
+/** An artifact that is written into a message. The test decides what its frame shows. */
+function Quoted() {
+  return (
+    <ArtifactPreview
+      files={quoted}
+      fileKey="App.tsx"
+      sharedProps={{}}
+      template="react-ts"
+      startupConfig={bundler}
     />
+  );
+}
+
+const policy = { mcpApps: { enabled: true, legacyHtmlEnabled: true } };
+const resource = { resourceId: 'view', uri: 'ui://view', mimeType: 'text/html', text: FOCUSING };
+
+/** The interactive view of a tool, in a paragraph of a message. */
+function Viewed() {
+  return (
+    <MCPAppsPolicyProvider startupConfig={policy} ready userId="user">
+      <p>
+        <UIResourceRenderer resource={resource} />
+      </p>
+    </MCPAppsPolicyProvider>
   );
 }
 
@@ -122,15 +183,68 @@ function Written({ name, onClose }: { name: string; onClose: () => void }) {
   return <Draft onClose={onClose} />;
 }
 
+/** What a person can type into beside an artifact. */
+function Fields({ onDone }: { onDone: () => void }) {
+  const [key, setKey] = useState('');
+  return (
+    <div className="flex flex-col gap-2">
+      <Label htmlFor="key">Key</Label>
+      <SecretInput id="key" value={key} onChange={({ target }) => setKey(target.value)} showCopy />
+      <Label htmlFor="password">Password</Label>
+      <Input id="password" type="password" />
+      <Button onClick={onDone}>Done</Button>
+    </div>
+  );
+}
+
+/** The same, below the artifact in the list or in a dialog over it: LibreChat uses two kinds. */
+function Settings() {
+  const [place, setPlace] = useState<'list' | 'dialog' | 'headless' | null>(null);
+  const close = () => setPlace(null);
+  return (
+    <>
+      <Button onClick={() => setPlace('list')}>Settings</Button>
+      <Button onClick={() => setPlace('dialog')}>Settings in a dialog</Button>
+      <Button onClick={() => setPlace('headless')}>Settings in the other dialog</Button>
+      {place === 'list' && <Fields onDone={close} />}
+      <OGDialog open={place === 'dialog'} onOpenChange={close}>
+        <OGDialogContent aria-describedby={undefined}>
+          <OGDialogTitle>Settings</OGDialogTitle>
+          <Label htmlFor="name">Name</Label>
+          <Input id="name" />
+          <Fields onDone={close} />
+        </OGDialogContent>
+      </OGDialog>
+      <Dialog open={place === 'headless'} onClose={close} className="relative z-50">
+        <DialogPanel className="bg-surface-primary fixed inset-x-0 top-10 mx-auto w-96 p-4">
+          <DialogTitle>Settings</DialogTitle>
+          <Label htmlFor="name">Name</Label>
+          <Input id="name" />
+          <Fields onDone={close} />
+        </DialogPanel>
+      </Dialog>
+    </>
+  );
+}
+
 function App({ cases }: { cases: Case[] }) {
   const [name, setName] = useState(query.get('state'));
   const [isDark, setDark] = useState(query.get('theme') === 'dark');
   document.documentElement.classList.toggle('dark', isDark);
-  const close = () => setName(null);
+  const [last, setLast] = useState<string | null>(null);
+  const close = () => {
+    setLast(name);
+    setName(null);
+  };
   const item = cases.find(({ id }) => id === (states[name ?? '']?.id ?? name));
   return (
     <div className="bg-surface-canvas text-text-primary flex h-dvh">
       <nav className="flex w-64 shrink-0 flex-col items-start gap-1 overflow-y-auto p-4 text-sm">
+        {name === null && last && (
+          <button type="button" onClick={() => setName(last)}>
+            Back
+          </button>
+        )}
         {Object.entries({ ...written, ...states, ...opened }).map(([key, { label }]) => (
           <button
             key={key}
@@ -141,6 +255,7 @@ function App({ cases }: { cases: Case[] }) {
             {label}
           </button>
         ))}
+        {query.has('settings') && <Settings />}
         <button
           type="button"
           onClick={() => setDark(!isDark)}
@@ -149,6 +264,16 @@ function App({ cases }: { cases: Case[] }) {
           {isDark ? 'Light' : 'Dark'}
         </button>
       </nav>
+      {name === 'quoted' && (
+        <div className="min-w-0 flex-1">
+          <Quoted />
+        </div>
+      )}
+      {name === 'viewed' && (
+        <div className="min-w-0 flex-1">
+          <Viewed />
+        </div>
+      )}
       {name && (item || isShelved(name) || written[name]) && (
         <div className="border-border-light min-w-0 flex-1 border-s">
           {written[name] && <Written key={name} name={name} onClose={close} />}
@@ -165,16 +290,17 @@ if (root) {
   await initializeI18n();
   const cases: Case[] = await (await fetch('/cases')).json();
   createRoot(root).render(
-    <QueryClientProvider client={new QueryClient()}>
-      <Provider store={store}>
-        <ToastSwipeProvider>
+    <RecoilRoot>
+      <QueryClientProvider client={new QueryClient()}>
+        <Provider store={store}>
           <ToastProvider>
-            <App cases={cases} />
-            <Toast />
-            <ToastViewport />
+            <LiveAnnouncer>
+              <App cases={cases} />
+            </LiveAnnouncer>
+            <Toaster />
           </ToastProvider>
-        </ToastSwipeProvider>
-      </Provider>
-    </QueryClientProvider>,
+        </Provider>
+      </QueryClientProvider>
+    </RecoilRoot>,
   );
 }

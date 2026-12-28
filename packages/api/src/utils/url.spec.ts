@@ -33,6 +33,45 @@ describe('extractBaseURL', () => {
     expect(extractBaseURL(url)).toBe(url);
   });
 
+  test('should keep /v10 endpoints intact', () => {
+    const url = 'https://api.example.com/v10/chat/completions';
+    expect(extractBaseURL(url)).toBe(url);
+  });
+
+  test('should keep /v1beta endpoints intact', () => {
+    const url = 'https://api.example.com/v1beta/chat';
+    expect(extractBaseURL(url)).toBe(url);
+  });
+
+  test.each([
+    'https://generativelanguage.googleapis.com/v1beta/openai',
+    'https://generativelanguage.googleapis.com/v1beta/openai/',
+    'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+  ])('should keep the OpenAI-compatible base of a /v1beta endpoint: %s', (url) => {
+    expect(extractBaseURL(url)).toBe('https://generativelanguage.googleapis.com/v1beta/openai');
+  });
+
+  test('should find a /v1 segment that follows another version', () => {
+    expect(extractBaseURL('https://api.example.com/v10/proxy/v1/chat/completions')).toBe(
+      'https://api.example.com/v10/proxy/v1',
+    );
+  });
+
+  test.each([
+    ['https://proxy.example/v10/openai?tag=/v1', 'https://proxy.example/v10/openai'],
+    ['https://proxy.example/v10/p/v1/openai?tag=/x', 'https://proxy.example/v10/p/v1/openai'],
+    ['https://proxy.example/v1/chat?via=/openai', 'https://proxy.example/v1'],
+    ['https://proxy.example/api?tag=/v1&x=1', 'https://proxy.example/api?tag=/v1&x=1'],
+  ])('should ignore what the query string of %s contains', (url, expected) => {
+    expect(extractBaseURL(url)).toBe(expected);
+  });
+
+  test('should drop a query string directly after /v1', () => {
+    expect(extractBaseURL('https://api.example.com/v1?key=value')).toBe(
+      'https://api.example.com/v1',
+    );
+  });
+
   test('should extract base URL up to /v1 for open.ai standard endpoint', () => {
     const url = 'https://open.ai/v1/chat';
     expect(extractBaseURL(url)).toBe('https://open.ai/v1');

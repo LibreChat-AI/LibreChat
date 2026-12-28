@@ -1,4 +1,3 @@
-import { expect, test } from '@playwright/test';
 import type { Route } from '@playwright/test';
 import {
   MOCK_ENDPOINTS,
@@ -10,6 +9,7 @@ import {
   selectMockEndpoint,
   sendMessageAndWaitForCompletion,
 } from '../helpers';
+import { expect, test } from '../fixtures';
 
 /**
  * An existing chat refuses a send until its history has loaded, so a

@@ -7,6 +7,7 @@ import type {
   TPublishListingResponse,
 } from 'librechat-data-provider';
 import type { UseMutationOptions } from '@tanstack/react-query';
+import { invalidateSharing } from './mutations';
 
 /** What a failed marketplace request carries: the stable code and any scan findings. */
 export interface MarketplaceFailure {
@@ -59,6 +60,7 @@ export const usePublishVersionMutation = (
       /** A new version can change what installed copies offer as an update, and what is promoted. */
       queryClient.invalidateQueries([QueryKeys.listingInstall, vars.listingId]);
       queryClient.invalidateQueries([QueryKeys.promotedListings]);
+      void invalidateSharing(queryClient);
       return options?.onSuccess?.(data, vars, context);
     },
   });

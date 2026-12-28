@@ -24,21 +24,22 @@ import {
   EventRecentRuns,
   EventTypeField,
 } from './EventFields';
+import { grantWarning, runsAsApproved } from '~/components/SidePanel/Agents/Events/labels';
 import Placeholders from '~/components/SidePanel/Agents/Events/Placeholders';
-import { grantLabels } from '~/components/SidePanel/Agents/Events/labels';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { SaveBar, SaveButton } from '~/components/Workspace/Page/Save';
 import { WorkspaceActions } from '~/components/Workspace/presentation';
+import { RowHead, Section } from '~/components/Workspace/Page/Section';
 import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import { useAuthContext, useHasAccess, useLocalize } from '~/hooks';
 import Project from '~/components/SidePanel/Agents/Events/Project';
 import TestDialog from '~/components/SidePanel/Agents/Events/Test';
-import { Section } from '~/components/Workspace/Page/Section';
+import EventAccess, { NewEventAccess } from './EventAccess';
 import Status from '~/components/Workspace/Page/Status';
-import { useEventGrant } from '~/data-provider/Events';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import Back from '~/components/Workspace/Page/Back';
 import { subscriptionTitle } from './items';
+import EventFollowed from './EventFollowed';
 import { useEventForm } from './eventForm';
 import DeleteDialog from './DeleteDialog';
 import RunNow from './RunNow';
@@ -202,12 +203,10 @@ function EventPageBody({
   });
 
   const current = f.current;
-  const grant = useEventGrant(current?.id ?? '', !isNew && current != null);
+  const { grant } = f;
   const grantState = grant.data?.state;
-  const grantWarningKey =
-    grantState != null && grantState in grantLabels
-      ? grantLabels[grantState as keyof typeof grantLabels]
-      : undefined;
+  const grantWarningKey = grant.data != null ? grantWarning(grant.data) : undefined;
+  const isAsApproved = current != null && runsAsApproved(current, grantState);
 
   useSaveShortcut(formRef, !readOnly, f.isSaving || removed);
 
@@ -235,9 +234,9 @@ function EventPageBody({
   const derivedTitle =
     f.events.length > 0
       ? subscriptionTitle({ events: f.events }, localize)
-      : localize('com_ui_events_add');
+      : localize('com_ui_automations_new');
   const title = current != null && !isNew ? subscriptionTitle(current, localize) : derivedTitle;
-  const agentName = agents?.[f.agentId]?.name || f.agentId;
+  const agentName = agents?.[f.agentId]?.name || localize('com_ui_agent');
 
   const insertPlaceholder = (placeholder: string) => {
     const field = promptRef.current;
@@ -249,24 +248,6 @@ function EventPageBody({
       const at = start + placeholder.length;
       field?.setSelectionRange(at, at);
     });
-  };
-
-  const activeSubtitle = () => {
-    if (current == null || isNew) {
-      return localize('com_ui_automations_starts_on_create');
-    }
-    if (current.suspended != null) {
-      return localize(
-        current.suspended.failures === 1
-          ? 'com_ui_automations_paused_failures_one'
-          : 'com_ui_automations_paused_failures_other',
-        { count: current.suspended.failures },
-      );
-    }
-    if (!current.enabled) {
-      return localize('com_ui_schedule_paused');
-    }
-    return localize('com_ui_automations_listening');
   };
 
   return (
@@ -359,7 +340,7 @@ function EventPageBody({
       )}
       {!isNew && current != null && grantWarningKey != null && (
         <div data-page-banner="">
-          <Alert variant="warning">
+          <Alert variant={isAsApproved ? 'info' : 'warning'} role={isAsApproved ? 'note' : 'alert'}>
             <div className="flex items-center justify-between gap-2">
               <span>{localize(grantWarningKey)}</span>
               <Button
@@ -394,6 +375,7 @@ function EventPageBody({
         >
           <div data-page-columns="">
             <div data-page-main="">
+              {current?.madeBy === 'agent' && <EventFollowed subscription={current} />}
               <fieldset disabled={readOnly || f.isSaving} className="contents">
                 <Section title={localize('com_ui_automations_trigger')}>
                   <div className="flex flex-col gap-3">
@@ -448,7 +430,11 @@ function EventPageBody({
                       aria-describedby={`${id}-prompt-note`}
                     />
                     <p id={`${id}-prompt-note`} className="text-text-secondary text-xs">
-                      {localize('com_ui_events_prompt_note')}
+                      {localize(
+                        current?.madeBy === 'agent'
+                          ? 'com_ui_events_prompt_note_followed'
+                          : 'com_ui_events_prompt_note',
+                      )}
                     </p>
                     {placeholders && (
                       <Placeholders
@@ -492,16 +478,16 @@ function EventPageBody({
                 </Section>
               </fieldset>
 
+              {f.picksTools && (
+                <Section title={localize('com_ui_events_grant_title')}>
+                  <NewEventAccess f={f} />
+                </Section>
+              )}
+
               {!isNew && current != null && (
-                <Section title={localize('com_ui_automations_active')}>
+                <Section title={localize('com_ui_schedule_state')}>
                   <div className="flex flex-col gap-4">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex min-w-0 flex-col">
-                        <Label id={`${id}-active-label`} htmlFor={`${id}-active`}>
-                          {localize('com_ui_automations_active')}
-                        </Label>
-                        <span className="text-text-secondary text-xs">{activeSubtitle()}</span>
-                      </div>
+                    <RowHead id={`${id}-active-label`} label={localize('com_ui_schedule_enabled')}>
                       <Switch
                         id={`${id}-active`}
                         checked={current.enabled}
@@ -510,7 +496,7 @@ function EventPageBody({
                         aria-labelledby={`${id}-active-label`}
                         onCheckedChange={f.toggleEnabled}
                       />
-                    </div>
+                    </RowHead>
 
                     <div className="flex flex-wrap items-center gap-2">
                       <Button
@@ -545,13 +531,9 @@ function EventPageBody({
                       />
                     )}
 
-                    {!readOnly && (
-                      <p className="text-text-secondary text-xs">
-                        {localize('com_ui_events_edit_note')}
-                      </p>
-                    )}
+                    <EventAccess f={f} readOnly={readOnly} />
 
-                    <EventRecentRuns subscription={current} headingId={runsHeadingId} />
+                    <EventRecentRuns subscription={current} headingId={runsHeadingId} page />
                   </div>
                 </Section>
               )}
@@ -580,6 +562,7 @@ function EventPageBody({
             id={current.id}
             name={title}
             agentId={current.agentId}
+            followed={current.madeBy === 'agent'}
             triggerRef={deleteButtonRef}
             onOpenChange={setDeleting}
             onDeleted={onLeave}

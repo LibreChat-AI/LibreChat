@@ -3,6 +3,8 @@ import {
   Tools,
   Constants,
   ContentTypes,
+  A2A_STEP_TOOL,
+  A2A_FILES_TOOL,
   ToolCallTypes,
   WORKSPACE_INTERRUPTED_NOTICE,
   WORKSPACE_QUARANTINED_NOTICE,
@@ -27,6 +29,11 @@ import type {
   PartRenderers,
   ToolRenderProps,
 } from './partTypes';
+import {
+  AttachmentGroup,
+  getDroppedFileReasonKey,
+  isDroppedFileAttachment,
+} from './parts/Attachment';
 import { getActivityLabelPart, getActivityLabelText } from '../core/parts/activityLabels';
 import { HostedQuestion, HostedToolApproval } from './approval/hosted';
 import { isBashProgrammaticToolCall } from '../core/parts/routing';
@@ -36,7 +43,6 @@ import BackgroundTaskCall from './parts/BackgroundTaskCall';
 import FileAuthoringCall from './parts/FileAuthoringCall';
 import { getCachedPreview } from '../core/previewCache';
 import { ToolPreparation } from './parts/preparation';
-import { AttachmentGroup } from './parts/Attachment';
 import LockedArtifact from './parts/LockedArtifact';
 import AskUserQuestionCall from './parts/ask/Call';
 import { getPartKeyIndex } from '../core/content';
@@ -52,6 +58,7 @@ import RetrievalCall from './parts/Retrieval';
 import ExecuteCode from './parts/ExecuteCode';
 import CodeAnalyze from './parts/CodeAnalyze';
 import MemoryCall from './parts/MemoryCall';
+import RemoteStep from './parts/RemoteStep';
 import SkillCall from './parts/SkillCall';
 import SteerPart from './parts/SteerPart';
 import Container from './parts/Container';
@@ -422,7 +429,36 @@ const buildTools = (): Record<string, ToolRenderer> => ({
   retrieval: renderRetrieval,
   [Tools.web_search]: renderWebSearch,
   [Constants.SUBAGENT]: renderSubagent,
+  [A2A_STEP_TOOL]: ({ part: _part, info: _info, matchInfo: _matchInfo, ...props }) => (
+    <RemoteStep {...props} />
+  ),
+  [A2A_FILES_TOOL]: (props) => <SaveFilesTool {...props} />,
 });
+
+/** Localizes the expanded panel of `a2a_files` from its attachments instead of raw server text. */
+function SaveFilesTool(props: ToolRenderProps): ReactNode {
+  const localize = useLocalize();
+  const { attachments } = props;
+  const hasStructured =
+    attachments != null && attachments.some((attachment) => isDroppedFileAttachment(attachment));
+  if (!hasStructured) {
+    return renderDefaultTool(props);
+  }
+  const localizedOutput = attachments
+    .map((attachment) => {
+      const name = attachment.filename ?? '';
+      if (isDroppedFileAttachment(attachment)) {
+        return `${name}: ${localize(getDroppedFileReasonKey(attachment.droppedReason))}`;
+      }
+      return name;
+    })
+    .filter(Boolean)
+    .join('\n');
+  return renderDefaultTool({
+    ...props,
+    toolCall: { ...props.toolCall, output: localizedOutput },
+  });
+}
 
 const renderDefaultTool: ToolRenderer = ({
   toolCall,
@@ -496,10 +532,12 @@ const FEEDBACK_SUFFIX = '\n Please fix your mistakes.';
 /**
  * A host notice is the whole message of a failed host tool call, in either envelope the call can
  * persist: the SDK's `Error: …` feedback, or `Error: [tool] tool call failed: …` from a background
- * run. MCP, action and client tools never carry one, so their output cannot impersonate it.
+ * run. MCP, action and client tools and the steps of a remote agent never carry one, so their
+ * output cannot impersonate it.
  */
 function workspaceNotice({ name, output, clientToolCall }: AgentToolCall): NoticeLabel | undefined {
   if (clientToolCall || output == null || name == null) return undefined;
+  if (name === A2A_STEP_TOOL) return undefined;
   if (name.includes(Constants.mcp_delimiter) || isActionTool(name)) return undefined;
   if (hasToolCallErrorPrefix(output))
     return WORKSPACE_NOTICES.get(stripToolCallErrorPrefix(output));
@@ -787,6 +825,7 @@ const build = (): PartRenderers => ({
           alignRight={isCreatedByUser}
           width={imageFile.width}
           height={imageFile.height}
+          fileId={imageFile.file_id}
         />
       );
     },

@@ -28,13 +28,14 @@ export function createApiGenerationStorage(deps: {
   fence: Pick<GenerationFenceStorage, 'advance'>;
   methods: Storage;
   config: () => Promise<AppConfig>;
-  appConfig: Pick<AppConfig, 'config'>;
+  appConfig: Pick<AppConfig, 'config' | 'endpoints'>;
   keepCompleted?: string;
 }): Parameters<GenerationJobManagerClass['configure']>[0] {
   const { streams, methods } = deps;
   return {
     ...streams,
     generationFence: deps.fence,
+    providerLease: deps.appConfig.endpoints?.agents?.redisGenerationLease,
     conversationClaims: {
       enabled: () => deps.config().then(conversationClaimsEnabled),
       acquire: createConversationClaims({

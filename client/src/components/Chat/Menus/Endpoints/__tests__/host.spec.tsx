@@ -29,6 +29,7 @@ jest.mock('~/store', () => ({
   },
 }));
 jest.mock('~/hooks', () => ({
+  useAuthContext: () => ({ user: undefined }),
   useLocalize: () => (key: string) => key,
   useGetConversation: () => () => null,
   useNewConvo: () => ({ newConversation: mockNewConversation }),

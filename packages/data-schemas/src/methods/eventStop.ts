@@ -32,7 +32,7 @@ export interface EventStops {
   applied: (connection: Scope, key: string) => Promise<void>;
 }
 
-export function createEventStops(mongoose: typeof import('mongoose')): EventStops {
+export function createEventStopModel(mongoose: typeof import('mongoose')): Model<Receipt> {
   const existing = mongoose.models.AgentEventStop as Model<Receipt> | undefined;
   const schema = new Schema<Receipt>(
     {
@@ -47,7 +47,11 @@ export function createEventStops(mongoose: typeof import('mongoose')): EventStop
     { versionKey: false },
   );
   schema.index({ connection: 1, item: 1, tenantId: 1, cutoff: 1, expiresAt: 1 });
-  const Model = existing ?? mongoose.model<Receipt>('AgentEventStop', schema);
+  return existing ?? mongoose.model<Receipt>('AgentEventStop', schema);
+}
+
+export function createEventStops(mongoose: typeof import('mongoose')): EventStops {
+  const Model = createEventStopModel(mongoose);
   const indexed = createChannelIndexGate(() => [Model]);
   const scope = (connection: Scope) => ({
     connection: connection.id,

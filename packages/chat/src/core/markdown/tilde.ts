@@ -30,13 +30,13 @@ function isAutolinkLabel(value: string, parent?: Node): boolean {
   );
 }
 
-// "Approximately" tilde: a `~` prefixing a number that is not attached to a preceding word —
-// e.g. `~50%`, `~ -3%`, `~$5`, `"~50%"`, `(~10%)`. Running on parsed text nodes (never code,
-// links, math, or URL destinations) means only real prose is touched, so the boundary can be
-// permissive: anything except a word character or another tilde. Word-attached and
-// closed-number subscripts (`H~2~O`, `a ~2~ b`) are excluded so genuine subscripts survive.
+// "Approximately" or numeric-range tilde: a `~` prefixing a number that is not attached to a
+// preceding letter or underscore, e.g. `~50%`, `~ -3%`, `~$5`, `"~50%"`, `(~10%)`, `20~60`.
+// Running on parsed text nodes (never code, links, math, or URL destinations) means only real
+// prose is touched, so the boundary can allow preceding digits for numeric ranges while still
+// excluding word-attached (`H~2~O`, `x~1~`) and closed-number (`a ~2~ b`, `10~2~`) subscripts.
 // Markdown decodes `\~` to `~` before this runs, so escaped tildes are covered too.
-const APPROX_TILDE_REGEX = /(?<![\w~])~(?=[ \t]?[-−+]?\$?\d)(?![ \t]?[-−+]?\$?[\d.,]*~)/g;
+const APPROX_TILDE_REGEX = /(?<![A-Za-z_~])~(?=[ \t]?[-−+]?\$?\d)(?![ \t]?[-−+]?\$?[\d.,]*~)/g;
 // U+223C TILDE OPERATOR — renders as a tilde but is not split by remark-supersub.
 const TILDE_OPERATOR = '∼';
 

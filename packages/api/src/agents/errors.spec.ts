@@ -14,13 +14,20 @@ import {
   getAgentErrorMetadata,
   AgentNotFoundError,
   AgentModelPolicyError,
+  CodeInterpreterSpreadsheetUnavailableError,
   AGENT_ATTACHMENT_LIMIT_EXCEEDED,
   AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
   isStepLimitError,
   getModelStreamFailure,
   resolveModelStreamError,
   summarizeValidationIssues,
+  getSafeAgentHandlerErrorResponse,
 } from './errors';
+import {
+  SdkAgentRuntimeError,
+  applySdkAgentBindingWrite,
+  SDK_AGENT_RUNTIME_UNAVAILABLE_MESSAGE,
+} from './sdk';
 import { MCPAuthenticationRejectedError, MCPAuthenticationRefreshError } from '~/mcp/errors';
 import { createTerminalRunErrorObserver } from './failures/terminal';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
@@ -54,6 +61,12 @@ describe('isFatalAgentInitializationError', () => {
     expect(isFatalAgentInitializationError(error, { allowExpectedMCPFallback: true })).toBe(true);
   });
 
+  it('never leaves out an agent because what it is bound to was refused', () => {
+    expect(
+      isFatalAgentInitializationError(new SdkAgentRuntimeError('sdk_runtime_unavailable')),
+    ).toBe(true);
+  });
+
   it('propagates cancellation even when optional MCP fallback is allowed', () => {
     const abort = new DOMException('Stopped', 'AbortError');
     const controller = new AbortController();
@@ -71,6 +84,7 @@ describe('isFatalAgentInitializationError', () => {
       ErrorTypes.RESOURCE_RECOVERY_REQUIRED,
       ErrorTypes.STATEFUL_CODE_ENVIRONMENT_NOT_ALLOWED,
       ErrorTypes.CODE_WORKSPACE_UNAVAILABLE,
+      ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
       AGENT_ATTACHMENT_LIMIT_EXCEEDED,
       AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
     ].filter((code): code is string => typeof code === 'string'),
@@ -174,6 +188,18 @@ describe('LangChain provider error text', () => {
       const bare = Object.assign(new Error('429 '), { lc_error_code: 'MODEL_RATE_LIMIT' });
       expect(resolveLangChainError(bare, { includeProviderMessage: true })).toBe(
         JSON.stringify({ type: ErrorTypes.MODEL_RATE_LIMIT }),
+      );
+    });
+
+    it('drops the status a tagged error opens with when it carries none', () => {
+      const error = Object.assign(new Error('404 The model is not served here.'), {
+        lc_error_code: 'MODEL_NOT_FOUND',
+      });
+      expect(resolveLangChainError(error, { includeProviderMessage: true })).toBe(
+        JSON.stringify({
+          type: ErrorTypes.MODEL_NOT_FOUND,
+          info: 'The model is not served here.',
+        }),
       );
     });
 
@@ -309,6 +335,14 @@ describe('isStepLimitError', () => {
 });
 
 describe('getAgentErrorMetadata', () => {
+  it.each([
+    ['sdk_runtime_unavailable', 503],
+    ['sdk_runtime_forbidden', 403],
+    ['sdk_runtime_tools_unsupported', 400],
+  ] as const)('names the refusal %s, also under a content policy', (code, status) => {
+    expect(getAgentErrorMetadata(new SdkAgentRuntimeError(code), true)).toEqual({ status, code });
+  });
+
   it('keeps the code of a model-policy rejection under content protection', () => {
     expect(getAgentErrorMetadata(new AgentModelPolicyError(), true)).toMatchObject({
       status: 403,
@@ -397,6 +431,19 @@ describe('getAgentErrorMetadata', () => {
       code: ErrorTypes.AGENT_NOT_FOUND,
     });
     expect(error.message).toBe('Agent not found');
+  });
+
+  it('keeps the code of an unextracted spreadsheet refusal even under content protection', () => {
+    const error = new CodeInterpreterSpreadsheetUnavailableError();
+
+    expect(getAgentErrorMetadata(error)).toEqual({
+      status: 400,
+      code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
+    });
+    expect(getAgentErrorMetadata(error, true)).toEqual({
+      status: 400,
+      code: ErrorTypes.CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE,
+    });
   });
 
   it('keeps status precedence and code-only provider failures', () => {
@@ -659,5 +706,60 @@ describe('summarizeValidationIssues', () => {
     if (result.success) return;
 
     expect(summarizeValidationIssues(result.error.issues)).toEqual([{ code: 'invalid_type' }]);
+  });
+});
+
+describe('getSafeAgentHandlerErrorResponse', () => {
+  it('allows recognized domain errors and hides arbitrary conflict, validation, or 5xx diagnostics', () => {
+    const conflict = Object.assign(new Error('Agent was modified; reload'), {
+      name: 'AgentRevisionConflictError',
+      statusCode: 409,
+    });
+    expect(getSafeAgentHandlerErrorResponse(conflict, 'Failed')).toEqual({
+      status: 409,
+      body: { error: 'Agent was modified; reload' },
+    });
+
+    const unapprovedConflict = Object.assign(new Error('mongo replica secret'), {
+      statusCode: 409,
+    });
+    expect(getSafeAgentHandlerErrorResponse(unapprovedConflict, 'Failed')).toEqual({
+      status: 500,
+      body: { error: 'Failed' },
+    });
+
+    const tooLarge = Object.assign(new Error('Agent passes size limit'), {
+      name: 'AgentDocumentTooLargeError',
+      statusCode: 413,
+    });
+    expect(
+      getSafeAgentHandlerErrorResponse(tooLarge, 'Failed', { allowDocumentTooLarge: true }),
+    ).toEqual({
+      status: 413,
+      body: { error: 'Agent passes size limit' },
+    });
+    expect(getSafeAgentHandlerErrorResponse(tooLarge, 'Failed')).toEqual({
+      status: 500,
+      body: { error: 'Failed' },
+    });
+
+    let approvedSdkError: unknown;
+    try {
+      applySdkAgentBindingWrite({}, { id: 'missing', protocolVersion: 1 }, undefined, 'ADMIN');
+    } catch (error) {
+      approvedSdkError = error;
+    }
+    expect(getSafeAgentHandlerErrorResponse(approvedSdkError, 'Failed')).toEqual({
+      status: 400,
+      body: { error: SDK_AGENT_RUNTIME_UNAVAILABLE_MESSAGE },
+    });
+
+    const leakySdkError = new z.ZodError([
+      { code: 'custom', path: ['sdk_runtime'], message: 'raw secret token in payload' },
+    ]);
+    expect(getSafeAgentHandlerErrorResponse(leakySdkError, 'Failed')).toEqual({
+      status: 400,
+      body: { error: 'Failed' },
+    });
   });
 });

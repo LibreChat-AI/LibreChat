@@ -12,6 +12,7 @@ import type {
   SkillIds,
   LoadTools,
   RunAccess,
+  ToolContexts,
   AgentRunHost,
   AgentToolLoad,
   ConnectedAgentsParams,
@@ -54,6 +55,7 @@ import { mergeDeploymentSkillIds } from '~/skills/deployment';
 import { withContextAnchorRead } from '~/agents/turnContext';
 import { admitResolvedAgent } from '~/conversations/handoff';
 import { createSubagentCodeRouting } from '~/code/targets';
+import { collectTurnSkills } from '~/agents/skillFiles';
 import { AgentNotFoundError } from '~/agents/errors';
 import { getMCPRequestContext } from '~/mcp/request';
 import { findModelSpecByName } from '~/modelSpecs';
@@ -171,6 +173,7 @@ export interface ChatRunDeps
         | 'signal'
         | 'payload'
         | 'skillNames'
+        | 'resolvedSkills'
         | 'accessibleSkillIds'
         | 'skillAuthoringAvailable'
         | 'executionProfiles'
@@ -462,6 +465,10 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
 
   const loadTools = createToolLoader(signal, deps.loadAgentTools);
   const { getAppConfig, buildAgentToolContext } = deps.subagents;
+  const toolContexts: ToolContexts<ChatAgentContext> = {
+    byAgentId: agentToolContexts,
+    build: buildAgentToolContext,
+  };
 
   const {
     access,
@@ -499,9 +506,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
       resolveToolRoleGrants: deps.resolveToolRoleGrants,
       discoverConnectedAgents: deps.discoverConnectedAgents,
       resolveMemoryAvailability: deps.resolveMemoryAvailability,
-      onAgent: (agentId, agent, config) => {
-        agentToolContexts.set(agentId, buildAgentToolContext({ agent, config }));
-      },
+      toolContexts,
     },
   );
   const {
@@ -645,11 +650,15 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     userId: user.id,
     conversationId,
   });
+  const turnSkills = collectTurnSkills(primaryConfig);
+  /** A compaction submits no user turn and loads no skill of its own. */
+  const freshSkillNames = scope.body?.compact === true ? undefined : turnSkills.skillNames;
   const primeInvokedSkills: PreparedChatRun['primeInvokedSkills'] = skillsCapabilityEnabled
-    ? (payload, skillNames) =>
+    ? (payload, skillNames = freshSkillNames) =>
         skills.prime({
           payload,
           skillNames,
+          resolvedSkills: turnSkills.resolvedSkills,
           signal,
           accessibleSkillIds,
           skillAuthoringAvailable: primaryConfig.skillAuthoringAvailable,

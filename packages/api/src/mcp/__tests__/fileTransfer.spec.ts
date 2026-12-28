@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  A2A_DROPPED_FILE_TYPE,
   EToolResources,
   FileContext,
   FileSources,
@@ -13,6 +14,7 @@ import type { ServerRequest } from '~/types';
 import type * as t from '../types';
 import {
   createMCPFileTransferSaver,
+  createMCPResponsesAttachmentEmitter,
   deriveMCPResourceFilename,
   enqueueMCPFileArtifacts,
   resolveMCPFileTransferContext,
@@ -21,6 +23,7 @@ import {
 import { createGeneratedFileQueue, createProvisionFilesCallback } from '~/files/provision/callback';
 import { planCodeFileUploads, prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { createFileProvisionRecovery } from '~/files/operations';
+import { toAttachmentData } from '~/agents/responses/handlers';
 import { primeResources } from '~/agents/resources';
 import { formatToolContent } from '../parsers';
 import { loadMCPTools } from '../loading';
@@ -1189,5 +1192,40 @@ describe('MCP binary file transfer to code interpreter', () => {
     expect(Buffer.byteLength(first, 'utf8')).toBeLessThanOrEqual(255);
     expect(Buffer.byteLength(second, 'utf8')).toBeLessThanOrEqual(255);
     expect(first).not.toBe(second);
+  });
+
+  it('preserves droppedReason when emitting a2a_dropped_file attachments through Responses API', async () => {
+    const artifactPromises: Promise<unknown>[] = [];
+    const emitted: unknown[] = [];
+
+    enqueueMCPFileArtifacts({
+      artifact: {
+        a2a_dropped_files: [{ filename: 'huge.zip', reason: 'too_large' }],
+      },
+      metadata: { run_id: 'msg-1', thread_id: 'conv-1', agentId: 'agent-1' },
+      toolCallId: 'call-a2a-1',
+      artifactPromises,
+      emit: createMCPResponsesAttachmentEmitter({
+        res: {},
+        tracker: {},
+        metadata: { run_id: 'msg-1', thread_id: 'conv-1' },
+        toolCallId: 'call-a2a-1',
+        isStreamWritable: () => true,
+        buildResponsesAttachment: toAttachmentData,
+        writeResponsesAttachment: (_res, _tracker, attachment) => {
+          emitted.push(attachment);
+        },
+      }),
+    });
+
+    await Promise.all(artifactPromises);
+    expect(emitted).toEqual([
+      expect.objectContaining({
+        type: A2A_DROPPED_FILE_TYPE,
+        filename: 'huge.zip',
+        droppedReason: 'too_large',
+        tool_call_id: 'call-a2a-1',
+      }),
+    ]);
   });
 });

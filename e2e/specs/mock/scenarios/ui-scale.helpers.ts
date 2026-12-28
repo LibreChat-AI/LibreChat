@@ -189,7 +189,7 @@ export async function openMemoriesSettings(page: Page) {
 }
 
 export const closeSettingsButton = (page: Page) =>
-  page.getByRole('button', { name: 'Close Settings', exact: true });
+  page.getByRole('button', { name: 'Close settings', exact: true });
 
 export const decreaseButton = (page: Page) => visible(page, 'ui-scale-decrease');
 export const increaseButton = (page: Page) => visible(page, 'ui-scale-increase');

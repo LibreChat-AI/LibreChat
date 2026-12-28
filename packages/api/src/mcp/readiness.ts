@@ -1,4 +1,5 @@
 import type { MCPServerStatus } from 'librechat-data-provider';
+import type { StoredAuthorization } from './oauth/tokens';
 import type { MCPConnection } from './connection';
 import type { ParsedServerConfig } from './types';
 import { requiresEphemeralUserConnection, hasRuntimeUrlPlaceholders } from './utils';
@@ -19,7 +20,8 @@ export interface MCPStatusDependencies {
     userId: string,
     serverName: string,
     config: ParsedServerConfig,
-  ) => Promise<boolean>;
+    /** Undefined as long as nothing can tell. */
+  ) => Promise<StoredAuthorization | undefined>;
 }
 
 /** A missing or idle transport is no observation of the user's integration on other replicas. */
@@ -53,6 +55,8 @@ export async function resolveMCPConnectionStatus(
   let authorizationState: MCPServerStatus['authorizationState'] = effectiveOAuth
     ? 'needs_authorization'
     : 'not_required';
+  /** Only set together with `needs_authorization`; never for any other state. */
+  let signInEnded = false;
 
   // connection state overrides specific to OAuth servers
   if (effectiveOAuth && baseConnectionState === 'connected') {
@@ -84,12 +88,26 @@ export async function resolveMCPConnectionStatus(
         requiresOAuth = true;
         finalConnectionState = 'connecting';
         authorizationState = 'authorizing';
-      } else if (await dependencies.hasAuthorization(userId, serverName, config)) {
-        connectionStateSource = 'authorization';
-        /** OAuth readiness is durable even when this pod has no live connection. */
-        requiresOAuth = true;
-        finalConnectionState = 'connected';
-        authorizationState = 'authorized';
+      } else {
+        const authorization = await dependencies.hasAuthorization(userId, serverName, config);
+        if (authorization === undefined) {
+          return {
+            ...getMCPUnavailableStatus(config, effectiveOAuth),
+            ...(configurationState && { configurationState }),
+          };
+        }
+        if (authorization.authorized) {
+          connectionStateSource = 'authorization';
+          /** OAuth readiness is durable even when this pod has no live connection. */
+          requiresOAuth = true;
+          finalConnectionState = 'connected';
+          authorizationState = 'authorized';
+        } else if (authorization.signInEnded) {
+          signInEnded = true;
+          /** The stored sign-in shows that the server asks for one, even if its config does not say so. */
+          requiresOAuth = true;
+          authorizationState = 'needs_authorization';
+        }
       }
     }
   }
@@ -101,6 +119,7 @@ export async function resolveMCPConnectionStatus(
     connectionState: finalConnectionState,
     connectionStateSource,
     authorizationState,
+    ...(signInEnded && { signInEnded: true as const }),
   };
 }
 

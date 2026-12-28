@@ -24,8 +24,8 @@ jest.mock('~/hooks/Artifacts/useArtifactProps', () => ({
 }));
 
 jest.mock('~/Providers/EditorContext', () => ({
-  useArtifactCode: (artifactId: string) =>
-    mockCodeArtifactId === artifactId ? mockCurrentCode : undefined,
+  useArtifactCode: (artifact: { id: string }) =>
+    mockCodeArtifactId === artifact.id ? mockCurrentCode : undefined,
 }));
 
 const mockShowToast = jest.fn();

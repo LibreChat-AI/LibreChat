@@ -47,9 +47,9 @@ module.exports = createArchiveFileHandlers({
   createClient(connection) {
     const dispatcher = getProxyDispatcher(process.env.PROXY);
     return new OpenAI({
-      ...connection,
       organization: process.env.OPENAI_ORGANIZATION,
       ...(dispatcher && { fetchOptions: { dispatcher } }),
+      ...connection,
     });
   },
 });

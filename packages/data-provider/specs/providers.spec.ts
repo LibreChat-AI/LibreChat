@@ -46,6 +46,8 @@ describe('resolveProviderId', () => {
     expect(resolveProviderId('kimi')).toBe(ProviderId.moonshot);
     expect(resolveProviderId('AMD Lemonade')).toBe(ProviderId.lemonade);
     expect(resolveProviderId('Lemonade Server')).toBe(ProviderId.lemonade);
+    expect(resolveProviderId('Scaleway')).toBe(ProviderId.scaleway);
+    expect(resolveProviderId('Scaleway AI')).toBe(ProviderId.scaleway);
   });
 
   it('returns null for empty and unknown input', () => {

@@ -3,8 +3,8 @@ import { Chip as SharedChip } from '@librechat/client';
 import type { ReactNode, NamedExoticComponent } from 'react';
 
 export interface ChipProps {
-  label: string;
-  /** Full text for the native tooltip when `label` is truncated. */
+  label: ReactNode;
+  /** Full text for the native tooltip when `label` is truncated or more than text. */
   title?: string;
   icon?: ReactNode;
   /** Rendered between the label and the remove button. */
@@ -13,6 +13,7 @@ export interface ChipProps {
   removeLabel?: string;
   className?: string;
   'data-testid'?: string;
+  'data-composer-chip-enter'?: 'true';
 }
 
 function Chip({
@@ -24,15 +25,17 @@ function Chip({
   removeLabel,
   className,
   'data-testid': testId,
+  'data-composer-chip-enter': chipEnter,
 }: ChipProps): React.JSX.Element {
   return (
     <SharedChip
       role="listitem"
       data-testid={testId}
+      data-composer-chip-enter={chipEnter}
       tone="surface"
       size="md"
       shape="theme"
-      title={title ?? label}
+      title={title ?? (typeof label === 'string' ? label : undefined)}
       leading={
         icon != null ? (
           <span className="flex shrink-0 items-center" aria-hidden="true">

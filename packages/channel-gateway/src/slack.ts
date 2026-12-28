@@ -8,6 +8,7 @@ import type { Block, KnownBlock, View } from '@slack/types';
 import type { WebAPICallResult } from '@slack/web-api';
 import type { GatewayConfig } from './config';
 import type { Logger } from './types';
+import { LastingConditions } from './conditions';
 import { boundedBody } from './transport';
 
 export type SlackBlocks = (Block | KnownBlock)[];
@@ -144,6 +145,22 @@ const diagnosticCodes = new Set([
   'paid_only',
   'team_access_not_granted',
   'user_not_found',
+  'user_not_in_channel',
+  'is_archived',
+  'messages_tab_disabled',
+  'restricted_action_read_only_channel',
+  'restricted_action_thread_only_channel',
+  'restricted_action_thread_locked',
+  'restricted_action_non_threadable_channel',
+  'cannot_reply_to_message',
+  'posting_to_channel_denied',
+  'app_access_restricted',
+  'ekm_access_denied',
+  'cannot_dm_bot',
+  'user_disabled',
+  'user_not_visible',
+  'users_not_found',
+  'invalid_users',
 ]);
 /** Only explicit method/authorization rejections prove that Slack did not execute a write. */
 const permanentRejections = new Set([
@@ -329,12 +346,16 @@ export class SlackClient {
   >();
   private readonly userMissingScope = new Map<string, number>();
   private readonly userInFlight = new Map<string, Promise<SlackUserInfoResult>>();
+  /** Kept here because this client lasts as long as the gateway does. */
+  readonly conditions: LastingConditions;
 
   constructor(
     private readonly config: Pick<GatewayConfig, 'SLACK_API_BASE_URL' | 'API_CALL_TIMEOUT_MS'>,
     private readonly logger?: Logger,
     private readonly transport: typeof fetch = fetch,
-  ) {}
+  ) {
+    this.conditions = new LastingConditions(logger);
+  }
 
   async replacePrivateReply(
     url: string,
@@ -459,7 +480,9 @@ export class SlackClient {
         let reason = status ? 'http_error' : 'transport_error';
         if (boundedSignal.aborted) reason = 'cancelled';
         if (platform) reason = platform;
-        this.logger?.warn(`slack_api_call_failed:${operation}:${status}:${reason}`);
+        // The status of a run is tried again and again; its missing scope is written once elsewhere.
+        if (operation !== 'agents.sessions.setStatus' || platform !== 'missing_scope')
+          this.logger?.warn(`slack_api_call_failed:${operation}:${status}:${reason}`);
         const wait = retryAfterMs || 200 * 2 ** attempt;
         if (
           once ||
@@ -954,8 +977,8 @@ export class SlackClient {
       (Array.isArray(result.warnings) &&
         result.warnings.includes('missing_agent_session_stopped_event_subscription'))
     ) {
-      this.logger?.warn('slack_native_status_missing_stop_subscription');
-      throw new SlackWriteError('permanent');
+      const reason = 'missing_agent_session_stopped_event_subscription';
+      throw new SlackWriteError('permanent', 0, '', reason);
     }
   }
 

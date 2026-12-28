@@ -743,14 +743,8 @@ export function ThemeProvider({
     }
   }, [themeDefinition]);
 
-  const applyThemeMode = useCallback(
-    (currentTheme: AppearanceMode) => {
-      const mode: ThemeMode = isDark(currentTheme) ? 'dark' : 'light';
-      const highContrast = resolvesToHighContrast(currentTheme);
-      /** Publish both so consumers rerender when an OS preference flips under
-       *  `system`, where `theme` itself never changes. */
-      setResolvedMode(mode);
-      setHighContrast(highContrast);
+  const paintTheme = useCallback(
+    (mode: ThemeMode, highContrast: boolean) => {
       if (!root) return;
 
       /** The boot script's pre-paint copy is not the host's own state: drop it before the
@@ -800,6 +794,43 @@ export function ThemeProvider({
     },
     [root, scoped, legacyThemeRGB, prepareThemeDOM, restoreAppliedTheme, themeDefinition],
   );
+
+  const applyThemeMode = useCallback(
+    (currentTheme: AppearanceMode) => {
+      const mode: ThemeMode = isDark(currentTheme) ? 'dark' : 'light';
+      const highContrast = resolvesToHighContrast(currentTheme);
+      /** Publish both so consumers rerender when an OS preference flips under
+       *  `system`, where `theme` itself never changes. */
+      setResolvedMode(mode);
+      setHighContrast(highContrast);
+      paintTheme(mode, highContrast);
+    },
+    [paintTheme],
+  );
+
+  /** Paper is white, so a dark appearance prints as the light one. Only the document is
+   *  repainted: consumers keep their resolved mode, so nothing renders again for a print. */
+  useEffect(() => {
+    if (!root || scoped) {
+      return;
+    }
+    const lighten = () => {
+      if (isDark(theme)) {
+        paintTheme('light', resolvesToHighContrast(theme));
+      }
+    };
+    const restore = () => {
+      if (isDark(theme)) {
+        applyThemeMode(theme);
+      }
+    };
+    window.addEventListener('beforeprint', lighten);
+    window.addEventListener('afterprint', restore);
+    return () => {
+      window.removeEventListener('beforeprint', lighten);
+      window.removeEventListener('afterprint', restore);
+    };
+  }, [applyThemeMode, paintTheme, root, scoped, theme]);
 
   useBeforePaintEffect(
     () => () => {

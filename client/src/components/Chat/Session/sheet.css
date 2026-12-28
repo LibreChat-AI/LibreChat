@@ -1,0 +1,10 @@
+/* Phone safe-area insets for the full-screen session sheet. */
+[data-session-sheet] {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+}
+
+[data-session-sheet] [data-session-sheet-body] {
+  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+}

@@ -4,6 +4,7 @@ const { CacheKeys } = require('librechat-data-provider');
 const {
   math,
   isEnabled,
+  warnSessionProxy,
   shouldUseSecureCookie,
   registerOpenIdWithRetry,
 } = require('@librechat/api');
@@ -61,6 +62,11 @@ async function configureOpenId(app, appConfig, openIdReadiness) {
       secure: shouldUseSecureCookie(),
     },
   };
+  warnSessionProxy({
+    secure: sessionOptions.cookie.secure,
+    trustProxy: process.env.TRUST_PROXY,
+    logger,
+  });
   app.use(session(sessionOptions));
   app.use(passport.session());
 

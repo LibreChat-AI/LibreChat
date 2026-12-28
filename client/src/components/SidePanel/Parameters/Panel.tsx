@@ -1,7 +1,7 @@
 import React, { useMemo, useState, useEffect, useCallback } from 'react';
 import keyBy from 'lodash/keyBy';
 import { RotateCcw } from 'lucide-react';
-import { Button } from '@librechat/client';
+import { Alert, Button } from '@librechat/client';
 import {
   excludedKeys,
   paramSettings,
@@ -19,6 +19,7 @@ import { useModelReasoning } from '~/hooks/Endpoint/useModelReasoning';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { useChatContext, useLiveAnnouncer } from '~/Providers';
 import { SaveAsPresetDialog } from '~/components/Endpoints';
+import { webSearchSwitchesCustomEndpoint } from './routing';
 import { useSetIndexOptions, useLocalize } from '~/hooks';
 import { groupParameters, hasControl } from './groups';
 import { componentMapping } from './components';
@@ -200,6 +201,21 @@ export default function Parameters() {
     return null;
   }
 
+  const webSearchUsesResponsesApi = webSearchSwitchesCustomEndpoint({
+    provider,
+    endpointType,
+    model,
+    endpointsConfig,
+    startupConfig,
+    values: conversation,
+    webSearchVisible: visibleParameters.some((setting) => setting.key === 'web_search'),
+  });
+  const webSearchNotice = webSearchUsesResponsesApi ? (
+    <Alert variant="info" role="status">
+      {localize('com_ui_web_search_uses_responses_api')}
+    </Alert>
+  ) : undefined;
+
   /** A page takes the width it is given instead of the sidebar's column. It scrolls on its
    *  own, because only the sidebar host does that for a panel, and it opts out of the
    *  workspace's centered column (`data-workspace-wide`) to carry its own gutters. Its sections
@@ -221,11 +237,17 @@ export default function Parameters() {
               section={section}
               setOption={setOption}
               conversation={conversation}
+              webSearchNotice={webSearchNotice}
             />
           ))}
         </div>
       ) : (
-        <Sections sections={sections} setOption={setOption} conversation={conversation} />
+        <Sections
+          sections={sections}
+          setOption={setOption}
+          conversation={conversation}
+          webSearchNotice={webSearchNotice}
+        />
       )}
       {/* The two share a row while their labels fit, stack when a translation is too
           long for the panel, and a label longer than the panel itself wraps. On a page

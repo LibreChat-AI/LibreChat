@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { clickHouseTheme } from '../../../../packages/client/src/theme/themes/clickhouse';
 import { NEW_CHAT_PATH } from '../helpers';
-import { probeStyle } from './style.helpers';
+import { probeStyle, settle } from './style.helpers';
 
 /**
  * Controls take the theme's control radius, not a surface-sized step of the radius scale. Under
@@ -76,7 +76,7 @@ async function marketplaceToolbarRadii(page: Page, theme: ThemeChoice) {
     page.getByRole('button', { name: 'My agents' }),
     page.getByRole('textbox', { name: 'Search agents' }),
   ];
-  const admin = page.getByRole('button', { name: 'Admin Settings' });
+  const admin = page.getByRole('button', { name: 'Admin settings' });
   if (await admin.isVisible()) {
     controls.push(admin);
   }
@@ -119,6 +119,7 @@ test.describe('control radius', () => {
     const dialog = await openGeneralSettings(page, theme);
     const select = dialog.getByRole('combobox').first();
     await expect(select).toBeVisible();
+    await settle(dialog);
     const button = await probeStyle(page, 'h-theme-button', 'height');
     const height = await select.evaluate((node) => `${node.getBoundingClientRect().height}px`);
     expect(height).toBe(button);

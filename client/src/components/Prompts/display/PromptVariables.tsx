@@ -155,42 +155,54 @@ const PromptVariables = ({
       aria-label={localize('com_ui_prompt_variables_list')}
     >
       {specialVars.length > 0 && (
-        <section aria-label={localize('com_ui_special_variables')}>
+        <div role="listitem">
           <h5 className="text-text-secondary text-2xs mb-2 font-medium tracking-wide uppercase">
             {localize('com_ui_special_variables')}
           </h5>
-          <div className="grid gap-2 sm:grid-cols-2">
+          <div
+            className="grid gap-2 sm:grid-cols-2"
+            role="list"
+            aria-label={localize('com_ui_special_variables')}
+          >
             {specialVars.map((parsed, index) => (
               <SpecialVariableChip key={`special-${index}`} parsed={parsed} />
             ))}
           </div>
-        </section>
+        </div>
       )}
 
       {dropdownVariables.length > 0 && (
-        <section aria-label={localize('com_ui_dropdown_variables')}>
+        <div role="listitem">
           <h5 className="text-text-secondary text-2xs mb-2 font-medium tracking-wide uppercase">
             {localize('com_ui_dropdown_variables')}
           </h5>
-          <div className="flex flex-col gap-2">
+          <div
+            className="flex flex-col gap-2"
+            role="list"
+            aria-label={localize('com_ui_dropdown_variables')}
+          >
             {dropdownVariables.map((parsed, index) => (
               <DropdownVariableCard key={`dropdown-${index}`} parsed={parsed} />
             ))}
           </div>
-        </section>
+        </div>
       )}
 
       {simpleVariables.length > 0 && (
-        <section aria-label={localize('com_ui_text_variables')}>
+        <div role="listitem">
           <h5 className="text-text-secondary text-2xs mb-2 font-medium tracking-wide uppercase">
             {localize('com_ui_text_variables')}
           </h5>
-          <div className="flex flex-wrap gap-2">
+          <div
+            className="flex flex-wrap gap-2"
+            role="list"
+            aria-label={localize('com_ui_text_variables')}
+          >
             {simpleVariables.map((parsed, index) => (
               <SimpleVariableChip key={`simple-${index}`} parsed={parsed} />
             ))}
           </div>
-        </section>
+        </div>
       )}
     </div>
   );

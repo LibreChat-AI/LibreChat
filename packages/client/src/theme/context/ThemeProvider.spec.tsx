@@ -76,6 +76,26 @@ beforeEach(() => {
 });
 
 describe('ThemeProvider', () => {
+  it('prints a dark appearance as the light one and puts it back afterwards', () => {
+    render(
+      <ThemeProvider initialTheme="dark">
+        <Controls />
+      </ThemeProvider>,
+    );
+    const root = document.documentElement;
+
+    act(() => {
+      window.dispatchEvent(new Event('beforeprint'));
+    });
+    expect(root).not.toHaveClass('dark');
+    expect(screen.getByTestId('resolved-mode')).toHaveTextContent('dark');
+
+    act(() => {
+      window.dispatchEvent(new Event('afterprint'));
+    });
+    expect(root).toHaveClass('dark');
+  });
+
   it('preserves CSS fallbacks for colors omitted by legacy RGB props', async () => {
     document.documentElement.style.setProperty('--text-primary', '9 9 9');
     render(

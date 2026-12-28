@@ -15,24 +15,15 @@ export const SetupPhase: React.FC<SetupPhaseProps> = ({ isGenerating, onGenerate
 
   return (
     <div className="text-text-primary space-y-6">
-      <div className="bg-surface-secondary rounded-xl p-6 sm:-mx-4">
-        <h3 className="text-text-primary mb-4 flex justify-center text-lg font-medium">
-          {localize('com_ui_2fa_account_security')}
-        </h3>
-        <Button
-          variant="default"
-          onClick={onGenerate}
-          className="flex w-full"
-          disabled={isGenerating}
-        >
-          {isGenerating ? (
-            <Spinner className="size-5" />
-          ) : (
-            <QrCode className="size-5" aria-hidden="true" />
-          )}
-          {isGenerating ? localize('com_ui_generating') : localize('com_ui_generate_qrcode')}
-        </Button>
-      </div>
+      <p className="text-text-secondary text-sm">{localize('com_ui_2fa_account_security')}</p>
+      <Button variant="submit" onClick={onGenerate} className="flex w-full" disabled={isGenerating}>
+        {isGenerating ? (
+          <Spinner className="size-5" />
+        ) : (
+          <QrCode className="size-5" aria-hidden="true" />
+        )}
+        {isGenerating ? localize('com_ui_generating') : localize('com_ui_generate_qrcode')}
+      </Button>
     </div>
   );
 };

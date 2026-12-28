@@ -35,6 +35,7 @@ import type { CodeCapabilityConfigLoader } from '~/code/capabilities';
 import { supportsProgrammaticCodeExecution } from '~/code/capabilities';
 import { createContextProgrammaticBashTool } from '~/code/command';
 import { sanitizeGeminiSchema } from '~/mcp/zod';
+import { bindServerToolName } from '~/mcp/alias';
 import { capturePersistedToolOptions } from '~/agents/options';
 
 export type { LCTool, LCToolRegistry, AllowedCaller, JsonSchemaType };
@@ -169,6 +170,7 @@ export function buildToolRegistryFromAgentOptions(
       toolDef.serverName = tool.serverName;
     }
 
+    bindServerToolName(toolDef, tool.serverToolName);
     bindToolApproval(
       toolDef,
       getToolApprovalBinding(tool),
@@ -288,16 +290,17 @@ function buildToolRegistry(
   /** No agent options - build basic definitions for event-driven mode */
   const registry: LCToolRegistry = new Map<string, LCTool>();
   for (const toolDef of mcpToolDefs) {
+    const entry: LCTool = {
+      name: toolDef.name,
+      description: toolDef.description,
+      parameters: toolDef.parameters,
+      serverName: toolDef.serverName,
+      toolType: 'mcp',
+    };
     registry.set(
       toolDef.name,
       bindToolApproval(
-        {
-          name: toolDef.name,
-          description: toolDef.description,
-          parameters: toolDef.parameters,
-          serverName: toolDef.serverName,
-          toolType: 'mcp',
-        },
+        bindServerToolName(entry, toolDef.serverToolName),
         getToolApprovalBinding(toolDef),
         getToolApprovalName(toolDef),
         getToolApprovalIdentity(toolDef),

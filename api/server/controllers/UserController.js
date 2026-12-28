@@ -23,8 +23,12 @@ const {
   stopUserGenerations,
   deleteAllSharedLinksWithCleanup,
   eraseAccountData,
+  deleteStoredAvatar,
+  getAvatarFileStrategy,
   isRagEnabled,
   createUserDeletionAttempt,
+  purgeDeletedUserDeliveries,
+  sendAccountDeletionFailure,
   deleteUserMCPServers,
   revokeUserCodeEnvironmentWorkers,
   finalizeMCPAuthorizationMutation,
@@ -48,6 +52,7 @@ const {
   persistMCPAuthorizationFenceRetry,
 } = require('~/server/services/MCPAuthorizationFenceRetry');
 const { processDeleteRequest } = require('~/server/services/Files/process');
+const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
 const {
   drainAgentTriggerDeliveriesForUser,
@@ -247,7 +252,7 @@ const updateUserPluginsController = async (req, res) => {
       for (const [field, value] of authEntries) {
         authService =
           pluginKey === Tools.web_search && value === ''
-            ? await deleteUserPluginAuth(user.id, field)
+            ? await deleteUserPluginAuth(user.id, field, false, pluginKey)
             : await updateUserPluginAuth(
                 user.id,
                 field,
@@ -284,7 +289,7 @@ const updateUserPluginsController = async (req, res) => {
         // 2. Other tools uninstall (if auth fields were provided).
         // 3. MCP tool uninstall if specific fields were provided in `auth`.
         for (const [field] of authEntries) {
-          authService = await deleteUserPluginAuth(user.id, field); // Deletes by authField name
+          authService = await deleteUserPluginAuth(user.id, field, false, pluginKey);
           if (authService instanceof Error) {
             logger.error('[authService] Error deleting specific auth key:', authService);
             ({ status, message } = normalizeHttpError(authService));
@@ -445,6 +450,14 @@ const deleteUserController = async (req, res) => {
             files,
           }),
         ...createMCPServerCleanup(user.id),
+        deleteAvatar: () =>
+          deleteStoredAvatar({
+            previous: user.avatar,
+            user: { id: user.id, tenantId },
+            config: appConfig,
+            strategy: getAvatarFileStrategy(appConfig, process.env.CDN_PROVIDER),
+            getDeleter: (source) => getStrategyFunctions(source).deleteFile,
+          }),
         onSessionsDeleted: () => clearSessionHintCookie(res),
       },
     );
@@ -479,7 +492,7 @@ const deleteUserController = async (req, res) => {
     await invalidateCodeEnvironmentConfigCache(tenantId).catch((error) => {
       logger.error('[deleteUserController] code environment cache invalidation failed:', error);
     });
-    await purgeAgentTriggerDeliveriesForUser(user.id);
+    await purgeDeletedUserDeliveries(user.id, purgeAgentTriggerDeliveriesForUser);
     logger.info(`User deleted account. ID: ${user.id} Tenant: ${tenantId ?? 'none'}`);
     res.status(200).send({ message: 'User deleted' });
   } catch (err) {
@@ -533,7 +546,7 @@ const deleteUserController = async (req, res) => {
       }
     }
     logger.error('[deleteUserController]', err);
-    return res.status(500).json({ message: 'Something went wrong.' });
+    return sendAccountDeletionFailure(res, err);
   }
 };
 

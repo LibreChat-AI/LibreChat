@@ -27,10 +27,10 @@ export default function DeleteSkill({
   const { showToast } = useToastContext();
   const deleteSkill = useDeleteSkillMutation({
     onSuccess: (response) => {
-      const cleanupComplete = response.cleanupComplete !== false;
+      const unfinished = response.cleanupComplete === false && !response.cleanupDeferred;
       showToast({
-        status: cleanupComplete ? 'success' : 'error',
-        message: localize(cleanupComplete ? 'com_ui_skill_deleted' : 'com_ui_skill_delete_partial'),
+        status: unfinished ? 'error' : 'success',
+        message: localize(unfinished ? 'com_ui_skill_delete_partial' : 'com_ui_skill_deleted'),
       });
       onDelete?.();
     },

@@ -132,3 +132,43 @@ describe('mergeLeadingSystemMessages', () => {
     expect(result.messages).toEqual([{ role: 'user', content: 'Hello' }]);
   });
 });
+
+describe('the parameters of a caller', () => {
+  const base = { model: 'agent_test', messages: [{ role: 'user', content: 'hi' }] };
+
+  it.each([
+    ['temperature', 2.1],
+    ['temperature', 'hot'],
+    ['top_p', -0.1],
+    ['presence_penalty', 3],
+    ['frequency_penalty', -3],
+    ['max_tokens', 0],
+    ['max_completion_tokens', 1.5],
+    ['reasoning_effort', 'enormous'],
+    ['timezone', 'Nowhere/Town'],
+    ['timezone', 2],
+    ['memory', 'read'],
+    ['memory', ''],
+    ['memory', null],
+  ])('refuses %s=%p and names it', (field, value) => {
+    const result = validateRequest({ ...base, [field]: value });
+    expect(result).toEqual({ valid: false, error: expect.stringContaining(field) });
+  });
+
+  it('takes the ones that the API knows, and null as not set', () => {
+    const values = { temperature: 2, top_p: 1, presence_penalty: -2, max_completion_tokens: 1 };
+    expect(validateRequest({ ...base, timezone: 'Europe/Berlin' }).valid).toBe(true);
+    expect(validateRequest({ ...base, memory: 'none' }).valid).toBe(true);
+    expect(validateRequest({ ...base, ...values, reasoning_effort: 'high' }).valid).toBe(true);
+    const unset = { temperature: null, max_tokens: null, reasoning_effort: null, timezone: '' };
+    expect(validateRequest({ ...base, ...unset }).valid).toBe(true);
+  });
+});
+
+it.each(['id\nrest', 'id\r', 'id\u0000'])('refuses a parent_message_id of %j', (id) => {
+  const messages = [{ role: 'user', content: 'hi' }];
+  expect(validateRequest({ model: 'agent_test', messages, parent_message_id: id })).toEqual({
+    valid: false,
+    error: expect.stringContaining('parent_message_id'),
+  });
+});

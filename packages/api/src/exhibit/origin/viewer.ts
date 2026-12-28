@@ -41,6 +41,8 @@ export interface ViewerDeps {
 export interface ViewerAccess {
   /** The person an address was made for, if a session from that time would still be accepted. */
   load: (reader: Reader) => Promise<IUser | null>;
+  /** The configuration for this person. A lookup that fails throws. */
+  settingsOf: (viewer: IUser) => Promise<AppConfig | undefined>;
   /** The same conditions as for `GET /api/artifacts/:id`. A lookup that fails throws. */
   mayRead: (viewer: IUser, id: string) => Promise<boolean>;
 }
@@ -55,7 +57,17 @@ export function createViewerAccess({
   isBanned,
   getAppConfig,
 }: ViewerDeps): ViewerAccess {
+  const userOf = (viewer: IUser) => ({
+    id: viewer._id.toString(),
+    role: viewer.role ?? SystemRoles.USER,
+    tenantId: viewer.tenantId,
+    idOnTheSource: viewer.idOnTheSource ?? null,
+  });
+  const settingsOf = (viewer: IUser): Promise<AppConfig | undefined> =>
+    resolveStrictAppConfig(getAppConfig, userOf(viewer));
+
   return {
+    settingsOf,
     async load({ userId, credentials, tenantId }) {
       const [viewer, banned] = await Promise.all([
         db.getUserById(userId, FIELDS),
@@ -74,21 +86,15 @@ export function createViewerAccess({
       return (viewer.tenantId ?? undefined) === tenantId ? viewer : null;
     },
     async mayRead(viewer, id) {
-      const user = {
-        id: viewer._id.toString(),
-        role: viewer.role ?? SystemRoles.USER,
-        tenantId: viewer.tenantId,
-        idOnTheSource: viewer.idOnTheSource ?? null,
-      };
       const [config, mayUse, access] = await Promise.all([
-        resolveStrictAppConfig(getAppConfig, user),
+        settingsOf(viewer),
         checkAccess({
           user: viewer,
           permissionType: PermissionTypes.ARTIFACTS,
           permissions: [Permissions.USE],
           getRoleByName: db.getRoleByName,
         }),
-        check(user, id, 'content'),
+        check(userOf(viewer), id, 'content'),
       ]);
       return config?.[EXHIBITS_CONFIG_KEY]?.enabled === true && mayUse && access.ok;
     },

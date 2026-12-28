@@ -7,7 +7,7 @@ import { probeStyle } from './style.helpers';
 
 /**
  * An OGDialog reads its edge stroke, inline padding and title type from theme roles. The Data &
- * Privacy tab's "Confirm Archive" dialog is a plain OGDialogTemplate with no chrome of its own,
+ * Privacy tab's "Confirm archive" dialog is a plain OGDialogTemplate with no chrome of its own,
  * so it shows what the primitive draws.
  */
 test.describe.configure({ timeout: 120_000 });
@@ -55,7 +55,7 @@ async function confirmArchiveDialog(page: Page): Promise<Locator> {
   });
   await settings.getByRole('tab', { name: 'Data controls' }).click();
   await settings.getByRole('button', { name: 'Archive all chats' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Confirm Archive' });
+  const dialog = page.getByRole('dialog', { name: 'Confirm archive' });
   await expect(dialog).toBeVisible();
   return dialog;
 }

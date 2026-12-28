@@ -1,5 +1,4 @@
 const express = require('express');
-const jwt = require('jsonwebtoken');
 const { logger } = require('@librechat/data-schemas');
 const { CacheKeys } = require('librechat-data-provider');
 const {
@@ -11,6 +10,8 @@ const {
   setOAuthCsrfCookie,
   validateOAuthSession,
   OAUTH_SESSION_COOKIE,
+  completeActionSignIn,
+  readActionSignInState,
 } = require('@librechat/api');
 const { findToken, updateToken, createToken } = require('~/models');
 const { requireJwtAuth } = require('~/server/middleware');
@@ -18,7 +19,6 @@ const { getActionFlowStateManager } = require('~/config');
 const { getLogStores } = require('~/cache');
 
 const router = express.Router();
-const JWT_SECRET = process.env.JWT_SECRET;
 const OAUTH_CSRF_COOKIE_PATH = '/api/actions';
 
 /**
@@ -62,7 +62,7 @@ router.get('/:action_id/oauth/callback', async (req, res) => {
   try {
     let decodedState;
     try {
-      decodedState = jwt.verify(state, JWT_SECRET);
+      decodedState = readActionSignInState(state, process.env);
     } catch (err) {
       logger.error('Error verifying state parameter:', err);
       await flowManager.failFlow(identifier, 'oauth', 'Invalid or expired state parameter');
@@ -109,6 +109,7 @@ router.get('/:action_id/oauth/callback', async (req, res) => {
         token_exchange_method: flowState.metadata.token_exchange_method,
         allowedAddresses: flowState.metadata.allowedAddresses,
         allowedDomains: flowState.metadata.allowedDomains,
+        operatorDomains: flowState.metadata.operatorDomains,
         timeout: flowState.metadata.timeout,
         /** Encrypted values */
         encrypted_oauth_client_id: flowState.metadata.encrypted_oauth_client_id,
@@ -120,7 +121,11 @@ router.get('/:action_id/oauth/callback', async (req, res) => {
         createToken,
       },
     );
-    await flowManager.completeFlow(identifier, 'oauth', tokenData);
+    await completeActionSignIn(flowManager, {
+      identifier,
+      tokens: tokenData,
+      metadata: flowState.metadata,
+    });
 
     const serverName = flowState.metadata?.action_name || `Action ${action_id}`;
     const redirectUrl = `${basePath}/oauth/success?serverName=${encodeURIComponent(serverName)}`;

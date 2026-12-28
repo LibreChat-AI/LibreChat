@@ -1,5 +1,6 @@
 import express from 'express';
 import request from 'supertest';
+import { tenantStorage } from '@librechat/data-schemas';
 import type { ServerRequest } from '~/types';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
@@ -19,10 +20,14 @@ beforeEach(() => {
 });
 afterEach(async () => jobs.destroy());
 
-function fixture() {
+function fixture(user: { id: string; tenantId?: string } = { id: 'owner' }) {
   const errors: unknown[] = [];
   const app = express();
   app.use(express.json());
+  app.use((req, _res, next) => {
+    Object.assign(req, { user });
+    next();
+  });
   app.use(createChatResumeContext({ jobs, onError: (error) => errors.push(error) }));
   app.post(['/resume', '/'], (req, res) => {
     res.json({
@@ -89,6 +94,35 @@ it('restores a chat context without changing request or action identity', async 
     codeApprovalMode: 'ask',
     approvalSelection: 'fullAccess',
   });
+});
+
+it.each([
+  ['the owner', undefined, { id: 'owner' }, true],
+  ['the owner in the same tenant', 'acme', { id: 'owner', tenantId: 'acme' }, true],
+  ['the owner of a run without a tenant', undefined, { id: 'owner', tenantId: 'acme' }, true],
+  ['another user', undefined, { id: 'other' }, false],
+  ['another tenant', 'acme', { id: 'owner', tenantId: 'other' }, false],
+  ['a user without the tenant of the run', 'acme', { id: 'owner' }, false],
+])('handles saved context for %s', async (_label, tenantId, user, restored) => {
+  const create = () =>
+    jobs.createJob('conversation', 'owner', 'conversation', {
+      initialMetadata: { endpoint: 'agents' },
+    });
+  await (tenantId ? tenantStorage.run({ tenantId }, create) : create());
+  await jobs.getJobStore().updateJob('conversation', {
+    pendingAction: {
+      actionId: 'action',
+      streamId: 'conversation',
+      createdAt: Date.now(),
+      payload: { type: 'ask_user_question', question: { question: 'Choose' } },
+      resumeContext: { agent_id: 'saved-agent', model_parameters: { temperature: 0.3 } },
+    },
+  });
+  const sent = { conversationId: 'conversation', agent_id: 'sent-agent' };
+  const result = await request(fixture(user).app).post('/resume').send(sent).expect(200);
+  expect(result.body).toEqual(
+    restored ? { ...sent, agent_id: 'saved-agent', temperature: 0.3 } : sent,
+  );
 });
 
 it('does not read jobs for ordinary turns or absent identity', async () => {

@@ -31,6 +31,7 @@ jest.mock('~/hooks', () => ({
 jest.mock('~/hooks/MCP', () => ({
   useMCPIconMap: () => new Map(),
   useMCPServerNames: () => [],
+  useMCPTitleMap: () => new Map(),
 }));
 jest.mock('copy-to-clipboard');
 jest.mock('~/components/Chat/Messages/Content/SearchContent', () => ({

@@ -1399,6 +1399,9 @@ export class RedisEventTransport implements IEventTransport {
     });
     const ready = this.ensureChannelSubscription(streamId)
       .then(async () => {
+        /** A listener that left while attaching may have taken the channel with it, so no
+         * marker would arrive. */
+        if (closed || this.streams.get(streamId) !== state) return;
         const snapshot = await this.captureSubscriptionFrontier(streamId, true);
         if (closed || this.streams.get(streamId) !== state) return;
         const messages = snapshot.events.map((raw) => JSON.parse(raw) as PubSubMessage);

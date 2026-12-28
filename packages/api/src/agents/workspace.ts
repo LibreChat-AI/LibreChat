@@ -39,21 +39,20 @@ export function isActiveAgentWorkspaceConfiguration(
 /** Resolve workspace fields according to the version restore persistence contract. */
 export function resolveAgentWorkspaceRestoreConfiguration({
   version,
-  current,
 }: {
   version: AgentWorkspaceConfiguration;
-  current: AgentWorkspaceConfiguration;
+  current?: AgentWorkspaceConfiguration;
 }): AgentWorkspaceConfiguration {
   return {
     stateful_code_sessions: Object.prototype.hasOwnProperty.call(version, 'stateful_code_sessions')
       ? version.stateful_code_sessions
-      : current.stateful_code_sessions,
+      : undefined,
     stateful_code_environment: Object.prototype.hasOwnProperty.call(
       version,
       'stateful_code_environment',
     )
       ? version.stateful_code_environment
-      : current.stateful_code_environment,
+      : undefined,
     code_environment_id: Object.prototype.hasOwnProperty.call(version, 'code_environment_id')
       ? version.code_environment_id
       : undefined,

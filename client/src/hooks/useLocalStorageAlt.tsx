@@ -6,6 +6,7 @@
  */
 
 import { useEffect, useState, useCallback } from 'react';
+import { canWriteAccountStorage } from '~/utils/storageOwner';
 
 export default function useLocalStorage<T>(
   key: string,
@@ -18,10 +19,12 @@ export default function useLocalStorage<T>(
   useEffect(() => {
     const item = localStorage.getItem(key);
 
-    if (!item && !storageCondition) {
-      localStorage.setItem(key, JSON.stringify(defaultValue));
-    } else if (!item && storageCondition && storageCondition(defaultValue)) {
-      localStorage.setItem(key, JSON.stringify(defaultValue));
+    if (canWriteAccountStorage()) {
+      if (!item && !storageCondition) {
+        localStorage.setItem(key, JSON.stringify(defaultValue));
+      } else if (!item && storageCondition && storageCondition(defaultValue)) {
+        localStorage.setItem(key, JSON.stringify(defaultValue));
+      }
     }
 
     const initialValue = item && item !== 'undefined' ? JSON.parse(item) : defaultValue;
@@ -52,6 +55,9 @@ export default function useLocalStorage<T>(
       try {
         setValue(value);
         const storeLocal = () => {
+          if (!canWriteAccountStorage()) {
+            return;
+          }
           localStorage.setItem(key, JSON.stringify(value));
           window?.dispatchEvent(new StorageEvent('storage', { key }));
         };

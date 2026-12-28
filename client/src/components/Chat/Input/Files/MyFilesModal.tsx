@@ -304,7 +304,7 @@ export function MyFilesModal({
               onOpenChange={(next) => {
                 if (!next && !undo.isLoading) setOffer(undefined);
               }}
-              className="bg-surface-primary border-border-light pointer-events-auto flex items-center gap-2 rounded-lg border p-2 shadow-lg"
+              className="bg-surface-popover border-border-light rounded-theme-popover motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=open]:slide-in-from-bottom-4 pointer-events-auto flex items-center justify-between gap-2 border py-2 ps-4 pe-2 text-sm shadow-lg"
             >
               <Toast.Description>
                 {localize('com_files_trashed', { count: offer.ids.length })}

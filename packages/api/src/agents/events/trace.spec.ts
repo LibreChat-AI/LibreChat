@@ -39,7 +39,7 @@ function build(
     access: async () => 'ok',
     visible: async (ids) => new Set(ids),
     grants: () => ({}) as unknown as RunGrantService<SubscriptionIdentity>,
-    grantStates: async () => ({}),
+    grantStates: async () => ({ states: {} }),
     ...(record && { runs: record }),
   });
   const built = express();
@@ -108,9 +108,9 @@ const read = (subscription: Subscription, query = '', user = OWNER) =>
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });
   createModels(mongoose);
-  await mongoose.models.ScheduleRun.init();
+  await mongoose.models.ScheduleRun.createIndexes();
   for (const name of LEGACY)
     await mongoose.models.ScheduleRun.collection.dropIndex(name).catch(() => undefined);
 }, DB_SETUP_TIMEOUT_MS);

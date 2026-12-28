@@ -1,7 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import type { Request } from 'express';
-import { parseTrustedProxyHops, removePorts } from './ports';
+import { removePorts, warnSessionProxy, configureProxyTrust, parseTrustedProxyHops } from './ports';
 
 const req = (ip: string | undefined): Request => ({ ip }) as Request;
 
@@ -135,5 +135,121 @@ describe('parseTrustedProxyHops', () => {
       .set('X-Forwarded-For', '198.51.100.10, 203.0.113.10')
       .expect(200);
     expect(result.body.ip).toBe('203.0.113.10');
+  });
+});
+
+describe('warnSessionProxy', () => {
+  const logger = { warn: jest.fn() };
+
+  beforeEach(() => logger.warn.mockClear());
+
+  test.each([undefined, '', '0', 'true'])(
+    'warns when cookies are Secure and TRUST_PROXY is %p',
+    (value) => {
+      warnSessionProxy({ secure: true, trustProxy: value, logger });
+
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('TRUST_PROXY'));
+    },
+  );
+
+  it('stays silent when a proxy hop is trusted', () => {
+    warnSessionProxy({ secure: true, trustProxy: '1', logger });
+
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('stays silent when cookies are not Secure', () => {
+    warnSessionProxy({ secure: false, trustProxy: undefined, logger });
+
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+});
+
+describe('configureProxyTrust', () => {
+  const logger = { info: jest.fn(), warn: jest.fn() };
+
+  const start = (trustProxy: string | undefined) => {
+    const app = express();
+    configureProxyTrust(app, { trustProxy, logger });
+    app.get('/', (req, res) => {
+      res.json({ ip: req.ip });
+    });
+    return app;
+  };
+
+  beforeEach(() => {
+    logger.info.mockClear();
+    logger.warn.mockClear();
+  });
+
+  describe('at startup', () => {
+    test.each([undefined, '', '  '])('warns once when TRUST_PROXY is %p', (value) => {
+      start(value);
+
+      expect(logger.info).not.toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('TRUST_PROXY is not set'));
+    });
+
+    test.each(['true', '-1', '0.5', 'loopback', '99999999999999999999'])(
+      'warns without repeating the value when TRUST_PROXY is %p',
+      (value) => {
+        start(value);
+
+        expect(logger.info).not.toHaveBeenCalled();
+        expect(logger.warn).toHaveBeenCalledTimes(1);
+        expect(logger.warn).toHaveBeenCalledWith(
+          expect.stringContaining('not a valid number of proxies'),
+        );
+        expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining(value));
+      },
+    );
+
+    test.each([
+      ['0', 'Trusted proxies: 0'],
+      [' 0 ', 'Trusted proxies: 0'],
+      ['2', 'Trusted proxies: 2'],
+    ])('reports a chosen value of %p on one plain line', (value, line) => {
+      start(value);
+
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(logger.info).toHaveBeenCalledTimes(1);
+      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining(line));
+    });
+  });
+
+  describe('on requests', () => {
+    it('warns once, without the header or host, while no proxy is trusted', async () => {
+      const app = start('0');
+
+      await request(app).get('/').expect(200);
+      expect(logger.warn).not.toHaveBeenCalled();
+
+      for (const ip of ['203.0.113.10', '203.0.113.11']) {
+        const result = await request(app)
+          .get('/')
+          .set('Host', 'chat.example.com')
+          .set('X-Forwarded-For', ip)
+          .expect(200);
+        expect(result.body.ip).not.toBe(ip);
+      }
+
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      const [message] = logger.warn.mock.calls[0];
+      expect(message).toContain('X-Forwarded-For');
+      expect(message).not.toContain('203.0.113');
+      expect(message).not.toContain('chat.example.com');
+    });
+
+    it('stays silent when a proxy is trusted', async () => {
+      const result = await request(start('1'))
+        .get('/')
+        .set('X-Forwarded-For', '203.0.113.10')
+        .expect(200);
+
+      expect(result.body.ip).toBe('203.0.113.10');
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
   });
 });

@@ -18,13 +18,17 @@ const entry = (key: string, overrides: Partial<PaletteEntry> = {}): PaletteEntry
 });
 
 describe('projectBarEntries', () => {
-  it('keeps active and pinned tools but excludes staged skills', () => {
+  it('keeps pinned tools ahead of unpinned active tools and excludes staged skills', () => {
     const active = entry('active', { active: true });
-    const pinned = entry('pinned', { pinned: true });
+    const pinnedFirst = entry('pinned-first', { pinned: true });
+    const pinnedSecond = entry('pinned-second', { pinned: true, active: true });
+    const activeSecond = entry('active-second', { active: true });
     const inactive = entry('inactive');
     const skill = entry('skill', { section: 'skill', active: true, pinned: true });
 
-    expect(projectBarEntries([active, pinned, inactive, skill])).toEqual([active, pinned]);
+    expect(
+      projectBarEntries([active, pinnedFirst, inactive, pinnedSecond, activeSecond, skill]),
+    ).toEqual([pinnedFirst, pinnedSecond, active, activeSecond]);
   });
 });
 

@@ -89,9 +89,9 @@ function configureReasoning(
    * Sonnet 5 and Opus 5 run adaptive thinking by default when the `thinking`
    * field is omitted, so honoring a user who turns thinking off requires
    * sending an explicit disabled config rather than leaving the field unset;
-   * Sonnet 5.5+ rejects `disabled` and takes `between_tools` instead. This
+   * Sonnet 5.5 rejects `disabled` and takes `between_tools` instead. This
    * returns before effort is applied, which is why the effort cap for these
-   * configs is enforced by the caller. Always-on models (Opus 5.5+, Fable)
+   * configs is enforced by the caller. Always-on models (Opus 5.5+, Sonnet 5.6+, Fable)
    * ignore a stored "off" and always send the adaptive config.
    */
   const thinkingOffConfig =

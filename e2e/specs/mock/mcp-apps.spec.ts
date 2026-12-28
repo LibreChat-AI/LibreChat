@@ -278,7 +278,7 @@ async function selectMcpAppServer(page: Page) {
 
 function appFrame(page: Page, toolName = 'show_app', occurrence = 0): FrameLocator {
   return page
-    .locator(`iframe[title="MCP App: ${toolName}"]`)
+    .locator(`iframe[title="MCP app: ${toolName}"]`)
     .nth(occurrence)
     .contentFrame()
     .locator('iframe')
@@ -320,7 +320,7 @@ async function expectConnectedApp(
 }
 
 async function expectAppHeight(page: Page, occurrence: number) {
-  const outerFrame = page.locator('iframe[title="MCP App: show_app"]').nth(occurrence);
+  const outerFrame = page.locator('iframe[title="MCP app: show_app"]').nth(occurrence);
   const container = outerFrame.locator('..');
   await expect(outerFrame).toHaveCSS('height', '260px');
   await expect(outerFrame).toHaveCSS('width', '640px');
@@ -328,7 +328,7 @@ async function expectAppHeight(page: Page, occurrence: number) {
 }
 
 async function expectAppFramesOutsidePanels(page: Page, count: number) {
-  const outerFrames = page.locator('iframe[title="MCP App: show_app"]');
+  const outerFrames = page.locator('iframe[title="MCP app: show_app"]');
   await expect(outerFrames).toHaveCount(count);
   for (let index = 0; index < count; index += 1) {
     await expect(outerFrames.nth(index)).toBeVisible();
@@ -468,7 +468,7 @@ test.describe('MCP Apps full integration', () => {
       `frame-ancestors ${CHAT_ORIGIN}`,
     );
 
-    const outerFrame = page.locator('iframe[title="MCP App: show_app"]').nth(0);
+    const outerFrame = page.locator('iframe[title="MCP app: show_app"]').nth(0);
     const sandboxUrl = await outerFrame.getAttribute('data-sandbox-url');
     expect(sandboxUrl).toBeTruthy();
     expect(new URL(sandboxUrl!).origin).not.toBe(new URL(page.url()).origin);
@@ -481,7 +481,7 @@ test.describe('MCP Apps full integration', () => {
     );
     await expect(outerFrame).toHaveAttribute('allow', 'geolocation; clipboard-write');
 
-    const innerFrame = page.frameLocator('iframe[title="MCP App: show_app"]').locator('iframe');
+    const innerFrame = page.frameLocator('iframe[title="MCP app: show_app"]').locator('iframe');
     await expect(innerFrame).toHaveAttribute('sandbox', 'allow-scripts allow-forms');
     await expect(innerFrame).toHaveAttribute('allow', 'geolocation; clipboard-write');
 
@@ -645,22 +645,22 @@ test.describe('MCP Apps full integration', () => {
     await expect(messagesView(page).getByText(`E2E MCP App complete: ${retryLabel}`)).toBeVisible({
       timeout: 60_000,
     });
-    await expect(page.locator('iframe[title="MCP App: show_app"]')).toHaveCount(1);
+    await expect(page.locator('iframe[title="MCP app: show_app"]')).toHaveCount(1);
     await page
       .locator('[data-mcp-app-view]')
       .nth(1)
       .getByRole('button', { name: 'Open app' })
       .click();
     expect((await failedSandboxResponse).status()).toBe(503);
-    await expect(page.locator('iframe[title="MCP App: show_app"]')).toHaveCount(2);
+    await expect(page.locator('iframe[title="MCP app: show_app"]')).toHaveCount(2);
 
-    const retryOuterFrame = page.locator('iframe[title="MCP App: show_app"]').nth(1);
+    const retryOuterFrame = page.locator('iframe[title="MCP app: show_app"]').nth(1);
     await retryOuterFrame.evaluate((frame) => {
       frame.dataset.retryTarget = 'retained';
     });
     const retryContainer = retryOuterFrame.locator('..');
     const retryAlert = retryContainer.getByRole('alert');
-    await expect(retryAlert).toContainText('Interactive view failed to load.', {
+    await expect(retryAlert).toContainText('Interactive view failed to load', {
       timeout: 30_000,
     });
     expect(retrySandboxRequests).toHaveLength(1);
@@ -711,7 +711,7 @@ test.describe('MCP Apps full integration', () => {
     expect(linkViewCsp).toContain("connect-src 'none'");
     expect(linkViewCsp).toContain("frame-src 'none'");
 
-    const linkOuterFrame = page.locator('iframe[title="MCP App: show_link_app"]');
+    const linkOuterFrame = page.locator('iframe[title="MCP app: show_link_app"]');
     const linkButton = linkApp.getByTestId('open-link');
     await app.getByTestId('call-tool').focus();
     await expect(app.getByTestId('call-tool')).toBeFocused();

@@ -1,4 +1,5 @@
 import { Redis } from 'ioredis';
+import { randomUUID } from 'node:crypto';
 import type { Document } from 'mongodb';
 import type { Route } from './remote.mts';
 import type { Started } from './chat.mts';
@@ -6,7 +7,9 @@ import type { Stream } from './client.mts';
 import type { Json } from './json.mts';
 import { ask, over, received, Remote, ROUTES } from './remote.mts';
 import { Case, Harness } from './harness.mts';
-import { REDIS_KEY_PREFIX, REDIS_URI } from './server.mts';
+import { REDIS_URI } from './server.mts';
+import { A2A, message, states } from './a2a.mts';
+import { Gate } from './timeline.mts';
 import { at, text } from './json.mts';
 import { COUNTED } from './config.mts';
 import { Chat } from './chat.mts';
@@ -88,6 +91,7 @@ const harness = new Harness({
 });
 const remote = new Remote(harness);
 const chat = new Chat(harness);
+const a2a = new A2A(harness);
 
 const perRoute = (route: Route): Scene[] => [
   {
@@ -252,6 +256,25 @@ const SCENES: Scene[] = [
       };
     },
   })),
+  ...[0, 5, 15].map((seconds) => ({
+    name: `A2A${seconds ? `, streamed for ${seconds} s` : ', plain'}`,
+    create: async (run: Case) => {
+      const agent = await run.agent('main');
+      return {
+        request: async () => {
+          const hold = seconds ? new Gate() : undefined;
+          run.script('main', { text: ['Done'], hold });
+          const sent = message(randomUUID(), 'Hi');
+          if (!hold) return a2a.call(agent, 'SendMessage', sent);
+          const stream = await a2a.open(agent, 'SendStreamingMessage', sent);
+          await pause(seconds * 1000);
+          hold.open();
+          await stream.ended;
+          return states(stream);
+        },
+      };
+    },
+  })),
 ];
 
 async function finished(reply: Promise<{ status: number; body: unknown }>): Promise<unknown> {
@@ -297,7 +320,7 @@ async function count(monitor: Redis, work: () => Promise<unknown>): Promise<Samp
     const named = key(args);
     if (name === 'ping') add(aside, 'Redis ping');
     else if (BACKGROUND.redis.some((end) => named.endsWith(end)))
-      add(aside, `Redis ${name} ${named.slice(REDIS_KEY_PREFIX.length)}`);
+      add(aside, `Redis ${name} ${named.slice(harness.server.prefix.length)}`);
     else add(redis, name);
   };
   monitor.on('monitor', listen);

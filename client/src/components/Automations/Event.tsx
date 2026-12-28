@@ -1,12 +1,14 @@
 import { useRef } from 'react';
 import { Workflow } from 'lucide-react';
-import { Alert, Button, EmptyState, Spinner } from '@librechat/client';
+import { EmptyState, Spinner } from '@librechat/client';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { ConnectionProvider, Subscription } from 'librechat-data-provider';
 import { useAllEventSubscriptions, useEventConnections } from '~/data-provider/Events';
+import useLoadFailure, { joinFailures } from '~/hooks/useLoadFailure';
 import { useGetStartupConfig } from '~/data-provider';
 import Back from '~/components/Workspace/Page/Back';
 import { useHasAccess, useLocalize } from '~/hooks';
+import LoadError from '~/components/ui/LoadError';
 import { AutomationFrame } from './Schedule';
 import EventPage from './EventPage';
 import '~/components/Workspace/Page/page.css';
@@ -80,8 +82,14 @@ function EventEditorRoute({
   const resolved = stored ?? lastStoredRef.current;
   const removed = !isNew && stored == null && lastStoredRef.current != null;
 
+  const subscriptionsError = useLoadFailure(subscriptions);
+  const connectionsError = useLoadFailure(connections);
+  const failure = joinFailures(resolved == null ? subscriptionsError : null, connectionsError);
+  const loadError = canUse ? failure : null;
+
   if (
     canUse &&
+    loadError == null &&
     ((resolved == null && subscriptions.isLoading) ||
       (connections.data == null && connections.isLoading))
   ) {
@@ -93,13 +101,9 @@ function EventEditorRoute({
     );
   }
 
-  const loadFailed =
-    canUse &&
-    ((resolved == null && subscriptions.isError && subscriptions.data == null) ||
-      (connections.isError && connections.data == null));
+  const loadFailed = loadError != null;
   const missing = canUse && !isNew && resolved == null;
   const denied = !canUse || (isNew && !canCreate);
-  const retrying = subscriptions.isFetching || connections.isFetching;
 
   if (loadFailed || missing || denied) {
     return (
@@ -108,27 +112,19 @@ function EventEditorRoute({
           parent={localize('com_ui_automations')}
           backLabel={localize('com_ui_schedule_back')}
           name={localize(
-            loadFailed ? 'com_ui_automations_error' : 'com_ui_automations_event_not_found',
+            loadFailed ? 'com_ui_automations_col_automation' : 'com_ui_automations_event_not_found',
           )}
           unsaved={false}
           onLeave={onLeave}
           onSaveAndLeave={(leave) => leave()}
         />
-        {loadFailed ? (
-          <div className="flex flex-col items-start gap-2 p-4">
-            <Alert variant="error">{localize('com_ui_automations_error')}</Alert>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={retrying}
-              onClick={() => {
-                void subscriptions.refetch();
-                void connections.refetch();
-              }}
-            >
-              {localize('com_ui_retry')}
-            </Button>
-          </div>
+        {loadError ? (
+          <LoadError
+            title={localize(
+              isNew ? 'com_ui_automations_load_error' : 'com_ui_automations_item_load_error',
+            )}
+            failure={loadError}
+          />
         ) : (
           <EmptyState
             icon={Workflow}

@@ -1,3 +1,4 @@
+import { shortenErrorText } from '@librechat/data-schemas';
 import { getOutboundTimeout } from './timeouts';
 
 export interface SafeErrorMetadata {
@@ -41,6 +42,16 @@ export function getSafeErrorMetadata(error: unknown): SafeErrorMetadata {
   };
 }
 
+/** The HTTP status a provider answered with. The AWS SDK keeps its own in `$metadata`. */
+export function getProviderStatus(error: unknown): number | undefined {
+  const { status } = getSafeErrorMetadata(error);
+  if (status != null || error == null || typeof error !== 'object') return status;
+  const metadata = readProperty(error, '$metadata');
+  if (metadata == null || typeof metadata !== 'object') return undefined;
+  const aws = readProperty(metadata, 'httpStatusCode');
+  return typeof aws === 'number' && Number.isInteger(aws) ? aws : undefined;
+}
+
 const MAX_SAFE_ERROR_TEXT = 2000;
 
 function redactUrl(match: string, scheme?: string): string {
@@ -60,7 +71,8 @@ function redactUrl(match: string, scheme?: string): string {
 }
 
 function redactSecrets(value: string): string {
-  return value
+  /** Shortened before it is cut, so the short form is the same at any length. */
+  return shortenErrorText(value)
     .slice(0, MAX_SAFE_ERROR_TEXT)
     .replace(/\b(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,31}):\/\/\S+|:\/\/\S+/gi, redactUrl)
     .replace(/\b(bearer|basic)\s+\S+/gi, '$1 [redacted]')

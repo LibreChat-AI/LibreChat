@@ -92,7 +92,8 @@ export const buildOptimisticConversation = (
     endpoint: submission.conversation.endpoint ?? null,
     title: submission.conversation.title ?? 'New Chat',
     messages: messageIds.length > 0 ? messageIds : submission.conversation.messages,
-    createdAt: submission.conversation.createdAt ?? now,
+    /** A new chat's pane holds a blank date, not a missing one. */
+    createdAt: submission.conversation.createdAt || now,
     updatedAt: now,
     /** Temporary mode lives on the submission, not on the draft conversation, so
      * the optimistic record has to carry it forward or every consumer of this

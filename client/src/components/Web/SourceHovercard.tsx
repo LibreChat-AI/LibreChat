@@ -1,6 +1,7 @@
 import React, { ReactNode } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { Button } from '@librechat/client';
+import { toWebUrl } from '@librechat/chat';
 import { VisuallyHidden } from '@ariakit/react';
 import { ChevronDown, FileText } from 'lucide-react';
 import { getCleanDomain, FaviconImage } from '@librechat/chat/components';
@@ -131,7 +132,7 @@ export function SourceHovercard({
                 </button>
               ) : (
                 <a
-                  href={source.link}
+                  href={toWebUrl(source.link)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="border-border-heavy bg-surface-secondary hover:bg-surface-hover ms-1 inline-block h-5 max-w-36 cursor-pointer items-center overflow-hidden rounded-xl border px-2 text-xs font-medium text-ellipsis whitespace-nowrap no-underline transition-colors"
@@ -171,7 +172,7 @@ export function SourceHovercard({
                         {domain}
                       </span>
                       <a
-                        href={source.link}
+                        href={toWebUrl(source.link)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="text-text-primary font-medium hover:underline"

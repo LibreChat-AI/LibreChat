@@ -40,11 +40,30 @@ export interface AgentChannelMethods {
   createAgentChannel(input: AgentChannelRecord): Promise<AgentChannelRecord>;
   /** Lists an agent's connections, each with when its newest message arrived. */
   listAgentChannels(agentId: string): Promise<AgentChannelRecord[]>;
+  /** One page of a shared Slack workspace's active agent connections, oldest first. */
+  listWorkspaceAgentChannels(
+    workspaceId: string,
+    cursor: string | undefined,
+    limit: number,
+  ): Promise<{
+    channels: Array<Pick<AgentChannelRecord, 'channelId' | 'agentId' | 'revision'>>;
+    next?: string;
+  }>;
   /**
    * Records that a gateway bound to this active connection finished starting. A shared-workspace
    * connection has no bound gateway and is left as it is. Returns whether the connection matched.
    */
   recordAgentChannelStart(channelId: string, at: number): Promise<boolean>;
+  /**
+   * Takes one active channel with its own bot token whose app Slack has not named yet, with that
+   * token. Nobody else gets it before `retryAt`.
+   */
+  claimSlackAppCheck(now: number, retryAt: number): Promise<AgentChannelRecord | null>;
+  /**
+   * Stores Slack's answer for the claimed token, unless the channel changed since. The revision
+   * stays: account links and runs are bound to it.
+   */
+  settleSlackAppCheck(channel: AgentChannelRecord, appIdVerified: boolean): Promise<boolean>;
   listAgentChannelTenants(
     cursor: string | undefined,
     limit: number,
@@ -82,6 +101,13 @@ export function createAgentChannelMethods(
   const channel = () => mongoose.model<AgentChannelRecord>('AgentChannel');
   const ensureIndexes = createChannelIndexGate(() => [channel()]);
   const secrets = '+encryptedBotToken +encryptedSigningSecret';
+  const uncheckedApp = {
+    type: 'slack' as const,
+    status: 'active' as const,
+    workspaceId: { $exists: false },
+    'slack.appId': { $exists: true },
+    'slack.appIdVerified': { $exists: false },
+  };
 
   function withInstallation(
     record: AgentChannelRecord,
@@ -243,6 +269,31 @@ export function createAgentChannelMethods(
           : record;
       });
     },
+    async listWorkspaceAgentChannels(workspaceId, cursor, limit) {
+      await validateMetadataPage(cursor, limit);
+      const records = await channel()
+        .find({
+          workspaceId,
+          type: 'slack',
+          status: 'active',
+          credentialMode: 'per_user',
+          ...(cursor ? { _id: { $gt: cursor } } : {}),
+        })
+        .select({ _id: 1, channelId: 1, agentId: 1, revision: 1 })
+        .sort({ _id: 1 })
+        .limit(limit + 1)
+        .read('primary')
+        .lean();
+      const page = records.slice(0, limit);
+      return {
+        channels: page.map(({ channelId, agentId, revision }) => ({
+          channelId,
+          agentId,
+          revision,
+        })),
+        ...(records.length > limit ? { next: String(page[page.length - 1]._id) } : {}),
+      };
+    },
     async recordAgentChannelStart(channelId: string, at: number): Promise<boolean> {
       const result = await channel().updateOne(
         { channelId, status: 'active', workspaceId: { $exists: false } },
@@ -250,6 +301,28 @@ export function createAgentChannelMethods(
         { timestamps: false },
       );
       return result.matchedCount > 0;
+    },
+    async claimSlackAppCheck(now, retryAt) {
+      return channel()
+        .findOneAndUpdate(
+          {
+            ...uncheckedApp,
+            encryptedBotToken: { $exists: true },
+            $or: [{ appCheckAt: { $exists: false } }, { appCheckAt: { $lte: now } }],
+          },
+          { $set: { appCheckAt: retryAt } },
+          { returnDocument: 'after', timestamps: false },
+        )
+        .select('+encryptedBotToken')
+        .lean();
+    },
+    async settleSlackAppCheck({ channelId, revision, encryptedBotToken }, appIdVerified) {
+      const result = await channel().updateOne(
+        { ...uncheckedApp, channelId, revision: revision ?? null, encryptedBotToken },
+        { $set: { 'slack.appIdVerified': appIdVerified }, $unset: { appCheckAt: 1 } },
+        { timestamps: false },
+      );
+      return result.modifiedCount > 0;
     },
     async listAgentChannelTenants(cursor, limit) {
       await validateMetadataPage(cursor, limit);
@@ -293,6 +366,7 @@ export function createAgentChannelMethods(
           'slack.teamId': 1,
           'slack.appId': 1,
           'slack.botUserId': 1,
+          'slack.appIdVerified': 1,
         })
         .read('primary')
         .lean();

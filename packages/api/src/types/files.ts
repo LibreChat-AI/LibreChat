@@ -3,14 +3,22 @@ import type { Readable } from 'stream';
 import type { FileStorageDeletionObserver } from '~/files/dispatch';
 import type { DownloadURLParams } from '~/storage/types';
 import type { TurnCaller } from '~/agents/scope';
+import type { RequestUser } from './http';
+/** How a speech provider is reached. */
+export interface SpeechTransport {
+  allowedAddresses?: string[];
+  /** The provider's host is the one librechat.yaml sets, not one from a stored override. */
+  operatorHost?: boolean;
+}
+
 export interface STTService {
   getInstance(): Promise<STTService>;
-  getProviderSchema(req: TurnCaller): Promise<[string, object, string[] | undefined]>;
+  getProviderSchema(req: TurnCaller): Promise<[string, object, SpeechTransport]>;
   sttRequest(
     provider: string,
     schema: object,
-    params: { audioBuffer: Buffer; audioFile: AudioFileInfo },
-    allowedAddresses?: string[],
+    params: { audioBuffer: Buffer; audioFile: AudioFileInfo; user?: Partial<RequestUser> },
+    transport?: SpeechTransport,
   ): Promise<string>;
 }
 

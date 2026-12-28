@@ -156,6 +156,10 @@ jest.mock('~/models', () => ({
   deleteAllAgentApiKeys: jest.fn(),
   deleteLegacyAssistants: jest.fn(),
   deleteHandoffs: jest.fn(),
+  deleteAllAgentKeyRuns: jest.fn(),
+  deleteGrantsForPrincipal: jest.fn(),
+  deleteUserSkillUploadIntents: jest.fn(),
+  deleteConfig: jest.fn(),
   deleteConversationTags: jest.fn(),
   deleteAllUserMemories: jest.fn(),
   deleteActions: jest.fn(),
@@ -450,6 +454,7 @@ describe('maybeUninstallOAuthMCP', () => {
         revocationEndpointAuthMethodsSupported: ['client_secret_basic'],
       }),
       { 'X-Tenant': 'acme' },
+      undefined,
       undefined,
       undefined,
     );

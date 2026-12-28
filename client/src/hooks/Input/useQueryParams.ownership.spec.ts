@@ -58,6 +58,8 @@ jest.mock('~/hooks', () => ({
   useAgentsMap: () => ({}),
   useDefaultConvo: () => () => ({}),
   useSubmitMessage: () => ({ submitMessage: mockSubmit }),
+  useHasAccess: () => false,
+  activateCatalog: jest.fn(),
 }));
 jest.mock('~/Providers', () => ({
   useChatContext: () => mockContext,
@@ -66,6 +68,7 @@ jest.mock('~/Providers', () => ({
 jest.mock('~/data-provider', () => ({
   startupConfigKey: () => ['startupConfig'],
   useGetAgentByIdQuery: () => ({ data: null }),
+  useMCPServersQuery: () => ({ data: undefined, isLoading: false, isError: false }),
 }));
 jest.mock('~/hooks/Chat/ask/guards', () => ({ isHistoryRevalidating: () => false }));
 jest.mock('~/store', () => ({
@@ -74,6 +77,7 @@ jest.mock('~/store', () => ({
 }));
 jest.mock('~/utils', () => ({
   ...jest.requireActual('~/utils/drafts'),
+  ...jest.requireActual('~/utils/focus'),
   processValidSettings: (settings: Record<string, string>) => settings,
   logger: { log: jest.fn() },
 }));

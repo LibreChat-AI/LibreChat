@@ -1,6 +1,10 @@
 import { createHash } from 'crypto';
 import { logger } from '@librechat/data-schemas';
-import type { Agent, CodeWorkspaceSelectionErrorReason } from 'librechat-data-provider';
+import type {
+  Agent,
+  AgentSubagentGraph,
+  CodeWorkspaceSelectionErrorReason,
+} from 'librechat-data-provider';
 import type { CodeExecutionContext } from './execution';
 import {
   CodeWorkspaceSelectionError,
@@ -39,9 +43,13 @@ type VersionedAgent = Pick<
   | 'end_after_tools'
   | 'hide_sequential_outputs'
   | 'text_only'
+  | 'allow_parameter_overrides'
+  | 'allow_caller_instructions'
   | 'subagents'
   | 'memory_scope'
+  | 'memory_access'
   | 'instructionsPrompt'
+  | 'sdk_runtime'
 > & {
   version?: number;
   actions?: string[];
@@ -116,8 +124,12 @@ export function selectLazySubagentConfig(agent: VersionedAgent): Omit<VersionedA
     end_after_tools,
     hide_sequential_outputs,
     text_only,
+    allow_parameter_overrides,
+    allow_caller_instructions,
     subagents,
     memory_scope,
+    memory_access,
+    sdk_runtime,
     actions,
     mcpServerNames,
   } = agent;
@@ -152,8 +164,13 @@ export function selectLazySubagentConfig(agent: VersionedAgent): Omit<VersionedA
     end_after_tools,
     hide_sequential_outputs,
     text_only,
+    allow_parameter_overrides,
+    allow_caller_instructions,
     subagents,
     memory_scope,
+    /** Left out when there is none, so that the identity of every other agent stays what it was. */
+    memory_access: memory_access ?? undefined,
+    sdk_runtime: sdk_runtime ?? undefined,
     actions,
     mcpServerNames,
   };
@@ -169,6 +186,18 @@ export function getLazySubagentConfigId(agent: VersionedAgent): string {
     .update(canonicalize(selectLazySubagentConfig(agent)))
     .digest('hex');
   return `${agent.id}:${version}:${fingerprint}`;
+}
+
+/**
+ * Deterministic identity for a saved team, from its definition and the saved agents in it. A run
+ * that waits for an approval inside a team goes on only with the team it was started with.
+ */
+export function getTeamConfigId(
+  definition: AgentSubagentGraph,
+  members: readonly { id: string; source?: VersionedAgent }[],
+): string {
+  const agents = members.map(({ id, source }) => (source ? getLazySubagentConfigId(source) : id));
+  return createHash('sha256').update(canonicalize({ definition, agents })).digest('hex');
 }
 
 /**

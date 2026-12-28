@@ -191,4 +191,13 @@ describe('theme color tokens', () => {
       expect(css).not.toContain('.bg-green-950');
     },
   );
+
+  it('scopes the popup-open variant to open popup triggers without affecting plain disclosures', async () => {
+    const css = await generate(['popup-open:bg-surface-hover']);
+
+    expect(css).toContain(":where([aria-haspopup]:not([aria-haspopup='false']))");
+    expect(css).toMatch(/:is\(\[aria-expanded='true'\],\s*\[data-state='open'\]\)/);
+    expect(css).toContain('rgb(var(--surface-hover))');
+    expect(css).not.toContain(':has(');
+  });
 });

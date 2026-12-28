@@ -1,6 +1,6 @@
 import type { DeleteResult } from 'mongoose';
 import type { IPasskey, PasskeyCreateData, PasskeyRecord } from '~/types';
-import { createIndexesWithRetry } from '~/utils/retry';
+import { createIndexGate } from '~/utils/gate';
 import logger from '~/config/winston';
 
 export interface PasskeyMethods {
@@ -70,22 +70,12 @@ function toPasskeyRecord(passkey: StoredPasskey): PasskeyRecord {
 }
 
 export function createPasskeyMethods(mongoose: typeof import('mongoose')): PasskeyMethods {
-  let passkeyIndexesPromise: Promise<void> | null = null;
-
   /**
    * The unique `credentialId` index is what stops two concurrent registrations from
    * storing the same credential. With `MONGO_AUTO_INDEX=false` the schema declaration
    * alone never builds it, so it is ensured before the first write.
    */
-  function ensurePasskeyIndexes(): Promise<void> {
-    if (!passkeyIndexesPromise) {
-      passkeyIndexesPromise = createIndexesWithRetry(mongoose.models.Passkey).catch((error) => {
-        passkeyIndexesPromise = null;
-        throw error;
-      });
-    }
-    return passkeyIndexesPromise;
-  }
+  const ensurePasskeyIndexes = createIndexGate(() => mongoose.models.Passkey);
 
   /** Registers a newly verified credential for a user. */
   async function createPasskey(data: PasskeyCreateData): Promise<PasskeyRecord> {

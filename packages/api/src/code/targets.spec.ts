@@ -564,10 +564,7 @@ describe('subagent code routing', () => {
         statefulSessionsAvailable: true,
       },
       getRunContext: () => ({
-        userId: 'user-1',
-        memoryAvailable: false,
-        getUserMemories: jest.fn(),
-        getFormattedMemories: jest.fn(),
+        readMemories: async () => ({ contents: [] }),
         mcpManager: {} as never,
       }),
     };

@@ -2,21 +2,25 @@ import '~/mcp/registry/__tests__/helpers/setupCredsEnv';
 import express from 'express';
 import mongoose from 'mongoose';
 import supertest from 'supertest';
+import session from 'express-session';
+import { createHmac } from 'node:crypto';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import {
-  createModels,
-  createSlackWorkspaceStorage,
-  tenantStorage,
-  runAsSystem,
-} from '@librechat/data-schemas';
 import {
   FileSources,
   Permissions,
   PermissionTypes,
   PrincipalType,
   channelConfigSchema,
-  SLACK_CHANNEL_BOT_SCOPES,
+  slackWorkspaceBotScopes,
 } from 'librechat-data-provider';
+import {
+  hashToken,
+  createModels,
+  createSlackWorkspaceStorage,
+  createDiscordBrowserSessionStorage,
+  tenantStorage,
+  runAsSystem,
+} from '@librechat/data-schemas';
 import type { AppConfig, SlackWorkspaceStorage } from '@librechat/data-schemas';
 import type { SlackWorkspaceApp, SlackWorkspaceService } from './workspaces';
 import type { ServerRequest } from '~/types/http';
@@ -46,16 +50,28 @@ describe('Slack workspace installation', () => {
     access_token: 'xoxb-test-only-token',
     bot_user_id: 'U123',
     team: { id: 'T123', name: 'Test workspace' },
-    scope: SLACK_CHANNEL_BOT_SCOPES.join(','),
+    scope: slackWorkspaceBotScopes(false).join(','),
   };
+  const signedIn = async () => true;
+  /** Server-side sessions of OpenID sign-ins, as one replica holds them. */
+  let sessions: session.MemoryStore;
+  /** What such a session holds, when a test signs in that way. */
+  let openid: Record<string, string | number>;
+  const refreshCookie = 'refreshToken=browser-refresh-token';
+  const signIn = () =>
+    runAsSystem(async () =>
+      db.models.Session.create({
+        user: principal.id,
+        tenantId: 'org-a',
+        refreshTokenHash: await hashToken('browser-refresh-token'),
+        expiration: new Date(Date.now() + 600_000),
+      }),
+    );
+  const signOut = () => runAsSystem(() => db.models.Session.deleteMany({}));
+  /** The cookies a browser brings back from Slack after starting a connection. */
+  const browserCookies = (response: supertest.Response): string[] =>
+    [response.headers['set-cookie']].flat().map((value) => value.split(';')[0]);
   const reply = (body = grant) => new Response(JSON.stringify(body), { status: 200 });
-  const browserCookie = (response: supertest.Response, name: string): string => {
-    const header = response.headers['set-cookie'];
-    const cookies = Array.isArray(header) ? header : [header];
-    const cookie = cookies.find((value) => value?.startsWith(`${name}=`));
-    if (!cookie) throw new Error(`Missing ${name} test cookie`);
-    return cookie.split(';')[0];
-  };
   const start = async (workspaceId?: string) => {
     const result = await scoped(() => service.start(principal, workspaceId));
     if (!result.ok) throw new Error(result.error.code);
@@ -69,7 +85,7 @@ describe('Slack workspace installation', () => {
 
   beforeAll(async () => {
     mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
-    await db.connect(mongo.getUri());
+    await db.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
     createModels(db);
     storage = createSlackWorkspaceStorage(db);
   }, 60000);
@@ -85,7 +101,9 @@ describe('Slack workspace installation', () => {
         'SlackWorkspace',
         'SlackInstall',
         'SlackInstallGeneration',
+        'SlackSetup',
         'AclEntry',
+        'Session',
         'User',
         'ResponseScope',
       ])
@@ -110,15 +128,19 @@ describe('Slack workspace installation', () => {
       canManage,
       fetch: request,
       encrypt: encryptCredential,
+      decrypt: decryptCredential,
+      logError: jest.fn(),
     });
     process.env.JWT_SECRET = 'slack-workspace-test-secret';
+    await signIn();
+    sessions = new session.MemoryStore();
   });
 
   it('stores only the state hash, exchanges on the fixed Slack endpoint and encrypts the bot grant', async () => {
     const { state, flow, url } = await start();
     expect(new URL(url).origin).toBe('https://slack.com');
     expect(JSON.stringify(flow)).not.toContain(state);
-    const result = await scoped(() => service.finish(flow, 'test-code'));
+    const result = await scoped(() => service.finish(flow, 'test-code', signedIn));
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.teamId).toBe('T123');
@@ -184,11 +206,87 @@ describe('Slack workspace installation', () => {
       await scoped(() => service.configureApp(principal, { appId: 'A999', clientId: '123.456' })),
     ).toEqual({ ok: false, error: { code: 'invalid_install' } });
     expect(
-      await scoped(() => service.configureApp(principal, { ...input, name: 'x'.repeat(101) })),
-    ).toEqual({ ok: false, error: { code: 'invalid_install' } });
-    expect(
       await scoped(() => service.configureApp(principal, { ...input, clientSecret: '' })),
     ).toEqual({ ok: false, error: { code: 'invalid_install' } });
+  });
+
+  describe('address checks kept during setup', () => {
+    const at = new Date();
+    const check = (secret: string, age = 0) => {
+      const timestamp = String(Math.floor(at.getTime() / 1000) - age);
+      const body = '{"type":"url_verification","challenge":"check"}';
+      const digest = createHmac('sha256', secret).update(`v0:${timestamp}:${body}`).digest('hex');
+      return {
+        at,
+        timestamp,
+        signature: `v0=${digest}`,
+        body: Buffer.from(body).toString('base64'),
+      };
+    };
+    const save = async (appId: string, signingSecret: string, expectedRevision?: string) => {
+      const input = { appId, clientId: '123.456', clientSecret: 'client', signingSecret };
+      const result = await scoped(() =>
+        service.configureApp(principal, { ...input, expectedRevision }),
+      );
+      if (!result.ok) throw new Error(result.error.code);
+      return result.value;
+    };
+    const hold = (...checks: Array<ReturnType<typeof check>>) =>
+      scoped(async () => {
+        await storage.openSetup(at);
+        for (const held of checks) await storage.holdAddressCheck(held);
+      });
+    const kept = () => scoped(() => storage.heldAddressChecks(new Date()));
+    const listed = async (appId: string) =>
+      (await scoped(() => storage.apps())).apps.find((one) => one.appId === appId);
+    it('records one once the secret that signed it is saved', async () => {
+      await hold(check('first-app'), check('second-app'));
+      const mistaken = await save('A123', 'mistyped');
+      expect(mistaken.eventsVerifiedAt).toBeUndefined();
+      const corrected = await save('A123', 'first-app', mistaken.revision);
+      expect(corrected.eventsVerifiedAt).toBe(at.toISOString());
+      expect((await save('A456', 'second-app')).eventsVerifiedAt).toBe(at.toISOString());
+      expect(await kept()).toEqual([]);
+    });
+
+    it('never records an app whose secret another app has', async () => {
+      await save('A123', 'shared');
+      await hold(check('shared'));
+      expect((await save('A456', 'shared')).eventsVerifiedAt).toBeUndefined();
+      expect(await listed('A123')).not.toHaveProperty('eventsVerifiedAt');
+      expect(await kept()).toEqual([]);
+    });
+
+    it('lets only one of two claims have a check', async () => {
+      await hold(check('first-app'));
+      const claim = () => scoped(() => storage.claimAddressChecks([check('first-app').signature]));
+      expect((await Promise.all([claim(), claim()])).sort()).toEqual([false, true]);
+    });
+
+    it('records nothing when the check cannot be claimed', async () => {
+      await hold(check('first-app'));
+      jest.spyOn(storage, 'claimAddressChecks').mockRejectedValueOnce(new Error('unavailable'));
+      expect((await save('A123', 'first-app')).eventsVerifiedAt).toBeUndefined();
+      expect(await listed('A123')).not.toHaveProperty('eventsVerifiedAt');
+    });
+
+    it('passes over a broken kept entry', async () => {
+      await hold(check('first-app'), { ...check('first-app', 1), signature: 'v0=short' });
+      expect((await save('A123', 'first-app')).eventsVerifiedAt).toBe(at.toISOString());
+    });
+
+    it('keeps the later time of a check that arrived while a kept one waited', async () => {
+      await hold(check('first-app'));
+      const later = new Date(at.getTime() + 60_000);
+      const claim = storage.claimAddressChecks.bind(storage);
+      jest.spyOn(storage, 'claimAddressChecks').mockImplementationOnce(async (signatures) => {
+        const [{ encryptedSigningSecret }] = await storage.signingSecrets('A123');
+        await storage.markEventsVerified('A123', encryptedSigningSecret, later);
+        return claim(signatures);
+      });
+      await save('A123', 'first-app');
+      expect((await listed('A123'))?.eventsVerifiedAt).toBe(later.toISOString());
+    });
   });
 
   it('rejects users without organization management permission before creating an attempt', async () => {
@@ -214,7 +312,7 @@ describe('Slack workspace installation', () => {
       canManage.mockResolvedValue(false);
       return reply();
     });
-    expect(await scoped(() => service.finish(flow, 'test-code'))).toEqual({
+    expect(await scoped(() => service.finish(flow, 'test-code', signedIn))).toEqual({
       ok: false,
       error: { code: 'forbidden' },
     });
@@ -224,7 +322,7 @@ describe('Slack workspace installation', () => {
   it('does not silently complete with a replaced app or a different workspace on reconnect', async () => {
     const { flow } = await start();
     app = { ...app!, clientId: 'different-client' };
-    expect(await scoped(() => service.finish(flow, 'test-code'))).toEqual({
+    expect(await scoped(() => service.finish(flow, 'test-code', signedIn))).toEqual({
       ok: false,
       error: { code: 'invalid_install' },
     });
@@ -236,7 +334,7 @@ describe('Slack workspace installation', () => {
     request.mockImplementationOnce(async () =>
       reply({ ...grant, team: { id: 'TOTHER', name: 'Chosen in Slack' } }),
     );
-    const result = await scoped(() => service.finish(flow, 'test-code'));
+    const result = await scoped(() => service.finish(flow, 'test-code', signedIn));
     expect(result).toMatchObject({
       ok: true,
       value: { tenantId: 'org-a', teamId: 'TOTHER', teamName: 'Chosen in Slack' },
@@ -245,13 +343,15 @@ describe('Slack workspace installation', () => {
 
   it('allows multiple workspaces for the same app within one tenant while blocking another tenant', async () => {
     const { flow } = await start();
-    const installed = await scoped(() => service.finish(flow, 'first-code'));
+    const installed = await scoped(() => service.finish(flow, 'first-code', signedIn));
     if (!installed.ok) throw new Error('Test setup failed');
     const second = await start();
     request.mockImplementationOnce(async () =>
       reply({ ...grant, team: { id: 'TSECOND', name: 'Second workspace' } }),
     );
-    const installedSecond = await scoped(() => service.finish(second.flow, 'second-code'));
+    const installedSecond = await scoped(() =>
+      service.finish(second.flow, 'second-code', signedIn),
+    );
     expect(installedSecond).toMatchObject({
       ok: true,
       value: { tenantId: 'org-a', teamId: 'TSECOND', teamName: 'Second workspace' },
@@ -290,13 +390,13 @@ describe('Slack workspace installation', () => {
     const secondFlow = await tenantStorage.run({ tenantId: 'org-b' }, () =>
       service.claim(pending!),
     );
-    expect((await scoped(() => service.finish(first.flow, 'first-code'))).ok).toBe(true);
+    expect((await scoped(() => service.finish(first.flow, 'first-code', signedIn))).ok).toBe(true);
     request.mockImplementationOnce(async () =>
       reply({ ...grant, team: { id: 'TSECOND', name: 'Another workspace' } }),
     );
     expect(
       await tenantStorage.run({ tenantId: 'org-b' }, () =>
-        service.finish(secondFlow!, 'second-code'),
+        service.finish(secondFlow!, 'second-code', signedIn),
       ),
     ).toEqual({
       ok: false,
@@ -311,7 +411,7 @@ describe('Slack workspace installation', () => {
   it('rejects missing scopes and never stores the returned credential', async () => {
     const { flow } = await start();
     request.mockImplementationOnce(async () => reply({ ...grant, scope: 'chat:write' }));
-    expect(await scoped(() => service.finish(flow, 'test-code'))).toEqual({
+    expect(await scoped(() => service.finish(flow, 'test-code', signedIn))).toEqual({
       ok: false,
       error: { code: 'missing_scopes' },
     });
@@ -319,11 +419,11 @@ describe('Slack workspace installation', () => {
   });
 
   describe('with native sessions', () => {
-    const sessionScopes = [...SLACK_CHANNEL_BOT_SCOPES, 'assistant:write'];
+    const sessionScopes = slackWorkspaceBotScopes(true);
     const requested = (url: string) => new URL(url).searchParams.get('scope')?.split(',');
     const installWithout = async () => {
       const { flow } = await start();
-      const installed = await scoped(() => service.finish(flow, 'test-code'));
+      const installed = await scoped(() => service.finish(flow, 'test-code', signedIn));
       if (!installed.ok) throw new Error(installed.error.code);
       return installed.value.workspaceId;
     };
@@ -343,7 +443,7 @@ describe('Slack workspace installation', () => {
     };
 
     it('asks Slack for the agent scope only while they are on', async () => {
-      expect(requested((await start()).url)).toEqual([...SLACK_CHANNEL_BOT_SCOPES]);
+      expect(requested((await start()).url)).toEqual(slackWorkspaceBotScopes(false));
       app = { ...app!, nativeSessions: true };
       expect(requested((await start()).url)).toEqual(sessionScopes);
     });
@@ -351,7 +451,7 @@ describe('Slack workspace installation', () => {
     it('refuses an installation without the agent scope while they are on', async () => {
       app = { ...app!, nativeSessions: true };
       const { flow } = await start();
-      expect(await scoped(() => service.finish(flow, 'test-code'))).toEqual({
+      expect(await scoped(() => service.finish(flow, 'test-code', signedIn))).toEqual({
         ok: false,
         error: { code: 'missing_scopes' },
       });
@@ -360,14 +460,14 @@ describe('Slack workspace installation', () => {
       request.mockImplementationOnce(async () =>
         reply({ ...grant, scope: sessionScopes.join(',') }),
       );
-      const installed = await scoped(() => service.finish(second.flow, 'test-code'));
+      const installed = await scoped(() => service.finish(second.flow, 'test-code', signedIn));
       expect(installed).toMatchObject({ ok: true, value: { scopes: sessionScopes } });
     });
 
     it('keeps an earlier installation without the agent scope working while they are off', async () => {
       const workspaceId = await installWithout();
       const workspace = await read(workspaceId);
-      expect(workspace).toMatchObject({ status: 'active', scopes: [...SLACK_CHANNEL_BOT_SCOPES] });
+      expect(workspace).toMatchObject({ status: 'active', scopes: slackWorkspaceBotScopes(false) });
       expect(workspace).not.toHaveProperty('missingScopes');
     });
 
@@ -379,7 +479,9 @@ describe('Slack workspace installation', () => {
       request.mockImplementationOnce(async () =>
         reply({ ...grant, scope: sessionScopes.join(',') }),
       );
-      expect(await scoped(() => service.finish(flow, 'test-code'))).toMatchObject({ ok: true });
+      expect(await scoped(() => service.finish(flow, 'test-code', signedIn))).toMatchObject({
+        ok: true,
+      });
       expect(await read(workspaceId)).not.toHaveProperty('missingScopes');
     });
 
@@ -399,7 +501,7 @@ describe('Slack workspace installation', () => {
       async () =>
         new Response(JSON.stringify({ ...grant, expires_in: 3600, refresh_token: 'test-refresh' })),
     );
-    expect(await scoped(() => service.finish(flow, 'test-code'))).toEqual({
+    expect(await scoped(() => service.finish(flow, 'test-code', signedIn))).toEqual({
       ok: false,
       error: { code: 'unsupported_installation' },
     });
@@ -418,7 +520,7 @@ describe('Slack workspace installation', () => {
           }),
         ),
     );
-    expect(await scoped(() => service.finish(flow, 'test-code'))).toEqual({
+    expect(await scoped(() => service.finish(flow, 'test-code', signedIn))).toEqual({
       ok: false,
       error: { code: 'unsupported_installation' },
     });
@@ -427,14 +529,14 @@ describe('Slack workspace installation', () => {
 
   it('disconnect overtaking the Slack response prevents a delayed callback restoring access', async () => {
     const initial = await start();
-    const installed = await scoped(() => service.finish(initial.flow, 'initial-code'));
+    const installed = await scoped(() => service.finish(initial.flow, 'initial-code', signedIn));
     if (!installed.ok) throw new Error('Setup failed');
     const late = await start(installed.value.workspaceId);
     request.mockImplementationOnce(async () => {
       await scoped(() => storage.disconnect(installed.value.workspaceId));
       return reply();
     });
-    expect(await scoped(() => service.finish(late.flow, 'late-code'))).toEqual({
+    expect(await scoped(() => service.finish(late.flow, 'late-code', signedIn))).toEqual({
       ok: false,
       error: { code: 'stale_install' },
     });
@@ -448,7 +550,7 @@ describe('Slack workspace installation', () => {
     request.mockImplementationOnce(
       async () => new Response('private-provider-error', { status: 503 }),
     );
-    await expect(scoped(() => service.finish(flow, 'test-code'))).rejects.toThrow(
+    await expect(scoped(() => service.finish(flow, 'test-code', signedIn))).rejects.toThrow(
       'Slack OAuth service unavailable',
     );
     expect((await scoped(() => storage.list())).workspaces).toEqual([]);
@@ -463,9 +565,17 @@ describe('Slack workspace installation', () => {
       req.cookies = Object.fromEntries(pairs.filter(([name]) => name));
       next();
     });
+    server.use(
+      session({ secret: 'test', resave: false, saveUninitialized: false, store: sessions }),
+    );
+    server.post('/openid/signin', (req, res) => {
+      Object.assign(req.session, { openidTokens: openid });
+      res.sendStatus(204);
+    });
     server.use((req, _res, next) => {
       if (req.header('x-test-user'))
         Object.assign(req, {
+          authStrategy: req.header('x-test-strategy') ?? 'jwt',
           user: {
             id: principal.id,
             role: 'WORKSPACE_ADMIN',
@@ -479,7 +589,12 @@ describe('Slack workspace installation', () => {
       createSlackWorkspaceHandlers({
         service,
         storage,
+        audit: { recordAuditEntry: async () => true, logger: { error: jest.fn() } },
+        readConfig: async () => ({}) as AppConfig,
         canManage,
+        browserSessions: createDiscordBrowserSessionStorage(db),
+        sessionSecret: 'slack-workspace-test-secret',
+        publicBaseUrl: 'https://chat.example/base',
         clientBaseUrl: 'https://client.example/librechat',
         settings: async () => ({
           configured: Boolean(app),
@@ -499,6 +614,7 @@ describe('Slack workspace installation', () => {
     server.get('/workspaces', handlers.list);
     server.get('/workspaces/apps', handlers.apps);
     server.put('/workspaces/apps', handlers.configureApp);
+    server.post('/workspaces/apps/setup', handlers.openSetup);
     server.post('/workspaces/apps/:appId/remove', handlers.removeApp);
     server.get('/workspaces/:workspaceId/managers', handlers.managers);
     server.get('/workspaces/:workspaceId/managers/search', handlers.searchManagers);
@@ -526,9 +642,59 @@ describe('Slack workspace installation', () => {
     return supertest(server);
   }
 
+  it('puts the callback addresses in the first link once the gateway can read them', async () => {
+    let reads = false;
+    const runtime = createSlackWorkspaceRuntime({
+      storage,
+      audit: { recordAuditEntry: async () => true, logger: { error: jest.fn() } },
+      publicBaseUrl: 'https://api.example',
+      clientBaseUrl: 'https://chat.example',
+      readAppConfig: async () => ({
+        config: {},
+        fileStrategy: FileSources.local,
+        imageOutputType: 'png',
+        endpoints: {
+          agents: {
+            channels: channelConfigSchema.parse({
+              enabled: true,
+              transport: 'webhook',
+              slackApp: { enabled: true },
+            }),
+          },
+        },
+      }),
+      findUser: async () => ({ ...principal, role: 'WORKSPACE_ADMIN' }),
+      isPrincipalActive: async () => true,
+      hasCapability: async () => true,
+      gatewayReadsTenantAddresses: async () => reads,
+      browserSessions: createDiscordBrowserSessionStorage(db),
+      sessionSecret: 'slack-workspace-test-secret',
+      fetch: request,
+      logError: jest.fn(),
+    });
+    const manifest = async () =>
+      (
+        await http(runtime)
+          .get('/workspaces/apps')
+          .set('x-test-user', 'yes')
+          .set('x-test-tenant', 'org-a')
+          .expect(200)
+      ).body.setup.manifest;
+    expect((await manifest()).settings).not.toHaveProperty('event_subscriptions');
+    reads = true;
+    const full = await manifest();
+    expect(full.settings.event_subscriptions.request_url).toBe(
+      'https://api.example/slack/events/org-a',
+    );
+    expect(full.settings.interactivity.request_url).toBe(
+      'https://api.example/slack/interactions/org-a',
+    );
+    expect(full.features.slash_commands[0].url).toBe('https://api.example/slack/commands/org-a');
+  });
+
   it('lets a capability-authorized workspace admin find and grant managers without legacy people-picker access', async () => {
     const { flow } = await start();
-    const installed = await scoped(() => service.finish(flow, 'code'));
+    const installed = await scoped(() => service.finish(flow, 'code', signedIn));
     if (!installed.ok) throw new Error(installed.error.code);
     const workspaceId = installed.value.workspaceId;
     const bob = '000000000000000000000002';
@@ -558,6 +724,9 @@ describe('Slack workspace installation', () => {
     );
     let allowed = true;
     const runtime = createSlackWorkspaceRuntime({
+      audit: { recordAuditEntry: async () => true, logger: { error: jest.fn() } },
+      browserSessions: createDiscordBrowserSessionStorage(db),
+      sessionSecret: 'slack-workspace-test-secret',
       storage,
       publicBaseUrl: 'https://api.example',
       clientBaseUrl: 'https://chat.example',
@@ -605,7 +774,7 @@ describe('Slack workspace installation', () => {
 
   it('keeps manager grants admin-only, tenant-local, bounded and revision checked', async () => {
     const { flow } = await start();
-    const installed = await scoped(() => service.finish(flow, 'code'));
+    const installed = await scoped(() => service.finish(flow, 'code', signedIn));
     if (!installed.ok) throw new Error(installed.error.code);
     const id = installed.value.workspaceId;
     const userId = '000000000000000000000002';
@@ -628,7 +797,8 @@ describe('Slack workspace installation', () => {
         .send(body);
     await http().get(`/workspaces/${id}/managers`).expect(401);
     const initial = (await get().expect(200)).body;
-    expect(initial).toMatchObject({ managers: [], maxManagers: 50 });
+    /* Whoever set the workspace up is on the list. */
+    expect(initial).toMatchObject({ managers: [{ id: principal.id }], maxManagers: 50 });
     canManage.mockResolvedValue(false);
     await get().expect(403);
     await put({ revision: initial.revision, userIds: [userId] }).expect(403);
@@ -640,6 +810,15 @@ describe('Slack workspace installation', () => {
     await put({ revision: initial.revision, userIds: [] }).expect(409);
     const listed = (await get().expect(200)).body;
     expect(listed.managers).toEqual([{ id: userId, name: 'Member', email: 'member@example.com' }]);
+    const detail = () =>
+      http().get(`/workspaces/${id}`).set('x-test-user', 'yes').set('x-test-tenant', 'org-a');
+    canManage.mockResolvedValue(false);
+    await detail().expect(404);
+    canManage.mockResolvedValue(true);
+    await put({ revision: listed.revision, userIds: [userId, principal.id] }).expect(200);
+    canManage.mockResolvedValue(false);
+    expect((await detail().expect(200)).body.workspace.canManageBot).toBe(true);
+    canManage.mockResolvedValue(true);
     expect(JSON.stringify(listed)).not.toMatch(/xoxb|encrypted|secret/);
     await http()
       .get(`/workspaces/${id}/managers`)
@@ -652,6 +831,7 @@ describe('Slack workspace installation', () => {
     const input = {
       appId: 'A123',
       clientId: '123.456',
+      name: 'Help (desk)',
       clientSecret: 'private-client',
       signingSecret: 'private-signing',
     };
@@ -670,6 +850,14 @@ describe('Slack workspace installation', () => {
       .send(input)
       .expect(403);
     expect(await scoped(() => storage.app('A123'))).toBeNull();
+    const open = () =>
+      http().post('/workspaces/apps/setup').set('x-test-user', 'yes').set('x-test-tenant', 'org-a');
+    await http().post('/workspaces/apps/setup').expect(401);
+    canManage.mockResolvedValueOnce(false);
+    await open().expect(403);
+    expect(await db.models.SlackSetup.countDocuments()).toBe(0);
+    await open().expect(204);
+    expect(await db.models.SlackSetup.findOne().lean()).toMatchObject({ partition: 'org-a' });
     const saved = await http()
       .put('/workspaces/apps')
       .set('x-test-user', 'yes')
@@ -685,6 +873,14 @@ describe('Slack workspace installation', () => {
       .expect(200);
     expect(listed.body.apps).toEqual([{ ...saved.body, manifest: expect.any(Object) }]);
     const { manifest } = listed.body.apps[0];
+    expect(manifest.display_information.name).toBe('Help desk');
+    canManage.mockResolvedValueOnce(false);
+    const member = await http()
+      .get('/workspaces/apps')
+      .set('x-test-user', 'yes')
+      .set('x-test-tenant', 'org-a')
+      .expect(200);
+    expect(member.body).toEqual({ configured: true, canManage: false, apps: [] });
     expect(manifest.features.slash_commands).toEqual([
       expect.objectContaining({
         command: '/agent',
@@ -739,12 +935,6 @@ describe('Slack workspace installation', () => {
     await put({
       appId: 'A123',
       clientId: '123.456',
-      name: 'x'.repeat(101),
-      expectedRevision: edited.body.revision,
-    }).expect(400);
-    await put({
-      appId: 'A123',
-      clientId: '123.456',
       signingSecret: '',
       expectedRevision: edited.body.revision,
     }).expect(400);
@@ -765,10 +955,10 @@ describe('Slack workspace installation', () => {
 
   it('refuses a stale disconnect confirmation after another administrator reconnects', async () => {
     const { flow } = await start();
-    const first = await scoped(() => service.finish(flow, 'first-code'));
+    const first = await scoped(() => service.finish(flow, 'first-code', signedIn));
     if (!first.ok) throw new Error(first.error.code);
     const secondFlow = await start(first.value.workspaceId);
-    const second = await scoped(() => service.finish(secondFlow.flow, 'second-code'));
+    const second = await scoped(() => service.finish(secondFlow.flow, 'second-code', signedIn));
     if (!second.ok) throw new Error(second.error.code);
     expect(second.value.workspaceId).toBe(first.value.workspaceId);
     const disconnect = (revision?: string) =>
@@ -791,7 +981,7 @@ describe('Slack workspace installation', () => {
 
   it('requires current tenant-admin authority and a disconnected revision to remove a workspace', async () => {
     const { flow } = await start();
-    const installed = await scoped(() => service.finish(flow, 'code'));
+    const installed = await scoped(() => service.finish(flow, 'code', signedIn));
     if (!installed.ok) throw new Error(installed.error.code);
     const { workspaceId, revision } = installed.value;
     const remove = (body: object, tenant = 'org-a') =>
@@ -816,7 +1006,7 @@ describe('Slack workspace installation', () => {
 
   it('returns one saved workspace as credential-free tenant metadata', async () => {
     const { flow } = await start();
-    const installed = await scoped(() => service.finish(flow, 'test-code'));
+    const installed = await scoped(() => service.finish(flow, 'test-code', signedIn));
     if (!installed.ok) throw new Error(installed.error.code);
     const response = await http()
       .get(`/workspaces/${installed.value.workspaceId}`)
@@ -848,7 +1038,7 @@ describe('Slack workspace installation', () => {
       }),
     );
     const { flow } = await start();
-    const installed = await scoped(() => service.finish(flow, 'test-code'));
+    const installed = await scoped(() => service.finish(flow, 'test-code', signedIn));
     if (!installed.ok) throw new Error(installed.error.code);
     const browserGet = (path: string) =>
       http().get(path).set('x-test-user', 'yes').set('x-test-tenant', 'org-a');
@@ -866,7 +1056,23 @@ describe('Slack workspace installation', () => {
       .set('x-test-tenant', 'org-b')
       .expect(404);
     canManage.mockResolvedValue(false);
+    await scoped(() => db.models.User.create({ _id: principal.id, email: 'admin@example.com' }));
+    /* Whoever set the workspace up manages it without being a Slack administrator. */
+    expect((await browserGet('/workspaces').expect(200)).body.workspaces).toHaveLength(1);
+    const { workspaceId } = installed.value;
+    await scoped(async () => {
+      const current = await storage.botManagers(workspaceId);
+      const emptied = await storage.setBotManagers({
+        workspaceId,
+        revision: current!.revision,
+        userIds: [],
+        actorId: principal.id,
+        maxManagers: 50,
+      });
+      expect(emptied.ok).toBe(true);
+    });
     expect((await browserGet('/workspaces').expect(200)).body.workspaces).toEqual([]);
+    await browserGet(`/workspaces/${installed.value.workspaceId}`).expect(404);
   });
 
   it('requires a signed-in same-tenant principal on browser management routes', async () => {
@@ -912,6 +1118,9 @@ describe('Slack workspace installation', () => {
     const isPrincipalActive = jest.fn(async () => true);
     const hasCapability = jest.fn(async () => true);
     const runtime = createSlackWorkspaceRuntime({
+      audit: { recordAuditEntry: async () => true, logger: { error: jest.fn() } },
+      browserSessions: createDiscordBrowserSessionStorage(db),
+      sessionSecret: 'slack-workspace-test-secret',
       storage,
       readAppConfig,
       findUser,
@@ -926,6 +1135,7 @@ describe('Slack workspace installation', () => {
       .post('/workspaces/connect')
       .set('x-test-user', 'yes')
       .set('x-test-tenant', 'org-a')
+      .set('Cookie', refreshCookie)
       .send({ appId: 'A123' })
       .expect(200);
     expect(readAppConfig).toHaveBeenCalledWith({ baseOnly: true, failClosed: true });
@@ -939,6 +1149,7 @@ describe('Slack workspace installation', () => {
       .post('/workspaces/connect')
       .set('x-test-user', 'yes')
       .set('x-test-tenant', 'org-a')
+      .set('Cookie', refreshCookie)
       .send({})
       .expect(403);
     expect(denied.body.error.code).toBe('forbidden');
@@ -949,6 +1160,7 @@ describe('Slack workspace installation', () => {
       .post('/workspaces/connect')
       .set('x-test-user', 'yes')
       .set('x-test-tenant', 'org-a')
+      .set('Cookie', refreshCookie)
       .send({})
       .expect(403);
     expect(hasCapability).not.toHaveBeenCalled();
@@ -982,6 +1194,9 @@ describe('Slack workspace installation', () => {
           principals.some((entry) => entry.principalId === principal.id),
       });
       const runtime = createSlackWorkspaceRuntime({
+        audit: { recordAuditEntry: async () => true, logger: { error: jest.fn() } },
+        browserSessions: createDiscordBrowserSessionStorage(db),
+        sessionSecret: 'slack-workspace-test-secret',
         storage,
         readAppConfig: async () =>
           ({
@@ -1007,18 +1222,19 @@ describe('Slack workspace installation', () => {
         .post('/workspaces/connect')
         .set('x-test-user', 'yes')
         .set('x-test-tenant', 'org-a')
+        .set('Cookie', refreshCookie)
         .send({ appId: 'A123' })
         .expect(200);
       request.mockImplementationOnce(async () => {
         revoked = true;
         return reply({
           ...grant,
-          scope: [...SLACK_CHANNEL_BOT_SCOPES, 'assistant:write'].join(','),
+          scope: [...slackWorkspaceBotScopes(false), 'assistant:write'].join(','),
         });
       });
       const result = await http(runtime)
         .get('/api/channels/workspaces/oauth/callback')
-        .set('Cookie', browserCookie(started, 'oauth_csrf'))
+        .set('Cookie', browserCookies(started).join('; '))
         .query({ state: new URL(started.body.url).searchParams.get('state'), code: 'test-code' })
         .expect(302);
       expect(result.headers.location).toContain('error=slack_forbidden');
@@ -1027,19 +1243,352 @@ describe('Slack workspace installation', () => {
     },
   );
 
+  it.each([
+    { action: 'list', label: 'YAML open, env closed', yaml: false, env: 'true', allowed: true },
+    { action: 'list', label: 'YAML closed, env open', yaml: true, env: 'false', allowed: false },
+    {
+      action: 'list',
+      label: 'config unreadable',
+      yaml: 'error' as const,
+      env: 'false',
+      allowed: false,
+    },
+    {
+      action: 'installer',
+      label: 'YAML open, env closed',
+      yaml: false,
+      env: 'true',
+      allowed: true,
+    },
+    {
+      action: 'installer',
+      label: 'YAML closed, env open',
+      yaml: true,
+      env: 'false',
+      allowed: false,
+    },
+    {
+      action: 'installer',
+      label: 'config unreadable',
+      yaml: 'error' as const,
+      env: 'false',
+      allowed: false,
+    },
+  ])(
+    'applies the organization audit policy on $action when audit is down ($label)',
+    async ({ action, yaml, env, allowed }) => {
+      const savedEnv = process.env.AUDIT_LOG_FAIL_CLOSED;
+      process.env.AUDIT_LOG_FAIL_CLOSED = env;
+      try {
+        await scoped(async () =>
+          storage.configureApp(
+            {
+              appId: 'A123',
+              clientId: '123.456',
+              encryptedClientSecret: await encryptCredential('test-client-secret'),
+              encryptedSigningSecret: await encryptCredential('test-signing-secret'),
+            },
+            principal.id,
+          ),
+        );
+        type ReadOptions = Parameters<
+          Parameters<typeof createSlackWorkspaceRuntime>[0]['readAppConfig']
+        >[0];
+        const readCalls: Array<ReadOptions> = [];
+        const baseAppConfig = {
+          endpoints: {
+            agents: {
+              channels: { enabled: true, transport: 'webhook', slackApp: { enabled: true } },
+            },
+          },
+        };
+        const readAppConfig = jest.fn(async (options?: ReadOptions) => {
+          readCalls.push(options);
+          if (options?.baseOnly) return baseAppConfig as AppConfig;
+          if (yaml === 'error') throw new Error('config unavailable');
+          return { ...baseAppConfig, config: { audit: { failClosed: yaml } } } as AppConfig;
+        });
+        const runtime = createSlackWorkspaceRuntime({
+          storage,
+          audit: {
+            recordAuditEntry: async () => {
+              throw new Error('audit unavailable');
+            },
+            logger: { error: jest.fn() },
+          },
+          browserSessions: createDiscordBrowserSessionStorage(db),
+          sessionSecret: 'slack-workspace-test-secret',
+          readAppConfig,
+          findUser: async () => ({ tenantId: 'org-a', role: 'ADMIN' }),
+          isPrincipalActive: async () => true,
+          hasCapability: async () => true,
+          publicBaseUrl: 'https://chat.example/base',
+          clientBaseUrl: 'https://client.example/librechat',
+          fetch: async () =>
+            reply({
+              ...grant,
+              scope: [...slackWorkspaceBotScopes(false), 'assistant:write'].join(','),
+            }),
+          logError: jest.fn(),
+        });
+
+        if (action === 'list') {
+          const addedUser = new mongoose.Types.ObjectId().toString();
+          await scoped(() =>
+            db.models.User.create([
+              { _id: principal.id, email: 'admin@example.com' },
+              { _id: addedUser, email: 'added@example.com' },
+            ]),
+          );
+          const flow = await scoped(async () => {
+            await storage.startInstall({
+              stateHash: 'audit-policy-flow',
+              userId: principal.id,
+              appId: 'A123',
+              clientId: '123.456',
+              expiresAt: new Date(Date.now() + 60_000),
+            });
+            return storage.claimInstall('audit-policy-flow', principal.id, new Date());
+          });
+          const installed = await scoped(() =>
+            storage.completeInstall(
+              'audit-policy-flow',
+              flow!.callbackId,
+              {
+                appId: 'A123',
+                teamId: 'T123',
+                teamName: 'Acme',
+                botUserId: 'U999',
+                scopes: [...slackWorkspaceBotScopes(false)],
+                encryptedBotToken: 'enc-token',
+              },
+              new Date(),
+            ),
+          );
+          if (!installed.ok) throw new Error(installed.code);
+          const { workspaceId, revision } = installed.workspace;
+          const res = await http(runtime)
+            .put(`/workspaces/${workspaceId}/managers`)
+            .set('x-test-user', 'yes')
+            .set('x-test-tenant', 'org-a')
+            .send({ revision, userIds: [principal.id, addedUser] });
+          expect(res.status).toBe(allowed ? 200 : 503);
+          const managers = (await scoped(() => storage.botManagers(workspaceId)))!.managers.map(
+            (m) => m.id,
+          );
+          expect(managers.includes(addedUser)).toBe(allowed);
+          expect(readCalls).toEqual(
+            expect.arrayContaining([expect.objectContaining({ tenantId: 'org-a' })]),
+          );
+          return;
+        }
+
+        const started = await http(runtime)
+          .post('/workspaces/connect')
+          .set('x-test-user', 'yes')
+          .set('x-test-tenant', 'org-a')
+          .set('Cookie', refreshCookie)
+          .send({ appId: 'A123' })
+          .expect(200);
+        const result = await http(runtime)
+          .get('/api/channels/workspaces/oauth/callback')
+          .set('Cookie', browserCookies(started).join('; '))
+          .query({ state: new URL(started.body.url).searchParams.get('state'), code: 'test-code' })
+          .expect(302);
+        const orgRead = readCalls.find((opts) => opts && !opts.baseOnly);
+        expect(orgRead).toEqual({ tenantId: 'org-a' });
+        if (allowed) {
+          expect(result.headers.location).toContain('/oauth/success');
+          expect((await scoped(() => storage.list())).workspaces).toHaveLength(1);
+        } else {
+          expect(result.headers.location).not.toContain('/oauth/success');
+          expect((await scoped(() => storage.list())).workspaces).toEqual([]);
+        }
+      } finally {
+        if (savedEnv === undefined) delete process.env.AUDIT_LOG_FAIL_CLOSED;
+        else process.env.AUDIT_LOG_FAIL_CLOSED = savedEnv;
+      }
+    },
+  );
+
+  /** Starts a connection as the signed-in administrator's browser does. */
+  const connect = async () => {
+    const started = await http()
+      .post('/workspaces/connect')
+      .set('x-test-user', 'yes')
+      .set('x-test-tenant', 'org-a')
+      .set('Cookie', refreshCookie)
+      .send({})
+      .expect(200);
+    return {
+      flowId: started.body.flowId as string,
+      state: new URL(started.body.url).searchParams.get('state')!,
+      cookies: browserCookies(started),
+    };
+  };
+  const callback = (state: string, cookies: string[]) =>
+    http()
+      .get('/api/channels/workspaces/oauth/callback')
+      .set('Cookie', cookies.join('; '))
+      .query({ state, code: 'test-code' })
+      .expect(302);
+
+  it.each(['slack_install', 'oauth_csrf', 'oauth_session'])(
+    'refuses a return without its %s cookie and keeps the flow unspent',
+    async (missing) => {
+      const { state, cookies } = await connect();
+      const kept = cookies.filter((cookie) => !cookie.startsWith(missing));
+      expect(kept).toHaveLength(cookies.length - 1);
+      const refused = await callback(state, kept);
+      expect(refused.headers.location).toContain('error=session_required');
+      expect(request).not.toHaveBeenCalled();
+      const complete = await callback(state, cookies);
+      expect(complete.headers.location).toContain('/oauth/success');
+    },
+  );
+
+  it('refuses a return after sign-out, and accepts a new start after signing in again', async () => {
+    const before = await connect();
+    await signOut();
+    const refused = await callback(before.state, before.cookies);
+    expect(refused.headers.location).toContain('error=session_required');
+    expect(request).not.toHaveBeenCalled();
+    await signIn();
+    const after = await connect();
+    const complete = await callback(after.state, after.cookies);
+    expect(complete.headers.location).toContain('/oauth/success');
+  });
+
+  it('stores nothing when the session ends while Slack answers', async () => {
+    const { state, cookies } = await connect();
+    request.mockImplementationOnce(async () => {
+      await signOut();
+      return reply();
+    });
+    const refused = await callback(state, cookies);
+    expect(refused.headers.location).toContain('error=session_required');
+    expect((await scoped(() => storage.list())).workspaces).toEqual([]);
+  });
+
+  it('keeps two connections started in one browser independent', async () => {
+    const first = await connect();
+    const second = await connect();
+    const jar = [...first.cookies, ...second.cookies];
+    for (const { state } of [first, second]) {
+      const complete = await callback(state, jar);
+      expect(complete.headers.location).toContain('/oauth/success');
+    }
+  });
+
+  /** Signs in with OpenID and returns the cookie naming the new server-side session. */
+  const openidSignIn = async () => {
+    const response = await http().post('/openid/signin').expect(204);
+    return browserCookies(response)[0];
+  };
+  const openidConnect = async (browser: string) => {
+    const started = await http()
+      .post('/workspaces/connect')
+      .set('x-test-user', 'yes')
+      .set('x-test-tenant', 'org-a')
+      .set('x-test-strategy', 'openidJwt')
+      .set('Cookie', `token_provider=openid; ${browser}`)
+      .send({})
+      .expect(200);
+    return {
+      state: new URL(started.body.url).searchParams.get('state')!,
+      cookies: browserCookies(started),
+    };
+  };
+  const dropSessions = () => new Promise<void>((resolve) => sessions.clear(() => resolve()));
+  const useOpenID = async () => {
+    await signOut();
+    openid = {
+      appUserId: principal.id,
+      tenantId: 'org-a',
+      openidSubject: 'subject',
+      openidIssuer: 'https://issuer.example',
+      expiresAt: Date.now() + 600_000,
+    };
+  };
+
+  it('connects for an OpenID administrator whose server-side session ran out or was renewed', async () => {
+    await useOpenID();
+    const browser = await openidSignIn();
+    await dropSessions();
+    const gone = await openidConnect(browser);
+    const renewed = await openidSignIn();
+    const complete = await callback(gone.state, [...gone.cookies, renewed]);
+    expect(complete.headers.location).toContain('/oauth/success');
+
+    const known = await openidConnect(renewed);
+    await dropSessions();
+    const elsewhere = await callback(known.state, known.cookies);
+    expect(elsewhere.headers.location).toContain('/oauth/success');
+  });
+
+  it.each(['ends', 'changes person', 'runs out'])(
+    'stores nothing when the OpenID sign-in %s while Slack answers',
+    async (change) => {
+      await useOpenID();
+      const browser = await openidSignIn();
+      const started = await openidConnect(browser);
+      request.mockImplementationOnce(async () => {
+        if (change === 'ends') return dropSessions().then(() => reply());
+        openid = {
+          ...openid,
+          ...(change === 'runs out' ? { expiresAt: Date.now() - 1 } : { appUserId: 'another' }),
+        };
+        await http().post('/openid/signin').set('Cookie', browser).expect(204);
+        return reply();
+      });
+      const refused = await callback(started.state, [...started.cookies, browser]);
+      expect(refused.headers.location).toContain('error=session_required');
+      expect((await scoped(() => storage.list())).workspaces).toEqual([]);
+    },
+  );
+
+  it('starts a connection while another tab is renewing the sign-in', async () => {
+    await runAsSystem(async () =>
+      db.models.Session.updateMany(
+        {},
+        {
+          refreshTokenHash: await hashToken('renewed-refresh-token'),
+          previousRefreshTokens: [
+            { hash: await hashToken('browser-refresh-token'), rotatedAt: new Date() },
+          ],
+        },
+      ),
+    );
+    const { state, cookies } = await connect();
+    const complete = await callback(state, cookies);
+    expect(complete.headers.location).toContain('/oauth/success');
+  });
+
+  it.each([
+    ['an ended local', refreshCookie],
+    ['an unconfirmed OpenID', `token_provider=openid; ${refreshCookie}`],
+  ])('does not start a connection for %s session', async (_kind, cookie) => {
+    await signOut();
+    const refused = await http()
+      .post('/workspaces/connect')
+      .set('x-test-user', 'yes')
+      .set('x-test-tenant', 'org-a')
+      .set('Cookie', cookie)
+      .send({})
+      .expect(409);
+    expect(refused.body.error.code).toBe('reauthenticate');
+  });
+
   it('cancels through the authenticated browser route before a late callback can install', async () => {
-    const started = await start();
+    const started = await connect();
     await http()
       .delete(`/workspaces/attempts/${started.flowId}`)
       .set('x-test-user', 'yes')
       .set('x-test-tenant', 'org-a')
       .expect(204);
     expect(await service.flow(started.state)).toBeNull();
-    const callback = await http()
-      .get('/api/channels/workspaces/oauth/callback')
-      .query({ state: started.state, code: 'late-code' })
-      .expect(302);
-    expect(callback.headers.location).toContain('error=invalid_state');
+    const late = await callback(started.state, started.cookies);
+    expect(late.headers.location).toContain('error=session_required');
     expect(request).not.toHaveBeenCalled();
   });
 
@@ -1048,13 +1597,14 @@ describe('Slack workspace installation', () => {
       .post('/workspaces/connect')
       .set('x-test-user', 'yes')
       .set('x-test-tenant', 'org-a')
+      .set('Cookie', refreshCookie)
       .send({})
       .expect(200);
     const state = new URL(started.body.url).searchParams.get('state');
-    const cookie = browserCookie(started, 'oauth_csrf');
+    const cookie = browserCookies(started).join('; ');
     const path = '/api/channels/workspaces/oauth/callback';
     const rejected = await http().get(path).query({ state, code: 'test-code' }).expect(302);
-    expect(rejected.headers.location).toContain('error=invalid_state');
+    expect(rejected.headers.location).toContain('error=session_required');
     expect(request).not.toHaveBeenCalled();
     const complete = await http()
       .get(path)
@@ -1070,7 +1620,7 @@ describe('Slack workspace installation', () => {
       .set('Cookie', cookie)
       .query({ state, code: 'test-code' })
       .expect(302);
-    expect(replay.headers.location).toContain('error=invalid_state');
+    expect(replay.headers.location).toContain('error=session_required');
     expect(request).toHaveBeenCalledTimes(1);
   });
 
@@ -1081,10 +1631,11 @@ describe('Slack workspace installation', () => {
         .post('/workspaces/connect')
         .set('x-test-user', 'yes')
         .set('x-test-tenant', 'org-a')
+        .set('Cookie', refreshCookie)
         .send({})
         .expect(200);
       const state = new URL(started.body.url).searchParams.get('state');
-      const session = browserCookie(started, 'oauth_session');
+      const session = browserCookies(started).join('; ');
       if (outcome === 'outage') request.mockRejectedValueOnce(new Error('Provider unavailable'));
       const result = await http()
         .get('/api/channels/workspaces/oauth/callback')
@@ -1117,10 +1668,11 @@ describe('Slack workspace installation', () => {
       .post('/workspaces/connect')
       .set('x-test-user', 'yes')
       .set('x-test-tenant', 'org-a')
+      .set('Cookie', refreshCookie)
       .send({})
       .expect(200);
     const state = new URL(started.body.url).searchParams.get('state');
-    const session = browserCookie(started, 'oauth_session');
+    const session = browserCookies(started).join('; ');
     let release!: (value: Response) => void;
     let entered!: () => void;
     const exchanging = new Promise<void>((resolve) => {
@@ -1158,17 +1710,18 @@ describe('Slack workspace installation', () => {
       .post('/workspaces/connect')
       .set('x-test-user', 'yes')
       .set('x-test-tenant', 'org-a')
+      .set('Cookie', refreshCookie)
       .send({})
       .expect(200);
     const state = new URL(started.body.url).searchParams.get('state');
-    const cookie = browserCookie(started, 'oauth_csrf');
+    const cookie = browserCookies(started).join('; ');
     const result = await http()
       .get('/api/channels/workspaces/oauth/callback')
       .set('Cookie', cookie)
       .set('x-test-tenant', 'org-b')
       .query({ state, code: 'test-code' })
       .expect(302);
-    expect(result.headers.location).toContain('error=invalid_state');
+    expect(result.headers.location).toContain('error=session_required');
     expect(request).not.toHaveBeenCalled();
   });
 });

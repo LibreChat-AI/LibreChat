@@ -3,6 +3,7 @@ import axios, { AxiosHeaders } from 'axios';
 import type { AxiosRequestConfig, AxiosResponse } from 'axios';
 import type * as t from './types';
 import { TWO_FACTOR_ENROLLMENT_REQUIRED_CODE, AUTH_SESSION_CHECK_UNAVAILABLE } from './config';
+import { reportAppRevision, APP_REVISION_HEADER } from './revision';
 import { persistTwoFactorSetupToken } from './twoFactor';
 import { setTokenHeader } from './headers-helpers';
 import { getClientLimit } from './clientLimits';
@@ -72,9 +73,19 @@ async function _patch(url: string, data?: any) {
 const AUTH_RECOVERY_EVENT = 'authRecovery';
 const AUTH_REDIRECT_EVENT = 'authRedirectStarted';
 const AUTH_UNAVAILABLE_EVENT = 'authSessionUnavailable';
-const AUTH_REDIRECT_STORAGE_KEY = 'librechat.auth.redirect.startedAt';
+const AUTH_SESSION_MISMATCH_EVENT = 'authSessionMismatch';
 const AUTH_REDIRECT_DEDUPE_MS = 15_000;
 const TOKEN_REFRESH_BUFFER_MS = 2 * 60 * 1000;
+
+type AuthSessionIdentity = {
+  userId: string;
+  tenantId: string | null;
+  hasTenant: boolean;
+};
+
+type AuthSessionUser = Partial<Pick<t.TUser, 'id' | 'tenantId'>> & {
+  _id?: string;
+};
 
 type RetryableAxiosRequestConfig = AxiosRequestConfig & {
   _retry?: boolean;
@@ -91,6 +102,10 @@ type AuthRecoveryState = {
   generation: number;
   /** Aborts the refresh requests sent in the current generation. */
   refreshAbort?: AbortController;
+  /** Active account identity for this tab, compared on refresh to detect account switches. */
+  sessionIdentity?: AuthSessionIdentity | null;
+  /** Last known user id in this tab, kept across teardown so departing writes/logouts respect storage ownership. */
+  lastKnownUserId?: string | null;
 };
 
 type RefreshFailureClassification = 'unavailable' | 'denied';
@@ -173,7 +188,19 @@ const stripBasePath = (pathname: string) => {
     return normalizedPathname;
   }
 
-  const normalizedBaseUrl = normalizePathname(baseUrl);
+  let basePathname = baseUrl;
+  if (/^https?:\/\//i.test(baseUrl)) {
+    try {
+      basePathname = new URL(baseUrl).pathname.replace(/\/+$/, '');
+    } catch {
+      basePathname = baseUrl;
+    }
+  }
+  if (!basePathname || basePathname === '/') {
+    return normalizedPathname;
+  }
+
+  const normalizedBaseUrl = normalizePathname(basePathname);
   if (
     normalizedPathname === normalizedBaseUrl ||
     normalizedPathname.startsWith(`${normalizedBaseUrl}/`)
@@ -224,9 +251,13 @@ const getAuthRecoveryState = (): AuthRecoveryState => {
   return browserWindow.__librechatAuthRecovery;
 };
 
-const getAuthGeneration = (): number => getAuthRecoveryState().generation;
+const getAuthGeneration = (): number =>
+  typeof window === 'undefined' ? 0 : getAuthRecoveryState().generation;
 
 const advanceAuthGeneration = (): number => {
+  if (typeof window === 'undefined') {
+    return 0;
+  }
   const state = getAuthRecoveryState();
   state.generation += 1;
   // Joining the old refresh would treat its stale result as a denial.
@@ -241,43 +272,197 @@ const dispatchAuthUnavailableEvent = () => {
   window.dispatchEvent(new CustomEvent(AUTH_UNAVAILABLE_EVENT));
 };
 
-const getAuthRedirectStartedAt = () => {
-  const state = getAuthRecoveryState();
-  try {
-    const startedAt = window.localStorage.getItem(AUTH_REDIRECT_STORAGE_KEY);
-    const storedStartedAt = startedAt != null ? Number(startedAt) : 0;
-    const finiteStartedAt = Number.isFinite(storedStartedAt) ? storedStartedAt : 0;
-    return Math.max(finiteStartedAt, state.lastRedirectStartedAt);
-  } catch {
-    return state.lastRedirectStartedAt;
-  }
-};
+const getAuthRedirectStartedAt = () => getAuthRecoveryState().lastRedirectStartedAt;
 
 const setAuthRedirectStartedAt = () => {
-  const state = getAuthRecoveryState();
-  state.lastRedirectStartedAt = Date.now();
-  try {
-    window.localStorage.setItem(AUTH_REDIRECT_STORAGE_KEY, String(state.lastRedirectStartedAt));
-  } catch {
-    // localStorage can be blocked in embedded/private contexts.
-  }
+  getAuthRecoveryState().lastRedirectStartedAt = Date.now();
 };
 
 const clearAuthRedirectStartedAt = () => {
-  const state = getAuthRecoveryState();
-  state.lastRedirectStartedAt = 0;
-  try {
-    window.localStorage.removeItem(AUTH_REDIRECT_STORAGE_KEY);
-  } catch {
-    // Ignore unavailable storage.
-  }
+  getAuthRecoveryState().lastRedirectStartedAt = 0;
 };
 
+/** Redirect tracking stays tab-local so one tab leaving never suppresses another tab's redirect. */
 const isAuthRedirectInProgress = () => {
   const startedAt = getAuthRedirectStartedAt();
   return (
     Number.isFinite(startedAt) && startedAt > 0 && Date.now() - startedAt < AUTH_REDIRECT_DEDUPE_MS
   );
+};
+
+const normalizeIdentityPart = (value: unknown): string | null => {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+};
+
+const decodeJwtPayload = (token: string): Record<string, unknown> | null => {
+  const payload = token.split('.')[1];
+  if (!payload) {
+    return null;
+  }
+
+  try {
+    const normalizedPayload = payload.replace(/-/g, '+').replace(/_/g, '/');
+    const paddedPayload = normalizedPayload.padEnd(
+      normalizedPayload.length + ((4 - (normalizedPayload.length % 4)) % 4),
+      '=',
+    );
+    const decoded = JSON.parse(window.atob(paddedPayload));
+    return decoded != null && typeof decoded === 'object'
+      ? (decoded as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+const extractAuthSessionIdentity = (
+  user?: AuthSessionUser | null,
+  token?: string,
+): AuthSessionIdentity | null => {
+  if (user != null && typeof user === 'object') {
+    const userId = normalizeIdentityPart(user.id) ?? normalizeIdentityPart(user._id);
+    if (userId) {
+      return {
+        userId,
+        tenantId: normalizeIdentityPart(user.tenantId),
+        hasTenant: true,
+      };
+    }
+  }
+
+  if (typeof token === 'string' && token.length > 0) {
+    const jwtId = normalizeIdentityPart(decodeJwtPayload(token)?.id);
+    if (jwtId) {
+      return {
+        userId: jwtId,
+        tenantId: null,
+        hasTenant: false,
+      };
+    }
+  }
+
+  return null;
+};
+
+const setAuthSessionIdentity = (user?: AuthSessionUser | null, token?: string): void => {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  const identity = extractAuthSessionIdentity(user, token);
+  if (!identity) {
+    return;
+  }
+  const state = getAuthRecoveryState();
+  state.sessionIdentity = identity;
+  state.lastKnownUserId = identity.userId;
+  state.lastRedirectStartedAt = 0;
+};
+
+const getAuthSessionIdentity = (): { userId: string; tenantId: string | null } | null => {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  const identity = getAuthRecoveryState().sessionIdentity;
+  if (!identity) {
+    return null;
+  }
+  return { userId: identity.userId, tenantId: identity.tenantId };
+};
+
+const getAuthStorageOwnerUserId = (): string | null => {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  const state = getAuthRecoveryState();
+  return state.sessionIdentity?.userId ?? state.lastKnownUserId ?? null;
+};
+
+const clearAuthSessionIdentity = (options?: { retainOwner?: boolean }): void => {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  const state = getAuthRecoveryState();
+  state.sessionIdentity = null;
+  if (options?.retainOwner !== true) {
+    state.lastKnownUserId = null;
+  }
+};
+
+const isSessionIdentityMismatch = (
+  current: AuthSessionIdentity | null | undefined,
+  incoming: AuthSessionIdentity | null,
+): boolean => {
+  if (!current || !incoming) {
+    return false;
+  }
+  if (incoming.userId !== current.userId) {
+    return true;
+  }
+  return current.hasTenant && incoming.hasTenant && incoming.tenantId !== current.tenantId;
+};
+
+const PUBLIC_OR_AUTH_RELOAD_PATH =
+  /^\/(?:share|login|register|oauth|verify|forgot-password|reset-password)(?:\/|$)/i;
+
+const reloadForAccountSwitch = (): void => {
+  const stripped = stripBasePath(window.location.pathname);
+  if (PUBLIC_OR_AUTH_RELOAD_PATH.test(stripped)) {
+    window.location.reload();
+    return;
+  }
+  window.location.replace(`${endpoints.apiBaseUrl()}/c/new`);
+};
+
+/**
+ * Checks whether a refresh answer belongs to a different account or tenant than this tab holds.
+ * When it does, drops the bearer, advances the auth generation, notifies the app to clear tab
+ * state, and reloads so the tab switches cleanly to the signed-in account without replaying work.
+ */
+const rejectIfSessionIdentityMismatch = (
+  response: t.TRefreshTokenResponse | undefined,
+  token?: string,
+): boolean => {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  const state = getAuthRecoveryState();
+  const incoming = extractAuthSessionIdentity(response?.user, token ?? response?.token);
+  if (!incoming) {
+    return false;
+  }
+  if (!state.sessionIdentity) {
+    state.sessionIdentity = incoming;
+    return false;
+  }
+  if (!isSessionIdentityMismatch(state.sessionIdentity, incoming)) {
+    if (!state.sessionIdentity.hasTenant && incoming.hasTenant) {
+      state.sessionIdentity = incoming;
+    }
+    return false;
+  }
+
+  setTokenHeader(undefined);
+  advanceAuthGeneration();
+  state.sessionIdentity = null;
+
+  if (isAuthRedirectInProgress()) {
+    return true;
+  }
+
+  setAuthRedirectStartedAt();
+  const mismatchEvent = new CustomEvent(AUTH_SESSION_MISMATCH_EVENT, {
+    cancelable: true,
+    detail: { userId: incoming.userId, tenantId: incoming.tenantId },
+  });
+  window.dispatchEvent(mismatchEvent);
+  if (!mismatchEvent.defaultPrevented) {
+    reloadForAccountSwitch();
+  }
+  return true;
 };
 
 /** Stream transports surface the body as text, while axios and fetch have already parsed it. */
@@ -315,20 +500,10 @@ const getTwoFactorSetupToken = (payload: unknown): string | null => {
   return response.tempToken.trim();
 };
 
-/**
- * The setup token and the bearer it replaces are both tab-scoped, so a hand-off another tab
- * started does nothing for this one: once the bearer is dropped, 401s skip recovery and the tab
- * would stay on the app until reloaded. Only this tab's own navigation dedupes the hand-off.
- */
-const isTabRedirectInProgress = () => {
-  const startedAt = getAuthRecoveryState().lastRedirectStartedAt;
-  return startedAt > 0 && Date.now() - startedAt < AUTH_REDIRECT_DEDUPE_MS;
-};
-
 const redirectToTwoFactorSetupOnce = (tempToken: string) => {
   const isDurable = persistTwoFactorSetupToken(tempToken);
   setTokenHeader(undefined);
-  if (isTabRedirectInProgress()) {
+  if (isAuthRedirectInProgress()) {
     return;
   }
 
@@ -403,6 +578,9 @@ const startAuthRecovery = (retryRefresh?: boolean) => {
       if (!token) {
         return null;
       }
+      if (rejectIfSessionIdentityMismatch(response, token)) {
+        return null;
+      }
       dispatchTokenUpdatedEvent(token);
       return token;
     })
@@ -464,22 +642,8 @@ const getSupersedingToken = (sentToken: string | null) => {
 };
 
 const getJwtExpiryMs = (token: string) => {
-  const payload = token.split('.')[1];
-  if (!payload) {
-    return null;
-  }
-
-  try {
-    const normalizedPayload = payload.replace(/-/g, '+').replace(/_/g, '/');
-    const paddedPayload = normalizedPayload.padEnd(
-      normalizedPayload.length + ((4 - (normalizedPayload.length % 4)) % 4),
-      '=',
-    );
-    const decodedPayload = JSON.parse(window.atob(paddedPayload)) as { exp?: number };
-    return typeof decodedPayload.exp === 'number' ? decodedPayload.exp * 1000 : null;
-  } catch {
-    return null;
-  }
+  const decodedPayload = decodeJwtPayload(token);
+  return typeof decodedPayload?.exp === 'number' ? decodedPayload.exp * 1000 : null;
 };
 
 const shouldRefreshBeforeRequest = (url?: string) => {
@@ -622,6 +786,7 @@ async function _authenticatedFetch(url: string, options?: RequestInit): Promise<
     return fetch(url, options);
   }
 
+  url = endpoints.resolveAppUrl(url);
   const token = (await refreshBeforeRequest(url)) ?? getBearerToken();
   const requestGeneration = getAuthGeneration();
   let response = await fetch(url, withAuthorization(options, token));
@@ -680,6 +845,9 @@ if (typeof window !== 'undefined') {
   axios.defaults.withXSRFToken = false;
 
   axios.interceptors.request.use(async (config) => {
+    /** Stored file paths and attachment hrefs are root-relative (`/api/files/...`), which
+     *  `<base href>` does not cover; endpoint helpers already carry the base, so this is idempotent. */
+    config.url = endpoints.resolveAppUrl(config.url);
     const token = await refreshBeforeRequest(config.url);
     if (token) {
       setRequestAuthorizationHeader(config, token);
@@ -689,12 +857,16 @@ if (typeof window !== 'undefined') {
   });
 
   axios.interceptors.response.use(
-    (response) => response,
+    (response) => {
+      reportAppRevision(response.headers?.[APP_REVISION_HEADER]);
+      return response;
+    },
     async (error) => {
       const originalRequest = error.config as RetryableAxiosRequestConfig | undefined;
       if (!error.response) {
         return Promise.reject(error);
       }
+      reportAppRevision(error.response.headers?.[APP_REVISION_HEADER]);
       if (!originalRequest) {
         return Promise.reject(error);
       }
@@ -824,4 +996,10 @@ export default {
   isAuthSessionUnavailableError,
   getAuthGeneration,
   advanceAuthGeneration,
+  getAuthSessionIdentity,
+  getAuthStorageOwnerUserId,
+  setAuthSessionIdentity,
+  clearAuthSessionIdentity,
+  rejectIfSessionIdentityMismatch,
+  isAuthRedirectInProgress,
 };

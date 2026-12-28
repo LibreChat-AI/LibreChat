@@ -17,14 +17,15 @@ export default function LinkDialog({
   onClosed: () => void;
 }) {
   const localize = useLocalize();
-  const address = useRef<HTMLParagraphElement>(null);
   /** Kept while the dialog closes: the browser follows the link after its click has closed it. */
   const [target, setTarget] = useState(url);
   if (url !== null && url !== target) {
     setTarget(url);
   }
+  const isOpen = url !== null;
+  const address = useRef<HTMLParagraphElement>(null);
   return (
-    <OGDialog open={url !== null} onOpenChange={(open) => !open && onClose()}>
+    <OGDialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <OGDialogTemplate
         title={localize('com_ui_exhibit_link_title')}
         description={localize('com_ui_exhibit_link_info')}

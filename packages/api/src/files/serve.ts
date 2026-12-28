@@ -1,7 +1,8 @@
 import { logger } from '@librechat/data-schemas';
-import { FileSources } from 'librechat-data-provider';
+import { FileSources, resolveSandboxFilename } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { Readable } from 'stream';
+import { disposeCodeApiUploadSource } from '../utils/code';
 import { buildShareFileEtag } from '../shared-links/http';
 import { resolveDownloadPath } from '../storage/path';
 
@@ -86,7 +87,7 @@ function send(stream: Readable, res: Response): Promise<void> {
     const onClose = () => {
       cleanup();
       if (!stream.destroyed) {
-        stream.destroy();
+        disposeCodeApiUploadSource(stream);
       }
       resolve();
     };
@@ -138,7 +139,7 @@ export function createFileResponder({
         const url = await getDownloadURL({
           req,
           file,
-          customFilename: cleanFileName(file.filename),
+          customFilename: resolveSandboxFilename(cleanFileName(file.filename), file.type),
           contentType: file.type || 'application/octet-stream',
         });
         if (url) {
@@ -155,13 +156,14 @@ export function createFileResponder({
       return;
     }
 
-    /* Code-output images carry a cache-busting `?v=...` that no stored file has in its name. */
-    const path = (resolveDownloadPath(file) || '').split('?')[0];
+    /* A query string is part of some storage URLs; a strategy that reads a path strips its own. */
+    const path = resolveDownloadPath(file) || '';
     const stream = await getDownloadStream(req, path);
     const inline = requested === 'inline' && file.type != null && SAFE_INLINE_TYPES.has(file.type);
     const disposition = inline ? 'inline' : 'attachment';
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Disposition', getContentDisposition(file.filename, disposition));
+    const filename = resolveSandboxFilename(file.filename, file.type);
+    res.setHeader('Content-Disposition', getContentDisposition(filename, disposition));
     res.setHeader('Content-Type', inline && file.type ? file.type : 'application/octet-stream');
     await send(stream, res);
   };

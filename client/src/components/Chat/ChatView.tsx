@@ -7,6 +7,7 @@ import { useParams, useSearchParams } from 'react-router-dom';
 import { ChatScreen, QueuedTurnPortalProvider } from '@librechat/chat/components';
 import {
   submissionByIndex,
+  useBranchRecall,
   ChatSessionProvider,
   useScrollbarGutterSeed,
   useChatSessionMessages,
@@ -21,6 +22,7 @@ import { ComposerPreferencesContext } from '~/Providers/ComposerPreferencesConte
 import Footer, { useLandingFooter, useConfiguredFooter } from './Footer';
 import { FIXED_RUN_PARAM } from '~/components/Automations/fixed/route';
 import { ConversationFilesProvider } from '~/Providers/MediaContext';
+import useHandsFreeSetting from '~/hooks/Input/useHandsFreeSetting';
 import FixedRunReview from '~/components/Automations/fixed/Review';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import ApprovalProvider from './Messages/Content/ApprovalContext';
@@ -29,7 +31,9 @@ import ConversationStarters from './Input/ConversationStarters';
 import ProjectBadge from '~/components/Projects/ProjectBadge';
 import { OwnerTextProvider } from './Messages/PrivateText';
 import { TargetContext } from '~/Providers/TargetContext';
+import useScheduledAnswer from '~/hooks/Chat/scheduled';
 import PlaygroundHost from './Playground/Host';
+import { branchMemory } from '~/utils/branch';
 import useTarget from '~/hooks/Chat/target';
 import { useAddedResponse } from '~/hooks';
 import Presentation from './Presentation';
@@ -48,9 +52,6 @@ type ChatViewProps = {
   project?: TChatProject;
   /** The route is loading another conversation, or failed to. */
   routePending?: boolean;
-  /** Something the route needs before it can set the chat up failed to load. */
-  startFailed?: boolean;
-  onRetryStart?: () => void;
   historyReady?: boolean;
 };
 
@@ -73,6 +74,15 @@ function renderFooter(placement: 'full' | 'composer' | 'band') {
 function warmMessages() {
   preloadMessages().catch(() => undefined);
 }
+
+/** On its own, so that what it reads does not draw the pane again. */
+const ScheduledAnswer = memo(function ScheduledAnswer({
+  conversationId,
+  isSubmitting,
+}: Pick<ChatViewScreenProps, 'conversationId' | 'isSubmitting'>) {
+  useScheduledAnswer(conversationId, isSubmitting);
+  return null;
+});
 
 type ChatViewScreenProps = Required<Pick<ChatViewProps, 'index' | 'routePending'>> &
   Pick<ChatViewProps, 'project'> & {
@@ -108,7 +118,15 @@ function ChatViewScreen({
   configuredFooter,
   submission,
 }: ChatViewScreenProps) {
-  const { messages, isLoading } = useChatSessionMessages(conversationId, index);
+  const { messages, isLoading, isFetching } = useChatSessionMessages(conversationId, index);
+  useBranchRecall({
+    conversationId,
+    messages,
+    fileMap,
+    isFetching,
+    isSubmitting,
+    memory: branchMemory,
+  });
   return (
     <ChatScreen
       index={index}
@@ -169,8 +187,6 @@ function ChatViewPane({
   index = 0,
   project,
   routePending = false,
-  startFailed = false,
-  onRetryStart,
   conversationId,
 }: ChatViewProps & {
   conversationId?: string;
@@ -185,6 +201,8 @@ function ChatViewPane({
   const speechToText = useRecoilValue(store.speechToText);
   const textToSpeech = useRecoilValue(store.textToSpeech);
   const automaticPlayback = useRecoilValue(store.automaticPlayback);
+  const { enabled, missing } = useHandsFreeSetting();
+  const handsFree = enabled && missing.length === 0;
   const maximizeChatSpace = useRecoilValue(store.maximizeChatSpace);
   const slashCommand = useRecoilValue(store.slashCommand);
   const atCommand = useRecoilValue(store.atCommand);
@@ -223,6 +241,7 @@ function ChatViewPane({
       speechToText,
       textToSpeech,
       automaticPlayback,
+      handsFree,
       maximizeChatSpace,
       slashCommand,
       atCommand,
@@ -235,6 +254,7 @@ function ChatViewPane({
       speechToText,
       textToSpeech,
       automaticPlayback,
+      handsFree,
       maximizeChatSpace,
       slashCommand,
       atCommand,
@@ -258,22 +278,16 @@ function ChatViewPane({
   const readiness = useMemo(
     () => ({
       ready: target.ready && (addedChatHelpers.conversation == null || addedTarget.ready),
-      pending:
-        !startFailed &&
-        (target.pending || (addedChatHelpers.conversation != null && addedTarget.pending)),
-      failed:
-        startFailed ||
-        target.failed ||
-        (addedChatHelpers.conversation != null && addedTarget.failed),
+      pending: target.pending || (addedChatHelpers.conversation != null && addedTarget.pending),
+      failed: target.failed || (addedChatHelpers.conversation != null && addedTarget.failed),
       denied: target.denied || (addedChatHelpers.conversation != null && addedTarget.denied),
       missing: target.missing || (addedChatHelpers.conversation != null && addedTarget.missing),
       retry: () => {
-        if (startFailed) onRetryStart?.();
         target.retry();
         if (addedChatHelpers.conversation) addedTarget.retry();
       },
     }),
-    [target, addedTarget, addedChatHelpers.conversation, startFailed, onRetryStart],
+    [target, addedTarget, addedChatHelpers.conversation],
   );
 
   return (
@@ -287,6 +301,10 @@ function ChatViewPane({
                   <ApprovalProvider pendingAction={pendingAction}>
                     <ComposerPreferencesContext.Provider value={composerPreferences}>
                       <Presentation routePending={routePending}>
+                        <ScheduledAnswer
+                          conversationId={conversationId}
+                          isSubmitting={chat.isSubmitting}
+                        />
                         <TraceSurface conversationId={conversationId}>
                           <ChatViewScreen
                             index={index}

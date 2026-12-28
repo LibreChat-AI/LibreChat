@@ -11,8 +11,8 @@ import {
   getRunStepDurationMs,
   getRunStepCloseMetadata,
 } from 'librechat-data-provider';
+import type { Agents, ToolCause, ToolRatingEvent } from 'librechat-data-provider';
 import type { StandardGraph } from '@librechat/agents';
-import type { Agents } from 'librechat-data-provider';
 import type { Redis, Cluster } from 'ioredis';
 import type {
   FixedResumeOutcome,
@@ -47,6 +47,8 @@ import type { EarlyBufferOverflowState } from '../../types/earlyBufferRecovery';
 import type { ResolvedAskUserQuestion } from '~/agents/hitl/resume';
 import type { RecoveredSteerPayload } from '~/stream/SteerRecovery';
 import type { ProviderLease } from '../internal/providerLease';
+import type { LostProvider } from '../internal/lostProvider';
+import type { WrittenArgs } from '~/stream/internal/args';
 import type { StreamEvent } from '~/types/events';
 import {
   JobCreationSupersededError,
@@ -74,10 +76,15 @@ import {
   resolveCoalesceWindowMs,
 } from '~/stream/internal/coalescing';
 import {
+  encodeLoggedChunk,
+  readChunkFrontier,
+  parseChunkEmission,
+} from '~/stream/internal/chunkPublication';
+import {
   SCHEDULE_MCP_RECEIPT_LUA,
   SCHEDULE_RETENTION_LUA,
 } from '~/stream/internal/scheduleReceipts';
-import { encodeLoggedChunk, readChunkFrontier } from '~/stream/internal/chunkPublication';
+import { CLAIM_LOST_PROVIDER_LUA, RELEASE_LOST_PROVIDER_LUA } from '../internal/lostProvider';
 import { parsePreviewTasks, parseTerminalPersistenceOwner } from '~/stream/metadata';
 import { parseScheduleMCPCompletion } from '~/schedules/authorization/continuation';
 import { instrumentIORedisClient, RedisUseCases } from '~/cache/redisTelemetry';
@@ -87,9 +94,11 @@ import { readLoggedAttachment } from '~/stream/internal/attachments';
 import { SCHEDULE_MCP_FAILURE_PATCH_LUA } from '../scheduleFailure';
 import { parseResolvedToolApprovals } from '~/agents/hitl/resume';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
+import { CallArgs, writesArgs } from '~/stream/internal/args';
 import { createToolTimingTracker } from '~/agents/toolTiming';
 import { parseRunTrigger } from '~/agents/authority/trigger';
 import { retryRedisFinalization } from '../redisOutage';
+import { parseA2APausedTasks } from '~/agents/a2a/run';
 import { reconnectOnReadonly } from '~/cache/recovery';
 import { evalScript } from '~/cache/redisScript';
 
@@ -921,12 +930,14 @@ const PROVIDER_BEGIN_LUA =
   'if redis.call("HGET", KEYS[1], "createdAt") ~= ARGV[1] then return 0 end ' +
   'if redis.call("HGET", KEYS[1], "providerExecutionId") ~= ARGV[2] then return 0 end ' +
   'if redis.call("HGET", KEYS[1], "status") ~= "running" then return 0 end ' +
+  'if redis.call("HGET", KEYS[1], "providerLeaseRevoked") == ARGV[2] then return 0 end ' +
   'if redis.call("HGET", KEYS[1], "providerDrained") ~= "1" then return 0 end ' +
   'if redis.call("HGET", KEYS[1], "providerExecutionStartedId") == ARGV[2] ' +
   'and (ARGV[4] ~= "" or redis.call("HEXISTS", KEYS[1], "providerLeaseToken") == 1) then return 0 end ' +
   'if ARGV[4] ~= "" then redis.call("HSET", KEYS[1], "providerLeaseToken", ARGV[4], ' +
   '"providerLeaseExpiresAt", tostring(now + tonumber(ARGV[5])), "providerLeaseGraceMs", ARGV[6], "providerLeaseTtlMs", ARGV[5]) ' +
-  'else redis.call("HDEL", KEYS[1], "providerLeaseToken", "providerLeaseExpiresAt", "providerLeaseGraceMs", "providerLeaseTtlMs") end ' +
+  'else redis.call("HDEL", KEYS[1], "providerLeaseToken", "providerLeaseExpiresAt", "providerLeaseGraceMs", "providerLeaseTtlMs") ' +
+  'if ARGV[5] ~= "" then redis.call("HSET", KEYS[1], "providerLeaseExpiresAt", tostring(now + tonumber(ARGV[5]))) end end ' +
   'redis.call("HSET", KEYS[1], "providerDrained", "0", "providerExecutionStartedId", ARGV[2]) ' +
   'if ARGV[3] ~= "" then redis.call("HSET", KEYS[1], "providerExecutionOwnerId", ARGV[3]) ' +
   'else redis.call("HDEL", KEYS[1], "providerExecutionOwnerId") end return 1';
@@ -2032,6 +2043,8 @@ const KEYS = {
     `stream:{${streamId}}:subscriber-leases:${createdAt}`,
   /** Running jobs set for cleanup (global set - single slot) */
   runningJobs: 'stream:running',
+  /** Held by the server that looks for runs whose process died. */
+  lostProviderSweep: 'stream:lost_provider_sweep',
   /** Jobs paused for human review (global set - single slot) */
   requiresActionJobs: 'stream:requires_action',
   /** Terminal jobs that still owe a durable host lifecycle hook (global set). Retains
@@ -3062,8 +3075,7 @@ export class RedisJobStore implements IJobStoreV2 {
   ): Promise<boolean> {
     if (
       lease &&
-      (!lease.token ||
-        !Number.isSafeInteger(lease.ttlMs) ||
+      (!Number.isSafeInteger(lease.ttlMs) ||
         lease.ttlMs < 1 ||
         !Number.isSafeInteger(lease.graceMs) ||
         lease.graceMs < 0 ||
@@ -3101,6 +3113,79 @@ export class RedisJobStore implements IJobStoreV2 {
         provider,
       )) === 1
     );
+  }
+
+  async findLostProviders(
+    afterMs: number,
+    everyMs: number,
+    startWithinMs?: number,
+  ): Promise<LostProvider[]> {
+    if ((await this.redis.set(KEYS.lostProviderSweep, '1', 'PX', everyMs, 'NX')) == null) return [];
+    const [streamIds, [seconds]] = await Promise.all([
+      this.redis.smembers(KEYS.runningJobs),
+      this.redis.time(),
+    ]);
+    const now = Number(seconds) * 1000;
+    const read = async (streamId: string): Promise<LostProvider | null> => {
+      const [createdAt, started, expires, revoked, reserved, activeAt] = await this.redis.hmget(
+        KEYS.job(streamId),
+        'createdAt',
+        'providerExecutionStartedId',
+        'providerLeaseExpiresAt',
+        'providerLeaseRevoked',
+        'providerExecutionId',
+        'lastActiveAt',
+      );
+      const provider = started ?? reserved;
+      if (!createdAt || !provider) return null;
+      /** The claim decides which of the runs without a start are lost. */
+      const end = started
+        ? expires && Number(expires) + afterMs
+        : startWithinMs && Number(activeAt ?? createdAt) + startWithinMs;
+      if (!end || (revoked !== provider && now < end)) return null;
+      return { streamId, createdAt: Number(createdAt), provider };
+    };
+    const lost: LostProvider[] = [];
+    const BATCH_SIZE = 50;
+    for (let i = 0; i < streamIds.length; i += BATCH_SIZE) {
+      const batch = await Promise.all(streamIds.slice(i, i + BATCH_SIZE).map(read));
+      for (const found of batch) if (found) lost.push(found);
+    }
+    return lost;
+  }
+
+  async claimLostProvider(
+    { streamId, createdAt, provider }: LostProvider,
+    afterMs: number,
+    claimMs: number,
+    startWithinMs?: number,
+  ): Promise<boolean> {
+    const claimed = await this.redis.eval(
+      CLAIM_LOST_PROVIDER_LUA,
+      1,
+      KEYS.job(streamId),
+      String(createdAt),
+      provider,
+      String(afterMs),
+      String(claimMs),
+      startWithinMs == null ? '' : String(startWithinMs),
+    );
+    return claimed === 1;
+  }
+
+  async releaseLostProvider(
+    { streamId, createdAt, provider }: LostProvider,
+    epoch?: number,
+  ): Promise<boolean> {
+    const released = await this.redis.eval(
+      RELEASE_LOST_PROVIDER_LUA,
+      1,
+      KEYS.job(streamId),
+      String(createdAt),
+      provider,
+      epoch == null ? '' : String(epoch),
+    );
+    return released === 1;
   }
 
   async renewProviderLease(
@@ -4926,10 +5011,12 @@ export class RedisJobStore implements IJobStoreV2 {
     options?: { durableOnly?: boolean },
   ): Promise<{
     content: Agents.MessageContentComplex[];
+    slots?: Agents.MessageContentComplex[];
     reconstructedEventCount?: number;
     durableEventCount?: number;
     frontier?: ChunkFrontier;
     attachments?: StreamEvent[];
+    writtenArgs?: WrittenArgs;
   } | null> {
     // 1. Prefer the HOST content array (same-instance fast path): it already
     // contains host-authored steer parts the SDK graph never sees.
@@ -4984,6 +5071,9 @@ export class RedisJobStore implements IJobStoreV2 {
     // Use the same content aggregator as live streaming
     const { contentParts, aggregateContent } = createContentAggregator();
     const toolTiming = createToolTimingTracker();
+    const callArgs = new CallArgs();
+    /** An owner that predates it leaves later chunks unstamped, so they could be sent twice. */
+    let argsStamped = true;
 
     // Step ID -> content index, rebuilt from the replayed `on_run_step`
     // payloads. Those carry the index the offset wrappers shifted, whereas a
@@ -5009,7 +5099,7 @@ export class RedisJobStore implements IJobStoreV2 {
 
     const attachments: StreamEvent[] = [];
     for (const chunk of chunks) {
-      const event = chunk as { event?: string; data?: unknown };
+      const event = chunk as { event?: string; data?: unknown; emission?: unknown };
       if (!event.event || !event.data) {
         continue;
       }
@@ -5134,6 +5224,7 @@ export class RedisJobStore implements IJobStoreV2 {
           status?: Agents.RunStepClosedStatus;
           created_at?: number;
           closed_at?: number;
+          cause?: ToolCause;
         };
         const index = closed.id != null ? replayedStepIndices.get(closed.id) : undefined;
         const part = index != null ? contentParts[index] : undefined;
@@ -5149,9 +5240,22 @@ export class RedisJobStore implements IJobStoreV2 {
         continue;
       }
 
+      if (event.event === StepEvents.ON_TOOL_RATING) {
+        const { id, rating } = event.data as ToolRatingEvent;
+        const index = replayedStepIndices.get(id);
+        const part = index != null ? contentParts[index] : undefined;
+        if (part?.type === ContentTypes.TOOL_CALL && part.tool_call) {
+          part.tool_call.rating = rating;
+        }
+        continue;
+      }
+
       if (!validEvents.has(event.event)) {
         continue;
       }
+      const step = { event: event.event, data: event.data };
+      callArgs.observe(step);
+      argsStamped &&= !writesArgs(step) || parseChunkEmission(event.emission) != null;
 
       if (event.event === 'on_run_step') {
         const step = event.data as {
@@ -5228,16 +5332,20 @@ export class RedisJobStore implements IJobStoreV2 {
 
     // Filter out undefined entries
     const filtered: Agents.MessageContentComplex[] = [];
-    for (const part of contentParts) {
+    const slots: Agents.MessageContentComplex[] = [];
+    contentParts.forEach((part, index) => {
       if (part !== undefined) {
         filtered.push(part);
+        slots[index] = part;
       }
-    }
+    });
 
     const frontier = readChunkFrontier(chunks);
     return {
       content: filtered,
+      slots,
       attachments,
+      ...(argsStamped && { writtenArgs: callArgs.written }),
       ...(frontier != null && { frontier }),
       ...(options?.durableOnly === true && {
         reconstructedEventCount: chunks.length,
@@ -6342,6 +6450,8 @@ export class RedisJobStore implements IJobStoreV2 {
       previewLength: parseJobEpoch(data.previewLength) ?? undefined,
       previewActivity: CHANNEL_RUN_ACTIVITIES.find((value) => value === data.previewActivity),
       previewTasks: data.previewTasks ? parsePreviewTasks(data.previewTasks) : undefined,
+      a2aAnswers: data.a2aAnswers || undefined,
+      runTicketId: data.runTicketId || undefined,
       agentEventDeliveryKey: data.agentEventDeliveryKey || undefined,
       agentEventInvocationKey: data.agentEventInvocationKey || undefined,
       agentEventInvocationGenerationCreatedAt: data.agentEventInvocationGenerationCreatedAt
@@ -6460,6 +6570,7 @@ export class RedisJobStore implements IJobStoreV2 {
           ? true
           : undefined,
       providerExecutionStartedId: data.providerExecutionStartedId || undefined,
+      providerLeaseRevoked: data.providerLeaseRevoked || undefined,
       providerExecutionOwnerId: data.providerExecutionOwnerId || undefined,
       providerOwnerLossExecutionId: data.providerOwnerLossExecutionId || undefined,
       providerDrained: data.providerDrained != null ? data.providerDrained === '1' : undefined,
@@ -6468,6 +6579,7 @@ export class RedisJobStore implements IJobStoreV2 {
       contextUsage: data.contextUsage || undefined,
       tokenUsage: data.tokenUsage || undefined,
       pendingAction: this.parsePendingAction(data.pendingAction),
+      a2aPausedTasks: parseA2APausedTasks(data.a2aPausedTasks),
       resolvedAskUserQuestions: this.parseResolvedAskUserQuestions(data.resolvedAskUserQuestions),
       resolvedToolApprovals: parseResolvedToolApprovals(data.resolvedToolApprovals),
       pendingActionId: data.pendingActionId || undefined,

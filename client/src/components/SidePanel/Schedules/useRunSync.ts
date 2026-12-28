@@ -130,5 +130,9 @@ export default function useRunSync(schedules?: TSchedule[], observedAt?: number)
     if (moved || destinations.size > 0) {
       invalidateConversationLists(queryClient);
     }
+    if (previous != null && moved) {
+      // The run leaves the waiting rows with this list, so the history has to have it by then.
+      void queryClient.invalidateQueries([QueryKeys.scheduleRuns]);
+    }
   }, [schedules, observedAt, queryClient]);
 }

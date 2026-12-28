@@ -6,12 +6,14 @@ const {
   createPostgresFavoriteBackend,
 } = require('@librechat/data-schemas');
 const {
+  getRunSecrets,
   matchModelName,
   findMatchingPattern,
   isDeploymentSkillId,
   isSharedLinksEnabled,
   createMessageBudgetReader,
   createFavoriteRuntime,
+  createRunChargeSwitch,
   getPersistenceConfig,
   createChannelStorageConfigReader,
 } = require('@librechat/api');
@@ -29,6 +31,9 @@ const favorites = createFavoriteRuntime(
   createPostgresFavoriteBackend,
 );
 
+/** Who writes what a run costs: this process, or the web process for a separate run process. */
+const runCharges = createRunChargeSwitch();
+
 const methods = createMethods(mongoose, {
   ...fixedScheduleWrites,
   toolFavorites: favorites.methods,
@@ -39,6 +44,8 @@ const methods = createMethods(mongoose, {
   getChannelStorageConfig: channelStorageConfig.getConfig,
   getMCPAppMessageBudget: messageBudget.getBudget,
   allowSharedLinks: isSharedLinksEnabled(),
+  getRemoteKeyReader: () => getRunSecrets()?.key,
+  getRemoteCharges: runCharges.charges,
 });
 
 const seedDatabase = async () => {
@@ -50,6 +57,7 @@ const seedDatabase = async () => {
 
 module.exports = {
   ...methods,
+  runCharges,
   fixedScheduleWrites,
   initializeFavorites: (config) => favorites.initialize(getPersistenceConfig(config)),
   closeFavorites: favorites.close,

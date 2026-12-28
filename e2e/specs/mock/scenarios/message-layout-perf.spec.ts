@@ -156,17 +156,17 @@ async function assertRailHover(page: Page, dir: Direction, expectedCount: number
     const visible = items.filter((item) => item.visible);
     const target = visible[Math.floor(visible.length / 2)] ?? items[Math.floor(items.length / 2)];
     return {
-      colCenterX: colRect.left + colRect.width / 2,
       items,
       target,
     };
   }, dir);
 
   /** Sweep over the visible portion of the rail and settle on the middle visible rib. */
-  const targetY = baseline.target.btnCenterY;
-  await page.mouse.move(baseline.colCenterX, targetY - 18);
+  /** Only the marks take the pointer. The rest of the column lies over text, and leaves it to it. */
+  const { btnCenterX: targetX, btnCenterY: targetY } = baseline.target;
+  await page.mouse.move(targetX, targetY - 18);
   await waitFrames(page, 2);
-  await page.mouse.move(baseline.colCenterX, targetY);
+  await page.mouse.move(targetX, targetY);
   await waitFrames(page, 3);
 
   const hoverCheck = await rail.evaluate(
@@ -266,7 +266,7 @@ async function assertRailHover(page: Page, dir: Direction, expectedCount: number
   }
 
   /** Re-enter mid-leave: magnification resumes cleanly without stalling. */
-  await page.mouse.move(baseline.colCenterX, targetY);
+  await page.mouse.move(targetX, targetY);
   await waitFrames(page, 2);
   const reenterTransform = await ribs
     .nth(baseline.target.index)

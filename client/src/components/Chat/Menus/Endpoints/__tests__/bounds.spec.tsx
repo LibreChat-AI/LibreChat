@@ -25,6 +25,11 @@ import AnnouncerContext from '~/Providers/AnnouncerContext';
 import ModelSelector from '../ModelSelector';
 import store from '~/store';
 
+jest.mock('~/hooks/AuthContext', () => ({
+  ...jest.requireActual('~/hooks/AuthContext'),
+  useAuthContext: () => ({ user: undefined, isAuthenticated: true }),
+}));
+
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   return {

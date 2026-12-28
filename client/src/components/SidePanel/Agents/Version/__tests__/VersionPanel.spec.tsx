@@ -214,6 +214,28 @@ describe('VersionPanel', () => {
     );
   });
 
+  test('restores the chosen snapshot when another shares its name and dates', () => {
+    const snapshot = { name: 'Same name', updatedAt: '2023-01-01T00:00:00Z' };
+    const mutate = jest.fn();
+    jest.requireMock('~/data-provider').useRevertAgentVersionMutation.mockReturnValue({ mutate });
+    mockUseGetAgentVersionsQuery.mockReturnValue({
+      data: [
+        { ...snapshot, instructions: 'first' },
+        { ...snapshot, instructions: 'second' },
+      ],
+      isLoading: false,
+      error: null,
+      refetch: jest.fn(),
+    });
+
+    render(<VersionPanel />);
+    const [{ onRestore, versionContext }] = (VersionContent as jest.Mock).mock.calls.at(-1);
+    const row = versionContext.versionIds.find(({ version }) => version.instructions === 'second');
+    onRestore(row.id);
+
+    expect(mutate).toHaveBeenCalledWith({ agent_id: 'agent-123', version_index: 1 });
+  });
+
   test('memoizes agent data correctly', () => {
     mockUseGetExpandedAgentByIdQuery.mockReturnValueOnce({
       data: mockAgentData,
@@ -393,6 +415,57 @@ describe('VersionPanel', () => {
         versionContext: expect.objectContaining({
           activeVersion: expect.objectContaining({ instructionsPrompt: link }),
           versionIds: [expect.objectContaining({ isActive: true })],
+        }),
+      }),
+      expect.anything(),
+    );
+  });
+
+  test('marks a restored local version as Current rather than a newer remote version', () => {
+    const baseVersion = {
+      name: mockAgentData.name,
+      description: mockAgentData.description,
+      instructions: mockAgentData.instructions,
+      tools: mockAgentData.tools,
+      capabilities: mockAgentData.capabilities,
+      edges: mockAgentData.edges,
+    };
+    const localVersion = {
+      ...baseVersion,
+      provider: 'openAI',
+      model: 'gpt-4o',
+      updatedAt: '2023-01-01T00:00:00Z',
+    };
+    const remoteVersion = {
+      ...baseVersion,
+      provider: 'openAI',
+      model: 'a2a-alpha',
+      sdk_runtime: { id: 'a2a-alpha', protocolVersion: 1 },
+      updatedAt: '2023-01-02T00:00:00Z',
+    };
+
+    mockUseGetExpandedAgentByIdQuery.mockReturnValueOnce({
+      data: { ...mockAgentData, provider: 'openAI', model: 'gpt-4o' },
+      isLoading: false,
+      error: null,
+      refetch: jest.fn(),
+    });
+    mockUseGetAgentVersionsQuery.mockReturnValueOnce({
+      data: [localVersion, remoteVersion],
+      isLoading: false,
+      error: null,
+      refetch: jest.fn(),
+    });
+
+    render(<VersionPanel />);
+    expect(VersionContent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        versionContext: expect.objectContaining({
+          activeVersion: expect.objectContaining({ model: 'gpt-4o' }),
+          versionIds: [
+            expect.objectContaining({ isActive: false }),
+            expect.objectContaining({ isActive: true }),
+          ],
         }),
       }),
       expect.anything(),

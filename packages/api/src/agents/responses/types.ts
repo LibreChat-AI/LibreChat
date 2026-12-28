@@ -8,8 +8,18 @@
  * @see https://openresponses.org/specification
  */
 
-import type { ResponseAccounting, ScheduleMCPOutcome } from 'librechat-data-provider';
-import type { StoredResponseRecord } from '@librechat/data-schemas';
+import type {
+  ResponseAccounting,
+  ScheduleMCPOutcome,
+  ChannelRunFailureCode,
+  ToolCause,
+  ToolRating,
+} from 'librechat-data-provider';
+import type { IAgentEventActorContextMeta, StoredResponseRecord } from '@librechat/data-schemas';
+import type { SummaryContentBlock } from '@librechat/agents';
+import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
+import type { SubagentBuffer } from '../aggregation';
+import type { UsageRecord } from '../meter';
 
 export type ResponseResumeAdmissionResult =
   | {
@@ -56,7 +66,7 @@ export type TruncationValue = 'auto' | 'disabled';
 export type ServiceTier = 'auto' | 'default' | 'flex' | 'priority';
 
 /** Reasoning effort levels */
-export type ReasoningEffort = 'none' | 'low' | 'medium' | 'high' | 'xhigh';
+export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 /** Reasoning summary options */
 export type ReasoningSummary = 'concise' | 'detailed' | 'auto';
@@ -378,6 +388,10 @@ export interface ResponseRequest {
   code_environment_mode?: import('librechat-data-provider').CodeEnvironmentMode;
   /** Explicit registered workspaces for attached agents (LibreChat extension). */
   code_workspaces?: import('librechat-data-provider').CodeWorkspaceSelection[];
+  /** The person's IANA time zone, for the dates the agent is told (LibreChat extension). */
+  timezone?: string;
+  /** Keeps the person's memories out of this run, for reading and writing (LibreChat extension). */
+  memory?: 'none';
   /** Model/agent ID to use */
   model: string;
 
@@ -515,8 +529,49 @@ export interface ResponseReasoningReceipt {
   encrypted_content: string;
 }
 
+/** The summary that a run made of a conversation too long for its model. */
+export interface RunSummary {
+  part: SummaryContentBlock;
+  /** The last tool call before it, whose result it covers; absent when it came first. */
+  afterCallId?: string;
+}
+
+/** Kept with the reply for the next turn, and omitted by JSON serialization: no caller sees it. */
+export const responseSummary: unique symbol = Symbol('responseSummary');
+
+/** What the run's subagents did, by the call that started each, for the message that stores the
+ *  reply. Omitted by JSON serialization: no caller sees it. */
+export const responseSubagents: unique symbol = Symbol('responseSubagents');
+
+/** Why the run's tool calls gave no result, by call, for the message that stores the reply.
+ *  Omitted by JSON serialization: no caller sees it. */
+export const responseCauses: unique symbol = Symbol('responseCauses');
+
+/** Whether the results of the run's tool calls deliver, by call, for the message that stores the
+ *  reply. Omitted by JSON serialization: no caller sees it. */
+export const responseRatings: unique symbol = Symbol('responseRatings');
+
+/** How the run counted and shortened its context, for the next turn. Omitted by JSON serialization:
+ *  no caller sees it. */
+export const responseContextMeta: unique symbol = Symbol('responseContextMeta');
+
+/** The signatures Gemini gave with the reply, which it reads again in the next turn. Omitted by JSON
+ *  serialization: no caller sees them. */
+export const responseSignatures: unique symbol = Symbol('responseSignatures');
+
+/** The context and the cost of the run, which a chat shows with the reply. Omitted by JSON
+ *  serialization: a caller gets its usage in the fields of the protocol. */
+export const responseUsageRecord: unique symbol = Symbol('responseUsageRecord');
+
 /** Open Responses API Response - All required fields per spec */
 export interface Response {
+  [responseContextMeta]?: IAgentEventActorContextMeta;
+  [responseSignatures]?: GoogleThoughtSignatures;
+  [responseUsageRecord]?: UsageRecord;
+  [responseSummary]?: RunSummary;
+  [responseSubagents]?: ReadonlyMap<string, SubagentBuffer>;
+  [responseCauses]?: ReadonlyMap<string, ToolCause>;
+  [responseRatings]?: ReadonlyMap<string, ToolRating>;
   /** Null disables partial private reasoning for the rest of an interrupted generation. */
   [responsePrivateReasoning]?: ResponseReasoningReceipt[] | null;
   /** Nonterminal warning: do not infer completion, cancellation or permission to replay work. */
@@ -536,6 +591,8 @@ export interface Response {
    * run went without them (each `skipped`); on a failed one, why it was refused.
    */
   mcp?: ScheduleMCPOutcome[];
+  /** LibreChat extension, on a failed channel run only: why it failed, for the gateway to word. */
+  reason?: ChannelRunFailureCode;
   /** Response ID */
   id: string;
 
@@ -883,7 +940,21 @@ export interface ResponseContext {
   tools?: FunctionTool[];
   /** MCP servers the run went without, or was refused for, once its tools have loaded. */
   mcp?: ScheduleMCPOutcome[];
+  /** The model parameters the run uses, once its agent is set up. */
+  settings?: ResponseSettings;
 }
+
+/** The model parameters that a response reports. A caller's own values are not applied, except for
+ *  the reasoning effort, so these are the agent's. */
+export type ResponseSettings = Pick<
+  Response,
+  | 'top_p'
+  | 'reasoning'
+  | 'temperature'
+  | 'presence_penalty'
+  | 'frequency_penalty'
+  | 'max_output_tokens'
+>;
 
 /** Validation result for requests */
 export interface RequestValidationResult {

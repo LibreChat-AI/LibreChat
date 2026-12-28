@@ -76,3 +76,4 @@ export { default as VideoPaths } from './VideoPaths';
 export { default as SharePointIcon } from './SharePointIcon';
 export { default as SlackIcon } from './SlackIcon';
 export { default as MoonshotIcon } from './MoonshotIcon';
+export { default as ScalewayIcon } from './ScalewayIcon';

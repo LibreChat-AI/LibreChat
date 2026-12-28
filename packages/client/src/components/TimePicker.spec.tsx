@@ -25,7 +25,7 @@ function Harness({ locale = 'en-US', hour12 = true }: { locale?: string; hour12?
 }
 
 describe('TimePicker', () => {
-  it('shows the time in the locale convention and opens three columns', async () => {
+  it('shows the time in the locale convention and offers hour, minute and AM or PM', async () => {
     const user = userEvent.setup();
     render(<Harness />);
 
@@ -120,7 +120,7 @@ describe('TimePicker clock format', () => {
     expect(screen.queryByRole('radiogroup', { name: 'AM or PM' })).not.toBeInTheDocument();
   });
 
-  it('renders a meridiem column for a 24-hour LOCALE when the app says 12-hour', async () => {
+  it('renders a meridiem switch for a 24-hour LOCALE when the app says 12-hour', async () => {
     // The prop is the whole answer, deliberately: the app has already resolved its
     // Clock format setting, and re-guessing from the locale here would let the picker
     // disagree with the summary printed beside it.

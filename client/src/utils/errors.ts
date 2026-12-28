@@ -24,6 +24,18 @@ export const getResponseStatus = (error: unknown): number | undefined => {
 
 export const isNotFoundError = (error: unknown): boolean => getResponseStatus(error) === 404;
 
+/** The server answered that there is nothing here for this person to open, not that it failed. */
+export const isUnavailableError = (error: unknown): boolean => {
+  const status = getResponseStatus(error);
+  return status === 400 || status === 403 || status === 404;
+};
+
+/** A failure that asking again can fix: no answer at all, a timeout or a server error. */
+export const isTransientError = (error: unknown): boolean => {
+  const status = getResponseStatus(error);
+  return status == null || status === 408 || status >= 500;
+};
+
 /** The package's sentence keys for a refused workspace selection, typed as this app's keys. */
 export const codeWorkspaceErrorKeys = workspaceErrorKeys as Record<
   CodeWorkspaceSelectionErrorReason,
@@ -54,6 +66,30 @@ type ApiErrorData = {
   error?: unknown;
   message?: unknown;
   agent_ids?: unknown;
+  retryAfterSeconds?: unknown;
+};
+
+/**
+ * Returns the remaining retry delay in whole seconds when a failed response carries
+ * `response.data.retryAfterSeconds` or a numeric `Retry-After` header.
+ */
+export const getRetryAfterSeconds = (error: unknown): number | undefined => {
+  const fromBody = getApiErrorData(error)?.retryAfterSeconds;
+  if (typeof fromBody === 'number' && Number.isFinite(fromBody) && fromBody > 0) {
+    return Math.ceil(fromBody);
+  }
+  if (error != null && typeof error === 'object' && 'response' in error) {
+    const headers = (error as { response?: { headers?: Record<string, unknown> } }).response
+      ?.headers;
+    const rawHeader = headers?.['retry-after'] ?? headers?.['Retry-After'];
+    if (typeof rawHeader === 'string' && /^\d+$/.test(rawHeader.trim())) {
+      const parsed = Number(rawHeader.trim());
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return parsed;
+      }
+    }
+  }
+  return undefined;
 };
 
 const getNonEmptyString = (value: unknown): string | undefined => {

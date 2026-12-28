@@ -200,6 +200,7 @@ const Composer: ForwardRefExoticComponent<
   return (
     <div
       ref={surface}
+      data-toast-clear=""
       className={cn(
         'rounded-theme-surface-lg flex w-full flex-col gap-1.5 p-2.5',
         composerSurfaceClasses(),

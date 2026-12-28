@@ -1,5 +1,5 @@
 import { createMongoCheckpointRepository } from '@librechat/data-schemas';
-import { BaseCheckpointSaver, WRITES_IDX_MAP } from '@langchain/langgraph-checkpoint';
+import { BaseCheckpointSaver, INTERRUPT, WRITES_IDX_MAP } from '@langchain/langgraph-checkpoint';
 import type {
   Checkpoint,
   CheckpointMetadata,
@@ -54,6 +54,30 @@ function identity(config: RunnableConfig): CheckpointIdentity {
     owner: ownerOf(config),
     legacyCheckpointId: config.configurable?.[LIBRECHAT_LEGACY_CHECKPOINT_KEY],
   };
+}
+
+const TASKS_CHANNEL = '__pregel_tasks';
+
+/**
+ * LangGraph 1.7 saves this channel as a plain list. 1.4 reads only `[seen, list]`, and 1.7 reads
+ * both, so the old form is kept: a chat paused on this release then survives a rollback.
+ */
+function withReadableTasks(checkpoint: Checkpoint): Checkpoint {
+  const tasks = checkpoint.channel_values[TASKS_CHANNEL];
+  if (!Array.isArray(tasks) || (tasks.length === 2 && tasks.every(Array.isArray))) {
+    return checkpoint;
+  }
+  return {
+    ...checkpoint,
+    channel_values: { ...checkpoint.channel_values, [TASKS_CHANNEL]: [[], tasks] },
+  };
+}
+
+/** LangGraph 1.7 saves an interrupt as a list, usually with one entry; 1.4 expects the entry. */
+function readableWrite([channel, value]: PendingWrite): PendingWrite {
+  return channel === INTERRUPT && Array.isArray(value) && value.length === 1
+    ? [channel, value[0]]
+    : [channel, value];
 }
 
 /** LangGraph serialization and logical identity mapping, independent of the storage engine. */
@@ -193,7 +217,7 @@ export class OwnedMongoSaver extends BaseCheckpointSaver {
   ): Promise<RunnableConfig> {
     const key = identity(config);
     const [[type, bytes], [metadataType, metadataBytes]] = await Promise.all([
-      this.serde.dumpsTyped(checkpoint),
+      this.serde.dumpsTyped(withReadableTasks(checkpoint)),
       this.serde.dumpsTyped(metadata),
     ]);
     if (type !== metadataType) throw new Error('Mismatched checkpoint and metadata types');
@@ -231,7 +255,7 @@ export class OwnedMongoSaver extends BaseCheckpointSaver {
     const key = identity(config);
     if (key.checkpointId == null) throw new Error('Owned writes require a checkpoint id');
     const serialized = await Promise.all(
-      writes.map(async ([channel, value], index) => {
+      writes.map(readableWrite).map(async ([channel, value], index) => {
         const [type, bytes] = await this.serde.dumpsTyped(value);
         return { taskId, index: WRITES_IDX_MAP[channel] ?? index, channel, value: { type, bytes } };
       }),

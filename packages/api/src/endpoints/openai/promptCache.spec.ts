@@ -84,4 +84,28 @@ describe('buildPromptCacheKey', () => {
   it('keeps the user id out of the key', () => {
     expect(key({ clientOptions: { promptCacheScopeId: 'user-a' } })).not.toContain('user-a');
   });
+
+  it('normalizes toolDispatch across equivalent forms and keeps mid-conversation tool changes on one key', () => {
+    expect(key({ toolDispatch: false })).toBe(key());
+    const dispatched = key({ toolDispatch: true });
+    expect(dispatched).not.toBe(key());
+    expect(key({ toolDispatch: {} })).toBe(dispatched);
+    expect(key({ toolDispatch: { canDispatch: () => true } })).toBe(dispatched);
+
+    const lateTool = {
+      name: 'weather',
+      description: 'Look up weather',
+      defer_loading: true,
+      parameters: { type: 'object', properties: { city: { type: 'string' } } },
+    };
+    const midConversation = key({
+      toolDispatch: { canDispatch: (name: string) => name === 'weather' },
+      toolDefinitions: [
+        { ...searchTool, disabled: { reason: 'switched off' } },
+        calculatorTool,
+        lateTool,
+      ],
+    });
+    expect(midConversation).toBe(dispatched);
+  });
 });

@@ -13,11 +13,20 @@ import type {
   CodeEnvRefContent,
   AgentToolResources,
 } from 'librechat-data-provider';
+import type { CodeEnvFile } from '@librechat/agents';
 import type { AxiosInstance } from 'axios';
 import type { CodeExecutionRoute } from '../provision/service';
 import type { CodeExecutionContext } from '~/agents/execution';
 import type { TurnCaller } from '~/agents/scope';
 import type { CodeObjectInfo } from './receipt';
+import {
+  codeServerHttpAgent,
+  codeServerHttpsAgent,
+  createCodeApiUploadRegistry,
+  disposeCodeApiUploadSource,
+  isCodeApiPayloadTooLargeError,
+  withCodeApiUploadSlot,
+} from '~/utils/code';
 import {
   claimCodeDestination,
   createCodeDestinationSet,
@@ -26,13 +35,6 @@ import {
   getCodeFileDestination,
   planCodeSnapshotMounts,
 } from './destinations';
-import {
-  codeServerHttpAgent,
-  codeServerHttpsAgent,
-  createCodeApiUploadRegistry,
-  isCodeApiPayloadTooLargeError,
-  withCodeApiUploadSlot,
-} from '~/utils/code';
 import { checkCodeFileActive, getSnapshotReceipt, provesStoredContent } from './receipt';
 import { getAgentResourceFileIds, getCodeEnvScope, isCodeRefInScope } from './scope';
 import { getCodeEnvUploadFilename, getUploadedCodeEnvFilename } from './form';
@@ -71,6 +73,19 @@ export function createCodeFileUploadRef({
     provisionedAt: Date.now(),
     ...(content ? { content } : {}),
   };
+}
+
+/** A stored reference as the file entry the Code API mounts at `name`. */
+export function toCodeEnvFile(ref: CodeEnvRef, name: string): CodeEnvFile {
+  const stored = {
+    id: ref.file_id,
+    resource_id: ref.id,
+    storage_session_id: ref.storage_session_id,
+    name,
+  };
+  return ref.kind === 'skill'
+    ? { ...stored, kind: ref.kind, version: ref.version }
+    : { ...stored, kind: ref.kind };
 }
 
 export interface CodeFileInfo extends CodeObjectInfo {
@@ -544,7 +559,7 @@ export async function openCodeFileSource<T>(
         await once(source, 'readable', signal ? { signal } : undefined);
       } catch (error) {
         /* The caller never receives this stream, so nothing else can close it. */
-        source.destroy();
+        disposeCodeApiUploadSource(source);
         throw error;
       }
     }

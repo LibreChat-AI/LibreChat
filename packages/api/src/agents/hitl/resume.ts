@@ -422,7 +422,7 @@ export function findUndecidedToolCalls(
   return payload.action_requests.map((a) => a.tool_call_id).filter((id) => !decided.has(id));
 }
 
-/** Reject ambiguous or foreign decisions before adapting them to the SDK's ID-keyed map. */
+/** Reject malformed, ambiguous or foreign decisions before adapting them to the SDK's ID-keyed map. */
 export function hasInvalidToolApprovalResolutions(
   payload: Agents.ToolApprovalInterruptPayload,
   resolutions: readonly Agents.ToolApprovalResolution[],
@@ -430,6 +430,12 @@ export function hasInvalidToolApprovalResolutions(
   const requestedIds = new Set(payload.action_requests.map((request) => request.tool_call_id));
   const resolutionIds = new Set<string>();
   for (const resolution of resolutions) {
+    if (typeof resolution?.tool_call_id !== 'string') {
+      return true;
+    }
+    if (resolution.reason !== undefined && typeof resolution.reason !== 'string') {
+      return true;
+    }
     if (resolutionIds.has(resolution.tool_call_id) || !requestedIds.has(resolution.tool_call_id)) {
       return true;
     }
@@ -835,9 +841,16 @@ export function attachAskUserQuestionAnswer<
   return attachAskUserQuestionAnswers(content, [{ request, output, toolCallId }]);
 }
 
-/** Apply retained ask answers in one content pass for Redis reconstruction. */
+/**
+ * Apply retained ask answers in one content pass for Redis reconstruction. A question that a
+ * subagent put is found below its parent's call, by its id alone, since an answer without one
+ * says nothing of where it belongs.
+ */
 export function attachAskUserQuestionAnswers<
-  TPart extends { type?: string; tool_call?: { id?: unknown; name?: unknown; output?: unknown } },
+  TPart extends {
+    type?: string;
+    tool_call?: { id?: unknown; name?: unknown; output?: unknown; subagent_content?: unknown };
+  },
 >(content: TPart[], answers: readonly ResolvedAskUserQuestion[]): TPart[] {
   if (answers.length === 0) {
     return content;
@@ -871,6 +884,12 @@ export function attachAskUserQuestionAnswers<
     const part = content[index];
     const toolCall = part?.tool_call;
     if (part?.type !== 'tool_call' || toolCall?.name !== ASK_USER_QUESTION_TOOL_NAME) {
+      const below = part?.type === 'tool_call' ? toolCall?.subagent_content : undefined;
+      if (exactAnswers.size === 0 || !Array.isArray(below)) continue;
+      const nested = attachAskUserQuestionAnswers(below, [...exactAnswers.values()]);
+      if (nested === below) continue;
+      next ??= [...content];
+      next[index] = { ...part, tool_call: { ...toolCall, subagent_content: nested } };
       continue;
     }
     const toolCallId = typeof toolCall.id === 'string' ? toolCall.id : undefined;

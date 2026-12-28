@@ -75,6 +75,10 @@ export const ROLE_LOCALIZATIONS: Record<AccessRoleIds, RoleKeys> = {
     name: 'com_ui_role_viewer',
     description: 'com_ui_artifact_role_viewer_desc',
   },
+  artifact_commenter: {
+    name: 'com_ui_role_commenter',
+    description: 'com_ui_artifact_role_commenter_desc',
+  },
   artifact_editor: {
     name: 'com_ui_role_editor',
     description: 'com_ui_artifact_role_editor_desc',
@@ -94,6 +98,10 @@ export const ROLE_LOCALIZATIONS: Record<AccessRoleIds, RoleKeys> = {
   codeEnvironment_owner: {
     name: 'com_ui_role_owner',
     description: 'com_ui_code_environment_role_owner_desc',
+  },
+  slackBot_manager: {
+    name: 'com_ui_slack_bot_role_manager',
+    description: 'com_ui_slack_bot_role_manager_desc',
   },
   eventConnection_viewer: {
     name: 'com_ui_role_viewer',

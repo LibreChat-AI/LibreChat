@@ -5,9 +5,11 @@ import type {
   TMessage,
   EventSubmission,
   PtcToolCallEvent,
+  ToolProgressEvent,
   ArtifactVersionEvent,
   SubagentUpdateEvent,
   SandboxStartingEvent,
+  ToolRatingEvent,
 } from 'librechat-data-provider';
 
 export type StepEvent =
@@ -20,12 +22,14 @@ export type StepEvent =
   | { event: StepEvents.ON_TOOL_PREPARATION; data: Agents.ToolPreparationMarker }
   | { event: StepEvents.ON_RUN_STEP_COMPLETED; data: { result: Agents.ToolEndEvent } }
   | { event: StepEvents.ON_RUN_STEP_CLOSED; data: Agents.RunStepClosedEvent }
+  | { event: StepEvents.ON_TOOL_RATING; data: ToolRatingEvent }
   | { event: StepEvents.ON_SUMMARIZE_START; data: Agents.SummarizeStartEvent }
   | { event: StepEvents.ON_SUMMARIZE_DELTA; data: Agents.SummarizeDeltaEvent }
   | { event: StepEvents.ON_SUMMARIZE_COMPLETE; data: Agents.SummarizeCompleteEvent }
   | { event: StepEvents.ON_SUBAGENT_UPDATE; data: SubagentUpdateEvent }
   | { event: StepEvents.ON_SANDBOX_STARTING; data: SandboxStartingEvent }
   | { event: StepEvents.ON_PTC_TOOL_CALL; data: PtcToolCallEvent }
+  | { event: StepEvents.ON_TOOL_PROGRESS; data: ToolProgressEvent }
   | { event: StepEvents.ON_ARTIFACT_VERSION; data: ArtifactVersionEvent };
 
 /**
@@ -43,6 +47,7 @@ export type StepEffect =
   | { type: 'skill-authored' }
   | { type: 'artifact-version'; event: ArtifactVersionEvent }
   | { type: 'ptc'; event: PtcToolCallEvent; parentMessageId: string }
+  | { type: 'tool-progress'; event: ToolProgressEvent; messageId: string }
   | { type: 'subagent'; invocationKey: string; events: SubagentUpdateEvent[] }
   | { type: 'subagent-index'; conversationId: string };
 

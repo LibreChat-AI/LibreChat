@@ -1,6 +1,5 @@
 import { PrincipalType, ResourceType } from 'librechat-data-provider';
-import type { RecordAuditEntryInput } from '@librechat/data-schemas';
-import type { RecordAuditEntry } from '~/admin/audit';
+import type { RecordAuditEntryInput, RecordAuditEntryOptions } from '@librechat/data-schemas';
 import type { PermissionChange } from './types';
 import type { ServerRequest } from '~/types';
 import { getAuditActor, isAuditFailClosed, resolveAuditPolicy } from '~/admin/audit';
@@ -16,15 +15,24 @@ const canonicalPrincipalId = (type: string, id: unknown): string => {
   return type !== PrincipalType.ROLE && OBJECT_ID_HEX.test(raw) ? raw.toLowerCase() : raw;
 };
 
+/** The permission boundary carries plain identifiers, independent of the audit storage. */
+export type PermissionAuditEntry = Omit<RecordAuditEntryInput, 'actor' | 'target'> & {
+  actor: { type: RecordAuditEntryInput['actor']['type']; id?: string; name: string };
+  target: { type: string; id?: string; name?: string };
+};
+
 export type AuditPlanItem = {
-  input: RecordAuditEntryInput;
+  input: PermissionAuditEntry;
   /** Grants or widens access; only these are held back when the audit store is down. */
   widening: boolean;
 };
 
 type AclAuditDeps = {
-  recordAuditEntry: RecordAuditEntry;
-  recordAuditEntries?: (inputs: readonly RecordAuditEntryInput[]) => Promise<(boolean | null)[]>;
+  recordAuditEntry: (
+    input: PermissionAuditEntry,
+    options?: RecordAuditEntryOptions,
+  ) => Promise<unknown>;
+  recordAuditEntries?: (inputs: readonly PermissionAuditEntry[]) => Promise<(boolean | null)[]>;
   logger: { error: (message: string, error?: unknown) => void };
 };
 

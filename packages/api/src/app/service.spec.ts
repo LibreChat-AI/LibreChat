@@ -1,5 +1,4 @@
 import Keyv from 'keyv';
-import { createHash } from 'node:crypto';
 import {
   FileSources,
   PrincipalType,
@@ -26,7 +25,11 @@ import {
 } from './service';
 import { loadCustomEndpointsConfig } from '~/endpoints/custom/config';
 import { getProviderConfig } from '~/endpoints/config/providers';
+import { createRunSecrets } from '~/agents/host/secret';
 import { createEnvReferencePolicy } from './allowlist';
+import { withRunTicket } from '~/agents/host/context';
+import { resolveConfigSecret } from '~/admin/secrets';
+import { deriveRunKeys } from '~/agents/host/keys';
 import { expandCustomEndpoint } from './params';
 import { ConfigReloadError } from './loader';
 
@@ -80,8 +83,196 @@ function createDeps(overrides = {}) {
   };
 }
 
+describe('the settings of a run that was handed over', () => {
+  const sealed = (id: string) => `v3:${id.repeat(32)}:abcd`;
+  const [old, replaced] = [sealed('0'), sealed('1')];
+  const user = { role: 'USER', userId: 'uid1' };
+  /** Only the deployment's own document may set it. */
+  const keyed = (secretKey: string) => [
+    {
+      principalType: PrincipalType.ROLE,
+      principalId: BASE_CONFIG_PRINCIPAL_ID,
+      priority: 0,
+      overrides: { langfuse: { secretKey } },
+    },
+  ];
+
+  /** A run that knows `old`, and the web process answering with `settings`. */
+  function handOver(settings: Record<string, string>) {
+    const grant = {
+      keys: deriveRunKeys('f'.repeat(64), undefined),
+      settings: new Map([[old, 'old']]),
+    };
+    const ask = jest.fn(async () => settings);
+    const secrets = createRunSecrets(ask);
+    return {
+      ask,
+      run: <T>(work: () => Promise<T>) => withRunTicket('t', work, { grant, secrets }),
+    };
+  }
+  const readKey = async (service: ReturnType<typeof createAppConfigService>) =>
+    resolveConfigSecret((await service.getAppConfig(user)).langfuse?.secretKey);
+
+  it('are asked for again, once for all readers, when a key was replaced since', async () => {
+    const deps = createDeps();
+    deps.getApplicableConfigs.mockResolvedValue(keyed(replaced));
+    const service = createAppConfigService(deps);
+    const { ask, run } = handOver({ [replaced]: 'new' });
+    const read = () => Promise.all([readKey(service), readKey(service)]);
+    await expect(run(read)).resolves.toEqual(['new', 'new']);
+    await expect(run(() => readKey(service))).resolves.toBe('new');
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  it('are read anew when the cached ones hold a key the web process no longer has', async () => {
+    const deps = createDeps();
+    deps.getApplicableConfigs.mockResolvedValue(keyed(sealed('2')));
+    const service = createAppConfigService(deps);
+    await service.getAppConfig(user);
+    deps.getApplicableConfigs.mockResolvedValue(keyed(replaced));
+    const { run } = handOver({ [replaced]: 'new' });
+    await expect(run(() => readKey(service))).resolves.toBe('new');
+  });
+
+  it('count a key that opens nowhere as unset, and do not ask for it at every read', async () => {
+    const deps = createDeps();
+    deps.getApplicableConfigs.mockResolvedValue(keyed(replaced));
+    const service = createAppConfigService(deps);
+    const { ask, run } = handOver({});
+    await expect(run(() => readKey(service))).resolves.toBeUndefined();
+    await expect(run(() => readKey(service))).resolves.toBeUndefined();
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  it('are still read while the web process does not answer', async () => {
+    const deps = createDeps();
+    deps.getApplicableConfigs.mockResolvedValue(keyed(replaced));
+    const service = createAppConfigService(deps);
+    const { ask, run } = handOver({ [replaced]: 'new' });
+    ask.mockRejectedValueOnce(new Error('unavailable'));
+    await expect(run(() => readKey(service))).resolves.toBeUndefined();
+    await expect(run(() => readKey(service))).resolves.toBe('new');
+  });
+
+  it('are used once they arrive, by a reader of the same cached settings', async () => {
+    const files = {
+      type: 'streamable-http',
+      url: 'https://files.example.com/mcp',
+      apiKey: { source: 'admin', authorization_type: 'bearer', key: replaced },
+    };
+    const deps = createDeps();
+    const [layer] = keyed(old);
+    deps.getApplicableConfigs.mockResolvedValue([
+      { ...layer, overrides: { mcpServers: { files } } },
+    ]);
+    const service = createAppConfigService(deps);
+    const { ask, run } = handOver({});
+    const read = async () => {
+      const server = (await service.getAppConfig(user)).mcpConfig?.files;
+      return server && 'apiKey' in server ? server.apiKey?.key : undefined;
+    };
+    ask.mockRejectedValue(new Error('unavailable'));
+    await expect(run(read)).resolves.toBe('');
+    await expect(run(read)).resolves.toBe('');
+    const reads = deps.getApplicableConfigs.mock.calls.length;
+    ask.mockResolvedValue({ [replaced]: 'new' });
+    await expect(run(read)).resolves.toBe('new');
+    expect(deps.getApplicableConfigs).toHaveBeenCalledTimes(reads);
+  });
+
+  it('are not asked for while the run knows every key, nor in one process', async () => {
+    const deps = createDeps();
+    deps.getApplicableConfigs.mockResolvedValue(keyed(old));
+    const service = createAppConfigService(deps);
+    const { ask, run } = handOver({});
+    await expect(run(() => readKey(service))).resolves.toBe('old');
+    expect(ask).not.toHaveBeenCalled();
+  });
+});
+
 describe('createAppConfigService', () => {
   describe('getAppConfig', () => {
+    describe('revision', () => {
+      const override = (configVersion: number, modelSelect: boolean) => ({
+        principalType: 'role',
+        principalId: 'USER',
+        priority: 1,
+        configVersion,
+        overrides: { interface: { modelSelect } },
+      });
+      const read = async (overrides = {}) => {
+        const { getAppConfig } = createAppConfigService(createDeps(overrides));
+        const first = await getAppConfig({ role: 'USER' });
+        const cached = await getAppConfig({ role: 'USER' });
+        expect(cached.revision).toBe(first.revision);
+        return first.revision;
+      };
+
+      it('is the same on every instance that serves the same settings', async () => {
+        const base = await read();
+        expect(base).toMatch(/^[0-9a-f]{64}$/);
+        expect(await read()).toBe(base);
+        const stored = { getApplicableConfigs: jest.fn().mockResolvedValue([override(1, false)]) };
+        expect(await read(stored)).toBe(await read(stored));
+      });
+
+      it('changes with librechat.yaml and with a stored override', async () => {
+        const base = await read();
+        const yaml = jest.fn().mockResolvedValue({ interfaceConfig: { modelSelect: false } });
+        expect(await read({ loadBaseConfig: yaml })).not.toBe(base);
+        const one = await read({
+          getApplicableConfigs: jest.fn().mockResolvedValue([override(1, false)]),
+        });
+        const two = await read({
+          getApplicableConfigs: jest.fn().mockResolvedValue([override(2, true)]),
+        });
+        expect(new Set([base, one, two]).size).toBe(3);
+      });
+    });
+
+    it('hands a config merged from stored overrides on once, and not the base config', async () => {
+      const onConfigMerged = jest.fn();
+      const deps = createDeps({ onConfigMerged });
+      const { getAppConfig } = createAppConfigService(deps);
+      await getAppConfig();
+      expect(onConfigMerged).not.toHaveBeenCalled();
+
+      deps.getApplicableConfigs.mockResolvedValue([
+        {
+          principalType: PrincipalType.ROLE,
+          principalId: 'USER',
+          priority: 10,
+          overrides: { interface: { modelSelect: false } },
+        },
+      ]);
+      const merged = await getAppConfig({ role: 'USER' });
+      await getAppConfig({ role: 'USER' });
+      expect(onConfigMerged).toHaveBeenCalledTimes(1);
+      expect(onConfigMerged).toHaveBeenCalledWith(merged);
+    });
+
+    it('serves and caches what the check of a merged config returns', async () => {
+      const deps = createDeps({
+        onConfigMerged: async (config: AppConfig) => ({
+          ...config,
+          registration: { checked: true },
+        }),
+      });
+      const { getAppConfig } = createAppConfigService(deps);
+      deps.getApplicableConfigs.mockResolvedValue([
+        {
+          principalType: PrincipalType.ROLE,
+          principalId: 'USER',
+          priority: 10,
+          overrides: { interface: { modelSelect: false } },
+        },
+      ]);
+      const checked = expect.objectContaining({ registration: { checked: true } });
+      expect(await getAppConfig({ role: 'USER' })).toEqual(checked);
+      expect(await getAppConfig({ role: 'USER' })).toEqual(checked);
+      expect(deps.getApplicableConfigs).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps tenant usage coverage independent of user and role overrides', async () => {
       const deps = createDeps();
       const deployment = {
@@ -1229,9 +1420,7 @@ describe('createAppConfigService', () => {
           const deps = createDeps({ getCache: () => cache });
           const service = createAppConfigService(deps);
           const base = await service.getAppConfig({ baseOnly: true });
-          const scopeVersion = createHash('sha256')
-            .update(JSON.stringify([base, false, undefined]))
-            .digest('hex');
+          const scopeVersion = base.revision;
           const tenant = tenantId ? `${tenantId}:tenant` : '__default__:global';
           const legacyKey = `_OVERRIDE_:${tenant}:USER:uid1:base-v2:${scopeVersion}`;
           const options = { role: 'USER', userId: 'uid1', tenantId };
@@ -1246,7 +1435,7 @@ describe('createAppConfigService', () => {
             legacyEntry === 'missing' ? undefined : legacyValue,
           );
           expect(
-            await legacyCache.get(`_OVERRIDE_:${tenant}:USER:uid1:base-v3:${scopeVersion}`),
+            await legacyCache.get(`_OVERRIDE_:${tenant}:USER:uid1:base-v4:${scopeVersion}`),
           ).toBe(BASE_OVERRIDE_SENTINEL);
 
           // A legacy replica can populate its own key after the new replica writes.
@@ -1452,7 +1641,7 @@ describe('createAppConfigService', () => {
       const cachedKeys = [...deps._cache._store.keys()];
       const overrideKey = cachedKeys.find((k) => k.includes('_OVERRIDE_:'));
       expect(overrideKey).toMatch(
-        /^app_config:_OVERRIDE_:__default__:global:uid1:base-v3:[a-f0-9]{64}$/,
+        /^app_config:_OVERRIDE_:__default__:global:uid1:base-v4:[a-f0-9]{64}$/,
       );
     });
 
@@ -1621,7 +1810,7 @@ describe('createAppConfigService', () => {
           k.includes('_OVERRIDE_:'),
         );
         expect(overrideKey).toMatch(
-          /^app_config:_OVERRIDE_:tenant-a:tenant:USER:base-v3:[a-f0-9]{64}$/,
+          /^app_config:_OVERRIDE_:tenant-a:tenant:USER:base-v4:[a-f0-9]{64}$/,
         );
         expect(overrideKey).not.toContain('__default__');
       });
@@ -1826,7 +2015,7 @@ describe('createAppConfigService', () => {
       expect([...deps._cache._store.keys()]).toEqual(
         expect.arrayContaining([
           expect.stringMatching(
-            /^app_config:_OVERRIDE_:__default__:global:USER:uid1:base-v3:[a-f0-9]{64}$/,
+            /^app_config:_OVERRIDE_:__default__:global:USER:uid1:base-v4:[a-f0-9]{64}$/,
           ),
         ]),
       );

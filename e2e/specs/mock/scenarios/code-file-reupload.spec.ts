@@ -18,7 +18,7 @@ import {
 } from '../helpers';
 
 /**
- * An agent's Run Code file is uploaded to the code environment again whenever its stored copy
+ * An agent's Run code file is uploaded to the code environment again whenever its stored copy
  * there is not confirmed live, which the fake code server never confirms. One such upload that
  * reaches the server and then fails has an unknown outcome; the next turn must still upload the
  * file again instead of failing the same way for as long as the server process runs.
@@ -63,13 +63,13 @@ async function selectAgent(page: Page, agent: AgentDetail) {
   await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
   await page.getByRole('option', { name: agent.name }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(agent.name ?? '');
-  await form.getByRole('button', { name: 'Select Agent' }).click();
+  await form.getByRole('button', { name: 'Select agent' }).click();
 }
 
 const uploadsOf = async (page: Page, filename: string) =>
   (await getCodeProvisionedUploads(page)).filter((upload) => upload.filename === filename);
 
-test('an agent answers the next message after its Run Code file upload failed once @scenario:agent-code-file-recovers-after-lost-upload', async ({
+test('an agent answers the next message after its Run code file upload failed once @scenario:agent-code-file-recovers-after-lost-upload', async ({
   page,
 }) => {
   test.setTimeout(120000);

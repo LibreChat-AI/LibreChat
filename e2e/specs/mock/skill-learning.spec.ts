@@ -170,7 +170,7 @@ test.describe('skill learning', () => {
   test('a temporary chat cannot change a skill', async ({ page }) => {
     const { id, name } = await seedSkill(page, 'automatic');
     await startChat(page);
-    await page.getByRole('button', { name: 'Temporary Chat', exact: true }).click();
+    await page.getByRole('button', { name: 'Temporary chat', exact: true }).click();
     await sendMessage(page, editPrompt(name));
     /** The edit tool is withheld from a temporary chat, so the model cannot even attempt it. */
     await expect(messagesView(page).getByText(/edit_file was not advertised/)).toBeVisible({

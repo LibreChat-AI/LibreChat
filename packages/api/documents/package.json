@@ -1,0 +1,28 @@
+{
+  "name": "@librechat/documents",
+  "version": "0.1.0",
+  "description": "The document parsers of LibreChat as a program that reads one file and ends",
+  "license": "MIT",
+  "homepage": "https://librechat.ai",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LibreChat-AI/LibreChat",
+    "directory": "packages/api/documents"
+  },
+  "bugs": {
+    "url": "https://github.com/LibreChat-AI/LibreChat/issues"
+  },
+  "exports": {
+    "./worker": "./dist/worker.cjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

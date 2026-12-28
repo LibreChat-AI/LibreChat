@@ -180,6 +180,24 @@ describe('useSpeechToTextBrowser', () => {
     expect(second.result.current.isListening).toBe(true);
   });
 
+  it('does not abort another composer recording when a second composer calls abortRecording', () => {
+    const first = setup();
+    const second = setup();
+    act(() => {
+      first.result.current.startRecording(1);
+    });
+    mockAbortListening.mockClear();
+    mockResetTranscript.mockClear();
+
+    act(() => {
+      second.result.current.abortRecording();
+    });
+
+    expect(mockAbortListening).not.toHaveBeenCalled();
+    expect(mockResetTranscript).not.toHaveBeenCalled();
+    expect(first.result.current.isListening).toBe(true);
+  });
+
   /* The recognizer outlives any one composer. One that goes away mid-take has to end the take,
      or the microphone stays open with nothing on the page showing it or able to stop it. */
   it('ends its own take when the composer goes away, and leaves one it does not own', () => {

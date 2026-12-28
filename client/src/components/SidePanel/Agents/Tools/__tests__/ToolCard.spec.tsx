@@ -32,13 +32,14 @@ const skill: AgentItem = {
 };
 
 describe('ToolCard', () => {
-  test('renders item name and description', () => {
-    render(<ToolCard item={skill} selected={false} onToggle={jest.fn()} />);
-    expect(screen.getByText('Reviewer')).toBeInTheDocument();
-    expect(screen.getByText('Review PRs')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Reviewer/ })).toHaveAccessibleName(
-      /com_ui_tools_kind_skills/,
+  test('announces only the skill name and available description', () => {
+    const { rerender } = render(<ToolCard item={skill} selected={false} onToggle={jest.fn()} />);
+    expect(screen.getByRole('button', { name: 'Reviewer Review PRs' })).toBeVisible();
+
+    rerender(
+      <ToolCard item={{ ...skill, description: '' }} selected={false} onToggle={jest.fn()} />,
     );
+    expect(screen.getByRole('button', { name: 'Reviewer' })).toBeVisible();
   });
 
   test('clicking the card invokes onToggle with the item', () => {

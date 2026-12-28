@@ -144,14 +144,18 @@ jest.mock('~/utils', () => ({
   createProviderOption: jest.fn((provider: string) => ({ value: provider, label: provider })),
   getAvailableAgentSelection: jest.requireActual('~/utils/agentModelSelection')
     .getAvailableAgentSelection,
+  getInitialAgentSelection: jest.requireActual('~/utils/agentModelSelection')
+    .getInitialAgentSelection,
   getApiErrorAgentIds: jest.requireActual('~/utils/errors').getApiErrorAgentIds,
   getApiErrorMessage: jest.requireActual('~/utils/errors').getApiErrorMessage,
+  validateEmail: jest.requireActual('~/utils/email').validateEmail,
   getDefaultAgentFormValues: jest.fn(() => ({
     id: '',
     name: '',
     description: '',
     model: '',
     provider: '',
+    tools: [],
   })),
 }));
 
@@ -610,6 +614,70 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
         expect(capturedFormMethods?.getValues('model')).toBe('');
       });
       expect(localStorage.getItem('lastAgentModel')).toBeNull();
+    });
+
+    it('preselects the sole allowed provider and its first model on a new agent', async () => {
+      const { mockUseGetAgentByIdQuery } = setupMocks();
+      mockAgentQuery(mockUseGetAgentByIdQuery, {});
+      (dataService.createAgent as jest.Mock).mockResolvedValue(createMockAgent());
+      mockFormDefaults = { id: '', name: 'Solo Agent', provider: '', model: '' };
+      mockAgentPanelContext = {
+        ...mockAgentPanelContext,
+        endpointsConfig: { custom: {}, other: {} },
+        agentsConfig: { allowedProviders: ['custom'] },
+        agent_id: undefined,
+      };
+      mockModelsQuery = createModelsQuery({ custom: ['first-model', 'second-model'] });
+
+      const { container } = render(<AgentPanel />, { wrapper: createWrapper() });
+
+      await waitFor(() => {
+        expect(capturedFormMethods?.getValues('provider')).toEqual({
+          value: 'custom',
+          label: 'custom',
+        });
+        expect(capturedFormMethods?.getValues('model')).toBe('first-model');
+      });
+      expect(capturedFormMethods?.formState.dirtyFields.provider).toBeUndefined();
+      expect(capturedFormMethods?.formState.dirtyFields.model).toBeUndefined();
+
+      fireEvent.submit(container.querySelector('form')!);
+      await act(async () => {
+        mockFormSubmitHandler?.();
+      });
+
+      await waitFor(() =>
+        expect(dataService.createAgent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            name: 'Solo Agent',
+            provider: 'custom',
+            model: 'first-model',
+          }),
+        ),
+      );
+    });
+
+    it('leaves provider and model unselected when multiple providers are allowed', async () => {
+      const { mockUseGetAgentByIdQuery } = setupMocks();
+      mockAgentQuery(mockUseGetAgentByIdQuery, {});
+      mockFormDefaults = { id: '', name: 'Multi Agent', provider: '', model: '' };
+      mockAgentPanelContext = {
+        ...mockAgentPanelContext,
+        endpointsConfig: { custom: {}, other: {} },
+        agentsConfig: { allowedProviders: ['custom', 'other'] },
+        agent_id: undefined,
+      };
+      mockModelsQuery = createModelsQuery({
+        custom: ['first-model'],
+        other: ['other-model'],
+      });
+
+      render(<AgentPanel />, { wrapper: createWrapper() });
+
+      await waitFor(() => {
+        expect(capturedFormMethods?.getValues('provider')).toBe('');
+        expect(capturedFormMethods?.getValues('model')).toBe('');
+      });
     });
 
     it('withholds the seeded catalogue until the mounted fetch resolves', async () => {
@@ -1991,6 +2059,38 @@ describe('AgentPanel - full page', () => {
       expect(setupMocks().mockUpdateAgent).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+      ['drops what the switch to a remote agent cleared', 'agent-123', []],
+      ['keeps the tools of an agent opened meanwhile', 'agent-456', ['calculator']],
+    ])('%s', async (_name, openId, tools) => {
+      const sdk_runtime = { id: 'travel', protocolVersion: 1 as const };
+      mockAgentPanelContext.endpointsConfig = {
+        openai: {},
+        agents: { a2aAgents: [{ id: 'travel', label: 'Travel desk' }] },
+      };
+      const finish = pendingUpdate();
+      render(<AgentPanel />, { wrapper: createPageWrapper() });
+      act(() => {
+        capturedFormMethods?.setValue('id', 'agent-123');
+        capturedFormMethods?.setValue('sdk_runtime', sdk_runtime, { shouldDirty: true });
+      });
+      act(() => mockFooterProps?.onStartChat?.());
+      act(() => {
+        mockFormSubmitHandler?.();
+      });
+      await waitFor(() => expect(setupMocks().mockUpdateAgent).toHaveBeenCalledTimes(1));
+      act(() => {
+        capturedFormMethods?.setValue('id', openId);
+        capturedFormMethods?.setValue('sdk_runtime', sdk_runtime);
+        capturedFormMethods?.setValue('tools', ['calculator']);
+      });
+      await act(async () => {
+        finish();
+      });
+      await waitFor(() => expect(mockShowToast).toHaveBeenCalled());
+      expect(capturedFormMethods?.getValues('tools')).toEqual(tools);
+    });
+
     it('stays in the editor when the avatar upload after the save fails', async () => {
       const finish = pendingUpdate();
       const upload = dataService.uploadAgentAvatar as jest.Mock;
@@ -2120,4 +2220,31 @@ describe('AgentPanel - full page', () => {
     expect(screen.getByText(/Agent Config/)).toBeInTheDocument();
     expect(screen.getByRole('dialog')).toHaveTextContent('Model Panel');
   });
+
+  it.each([
+    ['short name', { name: 'ab', email: '' }, 'name', 'com_ui_support_contact_name_min_length'],
+    [
+      'invalid email',
+      { name: '', email: 'not-an-email' },
+      'email',
+      'com_ui_support_contact_email_invalid',
+    ],
+  ] as const)(
+    'blocks saving from the builder panel and opens Advanced when support_contact has %s',
+    async (_label, support_contact, field, expectedMessage) => {
+      const { mockUseGetAgentByIdQuery, mockUpdateAgent } = setupMocks();
+      mockAgentQuery(mockUseGetAgentByIdQuery, {});
+      mockFormDefaults = { support_contact };
+
+      await renderAndSubmitForm();
+
+      await waitFor(() => {
+        expect(mockAgentPanelContext.setActivePanel).toHaveBeenCalledWith('advanced');
+      });
+      expect(mockUpdateAgent).not.toHaveBeenCalled();
+      expect(capturedFormMethods?.formState.errors.support_contact?.[field]?.message).toBe(
+        expectedMessage,
+      );
+    },
+  );
 });

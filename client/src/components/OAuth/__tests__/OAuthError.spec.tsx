@@ -27,12 +27,20 @@ describe('OAuthError', () => {
   it('announces the failed sign-in with the flow it names', () => {
     renderAt('/oauth/error?error=callback_failed&flow=flow-a');
     expect(mockAnnounce).toHaveBeenCalledTimes(1);
-    expect(mockAnnounce).toHaveBeenCalledWith({ outcome: 'failed', flowId: 'flow-a' });
+    expect(mockAnnounce).toHaveBeenCalledWith({
+      outcome: 'failed',
+      flowId: 'flow-a',
+      error: 'callback_failed',
+    });
   });
 
   it('announces a failure without a flow when the redirect names none', () => {
     renderAt('/oauth/error?error=invalid_state');
-    expect(mockAnnounce).toHaveBeenCalledWith({ outcome: 'failed', flowId: undefined });
+    expect(mockAnnounce).toHaveBeenCalledWith({
+      outcome: 'failed',
+      flowId: undefined,
+      error: 'invalid_state',
+    });
   });
 
   it('maps a known error code to its message', () => {
@@ -40,4 +48,29 @@ describe('OAuthError', () => {
     expect(screen.getByRole('heading', { name: 'com_ui_oauth_error_title' })).toBeInTheDocument();
     expect(screen.getByText('com_ui_oauth_error_invalid_state')).toBeInTheDocument();
   });
+
+  it.each([
+    ['csrf_validation_failed', 'com_ui_oauth_error_session_required'],
+    ['access_denied', 'com_ui_oauth_error_access_denied'],
+    ['invalid_scope', 'com_ui_oauth_error_invalid_scope'],
+    ['invalid_client', 'com_ui_oauth_error_invalid_client'],
+    ['unauthorized_client', 'com_ui_oauth_error_unauthorized_client'],
+    ['invalid_grant', 'com_ui_oauth_error_invalid_grant'],
+    ['invalid_request', 'com_ui_oauth_error_invalid_request'],
+    ['invalid_target', 'com_ui_oauth_error_invalid_target'],
+    ['unsupported_grant_type', 'com_ui_oauth_error_unsupported_grant_type'],
+    ['server_error', 'com_ui_oauth_error_server_error'],
+    ['temporarily_unavailable', 'com_ui_oauth_error_temporarily_unavailable'],
+  ])('maps standard OAuth error code %s to %s', (code, expectedKey) => {
+    renderAt(`/oauth/error?error=${code}`);
+    expect(screen.getByText(expectedKey)).toBeInTheDocument();
+  });
+
+  it.each(['unknown_error', 'custom_provider_error'])(
+    'falls back to the generic message for unknown code %s',
+    (code) => {
+      renderAt(`/oauth/error?error=${code}`);
+      expect(screen.getByText('com_ui_oauth_error_generic')).toBeInTheDocument();
+    },
+  );
 });

@@ -1,4 +1,5 @@
 import { Readable } from 'node:stream';
+import { createReadStream } from 'node:fs';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { FileSources } from 'librechat-data-provider';
 import { createHash, generateKeyPairSync } from 'node:crypto';
@@ -345,6 +346,28 @@ describe('createProvisionService', () => {
 
       await expect(digest).rejects.toThrow('deadline');
       expect(stream.destroyed).toBe(true);
+    });
+  });
+
+  describe('a Stop while storage is still opening', () => {
+    it('keeps the process up when the stored file is gone', async () => {
+      const controller = new AbortController();
+      let closed: Promise<void> | undefined;
+      const { service } = buildService({
+        getStrategyFunctions: () => ({
+          getDownloadStream: async () => {
+            const stream = createReadStream('/nonexistent/librechat-missing.csv');
+            closed = new Promise((resolve) => stream.once('close', () => resolve()));
+            controller.abort('stopped');
+            return stream;
+          },
+        }),
+      });
+
+      await expect(
+        service.digestFile({ req, file: makeFile(), signal: controller.signal }),
+      ).rejects.toBe('stopped');
+      await closed;
     });
   });
 

@@ -39,6 +39,9 @@ const EDIT_SKILL_TITLE_MARKER = 'E2E_EDIT_SKILL_TITLE:';
 /** Followed by JSON, `{"name","args","repair"?}`, up to the end of the message: the call to make, and
  *  what to change if the result says that the artifact displays with errors. */
 const ARTIFACT_CALL_MARKER = 'E2E_ARTIFACT_CALL:';
+/** Followed by JSON, `{"name","args"}`, up to the end of the message: one call of a tool that is
+ *  found through the tool search first. */
+const DEFERRED_CALL_MARKER = 'E2E_DEFERRED_CALL:';
 const ASSERT_SKILLS_MARKER = 'E2E_ASSERT_SKILLS:';
 const ASSERT_MANUAL_SKILL_MARKER = 'E2E_ASSERT_MANUAL_SKILL:';
 const INVOKE_SKILL_MARKER = 'E2E_INVOKE_SKILL:';
@@ -162,6 +165,8 @@ const MARKDOWN_REPLY_MARKER = 'E2E_MARKDOWN_REPLY';
 /** Display and inline math, so a spec can tell KaTeX rendered (it loads on first need). */
 const MATH_REPLY_MARKER = 'E2E_MATH_REPLY';
 const STREAMING_MARKDOWN_REPLY_MARKER = 'E2E_STREAMING_MARKDOWN_REPLY';
+/** Two code blocks whose lines, one of them a single unbroken token, run past a phone's width. */
+const LONG_CODE_REPLY_MARKER = 'E2E_LONG_CODE_REPLY';
 const HIGHLIGHT_CODE_MARKER = 'E2E_HIGHLIGHT_CODE:';
 const STATEFUL_CODE_MARKER = 'E2E_STATEFUL_CODE:';
 /** Two prose paragraphs, so a spec can select the message's *closing* block. */
@@ -169,6 +174,12 @@ const PARAGRAPHS_REPLY_MARKER = 'E2E_PARAGRAPHS_REPLY';
 const MERMAID_ARTIFACT_REPLY_MARKER = 'E2E_MERMAID_ARTIFACT_REPLY';
 const LARGE_MERMAID_ARTIFACT_REPLY_MARKER = 'E2E_LARGE_MERMAID_ARTIFACT_REPLY';
 const HTML_ARTIFACT_REPLY_MARKER = 'E2E_HTML_ARTIFACT_REPLY';
+/** Replies with one artifact of the `type` and `body` in the JSON that follows, so that sending it
+ *  again with another body is an update of the same artifact. */
+const ARTIFACT_VERSION_MARKER = 'E2E_ARTIFACT_VERSION:';
+/** Slow enough that the pane opens Preview on the closing `:::` well before the text after it
+ *  completes the new version. */
+const ARTIFACT_VERSION_CHUNK_DELAY_MS = 400;
 const TWO_ARTIFACT_REPLY_MARKER = 'E2E_TWO_ARTIFACT_REPLY';
 const BACKGROUND_DISPATCH_MARKER = 'E2E_BACKGROUND_DISPATCH:';
 const BACKGROUND_COLLECT_MARKER = 'E2E_BACKGROUND_COLLECT:';
@@ -179,6 +190,8 @@ const FLUX_IMAGE_MARKER = 'E2E_FLUX_IMAGE:';
  *  the same turn, `code` only runs bash_tool, for a turn after the image was generated. */
 const IMAGE_CODE_MARKER = 'E2E_IMAGE_CODE:';
 const FLUX_TOOL_NAME = 'flux';
+/** `E2E_OAI_IMAGE:<generate|edit>:<url|foreign>:<label>` calls an OpenAI image tool. */
+const OAI_IMAGE_MARKER = 'E2E_OAI_IMAGE:';
 const INVALID_TOOL_ARGS_MARKER = 'E2E_INVALID_TOOL_ARGS:';
 /** `E2E_WATCH:<owner/repo#number>` calls the agent events `watch` tool on that pull request and
  *  `E2E_UNWATCH:<owner/repo#number>` calls `unwatch`. The reply says the tool was not offered
@@ -203,6 +216,8 @@ const SUBAGENT_ACTIVITY_MARKER = 'E2E_SUBAGENT_ACTIVITY:';
 const SUBAGENT_ACTIVITY_CHILD_MARKER = 'E2E_SUBAGENT_ACTIVITY_CHILD:';
 const RUN_FILES_MARKER = 'E2E_RUN_FILES:';
 const RUN_FILES_CHILD_MARKER = 'E2E_RUN_FILES_CHILD:';
+const SUBAGENT_CODE_MARKER = 'E2E_SUBAGENT_CODE:';
+const SUBAGENT_CODE_CHILD_MARKER = 'E2E_SUBAGENT_CODE_CHILD:';
 const RUN_FILES_FOLLOWUP_MARKER = 'E2E_RUN_FILES_FOLLOWUP:';
 const RUN_FILE_VERSIONS_MARKER = 'E2E_RUN_FILE_VERSIONS:';
 const RUN_FILE_VERSIONS_CHILD_MARKER = 'E2E_RUN_FILE_VERSIONS_CHILD:';
@@ -855,6 +870,24 @@ function replyResponses(text) {
     };
   }
 
+  if (text.includes(ARTIFACT_VERSION_MARKER)) {
+    const { type, body } = JSON.parse(text.split(ARTIFACT_VERSION_MARKER)[1]);
+    return {
+      sleep: ARTIFACT_VERSION_CHUNK_DELAY_MS,
+      responses: [
+        [
+          `:::artifact{identifier="e2e-version" type="${type}" title="E2E Versions"}`,
+          '```',
+          body,
+          '```',
+          ':::',
+          '',
+          'This version is ready.',
+        ].join('\n'),
+      ],
+    };
+  }
+
   if (text.includes(TWO_ARTIFACT_REPLY_MARKER)) {
     return {
       responses: [
@@ -915,6 +948,27 @@ function replyResponses(text) {
         ].join('\n'),
       ],
       sleep: SLOW_CHUNK_DELAY_MS,
+    };
+  }
+
+  if (text.includes(LONG_CODE_REPLY_MARKER)) {
+    return {
+      responses: [
+        [
+          'Here are two long lines.',
+          '',
+          '```python',
+          'def greet(name):',
+          '    message = f"Hello, {name}! This line is deliberately long so it runs well past the right edge of the code block."',
+          '    token = "3f9a1c0e7b2d4a6f8c1e3b5d7f9a0c2e4b6d8f0a1c3e5b7d9f2a4c6e8b0d1f3a5c7e9b2d4f6a8c0e1b3d5f7a9c2e4"',
+          '    return message',
+          '```',
+          '',
+          '```bash',
+          'docker run --rm --env-file .env --publish 3080:3080 --volume "$PWD/librechat.yaml:/app/librechat.yaml" example/librechat:latest',
+          '```',
+        ].join('\n'),
+      ],
     };
   }
 
@@ -1245,12 +1299,18 @@ class UsageEmittingFakeChatModel extends FakeChatModel {
         let chunks;
         if (typeof toolCall.rawArgs === 'string') {
           chunks = ['', serializedArgs];
+        } else if (toolCall.hold) {
+          const cut = serializedArgs.indexOf(toolCall.hold.after) + toolCall.hold.after.length;
+          chunks = ['', serializedArgs.slice(0, cut), serializedArgs.slice(cut)];
         } else if (toolCall.streamArgs) {
           chunks = serializedArgs.match(/.{1,64}/gs) ?? [''];
         } else {
           chunks = [serializedArgs];
         }
         for (const [chunkIndex, args] of chunks.entries()) {
+          if (toolCall.hold && chunkIndex === chunks.length - 1) {
+            await toolCall.hold.released();
+          }
           const toolCallChunk = {
             name: chunkIndex === 0 ? toolCall.name : undefined,
             args,
@@ -1757,9 +1817,23 @@ async function untilFollowed(id, signal) {
   throw new Error('No browser follows the run of this artifact call');
 }
 
-/** Makes one call of the artifact tools, as the prompt spells it out, and says what came of it. */
+/** Waits until a spec writes the release file it named, so that it decides when the run goes on. */
+async function untilReleased(name, signal) {
+  const release = path.resolve(__dirname, '../.generated', `${name}.release`);
+  const deadline = Date.now() + 90_000;
+  while (!fs.existsSync(release)) {
+    signal?.throwIfAborted();
+    if (Date.now() >= deadline) throw new Error(`Gate timed out: ${name}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+/**
+ * Makes one call of the artifact tools, as the prompt spells it out, and says what came of it. With
+ * `hold`, it writes the arguments up to the text `after` and goes on once `id` is released.
+ */
 function artifactCallResponses(text, toolNames, conversationId) {
-  const { name, args, repair } = JSON.parse(
+  const { name, args, repair, hold } = JSON.parse(
     text.slice(text.indexOf(ARTIFACT_CALL_MARKER) + ARTIFACT_CALL_MARKER.length),
   );
   if (!toolNames.has(name)) {
@@ -1786,7 +1860,9 @@ function artifactCallResponses(text, toolNames, conversationId) {
       const saved = heard(first);
       if (!saved) {
         await untilFollowed(conversationId, options?.signal);
-        return { response: '', toolCalls: [first] };
+        const released = () => untilReleased(`artifact-call-${hold.id}`, options?.signal);
+        const held = hold && { streamArgs: true, hold: { after: hold.after, released } };
+        return { response: '', toolCalls: [{ ...first, ...held }] };
       }
       const { artifact_id, version, render, error: refusal } = saved;
       if (refusal) {
@@ -2612,6 +2688,26 @@ function subagentResultResponses(text) {
 }
 
 /**
+ * `E2E_SUBAGENT_TASK:<childId>:<task>`: the parent gives the child that task, word for word, and
+ * repeats what came back. The child answers by itself: nothing here speaks for it. Read from the
+ * messages of the call, so that it goes on after a pause.
+ */
+function subagentTaskInvocationResponse(messages) {
+  const [, childId, task] =
+    getLatestUserText(messages).match(/E2E_SUBAGENT_TASK:([^:\s]+):([^\n]+)/) ?? [];
+  if (!task) {
+    return null;
+  }
+  const id = 'call_e2e_subagent_task';
+  const result = findToolMessage(messages, id);
+  if (result) {
+    return { response: `The parent was told: ${getContentText(result.content)}` };
+  }
+  const args = { description: task, subagent_type: childId };
+  return { response: '', toolCalls: [{ id, name: 'subagent', args, type: 'tool_call' }] };
+}
+
+/**
  * `E2E_SUBAGENT_CHAIN:<relayId>:<childId>:<label>`: the parent calls the relay agent, the relay
  * calls the child from inside its own run, and the child's streamed answer comes back through both.
  */
@@ -2754,6 +2850,7 @@ function runFilesResponses(text) {
             command: `printf 'source,count\\npdf,1\\n' > /mnt/data/${outputName}\n# E2E_RUN_FILE_ARTIFACT:${label}`,
           });
         }
+        if (code.status === 'error') return failure('child code was refused', code);
         const catalog = resultFor(messages, 'artifacts');
         if (!catalog) return call('artifacts', 'list_run_files');
         const artifact = findRunFile(parseRunFileResult(catalog), outputName);
@@ -2779,6 +2876,46 @@ function runFilesResponses(text) {
       const file = findRunFile(parseRunFileResult(catalog), outputName);
       if (file?.id !== fileId) return failure('parent cannot see the published reference', catalog);
       return { response: `E2E run files complete ${label} file=${fileId}` };
+    },
+  };
+}
+
+/** A subagent that reads one file from its own sandbox. The code service records which files
+ *  that call received, which is what the spec checks. */
+function subagentCodeResponses(text) {
+  const marker = getMarkerValue(text, SUBAGENT_CODE_MARKER);
+  if (!marker) {
+    return null;
+  }
+  const [childId, label, filename] = marker.split(':');
+  const childPrompt = `${SUBAGENT_CODE_CHILD_MARKER}${label}`;
+  const call = (phase, name, args) => ({
+    response: '',
+    toolCalls: [{ id: `call_e2e_subagent_code_${label}_${phase}`, name, args, type: 'tool_call' }],
+  });
+  const answered = (messages, phase) =>
+    findLastToolMessage(messages, `call_e2e_subagent_code_${label}_${phase}`);
+
+  return {
+    responses: [''],
+    overrideSubagentModel: true,
+    resolveInvocation: (messages) => {
+      const isChild = messages.some(
+        (message) =>
+          ['human', 'user'].includes(messageType(message)) &&
+          getContentText(message.content).includes(childPrompt),
+      );
+      if (isChild) {
+        const command = `cat /mnt/data/${filename}\n# ${childPrompt}`;
+        if (!answered(messages, 'read')) return call('read', 'bash_tool', { command });
+        /* A second call: the files have to stay in the session, not only reach the first. */
+        return answered(messages, 'again')
+          ? { response: 'E2E subagent code read done' }
+          : call('again', 'bash_tool', { command: `${command}:again` });
+      }
+      return answered(messages, 'delegate')
+        ? { response: `E2E subagent code complete ${label}` }
+        : call('delegate', 'subagent', { description: childPrompt, subagent_type: childId });
     },
   };
 }
@@ -3211,6 +3348,36 @@ function fluxImageResponses(value, toolNames) {
         type: 'tool_call',
       },
     ],
+  };
+}
+
+/**
+ * Calls the real `image_gen_oai` or `image_edit_oai` tool against the image endpoints of
+ * `e2e/setup/fake-flux-server.js`, which answer with a URL. An edit takes the image ID the
+ * conversation's generation returned, and the reply says whether the download failed.
+ */
+function oaiImageResponses(value, toolNames) {
+  const [action, mode, label] = value.split(':');
+  const name = action === 'edit' ? 'image_edit_oai' : 'image_gen_oai';
+  if (!toolNames.has(name)) {
+    return { responses: [`E2E image unavailable: ${name} was not advertised.`] };
+  }
+  const id = `call_e2e_oai_${action}_${label}`;
+  return {
+    responses: [''],
+    resolveInvocation: async (messages) => {
+      const result = findLastToolMessage(messages, id);
+      if (result) {
+        const failed = getContentText(result.content).includes('could not be downloaded');
+        return { response: `E2E image ${action} ${failed ? 'refused' : 'done'} for ${label}.` };
+      }
+      const args = { prompt: `oai-e2e:${mode}:${label}` };
+      if (action === 'edit') {
+        const source = findLastToolMessageText(messages, 'generated_image_id');
+        args.image_ids = [/generated_image_id: \\?"([0-9a-f-]{36})/.exec(source)?.[1] ?? ''];
+      }
+      return { response: '', toolCalls: [{ id, name, args, type: 'tool_call' }] };
+    },
   };
 }
 
@@ -3845,6 +4012,32 @@ function deferredOAuthInvocationResponse(messages) {
   };
 }
 
+/** Finds one deferred tool, calls it, and repeats its result as the reply. */
+function deferredCallInvocationResponse(messages) {
+  const text = getLatestUserText(messages);
+  const start = text.indexOf(DEFERRED_CALL_MARKER);
+  if (start < 0) {
+    return null;
+  }
+
+  const { name, args } = JSON.parse(text.slice(start + DEFERRED_CALL_MARKER.length));
+  const turn = messages.slice(messages.findLastIndex((message) => message.getType() === 'human'));
+  const results = turn.filter((message) => message.getType() === 'tool');
+  const answer = results.find((message) => message.name === name);
+  if (answer) {
+    return { response: `E2E ${name}: ${getContentText(answer.content)}` };
+  }
+
+  const call =
+    results.length > 0
+      ? { name, args }
+      : { name: TOOL_SEARCH_NAME, args: { query: name, max_results: 1 } };
+  return {
+    response: '',
+    toolCalls: [{ ...call, id: `call_e2e_${call.name}_${Date.now()}`, type: 'tool_call' }],
+  };
+}
+
 /**
  * An agent going without a server's tools holds a sign-in tool in their place: the model calls it,
  * and once the user has signed in, the server's tool is bound for the next model call of the turn.
@@ -4285,7 +4478,6 @@ function sessionResponses(text) {
   }
   const id = /^E2E_SESSION_TARGET:([a-f0-9-]{36})$/.exec(text)?.[1];
   if (!id) return;
-  const release = path.resolve(__dirname, '../.generated', `session-target-${id}.release`);
   let started = false;
   return {
     responses: [''],
@@ -4300,14 +4492,7 @@ function sessionResponses(text) {
           { id: `call_e2e_session_boundary_${id}`, name: 'calculator', args: { input: '2+2' } },
         ],
         // Keep the provider in flight until the browser has approved and replayed the decision.
-        beforeTools: async () => {
-          const deadline = Date.now() + 90_000;
-          while (!fs.existsSync(release)) {
-            options?.signal?.throwIfAborted();
-            if (Date.now() >= deadline) throw new Error('Session target gate timed out');
-            await new Promise((resolve) => setTimeout(resolve, 100));
-          }
-        },
+        beforeTools: () => untilReleased(`session-target-${id}`, options?.signal),
       };
     },
   };
@@ -4451,6 +4636,9 @@ function resolveResponses({ graph, messages, text, toolNames, conversationId }) 
     return runFileVersions;
   }
 
+  const subagentCode = subagentCodeResponses(text);
+  if (subagentCode) return subagentCode;
+
   const runFiles = runFilesResponses(text);
   if (runFiles) {
     return runFiles;
@@ -4499,6 +4687,11 @@ function resolveResponses({ graph, messages, text, toolNames, conversationId }) 
   const fluxImage = getMarkerValue(text, FLUX_IMAGE_MARKER);
   if (fluxImage) {
     return fluxImageResponses(fluxImage, toolNames);
+  }
+
+  const oaiImage = getMarkerValue(text, OAI_IMAGE_MARKER);
+  if (oaiImage) {
+    return oaiImageResponses(oaiImage, toolNames);
   }
 
   const approvalLabel = getMarkerValue(text, TOOL_APPROVAL_MARKER);
@@ -4938,6 +5131,8 @@ module.exports = function fakeModelHook(run, context) {
         runManager,
       }) ??
       deferredOAuthInvocationResponse(streamMessages) ??
+      deferredCallInvocationResponse(streamMessages) ??
+      subagentTaskInvocationResponse(streamMessages) ??
       signInToolInvocationResponse({
         graph,
         messages: streamMessages,

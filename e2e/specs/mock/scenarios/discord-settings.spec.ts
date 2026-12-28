@@ -147,11 +147,13 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await page.setViewportSize({ width: 390, height: 844 });
   await directory.getByRole('button', { name: 'Manage Support' }).click();
   await app.getByRole('button', { name: 'Disconnect Engineering' }).click();
-  const confirm = page.getByRole('dialog', { name: 'Disconnect Engineering', exact: true });
-  const action = confirm.getByRole('button', { name: 'Confirm', exact: true });
-  // Both rects come from one frame: the centered dialog moves while its height eases.
-  const row = await confirm.evaluate((dialog) => {
-    const [cancel, destructive] = ['Cancel', 'Confirm'].map((name) =>
+  const confirm = page.getByRole('alertdialog', { name: 'Disconnect server?', exact: true });
+  await expect(confirm).toContainText('Engineering');
+  const action = confirm.getByRole('button', { name: 'Disconnect server', exact: true });
+  // Both rects come from one settled frame: the dialog zooms in, which shrinks the gap.
+  const row = await confirm.evaluate(async (dialog) => {
+    await Promise.all(dialog.getAnimations().map((animation) => animation.finished));
+    const [cancel, destructive] = ['Cancel', 'Disconnect server'].map((name) =>
       [...dialog.querySelectorAll('button')]
         .find((button) => button.textContent?.trim() === name)
         ?.getBoundingClientRect(),

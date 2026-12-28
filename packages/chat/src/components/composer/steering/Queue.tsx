@@ -386,6 +386,7 @@ function QueueRow({
             predecessorCreatedAt: message.expectedPredecessorCreatedAt,
           },
         }),
+      afterStop: message.afterStop,
       skipUsageMark: true,
     });
   }, [message, steering]);

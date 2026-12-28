@@ -924,7 +924,7 @@ describe('SideChatPanel', () => {
     setup({ loadMessages });
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      "This conversation couldn't be loaded.",
+      "This conversation couldn't be loaded",
     );
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
 

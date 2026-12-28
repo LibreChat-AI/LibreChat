@@ -15,7 +15,10 @@ const {
   rejectClientOrigin,
   admitAssistantRequest,
   createOpenIDTokenRefresh,
+  createQueuedSessionMiddleware,
   createKeyRunResume,
+  createImageAreaGate,
+  readTextKey,
 } = require('@librechat/api');
 const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data-provider');
 const {
@@ -30,6 +33,7 @@ const { createOpenIDSessionTokenProvider } = require('~/server/services/OpenIDSe
 const { negotiateExistingGenerationProtocol } = require('~/server/controllers/agents/protocol');
 const { initializeClient } = require('~/server/services/Endpoints/agents');
 const backgroundSignIn = require('~/server/services/BackgroundSignIn');
+const { runSignIn } = require('~/server/services/Agents/host');
 const guardSubagentThreadTurn = require('~/server/middleware/validate/subagentThreadTurn');
 const AgentController = require('~/server/controllers/agents/request');
 const ResumeController = require('~/server/controllers/agents/resume');
@@ -37,9 +41,11 @@ const addTitle = require('~/server/services/Endpoints/agents/title');
 const balance = require('~/server/services/Agents/balance');
 const {
   getFiles,
+  getMessages,
   getRoleByName,
   getAgentWithVersionCount,
   getFixedScheduleJob,
+  getQueuedOpenIDSession,
 } = require('~/models');
 
 const router = express.Router();
@@ -57,7 +63,7 @@ const checkAgentResourceAccess = canAccessAgentFromBody({
 const restoreResumeContext = createChatResumeContext({
   jobs: GenerationJobManager,
   resolveFixed: createFixedApprovalResolver({
-    getKey: () => process.env.CREDS_KEY,
+    getKey: readTextKey,
     registry: { getFixedScheduleJob },
     canAccess: require('~/server/services/Schedules/pause'),
     jobs: GenerationJobManager,
@@ -85,6 +91,14 @@ router.use(checkAgentAccess);
 router.use(checkAgentResourceAccess);
 router.use(validateChatConvoAccess);
 router.use(guardSubagentThreadTurn);
+router.use(
+  createQueuedSessionMiddleware({
+    getKey: () => process.env.CREDS_KEY,
+    remote: runSignIn.client,
+    getQueuedOpenIDSession,
+    createOpenIDSessionTokenProvider,
+  }),
+);
 router.use(backgroundSignIn.attach);
 router.use(buildEndpointOption);
 router.use(
@@ -94,6 +108,8 @@ router.use(
     getAgent: getAgentWithVersionCount,
   }),
 );
+
+const checkImageArea = createImageAreaGate({ getFiles, getMessages });
 
 const controller = async (req, res, next) => {
   await AgentController(req, res, next, initializeClient, addTitle.generateTitle);
@@ -130,8 +146,8 @@ router.post(
  * @param {express.Response} res - The response object, used to send back a response.
  * @returns {void}
  */
-router.post('/fixed/dispatch', controller);
-router.post('/', controller);
+router.post('/fixed/dispatch', checkImageArea, controller);
+router.post('/', checkImageArea, controller);
 
 /**
  * @route POST /:endpoint (ephemeral agents)
@@ -141,6 +157,6 @@ router.post('/', controller);
  * @param {express.Response} res - The response object, used to send back a response.
  * @returns {void}
  */
-router.post('/:endpoint', controller);
+router.post('/:endpoint', checkImageArea, controller);
 
 module.exports = router;

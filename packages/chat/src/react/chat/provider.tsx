@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { ChatContext } from './context';
+import { ChatContext, ResumePendingContext } from './context';
 import useChatHelpers from './helpers';
 
 /**
@@ -19,5 +19,9 @@ export function ChatProvider({
   children: ReactNode;
 }): ReactNode {
   const chat = useChatHelpers(index, conversationId);
-  return <ChatContext.Provider value={chat}>{children}</ChatContext.Provider>;
+  return (
+    <ResumePendingContext.Provider value={false}>
+      <ChatContext.Provider value={chat}>{children}</ChatContext.Provider>
+    </ResumePendingContext.Provider>
+  );
 }

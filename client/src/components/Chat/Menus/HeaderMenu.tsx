@@ -179,7 +179,7 @@ export default function HeaderMenu({
                   />
                 }
               >
-                <Ellipsis className="icon-md" aria-hidden="true" />
+                <Ellipsis className="size-4" aria-hidden="true" />
                 {exportShare.hasSharedLink && (
                   <span
                     className="bg-status-info ring-presentation absolute -inset-e-0.5 -top-0.5 size-2 rounded-full ring-2"

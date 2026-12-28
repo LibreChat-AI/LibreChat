@@ -424,7 +424,7 @@ function Timeline({
             onViewChange(null);
           }
         }}
-        className="border-border-light bg-surface-primary-alt focus-visible:ring-ring-primary relative h-[60px] cursor-crosshair touch-none overflow-hidden rounded-lg border select-none focus-visible:ring-2 focus-visible:outline-hidden"
+        className="border-border-light bg-surface-primary-alt focus-visible:ring-focus-control relative h-[60px] cursor-crosshair touch-none overflow-hidden rounded-lg border select-none focus-visible:ring-2 focus-visible:outline-hidden"
       >
         <svg className="absolute inset-0 h-full w-full" aria-hidden="true">
           {recordRects}

@@ -1,5 +1,5 @@
-import { promises as fs } from 'node:fs';
 import { Readable, PassThrough } from 'node:stream';
+import { createReadStream, promises as fs } from 'node:fs';
 import { agentsEndpointSchema, FileSources } from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
 import type { SdkFileSession } from './attachments';
@@ -331,6 +331,23 @@ test('keeps admission for an uncooperative opener until its late stream is destr
   }
   expect(late.destroyed).toBe(true);
   expect(f.host.snapshot().snapshots).toEqual({ operations: 0, reservedBytes: 0 });
+});
+
+test('keeps the process up when a file that is gone finishes opening after a Stop', async () => {
+  const f = setup(createSdkFileHost({ ...limits, timeoutMs: 25 })!);
+  let resolve!: (stream: Readable) => void;
+  f.download.mockReturnValueOnce(
+    new Promise<Readable>((done) => {
+      resolve = done;
+    }),
+  );
+  await expect(f.read()).rejects.toMatchObject({ code: 'timeout' });
+  const closing = f.session.close();
+  await new Promise<void>((done) => setImmediate(done));
+  const stream = createReadStream('/nonexistent/librechat-missing.txt');
+  const closed = new Promise<void>((done) => stream.once('close', () => done()));
+  resolve(stream);
+  await Promise.all([closing, closed]);
 });
 
 test('does not clone extracted content into the file binding', () => {

@@ -28,7 +28,7 @@ async function remote(request: APIRequestContext, reasoning = false) {
       headers,
       data: {
         overrides: {
-          mcpSettings: { allowedDomains: [origin], allowedAddresses: [new URL(origin).host] },
+          mcpSettings: { allowedDomains: [origin] },
         },
       },
     });

@@ -1,13 +1,9 @@
 import type { TArtifactVersionRef } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import {
-  isArtifactGone,
-  useArtifactQuery,
-  useArtifactAddressQuery,
-  useManagedArtifactQuery,
-} from '~/data-provider/Exhibits';
+import { useArtifactQuery, useManagedArtifactQuery } from '~/data-provider/Exhibits';
 import useDocumentTitle from '~/hooks/useDocumentTitle';
 import useLocalize from '~/hooks/useLocalize';
+import { useDraft } from './edit/drafts';
 import Managed from './library/Managed';
 import Notice from './Notice';
 import Panel from './Panel';
@@ -24,6 +20,10 @@ export interface PageProps {
   lead?: ReactNode;
   /** See `Panel`. */
   fileLimit?: number;
+  /** See `Panel`. */
+  canMark?: boolean;
+  /** See `Panel`. */
+  canNote?: boolean;
 }
 
 /**
@@ -38,23 +38,28 @@ export default function Page({
   onAsk,
   lead,
   fileLimit,
+  canMark,
+  canNote,
 }: PageProps) {
   const localize = useLocalize();
   const { data: known } = useArtifactQuery(artifactId);
   const title = localize('com_ui_exhibit');
-  /** The request of the panel, not another one. */
-  const { error } = useArtifactAddressQuery(artifactId, version);
-  const isGone = known === null || isArtifactGone(error);
+  /** A refused address says so here too. */
+  const isGone = known === null;
   /** Only asked for then. Everyone but a manager hears the same again: there is no such artifact. */
   const { data: managed } = useManagedArtifactQuery(artifactId, isGone);
+  /** Edits that are not saved are kept on screen by the panel, which the other view would replace. */
+  const isUnsaved = useDraft(artifactId).changed.length > 0;
   useDocumentTitle(known?.title ?? managed?.artifact.title ?? title);
-  if (isGone && managed) {
+  if (isGone && managed && !isUnsaved) {
     return <Managed artifact={managed.artifact} owner={managed.owner} lead={lead} />;
   }
   return (
     <Panel
       lead={lead}
       fileLimit={fileLimit}
+      canMark={canMark}
+      canNote={canNote}
       title={title}
       version={version}
       artifactId={artifactId}

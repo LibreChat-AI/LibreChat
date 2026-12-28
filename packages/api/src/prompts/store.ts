@@ -67,6 +67,7 @@ export function createPromptStore(db: PromptDatabase): Required<PromptStore> {
       const record = await db.getPrompt({ _id: promptId });
       return record == null ? null : toPromptRecord(record);
     },
+    getPromptIds: (groupId) => db.getPromptIds(groupId),
     getPrompts: async (groupId) => (await db.getPrompts({ groupId })).map(toPromptRecord),
     createPromptGroup: async ({ prompt, group = {}, author, authorName }) => {
       const result = await db.createPromptGroup({ prompt, group, author, authorName });

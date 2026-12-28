@@ -87,7 +87,7 @@ const SaveAsPresetDialog = ({ open, onOpenChange, preset }: TEditPresetProps) =>
             type="submit"
             form={formId}
             variant="submit"
-            disabled={createPresetMutation.isLoading}
+            disabled={createPresetMutation.isLoading || title.trim() === ''}
           >
             {localize('com_ui_save')}
           </Button>

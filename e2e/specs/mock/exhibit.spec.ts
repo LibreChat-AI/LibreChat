@@ -1,3 +1,6 @@
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { rm, writeFile } from 'node:fs/promises';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
@@ -7,9 +10,11 @@ import {
   getAccessToken,
   messagesView,
   requestJson,
+  sendMessage,
   sendMessageAndWaitForCompletion,
 } from './helpers';
 import { cleanupAgent, selectAgent, uniqueAgentName } from './agents.helpers';
+import { settle } from './scenarios/style.helpers';
 import { getSecondaryE2EUser } from '../../setup/users.mock';
 import { login } from '../../setup/authenticate';
 import cleanupUser from '../../setup/cleanupUser';
@@ -128,6 +133,47 @@ test('an artifact opens beside the chat, follows its updates and is there after 
     await expect(panel(page)).toHaveCount(0);
     await expect(row(page, 1)).toBeFocused();
   });
+});
+
+test('a call that is still being written keeps its title and text after a reload', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const id = randomUUID();
+  const title = 'Half-written report';
+  const gate = join(__dirname, '../../.generated', `artifact-call-${id}.release`);
+  const text = '<h1>First half</h1><p title="second">Second half</p>';
+  /** Ends between the backslash and the quote it escapes. */
+  const after = '<h1>First half</h1><p title=\\';
+  const args = { title, kind: 'html', files: [{ path: 'index.html', content: text }] };
+  const prompt = { name: 'create_artifact', args, hold: { id, after } };
+  const call = messagesView(page).getByRole('button', { name: new RegExp(title) });
+  /** The preview keeps a second, empty frame to load the next version of the text into. */
+  const draft = page
+    .locator(`section:has(h2:text-is("${title}")) iframe:not([src]):not([srcdoc=""])`)
+    .first()
+    .contentFrame();
+
+  try {
+    await withAuthor(page, async (token) => {
+      await sendMessage(page, `E2E_ARTIFACT_CALL:${JSON.stringify(prompt)}`);
+      await expect(call).toBeVisible();
+      await expect(draft.locator('h1').first()).toHaveText('First half');
+      await expect(page).toHaveURL(/\/c\/(?!new)/);
+
+      await page.reload();
+      await expect(call).toBeVisible();
+      await expect(draft.locator('h1').first()).toHaveText('First half');
+
+      await writeFile(gate, '');
+      await expect(messagesView(page).getByText('E2E create_artifact done')).toBeVisible();
+      await expect(content(page, title).locator('p')).toHaveText('Second half');
+      await expect(content(page, title).locator('p')).toHaveAttribute('title', 'second');
+      await published(page, token, title);
+    });
+  } finally {
+    await rm(gate, { force: true });
+  }
 });
 
 for (const { name, files, repair, problem } of [
@@ -452,7 +498,7 @@ test('a shared chat opens the artifacts that were shared with it, for as long as
         body: {},
       });
       await opens.click();
-      await expect(shown.getByText('No longer available.')).toBeVisible();
+      await expect(shown.getByText('No longer available')).toBeVisible();
       await visit.reload();
       await expect(visit.getByText('Not shared with this chat.')).toBeVisible();
       await expect(opens).toHaveCount(0);
@@ -518,13 +564,92 @@ test('a person changes a file of an artifact, and that is its next version', asy
       callPrompt('create_artifact', { title, kind: 'html', files }),
     );
     const shown = panel(page, title);
-    await shown.getByRole('button', { name: 'Show Code' }).click();
+    await shown.getByRole('button', { name: 'Show code' }).click();
     await shown.getByRole('button', { name: 'Edit index.html' }).click();
-    await shown.getByRole('textbox', { name: 'Text of index.html' }).fill(heading('By a person'));
+    const field = shown.getByRole('textbox', { name: 'Text of index.html' });
+    /** A long text keeps its line numbers beside it: only the box around both scrolls. */
+    await field.fill('<p>Line</p>\n'.repeat(200));
+    const hidden = () => field.evaluate((text) => text.scrollHeight - text.clientHeight);
+    await expect.poll(hidden).toBe(0);
+    await field.fill(heading('By a person'));
     await expect(shown.getByText('1 file changed')).toBeVisible();
     await shown.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(shown.getByRole('button', { name: 'Version 2' })).toBeVisible();
     await expect(content(page, title).locator('h1')).toHaveText('By a person');
+  });
+});
+
+test('a React artifact is built from its sources, and only they are shown as its code', async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(150_000);
+  const title = 'Stock board';
+  const app = (text: string) => `export default function App() {\n  return <h1>${text}</h1>;\n}\n`;
+  const heading = content(page, title).locator('h1');
+  await withAuthor(page, async () => {
+    const write = (source: string) =>
+      callPrompt('create_artifact', {
+        title,
+        kind: 'react',
+        files: [{ path: 'App.tsx', content: source }],
+      });
+    /** The agent hears that nothing was saved, and the person sees it. */
+    const faulty = `import axios from 'axios';\n${app('Stock')}`;
+    await sendMessageAndWaitForCompletion(page, write(faulty));
+    const chat = messagesView(page);
+    await expect(chat.getByText('E2E create_artifact refused: build_failed')).toBeVisible();
+    await expect(chat.getByText('not saved, it does not build')).toBeVisible();
+
+    await sendMessageAndWaitForCompletion(page, write(app('Stock')));
+    await expect(heading).toHaveText('Stock');
+    await expect(heading).toHaveCSS('color', 'rgb(1, 2, 3)');
+
+    /** A person's change goes through the same build, which leads them to the line it refuses. */
+    const shown = panel(page, title);
+    await shown.getByRole('button', { name: 'Show code' }).click();
+    await shown.getByRole('button', { name: 'Edit App.tsx' }).click();
+    const field = shown.getByRole('textbox', { name: 'Text of App.tsx' });
+    await field.fill(faulty);
+    await shown.getByRole('button', { name: 'Save', exact: true }).click();
+    const place = shown.getByRole('alert').getByRole('button', { name: 'App.tsx, line 1' });
+    await place.click();
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue(faulty);
+    await field.fill(app('Full stock'));
+    await shown.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(shown.getByRole('button', { name: 'Version 2' })).toBeVisible();
+    await expect(heading).toHaveText('Full stock');
+
+    /** Someone with the public link gets the page and cannot load its source code. */
+    await shown.getByRole('button', { name: /^Share/ }).click();
+    const section = page.getByRole('region', { name: 'Anyone with the link' });
+    await expect(section.getByText('not its source code')).toBeVisible();
+    await section.getByRole('button', { name: 'Make public link' }).click();
+    const address = await section.getByRole('textbox', { name: 'Public address' }).inputValue();
+    const visitor = await browser.newContext({ storageState: undefined });
+    try {
+      const visit = await visitor.newPage();
+      const loaded: string[] = [];
+      visit.on('response', (response) => {
+        if (/\/index\.js$/.test(response.url())) loaded.push(response.url());
+      });
+      await visit.goto(address);
+      const inside = visit.frameLocator('iframe[src]').frameLocator('iframe');
+      await expect(inside.locator('h1')).toHaveText('Full stock');
+      expect(loaded).toHaveLength(1);
+      /** Only a browser resolves every name below `localhost`, so the name is sent along. */
+      const statusOf = async (file: string) => {
+        const url = new URL(loaded[0].replace(/index\.js$/, file));
+        const { host } = url;
+        url.hostname = 'localhost';
+        return (await visitor.request.get(url.href, { headers: { host } })).status();
+      };
+      expect(await statusOf('index.js')).toBe(200);
+      expect(await statusOf('App.tsx')).toBe(404);
+    } finally {
+      await visitor.close();
+    }
   });
 });
 
@@ -798,6 +923,7 @@ test('a person finds, renames, archives and deletes artifacts with the keyboard'
     await choose(title, 'Edit details');
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByLabel('Title')).toBeFocused();
+    await settle(dialog);
     await accessible('[role=dialog]');
     await dialog.getByLabel('Title').fill(renamed);
     await dialog.getByRole('button', { name: 'Save' }).press('Enter');
@@ -811,6 +937,7 @@ test('a person finds, renames, archives and deletes artifacts with the keyboard'
 
     await choose(renamed, 'Delete');
     const question = page.getByRole('alertdialog');
+    await settle(question);
     await accessible('[role=alertdialog]');
     await question.getByRole('button', { name: 'Delete' }).press('Enter');
     await expect(entry(renamed)).toHaveCount(0);

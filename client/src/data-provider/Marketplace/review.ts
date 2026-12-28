@@ -13,7 +13,7 @@ import type {
   TApproveVersionResponse,
 } from 'librechat-data-provider';
 import type { InfiniteData, UseMutationOptions } from '@tanstack/react-query';
-import { invalidate } from './mutations';
+import { invalidate, invalidateSharing } from './mutations';
 
 type Options<TData, TVars> = Omit<UseMutationOptions<TData, unknown, TVars>, 'mutationFn'>;
 
@@ -154,6 +154,7 @@ export const useReviewDecisionMutation = (
         queryClient.invalidateQueries([QueryKeys.listingInstall]);
         queryClient.invalidateQueries([QueryKeys.reportedListings]);
         queryClient.invalidateQueries([QueryKeys.reviewVersion, vars.versionId]);
+        void invalidateSharing(queryClient);
         return options?.onSettled?.(data, error, vars, context);
       },
     },

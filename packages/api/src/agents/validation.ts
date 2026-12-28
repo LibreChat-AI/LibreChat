@@ -6,9 +6,11 @@ import {
   MAX_ADDITIONAL_CODE_WORKSPACES,
   MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
   MemoryScope,
+  MemoryAccess,
   SkillsScope,
   getMaxSubagents,
   agentGitIdentitySchema,
+  automationLimitsSchema,
   resolveModelCatalogKey,
   ViolationTypes,
   ErrorTypes,
@@ -26,9 +28,11 @@ import type {
 } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
+import { createBlockedAddressError, isEndpointBlocked } from '~/endpoints/address';
 import { isEndpointWithheld } from '~/endpoints/config/availability';
 import { getToolOptionsLimitError } from './options';
 import { AgentModelPolicyError } from './errors';
+import { resolveSdkAgentBinding } from './sdk';
 
 /**
  * Permissive Request alias used by {@link validateAgentModel}. Accepts either
@@ -151,6 +155,7 @@ export const toolOptionsSchema: z.ZodObject<{
   describe_intent: z.ZodOptional<z.ZodBoolean>;
   approval_mode: z.ZodOptional<EnumOf<'ask' | 'allow' | 'chat' | 'always'>>;
   approval_revision: z.ZodOptional<z.ZodString>;
+  limits: z.ZodOptional<typeof automationLimitsSchema>;
 }> = z.object({
   defer_loading: z.boolean().optional(),
   allowed_callers: z.array(z.enum(['direct', 'code_execution'])).optional(),
@@ -158,6 +163,7 @@ export const toolOptionsSchema: z.ZodObject<{
   describe_intent: z.boolean().optional(),
   approval_mode: z.enum(['ask', 'allow', 'chat', 'always']).optional(),
   approval_revision: z.string().uuid().optional(),
+  limits: automationLimitsSchema.optional(),
 });
 
 /** Agent tool options - map of tool_id to tool options */
@@ -312,7 +318,10 @@ type AgentBaseShape = {
   skill_authoring_enabled: z.ZodOptional<z.ZodBoolean>;
   skills_scope: z.ZodOptional<z.ZodEnum<typeof SkillsScope>>;
   text_only: z.ZodOptional<z.ZodBoolean>;
+  allow_parameter_overrides: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+  allow_caller_instructions: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
   memory_scope: z.ZodOptional<z.ZodEnum<typeof MemoryScope>>;
+  memory_access: z.ZodOptional<z.ZodNullable<z.ZodEnum<typeof MemoryAccess>>>;
   /** @deprecated Use edges instead */
   agent_ids: z.ZodOptional<z.ZodArray<z.ZodString>>;
   edges: z.ZodOptional<z.ZodArray<typeof graphEdgeSchema>>;
@@ -351,7 +360,12 @@ export const agentBaseSchema: z.ZodObject<AgentBaseShape> = z.object({
   skill_authoring_enabled: z.boolean().optional(),
   skills_scope: z.nativeEnum(SkillsScope).optional(),
   text_only: z.boolean().optional(),
+  /** `null` goes back to the default, `CALLER_DEFAULTS`. */
+  allow_parameter_overrides: z.boolean().nullable().optional(),
+  allow_caller_instructions: z.boolean().nullable().optional(),
   memory_scope: z.nativeEnum(MemoryScope).optional(),
+  /** `null` goes back to what the entry point does. */
+  memory_access: z.nativeEnum(MemoryAccess).nullable().optional(),
   /** @deprecated Use edges instead */
   agent_ids: z.array(z.string()).optional(),
   edges: z.array(graphEdgeSchema).optional(),
@@ -436,6 +450,8 @@ export function bindViolationReporter(
 export interface ValidateAgentModelParams {
   config?: AppConfig | null;
   agent: Agent;
+  /** The user's role, which decides whether they may use what the agent is bound to. */
+  role?: string;
   /**
    * Loads the model catalog entry for an endpoint. Only the agent's own provider is requested,
    * so a request never loads the model lists of endpoints none of its agents use.
@@ -452,6 +468,18 @@ interface ValidateAgentModelResult {
 }
 
 /**
+ * Whether the agent runs on a remote A2A agent that this role may use, so that its stored model
+ * never runs. Throws when what it is bound to is gone or refused: the model is no way around that.
+ */
+function runsOnA2A({
+  agent,
+  config,
+  role,
+}: Pick<ValidateAgentModelParams, 'agent' | 'config' | 'role'>): boolean {
+  return resolveSdkAgentBinding([agent], config?.endpoints?.agents, role)?.a2a != null;
+}
+
+/**
  * Validates an agent's model against the available models configuration.
  * This is a non-middleware version of validateModel that can be used
  * in service initialization flows.
@@ -463,6 +491,7 @@ export async function validateAgentModel(
   params: ValidateAgentModelParams,
 ): Promise<ValidateAgentModelResult> {
   const { config, agent, getEndpointModels, reportViolation } = params;
+  if (runsOnA2A(params)) return { isValid: true };
   return checkAgentModel(agent, getEndpointModels, {
     config,
     onMismatch: async () => {
@@ -528,6 +557,10 @@ async function checkAgentModel(
     };
   }
 
+  if (await isEndpointBlocked(options.config, catalogKey)) {
+    return { isValid: false, error: { message: createBlockedAddressError().message } };
+  }
+
   await options.onMismatch?.();
 
   return {
@@ -540,9 +573,11 @@ async function checkAgentModel(
 
 /** Enforces the primary remote agent's model policy before provider initialization. */
 export async function assertAgentModelAllowed({
-  agent,
   getEndpointModels,
-}: Pick<ValidateAgentModelParams, 'agent' | 'getEndpointModels'>): Promise<void> {
+  ...params
+}: Omit<ValidateAgentModelParams, 'reportViolation'>): Promise<void> {
+  if (runsOnA2A(params)) return;
+  const { agent } = params;
   const result = await checkAgentModel(agent, getEndpointModels);
   if (!result.isValid) {
     throw new AgentModelPolicyError();

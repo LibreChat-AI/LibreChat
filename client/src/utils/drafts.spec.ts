@@ -1,4 +1,4 @@
-import { Constants, LocalStorageKeys } from 'librechat-data-provider';
+import { Constants, LocalStorageKeys, request } from 'librechat-data-provider';
 import {
   settlePendingDraft,
   applyPendingPastesToDraft,
@@ -25,6 +25,7 @@ import {
   removeTabAttachmentPresence,
   migrateFilesDraft,
   migrateTextDraft,
+  keepDraft,
   renewNewConversationDraftToken,
   setDraft,
   setFilesDraft,
@@ -39,6 +40,7 @@ import {
   removePendingTextAttachmentDraft,
   setPendingTextAttachmentDraft,
 } from './drafts';
+import { STORAGE_OWNER_KEY } from './storageOwner';
 import { markPasteSubmitted } from './files';
 
 describe('new-conversation draft tokens', () => {
@@ -968,6 +970,66 @@ describe('migrateTextDraft', () => {
   it('reports nothing moved when the source is empty', () => {
     expect(migrateTextDraft('pending', 'convo-1')).toBe(false);
     expect(getDraft('convo-1')).toBe('');
+  });
+
+  it('leaves the saved draft for a reload when its replacement cannot be stored', () => {
+    setDraft({ id: 'pending', value: 'the newer, longer words' });
+    setDraft({ id: 'convo-saved', value: 'saved before' });
+    const realSetItem = Storage.prototype.setItem;
+    const setItem = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key === `${LocalStorageKeys.TEXT_DRAFT}convo-saved`) {
+        throw new Error('quota exceeded');
+      }
+      realSetItem.call(this, key, value);
+    });
+    migrateTextDraft('pending', 'convo-saved');
+    setItem.mockRestore();
+
+    expect(getDraft('convo-saved')).toBe('the newer, longer words');
+    expect(decodeBase64(localStorage.getItem(`${LocalStorageKeys.TEXT_DRAFT}convo-saved`)!)).toBe(
+      'saved before',
+    );
+    clearDraft('convo-saved');
+    expect(getDraft('convo-saved')).toBe('');
+  });
+
+  /** Words storage refused are this tab's alone, so nobody else's claim on the key keeps them. */
+  it('lets go of words held in memory once they are sent, while another tab holds the chat', () => {
+    setDraft({ id: 'pending', value: 'already sent' });
+    const realSetItem = Storage.prototype.setItem;
+    const setItem = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key === `${LocalStorageKeys.TEXT_DRAFT}convo-held`) {
+        throw new Error('quota exceeded');
+      }
+      realSetItem.call(this, key, value);
+    });
+    migrateTextDraft('pending', 'convo-held');
+    setItem.mockRestore();
+    expect(getDraft('convo-held')).toBe('already sent');
+
+    markTabLive('other-tab');
+    setFilesDraft('convo-held', { fileIds: ['theirs'], pendingPastes: {}, tabId: 'other-tab' });
+    clearDraft('convo-held');
+
+    expect(getDraft('convo-held')).toBe('');
+  });
+
+  it('holds nothing for a tab whose storage another account has claimed', () => {
+    const owner = jest.spyOn(request, 'getAuthStorageOwnerUserId').mockReturnValue('first-user');
+    localStorage.setItem(STORAGE_OWNER_KEY, 'second-user');
+
+    keepDraft({ id: 'convo-claimed', value: 'typed before the switch' });
+
+    expect(getDraft('convo-claimed')).toBe('');
+    owner.mockRestore();
   });
 });
 

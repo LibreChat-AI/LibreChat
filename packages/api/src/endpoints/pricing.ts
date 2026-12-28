@@ -52,7 +52,7 @@ export function buildTokenConfigMap(
 
       if (includePricing) {
         const overrideRates = getEndpointTokenConfigEntry(override, model);
-        if (overrideRates?.prompt != null || overrideRates?.completion != null) {
+        if (overrideRates?.prompt != null && overrideRates.completion != null) {
           tokenomics.prompt = overrideRates.prompt;
           tokenomics.completion = overrideRates.completion;
           /** Carry admin-configured cache rates; client falls back to the
@@ -69,24 +69,28 @@ export function buildTokenConfigMap(
             valueKey,
             model,
             endpoint,
+            endpointTokenConfig: override,
             tokenType: 'prompt',
           });
           tokenomics.completion = deps.getMultiplier({
             valueKey,
             model,
             endpoint,
+            endpointTokenConfig: override,
             tokenType: 'completion',
           });
           const cacheWrite = deps.getCacheMultiplier({
             valueKey,
             model,
             endpoint,
+            endpointTokenConfig: override,
             cacheType: 'write',
           });
           const cacheRead = deps.getCacheMultiplier({
             valueKey,
             model,
             endpoint,
+            endpointTokenConfig: override,
             cacheType: 'read',
           });
           if (cacheWrite != null) {

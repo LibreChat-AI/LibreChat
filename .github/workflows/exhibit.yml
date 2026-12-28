@@ -7,6 +7,9 @@ on:
       - 'client/public/exhibit/**'
       - 'client/src/exhibit/**'
       - 'client/src/components/Exhibit/**'
+      - 'client/src/components/Away/**'
+      - 'client/src/components/Artifacts/ArtifactPreview.tsx'
+      - 'client/src/components/MCPUIResource/**'
       - 'client/src/data-provider/Exhibits/**'
       - 'client/vite.exhibit.config.ts'
       - 'e2e/exhibit/**'
@@ -22,6 +25,15 @@ concurrency:
 
 jobs:
   browsers:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [origin, live, embed, places, mark]
+        include:
+          # Playwright divides these tests by browser. The captures go with the smaller half.
+          - { part: panel, shard: 1/2 }
+          - { part: panel, shard: 2/2, captures: true }
+    name: browsers (${{ matrix.part }}${{ matrix.shard && format(' {0}', matrix.shard) }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -29,14 +41,74 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '24.24.0'
-          cache: npm
-      - run: npm ci --no-audit --no-fund
-      - run: npm run build:data-provider && npm run build:client-package && npm run build:chat
-      - run: npx playwright install --with-deps chromium firefox webkit
-      - run: npm run e2e:exhibit
+      - name: Restore node_modules cache
+        id: cache-node-modules
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            node_modules
+            client/node_modules
+            packages/client/node_modules
+            packages/chat/node_modules
+            packages/data-provider/node_modules
+            packages/data-schemas/node_modules
+            packages/api/node_modules
+            packages/channel-gateway/node_modules
+            api/node_modules
+          key: node-modules-e2e-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
+      - name: Install dependencies
+        id: install-dependencies
+        if: steps.cache-node-modules.outputs.cache-hit != 'true'
+        run: npm ci
+      - name: Save node_modules cache
+        if: steps.install-dependencies.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            node_modules
+            client/node_modules
+            packages/client/node_modules
+            packages/chat/node_modules
+            packages/data-provider/node_modules
+            packages/data-schemas/node_modules
+            packages/api/node_modules
+            packages/channel-gateway/node_modules
+            api/node_modules
+          key: ${{ steps.cache-node-modules.outputs.cache-primary-key }}
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
+        with:
+          packages: data-provider client-package chat
+      - name: Resolve Playwright version
+        id: playwright-version
+        run: |
+          version=$(node -p "require('./package-lock.json').packages['node_modules/playwright-core'].version")
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - name: Restore Playwright browsers cache
+        id: cache-playwright-browsers
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browsers-all-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+      - name: Install Playwright browsers
+        id: install-playwright-browsers
+        if: steps.cache-playwright-browsers.outputs.cache-hit != 'true'
+        run: npx playwright install chromium firefox webkit
+      - name: Save Playwright browsers cache
+        if: steps.install-playwright-browsers.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.cache-playwright-browsers.outputs.cache-primary-key }}
+      - name: Install Playwright browser system dependencies
+        run: npx playwright install-deps chromium firefox webkit
+      - run: npm run e2e:exhibit -- ${{ matrix.part }}.spec ${{ matrix.shard && format('--shard={0}', matrix.shard) }}
       - run: npm run e2e:exhibit:capture
+        if: matrix.captures
       - uses: actions/upload-artifact@v6
-        if: always()
+        if: always() && matrix.captures
         with:
           name: artifact-captures
           path: e2e/exhibit/.captures

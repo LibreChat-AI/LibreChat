@@ -5,7 +5,13 @@ import type { MouseEvent, SetStateAction } from 'react';
 import type { ChatTurnsParams, TurnServices } from './host';
 import type { ChatContract } from './contract';
 import type { FollowedChat } from '../follow';
-import { presetFamily, filesFamily, filesOwnerFamily, optionSettingsFamily } from '../pane';
+import {
+  presetFamily,
+  filesFamily,
+  filesOwnerFamily,
+  optionSettingsFamily,
+  useFiles,
+} from '../pane';
 import { useBranchTailId, useBranchTailGetter, useBranchTailSelect } from '../latest';
 import { abortScrollFamily, showStopButtonByIndex } from '../generation';
 import { siblingIdxFamily, siblingKey } from '../thread';
@@ -47,7 +53,8 @@ export function useDrivenContract({ id, followed, index }: DrivenContractOptions
   const host = useChatHost();
   const { chat, status, isLoading, isFollowing, isSettling, isRunning, canSend, send, stop } =
     followed;
-  const [files, setFiles] = useAtom(filesFamily(index));
+  const files = useFiles(index);
+  const setFiles = useSetAtom(filesFamily(index));
   /**
    * The pane's staged files are the conversation's that staged them. The pane outlives the
    * conversation it shows, so when it takes another one the files left in it are dropped: they

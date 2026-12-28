@@ -13,4 +13,6 @@ export interface TurnContextPin {
   memoryUpdates?: string[];
   /** True when memory stays live per agent instead of entering the shared transcript ledger. */
   keepLiveMemory?: boolean;
+  /** True when the paused turn enabled the SDK tool dispatcher for its segment. */
+  dispatch?: boolean;
 }

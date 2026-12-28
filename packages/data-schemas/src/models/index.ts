@@ -1,4 +1,14 @@
 import {
+  createArtifactBlobModel,
+  createArtifactConsentModel,
+  createArtifactMarkupModel,
+  createArtifactNoteModel,
+  createArtifactLinkModel,
+  createArtifactModel,
+  createArtifactReportModel,
+  createArtifactVersionModel,
+} from './exhibit';
+import {
   createInstallModel,
   createListingModel,
   createListingJobModel,
@@ -6,13 +16,6 @@ import {
   createListingReportModel,
   createListingVersionModel,
 } from './listing';
-import {
-  createArtifactBlobModel,
-  createArtifactLinkModel,
-  createArtifactModel,
-  createArtifactReportModel,
-  createArtifactVersionModel,
-} from './exhibit';
 import {
   createChannelReplyModel,
   createChannelFeedbackEventModel,
@@ -63,6 +66,7 @@ import { createAgentChannelModel } from './channel';
 import { createRunBudgetModel } from './runBudget';
 import { createMCPServerModel } from './mcpServer';
 import { createSkillFileModel } from './skillFile';
+import { createUserTextKeyModel } from './textKey';
 import { createConversationModel } from './convo';
 import { createToolCallModel } from './toolCall';
 import { createAclEntryModel } from './aclEntry';
@@ -99,6 +103,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   Token: ReturnType<typeof createTokenModel>;
   Session: ReturnType<typeof createSessionModel>;
   Passkey: ReturnType<typeof createPasskeyModel>;
+  UserTextKey: ReturnType<typeof createUserTextKeyModel>;
   Balance: ReturnType<typeof createBalanceModel>;
   Conversation: ReturnType<typeof createConversationModel>;
   ChatProject: ReturnType<typeof createChatProjectModel>;
@@ -142,6 +147,9 @@ export function createModels(mongoose: typeof import('mongoose')): {
   ArtifactBlob: ReturnType<typeof createArtifactBlobModel>;
   ArtifactReport: ReturnType<typeof createArtifactReportModel>;
   ArtifactLink: ReturnType<typeof createArtifactLinkModel>;
+  ArtifactConsent: ReturnType<typeof createArtifactConsentModel>;
+  ArtifactMarkup: ReturnType<typeof createArtifactMarkupModel>;
+  ArtifactNote: ReturnType<typeof createArtifactNoteModel>;
   Listing: ReturnType<typeof createListingModel>;
   ListingVersion: ReturnType<typeof createListingVersionModel>;
   ListingBlob: ReturnType<typeof createListingBlobModel>;
@@ -186,6 +194,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     Token: createTokenModel(mongoose),
     Session: createSessionModel(mongoose),
     Passkey: createPasskeyModel(mongoose),
+    UserTextKey: createUserTextKeyModel(mongoose),
     Balance: createBalanceModel(mongoose),
     Conversation: createConversationModel(mongoose),
     ChatProject: createChatProjectModel(mongoose),
@@ -229,6 +238,9 @@ export function createModels(mongoose: typeof import('mongoose')): {
     ArtifactBlob: createArtifactBlobModel(mongoose),
     ArtifactReport: createArtifactReportModel(mongoose),
     ArtifactLink: createArtifactLinkModel(mongoose),
+    ArtifactConsent: createArtifactConsentModel(mongoose),
+    ArtifactMarkup: createArtifactMarkupModel(mongoose),
+    ArtifactNote: createArtifactNoteModel(mongoose),
     Listing: createListingModel(mongoose),
     ListingVersion: createListingVersionModel(mongoose),
     ListingBlob: createListingBlobModel(mongoose),

@@ -1,8 +1,8 @@
 import { logger } from '@librechat/data-schemas';
 import { createHash, randomUUID } from 'node:crypto';
 import { Constants, typeHolds, failedRule } from 'librechat-data-provider';
+import type { Connection, EventSkipReason, Subscription, Watch } from 'librechat-data-provider';
 import type { EventLogDecision, EventLogSettlement } from '@librechat/data-schemas';
-import type { Connection, Subscription, Watch } from 'librechat-data-provider';
 import type { AgentTriggerEnqueueOptions } from '~/agents/triggers/delivery';
 import type { AgentTriggerDeliveryReceipt } from '~/agents/triggers/service';
 import type { AgentTriggerEnvelope } from '~/agents/triggers/envelope';
@@ -14,6 +14,7 @@ import type { Described } from './providers';
 import type { AccessCheck } from './access';
 import type { EventLog } from './log';
 import { createAgentTriggerEnvelope } from '~/agents/triggers/envelope';
+import { AgentTriggerQueueFullError } from '~/agents/triggers/wait';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { draftOf, logKey, retentionMs } from './log';
@@ -49,29 +50,10 @@ import { itemKey } from './item';
  *   allows watching, or belongs to another owner, agent or connection than the watch.
  * - `watched`: the subscription's own new conversation was not started, because a conversation
  *   watching the item under that subscription continues instead.
+ * - `queue_full`: as many runs already wait to start, for the subscription or its owner, as may.
  * - `own`: the event is the deployment's own app acting, which wakes no agent.
  */
-export type Skip =
-  | 'off'
-  | 'event'
-  | 'connection'
-  | 'target'
-  | 'repository'
-  | 'branch'
-  | 'label'
-  | 'type'
-  | 'team'
-  | 'state'
-  | 'condition'
-  | 'bot'
-  | 'linked'
-  | 'actor'
-  | 'unknown'
-  | 'installation'
-  | 'watch'
-  | 'watched'
-  | 'unfollowed'
-  | 'own';
+export type Skip = EventSkipReason;
 
 /** One verified delivery, read into events, and the connection its installation is bound to. */
 export interface Delivery {
@@ -234,6 +216,10 @@ const repository = (entry: string, value: string) =>
     ? value.toLowerCase().startsWith(entry.slice(0, -1).toLowerCase())
     : folded(entry, value);
 
+/** The place among a subscription's conditions of the one an event fails, or `null` for none. */
+const failed = ({ when }: Subscription, occurrence: Occurrence): number | null =>
+  when == null ? null : failedRule(when, occurrence.type, fields(occurrence));
+
 /**
  * The rules a subscription holds an event to that need nothing but the two of them: that it is
  * on, listens for the event, targets a new conversation, that each filter it sets holds, and
@@ -268,10 +254,7 @@ export function match(subscription: Subscription, occurrence: Occurrence): Skip 
   if (!holds(filters?.states, occurrence.state == null ? [] : [occurrence.state], exact)) {
     return 'state';
   }
-  if (failedRule(subscription.when, occurrence.type, fields(occurrence)) != null) {
-    return 'condition';
-  }
-  return null;
+  return failed(subscription, occurrence) == null ? null : 'condition';
 }
 
 /**
@@ -345,7 +328,7 @@ function lane(user: string, conversationId: string): string {
  * runs whatever is queued for the conversation, and the continuations keep one order however
  * they reach it: through the group's claim or through a watch the agent made.
  */
-function startLane(user: string, conversationId: string): string {
+export function startLane(user: string, conversationId: string): string {
   return `start_${hash([user, conversationId])}`;
 }
 
@@ -599,7 +582,12 @@ export function createRoute(deps: RouteDeps): Route {
       ms,
       claim.conversationId,
       claim.item,
-    );
+    ).catch(async (error: unknown) => {
+      // Nothing will start this conversation, so the next event with the key claims afresh.
+      if (error instanceof AgentTriggerQueueFullError && claim.pending)
+        await deps.watches?.release?.(claim.id);
+      throw error;
+    });
     if (queued.state === 'other') {
       if (claim.pending) await deps.watches?.release?.(claim.id);
       return { fresh: false, mode: 'start' };
@@ -819,8 +807,19 @@ export function createRoute(deps: RouteDeps): Route {
           skip('watch');
           continue;
         }
-        watched.add(subscription.id);
         const about: About = { subscription, occurrence, watch: watch.id };
+        // An event the chat did not ask for is left to the subscription's own route.
+        if (watch.events != null && !watch.events.includes(occurrence.type)) {
+          skip('event', about);
+          continue;
+        }
+        watched.add(subscription.id);
+        // The conditions hold for every run under the subscription, so for a chat's too.
+        const rule = failed(subscription, occurrence);
+        if (rule != null) {
+          skip('condition', about, rule);
+          continue;
+        }
         tasks.push(
           (async () => {
             const refused = await admits(subscription, occurrence, installation);
@@ -860,11 +859,8 @@ export function createRoute(deps: RouteDeps): Route {
         const missed = match(subscription, occurrence);
         if (missed != null) {
           // A condition that failed is named by its place among the subscription's rules.
-          const rule =
-            missed === 'condition'
-              ? (failedRule(subscription.when, occurrence.type, fields(occurrence)) ?? undefined)
-              : undefined;
-          skip(missed, about, rule);
+          const rule = missed === 'condition' ? failed(subscription, occurrence) : null;
+          skip(missed, about, rule ?? undefined);
           continue;
         }
         const grouped = groupFor(subscription, occurrence);
@@ -963,6 +959,11 @@ export function createRoute(deps: RouteDeps): Route {
               : { key, outcome: 'duplicate' },
           );
         } catch (error) {
+          if (error instanceof AgentTriggerQueueFullError) {
+            routed.skipped.queue_full = (routed.skipped.queue_full ?? 0) + 1;
+            settlements.push({ key, outcome: 'skipped', reason: 'queue_full' });
+            return;
+          }
           failure ??= { error };
           settlements.push({ key, outcome: 'failed', reason: 'unavailable' });
         }

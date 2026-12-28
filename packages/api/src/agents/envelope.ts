@@ -37,7 +37,6 @@ export interface AgentRunPrincipalInput {
 export interface AgentRunPayloadExtensions {
   ephemeralAgent?: TEphemeralAgent | null;
   manualSkills?: string[];
-  timezone?: string;
   isTemporary?: boolean;
   code_environment_mode?: CodeEnvironmentMode;
   code_workspaces?: CodeWorkspaceSelection[];

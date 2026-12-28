@@ -4,7 +4,7 @@ import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { dataService, SUBSCRIPTION_SHAPES } from 'librechat-data-provider';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ConnectionChoice, Subscription } from 'librechat-data-provider';
+import type { ConnectionChoice, RunGrantView, Subscription } from 'librechat-data-provider';
 import Event from '../Event';
 
 jest.mock('~/hooks', () => ({
@@ -24,6 +24,8 @@ jest.mock('~/Providers', () => ({
 jest.mock('~/hooks/Roles', () => ({
   useProjectsAccess: () => ({ canUse: false, canCreate: false, loaded: true }),
 }));
+
+jest.mock('~/hooks/Agents/useCodeWorkspace', () => () => ({ visible: false, environments: [] }));
 
 jest.mock('~/hooks/Agents/useAgentsMap', () => ({
   __esModule: true,
@@ -191,7 +193,7 @@ describe('Event full-page route', () => {
       const link = await screen.findByRole('link', { name: 'com_ui_events_run_open' });
       expect(link).toHaveAttribute('href', '/c/manual-chat');
       expect(await screen.findByTestId('event-last-run')).toHaveTextContent(
-        'com_ui_events_run_started',
+        'com_ui_events_activity_run_started',
       );
       await act(async () => jest.advanceTimersByTimeAsync(30_000));
       expect(
@@ -281,6 +283,44 @@ describe('Event full-page route', () => {
     expect(service.runAgentEventSubscription).toHaveBeenCalledTimes(1);
   });
 
+  it('does not ask a refused request again by itself beside one that may answer later', async () => {
+    jest.useFakeTimers();
+    service.getAgentEventSubscriptions.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 500 },
+    });
+    service.getAgentEventConnections.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 403 },
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+      logger: { log: () => {}, warn: () => {}, error: () => {} },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <JotaiProvider store={createStore()}>
+          <MemoryRouter>
+            <Event id="sub-lin" onLeave={jest.fn()} />
+          </MemoryRouter>
+        </JotaiProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'com_ui_automations_item_load_error',
+    );
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    for (let second = 0; second < 60; second++) {
+      await act(async () => {
+        jest.advanceTimersByTime(1000);
+      });
+    }
+
+    expect(service.getAgentEventConnections).toHaveBeenCalledTimes(1);
+    jest.useRealTimers();
+  });
+
   it('surfaces connection-loading errors for an existing subscription and recovers on Retry', async () => {
     const user = userEvent.setup();
     service.getAgentEventConnections
@@ -303,13 +343,15 @@ describe('Event full-page route', () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_automations_error');
-    expect(screen.queryByRole('switch', { name: 'com_ui_automations_active' })).toBeNull();
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'com_ui_automations_item_load_error',
+    );
+    expect(screen.queryByRole('switch', { name: 'com_ui_schedule_enabled' })).toBeNull();
 
     await user.click(screen.getByRole('button', { name: 'com_ui_retry' }));
 
     await waitFor(() =>
-      expect(screen.getByRole('switch', { name: 'com_ui_automations_active' })).toBeVisible(),
+      expect(screen.getByRole('switch', { name: 'com_ui_schedule_enabled' })).toBeVisible(),
     );
     expect(service.getAgentEventConnections).toHaveBeenCalledTimes(2);
   });
@@ -336,7 +378,7 @@ describe('Event full-page route', () => {
       </QueryClientProvider>,
     );
 
-    const activeSwitch = await screen.findByRole('switch', { name: 'com_ui_automations_active' });
+    const activeSwitch = await screen.findByRole('switch', { name: 'com_ui_schedule_enabled' });
     expect(activeSwitch).toBeEnabled();
 
     await client.invalidateQueries();
@@ -344,7 +386,7 @@ describe('Event full-page route', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'com_ui_automations_event_not_found_description',
     );
-    expect(screen.getByRole('switch', { name: 'com_ui_automations_active' })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'com_ui_schedule_enabled' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'com_ui_delete' })).toBeDisabled();
   });
 
@@ -353,6 +395,7 @@ describe('Event full-page route', () => {
     service.getAgentEventSubscriptionGrant.mockResolvedValue({
       ...(await service.getAgentEventSubscriptionGrant('sub-lin')),
       state: 'changed',
+      tools: { offered: ['web_search'], allowed: [] },
     });
     let finish: (value: Subscription) => void = () => undefined;
     service.updateAgentEventSubscription.mockImplementationOnce(
@@ -377,7 +420,7 @@ describe('Event full-page route', () => {
       </QueryClientProvider>,
     );
 
-    const activeSwitch = await screen.findByRole('switch', { name: 'com_ui_automations_active' });
+    const activeSwitch = await screen.findByRole('switch', { name: 'com_ui_schedule_enabled' });
     const tools = () => screen.getAllByRole('button', { name: 'com_ui_events_grant_title' });
     const remove = () => screen.getByRole('button', { name: 'com_ui_delete' });
     await waitFor(() => expect(tools()).toHaveLength(2));
@@ -431,5 +474,68 @@ describe('Event full-page route', () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
     });
     expect(service.updateAgentEventSubscription).not.toHaveBeenCalled();
+  });
+
+  describe('the tool access a save renews', () => {
+    const shown = async (overrides: Partial<RunGrantView>) =>
+      service.getAgentEventSubscriptionGrant.mockResolvedValue({
+        ...(await service.getAgentEventSubscriptionGrant('sub-lin')),
+        everything: false,
+        offer: { digest: 'offer-1', maxLifetimeHours: 168 },
+        tools: { offered: ['web_search', 'file_search'], allowed: ['web_search'] },
+        ...overrides,
+      });
+    const renewal = { lifetimeHours: 24, tools: ['web_search'] };
+    const saveButton = () => screen.getAllByRole('button', { name: 'com_ui_save' })[0];
+
+    it('names the tools, and sends the access it showed with the edit', async () => {
+      await shown({ renewal });
+      service.updateAgentEventSubscription.mockResolvedValue({ ...linearSub, revision: 2 });
+      renderRunPage(linearSub, false);
+      const list = await screen.findByRole('list', { name: 'com_ui_events_grant_title' });
+      expect(list).toHaveTextContent('com_ui_schedule_consent_tool_web');
+      expect(list).not.toHaveTextContent('com_ui_schedule_consent_tool_files');
+      fireEvent.change(screen.getByDisplayValue(linearSub.prompt), { target: { value: 'New.' } });
+      await userEvent.click(saveButton());
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub-lin', {
+        prompt: 'New.',
+        expectedRevision: 1,
+        authorization: { offerDigest: 'offer-1', expectedRevision: 'grant-1' },
+      });
+    });
+
+    it('can be saved back once it ended, with nothing else changed', async () => {
+      await shown({ state: 'expired', renewal });
+      service.updateAgentEventSubscription.mockResolvedValue({ ...linearSub, revision: 2 });
+      renderRunPage(linearSub, false);
+      await waitFor(() => expect(saveButton()).toBeEnabled());
+      await userEvent.click(saveButton());
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub-lin', {
+        expectedRevision: 1,
+        authorization: { offerDigest: 'offer-1', expectedRevision: 'grant-1' },
+      });
+    });
+
+    it('is not asked for where the server names nothing to renew, and the form says it ends', async () => {
+      await shown({});
+      service.updateAgentEventSubscription.mockResolvedValue({ ...linearSub, revision: 2 });
+      renderRunPage(linearSub, false);
+      expect(await screen.findByText('com_ui_events_edit_note')).toBeInTheDocument();
+      expect(saveButton()).toBeDisabled();
+      fireEvent.change(screen.getByDisplayValue(linearSub.prompt), { target: { value: 'New.' } });
+      await userEvent.click(saveButton());
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub-lin', {
+        prompt: 'New.',
+        expectedRevision: 1,
+      });
+    });
+
+    it('is no warning for an agent with nothing to allow', async () => {
+      await shown({ state: 'missing', revision: null, tools: { offered: [], allowed: [] } });
+      renderRunPage(linearSub, false);
+      await screen.findByRole('button', { name: 'com_ui_events_grant_title' });
+      await waitFor(() => expect(service.getAgentEventSubscriptionGrant).toHaveBeenCalled());
+      expect(screen.queryByText('com_ui_events_needs_grant')).not.toBeInTheDocument();
+    });
   });
 });

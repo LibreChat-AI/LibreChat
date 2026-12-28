@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useLayoutEffect } from 'react';
 import { atom, useAtom } from 'jotai';
 import type { AuthImageState } from '~/components/Auth/image';
 import { useAuthImage } from '~/components/Auth/image';
@@ -34,7 +34,9 @@ export default function Logo({ className, alt, titleFallback = false }: LogoProp
   const loaded = config != null;
   const { url, darkUrl } = config?.interface?.logo ?? {};
   const appTitle = config?.appTitle;
-  useEffect(() => {
+  /* Remembered in the commit that shows it: signing in or out can clear the config again before a
+     passive effect's update renders, which left the logo on the shell's or the previous one. */
+  useLayoutEffect(() => {
     if (loaded) {
       setLast({ title: appTitle, url, darkUrl });
     }

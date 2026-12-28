@@ -1,6 +1,9 @@
 import mongoose from 'mongoose';
 import type { Db } from 'mongodb';
 
+/** Authoritative checkpoint reads must observe acknowledged writes, never a lagging replica. */
+export const AUTHORITATIVE_READ_OPTIONS = { readPreference: 'primary' } as const;
+
 export function isCheckpointDatabaseAvailable(): boolean {
   return mongoose.connection.readyState === 1 && mongoose.connection.db != null;
 }

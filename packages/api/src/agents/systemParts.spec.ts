@@ -75,6 +75,20 @@ describe('assembleSystemPrompt', () => {
     );
   });
 
+  it('keeps agent files before retrieval without creating a conversation block for summaries', () => {
+    const agent: ContextAgent = {};
+    contributeContext(agent, ContextPartKeys.rag, 'Passage');
+    contributeContext(agent, ContextPartKeys.agentFiles, 'Reference');
+    expect(assembleSystemPrompt(agent, { stableContext, staticFirst: true })).toEqual({
+      instructions: '',
+      conversation_instructions: '',
+      additional_instructions: 'Reference\n\nPassage',
+    });
+    expect(assembleSystemPrompt(agent, { stableContext }).additional_instructions).toBe(
+      'Passage\n\nReference',
+    );
+  });
+
   it('passes an empty conversation block when there is no context', () => {
     expect(
       assembleSystemPrompt({ instructions: 'Base' }, { stableContext, conversationBlock: true }),

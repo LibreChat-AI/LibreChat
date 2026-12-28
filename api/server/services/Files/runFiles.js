@@ -16,6 +16,8 @@ const {
   provisionToCodeEnv,
   provisionToVectorDB,
   getUploadRegistry,
+  checkSessionsAlive,
+  loadCodeApiKey,
 } = require('~/server/services/Files/provision');
 const { getRetentionExpiry } = require('~/server/services/Files/retention');
 const { encodeAndFormat } = require('~/server/services/Files/images/encode');
@@ -47,6 +49,8 @@ function createRunFileBindings(run) {
       addEmbeddedEntity: db.addFileEmbeddedEntity,
       hasEntityEmbeddings,
       adoptLegacySearchEmbeddings: db.adoptLegacySearchEmbeddings,
+      checkSessionsAlive,
+      loadCodeApiKey,
     },
     fileMethods: {
       claimRunArtifactFile: db.claimRunArtifactFile,

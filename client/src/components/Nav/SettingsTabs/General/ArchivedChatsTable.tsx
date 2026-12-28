@@ -28,7 +28,10 @@ import {
 import { formatDate, logger, showTooltipOnOverflow, suppressUnclippedFocusTooltip } from '~/utils';
 import ConversationEndpointIcon from '~/components/Conversations/ConversationEndpointIcon';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
+import useLoadFailure, { useStaleFailure } from '~/hooks/useLoadFailure';
+import TrashFiles from '~/components/Conversations/TrashFiles';
 import { NotificationSeverity } from '~/common';
+import { LoadError } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -56,17 +59,22 @@ export default function ArchivedChatsTable() {
   const { showToast } = useToastContext();
   const searchState = useRecoilValue(store.search);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
+  const [trashFiles, setTrashFiles] = useState(false);
   const isSmallScreen = useMediaQuery('(max-width: 768px)');
   const [queryParams, setQueryParams] = useState<ConversationListParams>(DEFAULT_PARAMS);
   const [deleteConversation, setDeleteConversation] = useState<TConversation | null>(null);
 
+  const listQuery = useConversationsInfiniteQuery(queryParams, {
+    staleTime: 0,
+    cacheTime: 5 * 60 * 1000,
+    refetchOnWindowFocus: false,
+    refetchOnMount: false,
+  });
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, refetch, isLoading, isFetching } =
-    useConversationsInfiniteQuery(queryParams, {
-      staleTime: 0,
-      cacheTime: 5 * 60 * 1000,
-      refetchOnWindowFocus: false,
-      refetchOnMount: false,
-    });
+    listQuery;
+  const loadError = useLoadFailure(listQuery);
+  const failed = loadError != null;
+  const staleError = useStaleFailure(listQuery);
 
   const handleFilterChange = useCallback((value: string) => {
     setQueryParams((prev) => ({
@@ -261,6 +269,7 @@ export default function ArchivedChatsTable() {
                     size="icon-sm"
                     onClick={() => {
                       setDeleteConversation(row.original);
+                      setTrashFiles(false);
                       setIsDeleteOpen(true);
                     }}
                     aria-label={localize('com_ui_delete_conversation_tooltip')}
@@ -284,18 +293,34 @@ export default function ArchivedChatsTable() {
     <>
       {/* The skeleton count matches the minimum height so the loading and loaded
           states are close in size, while a short list still collapses the box. */}
+      {staleError != null && (
+        <LoadError
+          beside
+          title={localize('com_ui_archived_chats_load_error')}
+          failure={staleError}
+        />
+      )}
       <VirtualizedDataTable
         columns={columns}
-        data={allConversations}
+        data={failed ? [] : allConversations}
         getRowId={getRowId}
         className="max-h-[60vh] min-h-80 scrollbar-gutter-stable"
         onFilterChange={handleFilterChange}
         filterValue={queryParams.search}
         fetchNextPage={handleFetchNextPage}
-        hasNextPage={hasNextPage}
+        hasNextPage={!failed && hasNextPage}
         isFetchingNextPage={isFetchingNextPage}
-        isFetching={isFetching}
-        isLoading={isLoading}
+        isFetching={!failed && isFetching}
+        isLoading={!failed && isLoading}
+        emptyState={
+          failed ? (
+            <LoadError
+              title={localize('com_ui_archived_chats_load_error')}
+              failure={loadError}
+              className="h-auto min-h-0 flex-1"
+            />
+          ) : undefined
+        }
         sorting={sorting}
         onSortingChange={handleSortingChange}
         config={{
@@ -316,6 +341,12 @@ export default function ArchivedChatsTable() {
               />
             </OGDialogTitle>
           </OGDialogHeader>
+          <TrashFiles
+            label={localize('com_ui_delete_chat_files')}
+            checked={trashFiles}
+            disabled={deleteMutation.isLoading}
+            onChange={setTrashFiles}
+          />
           <OGDialogFooter>
             <Button
               aria-label={localize('com_ui_cancel')}
@@ -329,7 +360,9 @@ export default function ArchivedChatsTable() {
               onClick={() => {
                 const conversationId = deleteConversation?.conversationId;
                 if (!conversationId) return;
-                if (run(() => deleteMutation.mutate({ conversationId }), conversationId)) {
+                const submit = () =>
+                  deleteMutation.mutate({ conversationId, ...(trashFiles && { trashFiles }) });
+                if (run(submit, conversationId)) {
                   setIsDeleteOpen(false);
                 }
               }}

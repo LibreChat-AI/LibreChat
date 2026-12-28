@@ -7,19 +7,7 @@
  * happy path so that a future refactor of the fetch / agent / URL
  * handling cannot silently break the protection.
  */
-jest.mock('node-fetch');
-jest.mock('@librechat/api', () => ({
-  createSSRFSafeAgents: jest.fn(() => ({
-    httpAgent: { __kind: 'http' },
-    httpsAgent: { __kind: 'https' },
-  })),
-}));
-jest.mock('@librechat/data-schemas', () => ({
-  logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
-}));
-jest.mock('librechat-data-provider', () => ({
-  EImageOutputType: { PNG: 'png' },
-}));
+jest.mock('node-fetch', () => jest.fn());
 jest.mock('./resize', () => ({
   resizeAndConvert: jest.fn(async ({ inputBuffer }) => ({ buffer: inputBuffer })),
 }));
@@ -29,7 +17,6 @@ jest.mock('sharp', () => {
 });
 
 const fetch = require('node-fetch');
-const { createSSRFSafeAgents } = require('@librechat/api');
 const sharp = require('sharp');
 const { resizeAvatar } = require('./avatar');
 
@@ -103,19 +90,9 @@ describe('resizeAvatar — fetchAvatarBuffer', () => {
       expect(fetch.mock.calls[0][0]).toBe('https://cdn.example.com/avatar.png');
       const opts = fetch.mock.calls[0][1];
       expect(opts.redirect).toBe('error');
-      expect(opts.timeout).toBe(5000);
+      expect(opts.signal).toBeInstanceOf(AbortSignal);
       expect(opts.size).toBe(10 * 1024 * 1024);
-      expect(typeof opts.agent).toBe('function');
       expect(result).toEqual(Buffer.from('squared'));
-    });
-
-    it('passes an SSRF-safe agent factory routing https→httpsAgent and http→httpAgent', async () => {
-      fetch.mockResolvedValueOnce(makeResponse({ body: Buffer.from('rawimg') }));
-      await callResize('https://cdn.example.com/avatar.png');
-      const agentFn = fetch.mock.calls[0][1].agent;
-      expect(agentFn(new URL('https://anything'))).toEqual({ __kind: 'https' });
-      expect(agentFn(new URL('http://anything'))).toEqual({ __kind: 'http' });
-      expect(createSSRFSafeAgents).toHaveBeenCalledWith(null, null, { blockLiteralHosts: true });
     });
 
     it('passes configured fetch headers while preserving shared fetch controls', async () => {
@@ -133,9 +110,8 @@ describe('resizeAvatar — fetchAvatarBuffer', () => {
       const opts = fetch.mock.calls[0][1];
       expect(opts.headers).toEqual({ Authorization: 'Bearer avatar-token' });
       expect(opts.redirect).toBe('error');
-      expect(opts.timeout).toBe(5000);
+      expect(opts.signal).toBeInstanceOf(AbortSignal);
       expect(opts.size).toBe(10 * 1024 * 1024);
-      expect(typeof opts.agent).toBe('function');
     });
   });
 

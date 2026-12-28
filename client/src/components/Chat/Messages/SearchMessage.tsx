@@ -63,6 +63,7 @@ export function areSearchMessagePropsEqual(
     a.iconURL === b.iconURL &&
     /** `SearchContent` renders an incomplete-response notice on `unfinished`. */
     a.unfinished === b.unfinished &&
+    a.finish_reason === b.finish_reason &&
     /** `SearchContent` renders a failed row through the error dispatcher, not as markdown. */
     a.error === b.error &&
     /** `SearchButtons` renders `title` and navigates by `conversationId`, so a

@@ -8,7 +8,7 @@ type ButtonProps = ComponentProps<typeof Button>;
 export interface ErrorCardAction
   extends Pick<
     ButtonProps,
-    'onClick' | 'type' | 'form' | 'disabled' | 'aria-disabled' | 'aria-busy'
+    'id' | 'onClick' | 'type' | 'form' | 'disabled' | 'aria-disabled' | 'aria-busy'
   > {
   label: ReactNode;
   'data-testid'?: string;

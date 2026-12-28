@@ -380,9 +380,12 @@ export function createApplicationBillingQuote(options: {
     const endpointTokenConfig = options.resolveEndpointTokenConfig?.(usage);
     const configured = getEndpointTokenConfigEntry(endpointTokenConfig, usage.model);
     const valueKey = options.getValueKey(usage.model);
-    const rates = configured ?? (valueKey ? tokenValues[valueKey] : undefined);
+    /** A price the configured entry lacks is billed from the standard table. */
+    const rates: Record<string, number> = {
+      ...(valueKey ? tokenValues[valueKey] : undefined),
+      ...configured,
+    };
     if (
-      !rates ||
       !Number.isFinite(rates.prompt) ||
       rates.prompt < 0 ||
       !Number.isFinite(rates.completion) ||

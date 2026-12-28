@@ -663,7 +663,7 @@ npm run build:data-provider
 npm run build:client-package
 cd packages/chat
 npm pack
-npm publish ./librechat-chat-0.1.0-next.21.tgz --access public --tag next
+npm publish ./librechat-chat-0.1.0-next.23.tgz --access public --tag next
 ```
 
 After the first publish, add a GitHub Actions trusted publisher in the npm package settings:
@@ -728,6 +728,8 @@ after installing the candidate over the previous published `next`, when one exis
 
 | Chat            | LibreChat server                                                 | React / React DOM          | TypeScript                                         |
 | --------------- | ---------------------------------------------------------------- | -------------------------- | -------------------------------------------------- |
+| `0.1.0-next.23` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.22` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
 | `0.1.0-next.21` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
 | `0.1.0-next.20` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
 | `0.1.0-next.19` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
@@ -842,21 +844,22 @@ column scrolls inside it. The element can be a block, a flex container or a grid
 
 ### `ChatPanel` props
 
-| Prop                | What it does                                                                           | Without it                              |
-| ------------------- | -------------------------------------------------------------------------------------- | --------------------------------------- |
-| `baseUrl`           | The server origin and any deployment path, without `/api`                              | Required                                |
-| `headers`           | The current request headers, or a promise of them, before every request                | Required                                |
-| `sessionKey`        | A non-secret account or tenant identity; change it on account switches                 | Required                                |
-| `extendPayload`     | Adds JSON fields to a send; chat-owned fields win                                      | The package's payload alone             |
-| `theme`, `mode`     | The host's colors and light or dark mode, as above                                     | The deployment theme, following OS      |
-| `slots`             | The host's own drawing, such as `toolInfo` or `renderResource`; keep the same object   | The package's cards                     |
-| `renderMessageIcon` | The host's own icon beside a message's author, as in [Author icons](#author-icons)     | The package's icons                     |
-| `enterToSend`       | Enter sends and Shift+Enter breaks the line                                            | On                                      |
-| `messageActions`    | Which actions each message offers: `true`, `false`, or one flag per action below       | Every action LibreChat's view shows     |
-| `chat`              | The panel's chat, from `createChatController`, as below                                | The panel's own, starting on a new chat |
-| `extendBackend`     | Replaces calls of the panel's backend, as below                                        | The stock calls                         |
-| `onEvent`           | Told when a chat opens, a turn starts or ends, and when the target changes             | Nothing                                 |
-| `showScrollButton`  | `false` removes the button that returns a reader who scrolled up to the newest message | On                                      |
+| Prop                   | What it does                                                                           | Without it                              |
+| ---------------------- | -------------------------------------------------------------------------------------- | --------------------------------------- |
+| `baseUrl`              | The server origin and any deployment path, without `/api`                              | Required                                |
+| `headers`              | The current request headers, or a promise of them, before every request                | Required                                |
+| `sessionKey`           | A non-secret account or tenant identity; change it on account switches                 | Required                                |
+| `extendPayload`        | Adds JSON fields to a send; chat-owned fields win                                      | The package's payload alone             |
+| `theme`, `mode`        | The host's colors and light or dark mode, as above                                     | The deployment theme, following OS      |
+| `slots`                | The host's own drawing, such as `toolInfo` or `renderResource`; keep the same object   | The package's cards                     |
+| `renderMessageIcon`    | The host's own icon beside a message's author, as in [Author icons](#author-icons)     | The package's icons                     |
+| `enterToSend`          | Enter sends and Shift+Enter breaks the line                                            | On                                      |
+| `messageActions`       | Which actions each message offers: `true`, `false`, or one flag per action below       | Every action LibreChat's view shows     |
+| `chat`                 | The panel's chat, from `createChatController`, as below                                | The panel's own, starting on a new chat |
+| `extendBackend`        | Replaces calls of the panel's backend, as below                                        | The stock calls                         |
+| `onEvent`              | Told when a chat opens, a turn starts or ends, and when the target changes             | Nothing                                 |
+| `notificationPosition` | The edge or corner of the panel its notifications appear at, such as `'bottom-right'`  | `'top-center'`                          |
+| `showScrollButton`     | `false` removes the button that returns a reader who scrolled up to the newest message | On                                      |
 
 ### Your own layout
 

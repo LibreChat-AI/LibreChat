@@ -28,10 +28,72 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '24.24.0'
-          cache: npm
-      - run: npm ci --no-audit --no-fund
-      - run: npm run build:data-provider && npm run build:client-package
-      - run: npx playwright install --with-deps chromium
+      - name: Restore node_modules cache
+        id: cache-node-modules
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            node_modules
+            client/node_modules
+            packages/client/node_modules
+            packages/chat/node_modules
+            packages/data-provider/node_modules
+            packages/data-schemas/node_modules
+            packages/api/node_modules
+            packages/channel-gateway/node_modules
+            api/node_modules
+          key: node-modules-e2e-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
+      - name: Install dependencies
+        id: install-dependencies
+        if: steps.cache-node-modules.outputs.cache-hit != 'true'
+        run: npm ci
+      - name: Save node_modules cache
+        if: steps.install-dependencies.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            node_modules
+            client/node_modules
+            packages/client/node_modules
+            packages/chat/node_modules
+            packages/data-provider/node_modules
+            packages/data-schemas/node_modules
+            packages/api/node_modules
+            packages/channel-gateway/node_modules
+            api/node_modules
+          key: ${{ steps.cache-node-modules.outputs.cache-primary-key }}
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
+        with:
+          packages: data-provider client-package
+      - name: Resolve Playwright version
+        id: playwright-version
+        run: |
+          version=$(node -p "require('./package-lock.json').packages['node_modules/playwright-core'].version")
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - name: Restore Playwright Chromium cache
+        id: cache-playwright-chromium
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+      - name: Install Playwright Chromium
+        id: install-playwright-chromium
+        if: steps.cache-playwright-chromium.outputs.cache-hit != 'true'
+        run: npx playwright install chromium
+      - name: Save Playwright Chromium cache
+        if: steps.install-playwright-chromium.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.cache-playwright-chromium.outputs.cache-primary-key }}
+      - name: Ensure Chromium system dependencies
+        run: |
+          if ! node -e "const { chromium } = require('@playwright/test'); chromium.launch().then((b) => b.close()).catch((err) => { console.error(err.message); process.exit(1); });"; then
+            npx playwright install-deps chromium
+          fi
       - name: Test the deadlines and the comparison
         working-directory: packages/chat
         run: npm run measure:test

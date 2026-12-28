@@ -284,6 +284,32 @@ describe('GET /catalog', () => {
     ]);
   });
 
+  it('says that an endpoint saved with a private address is not served, and why', async () => {
+    documents.push(
+      roleDocument('private-role', {
+        endpoints: {
+          custom: [
+            {
+              name: 'Local',
+              apiKey: 'k',
+              baseURL: 'http://10.3.3.3:11434/v1',
+              models: { default: ['llama3'] },
+            },
+          ],
+        },
+      }),
+    );
+    const { body } = await catalog({ principalType: ROLE, principalId: 'private-role' });
+    documents.pop();
+    expect(body.endpoints?.Local).toEqual({
+      enabled: false,
+      custom: true,
+      envVars: [],
+      reason: 'private_address',
+    });
+    expect(body.endpoints?.Gateway).toMatchObject({ enabled: true });
+  });
+
   it('reports built-in endpoints that are not served, with why and the env names they read', async () => {
     const { body } = await catalog({});
     expect(body.endpoints?.[EModelEndpoint.openAI]).toMatchObject({ enabled: true });

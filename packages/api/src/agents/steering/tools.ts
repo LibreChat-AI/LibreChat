@@ -37,6 +37,10 @@ export function interruptedToolResult(toolCallId: string): ToolExecuteResult {
   return { toolCallId, status: 'error', content: '', errorMessage: INTERRUPTED };
 }
 
+export function isInterruptedToolResult(result: { errorMessage?: string }): boolean {
+  return result.errorMessage === INTERRUPTED;
+}
+
 /** Cancel the batch, not the run: its PostToolBatch hook still injects the steer. */
 export function interruptToolHandler(
   handler: EventHandler,

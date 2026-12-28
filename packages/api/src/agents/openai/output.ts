@@ -2,6 +2,7 @@ import { nanoid } from 'nanoid';
 import { randomUUID } from 'node:crypto';
 import type { Response } from 'express';
 import type {
+  ChatCompletionChoice,
   ChatCompletionRequest,
   ChatCompletionResponse,
   CompletionUsage,
@@ -31,7 +32,12 @@ interface CompletionOutput {
   projection: ReturnType<typeof createChatCompletionToolProjection>;
   text(value: string): void;
   reasoning(value: string): void;
-  complete(usage: CompletionUsage): Promise<ChatCompletionResponse | undefined>;
+  complete(
+    usage: CompletionUsage,
+    finish: ChatCompletionChoice['finish_reason'],
+    /** The context and the cost of the run, for a stored answer. */
+    record?: StorageArgs[7],
+  ): Promise<ChatCompletionResponse | undefined>;
 }
 
 /** Use one terminal projection for the JSON response and the durable copy of either wire mode. */
@@ -44,6 +50,8 @@ export function createChatCompletionOutput(input: {
   streaming: boolean;
   signal: AbortSignal;
   storage: StorageArgs[4];
+  /** The API key that receives the answer, kept with a stored one. */
+  keyId?: string;
 }): CompletionOutput {
   const { request, writer, context, signal } = input;
   const options = {
@@ -82,7 +90,7 @@ export function createChatCompletionOutput(input: {
         writeSSE(writer, createChunk(context, { reasoning: value }));
       }
     },
-    async complete(usage) {
+    async complete(usage, finish, record) {
       if (!aggregator) return;
       const completion = buildNonStreamingResponse(
         context,
@@ -92,6 +100,7 @@ export function createChatCompletionOutput(input: {
         usage,
         true,
         projection.response(),
+        finish,
       );
       if (request.store === true) {
         await saveStoredChatCompletion(
@@ -101,6 +110,8 @@ export function createChatCompletionOutput(input: {
           completion,
           input.storage,
           signal,
+          input.keyId,
+          record,
         );
       }
       return completion;

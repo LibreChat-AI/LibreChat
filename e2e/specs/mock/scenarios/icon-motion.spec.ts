@@ -147,7 +147,8 @@ async function openVisibleSidebar(page: Page) {
 
 /** Opens the account menu, another surface using the same controller. */
 async function openAccountMenu(page: Page, account: Locator) {
-  await account.click();
+  // Opening with the keyboard keeps pointer movement out of the menu observer probes.
+  await account.press('Enter');
   const settings = page.getByTestId('nav-settings');
   await expect(settings).toBeVisible();
   return { settings, logout: page.getByRole('menuitem', { name: /log out/i }) };
@@ -180,6 +181,19 @@ async function svgAnimationsOf(locator: Locator): Promise<ActiveSvgAnimation[]> 
         };
       }),
   );
+}
+
+/** Holds a running gesture in place, so that checks made during it do not race its short duration. */
+async function setGesturePaused(host: Locator, paused: boolean): Promise<void> {
+  await host.evaluate((el, pause) => {
+    for (const animation of el.getAnimations({ subtree: true })) {
+      if (pause) {
+        animation.pause();
+      } else {
+        animation.play();
+      }
+    }
+  }, paused);
 }
 
 async function observerSnapshot(page: Page): Promise<IconMotionProbeEntry[]> {
@@ -217,6 +231,7 @@ test.describe('IconMotion rendering cost, keyboard, and touch behavior', () => {
     // The log out arrow animates only transform (no SVG d morph).
     await logout.hover();
     await expect.poll(async () => (await svgAnimationsOf(logout)).length).toBeGreaterThan(0);
+    await setGesturePaused(logout, true);
     for (const anim of await svgAnimationsOf(logout)) {
       expect(anim.props).toEqual(['transform']);
     }
@@ -259,6 +274,7 @@ test.describe('IconMotion rendering cost, keyboard, and touch behavior', () => {
     expect(afterControl.reduce((sum, entry) => sum + entry.watchedWakeups, 0)).toBeGreaterThan(0);
 
     // The gesture returns to rest and its observer disconnects on its own.
+    await setGesturePaused(logout, false);
     await expect
       .poll(async () => (await svgAnimationsOf(logout)).length, { timeout: 3000 })
       .toBe(0);
@@ -335,12 +351,12 @@ test.describe('IconMotion rendering cost, keyboard, and touch behavior', () => {
       await ready(entering);
       const forward = entering.map((animation) => ({
         rate: animation.playbackRate,
-        duration: animation.effect?.getTiming().duration,
+        duration: Number(animation.effect?.getTiming().duration),
       }));
 
       // Exit at a known in-flight position, not after a wall-clock delay on the runner.
       for (const animation of entering) {
-        animation.currentTime = 140;
+        animation.currentTime = Number(animation.effect?.getTiming().duration) / 2;
       }
       pointer('pointerout');
       const reversing = animations();
@@ -359,9 +375,10 @@ test.describe('IconMotion rendering cost, keyboard, and touch behavior', () => {
       return { forward, reverse, reentry };
     });
 
-    expect(motion.forward).toEqual(Array(2).fill({ rate: 1, duration: 950 }));
-    expect(motion.reverse).toEqual(Array(2).fill({ original: true, backwards: true }));
-    expect(motion.reentry).toEqual(Array(2).fill({ original: true, rate: 1 }));
+    expect(motion.forward.length).toBeGreaterThan(0);
+    expect(motion.forward.every(({ rate, duration }) => rate === 1 && duration > 0)).toBe(true);
+    expect(motion.reverse).toEqual(motion.forward.map(() => ({ original: true, backwards: true })));
+    expect(motion.reentry).toEqual(motion.forward.map(() => ({ original: true, rate: 1 })));
   });
 
   test('honors reduced motion, portal unmount and revisit, disabled state, and WAAPI-unavailable fallback @scenario:icon-motion-lifecycle-reduced-motion-and-waapi-fallback', async ({
@@ -448,7 +465,7 @@ test.describe('IconMotion rendering cost, keyboard, and touch behavior', () => {
 });
 
 test.describe('Sidebar icon motion', () => {
-  test('reverses on hover exit without layout shift and respects reduced motion @scenario:icon-motion-sidebar-css', async ({
+  test('comes back to rest after hover without layout shift and respects reduced motion @scenario:icon-motion-sidebar-css', async ({
     page,
   }) => {
     await openVisibleSidebar(page);

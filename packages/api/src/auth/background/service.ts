@@ -156,11 +156,15 @@ export interface BackgroundSignIn {
   complete(flow: string, callback: URL): Promise<void>;
   resolve(user: BackgroundSignInPrincipal, signal?: AbortSignal): Promise<BackgroundSignInTokens>;
   isEnabled(): Promise<boolean>;
-  /** A source a run can ask again while it works, or null when it needs no stored sign-in. */
+  /**
+   * A source a run can ask again while it works, or null when it needs no stored sign-in.
+   * `issued` is the token an earlier source gave the same run, so this one goes on from there.
+   */
   source(
     run: BackgroundSignInRun,
     user: BackgroundSignInPrincipal,
     use?: BackgroundSignInUse,
+    issued?: string,
   ): Promise<BackgroundSignInSource | null>;
   /** The tokens a run must carry, or null when this kind of run or this user needs none. */
   provide(
@@ -665,10 +669,11 @@ export function createBackgroundSignIn({
     run: BackgroundSignInRun,
     user: BackgroundSignInPrincipal,
     use?: BackgroundSignInUse,
+    issued?: string,
   ): Promise<BackgroundSignInSource | null> {
     const { enabled, runs } = await getSettings();
     if (!enabled || !runs.includes(run) || user.provider !== 'openid') return null;
-    let last: string | undefined;
+    let last = issued;
     return async ({ forceRefresh, signal } = {}) => {
       signal?.throwIfAborted();
       /** One audit line for the run, not one for each server it calls. */

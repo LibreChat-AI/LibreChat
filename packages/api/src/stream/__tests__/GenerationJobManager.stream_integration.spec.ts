@@ -1142,6 +1142,39 @@ describe('GenerationJobManager Integration Tests', () => {
       await replicaAJobStore.destroy();
     });
 
+    test.each([false, true])(
+      'names the author of the message a compaction summarizes up to (user: %s)',
+      async (isCreatedByUser) => {
+        const owner = createRedisManager();
+        const reader = createRedisManager();
+        const streamId = `cross-compaction-${Date.now()}-${isCreatedByUser}`;
+        const job = await owner.createJob(streamId, 'test-user', streamId);
+        const created: CreatedEvent = {
+          created: true,
+          message: {
+            messageId: 'leaf',
+            parentMessageId: 'parent',
+            conversationId: streamId,
+            isCreatedByUser,
+            text: '',
+          },
+          streamId,
+          turn: { responseMessageId: 'summary', compact: true },
+        };
+        const received: ServerSentEvent[] = [];
+        let subscription: StreamSubscription | null = null;
+        try {
+          await owner.emitChunk(streamId, created, { expectedCreatedAt: job.createdAt });
+          subscription = await reader.subscribe(streamId, (event) => received.push(event));
+          expect(received).toEqual([created]);
+        } finally {
+          subscription?.unsubscribe();
+          await owner.destroy();
+          await reader.destroy();
+        }
+      },
+    );
+
     test('should NOT emit created event from metadata when userMessage is not set', async () => {
       const replicaAJobStore = new RedisJobStore(ioredisClient!);
       await replicaAJobStore.initialize();

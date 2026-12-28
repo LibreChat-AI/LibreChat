@@ -112,7 +112,9 @@ function Takedown({
       main={
         <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor={field}>{localize('com_marketplace_takedown_reason')}</Label>
+            <Label variant="field" htmlFor={field}>
+              {localize('com_marketplace_takedown_reason')}
+            </Label>
             <Textarea
               id={field}
               value={reason}

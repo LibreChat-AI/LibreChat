@@ -5,7 +5,7 @@ import type { AgentWithTools } from '../context';
 import type { ChatContext } from './context';
 import {
   collectFileIds,
-  getTurnScopeEndpoint,
+  readAgentFiles,
   assertTurnScopeLimits,
   buildTurnScopedAttachmentMap,
   buildAgentContextAttachmentsByAgentId,
@@ -68,16 +68,16 @@ async function loadFiles(
   const endpointsByAgentId = new Map(agents.map(({ id, endpoint }) => [id, { endpoint }]));
   for (const [id, own] of filesByAgentId) turn.turnScopedAttachmentsByAgentId.set(id, own);
   for (const [id, own] of endpointsByAgentId) turn.turnAttachmentEndpointsByAgentId.set(id, own);
-  return buildScopedContext({
-    agentIds: agents.map(({ id }) => id).filter(Boolean),
+  return readAgentFiles(agents, {
+    scope,
+    turn: {
+      sharedRunAttachmentIds,
+      sharedAttachments,
+      historicalFileIds: turn.turnHistoricalAttachmentIds,
+    },
     attachmentsByAgentId,
-    sharedRunAttachmentIds,
-    sharedAttachments,
-    historicalFileIds: turn.turnHistoricalAttachmentIds,
-    req: scope.req,
-    endpoint: getTurnScopeEndpoint(scope),
-    endpointType: scope.endpointType,
     endpointsByAgentId,
+    read: buildScopedContext,
   });
 }
 

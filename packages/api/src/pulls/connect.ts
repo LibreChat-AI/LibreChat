@@ -151,7 +151,7 @@ export function createPullRequestConnectionHandlers(deps: {
         validateOAuthCsrf(req, res, claims.flowId, PULL_REQUEST_OAUTH_CALLBACK_PATH) ||
         validateOAuthSession(req, claims.userId);
       if (!bound) {
-        fail(res, 'invalid_state');
+        fail(res, 'session_required');
         return;
       }
       if (typeof error === 'string' && error !== '') {
@@ -199,6 +199,9 @@ export function createPullRequestConnectionHandlers(deps: {
           ...(config != null ? { provider: config.provider } : {}),
           connected: stored.connected,
           ...(stored.flowId != null ? { flowId: stored.flowId } : {}),
+          ...(stored.expired === true ? { expired: true } : {}),
+          ...(stored.account != null ? { account: stored.account } : {}),
+          ...(stored.naming === true ? { naming: true } : {}),
         };
         res.status(200).json(body);
       } catch (error) {

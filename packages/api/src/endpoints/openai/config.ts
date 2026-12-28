@@ -10,17 +10,20 @@ import {
 } from '~/endpoints/google/llm';
 import {
   createSSRFSafeAgents,
-  createSSRFSafeProxyAgent,
+  createSSRFSafeProxyFetch,
   createSSRFSafeUndiciConnect,
 } from '~/auth';
 import { getDirectDispatcher, getProxyDispatcher, getProxyUrlForUrl } from '~/utils/proxy';
 import { getOpenAILLMConfig, extractDefaultParams, removeReasoningPayload } from './llm';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
-import { constructAzureResponsesURL, constructAzureURL } from '~/utils/azure';
+import { constructAzureResponsesURL, getAzureTargetURL } from '~/utils/azure';
+import { isOpenAIHost, getStoredTransport } from '~/endpoints/address';
+import { withoutOpenAIVariables } from '~/endpoints/environment';
 import { mergeHeaders, setLiteralHeader } from '~/utils/headers';
 import { rememberOpenAITransport } from './transportIdentity';
 import { transformToOpenAIConfig } from './transform';
 import { createFetch } from '~/utils/generators';
+import { toHeaderText } from '~/utils/env';
 
 type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 type FetchOptions = RequestInit & { dispatcher?: Dispatcher };
@@ -100,10 +103,11 @@ function mergeFetchOptions(configOptions: OpenAIConfiguration, options: FetchOpt
  * @returns Configuration options for creating an LLM instance.
  */
 export function getOpenAIConfig(
-  apiKey: string,
+  key: string,
   options: t.OpenAIConfigOptions = {},
   endpoint?: string | null,
 ): t.OpenAIConfigResult {
+  const apiKey = typeof key === 'string' ? toHeaderText(key) : key;
   const {
     proxy,
     addParams,
@@ -119,6 +123,11 @@ export function getOpenAIConfig(
   const ssrfAgents = shouldProtectUserBaseURL
     ? createSSRFSafeAgents(options.allowedAddresses)
     : undefined;
+  const { storedEndpoint } = options;
+  /** An Azure client without a base URL has an address too: the one its instance name stands for. */
+  const isStored =
+    storedEndpoint != null && !shouldProtectUserBaseURL && (!!baseURL || options.azure != null);
+  const isGuarded = shouldProtectUserBaseURL || isStored;
 
   let llmConfig: t.OAIClientOptions;
   let tools: t.LLMConfigResult['tools'];
@@ -140,7 +149,10 @@ export function getOpenAIConfig(
     useOpenRouter: Boolean(useOpenRouter),
   });
 
-  let azure = options.azure;
+  let azure =
+    options.azure && options.azure.azureOpenAIApiKey
+      ? { ...options.azure, azureOpenAIApiKey: toHeaderText(options.azure.azureOpenAIApiKey) }
+      : options.azure;
   let headers = options.headers;
   if (isAnthropic) {
     const anthropicResult = getAnthropicLLMConfig(apiKey, {
@@ -232,6 +244,7 @@ export function getOpenAIConfig(
       promptCacheRetention: options.promptCacheRetention,
       requestIdentity: options.requestIdentity,
       reasoningEfforts: options.reasoningEfforts,
+      silent: options.silent,
       reasoningFormat: getReasoningFormat({
         customFormat: options.customParams?.reasoningFormat,
         isVercel: Boolean(isVercel),
@@ -262,7 +275,7 @@ export function getOpenAIConfig(
     llmConfig.includeReasoningContent = true;
   }
 
-  const configOptions: t.OpenAIConfiguration = {};
+  let configOptions: NonNullable<t.OpenAIConfiguration> = {};
   let defaultHeaders: Record<string, string> | undefined;
   if (baseURL) {
     configOptions.baseURL = baseURL;
@@ -289,15 +302,25 @@ export function getOpenAIConfig(
   }
 
   const transportTimeouts = options.transportTimeouts;
-  const transportBaseURL =
-    shouldProtectUserBaseURL && azure
-      ? constructAzureURL({ baseURL, azureOptions: azure })
-      : baseURL;
+  const transportBaseURL = isGuarded && azure ? getAzureTargetURL(baseURL, azure) : baseURL;
+  /** The exact URL a `directEndpoint` posts to, whatever path its client appends. */
+  const getDirectTarget = () => (directEndpoint ? (configOptions.baseURL ?? undefined) : undefined);
+  const storedTransport = isStored
+    ? getStoredTransport({
+        endpoint: storedEndpoint,
+        url: transportBaseURL ?? '',
+        target: getDirectTarget,
+        timeouts: transportTimeouts,
+        allowedAddresses: options.allowedAddresses,
+      })
+    : undefined;
   const guardedAzureProxy =
     shouldProtectUserBaseURL && endpoint === EModelEndpoint.azureOpenAI
       ? getProxyUrlForUrl(transportBaseURL ?? undefined)
       : undefined;
-  if (guardedAzureProxy) {
+  if (storedTransport) {
+    mergeFetchOptions(configOptions, storedTransport.fetchOptions);
+  } else if (guardedAzureProxy) {
     mergeFetchOptions(configOptions, { redirect: 'error' });
   } else if (shouldProtectUserBaseURL) {
     mergeFetchOptions(configOptions, {
@@ -348,36 +371,28 @@ export function getOpenAIConfig(
     constructAzureResponsesApi();
   }
 
-  if (process.env.OPENAI_ORGANIZATION && !isAnthropic) {
-    configOptions.organization = process.env.OPENAI_ORGANIZATION;
+  /** Only `OPENAI_ORGANIZATION` is LibreChat's own, for OpenAI at an address the server sets. */
+  const isForeign = shouldProtectUserBaseURL || !isOpenAIHost(configOptions.baseURL);
+  const withholds =
+    options.withholdVariables === true || shouldProtectUserBaseURL || (isStored && isForeign);
+  if (process.env.OPENAI_ORGANIZATION && !isAnthropic && !(withholds && isForeign)) {
+    configOptions.organization = toHeaderText(process.env.OPENAI_ORGANIZATION);
   }
 
-  if (guardedAzureProxy) {
-    configOptions.fetch = (async (...[input, init]: Parameters<typeof undiciFetch>) => {
-      const signal =
-        init?.signal ?? (typeof input === 'object' && 'signal' in input ? input.signal : undefined);
-      const dispatcher = createSSRFSafeProxyAgent(
-        guardedAzureProxy,
-        options.allowedAddresses,
-        transportTimeouts,
-        signal,
-      );
-      try {
-        const target = directEndpoint && configOptions.baseURL ? configOptions.baseURL : input;
-        return await undiciFetch(target, {
-          ...init,
-          dispatcher,
-          redirect: 'error',
-        });
-      } finally {
-        // Closing an Undici dispatcher waits for the response body to finish.
-        void dispatcher.close().catch(() => dispatcher.destroy());
-      }
+  if (storedTransport?.fetch) {
+    configOptions.fetch = storedTransport.fetch;
+  } else if (guardedAzureProxy) {
+    configOptions.fetch = createSSRFSafeProxyFetch({
+      proxy: guardedAzureProxy,
+      target: getDirectTarget,
+      timeouts: transportTimeouts,
+      allowedAddresses: options.allowedAddresses,
     }) as unknown as Fetch;
   } else if (directEndpoint === true && configOptions?.baseURL != null) {
     const directURL = configOptions.baseURL;
     if (
       transportTimeouts != null ||
+      isStored ||
       (shouldProtectUserBaseURL && endpoint === EModelEndpoint.azureOpenAI)
     ) {
       /** Keep the exact URL, but use the same proxy/SSRF/timeout policy as SDK requests. */
@@ -397,10 +412,20 @@ export function getOpenAIConfig(
     }
   }
 
+  if (withholds) {
+    /** The Responses API has no Azure client. */
+    const usesAzureClient = !!azure && !isAnthropic && llmConfig.useResponsesApi !== true;
+    configOptions = withoutOpenAIVariables(
+      configOptions,
+      usesAzureClient ? { 'api-key': apiKey } : { authorization: `Bearer ${apiKey}` },
+      process.env.OPENAI_CUSTOM_HEADERS,
+    );
+  }
+
   rememberOpenAITransport(configOptions, {
     baseURL: configOptions.baseURL,
-    proxy: guardedAzureProxy ?? proxy,
-    shouldProtectUserBaseURL,
+    proxy: storedTransport?.proxy ?? guardedAzureProxy ?? proxy,
+    shouldProtectUserBaseURL: isGuarded,
     directEndpoint,
     allowedAddresses: options.allowedAddresses,
   });

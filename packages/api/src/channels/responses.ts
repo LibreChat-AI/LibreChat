@@ -1,21 +1,24 @@
 import { logger } from '@librechat/data-schemas';
-import { isFailedToolOutput } from 'librechat-data-provider';
+import { isFailedToolOutput, CHANNEL_RUN_FAILURES } from 'librechat-data-provider';
+import type {
+  ChannelRunFailureCode,
+  ChannelRunIncomplete,
+  ChannelRunSnapshot,
+  ChannelRunLiveTask,
+  ChannelRunLive,
+} from 'librechat-data-provider';
 import type {
   ChannelRunRecord,
   ChannelRunStorage,
   ResponseStorage,
   ResponseOwner,
 } from '@librechat/data-schemas';
-import type {
-  ChannelRunSnapshot,
-  ChannelRunLiveTask,
-  ChannelRunLive,
-} from 'librechat-data-provider';
 import type { FunctionCallOutputItem, Response } from '~/agents/responses/types';
 import type { BackgroundResponseResult } from '~/agents/responses/background';
 import type { GenerationJobMetadata } from '~/types';
 import { sanitizePreviewTaskIdentity } from '~/agents/remote/preview';
 import { responseOutputText } from '~/agents/responses/segments';
+import { getToolFailure } from '~/agents/failures/reason';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { ownsGeneration } from '~/stream/metadata';
 import { ChannelExecutionError } from './errors';
@@ -103,8 +106,32 @@ export function createChannelResponseRetirement(deps: {
 
 const transientFailures = new Set(['server_error', 'model_error', 'too_many_requests']);
 
+/** Failures that asking again can end; the others need somebody to change something first. */
+const passing = new Set<ChannelRunFailureCode>([
+  'model_busy',
+  'timed_out',
+  'tool_sign_in',
+  'tool_unavailable',
+]);
+
+const reasons = new Set<string>([...CHANNEL_RUN_FAILURES, 'insufficient_quota']);
+
+/** The stored reason of a failed response, if this server knows it. */
+function failureReason({ status, reason }: Response): ChannelRunFailureCode | undefined {
+  return status === 'failed' && reason && reasons.has(reason) ? reason : undefined;
+}
+
+/** What an answer had to do without: the run went on although an MCP server did not load. */
+function leftOut({ status, mcp }: Response): ChannelRunFailureCode | undefined {
+  if (status !== 'completed' && status !== 'incomplete') return undefined;
+  const skipped = mcp?.filter((outcome) => outcome.status !== 'ready');
+  return skipped?.length ? getToolFailure(skipped) : undefined;
+}
+
 function retryableFailure(response: Response): boolean {
   if (response.status === 'failed') {
+    const reason = failureReason(response);
+    if (reason) return passing.has(reason);
     return !response.error || transientFailures.has(response.error.type);
   }
   if (response.status === 'incomplete') {
@@ -113,14 +140,21 @@ function retryableFailure(response: Response): boolean {
   return false;
 }
 
+/** The limit that ended an answer early. Such a run is answered: a retry would end there again. */
+function reachedLimit(response: Response): ChannelRunIncomplete | undefined {
+  const reason = response.status === 'incomplete' && response.incomplete_details?.reason;
+  return reason && reason !== 'other' ? reason : undefined;
+}
+
 function snapshotStatus(response: Response): ChannelRunSnapshot['status'] {
   switch (response.status) {
     case 'completed':
       return 'completed';
     case 'cancelled':
       return 'cancelled';
-    case 'failed':
     case 'incomplete':
+      return reachedLimit(response) ? 'completed' : 'failed';
+    case 'failed':
       return 'failed';
     default:
       return response.required_action ? 'requires_action' : 'running';
@@ -224,6 +258,9 @@ export function createChannelResponseProjection(deps: ChannelResponseProjectionD
         ? await live(response.id, owner, stored.generationCreatedAt)
         : undefined;
     const tasks = terminal ? responseTasks(response) : undefined;
+    const incomplete = reachedLimit(response);
+    const reason = failureReason(response);
+    const skipped = leftOut(response);
     return {
       generationCreatedAt: stored.generationCreatedAt,
       ...(preview ? { live: preview } : {}),
@@ -231,7 +268,10 @@ export function createChannelResponseProjection(deps: ChannelResponseProjectionD
       snapshot: {
         responseId: response.id,
         status,
+        ...(incomplete && { incomplete }),
         ...(status === 'failed' && retryableFailure(response) ? { retryable: true } : {}),
+        ...(reason && { failureCode: reason }),
+        ...(skipped && { toolsLeftOut: skipped }),
         ...(response.recovery ? { recovery: response.recovery } : {}),
         text: terminal ? responseOutputText(response) : '',
         elapsedMs: Math.max(

@@ -1,0 +1,44 @@
+name: Agent host deployment
+
+on:
+  pull_request:
+    paths: &paths
+      - 'docker-compose.yml'
+      - 'docker-compose.agent-host.yml'
+      - 'agent-host.env.example'
+      - 'docs/agent-host.md'
+      - 'Dockerfile'
+      - 'packages/api/src/agents/host/secrets.ts'
+      - '.github/scripts/test-agent-host-compose.mjs'
+      - '.github/workflows/agent-host.yml'
+      - 'helm/librechat/**'
+  push:
+    branches: [dev]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  configuration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.24.0'
+      - name: Install the YAML parser of the tests
+        run: |
+          version=$(node -p "require('./package-lock.json').packages['node_modules/js-yaml'].version")
+          npm install --no-save --no-package-lock --ignore-scripts --no-audit --prefix "$RUNNER_TEMP/yaml" "js-yaml@$version"
+          ln -s "$RUNNER_TEMP/yaml/node_modules" node_modules
+      - uses: azure/setup-helm@v5
+      - name: Render the chart
+        run: node helm/librechat/tests/agent_host_render_test.mjs
+      - name: Render the Compose files
+        run: node .github/scripts/test-agent-host-compose.mjs

@@ -100,8 +100,10 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
         'interrupted',
         'skipped_overlap',
         'skipped_balance',
+        'skipped_mcp',
         'skipped_cap',
         'refused',
+        'missed',
       ],
       required: true,
     },
@@ -109,6 +111,8 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
       type: String,
       maxlength: 2048,
     },
+    /** Why a run went without tools its agent has: its subject's grant was missing or refused. */
+    withheld: { type: String, enum: runGrantFailureReasonSchema.options },
     mcp: {
       type: [
         {
@@ -319,6 +323,7 @@ scheduleRunSchema.index(
 // Owner-scoped automatic-completion admission, including settled occurrences.
 scheduleRunSchema.index({ user: 1, tenantId: 1, conversationId: 1 });
 // An owner's run history across their schedules, newest first (Automations' Activity).
-scheduleRunSchema.index({ user: 1, tenantId: 1, firedAt: -1, _id: -1 });
+// Without the tenant, which a deployment without tenants never names; a person has one tenant.
+scheduleRunSchema.index({ user: 1, firedAt: -1, _id: -1 });
 
 export default scheduleRunSchema;

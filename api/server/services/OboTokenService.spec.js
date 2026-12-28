@@ -284,6 +284,24 @@ describe('OboTokenService', () => {
       }
     });
 
+    it.each([
+      ['cannot be reached', new TypeError('fetch failed'), false, undefined],
+      ['answers 503', new Error('unexpected HTTP response status code'), false, undefined],
+      ['answers 429', Object.assign(new Error('error'), { status: 429 }), true, 429],
+      ['refuses', Object.assign(new Error('error'), { status: 400 }), false, 400],
+    ])(
+      'should give the same tag to a failure when the provider %s, so only the rest tells them apart',
+      async (_what, error, retryable, status) => {
+        client.genericGrantRequest.mockRejectedValueOnce(error).mockRejectedValueOnce(error);
+        const failure = await exchangeOboToken(mockUser, 'access-token', 'api://scope').catch(
+          (reason) => reason,
+        );
+        expect(failure).toMatchObject({ retryable, oboFailureReason: 'exchange_failed' });
+        expect(failure.status).toBe(status);
+        client.genericGrantRequest.mockReset();
+      },
+    );
+
     it('should not retry permanent OBO exchange failures', async () => {
       const permanentError = new Error(
         'invalid_grant: AADSTS50013: Assertion failed signature validation',

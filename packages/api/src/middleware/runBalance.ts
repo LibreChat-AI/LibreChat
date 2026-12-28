@@ -1,8 +1,10 @@
 import { isBalanceRefillDue } from 'librechat-data-provider';
 import type { AppConfig, IBalance } from '@librechat/data-schemas';
 import type { AppConfigUserLike, GetAppConfigOptions } from '../app/service';
+import type { BalanceAgentLookup } from '../agents/a2a/context';
 import type { BalanceUpdateFields } from '../types/balance';
 import { getAppConfigOptionsFromUser } from '../app/service';
+import { isUnbilledA2AAgent } from '../agents/a2a/context';
 import { buildBalanceUpdateFields } from './balance';
 import { getBalanceConfig } from '../app/config';
 
@@ -52,10 +54,11 @@ function outOfBalance(
 }
 
 type BalanceOwner = AppConfigUserLike & { id: string };
-type BalanceCheck = (user: BalanceOwner) => Promise<boolean>;
+type BalanceCheck = (user: BalanceOwner, agentId?: string) => Promise<boolean>;
 
 type RunBalanceReader = Pick<RunBalanceStore, 'findBalance'> & {
   getAppConfig: (options?: GetAppConfigOptions) => Promise<AppConfig | undefined>;
+  getAgent?: BalanceAgentLookup;
 };
 
 /** Event workers project initialization and refill; chat remains responsible for applying them. */
@@ -69,13 +72,16 @@ export function createRunBalanceCheck(
   options?: { readOnly: true },
 ): BalanceCheck {
   const writer = !options && 'upsertBalance' in deps ? deps : undefined;
-  return async (user) => {
+  return async (user, agentId) => {
     const appConfig = await deps.getAppConfig({
       ...getAppConfigOptionsFromUser(user),
       ...(options?.readOnly && { failClosed: true }),
     });
     const balanceConfig = getBalanceConfig(appConfig);
     if (balanceConfig?.enabled !== true) {
+      return false;
+    }
+    if (await isUnbilledA2AAgent(agentId, appConfig, deps.getAgent)) {
       return false;
     }
     let record = await deps.findBalance(user.id, { applyReset: false });

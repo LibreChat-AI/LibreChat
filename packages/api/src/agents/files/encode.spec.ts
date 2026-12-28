@@ -300,6 +300,31 @@ describe('createRunFileMessageEncoder', () => {
     expect(harness.extractText).not.toHaveBeenCalled();
   });
 
+  it.each([FileContext.execute_code_snapshot, FileContext.run_artifact])(
+    'preserves tool-only delivery when a generated %s text file has no extracted text',
+    async (context) => {
+      const harness = setup({
+        agents: {
+          child: { provider: 'openAI', fileConsumers: { executeCode: true, fileSearch: false } },
+        },
+      });
+      const oversizedOutput: TFile = {
+        ...pdf,
+        file_id: 'oversized-json',
+        filename: 'large.json',
+        type: 'application/json',
+        text: undefined,
+        llmDeliveryPath: 'none',
+        context,
+        metadata: { destinationChosen: false, codeDestination: true },
+      };
+
+      await expect(harness.encode([oversizedOutput], 'child')).resolves.toEqual([]);
+      expect(harness.encodeDocuments).not.toHaveBeenCalled();
+      expect(harness.extractText).not.toHaveBeenCalled();
+    },
+  );
+
   it('keeps legacy extracted text while excluding legacy tool-provisioned native bytes', async () => {
     const harness = setup({
       fileConfig: {

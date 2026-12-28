@@ -1,59 +1,37 @@
-import React, { useCallback, useEffect, useId, useState } from 'react';
-import { Plus } from 'lucide-react';
-import { Button, FilterInput, OGDialogTrigger, TooltipAnchor } from '@librechat/client';
-import type { ConversationTagsResponse, TConversationTag } from 'librechat-data-provider';
+import React, { useId, useState } from 'react';
+import { FilterInput, OGDialogTrigger } from '@librechat/client';
+import type { LoadFailure } from '~/hooks/useLoadFailure';
 import { BookmarkContext, useBookmarkContext } from '~/Providers/BookmarkContext';
-import { ErrorCard, PanelContent, PanelHeader } from '~/components/ui';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import CreateButton from '~/components/Workspace/CreateButton';
+import { PanelContent, PanelHeader } from '~/components/ui';
 import { BookmarkEditDialog } from '~/components/Bookmarks';
 import BookmarkCardSkeleton from './BookmarkCardSkeleton';
+import LoadError from '~/components/ui/LoadError';
+import useBookmarkMoves from './useBookmarkMoves';
 import BookmarkList from './BookmarkList';
 import { useLocalize } from '~/hooks';
 
-const removeDuplicates = (bookmarks: TConversationTag[]) => {
-  const seen = new Set();
-  return bookmarks.filter((bookmark) => {
-    const duplicate = seen.has(bookmark._id);
-    seen.add(bookmark._id);
-    return !duplicate;
-  });
-};
-
 const BookmarkTable = ({
   isLoading = false,
-  isError = false,
-  onRetry,
+  failure = null,
+  stale = null,
 }: {
   isLoading?: boolean;
-  isError?: boolean;
-  onRetry?: () => void;
+  failure?: LoadFailure | null;
+  /** A refresh that failed over the bookmarks still listed. */
+  stale?: LoadFailure | null;
 }) => {
   const localize = useLocalize();
   const workspace = useWorkspace();
   const headingId = useId();
-  const [rows, setRows] = useState<ConversationTagsResponse>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
 
   const { bookmarks = [] } = useBookmarkContext();
+  const moves = useBookmarkMoves(bookmarks);
 
-  useEffect(() => {
-    const _bookmarks = removeDuplicates(bookmarks).sort((a, b) => a.position - b.position);
-    setRows(_bookmarks);
-  }, [bookmarks]);
-
-  const moveRow = useCallback((dragIndex: number, hoverIndex: number) => {
-    setRows((prevTags: TConversationTag[]) => {
-      const updatedRows = [...prevTags];
-      const [movedRow] = updatedRows.splice(dragIndex, 1);
-      updatedRows.splice(hoverIndex, 0, movedRow);
-      /* Each place keeps the position the server holds for it, so the list still says what is
-         stored once a bookmark has moved. */
-      return updatedRows.map((row, index) => ({ ...row, position: prevTags[index].position }));
-    });
-  }, []);
-
-  const filteredRows = rows.filter(
+  const filteredRows = moves.rows.filter(
     (row) => row.tag && row.tag.toLowerCase().includes(searchQuery.toLowerCase()),
   );
 
@@ -67,20 +45,9 @@ const BookmarkTable = ({
           action={
             <BookmarkEditDialog context="BookmarkTable" open={createOpen} setOpen={setCreateOpen}>
               <OGDialogTrigger asChild>
-                <TooltipAnchor
-                  description={localize('com_ui_bookmarks_new')}
-                  side="bottom"
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="size-8 shrink-0"
-                      aria-label={localize('com_ui_bookmarks_new')}
-                      onClick={() => setCreateOpen(true)}
-                    >
-                      <Plus className="size-4" aria-hidden="true" />
-                    </Button>
-                  }
+                <CreateButton
+                  label={localize('com_ui_bookmarks_new')}
+                  onClick={() => setCreateOpen(true)}
                 />
               </OGDialogTrigger>
             </BookmarkEditDialog>
@@ -97,22 +64,23 @@ const BookmarkTable = ({
 
         {/* Only the list scrolls */}
         <PanelContent
-          isLoading={isLoading}
+          isLoading={isLoading && !failure}
           skeleton={<BookmarkCardSkeleton />}
           className={workspace ? 'pb-3' : 'px-3 pb-3'}
         >
-          {isError ? (
-            <ErrorCard
-              message={localize('com_ui_bookmarks_load_error')}
-              action={{ label: localize('com_ui_retry'), onClick: onRetry }}
-            />
+          {failure ? (
+            <LoadError title={localize('com_ui_bookmarks_load_error')} failure={failure} />
           ) : (
-            <BookmarkList
-              bookmarks={filteredRows}
-              rows={rows}
-              moveRow={moveRow}
-              isFiltered={searchQuery.length > 0}
-            />
+            <>
+              {stale && (
+                <LoadError beside title={localize('com_ui_bookmarks_load_error')} failure={stale} />
+              )}
+              <BookmarkList
+                bookmarks={filteredRows}
+                moves={moves}
+                isFiltered={searchQuery.length > 0}
+              />
+            </>
           )}
         </PanelContent>
       </div>

@@ -1,10 +1,15 @@
 export type RagEmbeddingFailureCode = 'RAG_EMBEDDING_REFUSED' | 'RAG_EMBEDDING_OUTCOME_UNKNOWN';
 
-/** Only a validated no-side-effect receipt establishes a definitive refusal. */
+/**
+ * A refusal needs a validated no-side-effect receipt, an HTTP status that rejects the request, or
+ * a request that never reached the RAG API.
+ */
 export class RagEmbeddingError extends Error {
   readonly code: RagEmbeddingFailureCode;
+  /** The RAG API itself reported the failure, so the upload has finished, whatever it stored. */
+  readonly answered: boolean;
 
-  constructor(code: RagEmbeddingFailureCode) {
+  constructor(code: RagEmbeddingFailureCode, answered = false) {
     super(
       code === 'RAG_EMBEDDING_REFUSED'
         ? 'File embedding was refused. You can retry or delete the file.'
@@ -12,5 +17,6 @@ export class RagEmbeddingError extends Error {
     );
     this.name = 'RagEmbeddingError';
     this.code = code;
+    this.answered = answered;
   }
 }

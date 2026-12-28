@@ -23,8 +23,12 @@ type RecoveryEvent = {
 type RecoveryListener = (event: RecoveryEvent) => void;
 type RecoveryHarness = {
   fakeWindow: {
-    __lcRumQueue?: Array<{ type: string }>;
+    __lcRumQueue?: Array<{ type: string; attributes?: Record<string, unknown> }>;
     location: { reload: jest.Mock; href: string };
+  };
+  fakeSessionStorage: {
+    getItem: jest.Mock;
+    setItem: jest.Mock;
   };
   listeners: Record<string, RecoveryListener>;
 };
@@ -39,7 +43,7 @@ function createRecoveryHarness(baseURI = 'http://localhost/'): RecoveryHarness {
     }),
   };
   const fakeWindow = {
-    __lcRumQueue: [] as Array<{ type: string }>,
+    __lcRumQueue: [] as Array<{ type: string; attributes?: Record<string, unknown> }>,
     location: { reload: jest.fn(), href: baseURI },
     addEventListener: jest.fn((type: string, listener: RecoveryListener) => {
       listeners[type] = listener;
@@ -62,7 +66,24 @@ function createRecoveryHarness(baseURI = 'http://localhost/'): RecoveryHarness {
     recoveryScript(),
   )(fakeWindow, fakeSessionStorage, fakeDocument, {}, { now: () => 1 }, URL, Promise);
 
-  return { fakeWindow, listeners };
+  return { fakeWindow, fakeSessionStorage, listeners };
+}
+
+function scriptTarget(src: string, attributes: Record<string, string> = {}) {
+  return {
+    tagName: 'SCRIPT',
+    src,
+    getAttribute: (name: string) => attributes[name] ?? null,
+  };
+}
+
+function preloadTarget(href: string, rel = 'modulepreload') {
+  return {
+    tagName: 'LINK',
+    rel,
+    href,
+    getAttribute: () => null,
+  };
 }
 
 function chunkReferenceError(
@@ -266,5 +287,142 @@ describe('index.html runtime chunk recovery', () => {
     expect(dynamicImport.fakeWindow.__lcRumQueue?.map((event) => event.type)).toContain(
       'dynamic-import-error',
     );
+  });
+});
+
+describe('index.html script load recovery', () => {
+  it.each([
+    ['root app entry', 'http://localhost/', 'http://localhost/assets/index.Ab12.js'],
+    [
+      'subpath app entry',
+      'http://localhost/librechat/',
+      'http://localhost/librechat/assets/index.Ab12.js',
+    ],
+    ['relative app chunk', 'http://localhost/', './assets/Panel.Ab12.js'],
+    [
+      'app chunk with query string',
+      'http://localhost/',
+      'http://localhost/assets/index.Ab12.js?v=2',
+    ],
+  ])('recovers when an app build script fails to load (%s)', (_kind, baseURI, src) => {
+    const { fakeWindow, fakeSessionStorage, listeners } = createRecoveryHarness(baseURI);
+
+    listeners.error({ target: scriptTarget(src) });
+
+    expect(fakeWindow.location.reload).toHaveBeenCalledTimes(1);
+    expect(fakeSessionStorage.getItem(RECOVERY_KEY)).not.toBeNull();
+    expect(fakeWindow.__lcRumQueue?.map((event) => event.type)).toEqual(
+      expect.arrayContaining([
+        'asset-load-error',
+        'stale-asset-recovery-start',
+        'stale-asset-recovery-reload',
+      ]),
+    );
+  });
+
+  it.each([
+    [
+      'cross-origin extension script',
+      'http://localhost/',
+      'https://static.hsappstatic.net/walkthrough-demo-chrome-extension/static-1.10159/framer-motion-animation-features.js',
+    ],
+    [
+      'cross-origin script using /assets/ path',
+      'http://localhost/',
+      'https://cdn.thirdparty.example/assets/index.Ab12.js',
+    ],
+    ['Chrome extension script', 'http://localhost/', 'chrome-extension://abcdef/content.js'],
+    ['Firefox extension script', 'http://localhost/', 'moz-extension://abcdef/content.js'],
+    ['Safari extension script', 'http://localhost/', 'safari-web-extension://abcdef/content.js'],
+    ['same-origin script outside assets/', 'http://localhost/', 'http://localhost/registerSW.js'],
+    [
+      'same-origin sibling path prefix',
+      'http://localhost/',
+      'http://localhost/assets-other/widget.js',
+    ],
+    [
+      'same-origin path traversal outside assets/',
+      'http://localhost/',
+      'http://localhost/assets/../external.js',
+    ],
+    [
+      'same-origin script outside subpath base',
+      'http://localhost/librechat/',
+      'http://localhost/assets/other.js',
+    ],
+    ['optional RUM chunk', 'http://localhost/', 'http://localhost/assets/rum.Ab12.js'],
+    ['non-JS file in assets/', 'http://localhost/', 'http://localhost/assets/style.Ab12.css'],
+    ['data URL script', 'http://localhost/', 'data:text/javascript,void(0)'],
+    ['blob URL script', 'http://localhost/', 'blob:http://localhost/assets/chunk.js'],
+  ])(
+    'records diagnostics without reloading for non-app script failures (%s)',
+    (_kind, baseURI, src) => {
+      const { fakeWindow, fakeSessionStorage, listeners } = createRecoveryHarness(baseURI);
+
+      listeners.error({ target: scriptTarget(src) });
+
+      expect(fakeWindow.location.reload).not.toHaveBeenCalled();
+      expect(fakeSessionStorage.getItem(RECOVERY_KEY)).toBeNull();
+      expect(fakeWindow.__lcRumQueue).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: 'asset-load-error',
+            attributes: expect.objectContaining({
+              tagName: 'SCRIPT',
+              assetUrl: src,
+              optional: false,
+            }),
+          }),
+        ]),
+      );
+    },
+  );
+
+  it('does not reload for the optional RUM bootstrap script or preload links', () => {
+    const rumHarness = createRecoveryHarness();
+    rumHarness.listeners.error({
+      target: scriptTarget('http://localhost/assets/bootstrap-entry.Ab12.js', {
+        'data-lc-rum-bootstrap': 'true',
+      }),
+    });
+    expect(rumHarness.fakeWindow.location.reload).not.toHaveBeenCalled();
+    expect(rumHarness.fakeSessionStorage.getItem(RECOVERY_KEY)).toBeNull();
+    expect(rumHarness.fakeWindow.__lcRumQueue).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'asset-load-error',
+          attributes: expect.objectContaining({
+            tagName: 'SCRIPT',
+            optional: true,
+          }),
+        }),
+      ]),
+    );
+
+    const preloadHarness = createRecoveryHarness();
+    preloadHarness.listeners.error({
+      target: preloadTarget('http://localhost/assets/Panel.Ab12.js'),
+    });
+    expect(preloadHarness.fakeWindow.location.reload).not.toHaveBeenCalled();
+    expect(preloadHarness.fakeSessionStorage.getItem(RECOVERY_KEY)).toBeNull();
+    expect(preloadHarness.fakeWindow.__lcRumQueue?.map((event) => event.type)).toEqual([
+      'asset-load-error',
+    ]);
+  });
+
+  it('preserves the recovery budget after a blocked extension script so a later app chunk failure still reloads', () => {
+    const { fakeWindow, fakeSessionStorage, listeners } = createRecoveryHarness();
+
+    listeners.error({
+      target: scriptTarget('https://static.hsappstatic.net/extension/features.js'),
+    });
+    expect(fakeWindow.location.reload).not.toHaveBeenCalled();
+    expect(fakeSessionStorage.getItem(RECOVERY_KEY)).toBeNull();
+
+    listeners.error({
+      target: scriptTarget('http://localhost/assets/index.Ab12.js'),
+    });
+    expect(fakeWindow.location.reload).toHaveBeenCalledTimes(1);
+    expect(fakeSessionStorage.getItem(RECOVERY_KEY)).not.toBeNull();
   });
 });

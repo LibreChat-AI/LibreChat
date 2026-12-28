@@ -104,16 +104,22 @@ export function useEventHandlers({
         submission,
       );
       if (mode != null) preset.codeApprovalMode = mode;
+      /** The send's project stays on the rebuilt chat: a new chat that drops it no longer matches
+       *  its `?projectId` address, and the route would start it over, discarding the failed turn. */
+      const chatProjectId = submission.conversation?.chatProjectId;
       newConversation({
         // Endpoint preset parsing omits code decisions. Carry them on the conversation template
         // too, so rebuilding after a first-turn stream failure cannot discard the implicit pick.
         template: {
           conversationId,
+          ...(chatProjectId != null && { chatProjectId }),
           ...(mode != null && { codeApprovalMode: mode }),
           codeEnvironmentMode: preset.codeEnvironmentMode,
           codeWorkspaces: preset.codeWorkspaces,
         },
         preset,
+        /** A comparison pane stays, so a retry reaches both models. */
+        keepAddedConvos: true,
       });
     },
     [newConversation, queryClient, recoverApproval],

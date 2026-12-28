@@ -2,10 +2,19 @@
  * @jest-environment jsdom
  */
 import React from 'react';
+import { Provider, createStore } from 'jotai';
 import userEvent from '@testing-library/user-event';
+import { ContentTypes } from 'librechat-data-provider';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { OGDialog, OGDialogContent, OGDialogTitle } from '@librechat/client';
+import type { TAttachment, TMessage } from 'librechat-data-provider';
+import type { ImageArea } from '../../../react/area';
+import { areaDraftKey, areaDraftsAtom, EMPTY_AREA_DRAFT } from '../../../react/area';
+import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
+import { MessagePartsHostProvider } from '../../../react/host';
 import { initEnglish } from '../../../__fixtures__/i18n';
+import { MessageContext } from '../../../react/message';
+import { readAreaTurn } from '../../../core/area';
 import DialogImage from '../DialogImage';
 
 let mockDetailsFitBeside = false;
@@ -229,7 +238,7 @@ describe('DialogImage scroll lock, pan/zoom, details, and error fallback', () =>
       />,
     );
 
-    const toggle = screen.getByRole('button', { name: 'Show Image Details' });
+    const toggle = screen.getByRole('button', { name: 'Show image details' });
     fireEvent.click(toggle);
 
     const dialog = screen.getByRole('dialog');
@@ -358,7 +367,7 @@ describe('DialogImage scroll lock, pan/zoom, details, and error fallback', () =>
     fireEvent.error(screen.getByRole('img', { name: 'Missing render' }));
     const fallback = screen.getByTestId('dialog-image-error');
     expect(fallback).toHaveAttribute('role', 'img');
-    expect(fallback).toHaveAttribute('aria-label', 'Missing render — Image unavailable');
+    expect(fallback).toHaveAttribute('aria-label', 'Missing render: Image unavailable');
     expect(fallback).toHaveTextContent('Missing render');
     expect(fallback).toHaveTextContent('Image unavailable');
 
@@ -428,5 +437,1015 @@ describe('DialogImage scroll lock, pan/zoom, details, and error fallback', () =>
     expect(lightboxClose).toHaveBeenCalledTimes(1);
     expect(lightboxClose).toHaveBeenCalledWith(false);
     expect(outerClose).not.toHaveBeenCalled();
+  });
+});
+
+describe('DialogImage closed while its area is being edited', () => {
+  const originalStyle = window.getComputedStyle.bind(window);
+
+  /* A dialog stays mounted while it fades out, which jsdom does only with an animation to wait for. */
+  beforeEach(() => {
+    jest.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+      const style = originalStyle(element, pseudo);
+      Object.defineProperty(style, 'animationName', {
+        configurable: true,
+        get: () => (element.getAttribute('data-state') === 'closed' ? 'exit' : 'enter'),
+      });
+      return style;
+    });
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('opens as the picture again once the run was stopped meanwhile', () => {
+    const store = createStore();
+    store.set(areaDraftsAtom, {
+      picture: {
+        ...EMPTY_AREA_DRAFT,
+        shapes: [{ type: 'rect', x: 0.1, y: 0.1, width: 0.5, height: 0.5 }],
+        sentId: 'asked',
+      },
+    });
+    let turn: ImageArea['turn'] = { status: 'working' };
+    const host = createMessagePartsHost({
+      useImageArea: (_fileId, sentId) => ({
+        supported: true,
+        running: false,
+        turn: sentId == null ? null : turn,
+        send: () => null,
+        stop: () => undefined,
+      }),
+    });
+    const window_ = (isOpen: boolean) => (
+      <Provider store={store}>
+        <MessagePartsHostProvider host={host}>
+          <DialogImage
+            isOpen={isOpen}
+            onOpenChange={jest.fn()}
+            src="/media.png"
+            title="Lake"
+            fileId="picture"
+            downloadImage={jest.fn()}
+          />
+        </MessagePartsHostProvider>
+      </Provider>
+    );
+
+    const { rerender } = render(window_(true));
+    expect(screen.getByRole('application')).toBeInTheDocument();
+
+    rerender(window_(false));
+    turn = { status: 'stopped' };
+    rerender(window_(true));
+
+    expect(screen.queryByRole('application')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Edit area' })).toBeInTheDocument();
+  });
+});
+
+describe('DialogImage focus while an area is edited', () => {
+  it('lands on a switch or the field as the controls change, never on a button with a tooltip', () => {
+    const store = createStore();
+    let turn: ImageArea['turn'] = { status: 'working' };
+    const host = createMessagePartsHost({
+      useImageArea: (_fileId, sentId) => ({
+        supported: true,
+        running: false,
+        turn: sentId == null ? null : turn,
+        send: () => 'asked',
+        stop: () => undefined,
+      }),
+    });
+    const window_ = () => (
+      <Provider store={store}>
+        <MessagePartsHostProvider host={host}>
+          <DialogImage
+            isOpen={true}
+            onOpenChange={jest.fn()}
+            src="/media.png"
+            title="Lake"
+            fileId="picture"
+            downloadImage={jest.fn()}
+          />
+        </MessagePartsHostProvider>
+      </Provider>
+    );
+    const change = () => screen.getByRole('textbox', { name: 'Describe the change' });
+    const send = () => {
+      fireEvent.click(screen.getByRole('radio', { name: 'Rectangle' }));
+      fireEvent.keyDown(screen.getByRole('application'), { key: 'Enter' });
+      fireEvent.change(change(), { target: { value: 'Add a boat' } });
+      fireEvent.submit(change().closest('form') as HTMLFormElement);
+    };
+
+    const { rerender } = render(window_());
+    fireEvent.click(screen.getByRole('button', { name: 'Edit area' }));
+    expect(screen.getByRole('radio', { name: 'Brush' })).toHaveFocus();
+
+    send();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop generating' }));
+    expect(change()).toHaveFocus();
+
+    send();
+    turn = { status: 'done', result: { fileId: 'made', path: '/made.png' } };
+    rerender(window_());
+    expect(screen.getByRole('radio', { name: 'New' })).toHaveFocus();
+  });
+});
+
+describe('DialogImage area regressions (result edit target, draft scoping, broken result, thin image)', () => {
+  const shape = { type: 'rect' as const, x: 0.1, y: 0.1, width: 0.5, height: 0.5 };
+
+  it('opens whichever version (Original or New) is shown when clicking Edit area on Result', () => {
+    const store = createStore();
+    store.set(areaDraftsAtom, {
+      'orig-1': { ...EMPTY_AREA_DRAFT, shapes: [shape], text: 'Add a boat', sentId: 'sent-1' },
+    });
+    let turn: ImageArea['turn'] = {
+      status: 'done',
+      result: { fileId: 'new-2', path: '/images/new-2.png', filename: 'new-2.png' },
+    };
+    const host = createMessagePartsHost({
+      useImageArea: (_fileId, sentId) => ({
+        supported: true,
+        running: false,
+        turn: sentId == null ? null : turn,
+        send: () => 'sent-2',
+        stop: () => undefined,
+      }),
+    });
+    const ui = () => (
+      <Provider store={store}>
+        <MessagePartsHostProvider host={host}>
+          <DialogImage
+            isOpen={true}
+            onOpenChange={jest.fn()}
+            src="/images/orig-1.png"
+            title="orig-1.png"
+            fileId="orig-1"
+            downloadImage={jest.fn()}
+          />
+        </MessagePartsHostProvider>
+      </Provider>
+    );
+
+    const { rerender } = render(ui());
+    /* Open editor while turn is already done (re-set draft since AreaButton clears done drafts). */
+    store.set(areaDraftsAtom, {
+      'orig-1': { ...EMPTY_AREA_DRAFT, shapes: [shape], text: 'Add a boat', sentId: 'sent-1' },
+    });
+    turn = { status: 'working' };
+    rerender(ui());
+    turn = {
+      status: 'done',
+      result: { fileId: 'new-2', path: '/images/new-2.png', filename: 'new-2.png' },
+    };
+    rerender(ui());
+
+    /* Switch Result to Original and click Edit area -> opens editor on Original, not New. */
+    fireEvent.click(screen.getByRole('radio', { name: 'Original' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit area' }));
+    const editedImg = screen.getByTestId('area-picture').querySelector('img');
+    expect(editedImg).toHaveAttribute('src', '/images/orig-1.png');
+  });
+
+  it('isolates failed drafts by chat and message so stale errors never leak across chats or branches', () => {
+    const store = createStore();
+    const chat1Key = areaDraftKey('shared-pic', 'msg-1');
+    store.set(areaDraftsAtom, {
+      'failed-1': {
+        ...EMPTY_AREA_DRAFT,
+        picture: chat1Key,
+        shapes: [shape],
+        text: 'Stale chat 1 prompt',
+        sentId: 'failed-1',
+      },
+    });
+    const host = createMessagePartsHost({
+      useImageArea: (_fileId, sentId) => ({
+        supported: true,
+        running: false,
+        turn: sentId == null ? null : { status: 'failed' },
+        send: () => null,
+        stop: () => undefined,
+      }),
+    });
+
+    render(
+      <Provider store={store}>
+        <MessagePartsHostProvider host={host}>
+          <MessageContext.Provider
+            value={{ conversationId: 'chat-2', messageId: 'msg-2', isExpanded: false }}
+          >
+            <DialogImage
+              isOpen={true}
+              onOpenChange={jest.fn()}
+              src="/images/shared.png"
+              title="shared.png"
+              fileId="shared-pic"
+              downloadImage={jest.fn()}
+            />
+          </MessageContext.Provider>
+        </MessagePartsHostProvider>
+      </Provider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit area' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Describe the change' })).toHaveValue('');
+  });
+
+  it('shows an error fallback when the new Result image fails to load and keeps the marked area on close', () => {
+    const originalStyle = window.getComputedStyle.bind(window);
+    const styleSpy = jest
+      .spyOn(window, 'getComputedStyle')
+      .mockImplementation((element, pseudo) => {
+        const style = originalStyle(element, pseudo);
+        Object.defineProperty(style, 'animationName', {
+          configurable: true,
+          get: () => (element.getAttribute('data-state') === 'closed' ? 'exit' : 'enter'),
+        });
+        return style;
+      });
+    try {
+      const store = createStore();
+      let turn: ImageArea['turn'] = { status: 'working' };
+      store.set(areaDraftsAtom, {
+        'orig-1': { ...EMPTY_AREA_DRAFT, shapes: [shape], text: 'Add a cabin', sentId: 'sent-1' },
+      });
+      const host = createMessagePartsHost({
+        useImageArea: (_fileId, sentId) => ({
+          supported: true,
+          running: false,
+          turn: sentId == null ? null : turn,
+          send: () => 'sent-1',
+          stop: () => undefined,
+        }),
+      });
+      const ui = (isOpen: boolean) => (
+        <Provider store={store}>
+          <MessagePartsHostProvider host={host}>
+            <DialogImage
+              isOpen={isOpen}
+              onOpenChange={jest.fn()}
+              src="/images/orig-1.png"
+              title="orig-1.png"
+              fileId="orig-1"
+              downloadImage={jest.fn()}
+            />
+          </MessagePartsHostProvider>
+        </Provider>
+      );
+
+      const { rerender } = render(ui(true));
+      turn = {
+        status: 'done',
+        result: { fileId: 'new-2', path: '/images/broken-new.png', filename: 'broken-new.png' },
+      };
+      rerender(ui(true));
+
+      const resultImg = screen.getByAltText('broken-new.png');
+      fireEvent.error(resultImg);
+      expect(screen.getByTestId('result-image-error')).toBeInTheDocument();
+      expect(screen.getByText('Image unavailable')).toBeInTheDocument();
+
+      /* Closing (even while Radix keeps the dialog mounted during its exit animation) keeps the
+         marked area and prompt, and drops sentId so reopening stays ready. */
+      rerender(ui(false));
+      expect(store.get(areaDraftsAtom)['orig-1']).toMatchObject({
+        shapes: [shape],
+        text: 'Add a cabin',
+        sentId: null,
+      });
+    } finally {
+      styleSpy.mockRestore();
+    }
+  });
+
+  it('keeps at least 1 px on the short side of a very flat picture so drawing still works', () => {
+    const store = createStore();
+    const host = createMessagePartsHost({
+      useImageArea: () => ({
+        supported: true,
+        running: false,
+        turn: null,
+        send: () => null,
+        stop: () => undefined,
+      }),
+    });
+    const origW = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+    const origH = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      value: 1000,
+    });
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      value: 700,
+    });
+    try {
+      render(
+        <Provider store={store}>
+          <MessagePartsHostProvider host={host}>
+            <DialogImage
+              isOpen={true}
+              onOpenChange={jest.fn()}
+              src="/images/flat.png"
+              title="flat.png"
+              fileId="flat-1"
+              downloadImage={jest.fn()}
+            />
+          </MessagePartsHostProvider>
+        </Provider>,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Edit area' }));
+      const picture = screen.getByTestId('area-picture');
+      const img = picture.querySelector('img') as HTMLImageElement;
+      Object.defineProperty(img, 'naturalWidth', { configurable: true, value: 4000 });
+      Object.defineProperty(img, 'naturalHeight', { configurable: true, value: 1 });
+      fireEvent.load(img);
+
+      expect(picture).toHaveStyle({ width: '1000px', height: '1px' });
+    } finally {
+      if (origW) Object.defineProperty(HTMLElement.prototype, 'clientWidth', origW);
+      if (origH) Object.defineProperty(HTMLElement.prototype, 'clientHeight', origH);
+    }
+  });
+
+  it('keeps a running edit and marks on a newly made picture when closed and reopened from its reply', () => {
+    const store = createStore();
+    const call = (ids: string[]) =>
+      [
+        {
+          type: ContentTypes.TOOL_CALL,
+          [ContentTypes.TOOL_CALL]: { id: 'call-1', args: JSON.stringify({ image_ids: ids }) },
+        },
+      ] as unknown as TMessage['content'];
+    let messages: TMessage[] = [
+      { messageId: 'msg-1', parentMessageId: null } as TMessage,
+      { messageId: 'sent-1', parentMessageId: 'msg-1' } as TMessage,
+      {
+        messageId: 'reply-2',
+        parentMessageId: 'sent-1',
+        content: call(['orig-1']),
+        attachments: [
+          {
+            file_id: 'new-2',
+            filepath: '/images/new-2.png',
+            filename: 'new-2.png',
+            width: 64,
+            toolCallId: 'call-1',
+          } as unknown as TAttachment,
+        ],
+      } as TMessage,
+    ];
+    let latestId = 'reply-2';
+    let liveSentId: string | null = null;
+
+    const firstKey = areaDraftKey('orig-1', 'msg-1');
+    store.set(areaDraftsAtom, {
+      'sent-1': {
+        ...EMPTY_AREA_DRAFT,
+        picture: firstKey,
+        shapes: [shape],
+        text: 'First edit',
+        sentId: 'sent-1',
+      },
+    });
+
+    const host = createMessagePartsHost({
+      useImageArea: (fileId, sentId) => {
+        const turnOf = (id: string) =>
+          readAreaTurn({ messages, sentId: id, source: fileId, liveSentId, latestId });
+        return {
+          supported: true,
+          running: liveSentId != null,
+          turn: sentId == null ? null : turnOf(sentId),
+          turnOf,
+          send: () => {
+            messages = [
+              ...messages,
+              { messageId: 'sent-2', parentMessageId: 'reply-2' } as TMessage,
+              { messageId: 'reply-3', parentMessageId: 'sent-2' } as TMessage,
+            ];
+            latestId = 'reply-3';
+            liveSentId = 'sent-2';
+            return 'sent-2';
+          },
+          stop: () => undefined,
+        };
+      },
+    });
+
+    const firstDialog = (isOpen: boolean) => (
+      <Provider store={store}>
+        <MessagePartsHostProvider host={host}>
+          <MessageContext.Provider
+            value={{ conversationId: 'chat-1', messageId: 'msg-1', isExpanded: false }}
+          >
+            <DialogImage
+              isOpen={isOpen}
+              onOpenChange={jest.fn()}
+              src="/images/orig-1.png"
+              title="orig-1.png"
+              fileId="orig-1"
+              downloadImage={jest.fn()}
+            />
+          </MessageContext.Provider>
+        </MessagePartsHostProvider>
+      </Provider>
+    );
+
+    /* Open the first picture while its edit is running, finish it, then continue on New. */
+    liveSentId = 'sent-1';
+    const saved = messages;
+    messages = messages.slice(0, 2);
+    latestId = 'sent-1';
+    const { rerender, unmount } = render(firstDialog(true));
+    expect(screen.getByRole('status')).toHaveTextContent('Editing');
+
+    messages = saved;
+    latestId = 'reply-2';
+    liveSentId = null;
+    rerender(firstDialog(true));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit area' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Rectangle' }));
+    fireEvent.keyDown(screen.getByRole('application'), { key: 'Enter' });
+    const input = screen.getByRole('textbox', { name: 'Describe the change' });
+    fireEvent.change(input, { target: { value: 'Second edit' } });
+    fireEvent.submit(input.closest('form') as HTMLFormElement);
+    expect(screen.getByRole('status')).toHaveTextContent('Editing');
+
+    /* Close while the second edit runs, then open the new picture from its own reply message. */
+    rerender(firstDialog(false));
+    unmount();
+
+    render(
+      <Provider store={store}>
+        <MessagePartsHostProvider host={host}>
+          <MessageContext.Provider
+            value={{ conversationId: 'chat-1', messageId: 'reply-2', isExpanded: false }}
+          >
+            <DialogImage
+              isOpen={true}
+              onOpenChange={jest.fn()}
+              src="/images/new-2.png"
+              title="new-2.png"
+              fileId="new-2"
+              downloadImage={jest.fn()}
+            />
+          </MessageContext.Provider>
+        </MessagePartsHostProvider>
+      </Provider>,
+    );
+
+    expect(screen.getByRole('application')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Editing');
+  });
+
+  describe('two-entry draft rules (unsent by messageId:fileId, sent by sentId)', () => {
+    const picture = areaDraftKey('pic-1', 'msg-1');
+    const doneCall = [
+      {
+        type: ContentTypes.TOOL_CALL,
+        [ContentTypes.TOOL_CALL]: { id: 'c1', args: JSON.stringify({ image_ids: ['pic-1'] }) },
+      },
+    ] as unknown as TMessage['content'];
+    const doneAttachment = {
+      file_id: 'made-1',
+      filepath: '/images/made-1.png',
+      width: 64,
+      toolCallId: 'c1',
+    } as unknown as TAttachment;
+
+    const makeHarness = (
+      initialMessages: TMessage[],
+      initialDrafts: Record<string, typeof EMPTY_AREA_DRAFT>,
+      state: { isSubmitting?: boolean; liveSentId?: string | null; conversationId?: string } = {},
+    ) => {
+      let messages = initialMessages;
+      let latestId = initialMessages[initialMessages.length - 1]?.messageId ?? 'msg-1';
+      let isSubmitting = state.isSubmitting ?? false;
+      let liveSentId: string | null = state.liveSentId ?? null;
+      let conversationId = state.conversationId ?? 'chat-1';
+      const store = createStore();
+      store.set(areaDraftsAtom, initialDrafts);
+
+      const host = createMessagePartsHost({
+        useImageArea: (fileId, sentId) => {
+          const turnOf = (id: string) =>
+            readAreaTurn({
+              messages,
+              sentId: id,
+              source: fileId,
+              liveSentId,
+              latestId,
+            });
+          return {
+            supported: true,
+            running: isSubmitting,
+            turn: sentId == null ? null : turnOf(sentId),
+            turnOf,
+            send: () => 'sent-retry',
+            stop: () => {
+              isSubmitting = false;
+              liveSentId = null;
+            },
+          };
+        },
+      });
+
+      const openOn = (nextLatest: string) => {
+        latestId = nextLatest;
+        return render(
+          <Provider store={store}>
+            <MessagePartsHostProvider host={host}>
+              <MessageContext.Provider
+                value={{ conversationId, messageId: 'msg-1', isExpanded: false }}
+              >
+                <DialogImage
+                  isOpen={true}
+                  onOpenChange={jest.fn()}
+                  src="/images/pic-1.png"
+                  title="pic-1.png"
+                  fileId="pic-1"
+                  downloadImage={jest.fn()}
+                />
+              </MessageContext.Provider>
+            </MessagePartsHostProvider>
+          </Provider>,
+        );
+      };
+
+      return {
+        store,
+        openOn,
+        setMessages: (next: TMessage[]) => {
+          messages = next;
+        },
+        setRun: (submitting: boolean, sent: string | null) => {
+          isSubmitting = submitting;
+          liveSentId = sent;
+        },
+        setConversationId: (id: string) => {
+          conversationId = id;
+        },
+      };
+    };
+
+    const twoBranches: TMessage[] = [
+      { messageId: 'msg-1', parentMessageId: null } as TMessage,
+      { messageId: 'sent-a', parentMessageId: 'msg-1' } as TMessage,
+      { messageId: 'reply-a', parentMessageId: 'sent-a', error: true } as TMessage,
+      { messageId: 'sent-b', parentMessageId: 'msg-1' } as TMessage,
+      { messageId: 'reply-b', parentMessageId: 'sent-b' } as TMessage,
+    ];
+
+    it.each<[string, () => void]>([
+      [
+        'regenerated sibling opened keeps both sent and unsent entries intact',
+        () => {
+          const regenerated: TMessage[] = [
+            ...twoBranches,
+            { messageId: 'reply-a2', parentMessageId: 'sent-a', error: true } as TMessage,
+          ];
+          const h = makeHarness(regenerated, {
+            [picture]: { ...EMPTY_AREA_DRAFT, shapes: [shape], text: 'Unsent on pic' },
+            'sent-a': {
+              ...EMPTY_AREA_DRAFT,
+              picture,
+              shapes: [shape],
+              text: 'Failed on A',
+              sentId: 'sent-a',
+            },
+          });
+          const v = h.openOn('reply-a2');
+          fireEvent.click(screen.getByRole('button', { name: 'Edit area' }));
+          expect(screen.getByRole('alert')).toBeInTheDocument();
+          expect(screen.getByRole('textbox', { name: 'Describe the change' })).toHaveValue(
+            'Failed on A',
+          );
+          v.unmount();
+          /* A regenerated reply that succeeds removes only its own sent entry, keeping unsent. */
+          h.setMessages([
+            ...twoBranches,
+            {
+              messageId: 'reply-a3',
+              parentMessageId: 'sent-a',
+              content: doneCall,
+              attachments: [doneAttachment],
+            } as TMessage,
+          ]);
+          const doneView = h.openOn('reply-a3');
+          expect(h.store.get(areaDraftsAtom)['sent-a']).toBeUndefined();
+          expect(h.store.get(areaDraftsAtom)[picture]?.text).toBe('Unsent on pic');
+          doneView.unmount();
+        },
+      ],
+      [
+        'last message deleted keeps unsent draft on the picture and hides removed sent draft',
+        () => {
+          const h = makeHarness(twoBranches, {
+            [picture]: { ...EMPTY_AREA_DRAFT, shapes: [shape], text: 'Unsent on pic' },
+            'sent-a': {
+              ...EMPTY_AREA_DRAFT,
+              picture,
+              shapes: [shape],
+              text: 'Failed on A',
+              sentId: 'sent-a',
+            },
+          });
+          h.setMessages(twoBranches.filter((m) => m.messageId !== 'reply-b'));
+          const bView = h.openOn('sent-b');
+          fireEvent.click(screen.getByRole('button', { name: 'Edit area' }));
+          expect(screen.getByRole('textbox', { name: 'Describe the change' })).toHaveValue(
+            'Unsent on pic',
+          );
+          bView.unmount();
+        },
+      ],
+      [
+        'sibling deleted hides deleted sent draft without disturbing remaining branch or unsent',
+        () => {
+          const h = makeHarness(twoBranches, {
+            [picture]: { ...EMPTY_AREA_DRAFT, shapes: [shape], text: 'Unsent on pic' },
+            'sent-a': {
+              ...EMPTY_AREA_DRAFT,
+              picture,
+              shapes: [shape],
+              text: 'Failed on A',
+              sentId: 'sent-a',
+            },
+          });
+          h.setMessages(twoBranches.filter((m) => !m.messageId.endsWith('-a')));
+          const bView = h.openOn('reply-b');
+          fireEvent.click(screen.getByRole('button', { name: 'Edit area' }));
+          expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+          expect(screen.getByRole('textbox', { name: 'Describe the change' })).toHaveValue(
+            'Unsent on pic',
+          );
+          bView.unmount();
+        },
+      ],
+      [
+        'turn starting on B after A was deleted never resurrects deleted A draft',
+        () => {
+          const h = makeHarness(twoBranches, {
+            'sent-a': {
+              ...EMPTY_AREA_DRAFT,
+              picture,
+              shapes: [shape],
+              text: 'Deleted A edit',
+              sentId: 'sent-a',
+            },
+          });
+          h.setMessages([
+            { messageId: 'msg-1', parentMessageId: null } as TMessage,
+            { messageId: 'sent-b', parentMessageId: 'msg-1' } as TMessage,
+            { messageId: 'reply-b', parentMessageId: 'sent-b' } as TMessage,
+            { messageId: 'turn-b2', parentMessageId: 'reply-b' } as TMessage,
+          ]);
+          h.setRun(true, 'turn-b2');
+          const bView = h.openOn('turn-b2');
+          expect(screen.queryByRole('application')).not.toBeInTheDocument();
+          fireEvent.click(screen.getByRole('button', { name: 'Edit area' }));
+          expect(screen.getByRole('textbox', { name: 'Describe the change' })).toHaveValue('');
+          bView.unmount();
+        },
+      ],
+      [
+        'chat getting its server conversationId changes no draft key',
+        () => {
+          const h = makeHarness(
+            [{ messageId: 'msg-1', parentMessageId: null } as TMessage],
+            {},
+            { conversationId: 'new' },
+          );
+          const before = h.openOn('msg-1');
+          fireEvent.click(screen.getByRole('button', { name: 'Edit area' }));
+          fireEvent.change(screen.getByRole('textbox', { name: 'Describe the change' }), {
+            target: { value: 'Unsent before id' },
+          });
+          before.unmount();
+
+          h.setConversationId('server-convo-42');
+          const after = h.openOn('msg-1');
+          fireEvent.click(screen.getByRole('button', { name: 'Edit area' }));
+          expect(screen.getByRole('textbox', { name: 'Describe the change' })).toHaveValue(
+            'Unsent before id',
+          );
+          after.unmount();
+        },
+      ],
+      [
+        'A failed + unsent on picture: Back, Escape, and Close keep failed retry work on A and never overwrite unsent',
+        () => {
+          for (const leave of ['back', 'escape', 'close'] as const) {
+            const h = makeHarness(twoBranches, {
+              [picture]: { ...EMPTY_AREA_DRAFT, shapes: [shape], text: 'Unsent on pic' },
+              'sent-a': {
+                ...EMPTY_AREA_DRAFT,
+                picture,
+                shapes: [shape],
+                text: 'Failed on A',
+                sentId: 'sent-a',
+              },
+            });
+            const aView = h.openOn('reply-a');
+            fireEvent.click(screen.getByRole('button', { name: 'Edit area' }));
+            expect(screen.getByRole('alert')).toBeInTheDocument();
+            fireEvent.change(screen.getByRole('textbox', { name: 'Describe the change' }), {
+              target: { value: 'Edited retry on A' },
+            });
+            if (leave === 'back') {
+              fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+            } else if (leave === 'escape') {
+              fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+            }
+            aView.unmount();
+
+            expect(h.store.get(areaDraftsAtom)[picture]?.text).toBe('Unsent on pic');
+            expect(h.store.get(areaDraftsAtom)['sent-a']?.text).toBe('Failed on A');
+            expect(h.store.get(areaDraftsAtom)['sent-a']?.changed?.text).toBe('Edited retry on A');
+          }
+        },
+      ],
+      [
+        'A running + unsent on picture: Escape, Close, and Stop on A never overwrite unsent',
+        () => {
+          const runningMsgs: TMessage[] = [
+            { messageId: 'msg-1', parentMessageId: null } as TMessage,
+            { messageId: 'sent-a', parentMessageId: 'msg-1' } as TMessage,
+            { messageId: 'reply-a', parentMessageId: 'sent-a' } as TMessage,
+            { messageId: 'sent-b', parentMessageId: 'msg-1' } as TMessage,
+            { messageId: 'reply-b', parentMessageId: 'sent-b' } as TMessage,
+          ];
+          for (const action of ['close', 'escape', 'stop'] as const) {
+            const h = makeHarness(
+              runningMsgs,
+              {
+                [picture]: { ...EMPTY_AREA_DRAFT, shapes: [shape], text: 'Unsent on pic' },
+                'sent-a': {
+                  ...EMPTY_AREA_DRAFT,
+                  picture,
+                  shapes: [shape],
+                  text: 'Running on A',
+                  sentId: 'sent-a',
+                },
+              },
+              { isSubmitting: true, liveSentId: 'sent-a' },
+            );
+            const aView = h.openOn('reply-a');
+            expect(screen.getByRole('status')).toHaveTextContent('Editing');
+            if (action === 'escape') {
+              fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+            } else if (action === 'stop') {
+              fireEvent.click(screen.getByRole('button', { name: 'Stop generating' }));
+            }
+            aView.unmount();
+            expect(h.store.get(areaDraftsAtom)[picture]?.text).toBe('Unsent on pic');
+            if (action === 'stop') {
+              expect(h.store.get(areaDraftsAtom)['sent-a']?.sentId).toBeNull();
+              expect(h.store.get(areaDraftsAtom)['sent-a']?.changed?.text).toBe('Running on A');
+            } else {
+              expect(h.store.get(areaDraftsAtom)['sent-a']?.text).toBe('Running on A');
+            }
+          }
+        },
+      ],
+      [
+        'unsent on picture + B failed: Back, Escape, Close on B never touch unsent',
+        () => {
+          const bFailed: TMessage[] = [
+            { messageId: 'msg-1', parentMessageId: null } as TMessage,
+            { messageId: 'sent-a', parentMessageId: 'msg-1' } as TMessage,
+            { messageId: 'reply-a', parentMessageId: 'sent-a' } as TMessage,
+            { messageId: 'sent-b', parentMessageId: 'msg-1' } as TMessage,
+            { messageId: 'reply-b', parentMessageId: 'sent-b', error: true } as TMessage,
+          ];
+          for (const leave of ['back', 'escape', 'close'] as const) {
+            const h = makeHarness(bFailed, {
+              [picture]: { ...EMPTY_AREA_DRAFT, shapes: [shape], text: 'Unsent on pic' },
+              'sent-b': {
+                ...EMPTY_AREA_DRAFT,
+                picture,
+                shapes: [shape],
+                text: 'Failed on B',
+                sentId: 'sent-b',
+              },
+            });
+            const bView = h.openOn('reply-b');
+            fireEvent.click(screen.getByRole('button', { name: 'Edit area' }));
+            expect(screen.getByRole('alert')).toBeInTheDocument();
+            if (leave === 'back') {
+              fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+            } else if (leave === 'escape') {
+              fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+            }
+            bView.unmount();
+            expect(h.store.get(areaDraftsAtom)[picture]?.text).toBe('Unsent on pic');
+          }
+        },
+      ],
+      [
+        'both failed: Back, Escape, Close, and Retry on A leave B untouched; sending clears unsent',
+        () => {
+          const bothFailed: TMessage[] = [
+            { messageId: 'msg-1', parentMessageId: null } as TMessage,
+            { messageId: 'sent-a', parentMessageId: 'msg-1' } as TMessage,
+            { messageId: 'reply-a', parentMessageId: 'sent-a', error: true } as TMessage,
+            { messageId: 'sent-b', parentMessageId: 'msg-1' } as TMessage,
+            { messageId: 'reply-b', parentMessageId: 'sent-b', error: true } as TMessage,
+          ];
+          for (const action of ['back', 'escape', 'close', 'retry'] as const) {
+            const h = makeHarness(bothFailed, {
+              'sent-a': {
+                ...EMPTY_AREA_DRAFT,
+                picture,
+                shapes: [shape],
+                text: 'Failed A',
+                sentId: 'sent-a',
+              },
+              'sent-b': {
+                ...EMPTY_AREA_DRAFT,
+                picture,
+                shapes: [shape],
+                text: 'Failed B',
+                sentId: 'sent-b',
+              },
+            });
+            const aView = h.openOn('reply-a');
+            fireEvent.click(screen.getByRole('button', { name: 'Edit area' }));
+            if (action === 'back') {
+              fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+            } else if (action === 'escape') {
+              fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+            } else if (action === 'retry') {
+              fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+            }
+            aView.unmount();
+
+            const bView = h.openOn('reply-b');
+            fireEvent.click(screen.getByRole('button', { name: 'Edit area' }));
+            expect(screen.getByRole('alert')).toBeInTheDocument();
+            expect(screen.getByRole('textbox', { name: 'Describe the change' })).toHaveValue(
+              'Failed B',
+            );
+            bView.unmount();
+          }
+
+          /* Sending from unsent moves unsent entry into the new sentId and leaves unsent empty. */
+          const hSend = makeHarness([{ messageId: 'msg-1', parentMessageId: null } as TMessage], {
+            [picture]: { ...EMPTY_AREA_DRAFT, shapes: [shape], text: 'Fresh edit' },
+          });
+          const sView = hSend.openOn('msg-1');
+          fireEvent.click(screen.getByRole('button', { name: 'Edit area' }));
+          fireEvent.submit(
+            screen.getByRole('textbox', { name: 'Describe the change' }).closest('form')!,
+          );
+          expect(hSend.store.get(areaDraftsAtom)[picture]).toBeUndefined();
+          expect(hSend.store.get(areaDraftsAtom)['sent-retry']).toMatchObject({
+            picture,
+            sentId: 'sent-retry',
+            text: 'Fresh edit',
+          });
+          sView.unmount();
+        },
+      ],
+    ])('%s', (_label, run) => {
+      run();
+    });
+  });
+
+  it('picks earlier rectangles by pointer and keyboard, prefers upper on overlap, ignores brush strokes, announces selection, and preserves undo/redo', () => {
+    const store = createStore();
+    const picture = 'msg-1:file-1';
+    const area: ImageArea = {
+      supported: true,
+      running: false,
+      turn: null,
+      send: jest.fn(() => 'sent-1'),
+      stop: jest.fn(),
+    };
+    const host = createMessagePartsHost({
+      useImageArea: () => area,
+    });
+
+    const view = render(
+      <Provider store={store}>
+        <MessagePartsHostProvider host={host}>
+          <MessageContext.Provider value={{ messageId: 'msg-1', isExpanded: false }}>
+            <DialogImage
+              isOpen
+              onOpenChange={jest.fn()}
+              src="/photo.png"
+              title="Photo"
+              fileId="file-1"
+              downloadImage={jest.fn()}
+            />
+          </MessageContext.Provider>
+        </MessagePartsHostProvider>
+      </Provider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit area' }));
+    const surface = screen.getByRole('application');
+    const layer = screen.getByTestId('area-picture');
+    const img = screen.getByRole('img', { name: 'Photo' });
+
+    Object.defineProperty(surface, 'clientWidth', { value: 400, configurable: true });
+    Object.defineProperty(surface, 'clientHeight', { value: 400, configurable: true });
+    Object.defineProperty(img, 'naturalWidth', { value: 400, configurable: true });
+    Object.defineProperty(img, 'naturalHeight', { value: 400, configurable: true });
+    fireEvent.load(img);
+    layer.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 400, height: 400, right: 400, bottom: 400 }) as DOMRect;
+
+    const drag = (x1: number, y1: number, x2: number, y2: number, pointerId = 1) => {
+      dispatchPointer(surface, 'pointerdown', {
+        pointerId,
+        pointerType: 'mouse',
+        button: 0,
+        clientX: x1,
+        clientY: y1,
+      });
+      dispatchPointer(surface, 'pointermove', {
+        pointerId,
+        pointerType: 'mouse',
+        clientX: x2,
+        clientY: y2,
+      });
+      dispatchPointer(surface, 'pointerup', {
+        pointerId,
+        pointerType: 'mouse',
+        clientX: x2,
+        clientY: y2,
+      });
+    };
+
+    const live = () => surface.querySelector('[aria-live="polite"]') as HTMLElement;
+    const shapes = () => store.get(areaDraftsAtom)[picture]?.shapes ?? [];
+
+    /* Draw a brush stroke at top-right (340, 40) -> (360, 40). */
+    drag(340, 40, 360, 40, 1);
+    expect(shapes()).toHaveLength(1);
+    expect(shapes()[0].type).toBe('brush');
+
+    /* Switch to Rectangle and draw two disjoint rectangles: R1 (20..120) and R2 (240..340). */
+    fireEvent.click(screen.getByRole('radio', { name: 'Rectangle' }));
+    drag(20, 20, 120, 120, 2);
+    expect(live()).toHaveTextContent('Rectangle 1 of 1 selected');
+    drag(240, 240, 340, 340, 3);
+    expect(live()).toHaveTextContent('Rectangle 2 of 2 selected');
+
+    /* Clicking/dragging on the brush stroke does NOT pick it; dragging starts a new rect if big enough,
+       and a plain click on it leaves the active rectangle unchanged. */
+    drag(350, 40, 350, 40, 4);
+    expect(shapes()).toHaveLength(3);
+    expect(live()).toHaveTextContent('Rectangle 2 of 2 selected');
+
+    /* Press and drag on the earlier rectangle R1 (center 70, 70 -> 110, 70): picks R1 and moves it
+       in the same drag while leaving R2 untouched. */
+    drag(70, 70, 110, 70, 5);
+    expect(live()).toHaveTextContent('Rectangle 1 of 2 selected');
+    const afterMove = shapes();
+    expect(afterMove[1]).toMatchObject({ type: 'rect', x: 0.15, y: 0.05 });
+    expect(afterMove[2]).toMatchObject({ type: 'rect', x: 0.6, y: 0.6 });
+
+    /* Undo and Redo continue working across the active-rectangle switch. */
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(shapes()[1]).toMatchObject({ type: 'rect', x: 0.05, y: 0.05 });
+    fireEvent.click(screen.getByRole('button', { name: 'Redo' }));
+    expect(shapes()[1]).toMatchObject({ type: 'rect', x: 0.15, y: 0.05 });
+
+    /* Overlapping rectangles: start outside R1 (180, 140) and drag to (100, 60) so R3 overlaps R1.
+       Pressing on R1's non-overlapping strip picks R1; pressing inside their overlap picks upper R3. */
+    drag(180, 140, 100, 60, 6);
+    expect(live()).toHaveTextContent('Rectangle 3 of 3 selected');
+    /* First pick R1 on its non-overlapping top-left corner (75, 40). */
+    drag(75, 40, 75, 40, 7);
+    expect(live()).toHaveTextContent('Rectangle 1 of 3 selected');
+    /* Now press inside overlap (120, 80): upper R3 wins. */
+    drag(120, 80, 120, 80, 8);
+    expect(live()).toHaveTextContent('Rectangle 3 of 3 selected');
+
+    /* Keyboard '[' and ']' cycle through rectangles and announce each one. */
+    fireEvent.keyDown(surface, { key: '[' });
+    expect(live()).toHaveTextContent('Rectangle 2 of 3 selected');
+    fireEvent.keyDown(surface, { key: '[' });
+    expect(live()).toHaveTextContent('Rectangle 1 of 3 selected');
+    fireEvent.keyDown(surface, { key: ']' });
+    expect(live()).toHaveTextContent('Rectangle 2 of 3 selected');
+
+    /* Delete removes only the currently selected rectangle (R2). */
+    fireEvent.keyDown(surface, { key: 'Delete' });
+    expect(shapes().filter((s) => s.type === 'rect')).toHaveLength(2);
+    expect(shapes().some((s) => s.type === 'rect' && s.x === 0.6)).toBe(false);
+    expect(live()).toHaveTextContent('Rectangle 2 of 2 selected');
+
+    view.unmount();
   });
 });

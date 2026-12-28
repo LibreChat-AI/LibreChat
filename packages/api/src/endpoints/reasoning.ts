@@ -15,10 +15,12 @@ import {
 import type { TEndpoint, TModelReasoning } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type {
+  ReasoningAddressGuard,
   ReasoningCapabilityDeps,
   ReasoningCapabilityCache,
   ReasoningCapabilityResult,
 } from '~/types';
+import { assertStoredAddress, guardStoredRequest, isStoredEndpoint } from '~/endpoints/address';
 import { isUserProvided, applyAxiosProxyConfig, resolveHeaders } from '~/utils';
 import { usesOpenRouterCatalog } from '~/endpoints/custom/config';
 import { resolveConfigSecret } from '~/admin/secrets';
@@ -79,6 +81,7 @@ function cacheKey({
   failureTtlMs,
   ttlMs,
   headers,
+  guard,
 }: ResolvedTarget): string {
   const sortedHeaders = Object.entries(headers).sort(([a], [b]) => a.localeCompare(b));
   const identity = JSON.stringify([
@@ -89,6 +92,7 @@ function cacheKey({
     failureTtlMs,
     ttlMs,
     sortedHeaders,
+    ...(guard != null ? [guard] : []),
   ]);
   return crypto.createHash('sha256').update(identity).digest('hex').slice(0, 32);
 }
@@ -166,7 +170,7 @@ async function readCatalog(
   target: ResolvedTarget,
   deps: ReasoningCapabilityDeps,
 ): Promise<CatalogModels | undefined> {
-  const { baseURL, apiKey, timeoutMs, maxPages, headers } = target;
+  const { baseURL, apiKey, timeoutMs, maxPages, headers, guard } = target;
   /** Null-prototype, because model ids are unrestricted strings: assigning `__proto__` into an
    *  ordinary object would set its prototype instead of creating an entry. */
   const models: CatalogModels = Object.create(null);
@@ -180,7 +184,9 @@ async function readCatalog(
       return undefined;
     }
     seen.add(url);
-    const parsed = pageSchema.safeParse(await deps.fetchPage({ url, apiKey, timeoutMs, headers }));
+    const parsed = pageSchema.safeParse(
+      await deps.fetchPage({ url, apiKey, timeoutMs, headers, ...(guard != null && { guard }) }),
+    );
     if (!parsed.success) {
       return undefined;
     }
@@ -233,6 +239,7 @@ type ResolvedTarget = {
   failureTtlMs: number;
   ttlMs: number;
   headers: Record<string, string>;
+  guard?: ReasoningAddressGuard;
   /** The base names of the models the endpoint exposes, or `undefined` when it fetches every one. */
   exposedModels: Set<string> | undefined;
 };
@@ -297,7 +304,10 @@ function hasUserScopedModelList(endpoint: TEndpoint): boolean {
  * that resolve per request: this catalog is read once with the administrator's key and shared, so it
  * could expose models the requesting user is not offered.
  */
-function resolveTarget(endpoint: TEndpoint): ResolvedTarget | undefined {
+function resolveTarget(
+  endpoint: TEndpoint,
+  deps: ReasoningCapabilityDeps,
+): ResolvedTarget | undefined {
   if (
     endpoint.directEndpoint === true ||
     typeof endpoint.addParams?.model === 'string' ||
@@ -326,6 +336,7 @@ function resolveTarget(endpoint: TEndpoint): ResolvedTarget | undefined {
       endpoint.customParams?.reasoningCatalogFailureTtlMs ?? DEFAULT_CATALOG_FAILURE_TTL_MS,
     ttlMs: endpoint.customParams?.reasoningCatalogTtlMs ?? DEFAULT_CATALOG_TTL_MS,
     headers: staticCatalogHeaders(endpoint.headers),
+    guard: deps.getGuard?.(endpoint),
     exposedModels: exposedModelNames(endpoint),
   };
 }
@@ -401,7 +412,7 @@ export async function loadReasoningCapabilities(
 ): Promise<ReasoningCapabilityResult> {
   const wanted = only == null ? undefined : normalizeEndpointName(only);
   const targets = (customEndpoints ?? []).flatMap((endpoint) => {
-    const target = resolveTarget(endpoint);
+    const target = resolveTarget(endpoint, deps);
     return target != null && (wanted == null || target.name === wanted) ? [target] : [];
   });
   const catalogs = await Promise.all(targets.map((target) => resolveCatalog(target, deps)));
@@ -448,7 +459,7 @@ export async function withSupportedEffort<T extends object>(
   ) {
     return modelOptions;
   }
-  const target = resolveTarget(endpoint);
+  const target = resolveTarget(endpoint, deps);
   if (target == null) {
     return modelOptions;
   }
@@ -477,22 +488,32 @@ async function fetchPage({
   apiKey,
   timeoutMs,
   headers,
-}: {
-  url: string;
-  apiKey: string;
-  timeoutMs: number;
-  headers: Record<string, string>;
-}): Promise<unknown> {
+  guard,
+}: Parameters<ReasoningCapabilityDeps['fetchPage']>[0]): Promise<unknown> {
   const options = applyAxiosProxyConfig(
     { headers: catalogRequestHeaders(apiKey, headers), timeout: timeoutMs },
     url,
   );
+  if (guard != null) {
+    await assertStoredAddress(guard.endpoint, [url], guard.allowedAddresses);
+    guardStoredRequest(options, url, guard.allowedAddresses);
+  }
   return (await axios.get(url, options)).data;
 }
 
 /** The dependencies the server uses; callers in `/api` and the endpoint initializers share them. */
-export function getReasoningCapabilityDeps(): ReasoningCapabilityDeps {
-  return { fetchPage, cache: reasoningCache() };
+export function getReasoningCapabilityDeps(appConfig?: AppConfig): ReasoningCapabilityDeps {
+  return {
+    fetchPage,
+    cache: reasoningCache(),
+    getGuard: (endpoint) =>
+      isStoredEndpoint(appConfig, endpoint)
+        ? {
+            endpoint: normalizeEndpointName(endpoint.name),
+            allowedAddresses: appConfig?.endpoints?.allowedAddresses,
+          }
+        : undefined,
+  };
 }
 
 /**
@@ -505,7 +526,7 @@ export function getReasoningCapabilities(
 ): Promise<ReasoningCapabilityResult> {
   return loadReasoningCapabilities(
     (appConfig?.endpoints?.[EModelEndpoint.custom] ?? []) as TEndpoint[],
-    getReasoningCapabilityDeps(),
+    getReasoningCapabilityDeps(appConfig),
     endpoint,
   );
 }

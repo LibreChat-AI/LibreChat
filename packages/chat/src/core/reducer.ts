@@ -11,6 +11,7 @@ import {
   applyToolCallsStep,
   applyReasoningDelta,
   applySummarizeDelta,
+  applyToolRating,
   applyToolCallCompleted,
   isSkillAuthoringToolCall,
 } from './steps';
@@ -274,6 +275,20 @@ export function reduceStep(state: StreamState, event: StepEvent, ctx: StepContex
     return effects;
   }
 
+  if (event.event === StepEvents.ON_TOOL_RATING) {
+    const { id, rating } = event.data;
+    const runStep = state.steps.get(id);
+    const responseMessageId = resolveResponseId(submission, runStep?.runId);
+    const response = state.messages.get(responseMessageId);
+    const updated =
+      runStep && response && applyToolRating(response, runStep, rating, editPrefixOffset);
+    if (updated) {
+      state.messages.set(responseMessageId, updated);
+      merge(updated, responseMessageId);
+    }
+    return effects;
+  }
+
   if (event.event === StepEvents.ON_SANDBOX_STARTING) {
     effects.push({ type: 'sandbox-starting', toolCallId: event.data.tool_call_id });
     return effects;
@@ -286,6 +301,15 @@ export function reduceStep(state: StreamState, event: StepEvent, ctx: StepContex
       type: 'ptc',
       event: event.data,
       parentMessageId: resolveResponseId(submission, event.data.runId),
+    });
+    return effects;
+  }
+
+  if (event.event === StepEvents.ON_TOOL_PROGRESS) {
+    effects.push({
+      type: 'tool-progress',
+      event: event.data,
+      messageId: resolveResponseId(submission, event.data.runId),
     });
     return effects;
   }

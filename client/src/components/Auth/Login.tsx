@@ -161,7 +161,7 @@ function Login() {
         brand
         title={localize('com_ui_redirecting_to_provider', { 0: startupConfig.openidLabel })}
       >
-        <Spinner className="size-5" />
+        <Spinner className="size-5" aria-label={localize('com_ui_loading')} />
         <div className="mt-6 flex w-full flex-col items-center gap-6">
           <SocialButton
             key="openid"
@@ -222,7 +222,6 @@ function Login() {
   return (
     <div className="flex w-full flex-col gap-5">
       {notice()}
-      <SocialLoginRender startupConfig={startupConfig} showPasskey />
       {startupConfig?.emailLoginEnabled === true && (
         <LoginForm
           onSubmit={(data) => {
@@ -233,6 +232,11 @@ function Login() {
           error={error}
         />
       )}
+      <SocialLoginRender
+        startupConfig={startupConfig}
+        hasForm={startupConfig?.emailLoginEnabled}
+        showPasskey
+      />
       {startupConfig?.registrationEnabled === true && (
         <p className="text-text-secondary mt-3 text-center text-sm">
           {localize('com_auth_no_account')}{' '}
