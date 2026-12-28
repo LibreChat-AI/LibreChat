@@ -20,6 +20,7 @@ import { readResumeJob } from '~/schedules/resume';
 import { asTurn } from '~/agents/chat/turn.helper';
 import { GenerationJobManager } from '~/stream';
 import { executeAgentRun } from './remote/host';
+import * as workers from './responses/worker';
 
 jest.mock('~/stream', () => ({
   GenerationJobManager: {
@@ -409,6 +410,24 @@ describe('API key run records', () => {
 });
 
 describe('runs of a server that is gone', () => {
+  it('names no server on the record of a channel run', async () => {
+    const recorder = createKeyRunRecorder({ ...methods, processId: async () => 'server' });
+    const worker = jest
+      .spyOn(workers, 'getBackgroundResponseWorkerRecord')
+      .mockReturnValue({ requestKey: 'channel:0123456789abcdef' } as StoredResponseRecord);
+    const req = apiRequest();
+    await within(req, async () => {
+      await recorder
+        .open(req, { runId: 'resp_in_channel', entry: 'responses', background: true })
+        ?.start();
+    });
+    worker.mockRestore();
+
+    const run = await models.AgentKeyRun.findOne({ runId: 'resp_in_channel' }).lean();
+    expect(run?.state).toBe('running');
+    expect(run?.processId).toBeUndefined();
+  });
+
   it('ends their records as their responses say, and leaves those of a living server', async () => {
     const start = async (runId: string, processId: string) => {
       const recorder = createKeyRunRecorder({ ...methods, processId: async () => processId });

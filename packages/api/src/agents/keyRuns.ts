@@ -24,6 +24,7 @@ import {
   createTriggerExecutionContext,
 } from './authority/context';
 import { getBackgroundResponseWorkerRecord } from './responses/worker';
+import { responseProcessId } from './responses/scope';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getMCPLoad } from './authority/readiness';
 import { readResumeJob } from '~/schedules/resume';
@@ -308,7 +309,11 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
       return {
         async start() {
           try {
-            const processId = await deps.processId?.();
+            const worker = getBackgroundResponseWorkerRecord(req);
+            /* Like its response, a channel's run names no process: it ends as it always did. */
+            const processId = worker
+              ? await responseProcessId(worker, deps.processId)
+              : await deps.processId?.();
             await deps.startAgentKeyRun(
               { ...identity, ...(processId && { processId }) },
               expiresAt(run),

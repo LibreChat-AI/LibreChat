@@ -305,6 +305,11 @@ export function createBackgroundResponsesHost(
           try {
             const record = await deps.storage.read(owner, owner.responseId);
             if (record?.processId !== processId) return;
+            /* Ending the earlier ones may have taken long, and a lost run's hold is released. */
+            if (!(await isProcessGone(processId))) {
+              left = true;
+              return;
+            }
             const refusal = { record, error: RUN_LOST, lost: true };
             if ((await retire(record, record.responseId, undefined, refusal)) !== 'stopped') {
               left = true;
