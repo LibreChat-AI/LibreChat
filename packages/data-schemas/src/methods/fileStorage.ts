@@ -67,7 +67,8 @@ type DeleteRelease = FileStorageClaim & {
   complete?: true;
 };
 
-/** Legacy workers never renew. Start their longer grace period on first observation. */
+/** All replicas must agree on storage ownership, independent of the configurable Trash sweep.
+ * Legacy workers never renew. Start their longer grace period on first observation. */
 export function deletionCutoff(now: Date, legacy = false): Date {
   return new Date(now.getTime() - (legacy ? 24 * 3_600_000 : 15 * 60_000));
 }
@@ -292,6 +293,8 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
         // Re-uploaded copies have their own sessions. An older output can instead point to
         // a mutable sandbox path, so do not overlap its delete without an upload receipt.
         if (held.context === FileContext.execute_code) {
+          // Reconciliation can clear a reference without advancing updatedAt.
+          if (data.unverifiedCodeRef) return null;
           const refs = [
             held.metadata?.codeEnvRef,
             ...Object.values(held.metadata?.codeEnvRefs ?? {}),

@@ -62,6 +62,7 @@ type DeletionRun<T> = {
   file: StorageIdentity & { updatedAt?: Date | string; expiredAt?: Date | string | null };
   userId: string;
   storage: FileDeleteStorage;
+  unverifiedCodeRef?: true;
   onClaim?: (token: string, updatedAt?: Date) => void;
   /** Store confirmation for backends whose missing objects do not prove deletion. */
   rememberCompletion?: boolean;
@@ -416,6 +417,7 @@ export function createFileProvisionRecovery(): FileProvisionRecovery {
         updatedAt: file.updatedAt,
         expiredAt: file.expiredAt,
         ...(searchSettledBefore && { searchSettledBefore }),
+        ...(options.unverifiedCodeRef && { unverifiedCodeRef: true }),
         token: randomUUID(),
       }),
       phase: 'acquire',

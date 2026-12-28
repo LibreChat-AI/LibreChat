@@ -123,8 +123,8 @@ export function createDeleteFileWithSecondaryStorage<
   /** These hold several copies, so one refused request says nothing about the others. */
   const copies = new Set<string>([FileSources.vectordb, FileSources.execute_code]);
   return async (req, file, client) => {
-    const hasCodeEnvRef =
-      getCodeEnvRefs(file.metadata as CodeEnvReferenceSet | undefined).length > 0;
+    const refs = getCodeEnvRefs(file.metadata as CodeEnvReferenceSet | undefined);
+    const hasCodeEnvRef = refs.length > 0;
     assertRetainedFileCleanup(
       file.embedded,
       hasCodeEnvRef,
@@ -328,6 +328,9 @@ export function createDeleteFileWithSecondaryStorage<
       file: { ...file, file_id: file.file_id },
       userId: req.user.id,
       storage: fileStorage,
+      ...(refs.some(([, ref]) => !Number.isFinite(ref.provisionedAt)) && {
+        unverifiedCodeRef: true,
+      }),
       onClaim(token, updatedAt) {
         file.deletionToken = token;
         if (updatedAt) file.updatedAt = updatedAt;

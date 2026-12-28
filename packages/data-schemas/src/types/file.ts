@@ -41,6 +41,8 @@ export type FileProvisionCommit = {
 };
 
 export type FileStorageDeleteClaim = FileStorageClaim & {
+  /** The caller can still hold a sandbox pointer the original delete has already cleared. */
+  unverifiedCodeRef?: true;
   updatedAt?: Date | string;
   /** The deadline the deleter saw. An expiry-driven delete only claims a file still dated so. */
   expiredAt?: Date | string | null;
