@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type { Json } from './json.mts';
 import { Case, setup } from './harness.mts';
 import { at, text } from './json.mts';
+import { until } from './ways.mts';
 import { Chat } from './chat.mts';
 
 /**
@@ -35,12 +36,26 @@ async function delivery(id: string, over: (body: unknown) => boolean): Promise<u
   }
 }
 
+/* Both the pending action and the delivery outcome can be visible while the previous
+ * segment still owns the thread. The next segment needs that same lease. */
+async function released(conversationId: string): Promise<void> {
+  const threads = harness.store.db.collection('conversations');
+  await until(`release of ${conversationId}`, async () => {
+    const thread = await threads.findOne({
+      conversationId,
+      subagentThreadLease: { $exists: false },
+    });
+    return thread ?? undefined;
+  });
+}
+
 /** Decides on the tool call that the event's run waits for, as a person does in the chat. */
 async function decide(id: string, agent: string, decision: string): Promise<void> {
   const started = await delivery(id, (body) => at(body, 'result', 'conversationId') != null);
   const conversation = text(started, 'result', 'conversationId');
   const { body } = await chat.paused({ conversation });
   const [asked] = at(body, 'pendingAction', 'payload', 'action_requests') as Json[];
+  await released(conversation);
   const answer = await chat.resume({
     agent_id: agent,
     conversationId: conversation,
@@ -88,6 +103,7 @@ async function events(tool: 'echo' | 'guarded', extra: Json, decision?: string) 
       (body) => at(body, 'run', 'endedAt') != null && at(body, 'handling', 'status') !== 'started',
     );
     outcomes.push([at(over, 'run', 'status'), at(over, 'handling', 'status')]);
+    await released(text(over, 'result', 'conversationId'));
     await chat.idle();
   }
   assert.deepEqual(harness.provider.unscripted, []);

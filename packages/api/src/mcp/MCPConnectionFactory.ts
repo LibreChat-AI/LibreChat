@@ -70,6 +70,7 @@ import {
 import { PENDING_STALE_MS, FlowStateNotFoundError, normalizeExpiresAt } from '~/flow/manager';
 import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oauth/obo';
 import { isStdioOptions, readProgramValues } from './program';
+import { IssuerError, getIssuerPolicy } from './oauth/issuer';
 import { refuseUnattendedOAuth } from './oauth/unattended';
 import { invokeOAuthStart } from './oauth/publication';
 import { getRunSecrets } from '~/agents/host/context';
@@ -157,6 +158,8 @@ export class MCPConnectionFactory {
   protected readonly oboIdentityContext?: AuthIdentityContext;
   /** Why the OBO re-exchange failed, when that is more actionable than the server's 401. */
   private oboRefreshError?: Error;
+  /** Why no sign-in was offered. Reported in place of the 401 of the server. */
+  private issuerError?: IssuerError;
   /** Set for a run that was handed over: only the web process opens a stored sign-in. */
   private readonly remote?: Pick<RunServers, 'tokens' | 'reject' | 'signIn'>;
   private readonly requestBody?: RequestBody;
@@ -1012,6 +1015,9 @@ export class MCPConnectionFactory {
       }
       /** A stopped caller ends with its own reason, so that others who joined it go on alone. */
       this.signal?.throwIfAborted();
+      if (this.issuerError) {
+        throw this.issuerError;
+      }
       throw error;
     }
   }
@@ -2280,6 +2286,7 @@ export class MCPConnectionFactory {
           this.tenantId,
           getServerProxy(this.serverConfig),
           this.offlineAccessRefused(existingFlow),
+          getIssuerPolicy(this.serverConfig),
         ),
       );
 
@@ -2339,8 +2346,9 @@ export class MCPConnectionFactory {
       }
 
       return new MCPOAuthDeferredError('OAuth flow initiated - return early');
-    } catch {
+    } catch (error) {
       logger.error(`${this.logPrefix} Failed to initiate OAuth flow`);
+      if (error instanceof IssuerError) this.issuerError = error;
       return new Error('OAuth initiation failed');
     }
   }
@@ -2916,6 +2924,7 @@ export class MCPConnectionFactory {
           this.tenantId,
           getServerProxy(this.serverConfig),
           this.offlineAccessRefused(existingFlow),
+          getIssuerPolicy(this.serverConfig),
         ),
       );
 
@@ -2983,6 +2992,7 @@ export class MCPConnectionFactory {
       };
     } catch (error) {
       logger.error(`${this.logPrefix} Failed to complete OAuth flow`);
+      if (error instanceof IssuerError) this.issuerError = error;
       return { tokens: null, reusedStoredClient, reusedClientCredentialSetId, error };
     }
   }

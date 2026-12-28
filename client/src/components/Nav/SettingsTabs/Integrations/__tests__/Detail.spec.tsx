@@ -1,7 +1,7 @@
 import { createRef } from 'react';
 import { Provider } from 'jotai';
 import userEvent from '@testing-library/user-event';
-import { dataService } from 'librechat-data-provider';
+import { dataService, PermissionBits } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within, fireEvent } from '@testing-library/react';
 import type {
@@ -9,7 +9,7 @@ import type {
   TIntegrationList,
   TPullRequestConnection,
 } from 'librechat-data-provider';
-import type { ComponentProps } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { stopPullRequestSignIns } from '~/data-provider/PullRequest/signIn';
 import { OAUTH_SETTLED_CHANNEL } from '~/data-provider/PullRequest/signIn';
 import { leave } from '~/components/Events/pending';
@@ -38,6 +38,9 @@ jest.mock('~/components/Events/pending', () => ({
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values == null ? key : `${key}:${Object.values(values).join(',')}`,
+}));
+jest.mock('~/components/Sharing', () => ({
+  GenericGrantAccessDialog: ({ children }: { children: ReactNode }) => children,
 }));
 jest.mock('~/data-provider/Endpoints', () => ({
   ...jest.requireActual('~/data-provider/Endpoints'),
@@ -215,6 +218,19 @@ describe('Detail', () => {
       }),
     );
     expect(await screen.findByLabelText('com_ui_events_token_field')).toBeInTheDocument();
+  });
+
+  it('labels Share in a connection dialog, which has no row to reveal it', async () => {
+    const access = { resourceId: 'r1', permissions: PermissionBits.SHARE };
+    jest.mocked(dataService.getAgentEventSetupConnections).mockResolvedValue({
+      ...list,
+      connections: [{ ...list.connections[0], access }],
+    } as AdminConnections);
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_manage octocat' }));
+    expect(
+      await screen.findByRole('button', { name: 'com_ui_events_connection_share:octocat' }),
+    ).toHaveTextContent('com_ui_share');
   });
 
   it('offers the authorize flow for a GitHub app that is already installed', async () => {

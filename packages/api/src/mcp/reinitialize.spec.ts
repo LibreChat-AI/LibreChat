@@ -7,6 +7,7 @@ import {
 } from './reinitialize';
 import { MCPDomainNotAllowedError, MCPTransportAuthenticationError } from './errors';
 import { httpError } from './__tests__/helpers/httpError';
+import { IssuerError } from './oauth/issuer';
 
 describe('resolveMCPReinitializeConfig', () => {
   const stub: ParsedServerConfig = {
@@ -92,6 +93,10 @@ describe('getMCPConnectFailureReason', () => {
     ['a status LibreChat read itself', new MCPTransportAuthenticationError(401)],
   ])('names the saved credentials after %s', (_label, error) => {
     expect(reason(error)).toBe('credentials_rejected');
+  });
+
+  it('names a sign-in that was refused, also if the server asked for one', () => {
+    expect(reason(new IssuerError('saved'), {}, true)).toBe('sign_in_refused');
   });
 
   it('blames optional values only when the user saved one', () => {

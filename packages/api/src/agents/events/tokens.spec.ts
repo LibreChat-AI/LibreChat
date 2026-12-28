@@ -192,6 +192,17 @@ describe('a GitHub token connection backed by an integration account', () => {
     expect(hooks.account).toHaveBeenCalledWith('account-token-1');
     expect(again.body.id).toBe(made.body.id);
 
+    // An in-flight enable request must not withdraw a reused connection on rollback.
+    await tenantStorage.run({ tenantId: TENANT }, async () => {
+      const accounts = createIntegrationAccounts(mongoose);
+      const until = new Date(Date.now() + 60_000);
+      await accounts.beginRemoval(OWNER, integration);
+      await accounts.claimRemoval(OWNER, integration, until);
+      expect((await request(app).post('/tokens').send({ integration })).status).toBe(400);
+      await accounts.prepareRemoval(OWNER, integration, until, { ok: false });
+      expect(await connections.get(made.body.id)).toMatchObject({ status: 'active' });
+    });
+
     const store = createTokenStore({
       connections,
       subscriptions: { listening: async () => [] },

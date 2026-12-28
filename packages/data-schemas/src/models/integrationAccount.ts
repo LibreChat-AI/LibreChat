@@ -24,6 +24,9 @@ export interface IntegrationAccountRecord
   checkedAt?: Date;
   slot?: number;
   disconnecting?: boolean;
+  claimedUntil?: Date;
+  removalReady?: boolean;
+  unreadableGrant?: boolean;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -54,6 +57,10 @@ export function createIntegrationAccountModel(
       tenantId: String,
       user: { type: String, required: true },
       disconnecting: Boolean,
+      disconnectFailed: Boolean,
+      removalReady: Boolean,
+      unreadableGrant: Boolean,
+      claimedUntil: Date,
       provider: { type: String, enum: integrationProviders, required: true },
       host: { type: String, required: true },
       account: {
@@ -77,6 +84,8 @@ export function createIntegrationAccountModel(
             scope: { type: String, required: true },
             identifier: { type: String, required: true },
             lineage: String,
+            generation: String,
+            legacyLineage: String,
           },
           { _id: false },
         ),
@@ -114,6 +123,22 @@ export function createIntegrationAccountModel(
   }
   schema.index({ tenantId: 1, user: 1, updatedAt: -1 });
 
+  schema.index({ claimedUntil: 1 }, { partialFilterExpression: { disconnecting: true } });
   applyTenantIsolation(schema);
   return mongoose.model<IntegrationAccountRecord>('IntegrationAccount', schema);
+}
+
+/** A failed remote cleanup leaves a notice, never a credential or a provider profile. */
+type Notice = { tenantId?: string; user: string; expiresAt: Date };
+export function createIntegrationNoticeModel(mongoose: typeof import('mongoose')): Model<Notice> {
+  const existing = mongoose.models.IntegrationNotice as Model<Notice> | undefined;
+  if (existing) return existing;
+  const schema = new Schema<Notice>({
+    tenantId: String,
+    user: { type: String, required: true },
+    expiresAt: { type: Date, expires: 0 },
+  });
+  schema.index({ tenantId: 1, user: 1 }, { unique: true });
+  applyTenantIsolation(schema);
+  return mongoose.model<Notice>('IntegrationNotice', schema);
 }

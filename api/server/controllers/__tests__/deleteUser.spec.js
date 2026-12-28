@@ -51,9 +51,13 @@ jest.mock('@librechat/data-schemas', () => ({
   logger: { error: jest.fn(), info: jest.fn(), warn: jest.fn() },
   webSearchKeys: [],
   getSettledSearchUploads: () => [],
-  createConnections: () => ({ withdrawAdded: mockWithdrawConnections }),
+  tenantStorage: new (require('node:async_hooks').AsyncLocalStorage)(),
   createSubscriptions: () => ({ purge: mockPurgeSubscriptions }),
   UserNotDeletedError: class UserNotDeletedError extends Error {},
+}));
+
+jest.mock('~/server/services/Events/tokens', () => ({
+  removal: { erase: mockWithdrawConnections },
 }));
 
 jest.mock('librechat-data-provider', () => ({
