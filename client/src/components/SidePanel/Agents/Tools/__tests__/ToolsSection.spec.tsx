@@ -517,12 +517,22 @@ describe('the secrets of the agent', () => {
     );
   });
 
-  test('are left out for a new agent, and where the operator has them off', () => {
+  test('are left out for a new agent, and where there are none and the operator has them off', () => {
     const { rerender } = render(<ToolsSection agentId="" />);
     expect(screen.queryByTestId('secrets')).toBeNull();
     mockCapabilities = ['skills'];
+    mockSecrets = [];
     rerender(<ToolsSection agentId="agent_1" />);
     expect(screen.queryByTestId('secrets')).toBeNull();
+  });
+
+  test('stay within reach where the operator turned them off after they were saved', () => {
+    mockCapabilities = ['skills'];
+    render(<ToolsSection agentId="agent_1" />);
+    expect(screen.getByTestId('secrets')).toHaveTextContent('2');
+    expect(screen.getByRole('button', { name: 'remove-execute_code' })).not.toHaveTextContent(
+      'com_ui_secret_count_used',
+    );
   });
 
   test('close the dialog that led to their page', () => {

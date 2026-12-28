@@ -7,7 +7,7 @@ import { useLocalize } from '~/hooks';
 import { Panel } from '~/common';
 
 /** The way from the builder to the agent's secrets, with how many there are. */
-export default function Entry({ secrets }: { secrets?: AgentSecret[] }) {
+export default function Entry({ secrets, isOff }: { secrets?: AgentSecret[]; isOff?: boolean }) {
   const localize = useLocalize();
   const ref = useRef<HTMLButtonElement>(null);
   const { activePanel, setActivePanel } = useAgentPanelContext();
@@ -17,7 +17,8 @@ export default function Entry({ secrets }: { secrets?: AgentSecret[] }) {
     if (wasAway.current && !isAway) ref.current?.focus();
     wasAway.current = isAway;
   }, [isAway]);
-  const missing = secrets?.filter(({ saved }) => !saved).length ?? 0;
+  const lost = secrets?.filter(({ saved }) => !saved).length ?? 0;
+  const missing = isOff ? 0 : lost;
   const saved = (secrets?.length ?? 0) - missing;
   let detail = '';
   if (secrets != null) {

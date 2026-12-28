@@ -18,12 +18,15 @@ import { cn } from '~/utils';
 /** One secret of the agent. It opens to the list of who may use it. */
 export default function Card({
   secret,
+  isOff,
   saving,
   onCoding,
   onEdit,
   onRemove,
 }: {
   secret: AgentSecret;
+  /** The operator turned secrets off: it can be removed, and nothing else. */
+  isOff?: boolean;
   /** The state a switch is on its way to, while it is saved. */
   saving?: boolean;
   onCoding: (on: boolean, from: HTMLElement) => void;
@@ -53,18 +56,20 @@ export default function Card({
                 <Name>{secret.name}</Name>
               </span>
               <span className="flex shrink-0 items-center gap-0.5 sm:-my-1">
-                <Button
-                  variant={secret.saved ? 'quiet' : 'submit'}
-                  size="xs"
-                  className={secret.saved ? undefined : 'me-1'}
-                  aria-label={localize(
-                    secret.saved ? 'com_ui_secret_edit_name' : 'com_ui_secret_add_value_name',
-                    { 0: secret.name },
-                  )}
-                  onClick={(event) => onEdit(event.currentTarget)}
-                >
-                  {localize(secret.saved ? 'com_ui_edit' : 'com_ui_secret_add_value')}
-                </Button>
+                {!isOff && (
+                  <Button
+                    variant={secret.saved ? 'quiet' : 'submit'}
+                    size="xs"
+                    className={secret.saved ? undefined : 'me-1'}
+                    aria-label={localize(
+                      secret.saved ? 'com_ui_secret_edit_name' : 'com_ui_secret_add_value_name',
+                      { 0: secret.name },
+                    )}
+                    onClick={(event) => onEdit(event.currentTarget)}
+                  >
+                    {localize(secret.saved ? 'com_ui_edit' : 'com_ui_secret_add_value')}
+                  </Button>
+                )}
                 <Button
                   variant="ghost"
                   size="icon-xs"
@@ -73,22 +78,27 @@ export default function Card({
                 >
                   <Trash2 className="size-3.5" aria-hidden="true" />
                 </Button>
-                <CollapsibleTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={localize('com_ui_secret_who_name', { 0: secret.name })}
-                  >
-                    <ChevronDown
-                      className={disclosureChevronVariants({ expanded: open, className: 'size-4' })}
-                      aria-hidden="true"
-                    />
-                  </Button>
-                </CollapsibleTrigger>
+                {!isOff && (
+                  <CollapsibleTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={localize('com_ui_secret_who_name', { 0: secret.name })}
+                    >
+                      <ChevronDown
+                        className={disclosureChevronVariants({
+                          expanded: open,
+                          className: 'size-4',
+                        })}
+                        aria-hidden="true"
+                      />
+                    </Button>
+                  </CollapsibleTrigger>
+                )}
               </span>
             </div>
             <Details secret={secret} />
-            {!open && coding && (
+            {!isOff && !open && coding && (
               <span className="mt-2 flex flex-wrap gap-1.5">
                 <Chip tone="surface">{localize('com_ui_run_code')}</Chip>
               </span>
