@@ -9,8 +9,8 @@ import {
 import type { IMongoFile } from '@librechat/data-schemas';
 import type { Agents } from 'librechat-data-provider';
 import type { AxiosInstance } from 'axios';
+import type { MissingAttachmentHandler, SentAttachmentHandler } from './utils';
 import type { RequestBody, StrategyFunctions } from '~/types';
-import type { MissingAttachmentHandler } from './utils';
 import type { TurnCaller } from '~/agents/scope';
 import {
   getFileStream,
@@ -108,11 +108,12 @@ export async function encodeAndFormatImages(
     agentEndpoint?: string | null;
     imageDetail?: Agents.ImageDetail;
     onMissingFile?: MissingAttachmentHandler;
+    onSentFile?: SentAttachmentHandler;
   },
   { getStrategyFunctions, httpClient }: ImageEncodingDependencies,
   mode?: string,
 ): Promise<ImageResult> {
-  const { provider, onMissingFile } = params;
+  const { provider, onMissingFile, onSentFile } = params;
   const endpoint = params.agentEndpoint ?? params.endpoint;
   const effectiveEndpoint = endpoint === EModelEndpoint.agents ? provider : (endpoint ?? provider);
   const promises: Array<ImageEntry | Promise<ImageEntry>> = [];
@@ -273,6 +274,7 @@ export async function encodeAndFormatImages(
     } else {
       result.image_urls.push({ type: ContentTypes.IMAGE_URL, image_url: { url, detail } });
     }
+    onSentFile?.(fileMetadata);
   }
   return result;
 }

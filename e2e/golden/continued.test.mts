@@ -152,19 +152,16 @@ const part = ({ file_id, type }: Json): Json => ({
   file_id,
 });
 /** What stands for a file in a stored API question. */
-const STAND_IN = /^\[(Image|File: .*)\]$/;
+const STAND_IN = /\[(Image|File: [^\]]*)\]/;
 
-/** The text and the files of the only question so far, without what stands for the file. */
+/** The text and the files of the only question so far. */
 function question(): { words: string; files: unknown[] } {
   const [{ content }] = earlier();
   const parts =
     typeof content === 'string' ? [{ type: 'text', text: content }] : (content as Json[]);
   const texts = parts.filter(({ type }) => type === 'text').map((entry) => text(entry, 'text'));
   return {
-    words: texts
-      .flatMap((value) => value.split('\n'))
-      .filter((line) => !STAND_IN.test(line))
-      .join('\n'),
+    words: texts.join('\n'),
     files: parts.filter(({ type }) => type !== 'text'),
   };
 }
@@ -203,6 +200,34 @@ for (const [name, { turn, reads }] of Object.entries(cases)) {
     assert.match(JSON.stringify(seen.API), /Look at this/);
     assert.deepEqual(seen.API, seen.web);
   });
+
+  test(
+    `${name} of an earlier API message that was deleted, in the browser`,
+    { timeout },
+    async () => {
+      harness.provider.clear();
+      const run = new Case(harness);
+      const agent = await run.agent('main');
+      run.script('main', { text: ['Read'] }, { text: ['Web'] });
+      const [file] = (await turn(agent)).files as Json[];
+      const content = [{ type: 'input_text', text: 'Look at this' }, part(file)];
+      const sent = { model: agent, store: true, input: [{ role: 'user', content }] };
+      const { status, body } = await remote.post('responses', sent);
+      assert.equal(status, 200, JSON.stringify(body));
+      const messageId = text(body, 'id');
+      const row = await harness.store.db.collection('messages').findOne({ messageId });
+      const { file_id, filepath } = file;
+      await harness.client.expect('/api/files', {
+        token: harness.owner.token,
+        method: 'DELETE',
+        body: { files: [{ file_id, filepath }] },
+      });
+      const conversationId = text(row, 'conversationId');
+      await chat.run(chat.turn(agent, 'And now?', { conversationId, parentMessageId: messageId }));
+      assert.doesNotMatch(JSON.stringify(earlier()), reads);
+      assert.match(question().words, STAND_IN);
+    },
+  );
 }
 
 /** The hints that the model was given with its one request for a summary. */

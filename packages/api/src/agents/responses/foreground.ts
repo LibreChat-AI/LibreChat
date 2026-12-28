@@ -10,6 +10,7 @@ import {
 import type {
   IMessage,
   AppConfig,
+  FilePlace,
   ResponseTurnWrites,
   IAgentEventActorContextMeta,
 } from '@librechat/data-schemas';
@@ -67,8 +68,8 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { describeTextParts } from './annotations';
 import { pickReportedSettings } from './settings';
 import { storedClientToolCalls } from './stored';
-import { submittedFileIds } from './replayItem';
 import { storedFinishReason } from './segments';
+import { submittedFiles } from './replayItem';
 
 /** Names the conversation of an agent that has no name. */
 export const UNTITLED_RESPONSE = 'Open Responses Conversation';
@@ -526,7 +527,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
       options: {
         context: string;
         responseFileReplay?: string;
-        namedFileIds?: string[];
+        namedFiles?: readonly FilePlace[];
         createdAtOnInsert?: Date;
         contextUpdates?: IMessage['contextUpdates'];
       },
@@ -572,7 +573,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
           ...(sentAt && { createdAtOnInsert: sentAt }),
           ...(contextUpdates && { contextUpdates }),
           ...(message.responseFileReplay && { responseFileReplay: message.responseFileReplay }),
-          ...(message[submittedFileIds] && { namedFileIds: message[submittedFileIds] }),
+          ...(message[submittedFiles] && { namedFiles: message[submittedFiles] }),
         },
       ),
       { messageId: message.messageId, conversationId: input.conversationId },

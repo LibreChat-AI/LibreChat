@@ -1,7 +1,7 @@
 import { memo, useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronUp, ChevronDown } from 'lucide-react';
-import { ContentTypes } from 'librechat-data-provider';
+import { ContentTypes, withoutFilePlaceholders } from 'librechat-data-provider';
 import {
   cn,
   pxToRem,
@@ -79,7 +79,9 @@ export function buildEntry(id: string, msg: TMessage, node?: HTMLElement): Messa
   const isSystem =
     node?.querySelector('[data-system-turn]') != null ||
     parseWakeupMessage(msg)?.kind === 'background_tool';
-  const raw = msg.text?.trim() ? msg.text : extractPreviewFromContent(msg.content);
+  const raw = msg.text?.trim()
+    ? msg.text
+    : extractPreviewFromContent(withoutFilePlaceholders(msg.content, msg.files));
   const trimmed = (
     msg.isCreatedByUser ? raw : withoutMarkers(raw.trimStart().slice(0, PREVIEW_SOURCE))
   ).trim();
