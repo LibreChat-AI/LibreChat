@@ -233,6 +233,7 @@ import { deleteSkillWithRetry } from '~/skills/cleanup';
 import { createToolProgressReporter } from './progress';
 import { checkBackgroundTask } from './backgroundWait';
 import { createToolPreparation } from './preparation';
+import { isMcpImageToolName } from '~/files/watermark';
 import { resolveDownloadPath } from '~/storage/path';
 import { isMCPTool } from '~/tools/classification';
 import { getShutdownSignal } from '~/app/shutdown';
@@ -5994,20 +5995,28 @@ function createSkillFilesHandoff(
 
 /** Inline images are only saved on a live poll. A receipt can outlive that
  * process and must never promise the viewer received the pending attachment. */
-function hasPendingImage(artifact: unknown): boolean {
+function hasPendingImage(name: string, artifact: unknown): boolean {
   if (!artifact || typeof artifact !== 'object' || isModelOnlyArtifact(artifact)) return false;
   const attachments = 'imageAttachments' in artifact ? artifact.imageAttachments : undefined;
   const content = attachments ?? ('content' in artifact ? artifact.content : undefined);
   return (
     Array.isArray(content) &&
     content.some(
-      (part) => part?.type === 'image_url' && !isRemoteImageUrl(part.image_url?.url ?? ''),
+      (part) =>
+        part?.type === 'image_url' &&
+        !(isMcpImageToolName(name) && isRemoteImageUrl(part.image_url?.url ?? '')),
     )
   );
 }
 
 /** Concurrent polls must observe the outcome of the single claimed save. */
 const deliveries = new WeakMap<BackgroundTask, Promise<string | undefined>>();
+
+function imageResult(tc: ToolCallRequest, failure: string, failed: boolean): ToolExecuteResult {
+  if (!failed) return successResult(tc, failure);
+  // The SDK adds its own error prefix and otherwise asks the model to fix the call.
+  return { ...errorResult(tc, failure.slice('Error: '.length)), errorKind: 'environment' };
+}
 
 async function deliverToolOutput(
   callback: ToolEndCallback,
@@ -7355,7 +7364,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                      *  closed, so that push would be silently dropped. The poll
                      *  turn delivers it live in `check_background_task`. */
                     const pendingImage =
-                      !harvestEnabled && hasPendingImage(result.artifact)
+                      !harvestEnabled && hasPendingImage(tc.name, result.artifact)
                         ? ImageDelivery.pending
                         : undefined;
                     if (
@@ -8238,11 +8247,8 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                             codeExecutionContext,
                           },
                         );
-                        if (failure) {
-                          return noticedHandlerResult.status === 'error'
-                            ? errorResult(tc, failure)
-                            : successResult(tc, failure);
-                        }
+                        if (failure)
+                          return imageResult(tc, failure, noticedHandlerResult.status === 'error');
                       } catch (callbackError) {
                         if (callbackError instanceof ContentFilterError) {
                           logger.warn(
@@ -8565,11 +8571,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           codeExecutionContext,
                         },
                       );
-                      if (failure) {
-                        return result.status === 'error'
-                          ? errorResult(tc, failure)
-                          : successResult(tc, failure);
-                      }
+                      if (failure) return imageResult(tc, failure, result.status === 'error');
                     }
 
                     return {

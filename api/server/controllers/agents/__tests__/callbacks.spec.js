@@ -926,8 +926,9 @@ describe('createToolEndCallback', () => {
       await toolEndCallback({ output: reference }, {});
       expect(reference.content).toBe('Chart ready');
       const saved = '26874ff7-c8a1-4d34-a1b0-7ba2374b3b69';
-      for (const partial of [false, true]) {
-        const name = partial ? 'render_mcp_studio' : 'image_gen_oai';
+      for (const status of ['success', 'partial', 'error']) {
+        const partial = status === 'partial';
+        const name = status === 'success' ? 'image_gen_oai' : 'render_mcp_studio';
         const images = partial ? ['good', 'broken'] : ['broken'];
         saveBase64Image.mockImplementation(async (url) => {
           if (url.endsWith('broken')) throw new Error('ENOSPC /private/provider-key');
@@ -936,6 +937,7 @@ describe('createToolEndCallback', () => {
         const tool = {
           name,
           invoke: async () => ({
+            status: status === 'error' ? 'error' : 'success',
             content: 'Already displayed',
             artifact: {
               content: images.map((value) => ({
@@ -957,10 +959,12 @@ describe('createToolEndCallback', () => {
             reject,
           }),
         );
-        expect(result.status).toBe('success');
-        expect(isFailedToolOutput(result.content)).toBe(true);
-        if (partial) expect(result.content).toContain(saved);
-        expect(result.content).toMatch(partial ? /some images/i : /no image was shown/i);
+        expect(result.status).toBe(status === 'error' ? 'error' : 'success');
+        if (status === 'error') expect(result.errorKind).toBe('environment');
+        const feedback = status === 'error' ? 'Error: ' + result.errorMessage : result.content;
+        expect(isFailedToolOutput(feedback)).toBe(true);
+        if (partial) expect(feedback).toContain(saved);
+        expect(feedback).toMatch(partial ? /some images/i : /no image was shown/i);
         expect(JSON.stringify(result)).not.toMatch(/provider-key|private|Already displayed|broken/);
       }
       expect(await Promise.all(artifactPromises)).toContainEqual(
