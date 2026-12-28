@@ -120,6 +120,7 @@ const queuedTurnSchema: Schema<IAgentQueuedTurnDocument> = new Schema(
     quotes: { type: [String], default: undefined },
     manualSkills: { type: [String], default: undefined },
     codeApprovalMode: { type: String, enum: [...CODE_APPROVAL_MODES] },
+    codeApprovalModeSentAt: { type: Date },
     reasoningOverride: { type: reasoningOverrideSchema },
     openidSession: { type: String, select: false },
     sessionTarget: {

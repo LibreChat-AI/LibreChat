@@ -1044,8 +1044,9 @@ describe('pickResumeContext / applyResumeContext', () => {
       conversationId: 'c',
       codeApprovalMode: 'acceptEdits',
     };
-    applyResumeContext(restored, { endpoint: 'agents', codeApprovalMode: 'ask' });
-    expect(restored.codeApprovalMode).toBe('ask');
+    const paused = { endpoint: 'agents', codeApprovalMode: 'ask', codeApprovalModeSentAt: 5 };
+    applyResumeContext(restored, pickResumeContext(paused));
+    expect(restored).toMatchObject({ codeApprovalMode: 'ask', codeApprovalModeSentAt: 5 });
 
     const injected: Record<string, unknown> = {
       conversationId: 'c',

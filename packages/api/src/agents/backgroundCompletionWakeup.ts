@@ -301,6 +301,7 @@ export function createBackgroundToolCompletionWakeupResolver({
       });
     }
     const userId = envelope.principal.userId;
+    const codeApprovalModeSentAt = Date.now();
     const [parent, queuedTurnDeferral] = await Promise.all([
       methods.getConvo(userId, envelope.target.conversationId),
       ownsParent ? null : getQueuedTurnDeferral(methods, envelope, Date.now()),
@@ -646,6 +647,7 @@ export function createBackgroundToolCompletionWakeupResolver({
         ...predecessor,
         ...(scheduleMCPIdentity && { scheduleMCPIdentity }),
         ...(parent.codeApprovalMode != null && { codeApprovalMode: parent.codeApprovalMode }),
+        codeApprovalModeSentAt,
         input: buildWakeupInput(batch.results),
         releaseOnDefiniteFailure: async () => {
           await release();
@@ -755,6 +757,7 @@ export function createBackgroundToolCompletionWakeupResolver({
         ...predecessor,
         ...(scheduleMCPIdentity && { scheduleMCPIdentity }),
         ...(parent.codeApprovalMode != null && { codeApprovalMode: parent.codeApprovalMode }),
+        codeApprovalModeSentAt,
         input,
         releaseOnDefiniteFailure: async () => {
           const released = await methods.releaseBackgroundToolResultClaims({
@@ -829,6 +832,7 @@ export function createBackgroundToolCompletionWakeupResolver({
         ...predecessor,
         ...(scheduleMCPIdentity && { scheduleMCPIdentity }),
         ...(parent.codeApprovalMode != null && { codeApprovalMode: parent.codeApprovalMode }),
+        codeApprovalModeSentAt,
         input: buildWakeupInput(receiptClaim.results),
         releaseOnDefiniteFailure: async () => {
           const projectionReleased = await methods.releaseBackgroundToolResultClaims({
@@ -867,6 +871,7 @@ export function createBackgroundToolCompletionWakeupResolver({
         ...predecessor,
         ...(scheduleMCPIdentity && { scheduleMCPIdentity }),
         ...(parent.codeApprovalMode != null && { codeApprovalMode: parent.codeApprovalMode }),
+        codeApprovalModeSentAt,
         input: buildWakeupInput([
           { ...registration, status: receipt.status, output: receipt.output },
         ]),

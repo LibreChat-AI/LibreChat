@@ -9,6 +9,7 @@ import type {
   IMessage,
   MessageMethods,
 } from '@librechat/data-schemas';
+import type { CodeApprovalMode } from 'librechat-data-provider';
 import type { AgentQueuedTurnResolverDeps, AgentQueuedTurnSchedulerDeps } from './queuedTurns';
 import type { AgentContinueTriggerEnvelope } from './triggers/envelope';
 import { createQueuedTurnDeliveryReservation, createAgentQueuedTurnLifecycle } from './queuedTurns';
@@ -83,6 +84,11 @@ function resolverMethods() {
   const turn = claim();
   const methods = {
     getConvo: jest.fn(async () => ({ tenantId: 'tenant-1', agent_id: 'agent-1' })),
+    getConvoCodeApprovalMode: jest.fn(
+      async (
+        ..._args: Parameters<ConversationMethods['getConvoCodeApprovalMode']>
+      ): ReturnType<ConversationMethods['getConvoCodeApprovalMode']> => ({}),
+    ),
     getMessages: jest.fn(
       async (..._args: Parameters<MessageMethods['getMessages']>): Promise<IMessage[]> => [
         persistedMessage({
@@ -123,7 +129,7 @@ function resolverMethods() {
   };
   return {
     methods: methods as unknown as AgentQueuedTurnMethods &
-      Pick<ConversationMethods, 'getConvo'> &
+      Pick<ConversationMethods, 'getConvo' | 'getConvoCodeApprovalMode'> &
       Pick<MessageMethods, 'getMessages'>,
     spies: methods,
   };
@@ -186,6 +192,79 @@ describe('Agent queued-turn continuation', () => {
       expect(prepared?.status === 'ready' && prepared.codeApprovalMode).toBe(mode);
     },
   );
+
+  describe('when the owner has chosen a mode in the chat', () => {
+    const SENT = NOW - 1_000;
+    const prepare = async (input: {
+      sent?: CodeApprovalMode;
+      stored: CodeApprovalMode;
+      changedAt?: number;
+      sentAt?: number;
+      fails?: boolean;
+    }) => {
+      const { methods, spies } = resolverMethods();
+      const conversation = { tenantId: 'tenant-1', agent_id: 'agent-1' };
+      spies.getConvo.mockResolvedValue({
+        ...conversation,
+        ...{ codeApprovalMode: input.stored },
+      });
+      spies.getConvoCodeApprovalMode.mockImplementation(async () => {
+        if (input.fails) throw new Error('unavailable');
+        return { mode: input.stored, changedAt: input.changedAt };
+      });
+      const turn = {
+        ...claim(),
+        ...(input.sent != null && { codeApprovalMode: input.sent }),
+        ...(input.sentAt != null && { codeApprovalModeSentAt: new Date(input.sentAt) }),
+      };
+      spies.claimNextAgentQueuedTurn.mockResolvedValue({ outcome: 'acquired', claim: turn });
+      const resolve = createAgentQueuedTurnResolver({
+        methods,
+        getGenerationJob: async () => null,
+      });
+      const prepared = await resolve(envelope(), { idempotencyKey: 'delivery-1' } as never);
+      if (prepared?.status !== 'ready') throw new Error('Expected a ready turn');
+      return { prepared, read: spies.getConvoCodeApprovalMode };
+    };
+
+    it.each([
+      ['a stricter one after sending', 'fullAccess', 'ask', SENT + 1, 'ask'],
+      ['a stricter one after sending', 'fullAccess', 'acceptEdits', SENT + 1, 'acceptEdits'],
+      ['a stricter one before sending', 'fullAccess', 'ask', SENT - 1, 'fullAccess'],
+      ['a stricter one with an earlier message', 'fullAccess', 'ask', undefined, 'fullAccess'],
+      ['a looser one after sending', 'ask', 'fullAccess', SENT + 1, 'ask'],
+      ['the strictest one, and none was sent', undefined, 'ask', SENT + 1, 'ask'],
+      ['the middle one, and none was sent', undefined, 'acceptEdits', SENT + 1, 'ask'],
+      ['the loosest one, and none was sent', undefined, 'fullAccess', SENT + 1, undefined],
+    ] as const)('%s: sent %s, chosen %s', async (_name, sent, stored, changedAt, expected) => {
+      const { prepared } = await prepare({ sent, stored, changedAt });
+      expect(prepared.codeApprovalMode).toBe(expected);
+      expect(prepared.codeApprovalModeSentAt).toBe(SENT);
+    });
+
+    it('counts from the time a promoted steer was sent', async () => {
+      const { prepared } = await prepare({
+        sent: 'fullAccess',
+        stored: 'ask',
+        sentAt: SENT - 500,
+        changedAt: SENT - 100,
+      });
+      expect(prepared).toMatchObject({
+        codeApprovalMode: 'ask',
+        codeApprovalModeSentAt: SENT - 500,
+      });
+    });
+
+    it('asks when the time of the choice cannot be read', async () => {
+      const { prepared } = await prepare({ sent: 'fullAccess', stored: 'ask', fails: true });
+      expect(prepared.codeApprovalMode).toBe('ask');
+    });
+
+    it('reads nothing more when the stored mode is not stricter', async () => {
+      const { read } = await prepare({ sent: 'ask', stored: 'ask' });
+      expect(read).not.toHaveBeenCalled();
+    });
+  });
 
   it.each([undefined, 'ask', 'acceptEdits', 'fullAccess'] as const)(
     'uses the recipient conversation approval mode %s for an agent-sent turn',

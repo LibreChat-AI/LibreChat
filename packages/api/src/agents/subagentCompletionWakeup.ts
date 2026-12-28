@@ -616,6 +616,7 @@ export function createSubagentCompletionWakeupResolver({
 
     const userId = envelope.principal.userId;
     const tenantId = envelope.principal.tenantId;
+    const codeApprovalModeSentAt = now();
     const [parent, child, taskMessages, queuedTurnDeferral] = await Promise.all([
       methods.getConvo(userId, envelope.target.conversationId),
       methods.getConvo(userId, registration.threadId),
@@ -821,6 +822,7 @@ export function createSubagentCompletionWakeupResolver({
       ...predecessor,
       ...(scheduleMCPIdentity && { scheduleMCPIdentity }),
       ...(parent.codeApprovalMode != null && { codeApprovalMode: parent.codeApprovalMode }),
+      codeApprovalModeSentAt,
       input: renderWakeupInput(registration, resultTaskId, claim.message, orchestrationSnapshot),
       releaseOnDefiniteFailure: async () => {
         await methods.releaseSubagentTaskResultClaim({

@@ -276,6 +276,7 @@ async function promoteOne(
     ...(files != null && { files }),
     ...(item.quotes != null && item.quotes.length > 0 && { quotes: item.quotes }),
     ...(item.codeApprovalMode != null && { codeApprovalMode: item.codeApprovalMode }),
+    codeApprovalModeSentAt: new Date(item.createdAt),
     priority: false,
     ...(target.expectedPredecessorCreatedAt != null && {
       expectedPredecessorCreatedAt: target.expectedPredecessorCreatedAt,

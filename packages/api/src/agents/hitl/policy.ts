@@ -546,6 +546,8 @@ export const RESUME_CONTEXT_KEYS = [
   'promptPrefix',
   'ephemeralAgent',
   'codeApprovalMode',
+  // A choice of the owner that is newer than the mode outlives the turn, also past a pause.
+  'codeApprovalModeSentAt',
   'codeEnvironmentMode',
   // The selected attached workspace determines the code tools' execution root and
   // operation ceiling. Pin it across every pause type so a reload or crafted resume

@@ -19,6 +19,7 @@ import type {
   IMessage,
   MessageMethods,
 } from '@librechat/data-schemas';
+import type { CodeApprovalMode } from 'librechat-data-provider';
 import type {
   AgentContinuationAdmissionSource,
   AgentTriggerExecutionHostDeps,
@@ -29,6 +30,7 @@ import type { SteerPromotionOutcome } from '~/stream/interfaces/IJobStore';
 import type { AgentTriggerEnqueueOptions } from './triggers/delivery';
 import type { AgentTriggerDeliveryFailure } from './triggers/engine';
 import { getAgentTriggerIdempotencyKey, parseAgentTriggerEnvelope } from './triggers/envelope';
+import { isStricterCodeApprovalMode, narrowSentCodeApprovalMode } from './hitl/byom';
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from './recovery';
 import { createAgentTriggerEnvelope } from './triggers/envelope';
 import { withDetachedTelemetry } from '~/protection/detached';
@@ -81,7 +83,7 @@ type GetGenerationAdmissionEvidence = (
 ) => Promise<GenerationAdmissionEvidence | null>;
 
 type QueuedTurnResolverMethods = AgentQueuedTurnMethods &
-  Pick<ConversationMethods, 'getConvo'> &
+  Pick<ConversationMethods, 'getConvo' | 'getConvoCodeApprovalMode'> &
   Pick<MessageMethods, 'getMessages'>;
 
 /** A promoted steer's terminal hand-off, repeated by its own admission. */
@@ -634,6 +636,39 @@ async function ownsPromotedSteer(
 
 /** Resolves one queued message into a fresh ordinary Agent turn. The durable
  * claim remains owned by the queue record until generation admission is known. */
+/**
+ * The mode a person's queued turn starts in; see `narrowSentCodeApprovalMode`. The time of the
+ * choice is read only where the stored mode is stricter. If it cannot be read, the turn asks.
+ */
+async function resolveClaimedMode(
+  methods: Pick<QueuedTurnResolverMethods, 'getConvoCodeApprovalMode'>,
+  claim: Pick<
+    AgentQueuedTurnClaim,
+    'user' | 'conversationId' | 'codeApprovalMode' | 'codeApprovalModeSentAt' | 'createdAt'
+  >,
+  stored: CodeApprovalMode | null | undefined,
+): Promise<{ codeApprovalMode?: CodeApprovalMode; codeApprovalModeSentAt: number }> {
+  const sent = claim.codeApprovalMode;
+  const codeApprovalModeSentAt = (claim.codeApprovalModeSentAt ?? claim.createdAt).getTime();
+  if (stored == null || !isStricterCodeApprovalMode(stored, sent)) {
+    return { codeApprovalMode: sent, codeApprovalModeSentAt };
+  }
+  try {
+    const choice = await methods.getConvoCodeApprovalMode(
+      claim.user.toString(),
+      claim.conversationId,
+    );
+    const codeApprovalMode = narrowSentCodeApprovalMode(sent, codeApprovalModeSentAt, choice);
+    return { codeApprovalMode, codeApprovalModeSentAt };
+  } catch (error) {
+    logger.warn(
+      '[queuedTurns] Could not read the code approval mode; asking instead',
+      getSafeErrorMetadata(error),
+    );
+    return { codeApprovalMode: 'ask', codeApprovalModeSentAt };
+  }
+}
+
 function createAgentQueuedTurnResolver({
   methods,
   getGenerationJob,
@@ -681,6 +716,7 @@ function createAgentQueuedTurnResolver({
     }
 
     const userId = envelope.principal.userId;
+    const conversationReadAt = now();
     const conversation = await methods.getConvo(userId, envelope.target.conversationId);
     if (
       conversation == null ||
@@ -901,10 +937,13 @@ function createAgentQueuedTurnResolver({
     const effectivePredecessorCreatedAt = admission.turn.admissionEffectivePredecessorCreatedAt;
     const lineagePredecessorId = admission.turn.admissionLineagePredecessorId;
     // An agent's permission to send text does not choose the recipient's workspace mode.
-    const codeApprovalMode =
+    const { codeApprovalMode, codeApprovalModeSentAt } =
       claim.sessionTarget != null
-        ? (conversation.codeApprovalMode ?? 'ask')
-        : claim.codeApprovalMode;
+        ? {
+            codeApprovalMode: conversation.codeApprovalMode ?? 'ask',
+            codeApprovalModeSentAt: conversationReadAt,
+          }
+        : await resolveClaimedMode(methods, claim, conversation.codeApprovalMode);
 
     return {
       status: 'ready',
@@ -917,6 +956,7 @@ function createAgentQueuedTurnResolver({
       ...(claim.quotes != null && { quotes: claim.quotes }),
       ...(claim.manualSkills != null && { manualSkills: claim.manualSkills }),
       ...(codeApprovalMode != null && { codeApprovalMode }),
+      codeApprovalModeSentAt,
       ...(claim.reasoningOverride != null && { reasoningOverride: claim.reasoningOverride }),
       ...(claim.ephemeralRun != null && { ephemeral: toEphemeralRequest(claim.ephemeralRun) }),
       ...(claim.sessionTarget && { sessionRecipient: true as const }),

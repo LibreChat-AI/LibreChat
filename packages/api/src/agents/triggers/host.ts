@@ -91,6 +91,9 @@ export type AgentTriggerContinuePreparation =
       /** Parent-selected coding preference for a completion turn. Admission
        * revalidates it against live policy; event payloads cannot supply it. */
       codeApprovalMode?: CodeApprovalMode;
+      /** Epoch ms the mode was sent or read. A newer choice of the owner may narrow the run, and
+       * the run never writes over it. */
+      codeApprovalModeSentAt?: number;
       reasoningOverride?: TReasoningOverride;
       /** A model-only chat's frozen run: the endpoint route it posts to and the
        * settings and tool toggles its body carries in place of an agent. */
@@ -911,6 +914,9 @@ async function startRun(
       }),
       ...(readyPreparation?.codeApprovalMode != null && {
         codeApprovalMode: readyPreparation.codeApprovalMode,
+      }),
+      ...(readyPreparation?.codeApprovalModeSentAt != null && {
+        codeApprovalModeSentAt: readyPreparation.codeApprovalModeSentAt,
       }),
       ...(readyPreparation?.manualSkills != null && {
         manualSkills: readyPreparation.manualSkills,

@@ -83,6 +83,8 @@ export interface IAgentQueuedTurn {
   manualSkills?: string[];
   /** Per-turn selection, absent on legacy queue rows. Not a permission grant. */
   codeApprovalMode?: CodeApprovalMode;
+  /** When the mode was sent, where that was before the row was written: a promoted steer. */
+  codeApprovalModeSentAt?: Date;
   reasoningOverride?: TReasoningOverride;
   expectedPredecessorCreatedAt?: number;
   /** Queued after its sender had stopped the predecessor, whose aborted end does not hold it. */
