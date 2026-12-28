@@ -1,4 +1,4 @@
-import { isMemoryAgentEnabled, isMemoryEnabled } from '@librechat/data-schemas';
+import { redactKeys, isMemoryEnabled, isMemoryAgentEnabled } from '@librechat/data-schemas';
 import {
   Constants,
   ErrorTypes,
@@ -1167,8 +1167,8 @@ export async function assertResumeRuntimeContentAllowed(
  * host refused, such as an approval given after the subscription was turned off or the run
  * had ended, is told by its own code, which the client has words for: the refusal's message
  * names a code meant for the run's record. That code is one fixed word, so it is told under a
- * content policy too. Anything else is the error's own text, or the generic sentence where a
- * content policy withholds text.
+ * content policy too. Anything else is the error's own text with keys removed, or the generic
+ * sentence where a content policy withholds text.
  */
 export function getUserFacingResumeError(
   error: { readonly message?: string } | null | undefined,
@@ -1180,7 +1180,7 @@ export function getUserFacingResumeError(
   if (hasResumeContentProtection(appConfig)) {
     return GENERIC_RESUME_ERROR;
   }
-  return typeof error?.message === 'string' ? error.message : GENERIC_RESUME_ERROR;
+  return typeof error?.message === 'string' ? redactKeys(error.message) : GENERIC_RESUME_ERROR;
 }
 
 export const mergeUserSubmittedPaths = (

@@ -243,6 +243,10 @@ import {
   eventOnlyRunFileTools,
   isRunFileSharingSupported,
 } from './files/runtime';
+import {
+  redactSubagentFailures,
+  reportSubagentResolutionFailure,
+} from '~/agents/failures/subagent';
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
 import { buildPromptCacheKey, PROMPT_CACHE_MARKER_FIELDS } from '~/endpoints/openai/promptCache';
 import { getAzureModelConfig, getOpenAIEndpointParameters } from '~/endpoints/openai/parameters';
@@ -259,7 +263,6 @@ import { createSafeUser, createSafeAgent, toSendableParameters } from '~/utils/e
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { assembleSystemPrompt, sdkCachesConversationBlock } from './systemParts';
 import { hasModelBoundContentProtection } from '../middleware/modelBoundContent';
-import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { getWithheldCredential, sendsOperatorCredential } from './withheld';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
@@ -5432,6 +5435,7 @@ export async function createRun({
     };
   }
   runHandlers = reportCauses(runHandlers, toolHandler, signal, sessionSpend ? undefined : rater);
+  runHandlers = redactSubagentFailures(runHandlers);
   if (protection != null) {
     runHandlers = {
       ...runHandlers,

@@ -80,6 +80,7 @@ import {
   DEFAULT_REFRESH_TOKEN_EXPIRY,
   type SessionMethods,
 } from './session';
+import { createUserTextKeyMethods, type UserTextKeyMethods } from './textKey';
 import { createPasskeyMethods, type PasskeyMethods } from './passkey';
 import {
   createUserMethods,
@@ -416,6 +417,7 @@ export type AllMethods = {
   AgentKeyRunMethods &
   ResourceLockMethods &
   PasskeyMethods &
+  UserTextKeyMethods &
   RoleMethods &
   KeyMethods &
   FileMethods &
@@ -713,6 +715,7 @@ export function createMethods(
     ...createAgentKeyRunMethods(mongoose),
     ...createSubagentContentMethods(mongoose),
     ...createPasskeyMethods(mongoose),
+    ...createUserTextKeyMethods(mongoose),
     withRoleRecovery,
     ...roleMethods,
     ...createKeyMethods(mongoose, deps),
@@ -853,6 +856,7 @@ export {
 export type {
   UserMethods,
   PasskeyMethods,
+  UserTextKeyMethods,
   SessionMethods,
   TokenMethods,
   RefreshTokenBridgeMethods,

@@ -1,7 +1,6 @@
 import { useAtomValue, useStore } from 'jotai';
 import { DynamicQueryKeys, MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
 import {
-  useIsFetching,
   useIsMutating,
   useMutation,
   useQueries,
@@ -30,6 +29,7 @@ import { codeEnvironmentReconciliationsAtom } from '~/store/codeEnvironmentRecon
 import { hasSameCodeDecision } from '~/hooks/Agents/codeDecision';
 import { mergeDraftApproval } from '~/utils/draftApproval';
 import { retryTransientQuery } from './retry';
+import { useAnyFetching } from './fetching';
 
 export type CodeEnvironmentPairingResponse = TCodeEnvironmentPairingResponse;
 
@@ -80,7 +80,7 @@ const isWorkspaceDiscovery: NonNullable<QueryFilters['predicate']> = ({ queryKey
 
 export function useCodeWorkspaceRefresh() {
   const queryClient = useQueryClient();
-  const isRefreshing = useIsFetching({ predicate: isWorkspaceDiscovery }) > 0;
+  const isRefreshing = useAnyFetching({ predicate: isWorkspaceDiscovery });
   return {
     isRefreshing,
     refresh: () => queryClient.invalidateQueries({ predicate: isWorkspaceDiscovery }),

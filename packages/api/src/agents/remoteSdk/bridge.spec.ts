@@ -35,6 +35,7 @@ import {
   createInitialModelBoundAdmissionCallback,
   createModelBoundChatModelCallback,
 } from '../../middleware/modelBoundContent';
+import { createMemoryTextKeys } from '../../protection/private/keys.helper';
 import { createSdkAgentRun, resolveSdkAgentBinding } from '../sdk';
 import { createHostModelLifecycle } from './admission';
 import { createRun as createHostRun } from '../run';
@@ -841,7 +842,8 @@ describe('remote native policy admission', () => {
         user: { id: identity.userId },
         body: { text: 'alice@example.com', clientRequestId: 'private-remote' },
       } as unknown as Request;
-      createPrivateTextIngress({
+      await createPrivateTextIngress({
+        store: createMemoryTextKeys(),
         getFilters: () => filters,
         getLegacyPii: () => undefined,
         getKey: () => 'ab'.repeat(32),

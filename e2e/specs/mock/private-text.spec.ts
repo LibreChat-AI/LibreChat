@@ -75,7 +75,7 @@ test('owner sees original after reload while provider, sharing, and canonical re
       const row = await db
         .collection('messages')
         .findOne({ conversationId, messageId: user.messageId });
-      expect(row?.privateText).toMatch(/^v1:/);
+      expect(row?.privateText).toMatch(/^v2:/);
       expect(JSON.stringify(row)).not.toContain('alice@example.com');
     });
 
