@@ -7,7 +7,13 @@ import type { AgentSecretReader, AgentSecretValues } from './store';
 import type { WebSearchAuthResult, WebSearchEnv } from '~/web/web';
 import type { SecretAgent } from './slots';
 import type { Redactor } from './redact';
-import { usesSecret, getOwnField, isSecretField, getSecretOwner, getCredentialSlot } from './slots';
+import {
+  usesAgentSecret,
+  getOwnField,
+  isSecretField,
+  getSecretOwner,
+  getCredentialSlot,
+} from './slots';
 import { getOwnWebSearchFields, loadOwnWebSearchAuth } from '~/web/own';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { allowsSecrets } from '../secrets/refusal';
@@ -96,7 +102,7 @@ export function createToolCredentials({
   env,
 }: ToolCredentialsParams): ToolCredentials {
   const redactors = new Map<string, Redactor>();
-  const has = (toolName: string) => usesSecret(agent, getCredentialSlot(toolName));
+  const has = (toolName: string) => usesAgentSecret(agent, toolName);
 
   /** The values of the agent. The secret ones are what results are checked for. */
   async function read(

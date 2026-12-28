@@ -117,6 +117,7 @@ import { mcpOptionsContainGraphTokenPlaceholder, preProcessGraphTokens } from '~
 import { resolveDirectOpenIDBearerConfig, usesDirectOpenIDBearerRecovery } from './openid';
 import { getToolUiResourceUri, isToolHiddenFromApp, isToolHiddenFromModel } from './apps';
 import { MCPAppOperationBudget, getMCPAppOperationLimits } from './apps/budget';
+import { bindAgentKey, getServerSecrets } from '~/agents/credentials/server';
 import { hasEmptyStringArg, omitEmptyOptionalToolArgs } from './arguments';
 import { formatToolContent, selectResolvedAppResource } from './parsers';
 import { MCPServersInitializer } from './registry/MCPServersInitializer';
@@ -128,7 +129,6 @@ import { MCPServersRegistry } from './registry/MCPServersRegistry';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { UserConnectionManager } from './UserConnectionManager';
 import { ConnectionsRepository } from './ConnectionsRepository';
-import { getServerSecrets } from '~/agents/credentials/server';
 import { MCPConnectionFactory } from './MCPConnectionFactory';
 import { RESET_ON_PROGRESS, withDeadline } from './deadline';
 import { processMCPEnv, isPluginSourced } from '~/utils/env';
@@ -254,8 +254,10 @@ export class MCPManager extends UserConnectionManager {
     catalogRecoveryMaxStateEntries?: number,
     catalogRecoveryMaxDetachedDiscoveries?: number,
     private readonly appBindingCodec: MCPAppBindingCodec | undefined = undefined,
+    readServerKey?: ServerKeyReader,
   ) {
     super();
+    this.readServerKey = readServerKey;
     this.catalogRecoveryTracker = new MCPServerCatalogRecoveryTracker(
       catalogRecoveryMaxStateEntries,
       catalogRecoveryMaxDetachedDiscoveries,
@@ -287,6 +289,8 @@ export class MCPManager extends UserConnectionManager {
       catalogRecoveryMaxStateEntries?: number;
       catalogRecoveryMaxDetachedDiscoveries?: number;
       appBindingCodec?: MCPAppBindingCodec;
+      /** Reads the secrets of an agent, which decide what a checked run may be asked about. */
+      readServerKey?: ServerKeyReader;
     },
   ): Promise<MCPManager> {
     if (MCPManager.instance) throw new Error('MCPManager has already been initialized.');
@@ -294,6 +298,7 @@ export class MCPManager extends UserConnectionManager {
       options?.catalogRecoveryMaxStateEntries,
       options?.catalogRecoveryMaxDetachedDiscoveries,
       options?.appBindingCodec,
+      options?.readServerKey,
     );
     await MCPManager.instance.initialize(configs);
     return MCPManager.instance;
@@ -804,7 +809,7 @@ export class MCPManager extends UserConnectionManager {
      *  live solely in `requestHeaders` still lists its tools. */
     const catalogConfig = toCatalogConnectionConfig(serverConfig);
     /** A connection of its own opens the server's key and the person's sign-in. */
-    await this.requireServerAccess(catalogConfig);
+    await this.requireServerAccess(args.serverName, catalogConfig);
     const missingBodyFields = getMissingRuntimeBodyPlaceholderFields(
       catalogConfig,
       args.requestBody,
@@ -1194,7 +1199,7 @@ export class MCPManager extends UserConnectionManager {
           }
         }
         /** An earlier connection of the person is read only where it could be opened. */
-        if (durable) await this.requireServerAccess(config);
+        if (durable) await this.requireServerAccess(serverName, config);
         const liveInstructions = connection.getInstructions();
         if (liveInstructions) {
           return liveInstructions;
@@ -1239,7 +1244,12 @@ export class MCPManager extends UserConnectionManager {
         if (user?.id && isEnabled(config.serverInstructions)) {
           return [
             serverName,
-            await this.resolveLiveConnectionInstructions(serverName, config, user.id, options),
+            await this.resolveLiveConnectionInstructions(
+              serverName,
+              bindAgentKey(config, { serverName, agent: options?.agent }),
+              user.id,
+              options,
+            ),
           ] as const;
         }
         return [serverName, undefined] as const;

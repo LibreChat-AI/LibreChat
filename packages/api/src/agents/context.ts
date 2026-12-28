@@ -204,9 +204,11 @@ export async function applyContextToAgent({
   try {
     const mcpServers = runContext.mcpServers ?? extractMCPServers(agent);
     const resolvedRequestConnections = requestScopedConnections ?? agent.requestScopedConnections;
+    const ownsSecrets = !!agent.secret_tools?.length;
     const instructionOptions: MCPInstructionsOptions | undefined =
-      resolvedRequestConnections != null || capabilityProfile != null
+      resolvedRequestConnections != null || capabilityProfile != null || ownsSecrets
         ? {
+            ...(ownsSecrets && { agent }),
             ...(resolvedRequestConnections != null && {
               requestScopedConnections: resolvedRequestConnections,
             }),

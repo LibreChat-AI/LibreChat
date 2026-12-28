@@ -6,7 +6,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { createMethods, createModels } from '@librechat/data-schemas';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { ProgressCallback } from '@modelcontextprotocol/client';
-import type { IUser } from '@librechat/data-schemas';
+import type { IPluginAuth, IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'net';
 import type { FlowStateManager } from '~/flow/manager';
 import type { MCPRequestContext } from '~/mcp/request';
@@ -21,6 +21,7 @@ import { createMCPRequestContext, cleanupMCPRequestContext } from '~/mcp/request
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
 import { encryptCredential } from '~/crypto/credentials';
+import { withOwnAccessCheck } from '~/agents/ownAccess';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
 
@@ -108,7 +109,7 @@ beforeEach(async () => {
     headers: { 'X-Key': '{{KEY}}' },
     customUserVars: { KEY: { title: 'Key', description: '' } },
   };
-  manager = new MCPManager();
+  manager = new MCPManager(undefined, undefined, undefined, createServerKeyReader(db));
   manager.appConnections = {
     has: jest.fn(async () => false),
     getConnectionCount: jest.fn(() => 0),
@@ -163,6 +164,7 @@ async function call(
   context: MCPRequestContext,
   toolName = 'whoami',
   onprogress?: ProgressCallback,
+  saved: IPluginAuth[] = [],
 ): Promise<string> {
   const result = await manager.callTool({
     user,
@@ -176,10 +178,16 @@ async function call(
     requestScopedConnections: context,
     customUserVars: { KEY: personKey },
     readServerKey: createServerKeyReader(db),
-    findPluginAuthsByKeys: async () => [],
+    findPluginAuthsByKeys: async () => saved,
   });
   return JSON.stringify(result);
 }
+
+/** Runs the work as a run whose answer others can read, which is refused its person's access. */
+const inPublicRun = (work: () => Promise<void>) =>
+  new Promise<void>((resolve, reject) =>
+    withOwnAccessCheck({ allow: async () => false }, () => void work().then(resolve, reject)),
+  );
 
 describe('an MCP server that an agent uses with its own key', () => {
   it('gets the key of each agent, for one person at the same time', async () => {
@@ -262,6 +270,36 @@ describe('an MCP server that an agent uses with its own key', () => {
   it('is not used at all without a key, also where the person has one', async () => {
     await expect(call(bind('agent_1'), createContext())).rejects.toMatchObject({
       code: 'key_needed',
+    });
+    expect(seen.size).toBe(0);
+  });
+
+  it('is reached in a run that others can read, which is not asked about the person', async () => {
+    await save('agent_1', 'made-up-key-one');
+    await inPublicRun(async () => {
+      await expect(call(bind('agent_1'), createContext())).resolves.toContain('length=15');
+    });
+    expect(seen).toEqual(new Set(['made-up-key-one']));
+  });
+
+  it('takes nothing of the person in such a run once the choice is switched off', async () => {
+    await save('agent_1', 'made-up-key-one');
+    await inPublicRun(async () => {
+      const context = createContext();
+      await call(bind('agent_1'), context);
+      await db.deleteAgentSecret({ agentId: 'agent_1', name: 'FILES_KEY' });
+      seen.clear();
+      await expect(call(bind('agent_1'), context)).rejects.toMatchObject({ code: 'key_needed' });
+      /** An agent that is read after the change takes the person's value, which this run may not. */
+      const own = {
+        userId: user.id,
+        pluginKey: `mcp_${serverName}`,
+        authField: 'KEY',
+        value: await encryptCredential(personKey),
+      } as IPluginAuth;
+      await expect(call(config, context, 'whoami', undefined, [own])).rejects.toThrow(
+        'could not be read',
+      );
     });
     expect(seen.size).toBe(0);
   });

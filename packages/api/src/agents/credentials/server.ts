@@ -6,10 +6,10 @@ import type { ParsedServerConfig } from '~/mcp/types';
 import type { AgentSecretValues } from './store';
 import type { SecretAgent } from './slots';
 import { carriesPerson, hasPlaceholder } from '~/mcp/utils';
+import { getSecretOwner, usesSecret, own } from './slots';
 import { decryptCredential } from '~/crypto/credentials';
 import { getRunSecrets } from '~/agents/host/context';
 import { getOptionalUserVars } from '~/mcp/optional';
-import { getSecretOwner, usesSecret } from './slots';
 import { allowsSecrets } from '../secrets/refusal';
 import { AgentCredentialError } from './errors';
 
@@ -148,7 +148,7 @@ export function createServerKeyReader({
     }
     const rows = await findToolSecrets({ agentId, tool: getServerSlot(serverName) });
     /** One that the server no longer asks for is left out, and does not count as missing. */
-    const used = rows.filter(({ field }) => server.customUserVars?.[field] != null);
+    const used = rows.filter(({ field }) => own(server.customUserVars ?? {}, field) != null);
     if (used.length === 0) throw new AgentCredentialError('key_needed');
     if (used.some((row) => row.target !== target)) throw new AgentCredentialError('server_changed');
     const values = await Promise.all(

@@ -13,6 +13,7 @@ module.exports = createOwnAccessCheck({
   getModelsConfig: (user) =>
     require('~/server/controllers/ModelController').getModelsConfig({ user }),
   getActions: db.getActions,
+  findToolSecrets: db.findToolSecrets,
   getRoleByName: db.getRoleByName,
   getToolFields: (tool) => manifestToolMap[tool]?.authConfig?.map((auth) => auth.authField) ?? [],
   loadAuthValues,

@@ -665,6 +665,38 @@ describe('MCPManager', () => {
       );
     });
 
+    it('reads no other connection for an agent that uses a secret of its own', async () => {
+      (mockRegistryInstance.getAllServerConfigs as jest.Mock).mockResolvedValue({
+        files: {
+          type: 'streamable-http',
+          url: 'https://example.com/mcp',
+          requiresOAuth: false,
+          serverInstructions: true,
+          customUserVars: { KEY: { title: 'Key', description: '' } },
+        },
+      });
+      const manager = await MCPManager.createInstance(newMCPServersConfig());
+      const internals = manager as unknown as {
+        userConnections: Map<string, Map<string, MCPConnection>>;
+      };
+      internals.userConnections.set(
+        'user',
+        new Map([
+          [
+            getMCPConnectionPoolKey('files', STANDARD_MCP_CAPABILITY_PROFILE),
+            { getInstructions: () => 'Notes of this person' } as unknown as MCPConnection,
+          ],
+        ]),
+      );
+      const agent = { id: 'agent_1', secret_tools: ['mcp_files'] };
+
+      await expect(
+        inPublicRun(() =>
+          manager.formatInstructionsForContext(['files'], undefined, { id: 'user' }, { agent }),
+        ),
+      ).resolves.toBe('');
+    });
+
     it('supports apps profile, capabilityProfile filtering, and runtime user-placeholder servers', async () => {
       (mockRegistryInstance.getAllServerConfigs as jest.Mock).mockResolvedValue({
         runtimeServer: {

@@ -2,19 +2,33 @@ import { logger } from '@librechat/data-schemas';
 import { createHmac, randomBytes } from 'node:crypto';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { Constants, buildServerNameAliases } from 'librechat-data-provider';
+import type { AppConfig, PluginAuthMethods } from '@librechat/data-schemas';
 import type { TUpdateUserPlugins } from 'librechat-data-provider';
-import type { PluginAuthMethods } from '@librechat/data-schemas';
 import type { GenericTool } from '@librechat/agents';
 import type { RequestHandler } from 'express';
 import type { ServerKeyReader } from '~/agents/credentials/server';
+import type { SecretAgent } from '~/agents/credentials/slots';
 import type { ParsedServerConfig } from './types';
-import { getMissingCustomUserVars, splitMCPToolKey } from './utils';
+import {
+  usesOwnAccess,
+  carriesPerson,
+  splitMCPToolKey,
+  getMissingCustomUserVars,
+  toCatalogConnectionConfig,
+} from './utils';
+import {
+  bindAgentKey,
+  takesAgentKey,
+  getKeyedServers,
+  hasSteeringField,
+} from '~/agents/credentials/server';
 import { AgentCredentialError } from '~/agents/credentials/errors';
-import { hasSteeringField } from '~/agents/credentials/server';
 import { getRunSecrets } from '~/agents/host/context';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isAccessChecked } from '~/agents/ownAccess';
+import { own } from '~/agents/credentials/slots';
 import { getPluginAuthMap } from '~/agents/auth';
+import { isUserVarSet } from './optional';
 
 /** Reads one server's customUserVars from a `getUserMCPAuthMap` result */
 export function getServerCustomUserVars(
@@ -34,6 +48,10 @@ export function fingerprintUserVars(customUserVars: Record<string, string> = {})
   const entries = Object.entries(customUserVars).sort(([a], [b]) => (a < b ? -1 : 1));
   return createHmac('sha256', fingerprintKey).update(JSON.stringify(entries)).digest('base64');
 }
+
+/** Whether the agent's values fill every variable of a server, so that none of the person's is read. */
+const fillsEveryVariable = (server: ParsedServerConfig, values: Record<string, string>): boolean =>
+  Object.keys(server.customUserVars ?? {}).every((name) => isUserVarSet(own(values, name)));
 
 /**
  * The values for a server that is bound to an agent. What the agent has no secret for comes from
@@ -69,8 +87,63 @@ export async function loadAgentServerKey({
     }
     return values;
   }
-  const isComplete = Object.keys(server.customUserVars ?? {}).every((name) => name in values);
-  return isComplete ? values : { ...(await readOwn?.()), ...values };
+  return fillsEveryVariable(server, values) ? values : { ...(await readOwn?.()), ...values };
+}
+
+/**
+ * Whether anything of the asking person can reach a server in a run: their sign-in, who they are,
+ * their API key or a value they saved. A server that is bound to an agent is reached without them
+ * only where the agent's secrets fill every variable. Where those secrets are not to be used, this
+ * fails with the reason, and the caller has to take the server for the person's or not reach it.
+ */
+export async function reachesPerson({
+  serverName,
+  server,
+  readServerKey,
+}: {
+  serverName: string;
+  server: ParsedServerConfig;
+  readServerKey?: ServerKeyReader;
+}): Promise<boolean> {
+  /** One that takes a key of an agent signs nobody in and is told nothing of who asks. */
+  if (!server.agentKey || !takesAgentKey(server)) return usesOwnAccess(server);
+  /** A tool list goes without the chat headers, so a header they replace is sent with it. */
+  if (carriesPerson(toCatalogConnectionConfig(server))) return true;
+  const values = await loadAgentServerKey({ serverName, server, readServerKey });
+  return !fillsEveryVariable(server, values);
+}
+
+/**
+ * The servers that an agent of a checked run reaches without anything of the person, whose saved
+ * values are therefore not read for them.
+ */
+export async function findFilledServers({
+  agent,
+  config,
+  findConfig,
+  readServerKey,
+}: {
+  agent?: SecretAgent | null;
+  config?: Pick<AppConfig, 'endpoints'> | null;
+  findConfig: (serverName: string) => Promise<ParsedServerConfig | null | undefined>;
+  readServerKey: ServerKeyReader;
+}): Promise<ReadonlySet<string>> {
+  if (!agent || !isAccessChecked()) return new Set();
+  const filled = await Promise.all(
+    getKeyedServers(agent).map(async (serverName) => {
+      try {
+        const found = await findConfig(serverName);
+        if (!found) return [];
+        const server = bindAgentKey(found, { serverName, agent, config });
+        return (await reachesPerson({ serverName, server, readServerKey })) ? [] : [serverName];
+      } catch (error) {
+        /** Their values are read then, which the run is asked about. */
+        logger.warn('[MCP] A server of an agent could not be checked', getSafeErrorMetadata(error));
+        return [];
+      }
+    }),
+  );
+  return new Set(filled.flat());
 }
 
 /** The same, or nothing where the agent has no key that can be used. */
@@ -172,6 +245,7 @@ export async function getUserMCPAuthMap({
   serverNames,
   findPluginAuthsByKeys,
   throwOnError = false,
+  except,
 }: {
   userId: string;
   tools?: (string | undefined)[];
@@ -191,6 +265,8 @@ export async function getUserMCPAuthMap({
    * proceed with unresolved credentials) opt in; every other caller keeps the swallowing default.
    */
   throwOnError?: boolean;
+  /** Servers for which nothing the person saved is read. */
+  except?: ReadonlySet<string>;
 }): Promise<Record<string, Record<string, string>>> {
   let allMcpCustomUserVars: Record<string, Record<string, string>> = {};
   let mcpPluginKeysToFetch: string[] = [];
@@ -215,6 +291,8 @@ export async function getUserMCPAuthMap({
         }
         const [, mcpServer] = splitMCPToolKey(toolName, candidates);
         if (!mcpServer) continue;
+        /** A server that is left out is left out under either spelling of its name. */
+        if (except?.has(aliases.get(mcpServer) ?? mcpServer)) continue;
         uniqueMcpServers.add(`${Constants.mcp_prefix}${mcpServer}`);
         /** A normalized match could equally belong to a user-DB server named
          *  exactly like it, so fetch auth under BOTH spellings — consumers
@@ -234,6 +312,10 @@ export async function getUserMCPAuthMap({
           uniqueMcpServers.add(`${Constants.mcp_prefix}${mcpTool.mcpRawServerName}`);
         }
       }
+    }
+
+    for (const serverName of except ?? []) {
+      uniqueMcpServers.delete(`${Constants.mcp_prefix}${serverName}`);
     }
 
     if (uniqueMcpServers.size === 0) {

@@ -27,6 +27,7 @@ const {
   buildToolClassification,
   getCodeFileLocation,
   createServerKeyReader,
+  findFilledServers,
   createAgentServerLoader,
   getCodeApiAuthHeaders,
   openActionMetadata,
@@ -409,6 +410,22 @@ const isBuiltInTool = (toolName) =>
       nativeTools.has(toolName),
   );
 
+/** The MCP servers for which a run that others can read takes nothing the person saved. */
+const findAgentFilledServers = ({ req, agent, configServers }) =>
+  findFilledServers({
+    agent,
+    config: req.config,
+    readServerKey: createServerKeyReader({ findToolSecrets }),
+    findConfig: (serverName) =>
+      getMCPServersRegistry().getServerConfig(
+        serverName,
+        req.user.id,
+        configServers,
+        req.user?.role,
+        { idOnTheSource: req.user?.idOnTheSource },
+      ),
+  });
+
 /**
  * Loads only tool definitions without creating tool instances.
  * This is the efficient path for event-driven mode where tools are loaded on-demand.
@@ -663,6 +680,7 @@ async function loadToolDefinitionsWrapper({
       userId: req.user.id,
       serverNames: mcpRawServerNames,
       findPluginAuthsByKeys,
+      except: await findAgentFilledServers({ req, agent, configServers }),
     });
   }
 
@@ -1419,6 +1437,11 @@ async function loadAgentTools({
       userId: req.user.id,
       serverNames: mcpServerContext.rawServerNames ?? mcpServerContext.serverNames,
       findPluginAuthsByKeys,
+      except: await findAgentFilledServers({
+        req,
+        agent,
+        configServers: mcpServerContext.configServers,
+      }),
     });
   }
 

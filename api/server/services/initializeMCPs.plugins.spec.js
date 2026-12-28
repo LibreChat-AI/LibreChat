@@ -34,6 +34,7 @@ jest.mock('@librechat/api', () => ({
   },
   agentSigningKeys: jest.fn(() => ['signing-key']),
   createMCPAppBindingCodec: jest.fn(() => ({ create: jest.fn(), verify: jest.fn() })),
+  createServerKeyReader: jest.fn(() => jest.fn()),
   createMCPPolicyResolver: jest.fn(() => jest.fn()),
   reportStoredMCPTombstones: jest.fn().mockResolvedValue(undefined),
   get getDeploymentPluginMcpServers() {

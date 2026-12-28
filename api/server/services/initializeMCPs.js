@@ -15,6 +15,7 @@ const {
   createMCPPolicyResolver,
   reportStoredMCPTombstones,
   startAuthorizationRetries,
+  createServerKeyReader,
 } = require('@librechat/api');
 const { syncStaticTools, mergeAppTools, getAppConfig, invalidateCachedTools } = require('./Config');
 const { startMCPAuthorizationFenceRetryWorker } = require('./MCPAuthorizationFenceRetry');
@@ -117,6 +118,7 @@ async function initializeMCPs({ sealed, programs } = {}) {
       appBindingCodec: createMCPAppBindingCodec(
         ...agentSigningKeys(process.env, 'mcp-app-binding'),
       ),
+      readServerKey: createServerKeyReader(db),
     });
     startAuthorizationRetries({
       sealed,

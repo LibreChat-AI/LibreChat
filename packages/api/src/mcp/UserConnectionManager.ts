@@ -1,5 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import type { ServerKeyReader } from '~/agents/credentials/server';
 import type { MCPClientCapabilityProfile } from './capabilities';
 import type { StoredSignIn } from './MCPConnectionFactory';
 import type { GraphTokenOptions } from '~/utils/graph';
@@ -15,7 +16,6 @@ import {
   isUserSourced,
   requiresEphemeralUserConnection,
   requiresOAuthMachinery,
-  usesOwnAccess,
 } from './utils';
 import {
   cancelMCPToolsChanged,
@@ -42,17 +42,17 @@ import {
   isAuthorizationRequired,
 } from '~/mcp/errors';
 import { resolveDirectOpenIDBearerConfig, usesDirectOpenIDBearerRecovery } from '~/mcp/openid';
+import { isAccessChecked, isOwnServer, requireOwnAccess } from '~/agents/ownAccess';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
-import { isOwnServer, requireOwnAccess } from '~/agents/ownAccess';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
+import { fingerprintUserVars, reachesPerson } from '~/mcp/auth';
 import { processMCPEnv, isPluginSourced } from '~/utils/env';
 import { OAuthLifecycleRelay } from '~/mcp/oauth/pending';
 import { preProcessGraphTokens } from '~/utils/graph';
 import { detectOAuthRequirement } from '~/mcp/oauth';
 import { awaitOboOperation } from '~/mcp/oauth/obo';
 import { isMCPDomainAllowed } from '~/auth/domain';
-import { fingerprintUserVars } from '~/mcp/auth';
 import { getMCPRequestSignal } from './request';
 import { MCPConnection } from './connection';
 import { getServerProxy } from './proxy';
@@ -606,10 +606,21 @@ export abstract class UserConnectionManager {
     });
   }
 
-  /** Before a server is reached with the person's own access, asks whether the run may. */
-  protected async requireServerAccess(config: t.ParsedServerConfig): Promise<void> {
+  /** Reads the secrets of an agent, to tell whether a server bound to one takes anything else. */
+  protected readServerKey?: ServerKeyReader;
+
+  /**
+   * Before a server is reached with the person's own access, asks whether the run may. A server
+   * whose key of an agent is not to be used is not reached: the call fails with that reason.
+   */
+  protected async requireServerAccess(
+    serverName: string,
+    config: t.ParsedServerConfig,
+  ): Promise<void> {
+    if (!isAccessChecked()) return;
+    const { readServerKey } = this;
     if (
-      usesOwnAccess(config) ||
+      (await reachesPerson({ serverName, server: config, readServerKey })) ||
       (isUserSourced(config) && !config.consumeOnly && (await isOwnServer(config.dbId)))
     )
       await requireOwnAccess();
@@ -632,7 +643,7 @@ export abstract class UserConnectionManager {
 
     const config = connectionTarget.serverConfig;
     // Before a cached connection is looked up: it carries the same personal access as a new one.
-    await this.requireServerAccess(config);
+    await this.requireServerAccess(inputOpts.serverName, config);
     const configGeneration = getMCPAppToolsPublicationGeneration(config);
     const missingBodyFields = config
       ? getMissingRuntimeBodyPlaceholderFields(config, opts.requestBody)

@@ -35,6 +35,10 @@ export interface SecretAgent {
 export const usesSecret = (agent: SecretAgent | null | undefined, slot: string): boolean =>
   agent?.secret_tools?.includes(slot) === true;
 
+/** Whether a built-in tool of an agent takes its key from the agent, and then no key of anyone else. */
+export const usesAgentSecret = (agent: SecretAgent | null | undefined, tool: string): boolean =>
+  usesSecret(agent, getCredentialSlot(tool));
+
 /** Whose secrets an agent uses. One that answers beside another one has a number after its saved id. */
 export const getSecretOwner = (agent: SecretAgent | null | undefined): string =>
   stripAgentIdSuffix(agent?.id ?? '');
