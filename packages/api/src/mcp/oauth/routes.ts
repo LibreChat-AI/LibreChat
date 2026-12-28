@@ -9,6 +9,7 @@ import type { MCPOAuthTargetDeps } from './target';
 import type { ServerRequest } from '~/types/http';
 import type { MCPOAuthHandler } from './handler';
 import { getSafeOAuthErrorCode, normalizeOAuthErrorCode } from './errors';
+import { IssuerError, getIssuerPolicy } from './issuer';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { setMCPOAuthCsrfCookie } from './callback';
 import { getMCPServerGeneration } from './cleanup';
@@ -168,6 +169,7 @@ export function createMCPOAuthInitiateHandler(
         allowedAddresses,
         tenantId,
         target.value.proxy,
+        getIssuerPolicy(target.value.config),
       );
 
       logger.debug('[MCP OAuth] OAuth flow initiated', { oauthFlowId });
@@ -225,7 +227,7 @@ export function createMCPOAuthCallbackHandler(
     const { serverName } = req.params;
     const safeServerName = serverName.replace(/[\r\n]+/g, ' ');
     try {
-      const { code, state, error: oauthError } = req.query;
+      const { code, state, iss, error: oauthError } = req.query;
 
       logger.debug('[MCP OAuth] Callback received', {
         serverName,
@@ -301,6 +303,8 @@ export function createMCPOAuthCallbackHandler(
               rollbackPersistedTokens,
               attempt,
               proxy,
+              /** Given twice it is no issuer, so it cannot match one. */
+              iss === undefined || typeof iss === 'string' ? iss : '',
             ),
         });
       let server: Awaited<ReturnType<typeof complete>>;
@@ -326,7 +330,7 @@ export function createMCPOAuthCallbackHandler(
       res.redirect(title ? `${redirectUrl}&${new URLSearchParams({ title })}` : redirectUrl);
     } catch (error) {
       const errorCode = getSafeOAuthErrorCode(error);
-      const safeCode = errorCode ?? 'callback_failed';
+      const safeCode = error instanceof IssuerError ? error.code : (errorCode ?? 'callback_failed');
       logger.error(`[MCP OAuth] OAuth callback error for ${safeServerName}: ${safeCode}`, {
         ...getSafeErrorMetadata(error),
         serverName: safeServerName,

@@ -13,6 +13,7 @@ import {
 import { OAuthPromptUnattendedError } from '~/mcp/oauth/unattended';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
+import { IssuerError } from '~/mcp/oauth/issuer';
 
 /** Why a server is not ready, as the outcome it stands for. */
 export type MCPFailure = Pick<ScheduleMCPOutcome, 'detail'> & {
@@ -32,6 +33,7 @@ export type MCPFailureCause = { error: unknown; reauth?: boolean } | { reason: M
 
 const REASONS: Readonly<Record<MCPLoadReason, MCPFailure['status']>> = {
   oauth_required: 'mcp_reauth_required',
+  sign_in_refused: 'mcp_reauth_required',
   credentials_rejected: 'mcp_reauth_required',
   missing_custom_user_vars: 'mcp_configuration_missing',
   not_configured: 'mcp_configuration_missing',
@@ -55,6 +57,7 @@ export function mcpFailure(cause: MCPFailureCause): MCPFailure {
     reauth === true ||
     error instanceof MCPOAuthDeferredError ||
     error instanceof OAuthPromptUnattendedError ||
+    error instanceof IssuerError ||
     error instanceof MCPAuthenticationRejectedError ||
     error instanceof OpenIDReauthRequiredError ||
     (error instanceof OboTokenResolutionError && !error.retryable) ||

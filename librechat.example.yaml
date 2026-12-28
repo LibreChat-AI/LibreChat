@@ -1151,6 +1151,8 @@ actions:
 #     # (optional) Which revisions of the MCP protocol are used, for `streamable-http` and `stdio`.
 #     # legacy (default): those before 2026-07-28. auto: the server is asked first, and 2026-07-28 is
 #     # used if it speaks that. A `stdio` program may be started twice for the question.
+#     # With auto, a sign-in is also refused if its provider cannot be confirmed. If that stops a
+#     # provider you trust, set `skip_issuer_check: true` under `oauth` of this server.
 #     # protocol: auto
 #     # (optional) Limit which tools this server exposes to the model to save context tokens or security.
 #     # `include` (allowlist) is applied first, then `exclude` removes matches from the result.

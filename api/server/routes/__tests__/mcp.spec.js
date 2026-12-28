@@ -726,6 +726,7 @@ describe('MCP Routes', () => {
           null,
           undefined,
           undefined,
+          'evidence',
         );
         expect(MCPOAuthHandler.deleteStateMapping).toHaveBeenCalledWith(
           'old-state-value',
@@ -2044,6 +2045,7 @@ describe('MCP Routes', () => {
         expect.any(Function),
         expect.objectContaining({ state: flowId }),
         undefined,
+        undefined,
       );
       expect(MCPTokenStorage.storeTokens).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -2270,6 +2272,7 @@ describe('MCP Routes', () => {
         expect.any(Function),
         expect.objectContaining({ state: flowId }),
         undefined,
+        undefined,
       );
       expect(mockRegistryInstance.getServerConfig).not.toHaveBeenCalled();
     });
@@ -2341,6 +2344,7 @@ describe('MCP Routes', () => {
           expect.any(Function),
           expect.objectContaining({ state: flowId }),
           undefined,
+          undefined,
         );
       });
 
@@ -2359,6 +2363,7 @@ describe('MCP Routes', () => {
           expect.any(Function),
           expect.any(Function),
           expect.objectContaining({ state: flowId }),
+          undefined,
           undefined,
         );
         expect(mockResolveAllMcpConfigs).toHaveBeenCalledWith('test-user-id', {
@@ -2383,6 +2388,7 @@ describe('MCP Routes', () => {
           expect.any(Function),
           expect.any(Function),
           expect.objectContaining({ state: flowId }),
+          undefined,
           undefined,
         );
       });
@@ -2421,6 +2427,7 @@ describe('MCP Routes', () => {
         expect.any(Function),
         expect.any(Function),
         { createdAt, state },
+        undefined,
         undefined,
       );
       expect(flowManager.failFlowIfCurrent).toHaveBeenCalledTimes(1);

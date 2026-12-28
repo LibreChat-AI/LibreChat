@@ -4,6 +4,7 @@ import type { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import type { MCPToolsSnapshot } from '~/mcp/connection';
 import { isMCPServerRefusal, readsAsMCPSignIn } from '~/mcp/errors';
 import { connectsWithSavedValues } from '~/mcp/utils';
+import { IssuerError } from '~/mcp/oauth/issuer';
 
 /** Result that ends a reinitialization before it connects. */
 export interface MCPReinitializeStopResult {
@@ -82,8 +83,11 @@ export function getMCPConnectFailureReason({
   oauthRequired: boolean;
 }): Extract<
   MCPReinitializeFailureReason,
-  'oauth_required' | 'credentials_rejected' | 'initialization_failed'
+  'oauth_required' | 'sign_in_refused' | 'credentials_rejected' | 'initialization_failed'
 > {
+  if (error instanceof IssuerError) {
+    return 'sign_in_refused';
+  }
   if (oauthRequired) {
     return 'oauth_required';
   }

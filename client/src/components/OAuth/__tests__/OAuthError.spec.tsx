@@ -52,6 +52,7 @@ describe('OAuthError', () => {
   it.each([
     ['csrf_validation_failed', 'com_ui_oauth_error_session_required'],
     ['access_denied', 'com_ui_oauth_error_access_denied'],
+    ['issuer_mismatch', 'com_ui_oauth_error_issuer_mismatch'],
     ['invalid_scope', 'com_ui_oauth_error_invalid_scope'],
     ['invalid_client', 'com_ui_oauth_error_invalid_client'],
     ['unauthorized_client', 'com_ui_oauth_error_unauthorized_client'],
