@@ -245,6 +245,8 @@ export function loadWebSearchConfig(
   const tavilyExtractUrl = config?.tavilyExtractUrl ?? '${TAVILY_EXTRACT_URL}';
   const keenableApiKey = config?.keenableApiKey ?? '${KEENABLE_API_KEY}';
   const keenableApiUrl = config?.keenableApiUrl ?? '${KEENABLE_API_URL}';
+  const kagiApiKey = config?.kagiApiKey ?? '${KAGI_API_KEY}';
+  const kagiApiUrl = config?.kagiApiUrl ?? '${KAGI_API_URL}';
   const jinaApiKey = config?.jinaApiKey ?? '${JINA_API_KEY}';
   const jinaApiUrl = config?.jinaApiUrl ?? '${JINA_API_URL}';
   const cohereApiKey = config?.cohereApiKey ?? '${COHERE_API_KEY}';
@@ -269,6 +271,8 @@ export function loadWebSearchConfig(
     tavilyExtractUrl,
     keenableApiKey,
     keenableApiUrl,
+    kagiApiKey,
+    kagiApiUrl,
     firecrawlApiKey,
     firecrawlApiUrl,
     firecrawlVersion,
