@@ -131,6 +131,42 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
     });
   });
 
+  it.each([
+    [Providers.OPENAI, true],
+    [Providers.OPENAI, false],
+    [Providers.GOOGLE, false],
+  ] as const)(
+    'uses the validated PDF pages for %s (Responses: %s)',
+    async (provider, useResponsesApi) => {
+      const pdf = createValidPdf(3);
+      const file = {
+        filename: 'report.pdf',
+        filepath: 'report.pdf',
+        file_id: 'report',
+        source: 'local',
+        type: 'application/pdf',
+        bytes: pdf.length,
+      };
+      const { documents } = await encodeAndFormatDocuments(
+        {},
+        [file],
+        {
+          provider,
+          useResponsesApi,
+          requireAll: true,
+          inlineContent: new Map([[file, pdf.toString('base64')]]),
+        },
+        jest.fn(),
+      );
+      const counter = await createCachedTokenCounter('o200k_base');
+      const formatted = countFormattedMessageTokens({ content: documents }, 'o200k_base');
+      const empty = countFormattedMessageTokens({ content: [] }, 'o200k_base');
+      expect(formatted - empty).toBe(4725);
+      const message = new HumanMessage({ content: documents.map((block) => ({ ...block })) });
+      expect(counter(message)).toBe(formatted);
+    },
+  );
+
   describe('validatePdf - Anthropic provider', () => {
     const provider = Providers.ANTHROPIC;
 
@@ -159,8 +195,8 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
         const counter = await createCachedTokenCounter('claude');
         const message = new HumanMessage({ content: documents.map((block) => ({ ...block })) });
         const tokens = countFormattedMessageTokens({ role: 'user', content: documents }, 'claude');
-        expect(tokens).toBeGreaterThanOrEqual(2200);
-        expect(tokens).toBeLessThan(2300);
+        const empty = countFormattedMessageTokens({ role: 'user', content: [] }, 'claude');
+        expect(tokens - empty).toBe(2310);
         expect(counter(message) - counter(new HumanMessage({ content: [] }))).toBe(2310);
 
         const graph = new StandardGraph({
