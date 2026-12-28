@@ -243,6 +243,52 @@ describe('createConversationTag', () => {
     expect(created?.count).toBe(0);
     expect((await ConversationTag.findOne({ user: userId, tag: 'work' }).lean())?.count).toBe(0);
   });
+
+  it('counts a chat that already lists the name', async () => {
+    await Conversation.create({
+      conversationId: 'conv1',
+      user: userId,
+      endpoint: 'openAI',
+      tags: ['work'],
+    });
+
+    const created = await createConversationTag(userId, {
+      tag: 'work',
+      addToConversation: true,
+      conversationId: 'conv1',
+    });
+
+    expect(created?.count).toBe(1);
+  });
+
+  it('counts no chat when the bookmark is removed while it is being created', async () => {
+    await Conversation.create({ conversationId: 'conv1', user: userId, endpoint: 'openAI' });
+    let reached = () => {};
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (reached = resolve));
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const attach = Conversation.findOneAndUpdate.bind(Conversation);
+    jest.spyOn(Conversation, 'findOneAndUpdate').mockImplementationOnce(((
+      ...args: Parameters<typeof attach>
+    ) =>
+      attach(...args).then(async (chat: unknown) => {
+        reached();
+        await gate;
+        return chat;
+      })) as never);
+
+    const creating = createConversationTag(userId, {
+      tag: 'work',
+      addToConversation: true,
+      conversationId: 'conv1',
+    });
+    await held;
+    await updateTagsForConversation(userId, 'conv1', []);
+    release();
+    await creating;
+
+    expect((await ConversationTag.findOne({ user: userId, tag: 'work' }).lean())?.count).toBe(0);
+  });
 });
 
 describe('updateConversationTag', () => {
