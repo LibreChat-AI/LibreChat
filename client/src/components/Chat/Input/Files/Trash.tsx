@@ -6,7 +6,14 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArchiveRestore, Ellipsis, Trash2 } from 'lucide-react';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, EmptyState, DropdownPopup, FileIcon } from '@librechat/client';
+import {
+  Alert,
+  Button,
+  EmptyState,
+  DropdownPopup,
+  FileIcon,
+  disabledInkClasses,
+} from '@librechat/client';
 import type { TrashedFile } from 'librechat-data-provider';
 import useFileTrash from '~/hooks/Files/useFileTrash';
 import { formatFileSize, cn } from '~/utils';
@@ -14,6 +21,12 @@ import { useLocalize } from '~/hooks';
 import Confirm from './Table/Confirm';
 import { displayName } from './name';
 import Loading from './Loading';
+
+/** A file whose deletion started stays listed past its deadline, until it is really gone. */
+const isListed = (file: TrashedFile, now: number) =>
+  file.deletion != null || Date.parse(file.purgeAfter) > now;
+
+const disabledRow = `${disabledInkClasses} aria-disabled:cursor-not-allowed aria-disabled:opacity-50`;
 
 export default function Trash() {
   const localize = useLocalize();
@@ -23,6 +36,11 @@ export default function Trash() {
     ({ pageParam }) => dataService.getTrashedFiles(pageParam),
     {
       getNextPageParam: (page) => page.nextCursor ?? undefined,
+      /* Nothing announces the end of a deletion, so a running row is polled until it has one. */
+      refetchInterval: (data) =>
+        data?.pages.some((page) => page.files.some((file) => file.deletion === 'running'))
+          ? 5000
+          : false,
     },
   );
   const scroll = useRef<HTMLElement>(null);
@@ -39,7 +57,7 @@ export default function Trash() {
     () =>
       query.data?.pages
         .flatMap((page) => page.files)
-        .filter((file) => Date.parse(file.purgeAfter) > now)
+        .filter((file) => isListed(file, now))
         .map((file) => ({ ...file, filename: displayName(file, localize('com_files_unnamed')) })),
     [query.data, now, localize],
   );
@@ -69,7 +87,8 @@ export default function Trash() {
     }
   }, [hasNextPage, isFetching, isError, fetchNextPage, count, lastIndex]);
   const next = visible?.reduce(
-    (deadline, file) => Math.min(deadline, Date.parse(file.purgeAfter)),
+    (deadline, file) =>
+      file.deletion ? deadline : Math.min(deadline, Date.parse(file.purgeAfter)),
     Infinity,
   );
   useEffect(() => {
@@ -125,7 +144,8 @@ export default function Trash() {
                   day: 'numeric',
                 }),
               });
-              const timestamp = (
+              const running = file.deletion === 'running';
+              const timestamp = file.deletion ? null : (
                 <time dateTime={file.purgeAfter} title={fullDeadline}>
                   <span aria-hidden="true">{deadline}</span>
                   <span className="sr-only">
@@ -149,11 +169,20 @@ export default function Trash() {
                     <p dir="auto" className="truncate" title={file.filename}>
                       {file.filename}
                     </p>
-                    <p className="text-text-secondary text-xs sm:hidden">
-                      {timestamp}
-                      {' · '}
-                      {formatFileSize(file.bytes)}
-                    </p>
+                    {file.deletion ? (
+                      <p className="text-text-secondary text-xs">
+                        {localize(
+                          running ? 'com_files_trash_deleting' : 'com_files_trash_delete_failed',
+                        )}
+                        <span className="sm:hidden"> · {formatFileSize(file.bytes)}</span>
+                      </p>
+                    ) : (
+                      <p className="text-text-secondary text-xs sm:hidden">
+                        {timestamp}
+                        {' · '}
+                        {formatFileSize(file.bytes)}
+                      </p>
+                    )}
                   </div>
                   <span className="hidden w-36 text-sm sm:block">{timestamp}</span>
                   <span className="hidden w-24 text-sm sm:block">{formatFileSize(file.bytes)}</span>
@@ -164,6 +193,7 @@ export default function Trash() {
                     mountByState
                     trigger={
                       <MenuButton
+                        disabled={running}
                         render={<Button variant="row-action" size="icon-xs" />}
                         aria-label={localize('com_files_action_for', {
                           action: localize('com_files_actions'),
@@ -177,15 +207,16 @@ export default function Trash() {
                       {
                         icon: <ArchiveRestore aria-hidden="true" className="size-4" />,
                         label: localize('com_files_restore'),
-                        disabled: busy,
+                        disabled: busy || file.deletion != null,
+                        className: disabledRow,
                         onClick: () => restore.mutate([file.file_id]),
                       },
                       {
                         icon: <Trash2 aria-hidden="true" className="size-4" />,
                         label: localize('com_files_purge'),
-                        disabled: busy,
+                        disabled: busy || running,
                         hideOnClick: false,
-                        className: 'text-text-destructive',
+                        className: `text-text-destructive ${disabledRow}`,
                         ref: menu === file.file_id ? trigger : undefined,
                         onClick: () => setTarget(file),
                       },
@@ -223,7 +254,7 @@ export default function Trash() {
             {localize(isError ? 'com_ui_retry' : 'com_ui_load_more')}
           </Button>
         )}
-        {target && Date.parse(target.purgeAfter) > now && (
+        {target && isListed(target, now) && (
           <Confirm
             permanent
             files={[target]}

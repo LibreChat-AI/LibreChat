@@ -17,6 +17,7 @@ import { createResponseRetirement } from '../responses/retirement';
 import { ApprovalLifecycle } from '~/stream/ApprovalLifecycle';
 import { captureRunPendingAction } from '../hitl/capture';
 import { toClientPendingAction } from '../hitl/policy';
+import { isReviewInterrupt } from '../hitl/interrupt';
 import { REVIEW_EXPIRED } from '../responses/expiry';
 import { startA2AServer } from './server.helper';
 import { cancelPausedA2ATasks } from './run';
@@ -156,7 +157,8 @@ async function pauseRun(appConfig: AppConfig, id: string, asSubagent = false) {
     { messages: [new HumanMessage('Book a trip')] },
     { version: 'v2', configurable: { thread_id: id } },
   );
-  const interrupt = run.getInterrupt()!;
+  const interrupt = run.getInterrupt();
+  if (!isReviewInterrupt(interrupt)) throw new Error('Expected a pause for review');
   return captureRunPendingAction({
     run,
     payload: interrupt.payload,

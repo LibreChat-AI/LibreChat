@@ -16,11 +16,12 @@ import {
   createMethods,
 } from '@librechat/data-schemas';
 import type { AppConfig, IRole, ResponseStorage } from '@librechat/data-schemas';
-import type { RunInterruptResult, RunConfig } from '@librechat/agents';
 import type { BaseMessage } from '@langchain/core/messages';
 import type { Agent } from 'librechat-data-provider';
+import type { RunConfig } from '@librechat/agents';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
 import type { ResponseExecutionRuntime } from './runtime';
+import type { ReviewInterrupt } from '../hitl/interrupt';
 import type { ServerRequest } from '~/types/http';
 import type { createRun } from '../run';
 import {
@@ -348,7 +349,7 @@ async function setup(
   const deps = {
     storage,
     jobs: manager,
-    buildAction: async (interrupt: RunInterruptResult) =>
+    buildAction: async (interrupt: ReviewInterrupt) =>
       buildPendingAction(interrupt.payload, {
         streamId: responseId,
         responseMessageId: responseId,
@@ -1264,6 +1265,30 @@ it('rebuilds the pinned SDK graph from the captured Mongo checkpoint and consume
       createdAt: f.execution.createdAt,
       metadata: { providerExecutionId: 'sdk-resumed-provider', providerDrained: true },
     });
+  }));
+
+it('refuses a pause it cannot show before publishing a review action', () =>
+  scoped(async () => {
+    const f = await setup();
+    const real = f.run.getInterrupt()!;
+    await expect(
+      pauseResponseForReview(
+        {
+          ...f,
+          checkpointer,
+          run: {
+            getInterrupt: () => ({
+              ...real,
+              payload: { type: 'tool_input', id: 'input-1', requests: [] },
+            }),
+          },
+        },
+        f.deps,
+      ),
+    ).rejects.toThrow('Unsupported response interrupt');
+    expect((await storage.read(owner, responseId))?.status).toBe('in_progress');
+    expect(f.unfinishedWrites()).toBe(0);
+    await f.execution.settle(new Error('Unsupported pause'));
   }));
 
 it('refuses a missing durable checkpoint before publishing a review action', () =>

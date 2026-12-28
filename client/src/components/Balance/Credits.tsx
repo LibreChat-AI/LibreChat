@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useSetAtom } from 'jotai';
 import { ArrowUpRight } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -30,12 +30,14 @@ import cn from '~/utils/cn';
 
 /** The labeled rail's card: the figure, a thin bar and the reset line, at a glance. */
 function Face({
+  id,
   state,
   currency,
   label,
   value,
   unit,
 }: {
+  id: string;
   state: BalanceState;
   currency?: CurrencyConfig;
   label: string;
@@ -67,13 +69,21 @@ function Face({
           <Skeleton className="h-3 w-24" />
         </>
       ) : (
-        <Detail summary={state.summary} currency={currency} />
+        <Detail id={id} summary={state.summary} currency={currency} />
       )}
     </>
   );
 }
 
-function Detail({ summary, currency }: { summary: BalanceSummary; currency?: CurrencyConfig }) {
+function Detail({
+  id,
+  summary,
+  currency,
+}: {
+  id: string;
+  summary: BalanceSummary;
+  currency?: CurrencyConfig;
+}) {
   const refill = useRefillText(summary, currency);
   const { usedPercent, tone } = summary;
   return (
@@ -86,7 +96,9 @@ function Detail({ summary, currency }: { summary: BalanceSummary; currency?: Cur
           className="h-1.5"
         />
       )}
-      <span className="text-text-secondary text-xs">{refill}</span>
+      <span id={id} className="text-text-secondary text-xs">
+        {refill}
+      </span>
     </>
   );
 }
@@ -105,6 +117,7 @@ interface CreditsProps {
  * what makes "Manage usage" reachable without a pointer.
  */
 export default function Credits({ mobile = false, labels = false }: CreditsProps) {
+  const id = useId();
   const localize = useLocalize();
   const side = inlineSide(useDirection(), 'end');
   const { isAuthenticated } = useAuthContext();
@@ -166,12 +179,14 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
       size="stack"
       className="shrink-0"
       aria-label={`${label}${value != null ? `, ${value} ${unit}` : ''}, ${localize('com_ui_manage_usage')}`}
+      aria-describedby={state.status === 'success' ? id : undefined}
       data-usage-card
       data-testid={labels ? 'account-usage-button' : undefined}
       tabIndex={labels ? undefined : -1}
       onClick={manage}
     >
       <Face
+        id={id}
         state={state}
         currency={currency}
         label={localize('com_ui_current_usage')}

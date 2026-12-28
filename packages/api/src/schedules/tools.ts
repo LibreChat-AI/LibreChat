@@ -26,11 +26,8 @@ import {
   WRITE,
 } from '~/agents/automations/toolkit';
 import { onceAt, isValidTimezone, isValidCronExpression, cadenceIntervalMinutes } from './cadence';
-import { getRemoteRunKeyId, resolveRemoteIntegrations } from '~/apiKeys/grants';
 import { resolveScheduleToolLimits } from '~/agents/automations/settings';
 import { SCHEDULE_FAMILY } from '~/agents/automations/approval';
-import { grantExecution } from '~/agents/authority/execution';
-import { findMCPRequestContext } from '~/mcp/request';
 import { scheduleWriteBlock } from './readiness';
 
 const MINUTE_MS = 60_000;
@@ -377,19 +374,9 @@ const tools: AutomationTools<ScheduleToolDeps> = createAutomationTools<
     }),
   ],
   limits: (config, agent) => resolveScheduleToolLimits(config?.endpoints?.agents?.schedule, agent),
-  stops: (req, config) => {
-    const identity = grantExecution(findMCPRequestContext(req))?.identity;
-    const delegated =
-      (identity != null && 'keyId' in identity) ||
-      (getRemoteRunKeyId(req) != null && resolveRemoteIntegrations(config).mode === 'delegated');
-    if (!delegated) return;
-    return {
-      code: 'delegated_api_key',
-      message: 'A delegated API key may not create schedules. Create the schedule in Automations.',
-    };
-  },
   words: {
     unattended: 'A scheduled or event-started run may create no schedules.',
+    delegated: 'A delegated API key may not create schedules. Create the schedule in Automations.',
     blocked: 'Creating a schedule needs approval, and approvals are turned off on this server.',
     role: "The person's role may not create schedules.",
     nobody:

@@ -19,7 +19,7 @@ const {
   ioredisClient,
   mapAgentManagementError,
   restoreTenantContextFromReq,
-  resolveToolRoleGrants,
+  checkToolResourceUploadPermission,
   toUpdatableAgent,
 } = require('@librechat/api');
 const {
@@ -110,15 +110,17 @@ const fileHandlers = createAgentManagementFileHandlers({
       if (!(await checkCapability(req, AgentCapabilities.execute_code))) {
         return false;
       }
-      return (await resolveToolRoleGrants({ req, getRoleByName: db.getRoleByName })).runCode;
     }
     if (purpose === EToolResources.file_search) {
       if (!(await checkCapability(req, AgentCapabilities.file_search))) {
         return false;
       }
-      return (await resolveToolRoleGrants({ req, getRoleByName: db.getRoleByName })).fileSearch;
     }
-    return true;
+    return await checkToolResourceUploadPermission({
+      req,
+      toolResource: purpose,
+      getRoleByName: db.getRoleByName,
+    });
   },
   runUploadExclusive: createAgentUploadLock({ redisClient: ioredisClient }),
 });
