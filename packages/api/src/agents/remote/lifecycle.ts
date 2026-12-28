@@ -151,6 +151,11 @@ export class AgentExecutionEnrollment {
     return write;
   }
 
+  /** Tells open pages that this run writes into its chat, once the chat can show its question. */
+  async announceChat(): Promise<void> {
+    await this.manager.updateMetadata(this.runId, { writesChat: true }, this.createdAt);
+  }
+
   async beginProviderExecution(): Promise<void> {
     if (this.providerStarted) {
       throw new Error('Agent provider execution has already started');

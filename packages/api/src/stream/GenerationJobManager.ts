@@ -11641,18 +11641,28 @@ class GenerationJobManagerClass {
 
   /**
    * As `getActiveJobIdsForUser`, with the chats that a run with a stream of its own writes into
-   * (`writesChat`). Such a run is listed under its own id, which names no chat.
+   * (`writesChat`). Such a run is listed under its own id, which names no chat. Its chat is named
+   * until its answer is stored, which for a background response is after its job has ended.
    */
   async getActiveChatsForUser(
     userId: string,
     tenantId?: string,
   ): Promise<{ activeJobIds: string[]; answering: string[] }> {
     const answering = new Set<string>();
-    const activeJobIds = await this.jobStore.getActiveJobIdsByUser(userId, tenantId, (job) => {
-      if (!isListedChatJob(job) || isPrivateScheduleStream(job.streamId)) return false;
-      if (job.writesChat && job.conversationId) answering.add(job.conversationId);
-      return true;
-    });
+    const isListed = (job: SerializableJobData) =>
+      isListedChatJob(job) && !isPrivateScheduleStream(job.streamId);
+    const note = (job: SerializableJobData) => {
+      if (job.writesChat && job.conversationId && isListed(job)) answering.add(job.conversationId);
+    };
+    const activeJobIds = await this.jobStore.getActiveJobIdsByUser(
+      userId,
+      tenantId,
+      (job) => {
+        note(job);
+        return isListed(job);
+      },
+      note,
+    );
     return { activeJobIds, answering: [...answering] };
   }
 

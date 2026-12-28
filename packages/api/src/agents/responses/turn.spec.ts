@@ -93,6 +93,7 @@ function begin({ store = true, aborted = false, responseId = 'resp_turn' } = {})
       return write;
     },
     trackCompletionWrite: jest.fn(),
+    announceChat: jest.fn(async () => {}),
   };
   const run = { getInterrupt: () => undefined };
   const stage = () =>
@@ -170,6 +171,21 @@ it('writes the same early as at the end, with the same retention', () =>
     expect(first).toMatchObject({ isTemporary: true });
   }));
 
+it('tells open pages of the run once its question can be read', () =>
+  scoped(async () => {
+    const { turn, deps, execution, tracked, logger } = begin();
+    let readable = 0;
+    execution.announceChat.mockImplementationOnce(async () => {
+      readable = (await questions()).length;
+      throw new Error('no job store');
+    });
+    turn.ask(execution, deps);
+    expect(execution.announceChat).not.toHaveBeenCalled();
+    await Promise.all(tracked);
+    expect(readable).toBe(1);
+    expect(logger.error).toHaveBeenCalledTimes(1);
+  }));
+
 it('leaves the question to the end of the run when the early write fails', () =>
   scoped(async () => {
     const { turn, deps, saveMessage, execution, tracked, stage, logger } = begin();
@@ -177,6 +193,7 @@ it('leaves the question to the end of the run when the early write fails', () =>
     turn.ask(execution, deps);
     await Promise.all(tracked);
     expect(await questions()).toHaveLength(0);
+    expect(execution.announceChat).not.toHaveBeenCalled();
     expect(logger.error).toHaveBeenCalledTimes(1);
     await stage();
     turn.beforeSettle(execution, undefined);
@@ -192,6 +209,7 @@ it.each([
     const { turn, deps, execution, tracked } = begin(options);
     turn.ask(execution, deps);
     expect(tracked).toHaveLength(0);
+    expect(execution.announceChat).not.toHaveBeenCalled();
     expect(deps.saveConvo).not.toHaveBeenCalled();
   }),
 );

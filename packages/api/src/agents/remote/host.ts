@@ -22,7 +22,8 @@ export interface ExecuteAgentRunParams<Result> {
   runId: string;
   conversationId: string;
   clientRequestId?: string;
-  /** Whether the answer is stored in the conversation, so that an open page can say it is coming. */
+  /** Says from the start that the answer is stored in the conversation. A turn that stores its
+   *  question early says so then, through `announceChat`. */
   writesChat?: boolean;
   retainTerminalPersistence?: true;
   captureTerminalOutcome?: true;

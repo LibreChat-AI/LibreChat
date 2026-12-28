@@ -145,9 +145,9 @@ async function readAfter(conversation: string): Promise<unknown[]> {
 for (const mode of MODES) {
   test(`${mode}: a page is told of the run until its answer can be read`, { timeout }, async () => {
     const run = await begin(mode);
-    await stored(run.words);
+    const told = await until('the chat', answering);
     const conversation = String((await turnOf(run.words)).asked?.conversationId);
-    assert.deepEqual(await answering(), [conversation]);
+    assert.deepEqual(told, [conversation], 'its question can be read by then');
     run.wait.open();
     assert.deepEqual(await readAfter(conversation), [true, false]);
   });
@@ -170,6 +170,32 @@ test('completions: a page is told of a run that is stored', { timeout }, async (
     wait.open();
   }
 });
+
+for (const mode of MODES) {
+  test(`${mode}: a page is not told of a run that never asks a model`, { timeout }, async () => {
+    const words = `Question ${++count}`;
+    const id = await agent({ text: ['An answer'] });
+    await table('agents').updateOne({ id }, { $set: { provider: 'Nobody' } });
+    let over = false;
+    const sent = harness.client
+      .send('/api/agents/v1/responses', {
+        token: token(),
+        body: ask('responses', id, words, {
+          store: true,
+          ...(mode === 'stream' && { stream: true }),
+          ...(mode === 'background' && { background: true }),
+        }),
+      })
+      .finally(() => (over = true));
+    const seen: unknown[] = [];
+    while (!over) seen.push(await answering());
+    await sent;
+    for (let i = 0; i < 20; i++) seen.push(await answering());
+    assert.deepEqual([...new Set(seen)], [undefined]);
+    assert.equal(harness.provider.attempts.length, 0);
+    await settled();
+  });
+}
 
 for (const mode of ['json', 'stream'] as const) {
   test(`${mode}: a question that is not to be stored never is`, { timeout }, async () => {
