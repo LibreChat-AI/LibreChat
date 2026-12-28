@@ -5,6 +5,7 @@ import { ObjectId } from 'mongodb';
 import type { Json } from './json.mts';
 import { ask, over, received, Remote } from './remote.mts';
 import { Case, setup } from './harness.mts';
+import { BROWSER } from './client.mts';
 import { at, text } from './json.mts';
 import { Chat } from './chat.mts';
 
@@ -24,8 +25,8 @@ interface Turn {
   id: string;
 }
 
-/** Runs one turn to its end; `parent` is the reply it continues. */
-type Take = (agent: string, parent?: Turn) => Promise<Turn>;
+/** Runs one turn to its end; `parent` is the reply it continues, `more` are fields to send. */
+type Take = (agent: string, parent?: Turn, more?: Json) => Promise<Turn>;
 
 async function stored(id: string): Promise<Turn> {
   const reply = await harness.store.db.collection('messages').findOne({ messageId: id });
@@ -34,8 +35,9 @@ async function stored(id: string): Promise<Turn> {
 
 const respond =
   (mode: 'json' | 'stream' | 'background'): Take =>
-  async (agent, parent) => {
+  async (agent, parent, more) => {
     const body = ask('responses', agent, 'Go on', {
+      ...more,
       store: true,
       ...(parent && { previous_response_id: parent.id }),
       ...(mode === 'background' && { background: true }),
@@ -55,10 +57,11 @@ const respond =
   };
 
 const ROUTES: Record<string, Take> = {
-  'web chat': async (agent, parent) => {
-    const extra: Json = parent
-      ? { conversationId: parent.conversation, parentMessageId: parent.id }
-      : {};
+  'web chat': async (agent, parent, more) => {
+    const extra: Json = {
+      ...more,
+      ...(parent && { conversationId: parent.conversation, parentMessageId: parent.id }),
+    };
     const { started } = await chat.run(chat.turn(agent, 'Go on', extra));
     await harness.store.settled(() => chat.idle());
     const { conversation } = started;
@@ -283,6 +286,153 @@ for (const route of ['web chat', 'background responses'] as const) {
 
     const inputs = (await harness.code.inputs()).slice(before);
     assert.deepEqual(inputs.at(-1)?.sort(), [named(one), named(three)].sort());
+  });
+}
+
+/** Uploads a table as a person does, for a message to this agent. */
+async function upload(agent: string): Promise<Json> {
+  const form = new FormData();
+  const id = randomUUID();
+  const fields = { endpoint: 'agents', endpointType: '', file_id: id, message_file: 'true' };
+  for (const [key, value] of Object.entries({ ...fields, agent_id: agent }))
+    form.append(key, value);
+  form.append('file', new Blob([TABLE], { type: 'text/csv' }), 'table.csv');
+  const response = await fetch(`${harness.server.origin}/api/files`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${harness.owner.token}`, 'User-Agent': BROWSER },
+    body: form,
+  });
+  const file = (await response.json()) as Json;
+  assert.ok(response.ok, JSON.stringify(file));
+  return { file_id: text(file, 'file_id'), filepath: text(file, 'filepath'), type: 'text/csv' };
+}
+
+const TABLE = 'a,b\n1,2\n';
+const table = run('cat table.csv');
+/** One message of an API request that names the files. */
+const naming = (...ids: unknown[]): Json[] => [
+  {
+    role: 'user',
+    content: [
+      { type: 'input_text', text: 'Read it' },
+      ...ids.map((file_id) => ({ type: 'input_file', file_id })),
+    ],
+  },
+];
+/** The same for Chat Completions. */
+const attaching = (...ids: unknown[]): Json[] => [
+  {
+    role: 'user',
+    content: [
+      { type: 'text', text: 'Read it' },
+      ...ids.map((file_id) => ({ type: 'file', file: { file_id } })),
+    ],
+  },
+];
+
+const NAMED: Record<string, (agent: string, file: Json) => Promise<unknown>> = {
+  'web chat': (agent, file) => ROUTES['web chat'](agent, undefined, { files: [file] }),
+  responses: (agent, file) => ROUTES.responses(agent, undefined, { input: naming(file.file_id) }),
+  'streamed responses': (agent, file) =>
+    ROUTES['streamed responses'](agent, undefined, { input: naming(file.file_id) }),
+  'background responses': (agent, file) =>
+    ROUTES['background responses'](agent, undefined, { input: naming(file.file_id) }),
+  'chat completions': async (agent, file) => {
+    const messages = attaching(file.file_id);
+    const reply = await remote.post('completions', { model: agent, messages });
+    assert.equal(reply.status, 200, JSON.stringify(reply.body));
+  },
+};
+
+for (const [route, send] of Object.entries(NAMED)) {
+  test(`${route}: code finds the file that the message names`, async () => {
+    const current = begin();
+    const agent = await current.agent('main', { tools: ['execute_code'] });
+    const file = await upload(agent);
+    const before = (await harness.code.inputs()).length;
+    current.script('main', { tools: [table] }, { text: ['Done'] });
+    await send(agent, file);
+
+    assert.deepEqual((await harness.code.inputs()).slice(before), [['table.csv']]);
+    /** The model reads the file at most once, and what the tool can open. */
+    const read = JSON.stringify(harness.provider.attempts[0].messages);
+    const data = Buffer.from(TABLE).toString('base64');
+    assert.equal(read.split(data).length - 1, route === 'web chat' ? 0 : 1);
+    assert.match(read, /\/mnt\/data\/table\.csv/);
+  });
+}
+
+test('background responses: code finds the named file before and after an approval', async () => {
+  const current = begin();
+  const agent = await current.agent('main', { tools: ['execute_code', 'guarded_mcp_plain'] });
+  const file = await upload(agent);
+  const before = (await harness.code.inputs()).length;
+  current.script(
+    'main',
+    { tools: [table] },
+    { tools: [guarded] },
+    { tools: [table] },
+    { text: ['Done'] },
+  );
+  await APPROVED['background responses']({
+    agent,
+    stops: 1,
+    extra: { input: naming(file.file_id) },
+  });
+  assert.deepEqual((await harness.code.inputs()).slice(before), [['table.csv'], ['table.csv']]);
+});
+
+const NOT_FOUND = { responses: 'File not found.', completions: 'File not found.' };
+const SMALLER = 'Remove some attachments or use smaller files and try again.';
+const COUNT = `This turn exceeds the configured attachment count limit (11 > 10). ${SMALLER}`;
+interface Refusal {
+  change?: Json;
+  count?: number;
+  status: number;
+  says: Record<'responses' | 'completions', string>;
+}
+/** Files that a request may not use, and what it is told, whatever tools the agent has. */
+const REFUSED: Record<string, Refusal> = {
+  missing: { status: 404, says: NOT_FOUND },
+  "someone else's": { change: { user: new ObjectId() }, status: 404, says: NOT_FOUND },
+  expired: { change: { expiredAt: new Date(0) }, status: 404, says: NOT_FOUND },
+  'one of too many': {
+    count: 11,
+    status: 413,
+    says: { responses: COUNT, completions: COUNT },
+  },
+  'too large': {
+    change: { bytes: 600 * 1024 * 1024 },
+    status: 413,
+    says: {
+      responses: 'Document inputs exceed the configured size limit.',
+      completions: `This turn exceeds the configured total attachment size limit (629145600 > 134217728). ${SMALLER}`,
+    },
+  },
+};
+
+for (const [name, { change, count = 1, status, says }] of Object.entries(REFUSED)) {
+  test(`a file that is ${name} is refused with and without a code tool`, async () => {
+    const files = harness.store.db.collection('files');
+    for (const tools of [['execute_code'], []]) {
+      const current = begin();
+      const agent = await current.agent('main', { tools });
+      const { file_id } = name === 'missing' ? { file_id: randomUUID() } : await upload(agent);
+      if (change) await files.updateOne({ file_id }, { $set: change });
+      const ids = Array.from({ length: count }, () => file_id);
+      const before = (await harness.code.inputs()).length;
+      const requests = {
+        responses: { model: agent, input: naming(...ids) },
+        completions: { model: agent, messages: attaching(...ids) },
+      } as const;
+      for (const route of ['responses', 'completions'] as const) {
+        const reply = await remote.post(route, requests[route]);
+        assert.equal(reply.status, status);
+        assert.equal(text(reply.body, 'error', 'message'), says[route]);
+      }
+      assert.equal(harness.provider.attempts.length, 0);
+      assert.equal((await harness.code.inputs()).length, before);
+    }
   });
 }
 

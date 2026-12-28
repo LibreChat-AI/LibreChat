@@ -68,6 +68,7 @@ export interface AgentRun {
   signal: AbortSignal;
   conversationId?: string | null;
   requestFiles: NonNullable<InitializeAgentParams['requestFiles']>;
+  namedFileIds?: InitializeAgentParams['namedFileIds'];
   /** The skills switch of an agent that is not saved. */
   skillsToggle?: boolean;
   /** The turn is already in flight, so linked prompts are not counted again. */
@@ -261,6 +262,7 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn, TContext
   const shared = {
     signal,
     requestFiles,
+    namedFileIds: run.namedFileIds,
     requestBody,
     conversationId,
     parentMessageId,

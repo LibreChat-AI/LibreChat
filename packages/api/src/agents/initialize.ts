@@ -1039,6 +1039,9 @@ export interface InitializeAgentParams {
   requestBody?: RequestBody;
   /** Request files */
   requestFiles?: IMongoFile[];
+  /** Stored files that the messages of this turn name and whose content the caller gives the model
+   *  itself. As with files of earlier turns, the tools of the agent can use them. */
+  namedFileIds?: string[];
   /** Host-authorized, hydrated inputs for an isolated execution. Suppresses parent history reads. */
   authorizedRunFiles?: readonly TFile[];
   /** Function to load agent tools */
@@ -1325,6 +1328,7 @@ export async function initializeAgent(
     agent: suppliedAgent,
     loadTools,
     requestFiles = [],
+    namedFileIds = [],
     authorizedRunFiles,
     conversationId,
     endpointOption,
@@ -2014,7 +2018,10 @@ export async function initializeAgent(
     ]);
     const included = (ids: string[]): string[] =>
       leftOut.size === 0 ? ids : ids.filter((fileId) => !leftOut.has(fileId));
-    const fileIds = included(convoFileIds ?? []);
+    const named = included(namedFileIds);
+    const withNamed = (ids: string[]): string[] =>
+      named.length === 0 ? ids : [...new Set([...ids, ...named])];
+    const fileIds = withNamed(included(convoFileIds ?? []));
 
     /** Walk the parent chain and collect file_ids referenced by
      *  any message in the thread (`messages.files[].file_id` +
@@ -2023,8 +2030,8 @@ export async function initializeAgent(
      *  `getUserCodeFiles` — message ids no longer needed at
      *  this layer. */
     const threadFileIds =
-      threadMessages && threadMessages.length > 0
-        ? included(getThreadData(threadMessages, threadAnchor).fileIds)
+      (threadMessages && threadMessages.length > 0) || named.length > 0
+        ? withNamed(included(getThreadData(threadMessages ?? [], threadAnchor).fileIds))
         : undefined;
 
     /* Linear continuation APIs supply no anchor: the Responses API always continues via

@@ -134,6 +134,7 @@ function createChatHost<TToolContext extends WorkspaceAttachmentToolContext>(
         loadTools: deps.loadTools(signal),
         skillStates: access.skillStates,
         requestFiles: connected.requestFiles,
+        namedFileIds: connected.namedFileIds,
         conversationId: connected.conversationId,
         parentMessageId: connected.parentMessageId,
         allowedProviders: connected.allowedProviders,
