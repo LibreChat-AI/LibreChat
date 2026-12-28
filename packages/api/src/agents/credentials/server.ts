@@ -8,10 +8,10 @@ import type { SecretAgent } from './slots';
 import { decryptCredential } from '~/crypto/credentials';
 import { getRunSecrets } from '~/agents/host/context';
 import { getOptionalUserVars } from '~/mcp/optional';
+import { getSecretOwner, usesSecret } from './slots';
 import { allowsSecrets } from '../secrets/refusal';
 import { AgentCredentialError } from './errors';
 import { carriesPerson } from '~/mcp/utils';
-import { usesSecret } from './slots';
 
 /** The slot of an MCP server, by the name it has in the configuration. */
 export const getServerSlot = (serverName: string): string => `${Constants.mcp_prefix}${serverName}`;
@@ -75,7 +75,7 @@ export function bindAgentKey<T extends ParsedServerConfig>(
   if (!usesSecret(agent, getServerSlot(serverName))) return server;
   return {
     ...server,
-    agentKey: { agentId: agent?.id ?? '', allowed: allowsSecrets(config ?? undefined) },
+    agentKey: { agentId: getSecretOwner(agent), allowed: allowsSecrets(config ?? undefined) },
   };
 }
 

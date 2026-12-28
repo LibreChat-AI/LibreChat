@@ -7,7 +7,7 @@ import type { AgentSecretReader, AgentSecretValues } from './store';
 import type { WebSearchAuthResult, WebSearchEnv } from '~/web/web';
 import type { SecretAgent } from './slots';
 import type { Redactor } from './redact';
-import { getCredentialSlot, getOwnField, isSecretField, usesSecret } from './slots';
+import { usesSecret, getOwnField, isSecretField, getSecretOwner, getCredentialSlot } from './slots';
 import { getOwnWebSearchFields, loadOwnWebSearchAuth } from '~/web/own';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { allowsSecrets } from '../secrets/refusal';
@@ -104,7 +104,7 @@ export function createToolCredentials({
     isSensitive: (field: string) => boolean,
   ): Promise<AgentSecretValues> {
     if (!allowsSecrets(config ?? undefined)) throw new AgentCredentialError('keys_disabled');
-    const agentId = agent?.id;
+    const agentId = getSecretOwner(agent);
     let values: AgentSecretValues | null;
     try {
       values = agentId ? await readAgentSecret({ agentId, tool }) : null;

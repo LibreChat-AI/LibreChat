@@ -1,4 +1,4 @@
-import { Tools } from 'librechat-data-provider';
+import { stripAgentIdSuffix, Tools } from 'librechat-data-provider';
 import type { AgentSecretField, TCustomConfig, TPlugin } from 'librechat-data-provider';
 import type { WebSearchEnv } from '~/web/web';
 import { toolkitParent } from '~/tools/toolkits/mapping';
@@ -34,6 +34,10 @@ export interface SecretAgent {
 
 export const usesSecret = (agent: SecretAgent | null | undefined, slot: string): boolean =>
   agent?.secret_tools?.includes(slot) === true;
+
+/** Whose secrets an agent uses. One that answers beside another one has a number after its saved id. */
+export const getSecretOwner = (agent: SecretAgent | null | undefined): string =>
+  stripAgentIdSuffix(agent?.id ?? '');
 
 /** The field a key is saved under, where a tool also reads the deployment's from others. */
 export const getOwnField = (authField: string): string => authField.split('||')[0];

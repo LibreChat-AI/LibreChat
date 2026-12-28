@@ -62,6 +62,13 @@ describe('a built-in tool that uses a secret of the agent', () => {
     expect(readAgentSecret.mock.calls).toEqual([[{ agentId: 'agent_1', tool: 'flux' }]]);
   });
 
+  it('gets it also for an agent that runs beside another one', async () => {
+    readAgentSecret.mockResolvedValue({ FLUX_API_KEY: agentKey });
+    const beside = create({ agent: { ...agent, id: 'agent_1____1' } });
+    await beside.values('flux', ['FLUX_API_KEY']);
+    expect(readAgentSecret).toHaveBeenCalledWith({ agentId: 'agent_1', tool: 'flux' });
+  });
+
   it('shares the secrets of its toolkit', () => {
     expect(create({ agent }).has('image_edit_oai')).toBe(true);
   });

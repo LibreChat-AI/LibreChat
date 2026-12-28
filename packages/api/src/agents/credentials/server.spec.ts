@@ -152,6 +152,13 @@ describe('a server that is bound to an agent', () => {
     expect(bindAgentKey(server, { serverName: 'files', agent: other })).toBe(server);
   });
 
+  it('is found also for an agent that runs beside another one', () => {
+    const beside = { ...agent, id: `${agent.id}____1` };
+    expect(bindAgentKey(server, { serverName: 'files', agent: beside })).toEqual(
+      bindAgentKey(server, { serverName: 'files', agent }),
+    );
+  });
+
   it('never gets the values of the person', async () => {
     const bound = bindAgentKey(server, { serverName: 'files', agent });
     const findPluginAuthsByKeys = jest.fn(async () => []);
