@@ -71,3 +71,48 @@ export function computeShareChanges(
 
   return { updated, removed };
 }
+
+/**
+ * The working list on a newer read of the persisted one: what the person added, removed or changed
+ * since `before` is applied to `server`, and everything they did not touch is as the server has it.
+ */
+export function rebaseShares(
+  before: TPrincipal[],
+  draft: TPrincipal[],
+  server: TPrincipal[],
+): TPrincipal[] {
+  const base = new Map(before.map((share) => [principalKey(share), share]));
+  const kept = new Set(draft.map(principalKey));
+  const edits = new Map<string, Pick<TPrincipal, 'accessRoleId' | 'viewInsights'>>();
+  const added: TPrincipal[] = [];
+  for (const share of draft) {
+    const { accessRoleId, viewInsights } = share;
+    const original = base.get(principalKey(share));
+    if (!original) {
+      added.push(share);
+    } else if (original.accessRoleId !== accessRoleId || original.viewInsights !== viewInsights) {
+      edits.set(principalKey(share), { accessRoleId, viewInsights });
+    }
+  }
+
+  const rebased = server.flatMap((share) => {
+    const key = principalKey(share);
+    if (base.has(key) && !kept.has(key)) {
+      return [];
+    }
+    /* One the person added may be saved by now, under its local ID. */
+    const own = added.findIndex(
+      (other) =>
+        principalKey(other) === key ||
+        (other.type === share.type &&
+          other.idOnTheSource != null &&
+          other.idOnTheSource === share.idOnTheSource),
+    );
+    if (own === -1) {
+      return [{ ...share, ...edits.get(key), isExisting: true }];
+    }
+    const [{ accessRoleId, viewInsights }] = added.splice(own, 1);
+    return [{ ...share, accessRoleId, viewInsights, isExisting: true }];
+  });
+  return [...rebased, ...added];
+}

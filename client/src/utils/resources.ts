@@ -9,6 +9,8 @@ export interface ResourceConfig {
   defaultViewerRoleId: AccessRoleIds;
   defaultEditorRoleId: AccessRoleIds;
   defaultOwnerRoleId: AccessRoleIds;
+  /** Sharing names no owner: the server decides who may share, and the list may be empty. */
+  ownerless?: boolean;
   getResourceUrl?: (resourceId: string) => string;
   getResourceName: (resourceName?: string, localize?: ResourceLocalize) => string;
   getShareMessage: (resourceName?: string, localize?: ResourceLocalize) => string;
@@ -113,6 +115,17 @@ export const RESOURCE_CONFIGS: Partial<Record<ResourceType, ResourceConfig>> = {
     getManageMessage: (name, localize) =>
       `${localize?.('com_marketplace_listing_manage') ?? ''} ${name || localize?.('com_marketplace_listing_default') || ''}`.trim(),
     getCopyUrlMessage: (localize) => localize?.('com_marketplace_listing_url_copied') ?? '',
+  },
+  [ResourceType.SLACK_BOT]: {
+    resourceType: ResourceType.SLACK_BOT,
+    defaultViewerRoleId: AccessRoleIds.SLACK_BOT_MANAGER,
+    defaultEditorRoleId: AccessRoleIds.SLACK_BOT_MANAGER,
+    defaultOwnerRoleId: AccessRoleIds.SLACK_BOT_MANAGER,
+    ownerless: true,
+    getResourceName: (name?: string) => name || 'Slack',
+    getShareMessage: (name?: string) => name || 'Slack',
+    getManageMessage: (name?: string) => `Manage access for ${name || 'Slack'}`,
+    getCopyUrlMessage: () => '',
   },
   [ResourceType.EVENT_CONNECTION]: {
     resourceType: ResourceType.EVENT_CONNECTION,

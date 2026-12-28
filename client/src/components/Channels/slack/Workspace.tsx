@@ -4,15 +4,15 @@ import { Alert, Button } from '@librechat/client';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
 import type { SlackWorkspace } from 'librechat-data-provider';
+import { useSlackRoutes, useSlackWorkspaceDetail } from '../useSlackWorkspaces';
 import { channelErrorLabel } from '~/utils/channelErrors';
-import { useSlackRoutes } from '../useSlackWorkspaces';
 import { Body, Footer } from '../Frame';
 import { useLocalize } from '~/hooks';
 import useNotify from '../useNotify';
 import Confirm from '../Confirm';
 import Routes from './Routes';
 import Status from './Status';
-import Access from './Access';
+import Share from './Share';
 
 /** One workspace: its checks, then who may assign agents, then Reconnect and Disconnect. */
 export default function Workspace({
@@ -50,6 +50,9 @@ export default function Workspace({
   const actionRef = useRef<HTMLButtonElement | null>(null);
   const disconnected = workspace.status === 'disconnected';
   const routes = useSlackRoutes(principalKey, workspace.workspaceId);
+  const detail = useSlackWorkspaceDetail(principalKey, workspace.workspaceId);
+  /* Only as the server says; an older one does not, and then nobody is offered it. */
+  const shareable = configured && !disconnected && detail.data?.canShare === true;
   /* Only with no route at all: a workspace that answers in its channels is set up as wanted. */
   const unanswered =
     canManage &&
@@ -122,9 +125,6 @@ export default function Workspace({
             )}
             <Status workspace={workspace} principalKey={principalKey} canManage={canManage} />
             <Routes workspace={workspace} principalKey={principalKey} disabled={busy} />
-            {canManage && (
-              <Access workspace={workspace} principalKey={principalKey} disabled={busy} />
-            )}
           </div>
         </Body>
       )}
@@ -132,6 +132,9 @@ export default function Workspace({
         <Footer>
           {/* The pair stays together, so a row too narrow for three still reads as one. */}
           <div className="flex flex-wrap items-center gap-2">
+            {shareable && (
+              <Share workspace={workspace} principalKey={principalKey} disabled={busy} />
+            )}
             {configured && (
               <Button
                 type="button"

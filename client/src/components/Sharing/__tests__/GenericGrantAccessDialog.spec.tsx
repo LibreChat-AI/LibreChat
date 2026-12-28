@@ -68,10 +68,23 @@ jest.mock('../PublicSharingToggle', () => ({
 }));
 jest.mock('../PeoplePicker', () => ({
   __esModule: true,
-  SelectedPrincipalsList: ({ principles }: { principles: Array<{ name?: string }> }) => (
+  SelectedPrincipalsList: ({
+    principles,
+    onRemoveHandler,
+  }: {
+    principles: Array<{ type: string; id?: string; name?: string }>;
+    onRemoveHandler: (key: string) => void;
+  }) => (
     <ul data-testid="principals-list">
       {principles.map((principal) => (
-        <li key={principal.name}>{principal.name}</li>
+        <li key={principal.name}>
+          {principal.name}
+          <button
+            type="button"
+            aria-label={`remove ${principal.name}`}
+            onClick={() => onRemoveHandler(`${principal.type}-${principal.id}`)}
+          />
+        </li>
       ))}
     </ul>
   ),
@@ -507,5 +520,108 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     expect(onGrantAccess).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: translationEn.com_ui_save })).toBeEnabled();
+  });
+
+  it('saves an empty list that needs no owner against its revision, and reads it again when refused', async () => {
+    const ana = { type: 'user', id: 'ana', name: 'Ana', accessRoleId: 'manager' };
+    const mutateAsync = jest.fn().mockRejectedValue(new Error('changed'));
+    const onSaveSettled = jest.fn();
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    mockUseResourcePermissionState.mockReturnValue(
+      baseState({
+        config: { ...config, ownerless: true, defaultOwnerRoleId: 'manager' },
+        permissionsData: { principals: [ana], public: false, revision: 'm1' },
+        currentShares: [ana],
+        updatePermissionsMutation: { isLoading: false, mutateAsync },
+      }),
+    );
+
+    render(
+      <GenericGrantAccessDialog
+        resourceDbId="workspace-1"
+        resourceName="Engineering"
+        resourceType={ResourceType.SLACK_BOT}
+        onSaveSettled={onSaveSettled}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^com_ui_share_var/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'remove Ana' }));
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+
+    await waitFor(() => expect(onSaveSettled).toHaveBeenCalled());
+    expect(mutateAsync.mock.calls[0][0].data).toEqual({
+      updated: [],
+      removed: [expect.objectContaining({ id: 'ana' })],
+      revision: 'm1',
+    });
+    expect(mockRefetchPermissions).toHaveBeenCalled();
+  });
+
+  describe('an open dialog and a newer read', () => {
+    const ana = { type: 'user', id: 'ana', name: 'Ana', accessRoleId: 'manager' };
+    const ben = { type: 'user', id: 'ben', name: 'Ben', accessRoleId: 'manager' };
+    const read = (overrides: Record<string, unknown>) =>
+      mockUseResourcePermissionState.mockReturnValue(
+        baseState({
+          config: { ...config, ownerless: true, defaultOwnerRoleId: 'manager' },
+          ...overrides,
+        }),
+      );
+    const dialog = () => (
+      <GenericGrantAccessDialog
+        resourceDbId="workspace-1"
+        resourceName="Engineering"
+        resourceType={ResourceType.SLACK_BOT}
+      />
+    );
+
+    it('keeps what the person changed and takes the rest from the newer list', () => {
+      read({ permissionsData: { principals: [ana], public: false, revision: 'm1' } });
+      const { rerender } = render(dialog());
+      fireEvent.click(screen.getByRole('button', { name: /^com_ui_share_var/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'remove Ana' }));
+
+      read({ permissionsData: { principals: [ana, ben], public: false, revision: 'm2' } });
+      rerender(dialog());
+
+      expect(screen.queryByText('Ana')).not.toBeInTheDocument();
+      expect(screen.getByText('Ben')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeEnabled();
+    });
+
+    it('saves nothing while reading it again failed, and keeps the change for the retry', () => {
+      const list = { principals: [ana, ben], public: false, revision: 'm1' };
+      read({ permissionsData: list });
+      const { rerender } = render(dialog());
+      fireEvent.click(screen.getByRole('button', { name: /^com_ui_share_var/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'remove Ana' }));
+
+      read({ permissionsData: list, permissionsError: new Error('boom') });
+      rerender(dialog());
+
+      expect(screen.getByRole('dialog')).toHaveTextContent('com_ui_permissions_failed_load');
+      expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeDisabled();
+
+      read({ permissionsData: list });
+      rerender(dialog());
+
+      expect(screen.queryByText('Ana')).not.toBeInTheDocument();
+      expect(screen.getByText('Ben')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeEnabled();
+    });
+
+    it('stays when the list cannot be read, and says so with a retry inside', () => {
+      read({ permissionsData: undefined });
+      const { rerender } = render(dialog());
+      fireEvent.click(screen.getByRole('button', { name: /^com_ui_share_var/ }));
+
+      read({ permissionsData: undefined, permissionsError: new Error('boom') });
+      rerender(dialog());
+
+      expect(screen.getByRole('dialog')).toHaveTextContent('com_ui_permissions_failed_load');
+      expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+      expect(mockRefetchPermissions).toHaveBeenCalled();
+    });
   });
 });

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   useGetResourcePermissionsQuery,
   useUpdateResourcePermissionsMutation,
@@ -61,11 +61,16 @@ export const useResourcePermissionState = (
     config?.defaultViewerRoleId,
   );
 
+  /** What the public state was last synced to; a value the person has changed since is kept. */
+  const synced = useRef({ isPublic, publicRole });
+
   // Sync state with permissions data when modal opens
   useEffect(() => {
     if (permissionsData && isModalOpen) {
-      setIsPublic(currentIsPublic ?? false);
-      setPublicRole(currentPublicRole);
+      const before = synced.current;
+      synced.current = { isPublic: currentIsPublic, publicRole: currentPublicRole };
+      setIsPublic((value) => (value === before.isPublic ? currentIsPublic : value));
+      setPublicRole((role) => (role === before.publicRole ? currentPublicRole : role));
     }
   }, [permissionsData, isModalOpen, currentIsPublic, currentPublicRole]);
 

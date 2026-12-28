@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Link, CopyCheck } from 'lucide';
 import { AlertCircle } from 'lucide-react';
 import { AccessRoleIds, PrincipalType, ResourceType, SystemRoles } from 'librechat-data-provider';
@@ -27,12 +27,13 @@ import {
   useShareScopes,
   useLocalize,
 } from '~/hooks';
-import { computeShareChanges, dedupeNewShares, principalKey } from './shareChanges';
+import { computeShareChanges, dedupeNewShares, principalKey, rebaseShares } from './shareChanges';
 import UnifiedPeopleSearch from './PeoplePicker/UnifiedPeopleSearch';
 import PublicSharingToggle from './PublicSharingToggle';
 import { SelectedPrincipalsList } from './PeoplePicker';
 import { MenuContainerContext } from './container';
 import { permissionErrorKey } from './errors';
+import { ErrorCard } from '~/components/ui';
 import { getAudience } from './audience';
 import Trigger from './Trigger';
 import { cn } from '~/utils';
@@ -57,6 +58,7 @@ export default function GenericGrantAccessDialog({
   onOpenChange,
   triggerRef,
   sharedWith,
+  onSaveSettled,
 }: {
   resourceDbId?: string | null;
   resourceId?: string | null;
@@ -91,6 +93,8 @@ export default function GenericGrantAccessDialog({
   /** How many it is shared with besides its owner, where the caller knows. The list of them is then
    *  loaded when the dialog opens, and not for the button. */
   sharedWith?: number;
+  /** Called after a save, whether the server took it or refused it. */
+  onSaveSettled?: () => void;
 }) {
   const localize = useLocalize();
   const { user } = useAuthContext();
@@ -150,12 +154,20 @@ export default function GenericGrantAccessDialog({
     config?.defaultViewerRoleId,
   );
 
-  // Sync all shares with current shares when modal opens, marking existing vs new
+  /** The persisted list the working one was last made from. */
+  const synced = useRef<TPrincipal[]>([]);
+  const retryRef = useRef<HTMLButtonElement>(null);
+
+  // A newer read, as after a refused save, keeps what the person changed
   useEffect(() => {
     if (permissionsData && isModalOpen) {
-      const shares = permissionsData.principals || [];
-      setAllShares(shares.map((share) => ({ ...share, isExisting: true })));
-      setHasChanges(false);
+      const server = (permissionsData.principals || []).map((share) => ({
+        ...share,
+        isExisting: true,
+      }));
+      const before = synced.current;
+      synced.current = server;
+      setAllShares((draft) => rebaseShares(before, draft, server));
     }
   }, [permissionsData, isModalOpen]);
 
@@ -260,6 +272,7 @@ export default function GenericGrantAccessDialog({
           removed,
           ...(sendPublicUpdate ? { public: isPublic } : {}),
           ...(sendPublicUpdate && isPublic ? { publicAccessRoleId: publicRole } : {}),
+          ...(permissionsData?.revision != null && { revision: permissionsData.revision }),
         },
       });
 
@@ -272,6 +285,8 @@ export default function GenericGrantAccessDialog({
         status: 'success',
       });
 
+      /* Saved: the next read is taken as it is. */
+      synced.current = allShares;
       setHasChanges(false);
     } catch (error) {
       console.error('Error updating permissions:', error);
@@ -279,12 +294,17 @@ export default function GenericGrantAccessDialog({
         message: localize(permissionErrorKey(error)),
         status: 'error',
       });
+      /* A list saved against a revision is read again, so the next save names the current one. */
+      if (permissionsData?.revision != null) void refetchPermissions();
+    } finally {
+      onSaveSettled?.();
     }
   };
 
   const resetDraft = () => {
     const shares = permissionsData?.principals || [];
-    setAllShares(shares.map((share) => ({ ...share, isExisting: true })));
+    synced.current = shares.map((share) => ({ ...share, isExisting: true }));
+    setAllShares(synced.current);
     setDefaultPermissionId(config?.defaultViewerRoleId);
     setIsPublic(currentIsPublic);
     setPublicRole(currentPublicRole || config?.defaultViewerRoleId || '');
@@ -304,6 +324,7 @@ export default function GenericGrantAccessDialog({
 
   // Check if there's at least one owner (user, group, or public with owner role)
   const hasAtLeastOneOwner =
+    config?.ownerless === true ||
     allShares.some((share) => share.accessRoleId === config?.defaultOwnerRoleId) ||
     (isPublic && publicRole === config?.defaultOwnerRoleId);
 
@@ -311,32 +332,35 @@ export default function GenericGrantAccessDialog({
   const hasPublicChanges = isPublic !== currentIsPublic || publicRole !== currentPublicRole;
   const submitButtonActive = hasChanges || hasPublicChanges;
 
-  /** Without the permissions the button names no audience: it says so and reads them again. */
-  if (permissionsError) {
-    return (
-      <TooltipAnchor
-        description={localize('com_ui_permissions_failed_load')}
-        render={
-          <Button
-            size="sm"
-            type="button"
-            variant={compact ? 'ghost' : 'outline'}
-            disabled={disabled || isFetchingPermissions}
-            onClick={() => refetchPermissions()}
-            aria-label={`${localize('com_ui_retry')}: ${localize('com_ui_permissions_failed_load')}`}
-            className={cn(!compact && 'h-9', buttonClassName)}
-          >
-            {isFetchingPermissions ? (
-              <Spinner className="size-4" />
-            ) : (
-              <AlertCircle className="text-text-destructive size-4" aria-hidden="true" />
-            )}
-            <span>{localize('com_ui_retry')}</span>
-          </Button>
-        }
-      />
-    );
-  }
+  /** Without the permissions the button names no audience: it says so and reads them again. An
+   *  open dialog stays, and says so inside. */
+  const failed = permissionsError != null && !isModalOpen;
+  /** No list to show or change. */
+  const unread = permissionsError != null && permissionsData == null;
+  const retry = failed && (
+    <TooltipAnchor
+      description={localize('com_ui_permissions_failed_load')}
+      render={
+        <Button
+          ref={retryRef}
+          size="sm"
+          type="button"
+          variant={compact ? 'ghost' : 'outline'}
+          disabled={disabled || isFetchingPermissions}
+          onClick={() => refetchPermissions()}
+          aria-label={`${localize('com_ui_retry')}: ${localize('com_ui_permissions_failed_load')}`}
+          className={cn(!compact && 'h-9', buttonClassName)}
+        >
+          {isFetchingPermissions ? (
+            <Spinner className="size-4" />
+          ) : (
+            <AlertCircle className="text-text-destructive size-4" aria-hidden="true" />
+          )}
+          <span>{localize('com_ui_retry')}</span>
+        </Button>
+      }
+    />
+  );
 
   const shareTitle = localize('com_ui_share_var', {
     0: config?.getShareMessage(resourceName, localize),
@@ -346,7 +370,7 @@ export default function GenericGrantAccessDialog({
     audience = getAudience({
       shares: currentShares,
       isPublic: currentIsPublic,
-      ownerRole: config.defaultOwnerRoleId,
+      ownerRole: config.ownerless ? undefined : config.defaultOwnerRoleId,
       userId: user?.id,
     });
   } else if (knownShares != null) {
@@ -366,7 +390,8 @@ export default function GenericGrantAccessDialog({
    *  state lists it, so ownership can be handed over, stepped down from and repaired. */
   const isSelf = (share: TPrincipal) =>
     share.type === PrincipalType.USER && user?.id != null && share.id === user.id;
-  const isOwner = (share: TPrincipal) => share.accessRoleId === config?.defaultOwnerRoleId;
+  const isOwner = (share: TPrincipal) =>
+    !config.ownerless && share.accessRoleId === config.defaultOwnerRoleId;
   const soleOwner =
     !(isPublic && publicRole === config?.defaultOwnerRoleId) &&
     !allShares.some((share) => !isSelf(share) && isOwner(share));
@@ -384,8 +409,14 @@ export default function GenericGrantAccessDialog({
   }
 
   const dialog = (
-    <OGDialog open={isModalOpen} onOpenChange={handleModalOpenChange} triggerRef={triggerRef} modal>
-      {!controlled && (
+    <OGDialog
+      open={isModalOpen}
+      onOpenChange={handleModalOpenChange}
+      triggerRef={failed && !controlled ? retryRef : triggerRef}
+      modal
+    >
+      {retry}
+      {!controlled && !failed && (
         <OGDialogTrigger asChild>
           {children || (
             <Trigger
@@ -438,7 +469,18 @@ export default function GenericGrantAccessDialog({
           aria-busy={isLoadingPermissions}
         >
           {notice}
+          {permissionsError != null && (
+            <ErrorCard
+              message={localize('com_ui_permissions_failed_load')}
+              action={{
+                label: localize('com_ui_retry'),
+                disabled: isFetchingPermissions,
+                onClick: () => void refetchPermissions(),
+              }}
+            />
+          )}
           {showPrincipals &&
+            !unread &&
             (isLoadingPermissions ? (
               <div className="space-y-2" aria-live="polite">
                 <span className="sr-only">{localize('com_ui_loading')}</span>
@@ -480,16 +522,18 @@ export default function GenericGrantAccessDialog({
                 )}
               </>
             ))}
-          {!isLoadingPermissions && (canSharePublic || (hasRevocable && currentIsPublic)) && (
-            <PublicSharingToggle
-              isPublic={isPublic}
-              publicRole={publicRole}
-              onPublicToggle={handlePublicToggle}
-              onPublicRoleChange={handlePublicRoleChange}
-              resourceType={resourceType}
-              className={showPrincipals ? 'pt-2' : undefined}
-            />
-          )}
+          {!isLoadingPermissions &&
+            !unread &&
+            (canSharePublic || (hasRevocable && currentIsPublic)) && (
+              <PublicSharingToggle
+                isPublic={isPublic}
+                publicRole={publicRole}
+                onPublicToggle={handlePublicToggle}
+                onPublicRoleChange={handlePublicRoleChange}
+                resourceType={resourceType}
+                className={showPrincipals ? 'pt-2' : undefined}
+              />
+            )}
           {extra}
         </div>
 
@@ -521,6 +565,8 @@ export default function GenericGrantAccessDialog({
             variant="submit"
             onClick={handleSave}
             disabled={
+              /* A failed read, even beside an earlier list, saves nothing: the draft waits. */
+              permissionsError != null ||
               isLoadingPermissions ||
               updatePermissionsMutation.isLoading ||
               !submitButtonActive ||

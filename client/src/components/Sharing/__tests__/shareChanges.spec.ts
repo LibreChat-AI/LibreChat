@@ -1,6 +1,6 @@
 import { AccessRoleIds, PrincipalType } from 'librechat-data-provider';
 import type { TPrincipal } from 'librechat-data-provider';
-import { computeShareChanges, dedupeNewShares, principalKey } from '../shareChanges';
+import { computeShareChanges, dedupeNewShares, principalKey, rebaseShares } from '../shareChanges';
 
 const principal = (over: Partial<TPrincipal>): TPrincipal => ({
   type: PrincipalType.USER,
@@ -143,5 +143,38 @@ describe('dedupeNewShares', () => {
 
     expect(removed).toHaveLength(0);
     expect(updated.map((p) => p.accessRoleId)).toEqual([AccessRoleIds.AGENT_EDITOR]);
+  });
+});
+
+describe('rebaseShares', () => {
+  const ana = principal({ id: 'ana', name: 'Ana' });
+  const ben = principal({ id: 'ben', name: 'Ben' });
+  const cleo = principal({ id: 'cleo', name: 'Cleo' });
+  const editor = AccessRoleIds.AGENT_EDITOR;
+  const listed = (shares: TPrincipal[]) =>
+    shares.map(({ id, accessRoleId }) => [id, accessRoleId === editor ? 'editor' : 'viewer']);
+
+  it('applies what the person changed to a list someone else changed meanwhile', () => {
+    const dan = principal({ id: 'dan', name: 'Dan' });
+    /* The person removed Ana, made Ben an editor and added Dan; meanwhile Cleo was added. */
+    const rebased = rebaseShares(
+      [ana, ben],
+      [{ ...ben, accessRoleId: editor }, dan],
+      [ana, ben, cleo],
+    );
+
+    expect(listed(rebased)).toEqual([
+      ['ben', 'editor'],
+      ['cleo', 'viewer'],
+      ['dan', 'viewer'],
+    ]);
+  });
+
+  it('brings back nobody someone else removed, and adds nobody twice', () => {
+    const picked = principal({ id: undefined, idOnTheSource: 'oid', name: 'Eve' });
+    const saved = principal({ id: 'eve', idOnTheSource: 'oid', name: 'Eve' });
+    const rebased = rebaseShares([ana], [{ ...ana, accessRoleId: editor }, picked], [saved]);
+
+    expect(listed(rebased)).toEqual([['eve', 'viewer']]);
   });
 });
