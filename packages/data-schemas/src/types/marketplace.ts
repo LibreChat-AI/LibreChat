@@ -208,7 +208,7 @@ export interface IInstall {
   targetId: Types.ObjectId;
   state: InstallState;
   /** Stable code of the failure behind `failed`. */
-  error?: { code: string };
+  error?: { code: string; kind?: ListingKind };
   idempotencyKey: string;
   attempts: number;
   /**

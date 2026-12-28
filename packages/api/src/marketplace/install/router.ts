@@ -72,7 +72,7 @@ export function createMarketplaceInstallRouter(deps: MarketplaceInstallRouterDep
       }
       const result = await run(caller);
       if (!result.ok) {
-        sendFailure(res, result.error.code);
+        sendFailure(res, result.error.code, { kind: result.error.kind });
         return;
       }
       res.json('value' in result ? result.value : result);
