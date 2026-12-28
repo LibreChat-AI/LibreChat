@@ -1,4 +1,4 @@
-import { useMemo, useState, useCallback } from 'react';
+import { useMemo, useCallback } from 'react';
 import { cn, useLocalize } from '@librechat/client';
 import type { PartMetadata, TAttachment } from 'librechat-data-provider';
 import { backgroundTaskOutcome, parseBackgroundTaskOutput } from '../../core/parts/background';
@@ -6,6 +6,7 @@ import { backgroundListGuidanceKeys, backgroundTaskNoticeKey } from './guidance'
 import { toolPanelSpacingClassName } from '../../react/parts/disclosure';
 import useLazyCollapseBody from '../../react/parts/useLazyCollapseBody';
 import { useToolCallIntent } from '../../react/parts/intent';
+import { usePanelChoice } from '../../react/parts/panel';
 import { useMessagePartsHost } from '../../react/host';
 import { imageVerdict } from '../../core/parts/output';
 import BackgroundTaskCard from './BackgroundTaskCard';
@@ -44,7 +45,7 @@ export default function BackgroundTaskCall({
   toolCallId?: string;
 }): React.JSX.Element {
   const localize = useLocalize();
-  const [showRaw, setShowRaw] = useState(false);
+  const [showRaw, setShowRaw] = usePanelChoice('raw');
   const { names: mcpServerNames, icons: mcpIconMap } = useServerIcons();
   const { renderAttachments } = useMessagePartsHost().useToolCallChrome();
   const intent = useToolCallIntent(args);
@@ -220,7 +221,13 @@ export default function BackgroundTaskCall({
               {display != null && (
                 <details
                   className="border-border-inset border-t px-3 py-2"
-                  onToggle={(event) => setShowRaw(event.currentTarget.open)}
+                  open={showRaw}
+                  onToggle={(event) => {
+                    /** The browser also reports the element opening as it is drawn open. */
+                    if (event.currentTarget.open !== showRaw) {
+                      setShowRaw(event.currentTarget.open);
+                    }
+                  }}
                 >
                   <summary className="text-text-secondary hover:text-text-primary focus-visible:ring-focus-subtle cursor-pointer rounded text-xs focus-visible:ring-2 focus-visible:outline-none">
                     {localize('com_ui_background_tasks_raw_details')}

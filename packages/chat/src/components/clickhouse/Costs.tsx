@@ -5,6 +5,7 @@ import type { ReactElement, ReactNode } from 'react';
 import type { EntityGroup, PeriodGroup } from './periods';
 import type { CostEntry } from './types';
 import { countDays, groupByEntity, groupByPeriod, parseLocalDate, sumCosts } from './periods';
+import { usePanelChoice } from '../../react/parts/panel';
 import { formatCredits } from './format';
 import { Section } from './Section';
 import { Fade } from './Fade';
@@ -44,13 +45,13 @@ function CostSection({
   total: number;
   children: ReactNode;
 }): ReactElement {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = usePanelChoice(`cost:${label}`);
   return (
     <Section
       label={label}
       detail={formatCredits(total)}
       open={open}
-      onToggle={() => setOpen((current) => !current)}
+      onToggle={() => setOpen(!open)}
     >
       <div className="w-full">{children}</div>
     </Section>

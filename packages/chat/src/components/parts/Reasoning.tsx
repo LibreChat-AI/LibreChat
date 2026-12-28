@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import copy from 'copy-to-clipboard';
 import { ChevronDown, Lightbulb } from 'lucide-react';
 import { ContentTypes, readableReasoning } from 'librechat-data-provider';
@@ -13,6 +13,7 @@ import {
 } from './Thinking';
 import { toolPanelSpacingClassName, useReasoningExpansion } from '../../react/parts/disclosure';
 import useLazyCollapseBody from '../../react/parts/useLazyCollapseBody';
+import { ReplyContext, useKeptFocus } from '../../react/parts/memory';
 import { useMessagePartsHost } from '../../react/host';
 import { NAV_CLEARANCE, ROW_GLYPH_SLOT } from './rows';
 import useExpandCollapse from './useExpandCollapse';
@@ -164,6 +165,8 @@ const Reasoning: NamedExoticComponent<ReasoningProps> = memo((props: ReasoningPr
   const [isExpanded, setIsExpanded] = useReasoningExpansion(partKeyIndex, showThinking);
   const [isBarVisible, setIsBarVisible] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const partKey = useContext(ReplyContext)?.keyAt(partKeyIndex);
+  const setContainer = useKeptFocus(partKey == null ? undefined : `row:${partKey}`, containerRef);
   const {
     ref: headerRef,
     inViewport: headerInViewport,
@@ -227,7 +230,7 @@ const Reasoning: NamedExoticComponent<ReasoningProps> = memo((props: ReasoningPr
 
   return (
     <div
-      ref={containerRef}
+      ref={setContainer}
       className="group/reasoning"
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
@@ -322,6 +325,8 @@ export const ReasoningCompact: NamedExoticComponent<ReasoningCompactProps> = mem
     const [isBarVisible, setIsBarVisible] = useState(false);
     const [isCopied, setIsCopied] = useState(false);
     const containerRef = useRef<HTMLDivElement>(null);
+    const partKey = useContext(ReplyContext)?.keyAt(partKeyIndex);
+    const setContainer = useKeptFocus(partKey == null ? undefined : `row:${partKey}`, containerRef);
     const {
       ref: headerRef,
       inViewport: headerInViewport,
@@ -377,7 +382,7 @@ export const ReasoningCompact: NamedExoticComponent<ReasoningCompactProps> = mem
 
     return (
       <div
-        ref={containerRef}
+        ref={setContainer}
         className="group/reasoning-compact"
         onMouseEnter={revealBar}
         onMouseLeave={hideBar}

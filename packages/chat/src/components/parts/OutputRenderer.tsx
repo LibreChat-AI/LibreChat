@@ -12,6 +12,7 @@ import {
 } from '../../core/parts/output';
 import { useToolContentPending } from '../../react/parts/disclosure';
 import { NAV_CLEARANCE, PANE_COPY_REVEAL } from './rows';
+import { usePanelChoice } from '../../react/parts/panel';
 import CopyButton from './CopyButton';
 
 export interface OutputSegment {
@@ -62,7 +63,10 @@ export default function OutputRenderer({
   }, [text, variant, terminal, localize]);
   const { text: displayText, rawError, isJson } = extracted;
   const error = extracted.error || forceError;
-  const [showErrorDetails, setShowErrorDetails] = useState(false);
+  /** A card can draw several outputs, so each error's panel is named by what it says. */
+  const [showErrorDetails, setShowErrorDetails] = usePanelChoice(
+    `error:${displayText.length}:${displayText.slice(0, 48)}`,
+  );
   const [isCopied, setIsCopied] = useState(false);
   const outputRef = useRef<HTMLPreElement>(null);
   /** Whether the reader is at the bottom of the box; scrolling up stops the follow. */
@@ -160,7 +164,7 @@ export default function OutputRenderer({
           variant="link"
           size="bare"
           className="text-text-secondary mt-1 block text-xs underline"
-          onClick={() => setShowErrorDetails((prev) => !prev)}
+          onClick={() => setShowErrorDetails(!showErrorDetails)}
         >
           {localize('com_ui_details')}
         </Button>

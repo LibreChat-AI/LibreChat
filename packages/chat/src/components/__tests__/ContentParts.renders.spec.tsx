@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import React, { useMemo } from 'react';
-import { StepTypes } from 'librechat-data-provider';
+import { StepTypes, ContentTypes } from 'librechat-data-provider';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { Agents, TMessage, ToolRating } from 'librechat-data-provider';
 import type { ToolCallGroupExpansionState } from '../parts/ToolCallGroup';
@@ -245,5 +245,138 @@ describe('tool cards of one group while a run streams', () => {
     unmount();
     render(<Reply message={message} open={latest} />);
     expect(header()).toHaveAttribute('aria-expanded', 'false');
+  });
+});
+
+/** A live reply under the placeholder id it streams with. */
+function Turn({
+  message,
+  live = true,
+  messageId = 'question_',
+  conversationId = 'chat',
+}: {
+  message: TMessage;
+  live?: boolean;
+  messageId?: string;
+  conversationId?: string;
+}) {
+  return (
+    <ApprovalProvider>
+      <MessagePartsHostProvider host={host}>
+        <ContentParts
+          messageId={messageId}
+          conversationId={conversationId}
+          content={message.content}
+          isLast
+          isSubmitting={live}
+          isLatestMessage
+          isCreatedByUser={false}
+          showThinking={false}
+        />
+      </MessagePartsHostProvider>
+    </ApprovalProvider>
+  );
+}
+
+const summarized = (message: TMessage): TMessage => ({
+  ...message,
+  content: [
+    ...(message.content ?? []),
+    {
+      type: ContentTypes.ACTIVITY_LABEL,
+      [ContentTypes.ACTIVITY_LABEL]: 'Read three files',
+      activity_label_type: 'phase',
+      activity_start_index: 0,
+      activity_end_index: 3,
+      activity_count: 3,
+      pending: false,
+    } as unknown as NonNullable<TMessage['content']>[number],
+  ],
+});
+
+const phase = () =>
+  screen.getByTestId('activity-phase-card').querySelector<HTMLElement>('[data-fold-toggle]')!;
+const toggle = (name: string) => card(name).getAllByRole('button')[0];
+
+describe('panels a person opened or closed', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  const settle = () => act(() => void jest.advanceTimersByTime(1000));
+
+  it('stays open through an approval, the phase label and the saved reply', () => {
+    let message = running();
+    const { rerender } = render(<Turn message={message} />);
+    fireEvent.click(phase());
+    fireEvent.click(toggle('first'));
+    toggle('first').focus();
+
+    message = pause(message, 2);
+    rerender(<Turn message={message} />);
+    expect(toggle('first')).toHaveAttribute('aria-expanded', 'true');
+    expect(toggle('first')).toHaveFocus();
+
+    message = finish(message, 2, 'the third result');
+    rerender(<Turn message={message} />);
+    settle();
+    expect(phase()).toHaveAttribute('aria-expanded', 'true');
+    expect(header()).toHaveAttribute('aria-expanded', 'true');
+
+    rerender(<Turn message={summarized(message)} live={false} messageId="saved" />);
+    settle();
+    expect(phase()).toHaveAttribute('aria-expanded', 'true');
+    expect(header()).toHaveAttribute('aria-expanded', 'true');
+    expect(toggle('first')).toHaveAttribute('aria-expanded', 'true');
+    expect(toggle('first')).toHaveFocus();
+  });
+
+  it('stays closed when closed by hand', () => {
+    let message = running();
+    const { rerender } = render(<Turn message={message} />);
+    fireEvent.click(phase());
+    fireEvent.click(header());
+
+    message = pause(message, 2);
+    rerender(<Turn message={message} />);
+    expect(header()).toHaveAttribute('aria-expanded', 'false');
+
+    message = finish(message, 2, 'the third result');
+    rerender(<Turn message={summarized(message)} live={false} messageId="saved" />);
+    settle();
+    if (phase().getAttribute('aria-expanded') !== 'true') {
+      fireEvent.click(phase());
+    }
+    expect(header()).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('keeps an opened thought open when the reply takes its saved id', () => {
+    const message: TMessage = {
+      ...running(),
+      content: [
+        { type: ContentTypes.THINK, think: 'Weighing the files' },
+        { type: ContentTypes.TEXT, text: 'Here they are.' },
+      ],
+    };
+    const thought = () => screen.getByRole('button', { name: 'Thoughts' });
+    const { rerender } = render(<Turn message={message} conversationId="new" />);
+    fireEvent.click(thought());
+
+    rerender(<Turn message={message} live={false} messageId="saved" />);
+    expect(thought()).toHaveAttribute('aria-expanded', 'true');
+
+    rerender(<Turn message={message} live={false} messageId="sibling" />);
+    expect(thought()).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('keeps the parameters of a call open when another call joins it in a group', () => {
+    const message = { ...running(), content: running().content?.slice(0, 1) };
+    const parameters = () => card('first').getByRole('button', { name: 'Parameters' });
+    const { rerender } = render(<Turn message={message} />);
+    fireEvent.click(phase());
+    fireEvent.click(parameters());
+
+    rerender(<Turn message={type(message, 1, '{"id"')} />);
+    expect(toggle('first')).toHaveAttribute('aria-expanded', 'true');
+    expect(parameters()).toHaveAttribute('aria-expanded', 'true');
   });
 });
