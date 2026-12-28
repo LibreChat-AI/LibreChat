@@ -11,6 +11,7 @@ import {
   isConvoInAggregateCaches,
 } from '~/utils';
 import { REPLY_NOTIFICATION_DEFAULTS, useReplyAlertPreferences } from './replyNotificationSettings';
+import { runningChats } from '~/components/Conversations/running';
 import { useActiveJobs } from '~/data-provider';
 
 /**
@@ -425,7 +426,6 @@ export default function useReplyWatcher() {
     focusedRefreshMs,
   } = useReplyAlertPreferences();
   const { data: activeJobsData } = useActiveJobs();
-  const activeJobIds = activeJobsData?.activeJobIds;
   /** A completion fetch can outlive the watcher. Signing out or switching accounts unmounts
    *  it, and a response for the previous session must not write into the caches the next
    *  one reads. Tracked on unmount rather than in the jobs effect's cleanup: that effect
@@ -450,10 +450,10 @@ export default function useReplyWatcher() {
   useEffect(() => {
     /* `useActiveJobs` does not retry: a failed poll reads as no information, not as
        every running job having finished. */
-    if (activeJobIds === undefined) {
+    if (activeJobsData?.activeJobIds === undefined) {
       return;
     }
-    const running = new Set(activeJobIds);
+    const running = runningChats(activeJobsData);
     const previous = runningRef.current;
     runningRef.current = running;
 
@@ -496,7 +496,7 @@ export default function useReplyWatcher() {
           queryClient.invalidateQueries([QueryKeys.allConversations]);
         });
     }
-  }, [activeJobIds, queryClient]);
+  }, [activeJobsData, queryClient]);
 
   useEffect(() => {
     const cache = queryClient.getQueryCache();

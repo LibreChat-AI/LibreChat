@@ -3707,6 +3707,7 @@ class GenerationJobManagerClass {
         previewTasks: jobData.previewTasks,
         a2aAnswers: jobData.a2aAnswers,
         runTicketId: jobData.runTicketId,
+        writesChat: jobData.writesChat,
         generationProtocolVersion: jobData.generationProtocolVersion,
         earlyBufferOverflow: jobData.earlyBufferOverflow,
         userMessage: jobData.userMessage,
@@ -11636,6 +11637,23 @@ class GenerationJobManagerClass {
       tenantId,
       (job) => isListedChatJob(job) && !isPrivateScheduleStream(job.streamId),
     );
+  }
+
+  /**
+   * As `getActiveJobIdsForUser`, with the chats that a run with a stream of its own writes into
+   * (`writesChat`). Such a run is listed under its own id, which names no chat.
+   */
+  async getActiveChatsForUser(
+    userId: string,
+    tenantId?: string,
+  ): Promise<{ activeJobIds: string[]; answering: string[] }> {
+    const answering = new Set<string>();
+    const activeJobIds = await this.jobStore.getActiveJobIdsByUser(userId, tenantId, (job) => {
+      if (!isListedChatJob(job) || isPrivateScheduleStream(job.streamId)) return false;
+      if (job.writesChat && job.conversationId) answering.add(job.conversationId);
+      return true;
+    });
+    return { activeJobIds, answering: [...answering] };
   }
 
   /** Returns every generation whose provider can still mutate user-owned data,

@@ -79,6 +79,8 @@ export const titleStreamUrl = (conversationId: string) =>
 /** Response type for active jobs query */
 export interface ActiveJobsResponse {
   activeJobIds: string[];
+  /** The chats that a run writes its answer into without a stream the page can follow. */
+  answering?: string[];
 }
 
 /** Module-level queue for title generation (survives re-renders).
@@ -565,6 +567,16 @@ export function useScheduledChat(conversationId: string | null): TScheduledChat 
     queryKey: scheduledChatKey(conversationId),
     enabled: false,
   }).data;
+}
+
+/** Whether a run with no stream for the page writes into the chat, as the last answer listed it. */
+export function useIsAnswering(conversationId?: string | null): boolean {
+  const { data } = useQuery<ActiveJobsResponse, unknown, boolean>({
+    queryKey: [QueryKeys.activeJobs],
+    enabled: false,
+    select: (jobs) => conversationId != null && jobs.answering?.includes(conversationId) === true,
+  });
+  return data === true;
 }
 
 export function getActiveJobsRefetchInterval(

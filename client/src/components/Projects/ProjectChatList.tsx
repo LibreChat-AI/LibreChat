@@ -15,6 +15,7 @@ import type { CSSProperties, FC, ReactNode } from 'react';
 import type { MeasuredCellParent } from '~/components/Conversations/Conversations';
 import { areConversationListItemFieldsEqual } from '~/components/Conversations/utils';
 import { formatProjectRelativeDate, resolveProjectTimestamp } from './format';
+import { runningChats } from '~/components/Conversations/running';
 import { OverflowTooltip, useRefresh } from '~/components/ui';
 import { useLocalize, useNavigateToConvo } from '~/hooks';
 import { useKeptFailure } from '~/hooks/useLoadFailure';
@@ -220,10 +221,7 @@ const ProjectChatList = ({
   const locale = i18n?.language || undefined;
   const { data: activeJobsData } = useActiveJobs();
   const remScale = useRemScale();
-  const activeJobIds = useMemo(
-    () => new Set(activeJobsData?.activeJobIds ?? []),
-    [activeJobsData?.activeJobIds],
-  );
+  const activeJobIds = useMemo(() => runningChats(activeJobsData), [activeJobsData]);
   const retry = useRefresh(
     {
       isError,

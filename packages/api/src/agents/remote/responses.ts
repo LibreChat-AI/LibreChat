@@ -457,6 +457,7 @@ export async function runRemoteResponse(
     envelope,
     runId: responseId,
     conversationId,
+    writesChat: request.store === true || background,
     record: services.openRecord({
       runId: responseId,
       agentId,

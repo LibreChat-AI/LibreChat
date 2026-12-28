@@ -28,6 +28,7 @@ import PendingTurn from './PendingTurn';
 import MessageNav from './MessageNav';
 import { scroller } from './scroller';
 import Thread from './thread/Thread';
+import Answering from './Answering';
 import HeldSend from './HeldSend';
 
 export type { MessagesThreadProps, MessagesScrollButtonProps };
@@ -298,6 +299,7 @@ export default function MessagesView({
                     </OffscreenRowsProvider>
                   </RowMountProvider>
                 </div>
+                <Answering messages={messages} fullWidth={maximizeChatSpace} />
                 {renderPendingTurn?.({ scrollableRef, messages, maximizeChatSpace })}
               </>
             )}

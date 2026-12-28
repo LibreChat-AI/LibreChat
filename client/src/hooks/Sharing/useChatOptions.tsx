@@ -31,6 +31,7 @@ import DeleteButton from '~/components/Conversations/ConvoOptions/DeleteButton';
 import { useLocalize, useNavigateToConvo, useProjectsAccess } from '~/hooks';
 import { usePlayground } from '~/components/Chat/Playground/usePlayground';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
+import { runningChats } from '~/components/Conversations/running';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import useProjectMenuItem from '~/hooks/Chat/useProjectMenuItem';
 import useArchive from '~/hooks/Conversations/useArchive';
@@ -101,7 +102,7 @@ export default function useChatOptions({
   const chatProjectId = current?.chatProjectId ?? null;
   const title = current?.title ?? '';
   const isTemporary = isTemporaryConversation(current);
-  const isGenerating = activeJobs?.activeJobIds?.includes(conversationId) === true;
+  const isGenerating = runningChats(activeJobs).has(conversationId);
   const canOfferPlayground =
     exportShare.show &&
     conversationId === routeConversationId &&

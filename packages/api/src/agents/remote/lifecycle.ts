@@ -36,6 +36,8 @@ export interface AgentExecutionEnrollmentParams {
   retainTerminalPersistence?: true;
   /** Request a rendering outcome captured before transient generation cleanup. */
   captureTerminalOutcome?: true;
+  /** Whether the answer is stored in the conversation. */
+  writesChat?: boolean;
 }
 
 export interface AgentExecutionEnrollmentDeps {
@@ -653,6 +655,7 @@ export async function enrollAgentExecution(
         responseMessageId: runId,
         ...(params.retainTerminalPersistence && { terminalPersistenceOwner: 'external' as const }),
         ...(runTicketId && { runTicketId }),
+        ...(params.writesChat && { writesChat: true as const }),
       },
     });
   } catch (error) {

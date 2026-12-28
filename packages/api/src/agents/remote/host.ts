@@ -22,6 +22,8 @@ export interface ExecuteAgentRunParams<Result> {
   runId: string;
   conversationId: string;
   clientRequestId?: string;
+  /** Whether the answer is stored in the conversation, so that an open page can say it is coming. */
+  writesChat?: boolean;
   retainTerminalPersistence?: true;
   captureTerminalOutcome?: true;
   /** Server-validated journal identity only; never copied from an API request body. */
@@ -104,6 +106,7 @@ async function hostAgentRun<Result>(
     runId,
     conversationId,
     clientRequestId,
+    writesChat,
     retainTerminalPersistence,
     captureTerminalOutcome,
     resume,
@@ -142,6 +145,7 @@ async function hostAgentRun<Result>(
         agentId,
         protocol: envelope.protocol,
         clientRequestId,
+        writesChat,
         retainTerminalPersistence,
         captureTerminalOutcome,
         isPrincipalActive,

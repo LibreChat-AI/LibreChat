@@ -174,6 +174,8 @@ export interface SerializableJobData {
   a2aAnswers?: string;
   /** See `GenerationJobMetadata.runTicketId`. */
   runTicketId?: string;
+  /** See `GenerationJobMetadata.writesChat`. */
+  writesChat?: true;
   completedAt?: number;
   conversationId?: string;
   error?: string;
@@ -644,6 +646,7 @@ export type JobMetadataPatch = Partial<
     | 'previewTasks'
     | 'a2aAnswers'
     | 'runTicketId'
+    | 'writesChat'
     | 'agentEventDeliveryKey'
     | 'agentEventInvocationKey'
     | 'agentEventInvocationGenerationCreatedAt'

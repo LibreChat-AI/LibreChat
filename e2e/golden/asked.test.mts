@@ -124,12 +124,60 @@ for (const mode of MODES) {
   });
 }
 
+/** The chats that the page marks as being answered, though it has no stream to follow there. */
+const answering = async () =>
+  at(
+    await harness.client.expect('/api/agents/chat/active', { token: harness.owner.token }),
+    'answering',
+  );
+
+/** What the page reads once it is no longer told so. */
+async function readAfter(conversation: string): Promise<unknown[]> {
+  await until('the end of the run', async () =>
+    (await answering()) === undefined ? true : undefined,
+  );
+  const path = `/api/messages/${conversation}`;
+  const messages = await harness.client.expect(path, { token: harness.owner.token });
+  assert.ok(Array.isArray(messages));
+  return messages.map((row) => at(row, 'isCreatedByUser'));
+}
+
+for (const mode of MODES) {
+  test(`${mode}: a page is told of the run until its answer can be read`, { timeout }, async () => {
+    const run = await begin(mode);
+    await stored(run.words);
+    const conversation = String((await turnOf(run.words)).asked?.conversationId);
+    assert.deepEqual(await answering(), [conversation]);
+    run.wait.open();
+    assert.deepEqual(await readAfter(conversation), [true, false]);
+  });
+}
+
+test('completions: a page is told of a run that is stored', { timeout }, async () => {
+  const wait = new Gate();
+  const id = await agent({ wait, text: ['An answer'] });
+  const sent = remote.post('completions', ask('completions', id, 'Hi', { store: true }));
+  try {
+    const [conversation, ...others] = await until('the chat', async () => {
+      const chats = await answering();
+      return Array.isArray(chats) ? chats.map(String) : undefined;
+    });
+    assert.deepEqual(others, []);
+    wait.open();
+    await sent;
+    assert.deepEqual(await readAfter(conversation), [true, false]);
+  } finally {
+    wait.open();
+  }
+});
+
 for (const mode of ['json', 'stream'] as const) {
   test(`${mode}: a question that is not to be stored never is`, { timeout }, async () => {
     const chats = await table('conversations').countDocuments();
     const run = await begin(mode, { store: false });
     await new Promise((resolve) => setTimeout(resolve, 500));
     assert.equal((await question(run.words)).length, 0);
+    assert.equal(await answering(), undefined);
     run.wait.open();
     await run.ended;
     await settled();

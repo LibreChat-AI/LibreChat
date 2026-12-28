@@ -3254,6 +3254,8 @@ export function getGraphApiToken(params: q.GraphTokenParams): Promise<q.GraphTok
 /* Active Jobs */
 export interface ActiveJobsResponse {
   activeJobIds: string[];
+  /** The chats that a run writes its answer into without a stream the page can follow. */
+  answering?: string[];
   /** Of the chat asked about. Absent when none was, or when it cannot be read at the moment. */
   scheduled?: sch.TScheduledChat;
 }

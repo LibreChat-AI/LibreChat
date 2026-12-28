@@ -72,6 +72,17 @@ describe('child-thread jobs in the active chat list', () => {
     });
   });
 
+  it('names the chat that a run with a stream of its own writes into', async () => {
+    await manager.createJob('resp_1', userId, 'api-chat', {
+      initialMetadata: { writesChat: true },
+    });
+    await manager.createJob('resp_2', userId, 'unstored-chat');
+
+    const active = await manager.getActiveChatsForUser(userId);
+    expect(active.activeJobIds.sort()).toEqual([chatId, 'resp_1', 'resp_2'].sort());
+    expect(active.answering).toEqual(['api-chat']);
+  });
+
   it('tells a background child apart from an event-bound one', () => {
     expect(isBackgroundChildJob({ subagentTaskId: 'task-1' })).toBe(true);
     expect(isBackgroundChildJob({ subagentTaskId: '' })).toBe(false);

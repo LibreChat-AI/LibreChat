@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
 import { Constants, QueryKeys } from 'librechat-data-provider';
-import type { TScheduledChat } from 'librechat-data-provider';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import type { TMessage, TScheduledChat } from 'librechat-data-provider';
 import {
   useActiveJobs,
   useScheduledChat,
@@ -32,11 +32,22 @@ function hasEnded(before: TScheduledChat, next: TScheduledChat): boolean {
   );
 }
 
+/** Whether the last message of the chat, as far as it is loaded, still waits for an answer. */
+function useEndsInQuestion(conversationId: string | null): boolean {
+  const { data } = useQuery<TMessage[], unknown, boolean>({
+    queryKey: [QueryKeys.messages, conversationId],
+    enabled: false,
+    select: (messages) => messages[messages.length - 1]?.isCreatedByUser === true,
+  });
+  return data === true;
+}
+
 /**
- * Shows the answer a schedule wrote into the open chat. Such a run has a private stream, so
- * there is nothing to attach to: the page learns when the next run is planned from an
- * active-jobs answer, stays quiet until then, asks while the run is due or going on, and reads
- * the messages again once it is over.
+ * Shows the answer that a schedule, or a run started through the API, wrote into the open chat.
+ * Such a run has a private stream, so there is nothing to attach to. The active-jobs answer names
+ * the chats that API runs write into. What schedules plan for the chat comes with it too: the page
+ * stays quiet until then, asks while the run is due or going on, and reads the messages again once
+ * it is over.
  */
 export default function useScheduledAnswer(
   conversationId: string | null | undefined,
@@ -44,13 +55,10 @@ export default function useScheduledAnswer(
 ): void {
   const queryClient = useQueryClient();
   const { data: config } = useGetStartupConfig();
-  const id =
-    conversationId != null &&
-    conversationId !== Constants.NEW_CONVO &&
-    fixedSchedulesEnabled(config?.interface?.schedules)
-      ? conversationId
-      : null;
-  const { data: jobs, dataUpdatedAt } = useActiveJobs(id != null);
+  const chat =
+    conversationId != null && conversationId !== Constants.NEW_CONVO ? conversationId : null;
+  const id = fixedSchedulesEnabled(config?.interface?.schedules) ? chat : null;
+  const { data: jobs, dataUpdatedAt } = useActiveJobs(chat != null);
   const plan = useScheduledChat(id);
   const nextRunAt = plan?.nextRunAt;
   /** The chat whose messages may be older than its last scheduled run. Every mark is a new
@@ -65,6 +73,32 @@ export default function useScheduledAnswer(
     failures.current.inARow = 0;
     setStale({ id: chat });
   }, []);
+
+  /** A run with a stream of its own, such as one started through the API, stores its question as
+   *  it begins and its answer before it ends. */
+  const listed = jobs == null || chat == null ? undefined : jobs.answering?.includes(chat) === true;
+  const written = useRef<{ chat: string; listed: boolean } | null>(null);
+  useEffect(() => {
+    if (chat == null || listed == null) {
+      return;
+    }
+    const last = written.current;
+    written.current = { chat, listed };
+    if (last?.chat === chat && last.listed !== listed) {
+      mark(chat);
+    }
+  }, [chat, listed, mark]);
+
+  /** Nothing polls while no run is known, so a chat that ends in a question asks for one. */
+  const unanswered = useEndsInQuestion(chat) && !isSubmitting;
+  useEffect(() => {
+    if (unanswered) {
+      void queryClient.refetchQueries(
+        { queryKey: [QueryKeys.activeJobs], stale: true },
+        { cancelRefetch: false },
+      );
+    }
+  }, [chat, unanswered, queryClient]);
 
   /** The page's first request has asked already; a chat opened later asks for itself. */
   useEffect(() => {
@@ -139,13 +173,13 @@ export default function useScheduledAnswer(
    *  for it. A read clears only the mark it was started for, and only when nothing else wrote
    *  over it in the meantime. */
   useEffect(() => {
-    if (stale == null || stale.id !== id || isSubmitting) {
+    if (stale == null || stale.id !== chat || isSubmitting) {
       return;
     }
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const failed = failures.current;
-    const messages = [QueryKeys.messages, id];
+    const messages = [QueryKeys.messages, chat];
     const writes = () => queryClient.getQueryState(messages)?.dataUpdateCount ?? 0;
     const reload = async () => {
       let extra = 1;
@@ -182,5 +216,5 @@ export default function useScheduledAnswer(
       failed.waiting = false;
       clearTimeout(timer);
     };
-  }, [id, stale, attempt, isSubmitting, queryClient]);
+  }, [chat, stale, attempt, isSubmitting, queryClient]);
 }

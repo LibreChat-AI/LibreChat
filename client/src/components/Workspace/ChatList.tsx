@@ -8,6 +8,7 @@ import type { ChatTab, ChatSort } from '~/components/Conversations/chatFilters';
 import type { GridMeasurements } from '~/components/ui/VirtualGrid';
 import type { TranslationKeys } from '~/hooks';
 import { formatProjectRelativeDate, resolveProjectTimestamp } from '~/components/Projects/format';
+import { runningChats } from '~/components/Conversations/running';
 import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import { useRelativeClock } from '~/components/Projects/clock';
 import { useKeptFailure } from '~/hooks/useLoadFailure';
@@ -95,10 +96,7 @@ function ChatList({
   const { i18n } = useTranslation();
   const locale = i18n?.language || undefined;
   const { data: activeJobsData } = useActiveJobs();
-  const activeJobIds = useMemo(
-    () => new Set(activeJobsData?.activeJobIds ?? []),
-    [activeJobsData?.activeJobIds],
-  );
+  const activeJobIds = useMemo(() => runningChats(activeJobsData), [activeJobsData]);
   const store = useStore();
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const scrollKeyRef = useRef(scrollKey);

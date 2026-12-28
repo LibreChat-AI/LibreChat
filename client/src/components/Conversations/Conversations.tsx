@@ -19,6 +19,7 @@ import {
 } from './dnd';
 import {
   isStatusGroup,
+  runningChats,
   unlistedRunningIds,
   RUNNING_CHATS_GROUP,
   FINISHED_CHATS_GROUP,
@@ -326,15 +327,14 @@ const Conversations: FC<ConversationsProps> = ({
   const { data: activeJobsData } = useActiveJobs();
   const activeJobIdsRef = useRef<Set<string> | null>(null);
   const activeJobIds = useMemo(() => {
-    const ids = activeJobsData?.activeJobIds ?? [];
-    const next = new Set(ids);
+    const next = runningChats(activeJobsData);
     const previous = activeJobIdsRef.current;
-    if (previous && next.size === previous.size && ids.every((id) => previous.has(id))) {
+    if (previous && next.size === previous.size && [...next].every((id) => previous.has(id))) {
       return previous;
     }
     activeJobIdsRef.current = next;
     return next;
-  }, [activeJobsData?.activeJobIds]);
+  }, [activeJobsData]);
 
   const filteredConversations = useMemo(
     () => rawConversations.filter(Boolean) as TConversation[],
