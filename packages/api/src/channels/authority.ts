@@ -43,6 +43,7 @@ export interface ChannelAuthorityDependencies {
     userId: string,
   ) => Promise<void>;
   readSlackProfile?: SlackProfileReader;
+  requireSlackLinkEmailMatch?: () => Promise<boolean>;
   findUser: (userId: string) => Promise<IUser | null>;
   getRole: (role: string) => Promise<IRole | null>;
   isPrincipalActive: (userId: string) => Promise<boolean>;
@@ -211,6 +212,7 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
       );
     },
     verifyLinkAccount: async (actor, userId) => {
+      if (!(await deps.requireSlackLinkEmailMatch?.())) return true;
       const user = await loadEligibleUser(actor.tenantId, userId);
       if (!user?.emailVerified || !user.email) return false;
       const profile = await deps.readSlackProfile?.(

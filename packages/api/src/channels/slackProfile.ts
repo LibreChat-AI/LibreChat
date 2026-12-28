@@ -115,17 +115,10 @@ export function createSlackProfileReader({
     const { user } = userSchema.parse(body);
     if (user.id !== externalUserId && user.enterprise_user?.id !== externalUserId)
       return { missing: 'other_account' };
-    const scopes = response.headers
-      .get('x-oauth-scopes')
-      ?.split(',')
-      .map((scope) => scope.trim());
-    const address = toEmail(user, teamId);
     return {
       name: toName(user),
       ...(user.tz && isValidTimezone(user.tz) && { timezone: user.tz }),
-      ...(address.missing === 'no_email' && scopes != null && !scopes.includes('users:read.email')
-        ? { missing: 'missing_scope' }
-        : address),
+      ...toEmail(user, teamId),
     };
   }
 

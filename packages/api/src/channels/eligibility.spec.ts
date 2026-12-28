@@ -65,13 +65,7 @@ beforeEach(async () => {
   await scope(async () => {
     [creator, participant] = await mongoose.models.User.create([
       { email: 'creator@example.test', role: 'USER', provider: 'local', tenantId },
-      {
-        email: 'participant@example.test',
-        emailVerified: true,
-        role: 'USER',
-        provider: 'local',
-        tenantId,
-      },
+      { email: 'participant@example.test', role: 'USER', provider: 'local', tenantId },
     ]);
     await mongoose.models.Role.create({
       name: 'USER',
@@ -96,7 +90,6 @@ beforeEach(async () => {
     channels: db,
     identityStorage: createChannelIdentityStorage(mongoose),
     findUser: (id) => db.findUser({ _id: id }),
-    readSlackProfile: async () => ({ email: 'participant@example.test' }),
     getRole: (name) => db.getRoleByName(name),
     getConfig: async (user) => {
       expect(String(user._id)).toBe(String(participant._id));

@@ -83,6 +83,7 @@ const value = <T>(result: ChannelIdentityResult<T>): T => {
 };
 
 const slackEmails = new Map<string, string>();
+let requireSlackLinkEmailMatch = false;
 
 beforeAll(async () => {
   mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
@@ -140,6 +141,7 @@ beforeEach(async () => {
       slack: { teamId: 'T1', appId: 'A1', botUserId: 'UBOT', appIdVerified: true },
     });
   });
+  requireSlackLinkEmailMatch = false;
   acl = new Map(users.map((user) => [user.id, PermissionBits.VIEW]));
   invoked = [];
   fakeNow = undefined;
@@ -170,6 +172,7 @@ beforeEach(async () => {
     getConfig: async () => ({ enabled: true }),
     findUser: (id) => db.findUser({ _id: id }),
     readSlackProfile: async (_channel, actor) => ({ email: slackEmails.get(actor) }),
+    requireSlackLinkEmailMatch: async () => requireSlackLinkEmailMatch,
     getRole: (name) => models.Role.findOne({ name }),
     isPrincipalActive: async () => true,
     getAgentPermissions: async (_id, user) => acl.get(user.id) ?? 0,
@@ -1649,20 +1652,31 @@ async function link(
   return value(await authority.identity.confirm(identity, accepted.linkId, accepted.revision));
 }
 
-it(
-  'does not accept a Slack link in a different signed-in LibreChat account',
-  scoped(async () => {
-    const channel = (await db.getAgentChannel('channel'))!;
-    slackEmails.set('U1', users[0].email);
-    const issued = value(await authority.identity.issue(channelExternalIdentity(channel, 'U1')));
-    const ticket = new URL(issued.url).hash.slice(1);
-    const forwarded = { tenantId, userId: users[1].id, accountLabel: 'Account B' };
-    const pending = value(await authority.identity.preview(forwarded, ticket));
-    expect(await authority.identity.accept(forwarded, ticket, pending.revision)).toEqual({
-      ok: false,
-      error: { code: 'forbidden' },
-    });
-  }),
+it.each([false, true])(
+  'applies email matching only when required for Slack linking (%s)',
+  async (required) => {
+    await scoped(async () => {
+      requireSlackLinkEmailMatch = required;
+      const channel = (await db.getAgentChannel('channel'))!;
+      slackEmails.set('U1', users[0].email);
+      const issued = value(await authority.identity.issue(channelExternalIdentity(channel, 'U1')));
+      const ticket = new URL(issued.url).hash.slice(1);
+      const forwarded = { tenantId, userId: users[1].id, accountLabel: 'Account B' };
+      const pending = value(await authority.identity.preview(forwarded, ticket));
+      const accepted = await authority.identity.accept(forwarded, ticket, pending.revision);
+      if (required) {
+        expect(accepted).toEqual({ ok: false, error: { code: 'forbidden' } });
+      } else {
+        const { linkId, revision } = value(accepted);
+        const confirmation = await authority.identity.confirm(
+          channelExternalIdentity(channel, 'U1'),
+          linkId,
+          revision,
+        );
+        expect(confirmation.ok).toBe(true);
+      }
+    })();
+  },
 );
 
 it(

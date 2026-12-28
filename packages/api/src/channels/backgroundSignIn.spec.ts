@@ -119,7 +119,6 @@ beforeEach(async () => {
         openidId: 'subject',
         openidIssuer: issuer,
         email: 'owner@example.test',
-        emailVerified: true,
       },
     ]);
     await mongoose.models.Role.create({
@@ -146,7 +145,6 @@ beforeEach(async () => {
     channels: db,
     identityStorage: createChannelIdentityStorage(mongoose),
     findUser: (id) => db.findUser({ _id: id }),
-    readSlackProfile: async () => ({ email: 'owner@example.test' }),
     getRole: (name) => db.getRoleByName(name),
     getConfig: async () => ({ enabled: true }),
     isPrincipalActive: db.isAgentTriggerPrincipalActive,

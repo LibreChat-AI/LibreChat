@@ -189,7 +189,7 @@ test('the page that links an account names the Slack account, and works without 
 
   readSlackProfile.mockResolvedValueOnce({ missing: 'missing_scope' });
   const unnamed = await browser('/links/preview').send({ ticket }).expect(200);
-  expect(unnamed.body.value).toMatchObject({ state: 'pending', requiresSlackReconnect: true });
+  expect(unnamed.body.value.state).toBe('pending');
   expect(unnamed.body.value).not.toHaveProperty('actorName');
   expect(unnamed.body.value).not.toHaveProperty('emailMatches');
 

@@ -504,13 +504,7 @@ function OwnedLink({
                   </div>
                 )}
                 {slack && data?.state === 'pending' && (
-                  <Alert variant="warning">
-                    {localize(
-                      slackView?.requiresSlackReconnect
-                        ? 'com_ui_slack_workspaces_scopes'
-                        : 'com_ui_channel_link_slack_caution',
-                    )}
-                  </Alert>
+                  <Alert variant="warning">{localize('com_ui_channel_link_slack_caution')}</Alert>
                 )}
               </div>
             )}
@@ -590,7 +584,6 @@ function OwnedLink({
                 className="w-full"
                 disabled={
                   !enabled ||
-                  slackView?.requiresSlackReconnect ||
                   failed ||
                   accept.isLoading ||
                   redirecting ||

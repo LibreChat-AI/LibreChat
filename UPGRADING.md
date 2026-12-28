@@ -27,16 +27,14 @@ the app again: Slack grants a new scope only then. See
 [Manage a manual connection](https://www.librechat.ai/docs/features/agent_channels/slack/manual_setup#manage-a-manual-connection).
 LibreChat keeps asking Slack, so the channel does not have to be activated again.
 
-## Slack account linking
+## Optional verified email matching for Slack links
 
-New Slack links require the same verified email on the Slack and LibreChat
-accounts. Before upgrading, add the `users:read.email` bot scope to dedicated
-Slack apps and reinstall them. For a shared workspace, update the manifest and
-reconnect the workspace. The generated manifests and workspace authorization
-request include the scope.
-
-Review existing active links if you suspect an incorrect account binding.
-Users can revoke a link and create a new one with the matching verified account.
+To require the Slack and LibreChat accounts to have the same verified email
+before they are linked, set `endpoints.agents.channels.requireSlackLinkEmailMatch`
+to `true`. Shared workspace apps request `users:read.email` when an administrator
+reconnects the workspace. For a dedicated app, update the manifest and reinstall
+the app. The setting defaults to `false`, which preserves the current scope
+requirements.
 
 ## Amazon DocumentDB and secondary reads
 
