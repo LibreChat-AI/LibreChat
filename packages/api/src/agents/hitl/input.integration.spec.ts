@@ -831,7 +831,7 @@ describe('a server of an older revision that asks while its call stays open', ()
     ['denies', denies, 0],
     ['cannot judge', fails, 0],
   ])(
-    'runs with the arguments a person edited when the check %s them',
+    'starts with edited arguments, or not at all: the check %s them',
     async (_what, hook, sent) => {
       const saver = new MemorySaver();
       await start(await build(saver, ['book'], { approval: true }));
