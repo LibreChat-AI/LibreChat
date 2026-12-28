@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^echo_mcp_plain$",
+        "matcher": "^(echo|guarded)_mcp_plain$",
         "hooks": [
           {
             "type": "command",
