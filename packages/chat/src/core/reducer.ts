@@ -31,6 +31,7 @@ import {
 } from './stream/timing';
 import { toolTimingKey, resolveResponseId, bufferDelta } from './stream/state';
 import { claimSubagentUpdate } from './stream/subagent';
+import { adoptDecisions } from './stream/decisions';
 
 export type { StepEvent, StepEffect, StepContext, StreamState } from './stream/state';
 export { createStreamState, resetStreamState, subagentProgressKey } from './stream/state';
@@ -50,6 +51,7 @@ export { syncStreamMessage } from './stream/subagent';
  */
 
 export function reduceStep(state: StreamState, event: StepEvent, ctx: StepContext): StepEffect[] {
+  adoptDecisions(state, ctx);
   const { submission } = ctx;
   const messages = getEventMessages(ctx, submission.messages ?? []);
   const { userMessage } = submission;
