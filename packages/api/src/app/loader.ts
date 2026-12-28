@@ -135,13 +135,16 @@ const ABSOLUTE_FILE_PATH = /^(?:\/(?!\/)|[a-z]:[\\/])/i;
 
 /**
  * The config path as messages may name it. An address can carry a credential in its user info,
- * query or fragment, however it is spelled and whether or not the loader fetches it. So only an
- * absolute path, or a name with no `@` or `:`, is shown as written, less any query. Anything else
- * is named by its scheme, host and path, or not at all.
+ * query or fragment, however it is spelled and whether or not the loader fetches it. So a value is
+ * shown as written only when it has no `?` or `#`, and is an absolute path or has no `@` or `:`.
+ * Anything else is named by its scheme, host and path, or not at all.
  */
 function describeConfigPath(configPath: string): string {
-  if (ABSOLUTE_FILE_PATH.test(configPath) || !/[@:]/.test(configPath)) {
-    return configPath.replace(/\?[\s\S]*/, '');
+  if (
+    !/[?#]/.test(configPath) &&
+    (ABSOLUTE_FILE_PATH.test(configPath) || !/[@:]/.test(configPath))
+  ) {
+    return configPath;
   }
   try {
     const { protocol, host, pathname } = new URL(configPath);
@@ -149,9 +152,9 @@ function describeConfigPath(configPath: string): string {
       return `${protocol}//${host}${pathname}`;
     }
   } catch {
-    /* an address that cannot be parsed is not named */
+    /* a value that cannot be parsed is not named */
   }
-  return 'the CONFIG_PATH address';
+  return 'the CONFIG_PATH value';
 }
 
 function reportPolicyLinkCheck(configPath: string, dropped: string[]): void {

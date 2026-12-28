@@ -583,11 +583,13 @@ describe('createCustomConfigLoader source errors', () => {
   it.each([
     [`HTTPS://config.example/librechat.yaml?private_token=${secret}`, address],
     [`ftp://user:${secret}@config.example/librechat.yaml`, 'ftp://config.example/librechat.yaml'],
-    [`config.example/librechat.yaml?token=${secret}`, 'config.example/librechat.yaml'],
-    [`user:${secret}@config.example/librechat.yaml`, 'the CONFIG_PATH address'],
-    [`//user:${secret}@config.example/librechat.yaml`, 'the CONFIG_PATH address'],
-    [`u:${secret}@config.example/librechat.yaml`, 'the CONFIG_PATH address'],
-    [`${secret}@config.example/librechat.yaml`, 'the CONFIG_PATH address'],
+    [`config.example/librechat.yaml?token=${secret}`, 'the CONFIG_PATH value'],
+    [`config.example/librechat.yaml#private_token=${secret}`, 'the CONFIG_PATH value'],
+    [`/srv/librechat.yaml#private_token=${secret}`, 'the CONFIG_PATH value'],
+    [`user:${secret}@config.example/librechat.yaml`, 'the CONFIG_PATH value'],
+    [`//user:${secret}@config.example/librechat.yaml`, 'the CONFIG_PATH value'],
+    [`u:${secret}@config.example/librechat.yaml`, 'the CONFIG_PATH value'],
+    [`${secret}@config.example/librechat.yaml`, 'the CONFIG_PATH value'],
     ['/home/admin@corp/librechat.yaml', '/home/admin@corp/librechat.yaml'],
     ['C:\\librechat\\librechat.yaml', 'C:\\librechat\\librechat.yaml'],
   ])('names %s safely when it is read as a file', async (configPath, name) => {
