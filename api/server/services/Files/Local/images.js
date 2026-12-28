@@ -85,13 +85,14 @@ function encodeImage(imagePath) {
  */
 async function prepareImagesLocal(req, file) {
   const appConfig = req.config;
-  const { publicPath, imageOutput } = appConfig.paths;
+  const { imageOutput } = appConfig.paths;
   const userPath = path.join(imageOutput, req.user.id);
 
   if (!fs.existsSync(userPath)) {
     fs.mkdirSync(userPath, { recursive: true });
   }
-  const filepath = await resolveLocalFile(publicPath, stripCacheBust(file.filepath));
+  const cleanFilepath = stripCacheBust(file.filepath);
+  const filepath = await resolveLocalFile(imageOutput, cleanFilepath.split('/images/')[1] ?? cleanFilepath);
 
   const promises = [];
   promises.push(updateFile({ file_id: file.file_id }));

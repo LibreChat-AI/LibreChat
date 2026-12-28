@@ -9,7 +9,13 @@ import { stripCacheBust, toLocalUrlPath, fromLocalUrlPath } from './path';
 export interface LocalStoragePaths {
   publicPath: string;
   uploads: string;
+  /** Root that `/images/...` is served from; falls back to `publicPath/images` when unset. */
+  imageOutput?: string;
 }
+
+/** The directory `/images/...` is read, written and deleted under. */
+export const localImageRoot = (paths: LocalStoragePaths): string =>
+  paths.imageOutput ?? path.join(paths.publicPath, 'images');
 
 interface LocalFile {
   file_id: string;
@@ -92,8 +98,13 @@ export function createLocalFileDeleter({
       logger.warn(`Agent File ${file.file_id} is missing filepath, may have been deleted already`);
       return;
     }
-    const filePath = await resolveLocalFile(publicPath, cleanFilepath);
-    if (!subfolder || !isStrictlyWithin(path.join(publicPath, subfolder, ownerId), filePath)) {
+    /** Images are served from the configured image root, everything else from publicPath. */
+    const isImagePath = cleanFilepath.startsWith('/images/');
+    const root = isImagePath ? localImageRoot(req.config.paths) : publicPath;
+    const relative = isImagePath ? cleanFilepath.slice('/images/'.length) : cleanFilepath;
+    const filePath = await resolveLocalFile(root, relative);
+    const ownerDir = isImagePath ? path.join(root, ownerId) : path.join(publicPath, subfolder, ownerId);
+    if (!subfolder || !isStrictlyWithin(ownerDir, filePath)) {
       throw new Error('Invalid file path');
     }
     if ((await deleteRagFile(ragParams)) === false) {
@@ -210,7 +221,7 @@ export async function moveLocalFile(
 }
 
 /**
- * Saves a buffer under `publicPath/images/userId` (served statically) or `uploads/userId`
+ * Saves a buffer under `imageOutput/userId` (served statically; `publicPath/images` when unset) or `uploads/userId`
  * (downloaded through the API) and returns its percent-encoded URL path. Rejects a `fileName`
  * that resolves outside that directory or below it, or that cannot be encoded, before touching the
  * file system.
@@ -229,9 +240,7 @@ export async function saveLocalBuffer({
   basePath?: 'images' | 'uploads';
 }): Promise<string> {
   const directory =
-    basePath === 'images'
-      ? path.join(paths.publicPath, basePath, userId)
-      : path.join(paths.uploads, userId);
+    basePath === 'images' ? path.join(localImageRoot(paths), userId) : path.join(paths.uploads, userId);
   const urlPath = toLocalUrlPath(basePath, userId, fileName);
   await writeLocalFile(directory, fileName, buffer);
   return urlPath;

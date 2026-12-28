@@ -61,8 +61,9 @@ async function saveFileFromURL(
 
     const { bytes, type, dimensions, extension } = await getBufferMetadata(buffer);
 
-    // Construct the outputPath based on the basePath and userId
-    const outputPath = path.join(paths.publicPath, basePath, userId.toString());
+    // Images live under the configured image output root; other base paths stay under publicPath
+    const outputRoot = basePath === 'images' ? paths.imageOutput : path.join(paths.publicPath, basePath);
+    const outputPath = path.join(outputRoot, userId.toString());
 
     // Replace or append the correct extension
     const extRegExp = new RegExp(path.extname(fileName) + '$');
