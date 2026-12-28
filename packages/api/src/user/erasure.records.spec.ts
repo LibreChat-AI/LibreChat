@@ -2,8 +2,6 @@ import { PrincipalType } from 'librechat-data-provider';
 import type { AccountErasureDeps } from './erasure';
 import { eraseAccountData } from './erasure';
 
-jest.mock('@librechat/data-schemas', () => ({ logger: { warn: jest.fn(), error: jest.fn() } }));
-
 /** Account erasure over in-memory records; every other step succeeds and does nothing. */
 function createDeps(keyRuns: Set<string>, configs: Set<string>): AccountErasureDeps {
   const steps: Partial<AccountErasureDeps> = {

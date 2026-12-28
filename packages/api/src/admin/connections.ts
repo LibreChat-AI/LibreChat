@@ -114,6 +114,7 @@ function view(connection: ConnectionView): AdminConnection {
     installation: connection.installation,
     account: { id: connection.account.id, name: connection.account.name },
     status: connection.status,
+    ...(connection.removing && { removing: true }),
     ...(connection.operatorSuspended !== undefined && {
       operatorSuspended: connection.operatorSuspended,
     }),

@@ -676,6 +676,29 @@ describe('resolveCodeExecutionWorkspaceContext', () => {
     },
   );
 
+  it.each([
+    { version: 1, configured: undefined, expected: true },
+    { version: 1, configured: false, expected: undefined },
+    { version: undefined, configured: true, expected: undefined },
+  ])(
+    'allows secrets for commands only when advertised and not opted out: version $version, commandSecrets=$configured',
+    async ({ version, configured, expected }) => {
+      const body = await workspaceStatus([{ id: 'docs' }]).json();
+      if (version) {
+        body.capabilities.workspaceTools.commandSecrets = { version, publicKey: 'A'.repeat(43) };
+      }
+      jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(body));
+      const workspaces = { allowCheckoutSelection: false, commandSecrets: configured };
+      const resolved = await resolveCodeExecutionWorkspaceContext({
+        context: { ...context, codeEnvironmentConfigSchema: { workspaces } },
+        requestedSelections: [{ environmentId: 'personal', workspaceId: 'docs' }],
+        environments,
+        getAppConfig,
+      });
+      expect(resolved.codeWorkspace?.commandSecrets).toBe(expected);
+    },
+  );
+
   it('allows advertised detached commands when the environment sets no workspace policy', async () => {
     const response = workspaceStatus([{ id: 'docs' }]);
     const body = await response.json();

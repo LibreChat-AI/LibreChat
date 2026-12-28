@@ -159,6 +159,11 @@ export function classifyErrorText(text: string): ErrorTextClass {
   }
 
   const json = JSON.parse(jsonString) as ErrorPayload;
+  /** A start that failed on the server answers `{ error }` with the text a failed run would keep. */
+  const inner = readString(json, 'error');
+  if (inner?.startsWith('{') && isJson(inner)) {
+    return classifyErrorText(inner);
+  }
   /**
    * OpenAI-compatible bodies nest their `code` and `type` under `error`. When the top level names
    * neither, that envelope is the payload a renderer reads; a top-level `type`, even a generic one
@@ -176,5 +181,10 @@ export function classifyErrorText(text: string): ErrorTextClass {
     readString(json, 'error') === ErrorTypes.CONTENT_FILTER_BLOCK
       ? ErrorTypes.CONTENT_FILTER_BLOCK
       : undefined;
-  return { kind: 'payload', json, payload, code: topLevelKey ?? nestedKey ?? blocked };
+  /** A start refused over sign-ins keeps the `code` its API callers know; `type` says why. */
+  const refused =
+    readString(json, 'type') === ErrorTypes.MCP_SIGN_IN_REFUSED
+      ? ErrorTypes.MCP_SIGN_IN_REFUSED
+      : undefined;
+  return { kind: 'payload', json, payload, code: refused ?? topLevelKey ?? nestedKey ?? blocked };
 }

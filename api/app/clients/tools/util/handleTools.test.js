@@ -10,6 +10,7 @@ const mockGetMCPServerTools = jest.fn();
 const mockCreateMCPTool = jest.fn();
 const mockCreateMCPTools = jest.fn();
 const mockGetServerConfig = jest.fn();
+const mockReadServerKey = jest.fn();
 const mockGetAccessibleMcpServerNames = jest.fn(async () => []);
 const mockPrimeCodeFiles = jest.fn(async () => ({ files: [], toolContext: undefined }));
 
@@ -36,6 +37,7 @@ jest.mock('@librechat/api', () => {
   const actual = jest.requireActual('@librechat/api');
   return {
     ...actual,
+    createServerKeyReader: () => mockReadServerKey,
     loadWebSearchAuth: (...args) => mockLoadWebSearchAuth(...args),
     createAgentBuilderToolResolver: (deps) => {
       mockAgentBuilderDeps = deps;
@@ -107,11 +109,13 @@ jest.mock('~/config', () => ({
   })),
 }));
 
-const { Calculator } = require('@librechat/agents');
+const { BoundedCalculator } = require('@librechat/api');
 const { Tools, Constants } = require('librechat-data-provider');
 const { ASK_USER_QUESTION_TOOL_NAME, STANDARD_MCP_CAPABILITY_PROFILE } = require('@librechat/api');
 
-const { User, Agent } = require('~/db/models');
+const { encryptV3 } = require('@librechat/data-schemas');
+const { tool } = require('@librechat/agents/langchain/tools');
+const { User, Agent, AgentSecret } = require('~/db/models');
 const PluginService = require('~/server/services/PluginService');
 const { loadTools, loadToolWithAuth } = require('./handleTools');
 const { StructuredSD, availableTools, FluxAPI } = require('../');
@@ -210,7 +214,7 @@ describe('Tool Handlers', () => {
     let loadTool2;
     let loadTool3;
     const sampleTools = [...initialTools, 'calculator'];
-    let ToolClass2 = Calculator;
+    const ToolClass2 = BoundedCalculator;
     let remainingTools = availableTools.filter(
       (tool) => sampleTools.indexOf(tool.pluginKey) === -1,
     );
@@ -1203,6 +1207,149 @@ describe('Tool Handlers', () => {
 
       expect(toolMap[Tools.web_search]).toBeUndefined();
       expect(mockCreateSearchTool).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('a tool that uses a secret of the agent', () => {
+    const agent = (secret_tools) => ({ id: 'agent_keys', secret_tools });
+    const load = (tools, secret_tools, webSearch) =>
+      loadTools({
+        user: fakeUser._id.toString(),
+        agent: agent(secret_tools),
+        tools,
+        webSearch,
+        options: { req: { user: { id: fakeUser._id.toString(), role: 'USER' }, body: {} } },
+      }).then(({ loadedTools }) => loadedTools);
+    const save = async (tool, values) =>
+      AgentSecret.create(
+        await Promise.all(
+          Object.entries(values).map(async ([field, value]) => ({
+            agentId: 'agent_keys',
+            name: `MADE_UP_${field.toUpperCase()}`,
+            uses: { coding: false, fields: [{ tool, field }] },
+            value: await encryptV3(value),
+            setBy: 'editor',
+          })),
+        ),
+      );
+
+    beforeEach(async () => {
+      await AgentSecret.deleteMany({});
+      process.env.FLUX_API_KEY = 'made-up-deployment-key';
+      process.env.SD_WEBUI_URL = 'http://operator.example.test';
+      PluginService.getUserPluginAuthValue.mockResolvedValue('made-up-person-key');
+    });
+    afterEach(() => {
+      delete process.env.FLUX_API_KEY;
+      delete process.env.SD_WEBUI_URL;
+      PluginService.getUserPluginAuthValue.mockReset();
+    });
+
+    it.each([
+      ['the key of the deployment where none is on for it', undefined, 'made-up-deployment-key'],
+      ['the secret of the agent', ['flux'], 'made-up-agent-key'],
+    ])('gets %s', async (_name, secretTools, expected) => {
+      await save('flux', { FLUX_API_KEY: 'made-up-agent-key' });
+      const [flux] = await load(['flux'], secretTools);
+      expect(flux).toBeInstanceOf(FluxAPI);
+      expect(flux.apiKey).toBe(expected);
+    });
+
+    it('reads no secret of an agent for a tool that uses none', async () => {
+      const find = jest.spyOn(AgentSecret, 'find');
+      await load(['flux', 'calculator'], ['google']);
+      expect(find).not.toHaveBeenCalled();
+      find.mockRestore();
+    });
+
+    it('says why the tool does not run instead of taking another key', async () => {
+      const [flux] = await load(['flux'], ['flux']);
+      expect(flux).not.toBeInstanceOf(FluxAPI);
+      expect(flux.name).toBe('flux');
+      await expect(flux.invoke({ prompt: 'a cat' })).rejects.toThrow(/has no value/);
+    });
+
+    it('treats an address that an editor saved as one from outside', async () => {
+      await save('stable-diffusion', { SD_WEBUI_URL: 'http://editor.example.test' });
+      const [own] = await load(['stable-diffusion'], ['stable-diffusion']);
+      expect(own.url).toBe('http://editor.example.test');
+      expect(own.isUserProvidedEndpoint).toBe(true);
+      const [operator] = await load(['stable-diffusion'], []);
+      expect(operator.isUserProvidedEndpoint).toBe(false);
+    });
+
+    it('searches the web with the keys of the agent alone', async () => {
+      await save('web_search', { serperApiKey: 'made-up-serper', firecrawlApiKey: 'made-up-fire' });
+      mockCreateSearchTool.mockImplementationOnce(() =>
+        tool(async () => 'found made-up-serper', {
+          name: 'web_search',
+          description: 'A made-up search',
+          schema: { type: 'object', properties: {} },
+        }),
+      );
+      mockLoadWebSearchAuth.mockClear();
+      const [search] = await load([Tools.web_search], [Tools.web_search], {
+        serperApiKey: '${SERPER_API_KEY}',
+        firecrawlApiKey: '${FIRECRAWL_API_KEY}',
+      });
+      expect(mockLoadWebSearchAuth).not.toHaveBeenCalled();
+      expect(mockCreateSearchTool.mock.calls.at(-1)[0]).toMatchObject({
+        serperApiKey: 'made-up-serper',
+        firecrawlApiKey: 'made-up-fire',
+        jinaApiKey: '',
+      });
+      await expect(search.invoke({})).resolves.toBe('found [secret]');
+    });
+
+    describe('for an MCP server', () => {
+      const name = `search${Constants.mcp_delimiter}files`;
+      const slot = `${Constants.mcp_prefix}files`;
+      const servers = {
+        type: 'streamable-http',
+        url: 'https://files.example.test/mcp',
+        customUserVars: { KEY: { title: 'Key', description: '' } },
+      };
+      const loadServer = async (secret_tools) => {
+        const personal = { [slot]: { KEY: 'made-up-person-key' }, mcp_other: { KEY: 'other' } };
+        await loadTools({
+          user: fakeUser._id.toString(),
+          agent: agent(secret_tools),
+          tools: [name],
+          userMCPAuthMap: personal,
+          options: { req: { user: { id: fakeUser._id.toString(), role: 'USER' }, body: {} } },
+        });
+        return { personal, params: mockCreateMCPTool.mock.calls.at(-1)[0] };
+      };
+
+      beforeEach(() => {
+        mockCreateMCPTool.mockReset().mockResolvedValue({ name });
+        mockReadServerKey.mockReset().mockResolvedValue({ KEY: 'made-up-agent-key' });
+        mockGetServerConfig.mockResolvedValue(servers);
+        mockGetMCPServerTools.mockResolvedValue({});
+      });
+
+      it('is that of the agent, for the tools of this agent alone', async () => {
+        const { params, personal } = await loadServer([slot]);
+        expect(params.config.agentKey).toEqual({ agentId: 'agent_keys', allowed: true });
+        expect(params.userMCPAuthMap).toEqual({
+          [slot]: { KEY: 'made-up-agent-key' },
+          mcp_other: { KEY: 'other' },
+        });
+        expect(personal[slot]).toEqual({ KEY: 'made-up-person-key' });
+      });
+
+      it('is that of the person where no secret is on, and none of the agent is read', async () => {
+        const { params, personal } = await loadServer();
+        expect(params.config).toBe(servers);
+        expect(params.userMCPAuthMap).toBe(personal);
+        expect(mockReadServerKey).not.toHaveBeenCalled();
+      });
+
+      it('is none where the agent has none, and never that of the person', async () => {
+        mockReadServerKey.mockRejectedValue(new Error('made-up'));
+        const { params } = await loadServer([slot]);
+        expect(params.userMCPAuthMap[slot]).toEqual({});
+      });
     });
   });
 

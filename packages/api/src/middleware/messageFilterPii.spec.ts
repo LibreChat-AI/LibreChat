@@ -134,6 +134,7 @@ describe('messageFilterPii middleware', () => {
       message: 'Submitted content contains a private value. Remove it and try again.',
       source: 'skill',
       field: 'name',
+      label: 'private value',
     });
     expect(JSON.stringify(capturedRes.body)).not.toContain(submittedName);
   });

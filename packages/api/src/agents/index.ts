@@ -25,6 +25,8 @@ export * from './stop';
 export * from './lost';
 export * from './queuedCompaction';
 export * from './contact';
+export * from './secrets';
+export * from './credentials';
 export * from './content';
 export * from './actionContent';
 export * from './context';

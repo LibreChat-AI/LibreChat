@@ -369,7 +369,10 @@ const withheldLabels: Record<string, TranslationKeys> = {
   rbac_denied: 'com_ui_events_withheld_access',
 };
 
-type RanRun = Pick<SubscriptionRun, 'status' | 'reason' | 'stopped' | 'withheld'>;
+type RanRun = Pick<SubscriptionRun, 'status' | 'reason' | 'stopped' | 'withheld'> & {
+  /** No process has taken the run yet. */
+  waiting?: true;
+};
 
 /** The refusals that only passed an event over: an edit since, or a follow that is paused. */
 const PASSED_OVER: ReadonlySet<string> = new Set(['changed', ...watchHolds]);
@@ -388,6 +391,7 @@ export const ranWithoutTools = ({ status, withheld }: RanRun): boolean =>
 export const runLabel = (run: RanRun): TranslationKeys => {
   if (run.stopped) return resultWords.stopped;
   if (wasSkipped(run)) return resultWords.skipped;
+  if (run.waiting) return resultWords.waiting;
   return ranWithoutTools(run) ? resultWords.withoutTools : activityRunLabels[run.status];
 };
 
@@ -408,6 +412,7 @@ const errorLabels: Record<string, TranslationKeys> = {
   subscription_only: 'com_ui_events_error_only',
   subscription_follow_only: 'com_ui_events_error_follow_only',
   subscription_not_found: 'com_ui_events_error_not_found',
+  subscription_occupied: 'com_ui_events_connection_occupied',
   subscription_conflict: 'com_ui_events_error_conflict',
   subscription_limit: 'com_ui_events_error_limit',
   subscription_grant_changed: 'com_ui_events_error_grant',
@@ -417,6 +422,8 @@ const errorLabels: Record<string, TranslationKeys> = {
   agent_unavailable: 'com_ui_events_error_agent',
   connection_not_found: 'com_ui_events_error_connection',
   subscription_repositories: 'com_ui_events_error_repositories',
+  subscription_private_access: 'com_ui_events_private_access',
+  subscription_token_access: 'com_ui_events_token_access',
   subscription_hooks: 'com_ui_events_error_hooks',
   connection_unavailable: 'com_ui_events_error_connection_unavailable',
 };

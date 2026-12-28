@@ -388,7 +388,7 @@ export namespace Agents {
     trigger?: TMessageTrigger;
   }
 
-  /** Client-safe state for one MCP authorization prompt that remains actionable. */
+  /** Client-safe state for one sign-in prompt, of an MCP server or an action, that remains actionable. */
   export interface PendingMCPOAuthPrompt {
     stepId: string;
     runId?: string;
@@ -424,7 +424,7 @@ export namespace Agents {
       data?: unknown;
       [key: string]: unknown;
     }>;
-    /** Pending MCP authorization prompts projected from durable stream state. */
+    /** Pending sign-in prompts of MCP servers and actions, projected from durable stream state. */
     pendingOAuthPrompts?: PendingMCPOAuthPrompt[];
     /** Cumulative provider-reported usage for the run; backfills usage totals on resume */
     collectedUsage?: TTokenUsageEvent[];
@@ -1281,6 +1281,8 @@ export type Agent = {
   owner_contact?: AgentOwnerContact;
   /** Per-tool configuration options (deferred loading, allowed callers, etc.) */
   tool_options?: AgentToolOptions;
+  /** The tools and MCP servers that use one of its secrets. The server keeps this list. */
+  secret_tools?: string[];
   /** Attached action registrations, each `${encodedDomain}${actionDelimiter}${action_id}` */
   actions?: string[];
   /** Optional allowlist of skill ObjectIds. Only applies when `skills_enabled`. */
@@ -1301,6 +1303,141 @@ export type Agent = {
   /** In lists only: what the agent runs on, when that is not a model set up here. */
   runtime?: AgentRuntimeKind;
 };
+
+/** Who may use a secret of an agent. */
+export interface AgentSecretUses {
+  /** Commands on connected computers, which find it in the variable of its name. */
+  coding: boolean;
+  /** The fields of built-in tools and MCP servers that it fills. */
+  fields?: AgentSecretFieldUse[];
+}
+
+export interface AgentSecretFieldUse {
+  /** A built-in tool by its key, or an MCP server with its prefix. */
+  tool: string;
+  field: string;
+  /** The server has another address or other headers now, so it does not get the value. */
+  changed?: true;
+}
+
+/** Something that a tool asks for, and that a secret can fill. */
+export interface AgentSecretField {
+  name: string;
+  title?: string;
+  required: boolean;
+  /** Whether the value is a secret. An address or an index name is not. */
+  sensitive: boolean;
+}
+
+/** A tool or MCP server of the agent, and what a secret can do for it. */
+export interface AgentSecretTool {
+  tool: string;
+  kind: 'mcp' | 'builtin';
+  name?: string;
+  icon?: string;
+  /** Whether the agent still has the tool. One without it stays listed while a secret is on. */
+  attached: boolean;
+  fields: AgentSecretField[];
+  /** Whether a field without a secret is filled by each person. Otherwise it stays empty. */
+  combines: boolean;
+  /** Why no secret can be switched on for it. */
+  blocked?: 'signs_in' | 'no_key' | 'unavailable';
+}
+
+/** A secret of an agent, as its editors see it. It never holds the value or a part of it. */
+export interface AgentSecret {
+  name: string;
+  /** The only hosts that receive the value from a command, in a request header. */
+  hosts: string[];
+  uses: AgentSecretUses;
+  /** For people who enter a value of their own, who can all read it. */
+  note?: string;
+  /** Whether a value is there. */
+  saved: boolean;
+  /** Why a value that was saved is gone. */
+  lost?: 'account_deleted';
+  setAt?: string;
+  /** Who saved the value, while that account exists. */
+  setBy?: { id: string; name?: string };
+}
+
+/** Who may run the agent, and so has it use its secrets. */
+export interface AgentSecretAudience {
+  public: boolean;
+  users: number;
+  groups: number;
+  roles: number;
+}
+
+export interface AgentSecretsResponse {
+  secrets: AgentSecret[];
+  tools: AgentSecretTool[];
+  audience: AgentSecretAudience;
+  limits: { maxPerAgent: number; maxNoteLength: number };
+}
+
+export interface AgentSecretRequest {
+  agentId: string;
+  name: string;
+}
+
+/** Without a value, the one that is saved stays. Without `fields`, they stay as they are. */
+export interface SaveAgentSecretRequest extends AgentSecretRequest {
+  hosts: string[];
+  uses: { coding: boolean; fields?: SaveAgentSecretFieldUse[] };
+  note?: string;
+  value?: string;
+}
+
+export interface SaveAgentSecretFieldUse extends Pick<AgentSecretFieldUse, 'tool' | 'field'> {
+  /** Allows the server where it is now, after it changed. */
+  renew?: true;
+}
+
+/** Why a request for a secret was refused. The client has a text for each. */
+export type AgentSecretRefusal =
+  | 'agent_not_found'
+  | 'secret_not_found'
+  | 'secrets_disabled'
+  | 'invalid_request'
+  | 'invalid_name'
+  | 'invalid_value'
+  | 'invalid_hosts'
+  | 'invalid_tool'
+  | 'hosts_needed'
+  | 'note_too_long'
+  | 'name_taken'
+  | 'too_many_secrets'
+  | 'values_too_long'
+  | 'value_needed'
+  | 'internal_error';
+
+/**
+ * A secret of an agent for which this person can save a value of their own. It is used where they
+ * run the agent on their own computer.
+ */
+export interface OwnAgentSecret {
+  agentId: string;
+  /** Missing where the person can no longer open the agent. */
+  agentName?: string;
+  name: string;
+  /** Where the value is sent. With a saved value, only the hosts that were there when it was saved. */
+  hosts: string[];
+  /** Hosts that an editor added since. The value goes there once the person saves it again. */
+  newHosts?: string[];
+  note?: string;
+  setAt?: string;
+}
+
+export interface OwnAgentSecretsResponse {
+  secrets: OwnAgentSecret[];
+}
+
+/** `hosts` are the ones the person was shown. */
+export interface SaveOwnAgentSecretRequest extends AgentSecretRequest {
+  value: string;
+  hosts: string[];
+}
 
 export type TAgentsMap = Record<string, Agent | undefined>;
 

@@ -161,6 +161,8 @@ export const useUpdateAgentMutation = (
           [QueryKeys.agent, variables.agent_id, 'expanded'],
           updatedAgent,
         );
+        /** They are listed with the tools that the agent has now. */
+        queryClient.invalidateQueries([QueryKeys.agentSecrets, variables.agent_id]);
         invalidateAgentMarketplaceQueries(queryClient);
 
         return options?.onSuccess?.(updatedAgent, variables, context);

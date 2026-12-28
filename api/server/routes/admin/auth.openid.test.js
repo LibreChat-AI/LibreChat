@@ -1,3 +1,4 @@
+const cookieParser = require('cookie-parser');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const express = require('express');
@@ -200,6 +201,7 @@ function createIdp(metadata) {
 
 function createApp() {
   const app = express();
+  app.use(cookieParser());
   app.use(express.json());
   app.use(session({ secret: 'openid-session-secret', resave: false, saveUninitialized: false }));
   app.get('/oauth/openid', passport.authenticate('openid', { session: false }));
@@ -215,7 +217,7 @@ async function signIn(app, idp, codeChallenge) {
 
   const { code, state } = idp.authorize(start.headers.location);
   const exchangeCache = mockCaches.get(CacheKeys.ADMIN_OAUTH_EXCHANGE);
-  const storedChallenge = await exchangeCache.get(`pkce:${state}`);
+  const storedChallenge = await exchangeCache.get(`pkce:openid:${state}`);
   const callback = await agent.get(
     `/api/admin/oauth/openid/callback?code=${code}&state=${encodeURIComponent(state)}`,
   );
@@ -228,7 +230,7 @@ async function signIn(app, idp, codeChallenge) {
   return {
     agent,
     storedChallenge,
-    pendingChallenge: await exchangeCache.get(`pkce:${state}`),
+    pendingChallenge: await exchangeCache.get(`pkce:openid:${state}`),
     exchangeCode: panelCallback.searchParams.get('code'),
   };
 }
@@ -328,6 +330,22 @@ describe('admin OpenID sign-in keeps the admin PKCE challenge', () => {
       expect(params.has('nonce')).toBe(false);
       expect(params.has('state')).toBe(codeChallengeMethods == null);
     });
+  });
+
+  it('rejects a callback in a different browser without consuming the initiating browser state', async () => {
+    const idp = createIdp(discovery());
+    await setupOpenId();
+    const app = createApp();
+    const agent = request.agent(app);
+    const start = await agent.get(`/api/admin/oauth/openid?code_challenge=${codeChallenge}`);
+    const { code, state } = idp.authorize(start.headers.location);
+    const callbackPath = `/api/admin/oauth/openid/callback?code=${code}&state=${state}`;
+
+    const wrongBrowser = await request(app).get(callbackPath).expect(302);
+    expect(new URL(wrongBrowser.headers.location).searchParams.get('error')).toBe('auth_failed');
+
+    const initiatingBrowser = await agent.get(callbackPath).expect(302);
+    expect(new URL(initiatingBrowser.headers.location).searchParams.get('code')).toBeTruthy();
   });
 
   it.each([

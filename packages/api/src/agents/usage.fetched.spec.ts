@@ -10,6 +10,7 @@ import {
   findMatchingPattern,
 } from '~/utils/tokens';
 import { createApplicationBillingQuote } from './responses/accounting';
+import { toBillingTokenConfig } from '~/endpoints/custom/initialize';
 import { computeUsageCostUSD, recordCollectedUsage } from './usage';
 import { buildTokenConfigMap } from '~/endpoints/pricing';
 
@@ -189,5 +190,166 @@ describe('billing with a fetched price list that states no usable price', () => 
     });
 
     expect(Number(quote(usage)?.amount)).toBeCloseTo(0.07575);
+  });
+});
+
+describe('billing a routing variant of a listed model', () => {
+  /** A model the standard tables do not know, so a missed list entry shows. */
+  const id = 'vendor/newcomer';
+  const config = () =>
+    processModelData({
+      data: [
+        {
+          id,
+          context_length: 200_000,
+          pricing: { prompt: '0.000002', completion: '0.000004', input_cache_read: '0.0000002' },
+        },
+      ],
+    });
+  const call = (name: string): UsageMetadata => ({
+    ...usage,
+    model: name,
+    input_token_details: { cache_read: 90_000 },
+  });
+  const listed = 20_000 + 18_000 + 4_000;
+
+  it.each([':nitro', ':floor', ':exacto', ':online', ':online:nitro'])(
+    'charges, reports and advertises %s at the listed prices of the model',
+    async (suffix) => {
+      const name = `${id}${suffix}`;
+
+      expect(await debit(config(), call(name))).toBeCloseTo(listed);
+      expect(computeUsageCostUSD(call(name), pricing, config())).toBeCloseTo(listed / 1e6);
+      const map = buildTokenConfigMap(
+        {
+          modelsConfig: { OpenRouter: [name] },
+          endpointTokenConfigs: { OpenRouter: config() },
+          includePricing: true,
+        },
+        pricing,
+      );
+      expect(map.OpenRouter[name]).toMatchObject({ prompt: 2, completion: 4 });
+      expect(map.OpenRouter[name].cacheRead).toBeCloseTo(0.2);
+    },
+  );
+
+  it('keeps a wildcard or an entry for the variant itself ahead of the model', async () => {
+    const priced = { prompt: 2, completion: 4, context: 200_000 };
+    const wildcard = { [id]: priced, '*': { ...priced, prompt: 1, completion: 1 } };
+    const own = { [id]: priced, [`${id}:nitro`]: { ...priced, prompt: 3 } };
+
+    expect(await debit(wildcard, call(`${id}:nitro`))).toBeCloseTo(100_000 + 1_000);
+    expect(await debit(own, call(`${id}:nitro`))).toBeCloseTo(300_000 + 4_000);
+  });
+
+  it('leaves the prices an admin wrote to the names they are written for', async () => {
+    const admin = toBillingTokenConfig({ [id]: { prompt: 2, completion: 4, context: 200_000 } });
+
+    expect(await debit(admin, call(`${id}:nitro`))).toBeCloseTo(101_000 * 6);
+  });
+
+  it('does not take a tag of another kind for a routing variant', async () => {
+    expect(await debit(config(), call(`${id}:free`))).toBeCloseTo(101_000 * 6);
+  });
+});
+
+describe('billing long input with a fetched price list', () => {
+  const id = 'openai/gpt-6-astra';
+  const list = (overrides: unknown) =>
+    processModelData({
+      data: [
+        {
+          id,
+          context_length: 1_050_000,
+          pricing: {
+            prompt: '0.000002',
+            completion: '0.00001',
+            input_cache_read: '0.0000001',
+            input_cache_write: '0.0000025',
+            overrides,
+          } as never,
+        },
+      ],
+    });
+  const tier = {
+    min_prompt_tokens: 272_000,
+    prompt: '0.000004',
+    completion: '0.000015',
+    input_cache_read: '0.0000002',
+    input_cache_write: '0.000005',
+  };
+  const call = (input: number): UsageMetadata => ({
+    model: id,
+    provider: 'openrouter',
+    input_tokens: input,
+    output_tokens: 1_000,
+    input_token_details: { cache_read: 200_000, cache_creation: 50_000 },
+  });
+  /** 50,000 (or 22,000) uncached, 200,000 read, 50,000 written and 1,000 out. */
+  const long = 50_000 * 4 + 200_000 * 0.2 + 50_000 * 5 + 1_000 * 15;
+
+  it('charges and reports a prompt above the tier at its prices', async () => {
+    expect(await debit(list([tier]), call(300_000))).toBeCloseTo(long);
+    expect(computeUsageCostUSD(call(300_000), pricing, list([tier]))).toBeCloseTo(long / 1e6);
+  });
+
+  it('keeps the listed prices up to the tier', async () => {
+    expect(await debit(list([tier]), call(272_000))).toBeCloseTo(
+      22_000 * 2 + 200_000 * 0.1 + 50_000 * 2.5 + 1_000 * 10,
+    );
+  });
+
+  it('charges the highest tier the prompt is above, over the listed prices', async () => {
+    const tiers = [
+      { min_prompt_tokens: 32_000, prompt: '0.000003', input_cache_write: '0.000009' },
+      { min_prompt_tokens: 272_000, prompt: '0.000004' },
+    ];
+
+    expect(await debit(list(tiers), call(300_000))).toBeCloseTo(
+      50_000 * 4 + 200_000 * 0.1 + 50_000 * 2.5 + 1_000 * 10,
+    );
+  });
+
+  it.each([
+    ['a time window', [{ utc_start: 1630, utc_end: 30, prompt: '0.00001' }]],
+    ['a tier bound to a time window', [{ ...tier, utc_start: 1630, utc_end: 30 }]],
+    ['a malformed tier', [{ ...tier, min_prompt_tokens: 'many' }]],
+    ['a malformed list', 'none'],
+  ])('keeps the listed prices for %s', async (_name, overrides) => {
+    expect(await debit(list(overrides), call(300_000))).toBeCloseTo(
+      50_000 * 2 + 200_000 * 0.1 + 50_000 * 2.5 + 1_000 * 10,
+    );
+  });
+
+  it('charges a call without cache usage at the tier', async () => {
+    const plain: UsageMetadata = {
+      model: id,
+      provider: 'openrouter',
+      input_tokens: 300_000,
+      output_tokens: 1_000,
+    };
+    const spendTokens = jest.fn();
+    const insertMany = jest.fn().mockResolvedValue(undefined);
+
+    await recordCollectedUsage(
+      {
+        pricing,
+        bulkWriteOps: { insertMany, updateBalance: jest.fn() },
+        spendTokens,
+        spendStructuredTokens: jest.fn(),
+      },
+      {
+        user: 'user',
+        conversationId: 'conversation',
+        context: 'title',
+        collectedUsage: [plain],
+        endpointTokenConfig: list([tier]),
+      },
+    );
+
+    expect(insertMany.mock.calls[0][0]).toMatchObject([
+      { tokenType: 'prompt', rate: 4, tokenValue: -1_200_000 },
+      { tokenType: 'completion', rate: 15, tokenValue: -15_000 },
+    ]);
   });
 });

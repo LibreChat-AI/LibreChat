@@ -108,6 +108,9 @@ function scopesForFeature(
     if (client === 'github_app')
       return overrides?.[feature] ?? DEFAULT_INTEGRATION_SCOPES.github.github_app[feature];
     const d = DEFAULT_INTEGRATION_SCOPES.github.oauth_app;
+    if (feature === 'events' && input.privateRepos && !input.features.pulls) {
+      return [...(overrides?.events ?? d.events), ...(overrides?.pullsPrivate ?? d.pullsPrivate)];
+    }
     if (feature !== 'pulls') return overrides?.[feature] ?? d[feature];
     const base = overrides?.pulls ?? d.pulls;
     return input.privateRepos ? [...base, ...(overrides?.pullsPrivate ?? d.pullsPrivate)] : base;

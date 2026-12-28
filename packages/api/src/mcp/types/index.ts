@@ -233,6 +233,11 @@ export type ParsedServerConfig = MCPOptions & {
    * stored config remains safe if the author's role is downgraded.
    */
   author?: string;
+  /**
+   * The agent whose own key this copy of the configuration is used with; see `bindAgentKey`. It is
+   * set for one run and never stored. `allowed` says whether agents may have keys at all.
+   */
+  agentKey?: { agentId: string; allowed: boolean };
 };
 
 export type AddServerResult = {

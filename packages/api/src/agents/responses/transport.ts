@@ -13,6 +13,7 @@ import { CONCURRENCY_RETRY_AFTER_SECONDS, CONCURRENT_RUNS_EXCEEDED } from '../li
 import { AgentTriggerDeliveryDeferredError } from '../triggers/engine';
 import { AgentTriggerExecutionError } from '../triggers/host';
 import { selfOriginFromAddress } from '~/app/origin';
+import { wasNotTaken } from '../host/taken';
 import { responseTenantId } from './scope';
 
 export interface BackgroundResponseTransportDependencies {
@@ -192,9 +193,12 @@ function createResponseWorkerTransport(
       // classified outcome with a stream error.
       if (!classified) await response.body?.cancel();
       const named = refusal.safeParse(body);
+      /** A generation on record is one that an earlier try has started. */
+      const notTaken = !confirmed && wasNotTaken(response);
       throw new AgentTriggerExecutionError('Background response admission rejected', {
         mode: 'fire',
-        certainty: response.status >= 500 ? 'ambiguous' : 'definite',
+        certainty: response.status >= 500 && !notTaken ? 'ambiguous' : 'definite',
+        notTaken,
         retryable: expired || response.status >= 500 || response.status === 429,
         code: named.success ? named.data.error.code : 'response_admission_rejected',
         status: response.status,

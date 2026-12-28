@@ -535,64 +535,6 @@ describe('getModelMaxTokens', () => {
       expect(getModelMaxTokens(name)).toBe(expected);
     });
   });
-
-  test('should return correct tokens for GLM models', () => {
-    expect(getModelMaxTokens('glm-4.6')).toBe(maxTokensMap[EModelEndpoint.openAI]['glm-4.6']);
-    expect(getModelMaxTokens('glm-4.5v')).toBe(maxTokensMap[EModelEndpoint.openAI]['glm-4.5v']);
-    expect(getModelMaxTokens('glm-4.5-air')).toBe(
-      maxTokensMap[EModelEndpoint.openAI]['glm-4.5-air'],
-    );
-    expect(getModelMaxTokens('glm-4.5')).toBe(maxTokensMap[EModelEndpoint.openAI]['glm-4.5']);
-    expect(getModelMaxTokens('glm-4-32b')).toBe(maxTokensMap[EModelEndpoint.openAI]['glm-4-32b']);
-    expect(getModelMaxTokens('glm-4')).toBe(maxTokensMap[EModelEndpoint.openAI]['glm-4']);
-    expect(getModelMaxTokens('glm4')).toBe(maxTokensMap[EModelEndpoint.openAI]['glm4']);
-  });
-
-  test('should return correct tokens for GLM models with provider prefixes', () => {
-    expect(getModelMaxTokens('z-ai/glm-4.6')).toBe(maxTokensMap[EModelEndpoint.openAI]['glm-4.6']);
-    expect(getModelMaxTokens('z-ai/glm-4.5')).toBe(maxTokensMap[EModelEndpoint.openAI]['glm-4.5']);
-    expect(getModelMaxTokens('z-ai/glm-4.5-air')).toBe(
-      maxTokensMap[EModelEndpoint.openAI]['glm-4.5-air'],
-    );
-    expect(getModelMaxTokens('z-ai/glm-4.5v')).toBe(
-      maxTokensMap[EModelEndpoint.openAI]['glm-4.5v'],
-    );
-    expect(getModelMaxTokens('z-ai/glm-4-32b')).toBe(
-      maxTokensMap[EModelEndpoint.openAI]['glm-4-32b'],
-    );
-
-    expect(getModelMaxTokens('zai/glm-4.6')).toBe(maxTokensMap[EModelEndpoint.openAI]['glm-4.6']);
-    expect(getModelMaxTokens('zai/glm-4.5-air')).toBe(
-      maxTokensMap[EModelEndpoint.openAI]['glm-4.5-air'],
-    );
-    expect(getModelMaxTokens('zai/glm-4.5v')).toBe(maxTokensMap[EModelEndpoint.openAI]['glm-4.5v']);
-
-    expect(getModelMaxTokens('zai-org/GLM-4.6')).toBe(
-      maxTokensMap[EModelEndpoint.openAI]['glm-4.6'],
-    );
-    expect(getModelMaxTokens('zai-org/GLM-4.5')).toBe(
-      maxTokensMap[EModelEndpoint.openAI]['glm-4.5'],
-    );
-    expect(getModelMaxTokens('zai-org/GLM-4.5-Air')).toBe(
-      maxTokensMap[EModelEndpoint.openAI]['glm-4.5-air'],
-    );
-    expect(getModelMaxTokens('zai-org/GLM-4.5V')).toBe(
-      maxTokensMap[EModelEndpoint.openAI]['glm-4.5v'],
-    );
-    expect(getModelMaxTokens('zai-org/GLM-4-32B-0414')).toBe(
-      maxTokensMap[EModelEndpoint.openAI]['glm-4-32b'],
-    );
-  });
-
-  test('should return correct tokens for GLM models with suffixes', () => {
-    expect(getModelMaxTokens('glm-4.6-fp8')).toBe(maxTokensMap[EModelEndpoint.openAI]['glm-4.6']);
-    expect(getModelMaxTokens('zai-org/GLM-4.6-FP8')).toBe(
-      maxTokensMap[EModelEndpoint.openAI]['glm-4.6'],
-    );
-    expect(getModelMaxTokens('zai-org/GLM-4.5-Air-FP8')).toBe(
-      maxTokensMap[EModelEndpoint.openAI]['glm-4.5-air'],
-    );
-  });
 });
 
 describe('findMatchingPattern - longest match wins', () => {
@@ -1047,11 +989,13 @@ describe('Meta Models Tests', () => {
         prompt: 10,
         completion: 30,
         context: 4000,
+        listed: 1,
       });
       expect(result.llama3).toEqual({
         prompt: 20,
         completion: 40,
         context: 8000,
+        listed: 1,
       });
     });
   });

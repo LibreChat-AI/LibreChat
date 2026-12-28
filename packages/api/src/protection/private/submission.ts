@@ -28,6 +28,7 @@ import { createPrivateTextCipher, createUserTextCipher } from './crypto';
 import { FIXED_SCHEDULE_DISPATCH_PATH } from '../../crypto/jwt';
 import { authorizeAssistantPersistence } from '../assistant';
 import { inspectContent } from '../runtime';
+import { UNPROTECTED } from '../label';
 
 interface PrivateTextMessage {
   messageId?: string;
@@ -141,8 +142,7 @@ export function isPrivateTextChatSubmission(req: Request): boolean {
 function unavailable(): ContentFilterError {
   return new ContentFilterError({
     detectorId: 'pii-pattern',
-    ruleId: 'private-text',
-    label: 'private value that could not be protected',
+    ...UNPROTECTED,
     source: 'message',
     field: 'text',
     provenance: 'user',
@@ -168,6 +168,7 @@ export function rejectUnprotectedDeniedMessage(req: PrivateTextRequest, res: Res
     res.status(400).json({
       error: ErrorTypes.CONTENT_FILTER_BLOCK,
       message: 'Private details could not be protected. Nothing was sent to the model.',
+      rule: UNPROTECTED.ruleId,
     });
     return true;
   }
@@ -189,6 +190,7 @@ export function rejectUnprotectedDeniedMessage(req: PrivateTextRequest, res: Res
   res.status(400).json({
     error: ErrorTypes.CONTENT_FILTER_BLOCK,
     message: 'Private details could not be protected. Nothing was sent to the model.',
+    rule: UNPROTECTED.ruleId,
   });
   return true;
 }
@@ -321,6 +323,7 @@ export function createPrivateTextIngress(
       res.status(400).json({
         error: ErrorTypes.CONTENT_FILTER_BLOCK,
         message: 'Private details could not be protected. Nothing was sent to the model.',
+        rule: UNPROTECTED.ruleId,
       });
     }
   };

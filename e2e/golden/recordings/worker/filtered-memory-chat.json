@@ -27,7 +27,7 @@
             "lastResponseMessageId": "<id:4>",
             "updatedAt": "<time>"
           },
-          "error": "Submitted content contains an unwanted word. Remove it and try again.",
+          "error": "{\"error\":\"content_filter_block\",\"message\":\"Submitted content contains an unwanted word. Remove it and try again.\",\"source\":\"memory\",\"field\":\"value\",\"label\":\"unwanted word\",\"started\":true}",
           "generationProtocolVersion": 2
         },
         "event": "error"
@@ -108,7 +108,7 @@
         "model": "<agent main>",
         "parentMessageId": "<id:2>",
         "sender": "Golden main",
-        "text": "Submitted content contains an unwanted word. Remove it and try again.",
+        "text": "{\"error\":\"content_filter_block\",\"message\":\"Submitted content contains an unwanted word. Remove it and try again.\",\"source\":\"memory\",\"field\":\"value\",\"label\":\"unwanted word\",\"started\":true}",
         "unfinished": false,
         "updatedAt": "<time>",
         "user": "<user>"

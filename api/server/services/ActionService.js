@@ -232,7 +232,8 @@ async function createActionTool({
                   config?.signal,
                 );
                 logger.debug('Received OAuth Authorization response', { action_id, identifier });
-                data.delta.auth = undefined;
+                /** Empty, not absent: a prompt stored for a reload ends only with a value. */
+                data.delta.auth = '';
                 data.delta.expires_at = undefined;
                 const successEventData = { event: GraphEvents.ON_RUN_STEP_DELTA, data };
                 if (streamId) {

@@ -33,13 +33,13 @@ export function useAccountLine(several: boolean) {
   const localize = useLocalize();
   return (view: IntegrationAccountView) => {
     const name = accountName(view);
-    const active = view.status === 'active';
+    const active = !view.disconnecting && view.status === 'active';
     let note = view.status === 'active' ? undefined : localize(STATUS[view.status]);
     /** With one account there is nothing to tell apart, so only several say which one serves. */
     if (active && several && view.defaults.pulls) note = localize('com_ui_integrations_used_pulls');
     return {
       name,
-      note,
+      note: view.disconnecting ? localize('com_ui_pr_account_disconnecting') : note,
       muted: !active,
       picture: <Picture name={name} avatar={view.account.avatar} dim={!active} />,
     };
@@ -77,7 +77,7 @@ export function useIntegrationSignIn(privateRepos: boolean) {
     connect
       .mutateAsync({
         features,
-        ...(privateRepos && features.includes('pulls') ? { privateRepos: true } : {}),
+        ...(privateRepos ? { privateRepos: true } : {}),
         ...(account != null ? { account } : {}),
       })
       .then(
@@ -135,6 +135,7 @@ export function AccountActions({
   const choose = useDefaultIntegrationMutation();
   const disconnect = useDisconnectIntegrationMutation();
   const [confirming, setConfirming] = useState(false);
+  if (account.disconnecting) return <Spinner className="size-4" aria-hidden="true" />;
   const name = accountName(account);
   const active = account.status === 'active';
   /** Re-consent keeps the account's own features, where the deployment still offers them. */
@@ -174,7 +175,7 @@ export function AccountActions({
         </Button>
       )}
       {create.isError && <Alert variant="error">{localize('com_ui_events_error')}</Alert>}
-      {(!active || (signIn.privateRepos && again.includes('pulls'))) && again.length > 0 && (
+      {(!active || signIn.privateRepos) && again.length > 0 && (
         <Button
           type="button"
           variant={active ? 'outline' : 'submit'}

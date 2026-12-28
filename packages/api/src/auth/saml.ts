@@ -15,6 +15,7 @@ import type {
   LoginUserResolution,
 } from './provision';
 import { createOAuthStateStore } from '~/oauth/state';
+import { profileEmail, profileText } from './profile';
 import { consumeCacheEntry } from '~/cache/consume';
 import { createUserOnce } from './provision';
 
@@ -211,6 +212,32 @@ export function resolveSamlSubject(
   return { nameID };
 }
 
+export function samlProfile(
+  profile: Record<string, unknown>,
+  fields: { name?: string; given?: string; family?: string; username?: string; email?: string },
+): { name?: string; username: string; email: string } {
+  const claim = (key: string | undefined, fallback: string) =>
+    (key ? profile[key] : undefined) ?? profile[fallback];
+  const address = claim(fields.email, 'email');
+  // SAML may bind an existing account by email. Never pick between competing addresses.
+  const value =
+    Array.isArray(address) && address.every((item) => item === address[0]) ? address[0] : address;
+  const email = profileEmail(value) ? value : '';
+  const given = claim(fields.given, 'given_name');
+  const family = claim(fields.family, 'family_name');
+  const login = claim(fields.username, 'username');
+  const name = fields.name
+    ? profileText(profile[fields.name])
+    : [profileText(given), profileText(family)].filter(Boolean).join(' ') ||
+      profileText(login) ||
+      email;
+  return {
+    email,
+    name: name || undefined,
+    username: profileText(login, '_') || profileText(given, '_') || email,
+  };
+}
+
 /**
  * Finds the account a SAML login continues as: by NameID, then by email. An account owned by
  * another provider or bound to a different NameID fails the login.
@@ -227,6 +254,9 @@ export async function findSamlUser({
   let user = await findUser({ samlId: nameID });
   logger.info(`[samlStrategy] User ${user ? 'found' : 'not found'} by SAML identity`);
 
+  if (!user && !email) {
+    return { user: null, error: ErrorTypes.AUTH_FAILED };
+  }
   if (!user) {
     user = await findUser({ email });
     logger.info(`[samlStrategy] User ${user ? 'found' : 'not found'} by SAML email claim`);

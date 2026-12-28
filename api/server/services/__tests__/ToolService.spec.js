@@ -74,6 +74,7 @@ jest.mock('~/server/services/Config', () => ({
 
 const mockLoadToolDefinitions = jest.fn();
 const mockGetUserMCPAuthMap = jest.fn();
+const mockReadServerKey = jest.fn();
 const mockCreateRepositoryInstructionSource = jest.fn();
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
@@ -93,6 +94,7 @@ jest.mock('@librechat/api', () => ({
       : (upstreamTokenProvider ?? createSessionProvider()),
   loadToolDefinitions: (...args) => mockLoadToolDefinitions(...args),
   getUserMCPAuthMap: (...args) => mockGetUserMCPAuthMap(...args),
+  createServerKeyReader: () => mockReadServerKey,
   createAuthIdentityContext: ({ user, tenantId }) => ({
     appUserId: user?._id?.toString?.() ?? user?.id,
     openidSubject: user?.openidId,
@@ -2751,6 +2753,58 @@ describe('ToolService - Action Capability Gating', () => {
       );
     });
 
+    describe('a server that the agent uses with its own key', () => {
+      const serverName = 'files';
+      const slot = `${Constants.mcp_prefix}${serverName}`;
+      const mcpTool = `search${Constants.mcp_delimiter}${serverName}`;
+      const server = {
+        type: 'streamable-http',
+        url: 'https://files.example.com/mcp',
+        customUserVars: { KEY: { title: 'Key', description: 'Key' } },
+      };
+      const load = async () => {
+        const capabilities = [AgentCapabilities.tools, AgentCapabilities.secrets];
+        mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+        mockResolveConfigServers.mockResolvedValue({ [serverName]: server });
+        mockGetUserMCPAuthMap.mockResolvedValue({ [slot]: { KEY: 'made-up-person-key' } });
+        let found;
+        mockLoadToolDefinitions.mockImplementation(async (params, deps) => {
+          found = await deps.getOrFetchMCPServerTools(params.userId, serverName);
+          return { toolDefinitions: [], toolRegistry: new Map(), hasDeferredTools: false };
+        });
+        await loadAgentTools({
+          req: createMockReq(capabilities),
+          res: {},
+          agent: { id: 'agent_keys', tools: [mcpTool], secret_tools: [slot] },
+          definitionsOnly: true,
+        });
+        return found;
+      };
+
+      beforeEach(() => {
+        reinitMCPServer.mockReset().mockResolvedValue({ availableTools: { [mcpTool]: {} } });
+        mockReadServerKey.mockReset();
+      });
+
+      it('is asked for its tools with that key and not with the one of the person', async () => {
+        mockReadServerKey.mockResolvedValue({ KEY: 'made-up-agent-key' });
+        await expect(load()).resolves.toEqual({ [mcpTool]: {} });
+        expect(reinitMCPServer).toHaveBeenCalledWith(
+          expect.objectContaining({
+            serverName,
+            serverConfig: { ...server, agentKey: { agentId: 'agent_keys', allowed: true } },
+            userMCPAuthMap: { [slot]: { KEY: 'made-up-agent-key' } },
+          }),
+        );
+      });
+
+      it('has no tools where the agent has no key, and is not asked for them', async () => {
+        mockReadServerKey.mockRejectedValue(new Error('made-up'));
+        await expect(load()).resolves.toBeNull();
+        expect(reinitMCPServer).not.toHaveBeenCalled();
+      });
+    });
+
     it('resolves request-scoped MCP candidates through the effective registry', async () => {
       const serverName = 'config-server';
       const mcpTool = `search${Constants.mcp_delimiter}${serverName}`;
@@ -3026,7 +3080,7 @@ describe('ToolService - Action Capability Gating', () => {
     const actionToolName = `get_weather${actionDelimiter}api_example_com`;
     const regularTool = Tools.web_search;
 
-    describe('tool preparation failures', () => {
+    describe('tool preparation', () => {
       const capabilities = [
         AgentCapabilities.tools,
         AgentCapabilities.actions,
@@ -3049,6 +3103,26 @@ describe('ToolService - Action Capability Gating', () => {
           loadedTools: tools.map((name) => ({ name })),
         }));
       });
+
+      it.each(['allowed', 'role revoked', 'capability disabled'])(
+        'checks code for a side-by-side agent without shared files (%s)',
+        async (access) => {
+          if (access === 'role revoked') {
+            mockGetRoleByName.mockResolvedValue(buildRole({ RUN_CODE: { USE: false } }));
+          } else if (access === 'capability disabled') {
+            mockGetEndpointsConfig.mockResolvedValue(
+              createEndpointsConfig([AgentCapabilities.tools]),
+            );
+          }
+
+          const result = await load([Tools.execute_code], {
+            agent: { id: 'agent_added', tools: [] },
+            provisionContext: { codeEnvAvailable: true },
+          });
+          const expected = access === 'allowed' ? [Tools.execute_code, 'lookup'] : ['lookup'];
+          expect(result.loadedTools.map((tool) => tool.name)).toEqual(expected);
+        },
+      );
 
       it.each([
         'worker',

@@ -224,6 +224,15 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
       default: undefined,
     },
     /**
+     * The tools and MCP servers that use a secret of this agent. Written only with the secrets
+     * themselves, never from a request. Whoever has the agent knows from it, without a read, that
+     * such a tool must not use another key.
+     */
+    secret_tools: {
+      type: [String],
+      default: undefined,
+    },
+    /**
      * Distinct users of this agent's tenant whose favourites name it, kept in step by the
      * favourites write paths and repaired by `backfillAgentFavoriteCounts`. Only the popular
      * marketplace sort reads it, so it is never selected by default and never reaches a response.

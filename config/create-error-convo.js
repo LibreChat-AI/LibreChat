@@ -212,6 +212,10 @@ const ERROR_CASES = [
   payloadCase('Tools refused while the model reasons', {
     type: ErrorTypes.REASONING_TOOLS_REFUSED,
   }),
+  payloadCase('Sign-in of the MCP servers an agent needs was refused', {
+    type: ErrorTypes.MCP_SIGN_IN_REFUSED,
+    servers: ['sales'],
+  }),
   {
     label: 'Upstream model error with status (server prefix + JSON)',
     text: `The model provider failed and the run could not recover.\n${JSON.stringify({

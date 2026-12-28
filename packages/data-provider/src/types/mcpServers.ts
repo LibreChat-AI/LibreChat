@@ -66,6 +66,8 @@ export type MCPReinitializeFailureReason =
   | 'oauth_required'
   /** The server answered 401 or 403 to a connection made with the user's saved values. */
   | 'credentials_rejected'
+  /** The sign-in was not started, because its provider could not be confirmed. */
+  | 'sign_in_refused'
   | 'initialization_failed';
 
 export interface MCPReinitializeResponse {

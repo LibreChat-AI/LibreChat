@@ -10,6 +10,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { TURN_GENERATION_HEADER } from './generation';
 import { releaseAgentStartup } from '../startup';
 import { RUN_HANDOVER_PATHS } from './handover';
+import { NOT_TAKEN_HEADER } from './taken';
 import { forbidRepeat } from '../repeat';
 import { isTurn } from './turn';
 
@@ -32,6 +33,12 @@ const RETRY_AFTER_SECONDS = '1';
  */
 const UNSUPPORTED_RUN_HANDOVER = 'unsupported_run_handover';
 
+/**
+ * How long a connection may take to open. The run process is on the same private network, so one
+ * that takes longer leads to a machine that is gone.
+ */
+const CONNECT_TIMEOUT_MS = 5_000;
+
 /** The refusal of a record is far shorter. An answer that may be longer is not held back for it. */
 const REFUSAL_BYTES = 1024;
 
@@ -46,6 +53,9 @@ const CONNECTION_HEADERS = new Set([
   'transfer-encoding',
   'upgrade',
 ]);
+
+/** Said to the web process, which does not pass them on as they are. */
+const OWN_HEADERS = new Set([TURN_GENERATION_HEADER, NOT_TAKEN_HEADER]);
 
 function refuse(
   res: Response,
@@ -67,15 +77,24 @@ function refuse(
   res.status(status).json(createErrorResponse(message, 'server_error', code));
 }
 
-/** Answers a run that was not started, on either side of the hand-over. */
-export function refuseUnavailable(res: Response, protocol: RunHandoverProtocol): void {
+/**
+ * Answers a run that no run process took, on either side of the hand-over. Queued work reads the
+ * header: it waits for a run process, and nobody has to find out whether it started.
+ */
+export function refuseNotTaken(res: Response, protocol: RunHandoverProtocol): void {
+  res.setHeader(NOT_TAKEN_HEADER, '1');
+  refuseUnavailable(res, protocol);
+}
+
+/** Answers a turn that may be sent again with its request id, whether or not it was taken. */
+function refuseUnavailable(res: Response, protocol: RunHandoverProtocol): void {
   res.setHeader('Retry-After', RETRY_AFTER_SECONDS);
   refuse(res, protocol, 503, RUN_HOST_UNAVAILABLE, 'Agent runs are unavailable right now.');
 }
 
 function copyHeaders(headers: IncomingHttpHeaders, res: Response): void {
   for (const [name, value] of Object.entries(headers)) {
-    if (value == null || CONNECTION_HEADERS.has(name) || name === TURN_GENERATION_HEADER) continue;
+    if (value == null || CONNECTION_HEADERS.has(name) || OWN_HEADERS.has(name)) continue;
     /** The web process may have set cookies of its own on this answer. */
     if (name === 'set-cookie') res.append(name, value);
     else res.setHeader(name, value);
@@ -110,10 +129,10 @@ function isOtherVersion(body: string): boolean {
 }
 
 /**
- * Passes on the answer to a chat turn that was not taken. While one of the two processes is already
- * updated, the other refuses the record before it reads the turn. Nothing has started then, so the
- * browser is asked to wait and send it again, as when no host is there. Any other refusal can come
- * from the turn itself and stays as it is.
+ * Passes on the refusal of a run. The run process says so itself when it was not ready to take it,
+ * and while one of the two processes is already updated, the other refuses the record before it
+ * reads the run. Nothing has started then, so a browser is asked to wait and send its turn again, as
+ * when no host is there. Any other refusal can come from the run itself and stays as it is.
  */
 function relayRefusal(
   answer: IncomingMessage,
@@ -125,11 +144,13 @@ function relayRefusal(
   answer.on('data', (chunk: Buffer) => chunks.push(chunk));
   answer.once('end', () => {
     const body = Buffer.concat(chunks);
-    if (isOtherVersion(body.toString())) {
-      logger.warn('[agent host] A turn waits until both processes run the same release');
-      refuseUnavailable(res, protocol);
+    const other = isOtherVersion(body.toString());
+    if (other) logger.warn('[agent host] A run waits until both processes run the same release');
+    if (other && isTurn(protocol)) {
+      refuseNotTaken(res, protocol);
     } else {
       begin(answer, res);
+      if (other || answer.headers[NOT_TAKEN_HEADER] === '1') res.setHeader(NOT_TAKEN_HEADER, '1');
       res.end(body);
     }
     done();
@@ -177,16 +198,20 @@ export function sendRun(
     });
     upstream.once('socket', (socket) => {
       socket.setNoDelay(true);
+      const opening = setTimeout(
+        () => upstream.destroy(new Error('The connection did not open in time')),
+        CONNECT_TIMEOUT_MS,
+      );
+      socket.once('close', () => clearTimeout(opening));
       socket.once('connect', () => {
+        clearTimeout(opening);
         connected = true;
       });
     });
     upstream.once('response', (answer) => {
       onAnswer?.(answer.headers);
       const refused =
-        isTurn(protocol) &&
-        answer.statusCode === 503 &&
-        Number(answer.headers['content-length']) <= REFUSAL_BYTES;
+        answer.statusCode === 503 && Number(answer.headers['content-length']) <= REFUSAL_BYTES;
       if (refused) relayRefusal(answer, res, protocol, resolve);
       else relay(answer, res, resolve);
     });
@@ -210,8 +235,10 @@ export function sendRun(
           RUN_OUTCOME_UNKNOWN,
           'The connection to the agent run was lost. It may have started.',
         );
-      } else {
+      } else if (connected) {
         refuseUnavailable(res, protocol);
+      } else {
+        refuseNotTaken(res, protocol);
       }
       resolve();
     });

@@ -11,6 +11,7 @@ import type { StructuredToolInterface } from '@librechat/agents/langchain/tools'
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { z } from 'zod';
+import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { RunRequest } from '~/agents/authority/pause';
 import type { GetAppConfigOptions } from '~/app/service';
@@ -35,6 +36,7 @@ export type Reply = Refused | Record<string, unknown>;
 export const refuse = (code: string, message: string): Refused => ({ error: { code, message } });
 
 type RunUser = NonNullable<ServerRequest['user']>;
+type AutomationRequest = RunRequest & Pick<ApiKeyAuthRequest, 'apiKeyId' | 'apiKeyBound'>;
 
 /** The run a tool is called in, which may go on in another process. */
 export interface ToolRun<L> extends Omit<AutomationCall, 'tool' | 'args' | 'limits'> {
@@ -147,7 +149,7 @@ export interface AutomationTools<D> {
    */
   register: (
     params: Omit<RoleAccess, 'req'> & {
-      req?: RunRequest;
+      req?: AutomationRequest;
       config?: AppConfig;
       toolRegistry?: LCToolRegistry;
       toolDefinitions?: LCTool[];
@@ -182,7 +184,7 @@ interface AutomationToolsInput<D, L> {
   tools: ReadonlyArray<ToolSpec<D, L>>;
   limits: (config: AppConfig | undefined, agent: TAutomationLimits | undefined) => L;
   /** Why a run may create nothing whatever the operator allows, if there is a reason. */
-  stops?: (req: RunRequest) => Refused['error'] | undefined;
+  stops?: (req: AutomationRequest, config?: AppConfig) => Refused['error'] | undefined;
   /** What the person is told where a run may create nothing. */
   words: Record<'unattended' | 'blocked' | 'role' | 'nobody', string>;
 }
@@ -207,9 +209,9 @@ export function createAutomationTools<D, L extends TAutomationLimits>({
   /** Why a run may create nothing, or undefined where only a missing card can stop it. */
   function findObstacle(
     config: AppConfig | undefined,
-    req: RunRequest | undefined,
+    req: AutomationRequest | undefined,
   ): Refused['error'] | undefined {
-    const stopped = req && stops?.(req);
+    const stopped = req && stops?.(req, config);
     if (stopped) return stopped;
     const approval = automationApproval(config?.endpoints?.agents?.toolApproval, create);
     if (startedUnasked(req) && (!mayWriteUnasked(config) || approval !== 'allow')) {
@@ -222,7 +224,7 @@ export function createAutomationTools<D, L extends TAutomationLimits>({
   function mayOffer(
     name: string,
     config: AppConfig | undefined,
-    req: RunRequest | undefined,
+    req: AutomationRequest | undefined,
   ): boolean {
     if (name === create) return findObstacle(config, req) == null;
     return !writes.includes(name) || !startedUnasked(req) || mayWriteUnasked(config);

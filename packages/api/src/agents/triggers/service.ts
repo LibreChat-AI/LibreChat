@@ -183,6 +183,8 @@ export interface AgentTriggerServiceDeps {
   subscribePlaceFreed?: (listener: PlaceFreedListener) => () => void;
   /** `endpoints.agents.events.runs`: how long an event's run waits to start, and how many may. */
   getEventRuns?: ReadWaitSettings;
+  /** `endpoints.agents.host.startWithinMinutes`: how long a run waits for a run process. */
+  getHostWaitMinutes?: () => Promise<number>;
   /** Whether an API key still holds. An event is checked against its key when its run starts. */
   authorizeKey?: (
     owner: { userId: string; tenantId?: string },
@@ -680,6 +682,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       signal?: AbortSignal;
       attempt?: number;
       requeued?: boolean;
+      inDoubt?: boolean;
       maxAttempts?: number;
       deliveryClaimToken?: string;
       completionSettleUntil?: Date;
@@ -1133,6 +1136,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
           {
             ...deps.deliveryOptions,
             startWithinMs,
+            awayWithinMs: async () => ((await deps.getHostWaitMinutes?.()) ?? 0) * 60_000,
             ...(options.deadLetterRetentionDays != null && {
               deadLetterRetentionMs: options.deadLetterRetentionDays * 24 * 60 * 60_000,
             }),

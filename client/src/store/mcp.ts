@@ -42,6 +42,7 @@ export type MCPFailure =
   | 'remove'
   | 'rejected'
   | 'sign_in'
+  | 'refused'
   | 'timeout'
   | 'connect';
 

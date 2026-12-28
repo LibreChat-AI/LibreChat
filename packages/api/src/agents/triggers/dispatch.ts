@@ -11,6 +11,8 @@ export interface AgentTriggerDispatchContext {
   /** Durable delivery attempt metadata, when dispatched by the queue engine. */
   attempt?: number;
   requeued?: boolean;
+  /** An earlier attempt may have started the run, so nothing prepared for it may be given back. */
+  inDoubt?: boolean;
   maxAttempts?: number;
   /** Exact queue lease that owns this preparation. */
   deliveryClaimToken?: string;
@@ -53,6 +55,7 @@ export function dispatchAgentTrigger<FireResult, ContinueResult, SteerResult>(
     signal?: AbortSignal;
     attempt?: number;
     requeued?: boolean;
+    inDoubt?: boolean;
     maxAttempts?: number;
     deliveryClaimToken?: string;
     completionSettleUntil?: Date;
@@ -69,6 +72,7 @@ export function dispatchAgentTrigger<FireResult, ContinueResult, SteerResult>(
     idempotencyKey: getAgentTriggerIdempotencyKey(normalized),
     ...(options?.attempt != null && { attempt: options.attempt }),
     ...(options?.requeued && { requeued: true }),
+    ...(options?.inDoubt && { inDoubt: true }),
     ...(options?.maxAttempts != null && { maxAttempts: options.maxAttempts }),
     ...(options?.deliveryClaimToken != null && { deliveryClaimToken: options.deliveryClaimToken }),
     ...(options?.requiredWorkerCapability != null && {

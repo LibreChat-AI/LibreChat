@@ -204,6 +204,7 @@ import { admitCurrentFileBudget } from './files/budget';
 import { keepsSkillReferences } from '~/skills/codeEnv';
 import { deferByDefault } from './automations/settings';
 import { allowsFileResource } from '~/files/consumers';
+import { getKeyedServers } from './credentials/server';
 import { applyDeferredToolLoading } from './deferral';
 import { shouldGuideSkill } from '~/skills/learning';
 import { applyTurnDelivery } from './files/delivery';
@@ -1054,6 +1055,8 @@ export interface InitializeAgentParams {
     actions?: string[];
     model: string | null;
     tool_options: AgentToolOptions | undefined;
+    /** The tools and servers that use one of the agent's secrets, and then no other key. */
+    secret_tools: string[] | undefined;
     tool_resources: AgentToolResources | undefined;
     /** The agent's saved preference; `off` lets the loader skip reading the instructions. */
     repositoryInstructions?: RepositoryInstructionMode;
@@ -2536,6 +2539,7 @@ export async function initializeAgent(
       actions: agent.actions,
       model: agent.model,
       tool_options: agent.tool_options,
+      secret_tools: agent.secret_tools,
       tool_resources: runtimeToolResources,
       repositoryInstructions: agent.repositoryInstructions,
       prefetchRepositoryInstructions,
@@ -2667,6 +2671,10 @@ export async function initializeAgent(
           trustedCodeExecutionContext.codeEnvironmentConfigSchema,
         )
       : undefined;
+  const workspaceSecrets = {
+    names: trustedCodeExecutionContext.commandSecrets,
+    supported: trustedCodeExecutionContext.codeWorkspace?.commandSecrets === true,
+  };
   let toolDefinitions = loadedToolDefinitions;
   let toolRegistry = loadedToolRegistry;
   let hasDeferredTools = loadedHasDeferredTools;
@@ -2752,6 +2760,7 @@ export async function initializeAgent(
       workspaceLinkedWorktrees: trustedCodeExecutionContext.codeWorkspace?.linkedWorktrees,
       workspaceNativeSandbox: trustedCodeExecutionContext.codeWorkspace?.nativeSandbox,
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
+      workspaceSecrets,
     });
     toolDefinitions = codeExecResult.toolDefinitions;
     const names = [...codeExecResult.toolNames];
@@ -2927,7 +2936,9 @@ export async function initializeAgent(
     /** Tool names embed `normalizeServerName(server)` (see MCP.js tool keys)
      *  while `mcpConfig` keys the original name, so index the ephemeral
      *  servers by their normalized form. */
-    const ephemeralServerNames = new Set<string>();
+    /** One that the agent uses with a key of its own is reached over the run's connection too. */
+    const keyedServerNames = getKeyedServers(agent).map(normalizeServerName);
+    const ephemeralServerNames = new Set(keyedServerNames);
     for (const [serverName, serverConfig] of Object.entries(appConfig?.mcpConfig ?? {})) {
       if (serverConfig != null && requiresEphemeralUserConnection(serverConfig)) {
         ephemeralServerNames.add(normalizeServerName(serverName));
@@ -2936,7 +2947,10 @@ export async function initializeAgent(
     /** Resolve the boundary against every configured server, not just the
      *  ephemeral subset: a non-ephemeral name ending in an ephemeral one would
      *  otherwise be misread as ephemeral. */
-    const allServerNames = Object.keys(appConfig?.mcpConfig ?? {}).map(normalizeServerName);
+    const allServerNames = [
+      ...Object.keys(appConfig?.mcpConfig ?? {}).map(normalizeServerName),
+      ...keyedServerNames,
+    ];
     const oauthActionNames = new Set(oauthActionToolNames ?? []);
     const backgroundResult = applyBackgroundToolCalls({
       toolDefinitions,
@@ -3162,6 +3176,7 @@ export async function initializeAgent(
       workspaceLinkedWorktrees: trustedCodeExecutionContext.codeWorkspace?.linkedWorktrees,
       workspaceNativeSandbox: trustedCodeExecutionContext.codeWorkspace?.nativeSandbox,
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
+      workspaceSecrets,
       skillStates: params.skillStates,
       defaultActiveOnShare: params.defaultActiveOnShare,
       selectedByAgent,

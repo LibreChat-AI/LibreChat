@@ -16,6 +16,9 @@ let mockFileEntries: {
   codeFiles: unknown[];
 } = { contextFiles: [], knowledgeFiles: [], codeFiles: [] };
 const mockSetValue = jest.fn();
+let mockSecrets: { uses: { coding: boolean; fields?: { tool: string }[] } }[] = [];
+let mockCapabilities: string[] = [];
+let mockActivePanel = 'builder';
 let mockFormValues: Record<string, unknown> = {};
 
 jest.mock('react-hook-form', () => ({
@@ -34,7 +37,8 @@ jest.mock('~/hooks', () => ({
 
 jest.mock('~/Providers', () => ({
   useAgentPanelContext: () => ({
-    agentsConfig: { capabilities: ['skills'] },
+    agentsConfig: { capabilities: mockCapabilities },
+    activePanel: mockActivePanel,
     regularTools: [],
     mcpServersMap: mockMcpServers,
     actions: [],
@@ -44,6 +48,9 @@ jest.mock('~/Providers', () => ({
 jest.mock('~/data-provider', () => ({
   useSkillsInfiniteQuery: () => ({ data: { pages: [{ skills: [] }] } }),
   useDeleteAgentAction: () => ({ mutate: jest.fn() }),
+  useAgentSecretsQuery: (_id: string, enabled: boolean) => ({
+    data: enabled ? { secrets: mockSecrets, tools: [] } : undefined,
+  }),
 }));
 
 jest.mock('~/hooks/MCP', () => ({
@@ -58,9 +65,24 @@ jest.mock('../hooks', () => ({
   useUninstallToolCredentials: () => jest.fn(),
 }));
 
+jest.mock('~/components/Secrets/Entry', () => ({
+  __esModule: true,
+  default: ({ secrets }: { secrets?: unknown[] }) => (
+    <div data-testid="secrets">{secrets?.length}</div>
+  ),
+}));
+
 jest.mock('../ToolRow', () => ({
   __esModule: true,
-  default: ({ item, onRemove }: { item: AgentItem; onRemove?: (item: AgentItem) => void }) => (
+  default: ({
+    item,
+    secrets,
+    onRemove,
+  }: {
+    item: AgentItem;
+    secrets?: { text: string };
+    onRemove?: (item: AgentItem) => void;
+  }) => (
     <button
       type="button"
       aria-label={`remove-${item.id}`}
@@ -69,6 +91,7 @@ jest.mock('../ToolRow', () => ({
       onClick={() => onRemove?.(item)}
     >
       {item.id}
+      {secrets?.text}
       {item.kind === 'builtin' && item.detail}
       {item.kind === 'mcp' ? <span>{item.toolCount}</span> : null}
     </button>
@@ -187,6 +210,9 @@ beforeEach(() => {
   mockMcpServers = new Map();
   mockFileEntries = { contextFiles: [], knowledgeFiles: [], codeFiles: [] };
   mockFormValues = {};
+  mockSecrets = [];
+  mockCapabilities = ['skills'];
+  mockActivePanel = 'builder';
   mockSetValue.mockClear();
 });
 
@@ -464,3 +490,61 @@ test.each(['subagents', 'handoffs'] as const)(
     );
   },
 );
+
+describe('the secrets of the agent', () => {
+  const code: AgentItem = {
+    kind: 'builtin',
+    id: 'execute_code',
+    name: '',
+    description: '',
+    iconKey: 'execute_code',
+  };
+
+  beforeEach(() => {
+    mockCapabilities = ['skills', 'secrets'];
+    mockSecrets = [{ uses: { coding: true } }, { uses: { coding: false } }];
+    mockSelected = [code, fileSearchItem];
+  });
+
+  test('are listed for a stored agent, and beside the coding tools that use them', () => {
+    render(<ToolsSection agentId="agent_1" />);
+    expect(screen.getByTestId('secrets')).toHaveTextContent('2');
+    expect(screen.getByRole('button', { name: 'remove-execute_code' })).toHaveTextContent(
+      'com_ui_secret_count_used',
+    );
+    expect(screen.getByRole('button', { name: 'remove-file_search' })).not.toHaveTextContent(
+      'com_ui_secret_count_used',
+    );
+  });
+
+  test('are left out for a new agent, and where there are none and the operator has them off', () => {
+    const { rerender } = render(<ToolsSection agentId="" />);
+    expect(screen.queryByTestId('secrets')).toBeNull();
+    mockCapabilities = ['skills'];
+    mockSecrets = [];
+    rerender(<ToolsSection agentId="agent_1" />);
+    expect(screen.queryByTestId('secrets')).toBeNull();
+  });
+
+  test('stay within reach where the operator turned them off after they were saved', () => {
+    mockCapabilities = ['skills'];
+    mockSecrets = [{ uses: { coding: true, fields: [{ tool: 'file_search' }] } }];
+    render(<ToolsSection agentId="agent_1" />);
+    expect(screen.getByTestId('secrets')).toHaveTextContent('1');
+    expect(screen.getByRole('button', { name: 'remove-execute_code' })).not.toHaveTextContent(
+      'com_ui_secret',
+    );
+    expect(screen.getByRole('button', { name: 'remove-file_search' })).toHaveTextContent(
+      'com_ui_secret_line_off',
+    );
+  });
+
+  test('close the dialog that led to their page', () => {
+    const { rerender } = render(<ToolsSection agentId="agent_1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_add_tools' }));
+    expect(screen.getByTestId('marketplace-open')).toBeInTheDocument();
+    mockActivePanel = 'secrets';
+    rerender(<ToolsSection agentId="agent_1" />);
+    expect(screen.queryByTestId('marketplace-open')).toBeNull();
+  });
+});

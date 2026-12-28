@@ -3,6 +3,7 @@
  */
 import React from 'react';
 import { getDefaultStore } from 'jotai';
+import userEvent from '@testing-library/user-event';
 import { A2AQuestions } from 'librechat-data-provider';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { Agents } from 'librechat-data-provider';
@@ -291,6 +292,22 @@ describe('AskUserQuestions', () => {
     );
   });
 
+  test('an answer written on two lines with Shift+Enter is sent with both', async () => {
+    const user = userEvent.setup();
+    renderBatch('ask-two-lines', [{ id: 'notes', question: 'Anything else?' }]);
+
+    await user.type(
+      screen.getByRole('textbox', { name: /Anything else/ }),
+      'First line{Shift>}{Enter}{/Shift}Second line{Enter}',
+    );
+
+    expect(mockSubmitAskAnswer).toHaveBeenCalledWith(
+      'ask-two-lines',
+      { notes: 'First line\nSecond line' },
+      expect.anything(),
+    );
+  });
+
   test('Enter that confirms an IME composition neither advances nor submits', () => {
     renderBatch('ask-ime');
     const first = screen.getByRole('textbox', { name: /Where should this run/ });
@@ -308,7 +325,18 @@ describe('AskUserQuestions', () => {
     fireEvent.keyDown(first, { key: 'Enter' });
 
     expect(isShown('Which time window?')).toBe(true);
-    expect(screen.getByRole('textbox', { name: /Which time window/ })).toHaveFocus();
+    const next = screen.getByRole<HTMLTextAreaElement>('textbox', { name: /Which time window/ });
+    expect(next).toHaveFocus();
+
+    /* A step that already has text takes the caret after it, so typing carries on. */
+    fireEvent.change(next, { target: { value: 'Today' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.keyDown(screen.getByRole('textbox', { name: /Where should this run/ }), {
+      key: 'Enter',
+    });
+    const again = screen.getByRole<HTMLTextAreaElement>('textbox', { name: /Which time window/ });
+    expect(again).toHaveFocus();
+    expect(again.selectionStart).toBe('Today'.length);
   });
 
   test('Ctrl/Cmd+Enter confirm like Enter; Shift+Enter never does', () => {
@@ -328,7 +356,7 @@ describe('AskUserQuestions', () => {
     expect(mockSubmitAskAnswer).toHaveBeenCalledTimes(1);
   });
 
-  test('modified or repeated Enter in an answer field keeps the enclosing form from submitting', () => {
+  test('Alt+Enter and a held Enter neither confirm nor reach the enclosing form', () => {
     const onSubmit = jest.fn((event: React.FormEvent) => event.preventDefault());
     render(
       <form onSubmit={onSubmit}>
@@ -342,8 +370,8 @@ describe('AskUserQuestions', () => {
     const first = screen.getByRole('textbox', { name: /Where should this run/ });
     fireEvent.change(first, { target: { value: 'Locally' } });
 
-    for (const init of [{ shiftKey: true }, { altKey: true }, { repeat: true }]) {
-      /* fireEvent returns false when the default (implicit submit) was prevented. */
+    for (const init of [{ altKey: true }, { repeat: true }]) {
+      /* fireEvent returns false when the default (a new line, or implicit submit) was prevented. */
       expect(fireEvent.keyDown(first, { key: 'Enter', ...init })).toBe(false);
     }
     expect(isShown('Where should this run?')).toBe(true);

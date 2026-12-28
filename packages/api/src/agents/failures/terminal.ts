@@ -29,9 +29,10 @@ import {
   requiresAssistantProtection,
   isAssistantProtectionError,
 } from '../../protection/assistant';
+import { ContentFilterError, getContentFilterError } from '../../middleware/contentFilter';
 import { hasModelBoundContentProtection } from '../../middleware/modelBoundContent';
-import { getContentFilterError } from '../../middleware/contentFilter';
 import { isCodeApiRateLimitError } from '../../utils/code';
+import { getMCPFailureText } from '../authority/readiness';
 import { traceIdForMessage } from '../../langfuse/trace';
 import { isOutputTruncationError } from '../truncation';
 import { createModelErrorTracker } from './tracker';
@@ -383,6 +384,8 @@ export function getUserFacingRequestError(
   }
   const files = getCodeFilesFailure(error);
   if (files != null) return files;
+  const mcp = getMCPFailureText(error);
+  if (mcp != null) return mcp;
   if (hasGenerationContentProtection(appConfig) || !error?.message) return baseMessage;
   const classified = resolveClassifiedProviderError(error, appConfig);
   if (classified != null) return shortenErrorText(classified);
@@ -414,7 +417,8 @@ export function resolveClassifiedProviderError(
  * The error text a failed generation publishes and persists on its error row, under the same rule
  * the run's content error parts follow. Host-authored outcomes keep their wording: a typed
  * `{"type": ...}` payload (redacted, and reduced to its code and numeric fields under a content policy), a LangChain-classified provider failure (with the provider's redacted message as `info` when no
- * content policy is active), or a content policy block.
+ * content policy is active), or a content policy block. A filter's block is the body that a refused
+ * start answers, and says that the run had started, so the chat can word both itself.
  * Any other exception may echo submitted content, so while a content policy is active the turn
  * carries `fallback`; otherwise it carries the message with URLs, credentials (API keys, tokens, auth headers) and email
  * addresses redacted. The exception
@@ -434,9 +438,13 @@ export function getUserFacingGenerationError(
   }
   const files = getCodeFilesFailure(error);
   if (files != null) return files;
+  const mcp = getMCPFailureText(error);
+  if (mcp != null) return mcp;
   const policyError = getContentFilterError(error);
   if (policyError != null) {
-    return policyError.message;
+    return policyError instanceof ContentFilterError
+      ? JSON.stringify({ ...policyError.body, started: true })
+      : policyError.message;
   }
   const message = error instanceof Error ? error.message : undefined;
   const protectionEnabled = hasGenerationContentProtection(appConfig);

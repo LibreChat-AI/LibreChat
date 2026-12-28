@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Check, Circle, Rocket, Trash2 } from 'lucide-react';
 import { Button, Skeleton, TooltipAnchor, useToastContext } from '@librechat/client';
 import type { TPrompt, TPromptGroup } from 'librechat-data-provider';
-import { cn, formatTimeAgo, getPromptMutationErrorKey } from '~/utils';
+import { cn, formatRelativeTime, getPromptMutationErrorKey } from '~/utils';
 import DeletePrompt from '~/components/Prompts/dialogs/DeletePrompt';
 import { Section } from '~/components/Workspace/Page/Section';
 import { useMakePromptProduction } from '~/data-provider';
@@ -72,6 +72,10 @@ export default function History({
         )
       : null;
 
+  // Share formatters only within this render so the next one picks up system defaults.
+  let absolute: Intl.DateTimeFormat | undefined;
+  let relative: Intl.RelativeTimeFormat | undefined;
+
   return (
     <Section title={localize('com_ui_prompt_version_history')}>
       {countLabel != null && !loading && (
@@ -103,6 +107,17 @@ export default function History({
             const isSelected = index === selectionIndex;
             const isLast = index === prompts.length - 1;
             const date = new Date(prompt.createdAt);
+            // Match toLocaleString's default date and time fields, including seconds.
+            absolute ??= new Intl.DateTimeFormat(undefined, {
+              year: 'numeric',
+              month: 'numeric',
+              day: 'numeric',
+              hour: 'numeric',
+              minute: 'numeric',
+              second: 'numeric',
+              hour12,
+            });
+            relative ??= new Intl.RelativeTimeFormat(i18n.language, { numeric: 'auto' });
             const title = localize('com_ui_version_var', { 0: number });
             return (
               <li
@@ -183,9 +198,11 @@ export default function History({
                     <time
                       className="text-text-secondary mt-1 text-xs"
                       dateTime={prompt.createdAt}
-                      title={date.toLocaleString(undefined, { hour12 })}
+                      title={
+                        Number.isNaN(date.getTime()) ? date.toLocaleString() : absolute.format(date)
+                      }
                     >
-                      {formatTimeAgo(date, Date.now(), i18n.language)}
+                      {formatRelativeTime(date, Date.now(), relative)}
                     </time>
                   </div>
                   <div className="relative flex shrink-0 items-center gap-1">

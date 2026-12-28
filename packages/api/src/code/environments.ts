@@ -14,6 +14,7 @@ import type {
 } from '@librechat/data-schemas';
 import type { CodeEnvironmentUserSettings } from 'librechat-data-provider';
 import type { ResolvedPrincipal } from '~/types/principal';
+import type { WorkerPrincipalType } from './worker';
 import { AccessControlService } from '~/acl/accessControlService';
 
 export type CodeEnvironmentPrincipalContext = {
@@ -65,6 +66,8 @@ export type AccessibleCodeEnvironmentConfiguration = {
   owner: 'principal';
   workerId?: string;
   settings?: CodeEnvironmentUserSettings;
+  /** Whose computer it is. Never sent to the client. */
+  principalType?: WorkerPrincipalType;
 };
 
 export type AccessibleCodeEnvironmentDetails = {
@@ -482,6 +485,7 @@ export function createCodeEnvironmentRegistry(
         owner: 'principal',
         workerId: environment.workerId,
         settings: environment.settings,
+        principalType: environment.workerPrincipal?.type,
       })),
     };
   }
@@ -551,6 +555,7 @@ export function createCodeEnvironmentRegistry(
             owner: 'principal',
             workerId: environment.workerId,
             settings: environment.settings,
+            principalType: environment.workerPrincipal?.type,
           })),
       };
     };
@@ -599,7 +604,13 @@ export function createCodeEnvironmentRegistry(
       return cachedConfigurations.flatMap((configuration) => {
         const live = liveByResourceId.get(configuration.resourceId);
         if (!accessibleIds.has(configuration.resourceId) || live == null) return [];
-        return [toPublicConfiguration({ ...configuration, settings: live.settings })];
+        return [
+          toPublicConfiguration({
+            ...configuration,
+            settings: live.settings,
+            principalType: live.workerPrincipal?.type,
+          }),
+        ];
       });
     }
 

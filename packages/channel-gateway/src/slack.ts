@@ -11,6 +11,19 @@ import type { Logger } from './types';
 import { LastingConditions } from './conditions';
 import { boundedBody } from './transport';
 
+interface StreamContent {
+  /** Fixed at start. Without a task display mode the whole stream uses plain markdown. */
+  taskDisplayMode: 'timeline' | 'plan' | undefined;
+  text: string;
+  tasks?: SlackStreamChunk[];
+}
+
+function streamContent({ taskDisplayMode, text, tasks }: StreamContent) {
+  if (!taskDisplayMode) return text ? { markdown_text: text } : {};
+  if (!text) return tasks?.length ? { chunks: tasks } : {};
+  return { chunks: [...(tasks ?? []), { type: 'markdown_text', text }] };
+}
+
 export type SlackBlocks = (Block | KnownBlock)[];
 export type SlackView = View;
 export type SlackStreamChunk =
@@ -114,6 +127,7 @@ const methods = new Set([
 const diagnosticCodes = new Set([
   'invalid_arguments',
   'invalid_arg_name',
+  'invalid_chunks',
   'invalid_post_type',
   'invalid_json',
   'invalid_blocks',
@@ -137,6 +151,7 @@ const diagnosticCodes = new Set([
   'message_not_in_streaming_state',
   'message_not_owned_by_app',
   'streaming_state_conflict',
+  'streaming_mode_mismatch',
   'stopped_by_user',
   'msg_too_long',
   'not_allowed_token_type',
@@ -165,8 +180,10 @@ const diagnosticCodes = new Set([
 /** Only explicit method/authorization rejections prove that Slack did not execute a write. */
 const permanentRejections = new Set([
   'cant_delete_message',
+  'streaming_mode_mismatch',
   'invalid_arguments',
   'invalid_arg_name',
+  'invalid_chunks',
   'invalid_post_type',
   'invalid_json',
   'missing_scope',
@@ -592,14 +609,11 @@ export class SlackClient {
   /** Starts a streamed reply in a thread. Never repeated: a second call would start a second one. */
   async startStream(
     token: string,
-    stream: {
+    stream: StreamContent & {
       channel: string;
       threadTs: string;
       teamId: string;
       userId: string;
-      text?: string;
-      chunks?: SlackStreamChunk[];
-      taskDisplayMode?: 'timeline' | 'plan';
     },
     signal?: AbortSignal,
   ): Promise<SlackMessageReceipt> {
@@ -608,14 +622,9 @@ export class SlackClient {
       thread_ts: stream.threadTs,
       recipient_team_id: stream.teamId,
       recipient_user_id: stream.userId,
+      ...streamContent(stream),
     };
-    if (stream.chunks?.length) {
-      payload.chunks = stream.chunks;
-      if (stream.taskDisplayMode) payload.task_display_mode = stream.taskDisplayMode;
-    } else {
-      payload.markdown_text = stream.text ?? '';
-      if (stream.taskDisplayMode === 'plan') payload.task_display_mode = stream.taskDisplayMode;
-    }
+    if (stream.taskDisplayMode) payload.task_display_mode = stream.taskDisplayMode;
     const result = await this.call(token, 'chat.startStream', payload, signal, true);
     return this.messageReceipt(result, stream.channel);
   }
@@ -623,15 +632,14 @@ export class SlackClient {
   /** Adds text or task chunks to a streamed reply. Never repeated: Slack would duplicate entries. */
   async appendStream(
     token: string,
-    stream: SlackMessageReceipt & { text?: string; chunks?: SlackStreamChunk[] },
+    stream: SlackMessageReceipt & StreamContent,
     signal?: AbortSignal,
   ): Promise<void> {
     const payload: Record<string, unknown> = {
       channel: stream.channel,
       ts: stream.ts,
+      ...streamContent(stream),
     };
-    if (stream.chunks?.length) payload.chunks = stream.chunks;
-    else payload.markdown_text = stream.text ?? '';
     await this.call(token, 'chat.appendStream', payload, signal, true);
   }
 
@@ -670,12 +678,11 @@ export class SlackClient {
    */
   async finalizeStream(
     token: string,
-    stream: SlackMessageReceipt & {
-      text?: string;
-      chunks?: SlackStreamChunk[];
-      blocks?: SlackBlocks;
-      sessionStatus?: 'processing' | 'suspended' | 'active' | 'closed';
-    },
+    stream: SlackMessageReceipt &
+      StreamContent & {
+        blocks?: SlackBlocks;
+        sessionStatus?: 'processing' | 'suspended' | 'active' | 'closed';
+      },
     signal?: AbortSignal,
   ): Promise<SlackMessageReceipt> {
     const payload: Record<string, unknown> = {
@@ -683,9 +690,8 @@ export class SlackClient {
       ts: stream.ts,
       ...(stream.blocks?.length ? { blocks: stream.blocks } : {}),
       ...(stream.sessionStatus ? { session_status: stream.sessionStatus } : {}),
+      ...streamContent(stream),
     };
-    if (stream.chunks?.length) payload.chunks = stream.chunks;
-    else if (stream.text) payload.markdown_text = stream.text;
     const result = await this.call(token, 'chat.stopStream', payload, signal, true);
     if (
       (result.channel !== undefined && result.channel !== stream.channel) ||
