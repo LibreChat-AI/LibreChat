@@ -1,6 +1,11 @@
 import { randomUUID } from 'crypto';
-import { HookRegistry, executeHooks } from '@librechat/agents';
-import { Constants, normalizeServerName, stripServerNamePrefix } from 'librechat-data-provider';
+import { HookRegistry, executeHooks, Constants as AgentConstants } from '@librechat/agents';
+import {
+  Tools,
+  Constants,
+  normalizeServerName,
+  stripServerNamePrefix,
+} from 'librechat-data-provider';
 import type { HookCallback, PreToolUseHookInput } from '@librechat/agents';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { ArtifactCaller } from '../service';
@@ -54,13 +59,20 @@ function denyFailures(rules: HookRegistry): HookRegistry {
   return registry;
 }
 
+/** One tool under each name that a rule can know it by, with the arguments it takes there. */
+type NamedCall = Record<string, Record<string, unknown>>;
+
 /**
  * The same rules as in a chat: the approval policy with its mode, the hooks beside it and those of
  * plugins. A tool whose arguments a hook would change is denied, because the person agreed to
  * others. So is one that a plugin would ask about, because its question cannot be shown here.
  */
-export const checkTool: CheckTool = async ({ user, config }, request, signal) => {
-  const names = spell(request);
+async function checkCall(
+  { user, config }: ArtifactCaller,
+  call: NamedCall,
+  signal: AbortSignal,
+): Promise<Answer> {
+  const names = Object.keys(call);
   const aliases: MCPToolAlias[] = names.flatMap((name) =>
     names.filter((other) => other !== name).map((aliasName) => ({ name, aliasName })),
   );
@@ -82,7 +94,7 @@ export const checkTool: CheckTool = async ({ user, config }, request, signal) =>
       hook_event_name: 'PreToolUse',
       runId: randomUUID(),
       toolName,
-      toolInput: structuredClone(request.args),
+      toolInput: structuredClone(call[toolName]),
       toolUseId: randomUUID(),
     };
     const result = await executeHooks({ registry, input, matchQuery: toolName, signal });
@@ -99,7 +111,22 @@ export const checkTool: CheckTool = async ({ user, config }, request, signal) =>
   const answers = await Promise.all(names.map(answer));
   if (answers.includes('deny')) return 'deny';
   return answers.includes('ask') ? 'ask' : 'allow';
-};
+}
+
+export const checkTool: CheckTool = (caller, request, signal) =>
+  checkCall(caller, Object.fromEntries(spell(request).map((name) => [name, request.args])), signal);
+
+/** What the rules say of a program that a person starts by hand. A run may know its tool as Bash. */
+export const checkProgram = (
+  caller: ArtifactCaller,
+  { lang, code }: { lang?: unknown; code?: unknown },
+  signal: AbortSignal,
+): Promise<Answer> =>
+  checkCall(
+    caller,
+    { [Tools.execute_code]: { lang, code }, [AgentConstants.BASH_TOOL]: { command: code } },
+    signal,
+  );
 
 /** A page cannot wait for a person, so a tool the rules would ask about does not run. */
 export const approveTool: ApproveTool = async (...call) => (await checkTool(...call)) === 'allow';

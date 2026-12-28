@@ -13,3 +13,4 @@ export * from './clamp';
 export { createToolValueReader } from './value';
 export { createAuthenticatedToolLoader } from './authenticated';
 export { BoundedCalculator } from './calculator';
+export { checkDirectCall } from './direct';

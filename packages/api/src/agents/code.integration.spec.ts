@@ -3,7 +3,12 @@ import { AppService } from '@librechat/data-schemas';
 import { tool } from '@librechat/agents/langchain/tools';
 import { agentsEndpointSchema } from 'librechat-data-provider';
 import { AIMessageChunk, HumanMessage } from '@librechat/agents/langchain/messages';
-import { Constants, GraphEvents, createBashProgrammaticToolCallingTool } from '@librechat/agents';
+import {
+  Constants,
+  GraphEvents,
+  HookRegistry,
+  createBashProgrammaticToolCallingTool,
+} from '@librechat/agents';
 import type { PluginGuardFailure } from 'librechat-data-provider';
 import type { PreToolUseHookOutput } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
@@ -13,6 +18,7 @@ import { createGuardFailureRule } from '~/agents/hooks/guard';
 import { registerPluginHooks } from '~/agents/hooks/runtime';
 import { setPluginHookSource } from '~/agents/hooks/source';
 import { createToolExecuteHandler } from './handlers';
+import * as codeRules from '~/agents/hitl/code';
 import { createRun } from './run';
 
 const AGENT = 'agent_code';
@@ -62,11 +68,33 @@ beforeAll(async () => {
 
 afterAll(() => new Promise((resolve) => api.close(resolve)));
 
+/** Rules that a run got after its handler had been told whether there are any. */
+let late: string[] = [];
+
 beforeEach(() => {
   answers = [];
+  late = [];
+  let told: HookRegistry | undefined;
+  const { applyRulesToCode } = jest.requireActual<typeof codeRules>('~/agents/hitl/code');
+  jest.spyOn(codeRules, 'applyRulesToCode').mockImplementation((handlers, registry, asks) => {
+    told = registry;
+    return applyRulesToCode(handlers, registry, asks);
+  });
+  const { register } = HookRegistry.prototype;
+  jest.spyOn(HookRegistry.prototype, 'register').mockImplementation(function (
+    this: HookRegistry,
+    event,
+    matcher,
+  ) {
+    if (this === told && event === 'PreToolUse') late.push(matcher.pattern ?? '*');
+    return register.call(this, event, matcher);
+  });
 });
 
-afterEach(() => setPluginHookSource(undefined));
+afterEach(() => {
+  setPluginHookSource(undefined);
+  jest.restoreAllMocks();
+});
 
 const schema = {
   type: 'object' as const,
@@ -164,6 +192,8 @@ async function playTurn({
       },
     ],
   } as never);
+  expect(codeRules.applyRulesToCode).toHaveBeenCalled();
+  expect(late).toEqual([]);
   if (run.Graph == null) throw new Error('Missing graph');
   const task = {
     id: 'task-1',
