@@ -89,6 +89,7 @@ type ChatViewScreenProps = Required<Pick<ChatViewProps, 'index' | 'routePending'
     conversationId?: string;
     fileMap: ReturnType<typeof useFileMapContext>;
     isSubmitting: boolean;
+    saveDrafts: boolean;
     enterToSend: boolean;
     autoSendText: number;
     speechSettingsInitialized: boolean;
@@ -110,6 +111,7 @@ function ChatViewScreen({
   conversationId,
   fileMap,
   isSubmitting,
+  saveDrafts,
   enterToSend,
   autoSendText,
   speechSettingsInitialized,
@@ -128,59 +130,61 @@ function ChatViewScreen({
     memory: branchMemory,
   });
   return (
-    <ChatScreen
-      index={index}
-      conversationId={conversationId}
-      messages={messages}
-      fileMap={fileMap}
-      isLoading={isLoading}
-      project={project}
-      landingFooter={landingFooter}
-      configuredFooter={configuredFooter}
-      renderHeader={({ parentConversationId, readOnly }) => (
-        <Header parentConversationId={parentConversationId} readOnly={readOnly} />
-      )}
-      renderBadge={(projectId) => <ProjectBadge projectId={projectId} />}
-      renderMessages={renderMessages}
-      landing={<Landing centerFormOnLanding={centerFormOnLanding} />}
-      renderColumn={(column, { isLanding }) => (
-        <OwnerTextProvider
-          messages={messages}
-          conversationId={conversationId}
-          isSubmitting={isSubmitting}
-        >
-          {/* The welcome screen only, behind its column: a theme's backdrop covers the
-              greeting and the composer together and goes with them on the first message. It
-              paints nothing unless the theme asks and the build registers one. */}
-          {isLanding && <WelcomeBackdrop />}
-          <ConversationFilesProvider messages={messages}>{column}</ConversationFilesProvider>
-        </OwnerTextProvider>
-      )}
-      starters={<ConversationStarters />}
-      renderComposer={({ isLanding, footerBelow, project: composerProject, placeholder }) => (
-        /* Typing a first message is the cue that the list is next. */
-        <div className="contents" onFocusCapture={warmMessages}>
-          {!isLanding && <Watching conversationId={conversationId} isSubmitting={isSubmitting} />}
-          {isLanding && <HeldSend conversationId={conversationId} index={index} />}
-          <ChatForm
-            index={index}
-            routePending={routePending}
-            placeholder={placeholder}
-            project={composerProject}
-            isLandingPage={isLanding}
-            enterToSend={enterToSend}
-            autoSendText={autoSendText}
-            speechSettingsInitialized={speechSettingsInitialized}
-            footerBelow={footerBelow}
-            centerFormOnLanding={centerFormOnLanding}
-          />
-        </div>
-      )}
-      renderFooter={renderFooter}
-      renderMascot={(bandRef, landing) => (
-        <Lia bandRef={bandRef} landing={landing} submission={submission} />
-      )}
-    />
+    <AskHost messages={messages} saveDrafts={saveDrafts}>
+      <ChatScreen
+        index={index}
+        conversationId={conversationId}
+        messages={messages}
+        fileMap={fileMap}
+        isLoading={isLoading}
+        project={project}
+        landingFooter={landingFooter}
+        configuredFooter={configuredFooter}
+        renderHeader={({ parentConversationId, readOnly }) => (
+          <Header parentConversationId={parentConversationId} readOnly={readOnly} />
+        )}
+        renderBadge={(projectId) => <ProjectBadge projectId={projectId} />}
+        renderMessages={renderMessages}
+        landing={<Landing centerFormOnLanding={centerFormOnLanding} />}
+        renderColumn={(column, { isLanding }) => (
+          <OwnerTextProvider
+            messages={messages}
+            conversationId={conversationId}
+            isSubmitting={isSubmitting}
+          >
+            {/* The welcome screen only, behind its column: a theme's backdrop covers the
+                greeting and the composer together and goes with them on the first message. It
+                paints nothing unless the theme asks and the build registers one. */}
+            {isLanding && <WelcomeBackdrop />}
+            <ConversationFilesProvider messages={messages}>{column}</ConversationFilesProvider>
+          </OwnerTextProvider>
+        )}
+        starters={<ConversationStarters />}
+        renderComposer={({ isLanding, footerBelow, project: composerProject, placeholder }) => (
+          /* Typing a first message is the cue that the list is next. */
+          <div className="contents" onFocusCapture={warmMessages}>
+            {!isLanding && <Watching conversationId={conversationId} isSubmitting={isSubmitting} />}
+            {isLanding && <HeldSend conversationId={conversationId} index={index} />}
+            <ChatForm
+              index={index}
+              routePending={routePending}
+              placeholder={placeholder}
+              project={composerProject}
+              isLandingPage={isLanding}
+              enterToSend={enterToSend}
+              autoSendText={autoSendText}
+              speechSettingsInitialized={speechSettingsInitialized}
+              footerBelow={footerBelow}
+              centerFormOnLanding={centerFormOnLanding}
+            />
+          </div>
+        )}
+        renderFooter={renderFooter}
+        renderMascot={(bandRef, landing) => (
+          <Lia bandRef={bandRef} landing={landing} submission={submission} />
+        )}
+      />
+    </AskHost>
   );
 }
 
@@ -294,43 +298,42 @@ function ChatViewPane({
   return (
     <TargetContext.Provider value={readiness}>
       <AgentsMapContext.Provider value={selectedAgents}>
-        <AskHost saveDrafts={saveDrafts}>
-          <ChatFormProvider {...methods}>
-            <ComposerRestoreProvider>
-              <QueuedTurnPortalProvider>
-                <AddedChatContext.Provider value={addedChatHelpers}>
-                  <ApprovalProvider pendingAction={pendingAction}>
-                    <ComposerPreferencesContext.Provider value={composerPreferences}>
-                      <Presentation routePending={routePending}>
-                        <ScheduledAnswer
+        <ChatFormProvider {...methods}>
+          <ComposerRestoreProvider>
+            <QueuedTurnPortalProvider>
+              <AddedChatContext.Provider value={addedChatHelpers}>
+                <ApprovalProvider pendingAction={pendingAction}>
+                  <ComposerPreferencesContext.Provider value={composerPreferences}>
+                    <Presentation routePending={routePending}>
+                      <ScheduledAnswer
+                        conversationId={conversationId}
+                        isSubmitting={chat.isSubmitting}
+                      />
+                      <TraceSurface conversationId={conversationId}>
+                        <ChatViewScreen
+                          index={index}
+                          project={project}
+                          routePending={routePending}
                           conversationId={conversationId}
+                          fileMap={fileMap}
                           isSubmitting={chat.isSubmitting}
+                          saveDrafts={saveDrafts}
+                          enterToSend={enterToSend}
+                          autoSendText={autoSendText}
+                          speechSettingsInitialized={speechSettingsInitialized}
+                          centerFormOnLanding={centerFormOnLanding}
+                          landingFooter={landingFooter}
+                          configuredFooter={configuredFooter}
+                          submission={rootSubmission}
                         />
-                        <TraceSurface conversationId={conversationId}>
-                          <ChatViewScreen
-                            index={index}
-                            project={project}
-                            routePending={routePending}
-                            conversationId={conversationId}
-                            fileMap={fileMap}
-                            isSubmitting={chat.isSubmitting}
-                            enterToSend={enterToSend}
-                            autoSendText={autoSendText}
-                            speechSettingsInitialized={speechSettingsInitialized}
-                            centerFormOnLanding={centerFormOnLanding}
-                            landingFooter={landingFooter}
-                            configuredFooter={configuredFooter}
-                            submission={rootSubmission}
-                          />
-                        </TraceSurface>
-                      </Presentation>
-                    </ComposerPreferencesContext.Provider>
-                  </ApprovalProvider>
-                </AddedChatContext.Provider>
-              </QueuedTurnPortalProvider>
-            </ComposerRestoreProvider>
-          </ChatFormProvider>
-        </AskHost>
+                      </TraceSurface>
+                    </Presentation>
+                  </ComposerPreferencesContext.Provider>
+                </ApprovalProvider>
+              </AddedChatContext.Provider>
+            </QueuedTurnPortalProvider>
+          </ComposerRestoreProvider>
+        </ChatFormProvider>
       </AgentsMapContext.Provider>
     </TargetContext.Provider>
   );

@@ -1,32 +1,37 @@
-import { useContext } from 'react';
+import { useMemo, useRef } from 'react';
+import { replaceEqualDeep } from '@tanstack/react-query';
 import { collectLiveAskToolCallIds } from '@librechat/chat';
 import { AskAnswerHostProvider } from '@librechat/chat/react';
 import type { LiveAskPauses } from '@librechat/chat/react';
+import type { TMessage } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import { ChatContext } from '~/Providers/ChatContext';
-import { useCachedMessages } from '~/data-provider';
+
+const noPauses: LiveAskPauses = { ids: [], hasUnattributed: false };
 
 /**
- * Live ask pauses in the open conversation, subscribed by the host.
+ * The chat's ask host: whether drafts are saved, and which ask calls are already interactive.
+ *
+ * The pauses come from the messages the screen draws, not from a second reader of their cache. The
+ * cache tells its readers of a change a moment later, and a reader that redraws in between already
+ * has the new messages, so two readers can differ and the question is drawn twice.
  */
-export function useChatLiveAskPauses(): LiveAskPauses | null {
-  const conversationId = useContext(ChatContext)?.conversation?.conversationId;
-  const enabled = conversationId != null && conversationId !== 'new';
-  const { data } = useCachedMessages(enabled ? conversationId : '', collectLiveAskToolCallIds);
-  return data ?? null;
-}
-
-/** The chat's ask host: whether drafts are saved, and which ask calls are already interactive. */
 export default function AskHost({
+  messages,
   saveDrafts,
   children,
 }: {
+  messages: TMessage[] | null;
   saveDrafts: boolean;
   children?: ReactNode;
 }) {
-  const liveAskPauses = useChatLiveAskPauses();
+  /** Kept while its content is the same, so a frame of a reply redraws no progress card. */
+  const previous = useRef(noPauses);
+  const pauses = useMemo(() => {
+    previous.current = replaceEqualDeep(previous.current, collectLiveAskToolCallIds(messages));
+    return previous.current;
+  }, [messages]);
   return (
-    <AskAnswerHostProvider saveDrafts={saveDrafts} liveAskPauses={liveAskPauses}>
+    <AskAnswerHostProvider saveDrafts={saveDrafts} liveAskPauses={pauses}>
       {children}
     </AskAnswerHostProvider>
   );
