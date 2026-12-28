@@ -35,3 +35,9 @@ or point `REACT_SCAN_PATH` at an existing
 `react-scan@0.5.7/dist/auto.global.js`.
 
 Requires a built client (`client/dist`) like the other mock e2e configs.
+
+The page is served by the vite dev server on port 3090; set `E2E_DEV_PORT` when that port is taken.
+
+The limits assume the mock model's pace of about 1 ms per chunk. On Windows `setTimeout(1)` can take
+about 15 ms, which makes the stream several times longer and fails the bound on `MarkdownBlock`
+renders without any change in the app.
