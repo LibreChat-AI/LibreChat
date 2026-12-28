@@ -43,6 +43,8 @@ describe('MCP OAuth revocation from stored credentials', () => {
     ['valid', 'valid', 'registered', [access, refresh]],
     ['expired', 'valid', 'registered', [refresh]],
     ['missing', 'valid', 'registered', [refresh]],
+    ['unreadable', 'valid', 'registered', [refresh]],
+    ['valid', 'unreadable', 'registered', [access]],
     ['valid', 'missing', 'registered', [access]],
     ['expired', 'missing', 'registered', []],
     ['missing', 'missing', 'registered', []],
@@ -59,7 +61,11 @@ describe('MCP OAuth revocation from stored credentials', () => {
     async function add(type: string, value: string, metadata: Record<string, unknown> = {}) {
       const expired = type === 'mcp_oauth' && state === 'expired';
       records.set(type, {
-        token: await encryptV2(value),
+        token:
+          (type === 'mcp_oauth' && state === 'unreadable') ||
+          (type === 'mcp_oauth_refresh' && renewal === 'unreadable')
+            ? 'invalid'
+            : await encryptV2(value),
         createdAt: new Date(),
         expiresAt: new Date(expired ? 0 : Date.now() + 60_000),
         metadata: new Map(Object.entries({ credential_set_id: 'set', ...metadata })),

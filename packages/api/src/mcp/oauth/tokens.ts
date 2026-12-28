@@ -2170,13 +2170,26 @@ export class MCPTokenStore {
       return null;
     }
 
+    // An unreadable record should not prevent revocation of the other token.
+    const decrypt = async (record: IToken | null) => {
+      if (!record?.token) {
+        return undefined;
+      }
+      try {
+        return await decryptV2(record.token);
+      } catch (error) {
+        logger.warn('[MCP] Unable to read a token for revocation', getSafeErrorMetadata(error));
+        return undefined;
+      }
+    };
+    const [accessToken, refreshToken] = await Promise.all([
+      access?.expiresAt && access.expiresAt <= new Date() ? undefined : decrypt(access),
+      decrypt(refresh),
+    ]);
     return {
       credential_set_id: credentialSetId,
-      access_token:
-        access?.token && (!access.expiresAt || access.expiresAt > new Date())
-          ? await decryptV2(access.token)
-          : undefined,
-      refresh_token: refresh?.token ? await decryptV2(refresh.token) : undefined,
+      access_token: accessToken,
+      refresh_token: refreshToken,
     };
   }
 
