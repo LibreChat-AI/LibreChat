@@ -3459,6 +3459,8 @@
   "com_ui_langfuse_prompts_list_title": "List prompts",
   "com_ui_langfuse_prompts_list_to": "Updated to",
   "com_ui_langfuse_public_key": "Public key",
+  "com_ui_langfuse_save_error": "Failed to save the Langfuse connection",
+  "com_ui_langfuse_save_error_kept": "Failed to save. The previous Langfuse connection is unchanged.",
   "com_ui_langfuse_saved": "Langfuse connection saved",
   "com_ui_langfuse_secret_key": "Secret key",
   "com_ui_langfuse_status_checking": "Checking connection",
