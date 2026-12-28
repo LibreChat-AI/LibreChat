@@ -2496,6 +2496,14 @@ export function createAgentMethods(
     await Action.deleteMany({ agent_id: { $in: ids }, tenantId });
   }
 
+  /** The secrets of agents that are being deleted, in the agents' own tenant. */
+  async function removeAgentSecrets(ids: string[], tenantId: string | null): Promise<void> {
+    if (!ids.length) return;
+    const { AgentSecret, OwnAgentSecret } = mongoose.models;
+    const query = { agentId: { $in: ids }, tenantId };
+    await Promise.all([AgentSecret.deleteMany(query), OwnAgentSecret.deleteMany(query)]);
+  }
+
   /**
    * Deletes an agent based on the provided search parameter.
    */
@@ -2505,6 +2513,7 @@ export function createAgentMethods(
     const agent = await Agent.findOne(searchParameter);
     if (agent) {
       await removeActionCredentials([agent.id], agent.tenantId ?? null);
+      await removeAgentSecrets([agent.id], agent.tenantId ?? null);
       /** A marketplace copy lets go of the skills it keeps on before it goes, so a failure keeps it for the retry. */
       let released: boolean | undefined;
       try {
@@ -2528,6 +2537,8 @@ export function createAgentMethods(
         throw new Error('Failed to remove marketplace references');
       }
       await Agent.deleteOne({ _id: agent._id });
+      /** One can be saved up to here. A later save finds no agent and takes it back. */
+      await removeAgentSecrets([agent.id], agent.tenantId ?? null);
       const { id, tenantId } = agent;
       await endWaitingRuns(mongoose, { agentIds: [id], tenantId }, 'START_DENIED');
       await purgeUsage(mongoose, 'agent', [agent.id], agent.tenantId ?? null);
@@ -2645,6 +2656,7 @@ export function createAgentMethods(
 
       for (const [tenant, ids] of idsByTenant) {
         await removeActionCredentials(ids, tenant);
+        await removeAgentSecrets(ids, tenant);
       }
       let released: boolean | undefined;
       try {
@@ -2663,6 +2675,7 @@ export function createAgentMethods(
       await untrackInstalls(mongoose, ResourceType.AGENT, aclResourceIds);
       await Agent.deleteMany({ _id: { $in: agentObjectIds } });
       for (const [tenantId, agentIds] of idsByTenant) {
+        await removeAgentSecrets(agentIds, tenantId);
         await endWaitingRuns(mongoose, { agentIds, tenantId }, 'START_DENIED');
         await purgeUsage(mongoose, 'agent', agentIds, tenantId);
       }

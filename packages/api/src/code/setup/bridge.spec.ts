@@ -42,12 +42,18 @@ function approval(): BrowserEnrollmentApproval {
 
 test('the local server dependency is the unmodified merged protocol, not a mutable or unpublished reference', () => {
   const root = path.resolve(__dirname, '../../../../../vendor/code');
-  const source = fs.readFileSync(path.join(root, 'browser-enrollment-protocol.ts'));
   const metadata = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  expect(metadata.librechatUpstream.commit).toBe('a3207a75c8327ba1c9526eff8b06f3588f3739ed');
-  expect(createHash('sha256').update(source).digest('hex')).toBe(
-    '1ecf23023f7cf482eb140dc327b2400331f18d1c50f04ba037afca6186b97a99',
-  );
+  expect(metadata.librechatUpstream.commit).toBe('75b2517e4557ef1c61795f61f2fcfb373febf9cc');
+  const files = {
+    'browser-enrollment-protocol.ts':
+      '1ecf23023f7cf482eb140dc327b2400331f18d1c50f04ba037afca6186b97a99',
+    'secrets-protocol.ts': 'afa595345dde980f094afac43c7fde36329419cbd3525e1829f810aa6ac543a1',
+  };
+  expect(metadata.librechatUpstream.files).toEqual(files);
+  for (const [name, sha256] of Object.entries(files)) {
+    const source = fs.readFileSync(path.join(root, name));
+    expect(createHash('sha256').update(source).digest('hex')).toBe(sha256);
+  }
 });
 
 test('the administrator transport uses strict flat approval, status, and redemption projections', async () => {
