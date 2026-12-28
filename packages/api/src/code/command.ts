@@ -359,13 +359,23 @@ export interface CommandSecretsDescription {
   names?: readonly CommandSecretName[];
   /** Whether the selected computer can use them. */
   supported: boolean;
+  /** The operator turned them off for this environment, so an update does not help. */
+  disabled?: boolean;
 }
+
+/**
+ * Names both versions: the worker offers secrets only to a Code API that forwards them, so an old
+ * Code API and an old worker look the same from here, and neither reports its version.
+ */
+const COMMAND_SECRETS_UPDATE_HINT =
+  ' Usually @librechat/code on that computer is older than 0.2.0, or the Code API behind it is older than v1.29.12, which only an admin can update. If a task needs one of these secrets, tell the person both. To update the computer, which has to run macOS, Linux or WSL2: run `npm install -g @librechat/code@latest` or `bun add -g @librechat/code@latest`, then `lc-code access` with your level. That restarts the worker; the install alone does not.';
 
 function describeCommandSecrets(secrets?: CommandSecretsDescription): string {
   if (!secrets?.names?.length) return '';
   if (!secrets.supported) {
     const names = secrets.names.map(({ name }) => name).join(', ');
-    return `\n\nThis agent has secrets that the selected computer cannot use: ${names}. Commands run without them.`;
+    const hint = secrets.disabled ? '' : COMMAND_SECRETS_UPDATE_HINT;
+    return `\n\nThis agent has secrets that the selected computer cannot use: ${names}. Commands run without them.${hint}`;
   }
   const lines = secrets.names.map(({ name, hosts }) => `- $${name}: ${hosts.join(', ')}`);
   return `\n\nSecrets: each variable below holds a placeholder. The real value replaces it only in the headers of a request that a command sends over HTTPS to one of the hosts listed with it, for example curl -H "Authorization: Bearer $${secrets.names[0].name}". You cannot read the value. Do not put the placeholder in a URL, a request body or a file. Output shows [secret] in place of a value.\n${lines.join('\n')}`;
