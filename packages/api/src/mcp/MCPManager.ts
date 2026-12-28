@@ -1,5 +1,6 @@
 import pick from 'lodash/pick';
 import { logger } from '@librechat/data-schemas';
+import { isInputRequiredResult } from '@modelcontextprotocol/client';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import {
   Constants,
@@ -44,6 +45,7 @@ import type { Redactor } from '~/agents/credentials/redact';
 import type { ExchangedTokens } from './oauth/exchange';
 import type { GraphTokenResolver } from '~/utils/graph';
 import type { FlowStateManager } from '~/flow/manager';
+import type { MCPQuestionAccess } from './questions';
 import type { TurnUsage } from '~/insights/record';
 import type { MCPOAuthTokens } from './oauth';
 import type { RequestBody } from '~/types';
@@ -86,6 +88,15 @@ import {
   isMCPInitializationError,
   createScheduledMCPTransportError,
 } from './errors';
+import {
+  followState,
+  isAnswerNeeded,
+  isMCPQuestion,
+  toAnswerParams,
+  toQuestionError,
+  MCPQuestionError,
+  MCPQuestionRefusedError,
+} from './questions';
 import {
   projectMCPAppRuntimeTarget,
   type MCPAppBindingCodec,
@@ -1858,8 +1869,11 @@ export class MCPManager extends UserConnectionManager {
     agent,
     readServerKey,
     findPluginAuthsByKeys,
+    question,
   }: {
     turnUsage?: TurnUsage;
+    /** Set where someone is there to answer the server and the run can wait for it. */
+    question?: MCPQuestionAccess;
     /** The agent running the tool; it limits an App opened by someone who only has the agent. */
     agent?: MCPAppAgent;
     /** See {@link t.UserConnectionContext.unattended}. */
@@ -2395,25 +2409,42 @@ export class MCPManager extends UserConnectionManager {
             connection!.getOAuthApprovalEpoch?.() ?? null,
             true,
           );
+          const { questionMeta } = connection!;
+          const reply = question?.reply;
+          if (reply && !questionMeta) {
+            throw new MCPQuestionRefusedError(
+              serverName,
+              toolName,
+              'an answer it can no longer read',
+            );
+          }
           return withMCPRequestSignal(
             options?.signal,
             (signal) =>
               observeToolCall(turnUsage, serverName, declaredConfig, options?.signal, () =>
                 withDeadline(connection!.maxTimeout, signal, (limits) =>
-                  connection!.request(
-                    {
-                      method: 'tools/call',
-                      params: {
-                        name: toolName,
-                        arguments: effectiveArguments,
-                      },
-                    },
-                    {
-                      timeout: connection!.timeout,
-                      ...options,
-                      ...limits,
-                      onprogress: onprogress ?? limits.onprogress,
-                    },
+                  followState(
+                    (answer) =>
+                      connection!.request(
+                        {
+                          method: 'tools/call',
+                          params: {
+                            name: toolName,
+                            arguments: effectiveArguments,
+                            ...answer,
+                            ...(question && questionMeta && { _meta: questionMeta }),
+                          },
+                        },
+                        {
+                          timeout: connection!.timeout,
+                          ...options,
+                          ...limits,
+                          onprogress: onprogress ?? limits.onprogress,
+                          allowInputRequired: true,
+                        },
+                      ),
+                    reply && toAnswerParams(reply),
+                    { resend: connection!.resend, signal: limits.signal },
                   ),
                 ),
               ),
@@ -2540,6 +2571,14 @@ export class MCPManager extends UserConnectionManager {
           await this.updateUserLastActivity(userId);
         }
         this.checkIdleConnections();
+        if (isInputRequiredResult(result)) {
+          const { requestState } = result;
+          redact?.(result);
+          /** The state is stored and goes back as it came, so one that holds a key is refused. */
+          throw requestState === result.requestState
+            ? toQuestionError(result, serverName, toolName)
+            : new MCPQuestionRefusedError(serverName, toolName, 'a secret to be stored');
+        }
         const toolResult = result as t.MCPToolCallResponse;
         redact?.(toolResult);
         const admittedMCPApps = mcpApps ?? DEFAULT_MCP_APPS_POLICY;
@@ -2713,7 +2752,11 @@ export class MCPManager extends UserConnectionManager {
           toolResult?.isError === true,
         );
       } catch (thrown) {
-        const error = redact ? redact(thrown) : thrown;
+        const unanswered = !question && isAnswerNeeded(thrown);
+        const failure = unanswered
+          ? new MCPQuestionError({ server: serverName, questions: [] }, toolName)
+          : thrown;
+        const error = redact ? redact(failure) : failure;
         if (error instanceof OAuthRecoveryTakeoverRequired) {
           recoveryTakeoverConsumed = true;
           continue;
@@ -2724,6 +2767,10 @@ export class MCPManager extends UserConnectionManager {
          *  the same tick as the Stop and has to stay visible. */
         if (isOwnedAbortError(error, options?.signal)) {
           logger.debug(`${logPrefix}[${toolName}] Tool call cancelled by user abort`);
+          throw error;
+        }
+        if (isMCPQuestion(error)) {
+          logger.debug(`${logPrefix}[${toolName}] The server needs an answer from the user`);
           throw error;
         }
         if (error instanceof MCPAuthenticationRejectedError) rejected();

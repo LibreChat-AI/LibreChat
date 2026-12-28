@@ -65,8 +65,8 @@ export class ResponsePatcher {
    *
    * If the mapping is a no-op (the paused tool-call content part hasn't rendered yet, a
    * pause-before-render race), retry on subsequent frames so the approval still attaches.
-   * `ask_user_question` always applies (it appends a synthetic part), so only `tool_approval`
-   * ever retries.
+   * `ask_user_question` always applies (it appends a synthetic part), so only the pauses that name
+   * tool calls (`tool_approval`, `tool_input`) ever retry.
    */
   applyPendingAction(pendingAction: Agents.PendingAction, attempt = 0): void {
     const { sub, host } = this;
@@ -99,7 +99,7 @@ export class ResponsePatcher {
     if (placement.changed) {
       this.commit(messages, placement.index, placement.message);
     }
-    /** A `tool_approval` pause can carry several calls whose parts render on different frames,
+    /** A pause that names tool calls can carry several, whose parts render on different frames,
      *  and the resume route refuses a partial batch, so the retry runs until every paused call
      *  is tagged; an `ask_user_question` only until its part is written. */
     if (!placement.settled) {

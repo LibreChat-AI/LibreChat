@@ -1,6 +1,7 @@
-import { ContentTypes, getPendingToolApproval } from 'librechat-data-provider';
-import type { TMessage, StoredContentPart } from 'librechat-data-provider';
+import { ContentTypes } from 'librechat-data-provider';
+import type { Agents, TMessage, StoredContentPart } from 'librechat-data-provider';
 import { findLiveAskUserQuestion } from '../ask';
+import { getCallPause } from '../pending';
 
 /** The message the pause predicates judge: the caller's resolved active-branch
  *  tail when it passed one, else the latest assistant in the supplied cache.
@@ -24,7 +25,10 @@ function resolvePauseSubject(
   return null;
 }
 
-/** True when the latest assistant message carries an unresolved tool approval:
+/** Whether the answer to a pause was accepted, for a message that does not say so yet. */
+export type IsAnswered = (actionId: string) => boolean;
+
+/** True when the latest assistant message carries an unresolved tool approval or question:
  *  the run is (or is about to be) paused, so a steer POST would 409.
  *
  *  Pass the active branch tail whenever it has been resolved; without it this
@@ -32,6 +36,7 @@ function resolvePauseSubject(
 export function hasLiveToolApproval(
   messagesOrMessage: TMessage[] | TMessage | null | undefined,
   activeTail?: TMessage | null,
+  isAnswered?: IsAnswered,
 ): boolean {
   const message = resolvePauseSubject(messagesOrMessage, activeTail);
   if (message?.isCreatedByUser !== false) {
@@ -45,10 +50,8 @@ export function hasLiveToolApproval(
     if (part?.type !== ContentTypes.TOOL_CALL) {
       return false;
     }
-    const toolCall = part[ContentTypes.TOOL_CALL] as
-      | { approval?: unknown; output?: string | null }
-      | undefined;
-    return getPendingToolApproval(toolCall) != null;
+    const pause = getCallPause(part[ContentTypes.TOOL_CALL] as Agents.ToolCall | undefined);
+    return pause != null && !isAnswered?.(pause.actionId);
   });
 }
 
@@ -78,6 +81,7 @@ export function selectLiveMessageState(message: TMessage | null): LiveMessageSta
 export function hasLiveRunPause(
   messagesOrMessage: TMessage[] | TMessage | null | undefined,
   activeTail?: TMessage | null,
+  isAnswered?: IsAnswered,
 ): boolean {
   /* Legacy callers hand over the whole cache without a resolved tail; keep
      scanning it for them, but once a caller resolves the active branch only
@@ -89,7 +93,7 @@ export function hasLiveRunPause(
           (message): message is TMessage => message != null,
         );
   return (
-    hasLiveToolApproval(messagesOrMessage, activeTail) ||
+    hasLiveToolApproval(messagesOrMessage, activeTail, isAnswered) ||
     findLiveAskUserQuestion(questionSource) != null
   );
 }

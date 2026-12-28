@@ -3,6 +3,8 @@ export * from './allow';
 export * from './admission';
 export * from './runtime';
 export * from './resume';
+export * from './input';
+export * from './asking';
 export * from './preflight';
 export * from './paused';
 export * from './inspection';

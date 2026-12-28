@@ -9,6 +9,7 @@ import type {
   ChatEvent,
   TConversation,
   TPendingSteer,
+  ToolInputAnswer,
   CodeApprovalMode,
   TAgentQueuedTurnReceipt,
   TEnqueueAgentQueuedTurnRequest,
@@ -245,10 +246,11 @@ export type ChatResumeSelection = {
   isTemporary?: boolean;
 };
 
-/** Answers a paused generation: tool approval decisions, or an ask-user reply. */
+/** Answers a paused generation: tool approval decisions, an ask-user reply, or tool answers. */
 export type ChatResumeRequest = ChatResumeSelection & { actionId: string } & (
     | { decisions: Agents.ToolApprovalResolution[] }
     | { answer?: string; answers?: Record<string, string> }
+    | { inputs: Readonly<Record<string, ToolInputAnswer>> }
   );
 
 /** The continuation streams over the stream already attached. */

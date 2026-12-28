@@ -294,6 +294,7 @@ import { limitToolSurfaceForModel } from '~/tools/clamp';
 import { isSubscribeTool } from '~/agents/events/names';
 import { getProviderAddress } from '~/app/destinations';
 import { buildLangfuseConfig } from '~/langfuse/config';
+import { getMaxQuestionRounds } from '~/mcp/questions';
 import { createRunFileMembers } from './files/members';
 import { getCustomEndpointConfig } from '~/app/config';
 import { isStableContextEnabled } from './promptCache';
@@ -303,6 +304,7 @@ import { applySessionSpend } from './sessions/budget';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { applyTestRunHook } from '~/agents/testHook';
 import { frameDynamicInstructions } from './tail';
+import { askingToolHandler } from './hitl/input';
 import { getToolNameAliases } from '~/mcp/alias';
 import { reportCauses } from '~/insights/tools';
 import { getRunSecrets } from './host/context';
@@ -3924,6 +3926,7 @@ export async function createRun({
   activityPhase,
   eventActorCheckpointing = false,
   hitlCapable = false,
+  toolsAsk = false,
   approvalCard = false,
   pauseGap,
   resolvedToolApprovalHooks,
@@ -4110,6 +4113,8 @@ export async function createRun({
    * blocks `ask` decisions rather than pausing a run with no resume surface.
    */
   hitlCapable?: boolean;
+  /** A tool of this run may ask the person something (`mayToolsAsk`). Only with `hitlCapable`. */
+  toolsAsk?: boolean;
   /**
    * Whether a person follows this run and sees its approval cards (`showsApprovalCard`).
    * Builder write tools that ask are offered only then, and only with `hitlCapable`.
@@ -5483,7 +5488,8 @@ export async function createRun({
   /** A remote subagent asks through its own graph, which waits only in a run that can. */
   const childrenAsk =
     hitlCapable && pauseGap == null && canA2AChildAsk(agents, askToolAdminDisabled);
-  if (hitl || asksUserQuestions || childrenAsk || eventActorCheckpointing) {
+  const inputs = hitlCapable && pauseGap == null && toolsAsk;
+  if (hitl || asksUserQuestions || childrenAsk || inputs || eventActorCheckpointing) {
     const checkpointer = await getAgentCheckpointer(
       agentsEndpointConfig?.checkpointer,
       conversationId ?? requestBody?.conversationId,
@@ -5519,6 +5525,14 @@ export async function createRun({
     runHandlers = {
       ...customHandlers,
       [GraphEvents.ON_TOOL_EXECUTE]: interruptToolHandler(toolHandler, preemption),
+    };
+  }
+
+  const batchHandler = runHandlers?.[GraphEvents.ON_TOOL_EXECUTE];
+  if (inputs && batchHandler) {
+    runHandlers = {
+      ...runHandlers,
+      [GraphEvents.ON_TOOL_EXECUTE]: askingToolHandler(batchHandler),
     };
   }
 
@@ -5693,9 +5707,15 @@ export async function createRun({
     // The steer-drain hook rides the same registry but independently of the approval
     // policy: a PostToolBatch-only registry keeps the SDK's eager execution fast paths
     // (it gates on result-altering hooks, not registry presence).
-    ...(hitl && { humanInTheLoop: hitl.humanInTheLoop }),
+    ...((hitl || inputs) && {
+      humanInTheLoop: {
+        ...hitl?.humanInTheLoop,
+        enabled: true,
+        ...(inputs && { maxToolInputRounds: getMaxQuestionRounds(appConfig?.mcpSettings) }),
+      },
+    }),
     /** Keeps the checkpoint of a child. Without a policy hook it asks for no approval. */
-    ...(!hitl && a2aChildHost.canAsk && { humanInTheLoop: { enabled: true } }),
+    ...(!hitl && !inputs && a2aChildHost.canAsk && { humanInTheLoop: { enabled: true } }),
     ...(hooks && { hooks }),
     // Preemption is observation-only like the boundary hooks: the poll never
     // mutates and the SDK refuses to seal unless a PreemptBoundary matcher is

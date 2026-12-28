@@ -165,8 +165,8 @@ export function placeReasoningLabel(
 /**
  * Maps a pause onto the response it interrupts, so its approval or question controls are drawn.
  * A tool approval can name several calls whose parts are drawn at different times, and it is
- * unsettled until every one of them carries the approval; a question is unsettled until its
- * part is written.
+ * unsettled until every one of them carries the approval, and so can the questions of tools; a
+ * question of the agent is unsettled until its part is written.
  */
 export function placePendingAction(
   messages: TMessage[],
@@ -178,10 +178,11 @@ export function placePendingAction(
   }
   const message = applyPendingAction(messages[index], pendingAction);
   const { payload } = pendingAction;
-  const settled =
-    payload.type === 'tool_approval'
-      ? countTaggedApprovalParts(message, pendingAction.actionId) >= payload.action_requests.length
-      : message !== messages[index];
+  const calls = payload.type === 'tool_approval' ? payload.action_requests : undefined;
+  const waiting = payload.type === 'tool_input' ? payload.requests : calls;
+  const settled = waiting
+    ? countTaggedApprovalParts(message, pendingAction.actionId) >= waiting.length
+    : message !== messages[index];
   return placed(messages, index, message, settled);
 }
 

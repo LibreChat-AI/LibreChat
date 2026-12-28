@@ -5,6 +5,7 @@ const {
   mergeQuotedText,
   getBoundedAskUserAnswerValues,
   serializeAskUserAnswerVariants,
+  getToolInputTexts,
   logModerationFailure,
 } = require('@librechat/api');
 const { ErrorTypes } = require('librechat-data-provider');
@@ -50,6 +51,7 @@ async function moderateText(req, res, next) {
       }
       inputs.push(...serializeAskUserAnswerVariants(req.body.answers));
     }
+    inputs.push(...getToolInputTexts(req.body.inputs));
     const quotes = getReferencedQuotes(req.body.quotes);
     if (quotes != null) {
       inputs.push(...quotes);

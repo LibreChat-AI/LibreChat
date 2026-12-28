@@ -41,7 +41,6 @@ const {
   requiresOAuthMachinery,
   containsGraphTokenPlaceholder,
   isOAuthServer,
-  isAbortError,
   isDirectOpenIDBearerRecoveryEnabled,
   bindScheduledMCPBearerInvocation,
   createMCPPermissionDeniedError,
@@ -49,6 +48,7 @@ const {
   buildMCPDomainValidationConfig,
   OpenIDReauthRequiredError,
   isMCPToolFailure,
+  logMCPCallEnd,
   ScheduledMCPBearerError,
   createMCPOAuthCredentialsChanging,
   resolveMCPClientCapabilityProfile,
@@ -1133,7 +1133,7 @@ function createToolInstance({
       const derivedSignal = config?.signal ? AbortSignal.any([config.signal]) : undefined;
       const mcpManager = getMCPManager(userId);
 
-      const { args: _args, stepId, onProgress, ...toolCall } = config.toolCall ?? {};
+      const { args: _args, stepId, onProgress, question, ...toolCall } = config.toolCall ?? {};
       const flowId = `${serverName}:oauth_login:${config.metadata.thread_id}:${config.metadata.run_id}`;
       const oauthPrompt = createMCPReauthenticationPrompt({
         serverName,
@@ -1201,6 +1201,7 @@ function createToolInstance({
             signal: derivedSignal,
             onprogress: onProgress,
           },
+          question,
           user: effectiveUser,
           requestBody: effectiveRequestBody,
           requestScopedConnections:
@@ -1235,25 +1236,8 @@ function createToolInstance({
         }),
       );
     } catch (error) {
-      /** A user Stop aborts every in-flight call at once, and that rejection is
-       *  the cancellation working, so it must not reach error-level operational
-       *  alerts; the wrapping below still reports it to the turn. The error has
-       *  to look like an abort as well: a permission, OAuth, or upstream failure
-       *  can reject in the same tick as the Stop and must stay visible. */
-      if (
-        config?.signal?.aborted === true &&
-        (isAbortError(error) || error === config.signal.reason)
-      ) {
-        logger.debug(
-          `[MCP][${serverName}][${toolName}][User: ${userId}] Tool call cancelled by user abort`,
-        );
-        throw error;
-      } else {
-        logger.error(
-          `[MCP][${serverName}][${toolName}][User: ${userId}] Error calling MCP tool:`,
-          error,
-        );
-      }
+      const label = `[MCP][${serverName}][${toolName}][User: ${userId}]`;
+      if (logMCPCallEnd({ error, label, logger, signal: config?.signal })) throw error;
 
       // The schedule service checks the typed cause and verified job identity before
       // recording a durable tool failure; other tool errors are a cheap no-op.

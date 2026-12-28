@@ -756,7 +756,8 @@ function shownArtifacts(messages: readonly t.IMessage[]): ArtifactVersionRef[] {
  * Calls as everyone with the link may see them. A skill call's `skillId` names a record in the
  * author's library, which a shared view never opens, so a link (and a copy continued from it)
  * carries only the output the call recorded. The step of a remote agent does not say where that
- * agent runs. For artifacts see `toPublicArtifactCall`.
+ * agent runs. The questions a tool asked its author stay with their answers and links in the
+ * author's own chat. For artifacts see `toPublicArtifactCall`.
  * Subagent transcripts nest calls of their own. Returns the same array when nothing changes.
  */
 function toPublicCalls(content: unknown[], included?: ReadonlySet<string>): unknown[] {
@@ -772,6 +773,7 @@ function toPublicCalls(content: unknown[], included?: ReadonlySet<string>): unkn
       skillLearning,
       subagent_content: transcript,
       rating,
+      inputs,
       ...rest
     } = call as Record<string, unknown>;
     if (holdsArtifactContent(rest.name)) {
@@ -789,6 +791,7 @@ function toPublicCalls(content: unknown[], included?: ReadonlySet<string>): unkn
       skillId === undefined &&
       skillLearning === undefined &&
       rating === undefined &&
+      inputs === undefined &&
       nested === transcript
     ) {
       continue;

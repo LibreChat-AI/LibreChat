@@ -35,7 +35,7 @@ export const INPUT_VARIANTS: Record<
   seated: 'pe-10 max-md:pe-12',
   /* The stock dark palette draws `border-control` in the tray's own secondary fill; `border-medium`
    * stays visible there, and high contrast palettes hold it to 3:1 on that fill too. */
-  tray: 'border-border-medium',
+  tray: 'lc-field-tray border-border-medium',
   code: 'font-mono',
 };
 

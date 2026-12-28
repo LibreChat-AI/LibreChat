@@ -1,3 +1,4 @@
+import type { Logger } from 'winston';
 import type { RunGrantFailure } from '~/agents/authority/contract';
 import { failureFixtures } from '~/agents/authority/failures';
 /**
@@ -15,6 +16,7 @@ import {
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { OboTokenResolutionError } from './oauth/obo';
+import { isMCPQuestion } from './questions';
 import { isOwnedAbortError } from '~/utils/errors';
 
 /** These outcomes must reach the owning run instead of hiding a tool during discovery. */
@@ -106,10 +108,37 @@ export class MCPToolRateLimitError extends Error {
 /** These errors already carry the message intended for the agent. */
 export function isMCPToolFailure(error: unknown): boolean {
   return (
+    isMCPQuestion(error) ||
     error instanceof MCPToolRateLimitError ||
     error instanceof MCPAuthenticationRefreshError ||
     error instanceof MCPAuthenticationRejectedError
   );
+}
+
+/**
+ * Logs why a tool call ended and says whether the person stopped it. A Stop aborts every open call
+ * at once, and a question of the server ends one on purpose, so neither may reach the error log. The
+ * error has to look like an abort as well: a permission, sign-in or upstream failure can reject in
+ * the same tick as the Stop and must stay visible.
+ */
+export function logMCPCallEnd({
+  error,
+  label,
+  logger,
+  signal,
+}: {
+  error: unknown;
+  /** Names the server, the tool and the user. */
+  label: string;
+  logger: Pick<Logger, 'debug' | 'error'>;
+  signal?: AbortSignal;
+}): boolean {
+  if (isOwnedAbortError(error, signal)) {
+    logger.debug(`${label} Tool call cancelled by user abort`);
+    return true;
+  }
+  if (!isMCPQuestion(error)) logger.error(`${label} Error calling MCP tool:`, error);
+  return false;
 }
 
 /** Preserves the actual HTTP status before legacy SSE reduces a failed POST to plain text. */

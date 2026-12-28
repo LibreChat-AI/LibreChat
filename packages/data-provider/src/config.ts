@@ -214,6 +214,9 @@ export const BASE_ONLY_CONFIG_PATHS = [
  * it fetches). Each is both an override path and an AppConfig path: its section keeps its name. */
 export const DERIVED_CONFIG_PATHS = ['endpoints.anthropic.vertexConfig'] as const;
 
+/** How often one MCP tool call may ask the person something before it fails. */
+export const DEFAULT_MCP_QUESTION_ROUNDS = 5;
+
 /** How long the admin config catalog reuses a scope's model lists unless
  * `endpoints.catalogModelsTtlMs` sets it: the two minutes a provider's model list is cached for. */
 export const DEFAULT_CATALOG_MODELS_TTL_MS = 120_000;
@@ -7778,6 +7781,13 @@ export const configSchema = z.object({
         })
         .prefault({}),
       apps: z.boolean().optional(),
+      /** Questions a server puts to the person while one of its tools runs. */
+      questions: z
+        .object({
+          /** How often one call may ask before it fails. `0` refuses every question. */
+          maxRounds: z.number().int().nonnegative().max(20).default(DEFAULT_MCP_QUESTION_ROUNDS),
+        })
+        .optional(),
       fileTransfer: z
         .object({
           enabled: z.boolean().default(false),

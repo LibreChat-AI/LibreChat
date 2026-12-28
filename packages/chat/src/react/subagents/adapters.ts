@@ -1,4 +1,4 @@
-import { ContentTypes, getPendingToolApproval } from 'librechat-data-provider';
+import { ContentTypes } from 'librechat-data-provider';
 import type {
   Agents,
   PartMetadata,
@@ -14,6 +14,7 @@ import type {
 } from 'librechat-data-provider';
 import type { SubagentProgress } from './state';
 import { REDACTED_REASONING_MARKER } from './redaction';
+import { getCallPause } from '../../core/pending';
 
 export type ChildActivityItem =
   | Extract<SubagentActivityItem, { type: 'steer' }>
@@ -182,7 +183,7 @@ const contentPartsToActivity = (
       (part as { runStepStatus?: PartMetadata['runStepStatus'] }).runStepStatus ??
       tool.runStepStatus;
     const waitingForApproval =
-      getPendingToolApproval(tool) != null && (tool.progress ?? 0) < 1 && runStepStatus == null;
+      getCallPause(tool) != null && (tool.progress ?? 0) < 1 && runStepStatus == null;
     const completed = !waitingForApproval && ((tool.progress ?? 0) >= 1 || tool.output != null);
     return [
       {

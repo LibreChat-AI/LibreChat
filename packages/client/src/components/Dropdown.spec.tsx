@@ -123,7 +123,7 @@ describe('Dropdown compact recipe', () => {
 });
 
 describe('Dropdown ink', () => {
-  const trigger = (variant?: 'field') => {
+  const trigger = (variant?: 'field' | 'tray') => {
     render(<Dropdown value="24h" options={OPTIONS} ariaLabel="Clock" variant={variant} />);
     return screen.getByRole('combobox');
   };
@@ -135,6 +135,13 @@ describe('Dropdown ink', () => {
     expect(plain).toHaveClass('motion-reduce:transition-none');
     expect(plain).not.toHaveClass('transition-all');
     expect(plain).not.toHaveClass('text-field-text');
+  });
+
+  it('draws the field of a tray with the border of an Input there', () => {
+    const tray = trigger('tray');
+
+    expect(tray).toHaveClass('text-field-text', 'border-border-medium');
+    expect(tray).not.toHaveClass('border-border-control');
   });
 });
 

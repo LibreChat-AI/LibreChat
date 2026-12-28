@@ -5,8 +5,9 @@ import {
   actionDelimiter,
   actionDomainSeparator,
   splitToolCallName,
+  getPendingToolInput,
 } from 'librechat-data-provider';
-import type { PartMetadata, TAttachment } from 'librechat-data-provider';
+import type { Agents, PartMetadata, TAttachment } from 'librechat-data-provider';
 import type { CSSProperties, ReactNode } from 'react';
 import type { ToolInfo, ToolInfoMatcher } from '../partTypes';
 import {
@@ -30,19 +31,23 @@ import { getToolDisplayLabel } from '../../core/parts/toolLabels';
 import { useToolProgress } from '../../react/stream/progress';
 import { describeProgress } from '../../core/parts/progress';
 import { useToolCallIntent } from '../../react/parts/intent';
+import { useToolInputs } from '../../react/parts/inputs';
 import useProgress from '../../react/parts/useProgress';
 import { hasToolParams } from '../../core/parts/params';
 import { useMessagePartsHost } from '../../react/host';
 import ToolIcon, { getToolIconType } from './ToolIcon';
 import useRowHandoff from '../../react/parts/handoff';
+import { isDeclined } from '../../core/parts/inputs';
 import useExpandCollapse from './useExpandCollapse';
 import { useToolPreparation } from './preparation';
 import { AttachmentGroup } from './Attachment';
+import AnsweredInputs from './input/Answers';
 import { useFailedReveal } from './reveal';
 import ToolCallInfo from './ToolCallInfo';
 import ProgressText from './ProgressText';
 import { TOOL_ROW_CLASSES } from './rows';
 import { ToolAuthWarning } from './auth';
+import InputNote from './input/Note';
 import { RowNote } from './rating';
 
 const INFO_PANEL_CLASS = `${toolPanelSpacingClassName} border-border-light bg-surface-secondary overflow-hidden rounded-lg border`;
@@ -64,6 +69,8 @@ export type ToolCallProps = {
   note?: string;
   args: string | Record<string, unknown>;
   output?: string | null;
+  /** What the tool asked the reader during the call. */
+  inputs?: Agents.ToolInputRecord[];
   attachments?: TAttachment[];
   auth?: string;
   hideAttachments?: boolean;
@@ -93,6 +100,7 @@ export default function ToolCall({
   note,
   args: _args = '',
   output,
+  inputs: asked,
   attachments,
   auth,
   hideAttachments = false,
@@ -121,6 +129,7 @@ export default function ToolCall({
   const { messageId } = host.useMessage();
   const language = useLanguage();
   const progress = useToolProgress(messageId, toolCallId ?? '');
+  const inputs = useToolInputs(asked, toolCallId ?? '');
   const [oauthError, setOAuthError] = useState<string | null>(null);
   const [oauthBinding, setOAuthBinding] = useState<'pending' | 'bound' | 'failed'>('pending');
 
@@ -260,8 +269,12 @@ export default function ToolCall({
   }, [_args, logError]) as string | undefined;
 
   const hasInfo = useMemo(
-    () => (args?.length ?? 0) > 0 || (output?.length ?? 0) > 0 || note != null,
-    [args, output, note],
+    () =>
+      (args?.length ?? 0) > 0 ||
+      (output?.length ?? 0) > 0 ||
+      note != null ||
+      inputs?.some(({ answer }) => answer != null) === true,
+    [args, output, note, inputs],
   );
   /** The preference opens a card once it has output; a sole call opens on
    *  its arguments too, so a call that returned nothing still shows them. */
@@ -311,7 +324,18 @@ export default function ToolCall({
     hasError,
   });
   const showOAuth = Boolean(auth) && phase === 'running';
-  const progressText = phase === 'running' ? describeProgress(progress, localize, language) : '';
+  const question =
+    phase === 'running' ? getPendingToolInput({ inputs, output })?.form.questions[0] : undefined;
+  let waitingText = '';
+  if (question) {
+    waitingText = localize(
+      question.kind === 'link' ? 'com_ui_tool_input_waiting' : 'com_ui_tool_input_waiting_answer',
+    );
+  }
+  const lastInput = inputs?.[inputs.length - 1];
+  const declined = phase !== 'running' && lastInput != null && isDeclined(lastInput);
+  const progressText =
+    phase === 'running' && !question ? describeProgress(progress, localize, language) : '';
   const canOpen = hasInfo || progressText !== '';
 
   const [expandedInfo, setShowInfo, closed] = useToolExpansion(
@@ -432,6 +456,12 @@ export default function ToolCall({
     if (title != null) {
       return ownSubtitle;
     }
+    if (waitingText !== '') {
+      return waitingText;
+    }
+    if (declined) {
+      return localize('com_ui_tool_input_declined');
+    }
     const errorLine = phase === 'failed' ? firstErrorLine(output) : '';
     if (errorLine.length > 0) {
       return errorLine;
@@ -443,7 +473,18 @@ export default function ToolCall({
       return localize('com_ui_via_server', { 0: domain });
     }
     return undefined;
-  }, [phase, output, title, ownSubtitle, isMCPToolCall, mcpServerName, domain, localize]);
+  }, [
+    phase,
+    output,
+    title,
+    ownSubtitle,
+    isMCPToolCall,
+    mcpServerName,
+    domain,
+    localize,
+    waitingText,
+    declined,
+  ]);
 
   /** Model-authored live label, streamed as the first args key (injected by
    *  the `tool_intents` capability); persists as the settled label.
@@ -541,6 +582,9 @@ export default function ToolCall({
       <span className="sr-only" aria-live="polite" aria-atomic="true">
         {(() => {
           if (phase === 'running') {
+            if (question) {
+              return `${displayFunctionName}: ${waitingText}`;
+            }
             if (toolDispatchedAt != null) {
               return localize('com_ui_tool_calling', { 0: displayFunctionName });
             }
@@ -612,6 +656,7 @@ export default function ToolCall({
               {progressText && (
                 <p className="text-text-primary px-3 pt-3 text-xs break-words">{progressText}</p>
               )}
+              {inputs && <AnsweredInputs inputs={inputs} server={mcpServerDisplayName} />}
               {Info ? (
                 <Info
                   name={name}
@@ -632,6 +677,11 @@ export default function ToolCall({
           )}
         </div>
       </div>
+      {declined && (
+        <InputNote>
+          {localize('com_ui_tool_input_declined_server', { 0: mcpServerDisplayName })}
+        </InputNote>
+      )}
       {showOAuth && (
         <div className="flex w-full flex-col gap-2.5">
           <div className="mt-2 mb-1">

@@ -13,6 +13,7 @@ import type { TPromptGroupSource, NativePromptSelection, LangfusePromptSelection
 import type { FunctionTool, AgentToolOptions, ToolApprovalGrantBinding } from './tools';
 import type { TTokenUsageEvent, TContextUsageEvent, TPendingSteer } from './runs';
 import type { StatefulCodeEnvironment } from '../stateful-code';
+import type { ToolInputForm, ToolInputAnswer } from '../input';
 import type { DispatchedToolCall } from '../toolDispatch';
 import type { SummaryContentPart } from './content';
 import type { TSkillLearningStamp } from './skills';
@@ -205,6 +206,18 @@ export namespace Agents {
       /** The reason the reviewer gave with the decision. */
       reason?: string;
     };
+    /**
+     * What this call asked the person before it could finish, oldest first. The last entry waits
+     * for an answer while it has none and the call has no output.
+     */
+    inputs?: ToolInputRecord[];
+  };
+
+  /** One question of a tool call, with the answer once it was given. */
+  export type ToolInputRecord = {
+    actionId: string;
+    form: ToolInputForm;
+    answer?: ToolInputAnswer;
   };
 
   export type ToolEndEvent = {
@@ -513,11 +526,14 @@ export namespace Agents {
    * - `ask_user_question`: agent invoked the `AskUserQuestion` tool to gather
    *   clarification; user replies with free-form text (or selects an option).
    *
-   * `tool_approval` is a permission gate; `ask_user_question` is a clarification
-   * channel — they share the {@link PendingAction} envelope but have different
+   * - `tool_input`: tools that already started need an answer from the user before
+   *   they can finish. The calls of one pause are answered together.
+   *
+   * `tool_approval` is a permission gate; the other two are clarification
+   * channels — they share the {@link PendingAction} envelope but have different
    * UI affordances and resume payloads.
    */
-  export type HumanInterruptType = 'tool_approval' | 'ask_user_question';
+  export type HumanInterruptType = 'tool_approval' | 'ask_user_question' | 'tool_input';
 
   /** String enum of decision kinds the user can make on a paused tool call. */
   export type ToolApprovalDecisionType = 'approve' | 'reject' | 'edit' | 'respond';
@@ -614,13 +630,32 @@ export namespace Agents {
     tool_call_id?: string;
   }
 
+  /** One tool call that waits for an answer. Mirrors the SDK's `ToolInputRequest`. */
+  export interface ToolInputRequest {
+    tool_call_id: string;
+    name: string;
+    arguments: Record<string, unknown>;
+    request: ToolInputForm;
+    /** 1 for the first question of this call. */
+    round: number;
+  }
+
+  /** Interrupt payload for tool calls that wait for an answer. */
+  export interface ToolInputInterruptPayload {
+    type: 'tool_input';
+    /** Identifies this pause to the SDK, which takes no answer to another one. */
+    id: string;
+    requests: ToolInputRequest[];
+  }
+
   /**
    * Discriminated by `type`. Mirrors `@librechat/agents`'s `HumanInterruptPayload`
    * so the SDK's `Run.getInterrupt()` output can be embedded directly.
    */
   export type HumanInterruptPayload =
     | ToolApprovalInterruptPayload
-    | AskUserQuestionInterruptPayload;
+    | AskUserQuestionInterruptPayload
+    | ToolInputInterruptPayload;
 
   /**
    * Server-side record of a job that is waiting for user input.
@@ -746,6 +781,11 @@ export namespace Agents {
   /** Wire format for a batched ask-user-question response. */
   export interface AskUserQuestionsResolution {
     answers: Record<string, string>;
+  }
+
+  /** Wire format for a `tool_input` response: one answer for each waiting call, by its id. */
+  export interface ToolInputResolution {
+    inputs: Record<string, ToolInputAnswer>;
   }
 
   export interface ExtendedMessageContent {

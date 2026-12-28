@@ -59,6 +59,7 @@ jest.mock('~/hooks', () => ({
 jest.mock('~/data-provider', () => ({
   useSubmitToolApprovalMutation: () => ({ mutate: mockApprovalMutate }),
   useSubmitAskAnswerMutation: () => ({ mutate: jest.fn() }),
+  useSubmitToolInputsMutation: () => ({ mutate: jest.fn() }),
 }));
 
 jest.mock('~/store/agents', () => ({

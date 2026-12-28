@@ -1,8 +1,8 @@
 import type { HumanInterruptPayload, RunInterruptResult } from '@librechat/agents';
 
 /**
- * A pause LibreChat can show and resume. The SDK also has `tool_input`, which it raises only for a
- * tool result with `inputRequired`. LibreChat does not return one yet.
+ * A pause that a review can settle. The SDK also has `tool_input`, which only a run with `toolsAsk`
+ * can raise: a web chat, where the person answers under the tool call.
  */
 export type ReviewInterrupt = RunInterruptResult<
   Exclude<HumanInterruptPayload, { type: 'tool_input' }>

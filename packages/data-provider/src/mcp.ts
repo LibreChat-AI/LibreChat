@@ -2,6 +2,9 @@ import { z } from 'zod';
 import { TokenExchangeMethodEnum } from './types/agents';
 import { extractEnvVariable } from './utils';
 
+export const DEFAULT_MCP_RESENDS = 5;
+export const DEFAULT_MCP_RESEND_DELAY_MS = 1_000;
+
 /**
  * Upper bound on a stored MCP `iconPath` (URL or data URI). Enforced by
  * `sanitizeMcpIconPath`, not a schema `.max()`, so re-submitting a server whose
@@ -346,6 +349,18 @@ const BaseOptionsSchema = z.object({
     .int()
     .positive()
     .max(24 * 60 * 60_000)
+    .optional(),
+  /**
+   * With `protocol: auto`, a server may answer a tool call with "send it again", without a question
+   * for the person. All of it counts towards `maxTimeout`.
+   */
+  resend: z
+    .object({
+      /** How often one answer to a call is followed this way. `0` never sends it again. */
+      max: z.number().int().nonnegative().max(1_000).default(DEFAULT_MCP_RESENDS),
+      /** How long (ms) to wait before each time. */
+      delay: z.number().int().min(100).max(60_000).default(DEFAULT_MCP_RESEND_DELAY_MS),
+    })
     .optional(),
   /** Timeout (ms) for the long-lived SSE GET stream body before undici aborts it. Default: 300_000 (5 min). */
   sseReadTimeout: z.number().int().positive().optional(),
@@ -721,6 +736,7 @@ const omitServerManagedFields = <T extends z.ZodObject<z.ZodRawShape>>(schema: T
     protocol: true,
     timeout: true,
     maxTimeout: true,
+    resend: true,
     sseReadTimeout: true,
     initTimeout: true,
     oauthRefreshWaitTimeout: true,

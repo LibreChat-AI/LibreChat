@@ -228,7 +228,7 @@ async function fixture(
         },
       ],
     };
-  else if (payload.questions?.length)
+  else if (payload.type === 'ask_user_question' && payload.questions?.length)
     decision = {
       actionId: action.actionId,
       answers: Object.fromEntries(payload.questions.map((question) => [question.id, 'yes'])),

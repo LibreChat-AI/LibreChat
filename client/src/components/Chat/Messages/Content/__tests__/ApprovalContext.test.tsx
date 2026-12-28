@@ -20,6 +20,7 @@ const getEphemeralAgent = jest.fn(() => ({ mcp: ['server'] }));
 jest.mock('~/data-provider', () => ({
   useSubmitToolApprovalMutation: () => ({ mutate: mockApprovalMutate }),
   useSubmitAskAnswerMutation: () => ({ mutate: mockAskMutate }),
+  useSubmitToolInputsMutation: () => ({ mutate: jest.fn() }),
 }));
 
 const chatContextValue = {
