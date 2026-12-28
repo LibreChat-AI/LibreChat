@@ -5962,5 +5962,6 @@
   "com_ui_workspace_changes": "Alterações no espaço de trabalho",
   "com_ui_workspace_no_chats": "Não há conversas para mostrar.",
   "com_ui_workspace_search_agents": "Pesquisar agentes",
-  "com_ui_zoom_level": "Nível de zoom"
+  "com_ui_zoom_level": "Nível de zoom",
+  "com_ui_langfuse_save_error": "Não foi possível guardar a ligação ao Langfuse"
 }

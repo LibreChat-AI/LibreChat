@@ -4691,5 +4691,6 @@
   "com_ui_zoom_in": "Збільшити",
   "com_ui_zoom_level": "Рівень масштабу",
   "com_ui_zoom_out": "Зменшити",
-  "com_ui_share_everyone": "Поділитися з усіма"
+  "com_ui_share_everyone": "Поділитися з усіма",
+  "com_ui_langfuse_save_error": "Не вдалося зберегти підключення Langfuse"
 }
