@@ -122,18 +122,13 @@ export function fillProgram(
   { saved, body, signIn }: ProgramValues,
   user?: SignInUser,
 ): StdioOptions {
-  const given = Object.entries(signIn);
+  const given = new Map(Object.entries(signIn).map(([name, value]) => [`{{${name}}}`, value]));
   const filled = processMCPEnv({
     user,
     body,
     options: declared,
     customUserVars: saved,
-    beforeCredentialResolution: (text) =>
-      given.reduce(
-        (result, [name, value]) =>
-          value == null ? result : result.replaceAll(`{{${name}}}`, () => value),
-        text,
-      ),
+    beforeCredentialResolution: (placeholder) => given.get(placeholder) ?? undefined,
   });
   if (!('command' in filled)) throw new Error('These settings are not those of a program');
   return filled;

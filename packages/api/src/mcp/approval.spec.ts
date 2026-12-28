@@ -351,19 +351,26 @@ test.each(['header', 'env', 'argument', 'url'] as const)(
 );
 
 test('renewable placeholders introduced by operator substitution are masked after routing resolves', () => {
-  const selected = { ...config, headers: { Authorization: '{{AUTH_TEMPLATE}}' } };
+  const saved = process.env.TEST_MCP_APPROVAL_TEMPLATE;
+  process.env.TEST_MCP_APPROVAL_TEMPLATE = '{{WORKSPACE}}:{{LIBRECHAT_OPENID_ACCESS_TOKEN}}';
+  const selected = {
+    ...config,
+    headers: { Authorization: '${TEST_MCP_APPROVAL_TEMPLATE}' },
+  };
   const authority = (token: string, WORKSPACE: string) =>
     buildMCPToolReviewAuthority({
       serverName: 'db',
       config: selected,
       user: tokenPrincipal(token),
-      customUserVars: {
-        AUTH_TEMPLATE: '{{WORKSPACE}}:{{LIBRECHAT_OPENID_ACCESS_TOKEN}}',
-        WORKSPACE,
-      },
+      customUserVars: { WORKSPACE },
     });
-  expect(authority('synthetic-b', 'a')).toBe(authority('synthetic-a', 'a'));
-  expect(authority('synthetic-b', 'b')).not.toBe(authority('synthetic-a', 'a'));
+  try {
+    expect(authority('synthetic-b', 'a')).toBe(authority('synthetic-a', 'a'));
+    expect(authority('synthetic-b', 'b')).not.toBe(authority('synthetic-a', 'a'));
+  } finally {
+    if (saved == null) delete process.env.TEST_MCP_APPROVAL_TEMPLATE;
+    else process.env.TEST_MCP_APPROVAL_TEMPLATE = saved;
+  }
 });
 
 test('approval authentication kind follows effective factory auth, not retained OAuth config', () => {
