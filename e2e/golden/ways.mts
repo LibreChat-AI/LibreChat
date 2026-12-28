@@ -261,7 +261,11 @@ export function createWays(harness: Harness) {
     assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
     const conversation = text(accepted.body, 'conversationId');
     const createdAt = Number(at(accepted.body, 'generationCreatedAt'));
-    const isOver = async () => at((await chat.status(conversation)).body, 'active') !== true;
+    /** The answer 503 says to ask again: it says nothing of the run. */
+    const isOver = async () => {
+      const { status, body } = await chat.status(conversation);
+      return status !== 503 && at(body, 'active') !== true;
+    };
     return {
       started: accepted.body,
       conversation,

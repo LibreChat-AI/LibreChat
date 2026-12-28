@@ -18,7 +18,7 @@ export const GOLDEN_WEIGHTS: Readonly<Record<string, number>> = {
   'away.test.mts': 145,
   'entries.test.mts': 90,
   'limits.test.mts': 85,
-  'boundary.test.mts': 90,
+  'boundary.test.mts': 85,
   'worker.test.mts': 75,
   'api.test.mts': 65,
   'redis.test.mts': 60,
