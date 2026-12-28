@@ -91,7 +91,7 @@ function freeId(environments: readonly { id?: unknown }[]): string {
   return id;
 }
 
-/** The address in the file when it changes, which leaves computers connected there behind. */
+/** The existing address, when the requested address would change the pairing destination. */
 export function replacedAddress(
   written: Sessions | undefined,
   baseURL: string,
@@ -119,7 +119,6 @@ export function planSessions(written: Sessions | undefined, choices: SetupChoice
   };
   const plane: Plane = {
     ...base,
-    ...(replacedAddress(written, choices.baseURL) != null && { baseURL: choices.baseURL }),
     ...(choices.limit != null &&
       (current == null || readLimit(current) !== choices.limit) && {
         configSchema: { ...base.configSchema, permissions: permissionsFor(choices.limit) },
