@@ -1,4 +1,5 @@
 import '~/mcp/registry/__tests__/helpers/setupCredsEnv';
+import { Keyv } from 'keyv';
 import express from 'express';
 import mongoose from 'mongoose';
 import supertest from 'supertest';
@@ -292,12 +293,22 @@ describe('Slack workspace administration', () => {
   });
 });
 
-it('reads what the gateways that check in can do from one record judged by one clock', async () => {
-  const values = new Map<string, object>();
+it('keeps both kinds of gateway when two servers record them at the same time', async () => {
+  const cache = new Keyv();
+  const first = createSlackGatewayPulse(cache, jest.fn());
+  const second = createSlackGatewayPulse(cache, jest.fn());
+  first.beat();
+  second.beat({ tenantAddresses: true });
+  await new Promise(setImmediate);
+  await expect(first.read()).resolves.toEqual({ seen: true, addressed: true, outdated: true });
+});
+
+it('reads what the gateways that check in can do, judged by one clock', async () => {
+  const values = new Map<string, number>();
   let now = 1_000_000;
   const cache = {
     get: async (key: string) => values.get(key),
-    set: async (key: string, value: object) => {
+    set: async (key: string, value: number) => {
       values.set(key, value);
       return true;
     },

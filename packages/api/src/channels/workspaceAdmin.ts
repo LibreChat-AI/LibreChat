@@ -99,40 +99,33 @@ export interface SlackGatewayPulse {
   read(): Promise<SlackGatewayState>;
 }
 
-/** When a gateway of each kind last checked in. */
-type GatewayBeats = { current?: number; old?: number };
-const GATEWAY_KEY = 'gateway:beats';
+/** When a gateway of each kind last checked in: one entry each, so no write reads the other's. */
+const GATEWAY_KEYS = { current: 'gateway:beat:current', old: 'gateway:beat:old' };
 
 export function createSlackGatewayPulse(
   cache: Pick<Keyv, 'get' | 'set'>,
   logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void,
   now: () => number = Date.now,
 ): SlackGatewayPulse {
-  const last = new Map<keyof GatewayBeats, number>();
-  let writing = Promise.resolve();
+  const last = new Map<keyof typeof GATEWAY_KEYS, number>();
   return {
     beat(features) {
       const kind = features?.tenantAddresses ? 'current' : 'old';
       const at = now();
       if (at - (last.get(kind) ?? 0) < GATEWAY_BEAT_MS) return;
       last.set(kind, at);
-      /* One write at a time, so one kind never drops the other's time. */
-      writing = writing
-        .then(async () => {
-          const beats = await cache.get<GatewayBeats>(GATEWAY_KEY);
-          await cache.set(GATEWAY_KEY, { ...beats, [kind]: at }, GATEWAY_STALE_MS);
-        })
-        .catch((error: unknown) => {
-          last.delete(kind);
-          logError(getSafeErrorMetadata(error));
-        });
+      cache.set(GATEWAY_KEYS[kind], at, GATEWAY_STALE_MS).catch((error: unknown) => {
+        last.delete(kind);
+        logError(getSafeErrorMetadata(error));
+      });
     },
     async read() {
-      const beats = await cache.get<GatewayBeats>(GATEWAY_KEY);
+      const beats = await Promise.all([
+        cache.get<number>(GATEWAY_KEYS.current),
+        cache.get<number>(GATEWAY_KEYS.old),
+      ]);
       const time = now();
-      const fresh = (at?: number) => at != null && time - at < GATEWAY_STALE_MS;
-      const current = fresh(beats?.current);
-      const old = fresh(beats?.old);
+      const [current, old] = beats.map((at) => at != null && time - at < GATEWAY_STALE_MS);
       return { seen: current || old, addressed: current, outdated: old };
     },
   };
