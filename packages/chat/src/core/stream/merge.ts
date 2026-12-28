@@ -1,5 +1,6 @@
 import type { TMessage, EventSubmission } from 'librechat-data-provider';
 import type { StepContext, StreamState } from './state';
+import { adoptDecisions } from './decisions';
 
 const getCurrentMessages = (ctx: StepContext, messages: TMessage[]): TMessage[] => {
   const freshMessages = ctx.getMessages();
@@ -139,6 +140,7 @@ export function flushResponses(
   messageIds: Iterable<string>,
   messages: TMessage[],
 ): void {
+  adoptDecisions(state, ctx);
   let candidate = messages;
   for (const id of messageIds) {
     const latest = state.messages.get(id);
@@ -157,6 +159,7 @@ export function flushSummary(
   messageId: string,
   messages: TMessage[],
 ): void {
+  adoptDecisions(state, ctx);
   const latest = state.messages.get(messageId);
   if (!latest) {
     return;

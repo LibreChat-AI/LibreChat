@@ -64,6 +64,8 @@ type PendingSubagent = { parentMessageId: string; events: SubagentUpdateEvent[] 
 export type StreamState = {
   /** Authoritative streaming copy of each response, ahead of the cache while a flush is queued. */
   messages: Map<string, TMessage>;
+  /** Responses whose copy holds a tool call that still waits for a decision. */
+  awaitingDecision: Set<string>;
   /** Latest model response, after the submission placeholder has been replaced. */
   currentResponseId?: string;
   steps: Map<string, Agents.RunStep>;
@@ -87,6 +89,7 @@ export type StreamState = {
 export function createStreamState(): StreamState {
   return {
     messages: new Map(),
+    awaitingDecision: new Set(),
     steps: new Map(),
     toolCallIds: new Map(),
     firstFragmentByCall: new Map(),
@@ -102,6 +105,7 @@ export function createStreamState(): StreamState {
 
 export function resetStreamState(state: StreamState): void {
   state.messages.clear();
+  state.awaitingDecision.clear();
   state.currentResponseId = undefined;
   state.steps.clear();
   state.toolCallIds.clear();
