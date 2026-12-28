@@ -115,6 +115,8 @@ it('counts only owner grants when the database rejects public agent grants', asy
   await db
     .collection('agents')
     .updateOne({ id: resources[0].agent.id }, { $set: { isCollaborative: true } });
+  // MongoDB rejects collMod while the collection is building indexes.
+  await mongoose.models.AclEntry.init();
   const collMod = mongoose.models.AclEntry.collection.name;
   await db.command({ collMod, validator: { principalType: { $ne: PrincipalType.PUBLIC } } });
   try {
