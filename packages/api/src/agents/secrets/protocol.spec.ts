@@ -62,10 +62,6 @@ const SEALED = {
 
 describe('what LibreChat and a worker agree on', () => {
   it('seals exactly what the worker opens', () => {
-    jest.mocked<() => unknown>(generateKeyPairSync).mockReturnValue(pair(2));
-    jest
-      .mocked<(size: number) => unknown>(randomBytes)
-      .mockImplementation((n) => Buffer.alloc(n, 3));
     const publicKey = exportCommandSecretsKey(worker.publicKey).toString('base64url');
     expect(publicKey).toBe(PUBLIC_KEY);
     expect(sealCommandSecrets(request, { publicKey, workerId: 'worker-1', ...content })).toEqual(
