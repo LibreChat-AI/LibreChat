@@ -78,9 +78,9 @@ export function buildMCPToolReviewAuthority({
   if (!config) return undefined;
   config = projectMCPApprovalAuthority(applyRequestHeaders(config));
   const renewableMarker =
-    /\{\{LIBRECHAT_(?:OPENID_(?:(?:ACCESS|ID)_)?TOKEN|GRAPH_ACCESS_TOKEN)\}\}/g;
-  const mask = (value: string): string =>
-    value.replace(renewableMarker, 'review-only-renewable-bearer');
+    /^\{\{LIBRECHAT_(?:OPENID_(?:(?:ACCESS|ID)_)?TOKEN|GRAPH_ACCESS_TOKEN)\}\}$/;
+  const mask = (placeholder: string): string | undefined =>
+    renewableMarker.test(placeholder) ? 'review-only-renewable-bearer' : undefined;
   const resolved = processMCPEnv({
     options: config,
     user,

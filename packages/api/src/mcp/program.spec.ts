@@ -89,6 +89,12 @@ describe('the values a program needs', () => {
     expect(fillProgram(declared, { signIn }).args).toEqual(declared.args);
   });
 
+  it('are each filled in once, as they were sent', () => {
+    const declared = program({ args: ['{{FIRST}}', '{{LAST}}'] });
+    const signIn = { FIRST: 'Ada {{LAST}}', LAST: 'Lovelace' };
+    expect(fillProgram(declared, { signIn }).args).toEqual(['Ada {{LAST}}', 'Lovelace']);
+  });
+
   it('raise what an expired sign-in raises for every other server', () => {
     const declared = program({ args: ['{{LIBRECHAT_OPENID_ACCESS_TOKEN}}'] });
     const expired = {

@@ -181,16 +181,18 @@ export function resolveModelHeaders({
   agent?: Partial<Agent>;
   customUserVars?: Record<string, string>;
 }): Record<string, string> {
-  const resolved = resolveHeaders({
+  return resolveHeaders({
     headers,
     user,
     body,
     agent,
     customUserVars,
     stripUnresolved: true,
+    beforeCredentialResolution: (placeholder) =>
+      TENANT_ID_HEADER_PLACEHOLDERS.some((name) => name === placeholder)
+        ? (tenantId ?? '')
+        : undefined,
   });
-
-  return resolveTenantPlaceholders(resolved, tenantId);
 }
 
 /**
