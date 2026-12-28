@@ -20,5 +20,6 @@ export { createSubmissionAsker, createSubmissionRouter } from './check';
 export { getRunSecrets } from './context';
 export { createRunViolationReport, createViolationLogger } from './violation';
 export { grantOwner } from './own';
+export { createBindingAuthority } from './binding';
 export { readTextKey, readUsageKey } from './keys';
 export { createRunQueueClient, createRunQueueRouter } from './queue';

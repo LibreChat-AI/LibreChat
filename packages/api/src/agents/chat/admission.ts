@@ -6,7 +6,12 @@ import { readChatTurnOrigin } from './origin';
 import { updateChatTurnState } from './state';
 
 interface TurnRequest {
-  body?: { sendUnchecked?: unknown };
+  body?: {
+    compact?: unknown;
+    isContinued?: unknown;
+    editedContent?: unknown;
+    sendUnchecked?: unknown;
+  };
   config?: Pick<AppConfig, 'filters' | 'messageFilter'>;
   user?: { id?: string };
 }
@@ -15,12 +20,17 @@ interface TurnRequest {
  * Lets plugins read the message of a chat turn before anything of the turn is stored, and keeps
  * what they add for the run. Throws `SubmissionRefusedError` when the message may not go on.
  * A message queued earlier was read when it was queued. What the server starts by itself, such as
- * the report of a background task or another try of a schedule, is nobody's message.
+ * the report of a background task or another try of a schedule, is nobody's message. Neither is a
+ * turn that goes on with an answer, changes one or shortens the chat.
  */
 export async function admitChatTurn(
   req: TurnRequest,
   { text, conversationId }: { text: string; conversationId: string },
 ): Promise<void> {
+  const { compact, isContinued, editedContent, sendUnchecked } = req.body ?? {};
+  if (compact === true || Boolean(isContinued) || editedContent != null) {
+    return;
+  }
   const origin = readChatTurnOrigin(req);
   const { delivery, schedule, kind = 'user' } = origin ?? {};
   if (delivery?.agentCompletion != null || schedule?.retryConversationId != null) {
@@ -38,7 +48,7 @@ export async function admitChatTurn(
       canAsk,
       userId: req.user?.id,
       sessionId: conversationId,
-      sendUnchecked: canAsk && req.body?.sendUnchecked === true,
+      sendUnchecked: canAsk && sendUnchecked === true,
     },
     req.config,
   );

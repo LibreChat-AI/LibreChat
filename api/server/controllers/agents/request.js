@@ -1848,9 +1848,7 @@ async function continueRequest({
     const responseModel = getAgentResponseModel(req, endpointOption);
     const executionContext = createTriggerExecutionContext(req);
     updateChatTurnState(req, { trigger: toMessageTrigger(executionContext, req) });
-    if (!isCompaction && !isContinued && editedContent == null) {
-      await admitChatTurn(req, { text, conversationId: effectiveConversationId });
-    }
+    await admitChatTurn(req, { text, conversationId: effectiveConversationId });
     const preliminaryUserMessage = isCompaction
       ? projectCompactionAnchor({ messageId: parentMessageId, conversationId })
       : stampMessageTrigger(

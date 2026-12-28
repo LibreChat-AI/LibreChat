@@ -30,6 +30,20 @@ describe('undoRefusedTurn', () => {
     expect(draft).toMatchObject({ text: 'Ship it', quotes: ['a line'], manualSkills: ['notes'] });
   });
 
+  it('holds a request for an area of a picture whole, away from the box', () => {
+    const imageEdit = { fileId: 'picture', shapes: [] } as unknown as TMessage['imageEdit'];
+    const { retry, draft } = undoRefusedTurn(
+      submission({ userMessage: { ...user, imageEdit, parentMessageId: 'answer' } }),
+    );
+    expect(draft).toBeUndefined();
+    expect(retry).toMatchObject({
+      kind: 'area',
+      imageEdit,
+      parentMessageId: 'answer',
+      draft: { text: 'Ship it', quotes: ['a line'] },
+    });
+  });
+
   it('gives an edited message back to its editor, not to the box', () => {
     const { retry, draft } = undoRefusedTurn(submission({ editOf: 'question' }));
     expect(retry).toMatchObject({

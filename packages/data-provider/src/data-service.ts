@@ -1955,7 +1955,7 @@ export function updateMessage(payload: t.TUpdateMessageRequest): Promise<unknown
 }
 
 export function updateMessageContent(payload: t.TUpdateMessageContent): Promise<unknown> {
-  const { conversationId, messageId, index, text } = payload;
+  const { conversationId, messageId, index, text, sendUnchecked } = payload;
   if (!conversationId) {
     throw new Error('conversationId is required');
   }
@@ -1963,6 +1963,7 @@ export function updateMessageContent(payload: t.TUpdateMessageContent): Promise<
   return request.put(endpoints.messages({ conversationId, messageId }), {
     text,
     index,
+    ...(sendUnchecked === true && { sendUnchecked }),
   });
 }
 

@@ -16,6 +16,13 @@ export type HeldRetry =
   | { kind: 'send' }
   /** Written in the editor of an earlier message, which opens again. */
   | { kind: 'edit'; messageId: string; draft: ReturnedDraft }
+  /** A request for an area of a picture, which the box could not send again as it was. */
+  | {
+      kind: 'area';
+      draft: ReturnedDraft;
+      imageEdit: NonNullable<TMessage['imageEdit']>;
+      parentMessageId?: string;
+    }
   /** An answer to write again. The earlier one stays. */
   | { kind: 'regenerate'; target: RegenerateTarget; addedConvo?: TConversation };
 
@@ -62,9 +69,14 @@ export function undoRefusedTurn({
   if (queuedMessageOrigin != null) {
     return { messages };
   }
-  const { text, files, quotes, reasoningOverride } = userMessage;
+  const { text, files, quotes, imageEdit, reasoningOverride } = userMessage;
   const draft: ReturnedDraft = { text, files, quotes, manualSkills, reasoningOverride };
-  return editOf != null
-    ? { messages, retry: { kind: 'edit', messageId: editOf, draft } }
-    : { messages, draft, retry: { kind: 'send' } };
+  if (editOf != null) {
+    return { messages, retry: { kind: 'edit', messageId: editOf, draft } };
+  }
+  if (imageEdit != null) {
+    const parentMessageId = userMessage.parentMessageId ?? undefined;
+    return { messages, retry: { kind: 'area', draft, imageEdit, parentMessageId } };
+  }
+  return { messages, draft, retry: { kind: 'send' } };
 }

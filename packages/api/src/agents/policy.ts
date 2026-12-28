@@ -10,6 +10,7 @@ import type {
 } from '~/middleware/modelBoundContent';
 import type { TerminalRunErrorObserver } from './failures/terminal';
 import type { ModelErrorTrackerCallback } from './failures/tracker';
+import type { TextPolicy } from '~/protection/private/redact';
 import { createModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
 
 /** The deployment's message filter. Its schema was checked when the config loaded, which the
@@ -19,6 +20,11 @@ export function getMessageFilterPii(
 ): MessageFilterPiiConfig | undefined {
   return appConfig?.messageFilter?.pii as MessageFilterPiiConfig | undefined;
 }
+
+/** What the deployment's filters say about text that a run is given. */
+export const readTextPolicy = (
+  config: Pick<AppConfig, 'filters' | 'messageFilter'> | undefined,
+): TextPolicy => ({ filters: config?.filters, legacyPii: getMessageFilterPii(config) });
 
 /** Shares native model-input policy and terminal error tracking across API callers. */
 export function createApiModelCallbacks({

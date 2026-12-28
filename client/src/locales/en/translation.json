@@ -293,6 +293,7 @@
   "com_ui_plugin_check_failed": "{{0}} couldn't check this message",
   "com_ui_plugin_edit_here": "It was not sent. Change it here and send it again.",
   "com_ui_plugin_failed_unsaved": "The check did not work, so the change was not saved.",
+  "com_ui_plugin_area_kept": "It was not sent and is not in this chat. You asked: “{{0}}”. To change it, select the area again.",
   "com_ui_plugin_failed_unsent": "The check did not work, so the message was not sent.",
   "com_ui_plugin_note_heading": "What the model was told",
   "com_ui_plugin_refused": "{{0}} did not let this message through",

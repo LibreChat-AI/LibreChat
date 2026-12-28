@@ -100,6 +100,31 @@ describe('HeldSend', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  it('asks for the same area of a picture again', () => {
+    const ask = jest.fn();
+    const imageEdit = { fileId: 'picture', shapes: [] } as never;
+    const draft = { text: 'Make it blue', files: [] };
+    const { submit } = show(
+      failed,
+      { kind: 'area', draft, imageEdit, parentMessageId: 'answer' },
+      { ask },
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Send anyway' }));
+    expect(ask).toHaveBeenCalledWith(
+      { text: 'Make it blue', parentMessageId: 'answer' },
+      expect.objectContaining({ overrideImageEdit: imageEdit, sendUnchecked: true }),
+    );
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('says what was asked for an area, which is not in the box', () => {
+    const imageEdit = { fileId: 'picture', shapes: [] } as never;
+    show(refused, { kind: 'area', draft: { text: 'Make it blue' }, imageEdit });
+    const card = screen.getByRole('alert');
+    expect(card).toHaveTextContent('You asked: “Make it blue”.');
+    expect(card).not.toHaveTextContent('back in the box');
+  });
+
   it('says that the earlier answer stays', () => {
     const target = { messageId: 'answer', parentMessageId: 'question' };
     show(refused, { kind: 'regenerate', target });

@@ -38,6 +38,8 @@ const KEPT = [
   'PATHEXT',
 ];
 
+/** What the gateway of a Slack connection shows for itself. */
+export const CHANNEL_TOKEN = 'golden-channel-service-token-golden';
 export const REDIS_URI = process.env.GOLDEN_REDIS_URI ?? 'redis://127.0.0.1:6379/15';
 /** `E2E_REQUIRE_REDIS_STREAMS` stops a server that would fall back to memory. */
 const REDIS = {
@@ -111,6 +113,7 @@ const LOGIN = {
   JWT_REFRESH_SECRET: undefined,
   RAG_JWT_SECRET: undefined,
   CODEAPI_JWT_PRIVATE_KEY: undefined,
+  CHANNEL_SERVICE_TOKEN: undefined,
   GOLDEN_SPLIT: undefined,
 };
 /** The settings of the OpenID sign-in, which is the web process's as well. */
@@ -214,6 +217,8 @@ export interface Setup {
   redacted?: boolean;
   /** A schedule may write into a chat that exists. */
   fixed?: boolean;
+  /** Agents can be asked in Slack, whose gateway a test plays (`slack.mts`). */
+  slack?: boolean;
   /** Decisions on tool calls are recorded in the audit log. */
   audited?: boolean;
   /** Another checkout whose build this server runs, such as the one before a change. */
@@ -395,6 +400,7 @@ export class Server {
       }),
       ...(this.setup.rare && { USER_PRINCIPALS_CACHE_TTL_MS: '0' }),
       ...(this.setup.counted && COUNTED.env),
+      ...(this.setup.slack && { CHANNEL_SERVICE_TOKEN: CHANNEL_TOKEN }),
       ...(this.setup.programs && SPLIT),
       ...(this.setup.plugins && {
         DEPLOYMENT_PLUGIN_HOOKS: 'true',

@@ -9,7 +9,7 @@ import { admitChatTurn } from './admission';
 const checker = jest.fn<ReturnType<SubmissionChecker>, Parameters<SubmissionChecker>>();
 const turn = { text: 'hello', conversationId: 'chat-1' };
 
-function request(origin?: Partial<ChatTurnOrigin>, body: { sendUnchecked?: boolean } = {}) {
+function request(origin?: Partial<ChatTurnOrigin>, body: Record<string, unknown> = {}) {
   const req = { body, user: { id: 'user-1' } };
   if (origin) {
     restoreChatTurnOrigin(req, { kind: 'user', ...origin } as ChatTurnOrigin);
@@ -61,6 +61,15 @@ describe('admitChatTurn', () => {
     ['another try of a schedule', { kind: 'schedule', schedule: { retryConversationId: 'c' } }],
   ])('does not ask for %s', async (_, origin) => {
     await admitChatTurn(request(origin as unknown as ChatTurnOrigin), turn);
+    expect(checker).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a chat that is made shorter', { compact: true }],
+    ['an answer that goes on', { isContinued: true }],
+    ['an answer that was changed', { editedContent: { index: 0, type: 'text', text: 'Hi' } }],
+  ])('does not ask for %s', async (_, body) => {
+    await admitChatTurn(request(undefined, body), turn);
     expect(checker).not.toHaveBeenCalled();
   });
 

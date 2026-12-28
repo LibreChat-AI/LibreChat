@@ -25,7 +25,7 @@ export default function HeldSend({
 }): ReactElement | null {
   const localize = useLocalize();
   const { submit } = useComposerRestoreHost();
-  const { regenerate, isSubmitting } = useChatContext();
+  const { ask, regenerate, isSubmitting } = useChatContext();
   const held = useAtomValue(heldSendFamily(getReasoningStateKey(conversationId, index)));
   if (held == null || held.retry.kind === 'edit') {
     return null;
@@ -36,7 +36,30 @@ export default function HeldSend({
       regenerate(retry.target, { addedConvo: retry.addedConvo, sendUnchecked });
       return;
     }
+    if (retry.kind === 'area') {
+      const { draft, imageEdit, parentMessageId } = retry;
+      ask(
+        { text: draft.text, parentMessageId },
+        {
+          sendUnchecked,
+          overrideImageEdit: imageEdit,
+          overrideFiles: draft.files ?? [],
+          overrideQuotes: draft.quotes ?? [],
+          overrideManualSkills: draft.manualSkills ?? [],
+          overrideReasoning: draft.reasoningOverride ?? null,
+        },
+      );
+      return;
+    }
     submit({ sendUnchecked });
+  };
+  const outcome = () => {
+    if (retry.kind === 'regenerate') {
+      return localize('com_ui_plugin_answer_stays');
+    }
+    return retry.kind === 'area'
+      ? localize('com_ui_plugin_area_kept', { 0: retry.draft.text })
+      : localize('com_ui_plugin_text_back');
   };
 
   return (
@@ -48,9 +71,7 @@ export default function HeldSend({
         disabled={isSubmitting}
         onRetry={() => again()}
         onSkip={() => again(true)}
-        outcome={localize(
-          retry.kind === 'regenerate' ? 'com_ui_plugin_answer_stays' : 'com_ui_plugin_text_back',
-        )}
+        outcome={outcome()}
       />
     </div>
   );

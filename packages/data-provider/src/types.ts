@@ -366,6 +366,8 @@ export type TUpdateMessageContent = {
   messageId: string;
   index: number;
   text: string;
+  /** The person chose to save the text although a plugin could not check it. */
+  sendUnchecked?: boolean;
 };
 
 export type TUpdateUserKeyRequest = {
