@@ -177,6 +177,11 @@ export interface InstallService {
   ) => Promise<
     { ok: true; copy: UninstallCopy } | { ok: false; error: { code: ListingErrorCode } }
   >;
+  /** The right missing from an otherwise installable dependency of this approved version. */
+  refusedDependency: (
+    caller: InstallCaller,
+    version: InstallableVersion,
+  ) => Promise<ListingKind | undefined>;
   /** Runs one stored install row through the state machine; the repair sweep calls it. */
   settle: (
     context: SettleContext,
@@ -765,6 +770,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
   }
 
   const service: InstallService = {
+    refusedDependency,
     settle,
     async resume(base, row, version, held) {
       const installer = deps.installers.get(base.kind) as MarketplaceInstaller;

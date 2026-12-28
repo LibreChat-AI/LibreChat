@@ -2233,26 +2233,29 @@ describe('marketplace install takedown and repair', () => {
     it('releases the first skill of a pending agent when the next is refused, then retries cleanly', async () => {
       const first = await seedSkill();
       const second = await seedSkill('another-skill');
+      const mcp = await seedMCP();
       const skills = [first, second].map((listingId) => ({ listingId, minVersion: 1 }));
       const id = await seedListing(
         'agent',
         'helper',
         {
-          ...agentPayload(''),
+          ...agentPayload(mcp),
           tools: [],
-          mcpServers: [],
           skills,
         },
-        { requires: skills },
+        { requires: [...skills, { listingId: mcp, minVersion: 1 }] },
       );
       const path = `/listings/${id}/install`;
       const key = installLockKey({ id: VIEWER.toString(), tenantId: TENANT }, second);
+      const serverKey = installLockKey({ id: VIEWER.toString(), tenantId: TENANT }, mcp);
       const held = await lock.acquire(key, 60_000);
+      const server = await lock.acquire(serverKey, 60_000);
       try {
         const pending = await post(path, { idempotencyKey: 'first' });
         expect(pending.body.state).toBe('pending');
       } finally {
         await lock.release(key, held!);
+        await lock.release(serverKey, server!);
       }
       role = 'NO_SKILLS';
       await sweep({
@@ -2269,6 +2272,7 @@ describe('marketplace install takedown and repair', () => {
         error: { code: ListingErrorCodes.KIND_FORBIDDEN, kind: 'skill' },
       });
       expect(await count('Agent')).toBe(0);
+      expect(await count('Install', { listingId: mcp })).toBe(0);
       expect(
         await count('Install', {
           listingId: first,
@@ -2514,27 +2518,27 @@ describe('marketplace install takedown and repair', () => {
   });
 });
 
-describe('marketplace agent install', () => {
-  /** An MCP listing whose materialized server is named differently from the author's `docs`. */
-  async function seedMCP(listing: Record<string, unknown> = {}) {
-    const id = await seedListing(
-      'mcpServer',
-      'docs-server',
-      { type: 'streamable-http', url: 'https://8.8.8.8/mcp', title: 'Docs' },
-      { listing },
-    );
-    const materialized = await mongoose.models.MCPServer.create({
-      serverName: 'docs-copy',
-      normalizedServerName: 'docs-copy',
-      config: { type: 'streamable-http', url: 'https://8.8.8.8/mcp', title: 'Docs' },
-      author: AUTHOR,
-      listingId: id,
-      tenantId: TENANT,
-    });
-    await mongoose.models.Listing.updateOne({ _id: id }, { materializedId: materialized._id });
-    return id;
-  }
+/** An MCP listing whose materialized server is named differently from the author's `docs`. */
+async function seedMCP(listing: Record<string, unknown> = {}) {
+  const id = await seedListing(
+    'mcpServer',
+    'docs-server',
+    { type: 'streamable-http', url: 'https://8.8.8.8/mcp', title: 'Docs' },
+    { listing },
+  );
+  const materialized = await mongoose.models.MCPServer.create({
+    serverName: 'docs-copy',
+    normalizedServerName: 'docs-copy',
+    config: { type: 'streamable-http', url: 'https://8.8.8.8/mcp', title: 'Docs' },
+    author: AUTHOR,
+    listingId: id,
+    tenantId: TENANT,
+  });
+  await mongoose.models.Listing.updateOne({ _id: id }, { materializedId: materialized._id });
+  return id;
+}
 
+describe('marketplace agent install', () => {
   it('repairs a partial agent owner grant on the same copy before settling', async () => {
     const id = await seedListing('agent', 'helper', {
       ...agentPayload(new Types.ObjectId().toString()),
