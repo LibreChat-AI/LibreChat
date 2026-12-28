@@ -44,10 +44,9 @@ export async function primeResumeSkills(input: {
   if (payload.length === 0 && skillNames.length === 0) {
     return undefined;
   }
-  // The paused turn already loaded these calls, just like the names saved on the job.
-  const primed = await input.prime(
-    [],
-    [...new Set([...skillNames, ...extractInvokedSkillsFromPayload(payload)])],
-  );
+  // Keep the cards for user picks and mark every paused call as already loaded.
+  const primed = await input.prime(payload, [
+    ...new Set([...skillNames, ...extractInvokedSkillsFromPayload(payload)]),
+  ]);
   return primed?.initialSessions;
 }
