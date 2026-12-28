@@ -472,6 +472,7 @@ describe('subscribe', () => {
     );
 
     const [trigger] = await made();
+    const proposal = await preview();
     const change = async (patch: SubscriptionPatch) => {
       const changed = await createSubscriptions(mongoose).update(trigger.id, userId, patch);
       expect(changed).toMatchObject({ ok: true });
@@ -480,6 +481,7 @@ describe('subscribe', () => {
     expect(await change({ bots: true })).toBe(
       'Events by people who may not write to the repository.',
     );
+    expect((await subscribe(proposal.updatedInput)).error?.code).toBe('follow_changed');
     const rules = [{ field: 'actor', op: 'is_not' as const, value: 'helper[bot]' }];
     expect(await change({ when: { match: 'all', rules } })).toBe(
       'Events by people who may not write to the repository, and that do not meet the conditions the person set at the link.',

@@ -606,7 +606,7 @@ describe('reviewing a subscription', () => {
 
   test('shows the trigger restrictions and the effective duration', async () => {
     const [, events, from, until] = await review(
-      { days: 10 },
+      { days: 10, approvalKey: 'a'.repeat(64) },
       subscribeReason('Helper', { days: 2, actors: 'write', bots: false, checks: true }),
     );
     expect(events).toHaveTextContent('com_ui_approval_subscribe_checks');

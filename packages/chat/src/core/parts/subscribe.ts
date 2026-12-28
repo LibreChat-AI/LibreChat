@@ -27,7 +27,16 @@ export function readSubscribeRequest(
   args: Record<string, unknown> | undefined,
 ): SubscribeRequest | undefined {
   if (toolName !== SUBSCRIBE || args == null) return undefined;
-  if (Object.keys(args).some((field) => !FIELDS.has(field))) return undefined;
+  for (const field of Object.keys(args)) {
+    if (FIELDS.has(field)) continue;
+    // The approval hook binds its proposal to the connection and trigger revision.
+    if (
+      field !== 'approvalKey' ||
+      typeof args[field] !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(args[field])
+    )
+      return undefined;
+  }
   const { item, events, instructions, days } = args;
   if (!isPlain(item, MAX_ITEM_CHARS)) return undefined;
   const request: SubscribeRequest = { item };

@@ -189,7 +189,11 @@ async function reviewFollow(
       // Preserve the approved upper bound even if an operator raises the limit during the pause.
       return {
         ...ask(subscribeReason(agent, terms.data)),
-        updatedInput: { ...input.args, days: terms.data.days },
+        updatedInput: {
+          ...input.args,
+          days: terms.data.days,
+          ...(reply && 'approvalKey' in reply && { approvalKey: reply.approvalKey }),
+        },
       };
     }
     if (reply && ('error' in reply || 'following' in reply)) {

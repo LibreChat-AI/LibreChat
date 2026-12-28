@@ -59,6 +59,8 @@ interface ToolSpec<D, L> {
 interface ToolDraft<D, L, S extends z.ZodObject> {
   name: string;
   schema: S;
+  /** Excludes fields supplied by the approval hook from the model's arguments. */
+  publicSchema?: z.ZodObject;
   permissions: Permissions[];
   run: (deps: D, run: ToolRun<L>, args: z.output<S>) => Promise<Reply>;
 }
@@ -66,7 +68,7 @@ interface ToolDraft<D, L, S extends z.ZodObject> {
 /** Keeps the schema, the arguments of `run` and the definition the model sees in step. */
 export function defineTool<D, L, S extends z.ZodObject>(
   family: AutomationToolFamily,
-  { name, schema, permissions, run }: ToolDraft<D, L, S>,
+  { name, schema, publicSchema, permissions, run }: ToolDraft<D, L, S>,
 ): ToolSpec<D, L> {
   const description = family.descriptions[name];
   return {
@@ -74,7 +76,7 @@ export function defineTool<D, L, S extends z.ZodObject>(
     definition: {
       name,
       description,
-      parameters: toToolParameters(schema) as LCTool['parameters'],
+      parameters: toToolParameters(publicSchema ?? schema) as LCTool['parameters'],
       /** A call from code would pass by the question the person is asked. */
       allowed_callers: ['direct'],
     },

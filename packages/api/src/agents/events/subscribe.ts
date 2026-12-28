@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { createHash } from 'node:crypto';
 import {
   SUBSCRIBE,
   UNSUBSCRIBE,
@@ -83,6 +84,12 @@ const subscribeSchema = z
     days: z.number().int().min(1).optional().describe('How long to follow. Default: the longest'),
   })
   .strict();
+const approvedSchema = subscribeSchema.extend({
+  approvalKey: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+});
 const unsubscribeSchema = z.object({ item }).strict();
 
 export interface SubscribeToolDeps {
@@ -109,7 +116,7 @@ export interface SubscribeToolDeps {
 }
 
 type SubscribeRun = ToolRun<SubscribeLimits>;
-type SubscribeArgs = z.output<typeof subscribeSchema>;
+type SubscribeArgs = z.output<typeof approvedSchema>;
 
 const linkTo = ({ clientUrl }: SubscribeToolDeps, query: string): string =>
   `${(clientUrl ?? '').replace(/\/+$/, '')}/workspace/automations/activity?${query}`;
@@ -367,6 +374,24 @@ async function subscribe(
     enabled: true,
     ...(limits.maxPerHour != null && { cap: { perHour: limits.maxPerHour } }),
   } as const;
+  // The SDK restores approved arguments on resume. This key can only restrict a call.
+  // A new trigger and its unedited defaults must agree when two follows race to create it.
+  const key = (trigger?: Subscription) =>
+    createHash('sha256')
+      .update(
+        JSON.stringify([
+          agentId,
+          connection.id,
+          days,
+          trigger?.revision ? [trigger.id, trigger.revision] : null,
+        ]),
+      )
+      .digest('hex');
+  const changed = () => refuse('follow_changed', 'The follow settings changed. Ask again.');
+  if (args.approvalKey) {
+    const current = await previewTrigger(deps, userId, agentId, connection.id, setup.maxPerUser);
+    if (current !== 'limit' && key(current) !== args.approvalKey) return changed();
+  }
   const subscription =
     run.preview || !found
       ? await previewTrigger(deps, userId, agentId, connection.id, setup.maxPerUser)
@@ -377,6 +402,7 @@ async function subscribe(
       `The person has as many event triggers as they may. They can remove one: ${linkTo(deps, '')}`,
     );
   }
+  if (args.approvalKey && key(subscription) !== args.approvalKey) return changed();
   if (subscription != null && (!subscription.enabled || !subscription.watch)) {
     const link = subscriptionLink(deps, subscription.id);
     return refuse('turned_off', `Following from chats is turned off for you. To allow it: ${link}`);
@@ -397,6 +423,7 @@ async function subscribe(
     const actorless = types.filter((type) => service.actorless?.some((event) => event === type));
     const onlyChecks = actorless.length === types.length;
     return {
+      approvalKey: key(subscription),
       terms: {
         days,
         actors: onlyChecks ? 'any' : actors,
@@ -564,7 +591,8 @@ const tools: AutomationTools<SubscribeToolDeps> = createAutomationTools<
     }),
     defineTool(SUBSCRIBE_FAMILY, {
       name: SUBSCRIBE,
-      schema: subscribeSchema,
+      schema: approvedSchema,
+      publicSchema: subscribeSchema,
       permissions: WRITE,
       run: subscribe,
     }),
