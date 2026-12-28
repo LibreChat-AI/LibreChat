@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Tools, Constants, ContentTypes, ToolCallTypes } from 'librechat-data-provider';
 import type { StoredContentPart, TAttachment, TMessageContentParts } from 'librechat-data-provider';
+import type { LiveAskPauses } from '../../../react/parts/ask';
 import type { ToolCallGroupProps } from '../ToolCallGroup';
 import {
   LoneGroupContext,
@@ -16,6 +17,7 @@ import {
 import { scheduleMessageContentLayoutReconcile } from '../../../react/messages/messageLayout';
 import { MessagePartsHostProvider, emptyToolCallChrome } from '../../../react/host';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
+import { AskAnswerHostProvider } from '../../../react/parts/ask';
 import { FailedRevealContext, useFailedReveal } from '../reveal';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import PackageToolCallGroup from '../ToolCallGroup';
@@ -34,8 +36,21 @@ jest.mock('../../../react/messages/messageLayout', () => ({
 
 jest.mock('../StackedToolIcons', () => ({
   __esModule: true,
-  default: ({ toolNames, status }: { toolNames: string[]; status?: string }) => (
-    <span data-testid="stacked-icons" data-tool-names={toolNames.join(',')} data-status={status} />
+  default: ({
+    toolNames,
+    status,
+    isAnimating,
+  }: {
+    toolNames: string[];
+    status?: string;
+    isAnimating?: boolean;
+  }) => (
+    <span
+      data-testid="stacked-icons"
+      data-tool-names={toolNames.join(',')}
+      data-status={status}
+      data-animating={String(Boolean(isAnimating))}
+    />
   ),
 }));
 
@@ -1810,6 +1825,39 @@ describe('ToolCallGroup image hoisting', () => {
       screen.getByRole('button', { name: 'Ran 2 actions, Web Search, Question' }),
     ).toBeInTheDocument();
     expect(screen.getByTestId('stacked-icons')).toBeInTheDocument();
+  });
+
+  it('waits for an answer on a mixed group while a question pause is live and settles once answered', () => {
+    const mixedParts = [
+      { part: makePart('t1', 'file1\nfile2', 'bash_tool'), idx: 0 },
+      { part: makePart('q1', '', 'ask_user_question'), idx: 1 },
+    ];
+    const renderMixed = (liveAskPauses: LiveAskPauses | null, isSubmitting = true) => (
+      <Host>
+        <AskAnswerHostProvider saveDrafts={false} liveAskPauses={liveAskPauses}>
+          <ToolCallGroup {...baseProps} isSubmitting={isSubmitting} parts={mixedParts} />
+        </AskAnswerHostProvider>
+      </Host>
+    );
+
+    const { rerender } = render(renderMixed({ ids: [], hasUnattributed: false }));
+    expect(
+      screen.getByRole('button', { name: 'Running 2 actions, Code, Question' }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('stacked-icons')).toHaveAttribute('data-animating', 'true');
+
+    rerender(renderMixed({ ids: ['q1'], hasUnattributed: false }));
+    expect(
+      screen.getByRole('button', { name: 'Waiting for your answer, Code, Question' }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('stacked-icons')).toHaveAttribute('data-animating', 'false');
+
+    mockSubmittedAskAnswers.set('q1', 'file1');
+    rerender(renderMixed({ ids: [], hasUnattributed: false }));
+    expect(
+      screen.getByRole('button', { name: 'Ran 2 actions, Code, Question' }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('stacked-icons')).toHaveAttribute('data-animating', 'false');
   });
 });
 
