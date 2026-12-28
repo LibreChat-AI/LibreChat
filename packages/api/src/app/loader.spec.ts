@@ -551,6 +551,11 @@ describe('createCustomConfigLoader source errors', () => {
       `Failed to parse the YAML config from ${address}, line 2, column 41: unidentified alias`,
     ],
     [
+      'a reason that spans lines',
+      async () => `cache: true\napiKey: !a%0A${secret} x\n`,
+      `Failed to parse the YAML config from ${address}, line 2, column 47: unknown tag`,
+    ],
+    [
       'an HTTP error that returns the file',
       async () => {
         throw Object.assign(new Error('Request failed with status code 500'), {

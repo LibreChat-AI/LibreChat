@@ -269,8 +269,9 @@ function describeSourceError(error: unknown): string | undefined {
     response?: { status?: number };
   };
   if (name === 'YAMLException') {
-    /* A reason can name a tag or alias from the file: in quotes, in `!<>` or after `: `. */
-    const why = String(reason).replace(/ ?(?:!<.*>|".*")|: .*/, '');
+    /* A reason can name a tag or alias from the file: in quotes, in `!<>` or after `: `. A tag
+       is URL-decoded first, so that part may span lines. */
+    const why = String(reason).replace(/ ?(?:!<[\s\S]*>|"[\s\S]*")|: [\s\S]*/, '');
     return mark ? `line ${mark.line + 1}, column ${mark.column + 1}: ${why}` : why;
   }
   if (response?.status != null) {
