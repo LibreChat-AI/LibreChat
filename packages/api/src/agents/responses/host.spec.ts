@@ -2633,7 +2633,7 @@ it('does not call a server gone when the database failed while it was asked', as
 });
 
 it('ends a background response once its server is gone, and never while it lives', async () => {
-  const { ran, other, open, presence } = servers();
+  const { ran, open, presence } = servers();
   const f = await fixture(undefined, undefined, '127.0.0.1', undefined, undefined, presence);
   let finish!: (text: string) => void;
   f.setGenerate(() => new Promise<string>((resolve) => (finish = resolve)));
@@ -2659,7 +2659,8 @@ it('ends a background response once its server is gone, and never while it lives
     code: 'execution_failed',
     message: 'The server stopped before the Agent finished this request.',
   });
-  expect(await other.isGone(runner)).toBe(false);
+  // Its record goes last, after what it left. A grace into the future matches any stored row.
+  while (await db.isProcessGone(runner, -3_600_000)) await settle(50);
   finish('Nobody is left to hear this');
 }, 30_000);
 
