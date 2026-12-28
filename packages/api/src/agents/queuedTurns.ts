@@ -913,17 +913,26 @@ function createAgentQueuedTurnResolver({
       }
     }
 
-    const admission = await methods.beginAgentQueuedTurnAdmission({
-      user: claim.user,
-      ...(claim.tenantId != null && { tenantId: claim.tenantId }),
-      conversationId: claim.conversationId,
-      queuedTurnId: claim.queuedTurnId,
-      claimId: claim.claimId,
-      claimBy: claim.claimBy,
-      admissionId: context.idempotencyKey,
-      startedAt: new Date(now()),
-      admissionProtocolVersion: 2,
-    });
+    const [admission, { codeApprovalMode, codeApprovalModeSentAt }] = await Promise.all([
+      methods.beginAgentQueuedTurnAdmission({
+        user: claim.user,
+        ...(claim.tenantId != null && { tenantId: claim.tenantId }),
+        conversationId: claim.conversationId,
+        queuedTurnId: claim.queuedTurnId,
+        claimId: claim.claimId,
+        claimBy: claim.claimBy,
+        admissionId: context.idempotencyKey,
+        startedAt: new Date(now()),
+        admissionProtocolVersion: 2,
+      }),
+      // An agent's permission to send text does not choose the recipient's workspace mode.
+      claim.sessionTarget != null
+        ? {
+            codeApprovalMode: conversation.codeApprovalMode ?? 'ask',
+            codeApprovalModeSentAt: conversationReadAt,
+          }
+        : resolveClaimedMode(methods, claim, conversation.codeApprovalMode),
+    ]);
     if (admission.outcome === 'conflict') {
       throw executionError('The queued turn admission fence is no longer owned.', {
         code: 'QUEUED_TURN_ADMISSION_FENCE_LOST',
@@ -936,14 +945,6 @@ function createAgentQueuedTurnResolver({
     }
     const effectivePredecessorCreatedAt = admission.turn.admissionEffectivePredecessorCreatedAt;
     const lineagePredecessorId = admission.turn.admissionLineagePredecessorId;
-    // An agent's permission to send text does not choose the recipient's workspace mode.
-    const { codeApprovalMode, codeApprovalModeSentAt } =
-      claim.sessionTarget != null
-        ? {
-            codeApprovalMode: conversation.codeApprovalMode ?? 'ask',
-            codeApprovalModeSentAt: conversationReadAt,
-          }
-        : await resolveClaimedMode(methods, claim, conversation.codeApprovalMode);
 
     return {
       status: 'ready',
