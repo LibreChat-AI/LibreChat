@@ -9,7 +9,7 @@
             "lastResponseMessageId": "<id:3>",
             "updatedAt": "<time>"
           },
-          "error": "{\"status\":503,\"code\":\"AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE\",\"error\":\"The agent is configured to use MCP tools, but none are available. Verify that the MCP server is connected and this agent can access its selected tools, then try again.\"}",
+          "error": "{\"status\":503,\"code\":\"AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE\",\"type\":\"host_error\",\"error\":\"The agent is configured to use MCP tools, but none are available. Verify that the MCP server is connected and this agent can access its selected tools, then try again.\"}",
           "generationProtocolVersion": 2
         },
         "event": "error"
@@ -89,7 +89,7 @@
         "model": "<agent main>",
         "parentMessageId": "<id:2>",
         "sender": "AI",
-        "text": "{\"status\":503,\"code\":\"AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE\",\"error\":\"The agent is configured to use MCP tools, but none are available. Verify that the MCP server is connected and this agent can access its selected tools, then try again.\"}",
+        "text": "{\"status\":503,\"code\":\"AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE\",\"type\":\"host_error\",\"error\":\"The agent is configured to use MCP tools, but none are available. Verify that the MCP server is connected and this agent can access its selected tools, then try again.\"}",
         "unfinished": false,
         "updatedAt": "<time>",
         "user": "<user>"
