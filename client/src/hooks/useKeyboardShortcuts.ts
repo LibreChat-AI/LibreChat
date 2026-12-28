@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo } from 'react';
 import copy from 'copy-to-clipboard';
+import { useMatch } from 'react-router-dom';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { useToastContext } from '@librechat/client';
-import { useMatch, useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { useRecoilState, useRecoilValue, useSetRecoilState } from 'recoil';
 import { reachRow, useIsSubmitting, finishProgressiveRowMounts } from '@librechat/chat/react';
 import {
+  QueryKeys,
   PermissionTypes,
   Permissions,
   SettingsTabValues,
@@ -20,19 +21,20 @@ import {
   parseBinding,
   getFocusedChatPane,
 } from '@librechat/chat';
+import type { TConversation } from 'librechat-data-provider';
 import type { ShortcutBinding } from '@librechat/chat';
 import type { ShortcutOverride } from '~/store/misc';
-import useOpenConversationId from '~/hooks/Conversations/useOpenConversationId';
-import { useArchiveConvoMutation, useGetStartupConfig } from '~/data-provider';
-import { runPlaygroundAction } from '~/components/Chat/Playground/state';
+import { findConvoInAllQueries, isTemporaryConversation } from '~/utils';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
-import { mainTextareaId, NotificationSeverity } from '~/common';
 import { openSettingsAtom } from '~/components/Nav/Settings';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
+import useArchive from '~/hooks/Conversations/useArchive';
 import { showFilesDialogAtom } from '~/store/filesDialog';
 import useNewChat from '~/hooks/Conversations/useNewChat';
+import { useGetStartupConfig } from '~/data-provider';
 import { prepareTextCopy } from '~/utils/clipboard';
-import { useHasAccess, useLocalize } from '~/hooks';
+import { mainTextareaId } from '~/common';
+import { useHasAccess } from '~/hooks';
 import store from '~/store';
 
 const isMac = isMacPlatform;
@@ -517,10 +519,7 @@ export function isOverridden(actionId: ShortcutActionId, override?: ShortcutOver
 }
 
 export function useShortcutActions(): ShortcutAction[] {
-  const navigate = useNavigate();
-  const localize = useLocalize();
-  const { startNewChat, newConversation } = useNewChat();
-  const { showToast } = useToastContext();
+  const { startNewChat } = useNewChat();
   const routeMatch = useMatch('/c/:conversationId');
   const routeConvoId = routeMatch?.params.conversationId ?? null;
   const conversation = useRecoilValue(store.conversationByIndex(0));
@@ -547,10 +546,8 @@ export function useShortcutActions(): ShortcutAction[] {
   const { data: startupConfig } = useGetStartupConfig();
   const isRetentionEnforced = isForcedTemporaryRetention(startupConfig?.interface?.retentionMode);
 
-  const archiveMutation = useArchiveConvoMutation();
-  const run = useSetAtom(runPlaygroundAction);
-  /** The archive outlives the key press: the chat it replaces is the one open when it lands. */
-  const getOpenConversationId = useOpenConversationId();
+  const queryClient = useQueryClient();
+  const { archive, isLoading: isArchiving } = useArchive();
 
   const handleShowShortcuts = useCallback(() => {
     setShowShortcutsDialog((prev) => !prev);
@@ -815,44 +812,19 @@ export function useShortcutActions(): ShortcutAction[] {
     if (routeConvoId !== convoId) {
       return false;
     }
-    if (archiveMutation.isLoading) {
+    /** The menus offer it for neither an archived nor a temporary chat. The caches know of a
+     *  restore in the settings or a list before the chat's own state does. */
+    const current = {
+      ...conversation,
+      ...queryClient.getQueryData<TConversation>([QueryKeys.conversation, convoId]),
+      ...findConvoInAllQueries(queryClient, convoId),
+    };
+    if (isArchiving || current.isArchived || isTemporaryConversation(current)) {
       return false;
     }
-    run(
-      () =>
-        archiveMutation.mutate(
-          { conversationId: convoId, isArchived: true },
-          {
-            onSuccess: () => {
-              if (getOpenConversationId() !== convoId) {
-                return;
-              }
-              newConversation();
-              navigate('/c/new', { replace: true });
-            },
-            onError: () => {
-              showToast({
-                message: localize('com_ui_archive_error'),
-                severity: NotificationSeverity.ERROR,
-                showIcon: true,
-              });
-            },
-          },
-        ),
-      convoId,
-    );
+    archive(convoId);
     return true;
-  }, [
-    run,
-    localize,
-    showToast,
-    routeConvoId,
-    archiveMutation,
-    getOpenConversationId,
-    newConversation,
-    navigate,
-    conversation?.conversationId,
-  ]);
+  }, [archive, isArchiving, routeConvoId, conversation, queryClient]);
 
   const handleDeleteConversation = useCallback(() => {
     const convoId = conversation?.conversationId;

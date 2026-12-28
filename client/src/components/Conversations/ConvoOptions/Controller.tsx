@@ -9,14 +9,13 @@ import type { TConversation } from 'librechat-data-provider';
 import type { MouseEvent, MutableRefObject } from 'react';
 import {
   useDeleteConversationMutation,
-  useArchiveConvoMutation,
   usePinConversationMutation,
   useMarkConversationUnreadMutation,
 } from '~/data-provider';
 import { applyDraftApproval, fetchConversationRecord } from '~/utils/draftApproval';
 import useOpenConversationId from '~/hooks/Conversations/useOpenConversationId';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
-import { useChatContext, useLiveAnnouncer } from '~/Providers';
+import useArchive from '~/hooks/Conversations/useArchive';
 import { useLocalize, useNewConvo } from '~/hooks';
 import { NotificationSeverity } from '~/common';
 
@@ -63,11 +62,7 @@ function ConvoMenuController({
   const localize = useLocalize();
   const run = useSetAtom(runPlaygroundAction);
   const queryClient = useQueryClient();
-  const { setConversation } = useChatContext();
   const { showToast } = useToastContext();
-  /* Archiving or restoring removes the row from the list that held it, unmounting this
-     menu: the announcement has to come from a live region that outlives the row. */
-  const { announcePolite } = useLiveAnnouncer();
 
   const navigate = useNavigate();
   /* A mutation callback outlives the click that made it: the chat it should compare
@@ -76,7 +71,15 @@ function ConvoMenuController({
   const getOpenConversationId = useOpenConversationId();
   const { newConversation } = useNewConvo();
 
-  const archiveConvoMutation = useArchiveConvoMutation();
+  const settleRow = useCallback(() => {
+    retainView();
+    setIsPopoverActive(false);
+  }, [retainView, setIsPopoverActive]);
+  const {
+    archive: archiveConvo,
+    restore: restoreConvo,
+    isLoading: archiveLoading,
+  } = useArchive(settleRow);
   const pinConvoMutation = usePinConversationMutation();
   const markUnreadMutation = useMarkConversationUnreadMutation();
 
@@ -117,60 +120,16 @@ function ConvoMenuController({
   const archive = useCallback(
     (e?: MouseEvent) => {
       e?.stopPropagation();
-      const convoId = conversationId ?? '';
-      if (!convoId) {
+      if (!conversationId) {
         return;
       }
-
-      const submit = () =>
-        archiveConvoMutation.mutate(
-          { conversationId: convoId, isArchived: !isArchived },
-          {
-            onSuccess: () => {
-              /* The request outlives the row: by the time it resolves the user may have opened
-               another chat, so the open conversation is identified at commit time rather than
-               from the one this callback closed over. */
-              setConversation((prev) =>
-                prev?.conversationId === convoId ? { ...prev, isArchived: !isArchived } : prev,
-              );
-              announcePolite({
-                message: localize(isArchived ? 'com_ui_convo_unarchived' : 'com_ui_convo_archived'),
-                isStatus: true,
-              });
-              if (!isArchived && getOpenConversationId() === convoId) {
-                newConversation();
-                navigate('/c/new', { replace: true });
-              }
-              retainView();
-              setIsPopoverActive(false);
-            },
-            onError: () => {
-              showToast({
-                message: localize(isArchived ? 'com_ui_unarchive_error' : 'com_ui_archive_error'),
-                severity: NotificationSeverity.ERROR,
-                showIcon: true,
-              });
-            },
-          },
-        );
-      if (isArchived) submit();
-      else run(submit, convoId);
+      if (isArchived) {
+        restoreConvo(conversationId);
+      } else {
+        archiveConvo(conversationId);
+      }
     },
-    [
-      run,
-      conversationId,
-      isArchived,
-      setConversation,
-      archiveConvoMutation,
-      getOpenConversationId,
-      navigate,
-      newConversation,
-      retainView,
-      setIsPopoverActive,
-      announcePolite,
-      showToast,
-      localize,
-    ],
+    [conversationId, isArchived, archiveConvo, restoreConvo],
   );
 
   const pin = useCallback(() => {
@@ -296,7 +255,6 @@ function ConvoMenuController({
   handlersRef.current = { openBeside, pin, markUnread, archive, instantDelete };
 
   const pinLoading = pinConvoMutation.isLoading;
-  const archiveLoading = archiveConvoMutation.isLoading;
   const deleteLoading = deleteMutation.isLoading;
   useLayoutEffect(() => {
     onLoadingChange({ pin: pinLoading, archive: archiveLoading, delete: deleteLoading });
