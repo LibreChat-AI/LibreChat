@@ -43,7 +43,7 @@ function approval(): BrowserEnrollmentApproval {
 test('the local server dependency is the unmodified merged protocol, not a mutable or unpublished reference', () => {
   const root = path.resolve(__dirname, '../../../../../vendor/code');
   const metadata = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  expect(metadata.librechatUpstream.commit).toBe('ecd7facf22a60526558471ffeda308c314ca6125');
+  expect(metadata.librechatUpstream.commit).toBe('75b2517e4557ef1c61795f61f2fcfb373febf9cc');
   const files = {
     'browser-enrollment-protocol.ts':
       '1ecf23023f7cf482eb140dc327b2400331f18d1c50f04ba037afca6186b97a99',
