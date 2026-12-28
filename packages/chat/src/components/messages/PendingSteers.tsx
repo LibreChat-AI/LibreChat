@@ -5,6 +5,7 @@ import { cn, Button, TooltipAnchor, useLocalize } from '@librechat/client';
 import type { ReactElement, NamedExoticComponent } from 'react';
 import type { TMessage } from 'librechat-data-provider';
 import type { SteerReceiptState } from '../composer/steering/Receipt';
+import type { IsAnswered } from '../../core/steer/pause';
 import useSteerCancel, {
   useSteerMoveToQueue,
   useSteerRehome,
@@ -15,6 +16,7 @@ import useSteerEscalate from '../../react/steering/useSteerEscalate';
 import { pendingSteersByConvoId } from '../../react/steer/atoms';
 import EscalateNowButton from '../composer/EscalateNowButton';
 import { useMessagesHost } from '../../react/messages/host';
+import { useIsAnswered } from '../../react/parts/inputs';
 import { useMessagePartsHost } from '../../react/host';
 import { useBranchTail } from '../../react/latest';
 import { getMessageRowWidthClass } from './width';
@@ -41,17 +43,18 @@ function resolvePaused(
   conversationId: string,
   latestMessage: TMessage | null,
   fallbackPaused: boolean | undefined,
+  isAnswered: IsAnswered,
 ): boolean {
   if (cachedMessages.length > 1) {
     if (paneConversationId === conversationId && latestMessage != null) {
-      return hasLiveRunPause(latestMessage);
+      return hasLiveRunPause(latestMessage, undefined, isAnswered);
     }
-    return cachedMessages.some((message) => hasLiveRunPause(message));
+    return cachedMessages.some((message) => hasLiveRunPause(message, undefined, isAnswered));
   }
   if (fallbackPaused != null) {
     return fallbackPaused;
   }
-  return cachedMessages.length === 1 && hasLiveRunPause(cachedMessages[0]);
+  return cachedMessages.length === 1 && hasLiveRunPause(cachedMessages[0], undefined, isAnswered);
 }
 
 function PendingSteers({
@@ -71,6 +74,7 @@ function PendingSteers({
   const [movingId, setMovingId] = useState<string | null>(null);
   const escalating = useSteerEscalating(conversationId);
   const paneConversationId = usePaneConversationId(index);
+  const isAnswered = useIsAnswered();
   const cached = useMessagesHost().useConversationMessages(conversationId, true);
   const latestMessage = useBranchTail(
     paneConversationId,
@@ -91,13 +95,15 @@ function PendingSteers({
    *  renders for every streamed delta, and the pause check walks every part of every message:
    *  with nothing pending that walk would run for each delta of each run, for no row. */
   const cachedMessages = cached ?? [];
-  const fallbackPaused = cached == null ? undefined : hasLiveRunPause(cached);
+  const fallbackPaused =
+    cached == null ? undefined : hasLiveRunPause(cached, undefined, isAnswered);
   const paused = resolvePaused(
     cachedMessages,
     paneConversationId,
     conversationId,
     latestMessage,
     fallbackPaused,
+    isAnswered,
   );
 
   const queueSteer = async (steer: (typeof steers)[number]) => {

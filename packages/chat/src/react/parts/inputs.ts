@@ -3,6 +3,7 @@ import { atom, useAtomValue, useSetAtom } from 'jotai';
 import type { Agents, ToolInputAnswer, ToolInputReply } from 'librechat-data-provider';
 import type { PrimitiveAtom, useStore } from 'jotai';
 import type { FieldDraft } from '../../core/parts/inputs';
+import type { IsAnswered } from '../../core/steer/pause';
 import { readAnswer } from '../../core/parts/inputs';
 
 /** One question of a tool while the reader works on it. */
@@ -78,6 +79,12 @@ export function keepSentToolInputs(
   answers: Record<string, ToolInputAnswer>,
 ): void {
   store.set(sentToolInputsAtom, (sent) => ({ ...sent, [actionId]: answers }));
+}
+
+/** Tells whether the questions of an action were answered from here. */
+export function useIsAnswered(): IsAnswered {
+  const sent = useAtomValue(sentToolInputsAtom);
+  return useCallback((actionId) => sent[actionId] != null, [sent]);
 }
 
 /**
