@@ -352,7 +352,7 @@ describe('before asking to follow', () => {
     });
     expect(await preview({ days: 10 })).toMatchObject({
       decision: 'ask',
-      reason: expect.stringContaining('2 days'),
+      reason: expect.stringContaining('2 days. Actors: write. Bots: no. Checks exempt.'),
     });
     expect(await made()).toEqual([]);
     expect(await held()).toEqual([]);

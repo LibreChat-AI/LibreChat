@@ -285,7 +285,17 @@ export function createConnectionSharing(deps: ConnectionSharingDeps): Connection
         requiredPermission: PermissionBits.VIEW,
       });
     let allowed = bypass || (await check());
-    if (mode === 'preview') return allowed;
+    if (mode === 'preview') {
+      if (allowed) return true;
+      // Mirror the initial grants of an older connection without claiming or adopting it.
+      const [item] = await deps.unowned([resourceId]);
+      return (
+        item != null &&
+        item.tenantId === user.tenantId &&
+        (item.kind !== 'github_token' ||
+          (Types.ObjectId.isValid(item.createdBy) && item.createdBy === user.id))
+      );
+    }
     if (!allowed) {
       // A connection a replica on an earlier release bound has no owner yet: it is adopted
       // here, as the startup migration would, and asked about again.

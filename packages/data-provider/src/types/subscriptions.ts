@@ -27,12 +27,13 @@ export const followTermsSchema = z.object({
   days: z.number().int().positive(),
   actors: z.enum(subscriptionActors),
   bots: z.boolean(),
+  checks: z.boolean().optional(),
 });
 export type FollowTerms = z.infer<typeof followTermsSchema>;
 
 /** Keep the terms before the free-form name, so a name cannot supply or override them. */
 export function subscribeReason(agent: string, terms: FollowTerms): string {
-  return `Follow for ${terms.days} ${terms.days === 1 ? 'day' : 'days'}. Actors: ${terms.actors}. Bots: ${terms.bots ? 'yes' : 'no'}. Agent: ${agent}`;
+  return `Follow for ${terms.days} ${terms.days === 1 ? 'day' : 'days'}. Actors: ${terms.actors}. Bots: ${terms.bots ? 'yes' : 'no'}.${terms.checks ? ' Checks exempt.' : ''} Agent: ${agent}`;
 }
 
 export function readSubscribeReason(
@@ -42,12 +43,15 @@ export function readSubscribeReason(
   if (text.startsWith(SUBSCRIBE_AGENT_LABEL))
     return { agent: text.slice(SUBSCRIBE_AGENT_LABEL.length) };
   const match =
-    /^Follow for (\d+) days?\. Actors: (write|linked|any)\. Bots: (yes|no)\. Agent: /.exec(text);
+    /^Follow for (\d+) days?\. Actors: (write|linked|any)\. Bots: (yes|no)\.( Checks exempt\.)? Agent: /.exec(
+      text,
+    );
   if (!match) return;
   const terms = followTermsSchema.safeParse({
     days: Number(match[1]),
     actors: match[2],
     bots: match[3] === 'yes',
+    ...(match[4] && { checks: true }),
   });
   if (terms.success) return { agent: text.slice(match[0].length), terms: terms.data };
 }

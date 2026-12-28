@@ -605,10 +605,11 @@ describe('reviewing a subscription', () => {
   };
 
   test('shows the trigger restrictions and the effective duration', async () => {
-    const [, , from, until] = await review(
+    const [, events, from, until] = await review(
       { days: 10 },
-      subscribeReason('Helper', { days: 2, actors: 'write', bots: false }),
+      subscribeReason('Helper', { days: 2, actors: 'write', bots: false, checks: true }),
     );
+    expect(events).toHaveTextContent('com_ui_approval_subscribe_checks');
     expect(from).toHaveTextContent('com_ui_approval_subscribe_people_write');
     expect(until).toHaveTextContent('com_ui_approval_subscribe_days 2');
   });

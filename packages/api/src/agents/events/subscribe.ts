@@ -329,7 +329,8 @@ async function subscribe(
     return refuse(seen.error.code, UNSEEN[seen.error.code]);
   }
   const { kind, reference } = seen.value;
-  const events = readEvents(args, Object.keys(follows.kinds[kind]?.events ?? {}));
+  const known = Object.keys(follows.kinds[kind]?.events ?? {});
+  const events = readEvents(args, known);
   if ('error' in events) return events;
 
   const held = await deps.watches.list(userId, conversationId);
@@ -382,10 +383,19 @@ async function subscribe(
   }
   if (run.preview || subscription == null || !found) {
     const { actors, bots } = subscription ?? draft;
-    const actorless = events.types?.every((type) =>
-      service.actorless?.some((event) => event === type),
+    const types = (events.types ?? known).filter(
+      (event) => subscription == null || subscription.events.some((type) => type === event),
     );
-    return { terms: actorless ? { days, actors: 'any', bots: true } : { days, actors, bots } };
+    const actorless = types.filter((type) => service.actorless?.some((event) => event === type));
+    if (actorless.length === types.length) return { terms: { days, actors: 'any', bots: true } };
+    return {
+      terms: {
+        days,
+        actors,
+        bots,
+        ...(actorless.includes('github.check_suite.completed') && { checks: true }),
+      },
+    };
   }
   const link = subscriptionLink(deps, subscription.id);
   const added = await deps.watches.add(
