@@ -36,6 +36,11 @@ export default function Trash() {
     ({ pageParam }) => dataService.getTrashedFiles(pageParam),
     {
       getNextPageParam: (page) => page.nextCursor ?? undefined,
+      /* Nothing announces the end of a deletion, so a running row is polled until it has one. */
+      refetchInterval: (data) =>
+        data?.pages.some((page) => page.files.some((file) => file.deletion === 'running'))
+          ? 5000
+          : false,
     },
   );
   const scroll = useRef<HTMLElement>(null);

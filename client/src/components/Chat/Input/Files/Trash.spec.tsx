@@ -2,7 +2,7 @@ import { Provider, createStore } from 'jotai';
 import userEvent from '@testing-library/user-event';
 import { filesFamily } from '@librechat/chat/react';
 import { dataService, QueryKeys } from 'librechat-data-provider';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import Trash from './Trash';
 
@@ -121,6 +121,41 @@ it('keeps a file whose deletion failed, without offering restore', async () => {
   } finally {
     list.mockRestore();
     client.clear();
+  }
+});
+
+it('follows a running deletion until it ends', async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const past = new Date(Date.now() - 60000).toISOString();
+  const file = {
+    file_id: 'going',
+    filename: 'going.txt',
+    bytes: 5,
+    type: 'text/plain',
+    trashedAt: past,
+    purgeAfter: past,
+  };
+  const list = jest
+    .spyOn(dataService, 'getTrashedFiles')
+    .mockResolvedValueOnce({ files: [{ ...file, deletion: 'running' }], nextCursor: null })
+    .mockResolvedValue({ files: [{ ...file, deletion: 'failed' }], nextCursor: null });
+  try {
+    render(
+      <Provider>
+        <QueryClientProvider client={client}>
+          <Trash />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    const actions = { name: 'com_files_actions: going.txt' };
+    expect(await screen.findByRole('button', actions)).toBeDisabled();
+    await act(() => jest.advanceTimersByTimeAsync(5000));
+    await waitFor(() => expect(screen.getByRole('button', actions)).toBeEnabled());
+  } finally {
+    list.mockRestore();
+    client.clear();
+    jest.useRealTimers();
   }
 });
 
