@@ -70,12 +70,45 @@ describe('the exit status of a hook', () => {
     await expect(run(command)).resolves.toEqual({});
   });
 
-  it.each([
-    ['the only one', 'no-such-program-anywhere'],
-    ['after one that failed', 'node -e "process.exit(2)"; no-such-program-anywhere'],
-  ])('is an error when the last program is not there, as %s', async (_name, command) => {
+  const failing: [name: string, command: string, status: number][] = [
+    ['is not there', 'no-such-program-anywhere', 127],
+    [
+      'is not there, after one that failed',
+      'node -e "process.exit(2)"; no-such-program-anywhere',
+      127,
+    ],
+    ['fails', 'cat no-such-file', 1],
+    ['fails after a program that failed', 'node -e "process.exit(2)"; cat no-such-file', 1],
+    ['fails after one that worked', 'echo "{}"; cat no-such-file', 1],
+  ];
+  if (windows) {
+    failing.push(
+      ['fails with a command in its arguments', 'Get-Item (Join-Path . no-such-file)', 1],
+      ['writes an error', 'Write-Error "no"', 1],
+      ['fails in a named block', 'end { cat no-such-file }', 1],
+      ['fails in a catch', 'try { throw 1 } catch { cat no-such-file }', 1],
+    );
+  }
+  it.each(failing)('is an error when the last command %s', async (_name, command, status) => {
     const warn = jest.spyOn(logger, 'warn').mockReturnValue(logger);
     await expect(run(command)).resolves.toEqual({});
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('exited with code 127'));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`exited with code ${status}`));
+  });
+
+  it.each([
+    ['an earlier command failed', 'cat no-such-file; echo "{}"'],
+    ['an earlier program is not there', 'no-such-program-anywhere; echo "{}"'],
+    ['the last program writes to its error output', 'node -e "console.error(5)"'],
+    ...(windows
+      ? [
+          ['a catch handles the failure', 'try { cat no-such-file -ErrorAction Stop } catch { }'],
+          ['the last statement does nothing', 'cat no-such-file; if ($false) { }'],
+          ['a program writes errors to its output', '$null = node -e "console.error(5)" 2>&1'],
+        ]
+      : [['an or handles the failure', 'cat no-such-file || true']]),
+  ])('is no error when %s', async (_name, command) => {
+    const warn = jest.spyOn(logger, 'warn').mockReturnValue(logger);
+    await expect(run(command)).resolves.toEqual({});
+    expect(warn).not.toHaveBeenCalled();
   });
 });

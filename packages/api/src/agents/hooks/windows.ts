@@ -85,17 +85,21 @@ exit $program.ExitCode`;
 
 /**
  * A script block forgets the exit status of the last program in it, which is how a hook blocks or
- * reports an error, and that a program was not found. Read inside the block, right after its last
- * statement, as bash would. PowerShell also keeps the status of an earlier program, so that one
- * does not count where the last command itself is what failed: `{0}` and `{1}` are its place.
+ * reports an error, and that its last command failed. Read inside the block, right after its last
+ * statement, as bash would: a command that failed counts 1, or 127 when it was not found. PowerShell
+ * also keeps the status of an earlier program, which does not count where the last command itself is
+ * what failed. `{0}` and `{1}` are the place of that command, `{2}` is 0 where a `catch` handles it.
  */
 const STATUS = `
 ;if (-not $?) {
   $failed = $Error[0]; $at = $failed.InvocationInfo
   $own = $at -and -not $at.ScriptName -and $failed.FullyQualifiedErrorId -notlike 'NativeCommandError*' -and
     ($at.ScriptLineNumber -gt {0} -or ($at.ScriptLineNumber -eq {0} -and $at.OffsetInLine -ge {1}))
-  if ($LASTEXITCODE -and -not $own) { exit $LASTEXITCODE }
-  if ($failed.CategoryInfo.Reason -eq 'CommandNotFoundException') { exit 127 }
+  if (-not $own) { if ($LASTEXITCODE) { exit $LASTEXITCODE } }
+  elseif ({2}) {
+    if ($failed.CategoryInfo.Reason -eq 'CommandNotFoundException') { exit 127 }
+    exit 1
+  }
 }`;
 
 export function windowsCommand(command: string, blocking: boolean): string {
@@ -107,14 +111,19 @@ $source = ${literal(command)}
 $hook = [scriptblock]::Create($source)
 foreach ($block in $hook.Ast.EndBlock, $hook.Ast.ProcessBlock, $hook.Ast.BeginBlock) {
   if ($block.Statements.Count) {
-    $end = $block.Statements[$block.Statements.Count - 1].Extent.EndOffset
-    $commands = @($block.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true))
-    $line = 0; $column = 0
-    if ($commands.Count) {
-      $line = $commands[-1].Extent.StartLineNumber; $column = $commands[-1].Extent.StartColumnNumber
+    $last = $block.Statements[$block.Statements.Count - 1]
+    $from = $last; $until = 0
+    foreach ($n in $last.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+      # Not the commands in the arguments of another one.
+      if ($n.Extent.StartOffset -ge $until) { $from = $n; $until = $n.Extent.EndOffset }
     }
-    $status = ${literal(STATUS)}.Replace('{0}', $line).Replace('{1}', $column)
-    $hook = [scriptblock]::Create($source.Insert($end, $status))
+    $counts = 1
+    for ($n = $from; $n; $n = $n.Parent) {
+      if ($n -is [System.Management.Automation.Language.TryStatementAst] -and $n.CatchClauses.Count -and
+        $from.Extent.StartOffset -lt $n.Body.Extent.EndOffset) { $counts = 0 }
+    }
+    $status = ${literal(STATUS)}.Replace('{0}', $from.Extent.StartLineNumber).Replace('{1}', $from.Extent.StartColumnNumber).Replace('{2}', $counts)
+    $hook = [scriptblock]::Create($source.Insert($last.Extent.EndOffset, $status))
     break
   }
 }
