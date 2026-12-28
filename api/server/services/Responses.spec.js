@@ -42,6 +42,7 @@ jest.mock('@librechat/api', () => ({
     client: jest.fn(),
     exchangeVia: (local) => local,
   }),
+  createBindingAuthority: mockActualApi.createBindingAuthority,
   createAgentTriggerProducerBinding: mockActualApi.createAgentTriggerProducerBinding,
   getRemoteAgentPermissions: jest.requireActual('../../../packages/api/src/apiKeys/service')
     .getRemoteAgentPermissions,
