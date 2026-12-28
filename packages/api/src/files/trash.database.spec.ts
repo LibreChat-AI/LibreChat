@@ -102,7 +102,7 @@ type DeleteParams = Parameters<
   Parameters<typeof createTrashHandlers>[0]['processDeleteRequest']
 >[0];
 
-function deleter(switchedOn: Setup) {
+function deleter(switchedOn: Setup, ragEnabled = true) {
   const fileStorage = { ...methods, recovery: createFileProvisionRecovery() };
   return async ({ files }: DeleteParams) => {
     const deletedFileIds: string[] = [];
@@ -122,6 +122,7 @@ function deleter(switchedOn: Setup) {
         isFileStorageClean: methods.isFileStorageClean,
         fileStorage,
         logger,
+        ragEnabled,
         onRemoval: () => removedFileIds.push(file.file_id),
       });
       await remove({ user: { id: userId }, config: config(switchedOn) } as never, file as never)
@@ -129,7 +130,15 @@ function deleter(switchedOn: Setup) {
         .catch(() => failedFileIds.push(file.file_id));
     }
     return finalizeFileDeletion(
-      { deletedFileIds, failedFileIds, removedFileIds, files: files as never, userId },
+      {
+        deletedFileIds,
+        failedFileIds,
+        removedFileIds,
+        files: files as never,
+        userId,
+        fileConfig: config(switchedOn).fileConfig,
+        ragEnabled,
+      },
       {
         deleteFiles: methods.deleteFiles,
         removeAgentResourceFilesFromAllAgents: methods.removeAgentResourceFilesFromAllAgents,
@@ -140,14 +149,17 @@ function deleter(switchedOn: Setup) {
   };
 }
 
-function app(switchedOn: Setup) {
+function app(switchedOn: Setup, ragEnabled = true) {
   const server = express();
   server.use(express.json());
   server.use((req, _res, next) => {
     Object.assign(req, { user: { id: userId }, config: config(switchedOn) });
     next();
   });
-  const handlers = createTrashHandlers({ ...methods, processDeleteRequest: deleter(switchedOn) });
+  const handlers = createTrashHandlers({
+    ...methods,
+    processDeleteRequest: deleter(switchedOn, ragEnabled),
+  });
   server.get('/trash', handlers.list);
   server.post('/trash/:fileId', handlers.trash);
   server.post('/trash/:fileId/restore', handlers.restore);
@@ -186,7 +198,8 @@ it('keeps a file in Trash, restorable, when the delete was refused before removi
   await request(server).post('/trash/notes').expect(204);
 
   await request(server).delete('/trash/notes').expect(503);
-  await request(server).delete('/trash/notes').expect(503);
+  const { body } = await request(server).delete('/trash/notes').expect(503);
+  expect(body).toEqual({ code: 'FILE_CLEANUP_BLOCKED' });
 
   const [file] = await listed(server);
   expect(file).toMatchObject({ file_id: 'notes' });
@@ -201,7 +214,8 @@ it('keeps a partly deleted file in Trash without restore until deleting it again
   await request(server).post('/trash/notes').expect(204);
   ragDown = true;
 
-  await request(server).delete('/trash/notes').expect(503);
+  const { body } = await request(server).delete('/trash/notes').expect(503);
+  expect(body.code).toBeUndefined();
 
   expect(await listed(server)).toMatchObject([{ file_id: 'notes', deletion: 'failed' }]);
   await request(server).post('/trash/notes/restore').expect(404);
@@ -318,4 +332,86 @@ it.each([
   expect(await File.exists({ file_id: 'notes' })).toBeNull();
   if ('metadata' in copies) expect(codeCopies).toBe(0);
   await expect(readFile(bytes())).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it.each([
+  ['an expired heartbeat', false],
+  ['a legacy token without a RAG API', true],
+] as const)('reports missing setup before and after takeover of %s', async (_case, legacy) => {
+  await addFile({
+    ...codeCopy,
+    trashedAt: new Date(0),
+    purgeStartedAt: new Date(0),
+    purgeAfter: new Date(0),
+    storageOperations: {
+      deleting: 'stopped',
+      deletionPending: true,
+      ...(!legacy && { heartbeat: new Date(0) }),
+    },
+  });
+
+  const expectBlocked = async (server: express.Express) => {
+    await request(server).delete('/trash/notes').expect(503, { code: 'FILE_CLEANUP_BLOCKED' });
+    expect(await listed(server)).toMatchObject([{ file_id: 'notes', deletion: 'failed' }]);
+    await request(server).post('/trash/notes/restore').expect(404);
+    expect(codeCopies).toBe(1);
+    await expect(readFile(bytes(), 'utf8')).resolves.toBe('notes');
+  };
+
+  // Disabled cleanup refuses before acquisition. A legacy token must first be observed.
+  await expectBlocked(legacy ? app(true, false) : app(false));
+  const held = await File.findOne({ file_id: 'notes' }).lean();
+  expect(held?.storageOperations?.deleting).toBe('stopped');
+  if (legacy) {
+    await File.collection.updateOne(
+      { file_id: 'notes' },
+      { $set: { 'storageOperations.firstSeen': new Date(0) } },
+    );
+  }
+  // Missing ownership tracking or a missing RAG API refuses after the new owner takes over.
+  await expectBlocked(legacy ? app(true, false) : app('cleanup'));
+  const released = await File.findOne({ file_id: 'notes' }).lean();
+  expect(released?.storageOperations?.deleting).toBeUndefined();
+
+  const configured = app(true);
+  await request(configured).delete('/trash/notes').expect(204);
+  expect(await listed(configured)).toEqual([]);
+});
+
+it.each([
+  ['names the files this server is not set up to delete', false, false, ['notes']],
+  ['leaves an outage unnamed', true, true, undefined],
+] as const)('%s', async (_case, switchedOn, down, blocked) => {
+  ragDown = down;
+  await addFile();
+  const files = await File.find({ file_id: 'notes' }).lean();
+
+  const outcome = await deleter(switchedOn)({ files } as never);
+
+  expect(outcome.failedFileIds).toEqual(['notes']);
+  expect(outcome.blockedFileIds).toEqual(blocked);
+});
+
+it.each([
+  ['recorded vectors', {}],
+  [
+    'a settled search upload',
+    {
+      embedded: false,
+      storageOperations: {
+        provisioning: ['a'],
+        searchUploads: [{ token: 'a', namespace: 'agent', startedAt: new Date(0) }],
+      },
+    },
+  ],
+] as const)('keeps both copies for %s without a RAG API', async (_case, extra) => {
+  const server = app(true, false);
+  await addFile({ ...codeCopy, ...extra });
+  await request(server).post('/trash/notes').expect(204);
+
+  const { body } = await request(server).delete('/trash/notes').expect(503);
+
+  expect(body).toEqual({ code: 'FILE_CLEANUP_BLOCKED' });
+  expect(codeCopies).toBe(1);
+  await request(server).post('/trash/notes/restore').expect(204);
 });

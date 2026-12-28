@@ -4,6 +4,7 @@ import type { CodeEnvReferenceSet } from 'librechat-data-provider';
 import type { FileDeleteStorage, StuckSearchUploads } from './operations';
 import type { FileStorageDeletionObserver } from './dispatch';
 import {
+  assertVectorStore,
   assertVectorOwnership,
   FileCleanupRefusedError,
   assertRetainedFileCleanup,
@@ -108,6 +109,7 @@ export function createDeleteFileWithSecondaryStorage<
   isFileStorageClean,
   fileStorage,
   logger,
+  ragEnabled,
   onRemoval,
 }: {
   source: string;
@@ -117,6 +119,8 @@ export function createDeleteFileWithSecondaryStorage<
   isFileStorageClean: (data: FileStorageCleanupParams) => Promise<boolean>;
   fileStorage: FileDeleteStorage;
   logger: { warn: (message: string, error: unknown) => void };
+  /** `false` when no RAG API is configured, so that nothing is removed beside vectors that stay. */
+  ragEnabled?: boolean;
   /** Called once something of the file may be gone. Silence means a failure removed nothing. */
   onRemoval?: () => void;
 }): DeleteStorageFile<TRequest, TFile, TClient> {
@@ -137,6 +141,7 @@ export function createDeleteFileWithSecondaryStorage<
       stuckSearch?: StuckSearchUploads,
     ): Promise<void> => {
       if (complete) return;
+      if (file.embedded === true || stuckSearch) assertVectorStore(ragEnabled);
       if (stuckSearch) {
         if (file.embedded === true) {
           // The scope of this delete also covers recorded vectors, so it needs the same proof.
