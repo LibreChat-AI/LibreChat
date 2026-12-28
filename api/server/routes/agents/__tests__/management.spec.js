@@ -69,6 +69,7 @@ const mockGetEndpointsConfig = jest.fn().mockResolvedValue({
   Moonshot: { type: 'custom' },
 });
 const mockCheckCapability = jest.fn().mockResolvedValue(true);
+const mockCheckUploadPermission = jest.fn().mockResolvedValue(true);
 const mockRunUploadExclusive = jest.fn(async (_key, task) => await task());
 const mockCreateAgentUploadLock = jest.fn(() => mockRunUploadExclusive);
 let mockRateLimitIp = false;
@@ -97,6 +98,7 @@ jest.mock('@librechat/api', () => ({
   createAgentUploadLock: mockCreateAgentUploadLock,
   createAgentManagementCreateHandler: mockCreateAgentManagementCreateHandler,
   createAgentManagementDeleteHandler: mockCreateAgentManagementDeleteHandler,
+  checkToolResourceUploadPermission: mockCheckUploadPermission,
   createAgentManagementFileHandlers: mockCreateAgentManagementFileHandlers,
   createAgentManagementReadHandlers: mockCreateAgentManagementReadHandlers,
   createAgentManagementUpdateHandler: mockCreateAgentManagementUpdateHandler,
@@ -333,6 +335,23 @@ describe('Agent Management route boundary', () => {
       fileLimit: 3,
       totalSizeLimit: 20 * 1024 * 1024,
     });
+  });
+
+  it('checks the role only for the tool an upload is meant for', async () => {
+    const req = { user: { id: 'user-one', role: 'USER' } };
+    mockCheckUploadPermission.mockResolvedValueOnce(false);
+
+    await expect(mockFileDeps.isUploadPurposeEnabled(req, 'execute_code')).resolves.toBe(false);
+    expect(mockCheckUploadPermission).toHaveBeenCalledTimes(1);
+    expect(mockCheckUploadPermission).toHaveBeenCalledWith(
+      expect.objectContaining({ req, toolResource: 'execute_code' }),
+    );
+    await expect(mockFileDeps.isUploadPurposeEnabled(req, 'file_search')).resolves.toBe(true);
+
+    mockCheckUploadPermission.mockClear();
+    mockCheckCapability.mockResolvedValueOnce(false);
+    await expect(mockFileDeps.isUploadPurposeEnabled(req, 'file_search')).resolves.toBe(false);
+    expect(mockCheckUploadPermission).not.toHaveBeenCalled();
   });
 
   it('maps upload quota failures into the management error contract', async () => {
