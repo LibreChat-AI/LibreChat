@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { RedisStore } from 'rate-limit-redis';
 import { closeRedisClients } from '../redisClients.helper';
 
@@ -117,5 +118,29 @@ describe('limiterCache', () => {
 
     // Test error handling
     await expect(testStore!.sendCommand('INVALID_COMMAND')).rejects.toThrow();
+  });
+
+  test('takes a request back only from a count of the current window', async () => {
+    const { limiterCache } = await import('../../cacheFactory');
+    const store = limiterCache(`take-back-${randomUUID()}`)!;
+    const key = 'ip:198.51.100.4';
+    const read = (command: string) => store.sendCommand(command, store.prefixKey(key));
+    store.init({ windowMs: 1_000 } as Parameters<RedisStore['init']>[0]);
+
+    await store.increment(key);
+    await store.increment(key);
+    await store.decrement(key);
+    expect(await read('GET')).toBe('1');
+    expect(Number(await read('PTTL'))).toBeGreaterThan(0);
+
+    await store.decrement(key);
+    await store.decrement(key);
+    expect(await read('GET')).toBe('0');
+    expect(Number(await read('PTTL'))).toBeGreaterThan(0);
+
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    await store.decrement(key);
+    expect(await read('EXISTS')).toBe(0);
+    await expect(store.increment(key)).resolves.toMatchObject({ totalHits: 1 });
   });
 });
