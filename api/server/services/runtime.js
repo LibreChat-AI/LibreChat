@@ -87,9 +87,10 @@ const configureGenerationStreams = (appConfig) => {
 
 /**
  * What a process needs before it can execute agent runs, whether or not it also serves the app.
- * The caller has connected the database and loaded the base configuration.
+ * The caller has connected the database and loaded the base configuration. `getBudgetMs` is for a
+ * process that a parent stops: what it has left for its shutdown.
  */
-const startRuntime = async (app, appConfig) => {
+const startRuntime = async (app, appConfig, { getBudgetMs } = {}) => {
   registerShutdownTask(
     'role cache invalidation',
     await startRoleCacheInvalidation({
@@ -108,6 +109,7 @@ const startRuntime = async (app, appConfig) => {
   configureTitleStream();
   registerBackgroundTaskShutdown({
     interruptGraceMs: appConfig?.endpoints?.agents?.backgroundTasks?.shutdownInterruptGraceMs,
+    getBudgetMs,
   });
   configureAgentEventRuntime(appConfig?.endpoints?.agents?.eventDriven);
   warnOnUnreachableDeliveryPaths(appConfig);

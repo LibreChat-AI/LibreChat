@@ -1,7 +1,8 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
-import { ToastProvider } from '@librechat/client';
+import { AxiosError, AxiosHeaders } from 'axios';
 import { dataService } from 'librechat-data-provider';
+import { Toaster, ToastProvider } from '@librechat/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { ToolCallResponse } from 'librechat-data-provider';
@@ -134,5 +135,41 @@ describe('RunCode retention flag', () => {
     await waitFor(() => expect(callTool).toHaveBeenCalledTimes(2));
     expect(JSON.stringify(callTool.mock.calls[0])).toContain('"isTemporary":false');
     expect(JSON.stringify(callTool.mock.calls[1])).toContain('"isTemporary":true');
+  });
+});
+
+describe('RunCode refused by a rule', () => {
+  it.each([
+    ['tool_not_allowed', 'com_ui_run_code_not_allowed'],
+    ['another_error', 'com_ui_run_code_error'],
+  ])('explains %s with %s', async (code, message) => {
+    const config = { headers: new AxiosHeaders() };
+    jest.mocked(dataService.callTool).mockRejectedValue(
+      new AxiosError('Forbidden', undefined, config, undefined, {
+        status: 403,
+        statusText: 'Forbidden',
+        headers: {},
+        config,
+        data: { code },
+      }),
+    );
+    const program = document.createElement('code');
+    program.textContent = 'print(1)';
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <RecoilRoot>
+          <ToastProvider>
+            <MessageContext.Provider
+              value={{ messageId: 'message', conversationId: 'conversation', isExpanded: false }}
+            >
+              <RunCode lang="python" codeRef={{ current: program }} blockIndex={0} />
+            </MessageContext.Provider>
+            <Toaster />
+          </ToastProvider>
+        </RecoilRoot>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_run_code' }));
+    expect(await screen.findByText(message, { exact: false })).toBeInTheDocument();
   });
 });

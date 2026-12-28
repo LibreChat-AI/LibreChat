@@ -4607,6 +4607,7 @@
   "com_ui_rotate_90": "Rotate 90 degrees",
   "com_ui_run_code": "Run code",
   "com_ui_run_code_error": "There was an error running the code",
+  "com_ui_run_code_not_allowed": "The rules of this server do not allow running this code",
   "com_ui_running": "Running...",
   "com_ui_running_chats": "Running",
   "com_ui_finished_chats": "Finished",

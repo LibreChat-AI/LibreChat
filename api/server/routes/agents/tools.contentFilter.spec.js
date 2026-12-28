@@ -13,6 +13,7 @@ jest.mock('~/server/controllers/PluginController', () => ({
 }));
 jest.mock('~/server/middleware', () => ({
   toolCallLimiter: (_req, _res, next) => next(),
+  strictConfigMiddleware: (_req, _res, next) => next(),
 }));
 
 const customPattern = {
@@ -26,6 +27,7 @@ function createApp(config) {
   app.use(express.json());
   app.use((req, _res, next) => {
     req.config = config;
+    req.user = { id: 'user-id', role: 'USER' };
     next();
   });
   app.use(require('./tools'));
