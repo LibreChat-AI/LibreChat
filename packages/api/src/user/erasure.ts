@@ -540,9 +540,7 @@ function preflightFiles(
       kept.push({ ...lock, filename: file.filename, locked: true });
       continue;
     }
-    const reason =
-      getCleanupRefusal(file, config) ??
-      (file.embedded === true && !ragEnabled ? 'RAG API is not configured: set RAG_API_URL' : null);
+    const reason = getCleanupRefusal(file, config, Boolean(ragEnabled));
     if (reason != null) {
       blocked.push({
         recordId: file._id?.toString(),

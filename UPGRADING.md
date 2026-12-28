@@ -18,17 +18,20 @@ fileConfig:
   server, and every version you might roll back to, is v0.8.9 or newer. Older
   versions do not understand the records that a partly finished deletion leaves.
 - `vectorOwnershipTrackingStart` is also needed for File Search files. It is the
-  UTC time from which every server has been v0.8.9 or newer, so that each upload
-  since then recorded who owns the file in the vector store. Use the time the
-  last older server stopped. A time that is too early can leave a file's vectors
+  UTC time from which only v0.8.9 or newer servers have written files, so that
+  each upload since then recorded who owns the file in the vector store. Use the
+  time the last older server stopped, once you no longer plan to roll back below
+  v0.8.9. If you do roll back further, move the date to when the last older
+  server stopped again. A time that is too early can leave a file's vectors
   behind; a time in the future is refused.
 
-Both settings apply to every user. The server log says which one a refused
-deletion needs.
+Set both in `librechat.yaml`, not in per-role or per-tenant overrides: they
+describe the whole deployment, and scheduled clean-up does not read overrides.
+File Search files also need `RAG_API_URL` to be set. The server log says what a
+refused deletion needs.
 
 Files in File Search whose owners were recorded before that time, or not at all,
-stay refused. The server log of a refused account deletion lists the File `_id`
-of each. For each one:
+stay refused. The server log names the File `_id` of each. For each one:
 
 1. Stop all LibreChat and RAG API processes.
 2. In the vector store, delete the vectors of that file record, in every
@@ -36,7 +39,10 @@ of each. For each one:
    files that share its `file_id`.
 3. Run `npm run recover-file-embeddings -- <File _id> <user id> <tenant id or
    --no-tenant> --confirm-offline-vectors-absent`.
-4. Start LibreChat again and delete the file or the account.
+4. To delete the account, keep LibreChat stopped, start the RAG API, and run
+   `npm run delete-user <email>`. To delete only the file, start LibreChat and
+   delete it before it is used in a chat again, because a new search would index
+   it again.
 
 ## Agent API calls whose model gives no answer
 

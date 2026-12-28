@@ -102,7 +102,7 @@ type DeleteParams = Parameters<
   Parameters<typeof createTrashHandlers>[0]['processDeleteRequest']
 >[0];
 
-function deleter(switchedOn: Setup) {
+function deleter(switchedOn: Setup, ragEnabled = true) {
   const fileStorage = { ...methods, recovery: createFileProvisionRecovery() };
   return async ({ files }: DeleteParams) => {
     const deletedFileIds: string[] = [];
@@ -122,6 +122,7 @@ function deleter(switchedOn: Setup) {
         isFileStorageClean: methods.isFileStorageClean,
         fileStorage,
         logger,
+        ragEnabled,
         onRemoval: () => removedFileIds.push(file.file_id),
       });
       await remove({ user: { id: userId }, config: config(switchedOn) } as never, file as never)
@@ -136,6 +137,7 @@ function deleter(switchedOn: Setup) {
         files: files as never,
         userId,
         fileConfig: config(switchedOn).fileConfig,
+        ragEnabled,
       },
       {
         deleteFiles: methods.deleteFiles,
@@ -147,14 +149,17 @@ function deleter(switchedOn: Setup) {
   };
 }
 
-function app(switchedOn: Setup) {
+function app(switchedOn: Setup, ragEnabled = true) {
   const server = express();
   server.use(express.json());
   server.use((req, _res, next) => {
     Object.assign(req, { user: { id: userId }, config: config(switchedOn) });
     next();
   });
-  const handlers = createTrashHandlers({ ...methods, processDeleteRequest: deleter(switchedOn) });
+  const handlers = createTrashHandlers({
+    ...methods,
+    processDeleteRequest: deleter(switchedOn, ragEnabled),
+  });
   server.get('/trash', handlers.list);
   server.post('/trash/:fileId', handlers.trash);
   server.post('/trash/:fileId/restore', handlers.restore);
@@ -341,4 +346,16 @@ it.each([
 
   expect(outcome.failedFileIds).toEqual(['notes']);
   expect(outcome.blockedFileIds).toEqual(blocked);
+});
+
+it('keeps both copies and asks for setup when the RAG API is not configured', async () => {
+  const server = app(true, false);
+  await addFile(codeCopy);
+  await request(server).post('/trash/notes').expect(204);
+
+  const { body } = await request(server).delete('/trash/notes').expect(503);
+
+  expect(body).toEqual({ code: 'FILE_CLEANUP_BLOCKED' });
+  expect(codeCopies).toBe(1);
+  await request(server).post('/trash/notes/restore').expect(204);
 });

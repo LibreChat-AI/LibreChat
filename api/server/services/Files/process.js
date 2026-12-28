@@ -213,6 +213,7 @@ const processDeleteRequest = async ({ req, files }) => {
   const resolvedFileIds = new Set();
   const failedFileIds = new Set();
   const removedFileIds = new Set();
+  const ragEnabled = Boolean(process.env.RAG_API_URL);
   const deletionMethods = {};
   const promises = [];
 
@@ -236,6 +237,7 @@ const processDeleteRequest = async ({ req, files }) => {
         isFileStorageClean: db.isFileStorageClean,
         fileStorage: getFileStorage(),
         logger,
+        ragEnabled,
         onRemoval: () => removedFileIds.add(file.file_id),
       }),
       promises,
@@ -255,6 +257,7 @@ const processDeleteRequest = async ({ req, files }) => {
       tenantId: req.user.tenantId,
       settleHours: req.config?.fileConfig?.vectorUploadSettleHours,
       fileConfig: req.config?.fileConfig,
+      ragEnabled,
     },
     {
       deleteFiles: db.deleteFiles,

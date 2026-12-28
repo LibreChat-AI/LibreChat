@@ -312,7 +312,7 @@ test('an account is kept and says an administrator has to finish the setup @scen
     await confirm.click();
 
     const alert = dialog.getByRole('alert');
-    await expect(alert).toContainText("file deletion isn't fully set up", { timeout: 30000 });
+    await expect(alert).toContainText("File deletion isn't fully set up", { timeout: 30000 });
     await expect(alert).toContainText(name);
     await page.screenshot({ path: testInfo.outputPath('account-setup.png') });
     expect(await owned()).toEqual({ users: 1, chats: 1, files: 1 });

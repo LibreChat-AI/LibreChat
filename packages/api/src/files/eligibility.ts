@@ -1,4 +1,4 @@
-import { getCodeEnvRefs } from 'librechat-data-provider';
+import { FileSources, getCodeEnvRefs } from 'librechat-data-provider';
 import type { CodeEnvReferenceSet, TFileConfig } from 'librechat-data-provider';
 
 type VectorOwnership = {
@@ -66,15 +66,28 @@ export function assertVectorOwnership(
   }
 }
 
+/** Vectors cannot be removed by a server that has no RAG API to ask. */
+export function assertVectorStore(ragEnabled: boolean | undefined): void {
+  if (ragEnabled === false) {
+    throw new FileCleanupRefusedError(
+      'RAG API is not configured: set RAG_API_URL so that file vectors can be deleted',
+    );
+  }
+}
+
 /** Why this server is not set up to delete every copy of a file, or `null` if it is. */
 export function getCleanupRefusal(
-  file: VectorOwnership & { embedded?: boolean },
+  file: VectorOwnership & { embedded?: boolean; source?: string },
   config?: Pick<TFileConfig, 'retainedFileCleanup' | 'vectorOwnershipTrackingStart'>,
+  ragEnabled?: boolean,
 ): string | null {
+  /* A text record lives in the database alone, so no setting decides whether it can go. */
+  if (file.source === FileSources.text) return null;
   try {
     const refs = getCodeEnvRefs(file.metadata as CodeEnvReferenceSet | undefined);
     assertRetainedFileCleanup(file.embedded, refs.length > 0, config?.retainedFileCleanup);
     if (file.embedded === true) {
+      assertVectorStore(ragEnabled);
       assertVectorOwnership(file, config?.vectorOwnershipTrackingStart);
     }
     return null;

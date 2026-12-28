@@ -56,7 +56,11 @@ it('tells the operator, not the browser, what keeps a file from being deleted', 
   ]);
   const { status, body } = respond(error);
   expect(status).toEqual([500]);
-  expect(body).toMatchObject({ code: 'ACCOUNT_FILES_BLOCKED', count: 2 });
+  expect(body).toMatchObject({
+    code: 'ACCOUNT_FILES_BLOCKED',
+    count: 1,
+    filenames: ['name-1.csv'],
+  });
   expect(JSON.stringify(body)).not.toContain('fileConfig');
   expect(describeAccountDeletionFailure(error)).toContain('Set fileConfig.retainedFileCleanup');
 });

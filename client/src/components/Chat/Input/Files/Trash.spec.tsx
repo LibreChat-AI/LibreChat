@@ -198,6 +198,16 @@ it.each([
     await userEvent.click(await screen.findByRole('menuitem', { name: 'com_files_purge' }));
     await userEvent.click(await screen.findByRole('button', { name: 'com_files_purge' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(message);
+
+    /* A later restore that fails is its own failure, not the refused delete again. */
+    jest
+      .spyOn(dataService, 'restoreTrashedFiles')
+      .mockResolvedValueOnce({ changed: [], failed: ['kept'] });
+    await userEvent.click(screen.getByRole('button', { name: 'com_files_actions: notes.txt' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'com_files_restore' }));
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent('com_files_trash_change_error'),
+    );
   } finally {
     list.mockRestore();
     purge.mockRestore();

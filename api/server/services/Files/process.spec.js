@@ -2788,8 +2788,15 @@ describe('processFileURL', () => {
 });
 
 describe('processDeleteRequest', () => {
+  const ragUrl = process.env.RAG_API_URL;
+  afterAll(() => {
+    if (ragUrl === undefined) delete process.env.RAG_API_URL;
+    else process.env.RAG_API_URL = ragUrl;
+  });
   beforeEach(() => {
     jest.clearAllMocks();
+    /* Vectors can only be deleted by a server that has a RAG API to ask. */
+    process.env.RAG_API_URL = 'http://rag.invalid';
     db.clearFileEmbeddings.mockResolvedValue(true);
     db.deleteFiles.mockImplementation(async (ids) => ({
       deletedCount: ids.length,
@@ -3022,6 +3029,8 @@ describe('processDeleteRequest', () => {
       filepath: '/uploads/embedded.txt',
       source: FileSources.local,
       embedded: true,
+      embeddingOwnersComplete: true,
+      unrecordedUpload: true,
     };
 
     const result = await processDeleteRequest({ req, files: [file] });

@@ -215,7 +215,10 @@ export default function Trash() {
                         label: localize('com_files_restore'),
                         disabled: busy || file.deletion != null,
                         className: disabledRow,
-                        onClick: () => restore.mutate([file.file_id]),
+                        onClick: () => {
+                          purge.reset();
+                          restore.mutate([file.file_id]);
+                        },
                       },
                       {
                         icon: <Trash2 aria-hidden="true" className="size-4" />,
@@ -268,6 +271,7 @@ export default function Trash() {
             onClose={() => setTarget(undefined)}
             onConfirm={() => {
               setMenu(undefined);
+              restore.reset();
               purge.mutate([target.file_id]);
             }}
           />

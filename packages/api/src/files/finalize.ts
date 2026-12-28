@@ -23,6 +23,7 @@ export async function finalizeFileDeletion(
     tenantId,
     settleHours,
     fileConfig,
+    ragEnabled,
   }: {
     deletedFileIds: string[];
     failedFileIds: string[];
@@ -35,6 +36,7 @@ export async function finalizeFileDeletion(
     settleHours?: number;
     /** `fileConfig` of the request, which says which copies this server may delete. */
     fileConfig?: Parameters<typeof getCleanupRefusal>[1];
+    ragEnabled?: boolean;
   },
   {
     deleteFiles,
@@ -54,7 +56,10 @@ export async function finalizeFileDeletion(
     failTrashedFiles?: (
       targets: Array<{ fileId: string; userId: string; tenantId?: string | null }>,
     ) => Promise<void>;
-    logger: { error: (message: string, metadata: unknown) => void };
+    logger: {
+      error: (message: string, metadata: unknown) => void;
+      warn: (message: string, metadata: unknown) => void;
+    };
   },
 ): Promise<FinalizedDeletion> {
   const failed = new Set(failedFileIds);
@@ -62,9 +67,20 @@ export async function finalizeFileDeletion(
   const pending = [...new Set(deletedFileIds)].filter((id) => !failed.has(id));
   const finish = async (deletedFileIds: string[]): Promise<FinalizedDeletion> => {
     const intactFileIds = removed ? [...failed].filter((id) => !removed.has(id)) : [];
-    const blockedFileIds = files
-      .filter((file) => failed.has(file.file_id) && getCleanupRefusal(file, fileConfig) != null)
-      .map((file) => file.file_id);
+    const blocked = files.flatMap((file: FileDeletionSnapshot & { _id?: unknown }) => {
+      if (!failed.has(file.file_id)) return [];
+      const reason = getCleanupRefusal(file, fileConfig, ragEnabled);
+      if (reason == null) return [];
+      return { recordId: String(file._id), fileId: file.file_id, reason };
+    });
+    const blockedFileIds = blocked.map(({ fileId }) => fileId);
+    if (blocked.length > 0) {
+      logger.warn('[files/delete] An administrator has to act before these files can be deleted', {
+        userId,
+        tenantId,
+        blocked,
+      });
+    }
     const outcome = {
       deletedFileIds,
       failedFileIds: [...failed],
