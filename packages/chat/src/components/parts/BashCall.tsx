@@ -320,7 +320,6 @@ export default function BashCall({
                 ) : (
                   <OutputRenderer
                     text={output}
-                    copyText={output}
                     error={result == null && outputHasError}
                     segments={outputSegments}
                     variant="terminal"
