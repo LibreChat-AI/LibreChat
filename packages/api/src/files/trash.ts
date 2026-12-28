@@ -5,8 +5,8 @@ import {
   SORT_ORDERS,
   tenantStorage,
 } from '@librechat/data-schemas';
+import type { FileListSortOrder, TrashPage, TrashPurgeFailure } from 'librechat-data-provider';
 import type { AppConfig, ListTrashedFilesOptions } from '@librechat/data-schemas';
-import type { FileListSortOrder, TrashPage } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import type { FileSweepHandle } from './sweep';
 import type { FileLockDeps } from './locks';
@@ -51,6 +51,8 @@ interface PurgeDependencies {
     failedFileIds: string[];
     /** Failed files of which nothing was removed. */
     intactFileIds?: string[];
+    /** Failed files this server is not set up to delete. */
+    blockedFileIds?: string[];
   }>;
 }
 
@@ -59,8 +61,9 @@ async function removeClaimedFile(
   file: TrashRecord,
   appConfig?: AppConfig,
   loadAppConfig?: () => Promise<AppConfig | undefined>,
-) {
+): Promise<'removed' | 'blocked' | 'failed'> {
   let untouched = false;
+  let blocked = false;
   try {
     const config = await resolveExpiredFileSweepConfig({ appConfig, file, loadAppConfig });
     const req = createExpiredFileSweepRequest({ appConfig: config, file, userId: file.user });
@@ -69,14 +72,15 @@ async function removeClaimedFile(
       result.deletedFileIds.includes(file.file_id) &&
       !result.failedFileIds.includes(file.file_id)
     )
-      return true;
+      return 'removed';
     untouched = result.intactFileIds?.includes(file.file_id) === true;
+    blocked = result.blockedFileIds?.includes(file.file_id) === true;
   } catch (error) {
     await deps.retryTrashedFile(file);
     throw error;
   }
   await deps.retryTrashedFile(file, untouched);
-  return false;
+  return blocked ? 'blocked' : 'failed';
 }
 
 interface TrashDependencies extends PurgeDependencies {
@@ -304,7 +308,11 @@ export function createTrashHandlers(
         req.config?.fileTrashPurgeLeaseHours,
       );
       if (!file) return void res.sendStatus(404);
-      return void res.sendStatus((await removeClaimedFile(deps, file, req.config)) ? 204 : 503);
+      const outcome = await removeClaimedFile(deps, file, req.config);
+      if (outcome === 'removed') return void res.sendStatus(204);
+      if (outcome === 'failed') return void res.sendStatus(503);
+      const failure: TrashPurgeFailure = { code: 'FILE_CLEANUP_BLOCKED' };
+      return void res.status(503).json(failure);
     } catch {
       logger.error('[files/trash] Could not purge file');
       return void res.sendStatus(500);
@@ -360,11 +368,11 @@ export function startTrashPurge(
             );
             if (!file) return;
             try {
-              const removed = await tenantStorage.run(
+              const outcome = await tenantStorage.run(
                 { userId: file.user, tenantId: file.tenantId },
                 () => removeClaimedFile(deps, file, options.appConfig, options.loadAppConfig),
               );
-              if (!removed) {
+              if (outcome !== 'removed') {
                 logger.warn('[files/trash] Provider cleanup incomplete; retry on next purge');
               }
             } catch {

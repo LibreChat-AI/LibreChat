@@ -26,7 +26,17 @@ const PORTS = { from: 20_000, to: 32_768 };
 /** MongoDB gets 10 seconds otherwise, which a busy machine can take. */
 const MONGO_MS = 60_000;
 /** What the child may keep of this process's environment: never a developer's credentials. */
-const KEPT = ['PATH', 'HOME', 'TEMP', 'TMP', 'TMPDIR', 'SYSTEMROOT', 'USERPROFILE', 'LOCALAPPDATA'];
+const KEPT = [
+  'PATH',
+  'HOME',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'SYSTEMROOT',
+  'USERPROFILE',
+  'LOCALAPPDATA',
+  'PATHEXT',
+];
 
 /** What the gateway of a Slack connection shows for itself. */
 export const CHANNEL_TOKEN = 'golden-channel-service-token-golden';
@@ -247,6 +257,8 @@ export interface Setup {
   bounded?: boolean;
   /** MCP servers that are programs, which note their starts in this file. */
   programs?: string;
+  /** The packages in `plugins` are installed, and their programs may run. */
+  plugins?: boolean;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
   counted?: boolean;
   /** Picks the port to serve on, in place of `freePort`. */
@@ -400,6 +412,11 @@ export class Server {
       ...(this.setup.counted && COUNTED.env),
       ...(this.setup.slack && { CHANNEL_SERVICE_TOKEN: CHANNEL_TOKEN }),
       ...(this.setup.programs && SPLIT),
+      ...(this.setup.plugins && {
+        DEPLOYMENT_PLUGIN_HOOKS: 'true',
+        DEPLOYMENT_PLUGINS_DIR: path.join(import.meta.dirname, 'plugins'),
+        DEPLOYMENT_PLUGIN_DATA_DIR: this.pluginData,
+      }),
     };
     this.boot = this.setup.root
       ? path.join(path.resolve(this.setup.root), 'e2e', 'golden', 'boot.cjs')
@@ -412,7 +429,7 @@ export class Server {
   }
 
   /** Starts the process that executes API runs, at the address the server knows. */
-  private async launchHost(outdated = false): Promise<boolean> {
+  private async launchHost(outdated = false, extra: NodeJS.ProcessEnv = {}): Promise<boolean> {
     if (!this.limited) await this.createLogin();
     const { port } = new URL(this.host);
     const shared = Object.entries(this.env).filter(([name]) => !signsIn(name));
@@ -420,6 +437,7 @@ export class Server {
     this.hostEnv = { ...Object.fromEntries(shared), ...own };
     Object.assign(this.hostEnv, this.limited && { MONGO_URI: this.limited });
     if (outdated) this.hostEnv.GOLDEN_OUTDATED = 'true';
+    Object.assign(this.hostEnv, extra);
     this.runner = this.run(this.hostEnv);
     return this.bound(this.runner, this.host, 'Agent host listening on port');
   }
@@ -427,10 +445,17 @@ export class Server {
   /**
    * Starts it again after `killHost`. The server knows its address, so the port has to be free.
    * `outdated`: as one of another release, which does not know the version of the hand-overs.
+   * `extra`: settings that differ from those of the web process.
    */
-  async startHost(outdated = false): Promise<void> {
+  async startHost(outdated = false, extra?: NodeJS.ProcessEnv): Promise<void> {
     this.restarted = fs.statSync(this.log).size;
-    if (!(await this.launchHost(outdated))) throw new Error(`Its port was taken:\n${this.tail()}`);
+    if (!(await this.launchHost(outdated, extra)))
+      throw new Error(`Its port was taken:\n${this.tail()}`);
+  }
+
+  /** With `plugins`: where their programs may write. */
+  get pluginData(): string {
+    return path.join(this.home, 'plugin-data');
   }
 
   /** The process that serves the app, and the one that executes runs where there is one. */

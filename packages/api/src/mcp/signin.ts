@@ -9,6 +9,7 @@ import type { MCPLoad, MCPUnloaded } from '~/agents/authority/readiness';
 import type { MCPToolApprovalMetadata } from '~/agents/hitl/metadata';
 import type { LCAvailableTools, OAuthStartHandler } from './types';
 import type { MCPToolAlias } from '~/tools/classification';
+import type { FlowState } from '~/flow/types';
 import { createMCPInitializationOAuthPrompts, canPublishOAuthPrompt } from './oauth/events';
 import { getReplayablePendingMCPOAuthStart } from './oauth/pending';
 import { isScheduleFireRequest } from '~/schedules/trigger';
@@ -16,6 +17,7 @@ import { readMCPLoad } from '~/agents/authority/readiness';
 import { guardUnattendedOAuth } from './oauth/unattended';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { MCPOAuthHandler } from './oauth/handler';
+import { isFlowCancelled } from '~/flow/manager';
 import { detachOnAbort } from '~/utils/promises';
 import { isMCPAllPlaceholder } from './utils';
 
@@ -148,7 +150,7 @@ export function selectMCPServerTools(
 }
 
 /** The part of an OAuth flow's shared record that says how it ended. */
-interface SignInFlow {
+interface SignInFlow extends Pick<FlowState, 'cancel' | 'callbackClaimed'> {
   status: string;
   createdAt: number;
   completedAt?: number;
@@ -164,13 +166,13 @@ const DECLINED = /access_denied|user cancell?ed/i;
 const EXPIRED = /timed? ?out|expired/i;
 
 const isDeclined = (flow: SignInFlow | null | undefined): boolean =>
-  flow?.status === 'FAILED' && DECLINED.test(flow.error ?? '');
+  isFlowCancelled(flow) || (flow?.status === 'FAILED' && DECLINED.test(flow.error ?? ''));
 
 /** How an attempt the user did not complete ended, as far as its record says so. */
 function readAnswer(flow: SignInFlow | null | undefined): 'declined' | 'timed_out' | undefined {
+  if (isDeclined(flow)) return 'declined';
   /** Still waiting: nobody came back to it. */
   if (flow?.status === 'PENDING') return 'timed_out';
-  if (isDeclined(flow)) return 'declined';
   return flow?.status === 'FAILED' && EXPIRED.test(flow.error ?? '') ? 'timed_out' : undefined;
 }
 

@@ -444,6 +444,21 @@ describe('tests for the new helper functions used by the MCP connection status e
       );
     });
 
+    it('should report no flow as soon as a pending one is cancelled', async () => {
+      const mockFlowManager = {
+        getFlowState: jest.fn(() => ({
+          status: 'PENDING',
+          createdAt: Date.now(),
+          cancel: { at: Date.now() + 10_000, error: 'User cancelled OAuth flow' },
+        })),
+      };
+      mockGetFlowStateManager.mockReturnValue(mockFlowManager);
+
+      const result = await checkOAuthFlowStatus(mockUserId, mockServerName);
+
+      expect(result).toEqual({ hasActiveFlow: false, hasFailedFlow: false });
+    });
+
     it('should check the tenant-scoped OAuth flow when tenant context exists', async () => {
       mockGetTenantId.mockReturnValue('tenant/a');
       MCPOAuthHandler.generateFlowId.mockReturnValue('tenant-flow-id');

@@ -5905,6 +5905,7 @@ class GenerationJobManagerClass {
               conversationId: jobData.conversationId,
               text: jobData.userMessage.text ?? '',
               quotes: jobData.userMessage.quotes,
+              pluginContext: jobData.userMessage.pluginContext,
               imageEdit: jobData.userMessage.imageEdit,
               privacyRevision: jobData.userMessage.privacyRevision,
               isCreatedByUser: true,
@@ -9443,6 +9444,7 @@ class GenerationJobManagerClass {
         conversationId: message.conversationId,
         text: message.text,
         quotes: message.quotes,
+        pluginContext: message.pluginContext,
         privacyRevision: message.privacyRevision,
         /** A turn paused for approval applies the same image area when it resumes. */
         ...(message.imageEdit != null && { imageEdit: message.imageEdit }),

@@ -195,7 +195,10 @@ const failsWith =
   (reason: string): Person =>
   async (_authURL, { flows }) => {
     const flow = await flows.getFlowState(FLOW_ID, 'mcp_oauth');
-    if (flow) await MCPOAuthHandler.failFlowAndDeleteStateMapping(FLOW_ID, flow, flows, reason);
+    const state = flow?.metadata.state;
+    if (flow && typeof state === 'string') {
+      await flows.failFlowIfCurrent(FLOW_ID, 'mcp_oauth', flow.createdAt, state, reason);
+    }
   };
 
 const ignores: Person = async () => undefined;

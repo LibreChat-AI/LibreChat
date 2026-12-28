@@ -29,6 +29,7 @@ import {
   pendingRepliesByConvoId,
 } from '@librechat/chat/react';
 import type { TChatProject, TMessage, TConversation } from 'librechat-data-provider';
+import type { SubmitComposer } from '@librechat/chat/react';
 import type { QueuedMessageContext } from '@librechat/chat';
 import type { SetterOrUpdater } from 'recoil';
 import type { ExtendedFile, FileSetter, ConvoGenerator, TAskFunction } from '~/common';
@@ -73,6 +74,7 @@ import useComposerRestore from '~/hooks/Input/useComposerRestore';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import usePastedTextEdit from '~/hooks/Files/usePastedTextEdit';
 import useAskAnswerMode from '~/hooks/Input/useAskAnswerMode';
+import useReturnedDraft from '~/hooks/Input/useReturnedDraft';
 import useKeptPauseText from '~/hooks/Input/useKeptPauseText';
 import useProjectNotice from '~/hooks/Input/useProjectNotice';
 import { useTargetContext } from '~/Providers/TargetContext';
@@ -433,6 +435,7 @@ const ChatForm = memo(function ChatForm({
         overrideRecoverySteerId: context?.recoverySteerId,
         overrideExpectedPredecessorCreatedAt: context?.expectedPredecessorCreatedAt,
         overrideQueuedMessageOrigin: context?.queuedMessageOrigin,
+        sendUnchecked: context?.sendUnchecked,
       }),
     [submitMessage],
   );
@@ -447,7 +450,7 @@ const ChatForm = memo(function ChatForm({
     },
     [navigate],
   );
-  const { restoreReclaimedSteer, canRestoreToComposer } = useComposerRestore({
+  const { editToComposer, restoreReclaimedSteer, canRestoreToComposer } = useComposerRestore({
     index,
     conversationId,
     methods,
@@ -456,11 +459,23 @@ const ChatForm = memo(function ChatForm({
     textAreaRef,
     answerModeActive: composerReserved,
   });
+  useReturnedDraft({
+    index,
+    methods,
+    textAreaRef,
+    isSubmitting,
+    conversationId,
+    editToComposer,
+  });
   /* Surfaces outside the composer (a steer cancelled from the thread) re-home
      their words through the same guarded restore the queue rail gets as a
      prop. Published while this composer is mounted; a recovery that resolves
      after it has gone finds nothing and falls back to the queue. */
-  const { publish: publishComposerRestore, publishRewake } = useComposerRestoreHost();
+  const {
+    publish: publishComposerRestore,
+    publishRewake,
+    publishSubmit,
+  } = useComposerRestoreHost();
   useEffect(() => {
     publishComposerRestore(restoreReclaimedSteer);
     return () => publishComposerRestore(null);
@@ -742,7 +757,7 @@ const ChatForm = memo(function ChatForm({
    *  queued follow-up about to start), then an ordinary send: the same route
    *  for typed, dictated, and shortcut-bound submissions. */
   const submitComposerText = useCallback(
-    (data: { text: string }): false | void =>
+    (data: { text: string }, options?: Parameters<SubmitComposer>[0]): false | void =>
       playground || !target.ready || routePending
         ? false
         : submitFromComposer(
@@ -750,7 +765,7 @@ const ChatForm = memo(function ChatForm({
               answerMode,
               steering,
               submitMessage: (message) => {
-                const result = submitMessage(message);
+                const result = submitMessage({ ...message, ...options });
                 if (result !== false) {
                   clearAllDrafts(getPendingDraftId(index));
                 }
@@ -762,6 +777,16 @@ const ChatForm = memo(function ChatForm({
           ),
     [answerMode, steering, submitMessage, methods, index, target.ready, routePending, playground],
   );
+  /** The card of a message a plugin could not check sends what the box holds now. */
+  useEffect(() => {
+    publishSubmit((options) => {
+      const text = methods.getValues('text') ?? '';
+      const sent = !isPreparingFromUrl && submitComposerText({ text }, options) !== false;
+      focusTextArea();
+      return sent;
+    });
+    return () => publishSubmit(null);
+  }, [publishSubmit, methods, isPreparingFromUrl, submitComposerText, focusTextArea]);
 
   return (
     <ComposerFrame

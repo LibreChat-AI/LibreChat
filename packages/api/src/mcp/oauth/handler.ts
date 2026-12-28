@@ -77,6 +77,11 @@ const PRECONFIGURED_DISCOVERY_TIMEOUT_MS = 5_000;
 const OAUTH_REVOCATION_TIMEOUT_MS = 5_000;
 /** Not a setting: a person waits on the page meanwhile, and an issuer that is slower counts as unknown. */
 const ISSUER_TIMEOUT_MS = 3_000;
+/**
+ * How long a cancelled sign-in still accepts the callback the provider may already have sent. Not a
+ * setting: it only covers a redirect already on its way, not an operating limit.
+ */
+const CANCEL_GRACE_MS = 10_000;
 
 /** The token endpoint refused the refresh grant without an outage status; a new authorization can recover. */
 class MCPTokenRefreshRejectedError extends Error {
@@ -2060,31 +2065,24 @@ export class MCPOAuthHandler {
     return flowManager.deleteFlow(state, this.STATE_MAP_TYPE);
   }
 
-  /** Fails one observed OAuth attempt and makes its callback state unusable. */
-  static async failFlowAndDeleteStateMapping(
+  /**
+   * Cancels one observed attempt. Its callback state stays usable for a grace period, because the
+   * user may already have approved the sign-in and the redirect may still be on its way.
+   */
+  static async cancelFlow(
     flowId: string,
     flowState: FlowState<MCPOAuthTokens | null>,
     flowManager: FlowStateManager<MCPOAuthTokens | null>,
-    error: Error | string,
+    error: string,
   ): Promise<void> {
-    const metadata = flowState.metadata as MCPOAuthFlowMetadata;
-    const state = typeof metadata.state === 'string' ? metadata.state : '';
-    const result = await flowManager.failFlowIfCurrent(
+    const state = flowState.metadata?.state;
+    await flowManager.cancelFlowIfCurrent(
       flowId,
       this.FLOW_TYPE,
       flowState.createdAt,
-      state,
-      error,
+      typeof state === 'string' ? state : '',
+      { at: Date.now() + CANCEL_GRACE_MS, error },
     );
-    if (result === 'updated' && state) {
-      const mappingDeleted = await this.deleteStateMapping(state, flowManager);
-      if (!mappingDeleted) {
-        const mapping = await flowManager.getFlowState(state, this.STATE_MAP_TYPE);
-        if (mapping) {
-          throw new Error(`Failed to delete OAuth state mapping for ${flowId}`);
-        }
-      }
-    }
   }
 
   /**

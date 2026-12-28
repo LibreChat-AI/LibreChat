@@ -14,6 +14,7 @@ jest.mock('librechat-data-provider', () => {
       ...actual.dataService,
       getTrashedFiles: jest.fn(),
       restoreTrashedFiles: jest.fn(),
+      purgeFile: jest.fn(),
     },
   };
 });
@@ -156,6 +157,61 @@ it('follows a running deletion until it ends', async () => {
     list.mockRestore();
     client.clear();
     jest.useRealTimers();
+  }
+});
+
+it.each([
+  ['FILE_CLEANUP_BLOCKED', 'com_files_delete_setup'],
+  [undefined, 'com_files_trash_change_error'],
+])('explains a permanent delete refused with code %s', async (code, message) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const list = jest.spyOn(dataService, 'getTrashedFiles').mockResolvedValue({
+    files: [
+      {
+        file_id: 'kept',
+        filename: 'notes.txt',
+        bytes: 5,
+        type: 'text/plain',
+        trashedAt: new Date().toISOString(),
+        purgeAfter: new Date(Date.now() + 60000).toISOString(),
+      },
+    ],
+    nextCursor: null,
+  });
+  const purge = jest.spyOn(dataService, 'purgeFile').mockRejectedValue(
+    Object.assign(new Error('refused'), {
+      isAxiosError: true,
+      response: { status: 503, data: { code } },
+    }),
+  );
+  try {
+    render(
+      <Provider>
+        <QueryClientProvider client={client}>
+          <Trash />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_files_actions: notes.txt' }),
+    );
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'com_files_purge' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'com_files_purge' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+
+    /* A later restore that fails is its own failure, not the refused delete again. */
+    jest
+      .spyOn(dataService, 'restoreTrashedFiles')
+      .mockResolvedValueOnce({ changed: [], failed: ['kept'] });
+    await userEvent.click(screen.getByRole('button', { name: 'com_files_actions: notes.txt' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'com_files_restore' }));
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent('com_files_trash_change_error'),
+    );
+  } finally {
+    list.mockRestore();
+    purge.mockRestore();
+    client.clear();
   }
 });
 

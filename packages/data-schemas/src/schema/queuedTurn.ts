@@ -118,6 +118,11 @@ const queuedTurnSchema: Schema<IAgentQueuedTurnDocument> = new Schema(
     text: { type: String, required: true, maxlength: 32_768 },
     files: { type: [fileRefSchema], default: undefined },
     quotes: { type: [String], default: undefined },
+    /** Set, if only to an empty list, once plugins have read the message. */
+    pluginContext: {
+      type: [{ _id: false, plugin: String, text: String }],
+      default: undefined,
+    },
     manualSkills: { type: [String], default: undefined },
     codeApprovalMode: { type: String, enum: [...CODE_APPROVAL_MODES] },
     codeApprovalModeSentAt: { type: Date },

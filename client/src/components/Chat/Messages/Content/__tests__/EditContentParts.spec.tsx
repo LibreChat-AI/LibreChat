@@ -2,6 +2,7 @@ import React from 'react';
 import { getDefaultStore } from 'jotai';
 import { Constants, ContentTypes } from 'librechat-data-provider';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { getReasoningStateKey, heldSendFamily } from '@librechat/chat/react';
 import type { FileCitation, TMessage, TMessageContentParts } from 'librechat-data-provider';
 import { chatDirectionAtom } from '~/store/chatDirection';
 import EditContentParts from '../EditContentParts';
@@ -511,7 +512,7 @@ describe('EditContentParts', () => {
     ] as TMessageContentParts[];
     message.content = multiPartContent;
     mockMutateAsync
-      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ pluginContext: [{ plugin: 'Guard', text: 'New' }] })
       .mockRejectedValueOnce(new Error('the second write was refused'));
 
     render(
@@ -543,6 +544,7 @@ describe('EditContentParts', () => {
       { type: ContentTypes.TEXT, text: 'Updated first response' },
       { type: ContentTypes.TEXT, text: 'Second response' },
     ]);
+    expect(edited?.pluginContext).toEqual([{ plugin: 'Guard', text: 'New' }]);
 
     /** The refused part is the only one still holding an unsaved draft, so the editor
      *  stays open on it and a retry does not rewrite what already landed. */
@@ -733,5 +735,68 @@ describe('EditContentParts', () => {
     const editor = screen.getByRole('textbox');
     expect(editor).toHaveClass('message-editor-text');
     expect(editor).not.toHaveClass('text-sm');
+  });
+
+  describe('a text that a plugin kept back', () => {
+    const mine = {
+      ...parentMessage,
+      parentMessageId: null,
+      content: [
+        { type: ContentTypes.TEXT, text: 'First' },
+        { type: ContentTypes.TEXT, text: 'Second' },
+      ],
+    } as TMessage;
+    const held = heldSendFamily(getReasoningStateKey('conversation-1', 0));
+    const failed = { plugin: 'Release guard', failed: true, canSend: true };
+    const enterEdit = jest.fn();
+    const show = () =>
+      render(
+        <EditContentParts
+          content={mine.content ?? []}
+          messageId={mine.messageId}
+          isSubmitting={false}
+          enterEdit={enterEdit}
+          siblingIdx={0}
+          setSiblingIdx={jest.fn()}
+          renderReadOnlyPart={() => null}
+        />,
+      );
+
+    beforeEach(() => {
+      mockThread = [mine];
+    });
+    afterEach(() => getDefaultStore().set(held, null));
+
+    it('says why it was not saved, and saves it without the failed check', async () => {
+      mockMutateAsync.mockRejectedValueOnce({
+        response: { data: { code: 'plugin_check_failed', plugin: 'Release guard', canSend: true } },
+      });
+      show();
+      fireEvent.change(screen.getAllByRole('textbox')[0], { target: { value: 'Changed' } });
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+      const again = await screen.findByRole('button', { name: 'Save anyway' });
+      expect(screen.queryByText('com_ui_save_message_error')).not.toBeInTheDocument();
+      expect(enterEdit).not.toHaveBeenCalled();
+      fireEvent.click(again);
+      await waitFor(() => expect(enterEdit).toHaveBeenCalledWith(true));
+      expect(mockMutateAsync).toHaveBeenLastCalledWith(
+        expect.objectContaining({ index: 0, text: 'Changed', sendUnchecked: true }),
+      );
+    });
+
+    it('comes back into the editor whole, and goes out without the failed check', () => {
+      const draft = { text: 'Changed\nSecond' };
+      getDefaultStore().set(held, {
+        refusal: failed,
+        retry: { kind: 'edit', messageId: mine.messageId, draft },
+      });
+      show();
+      expect(screen.getAllByRole('textbox')[0]).toHaveValue(draft.text);
+      fireEvent.click(screen.getByRole('button', { name: 'Send anyway' }));
+      expect(mockAsk).toHaveBeenCalledWith(
+        expect.objectContaining({ text: draft.text }),
+        expect.objectContaining({ editOf: mine.messageId, sendUnchecked: true }),
+      );
+    });
   });
 });

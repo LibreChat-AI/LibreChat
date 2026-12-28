@@ -1,9 +1,11 @@
 import { ErrorTypes } from 'librechat-data-provider';
 import { redactKeys } from '@librechat/data-schemas';
 import type { MCPSignInFailure } from '../authority/readiness';
+import type { SubmissionRefusal } from '../hooks/refusal';
 import { getCodeWorkspaceSelectionErrorDetails } from '~/code/errors';
 import { getMCPSignInFailure } from '../authority/readiness';
 import { getChatProjectTurnFailure } from '~/projects/turn';
+import { SubmissionRefusedError } from '../hooks/refusal';
 import { getAgentErrorMetadata } from '../errors';
 import { getHostErrorFields } from './host';
 
@@ -17,6 +19,7 @@ type AgentFailure = NonNullable<ReturnType<typeof getAgentErrorMetadata>>;
 type HostMark = ReturnType<typeof getHostErrorFields>;
 
 type InitializationFailure =
+  | (SubmissionRefusal & { status: number; error: string })
   | (NonNullable<ReturnType<typeof getChatProjectTurnFailure>> & HostMark)
   | (Omit<AgentFailure, 'type'> &
       ReturnType<typeof getCodeWorkspaceSelectionErrorDetails> &
@@ -44,6 +47,10 @@ export function getInitializationFailure(error: unknown): InitializationFailure 
   const projectFailure = getChatProjectTurnFailure(error);
   if (projectFailure) {
     return { ...projectFailure, ...getHostErrorFields(error) };
+  }
+
+  if (error instanceof SubmissionRefusedError) {
+    return { status: error.status, ...error.body, error: error.message };
   }
 
   const metadata = getAgentErrorMetadata(error);

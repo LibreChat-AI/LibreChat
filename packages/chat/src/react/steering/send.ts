@@ -145,6 +145,7 @@ export default function useQueuedSend({
             recoverySteerId: taken.recoverySteerId,
             expectedPredecessorCreatedAt: taken.expectedPredecessorCreatedAt,
             queuedMessageOrigin: origin,
+            ...(taken.sendUnchecked === true && { sendUnchecked: true }),
           });
         } catch (error) {
           releaseLock();

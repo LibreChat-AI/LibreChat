@@ -6,6 +6,7 @@ import {
 } from '@librechat/data-schemas';
 import type { CodeApprovalMode, TFile, TReasoningOverride } from 'librechat-data-provider';
 import type { ScheduledMCPIdentity } from 'librechat-data-provider';
+import type { PluginNote } from 'librechat-data-provider';
 import type {
   AgentContinueTriggerEnvelope,
   AgentFireTriggerEnvelope,
@@ -87,6 +88,8 @@ export type AgentTriggerContinuePreparation =
        * a fresh ordinary Agent turn rather than inject into an existing run. */
       files?: Partial<TFile>[];
       quotes?: string[];
+      /** What plugins added when they read the message. */
+      pluginContext?: PluginNote[];
       manualSkills?: string[];
       /** Parent-selected coding preference for a completion turn. Admission
        * revalidates it against live policy; event payloads cannot supply it. */
@@ -911,6 +914,9 @@ async function startRun(
       }),
       ...(readyPreparation?.quotes != null && {
         quotes: readyPreparation.quotes,
+      }),
+      ...(readyPreparation?.pluginContext != null && {
+        pluginContext: readyPreparation.pluginContext,
       }),
       ...(readyPreparation?.codeApprovalMode != null && {
         codeApprovalMode: readyPreparation.codeApprovalMode,

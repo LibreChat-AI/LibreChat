@@ -1,5 +1,5 @@
 import type { TEphemeralAgent, TReasoningOverride } from 'librechat-data-provider';
-import type { CodeApprovalMode } from 'librechat-data-provider';
+import type { CodeApprovalMode, PluginNote } from 'librechat-data-provider';
 import type { Document, Types } from 'mongoose';
 
 export type AgentQueuedTurnStatus =
@@ -80,6 +80,8 @@ export interface IAgentQueuedTurn {
   text: string;
   files?: AgentQueuedTurnFileRef[];
   quotes?: string[];
+  /** What plugins tell the model along with the message. Set once they have read it. */
+  pluginContext?: PluginNote[];
   manualSkills?: string[];
   /** Per-turn selection, absent on legacy queue rows. Not a permission grant. */
   codeApprovalMode?: CodeApprovalMode;

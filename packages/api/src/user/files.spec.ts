@@ -49,6 +49,22 @@ it('reports a failed deletion when any file is not merely locked', () => {
   expect(body.until).toBeUndefined();
 });
 
+it('tells the operator, not the browser, what keeps a file from being deleted', () => {
+  const error = new AccountFilesError([
+    { ...file(1, undefined, false), reason: 'Set fileConfig.retainedFileCleanup' },
+    file(2, late),
+  ]);
+  const { status, body } = respond(error);
+  expect(status).toEqual([500]);
+  expect(body).toMatchObject({
+    code: 'ACCOUNT_FILES_BLOCKED',
+    count: 1,
+    filenames: ['name-1.csv'],
+  });
+  expect(JSON.stringify(body)).not.toContain('fileConfig');
+  expect(describeAccountDeletionFailure(error)).toContain('Set fileConfig.retainedFileCleanup');
+});
+
 it('lists a few files and counts all of them', () => {
   const error = new AccountFilesError(Array.from({ length: 8 }, (_, id) => file(id)));
   expect(error.toOwnerFailure()).toMatchObject({ count: 8 });

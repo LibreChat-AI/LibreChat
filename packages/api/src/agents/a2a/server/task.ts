@@ -1,4 +1,5 @@
 import { Role, TaskState } from '@a2a-js/sdk';
+import { ErrorTypes } from 'librechat-data-provider';
 import type { StoredResponseRecord, StoredResponseStatus } from '@librechat/data-schemas';
 import type { Artifact, Message, Part, Task, TaskStatus } from '@a2a-js/sdk';
 import type { Agents } from 'librechat-data-provider';
@@ -150,6 +151,12 @@ function describeEnd(record: StoredResponseRecord, response?: Response): Part[] 
       dataPart({ code: 'answer_incomplete' }),
     ];
   if (record.status !== 'failed') return undefined;
+  /** What a plugin says about a message is written for its sender. */
+  if (
+    response?.error?.code === ErrorTypes.PLUGIN_REFUSED ||
+    response?.error?.code === ErrorTypes.PLUGIN_CHECK_FAILED
+  )
+    return [textPart(response.error.message), dataPart({ code: response.error.code })];
   return response?.error?.code === 'review_expired'
     ? [textPart('Nobody answered or approved in time.'), dataPart({ code: response.error.code })]
     : [textPart('The agent could not finish this task.'), dataPart({ code: 'task_failed' })];

@@ -23,6 +23,7 @@ import { isGoogleInvalidArgumentError } from '~/endpoints/google/errors';
 import { isProviderRateLimit, getProviderSentence } from './sentence';
 import { getSafeErrorText, getProviderStatus } from '~/utils/errors';
 import { getContentFilterError } from '~/middleware/contentFilter';
+import { SubmissionRefusedError } from '../hooks/refusal';
 import { PreflightError } from '../authority/readiness';
 import { isOutputTruncationError } from '../truncation';
 import { getRunFailureReason } from './reason';
@@ -192,6 +193,7 @@ export function createRemoteRunFailure({
     if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
       return error.message;
     }
+    if (error instanceof SubmissionRefusedError) return error.message;
     if (error instanceof ModelNoAnswerError) return error.message;
     if (error instanceof A2ARunError || error instanceof SdkAgentRuntimeError) return error.message;
     if (error instanceof PreflightError) return MCP_NOT_READY_MESSAGE;

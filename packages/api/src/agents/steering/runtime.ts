@@ -9,7 +9,7 @@ import type {
 } from '@librechat/agents';
 import type { SteerQueueItem } from '~/stream/interfaces/IJobStore';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
-import { getReferencedQuotes, mergeQuotedText } from '~/utils';
+import { mergeSteerModelText } from './text';
 
 type SteerDrainOutput = HookOutputByEvent['PostToolBatch'];
 export type TerminalSteerHookInput = Omit<HookInputByEvent['Stop'], 'hook_event_name'> & {
@@ -196,8 +196,7 @@ async function drainAndBuildInjections(
       /** The media path already merged quotes into its text part; the plain
        *  path (no files, or a degraded encode) merges here so the excerpts
        *  reach the model exactly like `prependQuotes` on a normal turn. */
-      const quotes = getReferencedQuotes(item.quotes);
-      const textContent = quotes != null ? mergeQuotedText(item.text, quotes) : item.text;
+      const textContent = mergeSteerModelText(item.text, item.quotes, item.pluginContext);
       injectedMessages.push({
         role: 'user' as const,
         content: (media?.content ?? textContent) as InjectedMessage['content'],

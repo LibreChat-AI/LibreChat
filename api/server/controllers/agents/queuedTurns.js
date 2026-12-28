@@ -16,6 +16,7 @@ const dependencies = (req) => {
   } = require('~/server/services/Agents/triggers');
   return {
     methods: db,
+    config: req.config,
     getKey: () => process.env.CREDS_KEY,
     lifecycle: {
       schedule: scheduleAgentQueuedTurn,
