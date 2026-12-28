@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { startTransition } from 'react';
+import { flushSync } from 'react-dom';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { DndProvider } from 'react-dnd';
@@ -549,6 +550,42 @@ describe('PinnedSection unified list', () => {
       }
     },
   );
+
+  it('saves the dragged order when a render runs ahead of the hover state update', () => {
+    const rows = [pinnedConvo('c1', 'First'), pinnedConvo('c2', 'Second')];
+    const view = renderSection(rows);
+    const [target, source] = screen
+      .getAllByTestId('pinned-convo')
+      .map((node) => node.parentElement as HTMLElement);
+    jest.spyOn(target, 'getBoundingClientRect').mockReturnValue({
+      top: 0,
+      bottom: 40,
+      left: 0,
+      right: 100,
+      width: 100,
+      height: 40,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    const frames = jest.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 0);
+    const drag = (node: HTMLElement, type: string, clientY: number) =>
+      fireEvent(node, new MouseEvent(type, { bubbles: true, clientX: 10, clientY }));
+
+    drag(source, 'dragstart', 60);
+    drag(target, 'dragover', 10);
+    act(() => frames.mock.lastCall![0](0));
+    drag(target, 'dragover', 10);
+    // Delay the hover state update and let a fresh copy of the old rows render first.
+    act(() => {
+      startTransition(() => frames.mock.lastCall![0](0));
+      flushSync(() => view.rerender(renderTree([...rows])));
+    });
+
+    expect(itemLabels()).toEqual(['Second', 'First']);
+    drag(source, 'drop', 10);
+    expect(mockUpdatePinnedOrder).toHaveBeenCalledWith(['convo:c2', 'convo:c1'], expect.anything());
+  });
 
   /* An arrangement that arrives while the order is reconciling is held and
    * written when the fresh order lands. The flush runs on every settle, so it

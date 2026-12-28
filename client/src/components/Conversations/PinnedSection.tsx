@@ -461,6 +461,10 @@ const PinnedSection = ({
    * drag cannot clobber the in-flight arrangement. */
   const dragEntriesRef = useRef<PinnedEntry[]>(orderedEntries);
   const dragMembershipRef = useRef(naturalEntries);
+  /* A hover moves the row in the ref immediately. Until React commits the
+   * matching liveEntries update, another render can still see null. Keep
+   * the pending order intact so the drop saves what the user sees. */
+  const hasReorderedRef = useRef(false);
   const [liveEntries, setLiveEntries] = useState<PinnedEntry[] | null>(null);
   const [announcement, setAnnouncement] = useState('');
   /** `RenameForm` has no blur cancellation, so a second row's form can open
@@ -483,7 +487,11 @@ const PinnedSection = ({
     });
   }, []);
 
-  if (orderedEntries !== dragEntriesRef.current && liveEntries === null) {
+  if (
+    orderedEntries !== dragEntriesRef.current &&
+    liveEntries === null &&
+    !hasReorderedRef.current
+  ) {
     dragEntriesRef.current = orderedEntries;
     dragMembershipRef.current = naturalEntries;
   }
@@ -501,10 +509,6 @@ const PinnedSection = ({
     [],
   );
 
-  /* Every drag end runs the commit, including drags that only filed a chat
-   * into a project and drags that were abandoned without passing a row. Only a
-   * drag that actually reordered something is worth a write. */
-  const hasReorderedRef = useRef(false);
   /* Bumped by every move. A write that settles after the user has already
    * arranged the list again must not clear the snapshot showing that newer
    * arrangement, or the rows would snap back to the older order while the drag
