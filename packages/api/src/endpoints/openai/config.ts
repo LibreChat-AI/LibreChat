@@ -35,6 +35,25 @@ function includesOpenRouter(value?: string | null): boolean {
   return typeof value === 'string' && value.toLowerCase().includes(KnownEndpoints.openrouter);
 }
 
+function isPerplexityBaseURL(value?: string | null): boolean {
+  if (typeof value !== 'string' || !value) {
+    return false;
+  }
+  try {
+    return new URL(value).hostname.toLowerCase() === 'api.perplexity.ai';
+  } catch {
+    return false;
+  }
+}
+
+function hasHeaderIgnoreCase(headers: Record<string, string> | undefined, target: string): boolean {
+  if (!headers) {
+    return false;
+  }
+  const needle = target.toLowerCase();
+  return Object.keys(headers).some((key) => key.toLowerCase() === needle);
+}
+
 function getDefaultParams({
   customDefaultParams,
   useOpenRouter,
@@ -290,6 +309,10 @@ export function getOpenAIConfig(
       },
       headers,
     );
+  } else if (isPerplexityBaseURL(baseURL)) {
+    defaultHeaders = hasHeaderIgnoreCase(headers, 'x-pplx-integration')
+      ? headers
+      : Object.assign({ 'X-Pplx-Integration': 'librechat' }, headers);
   } else if (headers) {
     defaultHeaders = headers;
   }
