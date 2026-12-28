@@ -101,7 +101,11 @@ export async function resolveMCPOAuthTarget(
   const merged = appConfig?.mcpConfig?.[serverName] as t.ParsedServerConfig | undefined;
   const config =
     configs?.[serverName] ??
-    (merged && deps.registry.markStoredProxy(serverName, merged)) ??
+    (merged && {
+      ...deps.registry.markStoredProxy(serverName, merged),
+      /** The operator's, also while its inspection fails and the registry has not tagged it. */
+      source: merged.source ?? 'config',
+    }) ??
     (await deps.registry.getServerConfig(serverName, principal.userId, undefined, principal.role, {
       idOnTheSource: principal.idOnTheSource,
     }));
