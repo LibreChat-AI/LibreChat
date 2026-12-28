@@ -82,6 +82,8 @@ export default function Routes({
     onError: (error) => notify.error(channelErrorLabel(error, 'com_ui_slack_route_error')),
     onSettled: () =>
       Promise.all([
+        /* The list says which workspaces have no route. */
+        client.invalidateQueries([QueryKeys.slackWorkspaces, principalKey]),
         client.invalidateQueries([QueryKeys.slackWorkspaceRoutes, principalKey, workspaceId]),
         client.invalidateQueries([QueryKeys.slackWorkspaceChannels, principalKey, workspaceId]),
         /* An agent's own channel settings list the same routes. */

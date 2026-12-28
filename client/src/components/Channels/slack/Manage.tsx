@@ -3,7 +3,7 @@ import { ChevronLeft, Plus } from 'lucide-react';
 import { useIsMutating } from '@tanstack/react-query';
 import { MutationKeys } from 'librechat-data-provider';
 import {
-  Chip,
+  Alert,
   Button,
   OGDialog,
   SlackIcon,
@@ -13,32 +13,36 @@ import {
   labelVariants,
 } from '@librechat/client';
 import type { SlackWorkspace } from 'librechat-data-provider';
-import type { RefObject } from 'react';
+import type { MutableRefObject, RefObject } from 'react';
+import type { SetupView, Outcome } from './setup/steps';
+import { useSlackApps, useSlackWorkspaces } from '../useSlackWorkspaces';
+import { checked, previousSetup, target } from './setup/steps';
 import { ScrollSentinel, ErrorCard } from '~/components/ui';
-import { useSlackWorkspaces } from '../useSlackWorkspaces';
 import { useLocalize } from '~/hooks';
 import AddButton from '../AddButton';
 import Workspace from './Workspace';
 import Loading from '../Loading';
 import Hint from '../links/Hint';
 import { Body } from '../Frame';
+import Line from './setup/Line';
 import Empty from '../Empty';
+import Setup from './setup';
 import Mark from '../Mark';
 import App from './App';
 import Add from './Add';
+import Row from './Row';
 
+/** Every view but the list remembers where it was opened from, which is where back goes. */
 type View =
-  | { kind: 'list' }
-  | { kind: 'workspace'; id: string }
-  | { kind: 'add' }
-  /** Edit app, opened from a workspace (`id`) or from Add workspace for an app with none. */
-  | { kind: 'app'; appId: string; id?: string };
+  | { kind: 'list'; from?: undefined }
+  /** `appId` outlives the workspace, so a new setup can go on with its app. */
+  | { kind: 'workspace'; id: string; appId: string; from?: View }
+  | { kind: 'add'; from?: View }
+  | (SetupView & { from?: View })
+  /** Edit app; `id` is the workspace it was opened from. */
+  | { kind: 'app'; appId: string; id?: string; from?: View };
 
-/** The view the back button returns to: Edit app goes back to where it was opened. */
-function previous(view: View): View {
-  if (view.kind !== 'app') return { kind: 'list' };
-  return view.id ? { kind: 'workspace', id: view.id } : { kind: 'add' };
-}
+const LIST: View = { kind: 'list' };
 
 /** The row notice: a disconnected workspace or one short of a permission needs an administrator,
  *  and without the installation config no workspace can run, so it reads as unavailable. */
@@ -60,6 +64,10 @@ export function connected(workspaces: SlackWorkspace[], configured: boolean): bo
 /**
  * Manage Slack: one dialog whose workspace list, workspace view and Add workspace view swap in
  * place, with a back button in the header. Only a destructive confirmation opens above it.
+ *
+ * Whether a view can go on is decided here, for all of them: an app or workspace removed elsewhere,
+ * a right taken away or Slack switched off replaces the view with the reason. Back and Cancel pass
+ * over every view that can no longer go on.
  */
 export default function Manage({
   open,
@@ -69,7 +77,10 @@ export default function Manage({
   showLink,
   busy,
   connections,
+  outcome,
   titleRef,
+  headingRef,
+  onDismiss,
   onInstall,
 }: {
   open: boolean;
@@ -82,16 +93,23 @@ export default function Manage({
   busy: boolean;
   /** Counts finished connections; each one returns the dialog to its first page. */
   connections: number;
+  /** How the last connection ended without one, said inside the setup. */
+  outcome: Outcome | null;
   /** The dialog's title, where focus goes when the control that had it has gone. */
   titleRef: RefObject<HTMLHeadingElement>;
+  /** The setup step's heading, which takes focus before the title. */
+  headingRef: MutableRefObject<HTMLHeadingElement | null>;
+  /** The person moved on, so the last connection's outcome no longer says anything. */
+  onDismiss: () => void;
   onInstall: (workspaceId?: string, appId?: string) => void;
 }) {
   const localize = useLocalize();
-  const [view, setView] = useState<View>({ kind: 'list' });
+  const [view, setView] = useState<View>(LIST);
   const [seen, setSeen] = useState(connections);
   if (connections !== seen) {
     setSeen(connections);
-    setView({ kind: 'list' });
+    /* The setup goes on to its next step; anything else returns to the first page. */
+    if (!(view.kind === 'setup' && view.before)) setView(LIST);
   }
   const status = useSlackWorkspaces(principalKey, open);
   /* A view's write keeps it open until it lands, so its outcome is never unmounted unseen. */
@@ -107,42 +125,183 @@ export default function Manage({
   const linkable = first != null && connected(workspaces, first.configured);
   const addable = first?.canManage === true && first.configured;
   const empty = first != null && workspaces.length === 0 && !status.hasNextPage;
-  let emptyHint: 'com_ui_slack_empty_hint' | 'com_ui_slack_workspaces_admin' | undefined;
+  let emptyHint:
+    | 'com_ui_slack_off'
+    | 'com_ui_slack_empty_hint'
+    | 'com_ui_slack_workspaces_admin'
+    | undefined;
   if (first?.canManage === false) emptyHint = 'com_ui_slack_workspaces_admin';
+  else if (first?.configured === false) emptyHint = 'com_ui_slack_off';
   else if (addable) emptyHint = 'com_ui_slack_empty_hint';
-  const current =
-    view.kind === 'workspace' || (view.kind === 'app' && view.id)
-      ? workspaces.find((workspace) => workspace.workspaceId === view.id)
-      : undefined;
-  /* Add workspace names the apps a workspace already uses, so it reads every workspace page first. */
+  const apps = useSlackApps(principalKey, { enabled: open && addable });
+  const saved = apps.data?.pages.flatMap((page) => page.apps) ?? [];
+  const unused = saved.filter(
+    (app) => !workspaces.some((workspace) => workspace.appId === app.appId),
+  );
+  /* When each list was last read before this opening; another tab may have changed it since. */
+  const [since, setSince] = useState<{ apps: number; workspaces: number }>();
+  if (open && !since) setSince({ apps: apps.dataUpdatedAt, workspaces: status.dataUpdatedAt });
+  if (!open && since) setSince(undefined);
+  const read =
+    since != null && apps.dataUpdatedAt !== since.apps && status.dataUpdatedAt !== since.workspaces;
+  /* With no app saved there is nothing to pick from: Add workspace is the setup's first step, and
+   * with no workspace either the dialog opens on it. Only a read of this opening can say so; until
+   * then an empty cache is still loading. */
+  const bare = apps.data != null && saved.length === 0 && !apps.hasNextPage;
+  const none = bare && read;
+  const rereading = bare && !read && (apps.isFetching || status.isFetching);
+  if (view.kind === 'add' && none) setView({ kind: 'setup', from: view.from });
+  if (open && view.kind === 'list' && addable && empty && none) setView({ kind: 'setup' });
+  if (view.kind === 'setup') {
+    /* The workspace Add to workspace made is the setup's from now on, so losing it is said. */
+    const made = view.workspaceId ? undefined : target(view, workspaces);
+    if (made) setView({ ...view, workspaceId: made.workspaceId });
+    /* An attempt that ended without one leaves nothing to tell a new workspace apart from. */ else if (
+      view.before &&
+      outcome?.appId === view.appId
+    ) {
+      setView({ ...view, before: undefined });
+    }
+  }
+  const workspaceOf = (at: View) => {
+    if (at.kind === 'workspace' || at.kind === 'app') return at.id;
+    if (at.kind === 'setup') return at.workspaceId ?? at.returnTo;
+    return undefined;
+  };
+  const found = (id: string | undefined) =>
+    workspaces.find((workspace) => workspace.workspaceId === id);
+  /** Why a view cannot go on. A failed read is not a reason: the view offers Retry itself. */
+  const why = (at: View) => {
+    if (!first || at.kind === 'list') return undefined;
+    const workspaceId = workspaceOf(at);
+    const workspace = found(workspaceId);
+    const appId = at.kind === 'setup' || at.kind === 'app' ? at.appId : undefined;
+    const unread = workspace == null && status.hasNextPage === true;
+    const allowed =
+      first.canManage || (at.kind === 'workspace' && (workspace?.canManageBot === true || unread));
+    if (!allowed) return 'com_ui_slack_workspaces_admin';
+    /* The workspace view keeps its own actions when Slack is off, and says so itself. */
+    if (!first.configured && at.kind !== 'workspace') return 'com_ui_slack_off';
+    if (
+      appId &&
+      apps.data &&
+      !apps.hasNextPage &&
+      !apps.isError &&
+      !saved.some((app) => app.appId === appId)
+    ) {
+      return 'com_ui_slack_app_gone';
+    }
+    if (
+      workspaceId &&
+      !status.hasNextPage &&
+      (!workspace || (at.kind === 'setup' && workspace.status !== 'active'))
+    ) {
+      return 'com_ui_slack_workspace_gone';
+    }
+    return undefined;
+  };
+  const blocked = why(view);
+  const current = found(workspaceOf(view));
+  /** A view to lead back to: one that can go on, and does not leave for another one at once. */
+  const alive = (at: View) => {
+    if (at.kind === 'list') return !(addable && empty && none);
+    return !why(at) && !(at.kind === 'add' && none);
+  };
+  const nearest = (from: View | undefined): View | undefined => {
+    for (let at = from; at; at = at.from) if (alive(at)) return at;
+    return undefined;
+  };
+  /* The setup, a workspace's notices and the app lines tell which workspaces use an app, so they
+   * read every page. */
   const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = status;
-  const discovering = view.kind === 'add' && hasNextPage === true;
+  const discovering = hasNextPage === true && (view.kind !== 'list' || unused.length > 0);
   useEffect(() => {
     if (discovering && !isFetchingNextPage && !isError)
       void fetchNextPage({ cancelRefetch: false });
   }, [discovering, isFetchingNextPage, isError, fetchNextPage]);
-  const go = (next: View) => {
+  const show = (next: View) => {
     setView(next);
+    onDismiss();
     // The header stays mounted across views; focus moves to the new title for screen readers.
     requestAnimationFrame(() => titleRef.current?.focus());
   };
+  const go = (next: View) => show(next.kind === 'list' ? next : { ...next, from: view });
+  /** Where back goes: a step before this one, or the nearest view it was opened from. */
+  const previous = (): View | undefined => {
+    if (view.kind === 'list') return undefined;
+    if (blocked) return nearest(view.from ?? LIST);
+    if (view.kind === 'setup') {
+      const app = saved.find((entry) => entry.appId === view.appId);
+      const step = previousSetup(view, app, workspaces);
+      if (step) return { ...step, from: view.from };
+    }
+    return nearest(view.from);
+  };
+  const back = previous();
+  const close = () => {
+    onOpenChange(false);
+    setView(LIST);
+    onDismiss();
+  };
+  /** A finished setup ends on its workspace, and back from there is the list. */
+  const finish = (id: string) => {
+    const from = view.from?.kind === 'workspace' ? view.from.from : LIST;
+    show({ kind: 'workspace', id, appId: found(id)?.appId ?? '', from });
+  };
+  const cancel = () => {
+    const to = nearest(view.from);
+    if (to) show(to);
+    else close();
+  };
+  /** The app behind what was lost is still good, so its setup goes on where it stopped. */
+  const startNew = () => {
+    const lost = view.kind === 'list' || view.kind === 'add' ? undefined : view.appId;
+    const kept = saved.find((app) => app.appId === lost) ?? unused[0];
+    show({ kind: 'setup', appId: kept?.appId, from: LIST });
+  };
   let title = localize('com_ui_slack_workspaces_title');
   if (view.kind === 'app') title = localize('com_ui_slack_edit_app');
-  else if (current) title = current.teamName;
+  else if (view.kind === 'workspace' && current) title = current.teamName;
   else if (view.kind === 'add') title = localize('com_ui_slack_add_workspace');
-  /* A workspace that is gone shows the list, which is the first page whatever opened it. */
-  const listed = view.kind === 'list' || (view.kind !== 'add' && view.id != null && !current);
-  const back = !listed;
-  const add = () => go({ kind: 'add' });
+  const listed = view.kind === 'list' || !first;
+  const add = () => go(none ? { kind: 'setup' } : { kind: 'add' });
+  const setUp = (appId?: string) => go({ kind: 'setup', appId });
+  const unfinished = addable && !status.hasNextPage ? unused : [];
+  const addButton = addable && (
+    <AddButton disabled={locked} onClick={add}>
+      <Plus className="size-4" aria-hidden="true" />
+      {localize('com_ui_slack_add_workspace')}
+    </AddButton>
+  );
+  const lines = unfinished.length > 0 && (
+    <section className="flex flex-col gap-1">
+      <h3 className={labelVariants({ variant: 'section' })}>
+        {localize('com_ui_slack_apps_title')}
+      </h3>
+      <ul className="flex flex-col">
+        {unfinished.map((app) => (
+          <Line
+            key={app.appId}
+            app={app}
+            connected={false}
+            arrived={checked(app, workspaces)}
+            disabled={locked}
+            onSetup={() => setUp(app.appId)}
+            onEdit={() => go({ kind: 'app', appId: app.appId })}
+          />
+        ))}
+      </ul>
+      {addButton}
+    </section>
+  );
 
   return (
     <OGDialog
       open={open}
       triggerRef={triggerRef}
       onOpenChange={(next) => {
-        if (!next && locked) return;
-        onOpenChange(next);
-        if (!next) setView({ kind: 'list' });
+        if (next) onOpenChange(next);
+        else if (!locked) close();
       }}
     >
       <OGDialogContent className="flex w-11/12 max-w-xl flex-col" showCloseButton>
@@ -155,15 +314,16 @@ export default function Manage({
               className="-ms-2"
               aria-label={localize('com_ui_back')}
               disabled={locked}
-              onClick={() => go(previous(view))}
+              onClick={() => show(back)}
             >
               <ChevronLeft className="size-4" aria-hidden="true" />
             </Button>
           )}
-          {!back && <Mark icon={SlackIcon} />}
+          {(!back || view.kind === 'setup') && <Mark icon={SlackIcon} />}
           <OGDialogTitle
             ref={titleRef}
             tabIndex={-1}
+            focusOutline="hidden"
             className="min-w-0 truncate [overflow-wrap:anywhere]"
           >
             {title}
@@ -171,7 +331,26 @@ export default function Manage({
         </OGDialogHeader>
         {/* A view's body scrolls between the header and, on a workspace or an app, its actions. */}
         <div className="flex max-h-[70dvh] min-h-0 flex-col gap-6">
-          {view.kind === 'workspace' && current && first && (
+          {blocked && (
+            <Body>
+              <div className="flex flex-col gap-4">
+                <Alert variant="info" role="status">
+                  {localize(blocked)}
+                </Alert>
+                {addable && (
+                  <Button type="button" className="self-end" disabled={locked} onClick={startNew}>
+                    {localize('com_ui_slack_start_new')}
+                  </Button>
+                )}
+              </div>
+            </Body>
+          )}
+          {view.kind === 'workspace' && first && !blocked && !current && (
+            <Body>
+              <Loading />
+            </Body>
+          )}
+          {view.kind === 'workspace' && first && !blocked && current && (
             <Workspace
               workspace={current}
               configured={first.configured}
@@ -179,22 +358,48 @@ export default function Manage({
               principalKey={principalKey}
               busy={locked}
               onReconnect={() => onInstall(current.workspaceId)}
-              onRetired={() => go({ kind: 'list' })}
+              onRetired={() => show(LIST)}
               onEditApp={() => go({ kind: 'app', id: current.workspaceId, appId: current.appId })}
+              onCheck={
+                !status.hasNextPage &&
+                saved.some((app) => app.appId === current.appId && !checked(app, workspaces))
+                  ? () => go({ kind: 'setup', appId: current.appId, returnTo: current.workspaceId })
+                  : undefined
+              }
+              onChooseAgent={() =>
+                go({ kind: 'setup', appId: current.appId, workspaceId: current.workspaceId })
+              }
             />
           )}
-          {view.kind === 'app' && (view.id == null || current) && (
+          {view.kind === 'app' && first && !blocked && (
             <App
               appId={view.appId}
               principalKey={principalKey}
               busy={locked}
-              onRemoved={() => go({ kind: 'list' })}
+              onRemoved={() => show(LIST)}
             />
           )}
-          {(view.kind === 'add' || listed) && (
+          {view.kind === 'setup' && addable && !blocked && (
+            <Setup
+              view={view}
+              principalKey={principalKey}
+              workspaces={workspaces}
+              complete={!status.hasNextPage}
+              busy={locked}
+              outcome={outcome}
+              headingRef={headingRef}
+              onView={(next) => setView({ ...next, from: view.from })}
+              onInstall={(appId) => onInstall(undefined, appId)}
+              onValues={(appId) => go({ kind: 'app', appId })}
+              onWorkspace={finish}
+              onCancel={cancel}
+              onLeave={close}
+            />
+          )}
+          {!blocked && (view.kind === 'add' || listed) && (
             <Body>
-              {discovering && !isError && <Loading />}
-              {discovering && isError && (
+              {view.kind === 'add' && (rereading || (discovering && !isError)) && <Loading />}
+              {view.kind === 'add' && discovering && isError && (
                 <ErrorCard
                   message={localize('com_ui_slack_workspaces_load_error')}
                   action={{
@@ -203,18 +408,19 @@ export default function Manage({
                   }}
                 />
               )}
-              {view.kind === 'add' && first && !discovering && (
+              {view.kind === 'add' && first && !discovering && !rereading && (
                 <Add
                   principalKey={principalKey}
+                  workspaces={workspaces}
                   busy={locked}
-                  used={new Set(workspaces.map((workspace) => workspace.appId))}
-                  onInstall={(appId) => onInstall(undefined, appId)}
+                  onSetup={setUp}
                   onEditApp={(appId) => go({ kind: 'app', appId })}
                 />
               )}
               {listed && (
                 <div className="flex flex-col gap-3">
-                  {status.isLoading && <Loading />}
+                  {(status.isLoading ||
+                    (addable && empty && (apps.isInitialLoading || rereading))) && <Loading />}
                   {status.isError && (
                     <ErrorCard
                       message={localize('com_ui_slack_workspaces_load_error')}
@@ -224,7 +430,7 @@ export default function Manage({
                       }}
                     />
                   )}
-                  {first && empty && (
+                  {first && empty && unfinished.length === 0 && !(addable && !apps.isError) && (
                     <Empty
                       icon={SlackIcon}
                       title={localize('com_ui_slack_empty')}
@@ -239,83 +445,71 @@ export default function Manage({
                       }
                     />
                   )}
+                  {first && empty && lines}
                   {first && !empty && (
-                    <section className="flex flex-col gap-1">
-                      <h3 className={labelVariants({ variant: 'section' })}>
-                        {localize('com_ui_slack_workspaces_list')}
-                      </h3>
-                      <ul
-                        aria-label={localize('com_ui_slack_workspaces_list')}
-                        className="flex flex-col empty:hidden"
-                      >
-                        {workspaces.map((workspace) => {
-                          /* Two apps can join one Slack team; the app name tells their rows apart. */
-                          const shared = workspaces.some(
-                            (other) =>
-                              other.teamId === workspace.teamId &&
-                              other.workspaceId !== workspace.workspaceId,
-                          );
-                          const app = shared ? workspace.appName || workspace.appId : undefined;
-                          const manageable = first.canManage || workspace.canManageBot === true;
-                          const attention = notice(workspace, first.configured);
-                          return (
-                            <li
-                              key={workspace.workspaceId}
-                              aria-label={workspace.teamName}
-                              className="flex items-center gap-3 py-2"
-                            >
-                              <div className="min-w-0 flex-1">
-                                {/* The notice sits beside the name, and under it where there is no room. */}
-                                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                                  <p className="text-text-primary max-w-full truncate text-sm font-medium">
-                                    {workspace.teamName}
-                                  </p>
-                                  {attention && <Chip tone="warning">{localize(attention)}</Chip>}
-                                </div>
-                                {app && (
-                                  <p className="text-text-secondary truncate text-xs">{app}</p>
-                                )}
-                              </div>
-                              {manageable && (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  className="shrink-0"
-                                  disabled={locked}
-                                  aria-label={localize('com_ui_slack_manage_named', {
-                                    0: app ? `${workspace.teamName} · ${app}` : workspace.teamName,
-                                  })}
-                                  onClick={() =>
-                                    go({ kind: 'workspace', id: workspace.workspaceId })
-                                  }
-                                >
-                                  {localize('com_ui_manage')}
-                                </Button>
-                              )}
-                            </li>
-                          );
-                        })}
-                      </ul>
-                      <ScrollSentinel
-                        hasMore={status.hasNextPage === true}
-                        loading={status.isFetchingNextPage}
-                        disabled={status.isError}
-                        onReach={() => void status.fetchNextPage({ cancelRefetch: false })}
-                      />
-                      {showLink && linkable && <Hint provider="slack" />}
-                      {addable && (
-                        <AddButton disabled={locked} onClick={add}>
-                          <Plus className="size-4" aria-hidden="true" />
-                          {localize('com_ui_slack_add_workspace')}
-                        </AddButton>
-                      )}
-                      {!first.canManage && (
-                        <p className="text-text-secondary text-xs">
-                          {localize('com_ui_slack_workspaces_admin')}
-                        </p>
-                      )}
-                    </section>
+                    <div className="flex flex-col gap-6">
+                      <section className="flex flex-col gap-1">
+                        <h3 className={labelVariants({ variant: 'section' })}>
+                          {localize('com_ui_slack_workspaces_list')}
+                        </h3>
+                        <ul
+                          aria-label={localize('com_ui_slack_workspaces_list')}
+                          className="flex flex-col empty:hidden"
+                        >
+                          {workspaces.map((workspace) => {
+                            /* Two apps can join one Slack team; the app name tells them apart. */
+                            const shared = workspaces.some(
+                              (other) =>
+                                other.teamId === workspace.teamId &&
+                                other.workspaceId !== workspace.workspaceId,
+                            );
+                            const resumable =
+                              addable && saved.some((app) => app.appId === workspace.appId);
+                            return (
+                              <Row
+                                key={workspace.workspaceId}
+                                workspace={workspace}
+                                app={shared ? workspace.appName || workspace.appId : undefined}
+                                notice={notice(workspace, first.configured)}
+                                manageable={first.canManage || workspace.canManageBot === true}
+                                disabled={locked}
+                                onManage={() =>
+                                  go({
+                                    kind: 'workspace',
+                                    id: workspace.workspaceId,
+                                    appId: workspace.appId,
+                                  })
+                                }
+                                onResume={
+                                  resumable
+                                    ? () =>
+                                        go({
+                                          kind: 'setup',
+                                          appId: workspace.appId,
+                                          workspaceId: workspace.workspaceId,
+                                        })
+                                    : undefined
+                                }
+                              />
+                            );
+                          })}
+                        </ul>
+                        <ScrollSentinel
+                          hasMore={status.hasNextPage === true}
+                          loading={status.isFetchingNextPage}
+                          disabled={status.isError}
+                          onReach={() => void status.fetchNextPage({ cancelRefetch: false })}
+                        />
+                        {showLink && linkable && <Hint provider="slack" />}
+                        {!lines && addButton}
+                        {!first.canManage && (
+                          <p className="text-text-secondary text-xs">
+                            {localize('com_ui_slack_workspaces_admin')}
+                          </p>
+                        )}
+                      </section>
+                      {lines}
+                    </div>
                   )}
                 </div>
               )}

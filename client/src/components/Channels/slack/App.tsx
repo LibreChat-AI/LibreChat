@@ -58,7 +58,7 @@ export function NameField({
   );
 }
 
-function Url({ label, value }: { label: string; value: string }) {
+export function Url({ label, value }: { label: string; value: string }) {
   const localize = useLocalize();
   const id = useId();
   const [copied, setCopied] = useState(false);
