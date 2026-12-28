@@ -7,12 +7,15 @@ import { useAgentsMapContext } from '~/Providers/AgentsMapContext';
 export type TranscriptAgentsMap = Record<string, AgentDisplay | undefined>;
 
 /** Only preset identities load the safe preset catalog; saved-agent reads keep their existing path. */
-export function useTranscriptAgentsMap(agentId: string): TranscriptAgentsMap | undefined {
-  const saved = useAgentsMapContext();
-  const id = stripAgentIdSuffix(agentId);
+function usePresetTargets(id: string) {
   const isPreset = id.startsWith(Constants.MODEL_SPEC_AGENT_PREFIX);
   const query = useModelSpecHandoffsQuery(isPreset);
-  const targets = isPreset ? query.data : undefined;
+  return isPreset ? query.data : undefined;
+}
+
+export function useTranscriptAgentsMap(agentId: string): TranscriptAgentsMap | undefined {
+  const saved = useAgentsMapContext();
+  const targets = usePresetTargets(stripAgentIdSuffix(agentId));
   return useMemo(() => {
     if (!targets?.length) return saved;
     const map: TranscriptAgentsMap = { ...saved };
@@ -22,6 +25,10 @@ export function useTranscriptAgentsMap(agentId: string): TranscriptAgentsMap | u
 }
 
 export default function useTranscriptAgent(agentId: string): AgentDisplay | undefined {
-  const agents = useTranscriptAgentsMap(agentId);
-  return agents?.[stripAgentIdSuffix(agentId)];
+  const saved = useAgentsMapContext();
+  const id = stripAgentIdSuffix(agentId);
+  const targets = usePresetTargets(id);
+  // Match the merged map's last write without copying every saved agent per transcript row.
+  const target = useMemo(() => targets?.findLast((entry) => entry.id === id), [targets, id]);
+  return target ?? saved?.[id];
 }
