@@ -3,9 +3,9 @@ import { Keyv } from 'keyv';
 import { logger } from '@librechat/data-schemas';
 import type { Request, RequestHandler } from 'express';
 import type { IUser } from '@librechat/data-schemas';
+import type { OAuthStateStoreOptions } from '~/oauth/state';
 import { createOAuthStateStore } from '~/oauth/state';
 import { consumeCacheEntry } from '../cache/consume';
-import { shouldUseSecureCookie } from '~/oauth/csrf';
 
 /** Default admin panel URL for local development */
 const DEFAULT_ADMIN_PANEL_URL = 'http://localhost:3000';
@@ -293,11 +293,13 @@ export async function consumeAdminPkceChallenge(
   if (typeof challenge === 'string' && PKCE_CHALLENGE_PATTERN.test(challenge)) return challenge;
 }
 
-function adminOAuthStateStore(req: Request, provider: string) {
+type AdminOAuthStateOptions = Pick<OAuthStateStoreOptions, 'secret' | 'secureCookie'>;
+
+function adminOAuthStateStore(req: Request, provider: string, options: AdminOAuthStateOptions) {
   return createOAuthStateStore({
     provider: `admin_${provider}`,
-    secret: process.env.JWT_SECRET ?? '',
-    secureCookie: req.secure || shouldUseSecureCookie(),
+    secret: options.secret,
+    secureCookie: req.secure || options.secureCookie,
     crossSiteCallback: provider === 'apple',
     maxAgeMs: PKCE_CHALLENGE_TTL,
   });
@@ -306,10 +308,11 @@ function adminOAuthStateStore(req: Request, provider: string) {
 export async function createAdminOAuthState(
   req: Request,
   provider: string,
+  options: AdminOAuthStateOptions,
 ): Promise<string | undefined> {
   try {
     return await new Promise<string | undefined>((resolve, reject) => {
-      adminOAuthStateStore(req, provider).store(req, (error, state) => {
+      adminOAuthStateStore(req, provider, options).store(req, (error, state) => {
         if (error) return reject(error);
         resolve(state);
       });
@@ -325,8 +328,10 @@ type AdminOAuthRequest = Request & { oauthState?: string; pkceChallenge?: string
 export function createRequireAdminPkceChallenge({
   getCache,
   getAdminPanelUrl,
+  getStateOptions,
 }: {
   getCache: () => Keyv;
+  getStateOptions: () => AdminOAuthStateOptions;
   getAdminPanelUrl: () => string;
 }): (provider: string) => RequestHandler {
   return (provider) => async (req: AdminOAuthRequest, res, next) => {
@@ -337,10 +342,14 @@ export function createRequireAdminPkceChallenge({
       // SAML already verifies its signed browser relay before this middleware.
       if (provider !== 'saml') {
         const verified = await new Promise<boolean>((resolve, reject) => {
-          adminOAuthStateStore(req, provider).verify(req, req.oauthState, (error, valid) => {
-            if (error) return reject(error);
-            resolve(valid);
-          });
+          adminOAuthStateStore(req, provider, getStateOptions()).verify(
+            req,
+            req.oauthState,
+            (error, valid) => {
+              if (error) return reject(error);
+              resolve(valid);
+            },
+          );
         });
         if (!verified) return fail();
       }

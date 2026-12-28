@@ -293,13 +293,7 @@ describe('storeAndStripChallenge', () => {
 });
 
 describe('admin OAuth browser binding', () => {
-  beforeEach(() => {
-    jest.replaceProperty(process, 'env', { ...process.env, JWT_SECRET: 'admin-oauth-test' });
-  });
-
-  afterEach(() => {
-    jest.restoreAllMocks();
-  });
+  const stateOptions = { secret: 'admin-oauth-test', secureCookie: false };
 
   function browserStart() {
     const cookie = jest.fn<void, [string, string, object]>();
@@ -312,8 +306,8 @@ describe('admin OAuth browser binding', () => {
     const first = browserStart();
     const second = browserStart();
     // Both requests began before the browser received either state cookie.
-    const firstState = (await createAdminOAuthState(first.req, 'google'))!;
-    const secondState = (await createAdminOAuthState(second.req, 'google'))!;
+    const firstState = (await createAdminOAuthState(first.req, 'google', stateOptions))!;
+    const secondState = (await createAdminOAuthState(second.req, 'google', stateOptions))!;
     const [firstName, firstBinding] = first.cookie.mock.calls[0];
     const [secondName, secondBinding] = second.cookie.mock.calls[0];
     expect(firstName).not.toBe(secondName);
@@ -334,6 +328,7 @@ describe('admin OAuth browser binding', () => {
 
     const callback = createRequireAdminPkceChallenge({
       getCache: () => cache,
+      getStateOptions: () => stateOptions,
       getAdminPanelUrl: () => 'https://admin.example.com',
     })('google');
     const next = jest.fn();
@@ -353,7 +348,7 @@ describe('admin OAuth browser binding', () => {
 
   it('sets a secure cross-site Apple cookie when Express receives HTTP', async () => {
     const { req, cookie } = browserStart();
-    expect(await createAdminOAuthState(req, 'apple')).toBeDefined();
+    expect(await createAdminOAuthState(req, 'apple', stateOptions)).toBeDefined();
     expect(cookie).toHaveBeenCalledWith(
       expect.stringMatching(/^__Host-oauth_state_admin_apple\./),
       expect.any(String),

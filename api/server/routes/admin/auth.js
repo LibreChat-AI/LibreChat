@@ -21,6 +21,7 @@ const {
   createSetBalanceConfig,
   storeAndStripChallenge,
   createAdminOAuthState,
+  shouldUseSecureCookie,
   createRequireAdminPkceChallenge,
   tenantContextMiddleware,
   preAuthTenantMiddleware,
@@ -200,7 +201,13 @@ router.get('/oauth/openid/check', (req, res) => {
   res.status(200).json({ message: 'OpenID check successful' });
 });
 
+const adminOAuthStateOptions = () => ({
+  secret: process.env.JWT_SECRET ?? '',
+  secureCookie: shouldUseSecureCookie(),
+});
+
 const requirePkceChallenge = createRequireAdminPkceChallenge({
+  getStateOptions: adminOAuthStateOptions,
   getCache: () => getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE),
   getAdminPanelUrl,
 });
@@ -215,7 +222,7 @@ router.get(
   requirePreAuthTenantContext,
   requireOpenIdConfig,
   async (req, res, next) => {
-    const state = await createAdminOAuthState(req, 'openid');
+    const state = await createAdminOAuthState(req, 'openid', adminOAuthStateOptions());
     const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
     const stored = state && (await storeAndStripChallenge(cache, req, state, 'openid'));
     if (!stored) {
@@ -315,7 +322,7 @@ router.get(
   requirePreAuthTenantContext,
   requireAdminStrategy('googleAdmin', 'Google'),
   async (req, res, next) => {
-    const state = await createAdminOAuthState(req, 'google');
+    const state = await createAdminOAuthState(req, 'google', adminOAuthStateOptions());
     const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
     const stored = state && (await storeAndStripChallenge(cache, req, state, 'google'));
     if (!stored) {
@@ -369,7 +376,7 @@ router.get(
   requirePreAuthTenantContext,
   requireAdminStrategy('githubAdmin', 'GitHub'),
   async (req, res, next) => {
-    const state = await createAdminOAuthState(req, 'github');
+    const state = await createAdminOAuthState(req, 'github', adminOAuthStateOptions());
     const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
     const stored = state && (await storeAndStripChallenge(cache, req, state, 'github'));
     if (!stored) {
@@ -420,7 +427,7 @@ router.get(
   requirePreAuthTenantContext,
   requireAdminStrategy('discordAdmin', 'Discord'),
   async (req, res, next) => {
-    const state = await createAdminOAuthState(req, 'discord');
+    const state = await createAdminOAuthState(req, 'discord', adminOAuthStateOptions());
     const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
     const stored = state && (await storeAndStripChallenge(cache, req, state, 'discord'));
     if (!stored) {
@@ -471,7 +478,7 @@ router.get(
   requirePreAuthTenantContext,
   requireAdminStrategy('facebookAdmin', 'Facebook'),
   async (req, res, next) => {
-    const state = await createAdminOAuthState(req, 'facebook');
+    const state = await createAdminOAuthState(req, 'facebook', adminOAuthStateOptions());
     const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
     const stored = state && (await storeAndStripChallenge(cache, req, state, 'facebook'));
     if (!stored) {
@@ -522,7 +529,7 @@ router.get(
   requirePreAuthTenantContext,
   requireAdminStrategy('appleAdmin', 'Apple'),
   async (req, res, next) => {
-    const state = await createAdminOAuthState(req, 'apple');
+    const state = await createAdminOAuthState(req, 'apple', adminOAuthStateOptions());
     const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
     const stored = state && (await storeAndStripChallenge(cache, req, state, 'apple'));
     if (!stored) {
