@@ -101,7 +101,7 @@ export type CompletePromotedSteerHandoff = (
 export interface AgentQueuedTurnResolverDeps {
   methods: QueuedTurnResolverMethods;
   getGenerationJob: (conversationId: string) => Promise<GenerationState | null>;
-  /** When the latest generation started, also after its job record expired; 0 when none is known. */
+  /** The generation a new one would replace, as the job store compares it: 0 when none is known. */
   getGenerationEpoch?: (conversationId: string) => Promise<number>;
   /** Settles a promoted steer's job-store hand-off before its turn may run. */
   completeSteerHandoff?: CompletePromotedSteerHandoff;
@@ -661,13 +661,11 @@ function createAgentQueuedTurnResolver({
     }
 
     let generation: GenerationState | null;
-    let latestCreatedAt: unknown;
+    let latestCreatedAt: number | undefined;
     try {
+      /** Read before the job and the branch: a generation that begins later fails the fence. */
+      latestCreatedAt = await getGenerationEpoch?.(envelope.target.conversationId);
       generation = await getGenerationJob(envelope.target.conversationId);
-      latestCreatedAt =
-        generation == null
-          ? await getGenerationEpoch?.(envelope.target.conversationId)
-          : generation.createdAt;
     } catch (error) {
       throw executionError(
         `Parent generation state is temporarily unavailable: ${
@@ -898,7 +896,7 @@ function createAgentQueuedTurnResolver({
       startedAt: new Date(now()),
       admissionProtocolVersion: 2,
       /** A generation this delivery started itself is not what the turn follows. */
-      ...(typeof latestCreatedAt === 'number' &&
+      ...(latestCreatedAt != null &&
         generation?.metadata?.idempotencyClientRequestId !== context.idempotencyKey && {
           settledGenerationCreatedAt: latestCreatedAt,
         }),
