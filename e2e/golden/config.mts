@@ -347,6 +347,10 @@ export function createConfig(
             ...(bounded ? ['create_agent', 'update_agent'] : []),
           ],
           ...(rare && { agentModes: true, allow: ['create_agent', 'update_agent'] }),
+          ...(bounded && {
+            deny: ['mcp:parented:ec*'],
+            hooks: [{ module: path.join(import.meta.dirname, 'rule.cjs') }],
+          }),
           ...(hook && {
             hooks: [
               {

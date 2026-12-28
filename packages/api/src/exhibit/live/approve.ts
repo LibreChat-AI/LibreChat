@@ -12,7 +12,6 @@ import type { ArtifactCaller } from '../service';
 import { healToolApprovalPolicy, resolveToolApprovalPolicy } from '~/agents/hitl/policy';
 import { getPluginHookSource } from '~/agents/hooks/source';
 import { buildHITLRunWiring } from '~/agents/hitl/runtime';
-import { HOOK_FAILURE_REASON } from '~/agents/hitl/hooks';
 
 export interface ToolRequest {
   server: string;
@@ -51,7 +50,7 @@ function denyFailures(rules: HookRegistry): HookRegistry {
       (hook): HookCallback<'PreToolUse'> =>
         async (input, signal) => {
           const output = await hook(input, signal);
-          return output.reason === HOOK_FAILURE_REASON ? { ...output, decision: 'deny' } : output;
+          return output.failed === true ? { ...output, decision: 'deny' } : output;
         },
     );
     registry.register('PreToolUse', { ...matcher, hooks });

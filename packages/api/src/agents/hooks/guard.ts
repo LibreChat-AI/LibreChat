@@ -53,7 +53,7 @@ export function createGuardFailureRule({
       return {};
     }
     if (rule === 'ask' && canAsk) {
-      return { decision: 'ask', reason: HOOK_FAILURE_APPROVAL_REASON };
+      return { decision: 'ask', reason: HOOK_FAILURE_APPROVAL_REASON, failed: true };
     }
     return { decision: 'deny', reason: `A guard of the plugin "${plugin}" ${message}` };
   };
