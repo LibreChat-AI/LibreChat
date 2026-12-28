@@ -2,8 +2,8 @@ import { useLocalize } from '@librechat/client';
 import { Button, Text, Separator } from '@clickhouse/click-ui';
 import type { ReactElement, ReactNode } from 'react';
 import type { Row } from './types';
+import { usePanelMark, usePanelState } from '../../react/parts/panel';
 import { formatValue, getRowLabel, isFilled } from './format';
-import { usePanelState } from '../../react/parts/panel';
 import { isRecord, safeString } from './input';
 import { useBooleanLabels } from './labels';
 import { Section } from './Section';
@@ -149,14 +149,20 @@ export function Rows({ rows, header }: { rows: Row[]; header?: ReactNode }): Rea
   const localize = useLocalize();
   /** One list per result, so its name does not change as rows arrive. */
   const [open, setOpen] = usePanelState('rows', NO_ROWS);
+  const mark = usePanelMark('rows');
   const allOpen = rows.length > 0 && open.size === rows.length;
+
+  const show = (next: ReadonlySet<number>) => {
+    setOpen(next);
+    mark(next.size > 0);
+  };
 
   const toggle = (index: number) => {
     const next = new Set(open);
     if (!next.delete(index)) {
       next.add(index);
     }
-    setOpen(next);
+    show(next);
   };
 
   return (
@@ -166,7 +172,7 @@ export function Rows({ rows, header }: { rows: Row[]; header?: ReactNode }): Rea
         <Button
           type="secondary"
           label={localize(allOpen ? 'com_ch_collapse_all' : 'com_ch_expand_all')}
-          onClick={() => setOpen(new Set(allOpen ? [] : rows.keys()))}
+          onClick={() => show(new Set(allOpen ? [] : rows.keys()))}
         />
       </div>
       <div className="relative">

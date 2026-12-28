@@ -198,18 +198,28 @@ function said(content: ReadonlyArray<StoredContentPart | undefined> | undefined)
     } else if (part?.type === ContentTypes.THINK) {
       const think = typeof part.think === 'string' ? part.think : (part.think?.value ?? '');
       lines.push(`think:${think}`);
+    } else if (part?.type === ContentTypes.TEXT) {
+      const text = typeof part.text === 'string' ? part.text : (part.text?.value ?? '');
+      if (text) {
+        lines.push(`text:${text}`);
+      }
     }
   }
   return lines;
 }
 
-/** Whether `after` holds everything `before` did: the same reply, perhaps further along. */
+/** Whether `after` holds everything `before` did: the same reply, perhaps further along. Text
+ *  stands for a reply only where it called and thought nothing, as a saved text may be rewritten. */
 function continues(
   before: ReadonlyArray<StoredContentPart | undefined> | undefined,
   after: ReadonlyArray<StoredContentPart | undefined> | undefined,
 ): boolean {
+  const held = said(before);
+  const acts = held.filter((line) => !line.startsWith('text:'));
   const lines = said(after);
-  return said(before).every((line) => lines.some((next) => next.startsWith(line)));
+  return (acts.length > 0 ? acts : held).every((line) =>
+    lines.some((next) => next.startsWith(line)),
+  );
 }
 
 /**

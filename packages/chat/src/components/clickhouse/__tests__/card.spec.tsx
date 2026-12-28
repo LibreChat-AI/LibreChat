@@ -7,6 +7,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import type { ReactElement } from 'react';
 import type { ClickHouseChartProps, ClickHouseQueryActionsProps } from '../types';
 import type { ClickHouseToolCardProps } from '../Card';
+import { createReplyMemories, ReplyContext } from '../../../react/parts/memory';
 import { ToolDisclosureKeyContext } from '../../../react/parts/disclosure';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { MessagePartsHostProvider } from '../../../react/host';
@@ -227,20 +228,25 @@ describe('the result', () => {
     await waitFor(() => expect(screen.queryByText('MergeTree')).not.toBeInTheDocument());
   });
 
-  it('keeps the rows a reader opened when the result grows', async () => {
+  it('keeps the rows a reader opened when the result grows, and what holds them', async () => {
+    const memory = createReplyMemories().read('answer');
+    const reply = { memory, keyAt: String };
     const page = (names: string[]) => (
-      <ToolDisclosureKeyContext.Provider value="call">
-        <Page
-          functionName="list_tables"
-          args="{}"
-          output={JSON.stringify(names.map((name) => ({ name, engine: 'Log' })))}
-        />
-      </ToolDisclosureKeyContext.Provider>
+      <ReplyContext.Provider value={reply}>
+        <ToolDisclosureKeyContext.Provider value="call">
+          <Page
+            functionName="list_tables"
+            args="{}"
+            output={JSON.stringify(names.map((name) => ({ name, engine: 'Log' })))}
+          />
+        </ToolDisclosureKeyContext.Provider>
+      </ReplyContext.Provider>
     );
     const view = render(page(['sales']));
     fireEvent.click(await screen.findByRole('button', { name: 'sales' }));
     view.rerender(page(['sales', 'stores']));
     expect(screen.getByRole('button', { name: 'sales' })).toHaveAttribute('aria-expanded', 'true');
+    expect(memory.chosen('group', ['call'])).toBe(true);
   });
 
   it('shows cells no text can be made of', async () => {

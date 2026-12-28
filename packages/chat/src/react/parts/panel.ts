@@ -41,29 +41,43 @@ export function usePanelState<T>(
   return [state.value, set] as const;
 }
 
-/** {@link usePanelState} for a panel a person opens and closes. Opening one keeps what is around
- *  it in sight: its card stays open, and so does the group or phase the card joins. */
-export function usePanelChoice(
-  name: string,
-  whole: boolean = false,
-): readonly [boolean, (open: boolean) => void] {
+/** Tells the reply that a panel of this part stands open or closed by a person's hand. An open
+ *  one keeps what is around it in sight: its card stays open, and so does the group or phase the
+ *  card joins. */
+export function usePanelMark(name: string): (open: boolean) => void {
   const reply = useContext(ReplyContext);
   const part = useContext(ToolDisclosureKeyContext);
-  const [open, setOpen] = usePanelState(name, false, whole);
   const setCard = useSetAtom(useToolDisclosure());
-  const choose = useCallback(
-    (next: boolean) => {
-      setOpen(next);
-      if (whole || part == null) {
+  return useCallback(
+    (open: boolean) => {
+      if (part == null) {
         return;
       }
-      reply?.memory.mark(part, name, next);
-      if (next) {
+      reply?.memory.mark(part, name, open);
+      if (open) {
         /** A card open on its own, as a sole call's is, would fold when a call joins it. */
         setCard((current) => current ?? true);
       }
     },
-    [setOpen, setCard, reply, part, name, whole],
+    [setCard, reply, part, name],
+  );
+}
+
+/** {@link usePanelState} for a panel a person opens and closes. */
+export function usePanelChoice(
+  name: string,
+  whole: boolean = false,
+): readonly [boolean, (open: boolean) => void] {
+  const [open, setOpen] = usePanelState(name, false, whole);
+  const mark = usePanelMark(name);
+  const choose = useCallback(
+    (next: boolean) => {
+      setOpen(next);
+      if (!whole) {
+        mark(next);
+      }
+    },
+    [setOpen, mark, whole],
   );
   return [open, choose] as const;
 }

@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import React, { useMemo } from 'react';
 import { StepTypes, ContentTypes } from 'librechat-data-provider';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import type { Agents, TMessage, ToolRating } from 'librechat-data-provider';
 import type { ToolCallGroupExpansionState } from '../parts/ToolCallGroup';
 import type { PartProps } from '../partTypes';
@@ -12,6 +12,7 @@ import {
 } from '../../core/steps/tools';
 import { createMessagePartsHost } from '../../__fixtures__/partsHost';
 import { MessagePartsHostProvider } from '../../react/host';
+import { useReplyMemory } from '../../react/parts/memory';
 import { applyPendingAction } from '../../core/pending';
 import { initEnglish } from '../../__fixtures__/i18n';
 import ApprovalProvider from '../approval/context';
@@ -366,6 +367,22 @@ describe('panels a person opened or closed', () => {
 
     rerender(<Turn message={message} live={false} messageId="sibling" />);
     expect(thought()).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('keeps the memory of a text-only reply only for the text it had', () => {
+    const text = (value: string): TMessage['content'] => [{ type: ContentTypes.TEXT, text: value }];
+    const memoryAfter = (saved: string) => {
+      const { result, rerender } = renderHook(
+        ({ id, content }) => useReplyMemory(id, 'chat', true, content),
+        { initialProps: { id: 'question_', content: text('Here') } },
+      );
+      const live = result.current;
+      rerender({ id: 'saved', content: text(saved) });
+      return result.current === live;
+    };
+
+    expect(memoryAfter('Here they are.')).toBe(true);
+    expect(memoryAfter('Another answer')).toBe(false);
   });
 
   it('keeps the parameters of a call open when another call joins it in a group', () => {
