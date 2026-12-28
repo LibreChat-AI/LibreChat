@@ -12,7 +12,9 @@ import type { PluginHookCapabilities, PluginHookPlan, PluginHookPlanEntry } from
 import type { PluginHookHandler, PluginHooksDocument } from './schema';
 import type { ToolNames } from '~/agents/hitl/names';
 import type { GuardFailureRule } from './guard';
+import type { ServerNames } from './names';
 import { createGuardFailureRule, PluginHookFailure } from './guard';
+import { findFittingName, namesMcpTools } from './names';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { planPluginHooks } from './compatibility';
 
@@ -127,6 +129,8 @@ export interface RegisterPluginHooksOptions {
   onGuardFailure?: GuardFailureRule;
   /** The names of the run's tools: a matcher fits any name of a tool, a hook is told the present one. */
   names?: ToolNames;
+  /** Further names that a matcher may use for an MCP server, as Claude writes them. */
+  servers?: ServerNames;
   /** Registers the hooks of these events only. */
   handles?: (event: HookEvent) => boolean;
 }
@@ -427,14 +431,53 @@ function guard(
   };
 }
 
+/**
+ * Keeps a handler that is declared under several matchers from running more than once for one
+ * event. The result returns the handlers that already run for it.
+ *
+ * Guards of one call each get an input of their own, so there a declaration that comes back marks a
+ * new check. All declarations that fit a tool take part in every check of it. A call id alone is
+ * not enough, because some providers use it again for another call.
+ */
+function createClaims(entries: readonly PluginHookPlanEntry[]) {
+  const once = new Set<string>();
+  const repeated = new Set<string>();
+  for (const { status, sourceEvent, handler, condition } of entries) {
+    if (status !== 'ready') continue;
+    const identity = getHandlerIdentity(sourceEvent, handler, condition);
+    (once.has(identity) ? repeated : once).add(identity);
+  }
+  const byInput = new WeakMap<HookInput, Set<string>>();
+  const checks = new Map<string, { seen: Set<PluginHookPlanEntry>; claimed: Set<string> }>();
+  return (input: HookInput, entry: PluginHookPlanEntry, identity: string): Set<string> => {
+    if (!repeated.has(identity)) {
+      return new Set();
+    }
+    if (input.hook_event_name !== 'PreToolUse') {
+      const claimed = byInput.get(input) ?? new Set<string>();
+      byInput.set(input, claimed);
+      return claimed;
+    }
+    const key = JSON.stringify([input.runId, input.toolUseId, input.toolName, identity]);
+    const last = checks.get(key);
+    const check =
+      last === undefined || last.seen.has(entry)
+        ? { seen: new Set<PluginHookPlanEntry>(), claimed: new Set<string>() }
+        : last;
+    check.seen.add(entry);
+    checks.set(key, check);
+    return check.claimed;
+  };
+}
+
 export function registerPluginHooks(options: RegisterPluginHooksOptions): PluginHookRegistration {
-  const { pluginId, registry, document, executor, names, handles, context = {} } = options;
+  const { pluginId, registry, document, executor, names, servers, handles, context = {} } = options;
   const onGuardFailure =
     options.onGuardFailure ?? createGuardFailureRule({ onGuardFailure: 'deny', canAsk: false });
   const plan = options.plan ?? planPluginHooks(document, executor.capabilities);
   const unregisters: Array<() => void> = [];
   const compactTriggers = new Map<string, string>();
-  const executedHandlers = new WeakMap<HookInput, Set<string>>();
+  const claimsOf = createClaims(plan.entries);
   const tracksCompactTriggers = plan.entries.some(
     (entry) => entry.status === 'ready' && entry.targetEvent === 'PostCompact',
   );
@@ -479,10 +522,18 @@ export function registerPluginHooks(options: RegisterPluginHooksOptions): Plugin
         : undefined;
     const inTranslatedNamespace = (toolName: string): boolean =>
       translated && (translatedNames === undefined || translatedNames.has(toolName));
+    const usesMcpNames = TOOL_EVENTS.has(targetEvent) && namesMcpTools(entry.matcher);
+    const allNames = (toolName: string): string[] => names?.all(toolName) ?? [toolName];
+    /** A tool that the matcher fits only by its name in Claude is shown to the hook by that name. */
+    const toMatchedName = (toolName: string): string => {
+      const all = usesMcpNames ? allNames(toolName) : [];
+      const fitting = findFittingName(entry.matcher, all, servers);
+      return fitting === undefined || all.includes(fitting) ? toolName : fitting;
+    };
     const toolNameTranslator = translated ? executor.capabilities.toPluginToolName : undefined;
     const toPluginToolName =
       toolNameTranslator === undefined
-        ? undefined
+        ? toMatchedName
         : (toolName: string): string =>
             inTranslatedNamespace(toolName)
               ? toolNameTranslator({
@@ -490,7 +541,7 @@ export function registerPluginHooks(options: RegisterPluginHooksOptions): Plugin
                   targetEvent,
                   toolName,
                 })
-              : toolName;
+              : toMatchedName(toolName);
     const toolInputTranslator = translated ? executor.capabilities.toPluginToolInput : undefined;
     const toPluginToolInput =
       toolInputTranslator === undefined
@@ -568,8 +619,8 @@ export function registerPluginHooks(options: RegisterPluginHooksOptions): Plugin
       if (firedSessionIds?.has(sessionId) === true) {
         return {};
       }
-      const handlersForInput = executedHandlers.get(event);
-      if (handlersForInput?.has(handlerIdentity) === true) {
+      const claimed = claimsOf(event, entry, handlerIdentity);
+      if (claimed.has(handlerIdentity)) {
         firedSessionIds?.add(sessionId);
         return {};
       }
@@ -595,11 +646,7 @@ export function registerPluginHooks(options: RegisterPluginHooksOptions): Plugin
        * could never claim the slot and would be permanently shadowed.
        */
       const claimAndExecute = (): HookOutput | Promise<HookOutput> => {
-        if (handlersForInput) {
-          handlersForInput.add(handlerIdentity);
-        } else {
-          executedHandlers.set(event, new Set([handlerIdentity]));
-        }
+        claimed.add(handlerIdentity);
         firedSessionIds?.add(sessionId);
         return executor.execute(request, signal);
       };
@@ -636,14 +683,18 @@ export function registerPluginHooks(options: RegisterPluginHooksOptions): Plugin
             return {};
           }
         };
-    const byName = names != null && entry.matcher !== undefined && TOOL_EVENTS.has(targetEvent);
+    const byName =
+      usesMcpNames ||
+      (names != null && entry.matcher !== undefined && TOOL_EVENTS.has(targetEvent));
     const named: HookCallback<HookEvent> = (input, signal) => {
       if (!byName || !('toolName' in input)) return hook(input, signal);
-      const fits = names.all(input.toolName).some((name) => matchesQuery(entry.matcher, name));
-      return fits ? hook(input, signal) : {};
+      const fitting = findFittingName(entry.matcher, allNames(input.toolName), servers);
+      return fitting === undefined ? {} : hook(input, signal);
     };
     const matcher: HookMatcher<HookEvent> = {
       hooks: [byName ? named : hook],
+      /** A guard judges the arguments the call runs with, after hooks that may change them. */
+      ...(targetEvent === 'PreToolUse' && { final: true }),
       ...(!runtimeFiltered && !byName && entry.matcher !== undefined && { pattern: entry.matcher }),
       ...(isGuard && { timeout: limitMs + SETTLE_MS }),
       ...(!isGuard && timeoutMs !== undefined && { timeout: timeoutMs }),
