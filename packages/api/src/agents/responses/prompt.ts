@@ -1,4 +1,4 @@
-import { EModelEndpoint } from 'librechat-data-provider';
+import { Constants, EModelEndpoint } from 'librechat-data-provider';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { PrepareResponseRunPromptParams, PreparedResponseRunPrompt } from '../remote/prompt';
@@ -7,8 +7,27 @@ import type { InternalMessage } from './service';
 import type { InputItem } from './types';
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
 import { createResponseReasoning, ResponseReasoningError } from './reasoning';
+import { listContextParts } from '../systemParts';
 
-type Agent = PrepareResponseRunPromptParams['primaryConfig'] & { summarization?: unknown };
+type Agent = PrepareResponseRunPromptParams['primaryConfig'] & {
+  summarization?: unknown;
+  toolDefinitions?: readonly { name: string }[];
+};
+
+/** The SDK adds the system message after the history has been formatted. */
+function hasInstructions(agent: Agent): boolean {
+  return Boolean(
+    agent.instructions?.trim() ||
+      agent.additional_instructions?.trim() ||
+      listContextParts(agent).some(({ text }) => text.trim()) ||
+      // These runners add their own instructions in AgentContext.
+      agent.toolDefinitions?.some(
+        ({ name }) =>
+          name === Constants.PROGRAMMATIC_TOOL_CALLING ||
+          name === Constants.BASH_PROGRAMMATIC_TOOL_CALLING,
+      ),
+  );
+}
 
 /** Apply provider-private replay after canonical formatting and content protection. */
 export function prepareResponseReasoningPrompt<T extends PreparedResponseRunPrompt>(
@@ -30,6 +49,7 @@ export function prepareResponseReasoningPrompt<T extends PreparedResponseRunProm
       endpoints?: { [EModelEndpoint.agents]?: Pick<TAgentsEndpoint, 'remoteApi'> };
     };
     summarizationConfig?: unknown;
+    checkpointInstructions?: (present: boolean) => boolean | 'legacy';
   },
 ): Omit<T, 'formattedMessages' | 'indexTokenCountMap'> & {
   formattedMessages: BaseMessage[];
@@ -37,12 +57,21 @@ export function prepareResponseReasoningPrompt<T extends PreparedResponseRunProm
   reasonState: ReturnType<typeof createResponseReasoning>;
 } {
   const { principal, primaryConfig, request, appConfig } = input;
+  const primed = Boolean(
+    prompt.initialSummary ||
+      primaryConfig.manualSkillPrimes?.length ||
+      primaryConfig.alwaysApplySkillPrimes?.length,
+  );
+  const instructions = primed || hasInstructions(primaryConfig);
+  const startedWithInstructions = input.checkpointInstructions?.(instructions) ?? instructions;
   const reasonState = createResponseReasoning(
     principal,
     primaryConfig,
     input.runAgents,
     input.key,
     {
+      instructions: instructions || startedWithInstructions !== false,
+      legacyCheckpoint: startedWithInstructions === 'legacy',
       includeEncrypted: request.include?.includes('reasoning.encrypted_content') === true,
       store: request.store === true || request.background === true,
       summarization: primaryConfig.summarization ?? input.summarizationConfig,
@@ -58,9 +87,7 @@ export function prepareResponseReasoningPrompt<T extends PreparedResponseRunProm
     input.previousMessages,
     request.input,
     request.previous_response_id,
-    !prompt.initialSummary &&
-      !primaryConfig.manualSkillPrimes?.length &&
-      !primaryConfig.alwaysApplySkillPrimes?.length,
+    startedWithInstructions === 'legacy' ? !primed : !startedWithInstructions,
   );
   return {
     ...prompt,
