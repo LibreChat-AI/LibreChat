@@ -259,6 +259,8 @@ export interface Setup {
   programs?: string;
   /** The packages in `plugins` are installed, and their programs may run. */
   plugins?: boolean;
+  /** Nothing runs without every guard that they declare. */
+  guarded?: boolean;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
   counted?: boolean;
   /** Picks the port to serve on, in place of `freePort`. */

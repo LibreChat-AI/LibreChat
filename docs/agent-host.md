@@ -113,6 +113,12 @@ process starts none and reaches them through the run process.
   `JWT_SECRET`.
 - The folder of `DEPLOYMENT_PLUGINS_DIR`, if you use one, has to be mounted into both.
   A plugin that reads messages and is missing in `agent-host` counts as a failed check there.
+- `DEPLOYMENT_PLUGIN_HOOKS` has to have the same value in `.env` and in `.env.agent-host`. Agents
+  run in `agent-host`, so without it there the hooks of plugins check no tool call.
+- With every run the run process compares its plugins, their hooks and `agentPlugins.onGuardFailure`
+  with those of the web process, and writes an error to its log when they differ. The programs
+  behind the hooks are not compared. With `agentPlugins.requireGuards: true` such runs wait until
+  both have the same.
 - If you limit the memory of `agent-host`, count these programs, of all users.
 - When the run process restarts, its programs end, and the web process connects to them again.
 

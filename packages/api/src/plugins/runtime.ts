@@ -145,6 +145,12 @@ function getExecutableHookPlugins(
     );
 }
 
+export const getDeploymentPluginFingerprint = (): string =>
+  getDeploymentPluginRegistry().fingerprint();
+
+export const requiresDeploymentPluginGuards = (): boolean =>
+  getDeploymentPluginRegistry().requireGuards;
+
 export function hasDeploymentPluginHooks(): boolean {
   return getExecutableHookPlugins().length > 0;
 }

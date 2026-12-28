@@ -1,6 +1,7 @@
 import express from 'express';
 import { Socket } from 'node:net';
 import { createServer } from 'node:http';
+import { logger } from '@librechat/data-schemas';
 import type { ErrorRequestHandler, Request, RequestHandler, Response } from 'express';
 import type { IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
@@ -31,10 +32,12 @@ import { digestToken, mintRunTicket, readRunTicket } from './ticket';
 import { createRunIntake, requireServiceToken } from './intake';
 import { readUpstreamTokens } from '~/auth/openid/upstream';
 import { FIXED_STOP_HEADER } from '~/schedules/private';
+import { setPluginHookSource } from '../hooks/source';
 import { createTurnSignInReader } from './person';
 import { createRunIngress } from './ingress';
 import { announceTurn } from './generation';
 import { deriveRunKeys } from './keys';
+import { wasNotTaken } from './taken';
 
 const token = 'service-token-'.repeat(4);
 const secret = 'web-only-secret';
@@ -1025,6 +1028,68 @@ describe('a run on a host', () => {
     const response = await post(origin, { background: true }, {}, '/api/agents/v1/responses');
     expect(await response.text()).toBe('here');
     expect(run).not.toHaveBeenCalled();
+  });
+});
+
+describe('the plugins of the two processes', () => {
+  let report: jest.SpyInstance;
+  beforeEach(() => {
+    report = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+  });
+  afterEach(() => {
+    setPluginHookSource(undefined);
+    report.mockRestore();
+  });
+
+  /** Sends runs from a web process with `theirs` to a host with `ours`, and tells how many ran. */
+  async function sendRuns(
+    theirs: string | undefined,
+    ours: string,
+    requiresGuards: boolean,
+    path = chatPath,
+  ) {
+    const fingerprint = jest.fn(() => ours);
+    const run = jest.fn((_req: Request, res: Response) => void res.json({ ran: true }));
+    const url = await host(run);
+    const origin = await web({ url, token });
+    const responses: globalThis.Response[] = [];
+    for (let i = 0; i < 2; i++) {
+      setPluginHookSource({
+        hasHooks: () => true,
+        register: () => 0,
+        requiresGuards: () => requiresGuards,
+        ...(theirs !== undefined && { fingerprint: fingerprint.mockReturnValueOnce(theirs) }),
+      });
+      responses.push(await post(origin, { model: 'agent-1' }, {}, path));
+    }
+    return { ran: run.mock.calls.length, responses };
+  }
+
+  it.each([
+    ['are the same', 'same', 'same', true],
+    ['are the same, not required', 'same', 'same', false],
+    ['are unknown to an older release', undefined, 'ours', true],
+  ])('%s: the run starts, and nothing is reported', async (_case, theirs, ours, required) => {
+    expect((await sendRuns(theirs, ours, required)).ran).toBe(2);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('differ: the run starts, and that is reported once', async () => {
+    expect((await sendRuns('other-1', 'ours', false)).ran).toBe(2);
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(report).toHaveBeenCalledWith(expect.stringContaining('DEPLOYMENT_PLUGIN_HOOKS'));
+  });
+
+  it.each([
+    ['other-2', chatPath],
+    ['other-3', '/api/agents/v1/responses'],
+  ])('differ and are required: %s starts no run, which can be sent again', async (theirs, path) => {
+    const { ran, responses } = await sendRuns(theirs, 'ours', true, path);
+    expect(ran).toBe(0);
+    expect(responses.map(({ status }) => status)).toEqual([503, 503]);
+    expect(responses[0].headers.get('retry-after')).toBe('1');
+    expect(wasNotTaken(responses[0])).toBe(true);
+    expect(report).toHaveBeenCalledTimes(1);
   });
 });
 

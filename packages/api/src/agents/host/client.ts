@@ -10,6 +10,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { TURN_GENERATION_HEADER } from './generation';
 import { releaseAgentStartup } from '../startup';
 import { RUN_HANDOVER_PATHS } from './handover';
+import { describePlugins } from './plugins';
 import { NOT_TAKEN_HEADER } from './taken';
 import { forbidRepeat } from '../repeat';
 import { isTurn } from './turn';
@@ -194,6 +195,7 @@ export function sendRun(
         authorization: `Bearer ${target.token}`,
         'content-type': 'application/json',
         'content-length': body.length,
+        ...describePlugins(),
       },
     });
     upstream.once('socket', (socket) => {
