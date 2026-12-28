@@ -2,7 +2,7 @@ import type { Request, RequestHandler, Response } from 'express';
 import type { ProtectionFinding } from '../types';
 import type { UserTextKeyOptions } from './keys';
 import type { TextPolicy } from './redact';
-import { createWriterKeys, findPrivateTexts, messageText, replacesText } from './redact';
+import { createWriterKeys, findPrivateTexts, markerOf, messageText, replacesText } from './redact';
 import { contentFilterBlockResponse } from '../../middleware/contentFilter';
 import { inspectContent } from '../runtime';
 import { withArticle } from '../label';
@@ -40,10 +40,6 @@ interface Slot {
 }
 
 const TEXT_PARTS = new Set<unknown>(['text', 'input_text', 'output_text']);
-
-/** Without digits, so that no rule for numbers finds something in a marker. 64 bits of the digest. */
-const toLetters = (hex: string): string =>
-  Array.from(hex.slice(0, 16), (digit) => String.fromCharCode(97 + parseInt(digit, 16))).join('');
 
 const isFields = (value: unknown): value is Fields =>
   value != null && typeof value === 'object' && !Array.isArray(value);
@@ -110,9 +106,7 @@ export function createRemoteTextRedaction(
       const found = findPrivateTexts(texts, policy);
       if (!found) return 0;
       const { cipher } = await readKey(req.user?.id ?? '');
-      const written = found.write(
-        ({ type, value }) => `[${type}_1_${toLetters(cipher.revision(['value', type, value]))}]`,
-      );
+      const written = found.write(markerOf(cipher));
       slots.forEach(({ holder: part, key }, index) => {
         part[key] = written[index];
       });

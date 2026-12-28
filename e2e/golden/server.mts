@@ -200,6 +200,8 @@ export interface Setup {
   reported?: boolean;
   /** Addresses in a person's own text are replaced before anything reads it. */
   redacted?: boolean;
+  /** A schedule may write into a chat that exists. */
+  fixed?: boolean;
   /** Decisions on tool calls are recorded in the audit log. */
   audited?: boolean;
   /** Another checkout whose build this server runs, such as the one before a change. */
