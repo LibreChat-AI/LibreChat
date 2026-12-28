@@ -12,18 +12,22 @@ export type ToolProgressEmitter = (event: ToolProgressEvent) => void;
  */
 const PAUSE_MS = 1000;
 const MAX_MESSAGE = 300;
+/** Longer than this it says nothing about progress, and the filters would have to read all of it. */
+const MAX_READ = 10_000;
 
 /** Control and format characters, line breaks, and marks that turn the direction of the text. */
 const UNSEEN = /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069\s]+/gu;
 /** Half of a character that was cut in two. */
 const CUT = /[\uD800-\uDBFF]$/;
 
-/** One line of plain text. The server wrote it, so nothing in it is trusted. */
-function toLine(message: string): string {
-  const line = message
-    .slice(0, MAX_MESSAGE * 4)
-    .replace(UNSEEN, ' ')
-    .trim();
+/**
+ * One line of plain text. The server wrote it, so nothing in it is trusted. The filters read it
+ * whole, as it came and as one line: they would not know a secret that was cut in two.
+ */
+function toLine(message: string | undefined, mayShow: (message: string) => boolean): string {
+  if (!message || message.length > MAX_READ) return '';
+  const line = message.replace(UNSEEN, ' ').trim();
+  if (!line || !mayShow(message) || (line !== message && !mayShow(line))) return '';
   return line.length > MAX_MESSAGE ? `${line.slice(0, MAX_MESSAGE).replace(CUT, '')}…` : line;
 }
 
@@ -61,13 +65,13 @@ export function createToolProgressReporter({
     timer = setTimeout(send, PAUSE_MS);
     timer.unref();
     try {
-      const line = message ? toLine(message) : '';
+      const line = toLine(message, mayShow);
       emit({
         tool_call_id: toolCallId,
         ...(runId != null && { runId }),
         progress,
         ...(total != null && { total }),
-        ...(line && mayShow(line) && { message: line }),
+        ...(line && { message: line }),
       });
     } catch {
       /** The stream is gone. The call goes on. */

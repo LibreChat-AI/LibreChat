@@ -52,7 +52,7 @@ describe('createToolProgressReporter', () => {
 
   it('cuts a long message and never half of a character', () => {
     const { sent, report } = setup();
-    report({ progress: 1, message: `${'a'.repeat(299)}😀${'b'.repeat(100_000)}` });
+    report({ progress: 1, message: `${'a'.repeat(299)}😀${'b'.repeat(9_000)}` });
     expect(sent[0].message).toBe(`${'a'.repeat(299)}…`);
   });
 
@@ -65,6 +65,28 @@ describe('createToolProgressReporter', () => {
       { tool_call_id: 'call-1', runId: 'run-1', progress: 1, total: 3 },
       { tool_call_id: 'call-1', runId: 'run-1', progress: 2, total: 3 },
     ]);
+  });
+
+  it('lets the filters read the whole message, not what is left after the cut', () => {
+    const { sent, report } = setup((message) => !/219-09-9999|project alpha|KEY\n/.test(message));
+    const blocked = [
+      `${'a'.repeat(289)} 219-09-9999`,
+      `${'a'.repeat(5000)} 219-09-9999`,
+      'project\nalpha',
+      'KEY\nabc',
+    ];
+    for (const message of blocked) {
+      report({ progress: 1, message });
+      jest.advanceTimersByTime(1000);
+    }
+    expect(sent).toHaveLength(blocked.length);
+    for (const event of sent) expect(event).not.toHaveProperty('message');
+  });
+
+  it('leaves out a message that is too long to be a line about progress', () => {
+    const { sent, report } = setup();
+    report({ progress: 1, message: 'a'.repeat(10_001) });
+    expect(sent[0]).not.toHaveProperty('message');
   });
 
   it('never throws', () => {
