@@ -468,6 +468,7 @@ const ChatForm = memo(function ChatForm({
     isSubmitting,
     conversationId,
     editToComposer,
+    settleText,
   });
   /* Surfaces outside the composer (a steer cancelled from the thread) re-home
      their words through the same guarded restore the queue rail gets as a

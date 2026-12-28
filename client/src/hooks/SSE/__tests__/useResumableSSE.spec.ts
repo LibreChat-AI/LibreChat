@@ -245,6 +245,7 @@ jest.mock('@librechat/chat/react', () => ({
   useSteerConvert: () => mockConvertSteersToQueued,
   useEventHandlers: jest.fn(() => ({
     errorHandler: mockErrorHandler,
+    refusedHandler: mockRefusedHandler,
     finalHandler: mockFinalHandler,
     createdHandler: mockCreatedHandler,
     attachmentHandler: jest.fn(),
@@ -281,6 +282,7 @@ jest.mock('~/hooks/SSE/steer', () => ({
 }));
 
 const mockErrorHandler = jest.fn();
+const mockRefusedHandler = jest.fn();
 const mockFinalHandler = jest.fn();
 const mockCreatedHandler = jest.fn();
 const mockStepHandler = jest.fn();
@@ -435,6 +437,7 @@ describe('useResumableSSE', () => {
     mockSSEInstances.length = 0;
     localStorage.clear();
     mockErrorHandler.mockClear();
+    mockRefusedHandler.mockClear();
     mockFinalHandler.mockClear();
     mockCreatedHandler.mockClear();
     mockStepHandler.mockClear();
@@ -3755,6 +3758,7 @@ describe('useResumableSSE', () => {
     }
     expect(post).toHaveBeenCalledTimes(120);
     expect(mockErrorHandler).not.toHaveBeenCalled();
+    expect(mockRefusedHandler).not.toHaveBeenCalled();
 
     for (let i = 0; i < 10; i++) {
       await advanceRetryTimer(1000);
@@ -3762,8 +3766,9 @@ describe('useResumableSSE', () => {
     expect(post).toHaveBeenCalledTimes(121);
     const ids = post.mock.calls.map(([, payload]) => payload.clientRequestId);
     expect(new Set(ids).size).toBe(1);
-    expect(mockErrorHandler).toHaveBeenCalledTimes(1);
-    expect(JSON.stringify(mockErrorHandler.mock.calls[0][0].data)).toContain(refusal.error);
+    expect(mockRefusedHandler).toHaveBeenCalledTimes(1);
+    expect(mockRefusedHandler.mock.calls[0][0].error).toContain(refusal.error);
+    expect(mockErrorHandler).not.toHaveBeenCalled();
     expect(mockSSEInstances).toHaveLength(0);
     post.mockReset();
     unmount();

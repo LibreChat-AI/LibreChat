@@ -284,7 +284,13 @@ async function requestGeneration(
   if (signal?.aborted) {
     return null;
   }
-  host.events.showStartFailure(currentSubmission, errorData);
+  if (networkAttempts > 0) {
+    host.events.showStartFailure(currentSubmission, errorData, undefined, startError, {
+      hadNetworkRetry: true,
+    });
+  } else {
+    host.events.showStartFailure(currentSubmission, errorData, undefined, startError);
+  }
   host.pane.setShowStopButton(false);
   host.pane.setIsSubmitting(false);
   host.pane.setSubmission(null);

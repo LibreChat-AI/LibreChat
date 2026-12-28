@@ -70,7 +70,9 @@ export default function EditContentParts({
   );
   /** What was written here and kept back by a plugin; this editor opened again for it. */
   const held =
-    heldSend?.retry.kind === 'edit' && heldSend.retry.messageId === messageId
+    heldSend?.refusal != null &&
+    heldSend.retry.kind === 'edit' &&
+    heldSend.retry.messageId === messageId
       ? { refusal: heldSend.refusal, text: heldSend.retry.draft.text }
       : null;
   const [returned] = useState(held?.text);
