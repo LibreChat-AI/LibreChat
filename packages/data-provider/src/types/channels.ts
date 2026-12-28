@@ -19,6 +19,7 @@ export const SLACK_CHANNEL_BOT_SCOPES = [
   'channels:history',
   'groups:history',
   'users:read',
+  'users:read.email',
 ] as const;
 /** A shared workspace's routing picker lists public channels and the private ones the bot is in. */
 export const SLACK_WORKSPACE_PICKER_SCOPES = ['channels:read', 'groups:read'] as const;

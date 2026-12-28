@@ -208,6 +208,7 @@ export function createChannelIdentityHandlers(
           );
           return {
             ...(profile?.name && { actorName: profile.name }),
+            ...(profile?.missing === 'missing_scope' && { requiresSlackReconnect: true }),
             /** Only whether they are the same: the address itself is nobody else's to see. */
             ...(profile?.email &&
               account.success && { emailMatches: isSameEmail(profile.email, account.data.email) }),

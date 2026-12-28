@@ -571,7 +571,7 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       secret: string,
       describe?: (
         origin: ChannelExternalIdentity,
-      ) => Promise<Pick<ChannelLinkView, 'actorName' | 'emailMatches'>>,
+      ) => Promise<Pick<ChannelLinkView, 'actorName' | 'emailMatches' | 'requiresSlackReconnect'>>,
     ): Promise<ChannelIdentityResult<ChannelLinkView>> {
       const record = await ticket(principal, secret);
       if (!record || record.state === 'revoked') return failure('invalid_ticket');

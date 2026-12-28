@@ -27,6 +27,17 @@ the app again: Slack grants a new scope only then. See
 [Manage a manual connection](https://www.librechat.ai/docs/features/agent_channels/slack/manual_setup#manage-a-manual-connection).
 LibreChat keeps asking Slack, so the channel does not have to be activated again.
 
+## Slack account linking
+
+New Slack links require the same verified email on the Slack and LibreChat
+accounts. Before upgrading, add the `users:read.email` bot scope to dedicated
+Slack apps and reinstall them. For a shared workspace, update the manifest and
+reconnect the workspace. The generated manifests and workspace authorization
+request include the scope.
+
+Review existing active links if you suspect an incorrect account binding.
+Users can revoke a link and create a new one with the matching verified account.
+
 ## Amazon DocumentDB and secondary reads
 
 As of v0.8.9, conversation saves can use transactions on DocumentDB. A missing

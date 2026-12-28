@@ -61,6 +61,8 @@ export interface ChannelLinkView {
   actorName?: string;
   /** On the link page only: whether both accounts have the same email. Absent where unknown. */
   emailMatches?: boolean;
+  /** The Slack app needs to be reinstalled before it can verify the account. */
+  requiresSlackReconnect?: boolean;
   /** Sanitized human-readable Slack @handle (without leading @) when resolved. */
   actorHandle?: string;
   /** Active Slack workspace name when resolved. */
