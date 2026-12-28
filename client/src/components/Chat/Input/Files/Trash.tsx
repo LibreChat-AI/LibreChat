@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { isAxiosError } from 'axios';
 import { atom, useAtom } from 'jotai';
 import { MenuButton } from '@ariakit/react';
 import { getFileType } from '@librechat/chat/components';
@@ -14,7 +15,7 @@ import {
   FileIcon,
   disabledInkClasses,
 } from '@librechat/client';
-import type { TrashedFile } from 'librechat-data-provider';
+import type { TrashedFile, TrashPurgeFailure } from 'librechat-data-provider';
 import useFileTrash from '~/hooks/Files/useFileTrash';
 import { formatFileSize, cn } from '~/utils';
 import { useLocalize } from '~/hooks';
@@ -51,6 +52,9 @@ export default function Trash() {
   const visibility = useMemo(() => atom<string | undefined>(undefined), []);
   const [menu, setMenu] = useAtom(visibility);
   const busy = restore.isLoading || purge.isLoading;
+  const blocked =
+    isAxiosError<TrashPurgeFailure>(purge.error) &&
+    purge.error.response?.data?.code === 'FILE_CLEANUP_BLOCKED';
   const [clock, setClock] = useState(Date.now);
   const now = Math.max(clock, query.dataUpdatedAt);
   const visible = useMemo(
@@ -127,7 +131,9 @@ export default function Trash() {
         )}
       >
         {(restore.isError || purge.isError || Boolean(restore.data?.failed.length)) && (
-          <Alert variant="error">{localize('com_files_trash_change_error')}</Alert>
+          <Alert variant="error">
+            {localize(blocked ? 'com_files_delete_setup' : 'com_files_trash_change_error')}
+          </Alert>
         )}
         {isEmpty && <EmptyState icon={Trash2} title={localize('com_files_trash_empty')} />}
         {!small && <div aria-hidden="true" style={{ height: rows[0]?.start ?? 0 }} />}

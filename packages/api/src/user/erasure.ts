@@ -16,7 +16,7 @@ import {
   cleanupDeletedMCPServerOAuthUsers,
   prepareMCPServerOAuthDeletion,
 } from '../mcp/oauth/cleanup';
-import { assertRetainedFileCleanup, assertVectorOwnership } from '../files/eligibility';
+import { getCleanupRefusal } from '../files/eligibility';
 import { describeFileLock } from '../files/locks';
 import { AccountFilesError } from './files';
 
@@ -540,25 +540,17 @@ function preflightFiles(
       kept.push({ ...lock, filename: file.filename, locked: true });
       continue;
     }
-    try {
-      assertRetainedFileCleanup(
-        file.embedded,
-        getCodeEnvRefs(file.metadata).length > 0,
-        config?.retainedFileCleanup,
-      );
-      if (file.embedded === true) {
-        if (!ragEnabled) throw new Error('RAG API is not configured');
-        assertVectorOwnership(file, config?.vectorOwnershipTrackingStart);
-      }
-    } catch (error) {
-      if (!(error instanceof Error)) throw error;
+    const reason =
+      getCleanupRefusal(file, config) ??
+      (file.embedded === true && !ragEnabled ? 'RAG API is not configured: set RAG_API_URL' : null);
+    if (reason != null) {
       blocked.push({
         recordId: file._id?.toString(),
         fileId: file.file_id,
         tenantId: file.tenantId ?? null,
-        reason: error.message,
+        reason,
       });
-      kept.push({ file_id: file.file_id, filename: file.filename, locked: false });
+      kept.push({ file_id: file.file_id, filename: file.filename, locked: false, reason });
     }
   }
   if (blocked.length > 0) {

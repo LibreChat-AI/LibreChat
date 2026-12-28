@@ -6,7 +6,14 @@ const MAX_LISTED = 5;
 
 export type OperatorFilesFailure = Omit<AccountFilesFailure, 'filenames'> & { fileIds: string[] };
 
-export type KeptFile = { file_id: string; filename?: string; locked: boolean; until?: string };
+export type KeptFile = {
+  file_id: string;
+  filename?: string;
+  locked: boolean;
+  until?: string;
+  /** Set when this server is not set up to delete the file. For operators only. */
+  reason?: string;
+};
 
 /**
  * Account deletion stopped because files could not be removed. Its message carries ids only,
@@ -17,6 +24,7 @@ export class AccountFilesError extends Error {
   readonly count: number;
   readonly fileIds: string[];
   readonly until?: string;
+  readonly reasons: string[];
   readonly #filenames: string[];
 
   constructor(files: KeptFile[]) {
@@ -26,7 +34,9 @@ export class AccountFilesError extends Error {
       `Account deletion stopped: ${files.length} file(s) ${locked ? 'locked by an upload' : 'not deleted'} (${fileIds.join(', ')}${files.length > MAX_LISTED ? ', ...' : ''})`,
     );
     this.name = 'AccountFilesError';
-    this.code = locked ? 'ACCOUNT_FILES_LOCKED' : 'ACCOUNT_FILES_NOT_DELETED';
+    this.reasons = [...new Set(files.flatMap(({ reason }) => reason || []))];
+    if (this.reasons.length > 0) this.code = 'ACCOUNT_FILES_BLOCKED';
+    else this.code = locked ? 'ACCOUNT_FILES_LOCKED' : 'ACCOUNT_FILES_NOT_DELETED';
     this.count = files.length;
     this.fileIds = fileIds;
     this.#filenames = files.flatMap(({ filename }) => filename || []).slice(0, MAX_LISTED);
@@ -59,7 +69,10 @@ export class AccountFilesError extends Error {
 export function sendAccountDeletionFailure(res: Response, error: unknown): Response {
   const message = 'Something went wrong.';
   if (!(error instanceof AccountFilesError)) return res.status(500).json({ message });
-  return res.status(error.status).json({ message, ...error.toOwnerFailure() });
+  return res.status(error.status).json({
+    message: error.code === 'ACCOUNT_FILES_BLOCKED' ? 'Your account was not deleted.' : message,
+    ...error.toOwnerFailure(),
+  });
 }
 
 /** Tells an operator on the command line why an account was kept, without file names. */
@@ -71,5 +84,6 @@ export function describeAccountDeletionFailure(error: unknown): string {
       ? ' If no upload is running, list the locks with: npm run recover-code-uploads -- --user <user id>'
       : '';
   const until = error.until ? ` They can be deleted after ${error.until}.` : '';
-  return `${retry}\n${error.message}.${until}${next}`;
+  const reasons = error.reasons.map((reason) => `\n- ${reason}`).join('');
+  return `${retry}\n${error.message}.${until}${next}${reasons}`;
 }

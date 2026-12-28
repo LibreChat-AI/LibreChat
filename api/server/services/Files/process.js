@@ -254,6 +254,7 @@ const processDeleteRequest = async ({ req, files }) => {
       userId: req.user.id,
       tenantId: req.user.tenantId,
       settleHours: req.config?.fileConfig?.vectorUploadSettleHours,
+      fileConfig: req.config?.fileConfig,
     },
     {
       deleteFiles: db.deleteFiles,

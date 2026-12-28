@@ -163,7 +163,10 @@ export const useDeleteFilesMutation = (
       if (!silent) {
         showToast(
           failed.size > 0
-            ? { message: describeFailure(data?.lockedFiles), status: 'error' }
+            ? {
+                message: describeFailure(data?.lockedFiles, Boolean(data?.blockedFileIds?.length)),
+                status: 'error',
+              }
             : { message: localize('com_ui_delete_success'), status: 'success' },
         );
       }

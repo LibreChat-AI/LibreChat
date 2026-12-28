@@ -129,7 +129,14 @@ function deleter(switchedOn: Setup) {
         .catch(() => failedFileIds.push(file.file_id));
     }
     return finalizeFileDeletion(
-      { deletedFileIds, failedFileIds, removedFileIds, files: files as never, userId },
+      {
+        deletedFileIds,
+        failedFileIds,
+        removedFileIds,
+        files: files as never,
+        userId,
+        fileConfig: config(switchedOn).fileConfig,
+      },
       {
         deleteFiles: methods.deleteFiles,
         removeAgentResourceFilesFromAllAgents: methods.removeAgentResourceFilesFromAllAgents,
@@ -186,7 +193,8 @@ it('keeps a file in Trash, restorable, when the delete was refused before removi
   await request(server).post('/trash/notes').expect(204);
 
   await request(server).delete('/trash/notes').expect(503);
-  await request(server).delete('/trash/notes').expect(503);
+  const { body } = await request(server).delete('/trash/notes').expect(503);
+  expect(body).toEqual({ code: 'FILE_CLEANUP_BLOCKED' });
 
   const [file] = await listed(server);
   expect(file).toMatchObject({ file_id: 'notes' });
@@ -201,7 +209,8 @@ it('keeps a partly deleted file in Trash without restore until deleting it again
   await request(server).post('/trash/notes').expect(204);
   ragDown = true;
 
-  await request(server).delete('/trash/notes').expect(503);
+  const { body } = await request(server).delete('/trash/notes').expect(503);
+  expect(body.code).toBeUndefined();
 
   expect(await listed(server)).toMatchObject([{ file_id: 'notes', deletion: 'failed' }]);
   await request(server).post('/trash/notes/restore').expect(404);
@@ -318,4 +327,18 @@ it.each([
   expect(await File.exists({ file_id: 'notes' })).toBeNull();
   if ('metadata' in copies) expect(codeCopies).toBe(0);
   await expect(readFile(bytes())).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it.each([
+  ['names the files this server is not set up to delete', false, false, ['notes']],
+  ['leaves an outage unnamed', true, true, undefined],
+] as const)('%s', async (_case, switchedOn, down, blocked) => {
+  ragDown = down;
+  await addFile();
+  const files = await File.find({ file_id: 'notes' }).lean();
+
+  const outcome = await deleter(switchedOn)({ files } as never);
+
+  expect(outcome.failedFileIds).toEqual(['notes']);
+  expect(outcome.blockedFileIds).toEqual(blocked);
 });

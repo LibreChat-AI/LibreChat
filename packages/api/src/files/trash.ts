@@ -5,8 +5,8 @@ import {
   SORT_ORDERS,
   tenantStorage,
 } from '@librechat/data-schemas';
+import type { FileListSortOrder, TrashPage, TrashPurgeFailure } from 'librechat-data-provider';
 import type { AppConfig, ListTrashedFilesOptions } from '@librechat/data-schemas';
-import type { FileListSortOrder, TrashPage } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import type { FileSweepHandle } from './sweep';
 import type { FileLockDeps } from './locks';
@@ -18,6 +18,7 @@ import {
 import { parseStrictLimit, resolveMaxLimit, resolveMaxSearchLength } from './list';
 import { findFileLocks, getSearchSettledBefore } from './locks';
 import { createConcurrencyLimiter } from '~/utils/promise';
+import { getCleanupRefusal } from './eligibility';
 import { getBasePath } from '~/utils/path';
 
 type Scope = { userId: string; tenantId?: string | null };
@@ -304,7 +305,10 @@ export function createTrashHandlers(
         req.config?.fileTrashPurgeLeaseHours,
       );
       if (!file) return void res.sendStatus(404);
-      return void res.sendStatus((await removeClaimedFile(deps, file, req.config)) ? 204 : 503);
+      if (await removeClaimedFile(deps, file, req.config)) return void res.sendStatus(204);
+      if (getCleanupRefusal(file, req.config?.fileConfig) == null) return void res.sendStatus(503);
+      const failure: TrashPurgeFailure = { code: 'FILE_CLEANUP_BLOCKED' };
+      return void res.status(503).json(failure);
     } catch {
       logger.error('[files/trash] Could not purge file');
       return void res.sendStatus(500);

@@ -854,7 +854,7 @@ describe('eraseUserData', () => {
           },
           deps,
         ),
-      ).rejects.toMatchObject({ code: 'ACCOUNT_FILES_NOT_DELETED', count: 1 });
+      ).rejects.toMatchObject({ code: 'ACCOUNT_FILES_BLOCKED', count: 1 });
       expect(deps.openCheckpointDeletion).not.toHaveBeenCalled();
       expect(deps.deleteStoredFiles).not.toHaveBeenCalled();
       expect(await count('Conversation', { user: userId })).toBe(1);
@@ -877,7 +877,7 @@ describe('eraseUserData', () => {
     const { deps } = createDeps();
     const params = { userId };
     await expect(eraseUserData(params, deps)).rejects.toMatchObject({
-      code: 'ACCOUNT_FILES_NOT_DELETED',
+      code: 'ACCOUNT_FILES_BLOCKED',
       fileIds: ['legacy'],
     });
     const recovery = {

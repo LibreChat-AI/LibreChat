@@ -567,7 +567,7 @@ describe('createDeleteFileWithSecondaryStorage', () => {
     async (enabled) => {
       const { primary, vectors, code, remove } = setup();
       const staged = { ...req, config: { fileConfig: { retainedFileCleanup: enabled } } };
-      await expect(remove(staged, file)).rejects.toThrow('requires upgraded readers');
+      await expect(remove(staged, file)).rejects.toThrow('fileConfig.retainedFileCleanup');
       expect(primary).not.toHaveBeenCalled();
       expect(vectors).not.toHaveBeenCalled();
       expect(code).not.toHaveBeenCalled();
@@ -579,7 +579,7 @@ describe('createDeleteFileWithSecondaryStorage', () => {
     const { primary, code, vectors, remove } = setup();
     const codeOnly = { ...file, embedded: false };
     await expect(remove({ ...req, config: { fileConfig: {} } }, codeOnly)).rejects.toThrow(
-      'requires upgraded readers',
+      'fileConfig.retainedFileCleanup',
     );
     expect(primary).not.toHaveBeenCalled();
     expect(code).not.toHaveBeenCalled();

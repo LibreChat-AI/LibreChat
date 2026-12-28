@@ -6,6 +6,7 @@ import type {
 import type { FileDeletionOutcome } from './deletion';
 import type { FileLockDeps } from './locks';
 import { getSafeErrorMetadata } from '../utils/errors';
+import { getCleanupRefusal } from './eligibility';
 import { findFileLocks } from './locks';
 
 export type FinalizedDeletion = FileDeletionOutcome &
@@ -21,6 +22,7 @@ export async function finalizeFileDeletion(
     userId,
     tenantId,
     settleHours,
+    fileConfig,
   }: {
     deletedFileIds: string[];
     failedFileIds: string[];
@@ -31,6 +33,8 @@ export async function finalizeFileDeletion(
     tenantId?: string;
     /** `fileConfig.vectorUploadSettleHours` of the request. */
     settleHours?: number;
+    /** `fileConfig` of the request, which says which copies this server may delete. */
+    fileConfig?: Parameters<typeof getCleanupRefusal>[1];
   },
   {
     deleteFiles,
@@ -58,10 +62,14 @@ export async function finalizeFileDeletion(
   const pending = [...new Set(deletedFileIds)].filter((id) => !failed.has(id));
   const finish = async (deletedFileIds: string[]): Promise<FinalizedDeletion> => {
     const intactFileIds = removed ? [...failed].filter((id) => !removed.has(id)) : [];
+    const blockedFileIds = files
+      .filter((file) => failed.has(file.file_id) && getCleanupRefusal(file, fileConfig) != null)
+      .map((file) => file.file_id);
     const outcome = {
       deletedFileIds,
       failedFileIds: [...failed],
       ...(intactFileIds.length > 0 && { intactFileIds }),
+      ...(blockedFileIds.length > 0 && { blockedFileIds }),
     };
     const partial = files
       .filter((file) => failed.has(file.file_id) && removed?.has(file.file_id))
