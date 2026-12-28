@@ -82,6 +82,8 @@ const value = <T>(result: ChannelIdentityResult<T>): T => {
   return result.value;
 };
 
+const slackEmails = new Map<string, string>();
+
 beforeAll(async () => {
   mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
@@ -116,8 +118,8 @@ beforeEach(async () => {
   });
   await tenantStorage.run({ tenantId }, async () => {
     users = await models.User.create([
-      { email: 'a@example.test', name: 'Account A', role: 'USER' },
-      { email: 'b@example.test', name: 'Account B', role: 'USER' },
+      { email: 'a@example.test', emailVerified: true, name: 'Account A', role: 'USER' },
+      { email: 'b@example.test', emailVerified: true, name: 'Account B', role: 'USER' },
     ]);
     await models.Role.create({
       name: 'USER',
@@ -167,6 +169,7 @@ beforeEach(async () => {
     identityStorage: createChannelIdentityStorage(mongoose),
     getConfig: async () => ({ enabled: true }),
     findUser: (id) => db.findUser({ _id: id }),
+    readSlackProfile: async (_channel, actor) => ({ email: slackEmails.get(actor) }),
     getRole: (name) => models.Role.findOne({ name }),
     isPrincipalActive: async () => true,
     getAgentPermissions: async (_id, user) => acl.get(user.id) ?? 0,
@@ -1635,6 +1638,7 @@ async function link(
   options?: ChannelLinkIssueOptions,
   channelId = 'channel',
 ) {
+  slackEmails.set(actor, user.email);
   const channel = (await db.getAgentChannel(channelId))!;
   const identity = channelExternalIdentity(channel, actor);
   const issued = value(await authority.identity.issue(identity, options));
@@ -1644,6 +1648,22 @@ async function link(
   const accepted = value(await authority.identity.accept(principal, ticket, preview.revision));
   return value(await authority.identity.confirm(identity, accepted.linkId, accepted.revision));
 }
+
+it(
+  'does not accept a Slack link in a different signed-in LibreChat account',
+  scoped(async () => {
+    const channel = (await db.getAgentChannel('channel'))!;
+    slackEmails.set('U1', users[0].email);
+    const issued = value(await authority.identity.issue(channelExternalIdentity(channel, 'U1')));
+    const ticket = new URL(issued.url).hash.slice(1);
+    const forwarded = { tenantId, userId: users[1].id, accountLabel: 'Account B' };
+    const pending = value(await authority.identity.preview(forwarded, ticket));
+    expect(await authority.identity.accept(forwarded, ticket, pending.revision)).toEqual({
+      ok: false,
+      error: { code: 'forbidden' },
+    });
+  }),
+);
 
 it(
   'routes same-thread A and B to their own linked principals and independent histories through actual service handlers',

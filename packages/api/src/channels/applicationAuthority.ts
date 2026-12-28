@@ -73,6 +73,7 @@ export function createChannelApplicationAuthority(
         ),
       onError: deps.onLinkReplyError ?? (() => {}),
     },
+    readSlackProfile: deps.readSlackProfile,
     findUser: deps.findUser,
     getRole: deps.getRole,
     isPrincipalActive: deps.isPrincipalActive,
