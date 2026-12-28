@@ -6,13 +6,18 @@ import type { Agents, TMessage, ToolRating } from 'librechat-data-provider';
 import type { ToolCallGroupExpansionState } from '../parts/ToolCallGroup';
 import type { PartProps } from '../partTypes';
 import {
+  useKeptFocus,
+  useReplyMemory,
+  ReplyContext,
+  createReplyMemories,
+} from '../../react/parts/memory';
+import {
   applyToolCallCompleted,
   applyToolCallDelta,
   applyToolRating,
 } from '../../core/steps/tools';
 import { createMessagePartsHost } from '../../__fixtures__/partsHost';
 import { MessagePartsHostProvider } from '../../react/host';
-import { useReplyMemory } from '../../react/parts/memory';
 import { applyPendingAction } from '../../core/pending';
 import { initEnglish } from '../../__fixtures__/i18n';
 import ApprovalProvider from '../approval/context';
@@ -367,6 +372,34 @@ describe('panels a person opened or closed', () => {
 
     rerender(<Turn message={message} live={false} messageId="sibling" />);
     expect(thought()).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('keeps focus in a reply box that is built again around it', () => {
+    const reply = { memory: createReplyMemories().read('answer'), keyAt: String };
+    function Row() {
+      return (
+        <div ref={useKeptFocus<HTMLDivElement>('row:call')}>
+          <textarea aria-label="Reply" />
+        </div>
+      );
+    }
+    const page = (grouped: boolean) => (
+      <ReplyContext.Provider value={reply}>
+        {grouped ? (
+          <section>
+            <Row />
+          </section>
+        ) : (
+          <Row />
+        )}
+      </ReplyContext.Provider>
+    );
+    const view = render(page(false));
+    screen.getByRole('textbox', { name: 'Reply' }).focus();
+
+    view.rerender(page(true));
+
+    expect(screen.getByRole('textbox', { name: 'Reply' })).toHaveFocus();
   });
 
   it('keeps the memory of a text-only reply only for the text it had', () => {

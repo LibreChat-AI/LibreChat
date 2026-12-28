@@ -271,7 +271,8 @@ export function useReplyMemory(
   return shown.current!.memory;
 }
 
-const FOCUSABLE = 'button, summary, a[href], [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE =
+  'button, summary, a[href], input, textarea, select, [tabindex]:not([tabindex="-1"])';
 
 /**
  * Keeps keyboard focus on a row or wrapper that React builds again around it, as when a call
