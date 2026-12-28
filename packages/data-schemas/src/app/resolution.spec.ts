@@ -1878,6 +1878,31 @@ describe('getConfigOverrideIssues', () => {
     ).toEqual(['registration.oauthStateTtlMs', 'balance.enabled', 'interface.contextCost']);
   });
 
+  it('validates HTTP fields on a server that inherits its transport from the URL', () => {
+    const base = {
+      mcpServers: { demo: { url: 'https://mcp.example.com/mcp' } },
+    } as Partial<TCustomConfig>;
+    const proxy = 'ftp://proxy.example.com:3128';
+    const field = 'mcpServers.demo.proxy';
+    expect(paths(getConfigOverrideIssues({ mcpServers: { demo: { proxy } } }, base))).toEqual([
+      field,
+    ]);
+    expect(
+      paths(
+        getConfigFieldIssues({ [field]: proxy, 'mcpServers.demo.headers': { Accept: 3 } }, base),
+      ),
+    ).toEqual(['mcpServers.demo.headers.Accept', field]);
+    expect(getConfigFieldIssues({ [field]: 'https://proxy.example.com' }, base)).toEqual([]);
+    expect(paths(getConfigFieldIssues({ [field]: proxy }))).toEqual([field]);
+    expect(paths(getConfigFieldIssues({ 'mcpServers.demo.type': 'sse', [field]: proxy }))).toEqual([
+      field,
+    ]);
+    expect(getConfigFieldIssues({ 'mcpServers.demo.title': 123 }, base)[0]?.params).toEqual({
+      expected: 'string',
+      received: 'number',
+    });
+  });
+
   it('judges a union by the branch the value was written for', () => {
     expect(paths(getConfigOverrideIssues({ memory: { agent: { id: 5 } } }))).toEqual([
       'memory.agent.id',
