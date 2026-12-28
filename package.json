@@ -133,6 +133,7 @@
     "test:turbo": "turbo run test:ci --concurrency=2",
     "e2e:update": "npm run e2e:prepare && playwright test --config=e2e/playwright.config.local.ts --update-snapshots",
     "e2e:report": "npx playwright show-report e2e/playwright-report",
+    "lint:files": "node scripts/lint.mjs --pass-on-unpruned-suppressions",
     "lint:fix": "npm run build:client-package && eslint . --fix --pass-on-unpruned-suppressions",
     "lint": "npm run build:client-package && eslint . --pass-on-unpruned-suppressions",
     "lint:design:record": "npm run build:client-package && eslint --no-warn-ignored --suppress-rule shadcn/no-restyle --suppress-rule shadcn/no-raw-colors --suppress-rule shadcn/no-arbitrary-values --suppress-rule shadcn/no-inline-styles --suppress-rule shadcn/require-static-classes --suppress-rule shadcn/no-unknown-classes --suppress-rule design/disabled-recipe client/src packages/client/src packages/chat/src",

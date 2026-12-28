@@ -814,8 +814,11 @@ async function lintChangedFiles(context: CheckContext): Promise<CheckOutcome> {
   // very diff that fixed it. `npm run lint:design:prune` tightens the counts. The
   // CI step passes the same flag; a local run that failed here would be a lie about
   // what the pull request will do.
+  // Parallel batches must not write the same ESLint cache file.
   const result = await runOnFilesAsync(
-    eslint,
+    batchFiles(context.sourceFiles).length === 1
+      ? { command: process.execPath, args: [resolve(ROOT, 'scripts/lint.mjs')] }
+      : eslint,
     [
       '--no-error-on-unmatched-pattern',
       '--config',
