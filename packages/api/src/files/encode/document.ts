@@ -991,10 +991,7 @@ export async function encodeAndFormatDocuments(
       const block = formatBlock(mimeType, content, file.filename, isGeneratedFile(file));
       if (block) {
         pages ??= validation.pageCount ?? readerPages;
-        if (
-          pages &&
-          (block.type === 'document' || (block.type === 'file' && 'source_type' in block))
-        ) {
+        if (pages) {
           Object.assign(block, { [pdfPages]: pages });
         }
         result.documents.push(block);
