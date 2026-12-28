@@ -581,6 +581,28 @@ describe('createCustomConfigLoader source errors', () => {
   });
 
   it.each([
+    [`HTTPS://config.example/librechat.yaml?private_token=${secret}`, address],
+    [`ftp://user:${secret}@config.example/librechat.yaml`, 'ftp://config.example/librechat.yaml'],
+    [`config.example/librechat.yaml?token=${secret}`, 'config.example/librechat.yaml'],
+    [`user:${secret}@config.example/librechat.yaml`, 'the CONFIG_PATH address'],
+    [`//user:${secret}@config.example/librechat.yaml`, 'the CONFIG_PATH address'],
+    ['C:\\librechat\\librechat.yaml', 'C:\\librechat\\librechat.yaml'],
+  ])('names %s safely when it is read as a file', async (configPath, name) => {
+    process.env.CONFIG_PATH = configPath;
+    const load = createCustomConfigLoader({
+      loadLocal: () => Object.assign(new Error(`open '${configPath}'`), { code: 'ENOENT' }),
+      defaultConfigPath: fixture('valid'),
+    });
+
+    const failure = await load(false, { storageSelection: true }).catch((cause: unknown) => cause);
+
+    expect(failure).toMatchObject({
+      message: `Deployment config unavailable for storage selection. Config file YAML format is invalid: ${name}, ENOENT`,
+    });
+    expect(inspect(failure, { depth: Infinity })).not.toContain(secret);
+  });
+
+  it.each([
     [
       'refused',
       { response: { status: 404 } },

@@ -130,20 +130,27 @@ function isRemoteConfigPath(configPath: string): boolean {
   return /^https?:\/\//.test(configPath);
 }
 
+/** A scheme of two characters or more, so a drive letter stays a path, or a leading `//`. */
+const ADDRESS_PATTERN = /^\s*(?:[a-z][a-z0-9+.-]+:|\/\/)/i;
+
 /**
- * The config path as messages may name it. A remote address can carry a credential in its user
- * info, query or fragment, so only its origin and path are kept.
+ * The config path as messages may name it. An address can carry a credential in its user info,
+ * query or fragment, so only its scheme, host and path are kept. This does not depend on whether
+ * the loader fetches it: a mistyped or unsupported address is read as a file and still named.
  */
 function describeConfigPath(configPath: string): string {
-  if (!isRemoteConfigPath(configPath)) {
-    return configPath;
+  if (!ADDRESS_PATTERN.test(configPath)) {
+    return configPath.replace(/\?[\s\S]*/, '');
   }
   try {
-    const { origin, pathname } = new URL(configPath);
-    return `${origin}${pathname}`;
+    const { protocol, host, pathname } = new URL(configPath);
+    if (host) {
+      return `${protocol}//${host}${pathname}`;
+    }
   } catch {
-    return 'the CONFIG_PATH address';
+    /* an address that cannot be parsed is not named */
   }
+  return 'the CONFIG_PATH address';
 }
 
 function reportPolicyLinkCheck(configPath: string, dropped: string[]): void {
