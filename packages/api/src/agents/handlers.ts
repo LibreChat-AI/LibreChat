@@ -1371,6 +1371,13 @@ function errorResult(tc: ToolCallRequest, errorMessage: string): ToolExecuteResu
   };
 }
 
+/** The file tools that the host answers itself when their path is a stored skill file. */
+const SKILL_FILE_TOOLS = new Set<string>([
+  Constants.READ_FILE,
+  CREATE_FILE_TOOL_NAME,
+  EDIT_FILE_TOOL_NAME,
+]);
+
 /** A file tool pointed at stored skill files, which the host answers without the sandbox. */
 function readsSkillFile(tc: ToolCallRequest): boolean {
   const { path } = tc.args as { path?: unknown };
@@ -6140,6 +6147,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               mcpSignIns,
               mcpRefused,
               refused,
+              unavailable,
               configurable: toolConfigurable,
             } = await loadTools(
               toolNames,
@@ -6162,6 +6170,16 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               logger.warn(
                 `[ON_TOOL_EXECUTE] Tools not given to agent ${agentId ?? 'unknown'} (${TOOL_NOT_SELECTED}): ${[...refused].map((name) => `"${name}"`).join(', ')}`,
               );
+            }
+            if (unavailable != null) {
+              allowedToolCalls = allowedToolCalls.filter((tc) => {
+                const message = unavailable.get(tc.name);
+                if (message == null || (SKILL_FILE_TOOLS.has(tc.name) && readsSkillFile(tc))) {
+                  return true;
+                }
+                preloadedNameBlocks.set(tc, errorResult(tc, message));
+                return false;
+              });
             }
             const toolMap = new Map(loadedTools.map((t) => [t.name, t]));
             calls.know([...toolMap.keys(), ...(mcpSignIns?.keys() ?? []), ...HOST_FILE_TOOLS]);

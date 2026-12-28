@@ -76,13 +76,11 @@ const {
   withRequestCodeInputs,
   resolveAgentCodeExecution,
   resolveCodeExecutionWorkspaceContext,
-  requiresCodeWorkspaceCapabilities,
   requiresCodeExecutionCapabilities,
-  resolveRunFileCodeExecutionContext,
+  resolveToolBatchRoute,
   resolveCallerCapabilityProjectionSnapshot,
   CREATE_FILE_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,
-  checkToolRolePermission,
   resolveToolRolePermissions,
   resolveMCPClientCapabilityProfile,
   getOutboundTimeoutMs,
@@ -101,7 +99,6 @@ const {
   EToolResources,
   isActionTool,
   actionDelimiter,
-  PermissionTypes,
   hasActivePiiFields,
   openapiToFunction,
   AgentCapabilities,
@@ -1828,47 +1825,24 @@ async function loadToolsForExecution({
   if (actionsEnabled === undefined) {
     actionsEnabled = enabledCapabilities.has(AgentCapabilities.actions);
   }
-  /** Short-circuits before the role read, so an agent without `execute_code` or a
-   *  deployment with the capability off pays nothing for the check. */
-  const codeExecutionAllowed =
-    enabledCapabilities?.has(AgentCapabilities.execute_code) === true &&
-    agent?.tools?.includes(Tools.execute_code) === true &&
-    (await checkToolRolePermission({
-      req,
-      user: req?.user,
-      permissionType: PermissionTypes.RUN_CODE,
-      getRoleByName,
-      context: 'loadToolsForExecution',
-    }));
-
-  /** Resolve the trusted endpoint/profile from the actually executing agent under the
-   * same per-agent rule as initialization, including the conversation's "No workspace"
-   * decision. This stays per-agent across handoffs and subagents; no graph-global
-   * stateful flag or model-supplied value is consulted. */
-  const { codeEnvAvailable: codeExecutionEnabled, context: baseCodeExecutionContext } =
-    resolveAgentCodeExecution(
-      withRequestCodeInputs({
-        req,
-        agent,
-        requestBody: runtimeRequestBody,
-        codeExecutionAvailable: codeExecutionAllowed,
-        statefulSessionsAvailable:
-          enabledCapabilities?.has(AgentCapabilities.stateful_code_sessions) === true,
-        conversationId: conversationId ?? runtimeRequestBody?.conversationId,
-      }),
-    );
-  const codeExecutionContext = await resolveCodeExecutionWorkspaceContext({
-    context: baseCodeExecutionContext,
-    requiresLiveCapabilities: requiresCodeWorkspaceCapabilities(toolNames),
-    requestedSelections: runtimeRequestBody?.codeWorkspaces,
-    persistedSelections: req.resolvedConversation?.codeWorkspaces,
-    environments: req.config?.endpoints?.agents?.statefulCodeSessions?.environments,
+  const {
+    context: codeExecutionContext,
+    codeExecutionEnabled,
+    unavailable,
+  } = await resolveToolBatchRoute({
+    req,
+    agent,
+    toolNames,
+    signal,
+    conversationId,
+    requestBody: runtimeRequestBody,
+    capabilities: enabledCapabilities,
+    shared: runFileCodeExecutionContext,
+    started: provisionContext,
+    getRoleByName,
     getAppConfig,
+    resolveWorkspace: resolveCodeExecutionWorkspaceContext,
   });
-  Object.assign(
-    codeExecutionContext,
-    resolveRunFileCodeExecutionContext(codeExecutionContext, runFileCodeExecutionContext),
-  );
   configurable.codeExecutionContext = codeExecutionContext;
 
   const isPTC =
@@ -2176,6 +2150,7 @@ async function loadToolsForExecution({
     configurable,
     mcpSignIns,
     mcpRefused: selection.mcpRefused,
+    unavailable,
     loadedTools: allLoadedTools,
   };
 }

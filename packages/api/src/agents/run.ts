@@ -104,6 +104,7 @@ import type { ProvisionState } from '~/agents/resources';
 import type { SdkModelHost } from './remoteSdk/builder';
 import type { SessionSend } from './sessions/contract';
 import type { RunFileSession } from './files/session';
+import type { RunFileMembers } from './files/members';
 import type { SessionTools } from './sessions/tools';
 import type { PromptClock } from './contextUpdates';
 import type { GoogleServiceKey } from '~/utils/key';
@@ -290,6 +291,7 @@ import { limitToolSurfaceForModel } from '~/tools/clamp';
 import { isSubscribeTool } from '~/agents/events/names';
 import { getProviderAddress } from '~/app/destinations';
 import { buildLangfuseConfig } from '~/langfuse/config';
+import { createRunFileMembers } from './files/members';
 import { getCustomEndpointConfig } from '~/app/config';
 import { isStableContextEnabled } from './promptCache';
 import { getToolDispatch } from './turnContext/tools';
@@ -3032,6 +3034,8 @@ const SELF_SUBAGENT_TYPE = 'self';
 interface SubagentBuildState {
   configCount: number;
   rootAgentIds: string[];
+  /** Set for a run that shares files. */
+  members?: RunFileMembers;
 }
 
 function countSubagentConfig(state: SubagentBuildState): void {
@@ -3077,6 +3081,7 @@ function createLazySubagentConfig(
   depth: number,
   prebuiltGraphInputs?: ReadonlyMap<string, AgentInputs>,
   onResolvedAgent?: (agent: RunAgent) => void,
+  members?: RunFileMembers,
 ): SubagentConfig {
   const resolveInputs = async (context: SubagentResolveContext): Promise<AgentInputs> => {
     if (context.signal.aborted) {
@@ -3100,6 +3105,7 @@ function createLazySubagentConfig(
     const resolutionState: SubagentBuildState = {
       configCount: 1,
       rootAgentIds: [resolvedChild.id],
+      members,
     };
     const grandchildConfigs = buildSubagentConfigs(
       resolvedChild,
@@ -3666,7 +3672,7 @@ function buildSubagentConfigs(
       onResolvedAgent,
     );
     sealSubagentInputs(childInputs, grandchildConfigs);
-    configs.push({
+    const config: SubagentConfig = {
       type: child.id,
       name: child.name ?? child.id,
       description:
@@ -3677,7 +3683,9 @@ function buildSubagentConfigs(
       allowNested: true,
       /** Honor each child agent's own resolved recursion limit. */
       maxTurns: resolveSubagentMaxTurns(agentsEConfig, child),
-    });
+    };
+    state.members?.list(agent.id, config, [child.codeExecutionContext]);
+    configs.push(config);
   }
 
   for (const child of agent.lazySubagentConfigs ?? []) {
@@ -3687,17 +3695,18 @@ function buildSubagentConfigs(
     const childDepth = depth + 1;
     assertSubagentDepth(childDepth, child.id);
     countSubagentConfig(state);
-    configs.push(
-      createLazySubagentConfig(
-        child,
-        toInput,
-        agentsEConfig,
-        nextAncestors,
-        childDepth,
-        prebuiltGraphInputs,
-        onResolvedAgent,
-      ),
+    const config = createLazySubagentConfig(
+      child,
+      toInput,
+      agentsEConfig,
+      nextAncestors,
+      childDepth,
+      prebuiltGraphInputs,
+      onResolvedAgent,
+      state.members,
     );
+    state.members?.list(agent.id, config, [child.codeExecutionContext]);
+    configs.push(config);
   }
 
   for (const { definition, memberConfigs } of agent.subagents.graphsEnabled !== false
@@ -3710,7 +3719,7 @@ function buildSubagentConfigs(
     const maxTurns = Math.min(
       ...memberConfigs.map((member) => resolveSubagentMaxTurns(agentsEConfig, member)),
     );
-    configs.push({
+    const config: SubagentConfigEntry = {
       kind: 'graph',
       type: definition.type,
       configId: getTeamConfigId(definition, memberConfigs),
@@ -3746,7 +3755,14 @@ function buildSubagentConfigs(
       entryAgentId: definition.entry_agent_id,
       resultAgentId: definition.result_agent_id,
       maxTurns,
-    });
+    };
+    state.members?.list(
+      agent.id,
+      config,
+      memberConfigs.map((member) => member.codeExecutionContext),
+      true,
+    );
+    configs.push(config);
   }
 
   const delegates = configs.filter((config) => config !== selfConfig);
@@ -3773,6 +3789,9 @@ function buildSubagentConfigs(
     selfConfig.description += nests
       ? ' The copy can delegate to the same subagents.'
       : ' The copy cannot delegate to subagents; give a subtask that needs one to that subagent directly.';
+  }
+  if (selfConfig != null) {
+    state.members?.list(agent.id, selfConfig, [agent.codeExecutionContext]);
   }
   if (selfConfig?.agentInputs != null) {
     /** Sealed last: whether the copy nests decides the delegation tool its prefix carries. */
@@ -5003,9 +5022,13 @@ export async function createRun({
   // capture this indirection now and report their aliases when they resolve.
   let registerResolvedMCPToolAliases: (agent: RunAgent) => void = () => undefined;
   const agentInputs: AgentInputs[] = [];
+  /** Only where there is one to list: a `PreToolUse` hook also turns eager tool execution off. */
+  const fileMembers =
+    runFilesActive && attachedCodeEnvironmentAgentIds.size > 0 ? createRunFileMembers() : undefined;
   const subagentBuildState: SubagentBuildState = {
     configCount: 0,
     rootAgentIds: agents.map((agent) => agent.id),
+    members: fileMembers,
   };
   const prebuiltGraphInputs = new Map<string, AgentInputs>();
   const visitedConfigIds = new Set<string>();
@@ -5304,6 +5327,14 @@ export async function createRun({
    * this guard is defense in depth).
    */
   let hooks = approvalWiring?.hooks;
+  if (fileMembers) {
+    hooks ??= new HookRegistry();
+    hooks.register('PreToolUse', {
+      pattern: String(Constants.SUBAGENT),
+      hooks: [fileMembers.hook],
+      internal: true,
+    });
+  }
   if (grantPolicy) {
     hooks ??= new HookRegistry();
     hooks.register('PreToolUse', { hooks: [grantPolicy.hook, grantPolicy.receipt] });
