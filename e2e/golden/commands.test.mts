@@ -73,6 +73,12 @@ async function post(
   return answer;
 }
 
+/** Until the app has read the whole answer after the command, which it charges for. */
+async function answered(): Promise<void> {
+  await harness.timeline.reached('provider', 'golden-main', 2);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+}
+
 /** What the model was sent last. */
 const read = () => JSON.stringify(harness.provider.attempts.at(-1)?.messages);
 const notes = () => read().split('Background tasks of this response have ended').length - 1;
@@ -207,9 +213,7 @@ for (const route of ROUTES) {
     const { agent } = await begin({ tools: [slow.use] }, { text: ['It runs. '] });
     const caller = remote.begin(route, ask(route, agent, 'Run it'));
     await slow.started();
-    await harness.timeline.reached('provider', 'golden-main', 2);
-    /* Until the app has read the whole answer, which it charges for. */
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await answered();
     caller.leave();
     await caller.ended;
     assert.equal(await slow.ended(), 'dropped');
@@ -246,7 +250,7 @@ test('a stopped background response ends the command', { timeout }, async () => 
   const { agent } = await begin({ tools: [slow.use] }, { text: ['It runs. '] });
   const run = await ways['background responses'].start(agent, 'Run it');
   await slow.started();
-  await harness.timeline.reached('provider', 'golden-main', 2);
+  await answered();
   await run.cancel();
   assert.equal(await slow.ended(), 'dropped');
   await finished();
