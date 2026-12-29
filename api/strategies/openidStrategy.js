@@ -42,6 +42,8 @@ const {
   DEFAULT_OAUTH_TOKEN_TTL_SECONDS,
   deleteReplacedAvatar,
   saveIdentityProviderAvatar,
+  getOAuthCallbackUrl,
+  resolveOAuthCallbackUrl,
 } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
@@ -137,8 +139,9 @@ let openidConfig = null;
  */
 class CustomOpenIDStrategy extends OpenIDStrategy {
   currentUrl(req) {
-    const hostAndProtocol = process.env.DOMAIN_SERVER;
-    return new URL(`${hostAndProtocol}${req.originalUrl ?? req.url}`);
+    const path = req.originalUrl ?? req.url;
+    const hostAndProtocol = process.env.DOMAIN_SERVER?.trim();
+    return new URL(hostAndProtocol ? getOAuthCallbackUrl(hostAndProtocol, path) : path);
   }
 
   authorizationRequestParams(req, options) {
@@ -897,7 +900,11 @@ const setupOpenIdAdmin = (openidConfig) => {
         scope: process.env.OPENID_SCOPE,
         usePKCE: isEnabled(process.env.OPENID_USE_PKCE),
         clockTolerance: process.env.OPENID_CLOCK_TOLERANCE || 300,
-        callbackURL: process.env.DOMAIN_SERVER + '/api/admin/oauth/openid/callback',
+        callbackURL: resolveOAuthCallbackUrl(
+          process.env.DOMAIN_SERVER,
+          undefined,
+          '/api/admin/oauth/openid/callback',
+        ),
       },
       createOpenIDCallback(true),
     );
@@ -963,7 +970,11 @@ async function setupOpenId() {
       {
         config: openidConfig,
         scope: process.env.OPENID_SCOPE,
-        callbackURL: process.env.DOMAIN_SERVER + process.env.OPENID_CALLBACK_URL,
+        callbackURL: resolveOAuthCallbackUrl(
+          process.env.DOMAIN_SERVER,
+          process.env.OPENID_CALLBACK_URL,
+          '/oauth/openid/callback',
+        ),
         clockTolerance: process.env.OPENID_CLOCK_TOLERANCE || 300,
         usePKCE,
       },

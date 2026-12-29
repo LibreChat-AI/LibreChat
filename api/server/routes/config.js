@@ -22,6 +22,7 @@ const {
   buildStartupSettings,
   stampSettingsRevision,
   stampRumWithholdHeader,
+  getConfiguredSocialLogins,
 } = require('@librechat/api');
 const { defaultSocialLogins, nameChangeEnabled } = require('librechat-data-provider');
 const { logger, SystemCapabilities, configCapability } = require('@librechat/data-schemas');
@@ -64,38 +65,23 @@ function isBirthday() {
  * See client consumers under `client/src/components/Auth/` and `client/src/routes/Layouts/Startup.tsx`.
  */
 function buildPreLoginPayload() {
-  const isOpenIdEnabled =
-    !!process.env.OPENID_CLIENT_ID &&
-    (isEnabled(process.env.OPENID_USE_PKCE) || !!process.env.OPENID_CLIENT_SECRET?.trim()) &&
-    !!process.env.OPENID_ISSUER &&
-    !!process.env.OPENID_SESSION_SECRET;
-
-  const isSamlEnabled =
-    !!process.env.SAML_ENTRY_POINT &&
-    !!process.env.SAML_ISSUER &&
-    !!process.env.SAML_CERT &&
-    !!process.env.SAML_SESSION_SECRET;
-
+  const providers = getConfiguredSocialLogins(process.env);
   const ldap = getLdapConfig();
 
   /** @type {Partial<TStartupConfig>} */
   const payload = {
     appTitle: process.env.APP_TITLE || 'LibreChat',
-    discordLoginEnabled: !!process.env.DISCORD_CLIENT_ID && !!process.env.DISCORD_CLIENT_SECRET,
-    facebookLoginEnabled: !!process.env.FACEBOOK_CLIENT_ID && !!process.env.FACEBOOK_CLIENT_SECRET,
-    githubLoginEnabled: !!process.env.GITHUB_CLIENT_ID && !!process.env.GITHUB_CLIENT_SECRET,
-    googleLoginEnabled: !!process.env.GOOGLE_CLIENT_ID && !!process.env.GOOGLE_CLIENT_SECRET,
-    appleLoginEnabled:
-      !!process.env.APPLE_CLIENT_ID &&
-      !!process.env.APPLE_TEAM_ID &&
-      !!process.env.APPLE_KEY_ID &&
-      !!process.env.APPLE_PRIVATE_KEY_PATH,
+    discordLoginEnabled: providers.discord,
+    facebookLoginEnabled: providers.facebook,
+    githubLoginEnabled: providers.github,
+    googleLoginEnabled: providers.google,
+    appleLoginEnabled: providers.apple,
     passkeyLoginEnabled: isPasskeyEnabled(),
-    openidLoginEnabled: isOpenIdEnabled,
+    openidLoginEnabled: providers.openid,
     openidLabel: process.env.OPENID_BUTTON_LABEL || 'Continue with OpenID',
     openidImageUrl: process.env.OPENID_IMAGE_URL,
     openidAutoRedirect: isEnabled(process.env.OPENID_AUTO_REDIRECT),
-    samlLoginEnabled: !isOpenIdEnabled && isSamlEnabled,
+    samlLoginEnabled: providers.saml,
     samlLabel: process.env.SAML_BUTTON_LABEL,
     samlImageUrl: process.env.SAML_IMAGE_URL,
     serverDomain: process.env.DOMAIN_SERVER || 'http://localhost:3080',

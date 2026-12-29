@@ -2,3 +2,21 @@
 export function getOAuthCallbackUrl(baseUrl: string, callbackPath: string): string {
   return `${baseUrl.replace(/\/+$/, '')}${callbackPath}`;
 }
+
+/**
+ * Resolve an OAuth callback URL against `server`, falling back to `defaultPath` when
+ * `callback` is unset or blank and passing full http(s) URLs through as configured.
+ */
+export function resolveOAuthCallbackUrl(
+  server: string | undefined,
+  callback: string | undefined,
+  defaultPath: string,
+): string {
+  const target = callback?.trim() || defaultPath;
+  if (/^https?:\/\//i.test(target)) {
+    return target;
+  }
+  const path = target.startsWith('/') ? target : `/${target}`;
+  const origin = server?.trim();
+  return origin ? getOAuthCallbackUrl(origin, path) : path;
+}

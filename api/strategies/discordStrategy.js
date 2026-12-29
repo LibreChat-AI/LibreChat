@@ -1,5 +1,5 @@
 const { Strategy: DiscordStrategy } = require('passport-discord');
-const { createOAuthStateStore } = require('@librechat/api');
+const { createOAuthStateStore, resolveOAuthCallbackUrl } = require('@librechat/api');
 const socialLogin = require('./socialLogin');
 
 const getProfileDetails = ({ profile }) => {
@@ -37,7 +37,13 @@ const getDiscordConfig = (callbackURL) => ({
 const discordStrategy = (stateOptions) =>
   new DiscordStrategy(
     {
-      ...getDiscordConfig(`${process.env.DOMAIN_SERVER}${process.env.DISCORD_CALLBACK_URL}`),
+      ...getDiscordConfig(
+        resolveOAuthCallbackUrl(
+          process.env.DOMAIN_SERVER,
+          process.env.DISCORD_CALLBACK_URL,
+          '/oauth/discord/callback',
+        ),
+      ),
       store: createOAuthStateStore({ ...stateOptions, provider: 'discord' }),
     },
     discordLogin,
@@ -45,7 +51,13 @@ const discordStrategy = (stateOptions) =>
 
 const discordAdminStrategy = () =>
   new DiscordStrategy(
-    getDiscordConfig(`${process.env.DOMAIN_SERVER}/api/admin/oauth/discord/callback`),
+    getDiscordConfig(
+      resolveOAuthCallbackUrl(
+        process.env.DOMAIN_SERVER,
+        undefined,
+        '/api/admin/oauth/discord/callback',
+      ),
+    ),
     discordAdminLogin,
   );
 

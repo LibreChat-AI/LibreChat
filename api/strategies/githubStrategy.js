@@ -1,10 +1,16 @@
 const { Strategy: GitHubStrategy } = require('passport-github2');
-const { createOAuthStateStore, getGitHubEmail } = require('@librechat/api');
+const {
+  createOAuthStateStore,
+  getGitHubEmail,
+  parseGitHubId,
+  resolveOAuthCallbackUrl,
+  wrapGitHubUserProfile,
+} = require('@librechat/api');
 const socialLogin = require('./socialLogin');
 
 const getProfileDetails = ({ profile }) => ({
   ...getGitHubEmail(profile.emails),
-  id: profile.id,
+  id: parseGitHubId(profile._json ? profile._json.id : profile.id),
   avatarUrl: profile.photos?.[0]?.value,
   username: profile.username,
   name: profile.displayName,
@@ -33,18 +39,34 @@ const getGitHubConfig = (callbackURL) => ({
 
 /** @param {Omit<import('@librechat/api').OAuthStateStoreOptions, 'provider'>} stateOptions */
 const githubStrategy = (stateOptions) =>
-  new GitHubStrategy(
-    {
-      ...getGitHubConfig(`${process.env.DOMAIN_SERVER}${process.env.GITHUB_CALLBACK_URL}`),
-      store: createOAuthStateStore({ ...stateOptions, provider: 'github' }),
-    },
-    githubLogin,
+  wrapGitHubUserProfile(
+    new GitHubStrategy(
+      {
+        ...getGitHubConfig(
+          resolveOAuthCallbackUrl(
+            process.env.DOMAIN_SERVER,
+            process.env.GITHUB_CALLBACK_URL,
+            '/oauth/github/callback',
+          ),
+        ),
+        store: createOAuthStateStore({ ...stateOptions, provider: 'github' }),
+      },
+      githubLogin,
+    ),
   );
 
 const githubAdminStrategy = () =>
-  new GitHubStrategy(
-    getGitHubConfig(`${process.env.DOMAIN_SERVER}/api/admin/oauth/github/callback`),
-    githubAdminLogin,
+  wrapGitHubUserProfile(
+    new GitHubStrategy(
+      getGitHubConfig(
+        resolveOAuthCallbackUrl(
+          process.env.DOMAIN_SERVER,
+          undefined,
+          '/api/admin/oauth/github/callback',
+        ),
+      ),
+      githubAdminLogin,
+    ),
   );
 
 module.exports = githubStrategy;
