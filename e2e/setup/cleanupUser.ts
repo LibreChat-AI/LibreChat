@@ -6,6 +6,11 @@ type TUser = { email: string; password: string };
 type DatabaseConnection = { close: () => Promise<void> };
 
 const BACKEND_LOAD_MS = 30_000;
+/**
+ * The backend of this checkout, by path. `npm run b:shared` does not link the package name
+ * `@librechat/backend`, so in a worktree inside another checkout Node would find that one's.
+ */
+const BACKEND = path.resolve(__dirname, '../../api');
 let loaded = false;
 
 /**
@@ -36,10 +41,7 @@ function allowBackendLoad() {
  */
 function registerBackendAlias() {
   /* eslint-disable-next-line @typescript-eslint/no-require-imports */
-  require('module-alias').addAlias(
-    '~',
-    path.dirname(require.resolve('@librechat/backend/package.json')),
-  );
+  require('module-alias').addAlias('~', BACKEND);
 }
 
 export default async function cleanupUser(user: TUser) {
@@ -47,21 +49,13 @@ export default async function cleanupUser(user: TUser) {
   applyRuntimeEnv();
   registerBackendAlias();
   /* eslint-disable @typescript-eslint/no-require-imports */
-  const { connectDb } = require('@librechat/backend/db/connect');
-  const {
-    findUser,
-    deleteConvos,
-    deleteMessages,
-    deleteAllUserSessions,
-  } = require('@librechat/backend/models');
-  const {
-    User,
-    Balance,
-    Transaction,
-    AclEntry,
-    Token,
-    Group,
-  } = require('@librechat/backend/db/models');
+  const { connectDb } = require(path.join(BACKEND, 'db/connect'));
+  const { findUser, deleteConvos, deleteMessages, deleteAllUserSessions } = require(
+    path.join(BACKEND, 'models'),
+  );
+  const { User, Balance, Transaction, AclEntry, Token, Group } = require(
+    path.join(BACKEND, 'db/models'),
+  );
   /* eslint-enable @typescript-eslint/no-require-imports */
 
   const { email } = user;
