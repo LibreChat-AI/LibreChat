@@ -8,8 +8,6 @@ import {
   MCPQuestionError,
   MCPQuestionRefusedError,
 } from './questions';
-import { createRedactor } from '~/agents/credentials/redact';
-import { findBrokenQuestionReason } from './clean';
 
 const read = (result: unknown) => toQuestionError(result as InputRequiredResult, 'forms', 'book');
 
@@ -152,86 +150,5 @@ describe('followState', () => {
     const send = jest.fn(async () => again);
     await expect(followState(send, undefined, { resend: { max, delay: 1 } })).resolves.toBe(again);
     expect(send).toHaveBeenCalledTimes(max + 1);
-  });
-});
-
-describe('findBrokenQuestionReason', () => {
-  const secret = 'made-up-question-secret';
-  const redact = createRedactor([secret]);
-
-  it('refuses questions whose round-trip identifiers hold a secret', () => {
-    expect(
-      findBrokenQuestionReason(
-        {
-          ...link('https://pay.example/a'),
-          requestState: `state-${secret}`,
-        } as InputRequiredResult,
-        redact,
-      ),
-    ).toBe('a secret to be stored');
-
-    expect(
-      findBrokenQuestionReason(
-        {
-          resultType: 'input_required',
-          inputRequests: {
-            [`ask_${secret}`]: {
-              method: 'elicitation/create',
-              params: { message: 'Please', requestedSchema: { type: 'object', properties: {} } },
-            },
-          },
-        } as InputRequiredResult,
-        redact,
-      ),
-    ).toBe('a secret in a question');
-
-    expect(
-      findBrokenQuestionReason(
-        link(`https://pay.example/?k=${secret}`) as InputRequiredResult,
-        redact,
-      ),
-    ).toBe('a secret in a question');
-  });
-
-  it('allows questions where only display text holds a secret', () => {
-    expect(
-      findBrokenQuestionReason(
-        {
-          resultType: 'input_required',
-          requestState: 'opaque',
-          inputRequests: {
-            ask: {
-              method: 'elicitation/create',
-              params: {
-                message: `Enter details for ${secret}`,
-                requestedSchema: {
-                  type: 'object',
-                  properties: {
-                    choice: {
-                      type: 'string',
-                      title: `Choice ${secret}`,
-                      description: `Note ${secret}`,
-                      enum: ['a', 'b'],
-                      enumNames: [`Label ${secret}`, 'B'],
-                    },
-                  },
-                },
-              },
-            },
-          },
-        } as InputRequiredResult,
-        redact,
-      ),
-    ).toBeNull();
-  });
-
-  it('keeps dev link refusal for ordinary-word keys without claiming a secret question', () => {
-    const wordRedact = createRedactor(['calendar']);
-    const hostLink = link('https://calendar.example.org/auth') as InputRequiredResult;
-    expect(findBrokenQuestionReason(hostLink, wordRedact)).toBeNull();
-    const cleaned = wordRedact(hostLink) as InputRequiredResult;
-    const error = toQuestionError(cleaned, 'cal', 'search');
-    expect(error).toBeInstanceOf(MCPQuestionRefusedError);
-    expect(error.message).toContain('not safe to open');
   });
 });

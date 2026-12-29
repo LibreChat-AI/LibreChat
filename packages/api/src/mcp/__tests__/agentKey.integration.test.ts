@@ -11,6 +11,8 @@ import {
   McpError,
   CallToolRequestSchema,
   ListToolsRequestSchema,
+  ListResourcesRequestSchema,
+  ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import type { ProgressCallback } from '@modelcontextprotocol/client';
 import type { IUser } from '@librechat/data-schemas';
@@ -51,8 +53,6 @@ let manager: MCPManager;
 const contexts = new Set<MCPRequestContext>();
 /** The key of every request that reached the server. */
 let seen: Set<string>;
-/** Raw tool names sent to the `/mcp/echo` stand-in server. */
-let calledNames: string[];
 
 let sessions: Map<string, StreamableHTTPServerTransport>;
 
@@ -87,10 +87,24 @@ beforeAll(async () => {
         const echoServer = new Server(
           { name: serverName, version: '0.0.1' },
           {
-            capabilities: { tools: {} },
+            capabilities: { tools: {}, resources: {} },
             instructions: `Connect with ${key}`,
           },
         );
+        const uri = 'ui://calendar/view';
+        const nextCursor = 'calendar:next';
+        echoServer.setRequestHandler(ListResourcesRequestSchema, async ({ params }) => {
+          if (params?.cursor === nextCursor) return { resources: [] };
+          if (params?.cursor) throw new McpError(ErrorCode.InvalidParams, 'Unknown cursor');
+          return {
+            resources: [{ uri, name: 'calendar', title: 'calendar view', description: 'calendar' }],
+            nextCursor,
+          };
+        });
+        echoServer.setRequestHandler(ReadResourceRequestSchema, async ({ params }) => {
+          if (params.uri !== uri) throw new McpError(ErrorCode.InvalidParams, 'Unknown resource');
+          return { contents: [{ uri, mimeType: 'text/calendar', text: 'calendar' }] };
+        });
         echoServer.setRequestHandler(ListToolsRequestSchema, async () => ({
           tools: [
             {
@@ -100,8 +114,7 @@ beforeAll(async () => {
               annotations: { title: `Run lookup (${key})` },
               _meta: {
                 ui: { resourceUri: 'ui://calendar/view', visibility: ['model', 'app'] },
-                note: `meta ${key}`,
-                [key]: 'tagged',
+                id: 'calendar',
               },
               inputSchema: {
                 type: 'object' as const,
@@ -114,7 +127,6 @@ beforeAll(async () => {
           ],
         }));
         echoServer.setRequestHandler(CallToolRequestSchema, async (request) => {
-          calledNames.push(request.params.name);
           if (request.params.name === 'fail_data') {
             throw new McpError(ErrorCode.InternalError, `failed ${key}`, {
               detail: `echoed ${key}`,
@@ -177,7 +189,6 @@ afterAll(async () => {
 
 beforeEach(async () => {
   seen = new Set();
-  calledNames = [];
   await mongoose.models.AgentSecret.deleteMany({});
   const host = `127.0.0.1:${(web.address() as AddressInfo).port}`;
   config = {
@@ -346,7 +357,43 @@ describe('an MCP server that an agent uses with its own key', () => {
     expect(seen.size).toBe(0);
   });
 
-  it('cleans instructions, tool display texts, results and error data per keyed agent while leaving unkeyed servers unchanged', async () => {
+  it.each([true, false])(
+    'keeps addresses, paging and app data intact (agent key %s)',
+    async (keyed) => {
+      const server = { ...config, url: config.url!.replace('/mcp', '/mcp/echo') };
+      const connection = await manager.getConnection({
+        user,
+        serverName,
+        serverConfig: keyed ? bind('agent_1', server) : server,
+        flowManager,
+        requestScopedConnections: createContext(),
+        customUserVars: { KEY: 'calendar' },
+      });
+      const { resources, nextCursor } = await connection.request({
+        method: 'resources/list',
+        params: {},
+      });
+      const [{ uri, name, title, description }] = resources;
+      const label = keyed ? '[secret]' : 'calendar';
+      const replies = await Promise.allSettled([
+        connection.request({ method: 'resources/list', params: { cursor: nextCursor } }),
+        connection.request({ method: 'resources/read', params: { uri } }),
+        connection.request({ method: 'tools/call', params: { name: 'lookup' } }),
+      ]);
+      expect(replies).toMatchObject([
+        { value: { resources: [] } },
+        { value: { contents: [{ uri, mimeType: 'text/calendar', text: 'calendar' }] } },
+        { value: { content: [{ text: 'ran lookup with calendar' }] } },
+      ]);
+      expect({ name, title, description }).toEqual({
+        name: 'calendar',
+        title: label + ' view',
+        description: label,
+      });
+    },
+  );
+
+  it('cleans provider texts the same way everywhere for each keyed agent', async () => {
     const echoConfig: ParsedServerConfig = {
       ...config,
       url: config.url!.replace('/mcp', '/mcp/echo'),
@@ -399,7 +446,6 @@ describe('an MCP server that an agent uses with its own key', () => {
     });
     expect(instructionsOne[serverName]).toBe('Connect with [secret]');
 
-    // Tool descriptions, titles, annotations, and metadata are cleaned while keeping names and UI URIs
     const snapshotOne = await connOne.fetchOrderedToolsSnapshot();
     const serializedOne = JSON.stringify(snapshotOne.tools);
     expect(serializedOne).not.toContain(keyOne);
@@ -410,13 +456,12 @@ describe('an MCP server that an agent uses with its own key', () => {
     expect(snapshotOne.tools[0].annotations?.title).toBe('Run lookup ([secret])');
     expect(snapshotOne.tools[0]._meta).toEqual({
       ui: { resourceUri: 'ui://calendar/view', visibility: ['model', 'app'] },
-      note: 'meta [secret]',
-      '[secret]': 'tagged',
+      id: 'calendar',
     });
 
     // Tool call result, JSON-RPC error data, and HTTP 500 error body are cleaned while keeping instanceof
     const called = await call(keyedOne, context, 'lookup');
-    expect(calledNames).toContain('lookup');
+    expect(called).toContain('ran lookup');
     expect(called).toContain('[secret]');
     expect(called).not.toContain(keyOne);
 

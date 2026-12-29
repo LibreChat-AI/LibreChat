@@ -1198,25 +1198,18 @@ export class MCPManager extends UserConnectionManager {
       let keyedConnection: MCPConnection | undefined;
       if (requestScopedConnections) {
         const poolKey = getMCPUserConnectionPoolKey(userId, serverName, profile);
-        const keyedKey =
-          requestScopedConnections.connections.size > 0 && !config.agentKey && options?.agentId
-            ? getMCPAgentConnectionKey(
-                poolKey,
-                {
-                  ...config,
-                  agentKey: { agentId: stripAgentIdSuffix(options.agentId), allowed: true },
-                },
-                agentBody,
-              )
-            : undefined;
-        keyedConnection =
-          keyedKey != null
-            ? (requestScopedConnections.connections.get(keyedKey) as MCPConnection | undefined)
-            : undefined;
-        const requestKey = getMCPAgentConnectionKey(poolKey, config, agentBody);
+        const { connections } = requestScopedConnections;
+        // The registry has the shared definition, while the run may have bound an agent key.
+        if (connections.size && !config.agentKey && options?.agentId && config.customUserVars) {
+          const agentKey = { agentId: stripAgentIdSuffix(options.agentId), allowed: true };
+          const key = getMCPAgentConnectionKey(poolKey, { ...config, agentKey }, agentBody);
+          keyedConnection = connections.get(key) as MCPConnection | undefined;
+        }
         const requestConnection =
           keyedConnection ??
-          (requestScopedConnections.connections.get(requestKey) as MCPConnection | undefined);
+          (connections.get(getMCPAgentConnectionKey(poolKey, config, agentBody)) as
+            | MCPConnection
+            | undefined);
         if (requestConnection) {
           candidates.push({ connection: requestConnection, durable: false });
         }
