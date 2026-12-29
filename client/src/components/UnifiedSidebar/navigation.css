@@ -13,6 +13,13 @@
   transition: opacity 150ms ease;
 }
 
+/* The panel keeps its open width while the sidebar moves and is clipped, so nothing in it is
+ * laid out or measured again on each frame. One pixel is the panel's border. A drag sets the
+ * width itself, and there the content follows the pointer. */
+[data-sidebar-shell]:not([data-sidebar-resizing]) [data-sidebar-panel-content] {
+  min-width: calc(var(--sidebar-panel-width) - 1px);
+}
+
 [data-sidebar-labels] {
   overflow: hidden;
   transition: width var(--sidebar-navigation-duration) var(--sidebar-navigation-easing);

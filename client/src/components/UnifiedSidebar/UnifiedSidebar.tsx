@@ -531,6 +531,7 @@ function UnifiedSidebar({
           style={
             {
               width: renderedWidth,
+              '--sidebar-panel-width': pxToRem(openWidth - railWidth),
               '--sidebar-navigation-duration': `${TRANSITION_MS}ms`,
               '--sidebar-navigation-easing': EASING,
             } as CSSProperties
