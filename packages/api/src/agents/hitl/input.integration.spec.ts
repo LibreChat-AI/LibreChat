@@ -7,8 +7,14 @@ import { toNodeHandler } from '@modelcontextprotocol/node';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
 import { Server as OldServer } from '@modelcontextprotocol/sdk/server/index.js';
 import { Server, createMcpHandler, inputRequired } from '@modelcontextprotocol/server';
-import { Run, Providers, FakeChatModel, isToolInputInterrupt } from '@librechat/agents';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import {
+  Run,
+  Providers,
+  executeHooks,
+  FakeChatModel,
+  isToolInputInterrupt,
+} from '@librechat/agents';
 import {
   McpError,
   ErrorCode,
@@ -37,6 +43,7 @@ import { createMCPStructuredTool } from '~/mcp/tools';
 import { FlowStateManager } from '~/flow/manager';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
+import { endRefusedCalls } from './kept';
 
 jest.mock('@librechat/data-schemas', () => {
   process.env.CREDS_KEY ??= 'a'.repeat(64);
@@ -303,8 +310,10 @@ async function build(
         )
       : undefined;
   let create = createToolExecuteHandler;
+  let endRefused = endRefusedCalls;
   if (isElsewhere) {
     jest.isolateModules(() => {
+      ({ endRefusedCalls: endRefused } = jest.requireActual<typeof import('./kept')>('./kept'));
       ({ createToolExecuteHandler: create } =
         jest.requireActual<typeof import('../handlers')>('../handlers'));
     });
@@ -316,6 +325,7 @@ async function build(
       ...(isFiltered && { configurable: { req: { user, config: { filters } } } }),
     }),
   });
+  if (waits) endRefused(wiring?.hooks, handler);
   const llmConfig = {
     provider: Providers.OPENAI,
     model: 'gpt-4o-mini',
@@ -834,8 +844,49 @@ describe('a server of an older revision that asks while its call stays open', ()
       const output = getOutputs(last)[nameOf('book')];
       if (isAnswered) expect(output).toContain('Friday');
       else expect(output).not.toContain('Friday');
+      await until(() => cancelled === (isAnswered ? 0 : 1));
     },
   );
+
+  it('ends when a rule refuses it after the answer in another process', async () => {
+    const saver = new MemorySaver();
+    const first = await build(saver, ['book']);
+    await start(first);
+    const last = await build(saver, [], { hook: denies, isElsewhere: true });
+    await last.resume(answer(getQuestion(first), pick, 'question'), config);
+    expect(getOutputs(last)[nameOf('book')]).not.toContain('Friday');
+    await until(() => cancelled === 1);
+    expect(received).toHaveLength(1);
+  });
+
+  it('is not ended when a rule refuses another call', async () => {
+    const saver = new MemorySaver();
+    const first = await build(saver, ['book']);
+    await start(first);
+    const wiring = buildHITLRunWiring(
+      { enabled: true, mode: 'bypass' },
+      {},
+      [],
+      [{ hook: denies }],
+    );
+    if (!wiring) throw new Error('Missing rules');
+    endRefusedCalls(wiring.hooks, undefined);
+    await executeHooks({
+      registry: wiring.hooks,
+      input: {
+        hook_event_name: 'PermissionDenied',
+        runId: 'run',
+        toolName: nameOf('look'),
+        toolInput: {},
+        toolUseId: 'call-look',
+        reason: 'no',
+      },
+    });
+    const last = await build(saver);
+    await last.resume(answer(getQuestion(first), pick, 'question'), config);
+    expect(getOutputs(last)[nameOf('book')]).toContain('Friday');
+    expect(cancelled).toBe(0);
+  });
 
   it.each<[string, ToolApprovalHook | undefined, number]>([
     ['accepts', undefined, 1],
