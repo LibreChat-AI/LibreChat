@@ -66,6 +66,13 @@ test.describe('messages queued behind a reply that fails', () => {
         await expect(queuedRows(page).nth(1)).toContainText(WAITING);
         await expect(page.getByTestId('pending-turn')).toHaveCount(0);
 
+        const viewport = page.viewportSize();
+        await page.setViewportSize({ width: 390, height: 844 });
+        await expect(queuedRows(page).nth(0).getByTitle(first)).toBeVisible();
+        if (viewport) {
+          await page.setViewportSize(viewport);
+        }
+
         const sendNow = queuedRows(page).nth(0).getByRole('button', { name: 'Send now' });
         await expect(sendNow).toBeEnabled();
         await sendNow.click();
