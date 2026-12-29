@@ -1,9 +1,17 @@
-import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
-import { existsSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import type { ProgramStart } from '~/mcp/types';
@@ -12,6 +20,7 @@ import { createServiceStarter, placePrograms, readServicePlace } from './setting
 import { createProgramService } from './service';
 import { createPlaces } from './places';
 import { PROGRAM_PATHS } from './wire';
+import { readLaunch } from './launch';
 
 const token = 'token-of-the-service';
 const folder = mkdtempSync(join(tmpdir(), 'service-'));
@@ -146,6 +155,23 @@ describe('a program in the service', () => {
     const name = `programs-${process.pid}`;
     const url = await serve(process.platform === 'win32' ? `//./pipe/${name}` : join(root, name));
     expect((await ask(url)).args).toEqual([]);
+  });
+});
+
+describe('a program with a user of its own', () => {
+  beforeEach(() => serve());
+
+  it('is found from its folder, also where its PATH names one inside of it', () => {
+    const place = { folder: root, user: 10_000 };
+    const fileOf = (command: string, PATH: string, cwd = folder): string =>
+      JSON.parse(readLaunch({ command, cwd, env: { PATH } }, place).env?.LIBRECHAT_PROGRAM ?? '')
+        .file;
+    chmodSync(script, 0o755);
+    for (const PATH of ['.', '', `nowhere${delimiter}.`, folder]) {
+      expect(fileOf('where.mjs', PATH)).toBe(script);
+    }
+    expect(fileOf('./where.mjs', 'nowhere')).toBe(script);
+    expect(() => fileOf('where.mjs', '.', root)).toThrow('There is no such command');
   });
 });
 

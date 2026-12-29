@@ -24,8 +24,9 @@ const {
   MCP_PROGRAMS_GROUP: group,
 } = process.env;
 
+const ANY = '0.0.0.0';
 /** `port` or `host:port`. Anything else is the path of a socket. */
-const [, host = '0.0.0.0', port] = /^(?:([^/\\]+):)?(\d+)$/.exec(address) ?? [];
+const [, host = ANY, port] = /^(?:\[?([^/\\\]]+)\]?:)?(\d+)$/.exec(address) ?? [];
 
 const say = (message: string): void => void process.stdout.write(`[program service] ${message}\n`);
 
@@ -99,7 +100,9 @@ function serve(): void {
 }
 
 function checkHealth(): void {
-  const target = port ? { port: Number(port) } : { socketPath: address };
+  const target = port
+    ? { host: host === ANY ? '127.0.0.1' : host, port: Number(port) }
+    : { socketPath: address };
   get({ ...target, path: '/readyz' }, ({ statusCode }) =>
     process.exit(statusCode === 200 ? 0 : 1),
   ).once('error', () => process.exit(1));

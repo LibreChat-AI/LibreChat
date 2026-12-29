@@ -24,11 +24,11 @@ process.setuid(user);
 process.chdir(folder);
 process.execve(file, args, env);`;
 
-/** Where the command is, as a shell would find it. */
+/** Where the command is, as a shell in the folder would find it. */
 function locate(command: string, folder: string, path: string): string {
   const files = command.includes('/')
     ? [resolve(folder, command)]
-    : path.split(delimiter).map((entry) => join(entry, command));
+    : path.split(delimiter).map((entry) => resolve(folder, entry, command));
   const found = files.find((file) => {
     try {
       accessSync(file, constants.X_OK);
