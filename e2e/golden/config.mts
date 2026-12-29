@@ -118,6 +118,7 @@ export function createConfig(
     redacted,
     fixed,
     slack,
+    discord,
     delegated,
     exhibits,
     signIn,
@@ -296,7 +297,19 @@ export function createConfig(
         ...(runHost && { host: runHost }),
         ...(holds && { redisGenerationLease: { startWithinMs: 75_000 } }),
         ...((granted || bounded) && { events: { enabled: true } }),
-        ...(slack && { channels: { enabled: true } }),
+        ...(slack && {
+          channels: { enabled: true, ...(slack === 'webhook' && { transport: 'webhook' }) },
+        }),
+        ...(discord && {
+          channels: {
+            enabled: true,
+            discord: {
+              enabled: true,
+              gateway: { enabled: true },
+              worker: { placement: 'external' },
+            },
+          },
+        }),
         capabilities: [
           'deferred_tools',
           'subagents',
