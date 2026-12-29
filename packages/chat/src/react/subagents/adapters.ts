@@ -117,6 +117,20 @@ const getAnsweredInputs = (
   return answered.length > 0 ? answered : undefined;
 };
 
+/**
+ * The approval of a call. A transcript that cannot answer one still shows what was decided: the
+ * call reads "not run" by it. The request itself, with its id, text and choices, is left out.
+ */
+const getShownApproval = (
+  { approval }: Pick<ContentToolCall, 'approval'>,
+  approvalVisibility: 'visible' | 'hidden',
+): Agents.ToolCall['approval'] => {
+  if (approvalVisibility === 'visible') return approval;
+  return approval?.decision == null
+    ? undefined
+    : { actionId: '', allowed_decisions: [], decision: approval.decision };
+};
+
 const contentPartsToActivity = (
   parts: TMessageContentParts[],
   approvalVisibility: 'visible' | 'hidden',
@@ -199,6 +213,7 @@ const contentPartsToActivity = (
     const waitingForApproval =
       getCallPause(tool) != null && (tool.progress ?? 0) < 1 && runStepStatus == null;
     const inputs = getAnsweredInputs(tool, approvalVisibility);
+    const approval = getShownApproval(tool, approvalVisibility);
     const completed = !waitingForApproval && ((tool.progress ?? 0) >= 1 || tool.output != null);
     return [
       {
@@ -219,9 +234,7 @@ const contentPartsToActivity = (
           ? {}
           : { toolExecutionDurationMs: tool.toolExecutionDurationMs }),
         ...(tool.inputValidationError === true ? { inputValidationError: true } : {}),
-        ...(tool.approval == null || approvalVisibility === 'hidden'
-          ? {}
-          : { approval: tool.approval }),
+        ...(approval == null ? {} : { approval }),
         ...(inputs == null ? {} : { inputs }),
       },
     ];
@@ -371,16 +384,12 @@ export const standardContent = (
     if (part.type !== ContentTypes.TOOL_CALL) continue;
     const tool = part.tool_call as FullToolCall;
     if (tool == null) continue;
-    const answered = getAnsweredInputs(tool, approvalVisibility);
-    const dropsApproval = approvalVisibility === 'hidden' && tool.approval != null;
-    if (dropsApproval || tool.inputs !== answered) {
-      const { approval, inputs: _inputs, ...visibleTool } = tool;
-      const shown = {
-        ...visibleTool,
-        ...(approval == null || dropsApproval ? {} : { approval }),
-        ...(answered == null ? {} : { inputs: answered }),
-      };
-      replace(frame, index, { ...part, tool_call: shown } as TMessageContentParts);
+    const approval = getShownApproval(tool, approvalVisibility);
+    const inputs = getAnsweredInputs(tool, approvalVisibility);
+    if (tool.approval !== approval || tool.inputs !== inputs) {
+      const { approval: _approval, inputs: _inputs, ...call } = tool;
+      const tool_call = { ...call, ...(approval && { approval }), ...(inputs && { inputs }) };
+      replace(frame, index, { ...part, tool_call } as TMessageContentParts);
     }
     if (tool.subagent_content != null) {
       stack.push({ source: tool.subagent_content, result: tool.subagent_content, index: 0 });

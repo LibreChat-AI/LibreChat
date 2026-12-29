@@ -470,7 +470,8 @@ export function createArtifactToolResolver({
         });
         const model = agent?.model ?? undefined;
         const made = { by: 'model' as const, model, agentId: agent?.id, ...origin };
-        return { caller, signal, channel, live, call: { key, origin: made } };
+        const author = live && { ...live, origin: made };
+        return { caller, signal, channel, live: author, call: { key, origin: made } };
       });
     };
   };

@@ -1,7 +1,12 @@
 const jwt = require('jsonwebtoken');
 const { logger } = require('@librechat/data-schemas');
 const { Strategy: AppleStrategy } = require('passport-apple');
-const { createOAuthStateStore, deferStateToStore } = require('@librechat/api');
+const {
+  createOAuthStateStore,
+  deferStateToStore,
+  profileName,
+  resolveOAuthCallbackUrl,
+} = require('@librechat/api');
 const socialLogin = require('./socialLogin');
 
 /**
@@ -29,9 +34,8 @@ const getProfileDetails = ({ idToken, profile }) => {
     id: decoded.sub,
     avatarUrl: null, // Apple does not provide an avatar URL
     username: decoded.email ? decoded.email.split('@')[0].toLowerCase() : `user_${decoded.sub}`,
-    name: decoded.name
-      ? `${decoded.name.firstName} ${decoded.name.lastName}`
-      : profile.displayName || null,
+    name:
+      profileName([decoded.name?.firstName, decoded.name?.lastName], profile?.displayName) ?? null,
     emailVerified: decoded.email_verified === true || decoded.email_verified === 'true',
   };
 };
@@ -56,7 +60,13 @@ const getAppleConfig = (callbackURL) => ({
 const appleStrategy = (stateOptions) => {
   const strategy = new AppleStrategy(
     {
-      ...getAppleConfig(`${process.env.DOMAIN_SERVER}${process.env.APPLE_CALLBACK_URL}`),
+      ...getAppleConfig(
+        resolveOAuthCallbackUrl(
+          process.env.DOMAIN_SERVER,
+          process.env.APPLE_CALLBACK_URL,
+          '/oauth/apple/callback',
+        ),
+      ),
       store: createOAuthStateStore({ ...stateOptions, provider: 'apple', crossSiteCallback: true }),
     },
     appleLogin,
@@ -67,7 +77,13 @@ const appleStrategy = (stateOptions) => {
 
 const appleAdminStrategy = () =>
   new AppleStrategy(
-    getAppleConfig(`${process.env.DOMAIN_SERVER}/api/admin/oauth/apple/callback`),
+    getAppleConfig(
+      resolveOAuthCallbackUrl(
+        process.env.DOMAIN_SERVER,
+        undefined,
+        '/api/admin/oauth/apple/callback',
+      ),
+    ),
     appleAdminLogin,
   );
 

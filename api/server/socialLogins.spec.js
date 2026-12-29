@@ -48,6 +48,7 @@ jest.mock('@librechat/api', () => ({
   shouldUseSecureCookie: (...args) => mockShouldUseSecureCookie(...args),
   registerOpenIdWithRetry: (...args) => mockRegisterOpenIdWithRetry(...args),
   warnSessionProxy: jest.requireActual('@librechat/api').warnSessionProxy,
+  getConfiguredSocialLogins: jest.requireActual('@librechat/api').getConfiguredSocialLogins,
 }));
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -259,6 +260,8 @@ describe('configureSocialLogins OAuth state options', () => {
       GITHUB_CLIENT_ID: 'github-client',
       GITHUB_CLIENT_SECRET: 'github-secret',
       APPLE_CLIENT_ID: 'apple-client',
+      APPLE_TEAM_ID: 'apple-team',
+      APPLE_KEY_ID: 'apple-key',
       APPLE_PRIVATE_KEY_PATH: '/keys/apple.p8',
     };
     mockIsEnabled.mockReturnValue(false);
@@ -292,5 +295,31 @@ describe('configureSocialLogins OAuth state options', () => {
       secureCookie: false,
       maxAgeMs: undefined,
     });
+  });
+
+  it('skips incomplete Apple setup and keeps SAML registered when OpenID is also configured', async () => {
+    const strategies = require('~/strategies');
+    process.env = {
+      JWT_SECRET: 'jwt-secret',
+      APPLE_CLIENT_ID: 'apple-client',
+      APPLE_PRIVATE_KEY_PATH: '/keys/apple.p8',
+      OPENID_CLIENT_ID: 'oidc-id',
+      OPENID_CLIENT_SECRET: 'oidc-secret',
+      OPENID_ISSUER: 'https://issuer.example.com',
+      OPENID_SCOPE: 'openid profile email',
+      OPENID_SESSION_SECRET: 'oidc-session',
+      SAML_ENTRY_POINT: 'https://idp.example.com',
+      SAML_ISSUER: 'saml-issuer',
+      SAML_CERT: 'cert.pem',
+      SAML_SESSION_SECRET: 'saml-session',
+    };
+    mockSetupOpenId.mockResolvedValue({ issuer: 'https://issuer.example.com' });
+
+    await configureSocialLogins({ use: jest.fn() });
+
+    expect(strategies.appleLogin).not.toHaveBeenCalled();
+    expect(strategies.appleAdminLogin).not.toHaveBeenCalled();
+    expect(mockRegisterOpenIdWithRetry).toHaveBeenCalledTimes(1);
+    expect(mockSetupSaml).toHaveBeenCalledTimes(1);
   });
 });
