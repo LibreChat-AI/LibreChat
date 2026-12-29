@@ -42,6 +42,8 @@ const CREDENTIAL_ROUTES = [
   // Private fixed-run replay carries owner-only text even with network body capture enabled.
   /\/api\/agents\/chat\/fixed\/dispatch\/?$/i,
   /\/api\/agents\/chat\/fixed\/stream\/[^/]+\/?$/i,
+  // Owner-view message text for a conversation.
+  /\/api\/messages\/.+\/owner-text\/*$/i,
   /\/oauth\/(?:google|facebook|openid|github|discord|apple|saml)(?:\/callback)?\/?$/i,
   /\/api\/(?:auth|keys|api-keys)(?:\/|$)/i,
   // The current user's profile: email, name, username and provider ids.
