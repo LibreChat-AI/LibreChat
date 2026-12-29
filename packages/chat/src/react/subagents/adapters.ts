@@ -43,6 +43,7 @@ export type ChildActivityItem =
       toolExecutionDurationMs?: number;
       inputValidationError?: true;
       approval?: Agents.ToolCall['approval'];
+      inputs?: Agents.ToolCall['inputs'];
       inputTruncated?: boolean;
       outputTruncated?: boolean;
     }
@@ -101,6 +102,7 @@ type ContentToolCall = {
   toolExecutionDurationMs?: number;
   inputValidationError?: true;
   approval?: Agents.ToolCall['approval'];
+  inputs?: Agents.ToolCall['inputs'];
 };
 
 const contentPartsToActivity = (
@@ -207,6 +209,7 @@ const contentPartsToActivity = (
         ...(tool.approval == null || approvalVisibility === 'hidden'
           ? {}
           : { approval: tool.approval }),
+        ...(tool.inputs == null || approvalVisibility === 'hidden' ? {} : { inputs: tool.inputs }),
       },
     ];
   });
@@ -310,7 +313,8 @@ const liveStatus = ({
   return isSubmitting ? 'running' : 'cancelled';
 };
 
-/** Keep standard metadata and sharing; public nested transcripts must not expose approvals. */
+/** Keep standard metadata and sharing; public nested transcripts must not expose approvals or
+ *  what tools asked and were answered. */
 export const standardContent = (
   content: TMessageContentParts[],
   approvalVisibility: 'visible' | 'hidden',
@@ -354,8 +358,8 @@ export const standardContent = (
     if (part.type !== ContentTypes.TOOL_CALL || approvalVisibility !== 'hidden') continue;
     const tool = part.tool_call as FullToolCall;
     if (tool == null) continue;
-    if (tool.approval != null) {
-      const { approval: _approval, ...visibleTool } = tool;
+    if (tool.approval != null || tool.inputs != null) {
+      const { approval: _approval, inputs: _inputs, ...visibleTool } = tool;
       replace(frame, index, { ...part, tool_call: visibleTool } as TMessageContentParts);
     }
     if (tool.subagent_content != null) {
