@@ -42,6 +42,7 @@ interface PurgeDependencies {
     now: Date,
     target?: Target,
     leaseHours?: number,
+    batch?: { limit: number; additional: TrashRecord[] },
   ) => Promise<TrashRecord | null>;
   processDeleteRequest: (params: {
     req: ReturnType<typeof createExpiredFileSweepRequest>;
@@ -359,14 +360,8 @@ export function startTrashPurge(
       try {
         await deps.runAsSystem(async () => {
           const now = new Date();
-          for (;;) {
-            if (stopped || isShuttingDown()) return;
-            const file = await deps.claimTrashedFile(
-              now,
-              undefined,
-              options.appConfig?.fileTrashPurgeLeaseHours,
-            );
-            if (!file) return;
+          const limit = options.appConfig?.fileTrashWriteConcurrency ?? 4;
+          const remove = async (file: TrashRecord) => {
             try {
               const outcome = await tenantStorage.run(
                 { userId: file.user, tenantId: file.tenantId },
@@ -378,6 +373,18 @@ export function startTrashPurge(
             } catch {
               logger.error('[files/trash] Provider cleanup failed; retry on next purge');
             }
+          };
+          for (;;) {
+            if (stopped || isShuttingDown()) return;
+            const additional: TrashRecord[] = [];
+            const file = await deps.claimTrashedFile(
+              now,
+              undefined,
+              options.appConfig?.fileTrashPurgeLeaseHours,
+              { limit, additional },
+            );
+            if (!file) return;
+            await Promise.all([file, ...additional].map(remove));
           }
         });
       } catch {

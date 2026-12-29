@@ -92,6 +92,125 @@ const CARRIED = [
   'content.files.file_id',
 ];
 
+const CHAT_FILES: ReadonlyArray<readonly [string, string[]]> = [
+  ['Message', [...CARRIED, 'attachments.file_search.sources.fileId']],
+  ['Conversation', ['files', 'file_ids']],
+  ['ToolCall', ['attachments.file_id', 'attachments.file_search.sources.fileId']],
+];
+
+type Candidate = { file_id: string; user: string; trashedAt?: Date; trashUsage?: number };
+type Holder = Pick<IMongoFile, '_id'> & {
+  createdAt?: Date;
+  conversationId?: string;
+  trashAware?: boolean;
+};
+
+/** A chat can carry another person's file. Only an explicit attachment owner
+ * can rule out a same-id candidate in that tenant. */
+function references(row: Holder, model: string, path: string) {
+  const parts = path.split('.');
+  if (model === 'Message' && parts.length > 1 && path.endsWith('.file_id')) {
+    return values(row, parts.slice(0, -1)).flatMap((item) => {
+      if (!item || typeof item !== 'object' || !('file_id' in item)) return [];
+      const user = 'user' in item ? item.user : undefined;
+      return [{ id: item.file_id, user: user == null ? undefined : String(user) }];
+    });
+  }
+  return values(row, parts).map((id) => ({ id, user: undefined }));
+}
+
+/** Servers that respect Trash can copy attachment ids without sending the file.
+ * Only newly created, unmarked messages are evidence of reuse. Standing references
+ * and edits to an old message do not undo a deliberate move to Trash. */
+export async function findReusedFiles<T extends Candidate>(
+  mongoose: typeof import('mongoose'),
+  files: T[],
+  tenantId: string | null,
+): Promise<Set<T>> {
+  const candidates = new Map<string, T[]>();
+  for (const file of files) {
+    const group = candidates.get(file.file_id) ?? [];
+    group.push(file);
+    candidates.set(file.file_id, group);
+  }
+  const ids = [...candidates.keys()];
+  const used = new Set<T>();
+  const chats = new Map<string, Set<T>>();
+  const now = new Date();
+  await Promise.all(
+    CHAT_FILES.map(async ([name, paths]) => {
+      const model = mongoose.models[name] as Model<Holder> | undefined;
+      const dated = name === 'Conversation' || name === 'Message';
+      const fields =
+        name === 'Message'
+          ? [
+              'trashAware',
+              'files.user',
+              'attachments.user',
+              'content.files.user',
+              'content.file.user',
+              'content.image_file.user',
+            ]
+          : [];
+      const cursor = model
+        ?.find({
+          tenantId,
+          $or: paths.map((path) => ({ [path]: { $in: ids } })),
+          ...(dated && { $and: [{ $or: [{ expiredAt: null }, { expiredAt: { $gt: now } }] }] }),
+        })
+        .select(['createdAt', 'conversationId', ...fields, ...paths].join(' '))
+        .lean<Holder[]>()
+        .cursor();
+      for await (const row of cursor ?? []) {
+        for (const path of paths) {
+          for (const { id, user } of references(row, name, path)) {
+            if (typeof id !== 'string') continue;
+            for (const file of candidates.get(id) ?? []) {
+              if (user && file.user !== user) continue;
+              if (!file.trashedAt) continue;
+              if (
+                name === 'Message' &&
+                !row.trashAware &&
+                // A fork can retain the original date. Its ObjectId dates the copy
+                // only to a second, so count it only when clearly newer.
+                ((row.createdAt && row.createdAt >= file.trashedAt) ||
+                  row._id.getTimestamp() > file.trashedAt)
+              ) {
+                used.add(file);
+              } else if (file.trashUsage != null && row.conversationId) {
+                const chat = chats.get(row.conversationId) ?? new Set<T>();
+                chat.add(file);
+                chats.set(row.conversationId, chat);
+              }
+            }
+          }
+        }
+      }
+    }),
+  );
+  // Continuing an old chat can resend its attachments without copying them to
+  // the new message or incrementing usage. Only moves with a usage baseline
+  // postdate the marker. Earlier unmarked replies may have respected Trash.
+  if (chats.size) {
+    const turns = mongoose.models.Message.find({
+      tenantId,
+      conversationId: { $in: [...chats.keys()] },
+      trashAware: { $ne: true },
+      $or: [{ expiredAt: null }, { expiredAt: { $gt: now } }],
+    })
+      .select('conversationId createdAt')
+      .lean<Holder[]>()
+      .cursor();
+    for await (const turn of turns) {
+      if (!turn.conversationId) continue;
+      for (const file of chats.get(turn.conversationId) ?? []) {
+        if (turn.createdAt && file.trashedAt && turn.createdAt >= file.trashedAt) used.add(file);
+      }
+    }
+  }
+  return used;
+}
+
 /**
  * The ids of the files these chats carry that `user` owns: uploads, those of turns still queued
  * included, tool and code output and generated images. A file search citation only points at a
