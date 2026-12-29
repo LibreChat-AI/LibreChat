@@ -2,7 +2,7 @@ require('dotenv').config();
 process.env.MONGO_AUTO_INDEX = 'false';
 process.env.MONGO_AUTO_CREATE = 'false';
 const mongoose = require('mongoose');
-const { repairAuthorizationDuplicates } = require('@librechat/data-schemas');
+const { cleanMongoUri, repairAuthorizationDuplicates } = require('@librechat/data-schemas');
 
 (async () => {
   // Preview is the default. Apply needs both an explicit mode and a write-gate acknowledgement.
@@ -22,7 +22,7 @@ const { repairAuthorizationDuplicates } = require('@librechat/data-schemas');
       throw new Error('MONGO_URI is required');
     }
     // Maintenance owns one primary connection; do not import application bootstrapping or seeders.
-    await mongoose.connect(process.env.MONGO_URI, {
+    await mongoose.connect(cleanMongoUri(process.env.MONGO_URI), {
       autoIndex: false,
       autoCreate: false,
       readPreference: 'primary',

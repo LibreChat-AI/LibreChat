@@ -133,8 +133,9 @@ if (values.verifyStorage) {
     new URL('../../packages/data-schemas/package.json', import.meta.url),
   );
   const mongoose = require('mongoose');
+  const { cleanMongoUri } = require('@librechat/data-schemas');
   try {
-    await mongoose.connect(process.env.MONGO_URI, {
+    await mongoose.connect(cleanMongoUri(process.env.MONGO_URI), {
       autoIndex: false,
       serverSelectionTimeoutMS: 5000,
     });

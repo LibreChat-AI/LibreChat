@@ -1,5 +1,19 @@
 # Upgrading LibreChat
 
+## Upgrading from v0.8.9
+
+Back up the database and stop every v0.8.9 server and worker before starting
+the new version. Running both versions side by side is not supported.
+
+MongoDB 4.4 or newer is required.
+
+`useNewUrlParser` and `useUnifiedTopology` no longer have any effect. LibreChat
+ignores them with a warning. Remove them from `MONGO_URI`.
+
+Before going back to v0.8.9, turn off or delete unfinished one-time schedules
+and repeating schedules with an end date. When calculating the next run,
+v0.8.9 treats a one-time schedule as a yearly one and ignores end dates.
+
 ## Deleting files from File Search and the Code Interpreter
 
 A file in File Search or the Code Interpreter has a second copy in the vector
