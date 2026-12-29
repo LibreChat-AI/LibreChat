@@ -4,7 +4,7 @@ export function getOAuthCallbackUrl(baseUrl: string, callbackPath: string): stri
 }
 
 /**
- * Resolve an OAuth callback URL against `server`, falling back to `defaultPath` when
+ * Resolve a sign-in callback URL against `server`, falling back to `defaultPath` when
  * `callback` is unset or blank and passing full http(s) URLs through as configured.
  */
 export function resolveOAuthCallbackUrl(
