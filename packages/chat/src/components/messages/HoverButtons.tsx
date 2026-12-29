@@ -43,7 +43,7 @@ type THoverButtons = {
   getCanCopy: () => boolean;
   conversation: TConversation | null;
   message: TMessage;
-  regenerate: () => void;
+  regenerate: () => false | void;
   handleContinue: (e: React.MouseEvent<HTMLButtonElement>) => void;
   /** The tail as of the row's last render, which the row re-renders on whenever
    *  this message enters or leaves it; compared against, never sent anywhere. */
@@ -366,12 +366,14 @@ const Toolbar: NamedExoticComponent<MessageToolbarProps> = memo(function Toolbar
     if (regenerateTimer.current != null) {
       return;
     }
+    if (regenerate() === false) {
+      return;
+    }
     setRegenerating(true);
     regenerateTimer.current = setTimeout(() => {
       regenerateTimer.current = undefined;
       setRegenerating(false);
     }, REGENERATE_HOLD);
-    regenerate();
   }, [regenerate]);
   const onContinue = useCallback(
     (e?: React.MouseEvent<HTMLButtonElement>) => e && handleContinue(e),
