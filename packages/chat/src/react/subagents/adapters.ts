@@ -103,6 +103,15 @@ type ContentToolCall = {
   approval?: Agents.ToolCall['approval'];
 };
 
+/**
+ * What a transcript that cannot answer an approval still shows of one: what was decided. The call
+ * reads "not run" by it. The request itself, with its id, text and choices, is left out.
+ */
+const decisionOnly = (approval: Agents.ToolCall['approval']): Agents.ToolCall['approval'] =>
+  approval?.decision == null
+    ? undefined
+    : { actionId: '', allowed_decisions: [], decision: approval.decision };
+
 const contentPartsToActivity = (
   parts: TMessageContentParts[],
   approvalVisibility: 'visible' | 'hidden',
@@ -184,6 +193,7 @@ const contentPartsToActivity = (
       tool.runStepStatus;
     const waitingForApproval =
       getCallPause(tool) != null && (tool.progress ?? 0) < 1 && runStepStatus == null;
+    const approval = approvalVisibility === 'hidden' ? decisionOnly(tool.approval) : tool.approval;
     const completed = !waitingForApproval && ((tool.progress ?? 0) >= 1 || tool.output != null);
     return [
       {
@@ -204,9 +214,7 @@ const contentPartsToActivity = (
           ? {}
           : { toolExecutionDurationMs: tool.toolExecutionDurationMs }),
         ...(tool.inputValidationError === true ? { inputValidationError: true } : {}),
-        ...(tool.approval == null || approvalVisibility === 'hidden'
-          ? {}
-          : { approval: tool.approval }),
+        ...(approval == null ? {} : { approval }),
       },
     ];
   });
@@ -355,8 +363,10 @@ export const standardContent = (
     const tool = part.tool_call as FullToolCall;
     if (tool == null) continue;
     if (tool.approval != null) {
-      const { approval: _approval, ...visibleTool } = tool;
-      replace(frame, index, { ...part, tool_call: visibleTool } as TMessageContentParts);
+      const { approval, ...visibleTool } = tool;
+      const decided = decisionOnly(approval);
+      const tool_call = decided == null ? visibleTool : { ...visibleTool, approval: decided };
+      replace(frame, index, { ...part, tool_call } as TMessageContentParts);
     }
     if (tool.subagent_content != null) {
       stack.push({ source: tool.subagent_content, result: tool.subagent_content, index: 0 });

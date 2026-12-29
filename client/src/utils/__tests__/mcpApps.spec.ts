@@ -5,6 +5,8 @@ import {
   getMCPSandboxUrl,
   getSupportedMCPAppPermissions,
   fetchMCPResourceHtml,
+  callMCPAppTool,
+  MCPAppToolRefusedError,
   clampAppViewHeight,
   withSandboxCsp,
   getResourceKey,
@@ -506,6 +508,29 @@ describe('fetchMCPResourceHtml', () => {
     await expect(fetchMCPResourceHtml('demo', 'binding-demo', 'ui://app/main')).rejects.toThrow(
       '(403)',
     );
+  });
+});
+
+describe('callMCPAppTool', () => {
+  const call = (body: () => Promise<unknown>) => {
+    const answer = { ok: false, status: 403, json: body } as Response;
+    const spy = jest.spyOn(request, 'authenticatedFetch').mockResolvedValue(answer);
+    return callMCPAppTool('demo', 'binding-demo', 'next', {}).finally(() => spy.mockRestore());
+  };
+
+  it('tells a tool that the rules refuse from any other failure', async () => {
+    const message = 'The rules of this server do not allow this tool.';
+    await expect(call(async () => ({ error: 'tool_not_allowed', message }))).rejects.toEqual(
+      new MCPAppToolRefusedError(message),
+    );
+    for (const body of [
+      async () => ({ error: 'MCP Apps are disabled' }),
+      () => Promise.reject(new SyntaxError('no JSON')),
+    ]) {
+      const error = await call(body).catch((thrown: unknown) => thrown);
+      expect(error).not.toBeInstanceOf(MCPAppToolRefusedError);
+      expect(error).toMatchObject({ message: 'MCP App request failed (403)' });
+    }
   });
 });
 
