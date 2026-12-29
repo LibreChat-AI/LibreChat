@@ -1871,20 +1871,23 @@ describe('Skill CRUD methods', () => {
     }
   });
 
-  it('updateSkill derives alwaysApply=true from a body edit that adds `always-apply: true` inline', async () => {
-    const { skill } = await methods.createSkill(makeSkillInput({ name: 'body-enable' }));
-    expect(skill.alwaysApply).toBe(false);
-    const newBody = `---\nname: body-enable\ndescription: now opting in.\nalways-apply: true\n---\n\n# Body`;
-    const result = await methods.updateSkill({
-      id: skill._id.toString(),
-      expectedVersion: skill.version,
-      update: { body: newBody },
-    });
-    expect(result.status).toBe('updated');
-    if (result.status === 'updated') {
-      expect(result.skill.alwaysApply).toBe(true);
-    }
-  });
+  it.each(['---', '--- # note  ', '---\t# note\r'])(
+    'derives alwaysApply from a body with opening fence %j',
+    async (opening) => {
+      const { skill } = await methods.createSkill(makeSkillInput({ name: 'body-enable' }));
+      expect(skill.alwaysApply).toBe(false);
+      const newBody = `${opening}\nname: body-enable\ndescription: now opting in.\nalways-apply: true\n---\n\n# Body`;
+      const result = await methods.updateSkill({
+        id: skill._id.toString(),
+        expectedVersion: skill.version,
+        update: { body: newBody },
+      });
+      expect(result.status).toBe('updated');
+      if (result.status === 'updated') {
+        expect(result.skill.alwaysApply).toBe(true);
+      }
+    },
+  );
 
   it('updateSkill derives alwaysApply=true from a body edit that adds `alwaysApply: true` inline', async () => {
     const { skill } = await methods.createSkill(makeSkillInput({ name: 'body-enable-alias' }));
