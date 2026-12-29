@@ -19,10 +19,6 @@ function normalizeSpeechEngine(key, value) {
 
 /**
  * This function retrieves the speechTab settings from the custom configuration
- * It first fetches the custom configuration
- * Then, it checks if the custom configuration and the speechTab schema exist
- * If they do, it sends the speechTab settings as a JSON response
- * If they don't, it throws an error
  *
  * @param {Object} req - The request object
  * @param {Object} res - The response object
