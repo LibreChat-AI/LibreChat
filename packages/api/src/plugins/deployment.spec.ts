@@ -231,6 +231,20 @@ describe('the guards that plugins declare', () => {
     expect((await start(false)).fingerprint()).not.toBe(changed);
   });
 
+  it('ignores portable event order but distinguishes handler order within an event', async () => {
+    const fingerprint = async (events: Record<string, unknown>) => {
+      await writePlugin('keeper', { 'hooks.json': portable(events) }, latest);
+      return (await start(true)).fingerprint();
+    };
+    const before = [{ command: 'check' }, { command: 'record' }];
+    const after = [{ command: 'report' }];
+    const web = await fingerprint({ PreToolUse: before, PostToolUse: after });
+    expect(await fingerprint({ PostToolUse: after, PreToolUse: before })).toBe(web);
+    expect(await fingerprint({ PreToolUse: [...before].reverse(), PostToolUse: after })).not.toBe(
+      web,
+    );
+  });
+
   it('give portable guards with another command or time limit another fingerprint', async () => {
     const seen = new Set<string>();
     for (const command of ['check', 'other']) {
