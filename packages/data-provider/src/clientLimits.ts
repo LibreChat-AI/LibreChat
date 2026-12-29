@@ -11,6 +11,7 @@ export const clientLimitsSchema = z
     sharepointPickerMs: timeoutMs,
     cloudfrontMs: timeoutMs,
     logoutRetryMs: timeoutMs,
+    codeStatusMs: timeoutMs,
     uploadConcurrency: z.number().int().min(1).max(10).optional(),
   })
   .strict();
@@ -24,6 +25,8 @@ export const DEFAULT_CLIENT_LIMITS: Required<TClientLimits> = {
   sharepointPickerMs: 20_000,
   cloudfrontMs: 15_000,
   logoutRetryMs: 3_000,
+  /** Longer than the ten seconds the server waits for the machine, so its own answer comes first. */
+  codeStatusMs: 15_000,
   uploadConcurrency: 3,
 };
 

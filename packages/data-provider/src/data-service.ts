@@ -148,8 +148,8 @@ import { handoffProposalSchema, handoffConfirmationSchema, handoffReceiptSchema 
 import { parseAppRevision, reportAppRevision, APP_REVISION_HEADER } from './revision';
 import { codeSetupAttemptSchema, codeSetupApprovalRequestSchema } from './codeSetup';
 import { TOOL_CALL_PREVIEWS_PARAM, TOOL_CALL_PREVIEWS_VERSION } from './previews';
+import { getClientLimit, setClientLimits } from './clientLimits';
 import * as permissions from './accessPermissions';
-import { setClientLimits } from './clientLimits';
 import { legacyFileListPage } from './file-list';
 import { failSecretRequest } from './secret';
 import * as endpoints from './api-endpoints';
@@ -755,8 +755,11 @@ export function getCodeEnvironments(): Promise<t.TCodeEnvironmentsResponse> {
   return request.get(endpoints.codeEnvironments());
 }
 
+/** A first message waits for this answer, so the request ends even if the server never answers. */
 export function getCodeEnvironmentStatus(id: string): Promise<t.TCodeEnvironmentStatusResponse> {
-  return request.get(endpoints.codeEnvironmentStatus(id));
+  return request.get(endpoints.codeEnvironmentStatus(id), {
+    timeout: getClientLimit('codeStatusMs'),
+  });
 }
 
 export function moveConversationCodeEnvironment({
