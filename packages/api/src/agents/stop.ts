@@ -310,7 +310,7 @@ export async function stopGeneration(
   let fixedPersisted = false;
   const abortResult = await deps.jobs.abortJob(streamId, {
     expectedCreatedAt: job.createdAt,
-    ...(failure && { failed: true }),
+    ...(failure ? { failed: true } : { stopped: true }),
     ...(privateTarget && {
       expectedProviderExecutionId: privateTarget.providerExecutionId,
       expectedActiveStatus: privateTarget.actionId ? 'requires_action' : 'running',
@@ -679,7 +679,7 @@ async function persistStoppedTurn(
       iconURL: jobData.iconURL,
       model: jobData.model,
       unfinished: plan.responseUnfinished,
-      ...partialAssistantFields(jobData),
+      ...partialAssistantFields(jobData, input.failure == null),
       error: false,
       isCreatedByUser: false,
       ...(Array.isArray(jobData.userSubmittedPaths) &&

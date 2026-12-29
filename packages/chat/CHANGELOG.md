@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-next.25
+
+- A reply that a person stopped ends with what was written so far, without a notice below it, also after a reload. It needs a LibreChat server that saves who ended the reply (`finish_reason: 'cancelled'`); replies stopped earlier keep the notice, as does a reply stopped before its first word. A reply that ended by itself, such as at the step limit, says so as before.
+- `ChatPanelPicker` shows an agent's own picture where `describe` names no `icon` for it. Pass `icon: null` for a row without one.
+
 ## 0.1.0-next.24
 
 - A command stopped at its time limit or for lack of memory counts as failed again, and its card says why. Commands whose run time or memory was measured read as successful.
