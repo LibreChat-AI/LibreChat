@@ -92,6 +92,8 @@ try {
   assert.deepEqual(find(docs, 'ConfigMap', `${HOST}-configenv`).data, {
     APP_TITLE: 'Runs',
     EXTRA: '1',
+    EXTRACTION_TOKEN_FILE: '/run/extraction/client/token',
+    EXTRACTION_URL: 'http://127.0.0.1:8000',
   });
   assert.deepEqual(host.envFrom, [
     { configMapRef: { name: `${HOST}-configenv` } },

@@ -20,19 +20,25 @@ type FileParseFn = (file: DocumentFile) => Promise<string>;
 export const DOCUMENT_PARSER_MAX_FILE_SIZE: number = 15 * megabyte;
 const ODT_MAX_DECOMPRESSED_SIZE = 50 * megabyte;
 
+export interface ParseDocumentParams {
+  file: DocumentFile;
+  req?: Pick<TurnCaller, 'config'>;
+  /** Reads the document in place of the parser here, which then never opens it. */
+  read?: (file: DocumentFile) => Promise<string>;
+}
+
 /**
  * Parses an uploaded document and extracts its text content and metadata.
  * Handled types must stay in sync with `documentParserMimeTypes` from data-provider.
+ * The server calls `parseDocument` of `./reader`, which knows who may open documents.
  *
  * @throws {Error} if `file.mimetype` is not handled, file exceeds size limit, or no text is found.
  */
 export async function parseDocument({
   file,
   req,
-}: {
-  file: DocumentFile;
-  req?: Pick<TurnCaller, 'config'>;
-}): Promise<MistralOCRUploadResult> {
+  read,
+}: ParseDocumentParams): Promise<MistralOCRUploadResult> {
   const parseFn = getParserForMimeType(file.mimetype, req?.config?.spreadsheetParsing);
   if (!parseFn) {
     throw new Error(`Unsupported file type in document parser: ${file.mimetype}`);
@@ -47,7 +53,7 @@ export async function parseDocument({
     );
   }
 
-  const text = await parseFn(file);
+  const text = await (read ?? parseFn)(file);
 
   if (!text?.trim()) {
     throw new Error('No text found in document');

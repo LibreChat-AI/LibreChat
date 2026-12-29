@@ -26,6 +26,7 @@ services:
       - LIBRECHAT_TEMP_CREDENTIALS_PATH=/app/data/.env.temp
       - RAG_PORT=${RAG_PORT:-8000}
       - RAG_API_URL=http://rag_api:${RAG_PORT:-8000}
+      - EXTRACTION_URL=${EXTRACTION_URL-http://extraction:8000}
       - PROXY=${PROXY:-}
       - HTTP_PROXY=${HTTP_PROXY:-}
       - HTTPS_PROXY=${HTTPS_PROXY:-}
@@ -42,6 +43,8 @@ services:
       - ./logs:/app/logs
       - ./skill:/app/skill
       - librechat-data:/app/data
+      - extraction-token:/run/extraction:ro
+    networks: [default, extraction]
   admin-panel:
     container_name: admin-panel
     image: registry.librechat.ai/librechat-ai/librechat-admin-panel:latest
@@ -179,6 +182,55 @@ services:
     env_file:
       - .env
 
+  # Reads uploaded documents for LibreChat, each file in a process of its own. It holds no keys and
+  # reaches no other network. To read them inside LibreChat instead, set EXTRACTION_URL= in .env.
+  extraction:
+    image: ${EXTRACTION_IMAGE:-ghcr.io/librechat-ai/code-interpreter-extraction:1.362}
+    restart: always
+    depends_on:
+      extraction-init:
+        condition: service_completed_successfully
+    # Must be the first process of its container, so without `init: true`.
+    user: '10001:10001'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [extraction]
+    environment:
+      - EXTRACTION_CONCURRENCY=${EXTRACTION_CONCURRENCY:-}
+      - EXTRACTION_DEADLINE_MS=${EXTRACTION_DEADLINE_MS:-}
+      - EXTRACTION_REQUIRE_LANDLOCK=${EXTRACTION_REQUIRE_LANDLOCK:-}
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 256
+    tmpfs:
+      - /jobs:rw,noexec,nosuid,nodev,size=256m,nr_inodes=1024,uid=10001,gid=10001,mode=0700
+    volumes:
+      - extraction-verifier:/run/extraction-verifier:ro
+  # Creates the token between the two once. LibreChat gets the token, the service only its SHA-256.
+  extraction-init:
+    image: ${EXTRACTION_IMAGE:-ghcr.io/librechat-ai/code-interpreter-extraction:1.362}
+    command: [node, dist/provision.js]
+    restart: 'no'
+    healthcheck:
+      disable: true
+    user: '10001:10001'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    network_mode: none
+    mem_limit: 128m
+    pids_limit: 16
+    volumes:
+      - extraction-token:/run/extraction
+      - extraction-verifier:/run/extraction-verifier
+
 volumes:
   pgdata2:
   librechat-data:
+  extraction-token:
+  extraction-verifier:
+
+networks:
+  extraction:
+    internal: true
