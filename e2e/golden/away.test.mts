@@ -14,6 +14,11 @@ const harness = setup({ redis: true, host: true, waits: 1 });
 const chat = new Chat(harness);
 /** Longer than the tries that a run had before it could wait: eight, within seven seconds. */
 const AWAY_MS = 15_000;
+/**
+ * The hour (UTC) at which the schedules here run by themselves, half a day from now. The server's
+ * own timer starts whatever is due, also while a test counts what a run process that is back starts.
+ */
+const FAR_HOUR = (new Date().getUTCHours() + 12) % 24;
 
 const token = () => harness.owner.token;
 const key = () => harness.owner.key;
@@ -55,8 +60,8 @@ async function schedule(agent: string, name: string): Promise<string> {
       name,
       prompt: `Scheduled: ${name}`,
       agent_id: agent,
-      cadence: { frequency: 'daily', hour: 8, minute: 0 },
-      timezone: 'America/New_York',
+      cadence: { frequency: 'daily', hour: FAR_HOUR, minute: 0 },
+      timezone: 'UTC',
       target: 'new',
       enabled: true,
       clientRequestId: `golden-${name}`,
@@ -264,5 +269,6 @@ test('a run that no process takes in time is missed', { timeout: 240_000 }, asyn
   /* It is over: the process that comes back later does not start it. */
   await harness.server.startHost();
   await pause(5_000);
-  assert.equal(harness.provider.attempts.length, 0);
+  const arrived = harness.provider.attempts.map(({ messages }) => messages.at(-1));
+  assert.deepEqual(arrived, []);
 });
