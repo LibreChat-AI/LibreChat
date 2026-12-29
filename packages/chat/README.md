@@ -373,6 +373,31 @@ picks the columns and a type, and the reader can change them; drawing is up to t
 arrive as text, as ClickHouse writes large ones that way. `queryActions` is drawn with the query,
 and with the output where that is shown as plain text.
 
+`clickHouseToolLabel` gives the rows of those tools words of their own, such as "Running SELECT
+query" and "Ran SELECT query" in place of `run_select_query`. Pass it as the `toolLabel` of the parts
+host's tool calls:
+
+```tsx
+import { useMemo } from 'react';
+import { clickHouseToolLabel } from '@librechat/chat/clickhouse';
+import { createMessagePartsHost, MessagePartsHostProvider } from '@librechat/chat/react';
+
+const base = createMessagePartsHost();
+const host = createMessagePartsHost({
+  useToolCallChrome: () => {
+    const chrome = base.useToolCallChrome();
+    return useMemo(() => ({ ...chrome, toolLabel: clickHouseToolLabel }), [chrome]);
+  },
+});
+
+<MessagePartsHostProvider host={host}>{panel}</MessagePartsHostProvider>;
+```
+
+`toolLabel` is asked for each tool of an MCP server, with the tool's name, the server's and
+`localize`, and returns `{ name, running, completed }` or nothing. A function of the host's can
+answer for its own servers. The row of a call, the header of a group and the line of a running
+activity say these words; what the model wrote as the call's intent still comes first.
+
 For other servers, or with something of the host's around the card, use `ClickHouseToolCard` in a
 body of your own. It loads and falls back by itself:
 
@@ -711,7 +736,7 @@ prerelease line. Keep the version exact, because a range such as `^X.Y.Z-dev.N` 
 | `@librechat/chat/host`           | `createChatController`, `ChatController`, `ChatControllerOptions`, `ChatOpenResult`, `ChatSubmitOptions`, `ChatSubmitResult`, `ChatSnapshot`, `ChatTarget`, `ChatTargetOption`, `ChatPanelDescribe`, `ChatPanelEvent`, `ChatTurnStart`, `ChatTurnEnding`, `ChatTurnReason`, `ChatTurnTrigger`, `ChatFailureCause`, `ChatAction`, `ChatDisclosure`                                                                                                                                                                |
 | `@librechat/chat/host`           | `ResourceSlotProps`, `UIResource`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `@librechat/chat/clickhouse`     | `ClickHouseToolCard`, `clickHouseToolInfo`, `isClickHouseServer`, `ClickHouseToolCardProps`, `ClickHouseToolInfoOptions`, `ClickHouseChartProps`, `ClickHouseQueryActionsProps`, `ChartConfig`, `ChartType`                                                                                                                                                                                                                                                                                                      |
+| `@librechat/chat/clickhouse`     | `ClickHouseToolCard`, `clickHouseToolInfo`, `clickHouseToolLabel`, `isClickHouseServer`, `ClickHouseToolCardProps`, `ClickHouseToolInfoOptions`, `ClickHouseChartProps`, `ClickHouseQueryActionsProps`, `ChartConfig`, `ChartType`                                                                                                                                                                                                                                                                               |
 | `@librechat/chat/standalone.css` | Scoped styles and font declarations                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 For a chat, use `ChatPanel` or its parts. `ChatPanelRoot` holds a `ChatRoot` of its own, so use

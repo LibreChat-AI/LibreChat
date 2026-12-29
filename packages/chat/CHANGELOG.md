@@ -12,6 +12,7 @@
 - The fork panel opened with the keyboard keeps its options in reach when `@ariakit/react` 0.4.45 is installed. Its info box opened by itself and covered them.
 - `@ariakit/react` is pinned to 0.4.45, the version the package is tested with.
 - `ChatPanel` and `ChatPanelRoot` take `notificationPosition`, the edge or corner of the panel its notifications appear at. At the bottom they sit above the message box. Without it they stay at the top center.
+- A host can name the tools of its MCP servers: `toolLabel` in `ToolCallChrome` returns the words for a tool, and its row, its group and the activity line say them instead of the tool's own name. `clickHouseToolLabel` in `@librechat/chat/clickhouse` has them for a ClickHouse server's tools. Without `toolLabel` nothing changes.
 
 ## 0.1.0-next.23
 
