@@ -448,7 +448,7 @@ describe('pre-start refusal recovery in main chat', () => {
     let triggerFailure!: (
       submission: TSubmission,
       errorData: unknown,
-      startError?: { response?: { status?: number; data?: unknown } },
+      startError?: { code?: string; response?: { status?: number; data?: unknown } },
       options?: { hadNetworkRetry?: boolean },
     ) => void;
 
@@ -484,8 +484,17 @@ describe('pre-start refusal recovery in main chat', () => {
     const submission = buildSubmission(savedId);
 
     const ambiguousCases: Array<
-      [unknown, { response?: { status?: number; data?: unknown } }, { hadNetworkRetry?: boolean }?]
+      [
+        unknown,
+        { code?: string; response?: { status?: number; data?: unknown } },
+        { hadNetworkRetry?: boolean }?,
+      ]
     > = [
+      [
+        undefined,
+        Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' }),
+        { hadNetworkRetry: true },
+      ],
       [
         { error: 'Internal server error' },
         { response: { status: 500, data: { error: 'Internal server error' } } },
@@ -535,7 +544,7 @@ describe('pre-start refusal recovery in main chat', () => {
         triggerFailure(
           submission,
           data,
-          { ...error, response: { ...error.response, data } },
+          error.response ? { ...error, response: { ...error.response, data } } : error,
           options,
         );
       });

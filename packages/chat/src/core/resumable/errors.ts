@@ -69,13 +69,8 @@ export const isStartRefusal = (
   errorData?: unknown,
   options?: { isNewConversation?: boolean; hadNetworkRetry?: boolean },
 ): boolean => {
-  const data = errorData !== undefined ? errorData : error?.response?.data;
-  if (error != null && error.response == null) {
-    return (
-      isRetryableNetworkError(error) || error instanceof TypeError || error.code === HEADERS_ERROR
-    );
-  }
   if (options?.hadNetworkRetry === true) return false;
+  const data = errorData !== undefined ? errorData : error?.response?.data;
   if (readPluginRefusal(data) != null) return true;
   const status = error?.response?.status;
   if (status != null) {
@@ -87,6 +82,13 @@ export const isStartRefusal = (
     }
     if ((status >= 400 && status < 500) || status === 502 || status === 503) return true;
     if (status !== 200) return false;
+  }
+  if (error != null && error.response == null) {
+    return (
+      error.code === HEADERS_ERROR ||
+      isRetryableNetworkError(error) ||
+      (error instanceof TypeError && typeof navigator !== 'undefined' && navigator.onLine === false)
+    );
   }
   if (typeof data !== 'string') return false;
   const sse = parseSSEErrorData(data);
