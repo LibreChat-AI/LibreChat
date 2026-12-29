@@ -5149,6 +5149,33 @@ describe('where a credential in `summarization.parameters` is sent', () => {
       expect(input.summarizationEnabled).toBe(false);
     });
 
+    it.each(['bedrock', 'anthropic'])(
+      'ignores unused static credentials with the endpoint bearer token for a %s agent',
+      async (endpoint) => {
+        const handle = jest
+          .spyOn(NodeHttp2Handler.prototype, 'handle')
+          .mockRejectedValue(new Error('offline'));
+        const env = {
+          ANTHROPIC_API_KEY: 'agent-key',
+          BEDROCK_AWS_BEARER_TOKEN: 'bedrock-token',
+          BEDROCK_AWS_DEFAULT_REGION: 'eu-west-1',
+        };
+        const parameters = { bedrockApiSessionToken: '${UNUSED}' };
+        await send(endpoint, env, { provider: 'bedrock', parameters });
+        expect(handle.mock.calls[0][0].headers.Authorization).toBe('Bearer bedrock-token');
+
+        const { input } = await send(endpoint, env, {
+          provider: 'bedrock',
+          parameters: {
+            ...parameters,
+            bedrockApiKey: 'summary-id',
+            bedrockApiSecret: 'summary-secret',
+          },
+        });
+        expect(input.summarizationEnabled).toBe(false);
+      },
+    );
+
     it('uses the client of another endpoint as a whole', async () => {
       const { requests } = await send('Bearer', {}, { provider: 'Other' });
       expect(requests.map(({ origin }) => origin)).toEqual([OTHER]);

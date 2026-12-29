@@ -189,20 +189,31 @@ function canUseServerCredentials(env: Environment, parameters: SummaryParameters
   return ![id, secret, session].some((value) => value === AuthType.USER_PROVIDED);
 }
 
-/** The SDK reads a profile only when it needs the default credential chain. */
-export function usesBedrockProfile(
+const staticKeys = ['bedrockApiKey', 'bedrockApiSecret', 'bedrockApiSessionToken'];
+const profile = ['profile'];
+
+/** The SDK consults static keys and then the profile only in the absence of a selected identity. */
+export function getBedrockSummaryOptions(
   env: Environment,
   parameters: SummaryParameters,
   client?: Record<string, unknown>,
-): boolean {
-  const id = firstSet(parameters?.bedrockApiKey, env.BEDROCK_AWS_ACCESS_KEY_ID);
-  const secret = firstSet(parameters?.bedrockApiSecret, env.BEDROCK_AWS_SECRET_ACCESS_KEY);
-  const token = firstSet(
-    parameters?.bedrockBearerToken,
-    client?.bedrockBearerToken,
-    env.AWS_BEARER_TOKEN_BEDROCK,
-  );
-  return !client?.client && !client?.credentials && !token && !(id && secret);
+): string[] | undefined {
+  if (parameters?.bedrockBearerToken) {
+    return undefined;
+  }
+  if (parameters?.bedrockApiKey && parameters.bedrockApiSecret) {
+    return staticKeys;
+  }
+  if (
+    client?.client ||
+    client?.credentials ||
+    (client?.bedrockBearerToken ?? env.AWS_BEARER_TOKEN_BEDROCK)
+  ) {
+    return undefined;
+  }
+  const id = parameters?.bedrockApiKey ?? env.BEDROCK_AWS_ACCESS_KEY_ID;
+  const secret = parameters?.bedrockApiSecret ?? env.BEDROCK_AWS_SECRET_ACCESS_KEY;
+  return id && secret ? staticKeys : profile;
 }
 
 /** A complete summary sign-in replaces the agent's credentials and the SDK's defaults. */

@@ -176,6 +176,13 @@ import {
   registerA2APausedTasks,
 } from './a2a';
 import {
+  getSummaryKey,
+  getBedrockSummaryOptions,
+  getBedrockSummaryAuth,
+  loadSummaryServiceKey,
+  resolveSummaryCredentials,
+} from './summarizer';
+import {
   isHITLEnabled,
   resolveToolApprovalPolicy,
   isToolApprovalPauseCapable,
@@ -193,13 +200,6 @@ import {
   isCanonicalAzureURL,
   constructAzureResponsesURL,
 } from '~/utils/azure';
-import {
-  getSummaryKey,
-  usesBedrockProfile,
-  getBedrockSummaryAuth,
-  loadSummaryServiceKey,
-  resolveSummaryCredentials,
-} from './summarizer';
 import {
   sumTokenCounts,
   createOverflowSignal,
@@ -1231,17 +1231,14 @@ const AZURE_PATH_OPTIONS = [
 const AZURE_CLIENT_OPTIONS = [...AZURE_PATH_OPTIONS, 'azureOpenAIApiInstanceName'];
 const AZURE_KEY_OPTIONS = [...SUMMARY_OPTIONS, 'azureOpenAIApiKey'];
 const AZURE_SUMMARY_OPTIONS = [...SUMMARY_OPTIONS, ...AZURE_CLIENT_OPTIONS];
-const BEDROCK_AUTH_OPTIONS = [
+const BEDROCK_CLIENT_OPTIONS = ['bedrockBearerToken', 'endpointHost', 'region'];
+const BEDROCK_SUMMARY_OPTIONS = [
+  ...BEDROCK_CLIENT_OPTIONS,
   'bedrockApiKey',
   'bedrockApiSecret',
   'bedrockApiSessionToken',
-  'bedrockBearerToken',
+  'profile',
 ];
-const BEDROCK_ADDRESS_OPTIONS = ['endpointHost', 'region'];
-const BEDROCK_OPTIONS = [...BEDROCK_AUTH_OPTIONS, ...BEDROCK_ADDRESS_OPTIONS];
-const BEDROCK_BEARER_OPTIONS = ['bedrockBearerToken', ...BEDROCK_ADDRESS_OPTIONS];
-const PROFILE_OPTIONS = ['profile'];
-const BEDROCK_SUMMARY_OPTIONS = [...BEDROCK_OPTIONS, ...PROFILE_OPTIONS];
 
 /**
  * Admin-authored transport values may reference environment variables, as endpoint credentials
@@ -2567,11 +2564,7 @@ function shapeSummarizationConfig(
     /** A ready client already has its region and host unless summary credentials replace it. */
     const inherited: Record<string, unknown> | undefined = agent?.model_parameters;
     const keepsClient = selfBedrock && inherited?.client != null && !summaryAuth;
-    if (isNonEmptyString(userParameters?.bedrockBearerToken)) {
-      required = BEDROCK_BEARER_OPTIONS;
-    } else {
-      required = keepsClient ? BEDROCK_AUTH_OPTIONS : BEDROCK_OPTIONS;
-    }
+    required = keepsClient ? [] : BEDROCK_CLIENT_OPTIONS;
   }
   if (
     hasUnavailableSummaryOption(
@@ -2683,17 +2676,13 @@ function shapeSummarizationConfig(
     );
   } else if (!targetsAzure && isOpenAILikeProvider(selectedTarget.provider)) {
     clientOptions = URL_OPTIONS;
-  } else if (
-    selectedTarget.provider === Providers.BEDROCK &&
-    userParameters?.profile != null &&
-    usesBedrockProfile(
+  } else if (selectedTarget.provider === Providers.BEDROCK) {
+    clientOptions = getBedrockSummaryOptions(
       process.env,
       userParameters,
       selectedTarget.clientOverrides ??
         (fallbackProvider === Providers.BEDROCK ? agent?.model_parameters : undefined),
-    )
-  ) {
-    clientOptions = PROFILE_OPTIONS;
+    );
   }
   const invalidClientOptions =
     clientOptions != null &&
