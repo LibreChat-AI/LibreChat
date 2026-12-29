@@ -2,8 +2,8 @@ import express from 'express';
 import request from 'supertest';
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
-import { RetentionMode } from 'librechat-data-provider';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
+import { ContentTypes, RetentionMode } from 'librechat-data-provider';
 import { createModels, createMethods, runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import type { ChatCompletionResponse, ChatMessage } from './types';
 import {
@@ -230,6 +230,77 @@ it('stores only canonical admitted content and keeps routing metadata outside or
     await mongoose.connection.collection('messages').findOne({ messageId: 'chatcmpl-forged-bulk' }),
   ).not.toHaveProperty('chatCompletionReceipt');
   await app().get('/chatcmpl-forged').expect(404);
+});
+
+describe('an answer of a run with a subagent', () => {
+  const subagent = {
+    id: 'call_child',
+    name: 'subagent',
+    args: '{"description":"Look"}',
+    output: 'child answer',
+    subagentIdentity: { subagentKind: 'agent' as const, subagentAgentId: 'agent_child' },
+    subagent_content: [{ type: ContentTypes.TEXT as const, text: 'private steps' }],
+  };
+  const answerWith = (message: Partial<ChatCompletionResponse['choices'][0]['message']>) => {
+    const [choice] = response.choices;
+    const { tool_results: _, ...rest } = choice.message;
+    return { ...response, choices: [{ ...choice, message: { ...rest, ...message } }] };
+  };
+  const store = (answer: ChatCompletionResponse) =>
+    scope(() =>
+      createStoredChat({
+        req,
+        conversationId: conversation,
+        model: answer.model,
+        deps: writer(),
+      }).answer({ messages: input, response: answer, subagents: [subagent] }),
+    );
+  const read = async () => {
+    const [row] = (await scope(() => db.getMessages({ user, messageId: id }))) ?? [];
+    const completion = await app()
+      .get('/' + id)
+      .expect(200);
+    const page = await app()
+      .get('/' + id + '/messages?order=desc&limit=1')
+      .expect(200);
+    return { content: row.content, completion: completion.body, last: page.body.data[0] };
+  };
+
+  it('keeps its call and steps for the conversation, and reads back as it was answered', async () => {
+    const answer = answerWith({});
+    await store(answer);
+    const { content, completion, last } = await read();
+    expect(content).toEqual([
+      { type: 'think', think: 'public summary' },
+      { type: 'tool_call', tool_call: subagent },
+      { type: 'text', text: 'A public answer' },
+    ]);
+    expect(completion).toEqual(answer);
+    expect(last).toEqual({ id, ...answer.choices[0].message });
+  });
+
+  it('adds the steps to the result the caller asked for, and shows the caller none of them', async () => {
+    const tool = { call_id: 'call_local', name: 'tool', arguments: '{}', output: 'known result' };
+    const result = {
+      call_id: subagent.id,
+      name: subagent.name,
+      arguments: subagent.args,
+      output: subagent.output,
+    };
+    const answer = answerWith({ tool_results: [tool, result] });
+    await store(answer);
+    const { content, completion, last } = await read();
+    expect(content).toHaveLength(4);
+    expect(content).toContainEqual({ type: 'tool_call', tool_call: subagent });
+    expect(completion).toEqual(answer);
+    expect(last).toEqual({ id, ...answer.choices[0].message });
+  });
+
+  it('does not add a result that the caller was told is missing', async () => {
+    const answer = answerWith({ tool_results: [], tool_results_incomplete: true });
+    await store(answer);
+    expect((await read()).completion).toEqual(answer);
+  });
 });
 
 it('returns the MCP servers the run went without as they were answered', async () => {

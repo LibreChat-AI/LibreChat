@@ -42,10 +42,9 @@ interface CompletionOutput {
   complete(
     usage: CompletionUsage,
     finish: ChatCompletionChoice['finish_reason'],
-    /** The context and the cost of the run, for a stored answer. */
-    record?: Parameters<StoredChat['answer']>[0]['record'],
-    /** The messages of the request with what plugins added, for a stored answer. */
-    messages?: StoredChatInput[],
+    /** What only a stored answer keeps. `messages` are those of the request, with what plugins
+     *  added. */
+    kept?: Partial<Pick<Parameters<StoredChat['answer']>[0], 'messages' | 'record' | 'subagents'>>,
   ): Promise<ChatCompletionResponse | undefined>;
 }
 
@@ -115,7 +114,7 @@ export function createChatCompletionOutput(input: {
         writeSSE(writer, createChunk(context, { reasoning: value }));
       }
     },
-    async complete(usage, finish, record, messages = request.messages) {
+    async complete(usage, finish, { messages = request.messages, record, subagents } = {}) {
       if (!aggregator) return;
       const completion = buildNonStreamingResponse(
         context,
@@ -129,7 +128,7 @@ export function createChatCompletionOutput(input: {
       );
       if (chat) {
         await question?.stored();
-        await chat.answer({ messages, response: completion, signal, record });
+        await chat.answer({ messages, response: completion, signal, record, subagents });
       }
       return completion;
     },

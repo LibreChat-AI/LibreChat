@@ -29,6 +29,8 @@ export type SubagentBuffers = Map<string, SubagentAggregator & SubagentBuffer>;
 type SubagentCall = {
   id?: string;
   name?: string;
+  args?: string | object;
+  output?: unknown;
   subagentIdentity?: SubagentIdentity;
   subagent_content?: TMessageContentParts[];
 };
@@ -156,6 +158,33 @@ export function copySubagentBuffers(
     copies.set(callId, { ...(subagentIdentity && { subagentIdentity }), contentParts });
   }
   return copies;
+}
+
+/** A finished `subagent` call of an answer, with who ran and what they did. */
+export type FinishedSubagent = Pick<SubagentCall, 'subagentIdentity' | 'subagent_content'> & {
+  id: string;
+  name: string;
+  args: string;
+  output: string;
+};
+
+/** The finished `subagent` calls of an answer, each with its activity. Changes neither input. */
+export function collectSubagents(
+  content: readonly (AnswerPart | undefined)[],
+  buffers: ReadonlyMap<string, SubagentBuffer>,
+): FinishedSubagent[] {
+  const calls: FinishedSubagent[] = [];
+  for (const part of content) {
+    const call = part && callOf(part);
+    if (call?.name !== Constants.SUBAGENT || !call.id || typeof call.output !== 'string') continue;
+    const { id, name, args = '', output } = call;
+    calls.push({ id, name, args: typeof args === 'string' ? args : JSON.stringify(args), output });
+  }
+  attachSubagentContent(
+    calls.map((call) => ({ type: ContentTypes.TOOL_CALL, [ContentTypes.TOOL_CALL]: call })),
+    copySubagentBuffers(buffers),
+  );
+  return calls;
 }
 
 /** Adds what the children did after a pause to what they had done before it. */
