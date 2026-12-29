@@ -15,6 +15,11 @@
 - `ChatPanel` and `ChatPanelRoot` take `notificationPosition`, the edge or corner of the panel its notifications appear at. At the bottom they sit above the message box. Without it they stay at the top center.
 - `ChatPanel` shows a sent message and an empty reply at once. Until the server answered, a new chat kept its landing and a saved chat its old messages, with the message box already empty. A message the server refuses leaves the chat again and is back in the box.
 - Stopping a message in `ChatPanel` before the server has answered shows no error. It said that the message could not be sent and that the connection was lost. The host still hears `unconfirmed`, since the server may have started the turn.
+- `ChatPanel` says when a reply stopped before it finished, also when the reader stopped it, and when a content filter stopped it. A reply made of parts, such as text and tool calls, looked complete.
+- When a tool of an MCP server asks the reader for something while it runs, `ChatPanel` shows the question in the chat and sends the answer back to the tool.
+- The row of a running MCP tool shows how far the tool is, when its server reports it.
+- `ChatPanel` makes its connection anew when `sessionKey` changes. Requests that began under the earlier key stop with an error, and are not sent with the new account's headers or payload.
+- A single tilde no longer strikes text out: `20~60 and 30~50` stays as written. Two tildes on each side still do.
 
 ## 0.1.0-next.23
 
