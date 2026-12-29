@@ -102,7 +102,7 @@ export interface BulkWriteDeps {
     incrementValue: number;
     balanceConfig?: Partial<TCustomConfig['balance']>;
     holdId?: string;
-  }) => Promise<unknown>;
+  }) => Promise<{ held?: number } | undefined>;
 }
 
 function calculateTokenValue(
@@ -406,13 +406,13 @@ export async function bulkWriteTransactions(
   await dbOps.insertMany(plainDocs);
 
   if (balanceConfig) {
-    await dbOps.updateBalance({
+    const charged = await dbOps.updateBalance({
       user,
       incrementValue: totalTokenValue,
       balanceConfig,
       ...(hold && { holdId: hold.id }),
     });
-    /** As the write lowered it, so that the release names what is left without reading it. */
-    if (hold) hold.amount = Math.max(0, hold.amount - Math.max(0, Math.ceil(-totalTokenValue)));
+    /** So that the release names what is left. A web process of an older version does not say. */
+    if (hold && charged?.held != null) hold.amount = charged.held;
   }
 }

@@ -4680,8 +4680,7 @@ class AgentClient extends BaseClient {
         /** The run owns its usage even when stopped: `/api/agents/chat/abort`
          *  only signals the abort, so nothing else records what was consumed.
          *  A stopped turn is labelled as such on its transactions. */
-        const usage = await charger?.settle(abortController?.signal?.aborted === true);
-        this.usage = usage ?? this.usage;
+        await charger?.settle();
       } catch (err) {
         logger.error(
           '[api/server/controllers/agents/client.js #chatCompletion] Error in cleanup phase',
@@ -5358,8 +5357,7 @@ class AgentClient extends BaseClient {
       }
 
       try {
-        const usage = await charger?.settle(abortController?.signal?.aborted === true);
-        this.usage = usage ?? this.usage;
+        await charger?.settle();
         await recordResumedFallbackUsage(db, turnUsage(this), {
           seeded: this.seededParts,
           unbilled: this.isUnbilled(),

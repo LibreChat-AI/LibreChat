@@ -233,9 +233,13 @@ describe('a reservation', () => {
       const reservation = await check(400);
       seen.length = 0;
       const cost = { user: userId, holdId: reservation.hold.id };
-      await host.updateBalance({ ...cost, incrementValue: -150 });
+      expect(await host.updateBalance({ ...cost, incrementValue: -150 })).toMatchObject({
+        held: 250,
+      });
       expect(await held()).toBe(250);
-      await host.updateBalance({ ...cost, incrementValue: -350 });
+      expect(await host.updateBalance({ ...cost, incrementValue: -350 })).toMatchObject({
+        held: 0,
+      });
       expect(await held()).toBe(0);
       expect(seen).toEqual(['debit', 'debit']);
       await reservation.release();
@@ -269,6 +273,30 @@ describe('a reservation', () => {
     });
     expect(await held()).toBe(0);
     expect(await credits()).toBe(4_850.5);
+  });
+
+  it('is released in full when nobody said that a charge lowered it', async () => {
+    await web.upsertBalanceFields(userId, { tokenCredits: 5_000 });
+    await asRun(async () => {
+      const { hold, release } = await check(400);
+      /* As a web process does that does not know the hold of a charge. */
+      const updateBalance = ({
+        holdId: _holdId,
+        ...charge
+      }: Parameters<typeof host.updateBalance>[0]) => host.updateBalance(charge);
+      await bulkWriteTransactions(
+        {
+          user: userId,
+          docs: [{ doc: { user: userId, tokenType: 'prompt' }, tokenValue: -900, balance }],
+          hold,
+        },
+        { insertMany: host.bulkInsertTransactions, updateBalance },
+      );
+      expect(await held()).toBe(400);
+      await release();
+    });
+    expect(await held()).toBe(0);
+    expect(await credits()).toBe(4_100);
   });
 
   it('is gone once it is spent, and needs no release', async () => {

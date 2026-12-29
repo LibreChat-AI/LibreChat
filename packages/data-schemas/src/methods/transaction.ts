@@ -16,6 +16,7 @@ import type {
   BalanceReservationResult,
   IBalancePendingRefill,
   IBalanceReservation,
+  BalanceDebitResult,
   IBalanceUpdate,
   IBalanceDebit,
   TransactionData,
@@ -150,10 +151,11 @@ function holdNote(held: IBalanceReservation | undefined, debited: number) {
   const guard = { reservations: { $elemMatch: { id, amount } } };
   if (lowered === amount) {
     const spent = { $pull: { reservations: { id } } };
-    return { guard, update: spent, increments: { reservedCredits: -lowered } };
+    return { guard, left: 0, update: spent, increments: { reservedCredits: -lowered } };
   }
   return {
     guard,
+    left: amount - lowered,
     increments: { reservedCredits: -lowered, 'reservations.$[held].amount': -lowered },
     options: { arrayFilters: [{ 'held.id': id }] },
   };
@@ -224,7 +226,7 @@ export function createTransactionMethods(
     balanceConfig?: TxData['balance'];
     debit?: IBalanceDebit;
     holdId?: string;
-  }) => Promise<Pick<IBalance, 'tokenCredits'>>;
+  }) => Promise<BalanceDebitResult>;
   bulkInsertTransactions: (docs: TransactionData[]) => Promise<void>;
   findBalanceByUser: (
     user: string,
@@ -394,7 +396,8 @@ export function createTransactionMethods(
    * a debit whose answer was lost can be sent again until then and is applied once.
    *
    * With a `holdId` the same write lowers that reservation by what is spent, so that credits are
-   * never both held and gone. A reservation that has ended changes nothing.
+   * never both held and gone, and the result says what is still held. A reservation that has ended
+   * changes nothing.
    */
   async function updateBalance({
     user,
@@ -410,9 +413,9 @@ export function createTransactionMethods(
     balanceConfig?: TxData['balance'];
     debit?: IBalanceDebit;
     holdId?: string;
-  }): Promise<Pick<IBalance, 'tokenCredits'>> {
+  }): Promise<BalanceDebitResult> {
     const remote = getRemoteCharges?.();
-    if (remote) return { tokenCredits: await remote.debit(user, -incrementValue, holdId) };
+    if (remote) return remote.debit(user, -incrementValue, holdId);
     const Balance = mongoose.models.Balance as Model<IBalance>;
     const maxRetries = 10;
     let delay = 50;
@@ -433,15 +436,15 @@ export function createTransactionMethods(
           continue;
         }
 
+        const reservation = record.reservations?.find(({ id }) => id === holdId);
         const known = record.appliedDebits ?? [];
-        if (debit && known.some(({ id }) => id === debit.id)) return record;
+        if (debit && known.some(({ id }) => id === debit.id)) {
+          return { ...record, ...(holdId && { held: reservation?.amount ?? 0 }) };
+        }
 
         const { guard, update } = balanceWrite(record.tokenCredits, incrementValue, setValues);
         const note = debit && debitNote(debit, known, attempt === 1);
-        const hold = holdNote(
-          holdId ? record.reservations?.find(({ id }) => id === holdId) : undefined,
-          -incrementValue,
-        );
+        const hold = holdNote(reservation, -incrementValue);
         const updated = await Balance.findOneAndUpdate(
           { _id: record._id, tokenCredits: guard, ...note?.guard, ...hold?.guard },
           {
@@ -453,7 +456,7 @@ export function createTransactionMethods(
           { returnDocument: 'after', ...hold?.options },
         ).lean<IBalance & { _id: Types.ObjectId }>();
         if (updated) {
-          return updated;
+          return { ...updated, ...(holdId && { held: hold?.left ?? reservation?.amount ?? 0 }) };
         }
         lastError = new Error(`Concurrency conflict for user ${user} on attempt ${attempt}.`);
       } catch (error) {
