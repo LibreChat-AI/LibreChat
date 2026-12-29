@@ -282,12 +282,65 @@ describe('loadPlugin', () => {
       expect(result.plugin.diagnostics.map((issue) => issue.code)).toContain('skill_invalid');
     });
 
-    it('skips a skill whose file has another spelling, also where the disk ignores case', async () => {
+    /** What was loaded and reported for a good skill and a folder `extra`, which comes first. */
+    const loadBeside = async () => {
       await writeManifest();
       await write('skills/good/SKILL.md', skillDocument('good'));
-      await write('skills/small/skill.md', skillDocument('small'));
       const result = await load();
-      expect(result).toHaveProperty('plugin.skills', [expect.objectContaining({ name: 'good' })]);
+      if (result.status !== 'loaded') throw new Error(result.status);
+      const { skills, diagnostics } = result.plugin;
+      return { skills: skills.map((skill) => skill.name), diagnostics };
+    };
+
+    it.each(['skill.md', 'Skill.MD'])(
+      'says so when a skill is in a file named %s',
+      async (name) => {
+        await write(`skills/extra/${name}`, skillDocument('extra'));
+        expect(await loadBeside()).toEqual({
+          skills: ['good'],
+          diagnostics: [
+            {
+              code: 'skill_invalid',
+              severity: 'warning',
+              message: 'The file has to be named exactly "SKILL.md"; the skill was skipped',
+              location: 'skills/extra',
+            },
+          ],
+        });
+      },
+    );
+
+    it.each([
+      ['nothing', () => fs.promises.mkdir(path.join(root, 'skills/extra'), { recursive: true })],
+      ['another file', () => write('skills/extra/readme.md', '# Shared')],
+      ['a folder named skill.md', () => write('skills/extra/skill.md/notes.txt', 'Notes')],
+    ])('says nothing about a folder that holds %s', async (_name, create) => {
+      await create();
+      expect(await loadBeside()).toEqual({ skills: ['good'], diagnostics: [] });
+    });
+
+    /** Where the disk ignores case, both names are the same file. */
+    it('loads a skill that has a second file in another spelling', async () => {
+      await write('skills/extra/SKILL.md', skillDocument('extra'));
+      if (!fs.existsSync(path.join(root, 'skills/extra/skill.md'))) {
+        await write('skills/extra/skill.md', 'Notes');
+      }
+      expect(await loadBeside()).toEqual({ skills: ['extra', 'good'], diagnostics: [] });
+    });
+
+    it('does not look for other spellings outside the plugin', async () => {
+      await fs.promises.mkdir(path.join(base, 'outside'));
+      await fs.promises.writeFile(path.join(base, 'outside/skill.md'), skillDocument('extra'));
+      await fs.promises.mkdir(path.join(root, 'skills'));
+      await fs.promises.symlink(
+        path.join(base, 'outside'),
+        path.join(root, 'skills/extra'),
+        'junction',
+      );
+      expect(await loadBeside()).toMatchObject({
+        skills: ['good'],
+        diagnostics: [{ code: 'path_escape', location: 'skills/extra' }],
+      });
     });
 
     /** Windows has no pipes among its files. */
