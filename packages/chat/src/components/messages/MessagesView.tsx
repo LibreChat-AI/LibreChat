@@ -299,7 +299,9 @@ export default function MessagesView({
                     </OffscreenRowsProvider>
                   </RowMountProvider>
                 </div>
-                <Answering messages={messages} fullWidth={maximizeChatSpace} />
+                {/* It has nothing to show while the page writes the answer itself, and the list
+                    renders on every frame of that. */}
+                {!isSubmitting && <Answering messages={messages} fullWidth={maximizeChatSpace} />}
                 {renderPendingTurn?.({ scrollableRef, messages, maximizeChatSpace })}
               </>
             )}
