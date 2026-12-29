@@ -134,7 +134,10 @@ describe('OpenID email evidence', () => {
     ).toBe(false);
   });
 
-  it('preserves the stored email on a subject-bound login with an unverified new address', () => {
+  it.each([
+    { email: 'new@example.com', emailVerified: false },
+    { email: '"Alex Smith"@example.org', emailVerified: true },
+  ])('preserves stored email when a subject supplies $email', ({ email, emailVerified }) => {
     const user = {
       _id: newId(),
       email: 'original@example.com',
@@ -142,8 +145,8 @@ describe('OpenID email evidence', () => {
     } as IUser;
     const updated = applyOpenIDProfile(user, {
       openidId: 'subject',
-      email: 'new@example.com',
-      emailVerified: false,
+      email,
+      emailVerified,
       name: 'User',
       username: 'user',
     });

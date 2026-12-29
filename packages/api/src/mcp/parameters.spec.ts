@@ -28,6 +28,12 @@ describe('readHeaderParameters', () => {
     );
   });
 
+  it('refuses schemas beyond the traversal depth limit', () => {
+    let deep = schema({ leaf: mark('Leaf') });
+    for (let i = 0; i < 65; i++) deep = schema({ layer: deep });
+    expect(readHeaderParameters(deep)).toBeNull();
+  });
+
   it('does not take an argument or a value for a mark', () => {
     expect(readHeaderParameters(schema({ 'x-mcp-header': { type: 'string' } }))).toEqual([]);
     expect(

@@ -12,6 +12,7 @@ import {
   normalizeMCPToolKey,
   stripServerNamePrefix,
   buildServerNameAliases,
+  isActionTool,
   isUnclearGrantItem,
   createGrantItemReader,
 } from 'librechat-data-provider';
@@ -533,7 +534,7 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
     /** The key to load an item by, or none where that key is another tool's now, or nobody's. */
     const keyOf = (item: string): string[] => {
       const key = grantItemKey(item);
-      return key === item || means(key, item) ? [key] : [];
+      return key === item || (!isActionTool(key) && means(key, item)) ? [key] : [];
     };
     /**
      * The other keys an agent may have an allowed tool by: one held apart from its server, and
@@ -542,9 +543,13 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
     const spelled = (item: string): string[] => {
       const held = readItem(item);
       if (!deps.singles || (held.kind !== 'mcp' && held.kind !== 'server')) return [];
-      if (grantItemKey(item) === item) return [normalizeMCPToolKey(item, [held.server])];
+      const key = grantItemKey(item);
+      if (key === item) {
+        const normalized = normalizeMCPToolKey(item, [held.server]);
+        return isActionTool(normalized) ? [] : [normalized];
+      }
       const raw = held.kind === 'mcp' ? `${held.tool}${Constants.mcp_delimiter}${held.server}` : '';
-      return [raw, grantItemKey(item)].filter((key) => means(key, item));
+      return [raw, key].filter((spelling) => !isActionTool(spelling) && means(spelling, item));
     };
     const otherKeys = new Map(
       [...others].map(([agentId, items]) => [agentId, new Set([...items].flatMap(spelled))]),
@@ -617,6 +622,8 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
      * alone loads where anything on that server is listed.
      */
     const loads = (agentId: string, toolKey: string): boolean => {
+      // The tool loader treats an Action key as an Action even if it contains the MCP delimiter.
+      if (isActionTool(toolKey)) return deps.coversTools !== true || allows(agentId, toolKey);
       if (!toolKey.includes(Constants.mcp_delimiter))
         return (
           deps.coversTools !== true || !isRunGrantToolItem(toolKey) || allows(agentId, toolKey)

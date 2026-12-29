@@ -8,6 +8,7 @@ import { Case, setup } from './harness.mts';
 import { HOSTED } from './server.mts';
 import { ask, over, Remote } from './remote.mts';
 import { at, text } from './json.mts';
+import { DAILY } from './daily.mts';
 import { Chat } from './chat.mts';
 
 /**
@@ -126,7 +127,7 @@ test('a scheduled run is refused the call and does not wait', alone, async () =>
       name: 'Golden schedule',
       prompt: 'What is new?',
       agent_id: agent,
-      cadence: { frequency: 'daily', hour: 8, minute: 0 },
+      cadence: DAILY,
       timezone: 'America/New_York',
       target: 'new',
       enabled: true,

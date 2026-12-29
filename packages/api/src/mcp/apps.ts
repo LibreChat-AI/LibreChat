@@ -131,6 +131,9 @@ export function isToolHiddenFromModel(tool: ToolWithMeta): boolean {
   return Array.isArray(visibility) && !visibility.includes('model');
 }
 
+/** Sees the names of all tools of the server right before a call, and throws to stop it. */
+export type ConfirmAppTool = (catalog: readonly string[]) => Promise<void>;
+
 /** Declared here rather than importing MCPManager to avoid a circular import. */
 export interface MCPAppsProxyManager {
   validateAppBinding(args: MCPAppValidationContext): Promise<{ valid: true }>;
@@ -141,6 +144,7 @@ export interface MCPAppsProxyManager {
     args: MCPAppOperationContext & {
       toolName: string;
       toolArguments: Record<string, unknown>;
+      confirmTool?: ConfirmAppTool;
     },
   ): Promise<unknown>;
 }
@@ -417,6 +421,7 @@ export async function callAppTool(
   ctx: MCPAppRequestContext,
   toolName: unknown,
   toolArguments: unknown,
+  confirmTool?: ConfirmAppTool,
 ): Promise<unknown> {
   if (!ctx.serverName || typeof toolName !== 'string' || toolName.length === 0) {
     throw new McpError(ErrorCode.InvalidRequest, 'serverName and toolName are required');
@@ -432,5 +437,6 @@ export async function callAppTool(
     ...ctx,
     toolName,
     toolArguments: (toolArguments as Record<string, unknown>) || {},
+    confirmTool,
   });
 }

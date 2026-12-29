@@ -10,6 +10,7 @@ import type {
 } from './provision';
 import type { OpenIDUserLookupResult } from '~/app/metrics';
 import { isMetricsConfigured, recordOpenIDUserLookup } from '~/app/metrics';
+import { EMAIL_DOMAIN_NOT_ALLOWED, isEmailDomainAllowed } from './domain';
 import { profileEmail, profileText } from './profile';
 import { createUserOnce } from './provision';
 
@@ -380,6 +381,10 @@ export async function findOpenIDUser({
 
     if (!user && email && emailVerified === true && hasOpenIdLookupValue(openidId)) {
       user = await findUser({ email });
+      // A normalized email match must not bind an address we cannot accept as a replacement.
+      if (user && user.email !== email && !profileEmail(email)) {
+        return finish({ user: null, error: ErrorTypes.AUTH_FAILED, migration: false });
+      }
       logger.warn(
         `[${strategyName}] user ${user ? 'found' : 'not found'} with email: ${email} for openidId: ${openidId}`,
       );
@@ -512,6 +517,25 @@ export function openIdIdentity(
   return { openidId: sub, idOnTheSource: oid || undefined };
 }
 
+/** When unusable verified mail leaves the saved address in place, admit both domains. */
+export function openIdPolicyEmail(
+  { email, emailVerified }: { email?: string; emailVerified: boolean },
+  user: UserRecord | null,
+  base: AppConfig,
+  config: AppConfig,
+): string | undefined {
+  if (user && emailVerified && email && !profileEmail(email)) {
+    if (
+      !isEmailDomainAllowed(user.email, base?.registration?.allowedDomains) ||
+      !isEmailDomainAllowed(email, config?.registration?.allowedDomains)
+    ) {
+      throw new Error(EMAIL_DOMAIN_NOT_ALLOWED);
+    }
+    return user.email;
+  }
+  return email;
+}
+
 /** Returns `user` carrying the current callback's claims, as every OpenID login refreshes them. */
 export function applyOpenIDProfile<T extends UserRecord>(user: T, profile: OpenIDProfile): T {
   const updated = {
@@ -525,8 +549,7 @@ export function applyOpenIDProfile<T extends UserRecord>(user: T, profile: OpenI
   if (profile.openidIssuer) {
     updated.openidIssuer = profile.openidIssuer;
   }
-  if (profile.emailVerified && profile.email && profile.email !== user.email) {
-    if (!profileEmail(profile.email)) throw new Error(ErrorTypes.AUTH_FAILED);
+  if (profile.emailVerified && profileEmail(profile.email) && profile.email !== user.email) {
     updated.email = profile.email;
     updated.emailVerified = profile.emailVerified;
   }

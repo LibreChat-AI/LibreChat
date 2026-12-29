@@ -5,7 +5,7 @@
         "agent_id": "<agent main>",
         "cadence": {
           "frequency": "daily",
-          "hour": 8,
+          "hour": "<time>",
           "minute": 0
         },
         "configRevision": 0,
@@ -30,7 +30,7 @@
         "agent_id": "<agent main>",
         "cadence": {
           "frequency": "daily",
-          "hour": 8,
+          "hour": "<time>",
           "minute": 0
         },
         "configRevision": 0,

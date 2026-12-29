@@ -6517,6 +6517,23 @@ describe('MCPManager', () => {
         },
       );
 
+      it('shows the names of all tools before a call, which can still be stopped', async () => {
+        const { manager, app } = await open(agentOnly);
+        const call = { ...app(), toolName: 'open_app', toolArguments: {} };
+        const seen: string[][] = [];
+
+        await manager.appToolCall({
+          ...call,
+          confirmTool: async (catalog) => void seen.push([...catalog]),
+        });
+        expect(seen).toEqual([tools.map(({ name }) => name)]);
+        expect(received).toEqual(['open_app']);
+        await expect(
+          manager.appToolCall({ ...call, confirmTool: () => Promise.reject(new Error('stop')) }),
+        ).rejects.toThrow('stop');
+        expect(received).toEqual(['open_app']);
+      });
+
       it.each(['unselected', 'other_refresh'])(
         'refuses %s, which neither the agent nor the App has',
         async (toolName) => {

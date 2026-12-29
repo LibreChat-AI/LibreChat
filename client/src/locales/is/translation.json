@@ -3164,7 +3164,6 @@
   "com_ui_agent_graphs_add": "Bæta við grafteymi",
   "com_ui_agent_graphs_add_edge": "Bæta við tengingu",
   "com_ui_agent_graphs_add_member": "Bæta við teymismeðlimi",
-  "com_ui_agent_graphs_approvals": "Fulltrúa-SDK styður ekki samþykki verkfæra innan grafteymis. Gerðu verkfærasamþykki óvirkt fyrir þessa uppsetningu áður en grafteymi er keyrt.",
   "com_ui_agent_graphs_description": "Hvenær á að nota þetta teymi",
   "com_ui_agent_graphs_drawing": "Hvernig fulltrúar {{0}} tengjast",
   "com_ui_agent_graphs_edges": "Tengingar",

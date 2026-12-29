@@ -5,6 +5,7 @@ import { ask } from './remote.mts';
 import { Case, setup } from './harness.mts';
 import { Chat } from './chat.mts';
 import { at, text } from './json.mts';
+import { DAILY } from './daily.mts';
 
 /**
  * Runs that nobody sits in front of, while the process that executes them is away. They wait for it
@@ -55,7 +56,7 @@ async function schedule(agent: string, name: string): Promise<string> {
       name,
       prompt: `Scheduled: ${name}`,
       agent_id: agent,
-      cadence: { frequency: 'daily', hour: 8, minute: 0 },
+      cadence: DAILY,
       timezone: 'America/New_York',
       target: 'new',
       enabled: true,
@@ -264,5 +265,6 @@ test('a run that no process takes in time is missed', { timeout: 240_000 }, asyn
   /* It is over: the process that comes back later does not start it. */
   await harness.server.startHost();
   await pause(5_000);
-  assert.equal(harness.provider.attempts.length, 0);
+  const arrived = harness.provider.attempts.map(({ messages }) => messages.at(-1));
+  assert.deepEqual(arrived, []);
 });

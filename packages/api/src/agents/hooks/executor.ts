@@ -14,6 +14,7 @@ import type { ProcessResult } from './process';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { describeExit, runProcess } from './process';
+import { childEnv } from '~/utils/childEnv';
 import { PluginHookFailure } from './guard';
 import { windowsCommand } from './windows';
 
@@ -33,8 +34,6 @@ const STOP_DECISIONS: ReadonlySet<string> = new Set<StopDecision>(['continue', '
 const TOOL_INPUT_DECISIONS: ReadonlySet<string> = new Set([...TOOL_DECISIONS, 'approve', 'block']);
 const STOP_INPUT_DECISIONS: ReadonlySet<string> = STOP_DECISIONS;
 const STDOUT_CONTEXT_EVENTS: ReadonlySet<string> = new Set(['SessionStart', 'UserPromptSubmit']);
-/** PowerShell needs `PATHEXT` to find and run programs. */
-const PASSTHROUGH_ENV_VARS = ['PATH', 'PATHEXT', 'HOME', 'LANG', 'LC_ALL', 'TZ'] as const;
 
 interface EventTraits {
   /** Whether the matcher queries a runtime tool name, enabling alias translation. */
@@ -312,7 +311,7 @@ export function getCommandShellIssue(env: NodeJS.ProcessEnv = process.env): stri
       ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'exit 0']
       : ['--version'];
   const result = spawnSync(executable, argv, {
-    env,
+    env: childEnv('command', env),
     stdio: 'ignore',
     timeout: 5_000,
     windowsHide: true,
@@ -351,12 +350,7 @@ function buildCommandEnv(
   allowedEnvVars: string[] | undefined,
 ): NodeJS.ProcessEnv {
   const source = options.env ?? process.env;
-  const env: NodeJS.ProcessEnv = {};
-  for (const name of PASSTHROUGH_ENV_VARS) {
-    if (source[name] !== undefined) {
-      env[name] = source[name];
-    }
-  }
+  const env = childEnv('command', source);
   for (const name of allowedEnvVars ?? []) {
     if (source[name] !== undefined) {
       env[name] = source[name];

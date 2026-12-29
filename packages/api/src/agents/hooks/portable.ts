@@ -13,6 +13,7 @@ import type { GuardFailureRule } from './guard';
 import { findAsker, followsHook } from './continuation';
 import { describeExit, runProcess } from './process';
 import { spawnWindowsProgram } from './windows';
+import { childEnv } from '~/utils/childEnv';
 
 /** The events of Agent Plugins §7.3. A client that supports portable hooks supports all of them. */
 export const PORTABLE_HOOK_EVENTS = [
@@ -314,15 +315,13 @@ async function runHandler<E extends PortableHookEvent>(
     ...run
   }: Pick<PortableHookRun<E>, 'event' | 'input' | 'handler' | 'timeoutMs' | 'signal'>,
 ): Promise<PortableHookResult<E>> {
-  /** PowerShell needs `PATHEXT` to find and run programs. */
-  const { PATHEXT } = process.env;
   const result = await runPortableHook({
     ...run,
     root,
     signal,
     env: {
       ...getDefaultEnvironment(),
-      ...(PATHEXT !== undefined && { PATHEXT }),
+      ...childEnv('command'),
       PLUGIN_ROOT: root,
       PLUGIN_DATA: dataDirectory,
     },

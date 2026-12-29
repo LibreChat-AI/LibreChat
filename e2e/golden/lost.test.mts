@@ -6,6 +6,7 @@ import { Chat, ROOT } from './chat.mts';
 import { Case, pair } from './harness.mts';
 import { Gate } from './timeline.mts';
 import { at, text } from './json.mts';
+import { DAILY } from './daily.mts';
 
 /**
  * A server dies in the middle of one run of each kind. Another server of the same installation
@@ -66,7 +67,7 @@ test('another server ends the runs of one that died', { timeout: 240_000 }, asyn
         name: 'Golden schedule',
         prompt: 'What is new?',
         agent_id: agent,
-        cadence: { frequency: 'daily', hour: 8, minute: 0 },
+        cadence: DAILY,
         timezone: 'America/New_York',
         target: 'new',
         enabled: true,

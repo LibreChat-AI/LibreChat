@@ -3303,8 +3303,9 @@ export class MCPConnection extends EventEmitter {
           return snapshot(true);
         }
 
-        allTools.push(tool);
         totalBytes += toolBytes;
+        if (this.sendsParameterHeaders && !this.noteHeaderParameters(tool)) continue;
+        allTools.push(tool);
       }
 
       const { nextCursor } = result;
@@ -3498,15 +3499,12 @@ export class MCPConnection extends EventEmitter {
     signal?: AbortSignal,
   ): Promise<MCPListToolsResult> {
     try {
-      const page = await this.withRequestSignal(signal, (requestSignal) =>
+      return await this.withRequestSignal(signal, (requestSignal) =>
         this.request(
           { method: 'tools/list', params: cursor != null ? { cursor } : undefined },
           { timeout: timeoutMs, maxTotalTimeout: timeoutMs, signal: requestSignal },
         ),
       );
-      return this.sendsParameterHeaders
-        ? { ...page, tools: page.tools.filter((tool) => this.noteHeaderParameters(tool)) }
-        : page;
     } catch (error) {
       this.emitError(error, 'Failed to fetch tools');
       throw error;
@@ -3522,7 +3520,7 @@ export class MCPConnection extends EventEmitter {
     const parameters = readHeaderParameters(inputSchema);
     if (!parameters) {
       logger.warn(
-        `${this.getLogPrefix()} Tool "${name}" is left out: its "x-mcp-header" marks are invalid`,
+        `${this.getLogPrefix()} Tool "${name}" is left out: its header-parameter schema is invalid or exceeds its limits`,
       );
       return false;
     }

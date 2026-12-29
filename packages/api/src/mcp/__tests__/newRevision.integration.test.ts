@@ -359,6 +359,25 @@ describe('a server of protocol revision 2026-07-28', () => {
       });
     });
 
+    it('keeps wide schemas within the catalog budget, with and without header marks', async () => {
+      const properties = Object.fromEntries(
+        Array.from({ length: 4_000 }, (_, i) => [`field${i}`, { type: 'string' }]),
+      );
+      const server = await openNew([
+        tool('wide', properties),
+        tool('wide_marked', { ...properties, ...marked.inputSchema.properties }),
+      ]);
+      const connection = await connect(at(server.url));
+
+      expect((await connection.fetchTools()).map(({ name }) => name)).toEqual([
+        'wide',
+        'wide_marked',
+      ]);
+      expect(await call(connection, 'wide_marked', args)).toMatchObject(text(args));
+      const [{ headers }] = server.asked.filter(({ method }) => method === 'tools/call');
+      expect(headers['mcp-param-floor']).toBe('3');
+    });
+
     it('are looked up when a server refuses the call for them', async () => {
       const ran = jest.fn(text);
       const server = await openNew([marked], ran);

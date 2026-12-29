@@ -11,7 +11,8 @@ import type {
   CreateUserIfAbsent,
   LoginUserResolution,
 } from './provision';
-import { profileEmail, profileText } from './profile';
+import { EMAIL_DOMAIN_NOT_ALLOWED, isEmailDomainAllowed } from './domain';
+import { first, profileEmail, profileText } from './profile';
 import { withBootstrapRole } from './bootstrap';
 import { createUserOnce } from './provision';
 
@@ -42,13 +43,6 @@ export function resolveLdapId(entry: Record<string, unknown>, configured?: strin
   return null;
 }
 
-function first(value: unknown): unknown {
-  const present = (item: unknown) =>
-    item != null && (typeof item !== 'string' || item.trim() !== '');
-  if (Array.isArray(value)) return value.find(present);
-  return present(value) ? value : undefined;
-}
-
 function idAddress(ldapId: string): string {
   // ldapjs supplies ;binary attributes as base64. Preserve the exact lookup key, including case.
   return createHash('sha256').update(ldapId).digest('hex') + '@ldap.local';
@@ -58,7 +52,7 @@ export function ldapProfile(
   entry: Record<string, unknown>,
   ldapId: string,
   fields: { fullName?: string; username?: string; email?: string },
-): { name?: string; username: string; email: string; generated: boolean } | null {
+): { name?: string; username: string; email: string; generated: boolean } {
   const name = fields.fullName
     ? fields.fullName
         .split(',')
@@ -69,16 +63,21 @@ export function ldapProfile(
       profileText(entry.name) ||
       profileText(entry.commonname) ||
       profileText(entry.displayName);
+  const address = first(entry.mail);
+  const configured = fields.email && first(entry[fields.email]);
+  const mail = configured || address;
   const username =
     (fields.username && profileText(first(entry[fields.username]))) ||
     profileText(first(entry.givenName)) ||
-    profileText(first(entry.mail));
-  const configured = fields.email && first(entry[fields.email]);
-  const mail = configured || first(entry.mail);
+    (profileEmail(mail) && typeof address === 'string' ? address : '');
   if (mail != null) {
-    return profileEmail(mail)
-      ? { name: name || undefined, username, email: mail, generated: false }
-      : null;
+    // Keep the supplied domain for policy checks. Only an ID match can use stored mail.
+    return {
+      name: name || undefined,
+      username,
+      email: typeof mail === 'string' ? mail : '',
+      generated: false,
+    };
   }
 
   const usable =
@@ -93,6 +92,18 @@ export function ldapProfile(
   };
 }
 
+/** Defer a missing domain until the ID lookup selects the saved or generated address. */
+export function isLdapDomainAllowed(
+  profile: ReturnType<typeof ldapProfile>,
+  domains?: string[],
+): boolean {
+  return (
+    profile.generated ||
+    !profile.email.includes('@') ||
+    isEmailDomainAllowed(profile.email, domains)
+  );
+}
+
 type LdapDone = (error: unknown, user?: unknown, info?: { message: string }) => void;
 
 /**
@@ -100,11 +111,7 @@ type LdapDone = (error: unknown, user?: unknown, info?: { message: string }) => 
  * id, and any other sign-in is refused before a lookup.
  */
 export function createLdapVerify(
-  login: (
-    profile: NonNullable<ReturnType<typeof ldapProfile>>,
-    ldapId: string,
-    done: LdapDone,
-  ) => Promise<void>,
+  login: (profile: ReturnType<typeof ldapProfile>, ldapId: string, done: LdapDone) => Promise<void>,
   fields: Parameters<typeof ldapProfile>[2] & { id?: string },
 ) {
   return async (
@@ -118,11 +125,7 @@ export function createLdapVerify(
     if (!ldapId) {
       return done(null, false, { message: ErrorTypes.AUTH_FAILED });
     }
-    const profile = ldapProfile(entry, ldapId, fields);
-    if (!profile) {
-      return done(null, false, { message: ErrorTypes.AUTH_FAILED });
-    }
-    return login(profile, ldapId, done);
+    return login(ldapProfile(entry, ldapId, fields), ldapId, done);
   };
 }
 
@@ -150,8 +153,8 @@ export async function findLdapUser({
 
 /**
  * Resolves the account an LDAP login continues as, carrying the directory's values: LDAP manages
- * these users' identity, so provider, `ldapId`, email, username and name are overwritten on every
- * login. A found account continues under `appConfig`, its own config. Without an account, the
+ * these users' identity, but only usable directory mail replaces an existing address.
+ * A found account continues under `appConfig`, its own config. Without an account, the
  * user is created through `createUserOnce` (the deployment's first user as ADMIN), which admits
  * it under that role's config, and an account a concurrent first login created is admitted like a
  * found account and refreshed the same way. Returns the account with the config the login
@@ -165,6 +168,7 @@ export async function provisionLdapUser({
   username,
   name,
   appConfig,
+  baseConfig,
   getAppConfig,
   getBalanceConfig,
   findUser,
@@ -181,6 +185,7 @@ export async function provisionLdapUser({
   name?: string;
   generated?: boolean;
   appConfig: AppConfig;
+  baseConfig?: AppConfig;
   getAppConfig: GetAppConfig;
   getBalanceConfig: GetBalanceConfig;
   findUser: FindUserByFields;
@@ -192,7 +197,12 @@ export async function provisionLdapUser({
 }): Promise<ProvisionedUser> {
   let account = user;
   let accountConfig = appConfig;
+  const usable = profileEmail(email);
   if (!account) {
+    if (!usable) return { user: null, error: ErrorTypes.AUTH_FAILED };
+    if (generated && !isEmailDomainAllowed(email, baseConfig?.registration?.allowedDomains)) {
+      return { user: null, error: EMAIL_DOMAIN_NOT_ALLOWED };
+    }
     const result = await withBootstrapRole(
       {
         empty: !tenant() && (await countUsersForBootstrap()) === 0,
@@ -228,9 +238,17 @@ export async function provisionLdapUser({
     accountConfig = result.appConfig;
   }
 
-  if (generated && account.email?.endsWith('@ldap.local')) {
+  if (generated || !usable) {
     email = account.email;
+    if (!email) return { user: null, error: ErrorTypes.AUTH_FAILED };
+    if (
+      !isEmailDomainAllowed(email, baseConfig?.registration?.allowedDomains) ||
+      !isEmailDomainAllowed(email, accountConfig?.registration?.allowedDomains)
+    ) {
+      return { user: null, error: EMAIL_DOMAIN_NOT_ALLOWED };
+    }
   }
+  username ||= account.username ?? '';
   const directoryValues = { provider: 'ldap', ldapId, email, username, name };
   return {
     user: Object.assign({}, account, directoryValues),
@@ -239,25 +257,34 @@ export async function provisionLdapUser({
   };
 }
 
-/** A returning user may lose their mail attribute after another user claimed the username address. */
+/** Leave stored addresses untouched when the directory supplies no usable replacement. */
 export async function finishLdapLogin(
   account: UserRecord,
-  generated: boolean,
-  update: (id: string, fields: Partial<UserRecord>) => Promise<UserRecord | null>,
+  profile: ReturnType<typeof ldapProfile>,
+  update: (
+    id: string,
+    fields: Partial<UserRecord>,
+    guard: { provider: string; ldapId: string },
+  ) => Promise<UserRecord | null>,
   done: LdapDone,
 ): Promise<void> {
   const { _id, provider, ldapId, email, username, name } = account;
   if (!ldapId) return done(null, false, { message: ErrorTypes.AUTH_FAILED });
-  const save = async (address: string, retry: boolean): Promise<UserRecord | null> => {
-    try {
-      return await update(_id.toString(), { provider, ldapId, email: address, username, name });
-    } catch (error) {
-      if (!(error instanceof Error && 'code' in error && error.code === 11000)) throw error;
-      if (!retry || address === idAddress(ldapId)) return null;
-      return save(idAddress(ldapId), false);
-    }
-  };
-  const user = await save(email, generated);
-  if (!user) return done(null, false, { message: ErrorTypes.AUTH_FAILED });
+  const fields = { provider, ldapId, username, name };
+  const sync = !profile.generated && profileEmail(profile.email);
+  let user: UserRecord | null;
+  try {
+    user = await update(_id.toString(), sync ? { ...fields, email } : fields, {
+      provider: 'ldap',
+      ldapId,
+    });
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 11000)) throw error;
+    return done(null, false, { message: ErrorTypes.AUTH_FAILED });
+  }
+  // The domain checks applied to the address we read, which may have changed during login.
+  if (!user || (!sync && user.email !== email)) {
+    return done(null, false, { message: ErrorTypes.AUTH_FAILED });
+  }
   done(null, user);
 }
