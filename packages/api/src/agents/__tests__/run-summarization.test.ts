@@ -5841,6 +5841,53 @@ describe('custom-endpoint provider resolution', () => {
     expect(parameters.createClient).toBeUndefined();
   });
 
+  it.each([
+    [
+      'native Anthropic custom endpoint',
+      {
+        name: 'Claude Gateway',
+        provider: EModelEndpoint.anthropic as const,
+        baseURL: 'https://gateway.example.com/v1',
+        apiKey: 'gateway-key',
+      },
+      'clientOptions',
+    ],
+    [
+      'OpenAI-compatible endpoint with Anthropic params',
+      {
+        name: 'Claude Compat Gateway',
+        baseURL: 'https://compat.example.com/v1',
+        apiKey: 'compat-key',
+        customParams: { defaultParamsEndpoint: EModelEndpoint.anthropic as const },
+      },
+      'configuration',
+    ],
+  ])(
+    'shapes summary options for the configured model on a %s',
+    async (_label, endpoint, optionsKey) => {
+      const appConfig = makeAppConfig([endpoint]);
+      const agents = await callAndCapture({
+        summarizationConfig: { provider: endpoint.name, model: 'claude-haiku-4-5' },
+        appConfig,
+      });
+      const parameters = (agents[0].summarizationConfig as Record<string, unknown>)
+        .parameters as Record<string, unknown>;
+      const thinking = (parameters.thinking ??
+        (parameters.modelKwargs as Record<string, unknown> | undefined)?.thinking) as
+        | Record<string, unknown>
+        | undefined;
+      const beta = (
+        (parameters[optionsKey] as Record<string, unknown> | undefined)?.defaultHeaders as
+          | Record<string, string>
+          | undefined
+      )?.['anthropic-beta'];
+
+      expect(parameters.maxTokens).toBeLessThanOrEqual(64000);
+      expect(thinking?.type).not.toBe('adaptive');
+      expect(beta ?? '').not.toContain('thinking-binding');
+    },
+  );
+
   it('forwards the primary agent id in custom-endpoint summarization headers', async () => {
     const appConfig = makeAppConfig([
       {
