@@ -1,5 +1,7 @@
 import mongoose from 'mongoose';
+import { logger } from '@librechat/data-schemas';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import type { CreateIndexesOptions } from 'mongodb';
 import keyvMongo from '../keyvMongo';
 
 type Store = typeof keyvMongo;
@@ -17,6 +19,7 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
+  jest.restoreAllMocks();
   await mongoose.disconnect();
 });
 
@@ -43,6 +46,63 @@ describe('KeyvMongo key index', () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
 
     await expect(keyIndexNames('keyv_unindexed')).resolves.toEqual([]);
+  });
+
+  describe('on a collection that already has a key_1 index', () => {
+    /** Uses the store until both builds have ended, and returns what was logged. */
+    async function start(collection: string, options: CreateIndexesOptions) {
+      await mongoose.connect(mongoServer.getUri(), { autoIndex: true });
+      const stored = mongoose.connection.db!.collection(collection);
+      await stored.createIndex({ key: 1 }, { name: 'key_1', ...options });
+      const before = await stored.indexes();
+      const error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+      const list = jest.spyOn(Object.getPrototypeOf(stored), 'indexes');
+
+      const store = new KeyvMongo({ collection });
+      await store.set('ban:user-1', 'value');
+      await expect(store.get('ban:user-1')).resolves.toBe('value');
+      /** Ours is refused: the store then reads the indexes, whose answer decides, or warns. */
+      await waitFor(async () => list.mock.results.length + warn.mock.calls.length > 0);
+      await list.mock.results[0]?.value;
+      await waitFor(async () => (await stored.listIndexes().toArray()).length === 3);
+
+      expect(await stored.listIndexes().toArray()).toEqual(expect.arrayContaining(before));
+      return [...error.mock.calls, ...warn.mock.calls].map(([message]) => String(message));
+    }
+
+    it('uses a unique one and logs nothing', async () => {
+      await expect(start('keyv_unique', { unique: true })).resolves.toEqual([]);
+    });
+
+    it.each<[string, CreateIndexesOptions]>([
+      ['partial', { partialFilterExpression: { value: { $exists: true } } }],
+      ['sparse', { sparse: true }],
+      ['hidden', { hidden: true }],
+      ['collation', { collation: { locale: 'en', strength: 2 } }],
+    ])('still warns about one that not every lookup can use: %s', async (name, options) => {
+      await expect(start(`keyv_${name}`, options)).resolves.toContain(
+        `[KeyvMongo] Could not index "keyv_${name}" by key`,
+      );
+    });
+  });
+
+  it('still warns when the database refuses the index and there is no other', async () => {
+    await mongoose.connect(mongoServer.getUri(), { autoIndex: true });
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    jest.spyOn(logger, 'error').mockImplementation(() => logger);
+    const refusal = new Error('not authorized');
+    jest
+      .spyOn(
+        Object.getPrototypeOf(mongoose.connection.db!.collection('keyv_refused')),
+        'createIndex',
+      )
+      .mockRejectedValue(refusal);
+
+    await new KeyvMongo({ collection: 'keyv_refused' }).set('ban:user-1', 'value');
+
+    await waitFor(async () => warn.mock.calls.length === 2);
+    expect(warn).toHaveBeenCalledWith('[KeyvMongo] Could not index "keyv_refused" by key', refusal);
   });
 });
 
