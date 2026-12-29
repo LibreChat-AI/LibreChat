@@ -10,6 +10,12 @@ MongoDB 4.4 or newer is required.
 `useNewUrlParser` and `useUnifiedTopology` no longer have any effect. LibreChat
 ignores them with a warning. Remove them from `MONGO_URI`.
 
+Optional, for the Popular sort in the agent marketplace: if the start log
+mentions `AgentFavoriteCountMigration`, run
+`npm run migrate:agent-favorite-counts:dry-run`, then
+`npm run migrate:agent-favorite-counts`. Until then LibreChat counts favorites
+on each page. The warning does not stop the start.
+
 Before going back to v0.8.9, turn off or delete unfinished one-time schedules
 and repeating schedules with an end date. When calculating the next run,
 v0.8.9 treats a one-time schedule as a yearly one and ignores end dates.
