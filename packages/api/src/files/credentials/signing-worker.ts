@@ -185,8 +185,21 @@ function carriedBytes(job: SignJob, lineage: Lineage): number {
 }
 
 async function signOnce(job: SignJob, lineage: Lineage, signer: CoseSigner): Promise<Uint8Array> {
+  /* The edits are LibreChat's own, so they go in a created actions assertion. Passing them in the
+     builder definition (instead of addAction) keeps them out of gathered_assertions, which the
+     specification reserves for assertions supplied by other components. allActionsIncluded stays
+     false: sharp can re-encode an image without an action being recorded. */
   const builder = WasmBuilder.fromJson(
-    JSON.stringify({ claim_generator_info: [{ name: 'LibreChat', version: job.version }] }),
+    JSON.stringify({
+      claim_generator_info: [{ name: 'LibreChat', version: job.version }],
+      assertions: [
+        {
+          label: 'c2pa.actions.v2',
+          created: true,
+          data: { allActionsIncluded: false, actions: job.actions },
+        },
+      ],
+    }),
     CONTEXT,
   );
   try {
@@ -195,9 +208,6 @@ async function signOnce(job: SignJob, lineage: Lineage, signer: CoseSigner): Pro
     } else {
       builder.setIntent('edit');
       await addLineage(builder, job, lineage);
-    }
-    for (const action of job.actions) {
-      builder.addAction(action);
     }
     return await builder.sign(signer, [], job.type, new SyncBlob(job.image, job.type));
   } finally {
