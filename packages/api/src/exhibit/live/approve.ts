@@ -8,6 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type { HookCallback, PreToolUseHookInput } from '@librechat/agents';
 import type { MCPToolAlias } from '~/tools/classification';
+import type { ToolProfile } from '~/agents/hooks/portable';
 import type { ArtifactCaller } from '../service';
 import { healToolApprovalPolicy, resolveToolApprovalPolicy } from '~/agents/hitl/policy';
 import { getPluginHookSource } from '~/agents/hooks/source';
@@ -68,7 +69,7 @@ type NamedCall = Record<string, Record<string, unknown>>;
  */
 async function checkCall(
   { user, config }: ArtifactCaller,
-  call: NamedCall,
+  { call, profile }: { call: NamedCall; profile?: ToolProfile },
   signal: AbortSignal,
 ): Promise<Answer> {
   const names = Object.keys(call);
@@ -86,7 +87,13 @@ async function checkCall(
     return 'allow';
   }
   const registry = wiring ? denyFailures(wiring.hooks) : new HookRegistry();
-  plugins?.register({ registry, askDecisionSupported: false, context: { userId: user.id } });
+  plugins?.register({
+    registry,
+    askDecisionSupported: false,
+    context: { userId: user.id },
+    /** No agent has this call. Only what it asks for is judged here, never what came of it. */
+    profiler: { pending: () => profile, completed: () => undefined },
+  });
 
   const answer = async (toolName: string): Promise<Answer> => {
     const input: PreToolUseHookInput = {
@@ -113,7 +120,14 @@ async function checkCall(
 }
 
 export const checkTool: CheckTool = (caller, request, signal) =>
-  checkCall(caller, Object.fromEntries(spell(request).map((name) => [name, request.args])), signal);
+  checkCall(
+    caller,
+    {
+      call: Object.fromEntries(spell(request).map((name) => [name, request.args])),
+      profile: { name: 'mcp', input: { name: request.tool, arguments: request.args } },
+    },
+    signal,
+  );
 
 /** What the rules say of a program that a person starts by hand. A run may know its tool as Bash. */
 export const checkProgram = (
@@ -123,7 +137,11 @@ export const checkProgram = (
 ): Promise<Answer> =>
   checkCall(
     caller,
-    { [Tools.execute_code]: { lang, code }, [AgentConstants.BASH_TOOL]: { command: code } },
+    {
+      call: { [Tools.execute_code]: { lang, code }, [AgentConstants.BASH_TOOL]: { command: code } },
+      ...(lang === 'bash' &&
+        typeof code === 'string' && { profile: { name: 'shell', input: { command: code } } }),
+    },
     signal,
   );
 

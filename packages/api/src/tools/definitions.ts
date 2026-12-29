@@ -6,7 +6,7 @@ import { bindToolApproval, bindToolApprovalIdentity, getToolApprovalIdentity } f
  * @module packages/api/src/tools/definitions
  */
 
-import { Providers, GitHubCompareToolName, CalculatorToolName } from '@librechat/agents';
+import { Providers, GitHubCompareToolName } from '@librechat/agents';
 import {
   Constants,
   isActionTool,
@@ -626,7 +626,7 @@ export async function loadToolDefinitions(
         description: builtInDef.description,
         parameters: builtInDef.parameters,
         allowed_callers: ['direct'],
-        ...(builtInDef.name === CalculatorToolName && { toolType: 'builtin' }),
+        toolType: 'builtin',
       });
     }
   }

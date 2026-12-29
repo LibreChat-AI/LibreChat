@@ -1,10 +1,10 @@
 import { AppService } from '@librechat/data-schemas';
 import { agentsEndpointSchema } from 'librechat-data-provider';
-import type { PreToolUseHookOutput } from '@librechat/agents';
+import type { PreToolUseHookInput, PreToolUseHookOutput } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
 import { clearToolApprovalHooks, registerToolApprovalHook } from '~/agents/hitl/hooks';
+import { checkTool, approveTool, checkProgram } from './approve';
 import { setPluginHookSource } from '~/agents/hooks/source';
-import { checkTool, approveTool } from './approve';
 
 const user = { id: 'viewer', role: 'USER', idOnTheSource: null };
 let base: AppConfig;
@@ -139,5 +139,32 @@ describe('checkTool', () => {
     setPluginHookSource({ hasHooks: () => true, register });
     await ask(checkTool);
     expect(register).toHaveBeenCalledWith(expect.objectContaining({ askDecisionSupported: false }));
+  });
+
+  it('tells portable hooks what a call does, as a chat would', async () => {
+    const profiles: unknown[] = [];
+    setPluginHookSource({
+      hasHooks: () => true,
+      register: ({ registry, profiler }) => {
+        const hook = async ({ toolName, toolInput }: PreToolUseHookInput) => {
+          profiles.push(profiler?.pending({ toolName, toolInput }));
+          return {};
+        };
+        registry.register('PreToolUse', { hooks: [hook] });
+        return 1;
+      },
+    });
+    await ask(checkTool);
+    expect(profiles).toEqual([{ name: 'mcp', input: { name: 'run', arguments: { limit: 1 } } }]);
+
+    const program = async (lang: string) => {
+      profiles.length = 0;
+      const { signal } = new AbortController();
+      await checkProgram({ user, config: base }, { lang, code: 'ls' }, signal);
+      return profiles;
+    };
+    const shell = { name: 'shell', input: { command: 'ls' } };
+    expect(await program('bash')).toEqual([shell, shell]);
+    expect(await program('py')).toEqual([undefined, undefined]);
   });
 });

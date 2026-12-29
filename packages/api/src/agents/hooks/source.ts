@@ -3,6 +3,7 @@ import type { HookRegistry } from '@librechat/agents';
 import type { ContinuationMessage } from './continuation';
 import type { PluginHookRuntimeContext } from './runtime';
 import type { ToolNames } from '~/agents/hitl/names';
+import type { ToolProfiler } from './portable';
 
 /** A message on its way in, after filters and moderation. Plugins get its text and the ids only. */
 export interface SubmissionCheck {
@@ -68,6 +69,7 @@ export interface PluginHookSourceOptions {
   /** Whether the run can raise resumable `ask` interrupts (HITL wiring attached). */
   askDecisionSupported?: boolean;
   names?: ToolNames;
+  profiler?: ToolProfiler;
   /** For a run that goes on after a pause: what it said and was told before. */
   readEarlier?: () => Promise<readonly ContinuationMessage[]>;
 }

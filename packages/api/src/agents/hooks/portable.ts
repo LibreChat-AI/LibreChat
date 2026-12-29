@@ -24,6 +24,55 @@ export const PORTABLE_HOOK_EVENTS = [
 ] as const;
 export type PortableHookEvent = (typeof PORTABLE_HOOK_EVENTS)[number];
 
+/** The folder of the agent where its code runs. No folder of this machine stands for it. */
+export const AGENT_FOLDER = '/mnt/data';
+
+type FileOperation = { kind: 'edit' | 'write'; path: string };
+
+/** Agent Plugins §7.3.6: a pending call in words that every client shares. */
+interface ProfileInputs {
+  mcp: { name: string; arguments: Record<string, unknown> };
+  shell: { command: string };
+  'file.read': { path: string };
+  'file.modify': { operations: FileOperation[] };
+  'web.search': { queries: string[] };
+}
+export type ToolProfile = {
+  [Name in keyof ProfileInputs]: { name: Name; input: ProfileInputs[Name] };
+}[keyof ProfileInputs];
+
+type TextContent = { type: 'text'; text: string };
+export type FileContent = TextContent | { type: 'binary'; media_type: string; data: string };
+type McpContent = TextContent | { type: 'image'; mimeType: string; data: string };
+
+/** §7.3.7: the same call with what came of it. */
+interface ProfileResults {
+  mcp: { content: McpContent[] };
+  'file.read': { content: FileContent[] };
+  'file.modify': Record<string, never>;
+}
+export type CompletedToolProfile = {
+  [Name in keyof ProfileResults]: {
+    name: Name;
+    input: ProfileInputs[Name];
+    result: ProfileResults[Name];
+  };
+}[keyof ProfileResults];
+
+/** A tool call as the hooks of the library are told of it. */
+export interface ProfiledCall {
+  /** The agent whose tool it is, also inside a subagent. */
+  executingAgentId?: string;
+  toolName: string;
+  toolInput: Record<string, unknown>;
+}
+
+export interface ToolProfiler {
+  /** `undefined` where no profile fits, or where LibreChat cannot tell exactly what would happen. */
+  pending(call: ProfiledCall): ToolProfile | undefined;
+  completed(call: ProfiledCall, output: unknown): CompletedToolProfile | undefined;
+}
+
 const KILL_GRACE_MS = 5_000;
 const spawn: Spawn | undefined = process.platform === 'win32' ? spawnWindowsProgram : undefined;
 const JSON_WHITESPACE = /^[\t\n\r ]*$/;
@@ -78,8 +127,8 @@ interface ToolInput extends CommonInput {
 export interface PortableHookInputs {
   SessionStart: CommonInput;
   UserPromptSubmit: CommonInput & { prompt: string };
-  PreToolUse: ToolInput;
-  PostToolUse: ToolInput & { tool_result: unknown };
+  PreToolUse: ToolInput & { tool_profile?: ToolProfile };
+  PostToolUse: ToolInput & { tool_result: unknown; tool_profile?: CompletedToolProfile };
   Stop: CommonInput & { continuation_active: boolean };
 }
 
@@ -224,6 +273,8 @@ export interface RegisterPortableHooksOptions extends PortableHookSettings {
   plugins: readonly PortableHookPlugin[];
   /** What a `PreToolUse` handler that failed means for the call. The operator's rule, not ours. */
   onGuardFailure: GuardFailureRule;
+  /** Knows what the tools of the run do. Without it a handler gets only the native call. */
+  profiler?: ToolProfiler;
   /** For a run that goes on after a pause: what it said and was told before. */
   readEarlier?: () => Promise<readonly ContinuationMessage[]>;
 }
@@ -312,7 +363,7 @@ export const getPortableLimitMs = (timeoutMs: number): number => timeoutMs + 2 *
  * question LibreChat asks comes from a rule or from the person.
  */
 export function registerPortableHooks(options: RegisterPortableHooksOptions): number {
-  const { registry, plugins, timeoutMs, onGuardFailure } = options;
+  const { registry, plugins, timeoutMs, onGuardFailure, profiler } = options;
   const common = commonInput(options);
   const timeout = getPortableLimitMs(timeoutMs);
   let registered = 0;
@@ -326,7 +377,12 @@ export function registerPortableHooks(options: RegisterPortableHooksOptions): nu
         final: true,
         hooks: [
           async (toolInput, signal) => {
-            const input = { ...common, ...toolFields(toolInput) };
+            const tool_profile = profiler?.pending(toolInput);
+            const input = {
+              ...common,
+              ...toolFields(toolInput),
+              ...(tool_profile && { tool_profile }),
+            };
             const event = 'PreToolUse';
             const result = await runHandler(plugin, { event, input, handler, timeoutMs, signal });
             if (!result.ok) {
@@ -343,8 +399,16 @@ export function registerPortableHooks(options: RegisterPortableHooksOptions): nu
         toolInput: PostToolUseHookInput | PostToolUseFailureHookInput,
         signal: AbortSignal,
       ): Promise<{ additionalContext?: string }> => {
-        const tool_result = 'error' in toolInput ? toolInput.error : (toolInput.toolOutput ?? null);
-        const input = { ...common, ...toolFields(toolInput), tool_result };
+        const failed = 'error' in toolInput;
+        const tool_result = failed ? toolInput.error : (toolInput.toolOutput ?? null);
+        /** A failure may come from the tool or from LibreChat, which §7.3.7 keeps apart. */
+        const tool_profile = failed ? undefined : profiler?.completed(toolInput, tool_result);
+        const input = {
+          ...common,
+          ...toolFields(toolInput),
+          tool_result,
+          ...(tool_profile && { tool_profile }),
+        };
         const event = 'PostToolUse';
         const result = await runHandler(plugin, { event, input, handler, timeoutMs, signal });
         return result.ok && result.answer

@@ -306,6 +306,7 @@ import { applyRulesToCode } from '~/agents/hitl/code';
 import { getToolDispatch } from './turnContext/tools';
 import { applySessionSpend } from './sessions/budget';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { createToolProfiler } from './hooks/profile';
 import { applyTestRunHook } from '~/agents/testHook';
 import { frameDynamicInstructions } from './tail';
 import { askingToolHandler } from './hitl/input';
@@ -3855,11 +3856,14 @@ function registerPluginHooks(
   hooks: HookRegistry | undefined,
   {
     agent,
+    agents,
     names,
     readEarlier,
     askDecisionSupported,
     ...context
   }: {
+    /** Every agent of the run, for what their tools do. */
+    agents?: ReadonlyMap<string, RunAgent>;
     readEarlier?: PluginHookSourceOptions['readEarlier'];
     agent: RunAgent | undefined;
     names?: ToolNames;
@@ -3875,6 +3879,7 @@ function registerPluginHooks(
   source.register({
     names,
     registry,
+    profiler: agents && createToolProfiler(agents),
     readEarlier,
     askDecisionSupported,
     context: {
@@ -5502,6 +5507,7 @@ export async function createRun({
     names,
     readEarlier,
     agent: agents[0],
+    agents: codeFileAgents,
     userId: user?.id,
     sessionStartSource,
     sessionId: requestBody?.conversationId,
