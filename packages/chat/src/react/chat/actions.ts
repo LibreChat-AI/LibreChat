@@ -1,11 +1,13 @@
 import { useMemo, useCallback, useSyncExternalStore } from 'react';
-import { useStore } from 'jotai';
+import { useAtomValue, useStore } from 'jotai';
 import { Constants } from 'librechat-data-provider';
 import type { ChatActions, SendMessage, UseChatHelpers, SendMessageInput } from './types';
 import type { ChatContract, TAskProps } from './contract';
 import { getChatStatus, findLatest } from './status';
+import { getReasoningStateKey } from '../composer';
 import { resumeRequestsAtom } from './resume';
 import { useChatContext } from './context';
+import { heldSendFamily } from '../held';
 
 /** Regenerates the response to `messageId`, or the latest message of the branch. */
 export const useRegenerate = (
@@ -73,6 +75,7 @@ export function useTurnActions(
  */
 export function useChatActions(): ChatActions {
   const {
+    index,
     conversation,
     getMessages,
     messagesKey,
@@ -87,9 +90,11 @@ export function useChatActions(): ChatActions {
     () => getChatStatus(isSubmitting, findLatest(getMessages(), latestMessageId)),
     [getMessages, isSubmitting, latestMessageId],
   );
-  const status = useSyncExternalStore(subscribeMessages, readStatus, readStatus);
+  const messageStatus = useSyncExternalStore(subscribeMessages, readStatus, readStatus);
   const regenerate = useRegenerate(getMessages, latestMessageId, regenerateTarget);
   const id = messagesKey || conversation?.conversationId || undefined;
+  const held = useAtomValue(heldSendFamily(getReasoningStateKey(id, index)));
+  const status = !isSubmitting && held != null ? 'error' : messageStatus;
   const { sendMessage, resumeStream } = useTurnActions(ask, id);
 
   return useMemo(

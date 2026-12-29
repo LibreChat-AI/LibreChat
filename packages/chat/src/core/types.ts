@@ -9,6 +9,7 @@ import type {
   ChatEvent,
   TConversation,
   TPendingSteer,
+  ToolInputAnswer,
   CodeApprovalMode,
   TAgentQueuedTurnReceipt,
   TEnqueueAgentQueuedTurnRequest,
@@ -170,6 +171,8 @@ export type ChatSteerRequest = {
   /** This pane adopts a durable queued turn (`promotedSteers` on FINAL) in place of
    *  the chip if the run ends without applying the steer. */
   promoteLeftover?: boolean;
+  /** Its writer sends it although a plugin could not check it. */
+  sendUnchecked?: boolean;
   /** Sent with `promoteLeftover`: the mode a promoted turn must start under. */
   codeApprovalMode?: CodeApprovalMode;
 };
@@ -243,10 +246,11 @@ export type ChatResumeSelection = {
   isTemporary?: boolean;
 };
 
-/** Answers a paused generation: tool approval decisions, or an ask-user reply. */
+/** Answers a paused generation: tool approval decisions, an ask-user reply, or tool answers. */
 export type ChatResumeRequest = ChatResumeSelection & { actionId: string } & (
     | { decisions: Agents.ToolApprovalResolution[] }
     | { answer?: string; answers?: Record<string, string> }
+    | { inputs: Readonly<Record<string, ToolInputAnswer>> }
   );
 
 /** The continuation streams over the stream already attached. */

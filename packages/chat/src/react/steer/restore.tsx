@@ -17,6 +17,12 @@ export type RestoreToComposer = (
 /** Re-posts a conversation's spent run-end signal so its queue drain wakes. */
 export type RewakeDrain = (conversationId: string) => void;
 
+/** Sends what the composer holds, as its own button does. `false` when there was nothing to send. */
+export type SubmitComposer = (options?: {
+  sendUnchecked?: boolean;
+  withoutFiles?: boolean;
+}) => boolean;
+
 export interface ComposerRestoreHost {
   /** The composer publishes its guarded restore here while it is mounted. */
   publish: (restore: RestoreToComposer | null) => void;
@@ -28,6 +34,10 @@ export interface ComposerRestoreHost {
   /** Resolved at call time like `restore`; a no-op with no composer mounted,
    *  which leaves a queued row for the next run end or an explicit send. */
   rewakeDrain: RewakeDrain;
+  /** The composer publishes its send here while it is mounted. */
+  publishSubmit: (submit: SubmitComposer | null) => void;
+  /** Resolved at call time like `restore`; `false` with no composer mounted. */
+  submit: SubmitComposer;
 }
 
 const refuse: RestoreToComposer = () => false;
@@ -37,6 +47,8 @@ const ComposerRestoreContext = createContext<ComposerRestoreHost>({
   restore: refuse,
   publishRewake: () => {},
   rewakeDrain: () => {},
+  publishSubmit: () => {},
+  submit: () => false,
 });
 
 /**
@@ -67,9 +79,17 @@ export function ComposerRestoreProvider({ children }: { children?: ReactNode }):
   const rewakeDrain = useCallback<RewakeDrain>((conversationId) => {
     rewakeRef.current?.(conversationId);
   }, []);
+  const submitRef = useRef<SubmitComposer | null>(null);
+  const publishSubmit = useCallback((submit: SubmitComposer | null) => {
+    submitRef.current = submit;
+  }, []);
+  const submit = useCallback<SubmitComposer>(
+    (options) => submitRef.current?.(options) ?? false,
+    [],
+  );
   const value = useMemo(
-    () => ({ publish, restore, publishRewake, rewakeDrain }),
-    [publish, restore, publishRewake, rewakeDrain],
+    () => ({ publish, restore, publishRewake, rewakeDrain, publishSubmit, submit }),
+    [publish, restore, publishRewake, rewakeDrain, publishSubmit, submit],
   );
   return (
     <ComposerRestoreContext.Provider value={value}>{children}</ComposerRestoreContext.Provider>

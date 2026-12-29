@@ -28,6 +28,7 @@ import {
   replySender,
 } from './rerun';
 import { mergeAttachments, replaceSearchSnapshot } from '../../core/attachments';
+import { createProgressWriter } from '../../react/stream/progress';
 import { withdrawnTurnMessages } from '../../core/turns/prepare';
 import { bringsText, failureCode, followReply } from './turns';
 import { backendId, messagesKey, statusOf } from './backend';
@@ -252,6 +253,7 @@ function choose(
 
 const UNCONFIRMED: ChatSubmitResult = { accepted: false, code: 'unconfirmed' };
 const TAKEN: TurnResult = { accepted: false, code: 'taken' };
+const QUIT: TurnResult = { accepted: false, code: 'quit' };
 const REFUSED: ChatSubmitResult = { accepted: false, code: 'refused' };
 const STOPPED: ChatSubmitResult = { accepted: false, code: 'stopped' };
 
@@ -385,6 +387,8 @@ function Recovery({
     const lifetime = new AbortController();
     /** Whether it is known what came of the turn sent last. */
     let began = true;
+    /** Whether the reader stopped the turn sent last. */
+    let halted = false;
     /** LibreChat's code for the last failure, if it has one. */
     let code: string | undefined;
     /** What lies behind that failure, if the reader can do something about it. */
@@ -403,8 +407,8 @@ function Recovery({
       }
     }
     /**
-     * Puts back what a turn that branches off took off the page, when nothing came of it: the list
-     * from before the click, and the answer that was on show.
+     * Takes a turn off the page again when nothing came of it: back to the list from before the
+     * click, and the answer that was on show.
      */
     async function withdraw() {
       if (!opened) return;
@@ -419,7 +423,7 @@ function Recovery({
       });
     }
     function problemOf({ isError }: ChatFinishResult): Problem | undefined {
-      if (!isError) {
+      if (!isError || outcome.current === QUIT) {
         return undefined;
       }
       const sent = reported(outcome.current);
@@ -531,8 +535,10 @@ function Recovery({
         sender: model ? replySender(messages, { endpoint, model }) : undefined,
       };
     };
+    const progress = createProgressWriter(store);
     const applier = createEventApplier({
       schedule: onFrame,
+      onEffect: progress.apply,
       author,
       turn: () => (foreign ? undefined : opened?.turn.submission),
       onAttachment({ data, submission }) {
@@ -569,7 +575,7 @@ function Recovery({
     let kind: ChatTurnTrigger = 'send';
     /** The reply that turn writes again, if it does. */
     let replacesId: string | undefined;
-    /** The turn that branched off last and the branch it left, until it is known what came of it. */
+    /** The turn drawn last and the branch it left, until it is known what came of it. */
     let opened: { turn: SubmittedTurn; shown: Branch | undefined } | undefined;
     /** What went wrong with the last turn. */
     let trouble: Problem | undefined;
@@ -614,6 +620,7 @@ function Recovery({
           receivedTerminal = false;
           refreshedWithoutStream = false;
           began = false;
+          halted = false;
           why = undefined;
           setCause(undefined);
           outcome.current = UNCONFIRMED;
@@ -625,7 +632,12 @@ function Recovery({
               ...(replacesId !== undefined && { replacesId }),
             });
           }
-          const result = await backend.sendMessages(request).catch((error: unknown) => {
+          /* Read once the turn is on the page: a config that still loads would hold that up. */
+          const preset = turn?.spec ? await host.current.route?.preset?.(turn.spec) : undefined;
+          request.abortSignal?.throwIfAborted();
+          const payload = { ...preset, ...request.payload };
+          const started = backend.sendMessages({ ...request, payload });
+          const result = await started.catch((error: unknown) => {
             if (!disposed) {
               outcome.current = refusal(error, turn);
               code = failureCode(answerOf(error));
@@ -660,7 +672,7 @@ function Recovery({
           return answer;
         },
       },
-      async prepareRequest({ chatId, input, trigger, messageId, messages }) {
+      prepareRequest({ chatId, input, trigger, messageId, messages }) {
         const { route } = host.current;
         const chosen = choose(messages, route, messageId);
         if (!chosen) throw new Error('No target selected');
@@ -694,7 +706,6 @@ function Recovery({
           return { submission, messages: list };
         };
         const base: TPayload = {
-          ...(chosen.spec && (await route?.preset?.(chosen.spec))),
           ...targetFields(chosen),
           conversationId: chatId === Constants.NEW_CONVO ? null : chatId,
           isContinued: false,
@@ -723,8 +734,11 @@ function Recovery({
         const text = input.parts.map((part) => part.text).join('');
         const parentMessageId = input.metadata?.parentMessageId ?? Constants.NO_PARENT;
         const payload: TPayload = { ...base, ...(source && carry(source)), parentMessageId, text };
-        if (!source) return { payload };
-        const { submission, messages: list } = branch({ text, source, parentMessageId });
+        const { submission, messages: list } = branch({
+          text,
+          source: source ?? {},
+          parentMessageId,
+        });
         const { messageId: promptId } = submission.userMessage;
         return {
           /* The server saves the prompt under the id it is shown with, so its row stays. */
@@ -797,10 +811,13 @@ function Recovery({
         /* A run can end with no last frame. Words still waiting on a page frame are drawn now, so
            they cannot land later on top of the saved reply. */
         applier.flush();
+        progress.reset();
         /* A settled start ran without a frame, and its answer is read below. */
         if (!shows && !isSettled) void withdraw();
         if (!began) {
           if (outcome.current.accepted) identify();
+          /* Without an answer the core calls the connection lost. The reader knows better. */
+          if (halted && outcome.current === UNCONFIRMED) outcome.current = QUIT;
           conclude(outcome.current);
         }
         reply.end(result, receivedTerminal, code);
@@ -829,6 +846,7 @@ function Recovery({
       },
     });
     halt.current = async () => {
+      halted = true;
       const { status } = await follow.stop();
       const { abort, getStatus } = backend;
       const chatId = follow.conversationId;
@@ -851,6 +869,7 @@ function Recovery({
       lifetime.abort();
       follow.dispose();
       applier.reset();
+      progress.reset();
     };
   }, [backend, client, id, refetch, refreshing, seed, sessionKey, store]);
   /** The same functions for the life of the chat: every row reads them, so new ones would

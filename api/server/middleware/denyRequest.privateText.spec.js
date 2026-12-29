@@ -20,6 +20,18 @@ const { createPrivateTextIngress } = require('@librechat/api');
 const denyRequest = require('./denyRequest');
 const original = 'alice@example.com';
 
+/** Keeps the text keys of the people in one test. */
+const textKeys = () => {
+  const kept = new Map();
+  return {
+    getUserTextKey: async (userId) => kept.get(userId) ?? null,
+    addUserTextKey: async ({ userId, sealedKey }) => {
+      kept.set(userId, sealedKey);
+      return sealedKey;
+    },
+  };
+};
+
 beforeEach(() => {
   jest.clearAllMocks();
   mockSearchConversation.mockImplementation(async (conversationId) => ({
@@ -62,7 +74,8 @@ it('encrypts denied PII for an existing conversation and sends only the filtered
   };
   const res = {};
   const next = jest.fn();
-  createPrivateTextIngress({
+  await createPrivateTextIngress({
+    store: textKeys(),
     getFilters: () => req.config.filters,
     getLegacyPii: () => undefined,
     getKey: () => 'ab'.repeat(32),
@@ -81,7 +94,7 @@ it('encrypts denied PII for an existing conversation and sends only the filtered
   expect(saved.text).toMatch(/^Email \[EMAIL_1_[a-f0-9]{32}\]$/);
   expect(saved.privacyRevision).toBe(event.message.privacyRevision);
   expect(metadata.privateText).toMatchObject({ revision: event.message.privacyRevision });
-  expect(metadata.privateText.envelope).toMatch(/^v1:/);
+  expect(metadata.privateText.envelope).toMatch(/^v2:/);
   expect(event.message.text).toBe(saved.text);
   expect(JSON.stringify({ event, ctx, saved, metadata })).not.toContain(original);
   expect(mockSendError).toHaveBeenCalledWith(
@@ -115,7 +128,8 @@ it('does not advertise an original on a denied first turn that is never persiste
   };
   const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
   const next = jest.fn();
-  createPrivateTextIngress({
+  await createPrivateTextIngress({
+    store: textKeys(),
     getFilters: () => req.config.filters,
     getLegacyPii: () => undefined,
     getKey: () => 'ab'.repeat(32),
@@ -167,7 +181,8 @@ it('fails closed before event or storage when denial hits untransformed private 
   };
   const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
   const next = jest.fn();
-  createPrivateTextIngress({
+  await createPrivateTextIngress({
+    store: textKeys(),
     getFilters: () => req.config.filters,
     getLegacyPii: () => undefined,
     getKey: () => 'ab'.repeat(32),

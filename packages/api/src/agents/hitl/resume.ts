@@ -8,7 +8,9 @@ import type {
   RunStep,
 } from '@librechat/agents';
 import type { Agents, TMessageContentParts } from 'librechat-data-provider';
+import type { ResolvedToolInput, ToolInputResumeValue } from './input';
 import { ASK_USER_QUESTION_TOOL_NAME } from './askUserQuestionTool';
+import { attachToolInputs, resolveToolInputResume } from './input';
 import { isToolApprovalPayloadValid } from './policy';
 
 /**
@@ -143,18 +145,22 @@ export function attachToolApprovals<
 /** Restore what people decided during the run, which the shared log does not hold. Pure. */
 export function attachResolvedDecisions<
   TPart extends Parameters<typeof attachAskUserQuestionAnswers>[0][number] &
-    Parameters<typeof attachToolApprovals>[0][number],
+    Parameters<typeof attachToolApprovals>[0][number] &
+    Parameters<typeof attachToolInputs>[0][number],
 >(
   content: TPart[],
   job: {
     resolvedAskUserQuestions?: readonly ResolvedAskUserQuestion[];
     resolvedToolApprovals?: readonly ResolvedToolApproval[];
+    resolvedToolInputs?: readonly ResolvedToolInput[];
+    pendingAction?: Agents.PendingAction;
   },
 ): TPart[] {
-  return attachToolApprovals(
+  const decided = attachToolApprovals(
     attachAskUserQuestionAnswers(content, job.resolvedAskUserQuestions ?? []),
     job.resolvedToolApprovals ?? [],
   );
+  return attachToolInputs(decided, job);
 }
 
 /** Attach the accepted batch after aggregation, which rebuilds completed tool calls. */
@@ -544,6 +550,49 @@ export function resolveToolApprovalResume(
     };
   }
   return { resumeValue: mapToolApprovalResolutions(resolutions) };
+}
+
+/** What the resume route takes: the field that belongs to the kind of pause is read. */
+export interface ResumeBody extends AskUserResumeBody {
+  decisions?: readonly Agents.ToolApprovalResolution[];
+  inputs?: unknown;
+}
+
+export type ResumeResult =
+  | {
+      resumeValue:
+        | ToolApprovalDecisionMap
+        | AskUserQuestionResolution
+        | AskUserQuestionsResolution
+        | ToolInputResumeValue;
+    }
+  | {
+      status: 400 | 403;
+      error: string;
+      undecided?: string[];
+      disallowed?: string[];
+      incomplete?: string[];
+      invalid?: string[];
+    };
+
+/** Checks the answer to a pause and translates it to the value the SDK resumes with. */
+export function resolveResumeValue(
+  { payload }: { payload?: Agents.HumanInterruptPayload },
+  body: ResumeBody,
+): ResumeResult {
+  switch (payload?.type) {
+    case 'tool_approval':
+      return resolveToolApprovalResume(
+        payload,
+        Array.isArray(body.decisions) ? body.decisions : [],
+      );
+    case 'ask_user_question':
+      return resolveAskUserQuestionResume(payload, body);
+    case 'tool_input':
+      return resolveToolInputResume(payload, body.inputs);
+    default:
+      return { status: 400, error: 'Unsupported pending action type' };
+  }
 }
 
 /**

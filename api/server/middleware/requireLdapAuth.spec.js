@@ -3,7 +3,6 @@ const passport = require('passport');
 const request = require('supertest');
 
 jest.mock('passport', () => ({ authenticate: jest.fn() }));
-jest.mock('@librechat/api', () => jest.requireActual('../../../packages/api/src/middleware/ldap'));
 
 const requireLdapAuth = require('./requireLdapAuth');
 

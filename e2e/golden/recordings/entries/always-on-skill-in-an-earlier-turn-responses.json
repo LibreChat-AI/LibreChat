@@ -244,7 +244,7 @@
         "lastResponseAt": "<time>",
         "lastResponseMessageId": "<resp:1>",
         "lastSeenAt": "<time>",
-        "messages": ["<object:1>", "<object:2>"],
+        "messages": ["<object:1>", "<object:2>", "<object:3>"],
         "model": "golden-main",
         "tags": [],
         "title": "Golden main",
@@ -260,7 +260,7 @@
         "entry": "responses",
         "expiresAt": "<time>",
         "inputTokens": 2203,
-        "keyId": "<object:3>",
+        "keyId": "<object:4>",
         "outputTokens": 203,
         "runId": "<resp:2>",
         "startedAt": "<time>",
@@ -274,7 +274,7 @@
         "entry": "responses",
         "expiresAt": "<time>",
         "inputTokens": 1103,
-        "keyId": "<object:3>",
+        "keyId": "<object:4>",
         "outputTokens": 103,
         "runId": "<resp:1>",
         "startedAt": "<time>",
@@ -340,6 +340,40 @@
         "langfuseSampled": true,
         "messageId": "<resp:2>",
         "metadata": {
+          "contextUsage": {
+            "agentId": "<agent main>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 30400,
+              "messageCount": 5,
+              "messageTokens": 0,
+              "summaryTokens": 0,
+              "systemMessageTokens": "<estimate>",
+              "toolCount": 4,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": "<estimate>",
+              "toolTokenCounts": {
+                "create_file": "<estimate>",
+                "edit_file": "<estimate>",
+                "read_file": "<estimate>",
+                "skill": "<estimate>"
+              }
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 102,
+            "contextBudget": 28880,
+            "effectiveInstructionTokens": "<estimate>",
+            "model": "golden-main",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "openAI",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<resp:2>"
+          },
           "responseReceipt": {
             "accounting": {
               "calls": [
@@ -375,7 +409,7 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
-            "keyId": "<object:3>",
+            "keyId": "<object:4>",
             "outputLayout": [
               {
                 "callId": "call_golden_101_1",
@@ -416,6 +450,12 @@
               },
               "total_tokens": 2406
             }
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 2203,
+            "output": 203
           }
         },
         "model": "<agent main>",
@@ -475,6 +515,40 @@
         "langfuseSampled": true,
         "messageId": "<resp:1>",
         "metadata": {
+          "contextUsage": {
+            "agentId": "<agent main>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 30400,
+              "messageCount": 6,
+              "messageTokens": 0,
+              "summaryTokens": 0,
+              "systemMessageTokens": "<estimate>",
+              "toolCount": 4,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": "<estimate>",
+              "toolTokenCounts": {
+                "create_file": "<estimate>",
+                "edit_file": "<estimate>",
+                "read_file": "<estimate>",
+                "skill": "<estimate>"
+              }
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 103,
+            "contextBudget": 28880,
+            "effectiveInstructionTokens": "<estimate>",
+            "model": "golden-main",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "openAI",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<resp:1>"
+          },
           "responseReceipt": {
             "accounting": {
               "calls": [
@@ -499,7 +573,7 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
-            "keyId": "<object:3>",
+            "keyId": "<object:4>",
             "outputLayout": [
               {
                 "id": "<item:1>",
@@ -530,6 +604,12 @@
               },
               "total_tokens": 1206
             }
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1103,
+            "output": 103
           }
         },
         "model": "<agent main>",
@@ -547,7 +627,7 @@
         "context": "message",
         "conversationId": "<id:1>",
         "createdAt": "<time>",
-        "keyId": "<object:3>",
+        "keyId": "<object:4>",
         "messageId": "<resp:2>",
         "model": "golden-main",
         "rate": 6,
@@ -561,7 +641,7 @@
         "context": "message",
         "conversationId": "<id:1>",
         "createdAt": "<time>",
-        "keyId": "<object:3>",
+        "keyId": "<object:4>",
         "messageId": "<resp:2>",
         "model": "golden-main",
         "rate": 6,
@@ -575,7 +655,7 @@
         "context": "message",
         "conversationId": "<id:1>",
         "createdAt": "<time>",
-        "keyId": "<object:3>",
+        "keyId": "<object:4>",
         "messageId": "<resp:1>",
         "model": "golden-main",
         "rate": 6,
@@ -589,7 +669,7 @@
         "context": "message",
         "conversationId": "<id:1>",
         "createdAt": "<time>",
-        "keyId": "<object:3>",
+        "keyId": "<object:4>",
         "messageId": "<resp:2>",
         "model": "golden-main",
         "rate": 6,
@@ -603,7 +683,7 @@
         "context": "message",
         "conversationId": "<id:1>",
         "createdAt": "<time>",
-        "keyId": "<object:3>",
+        "keyId": "<object:4>",
         "messageId": "<resp:2>",
         "model": "golden-main",
         "rate": 6,
@@ -617,7 +697,7 @@
         "context": "message",
         "conversationId": "<id:1>",
         "createdAt": "<time>",
-        "keyId": "<object:3>",
+        "keyId": "<object:4>",
         "messageId": "<resp:1>",
         "model": "golden-main",
         "rate": 6,

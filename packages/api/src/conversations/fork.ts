@@ -14,9 +14,9 @@ import {
   getUserSubmittedMessageFieldPathState,
   getUserSubmittedPathState,
 } from '~/protection/provenance';
+import { getAllMessagesUpToParent, inSeparateTrees } from './lineage';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { getAllMessagesUpToParent } from './lineage';
 import { isConversationImportError } from './import';
 import { isTemporaryRecord } from './retention';
 import { forkFileScope } from './files';
@@ -355,8 +355,16 @@ export function createNativeFork(deps: Deps): NativeFork {
           if (!latestMessageId) {
             throw new Error('Latest `messageId` is required for forking from target message.');
           }
-          messages = deps.splitAtLevel(messages, target);
-          target = latestMessageId;
+          const split = deps.splitAtLevel(messages, target);
+          // A stale tail above the cut cannot select a path in the split. Internal copies
+          // still require their exact anchor within the same tree.
+          const useTail = withAnchor
+            ? !inSeparateTrees(messages, target, latestMessageId)
+            : split.some((message) => message.messageId === latestMessageId);
+          if (useTail) {
+            target = latestMessageId;
+          }
+          messages = split;
         }
         selected = [];
         if (option === ForkOptions.DIRECT_PATH) {

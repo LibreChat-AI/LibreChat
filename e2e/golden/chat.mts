@@ -78,6 +78,8 @@ export class Chat {
     this.harness.provider.followed = new Gate();
     this.decided = 0;
     const reply = await this.send(this.harness.client, path, body, 'start');
+    /* Nobody follows a turn that was refused. */
+    if (reply.status >= 400) this.harness.provider.followed?.open();
     return {
       reply,
       conversation: String(at(reply.body, 'conversationId')),
@@ -98,7 +100,10 @@ export class Chat {
       headers: PROTOCOL,
       step: again ? 'second stream' : 'stream',
     });
-    this.harness.provider.followed?.open();
+    const { provider, server } = this.harness;
+    /* With a process of its own for runs, the server says so itself, once it has joined the run. */
+    if (server.host && stream.status === 200) await provider.followed?.opened;
+    else provider.followed?.open();
     return stream;
   }
 

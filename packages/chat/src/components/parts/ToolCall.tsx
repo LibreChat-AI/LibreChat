@@ -1,12 +1,13 @@
 import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { Button, TooltipAnchor } from '@librechat/client';
+import { Button, useLanguage, TooltipAnchor } from '@librechat/client';
 import {
   Constants,
   actionDelimiter,
   actionDomainSeparator,
   splitToolCallName,
+  getPendingToolInput,
 } from 'librechat-data-provider';
-import type { PartMetadata, TAttachment } from 'librechat-data-provider';
+import type { Agents, PartMetadata, TAttachment } from 'librechat-data-provider';
 import type { CSSProperties, ReactNode } from 'react';
 import type { ToolInfo, ToolInfoMatcher } from '../partTypes';
 import {
@@ -17,25 +18,36 @@ import {
   GeneratedToolLabelContext,
   toolPanelSpacingClassName,
 } from '../../react/parts/disclosure';
-import { isError, firstErrorLine, hasRenderableOutput } from '../../core/parts/output';
+import {
+  isError,
+  imageVerdict,
+  firstErrorLine,
+  hasRenderableOutput,
+} from '../../core/parts/output';
 import useLazyCollapseBody from '../../react/parts/useLazyCollapseBody';
 import { resolveToolCallPhase } from '../../core/parts/toolCallPhase';
 import { isToolCallPreparing } from '../../core/parts/preparation';
 import { getToolDisplayLabel } from '../../core/parts/toolLabels';
+import { useToolProgress } from '../../react/stream/progress';
+import { describeProgress } from '../../core/parts/progress';
 import { useToolCallIntent } from '../../react/parts/intent';
+import { useToolInputs } from '../../react/parts/inputs';
 import useProgress from '../../react/parts/useProgress';
 import { hasToolParams } from '../../core/parts/params';
 import { useMessagePartsHost } from '../../react/host';
 import ToolIcon, { getToolIconType } from './ToolIcon';
 import useRowHandoff from '../../react/parts/handoff';
+import { isDeclined } from '../../core/parts/inputs';
 import useExpandCollapse from './useExpandCollapse';
 import { useToolPreparation } from './preparation';
 import { AttachmentGroup } from './Attachment';
+import AnsweredInputs from './input/Answers';
 import { useFailedReveal } from './reveal';
 import ToolCallInfo from './ToolCallInfo';
 import ProgressText from './ProgressText';
 import { TOOL_ROW_CLASSES } from './rows';
 import { ToolAuthWarning } from './auth';
+import InputNote from './input/Note';
 import { RowNote } from './rating';
 
 const INFO_PANEL_CLASS = `${toolPanelSpacingClassName} border-border-light bg-surface-secondary overflow-hidden rounded-lg border`;
@@ -57,10 +69,14 @@ export type ToolCallProps = {
   note?: string;
   args: string | Record<string, unknown>;
   output?: string | null;
+  /** What the tool asked the reader during the call. */
+  inputs?: Agents.ToolInputRecord[];
   attachments?: TAttachment[];
   auth?: string;
   hideAttachments?: boolean;
   onExpand?: () => void;
+  /** The reviewer rejected the call or answered in its place, so the output is not the tool's. */
+  notRun?: boolean;
   runStepStatus?: PartMetadata['runStepStatus'];
   runStepDurationMs?: PartMetadata['runStepDurationMs'];
   toolPreparationStartedAt?: PartMetadata['toolPreparationStartedAt'];
@@ -86,10 +102,12 @@ export default function ToolCall({
   note,
   args: _args = '',
   output,
+  inputs: asked,
   attachments,
   auth,
   hideAttachments = false,
   onExpand,
+  notRun = false,
   runStepStatus,
   runStepDurationMs,
   toolPreparationStartedAt,
@@ -99,6 +117,7 @@ export default function ToolCall({
   info,
   matchInfo,
 }: ToolCallProps): ReactNode {
+  const host = useMessagePartsHost();
   const {
     localize,
     mcpServerNames,
@@ -109,7 +128,11 @@ export default function ToolCall({
     openUrl,
     logError,
     renderAttachments,
-  } = useMessagePartsHost().useToolCallChrome();
+  } = host.useToolCallChrome();
+  const { messageId } = host.useMessage();
+  const language = useLanguage();
+  const progress = useToolProgress(messageId, toolCallId ?? '');
+  const inputs = useToolInputs(asked, toolCallId ?? '');
   const [oauthError, setOAuthError] = useState<string | null>(null);
   const [oauthBinding, setOAuthBinding] = useState<'pending' | 'bound' | 'failed'>('pending');
 
@@ -217,7 +240,8 @@ export default function ToolCall({
     })();
   }, [isMCPToolCall, mcpServerName, actionId, bindMCPOAuth, bindActionOAuth]);
 
-  const hasError = (typeof output === 'string' && isError(output)) || runStepStatus === 'failed';
+  const hasError =
+    !notRun && ((typeof output === 'string' && isError(output)) || runStepStatus === 'failed');
   /**
    * The step's own terminal status wins when the run emitted one. The
    * `isSubmitting` heuristic below it is a whole-message inference: it cannot
@@ -249,8 +273,12 @@ export default function ToolCall({
   }, [_args, logError]) as string | undefined;
 
   const hasInfo = useMemo(
-    () => (args?.length ?? 0) > 0 || (output?.length ?? 0) > 0 || note != null,
-    [args, output, note],
+    () =>
+      (args?.length ?? 0) > 0 ||
+      (output?.length ?? 0) > 0 ||
+      note != null ||
+      inputs?.some(({ answer }) => answer != null) === true,
+    [args, output, note, inputs],
   );
   /** The preference opens a card once it has output; a sole call opens on
    *  its arguments too, so a call that returned nothing still shows them. */
@@ -300,8 +328,21 @@ export default function ToolCall({
     hasError,
   });
   const showOAuth = Boolean(auth) && phase === 'running';
+  const question =
+    phase === 'running' ? getPendingToolInput({ inputs, output })?.form.questions[0] : undefined;
+  let waitingText = '';
+  if (question) {
+    waitingText = localize(
+      question.kind === 'link' ? 'com_ui_tool_input_waiting' : 'com_ui_tool_input_waiting_answer',
+    );
+  }
+  const lastInput = inputs?.[inputs.length - 1];
+  const declined = phase !== 'running' && lastInput != null && isDeclined(lastInput);
+  const progressText =
+    phase === 'running' && !question ? describeProgress(progress, localize, language) : '';
+  const canOpen = hasInfo || progressText !== '';
 
-  const [expandedInfo, setShowInfo] = useToolExpansion(
+  const [expandedInfo, setShowInfo, closed] = useToolExpansion(
     soleTool ? hasInfo : (output?.length ?? 0) > 0,
   );
   /** A generated title can replace even a named MCP or action row. */
@@ -312,6 +353,7 @@ export default function ToolCall({
   /** The cheap, identity and phase checks run first: a streaming call re-renders
    *  on every argument delta, and the panel check parses its payload. */
   const bare =
+    !closed &&
     title == null &&
     (phase === 'completed' || (generatedLabel && phase === 'failed')) &&
     (generatedLabel ||
@@ -413,9 +455,16 @@ export default function ToolCall({
   /** A failed row spends its subtitle on the error's first line: what went
    *  wrong is the fact the reader needs from that slot, ahead of which server
    *  the call went through. */
+  const verdict = imageVerdict(output, localize);
   const subtitle = useMemo(() => {
     if (title != null) {
       return ownSubtitle;
+    }
+    if (waitingText !== '') {
+      return waitingText;
+    }
+    if (declined) {
+      return localize('com_ui_tool_input_declined');
     }
     const errorLine = phase === 'failed' ? firstErrorLine(output) : '';
     if (errorLine.length > 0) {
@@ -428,7 +477,18 @@ export default function ToolCall({
       return localize('com_ui_via_server', { 0: domain });
     }
     return undefined;
-  }, [phase, output, title, ownSubtitle, isMCPToolCall, mcpServerName, domain, localize]);
+  }, [
+    phase,
+    output,
+    title,
+    ownSubtitle,
+    isMCPToolCall,
+    mcpServerName,
+    domain,
+    localize,
+    waitingText,
+    declined,
+  ]);
 
   /** Model-authored live label, streamed as the first args key (injected by
    *  the `tool_intents` capability); persists as the settled label.
@@ -489,6 +549,9 @@ export default function ToolCall({
         ? localize('com_ui_failed_subject', { 0: failedSubject })
         : localize('com_ui_failed');
     }
+    if (notRun && phase === 'completed') {
+      return localize('com_ui_not_run_subject', { 0: subject || localize('com_ui_tool_call') });
+    }
     if (phase === 'delegated') {
       return localize('com_ui_client_tool_requested', { 0: displayFunctionName });
     }
@@ -526,6 +589,9 @@ export default function ToolCall({
       <span className="sr-only" aria-live="polite" aria-atomic="true">
         {(() => {
           if (phase === 'running') {
+            if (question) {
+              return `${displayFunctionName}: ${waitingText}`;
+            }
             if (toolDispatchedAt != null) {
               return localize('com_ui_tool_calling', { 0: displayFunctionName });
             }
@@ -558,7 +624,8 @@ export default function ToolCall({
                 : undefined
             }
             finishedText={finishedText}
-            subtitle={subtitle}
+            subtitle={verdict ? undefined : progressText || subtitle}
+            verdict={verdict}
             durationMs={runStepDurationMs}
             toolPreparationDurationMs={toolPreparationDurationMs}
             toolExecutionDurationMs={toolExecutionDurationMs}
@@ -571,7 +638,7 @@ export default function ToolCall({
                 isAnimating={phase === 'running'}
               />
             }
-            hasInput={hasInfo}
+            hasInput={canOpen}
             isExpanded={showInfo}
           />
         </div>
@@ -590,8 +657,13 @@ export default function ToolCall({
         data-tool-call-output-id={toolCallId}
       >
         <div className="min-h-0 overflow-hidden" ref={expandRef}>
-          {hasInfo && shouldRenderBody && (
+          {canOpen && shouldRenderBody && (
             <div className={INFO_PANEL_CLASS}>
+              {/* The row cuts a long text off. Here it is whole. */}
+              {progressText && (
+                <p className="text-text-primary px-3 pt-3 text-xs break-words">{progressText}</p>
+              )}
+              {inputs && <AnsweredInputs inputs={inputs} server={mcpServerDisplayName} />}
               {Info ? (
                 <Info
                   name={name}
@@ -612,6 +684,11 @@ export default function ToolCall({
           )}
         </div>
       </div>
+      {declined && (
+        <InputNote>
+          {localize('com_ui_tool_input_declined_server', { 0: mcpServerDisplayName })}
+        </InputNote>
+      )}
       {showOAuth && (
         <div className="flex w-full flex-col gap-2.5">
           <div className="mt-2 mb-1">

@@ -1,12 +1,14 @@
 import {
   Constants,
   isActionTool,
+  openapiToFunction,
   actionDelimiter,
   actionDomainSeparator,
   validateAndParseOpenAPISpec,
 } from 'librechat-data-provider';
 import type { ActionMetadata } from 'librechat-data-provider';
 import type { Response } from 'express';
+import type { ActionDomainDeps, ActionDomainResolution } from './domains';
 import type { ActionPolicyConfig } from './save';
 import type { ActionToolLike } from './tools';
 import {
@@ -15,8 +17,8 @@ import {
   mergeAgentActionTools,
   parseActionRef,
 } from './tools';
+import { resolveActionDestination, resolveActionDomains } from './domains';
 import { mergeActionMetadataForUpdate } from './credentials';
-import { resolveActionDestination } from './domains';
 import { refuseSavedOrigin } from './save';
 
 export const ACTION_CREDENTIAL_REFRESH_MESSAGE =
@@ -210,7 +212,11 @@ function isSharedProtocolKey(key: string): boolean {
   return key.startsWith(httpPrefix);
 }
 
-function toolBelongsToAction(tool: string, owner: ActionOwnership): boolean {
+function toolBelongsToAction(
+  tool: string,
+  owner: ActionOwnership,
+  removeLegacyFallback: boolean,
+): boolean {
   if (matchesActionIdTool(tool, owner.actionIds)) {
     return true;
   }
@@ -222,7 +228,7 @@ function toolBelongsToAction(tool: string, owner: ActionOwnership): boolean {
     if (tool.length <= suffix.length || !tool.endsWith(suffix)) {
       continue;
     }
-    if (!isSharedProtocolKey(key)) {
+    if (removeLegacyFallback || !isSharedProtocolKey(key)) {
       return true;
     }
     const op = tool.slice(0, tool.length - suffix.length);
@@ -256,12 +262,13 @@ function filterActionToolsByOwnership(
   existingTools: readonly string[],
   removedOwner: ActionOwnership,
   remainingOwners: ReadonlyArray<ActionOwnership>,
+  removeLegacyFallback = false,
 ): string[] {
   return existingTools.filter((tool) => {
     if (!tool) {
       return false;
     }
-    if (!toolBelongsToAction(tool, removedOwner)) {
+    if (!toolBelongsToAction(tool, removedOwner, removeLegacyFallback)) {
       return true;
     }
     return remainingOwners.some((owner) => canActionOwnTool(tool, owner));
@@ -566,7 +573,8 @@ export async function deleteActionForRequest(
       metadata: targetAction?.metadata,
     });
     const remainingOwners = compileRemainingOwners(remainingRefs, existingActions);
-    const updatedTools = filterActionToolsByOwnership(tools, targetOwner, remainingOwners);
+    // A tool under this Action's legacy key can otherwise reattach an unlisted Action.
+    const updatedTools = filterActionToolsByOwnership(tools, targetOwner, remainingOwners, true);
     await deps.updateAgent(
       { id: agentId },
       { tools: updatedTools, actions: updated },
@@ -932,4 +940,42 @@ export async function listEditableAttachedActions<
   const editableAgentIds = agentsResponse.data.map((agent) => agent.id);
   const storedActions = await deps.getActions({ agentId: editableAgentIds });
   return filterAttachedActions(agentsResponse.data, storedActions);
+}
+
+type ExecutionAction = { action_id?: string; metadata: { domain: string; raw_spec?: string } };
+
+/** Check each stored action before opening its domain. An unreadable set cannot fall through to
+ * a different action under a colliding current or legacy name. */
+export async function inspectExecutionActions<T extends ExecutionAction>(
+  stored: T[],
+  names: string[],
+  inspect: (actions: T[]) => Promise<T[]>,
+  domains: ActionDomainDeps,
+  refuse: (names: string[], error: unknown) => void,
+): Promise<
+  Array<{
+    storedAction: T;
+    action: T;
+    destination: ActionDomainResolution;
+    definitions?: ReturnType<typeof openapiToFunction>;
+  }>
+> {
+  const checked = await Promise.all(
+    stored.map(async (storedAction) => {
+      try {
+        const [action] = await inspect([storedAction]);
+        const [destination] = await resolveActionDomains([action], domains);
+        const definitions = destination.spec && openapiToFunction(destination.spec, true);
+        return { storedAction, action, destination, definitions };
+      } catch (error) {
+        const owner = compileActionOwnership({
+          actionId: storedAction.action_id,
+          metadata: storedAction.metadata,
+        });
+        const affected = names.filter((name) => canActionOwnTool(name, owner));
+        refuse(owner.domainKeys.size ? affected : names, error);
+      }
+    }),
+  );
+  return checked.filter((pair) => pair != null);
 }

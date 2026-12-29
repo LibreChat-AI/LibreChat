@@ -63,11 +63,11 @@ export function Line({
       <div className="min-w-24 flex-1" role={live ? 'status' : undefined}>
         <p
           id={id}
-          className={cn('truncate text-sm', muted ? 'text-text-secondary' : 'text-text-primary')}
+          className={cn('text-sm break-words', muted ? 'text-text-secondary' : 'text-text-primary')}
         >
           {name}
         </p>
-        {note != null && <p className="text-text-secondary text-xs">{note}</p>}
+        {note != null && <p className="text-text-secondary text-xs break-words">{note}</p>}
       </div>
       <span className="ms-auto flex flex-wrap items-center justify-end gap-2">{children}</span>
     </div>

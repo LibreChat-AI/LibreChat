@@ -24,6 +24,7 @@ import type {
 import type { Request, RequestHandler, Response } from 'express';
 import type { createSlackWorkspaceSettingsReader } from './workspaceRuntime';
 import type { ResolvedWorkspaceActor } from './authority';
+import type { SlackDirectory } from './slackDispatch';
 import type { ChannelServiceGuard } from './types';
 import { decryptCredential } from '~/crypto/credentials';
 import { acceptsChannelServiceToken } from './service';
@@ -152,7 +153,7 @@ function projectThreads(
   });
 }
 
-export interface SlackWorkspaceHomeDependencies {
+export interface SlackWorkspaceHomeDependencies extends SlackDirectory {
   readSettings: ReturnType<typeof createSlackWorkspaceSettingsReader>;
   workspaces: SlackWorkspaceStorage;
   routes: SlackRouteStorage;
@@ -190,9 +191,10 @@ export function createSlackWorkspaceHomeHandlers(deps: SlackWorkspaceHomeDepende
     defaultChannelId?: string;
     agentsById: Map<string, SlackHomeAgentDoc | null>;
     checkedAgents: Map<string, boolean>;
+    missing: Set<string>;
   }> {
     const uniqueAgentIds = [...new Set(actor.channels.map((channel) => channel.agentId))];
-    const [viewResults, preference, defaultRoute] = await Promise.all([
+    const [viewResults, preference, defaultRoute, owners] = await Promise.all([
       Promise.all(
         uniqueAgentIds.map(
           async (agentId) => [agentId, await deps.canViewAgent(actor, agentId)] as const,
@@ -200,27 +202,46 @@ export function createSlackWorkspaceHomeHandlers(deps: SlackWorkspaceHomeDepende
       ),
       deps.preferences.read({ tenantId, workspaceId, externalUserId }),
       deps.routes.read(workspaceId),
+      deps.owners([...new Set(actor.channels.map((channel) => channel.createdBy))]),
     ]);
     const checkedAgents = new Map<string, boolean>(viewResults);
     const allowedAgentIds = new Set(
       viewResults.filter(([, allowed]) => allowed).map(([agentId]) => agentId),
     );
-    const allowedChannels = actor.channels.filter((channel) =>
-      allowedAgentIds.has(channel.agentId),
-    );
-    const docs = await Promise.all(
-      [...allowedAgentIds].map(async (agentId) => [agentId, await deps.getAgent(agentId)] as const),
-    );
+    const [docs, absent] = await Promise.all([
+      Promise.all([...allowedAgentIds].map(async (id) => [id, await deps.getAgent(id)] as const)),
+      // A deleted agent can also fail VIEW. Never load a denied agent's profile.
+      Promise.all(
+        uniqueAgentIds
+          .filter((id) => !allowedAgentIds.has(id))
+          .map(async (id) => ((await deps.hasAgent(id)) ? null : id)),
+      ),
+    ]);
     const agentsById = new Map<string, SlackHomeAgentDoc | null>(docs);
+    const deleted = new Set(absent);
+    const missing = new Set<string>();
+    const allowedChannels = actor.channels.filter((channel) => {
+      if (
+        !owners.has(channel.createdBy) ||
+        deleted.has(channel.agentId) ||
+        agentsById.get(channel.agentId) === null
+      ) {
+        missing.add(channel.channelId);
+        return false;
+      }
+      return allowedAgentIds.has(channel.agentId);
+    });
     const allowedChannelIds = new Set(allowedChannels.map((channel) => channel.channelId));
     const defaultChannelId =
       defaultRoute?.channelId && allowedChannelIds.has(defaultRoute.channelId)
         ? defaultRoute.channelId
         : undefined;
-    const activeChannelId =
-      (preference?.userId === actor.userId && allowedChannelIds.has(preference.channelId)
-        ? preference.channelId
-        : undefined) ?? defaultChannelId;
+    let activeChannelId = defaultChannelId;
+    if (preference?.userId === actor.userId) {
+      // Dispatch stops at a deleted preference. Leave the default selectable for recovery.
+      if (missing.has(preference.channelId)) activeChannelId = undefined;
+      else if (allowedChannelIds.has(preference.channelId)) activeChannelId = preference.channelId;
+    }
     const agents: SlackHomeAgent[] = allowedChannels.map((channel) => {
       const doc = agentsById.get(channel.agentId);
       const description = cleanSingleLine(doc?.description, MAX_DESC_POINTS);
@@ -234,7 +255,7 @@ export function createSlackWorkspaceHomeHandlers(deps: SlackWorkspaceHomeDepende
         ...(channel.channelId === defaultChannelId ? { isDefault: true } : {}),
       };
     });
-    return { agents, activeChannelId, defaultChannelId, agentsById, checkedAgents };
+    return { agents, activeChannelId, defaultChannelId, agentsById, checkedAgents, missing };
   }
 
   function wrap<T extends z.infer<typeof workspaceActorBody>>(
@@ -316,15 +337,21 @@ export function createSlackWorkspaceHomeHandlers(deps: SlackWorkspaceHomeDepende
       } satisfies SlackHomeSnapshot);
       return;
     }
-    const [{ agents, activeChannelId, agentsById, checkedAgents }, rawThreads] = await Promise.all([
-      authorizedWorkspaceAgents(actor, workspace.workspaceId, input.tenantId, input.externalUserId),
-      deps.home.listRecentUserThreads({
-        tenantId: input.tenantId,
-        userId: actor.userId,
-        workspaceId: workspace.workspaceId,
-        limit: MAX_HOME_THREADS,
-      }),
-    ]);
+    const [{ agents, activeChannelId, agentsById, checkedAgents, missing }, rawThreads] =
+      await Promise.all([
+        authorizedWorkspaceAgents(
+          actor,
+          workspace.workspaceId,
+          input.tenantId,
+          input.externalUserId,
+        ),
+        deps.home.listRecentUserThreads({
+          tenantId: input.tenantId,
+          userId: actor.userId,
+          workspaceId: workspace.workspaceId,
+          limit: MAX_HOME_THREADS,
+        }),
+      ]);
     const uncheckedThreadAgents = [
       ...new Set(rawThreads.map((t) => t.agentId).filter((id) => !checkedAgents.has(id))),
     ];
@@ -352,6 +379,7 @@ export function createSlackWorkspaceHomeHandlers(deps: SlackWorkspaceHomeDepende
     const accountLabel = cleanSingleLine(actor.accountLabel, MAX_LABEL_POINTS);
     res.json({
       linked: true,
+      ...(!agents.length && missing.size ? { missingAgent: true } : {}),
       ...(accountLabel ? { accountLabel } : {}),
       botToken,
       nativeSessions,
@@ -374,12 +402,24 @@ export function createSlackWorkspaceHomeHandlers(deps: SlackWorkspaceHomeDepende
       res.json({ ok: false, error: 'unlinked' } satisfies SlackAgentSwitchResult);
       return;
     }
-    const { agents, activeChannelId, defaultChannelId } = await authorizedWorkspaceAgents(
+    const { agents, activeChannelId, defaultChannelId, missing } = await authorizedWorkspaceAgents(
       actor,
       workspace.workspaceId,
       input.tenantId,
       input.externalUserId,
     );
+    if (
+      (input.channelId && missing.has(input.channelId)) ||
+      (!agents.length && missing.size && !input.reset)
+    ) {
+      res.json({
+        ok: false,
+        error: 'not_found',
+        missingAgent: true,
+        agents,
+      } satisfies SlackAgentSwitchResult);
+      return;
+    }
     if (input.reset) {
       await deps.preferences.clear({
         tenantId: input.tenantId,

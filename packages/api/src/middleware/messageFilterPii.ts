@@ -45,6 +45,7 @@ import { extractMessageContent } from '../protection/adapters/messages';
 import { getPiiRegexProgramSize } from '../protection/programSize';
 import { extractChatContent } from '../protection/adapters/chat';
 import { contentFilterBlockResponse } from './contentFilter';
+import { getToolInputTexts } from '../agents/hitl/input';
 import { inspectContent } from '../protection/runtime';
 import { withArticle } from '../protection/label';
 
@@ -210,6 +211,13 @@ export function createMessageFilterPii(options: CreateMessageFilterPiiOptions): 
       ];
       fragments.push(
         ...extractMessageContent(answerCandidates.map((content) => ({ role: 'user', content }))),
+      );
+    }
+    if (req.body?.inputs != null) {
+      const inputs = getToolInputTexts(req.body.inputs);
+      fragments.push(
+        ...extractMessageContent(inputs.map((content) => ({ role: 'user', content }))),
+        ...inputs.flatMap((answer) => extractChatContent({ answer })),
       );
     }
     for (const file of hydratedFiles) {

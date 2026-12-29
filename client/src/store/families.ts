@@ -68,6 +68,7 @@ const conversationByIndex = atomFamily<TConversation | null, string | number>({
           index === 0 &&
           !disableParams &&
           newValue.createdAt === '' &&
+          newValue.conversationId === Constants.NEW_CONVO &&
           JSON.stringify(newValue) !== JSON.stringify(oldValue) &&
           (oldValue as TConversation)?.conversationId === Constants.NEW_CONVO;
 

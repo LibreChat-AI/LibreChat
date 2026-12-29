@@ -179,6 +179,7 @@ function useChat(
     /** The reader drives this conversation: a run it loses is settled as main chat settles its own. */
     settlesLost: true,
     onWithdrawn: options?.onWithdrawn,
+    onRefused: options?.onRefused,
     onGeneration,
     onRunEnd,
     onStopped: options?.onStopped,

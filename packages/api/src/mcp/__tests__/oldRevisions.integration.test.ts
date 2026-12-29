@@ -1,13 +1,19 @@
+import { z } from 'zod';
 import * as http from 'http';
+import { tool as createTool } from '@langchain/core/tools';
 import { McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { IncomingMessage, ServerResponse } from 'http';
+import type { ToolExecuteResult } from '@librechat/agents';
 import type { AddressInfo } from 'net';
 import type { MCPOptions } from '~/mcp/types';
 import { isMCPServerRefusal, isMCPTransportAuthenticationError } from '~/mcp/errors';
+import { createToolExecuteHandler } from '~/agents/handlers';
+import { allowSkillUse } from '~/skills/learning.helper';
 import { MCPConnection } from '~/mcp/connection';
 import { mcpConfig } from '~/mcp/mcpConfig';
 
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 
@@ -152,6 +158,53 @@ describe('servers of the revisions before 2026-07-28', () => {
     await connection.connectClient();
 
     expect(count('initialize')).toBe(1);
+  });
+
+  it.each([
+    ['5', ' The server requested a wait of 5 seconds.'],
+    ['0', ' The server requested a wait of 0 seconds.'],
+    [
+      'Wed, 21 Oct 2037 07:28:00 GMT',
+      ' The server requested a wait until Wed, 21 Oct 2037 07:28:00 GMT.',
+    ],
+    ['401 invalid', ''],
+    [undefined, ''],
+  ])('reports Retry-After %s to the agent without replaying the call', async (value, wait) => {
+    let limited = true;
+    const { options } = await openServer({
+      'tools/call': (message, res, req) => {
+        if (limited) {
+          limited = false;
+          if (value) res.setHeader('Retry-After', value);
+          return status(429, 'Busy')(message, res, req);
+        }
+        result({ content: [{ type: 'text', text: 'Ready' }] })(message, res, req);
+      },
+    });
+    const connection = open(options);
+    await connection.connect();
+    const probe = createTool(() => call(connection), {
+      name: 'echo',
+      schema: z.object({}),
+      description: 'Echo',
+    });
+    const handler = createToolExecuteHandler({
+      checkSkillUse: allowSkillUse,
+      loadTools: async () => ({ loadedTools: [probe] }),
+    });
+    const [failure] = await new Promise<ToolExecuteResult[]>((resolve, reject) =>
+      handler.handle('on_tool_execute', {
+        toolCalls: [{ id: 'first', name: 'echo', args: {} }],
+        resolve,
+        reject,
+      }),
+    );
+    expect(failure).toMatchObject({
+      status: 'error',
+      errorKind: 'environment',
+      errorMessage: `MCP server rate limit reached (HTTP 429).${wait}`,
+    });
+    await expect(call(connection)).resolves.toMatchObject({ content: [{ text: 'Ready' }] });
   });
 
   it('opens a new session when the server lost the old one', async () => {

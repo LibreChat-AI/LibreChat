@@ -23,6 +23,9 @@ export default function useAccountFailure(): (error: unknown) => string {
         ...filenames,
         ...(more > 0 ? [localize('com_nav_delete_account_more', { count: more })] : []),
       ]);
+      if (code === 'ACCOUNT_FILES_BLOCKED') {
+        return localize('com_nav_delete_account_setup', { files });
+      }
       if (code !== 'ACCOUNT_FILES_LOCKED') {
         return localize('com_nav_delete_account_files', { files });
       }

@@ -110,6 +110,29 @@ it.each([undefined, 'tenant-a'])(
   },
 );
 
+it('counts only owner grants when the database rejects public agent grants', async () => {
+  const db = mongoose.connection.db;
+  await db
+    .collection('agents')
+    .updateOne({ id: resources[0].agent.id }, { $set: { isCollaborative: true } });
+  // MongoDB rejects collMod while the collection is building indexes.
+  await mongoose.models.AclEntry.init();
+  const collMod = mongoose.models.AclEntry.collection.name;
+  await db.command({ collMod, validator: { principalType: { $ne: PrincipalType.PUBLIC } } });
+  try {
+    const result = await migrateAgentPermissionsEnhanced({ dryRun: false });
+    expect(result).toMatchObject({
+      errors: 3,
+      migrated: 0,
+      ownerGrants: 3,
+      publicViewGrants: 0,
+      publicEditGrants: 0,
+    });
+  } finally {
+    await db.command({ collMod, validator: {} });
+  }
+});
+
 it.each([
   ['agents', migrateAgentPermissionsEnhanced, ResourceType.AGENT, 'agent'],
   ['prompt groups', migrateToPromptGroupPermissions, ResourceType.PROMPTGROUP, 'group'],

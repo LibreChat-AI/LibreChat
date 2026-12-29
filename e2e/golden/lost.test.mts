@@ -6,6 +6,7 @@ import { Chat, ROOT } from './chat.mts';
 import { Case, pair } from './harness.mts';
 import { Gate } from './timeline.mts';
 import { at, text } from './json.mts';
+import { DAILY } from './daily.mts';
 
 /**
  * A server dies in the middle of one run of each kind. Another server of the same installation
@@ -66,7 +67,7 @@ test('another server ends the runs of one that died', { timeout: 240_000 }, asyn
         name: 'Golden schedule',
         prompt: 'What is new?',
         agent_id: agent,
-        cadence: { frequency: 'daily', hour: 8, minute: 0 },
+        cadence: DAILY,
         timezone: 'America/New_York',
         target: 'new',
         enabled: true,
@@ -77,12 +78,13 @@ test('another server ends the runs of one that died', { timeout: 240_000 }, asyn
     await harness.client.expect(`/api/schedules/${id}/run`, { token: token(), body: {} });
     return id;
   });
+  const unanswered = {
+    token: key(),
+    headers: { 'Idempotency-Key': 'golden-lost' },
+    body: ask('responses', agent, 'Asked in vain', { background: true, store: true }) as Json,
+  };
   const queued = await half(async () => {
-    const body: Json = ask('responses', agent, 'Hi', { background: true, store: true });
-    return text(
-      await harness.client.expect('/api/agents/v1/responses', { token: key(), body }),
-      'id',
-    );
+    return text(await harness.client.expect('/api/agents/v1/responses', unanswered), 'id');
   });
   await join();
 
@@ -97,12 +99,20 @@ test('another server ends the runs of one that died', { timeout: 240_000 }, asyn
       await half(() =>
         harness.client.stream(
           route === 'responses' ? '/api/agents/v1/responses' : '/api/agents/v1/chat/completions',
-          { token: key(), body: ask(route, agent, 'Hi', { stream: true }) },
+          { token: key(), body: ask(route, agent, `Hi ${route}`, { stream: true, store: true }) },
         ),
       ),
     );
   const asked = harness.provider.attempts.length;
   assert.equal(asked, 5);
+
+  const question = async (words: string) =>
+    (await jobs()).filter((row) => row.isCreatedByUser && row.text === words);
+  const KEPT = ['Asked in vain', 'Hi responses'];
+  await until(
+    () => Promise.all(KEPT.map(question)),
+    (found) => found.every((rows) => rows.length > 0),
+  );
 
   await harness.server.kill();
   const died = Date.now();
@@ -137,6 +147,22 @@ test('another server ends the runs of one that died', { timeout: 240_000 }, asyn
     assert.equal(row.unfinished, true);
   }
 
+  /* The questions of the API are in their chats, without an answer. */
+  for (const words of KEPT) {
+    const [asked, ...others] = await question(words);
+    assert.ok(asked, `${words} is kept`);
+    assert.equal(others.length, 0, `${words} is kept once`);
+    const chat = { conversationId: asked.conversationId };
+    assert.equal(await harness.store.db.collection('messages').countDocuments(chat), 1);
+    assert.ok(await harness.store.db.collection('conversations').findOne(chat));
+  }
+
+  /* Sent again with its key, the request gets the same response and asks nothing again. */
+  const again = await second.send('/api/agents/v1/responses', unanswered);
+  assert.equal(at(again.body, 'id'), queued, JSON.stringify(again));
+  assert.equal(at(again.body, 'status'), 'failed');
+  assert.equal((await question('Asked in vain')).length, 1);
+
   /* A browser that comes back later is told the same. */
   const late = await chat.follow(talk, true).then(
     async (stream) => {
@@ -162,5 +188,18 @@ test('another server ends the runs of one that died', { timeout: 240_000 }, asyn
   });
   assert.equal(reply.status, 200, JSON.stringify(reply.body));
   await until(jobs, (all) => all.some((row) => JSON.stringify(row).includes('Whole')));
+
+  /* So does the chat of the lost response, although there is no answer to go on from. */
+  run.script('main', { text: ['Whole again'] });
+  const goOn = (previous: unknown) =>
+    second.send('/api/agents/v1/responses', {
+      token: key(),
+      body: ask('responses', agent, 'And now?', { store: true, previous_response_id: previous }),
+    });
+  assert.equal((await goOn(queued)).status, 404);
+  const [lost] = await question('Asked in vain');
+  const next = await goOn(lost.conversationId);
+  assert.match(JSON.stringify(next.body), /Whole again/);
+  assert.equal((await question('Asked in vain')).length, 1);
   for (const hold of holds) hold.open();
 });

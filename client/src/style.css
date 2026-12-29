@@ -98,6 +98,10 @@ html {
   transform: scale(var(--icon-swap-start-scale));
   pointer-events: none;
 }
+/* A spinner waiting behind its label would otherwise draw the page again on every frame. */
+.t-icon-swap[data-state='a'] .t-icon[data-icon='b'] svg {
+  animation: none;
+}
 /* Leave room for moving parts such as the magnifier pivoting around its handle. */
 [data-icon-motion-scope] svg[class*='lucide'] {
   overflow: visible;
@@ -593,8 +597,8 @@ html {
 }
 .toast-root .alert-root {
   box-shadow:
-    0 0 1px rgb(var(--toast-edge) / 0.3),
-    0 8px 20px -8px rgb(var(--toast-edge) / 0.35);
+    0 1px 2px rgb(var(--toast-edge) / 0.05),
+    0 4px 12px rgb(var(--toast-edge) / 0.1);
   height: var(--toast-height);
   transition: height var(--toast-move);
 }
@@ -603,6 +607,7 @@ html {
 }
 .toast-root[data-front='false'][data-fanned='false'] [data-toast='content'] {
   opacity: 0;
+  pointer-events: none;
 }
 .toast-root [data-toast='message'] {
   max-height: 50dvh;

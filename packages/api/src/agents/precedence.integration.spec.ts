@@ -82,11 +82,13 @@ const controller: AgentTriggerFetch = async (_url, init) => {
     parentMessageId: string;
     clientRequestId: string;
     agentContinuationAdmission?: unknown;
+    expectedPredecessorCreatedAt?: number;
   };
   let createdAt: number;
   try {
     ({ createdAt } = await manager.createJob(conversationId, userId, conversationId, {
       rejectActivePredecessor: true,
+      expectedPredecessorCreatedAt: body.expectedPredecessorCreatedAt,
     }));
   } catch (error) {
     if ((error as { code?: string }).code !== 'GENERATION_PREDECESSOR_MISMATCH') {
@@ -150,6 +152,7 @@ async function startDelivery(): Promise<{
   const lifecycle = createAgentQueuedTurnLifecycle({
     methods,
     getGenerationJob,
+    getGenerationEpoch: (id) => manager.getGenerationEpoch(id),
     getGenerationAdmissionEvidence,
     enqueue: (envelope, options) => triggers.enqueue(envelope, options),
   });
@@ -332,6 +335,33 @@ describe('completion wake-ups and queued user turns at run end', () => {
     await expect(
       mongoose.models.AgentTriggerDelivery.findOne({ deliveryKey: wakeupKey }).lean(),
     ).resolves.toMatchObject({ attempts: 1 });
+  });
+
+  it('starts a queued turn behind an ordinary message sent after the run it waited for', async () => {
+    const run = await manager.createJob(conversationId, userId, conversationId);
+    const { lifecycle } = await startDelivery();
+    await enqueueQueuedTurn(lifecycle, run.createdAt);
+    await waitForDeferral(AGENT_QUEUED_TURN_SOURCE);
+
+    const ordinary = await manager.createJob(conversationId, userId, conversationId);
+    expect(ordinary.createdAt).not.toBe(run.createdAt);
+    await mongoose.models.Message.create({
+      messageId: 'ordinary-response',
+      conversationId,
+      user: userId,
+      tenantId: TENANT_ID,
+      parentMessageId: RUN_RESPONSE_ID,
+      isCreatedByUser: false,
+      endpoint: 'agents',
+      content: [],
+    });
+    await manager.completeJob(conversationId, undefined, ordinary.createdAt);
+
+    const [turn] = await waitUntil(
+      async () => (dispatches.length > 0 ? dispatches : undefined),
+      'the queued turn after the ordinary one',
+    );
+    expect(turn).toMatchObject({ kind: 'queued-turn', parentMessageId: 'ordinary-response' });
   });
 
   it('runs the wake-up at run end when no queued turn is pending', async () => {

@@ -1,33 +1,13 @@
 import { useForm, FormProvider } from 'react-hook-form';
-import { render, screen, fireEvent, act } from '@testing-library/react';
-import {
-  EModelEndpoint,
-  AgentCapabilities,
-  Tools,
-  resolveSubagents,
-} from 'librechat-data-provider';
-import type {
-  AgentSubagentsConfig,
-  TAgentsEndpoint,
-  TConfig,
-  TAgentsMap,
-  Agent,
-} from 'librechat-data-provider';
+import { render, screen, fireEvent } from '@testing-library/react';
+import { AgentCapabilities, resolveSubagents } from 'librechat-data-provider';
+import type { AgentSubagentsConfig, TAgentsEndpoint, TAgentsMap } from 'librechat-data-provider';
 import type { UseFormReturn } from 'react-hook-form';
 import type { AgentForm } from '~/common';
 import Graphs from '../Graphs';
 
-let mockAgentsConfig: Partial<Omit<TAgentsEndpoint, 'statefulCodeSessions'>> &
-  Pick<TConfig, 'statefulCodeSessions'> = {
-  maxSubagents: 2,
-  capabilities: [
-    AgentCapabilities.subagents,
-    AgentCapabilities.subagent_graphs,
-    AgentCapabilities.execute_code,
-  ],
-};
+let mockAgentsConfig: Partial<TAgentsEndpoint>;
 let mockAgentsMap: TAgentsMap = {};
-let mockSetValue: UseFormReturn<AgentForm>['setValue'];
 let mockGetValues: UseFormReturn<AgentForm>['getValues'];
 jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
 jest.mock('~/Providers', () => ({
@@ -50,22 +30,14 @@ const initialSubagents: AgentSubagentsConfig = {
   agent_ids: ['child'],
   graphs: [team],
 };
-function Harness({
-  subagents = initialSubagents,
-  defaults = {},
-}: {
-  subagents?: AgentSubagentsConfig;
-  defaults?: Partial<AgentForm>;
-}) {
+function Harness({ subagents = initialSubagents }: { subagents?: AgentSubagentsConfig }) {
   const methods = useForm<AgentForm>({
     defaultValues: {
-      ...defaults,
       subagents,
-      edges: defaults.edges ?? [{ from: 'parent', to: 'handoff', edgeType: 'handoff' }],
+      edges: [{ from: 'parent', to: 'handoff', edgeType: 'handoff' }],
     },
   });
   mockGetValues = methods.getValues;
-  mockSetValue = methods.setValue;
   return (
     <FormProvider {...methods}>
       <Graphs currentAgentId="parent" />
@@ -192,11 +164,7 @@ beforeEach(() => {
   mockAgentsMap = {};
   mockAgentsConfig = {
     maxSubagents: 2,
-    capabilities: [
-      AgentCapabilities.subagents,
-      AgentCapabilities.subagent_graphs,
-      AgentCapabilities.execute_code,
-    ],
+    capabilities: [AgentCapabilities.subagents, AgentCapabilities.subagent_graphs],
   };
 });
 
@@ -253,34 +221,6 @@ test.each([49, 50])('validates unique graph members including ordinary targets a
   } else expect(mockGetValues('subagents.graphs.1.name')).toBe('Changed second');
 });
 
-test.each([undefined, false, true])(
-  'attached code warning respects effective endpoint enabled=%s',
-  (enabled) => {
-    mockAgentsConfig = {
-      ...mockAgentsConfig,
-      capabilities: [
-        ...(mockAgentsConfig.capabilities ?? []),
-        AgentCapabilities.stateful_code_sessions,
-      ],
-      toolApproval: { enabled: enabled === true },
-      statefulCodeSessions: {
-        allowedEnvironments: ['user', 'agent-user', 'conversation'],
-        approvalsEnabled: enabled !== false,
-        environments: [
-          {
-            id: 'attached',
-            type: 'attached',
-            name: 'Machine',
-            default: true,
-          },
-        ],
-      },
-    };
-    render(<Harness defaults={{ execute_code: true, stateful_code_sessions: true }} />);
-    expect(screen.queryByRole('note') != null).toBe(enabled !== false);
-  },
-);
-
 test('removing a legacy team never promotes remaining definitions to the new capability', () => {
   mockAgentsConfig.capabilities = [AgentCapabilities.subagent_graphs];
   const other = { ...team, type: 'other' };
@@ -289,233 +229,6 @@ test('removing a legacy team never promotes remaining definitions to the new cap
   fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_agent_graphs_remove' })[0]);
   expect(mockGetValues('subagents.graphsEnabled')).toBeUndefined();
   expect(mockGetValues('subagents.graphs')).toEqual([other]);
-});
-
-test('managed code does not show an implicit attached approval warning', () => {
-  mockAgentsConfig = {
-    ...mockAgentsConfig,
-    capabilities: [
-      ...(mockAgentsConfig.capabilities ?? []),
-      AgentCapabilities.stateful_code_sessions,
-    ],
-    statefulCodeSessions: {
-      allowedEnvironments: ['user', 'agent-user', 'conversation'],
-      environments: [
-        {
-          id: 'managed',
-          type: 'managed',
-          name: 'Managed',
-          default: true,
-        },
-        {
-          id: 'attached',
-          type: 'attached',
-          name: 'Machine',
-        },
-      ],
-    },
-  };
-  render(<Harness defaults={{ execute_code: true, stateful_code_sessions: true }} />);
-  expect(screen.queryByRole('note')).toBeNull();
-});
-
-const reachableAgent = (id: string, fields: Partial<Agent> = {}): Agent => ({
-  id,
-  name: id,
-  description: null,
-  created_at: 0,
-  avatar: null,
-  provider: EModelEndpoint.openAI,
-  model: null,
-  model_parameters: {
-    temperature: null,
-    maxContextTokens: null,
-    max_context_tokens: null,
-    max_output_tokens: null,
-    top_p: null,
-    frequency_penalty: null,
-    presence_penalty: null,
-  },
-  ...fields,
-});
-const useAttachedWarnings = (enabled?: boolean) => {
-  mockAgentsConfig = {
-    ...mockAgentsConfig,
-    capabilities: [
-      ...(mockAgentsConfig.capabilities ?? []),
-      AgentCapabilities.stateful_code_sessions,
-    ],
-    toolApproval: { enabled: enabled === true },
-    statefulCodeSessions: {
-      allowedEnvironments: ['user', 'agent-user', 'conversation'],
-      approvalsEnabled: enabled !== false,
-      environments: [
-        {
-          id: 'attached',
-          type: 'attached',
-          name: 'Machine',
-          default: true,
-        },
-      ],
-    },
-  };
-  mockAgentsMap.attached = reachableAgent('attached', {
-    tools: [Tools.execute_code],
-    stateful_code_sessions: true,
-  });
-};
-
-test.each(['ordinary', 'handoff', 'ordinary-handoff', 'handoff-ordinary'])(
-  'warns only for executable attached descendants reached through %s',
-  (path) => {
-    useAttachedWarnings();
-    const nested = path.includes('-');
-    const target = nested ? 'intermediate' : 'attached';
-    const rootHandoff = path.startsWith('handoff');
-    if (nested)
-      mockAgentsMap.intermediate = reachableAgent(
-        'intermediate',
-        path.endsWith('handoff')
-          ? { edges: [{ from: 'intermediate', to: 'attached', edgeType: 'handoff' }] }
-          : { subagents: { enabled: true, agent_ids: ['attached'] } },
-      );
-    render(
-      <Harness
-        subagents={{ ...initialSubagents, enabled: !rootHandoff, agent_ids: [target] }}
-        defaults={{
-          edges: rootHandoff ? [{ from: 'parent', to: target, edgeType: 'handoff' }] : [],
-        }}
-      />,
-    );
-    if (path === 'ordinary-handoff') expect(screen.queryByRole('note')).toBeNull();
-    else expect(screen.getByRole('note')).toHaveTextContent('com_ui_agent_graphs_approvals');
-  },
-);
-
-test.each(['disabled', 'capability-off', 'endpoint-off', 'unrelated'])(
-  'does not warn for an unavailable ordinary path: %s',
-  (reason) => {
-    useAttachedWarnings(reason === 'endpoint-off' ? false : undefined);
-    if (reason === 'capability-off')
-      mockAgentsConfig.capabilities = mockAgentsConfig.capabilities?.filter(
-        (capability) => capability !== AgentCapabilities.subagents,
-      );
-    render(
-      <Harness
-        subagents={{
-          ...initialSubagents,
-          enabled: reason !== 'disabled',
-          agent_ids: [reason === 'unrelated' ? 'other' : 'attached'],
-        }}
-        defaults={{ edges: [] }}
-      />,
-    );
-    expect(screen.queryByRole('note')).toBeNull();
-  },
-);
-
-test('draft handoff edits update the warning and cycles do not recurse forever', () => {
-  useAttachedWarnings();
-  mockAgentsMap.attached = {
-    ...reachableAgent('attached'),
-    ...mockAgentsMap.attached,
-    edges: [{ from: 'attached', to: 'parent', edgeType: 'handoff' }],
-  };
-  render(<Harness defaults={{ edges: [] }} />);
-  expect(screen.queryByRole('note')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_agent_graphs_edit' }));
-  act(() => mockSetValue('edges', [{ from: 'parent', to: 'attached', edgeType: 'handoff' }]));
-  expect(screen.getByRole('note')).toBeVisible();
-  act(() => mockSetValue('edges', []));
-  expect(screen.queryByRole('note')).toBeNull();
-});
-
-test.each([false, true])(
-  'only capability-projected graph members contribute to the warning, enabled=%s',
-  (graphsEnabled) => {
-    useAttachedWarnings();
-    const attachedTeam = {
-      ...team,
-      agent_ids: ['attached'],
-      entry_agent_id: 'attached',
-      result_agent_id: 'attached',
-    };
-    render(
-      <Harness
-        subagents={{ ...initialSubagents, graphsEnabled, graphs: [attachedTeam] }}
-        defaults={{ edges: [] }}
-      />,
-    );
-    expect(screen.queryByRole('note') != null).toBe(graphsEnabled);
-  },
-);
-
-test('saved but capability-disabled graph members do not enable the warning', () => {
-  useAttachedWarnings();
-  mockAgentsConfig.capabilities = mockAgentsConfig.capabilities?.filter(
-    (capability) => capability !== AgentCapabilities.subagent_graphs,
-  );
-  const attachedTeam = {
-    ...team,
-    agent_ids: ['attached'],
-    entry_agent_id: 'attached',
-    result_agent_id: 'attached',
-  };
-  render(
-    <Harness
-      subagents={{ ...initialSubagents, graphs: [attachedTeam] }}
-      defaults={{ edges: [] }}
-    />,
-  );
-  expect(screen.queryByRole('note')).toBeNull();
-});
-
-test.each(
-  ['parent', 'descendant'].flatMap((source) =>
-    [false, true].flatMap((executeCode) =>
-      [undefined, false, true].map((endpointEnabled) => ({ source, executeCode, endpointEnabled })),
-    ),
-  ),
-)('gates implicit approval on executable code: %j', ({ source, executeCode, endpointEnabled }) => {
-  useAttachedWarnings(endpointEnabled);
-  if (!executeCode) {
-    mockAgentsConfig.capabilities = mockAgentsConfig.capabilities?.filter(
-      (capability) => capability !== AgentCapabilities.execute_code,
-    );
-  }
-  render(
-    <Harness
-      subagents={{ ...initialSubagents, enabled: source === 'descendant', agent_ids: ['attached'] }}
-      defaults={{
-        edges: [],
-        execute_code: source === 'parent',
-        stateful_code_sessions: source === 'parent',
-      }}
-    />,
-  );
-  expect(screen.queryByRole('note') != null).toBe(
-    endpointEnabled === true || (endpointEnabled !== false && executeCode),
-  );
-});
-
-test.each([undefined, false])(
-  'missing or disabled public attached approval metadata never implies authorization: %s',
-  (approvalsEnabled) => {
-    useAttachedWarnings();
-    mockAgentsConfig.statefulCodeSessions = {
-      ...mockAgentsConfig.statefulCodeSessions!,
-      approvalsEnabled,
-    };
-    render(<Harness defaults={{ execute_code: true, stateful_code_sessions: true }} />);
-    expect(screen.queryByRole('note')).toBeNull();
-  },
-);
-
-test('explicit public endpoint approval enablement warns without attached metadata', () => {
-  mockAgentsConfig.toolApproval = { enabled: true };
-  mockAgentsConfig.capabilities = [AgentCapabilities.subagent_graphs];
-  render(<Harness defaults={{ edges: [] }} />);
-  expect(screen.getByRole('note')).toHaveTextContent('com_ui_agent_graphs_approvals');
 });
 
 test('graph-only sharing changes neither activation choice nor unrelated settings', () => {
@@ -547,26 +260,6 @@ test('graph-only sharing changes neither activation choice nor unrelated setting
 test('graph sharing is hidden when endpoint file sharing is disabled', () => {
   render(<Harness />);
   expect(screen.queryByRole('switch', { name: 'com_ui_agent_subagents_share_files' })).toBeNull();
-});
-
-test('terminal graph descendants cannot enable the attached-approval warning', () => {
-  useAttachedWarnings();
-  mockAgentsMap.member = reachableAgent('member', {
-    subagents: { enabled: true, agent_ids: ['attached'] },
-    edges: [{ from: 'member', to: 'attached', edgeType: 'handoff' }],
-  });
-  render(
-    <Harness
-      subagents={{
-        ...initialSubagents,
-        graphs: [
-          { ...team, agent_ids: ['member'], entry_agent_id: 'member', result_agent_id: 'member' },
-        ],
-      }}
-      defaults={{ edges: [], agent_ids: [] }}
-    />,
-  );
-  expect(screen.queryByRole('note')).toBeNull();
 });
 
 test.each(

@@ -19,6 +19,7 @@ import {
 } from './dnd';
 import {
   isStatusGroup,
+  runningChats,
   unlistedRunningIds,
   RUNNING_CHATS_GROUP,
   FINISHED_CHATS_GROUP,
@@ -147,7 +148,7 @@ const ChatsHeader: FC<ChatsHeaderProps> = memo(({ isExpanded, onToggle, trailing
         <span
           aria-hidden="true"
           className={cn(
-            'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 flex shrink-0',
+            'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 flex shrink-0 transition-transform duration-200 motion-reduce:transition-none',
             isExpanded ? '' : '-rotate-90 rtl:rotate-90',
           )}
         >
@@ -326,15 +327,14 @@ const Conversations: FC<ConversationsProps> = ({
   const { data: activeJobsData } = useActiveJobs();
   const activeJobIdsRef = useRef<Set<string> | null>(null);
   const activeJobIds = useMemo(() => {
-    const ids = activeJobsData?.activeJobIds ?? [];
-    const next = new Set(ids);
+    const next = runningChats(activeJobsData);
     const previous = activeJobIdsRef.current;
-    if (previous && next.size === previous.size && ids.every((id) => previous.has(id))) {
+    if (previous && next.size === previous.size && [...next].every((id) => previous.has(id))) {
       return previous;
     }
     activeJobIdsRef.current = next;
     return next;
-  }, [activeJobsData?.activeJobIds]);
+  }, [activeJobsData]);
 
   const filteredConversations = useMemo(
     () => rawConversations.filter(Boolean) as TConversation[],
@@ -362,9 +362,19 @@ const Conversations: FC<ConversationsProps> = ({
   const runningIdsToFetch = useMemo(
     () =>
       isUnnarrowed && isChatsExpanded && listsNewestFirst
-        ? unlistedRunningIds(datedConversations, activeJobIds)
+        ? unlistedRunningIds(datedConversations, activeJobIds).filter((id) =>
+            /** API runs can be many at once. `useReplyWatcher` refreshes the list for theirs. */
+            activeJobsData?.activeJobIds.includes(id),
+          )
         : [],
-    [isUnnarrowed, isChatsExpanded, listsNewestFirst, datedConversations, activeJobIds],
+    [
+      isUnnarrowed,
+      isChatsExpanded,
+      listsNewestFirst,
+      datedConversations,
+      activeJobIds,
+      activeJobsData,
+    ],
   );
   const unlistedRunning = useRunningConversationsQuery(runningIdsToFetch);
   /** The archive keeps its server order, while search still promotes active matches. */

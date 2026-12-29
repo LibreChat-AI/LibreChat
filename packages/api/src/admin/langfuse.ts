@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { PrincipalType, PrincipalModel } from 'librechat-data-provider';
 import {
   logger,
+  getConfigRevision,
   BASE_CONFIG_PRINCIPAL_ID,
   isConfigRevisionConflict,
 } from '@librechat/data-schemas';
@@ -20,13 +21,14 @@ import type {
   TLangfusePromptSyncResult,
   TLangfusePromptErrorBody,
 } from 'librechat-data-provider';
-import type { MessageMethods } from '@librechat/data-schemas';
+import type { ConfigRevision, ConfigRecord, MessageMethods } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { LangfusePromptConnection, LangfuseTextPromptSelector } from '~/langfuse/prompts';
 import type { LangfuseTenantDestination } from '~/langfuse/tenantDestinations';
 import type { LangfusePromptSyncRunner } from '~/langfuse/promptSyncRunner';
 import type { StoredBaseConfig } from '~/langfuse/promptSync';
 import type { ServerRequest } from '~/types/http';
+import type { ImageConfigDeps } from './config';
 import type { RecordAuditEntry } from './audit';
 import {
   isLangfuseConnectionAvailable,
@@ -53,6 +55,7 @@ import {
 } from '~/langfuse/prompts';
 import { redirectPolicyFor, resolveLangfuseHeaders } from '~/langfuse/utils';
 import { decryptConfigSecret, encryptConfigSecretFields } from './secrets';
+import { ConfigValidationError, withImageValidation } from './config';
 import { scopeHeadersToDestination } from '~/langfuse/destinations';
 import { trackLangfuseTransition } from '~/langfuse/tracking';
 import { resolveLangfuseSession } from '~/langfuse/session';
@@ -90,12 +93,7 @@ export interface LangfuseAdminConfig extends StoredBaseConfig {
   updatedAt?: Date;
 }
 
-export interface AdminLangfuseDeps {
-  findConfigByPrincipal: (
-    principalType: PrincipalType,
-    principalId: string,
-    options?: { includeInactive?: boolean },
-  ) => Promise<LangfuseAdminConfig | null>;
+export interface AdminLangfuseDeps extends ImageConfigDeps {
   /**
    * Sets the fields in one compare-and-swap write, re-reading on a concurrent change. An
    * omitted priority keeps the stored one (Base merges first whatever its priority).
@@ -106,12 +104,14 @@ export interface AdminLangfuseDeps {
     principalModel: PrincipalModel,
     fields: Record<string, unknown>,
     priority?: number,
-  ) => Promise<LangfuseAdminConfig | null>;
+  ) => Promise<ConfigRecord | null>;
   toggleConfigActive: (
     principalType: PrincipalType,
     principalId: string,
     isActive: boolean,
-  ) => Promise<LangfuseAdminConfig | null>;
+    session?: undefined,
+    options?: { expectedRevision: ConfigRevision },
+  ) => Promise<ConfigRecord | null>;
   getMessages: MessageMethods['getMessages'];
   syncPromptCatalog: LangfusePromptSyncRunner;
   invalidateConfigCaches?: (tenantId?: string) => Promise<void>;
@@ -585,10 +585,16 @@ export function createAdminLangfuseHandlers(deps: AdminLangfuseDeps): {
       let activationError: unknown;
       if (updated?.isActive === false) {
         try {
-          const activated = await toggleConfigActive(
-            PrincipalType.ROLE,
-            BASE_CONFIG_PRINCIPAL_ID,
-            true,
+          const base = updated;
+          const activated = await withImageValidation(
+            deps,
+            base,
+            { ...base, isActive: true },
+            base,
+            () =>
+              toggleConfigActive(PrincipalType.ROLE, BASE_CONFIG_PRINCIPAL_ID, true, undefined, {
+                expectedRevision: getConfigRevision(base),
+              }),
           );
           if (activated) {
             updated = activated;
@@ -653,6 +659,11 @@ export function createAdminLangfuseHandlers(deps: AdminLangfuseDeps): {
         },
       });
 
+      if (activationError instanceof ConfigValidationError) {
+        return res
+          .status(400)
+          .json({ code: 'CONFIG_OVERRIDE_INVALID', issues: activationError.issues });
+      }
       if (activationError) {
         throw activationError;
       }

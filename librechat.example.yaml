@@ -2,7 +2,7 @@
 # https://www.librechat.ai/docs/configuration/librechat_yaml
 
 # Configuration version (required)
-version: 1.3.20
+version: 1.3.21
 
 # Where settings saved in the admin panel may use a variable (`${NAME}`). They may use it at the
 # addresses this file or the environment already sends it to, at the provider's own address for the
@@ -47,6 +47,14 @@ cache: true
 # agentPlugins:
 #   maxLinkedFiles: 10000 # Files and folders the skills of one plugin may read through symlinks.
 #                         # A symlink that needs more is left out with a warning.
+#   onGuardFailure: ask # What happens to a tool call when a plugin's guard crashes, gives no usable
+#                       # answer or takes too long: `ask` the person (refused where nobody can be
+#                       # asked), `deny` or `allow`. A plugin can demand more for its guard, never less.
+#                       # A guard whose shell cannot start is refused under every setting.
+#   requireGuards: false # `true`: LibreChat does not start when a guard that a plugin declares will
+#                        # not run, for example because DEPLOYMENT_PLUGIN_HOOKS is off or its matcher
+#                        # names a tool that LibreChat does not have. The log says which and why.
+#   hookTimeoutMs: 60000 # How long one hook of a plugin's hooks.json may run, in milliseconds.
 
 # Browser telemetry and session recording are independent opt-ins. Collector URL,
 # authentication and service settings remain in .env. YAML flags override .env;
@@ -978,6 +986,20 @@ registration:
 #   codeOutputDownloads: 4 # generated code output files downloaded at once before the tool result returns; 1 keeps them serial
 
 # rateLimits:
+#   # Sign-in and account limits count each address. For IPv6 they can also count a whole range, which
+#   # gets a multiple of the limit of one address. A full range answers 429 and one warning is logged;
+#   # nobody is banned. IPv4 has no range. `ipv6Range: false` switches all of it off, which is right
+#   # where IPv4 visitors arrive through a translator (NAT64) with a prefix of the network's own:
+#   # they would all share one range. 64:ff9b::/96 and 64:ff9b:1::/48 are recognized as IPv4.
+#   ipv6Range:
+#     prefix: 56          # size of a range, 48 to 64; 56 is often one home or office
+#     # Failed password sign-ins, two-factor codes and two-factor setup before sign-in. 10 means ten
+#     # times LOGIN_MAX for the range. 0 is off. A sign-in counts until its password has been
+#     # checked, so more people than that signing in at the same moment are refused too.
+#     signInFactor: 10
+#     # Every registration, password reset, email verification and email change confirmation, the
+#     # successful ones too. Off by default, because people who share a range share this number.
+#     accountFactor: 0
 #   # Per-user MCP App browser-route limits. Each limit uses a fixed one-minute window.
 #   mcpApps:
 #     resourcesPerMinute: 120
@@ -1087,6 +1109,10 @@ actions:
 #   # New MCP Apps require explicit opt-in. If omitted, legacy inline HTML remains enabled;
 #   # false disables both MCP Apps and legacy inline HTML.
 #   apps: true
+#   # A server with `protocol: auto` can ask the person in the chat for details, or to open a page,
+#   # while one of its tools runs. maxRounds is how often one call may ask; 0 refuses every question.
+#   questions:
+#     maxRounds: 5
 #   # Opt-in transfer of standard embedded MCP binary resources (resource.blob) to file storage
 #   # and the code execution environment. Disabled by default. Individual servers can disable or
 #   # narrow allowedMimeTypes via mcpServers.<server>.fileTransfer.
@@ -1148,6 +1174,17 @@ actions:
 #     # (optional) A tool that reports progress may take longer than `timeout`: each report starts it
 #     # again. This is the longest such a call may take in total, in ms. Default: 600000 (10 minutes).
 #     # maxTimeout: 600000
+#     # (optional) With `protocol: auto`, a server may ask for a tool call to be sent again without
+#     # asking the person anything. max is how often that is done, delay the wait before each, in ms.
+#     # resend:
+#     #   max: 5
+#     #   delay: 1000
+#     # (optional) Which revisions of the MCP protocol are used, for `streamable-http` and `stdio`.
+#     # legacy (default): those before 2026-07-28. auto: the server is asked first, and 2026-07-28 is
+#     # used if it speaks that. A `stdio` program may be started twice for the question.
+#     # With auto, a sign-in is also refused if its provider cannot be confirmed. If that stops a
+#     # provider you trust, set `skip_issuer_check: true` under `oauth` of this server.
+#     # protocol: auto
 #     # (optional) Limit which tools this server exposes to the model to save context tokens or security.
 #     # `include` (allowlist) is applied first, then `exclude` removes matches from the result.
 #     # Each entry is an exact tool name or a regex pattern `{ regex: "..." }`. Omit to expose all.
@@ -1294,6 +1331,9 @@ endpoints:
   #     # How long the second one tries to record what an answer cost, at most 300000 each:
   #     # chargeAwayMs: 180000          # while the web process does not answer (a restart)
   #     # chargeFailedMs: 30000         # once it answered that it could not
+  #     # How long schedules, events, queued messages and background responses wait while no
+  #     # second process takes their runs, at most 720. Later they count as missed. 0: no waiting.
+  #     # startWithinMinutes: 60
   #   # Limits across all client function tool parameter schemas in one Responses request.
   #   # Deployment-only. maxValues is capped at 100000 and maxDepth at 96.
   #   responsesToolSchemaLimits:
@@ -1498,7 +1538,8 @@ endpoints:
   #   # (optional) Maximum entries kept in the in-memory Code API HTTP 413 rejection cache. Defaults to 1024.
   #   codeApiTooLargeCacheMaxEntries: 1024
   #   # (optional) How agent avatars stored on S3 are re-signed when agents are listed. Every key
-  #   # is optional; the values shown are the defaults.
+  #   # is optional; the values shown are the defaults. Set them in this file: they bound the
+  #   # server's own work, so config overrides for roles, groups or users do not apply.
   #   avatarRefresh:
   #     # Most avatars one list response signs and saves. Raised when coverageLimit could not
   #     # remember the rest of the page, so every avatar is still reached. A page never lists
@@ -1534,10 +1575,15 @@ endpoints:
   #   # (optional) Agent Capabilities available to all users. Omit the ones you wish to exclude. Defaults to list below.
   #   # web_search controls only LibreChat's external pipeline, not provider-native search.
   #   # Both require WEB_SEARCH.USE, seeded by interface.webSearch. See UPGRADING.md.
-  #   capabilities: ["deferred_tools", "execute_code", "file_search", "web_search", "artifacts", "subagents", "actions", "context", "skills", "memory", "ask_user_question", "tools", "ocr"]
+  #   capabilities: ["deferred_tools", "execute_code", "file_search", "web_search", "artifacts", "subagents", "actions", "context", "skills", "memory", "ask_user_question", "tools", "ocr", "secrets"]
   #   # The following capabilities are opt-in and must be added explicitly:
   #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs", "agent_builder", "artifact_tools", "schedule", "subscribe"
   #   # "stateful_code_sessions" is highly experimental and may change substantially.
+  #   # (optional) Limits for the secrets that editors save for an agent ("secrets" capability).
+  #   # Commands on connected computers use them without reading them.
+  #   secrets:
+  #     maxPerAgent: 20       # Secrets of one agent, at most 20 (default: 20)
+  #     maxNoteLength: 300    # Characters in the note for people who enter a value (default: 300)
   #   # (optional) Limits for agents that create schedules from a chat ("schedule" capability,
   #   # which also needs `interface.schedules`). An agent's own limits can only be stricter, and
   #   # the limits under `interface.schedules` apply on top.
@@ -1941,6 +1987,10 @@ endpoints:
   #     allow: ["mcp:trusted-server:read_*"]
   #     deny: ["mcp:*:delete_*"] # Deny rules always take precedence
   #     ask: ["mcp:*:*"]
+  #     # These rules also apply to tools that code calls (programmatic_tools). Code cannot wait
+  #     # for an answer, so a tool that would ask is refused there: put it in `allow` instead.
+  #     # A provider's own web search is not a call that can wait: `web_search` in `deny` leaves it
+  #     # out of the request, `ask` does not reach it.
   #     # Automatic memory has nobody to ask, so it never makes a change these rules or a hook
   #     # would ask about. To keep it working when every tool asks, allow its tools:
   #     # allow: ["set_memory", "delete_memory"]
@@ -2504,6 +2554,13 @@ endpoints:
 # fileTrashBatchSize: 100
 
 # fileConfig:
+#   # Needed before files in File Search or the Code Interpreter can be deleted, and before the
+#   # accounts that own them can be. Off by default. Read "Deleting files from File Search and the
+#   # Code Interpreter" in UPGRADING.md before setting either key.
+#   # Turn on once every server, and every version you might roll back to, is v0.8.9 or newer.
+#   retainedFileCleanup: true
+#   # File Search files also need this: a UTC time from which every server has been v0.8.9 or newer.
+#   vectorOwnershipTrackingStart: '2026-12-01T00:00:00Z' # example: use your own time, never one in the future
 #   # Responses file_url requires an exact public HTTPS origin. Omit to disable downloads.
 #   # remoteDocumentOrigins: [https://documents.example.org]
 #   skills:
@@ -2864,9 +2921,13 @@ endpoints:
 #   block   (default) refuse it; the sender is told which kind of value it holds
 #   audit   accept it and write a report to the server log: rule, label, source, field,
 #           number of occurrences and request id, never the content. Use it to try a policy.
-#   redact  replace each match by a marker such as [EMAIL_1], in one place only: the text of
-#           a new chat message that is only text. Everywhere else `redact` blocks, and the
-#           server says so at start-up for each source where it can only block.
+#   redact  replace each match by a marker such as [EMAIL_1]: in a new chat message that is only
+#           text, in the prompt of a scheduled run or an event subscription, in what the model
+#           reads of the event that a subscription matched, in a message sent in Slack and the
+#           thread around it, in a question asked in Discord, in the `user` messages of an API
+#           request, in the `input` of an event sent to the API and in a message of another agent
+#           (A2A). Everywhere else `redact` blocks, and the server says so at start-up for each
+#           source where it can only block. Events are stored as they came.
 # Omit `starterPatterns` to enable the full starter catalog; set it to `[]`
 # to disable starters while retaining any configured custom patterns.
 # Enabling or changing this policy does not rewrite or delete stored records.
@@ -2892,10 +2953,15 @@ endpoints:
 #     pii:
 #       action: audit # `block` (default), `audit`, or opt-in `redact`
 #       # `redact` needs the field `text` and a valid CREDS_KEY. A match in an edit, a file, a quote,
-#       # an API request, a scheduled run or another field is blocked. The sender keeps seeing the
-#       # original, which is stored encrypted with CREDS_KEY and deleted with the message; changing
-#       # that key makes stored originals unreadable. The model, shares and exports get the marker.
-#       # maxCharacters: 65536 # bounded total inspected text per transformation session
+#       # instructions, tool arguments or results or another field is blocked. In the chat, also in
+#       # that of a scheduled run, an event subscription or a Discord question, the sender keeps
+#       # seeing the original, which is stored encrypted and deleted with the message. Every user has
+#       # a key of their own for it, itself encrypted with CREDS_KEY: changing CREDS_KEY makes stored
+#       # originals unreadable until the old value is back. The model, shares and exports get the
+#       # marker. An API caller learns from the header X-LibreChat-Redactions how many values were
+#       # replaced; their originals are not stored.
+#       # maxCharacters: 65536 # total text per message, or of all user messages in an API request;
+#       #   above it a request with a match is blocked (maximum 262144)
 #       # maxMatches: 256 # bounded matches per transformation session
 #       # Custom patterns may set category: email, phone, name, payment_card, bank_account,
 #       # government_id, credential, or custom.

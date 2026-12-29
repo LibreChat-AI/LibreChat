@@ -37,6 +37,17 @@ describe('hasLiveRunPause', () => {
     expect(hasLiveRunPause(assistant('a', [askPart]))).toBe(true);
     expect(hasLiveRunPause([assistant('a')])).toBe(false);
   });
+
+  it('ends for the question whose answer was accepted, and holds for the next one', () => {
+    const waiting = (actionId: string) =>
+      assistant('a', [
+        { type: ContentTypes.TOOL_CALL, [ContentTypes.TOOL_CALL]: { inputs: [{ actionId }] } },
+      ]);
+    const isAnswered = (actionId: string) => actionId === 'first';
+    expect(hasLiveRunPause(waiting('first'))).toBe(true);
+    expect(hasLiveRunPause(waiting('first'), undefined, isAnswered)).toBe(false);
+    expect(hasLiveRunPause(waiting('second'), undefined, isAnswered)).toBe(true);
+  });
 });
 
 describe('selectLiveMessageState', () => {

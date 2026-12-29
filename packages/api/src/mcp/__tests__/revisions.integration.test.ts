@@ -22,6 +22,7 @@ jest.mock('@librechat/data-schemas', () => ({
 
 type Transport = 'stdio' | 'streamable-http' | 'sse';
 type Revision = 'old' | 'both' | 'new';
+type Protocol = NonNullable<MCPOptions['protocol']>;
 type Counts = Record<string, number>;
 
 interface Entry {
@@ -104,7 +105,13 @@ function count(entries: Entry[]): Counts {
   return counts;
 }
 
-async function openServer(name: string, transport: Transport, revision: Revision, token?: string) {
+async function openServer(
+  name: string,
+  transport: Transport,
+  revision: Revision,
+  token?: string,
+  protocol?: Protocol,
+) {
   const path = join(folder, `${name.replace(/\W+/g, '-')}.jsonl`);
   const log = openLog(path);
   const args = [
@@ -114,7 +121,12 @@ async function openServer(name: string, transport: Transport, revision: Revision
     ...(token ? ['--token', token] : []),
   ];
   if (transport === 'stdio') {
-    const options: MCPOptions = { type: 'stdio', command: process.execPath, args };
+    const options: MCPOptions = {
+      type: 'stdio',
+      command: process.execPath,
+      args,
+      protocol,
+    };
     const kill = () => {
       const pid = log
         .all()
@@ -140,7 +152,11 @@ async function openServer(name: string, transport: Transport, revision: Revision
     );
   };
   await start();
-  const options: MCPOptions = { type: transport, url: `http://127.0.0.1:${port}/mcp` };
+  const options: MCPOptions = {
+    type: transport,
+    url: `http://127.0.0.1:${port}/mcp`,
+    protocol,
+  };
   const restart = async () => {
     const closed = new Promise((resolve) => program.once('exit', resolve));
     program.kill();
@@ -207,11 +223,15 @@ afterAll(() => {
 
 describe('MCP protocol revisions', () => {
   const greeting = { initialize: 1, 'notifications/initialized': 1, ping: 1 };
+  const question = { 'server/discover': 1 };
+  /** The answer to the question also says that the server is well, but here every check asks. */
+  const talk = { 'server/discover': 2 };
 
   const servers: {
     transport: Transport;
     revision: Revision;
     token?: string;
+    protocol?: Protocol;
     opened: Counts;
     /** Whether a cancelled call stops at the server. */
     stops: boolean;
@@ -244,8 +264,63 @@ describe('MCP protocol revisions', () => {
         stops: true,
         closed: {},
       },
+      {
+        transport: 'streamable-http',
+        revision: 'old',
+        token,
+        protocol: 'auto',
+        opened: { ...question, ...greeting, GET: 1 },
+        stops: true,
+        closed: { DELETE: 1 },
+      },
+      {
+        transport: 'streamable-http',
+        revision: 'both',
+        token,
+        protocol: 'auto',
+        opened: talk,
+        stops: true,
+        closed: {},
+      },
+      {
+        transport: 'streamable-http',
+        revision: 'new',
+        token,
+        protocol: 'auto',
+        opened: talk,
+        stops: true,
+        closed: {},
+      },
+      {
+        transport: 'sse',
+        revision: 'old',
+        token,
+        protocol: 'auto',
+        opened: { ...greeting, GET: 1 },
+        stops: true,
+        closed: {},
+      },
     );
   }
+  servers.push(
+    {
+      transport: 'stdio',
+      revision: 'old',
+      protocol: 'auto',
+      opened: { ...question, ...greeting },
+      stops: true,
+      closed: {},
+    },
+    ...(['both', 'new'] as const).map((revision) => ({
+      transport: 'stdio' as const,
+      revision,
+      protocol: 'auto' as const,
+      /** The SDK asks a program of its own before it starts the one that stays. */
+      opened: { 'server/discover': 2 },
+      stops: true,
+      closed: {},
+    })),
+  );
   for (const revision of ['old', 'both'] as const) {
     servers.push({
       transport: 'stdio',
@@ -257,10 +332,19 @@ describe('MCP protocol revisions', () => {
   }
 
   it.each(servers)(
-    'works with $transport, revision: $revision, token: $token',
-    async ({ transport, revision, token, opened, stops, closed }) => {
-      const name = `${transport} ${revision}${token ? ' token' : ''}`;
-      const { log, options, restart } = await openServer(name, transport, revision, token);
+    'works with $transport, revision: $revision, token: $token, protocol: $protocol',
+    async ({ transport, revision, token, protocol, opened, stops, closed }) => {
+      const name = [transport, revision, token && 'token', protocol].filter(Boolean).join(' ');
+      const { log, options, restart } = await openServer(
+        name,
+        transport,
+        revision,
+        token,
+        protocol,
+      );
+      const isNew = protocol === 'auto' && revision !== 'old';
+      /** Then closing the answer cancels the call, and there is no session to lose. */
+      const isSessionless = isNew && transport === 'streamable-http';
       const connection = connect(name, options, token);
 
       expect(await record(name, 'connect', log, () => connection.connect())).toEqual(opened);
@@ -273,9 +357,9 @@ describe('MCP protocol revisions', () => {
       expect(tools).toEqual(['echo', 'wait', 'last']);
 
       const echo = async () =>
-        expect(await callTool(connection, 'echo')).toEqual({
-          content: [{ type: 'text', text: 'hello' }],
-        });
+        expect((await callTool(connection, 'echo')).content).toEqual([
+          { type: 'text', text: 'hello' },
+        ]);
       expect(await record(name, 'call', log, echo, ROUNDS)).toEqual({ 'tools/call': 1 });
 
       const cancel = async () => {
@@ -293,15 +377,23 @@ describe('MCP protocol revisions', () => {
       };
       expect(await record(name, 'cancel', log, cancel)).toEqual({
         'tools/call': 1,
-        'notifications/cancelled': 1,
+        ...(!isSessionless && { 'notifications/cancelled': 1 }),
       });
       expect(log.all().some(({ event }) => event === 'stopped')).toBe(stops);
 
-      /**
-       * No server is taken for the same one after a restart: the old ones forgot the session, and
-       * the stateless one still had the cancelled call open.
-       */
       await restart();
+      if (isSessionless) {
+        const check = async () => expect(await connection.isConnected()).toBe(true);
+        expect(await record(name, 'restart', log, check)).toEqual(question);
+        await echo();
+        expect(await record(name, 'close', log, () => connection.dispose())).toEqual(closed);
+        return;
+      }
+
+      /**
+       * No other server is taken for the same one after a restart: the old ones forgot the session,
+       * and the stateless one still had the cancelled call open.
+       */
       let healthy = false;
       const recover = async () => {
         healthy = await connection.isConnected();
@@ -311,7 +403,7 @@ describe('MCP protocol revisions', () => {
       };
       const recovered = await record(name, 'restart', log, recover);
       expect(healthy).toBe(false);
-      expect(recovered).toMatchObject({ initialize: 1 });
+      expect(recovered).toMatchObject(isNew ? talk : { initialize: 1 });
       await echo();
 
       expect(await record(name, 'close', log, () => connection.dispose())).toEqual(closed);
@@ -334,16 +426,22 @@ describe('MCP protocol revisions', () => {
     60_000,
   );
 
-  it.each<{ transport: Transport; revision: Revision; method: string }>([
+  it.each<{ transport: Transport; revision: Revision; protocol?: Protocol; method: string }>([
     { transport: 'streamable-http', revision: 'old', method: 'initialize' },
     { transport: 'streamable-http', revision: 'both', method: 'initialize' },
     { transport: 'streamable-http', revision: 'new', method: 'initialize' },
     { transport: 'sse', revision: 'old', method: 'GET' },
+    ...(['old', 'both', 'new'] as const).map((revision) => ({
+      transport: 'streamable-http' as const,
+      revision,
+      protocol: 'auto' as const,
+      method: 'server/discover',
+    })),
   ])(
-    'asks for a sign-in at $transport, revision: $revision',
-    async ({ transport, revision, method }) => {
-      const name = `${transport} ${revision} refused`;
-      const { log, options } = await openServer(name, transport, revision, TOKEN);
+    'asks for a sign-in at $transport, revision: $revision, protocol: $protocol',
+    async ({ transport, revision, protocol, method }) => {
+      const name = `${transport} ${revision} ${protocol} refused`;
+      const { log, options } = await openServer(name, transport, revision, TOKEN, protocol);
       const connection = connect(name, options);
       const asked = jest.fn(() => connection.emit('oauthFailed', new Error('Not signed in')));
       connection.on('oauthRequired', asked);

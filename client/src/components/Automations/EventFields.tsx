@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { History } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
+  Alert,
   EmptyState,
   Button,
   Checkbox,
@@ -34,12 +35,12 @@ import {
 import { WorkspaceFields } from '~/components/SidePanel/Agents/Events/Workspaces';
 import { ConnectionLabel, ProviderIcon } from '~/components/Events/Provider';
 import Conditions from '~/components/SidePanel/Agents/Events/Conditions';
+import { eventLabelOf, followOnlyNote, replyNote } from './eventForm';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { RowHead } from '~/components/Workspace/Page/Section';
 import { activityHref } from '~/components/Workspace/paths';
 import { useEventRuns } from '~/data-provider/Events';
 import { useClockFormat, useLocalize } from '~/hooks';
-import { eventLabelOf, replyNote } from './eventForm';
 import { getMessageTimestamp } from '~/utils';
 import { classifyRun } from './activityRows';
 
@@ -66,7 +67,7 @@ export function EventConnectionField({
     [f.connectionItems],
   );
 
-  if (!f.isNew) {
+  if (!f.isNew && !f.replacing) {
     const status = f.choice?.status;
     return (
       <div className="border-border-light bg-surface-secondary flex items-center gap-2 rounded-lg border px-3 py-2">
@@ -86,28 +87,38 @@ export function EventConnectionField({
     );
   }
 
+  const hint = f.current?.enabled
+    ? 'com_ui_events_replace_connection'
+    : 'com_ui_events_replace_paused';
   return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={`${id}-connection`} variant="secondary">
-        {localize('com_ui_events_connection')}
-      </Label>
-      <ControlCombobox
-        selectedValue={f.connection}
-        displayValue={items.find((item) => item.value === f.connection)?.label ?? ''}
-        selectPlaceholder={localize('com_ui_events_connection_pick')}
-        searchPlaceholder={localize('com_ui_events_connection_pick')}
-        setValue={f.setConnection}
-        items={items}
-        ariaLabel={localize('com_ui_events_connection')}
-        selectId={`${id}-connection`}
-        isCollapsed={false}
-        showCarat={true}
-        placement="bottom-start"
-        portal={portal}
-        matchTriggerWidth={true}
-        variant="field"
-      />
-    </div>
+    <>
+      {f.replacing && (
+        <Alert variant="warning">
+          {localize(items.length === 0 ? 'com_ui_events_connect_first' : hint)}
+        </Alert>
+      )}
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={`${id}-connection`} variant="secondary">
+          {localize('com_ui_events_connection')}
+        </Label>
+        <ControlCombobox
+          selectedValue={f.replacing && f.choice == null ? '' : f.connection}
+          displayValue={items.find((item) => item.value === f.connection)?.label ?? ''}
+          selectPlaceholder={localize('com_ui_events_connection_pick')}
+          searchPlaceholder={localize('com_ui_events_connection_pick')}
+          setValue={f.setConnection}
+          items={items}
+          ariaLabel={localize('com_ui_events_connection')}
+          selectId={`${id}-connection`}
+          isCollapsed={false}
+          showCarat={true}
+          placement="bottom-start"
+          portal={portal}
+          matchTriggerWidth={true}
+          variant="field"
+        />
+      </div>
+    </>
   );
 }
 
@@ -211,7 +222,13 @@ export function EventConditionsFields({
             {localize('com_ui_events_filters')}
           </legend>
           {f.shape.filters.map((key) => {
-            const note: TranslationKeys | undefined = filterNotes[key];
+            const note: TranslationKeys | undefined =
+              key === 'repositories' &&
+              f.choice?.kind === 'github_token' &&
+              f.actors === 'write' &&
+              f.filters[key]?.includes('/*')
+                ? 'com_ui_events_private_organization'
+                : filterNotes[key];
             return (
               <div key={key} className="space-y-1">
                 <Label htmlFor={`${id}-${key}`} variant="secondary">
@@ -262,6 +279,15 @@ export function EventDeliveryFields({
   readOnly: boolean;
 }) {
   const localize = useLocalize();
+  const agentEntry = f.current?.madeBy === 'agent';
+  /** The agent's own entry only ever adds to the chats that follow: nothing to choose. */
+  const follows = agentEntry && f.current?.group?.only === true;
+  const onlyNote = followOnlyNote({
+    followable: f.shape.watch,
+    only: f.only,
+    watch: f.watch,
+    agentEntry,
+  });
   return (
     <div className="flex flex-col gap-4">
       {f.shape.codeWorkspaces === true && f.agentId !== '' && (
@@ -292,11 +318,12 @@ export function EventDeliveryFields({
         </div>
       )}
 
-      {f.groups != null && f.group != null && (
+      {f.groups != null && f.group != null && !follows && (
         <fieldset
           data-testid="event-group"
           className="space-y-2"
-          aria-describedby={`${id}-group-note`}
+          /* While only followed chats get events, what a grouping starts is not true. */
+          aria-describedby={f.group.only === true ? undefined : `${id}-group-note`}
         >
           <legend className="text-text-primary text-xs font-medium">
             {localize('com_ui_events_group')}
@@ -314,7 +341,7 @@ export function EventDeliveryFields({
             }))}
             wrap
           />
-          {f.groups.includes(f.group.by) && (
+          {f.group.only !== true && f.groups.includes(f.group.by) && (
             <p id={`${id}-group-note`} className="text-text-secondary text-xs">
               {localize(groupWords(f.group.by, f.provider).note)}
             </p>
@@ -323,13 +350,20 @@ export function EventDeliveryFields({
             <Checkbox
               id={`${id}-only`}
               checked={f.only}
+              disabled={!f.onlyOffered}
               aria-labelledby={`${id}-only-label`}
+              aria-describedby={onlyNote == null ? undefined : `${id}-only-note`}
               onCheckedChange={(checked) => f.setOnly(checked === true)}
             />
             <Label id={`${id}-only-label`} htmlFor={`${id}-only`} className="text-sm">
               {localize('com_ui_events_group_only')}
             </Label>
           </div>
+          {onlyNote != null && (
+            <p id={`${id}-only-note`} className="text-text-secondary text-xs">
+              {localize(onlyNote)}
+            </p>
+          )}
         </fieldset>
       )}
 

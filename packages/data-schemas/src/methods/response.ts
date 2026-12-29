@@ -45,6 +45,7 @@ export interface ResponseReservation extends ResponseOwner {
   fingerprint: string;
   agentId: string;
   sourceKeyId?: string;
+  sourceKeyBound?: true;
   requestJSON: string;
   conversationId: string;
   parentMessageId: string;
@@ -82,6 +83,8 @@ export type ResponseCleanupIdentity = Pick<
 export interface ResponseResumeReservation
   extends Omit<ResponseResumeIntent, 'state' | 'reservedAt' | 'admittedAt'> {
   generationCreatedAt: number;
+  /** The process holding the paused run, which alone can go on with it. */
+  processId?: string;
 }
 
 /** Replays are receipts, not permission to enqueue or execute terminal/cancelled runs. */
@@ -209,6 +212,8 @@ export interface ResponseStorage {
     providerExecutionId: string,
     responseJSON: string,
     now: number,
+    /** The process that goes on with the run. */
+    processId?: string,
   ): Promise<ResponseMutationResult>;
   reserve(input: ResponseReservation): Promise<ResponseReservationResult>;
   /** Repeats the last step of a reservation that stopped before it. False when the conversation or
@@ -241,6 +246,15 @@ export interface ResponseStorage {
     responses: Array<ResponseOwner & { responseId: string }>;
     next?: string;
   }>;
+  /** SYSTEM metadata scan only: responses with a run that `processId` was executing. */
+  listProcessResponses(
+    processId: string,
+    cursor: string | undefined,
+    limit: number,
+  ): Promise<{
+    responses: Array<ResponseOwner & { responseId: string }>;
+    next?: string;
+  }>;
   /** Scope-fenced acknowledgement of one exact source intent, independent of execution revision. */
   settleDispatch(
     owner: ResponseOwner,
@@ -267,7 +281,12 @@ export interface ResponseStorage {
     owner: ResponseOwner,
     responseId: string,
     revision: number,
-    update: { status: StoredResponseStatus; responseJSON: string; generationCreatedAt?: number },
+    update: {
+      status: StoredResponseStatus;
+      responseJSON: string;
+      generationCreatedAt?: number;
+      processId?: string;
+    },
     guard?: ResponseStopGuard,
   ): Promise<ResponseMutationResult>;
   /** Publish an explicitly stopped, unreviewed generation only after its runtime is proven gone. */
@@ -691,7 +710,8 @@ export function createResponseStorage(
               },
               responseJSON,
             },
-            $unset: { resume: 1 },
+            // A pause waits for a person, not for the process that reached it.
+            $unset: { resume: 1, processId: 1 },
             $inc: { revision: 1 },
           },
           { returnDocument: 'after', runValidators: true },
@@ -735,6 +755,7 @@ export function createResponseStorage(
                 reservedAt: now,
               },
               dispatchOutbox: { kind: 'resume', id: input.intentId, state: 'pending' },
+              ...(input.processId && { processId: input.processId }),
             },
             $inc: { revision: 1 },
           },
@@ -764,6 +785,7 @@ export function createResponseStorage(
       providerExecutionId,
       responseJSON,
       now,
+      processId,
     ) {
       if (!Number.isFinite(now) || now <= 0) throw new TypeError('Invalid resume admission time');
       const record = await model
@@ -786,7 +808,9 @@ export function createResponseStorage(
               responseJSON,
               'resume.state': 'admitted',
               'resume.admittedAt': now,
+              ...(processId && { processId }),
             },
+            ...(!processId && { $unset: { processId: 1 } }),
             $inc: { revision: 1 },
           },
           { returnDocument: 'after' },
@@ -903,6 +927,12 @@ export function createResponseStorage(
         'review.expiresAt': { $lte: before },
         // The queue settles a decision that was saved in time.
         resume: { $exists: false },
+      });
+    },
+    async listProcessResponses(processId, cursor, limit) {
+      return scanOwners(cursor, limit, {
+        processId,
+        status: { $in: [...active, 'materializing'] },
       });
     },
     async settleDispatch(owner, responseId, token) {

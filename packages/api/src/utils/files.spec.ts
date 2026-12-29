@@ -1,4 +1,5 @@
 import {
+  EmptyExtractedTextError,
   CodeUploadsNotConfiguredError,
   UnsupportedProviderFileError,
   UnsupportedProviderAudioError,
@@ -535,6 +536,14 @@ describe('resolveUploadErrorMessage', () => {
     },
   );
   it.each([false, true])(
+    'preserves the localized empty extracted text error (redaction=%s)',
+    (redact) => {
+      expect(
+        resolveUploadErrorMessage(new EmptyExtractedTextError('blank'), undefined, redact),
+      ).toBe('com_error_files_no_readable_text');
+    },
+  );
+  it.each([false, true])(
     'localizes a missing Code Interpreter without naming server settings (redaction=%s)',
     (redact) => {
       const wrapped = wrapCodeApiUploadError(new CodeUploadsNotConfiguredError(), 'Upload failed');
@@ -565,6 +574,12 @@ describe('resolveUploadErrorMessage', () => {
     expect(resolveUploadErrorMessage({ message: 'max file_ids reached' })).toBe(
       'Error processing file: max file_ids reached',
     );
+  });
+
+  test('removes a key from the details it preserves', () => {
+    expect(
+      resolveUploadErrorMessage({ message: 'file_ids refused for AIzaMADEUP-0000000000000' }),
+    ).toBe('Error processing file: file_ids refused for AIza[REDACTED]');
   });
 
   test('maps file_ids errors to a fixed message when redaction is enabled', () => {

@@ -56,7 +56,12 @@ import { sniffImageMimeType } from '~/files/mime';
 import { isBinaryBuffer } from '~/skills/binary';
 
 const PDF_MAGIC = '%PDF-';
-const SUPPORTED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const INBOUND_IMAGE_EXTENSIONS = new Map([
+  ['image/png', 'png'],
+  ['image/jpeg', 'jpg'],
+  ['image/gif', 'gif'],
+  ['image/webp', 'webp'],
+]);
 const ALLOWED_TEXT_APPLICATION_MIMES = new Set([
   'application/csv',
   'application/json',
@@ -314,7 +319,16 @@ export function createChannelInboundFileService(
     const tenantId = run.tenantId === '_' ? undefined : run.tenantId || undefined;
     const fileId = randomUUID();
     const safeLeaf = sanitizeFilename(filename.replace(/\\/g, '/'));
-    const flatName = flattenArtifactPath(safeLeaf, FILENAME_SEGMENT_MAX_BYTES - fileId.length - 2);
+    const storageExtension = kind === 'image' ? INBOUND_IMAGE_EXTENSIONS.get(mediaType) : undefined;
+    const untrustedExtension = storageExtension == null ? '' : fileExtension(safeLeaf);
+    const stem = untrustedExtension
+      ? safeLeaf.slice(0, -(untrustedExtension.length + 1))
+      : safeLeaf;
+    const storageLeaf = storageExtension == null ? stem : `${stem}.${storageExtension}`;
+    const flatName = flattenArtifactPath(
+      storageLeaf,
+      FILENAME_SEGMENT_MAX_BYTES - fileId.length - 2,
+    );
     const storageFileName = `${fileId}__${flatName}`;
     const retentionExpiry = await getRetentionExpiry(
       {
@@ -543,7 +557,7 @@ export function createChannelInboundFileService(
         if (!sniffedImage) {
           return skipResult(ref, filename, 'invalid_content');
         }
-        if (!SUPPORTED_IMAGE_MIMES.has(sniffedImage)) {
+        if (!INBOUND_IMAGE_EXTENSIONS.has(sniffedImage)) {
           return skipResult(ref, filename, 'unsupported_type');
         }
         if (!allowsMime(sniffedImage, buffer.length)) {

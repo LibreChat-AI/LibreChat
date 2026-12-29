@@ -482,6 +482,14 @@ describe('createActionTool OAuth flow cancellation', () => {
     );
     expect(loginCall[0]).toBe('action-user:action-1:oauth_login:thread-1:run-1');
     expect(loginCall[3]).toBe(signal);
+
+    /** The stored prompt ends with an empty link; a missing one would be lost on the way. */
+    const ended = JSON.parse(JSON.stringify(mockEmitChunk.mock.calls.at(-1)[1]));
+    expect(ended.data).toMatchObject({
+      id: 'step-1',
+      delta: { tool_calls: [{ id: 'tool-call-1', name: 'action-tool' }], auth: '' },
+    });
+    expect(ended.data.delta).not.toHaveProperty('expires_at');
   });
 });
 

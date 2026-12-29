@@ -12,6 +12,7 @@ import {
   resolveResponseContinuation,
 } from './persistence';
 import { buildRunToolSet } from '../tools';
+import { responseForwards } from './types';
 
 describe('Responses assistant history projection', () => {
   it('distinguishes a completed client handoff from completed, failed and cancelled execution', () => {
@@ -52,6 +53,23 @@ describe('Responses assistant history projection', () => {
     });
     expect(completed.content[0]).toMatchObject({
       tool_call: { output: '', runStepStatus: 'completed', clientToolCall: true },
+    });
+  });
+
+  it('stores a call that went through the dispatcher tool as the model made it', () => {
+    const args = JSON.stringify({ name: 'lookup', arguments: '{"q":1}' });
+    const dispatched = { name: 'lookup', args: '{"q":1}' };
+    const ids = { call_id: 'call', status: 'completed' as const };
+    const { content } = projectResponseMessage({
+      status: 'completed',
+      output: [
+        { ...ids, type: 'function_call', id: 'fc', name: 'lookup', arguments: '{"q":1}' },
+        { ...ids, type: 'function_call_output', id: 'fco', output: 'found' },
+      ],
+      [responseForwards]: new Map([['call', { args, dispatched }]]),
+    });
+    expect(content[0]).toMatchObject({
+      tool_call: { id: 'call', name: 'call_tool', args, dispatched, output: 'found' },
     });
   });
 

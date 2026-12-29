@@ -317,6 +317,21 @@ describe('stopGeneration', () => {
     expect(calls.convos).toHaveLength(1);
   });
 
+  it('records a Discord stop even before the first word', async () => {
+    const jobData = makeJobData({
+      trigger: { delivery: { event: { type: 'discord.ask', id: 'ask', occurredAt: CREATED } } },
+    });
+    const { deps, calls } = makeDeps({ jobData, text: '', content: [] });
+    await stopGeneration(input(), deps);
+    expect(calls.saved).toContainEqual(
+      expect.objectContaining({
+        messageId: 'response-msg',
+        unfinished: true,
+        metadata: expect.objectContaining({ stopped: true }),
+      }),
+    );
+  });
+
   it('keeps a batched prefix out of model history when Stop owns persistence', async () => {
     const { deps, calls } = makeDeps({ jobData: makeJobData({ assistantBatch: true }) });
     setPiiRegexProgramSizer(getPiiRegexProgramSize);

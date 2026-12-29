@@ -4,6 +4,7 @@ import { useQueryClient, replaceEqualDeep } from '@tanstack/react-query';
 import type { TConversation, ConversationListParams } from 'librechat-data-provider';
 import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 import type { ConversationCursorData } from '~/utils/convos';
+import type { ActiveJobsResponse } from '~/data-provider';
 import {
   isNotFoundError,
   findConvoInAllQueries,
@@ -11,6 +12,7 @@ import {
   isConvoInAggregateCaches,
 } from '~/utils';
 import { REPLY_NOTIFICATION_DEFAULTS, useReplyAlertPreferences } from './replyNotificationSettings';
+import { runningChats } from '~/components/Conversations/running';
 import { useActiveJobs } from '~/data-provider';
 
 /**
@@ -393,6 +395,30 @@ const mergeTimestamps = async (
 };
 
 /**
+ * One key can start any number of API runs at once, so their chats cost at most one refresh of the
+ * lists for each active-jobs answer, instead of a request each: `batch` holds those that ended
+ * together, and `isNew` says that one began in a chat no list holds yet. The open chat, and one that
+ * ends alone, are read like any other.
+ */
+const findApiChats = (
+  queryClient: QueryClient,
+  previous: ActiveJobsResponse,
+  current: ActiveJobsResponse,
+  ended: readonly string[],
+): { batch: string[]; isNew: boolean } => {
+  const cache = queryClient.getQueryCache();
+  const isOpen = (id: string) =>
+    (cache.find([QueryKeys.messages, id])?.getObserversCount() ?? 0) > 0;
+  const batch = ended.filter((id) => previous.answering?.[id] != null && !isOpen(id));
+  return {
+    batch: batch.length > 1 ? batch : [],
+    isNew: Object.keys(current.answering ?? {}).some(
+      (id) => previous.answering?.[id] == null && !isConvoInAggregateCaches(queryClient, id),
+    ),
+  };
+};
+
+/**
  * Notices replies that finish without this tab holding the stream.
  *
  * `finalHandler` covers the tab that is sitting on the conversation, but navigating elsewhere
@@ -425,7 +451,6 @@ export default function useReplyWatcher() {
     focusedRefreshMs,
   } = useReplyAlertPreferences();
   const { data: activeJobsData } = useActiveJobs();
-  const activeJobIds = activeJobsData?.activeJobIds;
   /** A completion fetch can outlive the watcher. Signing out or switching accounts unmounts
    *  it, and a response for the previous session must not write into the caches the next
    *  one reads. Tracked on unmount rather than in the jobs effect's cleanup: that effect
@@ -438,7 +463,7 @@ export default function useReplyWatcher() {
       mountedRef.current = false;
     };
   }, []);
-  const runningRef = useRef<Set<string> | null>(null);
+  const jobsRef = useRef<ActiveJobsResponse | null>(null);
   /** Reply stamps whose list refetch has already been attempted for a conversation no cache
    *  knows, keyed by id. Keyed on the stamp rather than the id alone so a later reply to the
    *  same conversation earns a fresh attempt, while repeated polls carrying the same reply do
@@ -450,19 +475,30 @@ export default function useReplyWatcher() {
   useEffect(() => {
     /* `useActiveJobs` does not retry: a failed poll reads as no information, not as
        every running job having finished. */
-    if (activeJobIds === undefined) {
+    if (activeJobsData?.activeJobIds === undefined) {
       return;
     }
-    const running = new Set(activeJobIds);
-    const previous = runningRef.current;
-    runningRef.current = running;
+    const running = runningChats(activeJobsData);
+    const previous = jobsRef.current;
+    jobsRef.current = activeJobsData;
 
     if (previous === null) {
       return;
     }
 
-    for (const conversationId of previous) {
-      if (running.has(conversationId)) {
+    const ended = [...runningChats(previous)].filter((id) => !running.has(id));
+    const { batch, isNew } = findApiChats(queryClient, previous, activeJobsData, ended);
+    if (batch.length > 0 || isNew) {
+      batch.forEach((id) => queryClient.invalidateQueries([QueryKeys.messages, id]));
+      refreshConversationLists(queryClient, batch).catch(() => {
+        if (mountedRef.current) {
+          queryClient.invalidateQueries([QueryKeys.allConversations]);
+        }
+      });
+    }
+
+    for (const conversationId of ended) {
+      if (batch.includes(conversationId)) {
         continue;
       }
       /* Successive jobs can keep the same conversation continuously active. A stamp delivered
@@ -496,7 +532,7 @@ export default function useReplyWatcher() {
           queryClient.invalidateQueries([QueryKeys.allConversations]);
         });
     }
-  }, [activeJobIds, queryClient]);
+  }, [activeJobsData, queryClient]);
 
   useEffect(() => {
     const cache = queryClient.getQueryCache();

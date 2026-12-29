@@ -2,17 +2,21 @@
  * @jest-environment jsdom
  */
 import { useContext } from 'react';
+import { createStore, Provider } from 'jotai';
 import { Constants, ContentTypes, Tools } from 'librechat-data-provider';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { TAttachment, TMessageContentParts } from 'librechat-data-provider';
 import type { ActivityPhaseGroupProps } from '../ActivityPhaseGroup';
+import type { ToolProgress } from '../../../core/parts/progress';
+import { MessagePartsHostProvider, setDefaultMessagePartsHost } from '../../../react/host';
 import { GeneratedToolLabelContext } from '../../../react/parts/disclosure';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { MessageSurfaceContext } from '../../../react/messages/surface';
-import { setDefaultMessagePartsHost } from '../../../react/host';
+import { toolProgressFamily } from '../../../react/stream/progress';
 import PackageActivityPhaseGroup from '../ActivityPhaseGroup';
 import { ROW_GLYPH_SLOT, TOOL_ROW_CLASSES } from '../rows';
 import { initEnglish } from '../../../__fixtures__/i18n';
+import { ptcTraceKey } from '../../../react/stream/ptc';
 import { FOLD_EASING } from '../PhaseLabel';
 import { useFailedReveal } from '../reveal';
 import { foldHolds } from '../fold';
@@ -547,6 +551,27 @@ describe('ActivityPhaseGroup failure fast path', () => {
     expect(screen.queryByTestId('failed-reveal-pill')).not.toBeInTheDocument();
   });
 
+  test('says beside the title how many calls the reviewer kept from running', () => {
+    const rejected = toPart(
+      {
+        name: 'lookup',
+        output: 'Blocked: no',
+        runStepStatus: 'completed',
+        approval: { decision: 'reject' },
+      },
+      'r1',
+    );
+    render(
+      <ActivityPhaseGroup labelPart={labelPart} hasContent spanParts={[okCall, rejected]}>
+        <div />
+      </ActivityPhaseGroup>,
+    );
+    expect(screen.getByRole('button', { name: `${LABEL}, 1 not run` })).toHaveTextContent(
+      '· 1 not run',
+    );
+    expect(screen.queryByTestId('failed-reveal-pill')).not.toBeInTheDocument();
+  });
+
   test('counts only tool calls in the phase, not reasoning, labels or missing stream slots', () => {
     const thought = {
       type: ContentTypes.THINK,
@@ -875,6 +900,44 @@ describe('ActivityPhaseGroup open live header', () => {
       activity_label_type: 'batch',
       pending: false,
     }) as unknown as TMessageContentParts;
+
+  test('says how far the running call is while its row is folded away', () => {
+    const store = createStore();
+    const intent = 'Reading the roadmap card';
+    render(
+      <Provider store={store}>
+        <MessagePartsHostProvider
+          host={createMessagePartsHost({ useMessage: () => ({ messageId: 'reply' }) })}
+        >
+          <ActivityPhaseGroup
+            labelPart={makeLabelPart('')}
+            hasContent
+            liveParts={[runningCall(intent)]}
+          >
+            <div />
+          </ActivityPhaseGroup>
+        </MessagePartsHostProvider>
+      </Provider>,
+    );
+    const report = (value: ToolProgress | null) => {
+      act(() => store.set(toolProgressFamily(ptcTraceKey('reply', 'r1')), value));
+      settle();
+    };
+    expect(screen.queryByTestId('live-phase-progress')).toBeNull();
+
+    report({ progress: 5, total: 12, message: 'Reading sales.csv' });
+    const text = '5 of 12 · Reading sales.csv';
+    expect(screen.getByTestId('live-phase-progress')).toHaveTextContent(text);
+    expect(screen.getByRole('button')).toHaveAccessibleName(`${intent} ${text}`);
+
+    report(null);
+    expect(screen.queryByTestId('live-phase-progress')).toBeNull();
+
+    report({ progress: 6, total: 12 });
+    fireEvent.click(screen.getByRole('button'));
+    settle();
+    expect(screen.queryByTestId('live-phase-progress')).toBeNull();
+  });
 
   test("does not repeat the newest call's intent, which is its own row", () => {
     const intent = 'Reading the roadmap card so edits preserve project choices';

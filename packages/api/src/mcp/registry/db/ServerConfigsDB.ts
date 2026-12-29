@@ -113,6 +113,7 @@ function sanitizeUserManagedOAuthConfig(config: ParsedServerConfig): ParsedServe
     forward_audience_on_refresh: _forwardAudienceOnRefresh,
     send_resource_parameter: _sendResourceParameter,
     skip_offline_access_consent_prompt: _skipOfflineAccessConsentPrompt,
+    skip_issuer_check: _skipIssuerCheck,
     ...oauth
   } = config.oauth;
   return {

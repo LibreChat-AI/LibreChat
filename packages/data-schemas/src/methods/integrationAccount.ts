@@ -19,9 +19,12 @@ import type {
 } from 'librechat-data-provider';
 import type { IntegrationAccountRecord } from '~/models/integrationAccount';
 import type { IToken } from '~/types';
-import { createIntegrationAccountModel } from '~/models/integrationAccount';
+import {
+  createIntegrationAccountModel,
+  createIntegrationNoticeModel,
+} from '~/models/integrationAccount';
+import { getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
-import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { decryptV2, decryptV3, encryptV2, encryptV3 } from '~/crypto';
 import { createChannelIndexGate } from './channelIndexes';
 import { createTokenModel } from '~/models/token';
@@ -35,6 +38,15 @@ const MISSING_ERR = { ok: false, error: { code: 'missing' } } as const;
 const CONFLICT_ERR = { ok: false, error: { code: 'conflict' } } as const;
 
 type Row = IntegrationAccountRecord;
+
+/** The token exists but could not be decoded. A failed query is a separate, retryable error. */
+export class UnreadableIntegrationToken extends Error {
+  constructor() {
+    super('The integration credential could not be decoded');
+    this.name = 'UnreadableIntegrationToken';
+  }
+}
+
 export type IntegrationAccountRef =
   | string
   | { provider: IntegrationProvider; host?: string; accountId: string };
@@ -77,6 +89,23 @@ export interface IntegrationAccountDraft
   clientId?: string;
 }
 export interface IntegrationAccounts {
+  beginRemoval(user: string, id: string): Promise<boolean>;
+  claimRemoval(user: string, id: string, until: Date): Promise<'check' | 'ready' | 'busy'>;
+  prepareRemoval(
+    user: string,
+    id: string,
+    until: Date,
+    result: { ok: true; lineage?: string } | { ok: false },
+  ): Promise<boolean>;
+  pendingRemovals(limit: number): Promise<IntegrationAccount[]>;
+  deferUnreadable(user: string, id: string): Promise<boolean>;
+  shared(
+    account: IntegrationAccount,
+    departing?: { scope: string; generation: string },
+  ): Promise<boolean | 'unknown'>;
+  linked(user: string, lineage: string): Promise<boolean>;
+  notice(user: string, expiresAt: Date): Promise<void>;
+  hasNotice(user: string): Promise<boolean>;
   upsert(
     d: IntegrationAccountDraft,
     o?: { limit?: number; prior?: IntegrationAccountWithCredential | null },
@@ -172,7 +201,15 @@ function normCred(c: IntegrationCredentialRef): IntegrationCredentialRef {
   const [scope, identifier] = [c.scope.trim(), c.identifier.trim()];
   if (!scope || !identifier) throw new Error('Credential scope and identifier are required');
   const lineage = c.lineage?.trim();
-  return { type: c.type, scope, identifier, ...(lineage ? { lineage } : {}) };
+  const legacyLineage = c.legacyLineage?.trim();
+  return {
+    type: c.type,
+    scope,
+    identifier,
+    ...(lineage ? { lineage } : {}),
+    ...(c.generation ? { generation: c.generation } : {}),
+    ...(legacyLineage ? { legacyLineage } : {}),
+  };
 }
 
 function buildUpdateDoc(patch: IntegrationAccountPatch, fullAccount?: IntegrationProviderAccount) {
@@ -191,7 +228,10 @@ function buildUpdateDoc(patch: IntegrationAccountPatch, fullAccount?: Integratio
   } else if (patch.clientId !== undefined) {
     put('clientId', cleanText(patch.clientId, 'clientId'));
   }
-  if (patch.credential !== undefined) set.credential = normCred(patch.credential);
+  if (patch.credential !== undefined) {
+    set.credential = normCred(patch.credential);
+    unset.disconnectFailed = 1;
+  }
   if (patch.scopes !== undefined) set.scopes = normScopes(patch.scopes);
   if (patch.features !== undefined) {
     for (const f of integrationFeatures) {
@@ -225,6 +265,8 @@ function view(r: Row): IntegrationAccount {
       ...optional({ login: r.account.login, name: r.account.name, avatar: r.account.avatar }),
     },
     scopes: [...(r.scopes ?? [])],
+    ...(r.disconnecting && { disconnecting: true }),
+    ...(r.disconnectFailed && { disconnectFailed: true }),
     features: toFlags(r.features),
     defaults: toFlags(r.defaults),
     ...optional({
@@ -246,6 +288,7 @@ export function createIntegrationAccounts(
   mongoose: typeof import('mongoose'),
 ): IntegrationAccounts {
   const Model = createIntegrationAccountModel(mongoose);
+  const Notice = createIntegrationNoticeModel(mongoose);
   const TokenModel = createTokenModel(mongoose);
   const indexed = createChannelIndexGate(() => [Model, TokenModel]);
   const mine = () => tenantPartitionFilter('IntegrationAccount');
@@ -273,7 +316,164 @@ export function createIntegrationAccounts(
     return { userId, type, scope, identifier, base: { scope, userId, type, ...tokenMine() } };
   }
 
+  const pending = () => ({
+    disconnecting: true,
+    $or: [{ claimedUntil: null }, { claimedUntil: { $lte: new Date() } }],
+  });
   const accounts: IntegrationAccounts = {
+    async beginRemoval(user, id) {
+      assertMutable('Disconnecting an integration account');
+      const result = await Model.updateOne(
+        { user: requireUser(user), id, provider: 'github', ...mine() },
+        { $set: { disconnecting: true }, $unset: { disconnectFailed: 1 } },
+      );
+      return result.matchedCount === 1;
+    },
+    async claimRemoval(user, id, until) {
+      const claimed = await updateRow(
+        { user: requireUser(user), id, $and: [mine(), pending()] },
+        { $set: { claimedUntil: until } },
+      );
+      if (!claimed) return 'busy';
+      return claimed.removalReady ? 'ready' : 'check';
+    },
+    async prepareRemoval(user, id, until, result) {
+      // Only the current claimant may roll back, and only before any hook is withdrawn.
+      const saved = await Model.updateOne(
+        {
+          user: requireUser(user),
+          id,
+          claimedUntil: until,
+          removalReady: { $ne: true },
+          ...mine(),
+        },
+        result.ok
+          ? {
+              $set: {
+                removalReady: true,
+                ...(result.lineage && { 'credential.legacyLineage': result.lineage }),
+              },
+            }
+          : { $set: { disconnectFailed: true }, $unset: { disconnecting: 1, claimedUntil: 1 } },
+      );
+      return saved.matchedCount === 1;
+    },
+    async deferUnreadable(user, id) {
+      // Give a different worker a chance to read the credential after this lease expires.
+      const result = await Model.updateOne(
+        {
+          user: requireUser(user),
+          id,
+          disconnecting: true,
+          removalReady: true,
+          unreadableGrant: { $ne: true },
+          ...mine(),
+        },
+        { $set: { unreadableGrant: true } },
+      );
+      return result.modifiedCount === 1;
+    },
+    async pendingRemovals(limit) {
+      return runAsSystem(async () =>
+        (await Model.find(pending()).sort({ claimedUntil: 1 }).limit(limit).lean<Row[]>()).map(
+          view,
+        ),
+      );
+    },
+    async linked(user, lineage) {
+      return (
+        (await Model.exists({
+          user: requireUser(user),
+          'credential.type': 'pr_oauth',
+          'credential.lineage': lineage,
+          ...mine(),
+        }).read('primary')) != null
+      );
+    },
+    // GitHub grants span tenants. Expose only whether revoking a grant could affect a peer.
+    async shared(account, departing) {
+      return runAsSystem(async () => {
+        if (
+          await Model.exists({
+            id: { $ne: account.id },
+            provider: account.provider,
+            host: account.host,
+            'account.id': account.account.id,
+            $or: [{ clientId: account.clientId }, { clientId: null }],
+          }).read('primary')
+        )
+          return true;
+        // A sign-in reuses the scope, even when the GitHub identity changes. Only
+        // a link to the current generation identifies it without opening a peer's grant.
+        const legacy = await TokenModel.aggregate([
+          {
+            $match: {
+              type: 'pr_oauth',
+              identifier: `${account.provider}:${account.host}`,
+              expiresAt: { $gt: new Date() },
+            },
+          },
+          {
+            $project: {
+              scope: 1,
+              generation: { $concat: ['pr_oauth_generation:', { $toString: '$userId' }] },
+            },
+          },
+          {
+            $lookup: {
+              from: 'tokens',
+              localField: 'generation',
+              foreignField: 'scope',
+              as: 'current',
+            },
+          },
+          {
+            $lookup: {
+              from: 'integrationaccounts',
+              localField: 'scope',
+              foreignField: 'credential.scope',
+              as: 'linked',
+            },
+          },
+          {
+            $match: {
+              ...(departing && {
+                $nor: [{ scope: departing.scope, 'current.token': departing.generation }],
+              }),
+              $expr: {
+                $eq: [
+                  {
+                    $size: {
+                      $setIntersection: ['$current.token', '$linked.credential.generation'],
+                    },
+                  },
+                  0,
+                ],
+              },
+            },
+          },
+          { $limit: 1 },
+          { $project: { _id: 1 } },
+        ]).read('primary');
+        return legacy.length > 0 ? 'unknown' : false;
+      });
+    },
+    async notice(user, expiresAt) {
+      await Notice.updateOne(
+        { user: requireUser(user), ...mine() },
+        { $set: { expiresAt } },
+        { upsert: true },
+      );
+    },
+    async hasNotice(user) {
+      return (
+        (await Notice.exists({
+          user: requireUser(user),
+          ...mine(),
+          expiresAt: { $gt: new Date() },
+        })) != null
+      );
+    },
     async consent(draft, prior, { token, expiresInSeconds, limit }) {
       assertMutable('Storing an integration grant');
       const user = requireUser(draft.user);
@@ -295,10 +495,11 @@ export function createIntegrationAccounts(
         { $setOnInsert: { userId, type, scope, identifier, token: sealed, expiresAt } },
         { upsert: true, runValidators: true, setDefaultsOnInsert: true },
       );
+      const legacyLineage = prior?.credential.lineage ?? prior?.credential.legacyLineage;
       let result: IntegrationAccountUpsertResult;
       try {
         result = await accounts.upsert(
-          { ...draft, credential: { type, scope, identifier } },
+          { ...draft, credential: { type, scope, identifier, legacyLineage } },
           { limit, prior },
         );
       } catch (error) {
@@ -334,7 +535,12 @@ export function createIntegrationAccounts(
       if (options?.prior != null) {
         const { account: previous, credential } = options.prior;
         const row = await updateRow(
-          { ...acctFilter, id: previous.id, 'credential.scope': credential.scope },
+          {
+            ...acctFilter,
+            disconnecting: { $ne: true },
+            id: previous.id,
+            'credential.scope': credential.scope,
+          },
           updateDoc,
         );
         return row == null ? CONFLICT_ERR : { ok: true, value: view(row), created: false };
@@ -346,9 +552,9 @@ export function createIntegrationAccounts(
           return (await Model.exists(acctFilter)) ? CONFLICT_ERR : null;
         }
         const filter = legacy ? { ...acctFilter, 'credential.type': 'pr_oauth' } : acctFilter;
-        const row = await updateRow(filter, updateDoc);
+        const row = await updateRow({ ...filter, disconnecting: { $ne: true } }, updateDoc);
         if (row != null) return { ok: true, value: view(row), created: false };
-        if (legacy && (await Model.exists(acctFilter))) return CONFLICT_ERR;
+        if (await Model.exists(acctFilter)) return CONFLICT_ERR;
         return null;
       };
       const existing = await update();
@@ -570,8 +776,14 @@ export function createIntegrationAccounts(
       const expiresAt = new Date(row.expiresAt);
       if (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= now.getTime())
         return null;
-      const token = row.token.startsWith('v3:') ? decryptV3(row.token) : await decryptV2(row.token);
-      return { token, raw: row.token, expiresAt };
+      try {
+        const token = row.token.startsWith('v3:')
+          ? decryptV3(row.token)
+          : await decryptV2(row.token);
+        return { token, raw: row.token, expiresAt };
+      } catch {
+        throw new UnreadableIntegrationToken();
+      }
     },
 
     async deleteToken(user, id, expectedRaw) {
@@ -585,6 +797,7 @@ export function createIntegrationAccounts(
     async deleteForUser(user, tenantId) {
       // Plain erasure can run outside the target tenant context. Keep any ambient filter too.
       const partition = tenantId ? { $and: [{ tenantId }] } : mine();
+      await Notice.deleteMany({ user: requireUser(user), ...partition });
       return Model.deleteMany({ user: requireUser(user), ...partition });
     },
   };

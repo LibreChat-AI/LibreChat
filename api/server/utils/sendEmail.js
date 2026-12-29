@@ -3,9 +3,11 @@ const axios = require('axios');
 const FormData = require('form-data');
 const nodemailer = require('nodemailer');
 const handlebars = require('handlebars');
+const parseAddress = require('nodemailer/lib/addressparser');
 const { logger } = require('@librechat/data-schemas');
 const {
   isEnabled,
+  smtpAddresses,
   handleEmailError,
   readFileAsString,
   serviceRequestBudget,
@@ -101,15 +103,13 @@ const sendEmail = async ({ email, subject, payload, template, throwError = true 
     // Prepare common email data
     const fromName = process.env.EMAIL_FROM_NAME || process.env.APP_TITLE;
     const fromEmail = process.env.EMAIL_FROM;
-    const fromAddress = `"${fromName}" <${fromEmail}>`;
-    const toAddress = `"${payload.name}" <${email}>`;
 
     // Check if Mailgun is configured
     if (process.env.MAILGUN_API_KEY && process.env.MAILGUN_DOMAIN) {
       logger.debug('[sendEmail] Using Mailgun provider');
       return await sendEmailViaMailgun({
-        from: fromAddress,
-        to: toAddress,
+        from: `"${fromName}" <${fromEmail}>`,
+        to: `"${payload.name}" <${email}>`,
         subject: subject,
         html: html,
       });
@@ -155,15 +155,11 @@ const sendEmail = async ({ email, subject, payload, template, throwError = true 
     }
 
     const mailOptions = {
-      // Header address should contain name-addr
-      from: fromAddress,
-      to: toAddress,
-      envelope: {
-        // Envelope from should contain addr-spec
-        // Mistake in the Nodemailer documentation?
-        from: fromEmail,
-        to: email,
-      },
+      ...smtpAddresses(
+        parseAddress,
+        { name: fromName, address: fromEmail },
+        { name: payload.name, address: email },
+      ),
       subject: subject,
       html: html,
     };

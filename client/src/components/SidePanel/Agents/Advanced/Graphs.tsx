@@ -1,4 +1,4 @@
-import { useContext, useState, useMemo } from 'react';
+import { useContext, useState } from 'react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { Network, Workflow, Plus, Pencil, X } from 'lucide-react';
 import {
@@ -17,27 +17,15 @@ import {
   graphSubagentSchema,
   getSubagentGraphMemberCount,
   MAX_SUBAGENT_GRAPH_NODES,
-  AgentCapabilities,
-  EModelEndpoint,
-  Tools,
   isSubagentGraphsEnabled,
   MAX_SUBAGENTS,
   MAX_GRAPH_SUBAGENT_MEMBERS,
 } from 'librechat-data-provider';
-import type {
-  AgentSubagentGraph,
-  AgentSubagentGraphEdge,
-  TConfig,
-  Agent,
-} from 'librechat-data-provider';
+import type { AgentSubagentGraph, AgentSubagentGraphEdge } from 'librechat-data-provider';
 import type { AgentForm, OptionWithIcon } from '~/common';
-import {
-  collectReachableAgents,
-  findExecutionEnvironment,
-} from '~/hooks/Agents/useCodeApprovalMode';
 import { AgentPickerPortalContext, AddAgentSelect, useSelectableAgents } from './AgentList';
-import { useAgentPanelContext, useAgentsMapContext } from '~/Providers';
 import OrchestrationPattern from './OrchestrationPattern';
+import { useAgentPanelContext } from '~/Providers';
 import { CountPill, ToggleSetting } from './ui';
 import { useLocalize } from '~/hooks';
 
@@ -50,7 +38,6 @@ const endpoints = (value: string | string[]): string[] => (Array.isArray(value) 
 export default function Graphs({ currentAgentId }: { currentAgentId: string }) {
   const localize = useLocalize();
   const { agentsConfig } = useAgentPanelContext();
-  const agentsMap = useAgentsMapContext();
   const { control, getValues, setValue } = useFormContext<AgentForm>();
   const subagents = useWatch({ control, name: 'subagents' });
   const graphs = subagents?.graphs ?? [];
@@ -68,70 +55,6 @@ export default function Graphs({ currentAgentId }: { currentAgentId: string }) {
     id === currentAgentId || id === ''
       ? localize('com_ui_agent_graphs_self')
       : (getAgent(id)?.name ?? id);
-  const [codeEnabled, statefulSessions, codeEnvironmentId, codeEnvironmentIds, agentIds, edges] =
-    useWatch({
-      control,
-      name: [
-        'execute_code',
-        'stateful_code_sessions',
-        'code_environment_id',
-        'code_environment_ids',
-        'agent_ids',
-        'edges',
-      ],
-    });
-  const reachable = useMemo(() => {
-    const currentAgent: Agent = {
-      id: currentAgentId,
-      name: null,
-      description: null,
-      avatar: null,
-      created_at: 0,
-      provider: EModelEndpoint.openAI,
-      model: null,
-      model_parameters: getValues('model_parameters'),
-      tools: codeEnabled ? [Tools.execute_code] : [],
-      stateful_code_sessions: statefulSessions,
-      code_environment_id: codeEnvironmentId,
-      code_environment_ids: codeEnvironmentIds,
-      agent_ids: agentIds,
-      edges,
-      subagents,
-    };
-    return collectReachableAgents(
-      [currentAgent],
-      agentsMap,
-      [currentAgentId],
-      agentsConfig?.capabilities,
-    );
-  }, [
-    currentAgentId,
-    codeEnabled,
-    statefulSessions,
-    codeEnvironmentId,
-    codeEnvironmentIds,
-    agentIds,
-    edges,
-    subagents,
-    agentsMap,
-    agentsConfig?.capabilities,
-    getValues,
-  ]);
-  const statefulCodeSessions = agentsConfig?.statefulCodeSessions as
-    | TConfig['statefulCodeSessions']
-    | undefined;
-  const attachedCode =
-    agentsConfig?.capabilities.includes(AgentCapabilities.execute_code) &&
-    agentsConfig.capabilities.includes(AgentCapabilities.stateful_code_sessions) &&
-    reachable.agents.some(
-      (agent) =>
-        agent.stateful_code_sessions === true &&
-        agent.tools?.includes(Tools.execute_code) &&
-        findExecutionEnvironment(agent, statefulCodeSessions?.environments)?.type === 'attached',
-    );
-  const approvalEnabled =
-    agentsConfig?.toolApproval?.enabled === true ||
-    (statefulCodeSessions?.approvalsEnabled === true && attachedCode);
   const write = (next: AgentSubagentGraph[], active?: boolean) => {
     const value = getValues('subagents');
     setValue(
@@ -211,11 +134,6 @@ export default function Graphs({ currentAgentId }: { currentAgentId: string }) {
         </CountPill>
       }
     >
-      {approvalEnabled && (
-        <p role="note" className="text-text-warning text-sm">
-          {localize('com_ui_agent_graphs_approvals')}
-        </p>
-      )}
       {graphs.length > 0 && (
         <div className="flex items-center justify-between gap-3">
           <Label htmlFor="subagent-graphs-enabled">{localize('com_ui_agent_graphs_enable')}</Label>

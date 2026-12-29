@@ -1,11 +1,13 @@
 import { useRef, useMemo, useState, useLayoutEffect } from 'react';
 import { v4 as uuid } from 'uuid';
 import { Plus } from 'lucide-react';
+import { readPluginRefusalError } from '@librechat/chat';
 import { atom, useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Button, TooltipAnchor, useToastContext } from '@librechat/client';
 import { dataService, QueryKeys, MutationKeys } from 'librechat-data-provider';
 import type { TMessage, PlaygroundChange, PlaygroundState } from 'librechat-data-provider';
+import type { PluginRefusal } from '@librechat/chat';
 import { siblingIdxFamily } from '~/components/Chat/Messages/Thread/state';
 import { playgroundSession, playgroundEditing } from './state';
 import { getResponseErrorCode } from '~/utils/errors';
@@ -31,6 +33,8 @@ export default function Gap({
   const setSession = useSetAtom(playgroundSession);
   /** Keyboard focus reveals the control; a `:has()` variant here compiles to an unbounded rule. */
   const [keyboard, setKeyboard] = useState(false);
+  /** Why a plugin did not let the last try in. */
+  const [held, setHeld] = useState<PluginRefusal | null>(null);
   const store = useStore();
   const ownSession = useMemo(
     () =>
@@ -98,7 +102,9 @@ export default function Gap({
     },
     onError: async (error, change) => {
       const code = getResponseErrorCode(error);
-      if (store.get(playgroundSession)?.editor?.requestId === change.requestId) {
+      const kept = readPluginRefusalError(error);
+      setHeld(kept);
+      if (kept == null && store.get(playgroundSession)?.editor?.requestId === change.requestId) {
         showToast({ message: localize(playgroundReason(code)), status: 'error' });
       }
       await Promise.all([
@@ -130,6 +136,7 @@ export default function Gap({
   if (!editor && (covered || reason)) return null;
   const start = () => {
     if (editing) return;
+    setHeld(null);
     const draft = {
       role: message.isCreatedByUser ? ('assistant' as const) : ('user' as const),
       text: '',
@@ -144,6 +151,20 @@ export default function Gap({
         requestId: uuid(),
         parent: message.parentMessageId,
       },
+    });
+  };
+  const save = (sendUnchecked?: boolean) => {
+    if (!session || !editor || session.saving || refusal) return;
+    setHeld(null);
+    setSession({ ...session, saving: true });
+    mutate({
+      ...editor.draft,
+      revision: editor.revision,
+      requestId: editor.requestId,
+      action: 'insert',
+      parentMessageId: message.messageId,
+      ...(sendUnchecked === true && { sendUnchecked }),
+      ...(editor.draft.role === 'assistant' && selection && { selection }),
     });
   };
   const shown = 'opacity-100';
@@ -205,18 +226,9 @@ export default function Gap({
               requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }));
             }}
             onChange={(draft) => setSession({ ...session, editor: { ...editor, draft } })}
-            onSave={() => {
-              if (session.saving || refusal) return;
-              setSession({ ...session, saving: true });
-              mutate({
-                ...editor.draft,
-                revision: editor.revision,
-                requestId: editor.requestId,
-                action: 'insert',
-                parentMessageId: message.messageId,
-                ...(editor.draft.role === 'assistant' && selection && { selection }),
-              });
-            }}
+            held={held}
+            onSave={() => save()}
+            onSkip={() => save(true)}
           />
         ) : null}
       </Reveal>

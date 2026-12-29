@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { context, ROOT_CONTEXT } from '@opentelemetry/api';
-import { logger, runAsSystem } from '@librechat/data-schemas';
-import type { AgentTriggerWait } from '@librechat/data-schemas';
+import {
+  logger,
+  runAsSystem,
+  AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
+  AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
+} from '@librechat/data-schemas';
+import type { AgentTriggerAway, AgentTriggerWait } from '@librechat/data-schemas';
 import type { AgentTriggerExecutionResult } from './host';
 import type { StartGivenUp } from './wait';
 import {
@@ -14,6 +19,7 @@ import {
   STARTS_GIVEN_UP,
   START_NO_CAPACITY,
 } from './wait';
+import { awayOf, awayUntil, createAbsence, mayHaveStarted, nextTry, overdue } from './away';
 import { withDetachedTelemetry } from '~/protection/detached';
 import { createAgentTriggerBatchEnvelope } from './batch';
 import { AgentTriggerDispatchError } from './dispatch';
@@ -37,6 +43,15 @@ const MAX_RETRY_AFTER_MS = 24 * 60 * 60_000;
  */
 const SETTLE_RETRY_MS = 30_000;
 export const SETTLE_RETRY_CAP_MS: number = 15 * 60_000;
+/** Deliveries of a background result, which is brought to its chat however long that takes. */
+const KEPT_RESULTS: ReadonlySet<string> = new Set([
+  AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
+  AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
+]);
+const isKept = ({
+  requiredWorkerCapability,
+}: Pick<AgentTriggerDeliveryRecord, 'requiredWorkerCapability'>): boolean =>
+  requiredWorkerCapability != null && KEPT_RESULTS.has(requiredWorkerCapability);
 const MAX_FAILURE_CODE_LENGTH = 128;
 const MAX_FAILURE_MESSAGE_LENGTH = 2048;
 
@@ -177,10 +192,14 @@ export interface AgentTriggerDeliveryRecord {
   history?: ReadonlyArray<{
     attempt: number;
     outcome: 'succeeded' | 'retry' | 'dead';
-    error?: Pick<AgentTriggerDeliveryFailure, 'certainty'>;
+    error?: Pick<AgentTriggerDeliveryFailure, 'certainty' | 'status'>;
   }>;
   /** How long its run may wait to start. */
   wait?: AgentTriggerWait;
+  /** Since when it waits for a run process. */
+  away?: AgentTriggerAway;
+  /** When its source wants the run to have started at the latest. */
+  startBy?: Date;
   handling?: {
     status: 'started' | 'applied' | 'completed_no_action' | 'failed' | 'cancelled';
     conversationId: string;
@@ -244,6 +263,7 @@ export interface AgentTriggerDeliveryStore {
     availableAt: Date;
     completionSettleUntil?: Date;
     wait?: AgentTriggerWait;
+    away?: AgentTriggerAway;
   }) => Promise<boolean | 'expedited'>;
   complete: (input: {
     id: string;
@@ -290,6 +310,9 @@ export interface AgentTriggerDeliveryEngineOptions {
   /** How long a run nobody waits on in person may wait to start. Unset, such a delivery is
    *  refused, retried and given up like any other. */
   startWithinMs?: () => Promise<number>;
+  /** How long a run may wait for a run process that takes it. Unset or 0, a run that none took is
+   *  retried and given up like any other. */
+  awayWithinMs?: () => Promise<number>;
   /** How long a dead-lettered delivery is kept for review before it expires; unset keeps it until an operator acts. */
   deadLetterRetentionMs?: number;
 }
@@ -301,12 +324,15 @@ export interface AgentTriggerDeliveryEngineDeps {
     options?: {
       signal?: AbortSignal;
       attempt?: number;
+      inDoubt?: boolean;
       maxAttempts?: number;
       deliveryClaimToken?: string;
       completionSettleUntil?: Date;
       requiredWorkerCapability?: string;
     },
   ) => Promise<AgentTriggerExecutionResult>;
+  /** Gives a run the original of a text that its row keeps sealed. The row stays as it is. */
+  open?: (envelope: unknown) => Promise<unknown>;
   /** Source-owned terminalization must commit before its delivery can become
    * dead, including recovery after a crash that exhausted the attempt budget. */
   settleSourceBeforeDeadLetter?: (
@@ -469,7 +495,7 @@ export function createAgentTriggerDeliveryEngine(
   const retryBaseMs = positiveInteger(options.retryBaseMs, DEFAULT_RETRY_BASE_MS, 'retryBaseMs');
   const retryCapMs = positiveInteger(options.retryCapMs, DEFAULT_RETRY_CAP_MS, 'retryCapMs');
   const tickMs = positiveInteger(options.tickMs, DEFAULT_TICK_MS, 'tickMs');
-  const startWithinMs = options.startWithinMs;
+  const { startWithinMs, awayWithinMs } = options;
   const deadLetterRetentionMs =
     options.deadLetterRetentionMs == null
       ? undefined
@@ -482,6 +508,7 @@ export function createAgentTriggerDeliveryEngine(
   const random = deps.random ?? Math.random;
   const workerId = deps.workerId ?? `${process.pid}-${randomUUID()}`;
   const controllers = new Map<AbortController, string>();
+  const absence = createAbsence();
   let idleStreak = 0;
   /** Future eligibility times this process has seen (sorted, deduplicated, bounded); the
    *  idle timer never sleeps past the earliest, so retries and defers are claimed when
@@ -579,6 +606,55 @@ export function createAgentTriggerDeliveryEngine(
     });
   };
 
+  /** Whether nobody tried a waiting run in its time. A background result has no such end. */
+  const isOverdue = async (delivery: AgentTriggerDeliveryRecord): Promise<boolean> => {
+    const { away } = delivery;
+    if (away == null || isKept(delivery)) return false;
+    const withinMs = (await awayWithinMs?.()) ?? 0;
+    return withinMs > 0 && overdue({ ...delivery, away }, now(), withinMs);
+  };
+
+  /**
+   * Keeps a run that no run process took until one does, without using up an attempt. Answers
+   * whether that was decided here: a run that an earlier attempt may have started is not called
+   * missed at the end of its time, and a background result is never given up. Both go on as after
+   * any other failure then.
+   */
+  const waitForReturn = async (
+    delivery: AgentTriggerDeliveryRecord,
+    attempt: number,
+    at: Date,
+    { inDoubt, wait }: { inDoubt: boolean; wait?: AgentTriggerWait },
+  ): Promise<boolean> => {
+    const withinMs = (await awayWithinMs?.()) ?? 0;
+    if (withinMs <= 0) return false;
+    const away = awayOf(delivery, absence.refused(at), at);
+    const until = awayUntil(delivery, away, withinMs);
+    if (until.getTime() <= at.getTime()) {
+      if (inDoubt || isKept(delivery)) return false;
+      await giveUp(delivery, attempt, wait, START_EXPIRED);
+      return true;
+    }
+    const availableAt = nextTry(away, until, at, random);
+    noteEligibleAt(availableAt);
+    const waiting = await deps.store.defer({
+      id: delivery.id,
+      workerId,
+      claimToken: delivery.claimToken,
+      attempt,
+      availableAt,
+      away,
+      ...(wait != null && { wait }),
+    });
+    if (waiting && delivery.away == null) {
+      logger.info('[agent-triggers] delivery waits for a run process', {
+        deliveryKey: delivery.deliveryKey,
+        startBy: until.toISOString(),
+      });
+    }
+    return true;
+  };
+
   const processDelivery = async (delivery: AgentTriggerDeliveryRecord): Promise<void> => {
     const userId = String(delivery.user);
     const windowMs =
@@ -614,6 +690,10 @@ export function createAgentTriggerDeliveryEngine(
     const code = windowMs == null ? undefined : expired(delivery, now().getTime());
     if (code != null) {
       await giveUp(delivery, delivery.attempts, kept().wait, code);
+      return;
+    }
+    if (await isOverdue(delivery)) {
+      await giveUp(delivery, delivery.attempts, kept().wait, START_EXPIRED);
       return;
     }
 
@@ -679,6 +759,7 @@ export function createAgentTriggerDeliveryEngine(
       return;
     }
 
+    const doubt = mayHaveStarted(delivery);
     const controller = new AbortController();
     controllers.set(controller, userId);
     if (stopped || cancelledUsers.has(userId)) {
@@ -688,14 +769,19 @@ export function createAgentTriggerDeliveryEngine(
       let result: AgentTriggerExecutionResult;
       try {
         const members = await deps.store.getBatch(delivery);
+        const [root, ...others] = await Promise.all(
+          [delivery, ...members].map(async ({ deliveryKey, envelope }) => ({
+            deliveryKey,
+            envelope: deps.open ? await deps.open(envelope) : envelope,
+          })),
+        );
         const dispatchEnvelope =
-          members.length === 0
-            ? delivery.envelope
-            : createAgentTriggerBatchEnvelope(delivery, members);
+          others.length === 0 ? root.envelope : createAgentTriggerBatchEnvelope(root, others);
         result = await deps.dispatch(dispatchEnvelope, {
           signal: controller.signal,
           attempt,
           ...((delivery.requeueCount ?? 0) > 0 && { requeued: true }),
+          ...(doubt && { inDoubt: true }),
           maxAttempts,
           deliveryClaimToken: delivery.claimToken,
           ...(delivery.completionSettleUntil != null && {
@@ -705,9 +791,18 @@ export function createAgentTriggerDeliveryEngine(
             requiredWorkerCapability: delivery.requiredWorkerCapability,
           }),
         });
+        absence.over();
       } catch (error) {
         const attemptedAt = now();
         const deletionCancelled = controller.signal.aborted && cancelledUsers.has(userId);
+        if (
+          !deletionCancelled &&
+          error instanceof AgentTriggerExecutionError &&
+          error.notTaken &&
+          (await waitForReturn(delivery, attempt, attemptedAt, { inDoubt: doubt, ...kept() }))
+        ) {
+          return;
+        }
         const deletionRejected = isAccountDeletionDeferral(error);
         const runtimeNotReady = isRuntimeReadinessDeferral(error);
         if (

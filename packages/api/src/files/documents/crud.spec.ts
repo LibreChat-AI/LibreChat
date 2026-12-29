@@ -50,6 +50,18 @@ describe('Document Parser', () => {
     });
   });
 
+  test('parseDocument() parses text from docx with mixed-case or parameterized MIME type', async () => {
+    const file = {
+      originalname: 'sample.docx',
+      path: path.join(__dirname, 'sample.docx'),
+      mimetype:
+        'Application/VND.OpenXMLFormats-OfficeDocument.WordProcessingML.Document; charset=binary',
+    } as Express.Multer.File;
+
+    const document = await parseDocument({ file });
+    expect(document.text).toBe('This is a sample DOCX file.\n\n');
+  });
+
   test('parseDocument() keeps each docx table row together as CSV', async () => {
     const text = await parseBody(
       paragraph('Intro paragraph.') +

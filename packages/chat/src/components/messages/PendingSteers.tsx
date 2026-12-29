@@ -5,6 +5,7 @@ import { cn, Button, TooltipAnchor, useLocalize } from '@librechat/client';
 import type { ReactElement, NamedExoticComponent } from 'react';
 import type { TMessage } from 'librechat-data-provider';
 import type { SteerReceiptState } from '../composer/steering/Receipt';
+import type { IsAnswered } from '../../core/steer/pause';
 import useSteerCancel, {
   useSteerMoveToQueue,
   useSteerRehome,
@@ -15,9 +16,11 @@ import useSteerEscalate from '../../react/steering/useSteerEscalate';
 import { pendingSteersByConvoId } from '../../react/steer/atoms';
 import EscalateNowButton from '../composer/EscalateNowButton';
 import { useMessagesHost } from '../../react/messages/host';
+import { useIsAnswered } from '../../react/parts/inputs';
 import { useMessagePartsHost } from '../../react/host';
 import { useBranchTail } from '../../react/latest';
 import { getMessageRowWidthClass } from './width';
+import { getUnsentText } from '../errors/unsent';
 import { NAV_CLEARANCE } from '../parts/rows';
 import SteerPart from '../parts/SteerPart';
 
@@ -41,17 +44,18 @@ function resolvePaused(
   conversationId: string,
   latestMessage: TMessage | null,
   fallbackPaused: boolean | undefined,
+  isAnswered: IsAnswered,
 ): boolean {
   if (cachedMessages.length > 1) {
     if (paneConversationId === conversationId && latestMessage != null) {
-      return hasLiveRunPause(latestMessage);
+      return hasLiveRunPause(latestMessage, undefined, isAnswered);
     }
-    return cachedMessages.some((message) => hasLiveRunPause(message));
+    return cachedMessages.some((message) => hasLiveRunPause(message, undefined, isAnswered));
   }
   if (fallbackPaused != null) {
     return fallbackPaused;
   }
-  return cachedMessages.length === 1 && hasLiveRunPause(cachedMessages[0]);
+  return cachedMessages.length === 1 && hasLiveRunPause(cachedMessages[0], undefined, isAnswered);
 }
 
 function PendingSteers({
@@ -71,6 +75,7 @@ function PendingSteers({
   const [movingId, setMovingId] = useState<string | null>(null);
   const escalating = useSteerEscalating(conversationId);
   const paneConversationId = usePaneConversationId(index);
+  const isAnswered = useIsAnswered();
   const cached = useMessagesHost().useConversationMessages(conversationId, true);
   const latestMessage = useBranchTail(
     paneConversationId,
@@ -91,13 +96,15 @@ function PendingSteers({
    *  renders for every streamed delta, and the pause check walks every part of every message:
    *  with nothing pending that walk would run for each delta of each run, for no row. */
   const cachedMessages = cached ?? [];
-  const fallbackPaused = cached == null ? undefined : hasLiveRunPause(cached);
+  const fallbackPaused =
+    cached == null ? undefined : hasLiveRunPause(cached, undefined, isAnswered);
   const paused = resolvePaused(
     cachedMessages,
     paneConversationId,
     conversationId,
     latestMessage,
     fallbackPaused,
+    isAnswered,
   );
 
   const queueSteer = async (steer: (typeof steers)[number]) => {
@@ -126,6 +133,14 @@ function PendingSteers({
       showToast({ message: localize('com_ui_steer_moved_to_queue'), status: 'info' });
     }
   };
+  const failureText = ({ refusal, deliveryUncertain }: (typeof steers)[number]) => {
+    if (refusal != null) {
+      return getUnsentText(localize, refusal);
+    }
+    return localize(
+      deliveryUncertain === true ? 'com_ui_steer_delivery_uncertain' : 'com_ui_steer_failed_inline',
+    );
+  };
   const cancelPendingSteer = async (steer: (typeof steers)[number]) => {
     if (movingId != null) {
       return;
@@ -153,6 +168,7 @@ function PendingSteers({
       {steers.map((steer) => {
         const deliveryUncertain = steer.deliveryUncertain === true;
         const retrySafe = !isLegacyDeliveryUncertain(steer);
+        const { refusal } = steer;
         const quoteCount = steer.quotes?.length ?? 0;
         let receiptState: SteerReceiptState = 'delivered';
         if (steer.status === 'sending') {
@@ -186,16 +202,21 @@ function PendingSteers({
                     </span>
                   </span>
                 )}
-                <span className="text-text-destructive">
-                  {localize(
-                    deliveryUncertain
-                      ? 'com_ui_steer_delivery_uncertain'
-                      : 'com_ui_steer_failed_inline',
-                  )}
+                <span role="status" className="text-text-destructive min-w-0 wrap-anywhere">
+                  {failureText(steer)}
                 </span>
-                {retrySafe && (
+                {retrySafe && refusal?.failed !== false && (
                   <Button type="button" onClick={() => retry(steer.steerId)} variant="text-action">
-                    {localize('com_ui_retry')}
+                    {localize(refusal == null ? 'com_ui_retry' : 'com_ui_try_again')}
+                  </Button>
+                )}
+                {refusal?.canSend === true && (
+                  <Button
+                    type="button"
+                    onClick={() => retry(steer.steerId, { sendUnchecked: true })}
+                    variant="text-action"
+                  >
+                    {localize('com_ui_plugin_send_anyway')}
                   </Button>
                 )}
                 {!deliveryUncertain && (
@@ -207,7 +228,7 @@ function PendingSteers({
                     {localize('com_ui_edit')}
                   </Button>
                 )}
-                {!deliveryUncertain && (
+                {!deliveryUncertain && refusal == null && (
                   <Button
                     type="button"
                     onClick={() => sendAsNew(steer.steerId)}

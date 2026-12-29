@@ -1,7 +1,12 @@
 import { Tokenizer as AiTokenizer } from 'ai-tokenizer';
-import { Providers, TitleMethod, StandardGraph } from '@librechat/agents';
 import { AIMessage, HumanMessage, SystemMessage } from '@librechat/agents/langchain/messages';
 import { ContentTypes, DEFAULT_MAX_RETAINED_TOOL_COUNT_CHARS } from 'librechat-data-provider';
+import {
+  Providers,
+  TitleMethod,
+  StandardGraph,
+  IMAGE_TOKEN_SAFETY_MARGIN,
+} from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { TMessage } from 'librechat-data-provider';
 import type { LCTool } from '@librechat/agents';
@@ -106,7 +111,31 @@ describe('countFormattedMessageTokens media blocks', () => {
         counter(new HumanMessage({ content: [text, block] })) -
         counter(new HumanMessage({ content: [text] }));
       const video = `data:video/mp4;base64,${base64(10)}`;
+      const pdf = 'A'.repeat(150_000);
+      const file_data = `data:application/pdf;base64,${pdf}`;
       const blocks = [
+        { type: 'input_file', filename: 'report.pdf', file_data },
+        { type: 'input_file', filename: 'report.pdf', file_data: pdf },
+        { type: 'input_file', file_id: 'file-123' },
+        { type: 'input_image', file_id: 'file-123' },
+        { type: 'input_file', file_url: 'https://example.com/report.pdf' },
+        { type: 'input_file', file_data: 'data:text/plain;base64,SGVsbG8=' },
+        { type: 'file', file: { filename: 'report.pdf', file_data } },
+        { type: 'file', source_type: 'base64', mime_type: 'application/pdf', data: pdf },
+        { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: pdf } },
+        { type: 'document', source: { type: 'text', data: 'Hello' } },
+        { type: 'media', mimeType: 'application/pdf', data: pdf },
+        { type: 'media', mimeType: 'application/pdf', fileUri: 'gs://bucket/pdf' },
+        { type: 'media', mimeType: 'image/png', data: 'AAAA' },
+        { type: 'text', text: 'File: "ledger.csv"\n\n' + '7,Zoë,12.50\n'.repeat(4000) },
+        { type: 'media', mimeType: 'text/plain', data: 'SGVsbG8=' },
+        { type: 'media', mimeType: 'audio/mpeg', data: pdf },
+        { type: 'media', mimeType: 'video/mp4', fileUri: 'gs://bucket/video' },
+        { type: 'image_url', image_url: { url: 'https://example.com/image.png' } },
+        { type: 'image_url', image_url: 'data:image/png;base64,AAAA' },
+        { type: 'image_url', inlineData: { mimeType: 'image/png', data: 'AAAA' } },
+        { type: 'image', source: { type: 'base64', data: 'AAAA' } },
+        { type: 'image_file', image_file: { file_id: 'file-123' } },
         inputAudio(base64(2)),
         videoUrl(video),
         { type: 'video_url', video_url: video },
@@ -114,7 +143,9 @@ describe('countFormattedMessageTokens media blocks', () => {
       ];
 
       for (const block of blocks) {
-        expect(added(block, encoding)).toBe(runAdded(block));
+        const expected = runAdded(block);
+        expect(expected).toBeGreaterThan(0);
+        expect(added(block, encoding)).toBe(expected);
       }
     },
   );
@@ -201,7 +232,7 @@ describe('countFormattedMessageTokens media blocks', () => {
     ).rejects.toThrow('empty_messages');
   });
 
-  it('counts a base64 text document by its decoded text, not its base64', () => {
+  it('counts a base64 text document by its decoded text, not its base64', async () => {
     const csv = 'id,name,amount\n'.concat('7,Zoë,12.50\n'.repeat(4000));
     const block = {
       type: 'file',
@@ -210,9 +241,10 @@ describe('countFormattedMessageTokens media blocks', () => {
       data: Buffer.from(csv).toString('base64'),
       metadata: { name: 'ledger_csv' },
     };
-    const decoded = added({ type: 'text', text: csv });
+    const counter = await createCachedTokenCounter('o200k_base');
+    const decoded = counter(new HumanMessage(csv)) - counter(new HumanMessage(''));
 
-    expect(added(block)).toBe(decoded);
+    expect(added(block)).toBe(Math.ceil(decoded * IMAGE_TOKEN_SAFETY_MARGIN));
   });
 
   it('counts a base64 binary document by its decoded size', () => {
@@ -225,40 +257,50 @@ describe('countFormattedMessageTokens media blocks', () => {
       metadata: { name: 'report_docx' },
     };
 
-    expect(added(block)).toBe(Math.ceil((block.data.length * 3) / 4 / 4));
+    const decoded = Math.ceil(bytes / 4);
+    expect(added(block)).toBe(Math.ceil(decoded * IMAGE_TOKEN_SAFETY_MARGIN));
     expect(added(block)).toBeGreaterThanOrEqual(bytes / 4);
   });
 
-  it('rejects an oversized Google PDF before invoking the model', async () => {
-    const content = [
-      text,
-      { type: 'media', mimeType: 'application/pdf', data: 'A'.repeat(10_000_000) },
-    ];
-    const graph = new StandardGraph({
-      runId: 'oversized-native-pdf',
-      agents: [
-        {
-          agentId: 'primary',
-          provider: Providers.GOOGLE,
-          maxContextTokens: 190_000,
-          summarizationEnabled: false,
+  it.each([Providers.GOOGLE, Providers.OPENAI])(
+    'rejects an oversized %s PDF before invoking the model',
+    async (provider) => {
+      const data = 'A'.repeat(10_000_000);
+      const pdf =
+        provider === Providers.GOOGLE
+          ? { type: 'media', mimeType: 'application/pdf', data }
+          : {
+              type: 'input_file',
+              filename: 'report.pdf',
+              file_data: `data:application/pdf;base64,${data}`,
+            };
+      const content = [text, pdf];
+      const graph = new StandardGraph({
+        runId: 'oversized-native-pdf',
+        agents: [
+          {
+            agentId: 'primary',
+            provider,
+            maxContextTokens: 190_000,
+            summarizationEnabled: false,
+          },
+        ],
+        tokenCounter: await createCachedTokenCounter('o200k_base'),
+        indexTokenCountMap: {
+          0: countFormattedMessageTokens({ role: 'user', content }, 'o200k_base'),
         },
-      ],
-      tokenCounter: await createCachedTokenCounter('o200k_base'),
-      indexTokenCountMap: {
-        0: countFormattedMessageTokens({ role: 'user', content }, 'o200k_base'),
-      },
-    });
-    graph.overrideTestModel(['should not be called']);
-    await expect(
-      graph
-        .createAgentNode('primary')
-        .invoke(
-          { messages: [new HumanMessage({ content })] },
-          { configurable: { thread_id: graph.runId }, recursionLimit: 12 },
-        ),
-    ).rejects.toThrow('empty_messages');
-  });
+      });
+      graph.overrideTestModel(['should not be called']);
+      await expect(
+        graph
+          .createAgentNode('primary')
+          .invoke(
+            { messages: [new HumanMessage({ content })] },
+            { configurable: { thread_id: graph.runId }, recursionLimit: 12 },
+          ),
+      ).rejects.toThrow('empty_messages');
+    },
+  );
 });
 
 describe('createCachedTokenCounter', () => {

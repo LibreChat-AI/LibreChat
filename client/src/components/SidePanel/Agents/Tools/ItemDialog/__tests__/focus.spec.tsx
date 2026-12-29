@@ -4,6 +4,7 @@ import '@testing-library/jest-dom/extend-expect';
 import userEvent from '@testing-library/user-event';
 import { render, screen, waitFor } from '@testing-library/react';
 import type { AgentItem } from '../../items/types';
+import { HEADING_ID } from '~/components/Secrets/shown';
 import { makeSkill } from 'test/itemFactories';
 import ItemDialog from '../ItemDialog';
 
@@ -81,6 +82,17 @@ const open = async (name: string, rows?: string[]) => {
 };
 
 describe('ItemDialog focus', () => {
+  it('goes to the page of the secrets where the dialog led there', async () => {
+    const user = await open('Configure second');
+    render(
+      <h1 id={HEADING_ID} tabIndex={-1}>
+        Secrets
+      </h1>,
+    );
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(document.getElementById(HEADING_ID)).toHaveFocus());
+  });
+
   it('returns to the button that opened it', async () => {
     const user = await open('Configure second');
 

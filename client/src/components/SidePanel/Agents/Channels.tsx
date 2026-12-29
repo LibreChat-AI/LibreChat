@@ -744,7 +744,7 @@ function OwnedChannels({
           {localize('com_ui_add')}
         </Button>
       </div>
-      {canBindDiscord && (
+      {canBindDiscord && discordAccess.hasApplications && (
         <Button
           size="sm"
           type="button"

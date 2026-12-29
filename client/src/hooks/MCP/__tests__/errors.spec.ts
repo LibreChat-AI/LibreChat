@@ -1,6 +1,6 @@
 import type { MCPReinitializeResponse } from 'librechat-data-provider';
 import type { LocalizeFunction } from '~/common';
-import { getMCPReinitializeErrorMessage } from '../errors';
+import { getMCPReinitializeErrorMessage, getMCPFailure, mcpFailureKeys } from '../errors';
 
 const localize = jest.fn((key: string) => key) as unknown as jest.MockedFunction<LocalizeFunction>;
 
@@ -54,6 +54,15 @@ describe('getMCPReinitializeErrorMessage', () => {
     expect(localize).toHaveBeenCalledWith('com_ui_mcp_error_sign_in', {
       0: 'ClickHouse',
     });
+  });
+
+  it('says that a sign-in was refused, in the message and in the dialog', () => {
+    const failureReason = 'sign_in_refused';
+    const message = getMCPReinitializeErrorMessage(createResponse({ failureReason }), localize);
+
+    expect(message).toBe('com_ui_mcp_error_sign_in_refused');
+    expect(localize).toHaveBeenCalledWith(message, { 0: 'ClickHouse' });
+    expect(mcpFailureKeys[getMCPFailure(failureReason)]).toBe(message);
   });
 
   it('points to the saved credentials when the server refused them', () => {

@@ -134,6 +134,7 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
   if (metadata.previewActivity !== undefined) patch.previewActivity = metadata.previewActivity;
   if (metadata.a2aAnswers !== undefined) patch.a2aAnswers = metadata.a2aAnswers;
   if (metadata.runTicketId !== undefined) patch.runTicketId = metadata.runTicketId;
+  if (metadata.writesChat === true) patch.writesChat = true;
   if (metadata.previewTasks !== undefined) {
     const valid = parsePreviewTasks(metadata.previewTasks);
     if (valid) patch.previewTasks = valid;
@@ -153,6 +154,8 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
   if (metadata.eventProject) patch.eventProject = metadata.eventProject;
   if (metadata.ephemeralRun) patch.ephemeralRun = metadata.ephemeralRun;
   if (metadata.codeApprovalMode) patch.codeApprovalMode = metadata.codeApprovalMode;
+  if (metadata.codeApprovalModeSentAt != null)
+    patch.codeApprovalModeSentAt = metadata.codeApprovalModeSentAt;
   if (metadata.sender) {
     patch.sender = metadata.sender;
   }

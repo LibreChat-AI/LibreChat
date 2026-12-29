@@ -323,6 +323,7 @@ export function createRunGrantOffer<Identity extends RunGrantIdentity = Schedule
         agents: members,
         serverNames: names,
         selections: offered.tools,
+        config: appConfig,
         timeoutMs: appConfig?.mcpSettings?.catalogRecovery?.discoveryTimeoutMs,
         // As a run sees them: what the operator wrote is inspected first, one by one.
         inspect: async (name) => {

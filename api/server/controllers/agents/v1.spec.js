@@ -5390,7 +5390,8 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       };
 
       const listAgents = async (config) => {
-        const mockReq = { user: { id: userA.toString(), role: 'USER' }, query: {}, config };
+        getAppConfig.mockResolvedValueOnce(config);
+        const mockReq = { user: { id: userA.toString(), role: 'USER' }, query: {} };
         const mockRes = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
         await getListAgentsHandler(mockReq, mockRes);
         return mockRes;

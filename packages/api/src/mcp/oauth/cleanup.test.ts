@@ -80,7 +80,7 @@ describe('cleanupMCPServerOAuth', () => {
           tokenStorage: {
             deleteUserTokens: jest.fn(),
             getClientInfoAndMetadata: jest.fn(),
-            getTokens: jest.fn(),
+            getRevocationTokens: jest.fn(),
             assertCredentialSetBinding: jest.fn(),
           },
           findToken: jest.fn().mockRejectedValue(new Error('database unavailable')),
@@ -149,7 +149,7 @@ describe('cleanupMCPServerOAuth', () => {
         tokenStorage: {
           deleteUserTokens,
           getClientInfoAndMetadata: jest.fn(),
-          getTokens: jest.fn(),
+          getRevocationTokens: jest.fn(),
           assertCredentialSetBinding: jest.fn(),
         },
         findToken: findToken as never,
@@ -231,7 +231,7 @@ describe('cleanupMCPServerOAuth', () => {
         tokenStorage: {
           deleteUserTokens,
           getClientInfoAndMetadata: jest.fn(async () => null),
-          getTokens: jest.fn(),
+          getRevocationTokens: jest.fn(),
           assertCredentialSetBinding: jest.fn(),
         },
         findToken: findToken as never,
@@ -253,7 +253,7 @@ describe('cleanupMCPServerOAuth', () => {
 
   it('does not revoke a credential generation created after the teardown snapshot', async () => {
     const revokeOAuthToken = jest.fn();
-    const getTokens = jest.fn();
+    const getRevocationTokens = jest.fn();
     const deleteTokens = jest.fn();
     const findToken = jest.fn(async ({ type }: { type?: string }) => ({
       token: `encrypted-old-${type}`,
@@ -282,7 +282,7 @@ describe('cleanupMCPServerOAuth', () => {
             clientInfo: { client_id: 'replacement-client' },
             clientMetadata: { credential_set_id: 'replacement-generation' },
           })),
-          getTokens,
+          getRevocationTokens,
           assertCredentialSetBinding: jest.fn(),
         },
         findToken,
@@ -293,7 +293,7 @@ describe('cleanupMCPServerOAuth', () => {
       },
     });
 
-    expect(getTokens).not.toHaveBeenCalled();
+    expect(getRevocationTokens).not.toHaveBeenCalled();
     expect(revokeOAuthToken).not.toHaveBeenCalled();
   });
 
@@ -338,7 +338,7 @@ describe('cleanupMCPServerOAuth', () => {
                 client_source: 'dynamic',
               },
             })),
-            getTokens: jest.fn(async () => ({
+            getRevocationTokens: jest.fn(async () => ({
               access_token: 'access',
               refresh_token: 'refresh',
               credential_set_id: 'generation-1',

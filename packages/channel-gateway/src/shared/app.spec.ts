@@ -801,6 +801,72 @@ describe('callback addresses that name no app', () => {
   const check = JSON.stringify({ type: 'url_verification', challenge: 'the-challenge' });
   const called = (end: string) => current.calls.filter(({ path }) => path.endsWith(end));
 
+  it.each([
+    { type: 'message_action', callback_id: 'librechat_ask', parent: undefined },
+    { type: 'message_action', callback_id: 'librechat_ask', parent: '1.000001' },
+    {
+      type: 'block_actions',
+      parent: '1.000001',
+      actions: [
+        {
+          action_id: 'channel_run_cancel',
+          value: JSON.stringify({ runId: 'run-a', revision: 'r1' }),
+        },
+      ],
+    },
+  ])(
+    'answers redelivered $type with parent $parent where Slack can show the notice',
+    async ({ parent, ...action }) => {
+      current.setUnmapped();
+      const notices: string[] = [];
+      jest.spyOn(SlackClient.prototype, 'ephemeral').mockImplementation(async (_, notice) => {
+        expect(notice).toMatchObject({ channel: 'C1', user: 'UACTOR' });
+        expect(notice.thread_ts).toBe(parent);
+        notices.push(notice.text);
+      });
+      const body = new URLSearchParams({
+        payload: JSON.stringify({
+          ...action,
+          trigger_id: 'trigger',
+          api_app_id: 'A1',
+          team: { id: 'T1' },
+          user: { id: 'UACTOR' },
+          channel: { id: 'C1' },
+          message: { ts: '2.000001', thread_ts: parent, text: 'Question' },
+        }),
+      }).toString();
+      const deliver = () => send('/slack/interactions/org.a/A1', body);
+      const replies = await Promise.all([deliver(), deliver()]);
+      expect(replies.map((reply) => reply.status)).toEqual([200, 200]);
+      expect(notices).toEqual([expect.stringContaining('No agent is configured')]);
+    },
+  );
+
+  it('keeps a native review open with guidance when its agent is gone', async () => {
+    current.setUnmapped();
+    const body = new URLSearchParams({
+      payload: JSON.stringify({
+        type: 'view_submission',
+        api_app_id: 'A1',
+        team: { id: 'T1' },
+        user: { id: 'UACTOR' },
+        view: {
+          callback_id: 'channel_native_review',
+          private_metadata: JSON.stringify({ runId: 'run-a' }),
+        },
+      }),
+    }).toString();
+    const response = await send('/slack/interactions/org.a/A1', body);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      response_action: 'update',
+      view: {
+        title: { text: 'Review unavailable' },
+        blocks: [{ text: { text: expect.stringContaining('No agent is configured') } }],
+      },
+    });
+  });
+
   it('returns the address check only when a saved secret signed it', async () => {
     current.setSigner({ signed: false });
     expect((await send('/slack/events/org.a', check)).status).toBe(401);
@@ -844,6 +910,16 @@ describe('callback addresses that name no app', () => {
     const unsigned = await fetch(`${base}/slack/events/org.a`, { method: 'POST', body: check });
     const statuses = [command, teamless, large, misaddressed, unsigned].map(({ status }) => status);
     expect(statuses).toEqual([401, 401, 413, 401, 401]);
+    expect(current.calls).toHaveLength(0);
+  });
+
+  it('refuses an over-wide form before looking up a workspace or app', async () => {
+    const form = new URLSearchParams({ api_app_id: 'A1', command: '/agent' });
+    for (let i = 0; i < 128; i++) form.append('extra', 'ignored');
+    const result = await send('/slack/commands/org.a', form.toString());
+
+    expect(result.status).toBe(400);
+    expect(await result.json()).toEqual({ error: 'invalid_payload' });
     expect(current.calls).toHaveLength(0);
   });
 

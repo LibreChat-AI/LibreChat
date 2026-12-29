@@ -54,6 +54,7 @@ export enum StepEvents {
   ON_SUBAGENT_UPDATE = 'on_subagent_update',
   ON_SANDBOX_STARTING = 'on_sandbox_starting',
   ON_PTC_TOOL_CALL = 'on_ptc_tool_call',
+  ON_TOOL_PROGRESS = 'on_tool_progress',
   ON_ARTIFACT_VERSION = 'on_artifact_version',
 }
 
@@ -88,6 +89,20 @@ export type PtcToolCallEvent = {
   /** Wall-clock time the inner call took. Settle events only. */
   durationMs?: number;
   runId?: string;
+};
+
+/**
+ * Payload for {@link StepEvents.ON_TOOL_PROGRESS}: what a running tool says about how far it is.
+ * Sent at most once a second for each call, and never saved with the message.
+ */
+export type ToolProgressEvent = {
+  tool_call_id: string;
+  runId?: string;
+  progress: number;
+  /** Unset when the tool does not know how much there is to do. */
+  total?: number;
+  /** One line of plain text from the tool's server. */
+  message?: string;
 };
 
 /**
@@ -254,6 +269,7 @@ export type TSteerAppliedEvent = {
     /** Quoted excerpts steered with the message (mirrors `SteerContentPart`,
      *  which cannot be imported here without a module cycle). */
     quotes?: string[];
+    pluginContext?: Array<{ plugin: string; text: string }>;
   };
   responseMessageId?: string;
   conversationId?: string;

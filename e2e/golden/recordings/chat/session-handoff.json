@@ -346,6 +346,7 @@
         "lastSeenAt": "<time>",
         "messages": ["<object:1>", "<object:2>"],
         "resendFiles": true,
+        "startDue": true,
         "tags": [],
         "title": "New Chat",
         "updatedAt": "<time>",

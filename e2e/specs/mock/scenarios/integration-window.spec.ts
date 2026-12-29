@@ -10,7 +10,14 @@ import { expect, test } from '../fixtures';
  */
 
 type Account = { connected: boolean; expired?: boolean; account?: { login: string } };
-type Organization = { id: string; name: string; status: 'active' | 'suspended' };
+type Organization = {
+  id: string;
+  name: string;
+  status: 'active' | 'suspended';
+  /** Set for a person's own account, which delivers events itself. */
+  kind?: 'github_token';
+  removing?: boolean;
+};
 
 const FLOW = 'pull-request-oauth:e2e:1';
 const mona = { login: 'mona-lane' };
@@ -66,9 +73,11 @@ async function mockGitHub(
       ingress: '',
       tokens: state.tokens === true,
       providers: [{ provider: 'github', configured: true, ingress: '' }],
-      connections: state.organizations.map(({ id, name, status }) => ({
+      connections: state.organizations.map(({ id, name, status, kind, removing }) => ({
         id,
         status,
+        kind,
+        removing,
         provider: 'github',
         installation: '1',
         createdBy: 'e2e',
@@ -92,6 +101,36 @@ async function openGitHub(page: Page) {
   await expect(github).toBeVisible();
   return { github, settings, row };
 }
+
+/** A GitHub account the person stored through the sign-in Settings offers. */
+const stored = {
+  id: 'a1',
+  provider: 'github',
+  host: 'github.com',
+  account: { id: '7', login: 'mona-lane' },
+  features: { pulls: true, events: false, tools: false },
+  defaults: { pulls: true, events: false, tools: false },
+  status: 'active',
+};
+
+/** Offers, or no longer offers, the GitHub sign-in the stored account was made with. */
+async function mockSignIn(page: Page, offered: boolean) {
+  await page.route('**/api/integrations', (route) =>
+    json(route, {
+      providers: offered
+        ? [{ provider: 'github', host: 'github.com', client: 'oauth_app', features: ['pulls'] }]
+        : [],
+      accounts: [stored],
+    }),
+  );
+}
+
+/**
+ * GitHub's row in the list, chip included. Not found by role: the list behind an open window is
+ * hidden from those queries.
+ */
+const listed = (page: Page) =>
+  page.locator('[data-row]').filter({ has: page.getByTestId('integration-github') });
 
 /** Moves on with Tab until the named button has focus, as someone without a mouse does. */
 async function tabTo(page: Page, name: string) {
@@ -164,6 +203,14 @@ test.describe('the GitHub window', () => {
     await page.keyboard.press('Enter');
     await expect(github.getByText('Finish signing in on GitHub')).toBeVisible();
     await expect(github.getByRole('button', { name: 'Start again' })).toBeVisible();
+    /** The whole line can be read, on a phone too. */
+    await expect
+      .poll(() =>
+        github
+          .getByText('Finish signing in on GitHub')
+          .evaluate((node) => node.scrollWidth - node.clientWidth),
+      )
+      .toBeLessThanOrEqual(0);
     await accessible(page);
 
     state.account = { connected: true, account: mona };
@@ -245,15 +292,80 @@ test.describe('the GitHub window', () => {
     ]);
 
     /** The token form opens over the menu, and closing it leads back to the entry it came from. */
+    const token = page.getByRole('menuitem', { name: 'Use a token' });
+    await expect(
+      page.getByRole('menuitem', { name: 'Install on another organization' }),
+    ).toBeFocused();
     await page.keyboard.press('End');
+    await expect(token).toBeFocused();
     await page.keyboard.press('Enter');
     const form = page.getByRole('dialog', { name: 'Connect GitHub with a token' });
     await expect(form).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(form).toBeHidden();
-    await expect(page.getByRole('menuitem', { name: 'Use a token' })).toBeFocused();
+    await expect(token).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(github).toBeVisible();
     await expect(add).toBeFocused();
+  });
+
+  test('says what a connected account sends, and lists no removed connection @scenario:integration-window-truth', async ({
+    page,
+  }) => {
+    await mockGitHub(page, {
+      account: { connected: true, account: mona },
+      organizations: [
+        { id: 'c1', name: 'mona-lane', status: 'active', kind: 'github_token' },
+        { id: 'c2', name: 'gone-org', status: 'suspended', removing: true },
+      ],
+    });
+    const { github } = await openGitHub(page);
+
+    await expect(github.getByText('in repositories with an event trigger')).toBeVisible();
+    await expect(github.getByText('gone-org')).toHaveCount(0);
+    await expect(github.getByText('Paused')).toHaveCount(0);
+    await expect(listed(page)).toContainText('mona-lane');
+    await expect(listed(page)).not.toContainText(/Paused|gone-org/);
+    await accessible(page);
+  });
+
+  test('claims no lookups once the server offers GitHub no longer @scenario:integration-window-off', async ({
+    page,
+  }) => {
+    await mockGitHub(page, { account: { connected: false }, organizations: [] });
+    await mockSignIn(page, false);
+    await page.route('**/api/pull-requests/oauth/status', (route) =>
+      json(route, { configured: false, connected: false, provider: 'github' }),
+    );
+    const { github } = await openGitHub(page);
+
+    await expect(listed(page)).toContainText('Not in use');
+    await expect(github.getByText('Not in use on this server')).toBeVisible();
+    await expect(github.getByText('LibreChat looks up pull requests as you')).toHaveCount(0);
+    await expect(github.getByRole('button', { name: 'Disconnect mona-lane' })).toBeEnabled();
+    await accessible(page);
+  });
+
+  test('keeps focus on Disconnect when the question is closed @scenario:integration-window-cancel', async ({
+    page,
+  }) => {
+    await mockGitHub(page, { account: { connected: false }, organizations: [] });
+    await mockSignIn(page, true);
+    const { github } = await openGitHub(page);
+    const disconnect = github.getByRole('button', { name: 'Disconnect mona-lane' });
+    const question = page.getByRole('alertdialog');
+
+    await disconnect.focus();
+    await page.keyboard.press('Enter');
+    await expect(question).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(question).toBeHidden();
+    await expect(disconnect).toBeFocused();
+
+    await page.keyboard.press('Enter');
+    await expect(question).toBeVisible();
+    await (await tabTo(page, 'Cancel')).press('Enter');
+    await expect(question).toBeHidden();
+    await expect(disconnect).toBeFocused();
   });
 });

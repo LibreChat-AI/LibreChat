@@ -65,7 +65,7 @@
     {
       "messages": [
         {
-          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-picked-completions: About picked\n- golden-always-completions: About always",
+          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-always-completions: About always\n- golden-picked-completions: About picked",
           "role": "system"
         },
         {
@@ -100,7 +100,7 @@
     {
       "messages": [
         {
-          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-picked-completions: About picked\n- golden-always-completions: About always",
+          "content": "Answer in rhyme.\n\n## Available Skills\n\n- golden-always-completions: About always\n- golden-picked-completions: About picked",
           "role": "system"
         },
         {

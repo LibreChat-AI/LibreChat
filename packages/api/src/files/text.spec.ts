@@ -47,6 +47,7 @@ jest.mock('../utils', () => ({
 }));
 
 // Now import everything after mocks are in place
+import { EmptyExtractedTextError } from './upload/errors';
 import { parseTextNative, parseText } from './text';
 import fs, { ReadStream } from 'fs';
 import axios from 'axios';
@@ -231,38 +232,49 @@ describe('text', () => {
       });
     });
 
-    it('should accept empty text as valid RAG API response', async () => {
+    it('falls back to native parsing when RAG returns empty or whitespace-only text, and rejects unreadable empty content', async () => {
       process.env.RAG_API_URL = 'http://rag-api.test';
+      const probeText = 'unique probe phrase from non-empty text file';
+      const probeBytes = Buffer.byteLength(probeText, 'utf8');
 
       mockedAxios.get.mockResolvedValue({
         status: 200,
         statusText: 'OK',
       });
 
-      mockedAxios.post.mockResolvedValue({
-        data: {
-          text: '',
-        },
+      for (const ragText of ['', '   \n\t ']) {
+        mockedAxios.post.mockResolvedValueOnce({ data: { text: ragText } });
+        mockedReadFileAsBuffer.mockResolvedValueOnce({
+          content: Buffer.from(probeText),
+          bytes: probeBytes,
+        });
+
+        const result = await parseText({
+          req: mockReq,
+          file: mockFile,
+          file_id: mockFileId,
+        });
+
+        expect(result).toEqual({
+          text: probeText,
+          bytes: probeBytes,
+          source: FileSources.text,
+        });
+      }
+
+      mockedAxios.post.mockResolvedValueOnce({ data: { text: '' } });
+      mockedReadFileAsBuffer.mockResolvedValueOnce({
+        content: Buffer.from('   \n\t '),
+        bytes: 6,
       });
 
-      const result = await parseText({
-        req: mockReq,
-        file: mockFile,
-        file_id: mockFileId,
-      });
-
-      expect(mockedAxios.post).toHaveBeenCalledWith(
-        'http://rag-api.test/text',
-        expect.any(Object),
-        expect.objectContaining({
-          timeout: 300000,
+      await expect(
+        parseText({
+          req: mockReq,
+          file: mockFile,
+          file_id: mockFileId,
         }),
-      );
-      expect(result).toEqual({
-        text: '',
-        bytes: 0,
-        source: FileSources.text,
-      });
+      ).rejects.toThrow('com_error_files_no_readable_text');
     });
 
     it('should fall back to native parsing when RAG API response lacks text property', async () => {
@@ -512,6 +524,22 @@ describe('text', () => {
           status: 502,
         });
         expect(JSON.stringify(mockedLoggerError.mock.calls)).not.toContain('PRIVATE');
+      });
+
+      it('rejects empty RAG text without native decoding when allowNativeFallback is false, including .md filenames', async () => {
+        process.env.RAG_API_URL = 'http://rag-api.test';
+        mockedAxios.get.mockResolvedValue({ status: 200, statusText: 'OK' });
+        mockedAxios.post.mockResolvedValue({ data: { text: '' } });
+
+        await expect(
+          parseText({
+            req: mockReq,
+            file: { ...docFile, originalname: 'disguised.md' },
+            file_id: mockFileId,
+            allowNativeFallback: false,
+          }),
+        ).rejects.toBeInstanceOf(EmptyExtractedTextError);
+        expect(mockedReadFileAsBuffer).not.toHaveBeenCalled();
       });
 
       it('should return the RAG result when RAG is available', async () => {

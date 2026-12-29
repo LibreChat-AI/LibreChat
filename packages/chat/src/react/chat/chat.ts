@@ -1,10 +1,13 @@
 import { useRef, useMemo, useCallback, useSyncExternalStore } from 'react';
+import { useAtomValue } from 'jotai';
 import type { TMessage, UIMessage } from 'librechat-data-provider';
 import type { UseChatHelpers } from './types';
 import { useRegenerate, useTurnActions } from './actions';
 import { getChatStatus, getErrorText } from './status';
+import { getReasoningStateKey } from '../composer';
 import { toStoredMessages } from './messages';
 import { useChatContext } from './context';
+import { heldSendFamily } from '../held';
 import { toView } from './views';
 
 /**
@@ -14,6 +17,7 @@ import { toView } from './views';
  */
 export function useChat(): UseChatHelpers {
   const {
+    index,
     conversation,
     getMessages,
     messagesKey,
@@ -61,8 +65,11 @@ export function useChat(): UseChatHelpers {
   }, [cache, latestMessageId, liveAttachments, getMappingOptions]);
 
   const chatId = messagesKey || conversation?.conversationId || undefined;
-  const status = getChatStatus(isSubmitting, latest);
-  const errorText = status === 'error' && latest ? getErrorText(latest) : undefined;
+  const held = useAtomValue(heldSendFamily(getReasoningStateKey(chatId, index)));
+  const status = !isSubmitting && held != null ? 'error' : getChatStatus(isSubmitting, latest);
+  const heldError = held?.refusal != null ? held.refusal.reason : held?.error;
+  const errorText =
+    status === 'error' ? (heldError ?? (latest ? getErrorText(latest) : undefined)) : undefined;
   const error = useMemo(
     () => (errorText === undefined ? undefined : new Error(errorText)),
     [errorText],

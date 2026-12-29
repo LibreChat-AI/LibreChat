@@ -78,7 +78,8 @@ test.describe('subscriptions an agent makes in a chat', () => {
     await expect(panel).toContainText('Say what the reviewer wants.');
     const terms = panel.getByTestId('approval-subscribe');
     await expect(terms).toContainText(agent.name);
-    await expect(terms).toContainText('Everything about it');
+    await expect(terms).toContainText('All event types');
+    await expect(terms).toContainText('People with write access only, no bots');
     await expect(terms).toContainText('3 days at most');
     await expect(terms).toContainText('It can use no tools for them');
     expect((await listSubscriptions(page.request, token, agent.id)).subscriptions).toEqual([]);
@@ -91,8 +92,9 @@ test.describe('subscriptions an agent makes in a chat', () => {
     expect(subscriptions).toHaveLength(1);
     expect(subscriptions[0]).toMatchObject({ madeBy: 'agent', enabled: true });
 
-    /** The review is answered here, and in no other chat. */
-    const chats = await conversationIds(userId);
+    /** The review is answered here, and in no other chat of the agent's. */
+    const chats = await conversationIds(userId, agent.id);
+    expect(chats.map((id) => `/c/${id}`)).toEqual([chat]);
     const delivered = await deliver(page.request, 'pull_request_review', review(60, 6101));
     expect(delivered.body).toMatchObject({ code: 'routed', enqueued: 1 });
     await expect(messagesView(page).getByText(EVENT_REPLY, { exact: true })).toHaveCount(1, {
@@ -105,7 +107,7 @@ test.describe('subscriptions an agent makes in a chat', () => {
         { timeout: 60_000 },
       )
       .toEqual(['success']);
-    expect(await conversationIds(userId)).toEqual(chats);
+    expect(await conversationIds(userId, agent.id)).toEqual(chats);
 
     /** A pull request no chat follows starts nothing. */
     const other = await deliver(page.request, 'pull_request_review', review(61, 6102));
@@ -116,8 +118,9 @@ test.describe('subscriptions an agent makes in a chat', () => {
     const followed = editor.getByTestId('event-followed');
     await expect(followed.getByRole('listitem')).toHaveCount(1);
     await expect(followed.getByRole('link', { name: item, exact: true })).toBeVisible();
+    /** The link names the chat, so two follows of one item can be told apart. */
     await expect(
-      followed.getByRole('link', { name: `Open the chat that follows ${item}` }),
+      followed.getByRole('link', { name: new RegExp(`^Open .+, the chat that follows ${item}$`) }),
     ).toHaveAttribute('href', new RegExp(`${chat}$`));
     await followed.getByRole('button', { name: `Stop watching ${item}` }).click();
     await expect(followed).toContainText('Nothing is followed at the moment');
@@ -133,16 +136,14 @@ test.describe('subscriptions an agent makes in a chat', () => {
     const { agent, token } = staged;
     await openChat(page, staged);
     await sendMessage(page, callTool('subscribe', { item }));
-    await expect(composerApprovalPanel(page)).toBeVisible({ timeout: 30_000 });
-    await answer(page, 'Approve');
     await expect(reply(page, 'subscribe')).toContainText('"unlinked"', { timeout: 30_000 });
+    await expect(composerApprovalPanel(page)).toHaveCount(0);
 
     undo.push(await connectAccount(page, token));
     await openChat(page, staged);
     await sendMessage(page, callTool('subscribe', { item: `${REPO}#404` }));
-    await expect(composerApprovalPanel(page)).toBeVisible({ timeout: 30_000 });
-    await answer(page, 'Approve');
     await expect(reply(page, 'subscribe')).toContainText('"hidden"', { timeout: 30_000 });
+    await expect(composerApprovalPanel(page)).toHaveCount(0);
     expect((await listSubscriptions(page.request, token, agent.id)).subscriptions).toEqual([]);
   });
 

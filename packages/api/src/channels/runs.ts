@@ -46,10 +46,12 @@ import type { ChannelResponseProjection } from './responses';
 import type { SlackProfileReader } from './slackProfile';
 import type { ChannelResolveOptions } from './identity';
 import type { ChannelServiceGuard } from './types';
+import type { ChannelText } from './privateText';
 import { allowsEvent, allowsThreadText, retryEventId } from './threadText';
 import { BackgroundSignInRequiredError } from '~/auth/background/errors';
 import { ChannelExecutionError } from './execution';
 import { ChannelArtifactError } from './artifacts';
+import { lacksText } from './privateText';
 
 export type { ChannelServiceGuard } from './types';
 
@@ -65,6 +67,8 @@ export interface ChannelRunDependencies {
   /** Deletes the run's key once the run is cancelled and no Response was stored for it. */
   retireCredential?: (run: ChannelRunRecord) => Promise<void>;
   storage: ChannelRunStorage;
+  /** Decides how the text of a thread is kept. Absent: as it comes. */
+  text?: Pick<ChannelText, 'replace'>;
   guard: ChannelServiceGuard;
   /** Live tenant membership, agent ACL and explicit channel/link authority, never payload userId. */
   resolvePrincipal: (
@@ -1291,9 +1295,12 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
           // Optional split-view metadata must not block a user run.
         }
       }
-      const threadContext = allowsThreadText(channel, parsed.data.ownThreadText)
-        ? parsed.data.threadContext
-        : undefined;
+      const threadText =
+        !binding.run.execution && allowsThreadText(channel, parsed.data.ownThreadText)
+          ? parsed.data.threadContext
+          : undefined;
+      const threadContext =
+        threadText && deps.text ? await deps.text.replace(binding.run, threadText) : threadText;
       const timezone = (await profile)?.timezone;
       const executionContext =
         threadContext || timezone || viewedChannelId !== undefined
@@ -1347,7 +1354,9 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         } satisfies ChannelResponsePreparation);
         return;
       }
-      const { refused } = parsed.data;
+      const refused =
+        parsed.data.refused ??
+        (lacksText(run) && !run.execution.responseId ? 'content_blocked' : undefined);
       const ending = run.cancellationRequested || refused != null;
       let unstarted = ending && !run.execution.apiKeyId;
       if (ending && run.execution.apiKeyId && !run.execution.responseId) {

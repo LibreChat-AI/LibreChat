@@ -5,8 +5,8 @@ import {
   CODE_APPROVAL_MODES,
   MAX_FILE_TEXT_PREVIEW_LENGTH,
 } from 'librechat-data-provider';
+import type { CodeApprovalMode, PluginNote } from 'librechat-data-provider';
 import type { TReasoningOverride } from 'librechat-data-provider';
-import type { CodeApprovalMode } from 'librechat-data-provider';
 import type { QueryFilter, Model, Types } from 'mongoose';
 import type {
   AgentQueuedTurnActiveRecord,
@@ -135,8 +135,12 @@ export interface EnqueueAgentQueuedTurnInput extends AgentQueuedTurnConversation
   text: string;
   files?: readonly AgentQueuedTurnFileRef[];
   quotes?: readonly string[];
+  /** What plugins added when they read the message. Not part of what the sender asked for. */
+  pluginContext?: readonly PluginNote[];
   manualSkills?: readonly string[];
   codeApprovalMode?: CodeApprovalMode;
+  /** When the mode was sent, for a turn that is written later than its message was sent. */
+  codeApprovalModeSentAt?: Date;
   /** Internal publication fence, committed with approval-bearing and promoted rows. */
   deliveryReservation?: { queuedTurnId: string; deliveryKey: string };
   reasoningOverride?: TReasoningOverride;
@@ -350,7 +354,7 @@ export interface AgentQueuedTurnMethods {
   releaseAgentQueuedTurn: (
     input: AgentQueuedTurnClaimFence &
       (
-        | { disposition: 'retry'; availableAt: Date }
+        | { disposition: 'retry'; availableAt: Date; waiting?: true }
         | {
             disposition: 'dead';
             settledAt: Date;
@@ -363,6 +367,8 @@ export interface AgentQueuedTurnMethods {
       admissionId: string;
       startedAt: Date;
       admissionProtocolVersion?: 2;
+      /** The conversation's latest generation, settled when the caller read it. */
+      settledGenerationCreatedAt?: number;
     },
   ) => Promise<BeginAgentQueuedTurnAdmissionResult>;
   markAgentQueuedTurnAdmitted: (
@@ -693,9 +699,15 @@ function normalizeEnqueue(input: EnqueueAgentQueuedTurnInput) {
     text: normalizeText(input.text),
     files: normalizeFiles(input.files),
     quotes: normalizeQuotes(input.quotes),
+    ...(input.pluginContext != null && {
+      pluginContext: input.pluginContext.map(({ plugin, text }) => ({ plugin, text })),
+    }),
     manualSkills: normalizeManualSkills(input.manualSkills),
     ...(input.codeApprovalMode != null && {
       codeApprovalMode: requireCodeApprovalMode(input.codeApprovalMode),
+    }),
+    ...(input.codeApprovalModeSentAt != null && {
+      codeApprovalModeSentAt: input.codeApprovalModeSentAt,
     }),
     reasoningOverride: normalizeReasoningOverride(input.reasoningOverride),
     expectedPredecessorCreatedAt: normalizePredecessor(input.expectedPredecessorCreatedAt),
@@ -712,8 +724,13 @@ function normalizeEnqueue(input: EnqueueAgentQueuedTurnInput) {
 
 function fingerprint(payload: ReturnType<typeof normalizeEnqueue>): string {
   /** Display metadata is not user intent; retries must survive mixed-version replicas. */
-  /** The run settings are the server's snapshot, not what the user asked for. */
-  const { ephemeralRun: _run, ...intent } = payload;
+  /** The run settings, the notes and the time are the server's, not what the user asked for. */
+  const {
+    ephemeralRun: _run,
+    pluginContext: _notes,
+    codeApprovalModeSentAt: _sentAt,
+    ...intent
+  } = payload;
   const stableIntent = {
     ...intent,
     files: payload.files?.map(
@@ -787,8 +804,12 @@ function toRecord(turn: IAgentQueuedTurn): AgentQueuedTurnRecord {
     text: turn.text,
     ...(turn.files != null && { files: turn.files }),
     ...(turn.quotes != null && { quotes: turn.quotes }),
+    ...(turn.pluginContext != null && { pluginContext: turn.pluginContext }),
     ...(turn.manualSkills != null && { manualSkills: turn.manualSkills }),
     ...(turn.codeApprovalMode != null && { codeApprovalMode: turn.codeApprovalMode }),
+    ...(turn.codeApprovalModeSentAt != null && {
+      codeApprovalModeSentAt: turn.codeApprovalModeSentAt,
+    }),
     ...(turn.reasoningOverride != null && { reasoningOverride: turn.reasoningOverride }),
     ...(turn.expectedPredecessorCreatedAt != null && {
       expectedPredecessorCreatedAt: turn.expectedPredecessorCreatedAt,
@@ -833,6 +854,7 @@ function toRecord(turn: IAgentQueuedTurn): AgentQueuedTurnRecord {
     ...(turn.terminalReceipt != null && {
       terminalReceipt: turn.terminalReceipt,
     }),
+    ...(turn.waiting === true && { waiting: true as const }),
     createdAt: turn.createdAt,
     ...(turn.updatedAt != null && { updatedAt: turn.updatedAt }),
   };
@@ -869,6 +891,7 @@ function toActiveRecord(turn: IAgentQueuedTurn): AgentQueuedTurnActiveRecord {
     createdAt: record.createdAt,
     ...(record.updatedAt != null && { updatedAt: record.updatedAt }),
     ...(record.terminalReceipt != null && { terminalReceipt: record.terminalReceipt }),
+    ...(record.waiting === true && { waiting: true }),
   };
 }
 
@@ -2117,7 +2140,8 @@ export function createAgentQueuedTurnMethods(
         : await Turn()
             .findOne({
               ...laneScope,
-              status: { $in: ['queued', 'dead'] },
+              /** A claimed turn is still the head: it can fail between this read and the claim. */
+              status: { $in: ['queued', 'claimed', 'dead'] },
               ...(afterStop && { $nor: [HELD_BY_STOP] }),
             })
             .sort({ priority: -1, sequence: 1 })
@@ -2308,7 +2332,7 @@ export function createAgentQueuedTurnMethods(
   async function releaseAgentQueuedTurn(
     input: AgentQueuedTurnClaimFence &
       (
-        | { disposition: 'retry'; availableAt: Date }
+        | { disposition: 'retry'; availableAt: Date; waiting?: true }
         | {
             disposition: 'dead';
             settledAt: Date;
@@ -2326,8 +2350,13 @@ export function createAgentQueuedTurnMethods(
     const update =
       input.disposition === 'retry'
         ? {
-            $set: { status: 'queued', availableAt: input.availableAt },
+            $set: {
+              status: 'queued',
+              availableAt: input.availableAt,
+              ...(input.waiting && { waiting: true }),
+            },
             $unset: {
+              ...(!input.waiting && { waiting: 1 }),
               claimId: 1,
               claimBy: 1,
               claimUntil: 1,
@@ -2388,9 +2417,11 @@ export function createAgentQueuedTurnMethods(
       admissionId: string;
       startedAt: Date;
       admissionProtocolVersion?: 2;
+      settledGenerationCreatedAt?: number;
     },
   ): Promise<BeginAgentQueuedTurnAdmissionResult> {
     const admissionId = requireBoundedString(input.admissionId, 128);
+    const settledGenerationCreatedAt = normalizePredecessor(input.settledGenerationCreatedAt);
     if (!Number.isFinite(input.startedAt.getTime())) {
       throw new TypeError('Agent queued turn admission start is invalid');
     }
@@ -2567,7 +2598,12 @@ export function createAgentQueuedTurnMethods(
             turn: conflicted == null ? null : toRecord(conflicted),
           };
         }
-        const effectivePredecessorCreatedAt = resolvedPredecessor.effectivePredecessorCreatedAt;
+        /** The lineage knows only queued turns. A message sent outside the queue is newer than
+         * all of them, and a fence on an older generation would refuse this turn for good. */
+        const effectivePredecessorCreatedAt =
+          current.sessionTarget == null && resolvedPredecessor.effectivePredecessorCreatedAt != null
+            ? (settledGenerationCreatedAt ?? resolvedPredecessor.effectivePredecessorCreatedAt)
+            : resolvedPredecessor.effectivePredecessorCreatedAt;
         const turn = await Turn()
           .findOneAndUpdate(
             {

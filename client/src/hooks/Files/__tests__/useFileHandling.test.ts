@@ -341,6 +341,7 @@ describe('useFileHandling', () => {
 
   it.each([
     ['com_error_files_unsupported_text_encoding', 400],
+    ['com_error_files_no_readable_text', 400],
     ['com_error_files_code_not_configured', 500],
     ['com_error_files_document_unreadable', 422],
     ['com_error_files_documents_busy', 503],

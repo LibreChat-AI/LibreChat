@@ -1,6 +1,6 @@
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { FireableSchedule } from './types';
-import { decisionOf, onlyUnreachable, recheckAt, RECHECK_MS } from './wait';
+import { decisionOf, latestStart, onlyUnreachable, recheckAt, RECHECK_MS } from './wait';
 import { computeNextRunAt } from './cadence';
 
 const MINUTE = 60_000;
@@ -30,6 +30,18 @@ const schedule = (over: Partial<FireableSchedule> = {}): FireableSchedule =>
 
 const at = (minutes: number) => new Date(due.getTime() + minutes * MINUTE);
 const next = (minutes: number) => new Date(at(minutes).getTime() + RECHECK_MS);
+
+describe('latestStart', () => {
+  it('is the time a repeating schedule may be late, or a one-time one', () => {
+    expect(latestStart(schedule(), due, limits)).toEqual(at(60));
+    const once = schedule({
+      cadence: { frequency: 'cron', expression: '0 9 25 12 *', at: due },
+    });
+    expect(latestStart(once, due, limits)).toEqual(at(1440));
+    const strict = { ...limits, once: { lateMinutes: 0, keepDays: 30 } };
+    expect(latestStart(once, due, strict)).toEqual(at(2));
+  });
+});
 
 describe('recheckAt', () => {
   it('checks a server that is down once a minute until the wait is over', () => {

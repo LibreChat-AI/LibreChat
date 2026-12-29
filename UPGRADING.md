@@ -1,5 +1,73 @@
 # Upgrading LibreChat
 
+## Upgrading from v0.8.9
+
+Back up the database and stop every v0.8.9 server and worker before starting
+the new version. Running both versions side by side is not supported.
+
+MongoDB 4.4 or newer is required.
+
+`useNewUrlParser` and `useUnifiedTopology` no longer have any effect. LibreChat
+ignores them with a warning. Remove them from `MONGO_URI`.
+
+Optional, for the Popular sort in the agent marketplace: if the start log
+mentions `AgentFavoriteCountMigration`, run
+`npm run migrate:agent-favorite-counts:dry-run`, then
+`npm run migrate:agent-favorite-counts`. Until then LibreChat counts favorites
+on each page. The warning does not stop the start.
+
+Before going back to v0.8.9, turn off or delete unfinished one-time schedules
+and repeating schedules with an end date. When calculating the next run,
+v0.8.9 treats a one-time schedule as a yearly one and ignores end dates.
+
+If you go back to v0.8.9 and later upgrade again, check the permissions of
+the built-in `USER` and `ADMIN` roles. Permissions that are new in v0.9.0,
+such as Projects, return to their defaults.
+
+## Deleting files from File Search and the Code Interpreter
+
+A file in File Search or the Code Interpreter has a second copy in the vector
+store or the code service. LibreChat deletes such a file only after an
+administrator has said that it is safe to. Until then, deleting the file or
+removing it from an agent fails, it stays in Trash, and the account that owns it
+cannot be deleted. Other files are not affected.
+
+```yaml
+fileConfig:
+  retainedFileCleanup: true
+  vectorOwnershipTrackingStart: '2026-12-01T00:00:00Z' # example: use your own time, never one in the future
+```
+
+- `retainedFileCleanup` covers both kinds of file. Set it once every running
+  server, and every version you might roll back to, is v0.8.9 or newer. Older
+  versions do not understand the records that a partly finished deletion leaves.
+- `vectorOwnershipTrackingStart` is also needed for File Search files. It is the
+  UTC time from which only v0.8.9 or newer servers have written files, so that
+  each upload since then recorded who owns the file in the vector store. Use the
+  time the last older server stopped, once you no longer plan to roll back below
+  v0.8.9. If you do roll back further, move the date to when the last older
+  server stopped again. A time that is too early can leave a file's vectors
+  behind; a time in the future is refused.
+
+Set both in `librechat.yaml`, not in per-role or per-tenant overrides: they
+describe the whole deployment, and scheduled clean-up does not read overrides.
+File Search files also need `RAG_API_URL` to be set. The server log says what a
+refused deletion needs.
+
+Files in File Search whose owners were recorded before that time, or not at all,
+stay refused. The server log names the File `_id` of each. For each one:
+
+1. Stop all LibreChat and RAG API processes.
+2. In the vector store, delete the vectors of that file record, in every
+   namespace, and verify that none remain. Do not delete the vectors of other
+   files that share its `file_id`.
+3. Run `npm run recover-file-embeddings -- <File _id> <user id> <tenant id or
+   --no-tenant> --confirm-offline-vectors-absent`.
+4. To delete the account, keep LibreChat stopped, start the RAG API, and run
+   `npm run delete-user <email>`. To delete only the file, start LibreChat and
+   delete it before it is used in a chat again, because a new search would index
+   it again.
+
 ## Agent API calls whose model gives no answer
 
 After v0.9.0-rc1, a Chat Completions or Responses call ends with an error when
@@ -26,6 +94,15 @@ channel list. Add the scope in Slack, before or after the upgrade, and install
 the app again: Slack grants a new scope only then. See
 [Manage a manual connection](https://www.librechat.ai/docs/features/agent_channels/slack/manual_setup#manage-a-manual-connection).
 LibreChat keeps asking Slack, so the channel does not have to be activated again.
+
+## Optional verified email matching for Slack links
+
+To require the Slack and LibreChat accounts to have the same verified email
+before they are linked, set `endpoints.agents.channels.requireSlackLinkEmailMatch`
+to `true`. Shared workspace apps request `users:read.email` when an administrator
+reconnects the workspace. For a dedicated app, update the manifest and reinstall
+the app. The setting defaults to `false`, which preserves the current scope
+requirements.
 
 ## Amazon DocumentDB and secondary reads
 

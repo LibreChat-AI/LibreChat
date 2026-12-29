@@ -1,35 +1,60 @@
 import { ErrorTypes } from 'librechat-data-provider';
-import { MCPAuthenticationRefreshError, MCPAuthenticationRejectedError } from '~/mcp/errors';
+import {
+  MCPErrorCodes,
+  MCPOAuthDeferredError,
+  ScheduledMCPBearerError,
+  MCPAuthenticationRefreshError,
+  MCPAuthenticationRejectedError,
+  MCPTransportAuthenticationError,
+} from '~/mcp/errors';
+import {
+  AgentModelPolicyError,
+  getModelStreamFailure,
+  getLangChainErrorCode,
+  AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
+} from '../errors';
+import { isAttachmentObjectNotFoundError } from '~/files/encode/utils';
+import { getCodeWorkspaceSelectionErrorDetails } from '~/code/errors';
+import { CHAT_PROJECT_CONTEXT_UNAVAILABLE } from '~/projects/context';
 import { ResponsePersistenceError } from '../responses/persistence';
 import { AttachedCodeEnvironmentApprovalError } from '../hitl/byom';
 import { AgentExecutionAdmissionError } from '../remote/lifecycle';
 import { ChatProjectResourcesChangedError } from '~/projects/turn';
-import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '../errors';
+import { ReauthenticationRequiredError } from '~/mcp/oauth/tokens';
 import { AGENT_TOOL_OPTIONS_LIMIT_EXCEEDED } from '../options';
 import { AttachmentStorageError } from '~/files/encode/image';
 import { isAgentAttachmentLimitError } from '../attachments';
 import { CodeWorkspaceSelectionError } from '~/code/errors';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
+import { RunGrantPolicyError } from '../authority/policy';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
+import { PreflightError } from '../authority/readiness';
 import { FileInputError } from '../remote/documentUrl';
+import { getProviderStatus } from '~/utils/errors';
 import { SdkAgentRuntimeError } from '../sdk';
 
 /** Errors of this host whose text is written for the caller: what is wrong with the files,
- *  workspace, project, sign-in or run that the request asked for. */
-const REFUSALS = [
-  FileInputError,
-  SdkAgentRuntimeError,
-  AttachmentStorageError,
-  OboTokenResolutionError,
-  ResponsePersistenceError,
-  OpenIDReauthRequiredError,
-  CodeWorkspaceSelectionError,
-  AgentExecutionAdmissionError,
-  MCPAuthenticationRefreshError,
-  MCPAuthenticationRejectedError,
-  ChatProjectResourcesChangedError,
-  AttachedCodeEnvironmentApprovalError,
-];
+ *  workspace, project, sign-in or run that the request asked for. Read on use, since the modules
+ *  that declare them can load after this one. */
+let refusals: ReadonlyArray<new (...args: never[]) => Error> | undefined;
+
+function isRefusal(error: Error): boolean {
+  refusals ??= [
+    FileInputError,
+    SdkAgentRuntimeError,
+    AttachmentStorageError,
+    OboTokenResolutionError,
+    ResponsePersistenceError,
+    OpenIDReauthRequiredError,
+    CodeWorkspaceSelectionError,
+    AgentExecutionAdmissionError,
+    MCPAuthenticationRefreshError,
+    MCPAuthenticationRejectedError,
+    ChatProjectResourcesChangedError,
+    AttachedCodeEnvironmentApprovalError,
+  ];
+  return refusals.some((Refusal) => error instanceof Refusal);
+}
 
 /** The same for errors that have a code of ours but no class. */
 const CODES: ReadonlySet<unknown> = new Set([
@@ -62,10 +87,112 @@ export function getHostErrorMessage(error: unknown): string | undefined {
   if (!(error instanceof Error)) return undefined;
   if (
     isAgentAttachmentLimitError(error) ||
-    REFUSALS.some((Refusal) => error instanceof Refusal) ||
+    isRefusal(error) ||
     ('code' in error && CODES.has(error.code))
   ) {
     return error.message;
   }
   return getTypedMessage(error);
+}
+
+/**
+ * Whether a chat says that LibreChat raised `error`: what `getHostErrorMessage` recognizes, and the
+ * refusals a caller of the APIs reads in other words. A message that is already a typed payload has
+ * a card of its own. `error` must not be one that a model call reported.
+ */
+function isChatHostError(error: unknown): error is Error {
+  if (!(error instanceof Error)) return false;
+  if (
+    error instanceof PreflightError ||
+    error instanceof RunGrantPolicyError ||
+    error instanceof AgentModelPolicyError ||
+    error instanceof MCPOAuthDeferredError ||
+    error instanceof ScheduledMCPBearerError ||
+    error instanceof ReauthenticationRequiredError ||
+    error instanceof MCPTransportAuthenticationError ||
+    error.message === CHAT_PROJECT_CONTEXT_UNAVAILABLE ||
+    isAttachmentObjectNotFoundError(error)
+  ) {
+    return true;
+  }
+  return getHostErrorMessage(error) != null && getTypedMessage(error) == null;
+}
+
+function getChatErrorCode(error: Error): string | undefined {
+  if (error instanceof OboTokenResolutionError) {
+    return error.retryable
+      ? MCPErrorCodes.AUTHENTICATION_REFRESH_FAILED
+      : MCPErrorCodes.AUTHENTICATION_REJECTED;
+  }
+  const { code } = error as Error & { code?: unknown };
+  return typeof code === 'string' ? code : undefined;
+}
+
+const MARK = `{"type":"${ErrorTypes.HOST_ERROR}"`;
+
+/** A sentence of LibreChat's own as the text a chat stores, so that no provider is named for it. */
+export function markChatSentence(sentence: string): string {
+  return JSON.stringify({ type: ErrorTypes.HOST_ERROR, message: sentence });
+}
+
+/** Some MCP refusals write their servers and agents into the message; a chat shows their code. */
+function getOutcomeCode(error: Error): string | undefined {
+  const { outcomes } = error as Error & { outcomes?: unknown };
+  if (!Array.isArray(outcomes) || !error.message.includes(JSON.stringify(outcomes))) {
+    return undefined;
+  }
+  return getChatErrorCode(error);
+}
+
+/** What a payload takes when LibreChat raised `error`, to be spread into it. */
+export function getHostErrorFields(error: unknown): {
+  type?: ErrorTypes.HOST_ERROR;
+  message?: string;
+} {
+  if (!isChatHostError(error)) return {};
+  const code = getOutcomeCode(error);
+  return { type: ErrorTypes.HOST_ERROR, ...(code != null ? { message: code } : {}) };
+}
+
+/**
+ * The text a chat stores for `error`, where `sentence` is what may be shown of it: a typed payload
+ * when LibreChat raised it, else the sentence unchanged.
+ */
+export function getChatErrorText(error: unknown, sentence: string): string {
+  if (!isChatHostError(error)) return sentence;
+  return JSON.stringify({
+    type: ErrorTypes.HOST_ERROR,
+    code: getChatErrorCode(error),
+    ...getCodeWorkspaceSelectionErrorDetails(error as Error & { reason?: string }),
+    message: getOutcomeCode(error) ?? sentence,
+  });
+}
+
+/** A failure a provider's client library raised, including one that never got an HTTP status. */
+function isProviderFailure(error: unknown): boolean {
+  if (getProviderStatus(error) != null || getLangChainErrorCode(error) != null) return true;
+  if (getModelStreamFailure(error) != null) return true;
+  return error instanceof Error && ('$metadata' in error || /^API/.test(error.constructor.name));
+}
+
+/**
+ * The same for a fixed sentence that stands in for an error's own text. It is LibreChat's unless a
+ * provider answered, and nothing of the error goes with it.
+ */
+export function getChatFallbackText(error: unknown, fallback: string): string {
+  return !isChatHostError(error) && isProviderFailure(error)
+    ? fallback
+    : markChatSentence(fallback);
+}
+
+/** A chat's error text in words, for a reader that does not draw the typed payload. */
+export function getPlainErrorText(text: string): string {
+  const at = text.indexOf(MARK);
+  if (at === -1) return text;
+  try {
+    const { message }: { message?: unknown } = JSON.parse(text.slice(at));
+    return typeof message === 'string' ? `${text.slice(0, at)}${message}` : text;
+  } catch {
+    return text;
+  }
 }

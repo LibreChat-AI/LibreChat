@@ -175,6 +175,58 @@ describe('createMongoConnector', () => {
     }
   });
 
+  test.each([
+    ['mongodb://host/db?useUnifiedTopology=true', 'mongodb://host/db'],
+    [
+      'mongodb://host/db?useNewUrlParser=0&retryWrites=false',
+      'mongodb://host/db?retryWrites=false',
+    ],
+    ['mongodb://host?useNewUrlParser=false&USEUNIFIEDTOPOLOGY=', 'mongodb://host'],
+    [
+      'mongodb+srv://cluster/?tls=true&%75seNewUrlParser&appName=a%20b&useNewUrlParser=other',
+      'mongodb+srv://cluster/?tls=true&appName=a%20b',
+    ],
+    [
+      'mongodb://user:p%3F&useNewUrlParser=x@a:1,b:2/db?useUnifiedTopology=x&maxIdleTimeMS=123',
+      'mongodb://user:p%3F&useNewUrlParser=x@a:1,b:2/db?maxIdleTimeMS=123',
+    ],
+    [
+      'mongodb://user:p?useNewUrlParser=x&y@host/db?useUnifiedTopology=1&maxIdleTimeMS=0',
+      'mongodb://user:p?useNewUrlParser=x&y@host/db?maxIdleTimeMS=0',
+    ],
+    [
+      'mongodb://host/db?appName=a;useNewUrlParser=b&useUnifiedTopology=%ZZ&other=%ZZ#part',
+      'mongodb://host/db?appName=a;useNewUrlParser=b&other=%ZZ#part',
+    ],
+    [
+      'mongodb://host/db?useNew\tUrlParser=x&%09useNewUrlParser=y',
+      'mongodb://host/db?%09useNewUrlParser=y',
+    ],
+    ['mongodb://host/db?useUnifiedTopology ', 'mongodb://host/db'],
+    ['mongodb://host/?&useNewUrlParser=true&&', 'mongodb://host/'],
+    ['mongodb://user:p?useUnifiedTopology=x@host/db', undefined],
+    [
+      'mongodb://host/db?appName=useUnifiedTopology&%2575seNewUrlParser=x#?useNewUrlParser',
+      undefined,
+    ],
+    ['mongodb://host/db', undefined],
+  ])('passes only current MongoDB options to the driver (case %#)', async (uri, cleaned) => {
+    const warning = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const { mongoose, connect } = createFakeMongoose();
+    await createMongoConnector({ mongoose, uri, env: {} })();
+    if (cleaned) {
+      expect(warning).toHaveBeenCalledWith(
+        'MongoDB ignores useNewUrlParser and useUnifiedTopology. Remove them from MONGO_URI.',
+      );
+    } else {
+      expect(warning).not.toHaveBeenCalled();
+    }
+    const options = cleaned?.includes('maxIdleTimeMS')
+      ? { bufferCommands: false }
+      : expect.anything();
+    expect(connect).toHaveBeenCalledWith(cleaned ?? uri, options);
+  });
+
   test('throws eagerly when MONGO_URI is missing', () => {
     const { mongoose } = createFakeMongoose();
     expect(() => createMongoConnector({ mongoose, uri: undefined })).toThrow(

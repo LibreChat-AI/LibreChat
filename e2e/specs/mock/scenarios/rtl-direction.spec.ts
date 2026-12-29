@@ -146,7 +146,8 @@ test('Radix subtrees follow a right-to-left interface @scenario:radix-subtrees-f
   await expect.poll(() => computedDirection(panel)).toBe('rtl');
 });
 
-/** Drags the toast horizontally and reports how Radix settled the swipe (`end` dismisses it). */
+/** Drags the toast horizontally and reports how Radix settled the swipe (`end` dismisses it).
+ *  It starts on the icon, because a mouse on an error's text selects it. */
 async function swipe(page: Page, toast: Locator, dx: number) {
   await toast.evaluate((element) => {
     const seen: string[] = [];
@@ -156,7 +157,7 @@ async function swipe(page: Page, toast: Locator, dx: number) {
       { attributes: true, attributeFilter: ['data-swipe'] },
     );
   });
-  const box = await toast.locator('.alert-root').boundingBox();
+  const box = await toast.locator('[data-toast="icon"]').boundingBox();
   expect(box).not.toBeNull();
   const y = (box?.y ?? 0) + (box?.height ?? 0) / 2;
   const x = (box?.x ?? 0) + (box?.width ?? 0) / 2;

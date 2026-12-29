@@ -132,6 +132,24 @@ it('attaches duplicate admission to the same enrolled generation', async () => {
   });
 });
 
+it('knows that a request no run process took has not started, unless a generation is on record', async () => {
+  const refused = () => new Response('', { status: 503, headers: { 'x-lc-run-not-taken': '1' } });
+  await expect(scoped(() => transport(async () => refused())(record))).rejects.toMatchObject({
+    status: 503,
+    retryable: true,
+    notTaken: true,
+    certainty: 'definite',
+  });
+  const enrolled: Fetch = async () => {
+    await enroll();
+    return refused();
+  };
+  await expect(scoped(() => transport(enrolled)(record))).rejects.toMatchObject({
+    notTaken: false,
+    certainty: 'ambiguous',
+  });
+});
+
 it.each([401, 403, 429, 503])(
   'classifies admission HTTP %s without exposing its body',
   async (status) => {

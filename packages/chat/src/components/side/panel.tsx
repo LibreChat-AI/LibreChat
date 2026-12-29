@@ -6,8 +6,8 @@ import type { KeyboardEvent as ReactKeyboardEvent, ReactElement, ReactNode } fro
 import type { ComposerStopProps, ComposerKeyVerdict } from '@librechat/client';
 import type { Agents, TMessage } from 'librechat-data-provider';
 import type { FollowedGeneration, FollowedRunEnd } from '../../react/follow';
+import type { DetachedRun, PluginRefusal, SubmittedTurn } from '../../core';
 import type { ChatContract } from '../../react/chat/contract';
-import type { DetachedRun, SubmittedTurn } from '../../core';
 import type { SideChat } from '../../react/side/state';
 import {
   runEndByIndex,
@@ -27,8 +27,10 @@ import { clearMatchingDrainAfterAbort } from '../../core/steer/drain';
 import { useChatSurface } from '../../react/subagents/surface';
 import { showStopButtonByIndex } from '../../react/generation';
 import { resolveComposerKeyDown } from '../../core/shortcuts';
+import { getReasoningStateKey } from '../../react/composer';
 import { useSideChatHost } from '../../react/side/host';
 import { useChatHost } from '../../react/chat/host';
+import { holdRefusedTurn } from '../../react/held';
 import DrivenThread from '../pane/Driven';
 
 type SideChatComposerProps = {
@@ -358,6 +360,15 @@ export default function SideChatPanel({
    * lets the next queued message go. So the composer's controls for a run in flight work here.
    */
   const store = useStore();
+  const takeRefused = useCallback(
+    ({ submission }: SubmittedTurn, refusal: PluginRefusal) => {
+      holdRefusedTurn(store, getReasoningStateKey(conversationId, SIDE_CHAT_PANE), {
+        refusal,
+        submission,
+      });
+    },
+    [conversationId, store],
+  );
   const noteGeneration = useCallback(
     (generation: FollowedGeneration | null) => {
       if (generation != null) {
@@ -424,6 +435,7 @@ export default function SideChatPanel({
   );
   const followed = host.useChat(chat.conversation, {
     onWithdrawn: takeBack,
+    onRefused: takeRefused,
     onGeneration: noteGeneration,
     onRunEnd: noteRunEnd,
     onStopped: noteStop,

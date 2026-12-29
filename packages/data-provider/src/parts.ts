@@ -474,6 +474,15 @@ export function getPendingToolApproval<T>(call: { approval?: T; output?: unknown
     : approval;
 }
 
+/** The question a tool call waits on. An answered or finished call waits on none. */
+export function getPendingToolInput(
+  call: { inputs?: Agents.ToolInputRecord[]; output?: unknown } | undefined,
+): Agents.ToolInputRecord | undefined {
+  const last = call?.inputs?.[call.inputs.length - 1];
+  if (last == null || last.answer != null) return undefined;
+  return typeof call?.output === 'string' && call.output.length > 0 ? undefined : last;
+}
+
 const approvingDecisions = new Set<Agents.ToolApprovalDecisionType>(['approve', 'edit']);
 
 const getToolApproval = (toolCall: ToolCallValue): UIToolApproval | undefined => {

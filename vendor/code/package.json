@@ -1,6 +1,6 @@
 {
   "name": "@librechat/code",
-  "version": "0.1.0-librechat.a3207a75",
+  "version": "0.1.0-librechat.75b2517e",
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
@@ -8,13 +8,20 @@
     "./browser-enrollment": {
       "types": "./browser-enrollment-protocol.ts",
       "default": "./browser-enrollment-protocol.js"
+    },
+    "./secrets": {
+      "types": "./secrets-protocol.ts",
+      "default": "./secrets-protocol.js"
     }
   },
   "librechatUpstream": {
     "repository": "https://github.com/LibreChat-AI/code-interpreter",
-    "commit": "a3207a75c8327ba1c9526eff8b06f3588f3739ed",
-    "path": "packages/code/src/browser-enrollment-protocol.ts",
-    "sha256": "1ecf23023f7cf482eb140dc327b2400331f18d1c50f04ba037afca6186b97a99"
+    "commit": "75b2517e4557ef1c61795f61f2fcfb373febf9cc",
+    "path": "packages/code/src",
+    "files": {
+      "browser-enrollment-protocol.ts": "1ecf23023f7cf482eb140dc327b2400331f18d1c50f04ba037afca6186b97a99",
+      "secrets-protocol.ts": "afa595345dde980f094afac43c7fde36329419cbd3525e1829f810aa6ac543a1"
+    }
   },
   "scripts": {
     "build": "node generate.mjs"

@@ -5,7 +5,10 @@ import { createMethods, createModels } from '@librechat/data-schemas';
 import type { ConversationMethods } from '@librechat/data-schemas';
 import type { CodeApprovalMode } from 'librechat-data-provider';
 import type { Response } from 'express';
-import type { AttachedCodeEnvironmentPolicySettings } from '~/agents/hitl/byom';
+import type {
+  AttachedCodeEnvironmentPolicySettings,
+  CodeApprovalModeRun,
+} from '~/agents/hitl/byom';
 import type { TurnConversationRequest } from './save';
 import type { ServerRequest } from '~/types';
 import {
@@ -15,6 +18,7 @@ import {
   resolveAttachedCodeApprovalMode,
   createAttachedCodeEnvironmentPolicyHook,
   createConversationCodeApprovalModeSource,
+  getCodeApprovalModeSince,
 } from '~/agents/hitl/byom';
 import { getConversationWriteContext, saveTurnConversation } from './save';
 import { createCodeApprovalModeHandler } from './approval';
@@ -93,10 +97,19 @@ async function createConversation(userId: string, codeApprovalMode: CodeApproval
 }
 
 /** The hook `createRun` builds for a run its owner follows, reading this conversation. */
-function followingHook(userId: string, conversationId: string, mode: CodeApprovalMode) {
+function followingHook(
+  userId: string,
+  conversationId: string,
+  mode: CodeApprovalMode,
+  run: CodeApprovalModeRun = {
+    jobCreatedAt: Date.now(),
+    conversationId,
+    options: { req: { user: { id: userId } } },
+  },
+) {
   const source = createConversationCodeApprovalModeSource({
     follows: true,
-    run: { jobCreatedAt: Date.now(), conversationId, options: { req: { user: { id: userId } } } },
+    run,
     read: store.getConvoCodeApprovalMode,
   });
   const initial = resolveAttachedCodeApprovalMode(mode, settings.values());
@@ -306,6 +319,103 @@ describe("a turn's later writes", () => {
     await new Promise((resolve) => setTimeout(resolve, 5));
 
     await saveTurn(userId, conversationId, 'fullAccess', Date.now());
+
+    expect((await store.getConvo(userId, conversationId))?.codeApprovalMode).toBe('fullAccess');
+  });
+});
+
+describe('a turn that starts after it was sent', () => {
+  /** What the server hands the run: when the message was sent, and a job that starts now. */
+  const queued = (userId: string, conversationId: string, sentAt: number) => ({
+    jobCreatedAt: Date.now() + 1,
+    conversationId,
+    options: { req: { user: { id: userId }, body: { codeApprovalModeSentAt: sentAt } } },
+  });
+
+  it.each([
+    ['ask', 'fullAccess'],
+    ['fullAccess', 'ask'],
+  ] as const)('keeps %s, which its owner chose after sending with %s', async (chosen, sent) => {
+    const userId = new mongoose.Types.ObjectId().toString();
+    const conversationId = await createConversation(userId, sent);
+    const sentAt = Date.now();
+    await pick(userId, conversationId, chosen);
+
+    const since = getCodeApprovalModeSince(queued(userId, conversationId, sentAt));
+    await saveTurn(userId, conversationId, sent, since as number);
+
+    expect((await store.getConvo(userId, conversationId))?.codeApprovalMode).toBe(chosen);
+  });
+
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+  it.each([
+    ['ask', 'fullAccess', { decision: 'allow' }],
+    ['fullAccess', 'ask', { decision: 'ask' }],
+    ['fullAccess', 'fullAccess', { decision: 'allow' }],
+  ] as const)(
+    'sent in %s, runs in %s, which its owner chose before it started',
+    async (sent, chosen, answer) => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const conversationId = await createConversation(userId, sent);
+      const run = queued(userId, conversationId, Date.now());
+      await pick(userId, conversationId, chosen);
+      await wait();
+
+      const hook = followingHook(userId, conversationId, sent, run);
+      await expect(hook(bash, signal)).resolves.toMatchObject(answer);
+    },
+  );
+
+  it('follows a choice made while it already runs, in both directions', async () => {
+    const userId = new mongoose.Types.ObjectId().toString();
+    const conversationId = await createConversation(userId, 'ask');
+    const hook = followingHook(
+      userId,
+      conversationId,
+      'ask',
+      queued(userId, conversationId, Date.now()),
+    );
+    await expect(hook(bash, signal)).resolves.toMatchObject({ decision: 'ask' });
+    await pick(userId, conversationId, 'fullAccess');
+    await expect(hook(bash, signal)).resolves.toMatchObject({ decision: 'allow' });
+    await pick(userId, conversationId, 'ask');
+    await expect(hook(bash, signal)).resolves.toMatchObject({ decision: 'ask' });
+  });
+
+  it('keeps the mode it was sent with when its owner chose before sending, or not at all', async () => {
+    const userId = new mongoose.Types.ObjectId().toString();
+    const conversationId = await createConversation(userId, 'ask');
+    const run = () => queued(userId, conversationId, Date.now());
+    const untouched = followingHook(userId, conversationId, 'fullAccess', run());
+    await expect(untouched(bash, signal)).resolves.toMatchObject({ decision: 'allow' });
+    await pick(userId, conversationId, 'ask');
+    await wait();
+    const later = followingHook(userId, conversationId, 'fullAccess', run());
+    await expect(later(bash, signal)).resolves.toMatchObject({ decision: 'allow' });
+  });
+
+  it('does not count a mode that a finished turn stored', async () => {
+    const userId = new mongoose.Types.ObjectId().toString();
+    const conversationId = await createConversation(userId, 'ask');
+    const sentAt = Date.now();
+    await saveTurn(userId, conversationId, 'fullAccess', sentAt);
+    const hook = followingHook(
+      userId,
+      conversationId,
+      'ask',
+      queued(userId, conversationId, sentAt),
+    );
+    await expect(hook(bash, signal)).resolves.toMatchObject({ decision: 'ask' });
+  });
+
+  it('records the mode it was sent with over an older choice', async () => {
+    const userId = new mongoose.Types.ObjectId().toString();
+    const conversationId = await createConversation(userId, 'acceptEdits');
+    await pick(userId, conversationId, 'ask');
+
+    const since = getCodeApprovalModeSince(queued(userId, conversationId, Date.now() + 1));
+    await saveTurn(userId, conversationId, 'fullAccess', since as number);
 
     expect((await store.getConvo(userId, conversationId))?.codeApprovalMode).toBe('fullAccess');
   });

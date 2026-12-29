@@ -1,4 +1,4 @@
-import { isMemoryAgentEnabled, isMemoryEnabled } from '@librechat/data-schemas';
+import { redactKeys, isMemoryEnabled, isMemoryAgentEnabled } from '@librechat/data-schemas';
 import {
   Constants,
   ErrorTypes,
@@ -41,6 +41,7 @@ import type {
 import type { LocatorTraversalReporter } from '../../protection/diagnostics';
 import type { TextContentFragment } from '~/protection/types';
 import type { CheckAccessParams } from '~/middleware/access';
+import type { ToolInputResumeValue } from './input';
 import type { MemoryReader } from '../chat/state';
 import {
   assertModelBoundContent,
@@ -55,6 +56,7 @@ import {
 } from '~/protection/adapters/nested';
 import { getResumeAgentSnapshot, getResumeContentInspection } from './inspection';
 import { extractStoredMessageContent } from '~/protection/adapters/submissions';
+import { getChatErrorText, getChatFallbackText } from '../failures/host';
 import { isValidInstructionsPromptLink } from '../instructions/linked';
 import { LIBRECHAT_CHECKPOINT_NAMESPACE_KEY } from '../checkpointer';
 import { AttachmentObjectNotFoundError } from '~/files/encode/utils';
@@ -62,6 +64,7 @@ import { ASK_USER_QUESTION_TOOL_NAME } from './askUserQuestionTool';
 import { ContentFilterError } from '~/middleware/contentFilter';
 import { getMemoryAccess, getMemoryAgentId } from '../memory';
 import { applyCheckpointDelivery } from '../files/delivery';
+import { getMCPFailureText } from '../authority/readiness';
 import { hasActiveFilePolicy } from '~/protection/files';
 import { parseSkillMarkdown } from '../../skills/parse';
 import { inspectContent } from '~/protection/runtime';
@@ -147,7 +150,7 @@ interface ResumeEndpointOption
   };
 }
 
-type ResumeValue = ToolApprovalDecisionMap | AskUserQuestionResolution;
+type ResumeValue = ToolApprovalDecisionMap | AskUserQuestionResolution | ToolInputResumeValue;
 
 interface ResumeProtectionUser extends IUser {
   readonly id: IUser['id'];
@@ -461,7 +464,7 @@ function assertResumeToolContentAllowed(
     },
     false,
   );
-  if ('answer' in (resumeValue ?? {}) && typeof resumeValue?.answer === 'string') {
+  if (resumeValue != null && 'answer' in resumeValue && typeof resumeValue.answer === 'string') {
     fragments.push({
       id: 'resume.answer',
       path: '/answer',
@@ -1167,8 +1170,8 @@ export async function assertResumeRuntimeContentAllowed(
  * host refused, such as an approval given after the subscription was turned off or the run
  * had ended, is told by its own code, which the client has words for: the refusal's message
  * names a code meant for the run's record. That code is one fixed word, so it is told under a
- * content policy too. Anything else is the error's own text, or the generic sentence where a
- * content policy withholds text.
+ * content policy too. Anything else is the error's own text with keys removed, or the generic
+ * sentence where a content policy withholds text.
  */
 export function getUserFacingResumeError(
   error: { readonly message?: string } | null | undefined,
@@ -1177,10 +1180,12 @@ export function getUserFacingResumeError(
   if (getRunRefusal(error) != null) {
     return JSON.stringify({ type: ErrorTypes.SUBSCRIPTION_RUN_REFUSED });
   }
-  if (hasResumeContentProtection(appConfig)) {
-    return GENERIC_RESUME_ERROR;
+  const mcp = getMCPFailureText(error);
+  if (mcp != null) return mcp;
+  if (hasResumeContentProtection(appConfig) || typeof error?.message !== 'string') {
+    return getChatFallbackText(error, GENERIC_RESUME_ERROR);
   }
-  return typeof error?.message === 'string' ? error.message : GENERIC_RESUME_ERROR;
+  return getChatErrorText(error, redactKeys(error.message));
 }
 
 export const mergeUserSubmittedPaths = (

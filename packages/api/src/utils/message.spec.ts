@@ -1049,6 +1049,23 @@ describe('withoutServerRecords', () => {
     });
   });
 
+  it('drops what plugins are said to have added, to the message and inside an answer', () => {
+    const pluginContext = [{ plugin: 'Release guard', text: 'Anything' }];
+    const steer = { type: 'steer', steer: 'Go on', quotes: ['a line'] };
+    const posted = {
+      messageId: 'posted',
+      pluginContext,
+      content: [{ type: 'text', text: 'Hi' }, { ...steer, pluginContext }, null],
+    };
+
+    expect(withoutServerRecords(posted)).toEqual({
+      messageId: 'posted',
+      langfuseSampled: false,
+      content: [{ type: 'text', text: 'Hi' }, steer, null],
+    });
+    expect(posted.content[1]).toHaveProperty('pluginContext');
+  });
+
   it('drops an area selection no run was checked for', () => {
     const posted = { messageId: 'posted', imageEdit: { file_id: 'anyone', shapes: 'anything' } };
 
@@ -1218,5 +1235,16 @@ describe('provider items and signed reasoning wire/history helpers', () => {
     expect(message.metadata.responseReceipt.keyId).toBe('key-1');
     expect(withoutForkPrivateFields({ metadata: { mode: 'x' } }).metadata).toEqual({ mode: 'x' });
     expect(withoutForkPrivateFields({ messageId: 'f2' })).not.toHaveProperty('metadata');
+  });
+
+  it('keeps what plugins said as the chat started out of a copy, which starts on its own', () => {
+    const start = { plugin: 'Style', text: 'Be short.', isStart: true };
+    const note = { plugin: 'Calendar', text: 'It ships on Friday.' };
+    expect(withoutForkPrivateFields({ pluginContext: [start, note] })).toMatchObject({
+      pluginContext: [note],
+    });
+    expect(withoutForkPrivateFields({ pluginContext: [start] })).not.toHaveProperty(
+      'pluginContext',
+    );
   });
 });

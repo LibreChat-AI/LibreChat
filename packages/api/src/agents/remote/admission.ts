@@ -8,6 +8,7 @@ import type { AgentRunEnvelope } from '../envelope';
 import { resolveAdmittedCodeEnvironmentDecision } from '~/code/decision';
 import { projectReaderFor, projectsAccessFor } from '~/projects/access';
 import { resolveApiConversationProject } from '~/projects/turn';
+import { withContextAnchorRead } from '../turnContext/prepare';
 import { createAgentExecutionContext } from '../runtime';
 import { isStableContextEnabled } from '../promptCache';
 import { assertAgentModelAllowed } from '../validation';
@@ -81,12 +82,15 @@ export async function admitRemoteAgentRun(
   // reported by the await below.
   agentPromise.catch(() => {});
 
+  const stable = isStableContextEnabled(appConfig);
   let conversationStart = startedAt;
   if (continued) {
     const project = await helpers.resolveApiConversationProject(
       { userId, tenantId, ...continued },
       {
-        getConvo: db.getConvo,
+        getConvo: stable
+          ? (user, id) => db.getConvo(user, id, withContextAnchorRead(appConfig))
+          : db.getConvo,
         getChatProject: helpers.projectReaderFor({ ...principal, id: userId }, db),
         getProjectFiles: db.getProjectFiles,
         canUseProjects: helpers.projectsAccessFor(principal, db),
@@ -119,7 +123,7 @@ export async function admitRemoteAgentRun(
   });
   services.publish({
     turnStartedAt,
-    ...(isStableContextEnabled(appConfig) && {
+    ...(stable && {
       conversationCreatedAt: toValidISOString(conversationStart),
     }),
   });

@@ -127,8 +127,9 @@ for (const mode of [
       const signIn = page.getByRole('button', { name: 'Sign in' });
       await expect(signIn).toBeVisible();
       if (mode === 'expired') {
-        const deadline = await page.evaluate(() => Date.now() + 60000);
-        await page.waitForFunction((limit) => Date.now() >= limit, deadline, { timeout: 70000 });
+        // Expire the pending installation while the user is at the identity provider.
+        const now = await page.evaluate(() => Date.now());
+        await page.clock.setSystemTime(now + 60_000);
       }
       await signIn.click();
     }

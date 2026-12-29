@@ -1,0 +1,288 @@
+/**
+ * @jest-environment jsdom
+ */
+import { createStore, Provider } from 'jotai';
+import userEvent from '@testing-library/user-event';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import type { Agents, ToolInputForm } from 'librechat-data-provider';
+import type { ApprovalResumeCallbacks, ApprovalResumeHost } from '../../../react/approval';
+import { ApprovalResumeHostProvider, pendingApprovalActionFamily } from '../../../react/approval';
+import { toolInputDraftsAtom } from '../../../react/parts/inputs';
+import { initEnglish } from '../../../__fixtures__/i18n';
+import { HostedToolInput } from '../../approval/hosted';
+import AnsweredInputs from '../input/Answers';
+
+beforeAll(initEnglish);
+
+const event: ToolInputForm = {
+  server: 'Calendar',
+  questions: [
+    {
+      key: 'event',
+      kind: 'form',
+      message: 'I need a few details to create the event.',
+      fields: [
+        { name: 'title', label: 'Title', kind: 'text', required: true },
+        { name: 'length', label: 'Length in minutes', kind: 'number', min: 5, max: 480 },
+        { name: 'invite', label: 'Send invitations', kind: 'boolean', default: true },
+      ],
+    },
+  ],
+};
+const url = 'https://pay.invoices.example/approve/8f21c07e?invoice=2026-118';
+const pay: ToolInputForm = {
+  server: 'Invoices',
+  questions: [{ key: 'pay', kind: 'link', message: 'Please approve the payment.', url }],
+};
+
+let send: jest.Mock<void, Parameters<NonNullable<ApprovalResumeHost['submitToolInputs']>>>;
+
+function show(
+  calls: Record<string, ToolInputForm>,
+  { canAnswer = true, earlier = [] as Agents.ToolInputRecord[] } = {},
+) {
+  const store = createStore();
+  const actionId = `action-${Math.random()}`;
+  store.set(pendingApprovalActionFamily('chat'), {
+    actionId,
+    payload: {
+      type: 'tool_input',
+      id: actionId,
+      requests: Object.entries(calls).map(([id, request]) => ({
+        tool_call_id: id,
+        name: id,
+        arguments: {},
+        request,
+        round: 1,
+      })),
+    },
+  } as unknown as Agents.PendingAction);
+  send = jest.fn();
+  const host: ApprovalResumeHost = {
+    readFields: () => ({ conversationId: 'chat' }),
+    submitToolApproval: jest.fn(),
+    submitAskAnswer: jest.fn(),
+    ...(canAnswer && { submitToolInputs: send }),
+    readMessages: () => null,
+  };
+  const draw = (inputs: Agents.ToolInputRecord[] = []) => (
+    <Provider store={store}>
+      <ApprovalResumeHostProvider host={host}>
+        {Object.entries(calls).map(([id, form]) => (
+          <HostedToolInput
+            key={id}
+            toolCallId={id}
+            inputs={[...earlier, { actionId, form }, ...inputs]}
+          />
+        ))}
+      </ApprovalResumeHostProvider>
+    </Provider>
+  );
+  const { rerender } = render(draw());
+  return { store, actionId, ask: (input: Agents.ToolInputRecord) => rerender(draw([input])) };
+}
+
+const settle = (outcome: (callbacks: ApprovalResumeCallbacks) => void) =>
+  act(() => outcome(send.mock.calls[send.mock.calls.length - 1][1]));
+
+const press = (name: string) => userEvent.click(screen.getByRole('button', { name }));
+
+describe('the question of a tool', () => {
+  it('names who asks, and sends what the reader filled in', async () => {
+    const { actionId, store } = show({ one: event });
+    const card = screen.getByRole('form', {
+      name: 'Calendar is asking I need a few details to create the event.',
+    });
+    expect(within(card).getByText(/Never enter a password here/)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText(/^Title/), 'Lunch');
+    await userEvent.type(screen.getByLabelText('Length in minutes'), '45{Enter}');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0]).toEqual({
+      actionId,
+      conversationId: 'chat',
+      inputs: {
+        one: {
+          replies: {
+            event: { action: 'accept', content: { title: 'Lunch', length: 45, invite: true } },
+          },
+        },
+      },
+    });
+    expect(screen.getByText('Sending to Calendar')).toBeInTheDocument();
+    expect(screen.queryByRole('button')).toBeNull();
+    settle(({ onSuccess }) => onSuccess());
+    expect(store.get(pendingApprovalActionFamily('chat'))).toBeNull();
+    expect(store.get(toolInputDraftsAtom)).toEqual({});
+  });
+
+  it('sends nothing while a field is wrong, and leads to the first one', async () => {
+    show({ one: event });
+    await userEvent.type(screen.getByLabelText('Length in minutes'), '900');
+    await press('Send');
+    expect(send).not.toHaveBeenCalled();
+    const title = screen.getByLabelText(/^Title/);
+    await waitFor(() => expect(title).toHaveFocus());
+    expect(title).toHaveAccessibleDescription('This field is required.');
+    expect(screen.getByLabelText('Length in minutes')).toHaveAccessibleDescription(
+      'Enter a number from 5 to 480.',
+    );
+    await userEvent.type(title, 'Lunch');
+    expect(title).toBeValid();
+  });
+
+  it('tells the tool when the reader declines', async () => {
+    show({ one: event });
+    await press('Decline');
+    expect(send.mock.calls[0][0].inputs).toEqual({
+      one: { replies: { event: { action: 'decline' } } },
+    });
+  });
+
+  it('keeps what was typed when sending fails', async () => {
+    show({ one: event });
+    await userEvent.type(screen.getByLabelText(/^Title/), 'Lunch{Enter}');
+    settle(({ onError }) => onError(new Error('offline')));
+    expect(screen.getByRole('alert')).toHaveTextContent('could not be sent');
+    expect(screen.getByLabelText(/^Title/)).toHaveValue('Lunch');
+    await press('Send');
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [
+      'a built-in rule',
+      { error: 'content_filter_block', rule: 'email_address', message: 'Submitted content…' },
+      'Your answer was not sent. Found: email address. Remove it and try again.',
+    ],
+    [
+      'the older filter',
+      { error: 'message_filter_pii_block', message: 'Message contains a key. Remove it.' },
+      'Your answer was not sent. Message contains a key. Remove it.',
+    ],
+    [
+      'another failure',
+      { error: 'Resume failed', message: 'Internal detail' },
+      'Your answer could not be sent. Please try again.',
+    ],
+  ])('says why an answer was not taken: %s', async (_name, data, text) => {
+    show({ one: event });
+    await userEvent.type(screen.getByLabelText(/^Title/), 'ann@example.com{Enter}');
+    settle(({ onError }) => onError({ response: { status: 400, data } }));
+    expect(screen.getByRole('alert').textContent).toBe(text);
+    expect(screen.getByLabelText(/^Title/)).toHaveValue('ann@example.com');
+    await press('Send');
+    expect(screen.queryByRole('alert')).toBeNull();
+    settle(({ onError }) => onError(new Error('offline')));
+    expect(screen.getByRole('alert')).toHaveTextContent(/^Your answer could not be sent/);
+  });
+
+  it('says when the question is over', async () => {
+    show({ one: event });
+    await press('Decline');
+    settle(({ onError }) => onError({ response: { status: 409 } }));
+    expect(screen.getByText(/Calendar no longer waits for this answer/)).toBeInTheDocument();
+    expect(screen.queryByRole('form')).toBeNull();
+  });
+
+  it('sends the answers of several calls together, and lets the reader change one', async () => {
+    show({ one: event, two: pay });
+    const [first, second] = screen.getAllByRole('form');
+    await userEvent.type(within(first).getByLabelText(/^Title/), 'Lunch{Enter}');
+    expect(send).not.toHaveBeenCalled();
+    expect(within(first).getByText('Sent together with your other answers.')).toBeInTheDocument();
+    await userEvent.click(within(first).getByRole('button', { name: 'Change' }));
+    await userEvent.type(within(first).getByLabelText(/^Title/), ' today{Enter}');
+    await userEvent.click(within(second).getByRole('button', { name: 'Decline' }));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0].inputs).toEqual({
+      one: {
+        replies: { event: { action: 'accept', content: { title: 'Lunch today', invite: true } } },
+      },
+      two: { replies: { pay: { action: 'decline' } } },
+    });
+  });
+
+  it('shows the whole address and opens the page only when asked to', async () => {
+    const open = jest.spyOn(window, 'open').mockReturnValue(null);
+    show({ one: pay });
+    expect(screen.getByText('pay.invoices.example')).toBeInTheDocument();
+    expect(screen.getByText(url)).toBeInTheDocument();
+    expect(open).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'I’m done' })).toBeNull();
+    await press('Open page');
+    expect(open).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer');
+    expect(send).not.toHaveBeenCalled();
+    await press('I’m done');
+    expect(send.mock.calls[0][0].inputs).toEqual({
+      one: { replies: { pay: { action: 'accept' } } },
+    });
+    open.mockRestore();
+  });
+
+  it('says that the tool still waits when it asks for the same page again', () => {
+    const earlier = [
+      {
+        actionId: 'before',
+        form: pay,
+        answer: { replies: { pay: { action: 'accept' as const } } },
+      },
+    ];
+    show({ one: pay }, { earlier });
+    expect(screen.getByText(/Invoices still waits for you/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open again' })).toBeInTheDocument();
+  });
+
+  it('knows an answer sent from here, although the stream has the call without it', async () => {
+    const open = jest.spyOn(window, 'open').mockReturnValue(null);
+    const { ask } = show({ one: pay });
+    await press('Open page');
+    await press('I’m done');
+    settle(({ onSuccess }) => onSuccess());
+    expect(screen.queryByRole('form')).toBeNull();
+    ask({ actionId: 'next', form: pay });
+    expect(screen.getByText(/Invoices still waits for you/)).toBeInTheDocument();
+    open.mockRestore();
+  });
+
+  it('warns about an address in letters that can look like others', () => {
+    const [question] = pay.questions;
+    show({
+      one: {
+        ...pay,
+        questions: [{ ...question, url: 'https://xn--invoces-g2a.example/' } as typeof question],
+      },
+    });
+    expect(screen.getByText(/letters that can look like others/)).toBeInTheDocument();
+  });
+
+  it('offers no controls where the question cannot be answered', () => {
+    show({ one: event }, { canAnswer: false });
+    expect(screen.getByText(/Only the person who started this answer/)).toBeInTheDocument();
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+});
+
+it('lists the answers of a call with the labels the reader saw', () => {
+  render(
+    <AnsweredInputs
+      server="Calendar"
+      inputs={[
+        {
+          actionId: 'one',
+          form: event,
+          answer: {
+            replies: { event: { action: 'accept', content: { title: 'Lunch', invite: true } } },
+          },
+        },
+        { actionId: 'two', form: pay },
+      ]}
+    />,
+  );
+  expect(screen.getByText('You answered Calendar')).toBeInTheDocument();
+  expect(screen.getAllByRole('definition').map((item) => item.textContent)).toEqual([
+    'Lunch',
+    'Yes',
+  ]);
+  expect(screen.queryByText('Please approve the payment.')).toBeNull();
+});

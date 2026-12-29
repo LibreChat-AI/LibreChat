@@ -16,6 +16,11 @@ let mongoServer: InstanceType<typeof MongoMemoryServer>;
 let ConversationTag: mongoose.Model<IConversationTag>;
 let Conversation: mongoose.Model<IConversation>;
 let deleteConversationTag: ReturnType<typeof createConversationTagMethods>['deleteConversationTag'];
+let createConversationTag: ReturnType<typeof createConversationTagMethods>['createConversationTag'];
+let updateConversationTag: ReturnType<typeof createConversationTagMethods>['updateConversationTag'];
+let updateTagsForConversation: ReturnType<
+  typeof createConversationTagMethods
+>['updateTagsForConversation'];
 
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
@@ -31,6 +36,9 @@ beforeAll(async () => {
   // Create methods from factory
   const methods = createConversationTagMethods(mongoose);
   deleteConversationTag = methods.deleteConversationTag;
+  createConversationTag = methods.createConversationTag;
+  updateConversationTag = methods.updateConversationTag;
+  updateTagsForConversation = methods.updateTagsForConversation;
 
   await mongoose.connect(mongoUri);
 });
@@ -216,5 +224,147 @@ describe('decrementTagCounts', () => {
 
   it('ignores empty and unknown tags without throwing', async () => {
     await expect(decrementTagCounts(mongoose, userId, ['', 'nonexistent'])).resolves.not.toThrow();
+  });
+});
+
+describe('createConversationTag', () => {
+  const userId = new mongoose.Types.ObjectId().toString();
+
+  it.each([
+    ['the conversation was deleted', 'gone'],
+    ['no conversation was named', undefined],
+  ])('counts no chat when %s', async (_case, conversationId) => {
+    const created = await createConversationTag(userId, {
+      tag: 'work',
+      addToConversation: true,
+      conversationId,
+    });
+
+    expect(created?.count).toBe(0);
+    expect((await ConversationTag.findOne({ user: userId, tag: 'work' }).lean())?.count).toBe(0);
+  });
+
+  it('counts no chat when the bookmark is removed while it is being created', async () => {
+    await Conversation.create({ conversationId: 'conv1', user: userId, endpoint: 'openAI' });
+    let reached = () => {};
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (reached = resolve));
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const attach = Conversation.findOneAndUpdate.bind(Conversation);
+    jest.spyOn(Conversation, 'findOneAndUpdate').mockImplementationOnce(((
+      ...args: Parameters<typeof attach>
+    ) =>
+      attach(...args).then(async (chat: unknown) => {
+        reached();
+        await gate;
+        return chat;
+      })) as never);
+
+    const creating = createConversationTag(userId, {
+      tag: 'work',
+      addToConversation: true,
+      conversationId: 'conv1',
+    });
+    await held;
+    await updateTagsForConversation(userId, 'conv1', []);
+    release();
+    await creating;
+
+    expect((await ConversationTag.findOne({ user: userId, tag: 'work' }).lean())?.count).toBe(0);
+  });
+});
+
+describe('updateConversationTag', () => {
+  const userId = new mongoose.Types.ObjectId().toString();
+
+  it('renames every copy of a bookmark that a chat lists twice', async () => {
+    await ConversationTag.create({ tag: 'dup', user: userId, position: 1 });
+    await Conversation.create({
+      conversationId: 'conv-rename',
+      user: userId,
+      endpoint: 'openAI',
+      tags: ['dup', 'other', 'dup'],
+    });
+
+    await updateConversationTag(userId, 'dup', { tag: 'fresh' });
+
+    const updated = await Conversation.findOne({ conversationId: 'conv-rename' }).lean();
+    expect(updated?.tags).toEqual(['fresh', 'other', 'fresh']);
+  });
+});
+
+describe('updateTagsForConversation', () => {
+  const userId = new mongoose.Types.ObjectId().toString();
+
+  it('counts a change on retry when the first count write fails', async () => {
+    await ConversationTag.create({ tag: 'work', user: userId, count: 0, position: 1 });
+    await Conversation.create({ conversationId: 'conv1', user: userId, endpoint: 'openAI' });
+    jest.spyOn(ConversationTag, 'bulkWrite').mockRejectedValueOnce(new Error('write failed'));
+
+    await expect(updateTagsForConversation(userId, 'conv1', ['work'])).rejects.toThrow();
+    await updateTagsForConversation(userId, 'conv1', ['work']);
+
+    const tag = await ConversationTag.findOne({ user: userId, tag: 'work' }).lean();
+    expect(tag?.count).toBe(1);
+  });
+
+  it('keeps a request that succeeded while a failing one was still counting', async () => {
+    await Conversation.create({ conversationId: 'conv1', user: userId, endpoint: 'openAI' });
+    let reached = () => {};
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (reached = resolve));
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    jest.spyOn(ConversationTag, 'bulkWrite').mockImplementationOnce(async () => {
+      reached();
+      await gate;
+      throw new Error('write failed');
+    });
+
+    const first = updateTagsForConversation(userId, 'conv1', ['work']);
+    await held;
+    await updateTagsForConversation(userId, 'conv1', ['work']);
+    release();
+
+    await expect(first).rejects.toThrow();
+    const convo = await Conversation.findOne({ conversationId: 'conv1' }).lean();
+    expect(convo?.tags).toEqual(['work']);
+  });
+
+  it.each([
+    ['adding', [], ['work'], 1],
+    ['removing', ['work'], [], 0],
+  ])('counts once when two requests are %s it together', async (_case, before, after, count) => {
+    await ConversationTag.create({
+      tag: 'work',
+      user: userId,
+      position: 1,
+      count: before.length,
+    });
+    await Conversation.create({
+      conversationId: 'conv-race',
+      user: userId,
+      endpoint: 'openAI',
+      tags: before,
+    });
+    let reached = () => {};
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (reached = resolve));
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const bulkWrite = ConversationTag.bulkWrite.bind(ConversationTag);
+    jest.spyOn(ConversationTag, 'bulkWrite').mockImplementationOnce(async (ops, options) => {
+      reached();
+      await gate;
+      return bulkWrite(ops, options);
+    });
+
+    const first = updateTagsForConversation(userId, 'conv-race', after);
+    await held;
+    await updateTagsForConversation(userId, 'conv-race', after);
+    release();
+    await first;
+
+    expect((await ConversationTag.findOne({ user: userId, tag: 'work' }).lean())?.count).toBe(
+      count,
+    );
   });
 });

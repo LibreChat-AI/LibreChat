@@ -184,6 +184,29 @@ type TriggerRequest = NonNullable<Parameters<typeof createTriggerExecutionContex
   user: { id: string; tenantId?: string };
 };
 
+/**
+ * Holds the date until the test ends, for deliveries that have to fall in one clock hour: a new
+ * hour starts a new count for the cap. Timers stay real, because the database needs them.
+ */
+function holdDate(): void {
+  jest.useFakeTimers({
+    doNotFake: [
+      'hrtime',
+      'nextTick',
+      'performance',
+      'queueMicrotask',
+      'setImmediate',
+      'clearImmediate',
+      'setInterval',
+      'clearInterval',
+      'setTimeout',
+      'clearTimeout',
+    ],
+  });
+}
+
+afterEach(() => jest.useRealTimers());
+
 /** The request the trigger host makes for a delivery a subscription matched. */
 let deliveries = 0;
 
@@ -614,6 +637,7 @@ describe('signed Linear Stop before run admission', () => {
           subscriptions,
           getMessages: methods.getMessages,
           getGenerationJob: async (id) => jobStore.get(id),
+          giveUp: (...args) => host.giveUp(...args),
           recovery: {
             runs,
             getDelivery: methods.getAgentTriggerDelivery,
@@ -676,9 +700,12 @@ describe('signed Linear Stop before run admission', () => {
       expect(await watches.get(watch.id, OWNER)).toMatchObject({
         conversationId: watch.conversationId,
       });
-      expect(
-        await mongoose.models.ScheduleRun.findOne({ deliveryKey: stale.deliveryKey }),
-      ).toBeNull();
+      // What the Stop covered is on record, so it is not listed as waiting, and answers nobody.
+      const dropped = await mongoose.models.ScheduleRun.findOne({
+        deliveryKey: stale.deliveryKey,
+      }).lean();
+      expect(dropped).toMatchObject({ status: 'refused', error: 'stopped' });
+      expect(dropped).not.toHaveProperty('reply');
     },
   );
 
@@ -933,6 +960,7 @@ describe('manual subscription intent', () => {
   });
 
   it('attaches the current grant before reserving and debits a replay only once; records a capped delivery', async () => {
+    holdDate();
     const subscription = await made(OWNER, { cap: { perHour: 1 } });
     const req = fire(subscription);
     expect(exemptTriggerFromUserLimiter(req)).toBe(false);
@@ -989,6 +1017,7 @@ describe('manual subscription intent', () => {
   ])(
     'records manual delivery and log ($status, capped: $capped, transport first: $first, interleaved: $interleave)',
     async ({ capped, first, status, interleave }) => {
+      holdDate();
       const subscription = await made(OWNER, { cap: { perHour: 1 } });
       await grant(subscription, { everything: true });
       if (capped) await place(inputFor(fire(subscription)));
@@ -1122,6 +1151,7 @@ describe('manual subscription intent', () => {
   );
 
   it('shares the webhook hourly allowance and does not overspend under concurrent manual admissions', async () => {
+    holdDate();
     const subscription = await made(OWNER, { cap: { perHour: 2 } });
     await grant(subscription, { everything: true });
     const webhook = delivery(subscription.id);
@@ -1963,6 +1993,19 @@ describe('an event that was queued and never gets a run', () => {
     await host.giveUp(envelope, { code });
 
     expect(await runOf(subscription, envelope)).toMatchObject({ status: 'missed', error });
+  });
+
+  it.each([
+    ['WATCH_ACCESS_LOST', 'access_lost'],
+    ['WATCH_ACCOUNT_UNLINKED', 'account_unlinked'],
+    ['WATCH_ACCOUNT_UNSET', 'account_unset'],
+    ['WATCH_STOPPED', 'stopped'],
+  ])('is on record with why its chat got no turn (%s)', async (code, error) => {
+    const subscription = await made();
+    const envelope = queued(subscription, `held-${error}`);
+    await host.giveUp(envelope, { code, status: 403 });
+
+    expect(await runOf(subscription, envelope)).toMatchObject({ status: 'refused', error });
   });
 
   it.each([
@@ -4393,6 +4436,7 @@ describe("a subscription's runs on record", () => {
     });
 
     it('tells an item that waits on an answer that a delivery over the cap will not run', async () => {
+      holdDate();
       const { post, sent } = replying(undefined, true);
       const subscription = await subscriptions.create(OWNER, {
         ...draft,
@@ -4721,6 +4765,7 @@ describe("a subscription's runs on record", () => {
   });
 
   it('records a delivery over the hourly cap as skipped, and does not run it', async () => {
+    holdDate();
     const subscription = await subscriptions.create(OWNER, {
       ...draft,
       connection: connectionId,
@@ -4733,6 +4778,7 @@ describe("a subscription's runs on record", () => {
   });
 
   it("holds an owner's cap to the deployment's ceiling", async () => {
+    holdDate();
     bounds({ maxPerHour: 1 });
     const subscription = await subscriptions.create(OWNER, {
       ...draft,
@@ -4744,6 +4790,7 @@ describe("a subscription's runs on record", () => {
   });
 
   it("holds only what an agent set up to the operator's present limit for that", async () => {
+    holdDate();
     getAppConfig.mockImplementation(async (options) =>
       options?.baseOnly
         ? ({ endpoints: { agents: { subscribe: { maxPerHour: 1 } } } } as unknown as AppConfig)
@@ -4948,6 +4995,7 @@ describe("a subscription's runs on record", () => {
   });
 
   it('lets no more than the cap through a burst of concurrent deliveries', async () => {
+    holdDate();
     bounds({ perHour: 3 });
     const subscription = await made();
     const results = await Promise.all(
@@ -5368,6 +5416,7 @@ describe("a subscription's runs on record", () => {
     });
 
     it('says a delivery the run record refused once: over its cap, then a second time', async () => {
+      holdDate();
       const subscription = await subscriptions.create(OWNER, {
         ...draft,
         connection: connectionId,

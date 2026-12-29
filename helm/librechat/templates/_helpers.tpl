@@ -424,3 +424,16 @@ seccompProfile:
   emptyDir:
     sizeLimit: 1Mi
 {{- end }}
+
+{{/* --reuse-values can predate the grace period. Explicit null requests the Kubernetes default. */}}
+{{- define "librechat.shutdownGrace" -}}
+{{- if not (hasKey .Values "terminationGracePeriodSeconds") -}}
+75
+{{- else if not (kindIs "invalid" .Values.terminationGracePeriodSeconds) -}}
+{{- int64 .Values.terminationGracePeriodSeconds -}}
+{{- end -}}
+{{- end }}
+
+{{- define "librechat.servicePort" -}}
+{{- dig "port" 3080 (default dict .Values.service) -}}
+{{- end }}

@@ -107,6 +107,8 @@ jest.mock('~/server/middleware', () => ({
   logHeaders: jest.fn((req, res, next) => next()),
   requireSameOrigin: jest.fn((req, res, next) => next()),
   loginLimiter: jest.fn((req, res, next) => next()),
+  loginRangeLimiter: jest.fn((req, res, next) => next()),
+  adminRefreshLimiter: jest.fn((req, res, next) => next()),
   checkBan: jest.fn((req, res, next) => next()),
   validateEmailLogin: jest.fn((req, res, next) => next()),
   requireLocalAuth: jest.fn((req, res, next) => next()),
@@ -613,6 +615,16 @@ describe('admin auth social route availability', () => {
       });
     },
   );
+
+  it('rejects an unrecognized callback before invoking the provider strategy', async () => {
+    passport._strategy.mockReturnValue({ name: 'googleAdmin' });
+
+    const response = await request(app).get('/api/admin/oauth/google/callback?state=invalid');
+
+    expect(response.status).toBe(302);
+    expect(response.headers.location).toContain('/auth/google/callback?error=auth_failed');
+    expect(passport.authenticate).not.toHaveBeenCalled();
+  });
 
   it('starts admin login when the strategy is registered', async () => {
     passport._strategy.mockReturnValue({ name: 'googleAdmin' });

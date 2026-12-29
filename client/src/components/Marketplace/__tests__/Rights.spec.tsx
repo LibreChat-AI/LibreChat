@@ -136,39 +136,48 @@ describe('Marketplace without the right to create a kind', () => {
     expect(screen.getByRole('button', { name: 'Install' })).toBeDisabled();
   });
 
-  it('gives the right reason and no Retry when the right goes while the page is open', async () => {
-    service.installListing.mockRejectedValue({
-      response: { status: 403, data: { code: 'LISTING_KIND_FORBIDDEN' } },
-    });
-    open('skill');
-    const install = await screen.findByRole('button', { name: 'Install' });
-    await waitFor(() => expect(install).toBeEnabled());
-    await userEvent.click(install);
-    service.getRole.mockResolvedValue(role([PermissionTypes.SKILLS]));
-    await pressIn('Install');
+  it.each(['skill', 'agent'] as const)(
+    'names the refused skill with no Retry in the open %s dialog',
+    async (kind) => {
+      service.installListing.mockRejectedValue({
+        response: {
+          status: 403,
+          data: { code: 'LISTING_KIND_FORBIDDEN', ...(kind === 'agent' && { kind: 'skill' }) },
+        },
+      });
+      const skill = { listingId: 'dep', kind: 'skill', minVersion: 1, versionId: 'v1' };
+      open(kind, { requirements: kind === 'agent' ? [{ ...skill, state: 'installable' }] : [] });
+      const install = await screen.findByRole('button', { name: 'Install' });
+      await waitFor(() => expect(install).toBeEnabled());
+      await userEvent.click(install);
+      service.getRole.mockResolvedValue(role([PermissionTypes.SKILLS]));
+      await pressIn('Install');
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(en.com_marketplace_no_create_skill);
-    expect(screen.queryByText(en.com_marketplace_error_forbidden)).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: en.com_marketplace_retry_install }),
-    ).not.toBeInTheDocument();
-    /* The page reads the role again, so its own button goes off too. */
-    await waitFor(() => {
-      for (const button of screen.getAllByRole('button', { name: 'Install', hidden: true })) {
-        expect(button).toBeDisabled();
-      }
-    });
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        en.com_marketplace_no_create_skill,
+      );
+      expect(screen.queryByText(en.com_marketplace_error_forbidden)).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: en.com_marketplace_retry_install }),
+      ).not.toBeInTheDocument();
+      /* The page reads the role again, so its own button goes off too. */
+      await waitFor(() => {
+        for (const button of screen.getAllByRole('button', { name: 'Install', hidden: true })) {
+          expect(button).toBeDisabled();
+        }
+      });
 
-    /* Given back with the dialog still open, the install is offered again. */
-    service.getRole.mockResolvedValue(role());
-    returnToTab();
-    await waitFor(() => {
-      for (const button of screen.getAllByRole('button', { name: 'Install', hidden: true })) {
-        expect(button).toBeEnabled();
-      }
-    });
-    expect(screen.queryByText(en.com_marketplace_no_create_skill)).not.toBeInTheDocument();
-  });
+      /* Given back with the dialog still open, the install is offered again. */
+      service.getRole.mockResolvedValue(role());
+      returnToTab();
+      await waitFor(() => {
+        for (const button of screen.getAllByRole('button', { name: 'Install', hidden: true })) {
+          expect(button).toBeEnabled();
+        }
+      });
+      expect(screen.queryByText(en.com_marketplace_no_create_skill)).not.toBeInTheDocument();
+    },
+  );
 
   it('leaves the action usable when the right is back before the role is read again', async () => {
     service.installListing.mockRejectedValue({

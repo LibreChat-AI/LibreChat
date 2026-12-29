@@ -28,18 +28,35 @@ const STATUS: Record<Exclude<IntegrationAccountView['status'], 'active'>, Transl
 export const accountName = ({ account }: IntegrationAccountView): string =>
   account.login ?? account.name ?? account.id;
 
+/**
+ * What this server still does with the person's GitHub sign-ins, given the features they can use
+ * here. With the integration switched
+ * off or half configured that is nothing, unless the older pull request sign-in (`legacy`) still
+ * looks them up.
+ */
+export function signInUse(
+  features: readonly IntegrationFeature[],
+  accounts: readonly IntegrationAccountView[],
+  legacy: boolean,
+) {
+  const lookups = legacy || features.includes('pulls');
+  const events = features.includes('events') && accounts.some((one) => one.features.events);
+  return { lookups, used: lookups || events };
+}
+
 /** How an account is shown in its row, whether or not an event connection is backed by it. */
-export function useAccountLine(several: boolean) {
+export function useAccountLine(several: boolean, idle = false) {
   const localize = useLocalize();
   return (view: IntegrationAccountView) => {
     const name = accountName(view);
-    const active = view.status === 'active';
+    const active = !idle && !view.disconnecting && view.status === 'active';
     let note = view.status === 'active' ? undefined : localize(STATUS[view.status]);
     /** With one account there is nothing to tell apart, so only several say which one serves. */
     if (active && several && view.defaults.pulls) note = localize('com_ui_integrations_used_pulls');
+    if (idle) note = localize('com_ui_pr_account_not_in_use');
     return {
       name,
-      note,
+      note: view.disconnecting ? localize('com_ui_pr_account_disconnecting') : note,
       muted: !active,
       picture: <Picture name={name} avatar={view.account.avatar} dim={!active} />,
     };
@@ -77,7 +94,7 @@ export function useIntegrationSignIn(privateRepos: boolean) {
     connect
       .mutateAsync({
         features,
-        ...(privateRepos && features.includes('pulls') ? { privateRepos: true } : {}),
+        ...(privateRepos ? { privateRepos: true } : {}),
         ...(account != null ? { account } : {}),
       })
       .then(
@@ -135,6 +152,8 @@ export function AccountActions({
   const choose = useDefaultIntegrationMutation();
   const disconnect = useDisconnectIntegrationMutation();
   const [confirming, setConfirming] = useState(false);
+  const disconnectRef = useRef<HTMLButtonElement>(null);
+  if (account.disconnecting) return <Spinner className="size-4" aria-hidden="true" />;
   const name = accountName(account);
   const active = account.status === 'active';
   /** Re-consent keeps the account's own features, where the deployment still offers them. */
@@ -174,7 +193,7 @@ export function AccountActions({
         </Button>
       )}
       {create.isError && <Alert variant="error">{localize('com_ui_events_error')}</Alert>}
-      {(!active || (signIn.privateRepos && again.includes('pulls'))) && again.length > 0 && (
+      {(!active || signIn.privateRepos) && again.length > 0 && (
         <Button
           type="button"
           variant={active ? 'outline' : 'submit'}
@@ -189,6 +208,7 @@ export function AccountActions({
         </Button>
       )}
       <Button
+        ref={disconnectRef}
         type="button"
         variant="outline"
         size="sm"
@@ -199,6 +219,7 @@ export function AccountActions({
       </Button>
       <Confirm
         open={confirming}
+        triggerRef={disconnectRef}
         connection={connection}
         title={localize('com_ui_pr_account_disconnect_title', { 0: name })}
         action={localize('com_ui_pr_account_disconnect')}

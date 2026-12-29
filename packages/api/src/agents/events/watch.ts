@@ -29,6 +29,7 @@ import type {
 import type { ContinueGenerationState } from '~/agents/triggers/bindingResolver';
 import type { AgentContinueTriggerEnvelope } from '~/agents/triggers/envelope';
 import type { Located, LocateDeps, LocateQuestion } from './locate';
+import type { SubscriptionHost } from './subject';
 import type { WatchSettings } from './settings';
 import type { People, Unseen } from './person';
 import type { EventConfig } from './settings';
@@ -209,7 +210,37 @@ export interface WatchContinueResolverDeps {
   };
   /** The delivery queued last in a lane: where the start of a group's conversation stands. */
   getLast?: AgentTriggerDeliveryMethods['getLastAgentTriggerLaneDelivery'];
+  /** Puts an event that gets no turn on record, so its owner reads why. */
+  giveUp: SubscriptionHost['giveUp'];
   now?: () => number;
+}
+
+/** The code each hold's event is put on record under. */
+const HELD_CODES: Record<WatchHold, string> = {
+  access_lost: 'WATCH_ACCESS_LOST',
+  account_unlinked: 'WATCH_ACCOUNT_UNLINKED',
+  account_unset: 'WATCH_ACCOUNT_UNSET',
+};
+
+/**
+ * Ends a continuation that gets no turn. The row is written first: an event settled without
+ * one would be listed as waiting for good, so a row that cannot be written is retried.
+ */
+async function passOver(
+  deps: WatchContinueResolverDeps,
+  envelope: AgentContinueTriggerEnvelope,
+  code: string,
+): Promise<AgentTriggerContinuePreparation> {
+  try {
+    await deps.giveUp(envelope, { code, status: 403 });
+  } catch (error) {
+    logger.warn(
+      '[events] An event with no turn was not put on record',
+      getSafeErrorMetadata(error),
+    );
+    throw refused('Run state is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
+  }
+  return { status: 'settled' };
 }
 
 /** A turn that would continue a conversation whose start was given up is given up with it. */
@@ -257,13 +288,16 @@ const HOLDS: Record<Exclude<Unseen, 'unavailable'>, WatchHold> = {
 };
 
 /**
- * Whether the person may still see what a watch the `subscribe` tool made follows. A no is kept
- * on the watch, which shows it as paused, and is asked about again for the next event, so a
- * chat goes on by itself once access is back. An answer or a no that could not be had or kept is
- * retried, never taken for a yes and never dropped.
+ * What holds back a watch the `subscribe` tool made, if anything: whether the person may still
+ * see what it follows. A hold is kept on the watch, which shows it as paused, and is asked
+ * about again for the next event, so a chat goes on by itself once access is back. An answer or
+ * a no that could not be had or kept is retried, never taken for a yes and never dropped.
  */
-async function reaches(deps: WatchContinueResolverDeps, watch: Watch): Promise<boolean> {
-  if (watch.madeBy == null) return true;
+async function heldBack(
+  deps: WatchContinueResolverDeps,
+  watch: Watch,
+): Promise<WatchHold | undefined> {
+  if (watch.madeBy == null) return;
   let access: Awaited<ReturnType<People['allowed']>> | undefined;
   try {
     access = await deps.people?.allowed(watch.user, watch.item);
@@ -271,25 +305,25 @@ async function reaches(deps: WatchContinueResolverDeps, watch: Watch): Promise<b
     throw refused('Access is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
   }
   if (access?.ok === true) {
-    if (watch.held == null) return true;
+    if (watch.held == null) return;
     try {
       await deps.watches.hold?.(watch.id, watch.user, null);
     } catch (error) {
       // Only what the watch shows is out of date, and its next event clears that.
       logger.warn('[events] A follow still shows as paused', getSafeErrorMetadata(error));
     }
-    return true;
+    return;
   }
   const code = access?.code ?? 'unset';
   if (code === 'unavailable')
     throw refused('Access is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
-  if (HOLDS[code] === watch.held) return false;
+  if (HOLDS[code] === watch.held) return HOLDS[code];
   try {
     await deps.watches.hold?.(watch.id, watch.user, HOLDS[code]);
   } catch {
     throw refused('Watch state is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
   }
-  return false;
+  return HOLDS[code];
 }
 
 /** The watch a subscription's continuation names in its payload, or `undefined`. */
@@ -498,7 +532,8 @@ export function createWatchContinueResolver(deps: WatchContinueResolverDeps): Co
       }
     }
     // The last thing before the turn is made ready: nothing of the event is in the chat yet.
-    if (!(await reaches(deps, watch))) return { status: 'settled' };
+    const hold = await heldBack(deps, watch);
+    if (hold != null) return passOver(deps, envelope, HELD_CODES[hold]);
     let latest;
     try {
       [latest] = await deps.getMessages(
@@ -511,18 +546,21 @@ export function createWatchContinueResolver(deps: WatchContinueResolverDeps): Co
     }
     if (latest == null && watch.origin != null) {
       if (deps.recovery != null) {
+        let recovered: AgentTriggerContinuePreparation | undefined;
         try {
-          const recovered = await recoverStart(
+          recovered = await recoverStart(
             deps.recovery,
             envelope,
             { ...watch, origin: watch.origin },
             subscription,
             deps.getGenerationJob,
           );
-          if (recovered != null) return recovered;
         } catch {
           throw refused('Watch start state is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
         }
+        // A Stop covers the event: nothing continues, and its row says so.
+        if (recovered?.status === 'settled') return passOver(deps, envelope, 'WATCH_STOPPED');
+        if (recovered != null) return recovered;
       }
       // A group's conversation whose first turn has not answered yet: it may still be retried.
       const start = await startState();

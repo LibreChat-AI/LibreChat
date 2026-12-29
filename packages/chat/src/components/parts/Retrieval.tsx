@@ -423,9 +423,9 @@ export default function RetrievalCall({
 
   const hasResults = displayResults.length > 0;
   const hasExpandableContent = phase !== 'failed' && hasResults;
-  const [expanded, setExpanded] = useToolExpansion(hasExpandableContent);
+  const [expanded, setExpanded, closed] = useToolExpansion(hasExpandableContent);
   const generatedLabel = useContext(GeneratedToolLabelContext);
-  const bare = generatedLabel && phase === 'completed' && hasExpandableContent;
+  const bare = generatedLabel && !closed && phase === 'completed' && hasExpandableContent;
   const rowRef = useRowHandoff(bare);
   useToolContentRequest(bare);
   const showOutput = hasExpandableContent && (bare || expanded);
@@ -531,7 +531,7 @@ export default function RetrievalCall({
                     />
                     {item.content && (
                       <div className="border-border-inset border-t px-3 py-3">
-                        <OutputRenderer text={item.content} />
+                        <OutputRenderer name={String(i)} text={item.content} />
                       </div>
                     )}
                   </div>

@@ -29,12 +29,18 @@ import {
   useMCPServerManager,
   useMCPToolOptions,
 } from '~/hooks';
-import { matchesMcpServer, mcpAllToken, mcpServerToken } from '../../items/selectors';
+import {
+  isMcpServerMarker,
+  matchesMcpServer,
+  mcpAllToken,
+  mcpServerToken,
+} from '../../items/selectors';
 import MCPServerStatusIcon from '~/components/MCP/MCPServerStatusIcon';
 import { useDeferDefault } from '~/hooks/Agents/useMCPToolOptions';
 import MCPServerContact from '~/components/MCP/MCPServerContact';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import ApprovalOption from '../../../ApprovalOption';
+import Choices from '~/components/Secrets/Choices';
 import { useAgentPanelContext } from '~/Providers';
 import OptionToggle from '../../../OptionToggle';
 import MCPToolItem from '../../../MCPToolItem';
@@ -85,9 +91,10 @@ function getStatusDisplay(
 
 interface Props {
   item: McpItem;
+  agentId: string;
 }
 
-export default function McpSection({ item }: Props) {
+export default function McpSection({ item, agentId }: Props) {
   const localize = useLocalize();
   const { control, getValues, setValue } = useFormContext<AgentForm>();
   const {
@@ -254,6 +261,17 @@ export default function McpSection({ item }: Props) {
     [mcpServersMap, serverName, tools, toCurrentToolId],
   );
 
+  /** Whether the agent form already holds any tool choice for this server
+   * (concrete id, legacy raw or pre-strip id, removed tool, or runtime
+   * wildcard), judged from form entries rather than the loaded catalog so an
+   * expired sign-in with an empty tool list still preserves the user's choice.
+   * Server-only marker entries without tools do not count as a choice. */
+  const hasServerToolChoice = useCallback(
+    (entries: readonly string[]): boolean =>
+      entries.some((token) => isServerSelection(token) && !isMcpServerMarker(token, serverName)),
+    [isServerSelection, serverName],
+  );
+
   /**
    * Migrates legacy raw-keyed `tool_options` for THIS server to the current
    * normalized ids the option toggles (defer / programmatic / background /
@@ -415,10 +433,10 @@ export default function McpSection({ item }: Props) {
     }
   }
 
-  /** Connecting from this dialog implies the user wants the server's tools:
-   * once the connection settles and the tools arrive (query refetch for direct
-   * connects, polling for OAuth), select them all — an effect because both
-   * signals come from external systems, not from anything rendered here.
+  /** Connecting from this dialog implies the user wants the server's tools
+   * only when the agent has no tool choice for this server yet: once the
+   * connection settles and the tools arrive (query refetch for direct connects,
+   * polling for OAuth), select them all; an existing choice stays untouched.
    *
    * A ready server can still have an empty instance catalog when discovery needs
    * user credentials or chat fields. Attach its runtime wildcard once loading
@@ -433,11 +451,14 @@ export default function McpSection({ item }: Props) {
     if (!autoSelectPending) {
       return;
     }
+    const current = (getValues('tools') ?? []) as string[];
+    if (hasServerToolChoice(current)) {
+      setAutoSelectPending(false);
+      return;
+    }
     if (!hasTools && (initConnectionDeferred || (!toolsLoading && isReadyForAgent))) {
       setAutoSelectPending(false);
-      if (!isWildcardAttached) {
-        toggleRuntimeTools(true);
-      }
+      toggleRuntimeTools(true);
       return;
     }
     if (!isReadyForAgent || !hasTools) {
@@ -447,6 +468,8 @@ export default function McpSection({ item }: Props) {
     updateFormTools(tools.map((t) => t.tool_id));
   }, [
     autoSelectPending,
+    getValues,
+    hasServerToolChoice,
     initConnectionDeferred,
     toolsLoading,
     isReadyForAgent,
@@ -454,7 +477,6 @@ export default function McpSection({ item }: Props) {
     tools,
     updateFormTools,
     toggleRuntimeTools,
-    isWildcardAttached,
   ]);
 
   /** Connect inline from this first dialog. Servers with custom user variables are
@@ -462,7 +484,8 @@ export default function McpSection({ item }: Props) {
    * connect directly. `autoOpenOAuth=false` shows the link in the server's dialog
    * (continue / copy / QR) instead of the browser silently opening a tab. */
   const handleConnect = async (e: MouseEvent) => {
-    setAutoSelectPending(true);
+    const current = (getValues('tools') ?? []) as string[];
+    setAutoSelectPending(!hasServerToolChoice(current));
     if (statusIconProps != null && statusIconProps.hasCustomUserVars) {
       /** A stale deferred flag from an earlier attempt must not fire the
        * auto-attach effect while the config dialog is open — only this
@@ -554,6 +577,8 @@ export default function McpSection({ item }: Props) {
           </div>
         </div>
       </div>
+
+      <Choices agentId={agentId} toolKey={`${Constants.mcp_prefix}${serverName}`} />
 
       <div className="flex flex-col gap-2">
         <div className="flex min-h-7 flex-wrap items-center justify-between gap-x-2 gap-y-1">

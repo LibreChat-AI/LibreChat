@@ -141,7 +141,7 @@ import { filterPersistableAbortContent } from './abortContent';
 import { toClientPendingAction } from '~/agents/hitl/policy';
 import { markAbortedCompactionContent } from '~/agents/compaction';
 import { ApprovalLifecycle, pausePersistenceActionId } from './ApprovalLifecycle';
-import { projectPendingMCPOAuthPrompts } from '~/mcp/oauth/resume';
+import { getActionPromptCallId, projectPendingMCPOAuthPrompts } from '~/mcp/oauth/resume';
 import { isPrivateScheduleStream } from '~/schedules/private';
 import { sanitizeJobMetadata, isListedChatJob, partialAssistantFields } from './metadata';
 
@@ -621,7 +621,9 @@ function getReplayStepId(event: t.ServerSentEvent): unknown {
   }
 
   if (event.event === 'on_run_step' || event.event === 'on_run_step_delta') {
-    return 'id' in event.data ? event.data.id : undefined;
+    const stepId = 'id' in event.data ? event.data.id : undefined;
+    const actionCallId = getActionPromptCallId(event);
+    return actionCallId == null ? stepId : `${stepId}:${actionCallId}`;
   }
 
   if (event.event === 'on_run_step_completed') {
@@ -686,11 +688,10 @@ function isOAuthReplayEvent(event: t.ServerSentEvent): boolean {
     if (delta == null || typeof delta !== 'object') {
       return false;
     }
-    if (!('tool_calls' in delta) || !hasOAuthToolCall(delta.tool_calls)) {
-      return false;
-    }
-
-    return true;
+    return (
+      ('tool_calls' in delta && hasOAuthToolCall(delta.tool_calls)) ||
+      getActionPromptCallId(event) != null
+    );
   }
 
   if (event.event === 'on_run_step_completed') {
@@ -3706,6 +3707,7 @@ class GenerationJobManagerClass {
         previewTasks: jobData.previewTasks,
         a2aAnswers: jobData.a2aAnswers,
         runTicketId: jobData.runTicketId,
+        writesChat: jobData.writesChat,
         generationProtocolVersion: jobData.generationProtocolVersion,
         earlyBufferOverflow: jobData.earlyBufferOverflow,
         userMessage: jobData.userMessage,
@@ -3715,6 +3717,7 @@ class GenerationJobManagerClass {
         eventProject: jobData.eventProject,
         ephemeralRun: jobData.ephemeralRun,
         codeApprovalMode: jobData.codeApprovalMode,
+        codeApprovalModeSentAt: jobData.codeApprovalModeSentAt,
         userSubmittedPaths: jobData.userSubmittedPaths,
         userSubmittedMessageFieldPaths: jobData.userSubmittedMessageFieldPaths,
         sender: jobData.sender,
@@ -5904,6 +5907,7 @@ class GenerationJobManagerClass {
               conversationId: jobData.conversationId,
               text: jobData.userMessage.text ?? '',
               quotes: jobData.userMessage.quotes,
+              pluginContext: jobData.userMessage.pluginContext,
               imageEdit: jobData.userMessage.imageEdit,
               privacyRevision: jobData.userMessage.privacyRevision,
               isCreatedByUser: true,
@@ -9442,6 +9446,7 @@ class GenerationJobManagerClass {
         conversationId: message.conversationId,
         text: message.text,
         quotes: message.quotes,
+        pluginContext: message.pluginContext,
         privacyRevision: message.privacyRevision,
         /** A turn paused for approval applies the same image area when it resumes. */
         ...(message.imageEdit != null && { imageEdit: message.imageEdit }),
@@ -10892,7 +10897,9 @@ class GenerationJobManagerClass {
       iconURL: jobData.iconURL,
       model: jobData.model,
       titleEvent,
-      replayEvents,
+      /** An action's prompt leaves only as a pending one: replayed onto a finished call, its
+       *  event would drop the output. */
+      replayEvents: replayEvents?.filter((event) => getActionPromptCallId(event) == null),
       pendingOAuthPrompts: projectPendingMCPOAuthPrompts(replayEvents, effectiveRunSteps),
       collectedUsage,
       contextUsage,
@@ -11630,6 +11637,39 @@ class GenerationJobManagerClass {
       tenantId,
       (job) => isListedChatJob(job) && !isPrivateScheduleStream(job.streamId),
     );
+  }
+
+  /**
+   * What a page shows as running: the chats whose own stream it can follow, and in `answering` the
+   * chats that runs with a stream of their own write into (`writesChat`), each with its runs. Such a
+   * run has an id of its own, which names no chat, so it is not among `activeJobIds`, where a page
+   * would ask for a chat of that id. It is named here until its answer is stored, which for a
+   * background response is after its job has ended.
+   */
+  async getActiveChatsForUser(
+    userId: string,
+    tenantId?: string,
+  ): Promise<{ activeJobIds: string[]; answering: Record<string, string[]> }> {
+    const answering = new Map<string, string[]>();
+    const isListed = (job: SerializableJobData) =>
+      isListedChatJob(job) && !isPrivateScheduleStream(job.streamId);
+    const note = (job: SerializableJobData) => {
+      if (!job.writesChat || !job.conversationId || !isListed(job)) return;
+      answering.set(job.conversationId, [
+        ...(answering.get(job.conversationId) ?? []),
+        job.streamId,
+      ]);
+    };
+    const activeJobIds = await this.jobStore.getActiveJobIdsByUser(
+      userId,
+      tenantId,
+      (job) => {
+        note(job);
+        return isListed(job) && (!job.conversationId || job.conversationId === job.streamId);
+      },
+      note,
+    );
+    return { activeJobIds, answering: Object.fromEntries(answering) };
   }
 
   /** Returns every generation whose provider can still mutate user-owned data,

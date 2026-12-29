@@ -326,6 +326,16 @@ describe('buildTurn', () => {
     expect(turn.fileEffects).toBeUndefined();
   });
 
+  it('sends the files of an edited message without their places in the old one', () => {
+    const files = [{ file_id: 'file-1', filename: 'a.pdf', parts: [1] }];
+    const edited = buildTurn(input({ options: { overrideFiles: files } }));
+    expect(edited.currentMsg.files).toEqual([{ file_id: 'file-1', filename: 'a.pdf' }]);
+
+    const options = { overrideFiles: files, isRegenerate: true };
+    const params = { text: user.text, messageId: user.messageId };
+    expect(buildTurn(input({ params, options })).currentMsg.files).toEqual(files);
+  });
+
   it('regenerates under the user message and replays its files', () => {
     const turn = buildTurn(
       input({

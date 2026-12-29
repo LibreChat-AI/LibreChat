@@ -246,6 +246,29 @@ describe('the line of an artifact call', () => {
   });
 });
 
+describe('the line of a call the reviewer kept from running', () => {
+  const named = (key: TranslationKeys, values?: TOptions): string =>
+    values ? `${key}:${String(values[0])}` : key;
+  const call = (decision: string, args = '{}') =>
+    toPart(
+      { name: 'lookup', args, output: 'no', runStepStatus: 'completed', approval: { decision } },
+      'a',
+    );
+
+  it.each(['reject', 'respond'])('does not say that it ran after %s', (decision) => {
+    expect(getLiveActivity([call(decision)], named, []).text).toBe('com_ui_not_run_subject:lookup');
+    expect(getLiveActivity([call(decision, '{"intent":"Delete the file"}')], named, []).text).toBe(
+      'com_ui_not_run_subject:Delete the file',
+    );
+  });
+
+  it('says that an approved one ran', () => {
+    expect(getLiveActivity([call('approve')], named, []).text).toBe(
+      'com_ui_completed_function:lookup',
+    );
+  });
+});
+
 describe("the lines of a remote agent's step", () => {
   const named = (key: TranslationKeys, values?: TOptions): string =>
     values ? `${key}:${String(values[0])}` : key;

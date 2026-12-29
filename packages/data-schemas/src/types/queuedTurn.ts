@@ -1,5 +1,5 @@
 import type { TEphemeralAgent, TReasoningOverride } from 'librechat-data-provider';
-import type { CodeApprovalMode } from 'librechat-data-provider';
+import type { CodeApprovalMode, PluginNote } from 'librechat-data-provider';
 import type { Document, Types } from 'mongoose';
 
 export type AgentQueuedTurnStatus =
@@ -80,9 +80,13 @@ export interface IAgentQueuedTurn {
   text: string;
   files?: AgentQueuedTurnFileRef[];
   quotes?: string[];
+  /** What plugins tell the model along with the message. Set once they have read it. */
+  pluginContext?: PluginNote[];
   manualSkills?: string[];
   /** Per-turn selection, absent on legacy queue rows. Not a permission grant. */
   codeApprovalMode?: CodeApprovalMode;
+  /** When the mode was sent, where that was before the row was written: a promoted steer. */
+  codeApprovalModeSentAt?: Date;
   reasoningOverride?: TReasoningOverride;
   expectedPredecessorCreatedAt?: number;
   /** Queued after its sender had stopped the predecessor, whose aborted end does not hold it. */
@@ -115,6 +119,8 @@ export interface IAgentQueuedTurn {
   reconciliationClaimUntil?: Date;
   reconciliationAttempts?: number;
   terminalReceipt?: AgentQueuedTurnTerminalReceipt;
+  /** Set while no run process took the turn, which is queued again until one does. */
+  waiting?: boolean;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -212,6 +218,7 @@ export type AgentQueuedTurnActiveRecord = Pick<
   | 'createdAt'
   | 'updatedAt'
   | 'terminalReceipt'
+  | 'waiting'
 >;
 
 export interface AgentQueuedTurnClaim extends AgentQueuedTurnRecord {

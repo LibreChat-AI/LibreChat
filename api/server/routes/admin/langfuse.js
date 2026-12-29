@@ -6,7 +6,7 @@ const {
   requireCapability,
 } = require('~/server/middleware/roles/capabilities');
 const { syncLangfusePromptCatalog } = require('~/server/services/LangfusePromptSync');
-const { invalidateConfigCaches } = require('~/server/services/Config');
+const { getAppConfig, invalidateConfigCaches } = require('~/server/services/Config');
 const configMiddleware = require('~/server/middleware/config/app');
 const { requireJwtAuth } = require('~/server/middleware');
 const db = require('~/models');
@@ -38,6 +38,9 @@ async function requireLangfuseManage(req, res, next) {
 }
 
 const handlers = createAdminLangfuseHandlers({
+  getAppConfig,
+  withImageConfigLock: db.withImageConfigLock,
+  getImageConfigPeers: db.getImageConfigPeers,
   findConfigByPrincipal: db.findConfigByPrincipal,
   patchConfigFields: db.patchConfigFields,
   toggleConfigActive: db.toggleConfigActive,

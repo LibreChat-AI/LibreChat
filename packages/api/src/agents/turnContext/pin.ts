@@ -16,3 +16,11 @@ export interface TurnContextPin {
   /** True when the paused turn enabled the SDK tool dispatcher for its segment. */
   dispatch?: boolean;
 }
+
+/** What outlives the prompt of a run that does not go through web chat's client. */
+export interface TurnContextRecord {
+  /** What a pause has to keep. */
+  pin?: TurnContextPin;
+  /** Keeps what the conversation's prompts start from. Call once the turn's messages are stored. */
+  storeAnchor(): Promise<void>;
+}

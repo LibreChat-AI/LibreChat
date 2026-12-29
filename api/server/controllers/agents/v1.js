@@ -60,6 +60,7 @@ const {
   removeStagedUpload,
   supportsImageArea,
   settleAll,
+  copySecretsToAgent,
 } = require('@librechat/api');
 const {
   Tools,
@@ -706,6 +707,7 @@ const duplicateAgentHandler = async (req, res) => {
       });
       throw error;
     }
+    await copySecretsToAgent(db, id, newAgentId);
 
     try {
       await Promise.all([
@@ -872,7 +874,8 @@ const getListAgentsHandler = async (req, res) => {
             resourceType: ResourceType.SKILL,
             requiredPermissions: PermissionBits.VIEW,
           }),
-      /** Runtimes are set in the base config only, and reading it takes no database query. */
+      /** Runtimes and `avatarRefresh` are set in the base config only, and reading it takes no
+       *  database query. */
       getAppConfig({ baseOnly: true }),
     ]);
 
@@ -891,7 +894,7 @@ const getListAgentsHandler = async (req, res) => {
     });
     const agents = listRuntimeKinds(data?.data ?? [], baseConfig?.endpoints?.agents);
 
-    const avatarRefresh = req.config?.endpoints?.[EModelEndpoint.agents]?.avatarRefresh;
+    const avatarRefresh = baseConfig?.endpoints?.[EModelEndpoint.agents]?.avatarRefresh;
     const cachedRefresh = await resolveAvatarRefresh({
       agents,
       userId,

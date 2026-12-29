@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(echo|guarded)_mcp_plain$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/keep.cjs\"",
+            "commandWindows": "node \"${PLUGIN_ROOT}/keep.cjs\""
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -18,6 +18,7 @@ import type { LCToolRegistry, LCTool, InjectedMessage } from '@librechat/agents'
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Types } from 'mongoose';
+import type { CommandSecretsDescription } from '~/code/command';
 import type { CodeFileLocation } from '~/files/code/priming';
 import type { StoredReferences } from '~/skills/codeEnv';
 import type { CodeExecutionContext } from './execution';
@@ -87,6 +88,8 @@ export type TListSkillsByAccess = (params: {
   accessibleIds: Types.ObjectId[];
   limit: number;
   cursor?: string | null;
+  /** The model's skill list instead of a page, see `ListSkillsByAccessParams.listed`. */
+  listed?: { author?: string; on: string[]; off: string[]; allOn: boolean };
 }) => Promise<{
   skills: Array<{
     _id: Types.ObjectId;
@@ -115,10 +118,9 @@ export type TListSkillsByAccess = (params: {
 
 const SKILL_CATALOG_LIMIT = 100;
 const MIN_SKILL_CATALOG_LIMIT = 1;
-/** Max pages scanned per run when filtering out inactive skills. */
-const MAX_CATALOG_PAGES = 10;
-/** Page size used when paginating to fill the active-skill quota. */
-const CATALOG_PAGE_SIZE = 100;
+/** Without it the model takes the list as every name it may call. */
+const SHORTENED_CATALOG_NOTE =
+  'This list is partial. A skill the user names that is not listed can still be invoked by that exact name.';
 /** The SDK can shorten descriptions further to fit the overall context budget. */
 const DEFAULT_CATALOG_DESCRIPTION_CHARS = 250;
 /** Hard ceiling on skill names a model spec can request by config. */
@@ -492,6 +494,14 @@ export function canAuthorSkillFiles({
   );
 }
 
+/** What one agent's set-up decided about skills that a later call has to know. */
+export interface SkillScope {
+  /** Every skill the agent could use in this run, before the user's switches. */
+  ids: string[];
+  /** See `hasSelectedSkills`. */
+  selectedByAgent: boolean;
+}
+
 export interface ResolveSkillActiveParams {
   /** Skill being evaluated. Only `_id` and `author` matter for resolution. */
   skill: {
@@ -588,6 +598,8 @@ export interface InjectSkillCatalogParams {
   workspaceNativeSandbox?: boolean;
   /** Background commands are sent detached; tell the model they overlap later commands. */
   workspaceDetachedCommands?: boolean;
+  /** The agent's secrets for commands; tell the model their names and hosts. */
+  workspaceSecrets?: CommandSecretsDescription;
   /** Current user ID — used to determine skill ownership for active-state resolution. */
   userId?: string;
   /** Per-user skill overrides: `{ [skillId]: boolean }`. Missing entries use the default. */
@@ -614,10 +626,15 @@ export type SkillCatalogSummary = Awaited<
 >['skills'][number];
 
 export interface ResolvedSkillCatalog {
-  activeSkills: SkillCatalogSummary[];
+  /** Model-invocable, one per name, the names created last first, at most `catalogLimit`. */
+  listedSkills: SkillCatalogSummary[];
+  /** Names that were read, `disable-model-invocation` ones included. */
+  activeNames: Set<string>;
+  /** Some skill in scope is on for the user, listed or not. */
+  usable: boolean;
+  /** The limit left model-invocable skills off the list. */
+  shortened: boolean;
   catalogLimit: number;
-  visibleCount: number;
-  reachedEnd: boolean;
 }
 
 export interface ResolveSkillCatalogParams {
@@ -644,31 +661,24 @@ export interface InjectSkillCatalogResult {
    */
   toolNames: string[];
   /**
-   * IDs of skills the runtime is authorized to resolve via `getSkillByName`.
-   * Includes `disable-model-invocation: true` skills even though they're
-   * absent from the catalog text — the skill-tool handler needs to be able
-   * to fetch the doc to fire the explicit "cannot be invoked by the model"
-   * rejection (instead of a generic "not found"). Per-user deactivated
-   * skills are still excluded — explicit user opt-out shouldn't be
-   * resolvable.
+   * The ids a call may look a name up in: the agent's whole scope when any skill of it is on
+   * for the user. Whether the skill found may be used is decided at the call, so this is no
+   * record of what may be used.
    */
   activeSkillIds: Types.ObjectId[];
-  /**
-   * Names of skills the runtime can resolve, mirroring `activeSkillIds`.
-   * Surfaced so host-side handlers (e.g. `read_file`) can decide whether a
-   * `{firstSegment}/...` path is a real skill reference vs. a code-env path
-   * (`/mnt/data/...`) that should be routed to the bash fallback — without
-   * issuing an extra `getSkillByName` round-trip just to discover the name
-   * doesn't resolve.
-   */
+  /** Names the list read, for `read_file` to recover a skill authored under one of them. */
   activeSkillNames: Set<string>;
+  /** The skills the model was shown, which is what the run has read of them. */
+  shownSkillIds: string[];
 }
 
 /**
- * Loads the exact active catalog snapshot without mutating an agent or tool
- * registry. Callers may inspect this user-authored content before performing
- * provider/resource side effects, then pass the snapshot to
- * `injectSkillCatalog` to avoid a second query and TOCTOU drift.
+ * Loads the model's skill list without mutating an agent or tool registry. Callers may
+ * inspect this user-authored content before performing provider/resource side effects, then
+ * pass the snapshot to `injectSkillCatalog` to avoid a second query and TOCTOU drift.
+ *
+ * It is only a list: whether a skill may be used is decided when a call uses it. One read
+ * returns it, chosen by creation, so editing a skill moves none on or off it.
  */
 export async function resolveSkillCatalog(
   params: ResolveSkillCatalogParams,
@@ -679,87 +689,54 @@ export async function resolveSkillCatalog(
     userId,
     skillStates,
     defaultActiveOnShare = false,
-    selectedByAgent,
+    selectedByAgent = false,
     maxCatalogSkills,
   } = params;
   const catalogLimit = normalizeSkillCatalogLimit(maxCatalogSkills, SKILL_CATALOG_LIMIT);
 
   if (!listSkillsByAccess || accessibleSkillIds.length === 0) {
     return {
-      activeSkills: [],
+      listedSkills: [],
+      activeNames: new Set(),
+      usable: false,
+      shortened: false,
       catalogLimit,
-      visibleCount: 0,
-      reachedEnd: true,
     };
   }
 
-  const isActive = (skill: SkillCatalogSummary): boolean =>
-    resolveSkillActive({ skill, skillStates, userId, defaultActiveOnShare, selectedByAgent });
-
-  const activeSkills: SkillCatalogSummary[] = [];
-  /**
-   * Catalog cap counts only model-visible (non-`disable-model-invocation`)
-   * skills. Counting against the merged active set would let a tenant
-   * with many disabled skills near the top of the cursor exhaust the
-   * 100-slot quota before any invocable skills got scanned — the catalog
-   * could end up empty even though invocable skills exist further down
-   * the paginated results. Tracking the visible count separately also
-   * keeps `MAX_CATALOG_PAGES` honest as a true scan-budget ceiling.
-   */
-  let visibleCount = 0;
-  let cursor: string | null = null;
-  let pages = 0;
-  let reachedEnd = false;
-
-  while (visibleCount < catalogLimit && pages < MAX_CATALOG_PAGES) {
-    const page = await listSkillsByAccess({
-      accessibleIds: accessibleSkillIds,
-      limit: CATALOG_PAGE_SIZE,
-      cursor,
-    });
-
-    for (const skill of page.skills) {
-      if (visibleCount >= catalogLimit) {
-        break;
-      }
-      /**
-       * Active set keeps `disable-model-invocation` skills so the runtime
-       * can still resolve them by name and the skill-tool handler can fire
-       * its explicit "cannot be invoked by the model" rejection (instead
-       * of a misleading "not found"). Catalog text formatting filters
-       * them back out below — they cost zero context tokens. Per-user
-       * deactivation (`isActive` false) is still a hard exclusion: the
-       * user explicitly opted out, so we honor it everywhere.
-       */
-      if (isActive(skill)) {
-        activeSkills.push(skill);
-        if (skill.disableModelInvocation !== true) {
-          visibleCount += 1;
-        }
-      }
-    }
-
-    if (!page.has_more || !page.after) {
-      reachedEnd = true;
-      break;
-    }
-    cursor = page.after;
-    pages += 1;
-  }
+  const states = Object.entries(skillStates ?? {});
+  const page = await listSkillsByAccess({
+    accessibleIds: accessibleSkillIds,
+    limit: catalogLimit,
+    /* `resolveSkillActive` as a query. */
+    listed: {
+      author: userId,
+      on: states.filter(([, on]) => on).map(([id]) => id),
+      off: states.filter(([, on]) => !on).map(([id]) => id),
+      allOn: userId != null && (selectedByAgent || defaultActiveOnShare === true),
+    },
+  });
 
   return {
-    activeSkills,
+    listedSkills: page.skills.filter((skill) => skill.disableModelInvocation !== true),
+    activeNames: new Set(page.skills.map((skill) => skill.name)),
+    usable: page.skills.length > 0,
+    shortened: page.has_more === true,
     catalogLimit,
-    visibleCount,
-    reachedEnd,
   };
+}
+
+/** The order the model reads the list in: names by code point, as they are ASCII and unique. */
+function compareByName(a: SkillCatalogSummary, b: SkillCatalogSummary): number {
+  return a.name < b.name ? -1 : Number(a.name > b.name);
 }
 
 /** Filler used to build the measurement probe; never reaches the model. */
 const CATALOG_PROBE_CHAR = 'x';
 
 /**
- * How much of each skill's description reaches the model, aligned to `skills`.
+ * How much of each skill's description reaches the model, aligned to `skills`,
+ * and how many of their names do.
  *
  * Measured on a probe rather than on the real catalog. Every decision in
  * `formatSkillCatalog`'s truncation ladder reads description `.length` and
@@ -776,7 +753,7 @@ const CATALOG_PROBE_CHAR = 'x';
 function measureCatalogDescriptions(
   skills: Array<{ name: string; description: string }>,
   options: Parameters<typeof formatSkillCatalog>[1],
-): number[] {
+): { delivered: number[]; entries: number } {
   const probe = formatSkillCatalog(
     skills.map((s) => ({
       name: s.name,
@@ -800,7 +777,7 @@ function measureCatalogDescriptions(
       index++;
     }
   }
-  return delivered;
+  return { delivered, entries: index };
 }
 
 /**
@@ -835,6 +812,7 @@ export async function injectSkillCatalog(
     workspaceLinkedWorktrees,
     workspaceNativeSandbox,
     workspaceDetachedCommands,
+    workspaceSecrets,
     userId,
     skillStates,
     defaultActiveOnShare = false,
@@ -843,7 +821,7 @@ export async function injectSkillCatalog(
     resolvedCatalog,
     skillAuthoringAvailable = false,
   } = params;
-  const { activeSkills, catalogLimit, visibleCount, reachedEnd } =
+  const { listedSkills, activeNames, usable, shortened } =
     resolvedCatalog ??
     (await resolveSkillCatalog({
       accessibleSkillIds,
@@ -856,76 +834,29 @@ export async function injectSkillCatalog(
     }));
 
   /**
-   * Nothing to catalog and nothing the model could author: skip registration
+   * Nothing to use and nothing the model could author: skip registration
    * entirely rather than spend description tokens on tools with no targets.
    * Authoring runs fall through — the `skill` tool still registers below so a
    * skill created mid-run is invocable, and `read_file` stays available for
    * its bundled files.
    */
-  if (activeSkills.length === 0 && !skillAuthoringAvailable) {
+  if (!usable && !skillAuthoringAvailable) {
     return {
       toolDefinitions: inputDefs,
       skillCount: 0,
       toolNames: [],
       activeSkillIds: [],
       activeSkillNames: new Set<string>(),
+      shownSkillIds: [],
     };
   }
 
-  if (!reachedEnd && visibleCount < catalogLimit) {
-    logger.warn(
-      `[injectSkillCatalog] Scanned ${MAX_CATALOG_PAGES} pages without filling the ${catalogLimit}-skill catalog. Some active skills may be excluded.`,
-    );
-  }
+  const modelInvocableSkillsAvailable = listedSkills.length > 0;
+  let shownSkillIds: string[] = [];
 
   /**
-   * Catalog text and tool registration are gated on the *visible* subset.
-   * If every active skill is `disable-model-invocation: true`, the model
-   * can't reach any of them anyway — registering the skill tool would
-   * burn context tokens for nothing.
-   */
-  const catalogVisibleSkills = activeSkills.filter((s) => s.disableModelInvocation !== true);
-
-  /**
-   * Resolve same-name collisions in the runtime ACL set: when an invocable
-   * skill and a `disable-model-invocation: true` skill share a name,
-   * `getSkillByName` would pick whichever is newer (it sorts by
-   * `updatedAt` desc) — and if the disabled one is newer, EVERY model
-   * call to that name would fail with "cannot be invoked by the model"
-   * even though the cataloged invocable skill exists. Drop the disabled
-   * doc(s) from `activeSkillIds` whenever an invocable doc with the same
-   * name is also in scope. When ONLY a disabled doc exists for a name,
-   * keep it so the explicit-rejection error path still fires.
-   *
-   * Note: we never drop two invocable docs that share a name — the
-   * existing duplicate-name warn log below covers that ambiguity, and
-   * `getSkillByName` picks the newest (deterministic).
-   */
-  const invocableNames = new Set<string>();
-  for (const s of catalogVisibleSkills) {
-    invocableNames.add(s.name);
-  }
-  const executableSkills = activeSkills.filter(
-    (s) => s.disableModelInvocation !== true || !invocableNames.has(s.name),
-  );
-
-  // Warn on duplicate names within the catalog-visible set — those are the
-  // ones the model can actually invoke ambiguously.
-  const nameCount = new Map<string, number>();
-  for (const s of catalogVisibleSkills) {
-    nameCount.set(s.name, (nameCount.get(s.name) ?? 0) + 1);
-  }
-  for (const [dupName, count] of nameCount) {
-    if (count > 1) {
-      logger.warn(
-        `[injectSkillCatalog] ${count} accessible skills share name "${dupName}" — model may invoke the wrong one`,
-      );
-    }
-  }
-
-  /**
-   * Catalog text is gated on the visible subset — `disable-model-invocation`
-   * skills cost zero context tokens. When no visible skills exist, the
+   * Catalog text holds the listed skills only, so `disable-model-invocation`
+   * skills cost zero context tokens. When there is nothing to invoke, the
    * model gets no catalog, and the `skill` tool is omitted from the
    * registry unless this run can author one (registering it otherwise
    * would burn description tokens for a tool the model has no targets
@@ -934,7 +865,7 @@ export async function injectSkillCatalog(
    * SKILL.md body in context referring to `references/*` and `scripts/*`,
    * and those reads would otherwise be impossible.
    */
-  if (catalogVisibleSkills.length > 0) {
+  if (modelInvocableSkillsAvailable) {
     const catalogOptions = {
       contextWindowTokens: contextWindowTokens || 200_000,
       maxEntryChars: normalizeSkillCatalogLimit(
@@ -943,24 +874,30 @@ export async function injectSkillCatalog(
         DEFAULT_CATALOG_DESCRIPTION_CHARS,
       ),
     };
+    /* The budget can leave names out. Creation decides which, as it does at the limit, and
+     * the ones that stay are read by name. */
+    const { entries } = measureCatalogDescriptions(listedSkills, catalogOptions);
+    const shown = listedSkills.slice(0, entries).sort(compareByName);
+    shownSkillIds = shown.map((s) => s._id.toString());
     const catalog = formatSkillCatalog(
-      catalogVisibleSkills.map((s) => ({ name: s.name, description: s.description })),
+      shown.map((s) => ({ name: s.name, description: s.description })),
       catalogOptions,
     );
-    if (catalog) {
-      const delivered = measureCatalogDescriptions(catalogVisibleSkills, catalogOptions);
-      for (let i = 0; i < catalogVisibleSkills.length; i++) {
-        const s = catalogVisibleSkills[i];
-        const reached = delivered[i];
-        if (reached >= s.description.length) {
-          continue;
-        }
-        logger.warn(
-          reached === 0
-            ? `[injectSkillCatalog] skill "${s.name}" description was dropped from the model catalog (was ${s.description.length} chars) — the catalog exceeded its context budget`
-            : `[injectSkillCatalog] skill "${s.name}" description reached the model truncated to ${reached} of ${s.description.length} chars`,
-        );
+    const { delivered } = measureCatalogDescriptions(shown, catalogOptions);
+    for (const [i, s] of [...shown, ...listedSkills.slice(entries)].entries()) {
+      const reached = delivered[i] ?? 0;
+      if (reached >= s.description.length) {
+        continue;
       }
+      logger.warn(
+        reached === 0
+          ? `[injectSkillCatalog] skill "${s.name}" description was dropped from the model catalog (was ${s.description.length} chars); the catalog exceeded its context budget`
+          : `[injectSkillCatalog] skill "${s.name}" description reached the model truncated to ${reached} of ${s.description.length} chars`,
+      );
+    }
+    const partial = shortened || entries < listedSkills.length;
+    const text = catalog && partial ? `${catalog}\n\n${SHORTENED_CATALOG_NOTE}` : catalog;
+    if (text) {
       /**
        * Configuration, not conversation: a skill's name or description in this
        * catalog is model-visible system text, so editing it has to retire the
@@ -968,21 +905,21 @@ export async function injectSkillCatalog(
        */
       recordConfiguredInstructions(
         agent as typeof agent & { configuredAdditionalInstructions?: string },
-        catalog,
+        text,
       );
-      contributeContext(agent, ContextPartKeys.skills, catalog);
+      contributeContext(agent, ContextPartKeys.skills, text);
     }
   }
 
   const skillToolDef = getSkillToolDefinition(skillAuthoringAvailable);
   const skillToolAvailable = isSkillToolAvailable({
-    modelInvocableSkillsAvailable: catalogVisibleSkills.length > 0,
+    modelInvocableSkillsAvailable,
     skillAuthoringAvailable,
   });
 
   /**
    * `skill` tool is conditional on having anything for the model to invoke —
-   * a catalog-visible skill, or an authoring run where the model can create
+   * a listed or unlisted skill, or an authoring run where the model can create
    * one and invoke it in the same conversation.
    * `read_file` + `bash_tool` go through `registerCodeExecutionTools` so
    * a prior registration from `initializeAgent` (for the `execute_code`
@@ -1039,6 +976,7 @@ export async function injectSkillCatalog(
     workspaceLinkedWorktrees,
     workspaceNativeSandbox,
     workspaceDetachedCommands,
+    workspaceSecrets,
   });
   workingDefs = codeExecResult.toolDefinitions;
 
@@ -1048,10 +986,11 @@ export async function injectSkillCatalog(
 
   return {
     toolDefinitions: workingDefs,
-    skillCount: catalogVisibleSkills.length,
+    skillCount: listedSkills.length,
     toolNames,
-    activeSkillIds: executableSkills.map((s) => s._id),
-    activeSkillNames: new Set<string>(executableSkills.map((s) => s.name)),
+    activeSkillIds: usable ? [...accessibleSkillIds] : [],
+    activeSkillNames: new Set<string>(activeNames),
+    shownSkillIds,
   };
 }
 

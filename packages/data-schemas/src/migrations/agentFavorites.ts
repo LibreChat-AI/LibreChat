@@ -166,7 +166,9 @@ async function reconcile(
         filter: {
           _id: agent._id,
           favoriteCount:
-            typeof agent.favoriteCount === 'number' ? agent.favoriteCount : { $exists: false },
+            agent.favoriteCount === undefined
+              ? { $exists: false }
+              : { $eq: agent.favoriteCount, $exists: true },
         },
         update: {
           $set: { favoriteCount: expected, ...(raised ? { favoriteRaisedAt: new Date() } : {}) },

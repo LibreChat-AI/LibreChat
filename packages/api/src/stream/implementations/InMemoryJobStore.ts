@@ -1642,8 +1642,9 @@ export class InMemoryJobStore implements IJobStoreV2 {
     userId: string,
     tenantId?: string,
     accept?: ActiveJobFilter,
+    onSettling?: (job: SerializableJobData) => void,
   ): Promise<string[]> {
-    return this.getJobIdsByUser(userId, tenantId, false, accept);
+    return this.getJobIdsByUser(userId, tenantId, false, accept, onSettling);
   }
 
   async getCleanupBlockingJobIdsByUser(userId: string, tenantId?: string): Promise<string[]> {
@@ -1668,6 +1669,7 @@ export class InMemoryJobStore implements IJobStoreV2 {
     tenantId: string | undefined,
     includeUndrained: boolean,
     accept?: ActiveJobFilter,
+    onSettling?: (job: SerializableJobData) => void,
   ): string[] {
     const userKey = tenantId ? `${tenantId}:${userId}` : userId;
     const trackedIds = this.userJobMap.get(userKey);
@@ -1721,6 +1723,8 @@ export class InMemoryJobStore implements IJobStoreV2 {
       ) {
         // Self-healing: job completed/deleted but mapping wasn't cleaned - fix it now
         trackedIds.delete(streamId);
+      } else if (job.terminalPersistencePending === true) {
+        onSettling?.(job);
       }
     }
 

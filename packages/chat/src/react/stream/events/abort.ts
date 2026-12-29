@@ -1,19 +1,29 @@
 import { useCallback } from 'react';
+import { useStore } from 'jotai';
 import { Constants, QueryKeys } from 'librechat-data-provider';
 import type { TMessage, EventSubmission } from 'librechat-data-provider';
+import type { HeldReason, TResData } from '../../../core';
 import type { EventHandlerContext } from './context';
-import type { TResData } from '../../../core';
 import { resolveErrorTurn, mergeErrorMessages, resolveSettledErrorReadState } from '../../../core';
+import { getReasoningStateKey } from '../../composer';
+import { holdRefusedTurn } from '../../held';
+
+export type RefusedEvent = HeldReason & { submission: EventSubmission };
 
 /** The handlers for a turn that failed or was stopped. */
 export type AbortHandlers = {
   errorHandler: (event: { data?: TResData; submission: EventSubmission }) => void;
+  /** Takes back a turn a plugin did not let in: the chat is as before, the text where it was. */
+  refusedHandler: (event: RefusedEvent) => void;
 };
 
-/** Writes a failed turn and restores its pending composer state. */
+/** Writes a failed turn and restores its pending composer state, or takes back a refused one. */
 export default function useAbortHandlers(ctx: EventHandlerContext): AbortHandlers {
+  const store = useStore();
   const {
-    services: { conversations, navigation },
+    services: { conversations, drafts, navigation },
+    runIndex,
+    isAddedRequest,
     setCompleted,
     setMessages,
     setIsSubmitting,
@@ -61,5 +71,41 @@ export default function useAbortHandlers(ctx: EventHandlerContext): AbortHandler
     ],
   );
 
-  return { errorHandler };
+  const refusedHandler = useCallback(
+    ({ submission, ...reason }: RefusedEvent) => {
+      setCompleted((prev) => new Set(prev.add(submission.initialResponse.messageId)));
+      setSubmissionStart(null);
+
+      const saved = submission.conversation.conversationId;
+      const conversationId = saved || Constants.NEW_CONVO;
+      const key = getReasoningStateKey(conversationId, runIndex);
+      const persist = isAddedRequest
+        ? undefined
+        : (draft: Parameters<NonNullable<typeof drafts.returnDraft>>[2]) =>
+            drafts.returnDraft?.(conversationId, runIndex, draft, {
+              isTemporary: submission.isTemporary === true,
+            });
+      const messages = holdRefusedTurn(store, key, { ...reason, submission, persist });
+      setMessages(messages);
+      queryClient.setQueryData<TMessage[]>([QueryKeys.messages, conversationId], messages);
+      if (conversationId !== Constants.NEW_CONVO) {
+        reconcileFailedCodeDecision(submission, conversationId);
+      }
+      setIsSubmitting(false);
+    },
+    [
+      store,
+      drafts,
+      runIndex,
+      isAddedRequest,
+      setCompleted,
+      setMessages,
+      queryClient,
+      setIsSubmitting,
+      setSubmissionStart,
+      reconcileFailedCodeDecision,
+    ],
+  );
+
+  return { errorHandler, refusedHandler };
 }

@@ -16,7 +16,10 @@ export function useChatLiveAskPauses(): LiveAskPauses | null {
   return data ?? null;
 }
 
-/** The chat's ask host: whether drafts are saved, and which ask calls are already interactive. */
+/**
+ * The chat's ask host: whether drafts are saved, and which ask calls are already interactive.
+ * It is around the whole pane, for the panels beside the messages as well.
+ */
 export default function AskHost({
   saveDrafts,
   children,

@@ -44,6 +44,10 @@ it('shows a root skill, warns about a failed rollback and opens the selected ski
     }),
   );
   mockImport.mockRejectedValueOnce({
+    isAxiosError: true,
+    response: { status: 429, data: { error: 'github_rate_limited' } },
+  });
+  mockImport.mockRejectedValueOnce({
     response: {
       data: { error: 'skill_import_rollback_failed', failedFiles: [{ path: 'example.md' }] },
     },
@@ -79,6 +83,8 @@ it('shows a root skill, warns about a failed rollback and opens the selected ski
   expect(picker).toHaveTextContent('root');
   await clickDropdown(picker);
   await user.click(await screen.findByRole('option', { name: /writer/ }));
+  await user.click(install);
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_skill_github_limited');
   await user.click(install);
   expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_skill_upload_rollback_failed');
   await user.click(install);

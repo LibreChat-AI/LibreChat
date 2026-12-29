@@ -498,3 +498,42 @@ export function getUserSubmittedMessageFieldPathState(
     return { entries, overflowed: true };
   }
 }
+
+/**
+ * Adds the answers a person gave to the questions of a tool. They are the person's own by their
+ * place in the message, like steer parts, so no metadata has to name them.
+ */
+export function withToolInputAnswers(
+  state: UserSubmittedMessageFieldPathState,
+  content: unknown,
+): UserSubmittedMessageFieldPathState {
+  const entries = [...state.entries];
+  try {
+    if (!Array.isArray(content)) {
+      return state;
+    }
+    const length = captureProvenanceArrayLength(content);
+    const count = Math.min(length, CONTENT_TRAVERSAL_MAX_NODES);
+    for (let index = 0; index < count; index++) {
+      const inputs = content[index]?.tool_call?.inputs;
+      if (!Array.isArray(inputs)) {
+        continue;
+      }
+      const asked = captureProvenanceArrayLength(inputs);
+      for (let at = 0; at < asked; at++) {
+        if (entries.length >= MAX_USER_SUBMITTED_PATHS) {
+          return { entries, overflowed: true };
+        }
+        if (inputs[at]?.answer != null) {
+          entries.push({
+            path: `/content/${index}/tool_call/inputs/${at}/answer`,
+            field: 'answer',
+          });
+        }
+      }
+    }
+    return { entries, overflowed: state.overflowed || length > count };
+  } catch {
+    return { entries, overflowed: true };
+  }
+}

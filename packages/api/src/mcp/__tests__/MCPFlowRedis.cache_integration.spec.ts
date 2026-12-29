@@ -88,6 +88,39 @@ describe('MCP OAuth flow state across Redis-backed instances', () => {
     await expect(podB.claimCallback(flowId, observed)).resolves.toBe('completed');
   });
 
+  it.each(['completeFlowIfCurrent', 'settleFlowIfCurrent', 'failFlowIfCurrent'] as const)(
+    'preserves empty arrays across replicas during %s',
+    async (method) => {
+      const flowId = createFlowId();
+      const metadata = {
+        state: 'state',
+        description: 'literal "[]" and trailing slash \\',
+        allowedDomains: [],
+        headers: {},
+      };
+      await podA.initFlow(flowId, FLOW_TYPE, metadata);
+      const { createdAt } = (await podB.getFlowState(flowId, FLOW_TYPE))!;
+      const marker = '__librechat_empty_array_0__';
+      const result = { values: [[], {}, marker] };
+
+      const args = [flowId, FLOW_TYPE, createdAt, metadata.state] as const;
+      if (method === 'failFlowIfCurrent') {
+        await podB.failFlowIfCurrent(...args, marker);
+        await expect(podA.getFlowState(flowId, FLOW_TYPE)).resolves.toMatchObject({
+          metadata,
+          error: marker,
+        });
+      } else {
+        const writer = new FlowStateManager<typeof result>(podBStore, { ttl: FLOW_TTL, ci: true });
+        await writer[method](...args, result);
+        await expect(podA.getFlowState(flowId, FLOW_TYPE)).resolves.toMatchObject({
+          metadata,
+          result,
+        });
+      }
+    },
+  );
+
   it('converts a pending locator once and leaves only a replay receipt across replicas', async () => {
     const state = randomUUID();
     const type = 'mcp_oauth_state';
@@ -136,6 +169,76 @@ describe('MCP OAuth flow state across Redis-backed instances', () => {
     await expect(podB.getFlowState(flowId, FLOW_TYPE)).resolves.toEqual(
       expect.objectContaining({ status: 'FAILED', error: 'provider rejected request' }),
     );
+  });
+
+  it('lets a callback on another pod claim a cancelled attempt until the cancel is due', async () => {
+    const flowId = createFlowId();
+    await podA.initFlow(flowId, FLOW_TYPE, { state: 'approved', allowedDomains: [] });
+    const observed = (await podB.getFlowState(flowId, FLOW_TYPE))!;
+    const cancel = { at: Date.now() + 10_000, error: 'cancelled "[]"' };
+    const args = [flowId, FLOW_TYPE, observed.createdAt, 'approved'] as const;
+
+    await expect(podA.cancelFlowIfCurrent(...args, cancel)).resolves.toBe('updated');
+    await expect(podB.cancelFlowIfCurrent(...args, { ...cancel, at: cancel.at + 1 })).resolves.toBe(
+      'stale',
+    );
+    const cancelled = (await podB.getFlowState(flowId, FLOW_TYPE))!;
+    expect(cancelled).toMatchObject({ cancel, metadata: { allowedDomains: [] } });
+    await expect(podB.claimCallback(flowId, cancelled)).resolves.toBe('claimed');
+    await expect(podA.cancelFlowIfCurrent(...args, cancel)).resolves.toBe('stale');
+    await expect(podA.failFlowIfCurrent(...args, cancel.error, 60_000, true)).resolves.toBe(
+      'stale',
+    );
+  });
+
+  it('replaces a cancelled attempt on another pod only when the cancel was observed', async () => {
+    const flowId = createFlowId();
+    await podA.initFlow(flowId, FLOW_TYPE, { state: 'old' });
+    const before = (await podB.getFlowState(flowId, FLOW_TYPE))!;
+    await podA.cancelFlowIfCurrent(flowId, FLOW_TYPE, before.createdAt, 'old', {
+      at: Date.now() + 200,
+      error: 'cancelled',
+    });
+    const cancelled = (await podB.getFlowState(flowId, FLOW_TYPE))!;
+    const replace = (observed: typeof before) =>
+      podB.initFlowIfCurrent(flowId, FLOW_TYPE, { state: 'new' }, observed);
+
+    await expect(replace(before)).resolves.toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await expect(podA.getFlowState(flowId, FLOW_TYPE)).resolves.toMatchObject({
+      status: 'FAILED',
+      error: 'cancelled',
+    });
+    await expect(replace(cancelled)).resolves.toBe(true);
+  });
+
+  it('keeps a cancel recorded after the callback read the attempt', async () => {
+    const flowId = createFlowId();
+    await podA.initFlow(flowId, FLOW_TYPE, { state: 'approved', allowedDomains: [] });
+    const observed = (await podB.getFlowState(flowId, FLOW_TYPE))!;
+    const cancel = { at: Date.now() + 10_000, error: 'cancelled "[]"' };
+    await podA.cancelFlowIfCurrent(flowId, FLOW_TYPE, observed.createdAt, 'approved', cancel);
+
+    await expect(podB.claimCallback(flowId, observed)).resolves.toBe('claimed');
+    await expect(podA.getFlowState(flowId, FLOW_TYPE)).resolves.toMatchObject({
+      cancel,
+      callbackClaimed: true,
+      metadata: { allowedDomains: [] },
+    });
+  });
+
+  it('refuses a callback on another pod once the cancel is due', async () => {
+    const flowId = createFlowId();
+    await podA.initFlow(flowId, FLOW_TYPE, { state: 'approved' });
+    const observed = (await podB.getFlowState(flowId, FLOW_TYPE))!;
+    await podA.cancelFlowIfCurrent(flowId, FLOW_TYPE, observed.createdAt, 'approved', {
+      at: Date.now() - 1,
+      error: 'cancelled',
+    });
+    const waiter = podB.createFlow(flowId, FLOW_TYPE, {}, undefined, false);
+
+    await expect(podB.claimCallback(flowId, observed)).resolves.toBe('unavailable');
+    await expect(waiter).rejects.toThrow('cancelled');
   });
 
   it('does not delete a replacement attempt observed on another pod', async () => {

@@ -5,10 +5,10 @@ import { getTenantId, tenantStorage, createMethods, createModels } from '@librec
 import type { IUser, AppConfig, UserRecord } from '@librechat/data-schemas';
 import type { LoginUserResolution } from './provision';
 import { createLocalRegistration } from './registration';
+import { findSamlUser, provisionSamlUser } from './saml';
 import { withBootstrapRole } from './bootstrap';
 import { provisionSocialUser } from './social';
 import { createUserOnce } from './provision';
-import { provisionSamlUser } from './saml';
 import { provisionLdapUser } from './ldap';
 
 let mongoServer: MongoMemoryServer;
@@ -322,7 +322,10 @@ describe('provisionSamlUser', () => {
 
   function samlLogin(
     user: UserRecord | null,
-    profile = { username: 'saml-user', name: 'Saml User' },
+    profile: { email?: string; username: string; name: string } = {
+      username: 'saml-user',
+      name: 'Saml User',
+    },
   ) {
     return provisionSamlUser({
       user,
@@ -337,6 +340,21 @@ describe('provisionSamlUser', () => {
       claimSamlIdentity: methods.claimSamlIdentity,
     });
   }
+
+  it('keeps the saved username and address when the profile supplies neither', async () => {
+    const existing = await User.create({
+      email: 'saved@example.com',
+      provider: 'saml',
+      username: 'saved',
+      samlId: nameID,
+    });
+    const { user, error } = await findSamlUser({ findUser: methods.findUser, nameID, email: '' });
+    expect(error).toBeNull();
+    const result = await samlLogin(user, { email: '', username: '', name: 'Saml User' });
+    const kept = { email: 'saved@example.com', username: 'saved', name: 'Saml User' };
+    expect(result.user).toMatchObject(kept);
+    expect(await User.findById(existing._id).lean()).toMatchObject(kept);
+  });
 
   it('preserves a chosen name while updating the directory username in one write', async () => {
     const existing = await User.create({
@@ -391,7 +409,10 @@ describe('provisionLdapUser', () => {
 
   function ldapLogin(
     user: UserRecord | null,
-    values = { email: 'ldap@example.com', username: 'ldap' },
+    values: { email: string; username: string; generated?: boolean; ldapId?: string } = {
+      email: 'ldap@example.com',
+      username: 'ldap',
+    },
   ) {
     return provisionLdapUser({
       user,
@@ -408,6 +429,38 @@ describe('provisionLdapUser', () => {
       findBalanceByUser,
     });
   }
+
+  it('assigns separate addresses to concurrent directory users with the same username', async () => {
+    await User.create({ email: 'first@example.com' });
+    getAppConfig.mockResolvedValue(appConfigWith(['ldap.local'], startBalance));
+    const values = { username: 'Alex', email: 'Alex@ldap.local', generated: true };
+    const logins = await Promise.all(
+      ['one', 'two'].map((id) => ldapLogin(null, { ...values, ldapId: id })),
+    );
+    const users = await User.find({ provider: 'ldap' }).lean();
+    expect(users.map((user) => user.ldapId).sort()).toEqual(['one', 'two']);
+    expect(users.map((user) => user.email)).toEqual(
+      expect.arrayContaining([
+        'alex@ldap.local',
+        expect.stringMatching(/^[a-f0-9]{64}@ldap[.]local$/),
+      ]),
+    );
+    for (const login of logins) {
+      expect(login.user?.email).toBe(
+        users.find((user) => user.ldapId === login.user?.ldapId)?.email,
+      );
+    }
+    expect(await mongoose.models.Balance.countDocuments()).toBe(2);
+  });
+
+  it('recovers the same account on simultaneous first sign-ins without mail', async () => {
+    await User.create({ email: 'first@example.com' });
+    const values = { username: 'Alex', email: 'Alex@ldap.local', generated: true };
+    const [first, second] = await Promise.all([ldapLogin(null, values), ldapLogin(null, values)]);
+    expect(first.user?.email).toBe('alex@ldap.local');
+    expect(second.user?._id.toString()).toBe(first.user?._id.toString());
+    expect(await User.countDocuments({ ldapId })).toBe(1);
+  });
 
   it('creates the first LDAP user in an empty tenant as USER', async () => {
     const result = await tenantStorage.run({ tenantId: 'tenant-a' }, () => ldapLogin(null));

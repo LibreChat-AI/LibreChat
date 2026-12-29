@@ -150,6 +150,14 @@ const waitSchema = new Schema(
   { _id: false },
 );
 
+const awaySchema = new Schema(
+  {
+    since: { type: Date, required: true },
+    requeues: { type: Number, required: true, min: 0 },
+  },
+  { _id: false },
+);
+
 const triggerDeliverySchema: Schema<IAgentTriggerDeliveryDocument> = new Schema(
   {
     deliveryKey: { type: String, required: true, maxlength: 128 },
@@ -279,6 +287,8 @@ const triggerDeliverySchema: Schema<IAgentTriggerDeliveryDocument> = new Schema(
     deadLetterExpiresAt: { type: Date },
     requeueCount: { type: Number, default: 0, min: 0 },
     wait: { type: waitSchema },
+    away: { type: awaySchema },
+    startBy: { type: Date },
     stagingRecoveryAt: { type: Date },
     laneCleanupPendingAt: { type: Date },
     wakeRequestedAt: { type: Date },

@@ -11,7 +11,7 @@ const {
 const { SystemCapabilities, createBrowserSetupBackend } = require('@librechat/data-schemas');
 const { requireCapability } = require('~/server/middleware/roles/capabilities');
 const { getAppConfig, getCodeEnvironmentRegistry } = require('~/server/services/Config');
-const { requireJwtAuth, requireSameOrigin, checkBan } = require('~/server/middleware');
+const { requireJwtAuth, requireSameOrigin } = require('~/server/middleware');
 const { ViolationTypes } = require('librechat-data-provider');
 const getLogStores = require('~/cache/getLogStores');
 const db = require('~/models');
@@ -45,7 +45,6 @@ router.use(
     registry: getCodeEnvironmentRegistry,
     requireJwtAuth,
     requireSameOrigin,
-    checkBan,
     banStore: getLogStores(ViolationTypes.BAN),
   }),
 );

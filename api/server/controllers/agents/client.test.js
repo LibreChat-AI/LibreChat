@@ -40,6 +40,12 @@ const AgentClient = require('./client');
 const { resolveConfigServers } = require('~/server/services/MCP');
 const { asTurn, setTurn } = require('../../../test/helpers/turn');
 
+/** The first message of a writer: no key is stored yet, and the new one is kept. */
+const textKeys = {
+  getUserTextKey: async () => null,
+  addUserTextKey: async (key) => key.sealedKey,
+};
+
 describe('AgentClient code approval persistence', () => {
   it('persists a validated mode in agent conversation options', () => {
     const client = Object.create(AgentClient.prototype);
@@ -1256,11 +1262,13 @@ describe('AgentClient - interrupt discovery persistence', () => {
         loadedTools: [],
         configurable: {
           req: authorReq,
+          skillScope: { ids: [], selectedByAgent: false },
           accessibleSkillIds: [],
           skillAuthoringAvailable: true,
           fileAuthoringToolNames: new Set(['create_file', 'edit_file']),
         },
       }),
+      checkSkillUse: () => ({ user: async () => authorReq.user, accept: async () => false }),
       getSkillByName: async () => null,
       canCreateSkill: async () => true,
       createSkill: async () => ({ skill: authoredSkill, warnings: [] }),
@@ -4969,7 +4977,8 @@ describe('AgentClient - protected completion without model admission', () => {
         config: { filters, memory: { disabled: true } },
       };
       const next = jest.fn();
-      api.createPrivateTextIngress({
+      await api.createPrivateTextIngress({
+        store: textKeys,
         getFilters: () => filters,
         getLegacyPii: () => undefined,
         getKey: () => 'ab'.repeat(32),
@@ -5044,7 +5053,7 @@ describe('AgentClient - protected completion without model admission', () => {
         const [, message, metadata] = writes[0];
         expect(message.text).toBe(req.body.text);
         expect(metadata.privateText).toEqual({
-          envelope: expect.stringMatching(/^v1:/),
+          envelope: expect.stringMatching(/^v2:/),
           revision: expect.any(String),
         });
         expect(JSON.stringify(writes)).not.toContain('fixture@example.invalid');
@@ -5242,7 +5251,8 @@ describe('AgentClient - titleConvo', () => {
         mockReq.body.text = 'alice@example.com';
         mockReq.body.clientRequestId = 'protected-title';
         const next = jest.fn();
-        api.createPrivateTextIngress({
+        await api.createPrivateTextIngress({
+          store: textKeys,
           getFilters: () => filters,
           getLegacyPii: () => undefined,
           getKey: () => 'ab'.repeat(32),
@@ -10295,7 +10305,8 @@ describe('AgentClient - titleConvo', () => {
         const req = client.options.req;
         req.body.text = 'Email alice@example.com';
         req.body.clientRequestId = 'google-private-text';
-        require('@librechat/api').createPrivateTextIngress({
+        await require('@librechat/api').createPrivateTextIngress({
+          store: textKeys,
           getFilters: () => filters,
           getLegacyPii: () => undefined,
           getKey: () => 'ab'.repeat(32),
@@ -10468,7 +10479,8 @@ describe('AgentClient - titleConvo', () => {
         };
         mockReq.body = { text: 'Remember alice@example.com', clientRequestId: 'memory-private' };
         mockReq.path = '/';
-        api.createPrivateTextIngress({
+        await api.createPrivateTextIngress({
+          store: textKeys,
           getFilters: () => filters,
           getLegacyPii: () => undefined,
           getKey: () => 'ab'.repeat(32),
@@ -14103,7 +14115,7 @@ describe('AgentClient - resumeCompletion content protection', () => {
   it.each([undefined, 24, 3000])(
     'keeps the provider explanation with limit %s on a terminal resumed model failure',
     async (maxProviderErrorChars) => {
-      const explanation = '400 Request rejected: this prompt cannot be masked safely';
+      const explanation = 'Request rejected: this prompt cannot be masked safely';
       const trackTerminalProviderError = (providerError) => {
         mockCreateRun.mockImplementation(async (options) => {
           const tracker = options.modelCallbacks.find(
@@ -14119,7 +14131,8 @@ describe('AgentClient - resumeCompletion content protection', () => {
         });
       };
 
-      trackTerminalProviderError(Object.assign(new Error(explanation), { status: 400 }));
+      /** The library opens its message with the status, which the payload already carries. */
+      trackTerminalProviderError(Object.assign(new Error(`400 ${explanation}`), { status: 400 }));
       const context = makeContext(undefined);
       context.options.req.config.endpoints = { agents: { maxProviderErrorChars } };
 

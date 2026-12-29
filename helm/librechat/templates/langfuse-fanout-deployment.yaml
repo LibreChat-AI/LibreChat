@@ -1,4 +1,5 @@
-{{- if .Values.langfuseFanout.enabled }}
+{{- if (.Values.langfuseFanout).enabled }}
+{{- $fanout := mustMergeOverwrite (dict "mediaUploadV2Enabled" false) .Values.langfuseFanout }}
 {{- include "librechat.langfuseFanout.validateDestinationKeys" . }}
 {{- $redisURI := .Values.langfuseFanout.redis.uri }}
 {{- if and (not $redisURI) .Values.redis.enabled }}
@@ -25,7 +26,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/langfuse-fanout-config: {{ toYaml .Values.langfuseFanout | sha256sum }}
+        checksum/langfuse-fanout-config: {{ toYaml $fanout | sha256sum }}
         {{- with .Values.langfuseFanout.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -54,7 +55,7 @@ spec:
             - name: LANGFUSE_FANOUT_TENANT_DESTINATIONS
               value: {{ include "librechat.langfuseFanout.tenantDestinationsEnv" . | quote }}
             - name: LANGFUSE_FANOUT_MEDIA_UPLOAD_V2_ENABLED
-              value: {{ .Values.langfuseFanout.mediaUploadV2Enabled | quote }}
+              value: {{ $fanout.mediaUploadV2Enabled | quote }}
             - name: LANGFUSE_FANOUT_UPSTREAM_TIMEOUT
               value: {{ .Values.langfuseFanout.upstreamTimeout | quote }}
             - name: LANGFUSE_FANOUT_TRACE_COLLECTOR_URL

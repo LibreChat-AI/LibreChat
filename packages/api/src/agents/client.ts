@@ -1,4 +1,5 @@
 import { logger } from '@librechat/data-schemas';
+import { HumanMessage } from '@librechat/agents/langchain/messages';
 import {
   ContentTypes,
   isAgentsEndpoint,
@@ -8,23 +9,21 @@ import {
   TitleMethod,
   IMAGE_TOKEN_SAFETY_MARGIN,
   labelContentByAgent,
-  extractImageDimensions,
   getTokenCountForMessage,
-  estimateDocumentBlockTokens as estimateSdkDocumentTokens,
-  estimateOpenAIImageTokens,
-  estimateAnthropicImageTokens,
   estimateTimedMediaBlockTokens,
   markTokenCounterCacheCompatible,
 } from '@librechat/agents';
 import type { MessageContentComplex, TokenCounter } from '@librechat/agents';
+import type { Agent, PluginNote, TMessage } from 'librechat-data-provider';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
-import type { Agent, TMessage } from 'librechat-data-provider';
+import type { TextPolicy } from '~/protection/private/redact';
 import type { KeptSideCallOptions } from './sideCall';
 import type { EventTrigger } from './events/turn';
 import type { ServerRequest } from '~/types';
 import { getSafeErrorMetadata, mergeQuotedText, formatQuotesAsMarkdown } from '~/utils';
 import Tokenizer, { getExactCountWork } from '~/utils/tokenizer';
 import { cacheTokenCounts } from '~/utils/tokenCountCache';
+import { markValues } from '~/protection/private/redact';
 import { ATTACHMENT_ONLY_TEXT } from '~/files/context';
 import { pdfPages } from '~/files/validation';
 import { describeEvent } from './events/turn';
@@ -141,22 +140,13 @@ export function payloadParser({
  * Verified empirically across content types via the count_tokens endpoint.
  */
 export const CLAUDE_TOKEN_CORRECTION = 1.1;
-const BASE64_BYTES_PER_PDF_PAGE = 75_000;
+const TOKENS_PER_MESSAGE = 3;
 const PDF_TOKENS_PER_PAGE_CLAUDE = 2000;
 const PDF_TOKENS_PER_PAGE_OPENAI = 1500;
-const URL_DOCUMENT_FALLBACK_TOKENS = 2000;
-const BINARY_DOCUMENT_BYTES_PER_TOKEN = 4;
 
 type ContentBlock = {
   [pdfPages]?: number;
   type?: string;
-  image_url?: string | { url?: string };
-  source?: { type?: string; data?: string; media_type?: string; content?: unknown[] };
-  source_type?: string;
-  mime_type?: string;
-  mimeType?: string;
-  data?: string;
-  text?: string;
   tool_call?: { id?: string; name?: string; args?: string; output?: string };
 };
 
@@ -285,7 +275,8 @@ const EVENT: AddedContext = Object.freeze({ recount: true, memoryCopy: true });
  * subscription started, after the subscription's prompt, as labelled data (`describeEvent`).
  * Applied to that message on every turn that reads it, as quotes are, so the model keeps the
  * event when the run continues or its owner replies later. The stored text stays the prompt,
- * which is what the conversation shows.
+ * which is what the conversation shows. Where `policy` says `redact`, private details in the data
+ * have a marker, the same one on every turn.
  *
  * Returns what the caller must do about it: count the message again, since a count stored
  * from the text leaves the event out, and give the memory agent copies without it, since
@@ -294,12 +285,33 @@ const EVENT: AddedContext = Object.freeze({ recount: true, memoryCopy: true });
 export function appendEvent(
   formattedMessage: FormattedMessageWithContent,
   trigger?: EventTrigger | null,
+  policy: TextPolicy = {},
 ): AddedContext {
-  const block = describeEvent(trigger);
+  const block = describeEvent(trigger, (data) => markValues(data, policy));
   if (block == null) {
     return NONE;
   }
   appendContextText(formattedMessage, block);
+  return EVENT;
+}
+
+/** What plugins told the model along with a message, labelled with their names. */
+export function describePluginNotes(notes: readonly PluginNote[]): string {
+  return notes.map(({ plugin, text }) => `[Added by the plugin "${plugin}"]\n${text}`).join('\n\n');
+}
+
+/**
+ * Appends what plugins told the model along with a message, labelled with their names. It is
+ * outside text like an event's: the message is counted again and memory gets copies without it.
+ */
+export function appendPluginNotes(
+  formattedMessage: FormattedMessageWithContent,
+  notes: readonly PluginNote[],
+): AddedContext {
+  if (notes.length === 0) {
+    return NONE;
+  }
+  appendContextText(formattedMessage, describePluginNotes(notes));
   return EVENT;
 }
 
@@ -348,168 +360,27 @@ export function prependQuotes(
   formattedMessage.content.unshift({ type: ContentTypes.TEXT, text: block });
 }
 
-function estimateImageDataTokens(data: string, isClaude: boolean): number {
-  const dims = extractImageDimensions(data);
-  if (dims == null) {
-    return 1024;
-  }
-  const raw = isClaude
-    ? estimateAnthropicImageTokens(dims.width, dims.height)
-    : estimateOpenAIImageTokens(dims.width, dims.height);
-  return Math.ceil(raw * IMAGE_TOKEN_SAFETY_MARGIN);
+function measuredPdfTokens(pages: number, isClaude: boolean): number {
+  const perPage = isClaude ? PDF_TOKENS_PER_PAGE_CLAUDE : PDF_TOKENS_PER_PAGE_OPENAI;
+  return Math.ceil(pages * perPage * IMAGE_TOKEN_SAFETY_MARGIN);
 }
 
-function estimateImageBlockTokens(block: ContentBlock, isClaude: boolean): number {
-  let base64Data: string | undefined;
-  if (block.type === 'image_url') {
-    const url = typeof block.image_url === 'string' ? block.image_url : block.image_url?.url;
-    if (typeof url === 'string' && url.startsWith('data:')) {
-      base64Data = url;
-    }
-  } else if (block.type === 'image') {
-    if (block.source?.type === 'base64' && typeof block.source.data === 'string') {
-      base64Data = block.source.data;
-    }
-  }
-  if (base64Data == null) {
-    return 1024;
-  }
-  return estimateImageDataTokens(base64Data, isClaude);
-}
-
-/**
- * A base64 document that is neither a PDF nor an image reaches the model as its contents, not as
- * base64: a textual one is counted by its decoded text, a binary one (Office formats) by its
- * decoded size. Tokenizing the base64 itself would count about twice a text file's real tokens.
- */
-function estimateBase64DocumentTokens(
-  data: string,
-  mime: string,
-  countTokens?: (text: string) => number,
-): number {
-  if (!mime.startsWith('text/')) {
-    return Math.ceil((data.length * 3) / 4 / BINARY_DOCUMENT_BYTES_PER_TOKEN);
-  }
-  const text = Buffer.from(data, 'base64').toString('utf8');
-  return countTokens != null ? countTokens(text) : Math.ceil(text.length / 4);
-}
-
-function estimateDocumentBlockTokens(
-  block: ContentBlock,
-  isClaude: boolean,
-  countTokens?: (text: string) => number,
-): number {
-  const pdfPerPage = isClaude ? PDF_TOKENS_PER_PAGE_CLAUDE : PDF_TOKENS_PER_PAGE_OPENAI;
-
-  if (block[pdfPages] != null) {
-    return block[pdfPages] * pdfPerPage;
-  }
-
-  if (typeof block.source_type === 'string') {
-    if (block.source_type === 'text' && typeof block.text === 'string') {
-      return countTokens != null ? countTokens(block.text) : Math.ceil(block.text.length / 4);
-    }
-    if (block.source_type === 'base64' && typeof block.data === 'string') {
-      const mime = (block.mime_type ?? '').split(';')[0];
-      if (mime === 'application/pdf' || mime === '') {
-        return Math.max(1, Math.ceil(block.data.length / BASE64_BYTES_PER_PDF_PAGE)) * pdfPerPage;
-      }
-      if (mime.startsWith('image/')) {
-        return estimateImageDataTokens(block.data, isClaude);
-      }
-      return estimateBase64DocumentTokens(block.data, mime, countTokens);
-    }
-    return URL_DOCUMENT_FALLBACK_TOKENS;
-  }
-
-  if (block.source != null) {
-    if (block.source.type === 'text' && typeof block.source.data === 'string') {
-      return countTokens != null
-        ? countTokens(block.source.data)
-        : Math.ceil(block.source.data.length / 4);
-    }
-    if (block.source.type === 'base64' && typeof block.source.data === 'string') {
-      const mime = (block.source.media_type ?? '').split(';')[0];
-      if (mime === 'application/pdf' || mime === '') {
-        const pages = Math.max(1, Math.ceil(block.source.data.length / BASE64_BYTES_PER_PDF_PAGE));
-        return pages * pdfPerPage;
-      }
-      if (mime.startsWith('image/')) {
-        return estimateImageDataTokens(block.source.data, isClaude);
-      }
-      return estimateBase64DocumentTokens(block.source.data, mime, countTokens);
-    }
-    if (block.source.type === 'url') {
-      return URL_DOCUMENT_FALLBACK_TOKENS;
-    }
-    if (block.source.type === 'content' && Array.isArray(block.source.content)) {
-      let tokens = 0;
-      for (const inner of block.source.content) {
-        const innerBlock = inner as ContentBlock | null;
-        if (
-          innerBlock?.type === 'image' &&
-          innerBlock.source?.type === 'base64' &&
-          typeof innerBlock.source.data === 'string'
-        ) {
-          tokens += estimateImageDataTokens(innerBlock.source.data, isClaude);
-        }
-      }
-      return tokens;
-    }
-  }
-
-  return URL_DOCUMENT_FALLBACK_TOKENS;
-}
-
-/**
- * Audio and video priced by duration, inferred from the encoded size, with the margin the agents
- * SDK's own counter adds, so the precomputed budget and the SDK's recount agree.
- */
-function estimateTimedTokens(block: Record<string, unknown>): number {
-  return Math.ceil(estimateTimedMediaBlockTokens(block) * IMAGE_TOKEN_SAFETY_MARGIN);
-}
-
-/**
- * Google/Vertex native media blocks (`{ type: 'media', mimeType, data | fileUri }`), as built by
- * the file encoders and YouTube links. Mirrors the agents SDK's media accounting so these blocks
- * are not skipped by the precomputed context budget.
- */
-function estimateMediaBlockTokens(
-  block: ContentBlock,
-  isClaude: boolean,
+/** Provider-specific file and media estimates are internal to the SDK's message counter.
+ * Only charge for the parts here, since the containing message already pays for framing. */
+function countPartTokens(
+  content: Exclude<HumanMessage['content'], string>,
   countTokens: (text: string) => number,
+  encoding: Parameters<typeof Tokenizer.getTokenCount>[1],
 ): number {
-  const mime = (block.mimeType ?? block.mime_type ?? '').split(';')[0].trim().toLowerCase();
-  const data = typeof block.data === 'string' && block.data.length > 0 ? block.data : undefined;
-
-  if (mime.startsWith('audio/') || mime.startsWith('video/')) {
-    return estimateTimedTokens({ ...block, mimeType: mime });
-  }
-  if (data == null) {
-    return mime.startsWith('image/') ? 1024 : URL_DOCUMENT_FALLBACK_TOKENS;
-  }
-  if (mime.startsWith('image/')) {
-    return estimateImageDataTokens(data, isClaude);
-  }
-  if (mime === 'application/pdf') {
-    const comma = data.startsWith('data:') ? data.indexOf(',') : -1;
-    return estimateDocumentBlockTokens(
-      {
-        type: 'file',
-        source_type: 'base64',
-        mime_type: mime,
-        data: comma >= 0 ? data.slice(comma + 1) : data,
-      },
-      isClaude,
-      countTokens,
-    );
-  }
-  return Math.max(URL_DOCUMENT_FALLBACK_TOKENS, data.length);
+  return (
+    getTokenCountForMessage(new HumanMessage({ content }), countTokens, encoding) -
+    TOKENS_PER_MESSAGE
+  );
 }
 
 /**
- * Single-pass token counter for formatted messages (plain objects with role/content/name).
- * Handles text, tool_call, image, document, audio and video content types in one iteration,
+ * Token counter for formatted messages (plain objects with role/content/name).
+ * Batches text parts and attachments for the SDK (including its long-text chunking),
  * then applies Claude correction when applicable.
  */
 export function countFormattedMessageTokens(
@@ -519,7 +390,8 @@ export function countFormattedMessageTokens(
   const countTokens = (text: string) => Tokenizer.getTokenCount(text, encoding);
   const isClaude = encoding === 'claude';
 
-  let numTokens = 3;
+  let numTokens = TOKENS_PER_MESSAGE;
+  let parts: Exclude<HumanMessage['content'], string> | undefined;
 
   const processValue = (value: unknown): void => {
     if (Array.isArray(value)) {
@@ -543,29 +415,28 @@ export function countFormattedMessageTokens(
         }
 
         if (
+          (type === ContentTypes.TEXT && typeof item.text === 'string') ||
           type === ContentTypes.IMAGE_URL ||
+          type === ContentTypes.IMAGE_FILE ||
           type === 'image' ||
-          type === ContentTypes.IMAGE_FILE
+          type === 'input_image' ||
+          type === 'input_file' ||
+          type === 'document' ||
+          type === 'file' ||
+          type === 'media'
         ) {
-          numTokens += estimateImageBlockTokens(block, isClaude);
+          const pages = block[pdfPages];
+          if (pages != null) {
+            numTokens += measuredPdfTokens(pages, isClaude);
+          } else {
+            (parts ??= []).push(item);
+          }
           continue;
         }
 
-        if (type === 'document' || type === 'file') {
-          numTokens += estimateDocumentBlockTokens(block, isClaude, countTokens);
-          continue;
-        }
-
-        if (type === 'media') {
-          numTokens += estimateMediaBlockTokens(block, isClaude, countTokens);
-          continue;
-        }
-
-        /** OpenAI-compatible audio and video (OpenRouter, custom endpoints configured for media),
-         *  priced like `media`: the generic branch below skips a nested payload object and would
-         *  tokenize a bare data URL as text. */
+        // Keep the duration fallback even for audio and video parts with missing data.
         if (type === ContentTypes.INPUT_AUDIO || type === ContentTypes.VIDEO_URL) {
-          numTokens += estimateTimedTokens(block);
+          numTokens += Math.ceil(estimateTimedMediaBlockTokens(block) * IMAGE_TOKEN_SAFETY_MARGIN);
           continue;
         }
 
@@ -607,6 +478,9 @@ export function countFormattedMessageTokens(
     }
   }
 
+  if (parts) {
+    numTokens += countPartTokens(parts, countTokens, encoding);
+  }
   return isClaude ? Math.ceil(numTokens * CLAUDE_TOKEN_CORRECTION) : numTokens;
 }
 
@@ -718,19 +592,18 @@ function createMessageTokenCounter(
   countTokens: (text: string) => number,
 ): TokenCounter {
   const isClaude = encoding === 'claude';
-  const sdkEncoding = encoding as 'claude' | 'o200k_base';
   return function (message: BaseMessage): number {
-    let count = getTokenCountForMessage(message, countTokens, sdkEncoding);
+    let count = getTokenCountForMessage(message, countTokens, encoding);
     // The SDK recounts the encoded size with its media margin. Replace only that
     // contribution for PDFs whose page count validation already measured.
     if (Array.isArray(message.content)) {
       for (const block of message.content) {
         if (typeof block !== 'object' || block == null || !(pdfPages in block)) continue;
-        const estimated = estimateSdkDocumentTokens(block, sdkEncoding, countTokens);
-        const measured = estimateDocumentBlockTokens(block as ContentBlock, isClaude);
-        count +=
-          Math.ceil(measured * IMAGE_TOKEN_SAFETY_MARGIN) -
-          Math.ceil(estimated * IMAGE_TOKEN_SAFETY_MARGIN);
+        const pages = (block as ContentBlock)[pdfPages];
+        if (pages != null) {
+          count +=
+            measuredPdfTokens(pages, isClaude) - countPartTokens([block], countTokens, encoding);
+        }
       }
     }
     return isClaude ? Math.ceil(count * CLAUDE_TOKEN_CORRECTION) : count;

@@ -14,6 +14,7 @@ import { getProviderConfig } from '~/endpoints/config/providers';
 import { getAgentRegion } from '~/endpoints/bedrock/initialize';
 import { createSafeUser, createSafeAgent } from '~/utils/env';
 import { resolveRequestTenantId } from '~/middleware/tenant';
+import { removeDeniedProviderTools } from '~/agents/search';
 import { resolveConfigHeaders } from '~/utils/headers';
 import { omitTitleOptions } from '~/agents/client';
 
@@ -471,6 +472,7 @@ export async function resolveActivityLabelModel({
     },
     db,
   });
+  removeDeniedProviderTools(appConfig?.endpoints?.[EModelEndpoint.agents]?.toolApproval, options);
   const llmConfig = options.llmConfig as MaybeAzureConfig | undefined;
   let provider = (options.provider ??
     providerConfig.overrideProvider ??

@@ -28,6 +28,8 @@ export const SUBSCRIPTION_SLOT_INDEX = 'user_1_tenantId_1_slot_1';
 export interface SubscriptionRecord extends Omit<Subscription, 'user' | 'suspended' | 'watch'> {
   user: Types.ObjectId;
   slot?: number;
+  /** A saved replacement whose live watches still need to follow it. */
+  previousConnection?: string;
   /** Absent on a subscription stored before watching existed. */
   watch?: boolean;
   /** Set by the server when it turns the subscription off; cleared when the owner turns it on. */
@@ -63,6 +65,7 @@ export function createAgentEventSubscriptionModel(
       tenantId: String,
       slot: Number,
       connection: { type: String, required: true },
+      previousConnection: String,
       agentId: { type: String, required: true },
       // An array path is never absent, so the list's own bounds are what require an entry.
       events: { type: [String], validate: within(subscriptionEventsSchema) },

@@ -691,6 +691,16 @@ describe('MCP schemas', () => {
       expect(result.success).toBe(false);
     });
 
+    it('accepts the exception from the issuer check only from an admin', () => {
+      const server = {
+        type: 'streamable-http',
+        url: 'https://mcp-server.com/http',
+        oauth: { skip_issuer_check: true },
+      };
+      expect(MCPServerUserInputSchema.safeParse(server).success).toBe(false);
+      expect(MCPOptionsSchema.parse(server).oauth?.skip_issuer_check).toBe(true);
+    });
+
     it('should continue accepting non-audience OAuth fields from user-managed configuration', () => {
       const result = MCPServerUserInputSchema.safeParse({
         type: 'streamable-http',
@@ -1031,6 +1041,8 @@ describe('MCP_USER_INPUT_FIELDS', () => {
     expect(MCP_USER_INPUT_FIELDS.has('toolFilter')).toBe(false);
     expect(MCP_USER_INPUT_FIELDS.has('omitEmptyOptionalArgs')).toBe(false);
     expect(MCP_USER_INPUT_FIELDS.has('maxTimeout')).toBe(false);
+    expect(MCP_USER_INPUT_FIELDS.has('resend')).toBe(false);
+    expect(MCP_USER_INPUT_FIELDS.has('protocol')).toBe(false);
 
     // Stdio is intentionally excluded from MCPServerUserInputSchema (security
     // posture), so its transport-only fields should not be in the set either.
@@ -1205,6 +1217,41 @@ describe('maxTimeout', () => {
 
   it.each([0, -1, 1.5, 86_400_001, '600000'])('rejects %p', (maxTimeout) => {
     expect(MCPOptionsSchema.safeParse({ ...server, maxTimeout }).success).toBe(false);
+  });
+});
+
+describe('resend', () => {
+  const server = { type: 'streamable-http', url: 'https://mcp-server.com/http' };
+  const read = (resend: unknown) => MCPOptionsSchema.safeParse({ ...server, resend });
+
+  it('fills in what an operator leaves out', () => {
+    expect(MCPOptionsSchema.parse(server).resend).toBeUndefined();
+    expect(read({}).data?.resend).toEqual({ max: 5, delay: 1000 });
+    expect(read({ max: 0 }).data?.resend).toEqual({ max: 0, delay: 1000 });
+  });
+
+  it.each([{ max: -1 }, { max: 1001 }, { max: 1.5 }, { delay: 0 }, { delay: 60_001 }, 5])(
+    'rejects %j',
+    (resend) => {
+      expect(read(resend).success).toBe(false);
+    },
+  );
+});
+
+describe('protocol', () => {
+  const server = { type: 'streamable-http', url: 'https://mcp-server.com/http' };
+
+  it('is unset unless an operator chooses', () => {
+    expect(MCPOptionsSchema.parse(server).protocol).toBeUndefined();
+  });
+
+  it.each(['legacy', 'auto'])('accepts %p', (protocol) => {
+    expect(MCPOptionsSchema.parse({ ...server, protocol }).protocol).toBe(protocol);
+    expect(MCPOptionsSchema.parse({ command: 'node', args: [], protocol }).protocol).toBe(protocol);
+  });
+
+  it.each(['', 'modern', '2026-07-28', true])('rejects %p', (protocol) => {
+    expect(MCPOptionsSchema.safeParse({ ...server, protocol }).success).toBe(false);
   });
 });
 

@@ -220,6 +220,41 @@ describe('getCodeBridgeWorkerStatus', () => {
     expect('commandFeatures' in status).toBe(expected !== undefined);
   });
 
+  const secretsKey = 'A'.repeat(43);
+  test.each<[string, unknown, { publicKey: string } | undefined]>([
+    ['a key it can seal with', { version: 1, publicKey: secretsKey }, { publicKey: secretsKey }],
+    ['nothing of a later version', { version: 2, publicKey: secretsKey }, undefined],
+    ['nothing of a malformed key', { version: 1, publicKey: 'short' }, undefined],
+    ['nothing where there is none', undefined, undefined],
+  ])(
+    'carries the key for the secrets of a command: %s',
+    async (_case, commandSecrets, expected) => {
+      const workspaceTools = {
+        protocolVersion: 1,
+        operations: ['execute_command'],
+        workspaces: [{ id: 'project-a' }],
+        commandSecrets,
+      };
+      const status = await getCodeBridgeWorkerStatus({
+        baseURL: 'https://code.example.com/v1/',
+        token: 'administrator-token',
+        workerId: 'personal-vm',
+        fetchImpl: jest.fn().mockResolvedValue(
+          Response.json({
+            protocolVersion: 1,
+            workerId: 'personal-vm',
+            online: true,
+            ready: true,
+            leaseExpiresInMs: 45_000,
+            capabilities: { sandboxProfile: 'native-srt', runtimes: ['bash'], workspaceTools },
+          }),
+        ),
+      });
+      expect(status.status).toBe('ready');
+      expect(status.commandSecrets).toEqual(expected);
+    },
+  );
+
   test('keeps legacy worker status readable without inventing a primary workspace', async () => {
     const fetchImpl = jest.fn().mockResolvedValue(
       new Response(

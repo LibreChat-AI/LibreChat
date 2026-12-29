@@ -18,6 +18,7 @@ import {
 import { renderMarkdown as defaultRenderMarkdown } from '../renderers';
 import { ToolContentQueryContext } from '../../react/parts/disclosure';
 import { TaskContentScopeContext } from '../../react/subagents/scope';
+import { ReplyMemoriesContext } from '../../react/parts/memory';
 import { useChatSurface } from '../../react/subagents/surface';
 import { useSubagentsHost } from '../../react/subagents/host';
 import MessageTimestamp from '../messages/MessageTimestamp';
@@ -487,16 +488,19 @@ export function SubagentActivityContent({
   } else {
     body = (
       <ToolContentQueryContext.Provider value={toolContentQuery ?? null}>
-        {(host.renderContentParts ?? renderContentParts)({
-          content: parts,
-          messageId: activity.messageId ?? activityId ?? 'subagent-activity-panel',
-          conversationId,
-          attachments: activity.attachments,
-          searchResults,
-          authorHeader,
-          isSubmitting,
-          showThinking,
-        })}
+        {/** A child's parts can be drawn under its parent's message id, and keep their own. */}
+        <ReplyMemoriesContext.Provider value={null}>
+          {(host.renderContentParts ?? renderContentParts)({
+            content: parts,
+            messageId: activity.messageId ?? activityId ?? 'subagent-activity-panel',
+            conversationId,
+            attachments: activity.attachments,
+            searchResults,
+            authorHeader,
+            isSubmitting,
+            showThinking,
+          })}
+        </ReplyMemoriesContext.Provider>
       </ToolContentQueryContext.Provider>
     );
   }

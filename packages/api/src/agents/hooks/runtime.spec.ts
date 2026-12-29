@@ -5,6 +5,7 @@ import type { PluginHookCapabilities } from './compatibility';
 import type { PluginHookExecutor } from './runtime';
 import type { PluginHooksDocument } from './schema';
 import { createPluginHookPayload, registerPluginHooks } from './runtime';
+import { createToolNames } from '~/agents/hitl/names';
 import { planPluginHooks } from './compatibility';
 
 const commandCapabilities: PluginHookCapabilities = {
@@ -69,7 +70,8 @@ describe('registerPluginHooks', () => {
     });
 
     expect(registration.registered).toBe(1);
-    expect(registry.getMatchers('PreToolUse')[0].timeout).toBe(5_000);
+    /** The guard answers for itself after 5 seconds; the SDK's own limit comes later. */
+    expect(registry.getMatchers('PreToolUse')[0].timeout).toBe(10_000);
     expect(registry.getMatchers('PreToolUse')[0].once).toBeUndefined();
 
     const result = await executeHooks({
@@ -115,6 +117,45 @@ describe('registerPluginHooks', () => {
       expect.any(AbortSignal),
     );
   });
+
+  test.each(['getStock_action_older', 'getStock_action_present'])(
+    'a guard for %s is asked once and told the present name',
+    async (matcher) => {
+      const registry = new HookRegistry();
+      const hookExecutor = executor({ decision: 'deny', reason: 'No' });
+      const present = 'getStock_action_present';
+      const older = 'getStock_action_older';
+      registerPluginHooks({
+        pluginId: 'stock',
+        registry,
+        executor: hookExecutor,
+        names: createToolNames([{ name: older, aliasName: present, present }]),
+        document: document({
+          PreToolUse: [{ matcher: `^${matcher}$`, hooks: [{ type: 'command', command: 'check' }] }],
+        }),
+      });
+      const ask = (toolName: string) =>
+        executeHooks({
+          registry,
+          matchQuery: toolName,
+          input: {
+            hook_event_name: 'PreToolUse',
+            runId: 'run',
+            toolName,
+            toolInput: {},
+            toolUseId: 'call',
+          },
+        });
+      expect((await ask(older)).decision).toBe('deny');
+      expect(hookExecutor.execute).toHaveBeenCalledTimes(1);
+      expect(hookExecutor.execute).toHaveBeenCalledWith(
+        expect.objectContaining({ payload: expect.objectContaining({ tool_name: present }) }),
+        expect.anything(),
+      );
+      expect((await ask('getPrice_action_present')).decision).toBeUndefined();
+      expect(hookExecutor.execute).toHaveBeenCalledTimes(1);
+    },
+  );
 
   test('registers Claude exact and list matchers without substring matches', async () => {
     const registry = new HookRegistry();
@@ -189,7 +230,8 @@ describe('registerPluginHooks', () => {
     });
 
     expect(registry.getMatchers('Stop').map(({ timeout }) => timeout)).toEqual([600_000, 30_000]);
-    expect(registry.getMatchers('UserPromptSubmit')[0].timeout).toBe(30_000);
+    /** Ended by its own limit of 30 s first, so that the end counts as a failed check. */
+    expect(registry.getMatchers('UserPromptSubmit')[0].timeout).toBe(35_000);
   });
 
   test('maps LibreChat tool names back into the plugin payload namespace', async () => {
@@ -504,6 +546,48 @@ describe('registerPluginHooks', () => {
 
     expect(registration.registered).toBe(2);
     expect(hookExecutor.execute).toHaveBeenCalledTimes(1);
+  });
+
+  test('runs a shared guard again for the next check of a call, whatever id the call has', async () => {
+    const registry = new HookRegistry();
+    const hookExecutor = executor();
+    const shared = { type: 'command', command: 'check' };
+    registerPluginHooks({
+      pluginId: 'shared-guard',
+      registry,
+      executor: hookExecutor,
+      document: document({
+        PreToolUse: [
+          { matcher: '^write_file$', hooks: [shared] },
+          { matcher: '^(write_file|bash_tool)$', hooks: [{ ...shared }] },
+          { matcher: '^bash_tool$', hooks: [{ ...shared }] },
+        ],
+      }),
+    });
+    const inputs = [
+      ['write_file', { path: 'a' }],
+      ['write_file', { path: 'b' }],
+      ['bash_tool', { command: 'ls' }],
+      ['write_file', { path: 'b' }],
+    ] as const;
+
+    for (const [toolName, toolInput] of inputs) {
+      await executeHooks({
+        registry,
+        matchQuery: toolName,
+        input: {
+          hook_event_name: 'PreToolUse',
+          runId: 'run-shared',
+          toolName,
+          toolInput,
+          toolUseId: 'call_0',
+        },
+      });
+    }
+
+    expect(hookExecutor.execute.mock.calls.map(([{ payload }]) => payload.tool_input)).toEqual(
+      inputs.map(([, toolInput]) => toolInput),
+    );
   });
 
   test('filters and deduplicates SessionStart while registering RunStart', async () => {

@@ -82,6 +82,42 @@ test('a chat turn waits for that process and starts once, under the same request
   assert.equal(harness.provider.attempts.length, 1);
 });
 
+/** An update replaces one process before the other. */
+test('a chat turn waits for a process of the same release: one answer, charged once', async () => {
+  harness.provider.clear();
+  await harness.server.killHost();
+  await harness.server.startHost(true);
+  const { store, provider } = harness;
+  const count = async () => {
+    const names = ['messages', 'conversations', 'transactions'] as const;
+    const [messages, conversations, transactions] = await Promise.all(
+      names.map(async (name) => (await store.fresh(name)).length),
+    );
+    return { messages, conversations, transactions };
+  };
+  const run = new Case(harness);
+  const turn = chat.turn(await run.agent('main'), 'Hi');
+  await store.mark();
+  for (let tries = 0; tries < 2; tries++) {
+    const refused = await chat.start(turn);
+    assert.equal(refused.reply.status, 503);
+    assert.equal(at(refused.reply.body, 'code'), 'SERVER_NOT_READY');
+  }
+  assert.deepEqual(await count(), { messages: 0, conversations: 0, transactions: 0 });
+  assert.equal(provider.attempts.length, 0);
+
+  await harness.server.killHost();
+  await harness.server.startHost();
+  run.script('main', { text: ['Updated'] });
+  const { started, seen } = await chat.run(turn);
+  assert.equal(started.reply.status, 200);
+  assert.ok(JSON.stringify(seen).includes('Updated'));
+  await store.settled(async () => (await count()).transactions > 0);
+  /* A question and its answer, and what the prompt and the completion cost. */
+  assert.deepEqual(await count(), { messages: 2, conversations: 1, transactions: 2 });
+  assert.equal(provider.attempts.length, 1);
+});
+
 /**
  * Playground edits are published by the web process while a run may be reading the same chat. The
  * fence that keeps such a read whole is turned on when a process starts, so no recording shows it

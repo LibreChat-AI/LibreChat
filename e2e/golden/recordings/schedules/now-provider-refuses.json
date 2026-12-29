@@ -5,7 +5,7 @@
         "agent_id": "<agent main>",
         "cadence": {
           "frequency": "daily",
-          "hour": 8,
+          "hour": "<time>",
           "minute": 0
         },
         "configRevision": 0,
@@ -30,7 +30,7 @@
         "agent_id": "<agent main>",
         "cadence": {
           "frequency": "daily",
-          "hour": 8,
+          "hour": "<time>",
           "minute": 0
         },
         "configRevision": 0,
@@ -152,7 +152,7 @@
         "attachments": [],
         "content": [
           {
-            "error": "The model provider could not complete this request.\n{\"type\":\"upstream_model_error\",\"status\":400,\"message\":\"400 The provider said no\"}",
+            "error": "The model provider could not complete this request.\n{\"type\":\"upstream_model_error\",\"status\":400,\"message\":\"The provider said no\"}",
             "type": "error"
           }
         ],

@@ -13,6 +13,7 @@ import type { TPromptGroupSource, NativePromptSelection, LangfusePromptSelection
 import type { FunctionTool, AgentToolOptions, ToolApprovalGrantBinding } from './tools';
 import type { TTokenUsageEvent, TContextUsageEvent, TPendingSteer } from './runs';
 import type { StatefulCodeEnvironment } from '../stateful-code';
+import type { ToolInputForm, ToolInputAnswer } from '../input';
 import type { DispatchedToolCall } from '../toolDispatch';
 import type { SummaryContentPart } from './content';
 import type { TSkillLearningStamp } from './skills';
@@ -205,6 +206,18 @@ export namespace Agents {
       /** The reason the reviewer gave with the decision. */
       reason?: string;
     };
+    /**
+     * What this call asked the person before it could finish, oldest first. The last entry waits
+     * for an answer while it has none and the call has no output.
+     */
+    inputs?: ToolInputRecord[];
+  };
+
+  /** One question of a tool call, with the answer once it was given. */
+  export type ToolInputRecord = {
+    actionId: string;
+    form: ToolInputForm;
+    answer?: ToolInputAnswer;
   };
 
   export type ToolEndEvent = {
@@ -388,7 +401,7 @@ export namespace Agents {
     trigger?: TMessageTrigger;
   }
 
-  /** Client-safe state for one MCP authorization prompt that remains actionable. */
+  /** Client-safe state for one sign-in prompt, of an MCP server or an action, that remains actionable. */
   export interface PendingMCPOAuthPrompt {
     stepId: string;
     runId?: string;
@@ -424,7 +437,7 @@ export namespace Agents {
       data?: unknown;
       [key: string]: unknown;
     }>;
-    /** Pending MCP authorization prompts projected from durable stream state. */
+    /** Pending sign-in prompts of MCP servers and actions, projected from durable stream state. */
     pendingOAuthPrompts?: PendingMCPOAuthPrompt[];
     /** Cumulative provider-reported usage for the run; backfills usage totals on resume */
     collectedUsage?: TTokenUsageEvent[];
@@ -513,11 +526,14 @@ export namespace Agents {
    * - `ask_user_question`: agent invoked the `AskUserQuestion` tool to gather
    *   clarification; user replies with free-form text (or selects an option).
    *
-   * `tool_approval` is a permission gate; `ask_user_question` is a clarification
-   * channel — they share the {@link PendingAction} envelope but have different
+   * - `tool_input`: tools that already started need an answer from the user before
+   *   they can finish. The calls of one pause are answered together.
+   *
+   * `tool_approval` is a permission gate; the other two are clarification
+   * channels — they share the {@link PendingAction} envelope but have different
    * UI affordances and resume payloads.
    */
-  export type HumanInterruptType = 'tool_approval' | 'ask_user_question';
+  export type HumanInterruptType = 'tool_approval' | 'ask_user_question' | 'tool_input';
 
   /** String enum of decision kinds the user can make on a paused tool call. */
   export type ToolApprovalDecisionType = 'approve' | 'reject' | 'edit' | 'respond';
@@ -614,13 +630,32 @@ export namespace Agents {
     tool_call_id?: string;
   }
 
+  /** One tool call that waits for an answer. Mirrors the SDK's `ToolInputRequest`. */
+  export interface ToolInputRequest {
+    tool_call_id: string;
+    name: string;
+    arguments: Record<string, unknown>;
+    request: ToolInputForm;
+    /** 1 for the first question of this call. */
+    round: number;
+  }
+
+  /** Interrupt payload for tool calls that wait for an answer. */
+  export interface ToolInputInterruptPayload {
+    type: 'tool_input';
+    /** Identifies this pause to the SDK, which takes no answer to another one. */
+    id: string;
+    requests: ToolInputRequest[];
+  }
+
   /**
    * Discriminated by `type`. Mirrors `@librechat/agents`'s `HumanInterruptPayload`
    * so the SDK's `Run.getInterrupt()` output can be embedded directly.
    */
   export type HumanInterruptPayload =
     | ToolApprovalInterruptPayload
-    | AskUserQuestionInterruptPayload;
+    | AskUserQuestionInterruptPayload
+    | ToolInputInterruptPayload;
 
   /**
    * Server-side record of a job that is waiting for user input.
@@ -693,7 +728,7 @@ export namespace Agents {
      * "Always allow", including pairs lazily resolved subagents reported. Resume rechecks
      * eligibility against them before remembering a tool.
      */
-    toolApprovalAliases?: Array<{ name: string; aliasName: string }>;
+    toolApprovalAliases?: Array<{ name: string; aliasName: string; present?: string }>;
     /** Server-only remote A2A tasks waiting for an answer, canceled on stop or expiry. */
     a2aPausedTasks?: Array<{ runtimeId: string; taskId: string }>;
   }
@@ -746,6 +781,11 @@ export namespace Agents {
   /** Wire format for a batched ask-user-question response. */
   export interface AskUserQuestionsResolution {
     answers: Record<string, string>;
+  }
+
+  /** Wire format for a `tool_input` response: one answer for each waiting call, by its id. */
+  export interface ToolInputResolution {
+    inputs: Record<string, ToolInputAnswer>;
   }
 
   export interface ExtendedMessageContent {
@@ -1281,6 +1321,8 @@ export type Agent = {
   owner_contact?: AgentOwnerContact;
   /** Per-tool configuration options (deferred loading, allowed callers, etc.) */
   tool_options?: AgentToolOptions;
+  /** The tools and MCP servers that use one of its secrets. The server keeps this list. */
+  secret_tools?: string[];
   /** Attached action registrations, each `${encodedDomain}${actionDelimiter}${action_id}` */
   actions?: string[];
   /** Optional allowlist of skill ObjectIds. Only applies when `skills_enabled`. */
@@ -1301,6 +1343,141 @@ export type Agent = {
   /** In lists only: what the agent runs on, when that is not a model set up here. */
   runtime?: AgentRuntimeKind;
 };
+
+/** Who may use a secret of an agent. */
+export interface AgentSecretUses {
+  /** Commands on connected computers, which find it in the variable of its name. */
+  coding: boolean;
+  /** The fields of built-in tools and MCP servers that it fills. */
+  fields?: AgentSecretFieldUse[];
+}
+
+export interface AgentSecretFieldUse {
+  /** A built-in tool by its key, or an MCP server with its prefix. */
+  tool: string;
+  field: string;
+  /** The server has another address or other headers now, so it does not get the value. */
+  changed?: true;
+}
+
+/** Something that a tool asks for, and that a secret can fill. */
+export interface AgentSecretField {
+  name: string;
+  title?: string;
+  required: boolean;
+  /** Whether the value is a secret. An address or an index name is not. */
+  sensitive: boolean;
+}
+
+/** A tool or MCP server of the agent, and what a secret can do for it. */
+export interface AgentSecretTool {
+  tool: string;
+  kind: 'mcp' | 'builtin';
+  name?: string;
+  icon?: string;
+  /** Whether the agent still has the tool. One without it stays listed while a secret is on. */
+  attached: boolean;
+  fields: AgentSecretField[];
+  /** Whether a field without a secret is filled by each person. Otherwise it stays empty. */
+  combines: boolean;
+  /** Why no secret can be switched on for it. */
+  blocked?: 'signs_in' | 'no_key' | 'unavailable';
+}
+
+/** A secret of an agent, as its editors see it. It never holds the value or a part of it. */
+export interface AgentSecret {
+  name: string;
+  /** The only hosts that receive the value from a command, in a request header. */
+  hosts: string[];
+  uses: AgentSecretUses;
+  /** For people who enter a value of their own, who can all read it. */
+  note?: string;
+  /** Whether a value is there. */
+  saved: boolean;
+  /** Why a value that was saved is gone. */
+  lost?: 'account_deleted';
+  setAt?: string;
+  /** Who saved the value, while that account exists. */
+  setBy?: { id: string; name?: string };
+}
+
+/** Who may run the agent, and so has it use its secrets. */
+export interface AgentSecretAudience {
+  public: boolean;
+  users: number;
+  groups: number;
+  roles: number;
+}
+
+export interface AgentSecretsResponse {
+  secrets: AgentSecret[];
+  tools: AgentSecretTool[];
+  audience: AgentSecretAudience;
+  limits: { maxPerAgent: number; maxNoteLength: number };
+}
+
+export interface AgentSecretRequest {
+  agentId: string;
+  name: string;
+}
+
+/** Without a value, the one that is saved stays. Without `fields`, they stay as they are. */
+export interface SaveAgentSecretRequest extends AgentSecretRequest {
+  hosts: string[];
+  uses: { coding: boolean; fields?: SaveAgentSecretFieldUse[] };
+  note?: string;
+  value?: string;
+}
+
+export interface SaveAgentSecretFieldUse extends Pick<AgentSecretFieldUse, 'tool' | 'field'> {
+  /** Allows the server where it is now, after it changed. */
+  renew?: true;
+}
+
+/** Why a request for a secret was refused. The client has a text for each. */
+export type AgentSecretRefusal =
+  | 'agent_not_found'
+  | 'secret_not_found'
+  | 'secrets_disabled'
+  | 'invalid_request'
+  | 'invalid_name'
+  | 'invalid_value'
+  | 'invalid_hosts'
+  | 'invalid_tool'
+  | 'hosts_needed'
+  | 'note_too_long'
+  | 'name_taken'
+  | 'too_many_secrets'
+  | 'values_too_long'
+  | 'value_needed'
+  | 'internal_error';
+
+/**
+ * A secret of an agent for which this person can save a value of their own. It is used where they
+ * run the agent on their own computer.
+ */
+export interface OwnAgentSecret {
+  agentId: string;
+  /** Missing where the person can no longer open the agent. */
+  agentName?: string;
+  name: string;
+  /** Where the value is sent. With a saved value, only the hosts that were there when it was saved. */
+  hosts: string[];
+  /** Hosts that an editor added since. The value goes there once the person saves it again. */
+  newHosts?: string[];
+  note?: string;
+  setAt?: string;
+}
+
+export interface OwnAgentSecretsResponse {
+  secrets: OwnAgentSecret[];
+}
+
+/** `hosts` are the ones the person was shown. */
+export interface SaveOwnAgentSecretRequest extends AgentSecretRequest {
+  value: string;
+  hosts: string[];
+}
 
 export type TAgentsMap = Record<string, Agent | undefined>;
 

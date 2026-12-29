@@ -12,6 +12,7 @@ const {
   logger,
 } = require('@librechat/data-schemas');
 const mongoose = require('mongoose');
+const readSlackProfile = require('./SlackProfile');
 const { getAppConfig } = require('./Config');
 const { getEffectivePermissions } = require('./PermissionService');
 const db = require('~/models');
@@ -23,12 +24,14 @@ module.exports = createChannelApplicationAuthority({
     findUser: db.findUser,
     isPrincipalActive: db.isAgentTriggerPrincipalActive,
   }),
+  textKeys: { store: db, getKey: () => process.env.CREDS_KEY ?? '' },
   channels: db,
   identityStorage: createChannelIdentityStorage(mongoose),
   homeStorage: createSlackHomeStorage(mongoose),
   // Loaded on first use, so that loading this module does not load the OpenID client.
   requireSignIn: (...run) => require('./BackgroundSignIn').requireInChannel(...run),
   onLinkReplyError: () => logger.warn('[Channels] Slack account-link message update failed'),
+  readSlackProfile,
   findUser: (id) => db.findUser({ _id: id }),
   getRole: db.getRoleByName,
   isPrincipalActive: db.isAgentTriggerPrincipalActive,

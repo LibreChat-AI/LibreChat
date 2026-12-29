@@ -1,15 +1,18 @@
 import sharp from 'sharp';
 import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
+import { logger } from '@librechat/data-schemas';
 import { FileContext } from 'librechat-data-provider';
 import type { TImageCredentialsConfig, TImageWatermarkConfig } from 'librechat-data-provider';
 import type { Metadata, ResizeOptions } from 'sharp';
+import type { WatermarkedImageBuffer, WatermarkLabel } from './watermark';
 import type { Artifacts, FormattedContent } from '~/mcp/types';
 import type { MODEL_ONLY_ARTIFACT_KEY } from '~/agents/tools';
 import type { RemoteFileDownloader } from '~/storage/url';
 import type { ProviderImage } from './credentials';
 import {
   applyImageWatermark,
+  isMcpImageToolName,
   shouldWatermarkImageTool,
   supportsExifOutputFormat,
 } from './watermark';
@@ -187,37 +190,18 @@ export type PreparedImageBuffer = {
   type: string | undefined;
 };
 
-const KEEP_ORIGINAL_WATERMARK_CONFLICT_MESSAGE =
-  'fileConfig.imageGeneration.keepOriginal cannot be enabled together with watermark.enabled because watermarking re-encodes the image and drops signed provenance metadata (such as C2PA).';
+let warnedAboutWatermark = false;
 
-function assertNoKeepOriginalWatermarkConflict(setting?: ImageGenerationSetting): void {
-  if (
-    setting &&
-    typeof setting === 'object' &&
-    setting.keepOriginal === true &&
-    setting.watermark?.enabled === true
-  ) {
-    throw new Error(KEEP_ORIGINAL_WATERMARK_CONFLICT_MESSAGE);
-  }
-}
-
-/**
- * Splits `fileConfig.imageGeneration` (and any explicit `resolution` override) into whether
- * generated images are stored unchanged, the resize resolution, and watermark settings.
- * Rejects conflicting `keepOriginal: true` + `watermark.enabled: true` on either the configured
- * setting or the effective combined output, and falls back to `'high'` when no size is set.
- */
+/** Resolve legacy conflicts only for tools that actually apply the label. */
 export function resolveImageGenerationOutput(
   setting?: ImageGenerationSetting,
   configuredSetting?: ImageGenerationSetting,
+  toolName?: string,
 ): {
   keepOriginal: boolean;
   resolution: ImageGenerationResolution;
   watermark?: TImageWatermarkConfig;
 } {
-  assertNoKeepOriginalWatermarkConflict(configuredSetting);
-  assertNoKeepOriginalWatermarkConflict(setting);
-
   const configuredWatermark =
     configuredSetting && typeof configuredSetting === 'object'
       ? configuredSetting.watermark
@@ -233,10 +217,10 @@ export function resolveImageGenerationOutput(
 
   const { keepOriginal = false, percentage, px, watermark } = setting;
   const effectiveWatermark = watermark ?? configuredWatermark;
-  const effectiveKeepOriginal = keepOriginal === true;
-
-  if (effectiveKeepOriginal && effectiveWatermark?.enabled === true) {
-    throw new Error(KEEP_ORIGINAL_WATERMARK_CONFLICT_MESSAGE);
+  const label = shouldWatermarkImageTool(toolName, effectiveWatermark);
+  if (keepOriginal && label && !warnedAboutWatermark) {
+    warnedAboutWatermark = true;
+    logger.warn('[imageGeneration] Applying watermark instead of keepOriginal for labelled images');
   }
 
   const size: { percentage?: number; px?: number } = {};
@@ -248,7 +232,7 @@ export function resolveImageGenerationOutput(
   }
   const hasSize = size.percentage !== undefined || size.px !== undefined;
   return {
-    keepOriginal: effectiveKeepOriginal,
+    keepOriginal: keepOriginal && !label,
     resolution: hasSize ? size : 'high',
     watermark: effectiveWatermark,
   };
@@ -517,7 +501,7 @@ async function withCredentials<T extends { buffer: Buffer; bytes?: number }>(
     original: Buffer;
     provider?: ProviderImage;
     parent?: Buffer;
-    labelled: boolean;
+    label?: WatermarkLabel;
     toolName: string;
     setting?: ImageGenerationSetting;
   },
@@ -562,12 +546,24 @@ export async function prepareGeneratedImage(
     ) => Promise<PreparedImageBuffer>;
   },
 ): Promise<PreparedImageBuffer> {
-  const output = resolveImageGenerationOutput(options.setting, options.configuredSetting);
+  const output = resolveImageGenerationOutput(
+    options.setting,
+    options.configuredSetting,
+    options.toolName,
+  );
   const watermarkActive = shouldWatermarkImageTool(options.toolName, output.watermark);
 
   if (output.keepOriginal) {
     const described = await describeImageBuffer(inputBuffer);
     if (described) {
+      // Built-in tools verified their originals before returning. MCP supplies raw bytes.
+      if (
+        options.toolName &&
+        isMcpImageToolName(options.toolName) &&
+        !(await verifyImageBuffer(inputBuffer))
+      ) {
+        throw new Error('Invalid image');
+      }
       return described;
     }
   }
@@ -579,9 +575,10 @@ export async function prepareGeneratedImage(
     watermarkActive ? { keepExif: true } : undefined,
   );
 
-  const prepared = watermarkActive
+  const watermarked = watermarkActive
     ? await applyImageWatermark(resized.buffer, output.watermark)
-    : resized;
+    : undefined;
+  const prepared = watermarked ?? resized;
 
   const { toolName, configuredSetting } = options;
   if (!toolName || output.keepOriginal || !shouldSignImageTool(toolName, configuredSetting)) {
@@ -592,7 +589,7 @@ export async function prepareGeneratedImage(
     original: inputBuffer,
     provider: options.provider,
     parent: options.parent,
-    labelled: watermarkActive,
+    label: watermarked?.label,
     setting: configuredSetting,
   });
 }
@@ -607,8 +604,8 @@ export async function maybeWatermarkGeneratedImage(
     setting?: ImageGenerationSetting;
     toolName?: string;
   },
-): Promise<PreparedImageBuffer | null> {
-  const output = resolveImageGenerationOutput(options.setting);
+): Promise<WatermarkedImageBuffer | null> {
+  const output = resolveImageGenerationOutput(options.setting, undefined, options.toolName);
   if (!shouldWatermarkImageTool(options.toolName, output.watermark)) {
     return null;
   }
@@ -645,13 +642,12 @@ export async function encodeResizedImageBuffer(
 /**
  * Whether a direct URL-based image tool (such as legacy non-agent Flux) must buffer and
  * watermark or sign its downloaded bytes instead of streaming the provider URL straight to storage.
- * Also enforces the `keepOriginal: true` + `watermark.enabled: true` conflict check.
  */
 export function shouldBufferGeneratedImageUrl(
   setting?: ImageGenerationSetting,
   toolName?: string,
 ): boolean {
-  const output = resolveImageGenerationOutput(setting);
+  const output = resolveImageGenerationOutput(setting, undefined, toolName);
   return (
     shouldWatermarkImageTool(toolName, output.watermark) || shouldSignImageTool(toolName, setting)
   );
@@ -759,7 +755,7 @@ async function readDirectImage<TResult>(
   if (!shouldBufferGeneratedImageUrl(imageGeneration, toolName)) {
     return null;
   }
-  const { watermark } = resolveImageGenerationOutput(imageGeneration);
+  const { watermark } = resolveImageGenerationOutput(imageGeneration, undefined, toolName);
   const labelled = shouldWatermarkImageTool(toolName, watermark);
   try {
     if (!options.uploadImageBuffer || !readRemoteFileBuffer) {
@@ -863,7 +859,7 @@ export async function prepareUploadedImageBuffer(
       width: width ?? prepared.width,
       height: height ?? prepared.height,
     },
-    { toolName, setting, original: image.buffer, labelled: watermarked != null },
+    { toolName, setting, original: image.buffer, label: watermarked?.label },
   );
 }
 

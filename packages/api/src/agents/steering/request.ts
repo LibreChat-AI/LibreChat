@@ -25,6 +25,7 @@ import { backgroundChildJobRefusal, CHILD_THREAD_READ_ONLY_CODE } from '~/agents
 import { toSteerFileRef, collectFileIds, buildOwnerFilter } from './refs';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
 import { sanitizeFileForTransmit } from '../../utils/message';
+import { admitSubmission } from '../hooks/submission';
 import { isSteeringSupported } from './runtime';
 import { getReferencedQuotes } from '~/utils';
 
@@ -60,6 +61,7 @@ export interface SteerRequestBody {
    *  normalized like the chat route's quotes and merged into the model-bound
    *  turn at the injection boundary. */
   quotes?: unknown;
+  sendUnchecked?: unknown;
   /** Ask the generating replica to seal the live model stream at the next
    *  provider-safe boundary instead of waiting for a tool step. NEVER a
    *  rejection reason: on an SDK without the capability the steer still
@@ -179,6 +181,8 @@ export interface SteerRequestDeps {
   /** Agent authorization for the originating run (role + per-agent ACL),
    *  mirroring the chat route's middlewares. `false` → 403 FORBIDDEN. */
   checkAgentAccess?: (run: SteerRunContext) => Promise<boolean>;
+  /** The content rules, for text that plugins add. */
+  config?: Parameters<typeof admitSubmission>[1];
 }
 
 interface SanitizedFilesResult {
@@ -602,6 +606,23 @@ async function handleSteerRequestInternal(
     }
     queuedFiles = resolved.files;
   }
+  /** Nobody is there to be asked about a message that an event or an agent sent. */
+  const canAsk = deps.requireIdempotentDelivery !== true;
+  const admission = await admitSubmission(
+    {
+      text,
+      quotes,
+      canAsk,
+      userId: user.id,
+      sessionId: conversationId,
+      sendUnchecked: canAsk && body.sendUnchecked === true,
+    },
+    deps.config,
+  );
+  if (!admission.ok) {
+    return { status: admission.status, body: { ...admission.body } };
+  }
+  const { pluginContext } = admission;
 
   /**
    * The OWNER's recorded capability, not this replica's probe: a steer can
@@ -677,6 +698,8 @@ async function handleSteerRequestInternal(
     createdAt: Date.now(),
     ...(queuedFiles && { files: queuedFiles }),
     ...(quotes != null && ownerAcceptsQuotes && { quotes }),
+    ...(pluginContext && { pluginsAsked: true }),
+    ...(pluginContext?.length && { pluginContext }),
     ...(body.promoteLeftover === true &&
       protocol.value === 2 &&
       typeof clientSteerId === 'string' &&

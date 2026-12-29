@@ -24,6 +24,8 @@ jest.mock('~/models', () => ({
   findSession: (...args) => mockFindSession(...args),
 }));
 
+jest.mock('~/cache/accountBan', () => async (id) => id === 'blocked');
+
 const optionalShareFileAuth = require('./optionalShareFileAuth');
 
 const run = async (req) => {
@@ -82,6 +84,33 @@ describe('optionalShareFileAuth', () => {
     expect(mockFindSession).toHaveBeenCalledWith({ userId: 'viewer-1', refreshToken: 'good.jwt' });
     expect(mockRunAsSystem).toHaveBeenCalledTimes(2);
     expect(req.user).toMatchObject({ id: 'viewer-1', role: 'USER' });
+  });
+
+  it.each(['blocked', 'deleting'])('continues as a visitor for a %s cookie viewer', async (id) => {
+    mockVerify.mockReturnValue({ id });
+    mockFindSession.mockResolvedValue({ _id: 'session' });
+    mockGetUserById.mockImplementationOnce(async (_id, projection) => ({
+      _id,
+      agentTriggerDeletionStartedAt:
+        id === 'deleting' && projection.includes('+agentTriggerDeletionStartedAt')
+          ? new Date()
+          : undefined,
+    }));
+    const req = { headers: { cookie: 'refreshToken=good.jwt' } };
+    const next = await run(req);
+    expect(next).toHaveBeenCalledWith();
+    expect(req.user).toBeUndefined();
+  });
+
+  it('leaves the visitor signed out when account state is unavailable', async () => {
+    mockVerify.mockReturnValue({ id: 'viewer' });
+    mockFindSession.mockResolvedValue({ _id: 'session' });
+    mockGetUserById.mockRejectedValueOnce(new Error('unavailable'));
+    const req = { headers: { cookie: 'refreshToken=good.jwt' } };
+
+    await run(req);
+
+    expect(req.user).toBeUndefined();
   });
 
   it('does not restore a cookie viewer when required enrollment is incomplete', async () => {

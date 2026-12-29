@@ -6,6 +6,7 @@ import {
   FileSources,
   mergeFileConfig,
   isExplicitMimeConfig,
+  normalizeEndpointName,
   getEndpointFileConfig,
 } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
@@ -62,6 +63,21 @@ export type MissingAttachment = Pick<IMongoFile, 'file_id' | 'filename'>;
  * user attached this turn can be removed and uploaded again.
  */
 export type MissingAttachmentHandler = (file: MissingAttachment) => void;
+
+/** Receives each file whose content went into the prompt. */
+export type SentAttachmentHandler = (file: { file_id?: string }) => void;
+
+/** The ids of the files whose content is in the prompt with a message. A symbol, so that writing the
+ *  message as JSON leaves them out. */
+export const sentFileIds: unique symbol = Symbol('sentFileIds');
+export type SentFiles = { [sentFileIds]?: Set<string> };
+
+/** Notes on a message which of its files went into the prompt. */
+export function noteSentFiles(message: SentFiles): SentAttachmentHandler {
+  return ({ file_id }) => {
+    if (file_id) (message[sentFileIds] ??= new Set()).add(file_id);
+  };
+}
 
 /** Reports a storage miss to a tolerant caller; rethrows every other failure and strict misses. */
 export function skipMissingAttachment(
@@ -221,7 +237,18 @@ export const getConfiguredFileSizeLimit = (
   const written =
     configured.endpoints?.[name]?.fileSizeLimit ?? configured.endpoints?.default?.fileSizeLimit;
   if (written === undefined && limit === getEndpointFileConfig({}).fileSizeLimit) {
-    return undefined;
+    if (isProviderEndpoint(name) || !configured.endpoints) {
+      return undefined;
+    }
+    // A named gateway may inherit an explicitly written built-in value from custom or agents.
+    const normalized = normalizeEndpointName(name);
+    const key = Object.keys(configured.endpoints).find(
+      (key) => !isProviderEndpoint(key) && normalizeEndpointName(key) === normalized,
+    );
+    const entry = key
+      ? configured.endpoints[key]
+      : (configured.endpoints.custom ?? configured.endpoints.agents);
+    return entry?.fileSizeLimit === undefined ? undefined : limit;
   }
   return limit;
 };

@@ -235,7 +235,7 @@
         "initial_agent_id": "<agent main>",
         "isArchived": false,
         "isTemporary": false,
-        "messages": [],
+        "messages": ["<object:1>"],
         "model": "golden-main",
         "tags": [],
         "title": "Golden main",
@@ -251,7 +251,7 @@
         "entry": "responses",
         "expiresAt": "<time>",
         "inputTokens": 1101,
-        "keyId": "<object:1>",
+        "keyId": "<object:2>",
         "mcp": [
           {
             "agentId": "<agent main>",
@@ -309,6 +309,38 @@
         "langfuseSampled": true,
         "messageId": "<resp:1>",
         "metadata": {
+          "contextUsage": {
+            "agentId": "<agent main>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 30400,
+              "messageCount": 1,
+              "messageTokens": "<estimate>",
+              "summaryTokens": 0,
+              "systemMessageTokens": 0,
+              "toolCount": 2,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": "<estimate>",
+              "toolTokenCounts": {
+                "echo_mcp_bound": "<estimate>",
+                "guarded_mcp_plain": "<estimate>"
+              }
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 101,
+            "contextBudget": 28880,
+            "effectiveInstructionTokens": "<estimate>",
+            "model": "golden-main",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "openAI",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<resp:1>"
+          },
           "responseReceipt": {
             "accounting": {
               "calls": [
@@ -333,7 +365,7 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
-            "keyId": "<object:1>",
+            "keyId": "<object:2>",
             "outputLayout": [
               {
                 "callId": "call_golden_101_1",
@@ -364,6 +396,12 @@
               },
               "total_tokens": 1202
             }
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1101,
+            "output": 101
           }
         },
         "model": "<agent main>",
@@ -381,7 +419,7 @@
         "context": "message",
         "conversationId": "<id:3>",
         "createdAt": "<time>",
-        "keyId": "<object:1>",
+        "keyId": "<object:2>",
         "messageId": "<resp:1>",
         "model": "golden-main",
         "rate": 6,
@@ -395,7 +433,7 @@
         "context": "message",
         "conversationId": "<id:3>",
         "createdAt": "<time>",
-        "keyId": "<object:1>",
+        "keyId": "<object:2>",
         "messageId": "<resp:1>",
         "model": "golden-main",
         "rate": 6,

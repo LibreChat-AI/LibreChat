@@ -1,6 +1,6 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
-import { QueryKeys } from 'librechat-data-provider';
+import { FileSources, QueryKeys } from 'librechat-data-provider';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TFile, BatchFile } from 'librechat-data-provider';
@@ -18,6 +18,7 @@ import { useGetRecentFiles } from '../queries';
 const mockGetFiles = jest.fn();
 const mockUploadFile = jest.fn();
 const mockDeleteFiles = jest.fn();
+const mockToast = jest.fn();
 
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
@@ -33,8 +34,10 @@ jest.mock('librechat-data-provider', () => {
 });
 
 jest.mock('@librechat/client', () => ({
-  useToastContext: () => ({ showToast: jest.fn() }),
+  useToastContext: () => ({ showToast: mockToast }),
 }));
+
+jest.mock('~/hooks/useLocalize', () => () => (key: string) => key);
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
@@ -167,6 +170,29 @@ describe('recent-files cache after file mutations', () => {
       ]),
     );
     expect(mockGetFiles).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { deletedFileIds: ['other'], failedFileIds: ['blocked'] },
+    { deletedFileIds: [], failedFileIds: ['blocked', 'other'] },
+  ])('reports mixed outcomes alongside setup advice for %j', async (outcome) => {
+    mockDeleteFiles.mockResolvedValue({ ...outcome, blockedFileIds: ['blocked'] });
+    const { result } = renderPalette(createClient(), false);
+    await act(async () => {
+      await result.current.remove.mutateAsync({
+        files: ['blocked', 'other'].map((file_id) => ({
+          file_id,
+          filepath: '/files/' + file_id,
+          embedded: false,
+          source: FileSources.local,
+        })),
+      });
+    });
+
+    expect(mockToast).toHaveBeenCalledWith({
+      status: 'error',
+      message: 'com_ui_delete_partial_failure. com_files_delete_setup',
+    });
   });
 
   it('drops a deleted file from the recent page while the palette is open', async () => {

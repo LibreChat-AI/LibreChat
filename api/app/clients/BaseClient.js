@@ -14,6 +14,7 @@ const {
   encodeAndFormatVideos,
   getTransactionsConfig,
   encodeAndFormatDocuments,
+  noteSentFiles,
   replayMessageAttachments,
   getLangfuseTraceMessageFields,
   isContentFilterError,
@@ -52,6 +53,8 @@ const {
   orderHistory,
   selectReusedUserMessage,
   stampMessageTrigger,
+  pluginNoteFields,
+  assertAnswer,
   readChatTurnState,
 } = require('@librechat/api');
 const {
@@ -142,7 +145,7 @@ const DISPLAY_ATTACHMENT_FIELDS = [
   'toolCallId',
   'name',
 ];
-const PER_MESSAGE_FILE_ATTACHMENT_FIELDS = ['messageId', 'toolCallId'];
+const PER_MESSAGE_FILE_ATTACHMENT_FIELDS = ['messageId', 'toolCallId', 'parts'];
 
 const pickFields = (source, fields) => {
   const picked = {};
@@ -476,6 +479,7 @@ class BaseClient {
       this.skipSaveUserMessage,
     );
     this.currentMessages = (await this.loadHistory(conversationId, head, reusedUserMessage)) ?? [];
+    assertAnswer(isEdited, this.currentMessages);
     this.conversationId = conversationId;
     this.reusedUserMessage = reusedUserMessage;
 
@@ -628,6 +632,10 @@ class BaseClient {
       }
     }
 
+    const noteFields = await pluginNoteFields(this.options.req, opts, {
+      history: this.currentMessages,
+      findStartNotes: () => db.findStartNotes(user, conversationId),
+    });
     Object.assign(
       userMessage,
       skillMessageFields({
@@ -638,6 +646,7 @@ class BaseClient {
         skipSaveUserMessage: this.skipSaveUserMessage,
       }),
       imageAreaMessageFields(this.options.req, opts),
+      noteFields,
       persistedReasoningOverrideFields({
         rawReasoningOverride: this.options.req?.body?.reasoningOverride,
         isEdited: opts.isEdited,
@@ -1697,6 +1706,7 @@ class BaseClient {
         model: this.modelOptions?.model ?? this.model,
         recipients: this.agentConfigs?.values(),
         onMissingFile,
+        onSentFile: noteSentFiles(message),
       },
       getStrategyFunctions,
     );
@@ -1716,6 +1726,7 @@ class BaseClient {
         endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
         recipients: this.agentConfigs?.values(),
         onMissingFile,
+        onSentFile: noteSentFiles(message),
       },
       getStrategyFunctions,
     );
@@ -1733,6 +1744,7 @@ class BaseClient {
         endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
         recipients: this.agentConfigs?.values(),
         onMissingFile,
+        onSentFile: noteSentFiles(message),
       },
       getStrategyFunctions,
     );
@@ -1753,6 +1765,7 @@ class BaseClient {
     const fileContext = await extractFileContext({
       attachments: textAttachments,
       req: this.options?.req,
+      onSentFile: noteSentFiles(message),
       tokenCountFn: (text) => countTokens(text),
     });
 

@@ -10,6 +10,7 @@
  */
 export default {
   rootDir: '../..',
+  setupFiles: ['<rootDir>/misc/mongo.cjs'],
   testMatch: ['<rootDir>/misc/documentdb/**/*.documentdb.spec.ts'],
   moduleNameMapper: {
     '^@src/(.*)$': '<rootDir>/src/$1',

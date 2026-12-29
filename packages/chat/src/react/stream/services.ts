@@ -6,7 +6,7 @@ import type {
   CodeApprovalMode,
   ArtifactVersionEvent,
 } from 'librechat-data-provider';
-import type { AnnounceOptions, ConvoTitleState } from '../../core';
+import type { AnnounceOptions, ConvoTitleState, ReturnedDraft } from '../../core';
 import type { ChatContract } from '../chat/contract';
 import type { TurnLogger } from '../chat/host';
 
@@ -76,6 +76,13 @@ export type DraftServices = {
   ) => void;
   /** Stores (or clears, when empty) the composer text for a draft id. */
   save: (draft: { id: string; value?: string }) => void;
+  /** Persists a refused turn's draft under the chat's draft key so it survives reload. */
+  returnDraft?: (
+    conversationId: string,
+    runIndex: number,
+    draft: ReturnedDraft,
+    options?: { isTemporary?: boolean },
+  ) => void;
   /** The draft id a pane uses for a conversation, the pane's new-chat id when it has none. */
   getId: (runIndex: number, conversationId?: string | null) => string;
   /**

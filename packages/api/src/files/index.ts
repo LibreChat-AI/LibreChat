@@ -59,7 +59,11 @@ export * from './text';
 export * from './list';
 export * from './access';
 
-export { SpreadsheetBusyError, UnsupportedTextEncodingError } from './upload/errors';
+export {
+  EmptyExtractedTextError,
+  SpreadsheetBusyError,
+  UnsupportedTextEncodingError,
+} from './upload/errors';
 export { decodeTextBuffer, tryDecodeTextBuffer } from './decode';
 export { SpreadsheetLimitError } from './documents/workbook';
 export * from './trash';

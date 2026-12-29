@@ -1136,6 +1136,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
       const req = createMockRequest(30) as ServerRequest;
       const docxFile = createMockDocFile(1, 'application/vnd.ms-excel', 'sheet.xls');
       const textFile = createMockDocFile(1, 'text/markdown', 'readme.md');
+      const onSentFile = jest.fn();
 
       const mockContent = Buffer.from('# heading').toString('base64');
       mockedGetFileStream.mockResolvedValue({
@@ -1147,7 +1148,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
       const result = await encodeAndFormatDocuments(
         req,
         [docxFile, textFile],
-        { provider: Providers.ANTHROPIC },
+        { provider: Providers.ANTHROPIC, onSentFile },
         mockStrategyFunctions,
       );
 
@@ -1157,6 +1158,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         source: { type: 'text', media_type: 'text/plain', data: '# heading' },
       });
       expect(result.files).toHaveLength(1);
+      expect(onSentFile.mock.calls).toEqual([[textFile]]);
       expect(mockedGetFileStream).toHaveBeenCalledTimes(1);
     });
 
@@ -1891,16 +1893,18 @@ describe('encodeAndFormatDocuments - files missing from storage', () => {
 
   it('reports the missing file and still encodes the rest', async () => {
     const onMissingFile = jest.fn();
+    const onSentFile = jest.fn();
     const result = await encodeAndFormatDocuments(
       req,
       [missing, present],
-      { provider: Providers.ANTHROPIC, onMissingFile },
+      { provider: Providers.ANTHROPIC, onMissingFile, onSentFile },
       jest.fn(),
     );
 
     expect(onMissingFile).toHaveBeenCalledTimes(1);
     expect(onMissingFile).toHaveBeenCalledWith(missing);
     expect(result.documents).toHaveLength(1);
+    expect(onSentFile.mock.calls.map(([{ file_id }]) => file_id)).toEqual([present.file_id]);
     expect(result.files.map((file) => file.file_id)).toEqual([present.file_id]);
   });
 

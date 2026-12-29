@@ -30,6 +30,8 @@ export default function useSubmitMessage() {
       overrideRecoverySteerId?: string;
       overrideExpectedPredecessorCreatedAt?: number;
       overrideQueuedMessageOrigin?: unknown;
+      sendUnchecked?: boolean;
+      withoutFiles?: boolean;
     }) => {
       if (!data) {
         return console.warn('No data provided to submitMessage');
@@ -54,7 +56,7 @@ export default function useSubmitMessage() {
           addedConvo: addedConvo ?? undefined,
           // Queued during-run messages carry their own consumed attachments,
           // quote chips, and manual skill picks (undefined = drain composer).
-          overrideFiles: data.overrideFiles,
+          overrideFiles: data.withoutFiles ? [] : data.overrideFiles,
           overrideQuotes: data.overrideQuotes,
           overrideManualSkills: data.overrideManualSkills,
           overrideReasoning: data.overrideReasoning,
@@ -62,6 +64,7 @@ export default function useSubmitMessage() {
           overrideRecoverySteerId: data.overrideRecoverySteerId,
           overrideExpectedPredecessorCreatedAt: data.overrideExpectedPredecessorCreatedAt,
           overrideQueuedMessageOrigin: data.overrideQueuedMessageOrigin,
+          sendUnchecked: data.sendUnchecked,
         },
       );
       if (submitted === false) {

@@ -13,8 +13,8 @@ import type { ResponseFileCipherFactory } from '../remote/fileCipher';
 import type { ResponseResumeAdmissionResult } from './types';
 import type { ContextRequest } from '~/middleware/tenant';
 import type { ServerRequest } from '~/types/http';
+import { responseTenantId, isResponseTenantId, responseProcessId } from './scope';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
-import { responseTenantId, isResponseTenantId } from './scope';
 import { rejectResponsesOutputProtection } from './admission';
 import { tenantContextMiddleware } from '~/middleware/tenant';
 import { readBackgroundFileRequest } from './fileRequest';
@@ -31,6 +31,7 @@ const baseClaims = z.object({
   userId: z.string().min(1),
   tenantId: z.string().min(1).refine(isResponseTenantId).optional(),
   sourceKeyId: z.string().min(1),
+  sourceKeyBound: z.literal(true).optional(),
 });
 interface InitialWorkerClaims {
   purpose: typeof purpose;
@@ -38,6 +39,7 @@ interface InitialWorkerClaims {
   userId: string;
   tenantId?: string;
   sourceKeyId: string;
+  sourceKeyBound?: true;
 }
 interface ResumeWorkerClaims extends Omit<InitialWorkerClaims, 'purpose'> {
   purpose: typeof resumePurpose;
@@ -92,6 +94,13 @@ interface WorkerAdmission {
   record: StoredResponseRecord;
   storage: ResponseStorage;
   interactive: boolean;
+  /**
+   * The run's key is one the server made for an integration. Its record and its token both say so:
+   * without either, as for a run from before the mark, the key counts as a personal one.
+   */
+  sourceKeyBound?: boolean;
+  /** Recorded with the run, so that it can be ended if this process dies. */
+  processId?: string;
   resume?: ResumedAgentExecutionIdentity & { intentId: string; checkpointNamespace: string };
 }
 const admitted = new WeakMap<object, WorkerAdmission>();
@@ -109,6 +118,8 @@ export interface BackgroundResponseWorkerDependencies {
     intentId: string,
   ) => Promise<ResponseResumeAdmissionResult>;
   onError: (error: unknown) => void;
+  /** This process's presence id. */
+  processId?: () => Promise<string | undefined>;
 }
 
 /** Admits one queued response from claims that were checked before, in this or another process. */
@@ -153,6 +164,7 @@ export function mintResponseResumeWorkerToken(
         ? {}
         : { tenantId: responseTenantId(record.tenantId) }),
       sourceKeyId: record.sourceKeyId,
+      ...(record.sourceKeyBound && { sourceKeyBound: true }),
       intentId: record.resume.intentId,
       generationCreatedAt: record.generationCreatedAt,
       providerExecutionId: record.resume.providerExecutionId,
@@ -178,6 +190,7 @@ export function mintBackgroundResponseWorkerToken(
         ? {}
         : { tenantId: responseTenantId(record.tenantId) }),
       sourceKeyId: record.sourceKeyId,
+      ...(record.sourceKeyBound && { sourceKeyBound: true }),
     },
     secret,
     { algorithm: 'HS256', audience, expiresIn: workerTokenLifetime },
@@ -307,6 +320,7 @@ export function createBackgroundResponseWorkerAdmission(
             checkpointNamespace: result.checkpointNamespace,
           };
         }
+        const processId = await responseProcessId(record, deps.processId);
         const request = req as ServerRequest & Pick<ContextRequest, 'tenantId'>;
         // findUser supplies a lean auth DTO; do not mutate its cached tenant representation.
         request.user = Object.assign({}, user, { id: record.userId, tenantId: claims.tenantId });
@@ -322,6 +336,8 @@ export function createBackgroundResponseWorkerAdmission(
           getFileCipher: deps.getFileCipher,
           storage: deps.storage,
           interactive: deps.admitResume != null,
+          sourceKeyBound: record.sourceKeyBound === true && claims.sourceKeyBound === true,
+          processId,
           ...(resume ? { resume } : {}),
         });
         tenantContextMiddleware(request, res, next);

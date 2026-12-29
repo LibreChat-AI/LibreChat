@@ -1,4 +1,5 @@
 const fs = require('fs');
+const { cleanMongoUri } = require('@librechat/data-schemas');
 const http = require('http');
 const net = require('net');
 const path = require('path');
@@ -133,7 +134,7 @@ function writeRuntimeEnv(extra = {}) {
 }
 
 async function maybeStartMemoryMongo() {
-  const mongoUri = process.env.MONGO_URI ?? DEFAULT_MONGO_URI;
+  const mongoUri = cleanMongoUri(process.env.MONGO_URI ?? DEFAULT_MONGO_URI);
   const mode = process.env.E2E_USE_MEMORY_MONGO ?? 'auto';
 
   if (mode === 'false') {
@@ -234,7 +235,7 @@ async function exposeScheduleTick() {
   };
 
   const tickServer = http.createServer(async (req, res) => {
-    if (req.method !== 'POST' || req.url !== '/tick') {
+    if (req.method !== 'POST' || (req.url !== '/tick' && req.url !== '/reconcile')) {
       res.writeHead(404).end();
       return;
     }
@@ -243,7 +244,7 @@ async function exposeScheduleTick() {
       return;
     }
     try {
-      await engine.runTick();
+      await (req.url === '/tick' ? engine.runTick() : engine.reconcile());
       res.writeHead(204).end();
     } catch (error) {
       console.error('[e2e] Schedule tick failed:', error);

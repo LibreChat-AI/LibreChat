@@ -6,6 +6,7 @@ import { act, render, screen, fireEvent } from '@testing-library/react';
 import type { TAttachment } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
 import type { FilesHost, AttachmentDownloadTarget } from '../../../react/files';
+import { createReplyMemories, ReplyContext } from '../../../react/parts/memory';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { MessagePartsHostProvider } from '../../../react/host';
 import Attachment, { AttachmentGroup } from '../Attachment';
@@ -153,6 +154,24 @@ describe('AttachmentGroup', () => {
 
     expect(folded).toHaveAttribute('aria-hidden', 'false');
     expect(folded).not.toHaveAttribute('inert');
+  });
+
+  it('unfolds one of two rows that hold the same files', () => {
+    const reply = { memory: createReplyMemories().read('answer'), keyAt: String };
+    const row = (toolCallId: string) => [
+      file({ toolCallId }),
+      file({ toolCallId, file_id: 'file-2', filename: 'raw-data.zip' }),
+    ];
+    renderRow(
+      <ReplyContext.Provider value={reply}>
+        <AttachmentGroup attachments={row('tool-1')} />
+        <AttachmentGroup attachments={row('tool-2')} />
+      </ReplyContext.Provider>,
+    );
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Show 2 files' })[0]);
+
+    expect(screen.getByRole('button', { name: 'Show 2 files' })).toBeInTheDocument();
   });
 
   it('draws one file without a toggle', () => {

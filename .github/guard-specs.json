@@ -8,6 +8,7 @@
     "api/server/experimental.spec.js": [
       "api/server/experimental.js",
       "api/server/index.js",
+      "api/server/agent-host.js",
       "api/server/services/runtime.js"
     ],
     "api/server/index.spec.js": [
@@ -91,6 +92,12 @@
     "packages/api/src/agents/events/boundary.spec.ts": [
       "packages/api/src/admin/connections.ts",
       "packages/api/src/agents/events/"
+    ],
+    "packages/api/src/agents/hitl/boundary.spec.ts": [
+      "api/app/",
+      "api/server/",
+      "packages/api/src/",
+      "packages/channel-gateway/src/"
     ],
     "packages/api/src/agents/host/secrets.spec.ts": [".env.example"],
     "packages/api/src/agents/tools.spec.ts": ["e2e/setup/fake-model.js"],
@@ -196,6 +203,8 @@
   "exempt": {
     "packages/api/src/mcp/__tests__/revisions.integration.test.ts": "Reads only the logs its test servers write under os.tmpdir(); the repository path is the program it starts.",
     "packages/api/src/code/environment.live.spec.ts": "Skips unless LIBRECHAT_CODE_TEST_PACKAGE is set, and then reads only the temp directory it creates.",
-    "packages/api/src/plugins/runtime.spec.ts": "Reads only logs it writes under os.tmpdir(); process.cwd() appears inside an inline hook command."
+    "packages/api/src/plugins/runtime.spec.ts": "Reads only logs it writes under os.tmpdir(); process.cwd() appears inside an inline hook command.",
+    "packages/api/src/agents/hooks/portable.spec.ts": "Reads only files it writes under os.tmpdir(); process.cwd() appears inside the handlers it writes there.",
+    "packages/api/src/files/credentials/credentials.spec.ts": "Reads only images it saves under os.tmpdir(); the repository path is the built worker it starts."
   }
 }

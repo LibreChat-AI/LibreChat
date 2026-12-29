@@ -20,18 +20,21 @@ import {
   getProviderErrorMessage,
 } from '../errors';
 import {
+  requiresAssistantProtection,
+  isAssistantProtectionError,
+  assistantFailureNotice,
+} from '../../protection/assistant';
+import {
   getSafeErrorText,
   isOwnedAbortError,
   getProviderStatus,
   getSafeErrorMetadata,
 } from '../../utils/errors';
-import {
-  requiresAssistantProtection,
-  isAssistantProtectionError,
-} from '../../protection/assistant';
+import { ContentFilterError, getContentFilterError } from '../../middleware/contentFilter';
 import { hasModelBoundContentProtection } from '../../middleware/modelBoundContent';
-import { getContentFilterError } from '../../middleware/contentFilter';
+import { getChatErrorText, getChatFallbackText } from './host';
 import { isCodeApiRateLimitError } from '../../utils/code';
+import { getMCPFailureText } from '../authority/readiness';
 import { traceIdForMessage } from '../../langfuse/trace';
 import { isOutputTruncationError } from '../truncation';
 import { createModelErrorTracker } from './tracker';
@@ -254,7 +257,12 @@ export function createTerminalRunErrorObserver({
       const providerMessage =
         protectionEnabled !== false
           ? undefined
-          : getProviderErrorMessage(spoken, maxProviderErrorChars);
+          : /** The headline names the status, so the number the library repeats is dropped. */
+            getProviderErrorMessage(
+              spoken,
+              maxProviderErrorChars,
+              status != null ? 'echoed' : undefined,
+            );
       /** `internal` lets the client tell our own fault from a refusal it cannot explain, so it
        *  does not suggest leaving the conversation's files out of a failure they did not cause. */
       return shortenErrorText(
@@ -359,6 +367,14 @@ export function hasGenerationContentProtection(appConfig?: GenerationErrorConfig
   );
 }
 
+/** What a run stores when the files attached to it were refused. */
+export function getAttachmentRejectionText(
+  error: Error,
+  appConfig?: GenerationErrorConfig | null,
+): string {
+  return assistantFailureNotice(appConfig ?? undefined) ?? getChatErrorText(error, error.message);
+}
+
 /** User-facing fallback for an Agent chat run that failed outside the provider. */
 export function getUserFacingRequestError(
   baseMessage: string,
@@ -378,14 +394,19 @@ export function getUserFacingRequestError(
   }
   const files = getCodeFilesFailure(error);
   if (files != null) return files;
-  if (hasGenerationContentProtection(appConfig) || !error?.message) return baseMessage;
+  const mcp = getMCPFailureText(error);
+  if (mcp != null) return mcp;
+  if (hasGenerationContentProtection(appConfig) || !error?.message) {
+    return getChatFallbackText(error, baseMessage);
+  }
   const classified = resolveClassifiedProviderError(error, appConfig);
   if (classified != null) return shortenErrorText(classified);
   const message = getProviderSentence(
     stripLangChainTroubleshootingUrl(error.message),
     getProviderStatus(error),
   );
-  return message ? shortenErrorText(`${baseMessage}: ${message}`) : baseMessage;
+  if (!message) return getChatFallbackText(error, baseMessage);
+  return `${baseMessage}: ${getChatErrorText(error, shortenErrorText(message))}`;
 }
 
 /**
@@ -409,7 +430,8 @@ export function resolveClassifiedProviderError(
  * The error text a failed generation publishes and persists on its error row, under the same rule
  * the run's content error parts follow. Host-authored outcomes keep their wording: a typed
  * `{"type": ...}` payload (redacted, and reduced to its code and numeric fields under a content policy), a LangChain-classified provider failure (with the provider's redacted message as `info` when no
- * content policy is active), or a content policy block.
+ * content policy is active), or a content policy block. A filter's block is the body that a refused
+ * start answers, and says that the run had started, so the chat can word both itself.
  * Any other exception may echo submitted content, so while a content policy is active the turn
  * carries `fallback`; otherwise it carries the message with URLs, credentials (API keys, tokens, auth headers) and email
  * addresses redacted. The exception
@@ -429,9 +451,13 @@ export function getUserFacingGenerationError(
   }
   const files = getCodeFilesFailure(error);
   if (files != null) return files;
+  const mcp = getMCPFailureText(error);
+  if (mcp != null) return mcp;
   const policyError = getContentFilterError(error);
   if (policyError != null) {
-    return policyError.message;
+    return policyError instanceof ContentFilterError
+      ? JSON.stringify({ ...policyError.body, started: true })
+      : policyError.message;
   }
   const message = error instanceof Error ? error.message : undefined;
   const protectionEnabled = hasGenerationContentProtection(appConfig);
@@ -446,8 +472,9 @@ export function getUserFacingGenerationError(
     return shortenErrorText(classified);
   }
   if (message == null || protectionEnabled) {
-    return fallback;
+    return getChatFallbackText(error, fallback);
   }
   const sentence = getProviderSentence(message.trim(), getProviderStatus(error));
-  return sentence ? shortenErrorText(redactMessage(getSafeErrorText(sentence))) : fallback;
+  if (!sentence) return getChatFallbackText(error, fallback);
+  return getChatErrorText(error, shortenErrorText(redactMessage(getSafeErrorText(sentence))));
 }

@@ -1,6 +1,6 @@
-import { Redis } from 'ioredis';
 import { randomUUID } from 'node:crypto';
 import type { Document } from 'mongodb';
+import type { Redis } from 'ioredis';
 import type { Route } from './remote.mts';
 import type { Started } from './chat.mts';
 import type { Stream } from './client.mts';
@@ -10,6 +10,7 @@ import { Case, Harness } from './harness.mts';
 import { REDIS_URI } from './server.mts';
 import { A2A, message, states } from './a2a.mts';
 import { Gate } from './timeline.mts';
+import { watch } from './monitor.mts';
 import { at, text } from './json.mts';
 import { COUNTED } from './config.mts';
 import { Chat } from './chat.mts';
@@ -382,8 +383,7 @@ function detail(samples: Counts[], store = ''): string[] {
 const DATABASE = new URL(REDIS_URI).pathname.slice(1) || '0';
 
 async function main(): Promise<void> {
-  const client = new Redis(REDIS_URI);
-  const monitor = await client.monitor();
+  const monitor = await watch();
   await harness.start();
   try {
     assertCounted();
@@ -434,7 +434,6 @@ async function main(): Promise<void> {
     console.log(`\n${table.join('\n')}`);
   } finally {
     monitor.disconnect();
-    client.disconnect();
     await harness.stop();
   }
 }

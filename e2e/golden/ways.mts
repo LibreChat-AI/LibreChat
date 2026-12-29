@@ -1,4 +1,6 @@
+import jwt from 'jsonwebtoken';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import type { Harness } from './harness.mts';
 import type { Reply } from './client.mts';
 import type { Json } from './json.mts';
@@ -6,7 +8,8 @@ import { A2A, message, state } from './a2a.mts';
 import { ask, over, Remote } from './remote.mts';
 import { HOSTED } from './server.mts';
 import { at, text } from './json.mts';
-import { Chat } from './chat.mts';
+import { DAILY } from './daily.mts';
+import { Chat, ROOT } from './chat.mts';
 
 /** A run on its way. */
 export interface Begun {
@@ -28,18 +31,30 @@ export interface Begun {
 export interface Way {
   /** Whether a run that was started like this can wait for its person. */
   waits: boolean;
+  /** Whether the message can say in which folder of a connected computer the run works. */
+  places?: boolean;
   /** Starts a run, and does not wait for its end. */
-  start: (agent: string, words?: string) => Promise<Begun>;
+  start: (agent: string, words?: string, folder?: Folder) => Promise<Begun>;
+}
+
+/** A folder on a computer that the person connected. */
+export interface Folder {
+  environmentId: string;
+  workspaceId: string;
 }
 
 const WORDS = 'Go on';
 const OVER = ['COMPLETED', 'FAILED', 'CANCELED', 'REJECTED'];
 const ASKING = ['AUTH_REQUIRED', 'INPUT_REQUIRED'];
 
+/** How a request to the API names the folder. */
+export const placed = (folder?: Folder): Json =>
+  folder ? { code_environment_mode: 'attached', code_workspaces: [{ ...folder }] } : {};
+
 /** What the runs of one harness have been given as ids so far. */
 let begun = 0;
 
-async function until<T>(what: string, find: () => Promise<T | undefined>): Promise<T> {
+export async function until<T>(what: string, find: () => Promise<T | undefined>): Promise<T> {
   const deadline = Date.now() + 30_000;
   for (;;) {
     const found = await find();
@@ -80,13 +95,28 @@ export function createWays(harness: Harness) {
     },
   });
 
-  const queue = (send: (agent: string, words: string) => Promise<Reply>): Way => ({
+  const queue = (
+    send: (agent: string, words: string, folder?: Folder) => Promise<Reply>,
+    places = false,
+  ): Way => ({
     waits: true,
-    start: async (agent, words = WORDS) => {
-      const accepted = await send(agent, words);
+    places,
+    start: async (agent, words = WORDS, folder) => {
+      const accepted = await send(agent, words, folder);
       assert.equal(accepted.status, 202, JSON.stringify(accepted.body));
       const id = text(accepted.body, 'id');
-      const ends = async () => void (await remote.poll(id));
+      /* A final response is readable just before its chat publication ticket is removed.
+       * Wait for this response alone so the next database comparison still checks every row. */
+      const published = () =>
+        until(`publication of ${id}`, async () => {
+          const tickets = harness.store.db.collection('chatpublicationrepairs');
+          const ticket = await tickets.findOne({ 'response.responseId': id });
+          return ticket ? undefined : true;
+        });
+      const ends = async () => {
+        await remote.poll(id);
+        await published();
+      };
       return {
         started: accepted.body,
         response: id,
@@ -94,7 +124,10 @@ export function createWays(harness: Harness) {
         rests: async () => {
           const ready = (body: unknown) => at(body, 'required_action') != null || over(body);
           const { body } = await remote.poll(id, ready);
-          if (at(body, 'required_action') == null) return undefined;
+          if (at(body, 'required_action') == null) {
+            await published();
+            return undefined;
+          }
           return (await client.send(`/api/agents/responses/${id}/review`, own())).body;
         },
         cancel: async () => {
@@ -106,8 +139,9 @@ export function createWays(harness: Harness) {
     },
   });
 
-  const web: Way['start'] = async (agent, words = WORDS) => {
-    const started = await chat.start(chat.turn(agent, words));
+  const web: Way['start'] = async (agent, words = WORDS, folder) => {
+    const place = folder && { codeEnvironmentMode: 'attached', codeWorkspaces: [{ ...folder }] };
+    const started = await chat.start(chat.turn(agent, words, place));
     const { conversation, createdAt } = started;
     const stream = await chat.follow(started);
     let isOver = false;
@@ -143,7 +177,7 @@ export function createWays(harness: Harness) {
         name: 'Golden schedule',
         prompt: words,
         agent_id: agent,
-        cadence: { frequency: 'daily', hour: 8, minute: 0 },
+        cadence: DAILY,
         timezone: 'America/New_York',
         target: 'new',
         enabled: true,
@@ -200,6 +234,55 @@ export function createWays(harness: Harness) {
         assert.ok(paused, 'the scheduled run waits');
         await stop(paused.conversation, paused.createdAt);
         await finish();
+      },
+    };
+  };
+
+  /** As the worker for Discord puts a question, once it knows whose linked account asks. */
+  const discord: Way['start'] = async (agent, words = WORDS) => {
+    const id = randomUUID().replaceAll('-', '');
+    const occurrence = { id, type: 'discord.ask', occurredAt: 1, source: { type: 'discord', id } };
+    const claims = { id: harness.owner.id, scope: 'agent_trigger' };
+    const accepted = await client.send('/api/agents/chat/agents', {
+      token: jwt.sign(claims, server.env.JWT_SECRET ?? '', { expiresIn: '60s' }),
+      headers: { 'x-lc-agent-trigger': '1', 'X-LibreChat-Generation-Protocol': '2' },
+      body: {
+        text: words,
+        endpoint: 'agents',
+        agent_id: agent,
+        parentMessageId: ROOT,
+        isContinued: false,
+        isRegenerate: false,
+        clientRequestId: id,
+        generationProtocolVersion: 2,
+        agentTrigger: { version: 1, deliveryId: id, event: occurrence },
+        newConversationId: randomUUID(),
+      },
+    });
+    assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+    const conversation = text(accepted.body, 'conversationId');
+    const createdAt = Number(at(accepted.body, 'generationCreatedAt'));
+    /** The answer 503 says to ask again: it says nothing of the run. */
+    const isOver = async () => {
+      const { status, body } = await chat.status(conversation);
+      return status !== 503 && at(body, 'active') !== true;
+    };
+    return {
+      started: accepted.body,
+      conversation,
+      createdAt,
+      ends: async () => {
+        await until('the end of the question', async () => (await isOver()) || undefined);
+        await idle();
+      },
+      rests: async () => {
+        const seen = await asked(conversation, isOver);
+        if (seen == null) await idle();
+        return at(seen, 'pendingAction');
+      },
+      cancel: async () => {
+        await stop(conversation, createdAt);
+        await idle();
       },
     };
   };
@@ -268,11 +351,16 @@ export function createWays(harness: Harness) {
   };
 
   return {
-    'web chat': { waits: true, start: web },
+    'web chat': { waits: true, places: true, start: web },
     completions: answered('completions'),
     responses: answered('responses'),
-    'background responses': queue((agent, words) =>
-      remote.post('responses', ask('responses', agent, words, { background: true })),
+    'background responses': queue(
+      (agent, words, folder) =>
+        remote.post(
+          'responses',
+          ask('responses', agent, words, { background: true, ...placed(folder) }),
+        ),
+      true,
     ),
     /** As the Slack gateway puts a message: stored, as a list, and with a key for a repeat. */
     Slack: queue((agent, words) =>
@@ -290,6 +378,7 @@ export function createWays(harness: Harness) {
         },
       }),
     ),
+    Discord: { waits: true, start: discord },
     /** Its question has to be readable on every server, which takes Redis. */
     schedule: { waits: HOSTED, start: schedule },
     event: { waits: true, start: event },

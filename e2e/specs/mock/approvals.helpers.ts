@@ -111,7 +111,10 @@ async function waitForApprovalTool(page: Page) {
   ).toEqual(expect.arrayContaining([expect.objectContaining({ pluginKey: APPROVAL_TOOL_ID })]));
 }
 
-export async function createApprovalAgent(page: Page): Promise<AgentDetail> {
+export async function createApprovalAgent(
+  page: Page,
+  endpoint: { label: string; model: string } = MOCK_ENDPOINTS[0],
+): Promise<AgentDetail> {
   await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
   await waitForApprovalTool(page);
 
@@ -124,15 +127,18 @@ export async function createApprovalAgent(page: Page): Promise<AgentDetail> {
       name: uniqueAgentName('E2E Tool Approval Agent'),
       description: DESCRIPTION,
       instructions: 'Use the requested approval probe tools and report their results.',
-      provider: MOCK_ENDPOINTS[0].label,
-      model: MOCK_ENDPOINTS[0].model,
+      provider: endpoint.label,
+      model: endpoint.model,
       tools: [MCP_SERVER_TOOL_ID, APPROVAL_TOOL_ID],
     },
   });
 }
 
-export async function createAndSelectApprovalAgent(page: Page): Promise<string> {
-  const agent = await createApprovalAgent(page);
+export async function createAndSelectApprovalAgent(
+  page: Page,
+  endpoint?: Parameters<typeof createApprovalAgent>[1],
+): Promise<string> {
+  const agent = await createApprovalAgent(page, endpoint);
   const form = await openAgentBuilder(page);
   await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
   await page.getByRole('option', { name: agent.name }).click();
@@ -181,9 +187,11 @@ export async function expectCompletedApprovalToolOutput(
   page: Page,
   toolCallId: string,
   output: string,
+  /** False for a call the reviewer rejected or answered, which its card must not say ran. */
+  ran = true,
 ) {
   const view = messagesView(page);
-  const groupToggle = view.getByRole('button', { name: /^Ran \d+ actions/ }).last();
+  const groupToggle = view.getByRole('button', { name: /^(Ran )?\d+ actions/ }).last();
   const toolCall = view.locator(`[data-testid="tool-call"][data-tool-call-id="${toolCallId}"]`);
 
   // On reload, the conversation arrives asynchronously and multi-tool groups
@@ -197,7 +205,9 @@ export async function expectCompletedApprovalToolOutput(
   // every card in the turn and closing whatever this helper had opened.
   await expect(view.getByText(/^E2E approval outcomes:/).last()).toBeVisible({ timeout: 30000 });
 
-  const toggle = toolCall.getByRole('button', { name: /Ran approval_probe/ });
+  const toggle = toolCall.getByRole('button', {
+    name: ran ? /^Ran approval_probe/ : /^Not run: approval_probe/,
+  });
   // Scope exact output to its stable call id. This catches both a dropped
   // completion and an output accidentally attached to a sibling tool card.
   const toolOutput = view

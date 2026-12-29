@@ -1,9 +1,26 @@
 import { ErrorTypes, ViolationTypes } from 'librechat-data-provider';
 import type { RateLimitRequestHandler } from 'express-rate-limit';
-import type { Request, Response } from 'express';
+import type { Request, Response, RequestHandler } from 'express';
 import type { LimiterDependencies as Dependencies } from '../middleware/limiter';
-import { createLimiter } from '../middleware/limiter';
+import type { RangePolicy } from '../middleware/range';
+import { createLimiter, createAddressLimiter } from '../middleware/limiter';
+import { createRangeLimiter } from '../middleware/range';
 import { emailChangeSubmissionKey } from './email';
+
+const loginBudget = (env: NodeJS.ProcessEnv): RangePolicy => ({
+  namespace: 'login_limiter',
+  window: env.LOGIN_WINDOW ?? 5,
+  max: env.LOGIN_MAX ?? 7,
+  message: (minutes) => `Too many login attempts, please try again after ${minutes} minutes.`,
+});
+
+/**
+ * Failed password sign-ins per IPv6 range. Mounted after `loginLimiter` on the routes that check a
+ * password (local and LDAP) only: that limiter also serves OAuth navigations, which guess nothing.
+ */
+export function createLoginRangeLimiter(deps: Omit<Dependencies, 'logViolation'>): RequestHandler {
+  return createRangeLimiter(deps, { ...loginBudget(deps.env), onlyFailed: true });
+}
 
 export function createLoginLimiter(
   deps: Dependencies & {
@@ -13,12 +30,9 @@ export function createLoginLimiter(
 ): RateLimitRequestHandler {
   const { env } = deps;
   return createLimiter(deps, {
-    namespace: 'login_limiter',
-    window: env.LOGIN_WINDOW ?? 5,
-    max: env.LOGIN_MAX ?? 7,
+    ...loginBudget(env),
     type: ViolationTypes.LOGINS,
     score: env.LOGIN_VIOLATION_SCORE,
-    message: (minutes) => `Too many login attempts, please try again after ${minutes} minutes.`,
     redirect: (req, res) => {
       if (!deps.isOAuthNavigation(req)) {
         return false;
@@ -29,9 +43,28 @@ export function createLoginLimiter(
   });
 }
 
-export function createRegisterLimiter(deps: Dependencies): RateLimitRequestHandler {
+/**
+ * Renewals of admin panel sessions. The panel's server sends them for everybody who uses it, on
+ * every page load, so only refused ones count, apart from the sign-ins. A provider that fails to
+ * answer counts too: the route answers 401 then, as for a refused token.
+ */
+export function createAdminRefreshLimiter(
+  deps: Omit<Dependencies, 'logViolation'>,
+): RateLimitRequestHandler {
   const { env } = deps;
   return createLimiter(deps, {
+    namespace: 'admin_refresh_limiter',
+    window: env.LOGIN_WINDOW ?? 5,
+    max: env.LOGIN_MAX ?? 7,
+    onlyRefused: true,
+    message: (minutes) =>
+      `Too many failed session renewals, please try again after ${minutes} minutes.`,
+  });
+}
+
+export function createRegisterLimiter(deps: Dependencies): RequestHandler {
+  const { env } = deps;
+  return createAddressLimiter(deps, {
     namespace: 'register_limiter',
     window: env.REGISTER_WINDOW ?? 60,
     max: env.REGISTER_MAX ?? 5,
@@ -41,9 +74,9 @@ export function createRegisterLimiter(deps: Dependencies): RateLimitRequestHandl
   });
 }
 
-export function createResetPasswordLimiter(deps: Dependencies): RateLimitRequestHandler {
+export function createResetPasswordLimiter(deps: Dependencies): RequestHandler {
   const { env } = deps;
-  return createLimiter(deps, {
+  return createAddressLimiter(deps, {
     namespace: 'reset_password_limiter',
     window: env.RESET_PASSWORD_WINDOW ?? 2,
     max: env.RESET_PASSWORD_MAX ?? 2,
@@ -52,9 +85,9 @@ export function createResetPasswordLimiter(deps: Dependencies): RateLimitRequest
   });
 }
 
-export function createResetPasswordSubmissionLimiter(deps: Dependencies): RateLimitRequestHandler {
+export function createResetPasswordSubmissionLimiter(deps: Dependencies): RequestHandler {
   const { env } = deps;
-  return createLimiter(deps, {
+  return createAddressLimiter(deps, {
     namespace: 'reset_password_submission_limiter',
     window: env.RESET_PASSWORD_SUBMISSION_WINDOW ?? env.RESET_PASSWORD_WINDOW ?? 2,
     max: env.RESET_PASSWORD_SUBMISSION_MAX ?? env.RESET_PASSWORD_MAX ?? 2,
@@ -64,9 +97,9 @@ export function createResetPasswordSubmissionLimiter(deps: Dependencies): RateLi
   });
 }
 
-export function createVerifyEmailLimiter(deps: Dependencies): RateLimitRequestHandler {
+export function createVerifyEmailLimiter(deps: Dependencies): RequestHandler {
   const { env } = deps;
-  return createLimiter(deps, {
+  return createAddressLimiter(deps, {
     namespace: 'verify_email_limiter',
     window: env.VERIFY_EMAIL_WINDOW ?? 2,
     max: env.VERIFY_EMAIL_MAX ?? 2,
@@ -75,9 +108,9 @@ export function createVerifyEmailLimiter(deps: Dependencies): RateLimitRequestHa
   });
 }
 
-export function createVerifyEmailSubmissionLimiter(deps: Dependencies): RateLimitRequestHandler {
+export function createVerifyEmailSubmissionLimiter(deps: Dependencies): RequestHandler {
   const { env } = deps;
-  return createLimiter(deps, {
+  return createAddressLimiter(deps, {
     namespace: 'verify_email_submission_limiter',
     window: env.VERIFY_EMAIL_SUBMISSION_WINDOW ?? env.VERIFY_EMAIL_WINDOW ?? 2,
     max: env.VERIFY_EMAIL_SUBMISSION_MAX ?? env.VERIFY_EMAIL_MAX ?? 2,
@@ -112,9 +145,9 @@ export function createEmailChangeSubmissionLimiter(deps: Dependencies): RateLimi
   });
 }
 
-export function createEmailChangeSubmissionIpLimiter(deps: Dependencies): RateLimitRequestHandler {
+export function createEmailChangeSubmissionIpLimiter(deps: Dependencies): RequestHandler {
   const { env } = deps;
-  return createLimiter(deps, {
+  return createAddressLimiter(deps, {
     namespace: 'email_change_submission_ip_limiter',
     window: env.EMAIL_CHANGE_CONFIRM_IP_WINDOW ?? 2,
     max: env.EMAIL_CHANGE_CONFIRM_IP_MAX ?? 20,

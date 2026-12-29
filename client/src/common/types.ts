@@ -70,6 +70,7 @@ export enum Panel {
   actions = 'actions',
   model = 'model',
   version = 'version',
+  secrets = 'secrets',
 }
 
 export type FileSetter =

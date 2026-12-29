@@ -1,4 +1,5 @@
-import { memo, useId, useMemo, useState } from 'react';
+import { memo, useId, useMemo } from 'react';
+import { usePanelChoice } from '@librechat/chat/react';
 import { Button, IconButton } from '@librechat/client';
 import { ChevronDown, Download, Files } from 'lucide-react';
 import { useExpandCollapse } from '@librechat/chat/components';
@@ -59,7 +60,7 @@ export default memo(function WorkspaceChanges({
 }) {
   const localize = useLocalize();
   const panelId = useId();
-  const [isExpanded, setIsExpanded] = useState(false);
+  const [isExpanded, setIsExpanded] = usePanelChoice('workspace', true);
   const { style, ref } = useExpandCollapse(isExpanded);
   const count = attachments.length;
   const countLabel = localize(count === 1 ? 'com_ui_one_file_changed' : 'com_ui_n_files_changed', {
@@ -81,7 +82,7 @@ export default memo(function WorkspaceChanges({
         aria-expanded={isExpanded}
         aria-controls={panelId}
         aria-label={`${localize('com_ui_workspace_changes')}: ${countLabel}`}
-        onClick={() => setIsExpanded((previous) => !previous)}
+        onClick={() => setIsExpanded(!isExpanded)}
         className="text-text-secondary max-w-full py-1 pr-2 font-normal"
       >
         <Files className="size-4 shrink-0" aria-hidden="true" />

@@ -1,11 +1,13 @@
 import { z } from 'zod';
 import JSZip from 'jszip';
 import yauzl from 'yauzl';
+import { isAxiosError } from 'axios';
 import { SKILL_NAME_MAX_LENGTH } from 'librechat-data-provider';
 import type { GitHubSkillChoices } from 'librechat-data-provider';
 import type { AxiosInstance } from 'axios';
 import type { ImportLimits } from './limits';
 import { createSSRFSafeAgents } from '~/auth/agent';
+import { gitHubRateLimit } from '~/pulls/github';
 import { parseSkillMarkdown } from './parse';
 import { readZipEntry } from './archive';
 
@@ -70,6 +72,8 @@ export function createSkillRepoDownload(client: Pick<AxiosInstance, 'get'>): Ski
       httpsAgent,
       proxy: false,
       maxRedirects: 0,
+      // Keep ZIP bytes intact and body-only rate limit messages readable.
+      headers: { 'Accept-Encoding': 'identity' },
       decompress: false,
       maxContentLength: limit,
       responseType: 'arraybuffer',
@@ -116,10 +120,55 @@ function inspect(buffer: Buffer, maxFiles: number): Promise<string> {
   });
 }
 
-type Result =
-  | { error: string; status: number }
-  | GitHubSkillChoices
-  | { zip: JSZip; originalname: string };
+type Failure = { error: string; status: number; retryAt?: number };
+
+async function downloadFailure(error: unknown): Promise<Failure> {
+  const unavailable = { status: 502, error: 'github_unavailable' };
+  if (!isAxiosError<Buffer>(error)) {
+    return unavailable;
+  }
+  const { code, response } = error;
+  const status = response?.status;
+  // The download's only cancellation signal is its configured deadline.
+  if (code === 'ERR_CANCELED' || code === 'ETIMEDOUT' || status === 408 || status === 504) {
+    return { status: 504, error: 'github_timeout' };
+  }
+  // Axios also uses ERR_BAD_RESPONSE for upstream 5xx responses.
+  if (
+    status === 413 ||
+    (code === 'ERR_BAD_RESPONSE' && error.message.startsWith('maxContentLength size of '))
+  ) {
+    return { status: 413, error: 'skill_repository_too_large' };
+  }
+  if (response && (status === 403 || status === 429)) {
+    const headers = new Headers();
+    for (const name of ['retry-after', 'x-ratelimit-remaining', 'x-ratelimit-reset']) {
+      const value = response.headers[name];
+      if (typeof value === 'string') {
+        headers.set(name, value);
+      }
+    }
+    const body = response.data?.toString('utf8', 0, 2000);
+    const limit = await gitHubRateLimit(new Response(body, { status, headers }));
+    if (limit) {
+      // The shared parser also suggests a default backoff for secondary limits.
+      // Show a clock time only when GitHub actually supplied one.
+      const hinted = headers.has('retry-after') || headers.has('x-ratelimit-reset');
+      const retryAt = Date.now() + (limit.waitMs ?? 0);
+      return {
+        status: 429,
+        error: 'github_rate_limited',
+        ...(hinted && limit.waitMs && Number.isFinite(new Date(retryAt).getTime()) && { retryAt }),
+      };
+    }
+  }
+  if (status === 401 || status === 403 || status === 404) {
+    return { status: 404, error: 'skill_repository_not_found' };
+  }
+  return unavailable;
+}
+
+type Result = Failure | GitHubSkillChoices | { zip: JSZip; originalname: string };
 
 export async function resolveGitHubSkill(
   body: unknown,
@@ -138,8 +187,8 @@ export async function resolveGitHubSkill(
   let buffer: Buffer;
   try {
     buffer = await download(archive, limits.maxZipBytes, timeout);
-  } catch {
-    return { status: 502, error: 'skill_download_failed' };
+  } catch (error) {
+    return downloadFailure(error);
   }
   try {
     const commit = await inspect(buffer, limits.maxEntries);

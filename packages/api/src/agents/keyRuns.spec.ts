@@ -8,7 +8,9 @@ import {
   createKeyRunResume,
   createResumeSettler,
   createKeyRunRecorder,
+  createLostKeyRunEnder,
 } from '.';
+import type { StoredResponseRecord } from '@librechat/data-schemas';
 import type { ChatCompletionRunEnvelope } from './envelope';
 import type { GenerationJob } from '~/types/stream';
 import type { KeyRunRequest } from './keyRuns';
@@ -18,6 +20,7 @@ import { readResumeJob } from '~/schedules/resume';
 import { asTurn } from '~/agents/chat/turn.helper';
 import { GenerationJobManager } from '~/stream';
 import { executeAgentRun } from './remote/host';
+import * as workers from './responses/worker';
 
 jest.mock('~/stream', () => ({
   GenerationJobManager: {
@@ -403,6 +406,106 @@ describe('API key run records', () => {
       }),
     ).catch(() => undefined);
     expect(await models.AgentKeyRun.countDocuments()).toBe(0);
+  });
+});
+
+describe('runs of a server that is gone', () => {
+  it('names no server on the record of a channel run', async () => {
+    const recorder = createKeyRunRecorder({ ...methods, processId: async () => 'server' });
+    const worker = jest
+      .spyOn(workers, 'getBackgroundResponseWorkerRecord')
+      .mockReturnValue({ requestKey: 'channel:0123456789abcdef' } as StoredResponseRecord);
+    const req = apiRequest();
+    await within(req, async () => {
+      await recorder
+        .open(req, { runId: 'resp_in_channel', entry: 'responses', background: true })
+        ?.start();
+    });
+    worker.mockRestore();
+
+    const run = await models.AgentKeyRun.findOne({ runId: 'resp_in_channel' }).lean();
+    expect(run?.state).toBe('running');
+    expect(run?.processId).toBeUndefined();
+  });
+
+  it('ends their records as their responses say, and leaves those of a living server', async () => {
+    const start = async (runId: string, processId: string) => {
+      const recorder = createKeyRunRecorder({ ...methods, processId: async () => processId });
+      const req = apiRequest();
+      await within(req, async () => {
+        await recorder.open(req, { runId, entry: 'responses', background: true })?.start();
+      });
+    };
+    await start('resp_stream', 'gone');
+    await start('resp_saved', 'gone');
+    await start('resp_open', 'gone');
+    await start('resp_channel', 'gone');
+    await start('resp_paused', 'gone');
+    await start('resp_approved', 'gone');
+    await start('resp_other', 'alive');
+    type Status = 'completed' | 'in_progress' | 'requires_action' | 'failed';
+    type Stored = { status: Status; resume?: StoredResponseRecord['resume'] };
+    const responses: Record<string, Stored> = {
+      resp_saved: { status: 'completed' },
+      resp_open: { status: 'in_progress' },
+      // Whoever ends a channel's response, it records no process.
+      resp_channel: { status: 'in_progress' },
+      // Its server died after the pause was saved and before this record said so.
+      resp_paused: { status: 'requires_action' },
+      // Its pause was answered, so another server is taking the run up.
+      resp_approved: {
+        status: 'requires_action',
+        resume: { state: 'reserved' } as Stored['resume'],
+      },
+    };
+    let back = true;
+    const end = createLostKeyRunEnder({
+      isProcessGone: async () => !back,
+      listProcessKeyRuns: methods.listProcessKeyRuns,
+      closeProcessKeyRun: methods.closeProcessKeyRun,
+      readResponse: async (_owner, id) => responses[id] ?? null,
+      onError: (error) => {
+        throw error;
+      },
+    });
+    const states = async () =>
+      Object.fromEntries(
+        (await models.AgentKeyRun.find({}).lean()).map((run) => [
+          run.runId,
+          [run.state, run.reason, run.processId],
+        ]),
+      );
+
+    // A server that came back while its runs were read keeps them.
+    expect(await end('gone')).toBe(true);
+    expect((await states()).resp_stream).toEqual(['running', undefined, 'gone']);
+    back = false;
+
+    // The response that is still open ends first, so its run stays.
+    expect(await end('gone')).toBe(true);
+    expect(await states()).toEqual({
+      resp_stream: ['failed', 'run_process_lost', undefined],
+      resp_saved: ['succeeded', undefined, undefined],
+      resp_open: ['running', undefined, 'gone'],
+      resp_channel: ['running', undefined, 'gone'],
+      resp_paused: ['paused', undefined, undefined],
+      resp_approved: ['running', undefined, 'gone'],
+      resp_other: ['running', undefined, 'alive'],
+    });
+    responses.resp_open = { status: 'completed' };
+    responses.resp_channel = { status: 'failed' };
+    responses.resp_approved = { status: 'completed' };
+    expect(await end('gone')).toBe(false);
+    expect(await states()).toMatchObject({
+      resp_open: ['succeeded', undefined, undefined],
+      resp_channel: ['failed', 'run_process_lost', undefined],
+    });
+
+    // A server that accepted the answer to a pause takes the record up again, and ends the same.
+    await methods.claimPausedKeyRun(owner, 'resp_paused', 'gone');
+    responses.resp_paused = { status: 'failed' };
+    expect(await end('gone')).toBe(false);
+    expect((await states()).resp_paused).toEqual(['failed', 'run_process_lost', undefined]);
   });
 });
 

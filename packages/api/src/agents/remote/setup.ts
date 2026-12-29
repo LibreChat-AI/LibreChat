@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import { ResourceType } from 'librechat-data-provider';
+import { EModelEndpoint, ResourceType, paramEndpoints } from 'librechat-data-provider';
 import type {
   InitializeAgentDbMethods,
   InitializeAgentParams,
@@ -13,10 +13,12 @@ import type { AdmittedRemoteRun } from './admission';
 import type { AgentRunEnvelope } from '../envelope';
 import { createToolLoader, prepareAgentRun } from '../prepare';
 import { createConfiguredTurnUsage } from '~/insights/record';
+import { resolveAgentAttachmentLimits } from '../attachments';
 import { createAgentTokenConfigResolver } from '../usage';
 import { collectLoadedAgents } from '../instructions/run';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { initializeAgent } from '../initialize';
+import { readNamedFileIds } from './named';
 
 export interface RemoteSetupParams
   extends Pick<AdmittedRemoteRun, 'agent' | 'runtime'>,
@@ -42,7 +44,7 @@ export interface RemoteRunSetup extends RemoteRunAgents<RemoteToolContext> {
   turnUsage?: InitializeAgentDbMethods['turnUsage'];
   primaryConfig: InitializedAgent;
   /** What each agent of the run is told about the person. */
-  readMemories: OpenAIRunContextParams['readMemories'];
+  memories: ReturnType<RemoteAgentServices['openMemories']>;
   /** Every skill the caller may see, also outside the scope of this agent. */
   accessibleSkillIds: NonNullable<InitializeAgentParams['accessibleSkillIds']>;
   /** Every agent whose own content reaches a model: the run's agents and their subagents. */
@@ -68,7 +70,7 @@ export async function setUpRemoteAgentRun(
   {
     agent,
     runtime,
-    envelope: { principal, payload },
+    envelope,
     isResume,
     executionContext,
     conversationId,
@@ -91,7 +93,14 @@ export async function setUpRemoteAgentRun(
   },
 ): Promise<RemoteRunSetup> {
   const { appConfig, getEndpointModels } = services;
+  const { principal, payload } = envelope;
   const { userId, role } = principal;
+  const endpoint = agent.endpoint ?? agent.provider;
+  const { fileLimit } = resolveAgentAttachmentLimits({
+    endpoint,
+    fileConfig: appConfig?.fileConfig,
+    endpointType: paramEndpoints.has(endpoint) ? undefined : EModelEndpoint.custom,
+  });
   // API-only: under `remoteApi.integrations.mode: delegated`, a personal key's run may use only
   // the MCP servers and tools its owner granted that key for this agent.
   await services.prepareGrant({ executionContext, signal });
@@ -138,8 +147,10 @@ export async function setUpRemoteAgentRun(
       appConfig,
       isResume,
       conversationId,
-      /** API-only: a caller sends its files inside its messages, which are admitted apart. */
+      /** API-only: a caller sends its files inside its messages. `resolveRemoteInputFiles` checks
+       *  them and gives them to the model; here the tools learn which ones there are. */
       requestFiles: [],
+      namedFileIds: readNamedFileIds(envelope, fileLimit),
       /** API-only: an API agent reaches others only by handoff, never by the deprecated chain. */
       agentChain: false,
       /** API-only: no later turn of an API run would report what a tool does after the run, so
@@ -207,7 +218,7 @@ export async function setUpRemoteAgentRun(
   );
   const { access, primaryConfig } = prepared;
   const { accessibleSkillIds } = access;
-  const readMemories = services.openMemories({
+  const memories = services.openMemories({
     primary: primaryConfig,
     withheld: payload.memory === 'none',
   });
@@ -223,7 +234,7 @@ export async function setUpRemoteAgentRun(
       listAlwaysApplySkills,
       getAccessibleMcpServerNames: db.getAccessibleMcpServerNames,
       getRunContext: () => ({
-        readMemories,
+        readMemories: memories.read,
         ...getMCP(),
         user: services.user,
         logger,
@@ -254,7 +265,7 @@ export async function setUpRemoteAgentRun(
     ...discovered,
     turnUsage,
     primaryConfig,
-    readMemories,
+    memories,
     accessibleSkillIds,
     modelBoundAgents: collectLoadedAgents(discovered.runAgents),
     resolveEndpointTokenConfig,

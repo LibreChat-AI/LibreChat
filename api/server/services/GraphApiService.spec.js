@@ -24,10 +24,8 @@ jest.mock('~/server/services/Files/strategies', () => ({
   getStrategyFunctions: jest.fn(),
 }));
 
-const mongoose = require('mongoose');
 const client = require('openid-client');
 const { getOpenIdProxyDispatcher } = require('@librechat/api');
-const { MongoMemoryServer } = require('mongodb-memory-server');
 const { Client } = require('@microsoft/microsoft-graph-client');
 const { getOpenIdConfig } = require('~/strategies/openidStrategy');
 const getLogStores = require('~/cache/getLogStores');
@@ -45,22 +43,10 @@ const PROXY_ENV_KEYS = [
 ];
 
 describe('GraphApiService', () => {
-  let mongoServer;
   let mockGraphClient;
   let mockTokensCache;
   let mockOpenIdConfig;
   let savedProxyEnv;
-
-  beforeAll(async () => {
-    mongoServer = await MongoMemoryServer.create();
-    const mongoUri = mongoServer.getUri();
-    await mongoose.connect(mongoUri);
-  });
-
-  afterAll(async () => {
-    await mongoose.disconnect();
-    await mongoServer?.stop();
-  });
 
   afterEach(() => {
     // Clean up environment variables
@@ -74,9 +60,8 @@ describe('GraphApiService', () => {
     }
   });
 
-  beforeEach(async () => {
+  beforeEach(() => {
     jest.clearAllMocks();
-    await mongoose.connection.dropDatabase();
 
     savedProxyEnv = {};
     for (const key of PROXY_ENV_KEYS) {

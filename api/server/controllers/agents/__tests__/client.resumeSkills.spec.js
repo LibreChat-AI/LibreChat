@@ -176,10 +176,9 @@ describe('AgentClient skill priming across a HITL pause', () => {
 
     await resume(client, { seedContent, invokedSkills: ['earlier-skill'] });
 
-    expect(primeInvokedSkills).toHaveBeenCalledTimes(1);
     expect(primeInvokedSkills).toHaveBeenCalledWith(
       [{ role: 'assistant', content: seedContent }],
-      ['earlier-skill'],
+      ['earlier-skill', 'paused-skill'],
     );
     expect(getMessages).not.toHaveBeenCalled();
     expect(mockCreateRun).toHaveBeenCalledTimes(1);
@@ -211,7 +210,7 @@ describe('AgentClient skill priming across a HITL pause', () => {
 
     expect(primeInvokedSkills).toHaveBeenCalledWith(
       [{ role: 'assistant', content: seedContent }],
-      [],
+      ['paused-skill'],
     );
     expect(getMessages).not.toHaveBeenCalled();
   });

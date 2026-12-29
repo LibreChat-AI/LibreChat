@@ -1,5 +1,5 @@
 import { Constants, MAX_FILE_TEXT_PREVIEW_LENGTH } from 'librechat-data-provider';
-import type { TFile, TMessage } from 'librechat-data-provider';
+import type { PluginNote, TFile, TMessage } from 'librechat-data-provider';
 import { withoutTraceRefs } from '../langfuse/trace';
 
 /** Shared wire bounds, not deployment settings. */
@@ -229,6 +229,22 @@ export function stripProviderItems<T>(content: T): T {
   return (stripped ?? content) as T;
 }
 
+/** Message content from outside, without what only the server writes into its parts. */
+export function withoutServerParts<T>(content: T): T {
+  const stripped = stripProviderItems(content);
+  if (!Array.isArray(stripped) || !stripped.some(hasPluginNotes)) {
+    return stripped;
+  }
+  return stripped.map((part) => {
+    if (!hasPluginNotes(part)) return part;
+    const { pluginContext: _notes, ...rest } = part;
+    return rest;
+  }) as T;
+}
+
+const hasPluginNotes = (part: unknown): part is { pluginContext: unknown } =>
+  part != null && typeof part === 'object' && 'pluginContext' in part;
+
 /**
  * A reasoning delta without the signed blocks of the reasoning parts it carries, for the
  * client stream. The same object when it carries none.
@@ -421,6 +437,7 @@ type ServerRecords =
   | 'trigger'
   | 'providerItems'
   | 'imageEdit'
+  | 'pluginContext'
   | 'langfuseSampled'
   | 'langfuseRunId'
   | 'langfuseDestinationIds'
@@ -440,15 +457,17 @@ export function withoutServerRecords<T extends object>(
     trigger: _trigger,
     providerItems: _items,
     imageEdit: _area,
+    pluginContext: _notes,
     ...rest
   } = message as T & {
     trigger?: unknown;
     providerItems?: unknown;
     imageEdit?: unknown;
+    pluginContext?: unknown;
     content?: unknown;
   };
   if (Array.isArray(rest.content)) {
-    rest.content = stripProviderItems(rest.content);
+    rest.content = withoutServerParts(rest.content);
   }
   return withoutTraceRefs(rest as Parameters<typeof withoutTraceRefs>[0]) as Omit<
     T,
@@ -462,7 +481,8 @@ type ForkPrivateFields = 'privateText' | 'privacyRevision' | 'privateTextTokens'
  * Removes server-private provenance, trace refs, and provider items from a cloned message
  * before saving a conversation fork. A remote agent's context stays with the original too: two
  * chats that shared it would read each other's later messages. The API key that received an answer
- * stays there as well: it received none in the copy.
+ * stays there as well: it received none in the copy. So does what plugins said as the chat started,
+ * because the copy starts on its own.
  */
 export function withoutForkPrivateFields<T extends object>(
   message: T,
@@ -473,10 +493,12 @@ export function withoutForkPrivateFields<T extends object>(
     privateTextTokens: _privateTextTokens,
     providerItems: _providerItems,
     contextMeta,
+    pluginContext,
     ...rest
   } = message as T &
     Partial<Record<ForkPrivateFields, unknown>> & {
       content?: unknown;
+      pluginContext?: PluginNote[] | null;
       contextMeta?: { a2a?: unknown } | null;
       metadata?: { responseReceipt?: { keyId?: string } } | null;
     };
@@ -488,8 +510,10 @@ export function withoutForkPrivateFields<T extends object>(
     rest.metadata = { ...rest.metadata, responseReceipt };
   }
   const { a2a: _a2a, ...calibration } = contextMeta ?? {};
+  const notes = pluginContext?.filter((note) => note.isStart !== true) ?? [];
   return {
     ...withoutTraceRefs(rest as Parameters<typeof withoutTraceRefs>[0]),
     ...(contextMeta != null && { contextMeta: calibration }),
+    ...(notes.length > 0 && { pluginContext: notes }),
   } as Omit<T, ForkPrivateFields> & { langfuseSampled: false };
 }

@@ -1,5 +1,6 @@
 const express = require('express');
 const {
+  checkDirectCall,
   reportLocatorTraversalFailure,
   createResetToolApprovalController,
   createContentFilter,
@@ -12,7 +13,7 @@ const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { resolveAllMcpConfigs } = require('~/server/services/MCP');
 const { getMCPServerTools } = require('~/server/services/Config');
 const { getAvailableTools } = require('~/server/controllers/PluginController');
-const { toolCallLimiter } = require('~/server/middleware');
+const { toolCallLimiter, strictConfigMiddleware } = require('~/server/middleware');
 
 const approvalStorage = require('~/models');
 const router = express.Router();
@@ -79,6 +80,13 @@ router.get('/:toolId/auth', verifyToolAuth);
  * @param {object} req.body - Request body
  * @returns {object} Result of code execution
  */
-router.post('/:toolId/call', toolCallLimiter, filterToolArguments, callTool);
+router.post(
+  '/:toolId/call',
+  toolCallLimiter,
+  strictConfigMiddleware,
+  filterToolArguments,
+  checkDirectCall,
+  callTool,
+);
 
 module.exports = router;

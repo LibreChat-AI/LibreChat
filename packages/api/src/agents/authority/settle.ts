@@ -1,5 +1,6 @@
-import { logger } from '@librechat/data-schemas';
-import { ViolationTypes } from 'librechat-data-provider';
+import { logger, redactKeys } from '@librechat/data-schemas';
+import { ErrorTypes, ViolationTypes } from 'librechat-data-provider';
+import type { RunRefusedReason } from 'librechat-data-provider';
 import type { SubjectAdapter, SubjectInput, Settle } from './subject';
 import type { SavedRun } from './context';
 import { createTriggerExecutionContext, restoreExecutionContext } from './context';
@@ -11,6 +12,9 @@ type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0];
 /** A turn's outcome as the chat route has it, without the context the settler reads itself. */
 export type TurnOutcome = Omit<Settle, 'executionContext'>;
 
+/** What is kept of a run that found its agent gone. */
+export const AGENT_GONE: RunRefusedReason = 'no_access';
+
 /** How a triggered run's turn that threw ended, for its subject to record. */
 export type TurnFailure = Pick<Settle, 'status' | 'error'>;
 
@@ -19,12 +23,14 @@ export type TurnFailure = Pick<Settle, 'status' | 'error'>;
  * finalized: finalizing a job aborts its controller whatever the job ended as, so a signal read
  * afterwards reports every failure as a stop. A turn stopped, or whose schedule ended, was
  * interrupted. One refused for its owner's balance was skipped for it, which a key's event run
- * reports as `failed` with `insufficient_quota`. Anything else is an error.
+ * reports as `failed` with `insufficient_quota`. One whose agent is gone keeps that reason, as a
+ * run that the route's own check refuses does. Anything else is an error.
  */
 export function classifyTurnFailure(error: unknown, aborted = false): TurnFailure {
   const fields: { message?: unknown; code?: unknown } =
     error != null && typeof error === 'object' ? error : {};
-  const message = typeof fields.message === 'string' ? fields.message : undefined;
+  /** The outcome is kept on a run record, which a key in a provider's text must not reach. */
+  const message = typeof fields.message === 'string' ? redactKeys(fields.message) : undefined;
   const { code } = fields;
   if (aborted || code === 'SCHEDULE_NO_LONGER_ACTIVE') {
     return { status: 'interrupted', error: message };
@@ -32,6 +38,7 @@ export function classifyTurnFailure(error: unknown, aborted = false): TurnFailur
   if (message?.includes(ViolationTypes.TOKEN_BALANCE)) {
     return { status: 'skipped_balance' };
   }
+  if (code === ErrorTypes.AGENT_NOT_FOUND) return { status: 'error', error: AGENT_GONE };
   return { status: 'error', error: message || 'Generation failed' };
 }
 

@@ -12,6 +12,7 @@ import {
   createTerminalRunErrorObserver,
 } from './terminal';
 import { ContentFilterError } from '../../middleware/contentFilter';
+import { RunGrantPolicyError } from '../authority/policy';
 import { validateEndpointURL } from '~/auth/domain';
 import { SdkAgentRuntimeError } from '../sdk';
 import { getHostErrorMessage } from './host';
@@ -85,7 +86,7 @@ describe('terminal agent-run error logging', () => {
         JSON.stringify({
           type: 'upstream_model_error',
           status: 400,
-          message: '400 Request rejected: this prompt cannot be masked safely',
+          message: 'Request rejected: this prompt cannot be masked safely',
         }),
     );
   });
@@ -562,6 +563,8 @@ describe('terminal agent-run error logging', () => {
 });
 
 describe('getUserFacingGenerationError', () => {
+  /** A fallback is this host's own sentence, so it carries the mark that names no provider. */
+  const own = (message: string) => JSON.stringify({ type: 'host_error', message });
   const protectedConfig = {
     filters: {
       messages: {
@@ -576,7 +579,7 @@ describe('getUserFacingGenerationError', () => {
   it('replaces a raw exception message with the fallback while a content policy is active', () => {
     const error = new Error('400 Bad Request: prompt "PRIVATE-PROMPT" was rejected');
     expect(getUserFacingGenerationError(error, protectedConfig, 'Generation failed')).toBe(
-      'Generation failed',
+      own('Generation failed'),
     );
   });
 
@@ -586,10 +589,10 @@ describe('getUserFacingGenerationError', () => {
       'request to https://api.example.test/[redacted] failed',
     );
     expect(getUserFacingGenerationError(new Error('  '), undefined, 'Generation failed')).toBe(
-      'Generation failed',
+      own('Generation failed'),
     );
     expect(getUserFacingGenerationError('PRIVATE-STRING', undefined, 'Generation failed')).toBe(
-      'Generation failed',
+      own('Generation failed'),
     );
   });
 
@@ -660,13 +663,13 @@ describe('getUserFacingGenerationError', () => {
   it('treats JSON with an unknown type as an ordinary message', () => {
     const untyped = JSON.stringify({ type: 'PRIVATE-TYPE', prompt: 'PRIVATE-PROMPT' });
     expect(getUserFacingGenerationError(new Error(untyped), protectedConfig, 'fallback')).toBe(
-      'fallback',
+      own('fallback'),
     );
     expect(getUserFacingGenerationError(new Error('[1,2]'), protectedConfig, 'fallback')).toBe(
-      'fallback',
+      own('fallback'),
     );
     expect(getUserFacingGenerationError(new Error('{not json'), protectedConfig, 'fallback')).toBe(
-      'fallback',
+      own('fallback'),
     );
   });
 
@@ -720,7 +723,7 @@ describe('getUserFacingGenerationError', () => {
     ).toBe(JSON.stringify({ type: ErrorTypes.MODEL_RATE_LIMIT }));
   });
 
-  it('keeps the host-authored message of a content policy block under protection', () => {
+  it('keeps what a content filter found next to its sentence under protection', () => {
     const error = new ContentFilterError({
       detectorId: 'pii-pattern',
       ruleId: 'bearer_header',
@@ -731,9 +734,19 @@ describe('getUserFacingGenerationError', () => {
       fragmentId: 'generated-file',
       fragmentPath: '/content',
     });
-    expect(
-      getUserFacingGenerationError(new Error('wrapped', { cause: error }), protectedConfig, 'x'),
-    ).toBe('Submitted content contains a Bearer token. Remove it and try again.');
+    const text = getUserFacingGenerationError(
+      new Error('wrapped', { cause: error }),
+      protectedConfig,
+      'x',
+    );
+    expect(JSON.parse(text)).toEqual({
+      error: 'content_filter_block',
+      message: 'Submitted content contains a Bearer token. Remove it and try again.',
+      source: 'file',
+      field: 'content',
+      rule: 'bearer_header',
+      started: true,
+    });
   });
 });
 
@@ -1039,6 +1052,11 @@ describe('provider errors a reader is shown', () => {
       }),
       'Deserialization error: stop must be a list',
     ],
+    [
+      'an OpenAI-compatible provider, whose library puts the status in front',
+      failure('400 Stand-in refusal: the 400 is its own.', { status: 400 }),
+      'Stand-in refusal: the 400 is its own.',
+    ],
   ])('shows only the provider sentence: %s', (_name, error, sentence) => {
     expect(payload(show(error))).toMatchObject({
       type: ErrorTypes.UPSTREAM_MODEL_ERROR,
@@ -1076,6 +1094,16 @@ describe('provider errors a reader is shown', () => {
       failure('Google request failed with status code 429: ', { response: { status: 429 } }),
     ],
     ['no body and no status', failure('(no status code or body)', { code: 'rate_limit_exceeded' })],
+    [
+      'the sentence Vertex writes when it kept no body',
+      failure('Google request failed with status code 429', { response: { status: 429 } }),
+    ],
+    [
+      'the line Google writes for a gateway page',
+      failure('[GoogleGenerativeAI Error]: Google request failed: 502 Bad Gateway', {
+        status: 502,
+      }),
+    ],
     ['a very long HTML page', failure(`502 <html>${'a'.repeat(40_000)}</html>`, { status: 502 })],
     [
       'a very long HTML page from Vertex',
@@ -1126,8 +1154,108 @@ describe('provider errors a reader is shown', () => {
     expect(text).toBe('Rejected key sk-[REDACTED] for this team');
   });
 
+  it.each([
+    ['an unclassified failure', { status: 400 }],
+    ['a classified failure', { status: 429, lc_error_code: 'MODEL_RATE_LIMIT' }],
+  ])('removes keys from the provider sentence on every path of %s', (_name, fields) => {
+    const said =
+      'Rejected {"x-api-key":"MADEUPVALUE0000"} and AIzaMADEUP-0000000000000 (req_01, gpt-4o).';
+    const error = failure(`${fields.status} ${anthropic('invalid_request_error', said)}`, fields);
+
+    for (const text of [
+      show(error),
+      getUserFacingRequestError('Failed', error as Error),
+      getUserFacingGenerationError(error, undefined, 'fallback'),
+    ]) {
+      expect(text).not.toContain('MADEUPVALUE0000');
+      expect(text).not.toContain('AIzaMADEUP');
+      expect(text).toContain('(req_01, gpt-4o).');
+    }
+  });
+
+  it('removes a key before cutting the sentence to its limit', () => {
+    const observer = createTerminalRunErrorObserver({
+      logger: { error: jest.fn() },
+      source: '[Agent API]',
+      protectionEnabled: false,
+      maxProviderErrorChars: 20,
+    });
+    const error = failure('400 Bad key: AIzaMADEUP-0000000000000', { status: 400 });
+    observer.modelCallback.handleLLMError(error);
+
+    const shown = payload(observer.getUserFacingError(error, () => 'fallback'));
+
+    expect(shown.message).toBe('Bad key: AIza[REDACT');
+  });
+
   it('does not call a refusal of its own a provider rate limit', () => {
     const own = failure('Too many shared links', { status: 429 });
     expect(getUserFacingRequestError('Failed', own as Error)).toBe('Failed: Too many shared links');
+  });
+});
+
+describe('a failure LibreChat raised itself', () => {
+  const message = 'Agent "Helper" is configured to use MCP tools, but none are available.';
+  const own = () =>
+    Object.assign(new Error(message), {
+      code: 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE',
+      status: 503,
+    });
+  const typed = { type: 'host_error', code: 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE', message };
+  const protectedConfig = {
+    filters: {
+      messages: {
+        pii: {
+          starterPatterns: [],
+          customPatterns: [{ id: 'private', label: 'private value', regex: 'PRIVATE' }],
+        },
+      },
+    },
+  };
+
+  it('publishes a typed error with its code and message', () => {
+    expect(JSON.parse(getUserFacingGenerationError(own(), {}, 'Generation failed'))).toEqual(typed);
+  });
+
+  it('keeps the sentence of a failed run around the typed error, for older clients', () => {
+    const base = 'An error occurred while processing the request';
+    expect(getUserFacingRequestError(base, own(), {})).toBe(`${base}: ${JSON.stringify(typed)}`);
+  });
+
+  it('keeps only the fallback and the type while a content policy is active', () => {
+    expect(getUserFacingGenerationError(own(), protectedConfig, 'Generation failed')).toBe(
+      '{"type":"host_error","message":"Generation failed"}',
+    );
+  });
+
+  it('names no server or agent of an MCP refusal that writes them into its message', () => {
+    const refusal = new RunGrantPolicyError('consent_revoked', 'internal-jira', 'agent_1');
+    const stored = getUserFacingGenerationError(refusal, {}, 'Generation failed');
+    expect(JSON.parse(stored)).toEqual({
+      type: 'host_error',
+      code: refusal.code,
+      message: refusal.code,
+    });
+  });
+
+  it('leaves a connection failure of a provider client unmarked', () => {
+    class APIConnectionError extends Error {}
+    expect(
+      getUserFacingGenerationError(
+        new APIConnectionError('Connection error.'),
+        protectedConfig,
+        'Generation failed',
+      ),
+    ).toBe('Generation failed');
+  });
+
+  it('leaves a provider failure unmarked', () => {
+    const provider = Object.assign(new Error('The server had an error.'), { status: 500 });
+    expect(getUserFacingGenerationError(provider, {}, 'Generation failed')).toBe(
+      'The server had an error.',
+    );
+    expect(getUserFacingGenerationError(provider, protectedConfig, 'Generation failed')).toBe(
+      'Generation failed',
+    );
   });
 });

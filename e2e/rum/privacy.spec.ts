@@ -276,6 +276,13 @@ for (const mode of ['proxy', 'direct'] as const) {
           credential: true,
         },
         {
+          path: '/api/messages/convo-1/owner-text',
+          method: 'POST',
+          requestBody: JSON.stringify({ messageIds: ['msg-1'] }),
+          responseBody: JSON.stringify({ messages: [{ messageId: 'msg-1', text: secret }] }),
+          credential: true,
+        },
+        {
           path: '/api/agents/chat',
           method: 'POST',
           requestBody: JSON.stringify({ text: 'normal-chat-request' }),

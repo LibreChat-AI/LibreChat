@@ -47,6 +47,7 @@ import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
 import { createResponseTurn } from '~/agents/responses/turn';
 import { createAgentRunEnvelope } from '~/agents/envelope';
 import { buildPendingAction } from '~/agents/hitl/policy';
+import { createRemoteTextRedaction } from '~/protection';
 import { executeAgentRun } from '~/agents/remote/host';
 import { selfOriginFromAddress } from '~/app/origin';
 import { GenerationJobManager } from '~/stream';
@@ -355,11 +356,18 @@ export async function serve(options: Partial<A2AServingConfig> = {}) {
     const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
   });
   const origin = selfOriginFromAddress(server.address())!;
+  const redaction = createRemoteTextRedaction({
+    getFilters: () => config.filters,
+    getLegacyPii: () => undefined,
+    getKey: () => 'ab'.repeat(32),
+    store: db,
+  });
   const a2aServer = createA2AServer({
     origin,
     onError,
     getBaseConfig,
     appOrigin: 'https://chat.example/',
+    redact: redaction.message,
     jobs: GenerationJobManager,
     tasks: createResponseTasks(mongoose),
     responses: { ...host.responses, submit: host.submitInteractiveReview },

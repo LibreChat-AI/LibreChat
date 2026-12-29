@@ -1,7 +1,6 @@
 import {
   ErrorTypes,
   isFailurePart,
-  PII_MARKER_TYPES,
   PRIVATE_TEXT_MARKER,
   decideDestinationWrite,
   destinationPolicyVersion,
@@ -16,12 +15,20 @@ import type { RequestHandler, Request, Response } from 'express';
 import type { MessageMethods } from '@librechat/data-schemas';
 import type { PrivateTextCipher, TextKey } from './crypto';
 import type { AssistantConfig } from '../assistant';
+import type { UserTextKeyOptions } from './keys';
+import {
+  DISCORD_EVENT_SOURCE,
+  SUBSCRIPTION_SOURCE,
+  readEventSource,
+  readTurnKind,
+} from '../../agents/chat/origin';
 import { ContentFilterError, isContentFilterError } from '../../middleware/contentFilter';
+import { createWriterKeys, findPrivateTexts, messageText, replacesText } from './redact';
+import { createPrivateTextCipher, createUserTextCipher } from './crypto';
+import { FIXED_SCHEDULE_DISPATCH_PATH } from '../../crypto/jwt';
 import { authorizeAssistantPersistence } from '../assistant';
-import { createPiiTextTransformer } from '../transform';
-import { isTriggered } from '../../agents/chat/origin';
-import { createPrivateTextCipher } from './crypto';
 import { inspectContent } from '../runtime';
+import { UNPROTECTED } from '../label';
 
 interface PrivateTextMessage {
   messageId?: string;
@@ -32,12 +39,17 @@ interface PrivateTextMessage {
   privateTextTokens?: readonly string[];
 }
 
-interface Capture {
+interface TextOwner {
   readonly userId: string;
   readonly tenantId: string;
+}
+
+interface Capture extends TextOwner {
   readonly revision: string;
   readonly text: string;
   readonly envelope: string;
+  /** The owner's own key, in base64. Absent for text under the deployment's text key. */
+  readonly key?: string;
   readonly cipher: PrivateTextCipher;
   readonly admission: Promise<boolean>;
   readonly admit: (allowed: boolean) => void;
@@ -45,16 +57,12 @@ interface Capture {
   readonly admissionState: () => boolean | undefined;
 }
 
-const newMarker = new RegExp(`\\[(${PII_MARKER_TYPES})_(\\d+)\\]`, 'g');
 const storedMarker = new RegExp(PRIVATE_TEXT_MARKER, 'g');
 const wholeMarker = new RegExp(`^${PRIVATE_TEXT_MARKER}$`);
 
 const captures = new WeakMap<object, Capture>();
 
-function capture(
-  req: object,
-  protectedText: Pick<Capture, 'userId' | 'tenantId' | 'revision' | 'text' | 'envelope' | 'cipher'>,
-): void {
+function capture(req: object, protectedText: SealedPrivateText & Pick<Capture, 'cipher'>): void {
   let resolveAdmission!: (allowed: boolean) => void;
   let admissionResult: boolean | undefined;
   const admission = new Promise<boolean>((resolve) => {
@@ -77,19 +85,26 @@ function capture(
 /** What the process that runs a turn needs of its protected text: the original only sealed. */
 export type SealedPrivateText = Pick<
   Capture,
-  'userId' | 'tenantId' | 'revision' | 'text' | 'envelope'
+  'userId' | 'tenantId' | 'revision' | 'text' | 'envelope' | 'key'
 >;
 
 export function readSealedPrivateText(req: object): SealedPrivateText | undefined {
   const found = captures.get(req);
   if (!found) return undefined;
-  const { userId, tenantId, revision, text, envelope } = found;
-  return { userId, tenantId, revision, text, envelope };
+  const { userId, tenantId, revision, text, envelope, key } = found;
+  return { userId, tenantId, revision, text, envelope, ...(key && { key }) };
 }
 
-/** Goes on with text that the ingress of another process protected with the same key. */
-export function restorePrivateText(req: object, sealed: SealedPrivateText, key: TextKey): void {
-  capture(req, { ...sealed, cipher: createPrivateTextCipher(key) });
+/**
+ * Goes on with text that the ingress of another process protected: under the owner's key where it
+ * was handed over with the text, else under the deployment's text key.
+ */
+export function restorePrivateText(req: object, sealed: SealedPrivateText, shared: TextKey): void {
+  const cipher =
+    sealed.key == null
+      ? createPrivateTextCipher(shared)
+      : createUserTextCipher(Buffer.from(sealed.key, 'base64'));
+  capture(req, { ...sealed, cipher });
 }
 
 const CONTROL_ROUTES = new Set([
@@ -107,14 +122,14 @@ export function isPreDenialTextSubmission(req: Request): boolean {
   return req.method === 'POST' && typeof req.body?.text === 'string';
 }
 
-/** Only actual interactive chat POSTs have an owner-view text sidecar in this slice. */
+/** Only a new message of a chat has an owner-view text sidecar: typed, or the prompt of a run. */
 export function isPrivateTextChatSubmission(req: Request): boolean {
   if (req.method !== 'POST' || typeof req.body?.text !== 'string') {
     return false;
   }
   const path = req.originalUrl?.split('?', 1)[0]?.replace(/\/$/, '');
   const base = '/api/agents/chat';
-  if (path === base) {
+  if (path === base || path === FIXED_SCHEDULE_DISPATCH_PATH) {
     return true;
   }
   if (path == null || !path.startsWith(`${base}/`)) {
@@ -127,8 +142,7 @@ export function isPrivateTextChatSubmission(req: Request): boolean {
 function unavailable(): ContentFilterError {
   return new ContentFilterError({
     detectorId: 'pii-pattern',
-    ruleId: 'private-text',
-    label: 'private value that could not be protected',
+    ...UNPROTECTED,
     source: 'message',
     field: 'text',
     provenance: 'user',
@@ -154,6 +168,7 @@ export function rejectUnprotectedDeniedMessage(req: PrivateTextRequest, res: Res
     res.status(400).json({
       error: ErrorTypes.CONTENT_FILTER_BLOCK,
       message: 'Private details could not be protected. Nothing was sent to the model.',
+      rule: UNPROTECTED.ruleId,
     });
     return true;
   }
@@ -165,21 +180,7 @@ export function rejectUnprotectedDeniedMessage(req: PrivateTextRequest, res: Res
     return false;
   }
   try {
-    const finding = inspectContent(
-      [
-        {
-          id: 'chat.text',
-          path: '/text',
-          text,
-          source: 'message',
-          field: 'text',
-          format: 'plain',
-          treatment: 'replaceable',
-          provenance: 'user',
-        },
-      ],
-      { filters, legacyPii },
-    );
+    const finding = inspectContent([messageText(text)], { filters, legacyPii });
     if (finding == null) {
       return false;
     }
@@ -189,18 +190,25 @@ export function rejectUnprotectedDeniedMessage(req: PrivateTextRequest, res: Res
   res.status(400).json({
     error: ErrorTypes.CONTENT_FILTER_BLOCK,
     message: 'Private details could not be protected. Nothing was sent to the model.',
+    rule: UNPROTECTED.ruleId,
   });
   return true;
 }
 
+/** What the deployment's text key seals names its owner. What a person's own key seals need not. */
+const ownerBinding = (
+  { version }: Pick<PrivateTextCipher, 'version'>,
+  { userId, tenantId }: TextOwner,
+): string[] => (version === 'v1' ? [userId, tenantId] : []);
+
+/** Where a stored original belongs: it opens for that message, revision and filtered text only. */
 export function privateTextBinding(
-  userId: string,
-  tenantId: string,
+  cipher: Pick<PrivateTextCipher, 'version'>,
+  owner: TextOwner,
   message: PrivateTextMessage,
 ): string[] {
   return [
-    userId,
-    tenantId,
+    ...ownerBinding(cipher, owner),
     message.conversationId ?? '',
     message.messageId ?? '',
     message.privacyRevision ?? '',
@@ -208,15 +216,37 @@ export function privateTextBinding(
   ];
 }
 
-/** Installed only on the authenticated interactive Agent chat router, before any content consumer. */
-export function createPrivateTextIngress(options: {
-  getFilters(req: Request): FiltersConfig | undefined;
-  getLegacyPii(req: Request): MessageFilterPiiConfig | undefined;
-  getKey(): string;
-}): RequestHandler {
-  return (req, res, next) => {
-    const rule = options.getFilters(req)?.messages?.pii;
-    if (rule?.action !== 'redact' || typeof req.body?.text !== 'string') {
+/** Event sources that start a run with a text its owner wrote. The server names the source. */
+const OWNER_EVENT_SOURCES: ReadonlySet<string> = new Set([
+  SUBSCRIPTION_SOURCE,
+  DISCORD_EVENT_SOURCE,
+]);
+
+/**
+ * Whether the text of a turn is its owner's own: they sent it now, here or in Discord, or wrote it
+ * into the schedule that is due or the subscription that an event matched. Each of these has the
+ * same `clientRequestId` on each attempt, so its markers stay. No other turn counts, also not a
+ * kind that comes later.
+ */
+function isOwnText(req: Request): boolean {
+  const kind = readTurnKind(req) ?? 'user';
+  if (kind === 'user' || kind === 'schedule') return true;
+  const source = kind === 'event' ? readEventSource(req) : undefined;
+  return source != null && OWNER_EVENT_SOURCES.has(source);
+}
+
+/** Installed only on the authenticated Agent chat router, before any content consumer. */
+export function createPrivateTextIngress(
+  options: UserTextKeyOptions & {
+    getFilters(req: Request): FiltersConfig | undefined;
+    getLegacyPii(req: Request): MessageFilterPiiConfig | undefined;
+  },
+): RequestHandler {
+  const readKey = createWriterKeys(options);
+  /** Waits only for a text with a match. Any other goes on in the same step. */
+  return async (req, res, next) => {
+    const policy = { filters: options.getFilters(req), legacyPii: options.getLegacyPii(req) };
+    if (!replacesText(policy) || typeof req.body?.text !== 'string') {
       next();
       return;
     }
@@ -241,7 +271,7 @@ export function createPrivateTextIngress(options: {
     };
     if (
       req.path === '/resume' ||
-      isTriggered(req) ||
+      !isOwnText(req) ||
       body.isEdited ||
       body.isContinued ||
       body.isRegenerate ||
@@ -260,22 +290,8 @@ export function createPrivateTextIngress(options: {
       return;
     }
     try {
-      const fragment = {
-        id: 'chat.text',
-        path: '/text',
-        text: body.text,
-        source: 'message',
-        field: 'text',
-        format: 'plain',
-        treatment: 'replaceable',
-        provenance: 'user',
-      } as const;
-      const legacy = inspectContent([fragment], { legacyPii: options.getLegacyPii(req) });
-      if (legacy != null) {
-        throw new ContentFilterError(legacy);
-      }
-      const result = createPiiTextTransformer(rule).createSession().transform(fragment);
-      if (result.replacements === 0) {
+      const found = findPrivateTexts([body.text], policy);
+      if (!found) {
         next();
         return;
       }
@@ -288,20 +304,26 @@ export function createPrivateTextIngress(options: {
       ) {
         throw unavailable();
       }
-      const cipher = createPrivateTextCipher(options.getKey());
-      const revision = cipher.revision([userId, tenantId, body.clientRequestId, body.text]);
+      const { key, cipher } = await readKey(userId);
+      const revision = cipher.revision([body.clientRequestId, body.text]);
       // A keyed, turn-specific namespace prevents unrelated historical placeholders aliasing.
-      const text = result.content.replace(newMarker, (marker, category: string, index: string) =>
-        body.text.includes(marker) ? marker : `[${category}_${index}_${revision}]`,
-      );
-      const envelope = cipher.seal(body.text, [userId, tenantId, revision]);
-      capture(req, { userId, tenantId, revision, text, envelope, cipher });
+      const [text] = found.write(({ type, index }) => `[${type}_${index}_${revision}]`);
+      capture(req, {
+        userId,
+        tenantId,
+        revision,
+        text,
+        envelope: cipher.seal(body.text, [revision]),
+        key,
+        cipher,
+      });
       body.text = text;
       next();
     } catch {
       res.status(400).json({
         error: ErrorTypes.CONTENT_FILTER_BLOCK,
         message: 'Private details could not be protected. Nothing was sent to the model.',
+        rule: UNPROTECTED.ruleId,
       });
     }
   };
@@ -463,14 +485,11 @@ export async function savePrivateTextMessage(
     proof: 'redacted',
   };
   if (!decideDestinationWrite(write, evidence).ok) throw unavailable();
-  const original = capture.cipher.open(capture.envelope, [
-    capture.userId,
-    capture.tenantId,
-    revision,
-  ]);
-  const envelope = capture.cipher.seal(
+  const { cipher } = capture;
+  const original = cipher.open(capture.envelope, [...ownerBinding(cipher, capture), revision]);
+  const envelope = cipher.seal(
     original,
-    privateTextBinding(capture.userId, capture.tenantId, { ...message, privacyRevision: revision }),
+    privateTextBinding(cipher, capture, { ...message, privacyRevision: revision }),
   );
   const sidecar: DestinationWrite = { ...write, payload: 'owner_original' };
   if (

@@ -11,7 +11,7 @@ import {
 import type { ListingKind, TMarketplaceConfigInput } from 'librechat-data-provider';
 import type { AppConfig, IRole, IUser } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
-import type { InstallServiceDeps, SettleContext } from './service';
+import type { InstallServiceDeps, SettleContext, InstallCaller } from './service';
 import type { DistributedLock } from '~/cache/lock';
 import type { RepairRow, RepairDb } from './db';
 import type { ListingReadDeps } from '../read';
@@ -94,7 +94,12 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
   }
 
   /** The user, principals and reviewed dependency versions a repair or a resumed update acts with. */
-  const settleBaseOf = (row: Row, req: ServerRequest, kind: ListingKind): SettleContext => ({
+  const settleBaseOf = (
+    row: Row,
+    req: ServerRequest,
+    kind: ListingKind,
+  ): SettleContext & InstallCaller => ({
+    config: getMarketplaceConfig(req.config?.config?.marketplace),
     req,
     kind,
     listingId: row.listingId,
@@ -105,7 +110,7 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
           role: req.user?.role,
           idOnTheSource: (req.user as { idOnTheSource?: string } | undefined)?.idOnTheSource,
         })
-      : undefined,
+      : async () => [],
     /** The dependency versions the user was shown, so a repair never installs a later one. */
     ...(row.dependencies && {
       dependencies: Object.fromEntries(
@@ -155,7 +160,8 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
       return;
     }
     /** The kinds switch is read from the config the row's user resolves to, as the install route reads it; a row of a kind turned off meanwhile runs out its attempts and fails. */
-    if (!getMarketplaceConfig(req.config?.config?.marketplace).kinds.includes(listing.kind)) {
+    const base = settleBaseOf(row, req, listing.kind);
+    if (!base.config.kinds.includes(listing.kind)) {
       return;
     }
     /** Marketplace access or the kind may have been lost since the request began: the copy is not made, and the row fails. */
@@ -169,8 +175,13 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
       );
       return;
     }
+    const denied = await service.refusedDependency(base, version);
+    if (denied) {
+      await exhaust(row, ListingErrorCodes.KIND_FORBIDDEN, held, denied);
+      return;
+    }
     await service.settle(
-      settleBaseOf(row, req, listing.kind),
+      base,
       row,
       {
         id: version._id.toString(),
@@ -204,7 +215,8 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
       return;
     }
     /** The update route's gates: the kinds switch and a listing the user may still install from. */
-    if (!getMarketplaceConfig(req.config?.config?.marketplace).kinds.includes(listing.kind)) {
+    const base = settleBaseOf(row, req, listing.kind);
+    if (!base.config.kinds.includes(listing.kind)) {
       return;
     }
     const visible = await deps.db.getInstallableListing(
@@ -224,8 +236,12 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
     if (!visible.ok || !(await deps.canInstall(req, listing.kind))) {
       return;
     }
+    /** Preserve the incomplete update until its dependencies can be installed again. */
+    if (await service.refusedDependency(base, version)) {
+      return;
+    }
     const outcome = await service.resume(
-      settleBaseOf(row, req, listing.kind),
+      base,
       row,
       {
         id: version._id.toString(),
@@ -263,6 +279,7 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
     row: Row,
     code: string = 'install_attempts_exhausted',
     held: () => boolean = () => true,
+    kind?: ListingKind,
   ): Promise<void> {
     const listing = await deps.db.getListing(row.listingId);
     const installer = listing && deps.installers.get(listing.kind);
@@ -309,7 +326,7 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
       state: 'failed',
       from: ['pending'],
       fromTargetId: row.targetId,
-      error: { code },
+      error: { code, kind },
     });
   }
 

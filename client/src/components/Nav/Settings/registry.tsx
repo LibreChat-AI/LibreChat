@@ -58,6 +58,7 @@ import { ClearChats } from '../SettingsTabs/Data/ClearChats';
 import AdminPanel from '../SettingsTabs/General/AdminPanel';
 import SharedLinks from '../SettingsTabs/Data/SharedLinks';
 import ImageResize from '../SettingsTabs/Chat/ImageResize';
+import OwnSecrets from '~/components/Secrets/own/Settings';
 import Passkeys from '../SettingsTabs/Account/Passkeys';
 import { showThinkingAtom } from '~/store/showThinking';
 import ProviderKeys from '../SettingsTabs/ProviderKeys';
@@ -739,6 +740,15 @@ export const registry: SettingEntry[] = [
     keywords: ['bridge', 'cli', 'code', 'environment', 'sandbox', 'vm', 'worker'],
     show: (ctx) => ctx.hasStatefulCodeSessions,
     Component: CodeEnvironments,
+  },
+  {
+    id: 'ownSecrets',
+    tab: DATA,
+    section: 'codeExecution',
+    labelKey: 'com_ui_own_secrets',
+    keywords: ['agent', 'credential', 'key', 'secret', 'token', 'variable'],
+    show: (ctx) => ctx.hasStatefulCodeSessions,
+    Component: OwnSecrets,
   },
   // Data controls · Your data
   {

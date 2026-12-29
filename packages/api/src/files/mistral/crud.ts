@@ -31,6 +31,8 @@ import { applySSRFSafeAgentIfDirect, createSSRFSafeNodeProxyAgent } from '~/auth
 import { decryptConfigSecret, isEncryptedSecretPayload } from '~/admin/secrets';
 import { applyAxiosProxyConfig, getProxyUrlForUrl } from '~/utils/proxy';
 import { logAxiosError, createAxiosInstance } from '~/utils/axios';
+import { EmptyExtractedTextError } from '~/files/upload/errors';
+import { hasUsableExtractedText } from '~/files/extract';
 import { hasActiveFilePolicy } from '~/protection/files';
 import { REFUSED_ADDRESS } from '~/endpoints/address';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -476,13 +478,18 @@ function getDocumentType(file: Express.Multer.File): 'image_url' | 'document_url
 function processOCRResult(ocrResult: OCRResult): { text: string; images: string[] } {
   let aggregatedText = '';
   const images: string[] = [];
+  let hasReadableText = false;
 
   ocrResult.pages.forEach((page: OCRResultPage, index: number) => {
+    const markdown = typeof page?.markdown === 'string' ? page.markdown : '';
+    if (hasUsableExtractedText(markdown)) {
+      hasReadableText = true;
+    }
     if (ocrResult.pages.length > 1) {
       aggregatedText += `# PAGE ${index + 1}\n`;
     }
 
-    aggregatedText += page.markdown + '\n\n';
+    aggregatedText += markdown + '\n\n';
 
     if (!page.images || page.images.length === 0) {
       return;
@@ -494,6 +501,10 @@ function processOCRResult(ocrResult: OCRResult): { text: string; images: string[
       }
     });
   });
+
+  if (!hasReadableText) {
+    throw new EmptyExtractedTextError('OCR service returned no readable text');
+  }
 
   return { text: aggregatedText, images };
 }
@@ -617,6 +628,9 @@ export const uploadMistralOCR = async (context: OCRContext): Promise<MistralOCRU
         contentProtected,
       });
     }
+    if (error instanceof EmptyExtractedTextError) {
+      throw error;
+    }
     throw createOCRError(error, 'Error uploading document to Mistral OCR API:', contentProtected);
   }
 };
@@ -681,6 +695,9 @@ export const uploadAzureMistralOCR = async (
       images,
     };
   } catch (error) {
+    if (error instanceof EmptyExtractedTextError) {
+      throw error;
+    }
     throw createOCRError(
       error,
       'Error uploading document to Azure Mistral OCR API:',
@@ -938,6 +955,9 @@ export const uploadGoogleVertexMistralOCR = async (
       images,
     };
   } catch (error) {
+    if (error instanceof EmptyExtractedTextError) {
+      throw error;
+    }
     throw createOCRError(
       error,
       'Error uploading document to Google Vertex AI Mistral OCR:',

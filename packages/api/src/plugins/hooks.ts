@@ -1,14 +1,16 @@
 import fs from 'fs';
-import path from 'path';
 import type { PluginDiagnostic, PluginHookContribution } from './types';
 import type { PluginHookCapabilities } from '~/agents/hooks';
 import type { AgentPluginsVersion } from './constants';
+import type { PortableHooksResult } from './portable';
 import {
   PLUGIN_HOOKS_FILE,
   EXTENSION_HOOKS_FILE,
+  DEPLOYMENT_PLUGIN_HOOKS_ENV,
   LIBRECHAT_EXTENSION_NAMESPACE,
 } from './constants';
 import { parsePluginHooks, planPluginHooks } from '~/agents/hooks';
+import { readPortableHooks } from './portable';
 import { resolveWithinRoot } from './paths';
 
 export interface PluginHooksResult {
@@ -16,30 +18,57 @@ export interface PluginHooksResult {
   diagnostics: PluginDiagnostic[];
 }
 
-/**
- * Reports the portable `hooks.json` that 1.1.0 defines (§7.3). LibreChat does not run it, and an
- * operator who installs a package for its guard has to be told so. In 1.0.0 the file means nothing.
- */
-export async function reportPortableHooks(
+const NOT_ENABLED = `This plugin declares hooks, but plugin hook execution is disabled; set ${DEPLOYMENT_PLUGIN_HOOKS_ENV}=true to run them. The document was ignored`;
+
+/** Reads the portable `hooks.json` that 1.1.0 defines (§7.3). In 1.0.0 the file means nothing. */
+export async function loadPortableHooks(
   realRoot: string,
-  version: AgentPluginsVersion,
-): Promise<PluginDiagnostic[]> {
-  if (version === '1.0.0') {
-    return [];
+  {
+    enabled,
+    dataDirectory,
+    declaredVersion,
+  }: { enabled: boolean; dataDirectory?: string; declaredVersion: AgentPluginsVersion },
+): Promise<PortableHooksResult> {
+  const none = (code: PluginDiagnostic['code'], message: string): PortableHooksResult => ({
+    hooks: {},
+    diagnostics: [{ code, severity: 'warning', message, location: PLUGIN_HOOKS_FILE }],
+  });
+  if (declaredVersion === '1.0.0') {
+    return { hooks: {}, diagnostics: [] };
   }
+  const hooksPath = await resolveWithinRoot(realRoot, PLUGIN_HOOKS_FILE);
+  if (hooksPath === null) {
+    return none(
+      'path_escape',
+      'hooks.json resolves outside the plugin root; none of its hooks run',
+    );
+  }
+  let raw: string;
   try {
-    await fs.promises.lstat(path.join(realRoot, PLUGIN_HOOKS_FILE));
-  } catch {
-    return [];
+    const stat = await fs.promises.stat(hooksPath);
+    if (!stat.isFile()) {
+      return none('hooks_invalid', 'hooks.json is not a regular file; none of its hooks run');
+    }
+    raw = await fs.promises.readFile(hooksPath, 'utf8');
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
+      ? { hooks: {}, diagnostics: [] }
+      : none('hooks_invalid', 'hooks.json could not be read; none of its hooks run');
   }
-  return [
-    {
-      code: 'hooks_unsupported',
-      severity: 'warning',
-      message: `This plugin declares portable hooks, which LibreChat does not run; only ${LIBRECHAT_EXTENSION_NAMESPACE}/${EXTENSION_HOOKS_FILE} is supported. The document was ignored`,
-      location: PLUGIN_HOOKS_FILE,
-    },
-  ];
+  if (!enabled) {
+    return none('hooks_unsupported', NOT_ENABLED);
+  }
+  /** Without its folder a plugin starts no programs, which the log says already. */
+  if (dataDirectory === undefined) {
+    return { hooks: {}, diagnostics: [] };
+  }
+  let document: unknown;
+  try {
+    document = JSON.parse(raw);
+  } catch {
+    return none('hooks_invalid', 'hooks.json is not valid JSON; none of its hooks run');
+  }
+  return readPortableHooks(document, { realRoot, dataDirectory, declaredVersion });
 }
 
 /**
@@ -62,8 +91,7 @@ export async function reportUnexecutedHooks(realRoot: string): Promise<PluginDia
     {
       code: 'hooks_unsupported',
       severity: 'warning',
-      message:
-        'This plugin declares hooks, but plugin hook execution is disabled; set DEPLOYMENT_PLUGIN_HOOKS=true to run them. The document was ignored',
+      message: NOT_ENABLED,
       location,
     },
   ];
@@ -72,7 +100,7 @@ export async function reportUnexecutedHooks(realRoot: string): Promise<PluginDia
 /**
  * Hooks are outside the portable Agent Plugins v1 format, so LibreChat reads
  * them from its own extension directory (§8.2). Absence is normal; a malformed
- * document disables only this plugin's hooks.
+ * document disables only this plugin's hooks, a malformed declaration only itself.
  */
 export async function loadPluginHooks(
   realRoot: string,
@@ -133,23 +161,25 @@ export async function loadPluginHooks(
   }
 
   const parsed = parsePluginHooks(document);
+  const problems = parsed.issues
+    .map((issue) => `${issue.path || 'hooks'}: ${issue.message}`)
+    .join('; ');
   if (!parsed.success) {
     return {
-      diagnostics: [
-        {
-          code: 'hooks_invalid',
-          severity: 'warning',
-          message: parsed.issues
-            .map((issue) => `${issue.path || 'hooks'}: ${issue.message}`)
-            .join('; '),
-          location,
-        },
-      ],
+      diagnostics: [{ code: 'hooks_invalid', severity: 'warning', message: problems, location }],
     };
   }
 
   const plan = planPluginHooks(parsed.document, capabilities);
   const diagnostics: PluginDiagnostic[] = [];
+  if (problems) {
+    diagnostics.push({
+      code: 'hooks_invalid',
+      severity: 'warning',
+      message: `These hook declarations will not run: ${problems}`,
+      location,
+    });
+  }
   if (plan.summary.unsupported > 0) {
     diagnostics.push({
       code: 'hooks_unsupported',

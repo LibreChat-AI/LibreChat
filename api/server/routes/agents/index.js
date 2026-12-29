@@ -72,7 +72,8 @@ const {
   getServerGenerationProtocol,
   negotiateExistingGenerationProtocol,
 } = require('~/server/controllers/agents/protocol');
-const { getFiles, getConvoCodeApprovalMode, getScheduledChat } = require('~/models');
+const db = require('~/models');
+const { getFiles, getConvoCodeApprovalMode, getScheduledChat } = db;
 const stop = require('~/server/services/Agents/stop');
 const runIngress = require('~/server/services/Agents/host');
 const responses = require('./responses');
@@ -161,7 +162,8 @@ router.use('/v1/conversations', conversations);
 router.use('/v1', openai);
 
 router.use('/chat', protectChatReplayTelemetry);
-router.use(requireJwtAuth);
+// The chat denial can save a turn, so checkBan runs after privateTextIngress below.
+router.use((req, res, next) => requireJwtAuth(req, res, next, { deferBan: true }));
 // Capture the short-lived trigger identity immediately after authentication. Downstream
 // middleware reads this stable decision instead of re-verifying an expired token.
 router.use((req, _res, next) => {
@@ -179,6 +181,7 @@ const privateTextIngress = createPrivateTextIngress({
   getFilters: (req) => req.config?.filters,
   getLegacyPii: (req) => req.config?.messageFilter?.pii,
   getKey: () => process.env.CREDS_KEY ?? '',
+  store: db,
 });
 router.use(
   '/chat',

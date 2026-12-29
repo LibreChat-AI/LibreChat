@@ -122,6 +122,8 @@ export interface CodeEnvironmentStatusSnapshot {
   data?: TCodeEnvironmentStatusResponse;
   isLoading: boolean;
   isError: boolean;
+  /** The query has answered before, with data or a failure. */
+  isFetched?: boolean;
 }
 
 export interface CodeWorkspaceProtocol {
@@ -148,7 +150,9 @@ export interface CodeWorkspaceMetadata {
 }
 
 export interface CodeWorkspaceRequirement {
-  configurationPending: boolean;
+  /** Whether this chat needs a workspace is not known yet: the configuration or the agents it
+   *  reaches are still on their way. */
+  pending: boolean;
   metadataComplete: boolean;
   required: boolean;
   selectionMetadataComplete: boolean;
@@ -191,6 +195,8 @@ export interface CodeWorkspaceSubmissionInputs {
   recoveryPending: boolean;
   required: boolean;
   replacingDecision: boolean;
+  /** The workspaces this chat could attach are still loading (the `loading` state). */
+  loading: boolean;
   inferredMode?: CodeEnvironmentMode;
   supportsEnvironmentDecisions: boolean;
   resolveSelections: (
@@ -213,6 +219,8 @@ export interface CodeWorkspaceInputs extends CodeWorkspaceAgents {
   capabilities?: readonly string[];
   /** Whether the endpoints or agents config has loaded. */
   configurationLoaded: boolean;
+  /** Whether the agent catalog can still name an agent the snapshot misses. */
+  catalogPending?: boolean;
   recoveryPending: boolean;
   replacingDecision: boolean;
   /** Status query results keyed by environment id. */
@@ -260,6 +268,16 @@ export function aggregateState(
   if (environments.some(({ state }) => state === 'loading')) return 'loading';
   if (selections == null) return 'choose';
   return 'ready';
+}
+
+/** The state of a chat's workspaces before any decision it holds is taken into account. */
+export function resolveWorkspaceState(
+  { pending, required, metadataComplete }: CodeWorkspaceRequirement,
+  environments: CodeWorkspaceEnvironmentResult[],
+  selections: CodeWorkspaceSelection[] | undefined,
+): CodeWorkspaceState {
+  if (pending) return 'loading';
+  return aggregateState(required, metadataComplete, environments, selections);
 }
 
 export function resolveEnvironmentSelection({
@@ -478,6 +496,7 @@ export function resolveCodeWorkspaceRequirement({
   canRunCode,
   capabilities,
   configurationLoaded,
+  catalogPending = false,
   reachableComplete,
   metadata,
 }: {
@@ -486,6 +505,7 @@ export function resolveCodeWorkspaceRequirement({
   canRunCode: boolean;
   capabilities?: readonly string[];
   configurationLoaded: boolean;
+  catalogPending?: boolean;
   reachableComplete: boolean;
   metadata: CodeWorkspaceMetadata;
 }): CodeWorkspaceRequirement {
@@ -509,7 +529,7 @@ export function resolveCodeWorkspaceRequirement({
       isAgentsConversation &&
       (!metadataComplete || metadata.environments.length > 0));
   return {
-    configurationPending,
+    pending: configurationPending || (required && !reachableComplete && catalogPending),
     metadataComplete,
     required,
     selectionMetadataComplete: !configurationPending && metadataComplete,
@@ -636,7 +656,9 @@ export function resolveCodeWorkspaceEnvironments({
           hasForeignStoredSelection === true,
       });
       let state: CodeWorkspaceEnvironmentResult['state'] = 'choose';
-      if (status == null || status.isLoading) state = 'loading';
+      /** A failed status is asked for again every few seconds. Until one answers, the machine stays
+       *  unavailable, so a send is not held anew by every try. */
+      if (status == null || (status.isLoading && status.isFetched !== true)) state = 'loading';
       else if (
         status.isError ||
         status.data?.status !== 'ready' ||
@@ -782,12 +804,15 @@ export function resolveCodeWorkspaceSelections(
 export function inferCodeEnvironmentMode({
   conversation,
   isNewChat,
+  loading,
   required,
   selections,
   supportsEnvironmentDecisions,
 }: {
   conversation: TConversation | null;
   isNewChat: boolean;
+  /** The workspaces this chat could attach are still loading (the `loading` state). */
+  loading: boolean;
   required: boolean;
   selections?: CodeWorkspaceSelection[];
   supportsEnvironmentDecisions: boolean;
@@ -799,6 +824,8 @@ export function inferCodeEnvironmentMode({
   // only an explicit selection in the composer may attach their first coding turn.
   if (!isNewChat && supportsEnvironmentDecisions) return 'without_attached';
   if (selections != null) return 'attached';
+  /** Not known yet is no decision: the mode of a first turn is sealed on the chat. */
+  if (loading) return undefined;
   if (required && supportsEnvironmentDecisions) return 'without_attached';
   return undefined;
 }
@@ -808,6 +835,7 @@ export function resolveCodeWorkspaceSubmission(
     recoveryPending,
     required,
     replacingDecision,
+    loading,
     inferredMode,
     supportsEnvironmentDecisions,
     resolveSelections,
@@ -835,7 +863,8 @@ export function resolveCodeWorkspaceSubmission(
     return supportsEnvironmentDecisions ? { codeEnvironmentMode: 'without_attached' } : undefined;
   }
   if (requestedMode == null && supportsEnvironmentDecisions) {
-    return { codeEnvironmentMode: 'without_attached' };
+    /** The first turn waits for the workspaces, unless its owner chose to go without them. */
+    return loading ? undefined : { codeEnvironmentMode: 'without_attached' };
   }
   const codeWorkspaces = resolveSelections(candidateSelections);
   return codeWorkspaces == null ? undefined : { codeEnvironmentMode: 'attached', codeWorkspaces };
@@ -866,8 +895,7 @@ export function resolveCodeWorkspaceStatus({
   recoveryPending: boolean;
   statefulCodeSessions?: CodeSessionsConfig;
 }): CodeWorkspaceStatus {
-  const { required, configurationPending, metadataComplete, selectionMetadataComplete } =
-    requirement;
+  const { required, selectionMetadataComplete } = requirement;
   const { supportsEnvironmentMoves, supportsEnvironmentTransitions, supportsWorkspaceRecovery } =
     protocol;
   const storedSelections = conversation?.codeWorkspaces;
@@ -877,10 +905,8 @@ export function resolveCodeWorkspaceStatus({
     (conversation?.codeEnvironmentMode === 'without_attached' || locked);
   if (hasLockedWithoutAttachedDecision) {
     state = 'without_attached';
-  } else if (configurationPending) {
-    state = 'loading';
   } else {
-    state = aggregateState(required, metadataComplete, environmentResults, selections);
+    state = resolveWorkspaceState(requirement, environmentResults, selections);
   }
   let transition: CodeWorkspaceTransition | undefined;
   if (
@@ -1051,9 +1077,12 @@ export function resolveCodeWorkspace(inputs: CodeWorkspaceInputs): CodeWorkspace
       selections,
     );
   const selections = resolveSelections(conversation?.codeWorkspaces);
+  const loading =
+    resolveWorkspaceState(requirement, environments.environmentResults, selections) === 'loading';
   const inferredMode = inferCodeEnvironmentMode({
     conversation,
     isNewChat,
+    loading,
     required,
     selections,
     supportsEnvironmentDecisions,
@@ -1067,6 +1096,7 @@ export function resolveCodeWorkspace(inputs: CodeWorkspaceInputs): CodeWorkspace
         recoveryPending,
         required,
         replacingDecision: inputs.replacingDecision,
+        loading,
         inferredMode,
         supportsEnvironmentDecisions,
         resolveSelections,

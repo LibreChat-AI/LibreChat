@@ -105,4 +105,4 @@ export type {
 } from './DataTable/DataTable.types';
 export { floatingLabel } from './floating';
 
-export { IconMotion } from './IconMotion';
+export { IconMotion, ActionIcon } from './IconMotion';

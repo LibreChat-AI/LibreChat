@@ -11,6 +11,16 @@ export interface FlowState<T = unknown> {
   metadata: FlowMetadata;
   createdAt: number;
   callbackClaimed?: boolean;
+  /**
+   * A requested end of a pending attempt. A callback that claims it before `at` overrides the
+   * request; otherwise the attempt fails with `error`. Additive wire field.
+   */
+  cancel?: { at: number; error: string };
+  /**
+   * The cancel error of the attempt this one replaced, so whoever still waits on an earlier
+   * attempt ends with it instead of following this one.
+   */
+  replaced?: string;
   result?: T;
   error?: string;
   /** Additive wire field; older flow records retain the default Error name. */

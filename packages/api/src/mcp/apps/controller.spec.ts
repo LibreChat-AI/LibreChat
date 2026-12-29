@@ -1,10 +1,14 @@
 import { EventEmitter } from 'events';
+import { AppService } from '@librechat/data-schemas';
+import { agentsEndpointSchema } from 'librechat-data-provider';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { MCPOptions, TMCPAppOperationLimits } from 'librechat-data-provider';
 import type { RequestHandler, Response } from 'express';
 import type { MCPAppsControllerDependencies } from './controller';
 import type { MCPAppsProxyManager } from '../apps';
+import { clearToolApprovalHooks, registerToolApprovalHook } from '~/agents/hitl/hooks';
 import { createMCPAppsController } from './controller';
+import { checkTool } from '~/exhibit/live/approve';
 import { MCPAppOperationBudget } from './budget';
 import { getPluginAuthMap } from '~/agents/auth';
 
@@ -110,6 +114,7 @@ function makeDependencies(manager: MCPAppsProxyManager) {
       serverConfig: { type: 'stdio', command: 'cached', args: [] },
       connectionOwner: 'principal',
     })),
+    checkTool: jest.fn(async () => 'allow'),
     findPluginAuthsByKeys: jest.fn(),
     tokenMethods: {
       findToken: jest.fn(),
@@ -132,6 +137,8 @@ const makeManager = (): jest.Mocked<MCPAppsProxyManager> => ({
 });
 
 describe('createMCPAppsController', () => {
+  afterEach(() => clearToolApprovalHooks());
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockGetPluginAuthMap.mockResolvedValue({ mcp_srv: { API_KEY: 'secret' } });
@@ -499,6 +506,96 @@ describe('createMCPAppsController', () => {
       error: 'MCP error -32600: Server "srv" is not available to this user.',
     });
     expect(dependencies.logger.error).not.toHaveBeenCalled();
+  });
+
+  /** An App calls a tool that the real rules decide about. */
+  const callUnderRules = async (
+    rules: Record<string, unknown>,
+    toolName = 'remove',
+    catalog = [toolName],
+  ) => {
+    const manager = makeManager();
+    const sent = jest.fn();
+    manager.appToolCall.mockImplementation(async ({ confirmTool }) => {
+      await confirmTool?.(catalog);
+      sent();
+      return { content: [] };
+    });
+    const base = await AppService({ config: {} });
+    const agents = agentsEndpointSchema.parse({ toolApproval: { enabled: true, ...rules } });
+    const config = { ...base, endpoints: { ...base.endpoints, agents } };
+    const caller = { user: { id: 'user-1', role: 'USER', idOnTheSource: null }, config };
+    const { dependencies } = makeDependencies(manager);
+    const controller = createMCPAppsController({
+      ...dependencies,
+      checkTool: (_request, call, signal) => checkTool(caller, call, signal),
+    });
+    const request = makeRequest({
+      body: { serverName: 'srv', serverBinding: 'binding', toolName },
+      config: { mcpSettings: { apps: true } },
+    });
+    const response = makeResponse();
+    await controller.appToolCall(asHandlerRequest(request), asHandlerResponse(response), jest.fn());
+    return { manager, response, sent };
+  };
+
+  it.each<[string, string, string[], boolean]>([
+    ['calls a tool', 'allow the name under which a chat shows it', ['srv_remove'], true],
+    ['refuses a tool', 'allow another tool of the server', ['srv_remove', 'remove'], false],
+    ['refuses a tool', 'allow only a short name, without it in the list', [], false],
+  ])('%s when the rules %s', async (_what, _rules, catalog, runs) => {
+    const rules = { mode: 'dontAsk', allow: ['remove_mcp_srv'] };
+    const { response, sent } = await callUnderRules(rules, 'srv_remove', catalog);
+    expect(sent).toHaveBeenCalledTimes(runs ? 1 : 0);
+    if (!runs) {
+      expect(response.status).toHaveBeenCalledWith(403);
+    }
+    const exact = { mode: 'dontAsk', allow: ['srv_remove_mcp_srv'] };
+    expect((await callUnderRules(exact, 'srv_remove', catalog)).sent).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['remove_mcp_srv', 'srv_remove_mcp_srv'])(
+    'refuses a tool that the rules deny as %s, before the server is used',
+    async (name) => {
+      const { manager } = await callUnderRules({ mode: 'bypass', deny: [name] }, 'srv_remove');
+      expect(manager.appToolCall).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['refuses a tool the policy denies', { mode: 'bypass', deny: ['remove_mcp_srv'] }, false],
+    [
+      'calls a tool the policy asks about, which the person has confirmed',
+      { mode: 'default' },
+      true,
+    ],
+    ['calls a tool where rules are switched off', { enabled: false, deny: ['*'] }, true],
+  ])('%s', async (_what, rules, runs) => {
+    const { manager, response } = await callUnderRules(rules);
+    expect(manager.appToolCall).toHaveBeenCalledTimes(runs ? 1 : 0);
+    if (runs) {
+      expect(response.json).toHaveBeenCalledWith({ content: [] });
+      return;
+    }
+    expect(response.status).toHaveBeenCalledWith(403);
+    expect(response.json).toHaveBeenCalledWith(
+      expect.objectContaining({ error: 'tool_not_allowed' }),
+    );
+  });
+
+  it.each([
+    ['fails', () => Promise.reject(new Error('broken'))],
+    ['gives no valid answer', async () => ({ decision: 'maybe' }) as never],
+  ])('refuses a tool when a hook beside the policy %s', async (_what, hook) => {
+    registerToolApprovalHook(() => hook);
+    for (const rules of [{ mode: 'bypass' }, { mode: 'default' }]) {
+      const { manager, response } = await callUnderRules(rules);
+      expect(manager.appToolCall).not.toHaveBeenCalled();
+      expect(response.status).toHaveBeenCalledWith(403);
+      expect(response.json).toHaveBeenCalledWith(
+        expect.objectContaining({ error: 'tool_not_allowed' }),
+      );
+    }
   });
 
   it('logs the kind of a failed tool call without the words of the server', async () => {

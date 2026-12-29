@@ -72,6 +72,7 @@ const mockMarkOAuthNavigation = jest.fn((req, _res, next) => {
 jest.mock('~/server/middleware', () => ({
   checkDomainAllowed: jest.fn((_req, _res, next) => next()),
   loginLimiter: jest.fn((_req, _res, next) => next()),
+  loginRangeLimiter: jest.fn((_req, _res, next) => next()),
   logHeaders: jest.fn((_req, _res, next) => next()),
   markOAuthNavigation: (...args) => mockMarkOAuthNavigation(...args),
 }));
@@ -141,6 +142,17 @@ describe('OAuth route failure logging', () => {
 
     expect(mockMarkOAuthNavigation).toHaveBeenCalled();
     expect(mockOAuthHandler.mock.calls[0][0].isOAuthNavigation).toBe(true);
+  });
+
+  it('counts provider sign-ins by address only', async () => {
+    const app = createApp();
+    const { loginLimiter, loginRangeLimiter } = require('~/server/middleware');
+
+    await request(app).get('/oauth/openid/callback?code=secret-code').expect(204);
+    await request(app).post('/oauth/saml/callback').expect(204);
+
+    expect(loginLimiter).toHaveBeenCalledTimes(2);
+    expect(loginRangeLimiter).not.toHaveBeenCalled();
   });
 
   it('syncs the balance config before completing a SAML sign-in', async () => {

@@ -14,7 +14,7 @@ export * from './embed/hidden';
 export { createServedVersions } from './origin/versions';
 export * from './live/service';
 export * from './live/handlers';
-export { approveTool } from './live/approve';
+export { checkTool, approveTool, checkProgram } from './live/approve';
 export { createCallCounter } from './live/limits';
 export { createLiveServers } from './live/servers';
 export { createArtifactReportLimiter } from './report';

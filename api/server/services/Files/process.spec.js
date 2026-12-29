@@ -124,12 +124,13 @@ jest.mock('@librechat/api', () => {
   const { withStoredUploadCleanup, recordAgentUpload } = jest.requireActual(
     '../../../../packages/api/src/files/orphan',
   );
-  const { uploadImageBuffer, saveBase64Image } = jest.requireActual('@librechat/api');
+  const { uploadImageBuffer, saveBase64Image, isRagEnabled } = jest.requireActual('@librechat/api');
   return {
     createToolValueReader: () => jest.fn(),
     readChatTurnState: jest.requireActual('../../../../packages/api/src/agents/chat/state')
       .readChatTurnState,
     ...jest.requireActual('../../../../packages/api/src/files/owner'),
+    isRagEnabled,
     ...jest.requireActual('../../../../packages/api/src/files/storage'),
     ...jest.requireActual('../../../../packages/api/src/files/operations'),
     ...jest.requireActual('../../../../packages/api/src/files/finalize'),
@@ -138,12 +139,17 @@ jest.mock('@librechat/api', () => {
     ...jest.requireActual('../../../../packages/api/src/files/mistral/auth'),
     ...jest.requireActual('../../../../packages/api/src/files/mime'),
     ...jest.requireActual('../../../../packages/api/src/files/upload/code'),
+    ...jest.requireActual('../../../../packages/api/src/files/upload/errors'),
+    extractContextText: jest.requireActual('../../../../packages/api/src/files/extract')
+      .extractContextText,
+    persistExtractedTextFile: jest.requireActual('../../../../packages/api/src/files/extract')
+      .persistExtractedTextFile,
     uploadImageBuffer,
     saveBase64Image,
     sanitizeFilename: jest.fn((n) => n),
     /** Grants both; these specs vary the capability set, not the role. */
     resolveToolRoleGrants: jest.fn(async () => ({ runCode: true, fileSearch: true })),
-    parseText: jest.fn().mockResolvedValue({ text: '', bytes: 0 }),
+    parseText: jest.fn().mockResolvedValue({ text: 'parsed text', bytes: 11 }),
     /** Stores no fallback text unless a test opts in; its own rules are covered in packages/api. */
     resolveUploadFallback: jest.fn(async () => ({})),
     MAX_STORED_EXTRACTED_TEXT_BYTES: 15 * 1024 * 1024,
@@ -321,7 +327,6 @@ const {
   extractFileContent,
   processAudioFile,
   extractInspectableFileText,
-  assertExtractedTextInspectable,
   contentFilterBlockResponse,
   createCodeApiRateLimitBudget,
   getCodeApiUploadOptions,
@@ -825,8 +830,12 @@ describe('processAgentFileUpload', () => {
           .fn()
           .mockResolvedValue({ text: '   ', bytes: 3, filepath: 'doc://empty' }),
       });
-      assertExtractedTextInspectable.mockImplementationOnce(() => {
-        throw makeUninspectableExtractedTextError();
+      extractInspectableFileText.mockImplementationOnce(async ({ extract }) => {
+        try {
+          await extract();
+        } catch {
+          throw makeUninspectableExtractedTextError();
+        }
       });
       const req = makeReq({
         mimetype: DOCX_MIME,
@@ -921,6 +930,56 @@ describe('processAgentFileUpload', () => {
         expect(db.addAgentResourceFile).not.toHaveBeenCalled();
       },
     );
+
+    test('falls back to document_parser when configured OCR returns blank text, and rejects blank images', async () => {
+      mergeFileConfig.mockReturnValue(
+        makeFileConfig({ ocrSupportedMimeTypes: [PDF_MIME, 'image/png'] }),
+      );
+      const blankOcr = jest
+        .fn()
+        .mockResolvedValue({ text: '   \n', bytes: 4, filepath: 'mistral_ocr' });
+      const parserResult = jest
+        .fn()
+        .mockResolvedValue({ text: 'recovered pdf text', bytes: 18, filepath: 'document_parser' });
+      getStrategyFunctions
+        .mockReturnValueOnce({ handleFileUpload: blankOcr })
+        .mockReturnValueOnce({ handleFileUpload: parserResult })
+        .mockReturnValueOnce({
+          handleFileUpload: jest.fn().mockResolvedValue({
+            filepath: '/uploads/user-123/recovered.pdf',
+            bytes: 128,
+            filename: 'recovered.pdf',
+            embedded: false,
+          }),
+        });
+      const pdfReq = makeReq({
+        mimetype: PDF_MIME,
+        ocrConfig: { strategy: FileSources.mistral_ocr },
+      });
+
+      await processAgentFileUpload({ req: pdfReq, res: mockRes, metadata: makeMetadata() });
+
+      expect(db.createFile).toHaveBeenCalledWith(
+        expect.objectContaining({ text: 'recovered pdf text', llmDeliveryPath: 'text' }),
+        true,
+      );
+
+      db.createFile.mockClear();
+      getStrategyFunctions.mockReturnValueOnce({ handleFileUpload: blankOcr }).mockReturnValueOnce({
+        handleFileUpload: jest
+          .fn()
+          .mockRejectedValue(new Error('Unsupported file type in document parser: image/png')),
+      });
+      const imageReq = makeReq({
+        mimetype: 'image/png',
+        ocrConfig: { strategy: FileSources.mistral_ocr },
+      });
+
+      await expect(
+        processAgentFileUpload({ req: imageReq, res: mockRes, metadata: makeMetadata() }),
+      ).rejects.toThrow('com_error_files_no_readable_text');
+      expect(db.createFile).not.toHaveBeenCalled();
+    });
 
     test('falls back to document_parser when configured OCR fails for a document MIME type', async () => {
       mergeFileConfig.mockReturnValue(makeFileConfig({ ocrSupportedMimeTypes: [PDF_MIME] }));
@@ -2788,8 +2847,15 @@ describe('processFileURL', () => {
 });
 
 describe('processDeleteRequest', () => {
+  const ragUrl = process.env.RAG_API_URL;
+  afterAll(() => {
+    if (ragUrl === undefined) delete process.env.RAG_API_URL;
+    else process.env.RAG_API_URL = ragUrl;
+  });
   beforeEach(() => {
     jest.clearAllMocks();
+    /* Vectors can only be deleted by a server that has a RAG API to ask. */
+    process.env.RAG_API_URL = 'http://rag.invalid';
     db.clearFileEmbeddings.mockResolvedValue(true);
     db.deleteFiles.mockImplementation(async (ids) => ({
       deletedCount: ids.length,
@@ -3022,6 +3088,8 @@ describe('processDeleteRequest', () => {
       filepath: '/uploads/embedded.txt',
       source: FileSources.local,
       embedded: true,
+      embeddingOwnersComplete: true,
+      unrecordedUpload: true,
     };
 
     const result = await processDeleteRequest({ req, files: [file] });
@@ -3030,6 +3098,35 @@ describe('processDeleteRequest', () => {
     expect(vectorDelete).toHaveBeenCalledWith(req, file);
     expect(db.deleteFiles).not.toHaveBeenCalled();
     expect(result).toEqual({ deletedFileIds: [], failedFileIds: ['embedded-file'] });
+  });
+
+  it('keeps the code copy when the RAG URL is only spaces', async () => {
+    process.env.RAG_API_URL = '   ';
+    const removed = new Set();
+    getStrategyFunctions.mockImplementation((source) => ({
+      deleteFile: async () => {
+        removed.add(source);
+        return { deleted: true };
+      },
+    }));
+    const req = {
+      body: {},
+      config: { fileConfig: { retainedFileCleanup: true } },
+      user: { id: 'user-123' },
+    };
+    const file = {
+      file_id: 'both',
+      filepath: '/uploads/both.txt',
+      source: FileSources.local,
+      embedded: true,
+      embeddingOwnersComplete: true,
+      unrecordedUpload: true,
+      metadata: { codeEnvRef: { file_id: 'code-copy' } },
+    };
+
+    const result = await processDeleteRequest({ req, files: [file] });
+    expect([...removed]).toEqual([]);
+    expect(result.blockedFileIds).toEqual(['both']);
   });
 
   it('retains primary storage, metadata and agent references through a partial cleanup retry', async () => {
@@ -3061,6 +3158,8 @@ describe('processDeleteRequest', () => {
       filepath: '/uploads/retry.png',
       source: FileSources.local,
       embedded: true,
+      embeddingOwnersComplete: true,
+      unrecordedUpload: true,
       metadata: { codeEnvRefs: { default: { file_id: 'code-copy' } } },
     };
 
@@ -3121,6 +3220,8 @@ describe('processDeleteRequest', () => {
         file_id: 'retained-agent-file',
         source: FileSources.local,
         embedded: true,
+        embeddingOwnersComplete: true,
+        unrecordedUpload: true,
         metadata: { embeddedEntities: ['agent-a'], codeEnvRef: { file_id: 'code-copy' } },
       };
       const req = {

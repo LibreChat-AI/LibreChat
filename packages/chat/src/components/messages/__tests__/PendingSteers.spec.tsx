@@ -5,7 +5,7 @@ import { useEffect } from 'react';
 import { Provider as JotaiProvider, createStore } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Constants, ContentTypes, QueryKeys } from 'librechat-data-provider';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import type { Agents, TMessage } from 'librechat-data-provider';
 import type {
   PendingSteer,
@@ -27,6 +27,7 @@ import { siblingIdxFamily, siblingKey } from '../../../react/thread';
 import { hasLiveRunPause, applyPendingAction } from '../../../core';
 import { MessagesHostProvider } from '../../../react/messages/host';
 import { createSteerHost } from '../../../__fixtures__/steerHost';
+import { keepSentToolInputs } from '../../../react/parts/inputs';
 import { MessagePartsHostProvider } from '../../../react/host';
 import { SteerHostProvider } from '../../../react/steer/host';
 import { initEnglish } from '../../../__fixtures__/i18n';
@@ -165,6 +166,23 @@ describe('PendingSteers', () => {
     if (receiptState !== 'sending') {
       expect(screen.queryByText('Sending…')).not.toBeInTheDocument();
     }
+  });
+
+  it('says what a plugin said about a message it refused, which can be changed', () => {
+    const refusal = { plugin: 'Guard', failed: false, reason: 'No version.', canSend: false };
+    renderPending([pending({ status: 'failed', refusal })]);
+    expect(screen.getByText('Not sent. Guard: No version.')).toBeVisible();
+    expect(screen.getAllByRole('button').map(({ textContent }) => textContent)).toEqual(['Edit']);
+  });
+
+  it('sends a message whose check failed without the check', async () => {
+    const refusal = { plugin: 'Guard', failed: true, canSend: true };
+    renderPending([pending({ status: 'failed', refusal })]);
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Send anyway' }));
+    await waitFor(() =>
+      expect(steerMessage).toHaveBeenCalledWith(expect.objectContaining({ sendUnchecked: true })),
+    );
   });
 
   it.each(['sending', 'pending', 'failed'] as const)(
@@ -488,6 +506,24 @@ describe('PendingSteers', () => {
       expect(hasLiveRunPause([paused])).toBe(true);
       renderPending([pending({ status: 'pending', steerId: 's-paused' })], [paused]);
       expect(screen.getByTestId('steer-escalate-now')).toBeDisabled();
+    });
+
+    it('offers escalation again once the answer to a tool was accepted', () => {
+      const call = { id: 'call', name: 'book', args: '', inputs: [{ actionId: 'a1' }] };
+      const waiting = {
+        messageId: 'm1',
+        parentMessageId: 'root-user',
+        conversationId: CONVO_ID,
+        isCreatedByUser: false,
+        content: [{ type: 'tool_call', tool_call: call }],
+      } as unknown as TMessage;
+      const { jotaiStore } = renderPending(
+        [pending({ status: 'pending', steerId: 's-answered' })],
+        [waiting],
+      );
+      expect(screen.getByTestId('steer-escalate-now')).toBeDisabled();
+      act(() => keepSentToolInputs(jotaiStore, 'a1', { call: { replies: {} } }));
+      expect(screen.getByTestId('steer-escalate-now')).toBeEnabled();
     });
 
     it('ignores a pause on an inactive sibling branch', () => {

@@ -78,10 +78,11 @@ class NativeDecisionError extends Error {
 const plain = (text: string): PlainTextElement => ({ type: 'plain_text', text });
 const questions = (payload: Agents.AskUserQuestionInterruptPayload): Question[] =>
   payload.questions?.length ? payload.questions : [payload.question];
-const unavailable = () =>
+export const unavailableReview = (message?: string) =>
   notice(
     'Review unavailable',
-    'This action changed, expired, or is no longer authorized. A previous decision may already have been accepted and cannot be replaced. Close this window and check the latest thread status before trying again.',
+    message ??
+      'This action changed, expired, or is no longer authorized. A previous decision may already have been accepted and cannot be replaced. Close this window and check the latest thread status before trying again.',
   );
 const EXHAUSTED =
   "You do not have enough balance left for this request. Your decision was not saved, and the request is still waiting. Once you have balance again, reopen the thread's review and decide again.";
@@ -449,6 +450,7 @@ export function nativeDecision(
       }),
     };
   }
+  if (payload.type === 'tool_input') throw new Error('Unsupported review');
   const answers: Record<string, string> = {};
   const batch = questions(payload);
   if (!batch.length || batch.length > 20) throw new Error('Invalid question batch');
@@ -959,7 +961,7 @@ export class ReviewFlow {
     if (interaction.view?.callbackId !== 'channel_native_review')
       throw new Error('Invalid native review submission');
     const ref = parseReference(interaction.view.privateMetadata);
-    if (!validReference(ref, interaction, bundle)) return unavailable();
+    if (!validReference(ref, interaction, bundle)) return unavailableReview();
     try {
       const review = await this.client.review(
         ref.runId,
@@ -968,7 +970,7 @@ export class ReviewFlow {
         ref.channelId,
         signal,
       );
-      if (!matches(ref, review)) return unavailable();
+      if (!matches(ref, review)) return unavailableReview();
       let decision: ResponseReviewDecision;
       if (review.pendingDecision) {
         const saved = review.pendingDecision;
@@ -977,7 +979,7 @@ export class ReviewFlow {
           saved.decision.actionId !== ref.actionId ||
           (ref.savedIntentId && ref.savedIntentId !== saved.intentId)
         )
-          return unavailable();
+          return unavailableReview();
         if (!ref.savedIntentId)
           return {
             response_action: 'update',
@@ -989,7 +991,7 @@ export class ReviewFlow {
           };
         decision = saved.decision;
       } else {
-        if (ref.savedIntentId || !interaction.view.values) return unavailable();
+        if (ref.savedIntentId || !interaction.view.values) return unavailableReview();
         try {
           decision = nativeDecision(review.pendingAction, interaction.view.values);
         } catch (error) {
@@ -1019,7 +1021,7 @@ export class ReviewFlow {
     } catch (error) {
       if (isExhausted(error)) return notice('Not enough balance', EXHAUSTED);
       return expectedFailure(error)
-        ? unavailable()
+        ? unavailableReview()
         : notice(
             'Submission unconfirmed',
             "The decision submission was not confirmed. It may already be saved. Close this window and reopen the thread's review to check its current state and retry only the saved decision. Do not assume the tool ran or repeat the task.",

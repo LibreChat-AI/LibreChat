@@ -111,17 +111,18 @@ export async function fetchGitHubProfile(
   };
 }
 
-/** `DELETE /applications/{client_id}/grant`: revokes every token of this client for the user.
- *  True on 204, and on 404 (already gone). */
+/* The grant covers every token for this GitHub identity. If another person uses it,
+ * revoke only the departing person's token. Only a 204 confirms revocation. */
 export async function revokeGitHubGrant(
   fetchFn: PullRequestFetch,
   gh: GitHubIntegration,
   accessToken: string,
+  shared = false,
 ): Promise<boolean> {
   const basic = Buffer.from(`${gh.clientId}:${gh.clientSecret}`).toString('base64');
   const response = await fetchWithSecret(
     fetchFn,
-    `${gitHubApiBase(gh.host)}/applications/${encodeURIComponent(gh.clientId)}/grant`,
+    `${gitHubApiBase(gh.host)}/applications/${encodeURIComponent(gh.clientId)}/${shared ? 'token' : 'grant'}`,
     {
       method: 'DELETE',
       headers: {
@@ -134,5 +135,5 @@ export async function revokeGitHubGrant(
       signal: signal(gh),
     },
   );
-  return response.status === 204 || response.status === 404;
+  return response.status === 204;
 }

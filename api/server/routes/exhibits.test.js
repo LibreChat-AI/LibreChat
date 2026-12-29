@@ -16,10 +16,10 @@ const {
 
 /** Only sign-in and the deployment config are replaced; every check and every write is real. */
 let mockExhibits;
-jest.mock('~/server/middleware/requireJwtAuth', () => (req, _res, next) => {
-  req.user = { id: req.headers['x-user'], role: 'USER' };
-  next();
-});
+jest.mock('passport', () => ({
+  authenticate: (_strategy, _options, done) => (req) =>
+    done(null, { id: req.headers['x-user'], role: 'USER', termsAccepted: true }),
+}));
 let mockOverridesDown = false;
 jest.mock('~/server/services/Config', () => ({
   ...jest.requireActual('~/server/services/Config'),
@@ -75,11 +75,6 @@ describe('/api/artifacts', () => {
       );
     app = express();
     app.use(express.json());
-    /** `checkBan` writes to it, which only a strict file refuses, and Jest makes every file one. */
-    app.use((req, _res, next) => {
-      Object.defineProperty(req, 'ip', { value: req.ip, writable: true });
-      next();
-    });
     app.use('/api/artifacts', require('./exhibits'));
     app.use(ErrorController);
   });

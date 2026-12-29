@@ -208,7 +208,7 @@
         "lastResponseAt": "<time>",
         "lastResponseMessageId": "<resp:1>",
         "lastSeenAt": "<time>",
-        "messages": ["<object:1>", "<object:2>"],
+        "messages": ["<object:1>", "<object:2>", "<object:3>"],
         "model": "golden-native",
         "tags": [],
         "title": "Golden native",
@@ -224,7 +224,7 @@
         "entry": "responses",
         "expiresAt": "<time>",
         "inputTokens": 1501,
-        "keyId": "<object:3>",
+        "keyId": "<object:4>",
         "outputTokens": 501,
         "runId": "<resp:2>",
         "startedAt": "<time>",
@@ -238,7 +238,7 @@
         "entry": "responses",
         "expiresAt": "<time>",
         "inputTokens": 1502,
-        "keyId": "<object:3>",
+        "keyId": "<object:4>",
         "outputTokens": 502,
         "runId": "<resp:1>",
         "startedAt": "<time>",
@@ -299,6 +299,37 @@
         "langfuseSampled": true,
         "messageId": "<resp:2>",
         "metadata": {
+          "contextUsage": {
+            "agentId": "<agent native>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 22618,
+              "messageCount": 1,
+              "messageTokens": "<estimate>",
+              "summaryTokens": 0,
+              "systemMessageTokens": 0,
+              "toolCount": 1,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": "<estimate>",
+              "toolTokenCounts": {
+                "lookup": "<estimate>"
+              }
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 501,
+            "contextBudget": 21487,
+            "effectiveInstructionTokens": "<estimate>",
+            "model": "golden-native",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "anthropic",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<resp:2>"
+          },
           "responseReceipt": {
             "accounting": {
               "calls": [
@@ -323,7 +354,7 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
-            "keyId": "<object:3>",
+            "keyId": "<object:4>",
             "outputLayout": [
               {
                 "callId": "call_golden_501_1",
@@ -333,6 +364,9 @@
               }
             ],
             "previousResponseId": null,
+            "settings": {
+              "max_output_tokens": 8192
+            },
             "status": "completed",
             "toolsJson": "[{\"type\":\"function\",\"name\":\"lookup\",\"description\":null,\"parameters\":{\"type\":\"object\"},\"strict\":false}]",
             "usage": {
@@ -356,6 +390,12 @@
               },
               "total_tokens": 2002
             }
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1501,
+            "output": 501
           }
         },
         "model": "<agent native>",
@@ -438,6 +478,40 @@
         "langfuseSampled": true,
         "messageId": "<resp:1>",
         "metadata": {
+          "contextUsage": {
+            "agentId": "<agent native>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 22618,
+              "messageCount": 3,
+              "messageTokens": "<estimate>",
+              "summaryTokens": 0,
+              "systemMessageTokens": 0,
+              "toolCount": 1,
+              "toolMessageTokenCounts": {
+                "lookup": "<estimate>"
+              },
+              "toolMessageTokens": "<estimate>",
+              "toolSchemaTokens": "<estimate>",
+              "toolTokenCounts": {
+                "lookup": "<estimate>"
+              }
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 502,
+            "contextBudget": 21487,
+            "effectiveInstructionTokens": "<estimate>",
+            "model": "golden-native",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "anthropic",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<resp:1>"
+          },
           "responseReceipt": {
             "accounting": {
               "calls": [
@@ -462,7 +536,7 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
-            "keyId": "<object:3>",
+            "keyId": "<object:4>",
             "outputLayout": [
               {
                 "id": "<item:1>",
@@ -471,6 +545,9 @@
               }
             ],
             "previousResponseId": "<resp:2>",
+            "settings": {
+              "max_output_tokens": 8192
+            },
             "status": "completed",
             "toolsJson": "[{\"type\":\"function\",\"name\":\"lookup\",\"description\":null,\"parameters\":{\"type\":\"object\"},\"strict\":false}]",
             "usage": {
@@ -494,6 +571,12 @@
               },
               "total_tokens": 2004
             }
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1502,
+            "output": 502
           }
         },
         "model": "<agent native>",
@@ -512,7 +595,7 @@
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "inputTokens": -1501,
-        "keyId": "<object:3>",
+        "keyId": "<object:4>",
         "messageId": "<resp:2>",
         "model": "golden-native",
         "rate": 6,
@@ -529,7 +612,7 @@
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "inputTokens": -1502,
-        "keyId": "<object:3>",
+        "keyId": "<object:4>",
         "messageId": "<resp:1>",
         "model": "golden-native",
         "rate": 6,
@@ -545,7 +628,7 @@
         "context": "message",
         "conversationId": "<id:1>",
         "createdAt": "<time>",
-        "keyId": "<object:3>",
+        "keyId": "<object:4>",
         "messageId": "<resp:2>",
         "model": "golden-native",
         "rate": 6,
@@ -559,7 +642,7 @@
         "context": "message",
         "conversationId": "<id:1>",
         "createdAt": "<time>",
-        "keyId": "<object:3>",
+        "keyId": "<object:4>",
         "messageId": "<resp:1>",
         "model": "golden-native",
         "rate": 6,

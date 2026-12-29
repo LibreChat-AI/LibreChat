@@ -107,6 +107,8 @@ function createHandlers(
   overrides: Partial<AdminConfigDeps> = {},
 ): AdminConfigHandlers {
   return createAdminConfigHandlers({
+    withImageConfigLock: methods.withImageConfigLock,
+    getImageConfigPeers: methods.getImageConfigPeers,
     listAllConfigs: methods.listAllConfigs,
     findConfigByPrincipal: methods.findConfigByPrincipal,
     writeConfigDocument: methods.writeConfigDocument,
@@ -152,6 +154,129 @@ const stored = (principalType: string, principalId: string) =>
   methods.findConfigByPrincipal(principalType as never, principalId, { includeInactive: true });
 
 describe('validation on the Base floor (W2-3)', () => {
+  function imageSettings() {
+    const handlers = createHandlers();
+    const save = (params: typeof BASE, imageGeneration: object) =>
+      call(handlers.upsertConfigOverrides, {
+        params,
+        body: { overrides: { fileConfig: { imageGeneration } } },
+      });
+    return { handlers, save };
+  }
+
+  it('checks image conflicts across profiles only for people who receive both settings', async () => {
+    const { save } = imageSettings();
+    const group = { principalType: 'group', principalId: await createGroup('Studio') };
+    const member = { principalType: 'user', principalId: await createUser('artist@example.com') };
+    const other = { principalType: 'user', principalId: await createUser('other@example.com') };
+    await methods.addUserToGroup(member.principalId, group.principalId);
+    const label = { watermark: { enabled: true } };
+    expect((await save(member, { keepOriginal: true })).statusCode).toBe(201);
+    for (const profile of [group, BASE]) {
+      const result = await save(profile, label);
+      expect(result.statusCode).toBe(400);
+      expect(result.body?.issues).toContainEqual(
+        expect.objectContaining({ path: 'fileConfig.imageGeneration.watermark.enabled' }),
+      );
+    }
+    expect((await save(other, label)).statusCode).toBe(201);
+    expect((await save(member, { keepOriginal: false })).statusCode).toBe(200);
+    expect((await save(group, label)).statusCode).toBe(201);
+    expect((await save(member, { keepOriginal: true })).statusCode).toBe(400);
+    // Membership can expose a conflict after a profile was saved.
+    expect((await save(other, { keepOriginal: true })).statusCode).toBe(200);
+    await methods.addUserToGroup(other.principalId, group.principalId);
+    expect((await save(other, { keepOriginal: true, ...label })).statusCode).toBe(400);
+  });
+
+  it('judges simultaneous writes against the settings that won and honors group opt-outs', async () => {
+    const { save } = imageSettings();
+    const group = { principalType: 'group', principalId: await createGroup('Studio') };
+    const member = { principalType: 'user', principalId: await createUser('artist@example.com') };
+    await methods.addUserToGroup(member.principalId, group.principalId);
+    const results = await Promise.all([
+      save(BASE, { watermark: { enabled: true } }),
+      save(member, { keepOriginal: true }),
+    ]);
+    expect(results.map((r) => r.statusCode).sort()).toEqual([201, 400]);
+    expect((await save(group, { watermark: { enabled: false } })).statusCode).toBe(201);
+    const retry =
+      results[0].statusCode === 400
+        ? await save(BASE, { watermark: { enabled: true } })
+        : await save(member, { keepOriginal: true });
+    expect(retry.statusCode).toBe(201);
+  });
+
+  it('allows a group override when every member has opted out of the inherited watermark', async () => {
+    const { handlers, save } = imageSettings();
+    const group = { principalType: 'group', principalId: await createGroup('Studio') };
+    expect((await save(group, { keepOriginal: true })).statusCode).toBe(201);
+    expect((await save(BASE, { watermark: { enabled: true } })).statusCode).toBe(400);
+    expect((await save(group, {})).statusCode).toBe(200);
+    const member = { principalType: 'user', principalId: await createUser('artist@example.com') };
+    await methods.addUserToGroup(member.principalId, group.principalId);
+    expect((await save(BASE, { watermark: { enabled: true } })).statusCode).toBe(201);
+    expect((await save(group, { keepOriginal: true })).statusCode).toBe(400);
+    expect((await save(roleParams('USER'), { watermark: { enabled: false } })).statusCode).toBe(
+      201,
+    );
+    expect((await save(group, { keepOriginal: true })).statusCode).toBe(200);
+    expect((await save(roleParams('USER'), {})).statusCode).toBe(400);
+    expect((await save(member, { watermark: { enabled: false } })).statusCode).toBe(201);
+    // A member's opt-out cannot authorize both flags on the group itself.
+    const fieldPath = 'fileConfig.imageGeneration.watermark.enabled';
+    const patch = await call(handlers.patchConfigField, {
+      params: group,
+      body: { entries: [{ fieldPath, value: true }] },
+    });
+    expect(patch.statusCode).toBe(400);
+    expect(patch.body?.issues).toContainEqual(expect.objectContaining({ path: fieldPath }));
+  });
+
+  it('checks Base against a role even when its current member has a group opt-out', async () => {
+    const { save } = imageSettings();
+    const group = { principalType: 'group', principalId: await createGroup('Studio') };
+    await methods.addUserToGroup(await createUser('artist@example.com'), group.principalId);
+    expect((await save(roleParams('USER'), { keepOriginal: true })).statusCode).toBe(201);
+    expect((await save(group, { watermark: { enabled: false } })).statusCode).toBe(201);
+    expect((await save(BASE, { watermark: { enabled: true } })).statusCode).toBe(400);
+  });
+
+  it('refuses to remove an opt-out that would restore a conflicting YAML watermark', async () => {
+    const handlers = createHandlers({
+      fileConfig: { imageGeneration: { watermark: { enabled: true } } },
+    } as Partial<TCustomConfig>);
+    await createRole('artist');
+    const params = roleParams('artist');
+    const imageGeneration = { keepOriginal: true, watermark: { enabled: false } };
+    expect(
+      (
+        await call(handlers.upsertConfigOverrides, {
+          params,
+          body: { overrides: { fileConfig: { imageGeneration } } },
+        })
+      ).statusCode,
+    ).toBe(201);
+    const fieldPath = 'fileConfig.imageGeneration.watermark.enabled';
+    const result = await call(handlers.deleteConfigField, { params, query: { fieldPath } });
+    expect(result.statusCode).toBe(400);
+    expect(result.body?.issues).toContainEqual(expect.objectContaining({ path: fieldPath }));
+  });
+
+  it('checks the effective image options again when reactivating a profile', async () => {
+    const { handlers, save } = imageSettings();
+    await createRole('artist');
+    const params = roleParams('artist');
+    const toggle = (isActive: boolean) =>
+      call(handlers.toggleConfig, { params, body: { isActive } });
+    expect((await save(params, { keepOriginal: true })).statusCode).toBe(201);
+    expect((await save(BASE, { watermark: { enabled: true } })).statusCode).toBe(400);
+    expect((await toggle(false)).statusCode).toBe(200);
+    expect((await save(BASE, { watermark: { enabled: true } })).statusCode).toBe(201);
+    expect((await toggle(true)).statusCode).toBe(400);
+    expect((await stored('role', 'artist'))?.isActive).toBe(false);
+  });
+
   /** librechat.yaml names a memory agent by id. */
   const agentIdYaml = { memory: { agent: { id: 'agent_1' } } } as Partial<TCustomConfig>;
   /** librechat.yaml picks a memory provider and model. */

@@ -1,6 +1,12 @@
 import { useMutation } from '@tanstack/react-query';
 import { apiBaseUrl, EModelEndpoint } from 'librechat-data-provider';
-import type { Agents, TMessage, TEphemeralAgent, CodeApprovalMode } from 'librechat-data-provider';
+import type {
+  Agents,
+  TMessage,
+  ToolInputAnswer,
+  TEphemeralAgent,
+  CodeApprovalMode,
+} from 'librechat-data-provider';
 import type { AbortStreamParams, AbortStreamResponse } from '@librechat/chat/react';
 import { useChatTransport } from '~/Providers/ChatTransportContext';
 import { postGenerationRequest } from './protocol';
@@ -143,7 +149,31 @@ export function useSubmitAskAnswerMutation() {
   });
 }
 
+export interface SubmitToolInputsParams extends ResumeAgentFields {
+  actionId: string;
+  /** One answer for each waiting tool call; the server refuses a partial batch. */
+  inputs: Record<string, ToolInputAnswer>;
+}
+
+/** Answers what the tools of a paused generation asked. The continuation streams over the SSE. */
+export const submitToolInputs = async (params: SubmitToolInputsParams): Promise<ResumeResponse> => {
+  const { actionId, inputs, ...fields } = params;
+  return postGenerationRequest<ResumeResponse>(`${apiBaseUrl()}/api/agents/chat/resume`, {
+    ...buildResumeBase(fields),
+    actionId,
+    inputs,
+  });
+};
+
+export function useSubmitToolInputsMutation() {
+  return useMutation({
+    mutationFn: submitToolInputs,
+  });
+}
+
 export interface SteerMessageParams {
+  /** Its writer sends it although a plugin could not check it. */
+  sendUnchecked?: boolean;
   conversationId: string;
   /** Exact live generation being steered. */
   generationCreatedAt?: number;

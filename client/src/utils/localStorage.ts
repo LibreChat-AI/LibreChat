@@ -1,3 +1,4 @@
+import { v4 } from 'uuid';
 import { LocalStorageKeys, isRetiredEndpoint } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
 import {
@@ -12,6 +13,7 @@ import { VIEWED_BRANCHES_PREFIX } from './branch';
 export { canWriteAccountStorage, isLocalStorageOwnedByAnotherUser };
 
 export const FILE_SEARCH_UPLOAD_PREFIX = 'file-search-upload:';
+export const COMPOSER_CONTEXT_PREFIX = 'librechat-composer-context:';
 /** Choices that outlive a sign-out for the same account but do not pass to another one. */
 const ACCOUNT_CHOICE_PREFIXES = [
   LocalStorageKeys.LAST_WEB_SEARCH_TOGGLE_,
@@ -69,6 +71,15 @@ let heldFor: string | undefined;
 export function clearComposerDraftStorage() {
   clearFileSearchChoices();
   unstoredDrafts.clear();
+  try {
+    Object.keys(sessionStorage).forEach((key) => {
+      if (key.startsWith(COMPOSER_CONTEXT_PREFIX)) {
+        sessionStorage.removeItem(key);
+      }
+    });
+  } catch {
+    // Ignore blocked sessionStorage
+  }
   Object.keys(localStorage).forEach((key) => {
     if (
       key.startsWith(LocalStorageKeys.FILES_DRAFT) ||
@@ -116,12 +127,24 @@ export function clearLocalStorage(skipFirst?: boolean) {
   });
 }
 
+/** An explicit sign-in replaces the session even for the same person. A refresh
+ * can renew the hint cookie's expiry without changing this marker. */
+const STORAGE_SESSION_KEY = 'librechat-storage-session';
+
+export function getStorageSession(): string | null {
+  try {
+    return localStorage.getItem(STORAGE_SESSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Records the signed-in account as the owner of this browser's stored choices, dropping those of a
  * different previous owner. Returns whether the owner changed. The same account signing in again
  * keeps everything, and storage without a recorded owner is adopted as it is.
  */
-export function claimLocalStorage(userId?: string | null): boolean {
+export function claimLocalStorage(userId?: string | null, options?: { signIn: boolean }): boolean {
   if (!userId) {
     return false;
   }
@@ -130,6 +153,13 @@ export function claimLocalStorage(userId?: string | null): boolean {
     unstoredDrafts.clear();
   }
   heldFor = userId;
+  if (options?.signIn) {
+    try {
+      localStorage.setItem(STORAGE_SESSION_KEY, v4());
+    } catch {
+      /** A full store must not prevent the owner switch from freeing space. */
+    }
+  }
   try {
     const owner = localStorage.getItem(STORAGE_OWNER_KEY);
     if (owner === userId) {
@@ -154,6 +184,15 @@ export function claimLocalStorage(userId?: string | null): boolean {
 
 export function clearAllConversationStorage() {
   unstoredDrafts.clear();
+  try {
+    Object.keys(sessionStorage).forEach((key) => {
+      if (key.startsWith(COMPOSER_CONTEXT_PREFIX)) {
+        sessionStorage.removeItem(key);
+      }
+    });
+  } catch {
+    // Ignore blocked sessionStorage
+  }
   const keys = Object.keys(localStorage);
   keys.forEach((key) => {
     if (

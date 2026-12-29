@@ -41,7 +41,7 @@ jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
   dataService: {
     ...jest.requireActual('librechat-data-provider').dataService,
-    getIntegrations: async () => ({ providers: [], accounts: [] }),
+    getIntegrations: async () => mockState.integrations,
     getLangfuseConnection: () => mockHttp.getLangfuseConnection(),
     updateLangfuseConnection: (data: object) => mockHttp.updateLangfuseConnection(data),
     getChannelLinksSummary: () => mockHttp.getChannelLinksSummary(),
@@ -77,6 +77,7 @@ const initial = {
     ],
   } as object,
   access: { read: false, manage: false, use: true } as object,
+  integrations: { providers: [], accounts: [] } as object,
 };
 const mockState: Record<keyof typeof initial, object> = { ...initial };
 
@@ -139,6 +140,30 @@ describe('Integrations', () => {
     });
     renderList();
     expect(await screen.findByText('com_ui_pr_account_not_in_use')).toBeInTheDocument();
+  });
+
+  it('says a connected account is not in use when the server offers GitHub no longer', async () => {
+    Object.assign(mockState, {
+      startup: { agentEventsEnabled: false },
+      integrations: {
+        providers: [],
+        accounts: [
+          {
+            id: 'a1',
+            provider: 'github',
+            account: { id: '1', login: 'octocat' },
+            features: { pulls: true, events: false, tools: false },
+            defaults: { pulls: true, events: false, tools: false },
+            status: 'expired',
+          },
+        ],
+      },
+    });
+    renderList();
+    expect(await screen.findByText('com_ui_pr_account_not_in_use')).toBeInTheDocument();
+    expect(
+      screen.queryByText('com_ui_integrations_account_reconnect_needed'),
+    ).not.toBeInTheDocument();
   });
 
   it.each([
@@ -247,10 +272,11 @@ describe('Integrations', () => {
     const text = (key: string) => screen.getByText(key);
     const before = (a: HTMLElement, b: HTMLElement) =>
       (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-    await screen.findByText('octocat');
+    const shared = await screen.findByText(/com_ui_integrations_github_shared_connect.*octocat/);
     const connected = text('com_ui_integrations_connected');
     const available = text('com_ui_integrations_available');
-    for (const key of ['com_ui_pr_provider_github', 'octocat', 'com_ui_events_provider_webhooks']) {
+    expect(before(connected, shared)).toBe(true);
+    for (const key of ['com_ui_pr_provider_github', 'com_ui_events_provider_webhooks']) {
       expect(before(connected, text(key))).toBe(true);
       expect(before(text(key), available)).toBe(true);
     }

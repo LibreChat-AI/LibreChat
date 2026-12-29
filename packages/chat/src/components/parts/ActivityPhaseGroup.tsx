@@ -1,7 +1,7 @@
 import { useId, useCallback, useEffect, useMemo, useRef, useState, useContext } from 'react';
-import { cn, useLocalize } from '@librechat/client';
 import { Lightbulb, ChevronDown } from 'lucide-react';
 import { ContentTypes } from 'librechat-data-provider';
+import { cn, useLanguage, useLocalize } from '@librechat/client';
 import type { TAttachment, StoredContentPart } from 'librechat-data-provider';
 import type { CSSProperties, ReactNode } from 'react';
 import type { RailHover } from './rail';
@@ -29,7 +29,10 @@ import useLazyCollapseBody from '../../react/parts/useLazyCollapseBody';
 import { getActivityLabelText } from '../../core/parts/activityLabels';
 import { MessageSurfaceContext } from '../../react/messages/surface';
 import useThrottledValue from '../../react/parts/useThrottledValue';
+import { useToolProgress } from '../../react/stream/progress';
+import { describeProgress } from '../../core/parts/progress';
 import PhaseMarker, { PhaseGlyph } from './phase/Marker';
+import { useKeptFocus } from '../../react/parts/memory';
 import { mapAttachments } from '../../core/attachments';
 import { useMessagePartsHost } from '../../react/host';
 import useServerIcons from '../../react/parts/icons';
@@ -133,6 +136,7 @@ function LivePhaseHeader({
   lineId,
   comboId,
   detailId,
+  progressId,
   attachments,
   onAnnounce,
   railHover,
@@ -145,11 +149,13 @@ function LivePhaseHeader({
   lineId: string;
   comboId: string;
   detailId: string;
+  progressId: string;
   attachments?: TAttachment[];
   onAnnounce: (text: string) => void;
   railHover: RailHover;
 }): React.JSX.Element {
   const localize = useLocalize();
+  const language = useLanguage();
   const host = useMessagePartsHost();
   const { names: mcpServerNames, icons: mcpIconMap } = useServerIcons();
   const attachmentsById = useMemo(() => mapAttachments(attachments ?? []), [attachments]);
@@ -166,10 +172,17 @@ function LivePhaseHeader({
   /** Startup describes this call, not the repeated tool. Throttle its text
    *  and suppressed count together so neither can paint with the old value. */
   const comboCount = showSandboxStartup ? 1 : activity.comboCount;
-  const { source } = activity;
+  const { source, isBackgroundTaskCheck } = activity;
+  /** The row that shows it is folded away, so the line that stands for it does. */
+  const { messageId } = host.useMessage();
+  const progress = describeProgress(
+    useToolProgress(messageId, activity.toolCallId ?? ''),
+    localize,
+    language,
+  );
   const line = useMemo(
-    () => ({ text, source, comboCount, isBackgroundTaskCheck: activity.isBackgroundTaskCheck }),
-    [text, source, comboCount, activity.isBackgroundTaskCheck],
+    () => ({ text, source, comboCount, isBackgroundTaskCheck, progress }),
+    [text, source, comboCount, isBackgroundTaskCheck, progress],
   );
   /** A thought's line is a finished sentence and holds for a beat; everything
    *  else repaints at the ordinary cadence. */
@@ -228,6 +241,8 @@ function LivePhaseHeader({
       comboId={comboId}
       detailId={detailId}
       combo={combo}
+      progress={painted.progress}
+      progressId={progressId}
       isBackgroundTaskCheck={painted.isBackgroundTaskCheck}
       failedNote={failedNote}
       cancelledNote={cancelledNote}
@@ -282,6 +297,12 @@ export interface ActivityPhaseGroupProps {
   /** The span's parts once settled, for the header's icon stack. */
   spanParts?: ReadonlyArray<StoredContentPart | undefined>;
   onExpansionChange?: (expanded: boolean) => void;
+  /** What the reader chose for this phase, or left open inside it: `undefined` for neither.
+   *  Asked when needed, since a choice made inside does not redraw the card. */
+  wanted?: () => boolean | undefined;
+  /** Names the phase and the rows inside it, to keep keyboard focus across a rebuild. */
+  focusName?: string;
+  focusRows?: () => readonly string[];
   /** The app's embedded views for the phase's attachments, drawn under its files. */
   renderAppViews?: (attachments: TAttachment[]) => ReactNode;
 }
@@ -297,6 +318,9 @@ export default function ActivityPhaseGroup({
   liveParts,
   spanParts,
   onExpansionChange,
+  wanted,
+  focusName,
+  focusRows,
   renderAppViews,
 }: ActivityPhaseGroupProps): React.JSX.Element {
   const messageSurface = useContext(MessageSurfaceContext);
@@ -316,16 +340,19 @@ export default function ActivityPhaseGroup({
     failed: failedCount,
     empty: emptyCount,
     doubtful: doubtfulCount,
+    notRun: notRunCount,
     total: toolCount,
   } = useMemo(
     () =>
       outcomeParts == null
-        ? { failed: 0, empty: 0, doubtful: 0, total: 0 }
+        ? { failed: 0, empty: 0, doubtful: 0, notRun: 0, total: 0 }
         : summarizeSpan(outcomeParts, attachmentsById),
     [outcomeParts, attachmentsById],
   );
   const emptyNote =
     emptyCount > 0 ? localize('com_ui_n_actions_empty', { 0: String(emptyCount) }) : '';
+  const notRunNote =
+    notRunCount > 0 ? localize('com_ui_n_actions_not_run', { 0: String(notRunCount) }) : '';
   const doubtLabel =
     doubtfulCount > 0 ? localize('com_ui_rating_look_label', { 0: String(doubtfulCount) }) : '';
 
@@ -357,8 +384,10 @@ export default function ActivityPhaseGroup({
    *  properties in flight: the card chrome that used to fade in alongside
    *  them (border, background, padding, divider) is gone, and with it the
    *  sideways step its inset used to impose on every folded row. */
-  const foldsIn = shouldAnimateEntrance && hasContent;
-  const [isExpanded, setIsExpanded] = useState(foldsIn);
+  const chosen = wanted?.();
+  const [mountedAs] = useState(chosen);
+  const foldsIn = shouldAnimateEntrance && hasContent && mountedAs !== false;
+  const [isExpanded, setIsExpanded] = useState(mountedAs ?? foldsIn);
   const [isSettled, setIsSettled] = useState(!foldsIn);
   const rootRef = useRef<HTMLDivElement | null>(null);
   useFoldParts(rootRef, outcomeParts);
@@ -369,6 +398,7 @@ export default function ActivityPhaseGroup({
   const lineId = useId();
   const comboId = useId();
   const detailId = useId();
+  const progressId = useId();
   const doubtId = useId();
   /** One polite region for the card's whole life. It sits outside the button,
    *  so it never joins the disclosure's name, and it outlives the live header:
@@ -387,6 +417,8 @@ export default function ActivityPhaseGroup({
   const cancelLayoutReconcileRef = useRef<(() => void) | null>(null);
   const previousIsExpandedRef = useRef(isExpanded);
   const userOverrideRef = useRef(false);
+  const wantedRef = useRef(wanted);
+  wantedRef.current = wanted;
   const { style: expandStyle, ref: expandRef } = useExpandCollapse(isExpanded);
   /** A phase label can resolve while an approval card inside it is still
    *  pending (see ApprovalContext), and ToolApproval owns unsent local
@@ -411,13 +443,23 @@ export default function ActivityPhaseGroup({
         return;
       }
       setIsSettled(true);
-      setIsExpanded(false);
+      if (wantedRef.current?.() !== true) {
+        setIsExpanded(false);
+      }
     });
     return () => {
       cancelEntranceRef.current?.();
       cancelEntranceRef.current = null;
     };
   }, [foldsIn]);
+
+  /** A row the reader had opened is folded into this card: the card opens to keep it in sight. */
+  useEffect(() => {
+    if (chosen === true && !userOverrideRef.current) {
+      mountBody();
+      setIsExpanded(true);
+    }
+  }, [chosen, mountBody]);
 
   useEffect(() => {
     const wasExpanded = previousIsExpandedRef.current;
@@ -512,6 +554,7 @@ export default function ActivityPhaseGroup({
         {renderAppViews?.(attachments)}
       </>
     ) : null;
+  const setRoot = useKeptFocus(focusName, rootRef, focusRows);
   if (!label && !isLive) {
     return (
       <>
@@ -534,7 +577,7 @@ export default function ActivityPhaseGroup({
      *  forced every folded row 13px sideways as the box materialized. */
     <div
       className="mt-1 mb-2 w-full"
-      ref={rootRef}
+      ref={setRoot}
       data-testid="activity-phase-card"
       data-fold-root=""
     >
@@ -589,12 +632,16 @@ export default function ActivityPhaseGroup({
              *  the previous line, and `sr-only` text still counts toward a
              *  button's computed name. */
             aria-label={
-              showLiveHeader ? undefined : [label, emptyNote, doubtLabel].filter(Boolean).join(', ')
+              showLiveHeader
+                ? undefined
+                : [label, emptyNote, notRunNote, doubtLabel].filter(Boolean).join(', ')
             }
             /** Unresolved ids are skipped, so one list covers a row with no
              *  multiplier, no outcome note and no doubt as well as a row with all. */
             aria-labelledby={
-              showLiveHeader ? `${lineId} ${comboId} ${detailId} ${doubtId}` : undefined
+              showLiveHeader
+                ? `${lineId} ${comboId} ${progressId} ${detailId} ${doubtId}`
+                : undefined
             }
           >
             {showLiveHeader ? (
@@ -605,6 +652,7 @@ export default function ActivityPhaseGroup({
                 lineId={lineId}
                 comboId={comboId}
                 detailId={detailId}
+                progressId={progressId}
                 attachments={attachments}
                 onAnnounce={setAnnouncement}
                 railHover={railHover}
@@ -620,6 +668,7 @@ export default function ActivityPhaseGroup({
                 </RailGlyph>
                 <PhaseLabel text={label} animate={smoothStreaming} />
                 {emptyNote && <QuietNote>{emptyNote}</QuietNote>}
+                {notRunNote && <QuietNote>{notRunNote}</QuietNote>}
               </>
             )}
             {doubtfulCount > 0 && <DoubtCount id={doubtId} count={doubtfulCount} />}

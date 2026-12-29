@@ -905,7 +905,7 @@ describe('deleting a file whose search upload failed without a clear outcome', (
               {
                 deleteFiles: methods.deleteFiles,
                 removeAgentResourceFilesFromAllAgents: jest.fn(),
-                logger: { error: jest.fn() },
+                logger: { error: jest.fn(), warn: jest.fn() },
               },
             );
             finish();
@@ -977,4 +977,38 @@ describe('deleting a file whose search upload failed without a clear outcome', (
       withFileProvisioning({ ...options, storage, search: { namespace } }),
     ).resolves.toMatchObject({ embedded: true });
   });
+});
+
+it('rejects a takeover carrying a mutable output reference the old owner just cleared', async () => {
+  await File.collection.updateOne(
+    { file_id: file.file_id },
+    {
+      $set: {
+        context: FileContext.execute_code,
+        'metadata.codeEnvRef': ref,
+        storageOperations: { deleting: 'old', deletionPending: true, heartbeat: new Date(0) },
+      },
+    },
+  );
+  const snapshot = await File.findOne({ file_id: file.file_id }).lean().orFail();
+  expect(
+    await methods.clearFileCodeEnvRefs({
+      ...scope,
+      deletionToken: 'old',
+      refs: [{ routeKey: 'default', ref }],
+    }),
+  ).toBe(true);
+  const remove = createDeleteFileWithSecondaryStorage({
+    source: FileSources.local,
+    deleteFile: async () => undefined,
+    getDeleteFile: () => async () => ({ deleted: true }),
+    clearFileEmbeddings: methods.clearFileEmbeddings,
+    isFileStorageClean: methods.isFileStorageClean,
+    fileStorage: { ...methods, recovery: createFileProvisionRecovery() },
+    logger: { warn: jest.fn() },
+  });
+  const req = { user: { id: scope.userId }, config: { fileConfig: { retainedFileCleanup: true } } };
+  await expect(remove(req, snapshot)).rejects.toThrow('conflicts');
+  const current = await File.findOne({ file_id: file.file_id }).lean().orFail();
+  await expect(remove(req, current)).resolves.toBeUndefined();
 });

@@ -21,12 +21,15 @@ import { useMessagesHost } from '../../react/messages/host';
 import { sentMessageFamily } from '../../react/generation';
 import { useChatContext } from '../../react/chat/context';
 import { useMessagePartsHost } from '../../react/host';
+import useHeldEdit from '../../react/messages/edit';
 import PendingSteers from './PendingSteers';
 import ScrollButton from './ScrollButton';
 import PendingTurn from './PendingTurn';
 import MessageNav from './MessageNav';
 import { scroller } from './scroller';
 import Thread from './thread/Thread';
+import Answering from './Answering';
+import HeldSend from './HeldSend';
 
 export type { MessagesThreadProps, MessagesScrollButtonProps };
 
@@ -139,8 +142,10 @@ export default function MessagesView({
     latestMessageId,
     latestMessageDepth,
     messagesKey,
+    getMessages,
   } = useChatContext();
   const conversationId = conversation?.conversationId;
+  useHeldEdit({ index, getMessages, isSubmitting, conversationId, open: setCurrentEditId });
   const autoScroll = host.useAutoScroll();
   const { useFollowResponse = followByDefault } = host;
   const followResponse = useFollowResponse();
@@ -294,6 +299,9 @@ export default function MessagesView({
                     </OffscreenRowsProvider>
                   </RowMountProvider>
                 </div>
+                {/* It has nothing to show while the page writes the answer itself, and the list
+                    renders on every frame of that. */}
+                {!isSubmitting && <Answering messages={messages} fullWidth={maximizeChatSpace} />}
                 {renderPendingTurn?.({ scrollableRef, messages, maximizeChatSpace })}
               </>
             )}
@@ -311,6 +319,11 @@ export default function MessagesView({
                 index,
                 fullWidth: maximizeChatSpace,
               })}
+            <HeldSend
+              conversationId={treeConversationId}
+              index={index}
+              fullWidth={maximizeChatSpace}
+            />
             <div
               id={primary ? 'messages-end' : undefined}
               className="group h-0 w-full shrink-0"

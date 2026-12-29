@@ -1,6 +1,6 @@
 import { isAllDataRetention, isForcedTemporaryRetention } from 'librechat-data-provider';
+import type { AppConfig, FilePlace, IMessage } from '~/types';
 import type { ConversationMethods } from './conversation';
-import type { AppConfig, IMessage } from '~/types';
 import type { MessageMethods } from './message';
 import { createConversationMethods } from './conversation';
 import { createMessageMethods } from './message';
@@ -18,7 +18,7 @@ export interface ResponseTurnWrites {
   initialAgentId: string | null;
   /** When the conversation started, should this turn be the one that stores it. */
   createdAtOnInsert?: Date;
-  messages: Pick<
+  messages: (Pick<
     IMessage,
     | 'messageId'
     | 'conversationId'
@@ -42,7 +42,12 @@ export interface ResponseTurnWrites {
     | 'langfuseRunId'
     /** When a message of the person was sent, if a later prompt states that. */
     | 'createdAt'
-  >[];
+    /** The changes that the prompt announced with a message of the person. */
+    | 'contextUpdates'
+  > & {
+    /** The stored files that a message of the person names. */
+    namedFiles?: readonly FilePlace[];
+  })[];
 }
 
 export type ResponseTurnWriters = Pick<MessageMethods, 'saveMessage'> &

@@ -12,6 +12,10 @@ export function bindServerToolName<T extends object>(tool: T, name: string | und
   return tool;
 }
 
+/** The server's own name for a tool, where its key does not tell it. */
+export const getServerToolName = (tool: object): string | undefined =>
+  (tool as ServerNamedTool)[serverToolKey];
+
 /**
  * The short names a model may call one agent's MCP tools by: the key without its server
  * suffix, and the server's own name where the two differ. A short name that fits two tools,
@@ -26,7 +30,7 @@ export function getToolNameAliases(definitions: readonly LCTool[]): AgentInputs[
     if (!serverName) continue;
     const suffix = `${Constants.mcp_delimiter}${normalizeServerName(serverName)}`;
     if (!name.endsWith(suffix)) continue;
-    const serverToolName = (definition as ServerNamedTool)[serverToolKey];
+    const serverToolName = getServerToolName(definition);
     for (const alias of [name.slice(0, -suffix.length), serverToolName]) {
       if (!alias) continue;
       const target = targets.get(alias);

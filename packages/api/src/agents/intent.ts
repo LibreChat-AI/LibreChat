@@ -221,6 +221,12 @@ function isIntentLabelProperty(property: JsonSchemaType | undefined): boolean {
   );
 }
 
+/** Whether the tool itself takes an `intent` argument, which is not the label of a call. */
+export function ownsIntentParam({ parameters }: Pick<LCTool, 'parameters'>): boolean {
+  const property = parameters?.properties?.[INTENT_ARG];
+  return property != null && !isIntentLabelProperty(property);
+}
+
 /** Returns a copy of the def without the intent LABEL property (marker-guarded). */
 function removeIntentParam(def: LCTool): LCTool {
   const params = def.parameters;
@@ -472,6 +478,26 @@ export function sanitizeIntentLabels(params: {
     semanticIntentToolNames: Array.from(semanticIntentToolNames),
     semanticIntentBlockedToolNames: Array.from(semanticIntentBlockedToolNames),
   };
+}
+
+/**
+ * The tools whose stated intents may guide a summary: those of any agent of the run, except names
+ * that another agent has with a schema of its own.
+ */
+export function collectSemanticIntentToolNames(
+  agents: Iterable<{
+    semanticIntentToolNames?: readonly string[];
+    semanticIntentBlockedToolNames?: readonly string[];
+  }>,
+): Set<string> {
+  const names = new Set<string>();
+  const blocked = new Set<string>();
+  for (const agent of agents) {
+    for (const name of agent.semanticIntentToolNames ?? []) names.add(name);
+    for (const name of agent.semanticIntentBlockedToolNames ?? []) blocked.add(name);
+  }
+  for (const name of blocked) names.delete(name);
+  return names;
 }
 
 /**

@@ -280,6 +280,18 @@ describe('createActivityLabelHook', () => {
     );
   });
 
+  it('sends the direct model call the described entries', async () => {
+    const hook = createActivityLabelHook({
+      claimSlot,
+      resolveLLM,
+      describeEntries: (entries) =>
+        entries.map((entry) => ({ ...entry, toolOutput: 'described output' })),
+    });
+    await hook(batchInput(), new AbortController().signal);
+    await flushDetached();
+    expect(mockInvoke.mock.calls[0][0]).toContain('→ described output');
+  });
+
   it('claims no slot for an empty batch', async () => {
     const hook = createActivityLabelHook({ claimSlot, resolveLLM });
     await hook(batchInput({ entries: [] }), new AbortController().signal);

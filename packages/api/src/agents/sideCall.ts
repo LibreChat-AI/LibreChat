@@ -4,6 +4,7 @@ import {
   isThinkingOffConfig,
   removeNullishValues,
   supportsGoogleThinkingLevel,
+  sideCallModelParametersSchema,
 } from 'librechat-data-provider';
 import type { TSideCallModelParameters } from 'librechat-data-provider';
 import type { ProviderConfigResult } from '~/endpoints/config/providers';
@@ -70,6 +71,9 @@ function getParameterFormat({ overrideProvider, customEndpointConfig }: Provider
   return { format: params?.defaultParamsEndpoint ?? overrideProvider, gateway: true };
 }
 
+// Stored overrides can contain keys that the strict config schema would reject.
+const providerSideCallSettings = sideCallModelParametersSchema.strip();
+
 function asksForThinking(parameters: TSideCallModelParameters): boolean {
   return (
     parameters.thinking != null ||
@@ -107,7 +111,11 @@ export function getSideCallParameters({
   if (parameters == null) {
     return {};
   }
-  const settings: TSideCallModelParameters = removeNullishValues(parameters, true);
+  const parsed = providerSideCallSettings.safeParse(parameters);
+  if (!parsed.success) {
+    return {};
+  }
+  const settings = removeNullishValues(parsed.data, true);
   const { max_tokens: _m, maxTokens: _t, maxOutputTokens: _o, top_p, ...rest } = settings;
   const { stop, effort, thinking: _thinking, thinkingBudget, thinkingLevel, ...basic } = rest;
   const { format, gateway } = getParameterFormat(source);

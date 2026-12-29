@@ -1,12 +1,6 @@
 import React, { useState, useMemo, useCallback, useContext, memo } from 'react';
 import { Copy, Check, Trash2 } from 'lucide';
 import {
-  getSpeechText,
-  findMessageById,
-  isUserInitiatedCompaction,
-  isRetiredEndpoint,
-} from 'librechat-data-provider';
-import {
   Button,
   EditIcon,
   MorphIcon,
@@ -15,6 +9,13 @@ import {
   TooltipAnchor,
   RegenerateIcon,
 } from '@librechat/client';
+import {
+  getSpeechText,
+  findMessageById,
+  isUserInitiatedCompaction,
+  isRetiredEndpoint,
+  withoutFilePlaceholders,
+} from 'librechat-data-provider';
 import type { TConversation, TMessage, TFeedback } from 'librechat-data-provider';
 import type { NamedExoticComponent, ReactNode } from 'react';
 import type { MessageUsageProps } from '../../react/messages/host';
@@ -312,7 +313,10 @@ const Toolbar: NamedExoticComponent<MessageToolbarProps> = memo(function Toolbar
 
   /** Resolved only if the row has nothing to replay, because the artifact check
    *  inside parses markdown. */
-  const getHasEditablePart = useCallback(() => hasEditablePart(message), [message]);
+  const getHasEditablePart = useCallback(
+    () => hasEditablePart({ content: withoutFilePlaceholders(message.content, message.files) }),
+    [message],
+  );
 
   /** A pending queued follow-up is a generation about to start: no rerun or
    *  continuation may race it, exactly as while a run is submitting. */

@@ -117,6 +117,7 @@ const runSteerController = async (req, res, requireIdempotentDelivery) => {
     const expectedAgentId = requireIdempotentDelivery ? req.body?.agentId : undefined;
     const { status, body } = await handleSteerRequest(req.user ?? {}, req.body ?? {}, {
       generationProtocolVersion,
+      config: req.config,
       signal: abortController.signal,
       ...(requireIdempotentDelivery && { requireIdempotentDelivery: true }),
       getFiles: db.getFiles,

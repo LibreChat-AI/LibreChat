@@ -15,6 +15,7 @@ import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { getAgentRegion } from '~/endpoints/bedrock/initialize';
 import { createSafeAgent, createSafeUser } from '~/utils/env';
 import { resolveRequestTenantId } from '~/middleware/tenant';
+import { removeDeniedProviderTools } from '~/agents/search';
 import { prepareTitleClientOptions } from '~/agents/client';
 import { resolveConfigHeaders } from '~/utils/headers';
 import { createUsageCollector } from '~/agents/usage';
@@ -106,6 +107,8 @@ export async function generateRunTitle(
     },
     db,
   });
+
+  removeDeniedProviderTools(appConfig?.endpoints?.[EModelEndpoint.agents]?.toolApproval, options);
 
   let provider = options.provider ?? source.overrideProvider ?? agent.provider;
   if (endpoint === EModelEndpoint.azureOpenAI) {

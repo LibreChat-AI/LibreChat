@@ -1,8 +1,9 @@
-import { useState, useMemo } from 'react';
+import { useMemo } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { cn, useLocalize } from '@librechat/client';
 import type { CSSProperties } from 'react';
 import type { OutputVariant } from '../../core/parts/output';
+import { usePanelChoice } from '../../react/parts/panel';
 import { hasToolParams } from '../../core/parts/params';
 import useExpandCollapse from './useExpandCollapse';
 import OutputRenderer from './OutputRenderer';
@@ -104,7 +105,7 @@ export default function ToolCallInfo({
   variant?: OutputVariant;
 }): React.JSX.Element {
   const localize = useLocalize();
-  const [showParams, setShowParams] = useState(false);
+  const [showParams, setShowParams] = usePanelChoice('params');
   const { style: paramsExpandStyle, ref: paramsExpandRef } = useExpandCollapse(showParams);
 
   const hasParams = useMemo(() => hasToolParams(input), [input]);
@@ -121,7 +122,7 @@ export default function ToolCallInfo({
               'text-text-secondary inline-flex items-center gap-1 text-xs',
               'focus-visible:ring-focus-subtle focus-visible:ring-2 focus-visible:outline-hidden',
             )}
-            onClick={() => setShowParams((prev) => !prev)}
+            onClick={() => setShowParams(!showParams)}
             aria-expanded={showParams}
           >
             <span>{localize('com_ui_parameters')}</span>

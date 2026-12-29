@@ -11,6 +11,7 @@ import type {
   RunStep,
   ToolEndEvent,
   MessageDeltaEvent,
+  ProcessedToolCall,
   RunStepDeltaEvent,
   SubagentUpdateEvent,
   SummarizeCompleteEvent,
@@ -20,6 +21,7 @@ import type {
   ToolRating,
   ToolRatingEvent,
   ChannelRunActivity,
+  TContextUsageEvent,
 } from 'librechat-data-provider';
 import type { IAgentEventActorContextMeta } from '@librechat/data-schemas';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
@@ -33,13 +35,14 @@ import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { ResponseExecutionRuntime } from '../responses/runtime';
 import type { EarlyEnding, ModelOutput, RunEnding } from './ending';
+import type { ForwardedCall, RunSummary } from '../responses/types';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { RemoteRunSetup, RemoteSetupParams } from './setup';
 import type { RetainedAnswerSource } from '../hitl/answers';
 import type { AgentExecutionEnrollment } from './lifecycle';
+import type { UsageMeter, UsageRecord } from '../meter';
 import type { SubagentBuffers } from '../aggregation';
 import type { AgentRunPrincipal } from '../envelope';
-import type { RunSummary } from '../responses/types';
 import type { RatedCall } from '../rating/evidence';
 import type { RunLoop, RunOutcome } from '../loop';
 import type { AnswerPreview } from './preview';
@@ -69,6 +72,7 @@ import { createRunRater } from '../rating/run';
 import { isUnseenCall } from '../truncation';
 import { createBatchLoader } from '../batch';
 import { createSafeUser } from '~/utils/env';
+import { createUsageMeter } from '../meter';
 import { isA2AAgent } from '../a2a/context';
 import { createRunEnding } from './ending';
 import { usageDeps } from '../chat/usage';
@@ -280,7 +284,11 @@ export interface RemoteRunParams
   extends RemoteRunStep,
     Pick<
       RunParams,
-      'initialSessions' | 'indexTokenCountMap' | 'initialSummary' | 'modelCallbacks'
+      | 'modelCallbacks'
+      | 'initialSummary'
+      | 'initialSessions'
+      | 'indexTokenCountMap'
+      | 'compactionSemanticIndex'
     > {
   messages: BaseMessage[];
   /** The stored turns that `messages` goes on from, whole: a summary may have cut them there. */
@@ -298,6 +306,8 @@ export interface RemoteRunParams
   preview?: AnswerPreview;
   /** Takes what the run's subagents do, for an answer that is stored. */
   subagents?: SubagentBuffers;
+  /** Takes the context and the cost of the run, for an answer that is stored. */
+  meter?: UsageMeter;
   /** The state stored with the reply before this one, or with the part before a pause. */
   contextMeta?: Partial<IAgentEventActorContextMeta>;
 }
@@ -315,8 +325,11 @@ export interface RemoteRun {
   readCauses: () => ReadonlyMap<string, ToolCause>;
   /** Whether the results of the answer's calls deliver, by call. */
   readRatings: () => ReadonlyMap<string, ToolRating>;
+  readForwards: () => ReadonlyMap<string, ForwardedCall>;
   /** The signatures Gemini gave with the answer, if it gave any. */
   readSignatures: () => GoogleThoughtSignatures | undefined;
+  /** The context and the cost of the run so far, if it has a meter. */
+  readUsage: () => UsageRecord | undefined;
   /** How the run counted and shortened its context, for the next turn. */
   readContextMeta: () => IAgentEventActorContextMeta | undefined;
 }
@@ -331,6 +344,10 @@ interface RunHelpers {
 }
 
 type ModelEnd = { output?: ModelOutput & { tool_calls?: ReadonlyArray<{ id?: string }> } };
+
+type CompletedStep = {
+  result: ToolEndEvent & { tool_call?: Partial<Pick<ProcessedToolCall, 'dispatched'>> };
+};
 
 type AnswerEvent = RunStep | RunStepDeltaEvent | MessageDeltaEvent | { result: ToolEndEvent };
 
@@ -369,6 +386,7 @@ function collectAnswer(
     subagents: SubagentBuffers;
     resolveServer: ReturnType<typeof createMcpServerNameResolver>;
   },
+  meter?: UsageMeter,
 ) {
   const { contentParts, stepMap, aggregateContent } = createContentAggregator();
   const collecting: RunParams['customHandlers'] = { ...handlers };
@@ -419,11 +437,16 @@ function collectAnswer(
   /** The step whose result an answer keeps for a call: a provider may repeat an id in a later step,
    *  and an answer of the API holds the first result under it. */
   const kept = new Map<string, string>();
+  const forwards = new Map<string, ForwardedCall>();
   const completed = collecting[GraphEvents.ON_RUN_STEP_COMPLETED];
   collecting[GraphEvents.ON_RUN_STEP_COMPLETED] = {
-    handle: (name, data: { result: ToolEndEvent } | undefined, ...rest) => {
+    handle: (name, data: CompletedStep | undefined, ...rest) => {
       const { id, tool_call } = data?.result ?? {};
-      if (id && tool_call?.id && !kept.has(tool_call.id)) kept.set(tool_call.id, id);
+      if (id && tool_call?.id && !kept.has(tool_call.id)) {
+        kept.set(tool_call.id, id);
+        const { args, dispatched } = tool_call;
+        if (dispatched) forwards.set(tool_call.id, { args, dispatched });
+      }
       return completed?.handle(name, data, ...rest);
     },
   };
@@ -484,6 +507,15 @@ function collectAnswer(
       return closedHandler?.handle(name, data, ...rest);
     },
   };
+  if (meter) {
+    const shown = handlers?.[GraphEvents.ON_CONTEXT_USAGE];
+    collecting[GraphEvents.ON_CONTEXT_USAGE] = {
+      handle: (name, data, ...rest) => {
+        meter.show(data as unknown as TContextUsageEvent, contentParts);
+        return shown?.handle(name, data, ...rest);
+      },
+    };
+  }
   if (children) {
     const { child } = createToolTimingAdapter({ emit: () => undefined });
     const updated = handlers?.[GraphEvents.ON_SUBAGENT_UPDATE];
@@ -514,10 +546,26 @@ function collectAnswer(
     readSummary: () => summary,
     readCauses: () => causes,
     readRatings: () => ratings,
+    readForwards: () => forwards,
     readSignatures: () => (signatures.turns || signatures.calls ? signatures : undefined),
     /** Whether the answer keeps the result of this call. */
     keeps: ({ id, stepId }: RatedCall) => id != null && kept.get(id) === stepId,
   };
+}
+
+/** Counts the context and the cost of a run whose answer is stored: a chat shows both with it. */
+export function createRemoteMeter(
+  { store }: { store?: boolean | null },
+  { resolveEndpointTokenConfig }: Pick<RemoteRunSetup, 'resolveEndpointTokenConfig'>,
+  { appConfig }: Pick<RemoteAgentServices, 'appConfig'>,
+  { db }: Pick<RemoteAgentDeps, 'db'>,
+): UsageMeter | undefined {
+  if (store !== true) return;
+  return createUsageMeter({
+    enabled: appConfig?.interfaceConfig?.contextCost === true,
+    pricing: { getMultiplier: db.getMultiplier, getCacheMultiplier: db.getCacheMultiplier },
+    resolveEndpointTokenConfig,
+  });
 }
 
 /** Prepares a run of the remote agent API for the run loop. */
@@ -535,6 +583,7 @@ export async function createRemoteRun(
     indexTokenCountMap: counts,
     history,
     initialSummary,
+    compactionSemanticIndex,
     initialSessions,
     handlers,
     modelCallbacks,
@@ -547,6 +596,7 @@ export async function createRemoteRun(
     logPrefix,
     preview,
     subagents,
+    meter,
     contextMeta,
     rater,
   }: RemoteRunParams,
@@ -599,6 +649,7 @@ export async function createRemoteRun(
     ending,
     preview,
     subagents && { subagents, resolveServer: createMcpServerNameResolver(agentToolContexts) },
+    meter,
   );
   const graph: RunParams = {
     messages,
@@ -616,6 +667,7 @@ export async function createRemoteRun(
     indexTokenCountMap,
     initialSessions,
     initialSummary,
+    compactionSemanticIndex,
     ...resolveRunSeeds(contextMeta, () => encoding),
     runId,
     summarizationConfig: appConfig?.summarization,
@@ -637,7 +689,10 @@ export async function createRemoteRun(
     isTemporary: services.isTemporary(),
     /** Bills subagent child-run model calls (reported outside the
      *  streamEvents loop) into the same collectedUsage array. */
-    subagentUsageSink: helpers.createSubagentUsageSink(collectedUsage),
+    subagentUsageSink: helpers.createSubagentUsageSink(
+      collectedUsage,
+      meter && ((usage) => meter.add(usage)),
+    ),
   };
   const loop = await createRunLoop(graph, helpers);
 
@@ -702,7 +757,15 @@ export async function createRemoteRun(
     readSummary: answer.readSummary,
     readCauses: answer.readCauses,
     readRatings: answer.readRatings,
+    readForwards: answer.readForwards,
     readSignatures: answer.readSignatures,
+    readUsage: () =>
+      meter?.read({
+        encoding,
+        contentParts: answer.contentParts,
+        maxCountChars: agentsConfig?.maxRetainedToolCountChars,
+        stoppedAtToolLimit: ending.read() === 'step_limit',
+      }),
     readContextMeta: () => captureRunContextMeta(loop.run, { getEncoding: () => encoding }),
   };
 }

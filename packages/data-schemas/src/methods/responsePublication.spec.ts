@@ -773,6 +773,20 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         expect(row).toMatchObject({ expiredAt, isTemporary: true });
     }));
 
+  it('keeps what the prompt announced with a message of the person', () =>
+    scoped(async () => {
+      const contextUpdates = [{ key: 'memory', value: 'green paint' }];
+      const announced = turn('new chat');
+      announced.messages[0] = { ...announced.messages[0], contextUpdates };
+      await seed('new chat');
+      expect((await storage.finishTerminal(owner, replyId, 3, receipt, announced)).ok).toBe(true);
+      const [question, answer] = await Promise.all(
+        [inputId, replyId].map((messageId) => messages().findOne({ messageId })),
+      );
+      expect(question).toMatchObject({ contextUpdates });
+      expect(answer).not.toHaveProperty('contextUpdates');
+    }));
+
   it('dates only a chat it stores itself by the start that came with the turn', () =>
     scoped(async () => {
       const createdAtOnInsert = new Date('2026-08-25T10:00:00.123Z');

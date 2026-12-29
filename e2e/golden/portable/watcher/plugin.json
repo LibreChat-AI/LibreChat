@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "watcher",
+  "displayName": "Watcher",
+  "description": "Has a hook for each event of the standard."
+}

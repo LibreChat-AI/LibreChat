@@ -18,6 +18,7 @@ import type {
   SlackRouteStorage,
   SlackUserPreferenceStorage,
   AgentChannelMethods,
+  AllMethods,
 } from '@librechat/data-schemas';
 import type { SharedSlackRoute, SharedSlackSigner } from 'librechat-data-provider';
 import type { Request, Response, RequestHandler } from 'express';
@@ -75,8 +76,21 @@ function holdsApps(tenantId: string): boolean {
   return tenantIdSchema.safeParse(tenantId).success;
 }
 
-/** Trusted gateway operations resolve a signed Slack installation before entering its tenant. */
-export function createSlackDispatchHandlers(deps: {
+export interface SlackDirectory {
+  hasAgent: (id: string) => Promise<boolean>;
+  owners: (ids: string[]) => Promise<Set<string>>;
+}
+
+export function createSlackDirectory(
+  db: Pick<AllMethods, 'findAgentIdentity' | 'findExistingUserIds'>,
+): SlackDirectory {
+  return {
+    hasAgent: async (id) => (await db.findAgentIdentity(id)) != null,
+    owners: db.findExistingUserIds,
+  };
+}
+
+interface SlackDispatchDependencies extends SlackDirectory {
   readSettings: ReturnType<typeof createSlackWorkspaceSettingsReader>;
   workspaces: SlackWorkspaceStorage;
   dispatch: SlackDispatchStorage;
@@ -96,7 +110,10 @@ export function createSlackDispatchHandlers(deps: {
       reason?: 'signing_secret_unreadable';
     },
   ) => void;
-}): {
+}
+
+/** Trusted gateway operations resolve a signed Slack installation before entering its tenant. */
+export function createSlackDispatchHandlers(deps: SlackDispatchDependencies): {
   bootstrap: RequestHandler;
   app: RequestHandler;
   signer: RequestHandler;
@@ -328,9 +345,8 @@ export function createSlackDispatchHandlers(deps: {
         return;
       }
       await tenantStorage.run({ tenantId: workspace.tenantId }, async () => {
-        const isActiveWorkspaceChannel = (
-          channel: Awaited<ReturnType<typeof deps.channels.getAgentChannelMetadata>>,
-        ) => {
+        type Metadata = Awaited<ReturnType<typeof deps.channels.getAgentChannelMetadata>>;
+        const isActiveWorkspaceChannel = (channel: Metadata) => {
           return (
             channel?.type === 'slack' &&
             channel.status === 'active' &&
@@ -342,6 +358,7 @@ export function createSlackDispatchHandlers(deps: {
         if (target.kind === 'thread')
           deps.markEvent?.(workspace.workspaceId, !workspace.lastEventAt);
         let channelId: string | null = null;
+        let preferred: Metadata = null;
         let retiredThread = false;
         if (target.kind === 'thread') {
           const threadChannelId = await deps.dispatch.thread(
@@ -369,39 +386,45 @@ export function createSlackDispatchHandlers(deps: {
                 actor.userId === pref?.userId &&
                 channel &&
                 isActiveWorkspaceChannel(channel) &&
-                (await deps.authority.canViewAgent(actor, channel.agentId))
+                // Keep the existing fallback for lost access, but never silently send a
+                // deleted preference's message to a different agent.
+                ((await deps.authority.canViewAgent(actor, channel.agentId)) ||
+                  !(await deps.hasAgent(channel.agentId)))
               ) {
-                res.json({
-                  kind: 'bound',
-                  workspaceId: workspace.workspaceId,
-                  tenantId: workspace.tenantId || '_',
-                  channelId: channel.channelId,
-                } satisfies SharedSlackRoute);
-                return;
+                preferred = channel;
               }
             }
             channelId =
+              preferred?.channelId ??
               (await deps.routes.resolve(workspace.workspaceId, target.externalChannelId))
-                ?.channelId ?? null;
+                ?.channelId ??
+              null;
           }
         } else if (target.kind === 'run')
           channelId = await deps.dispatch.run(workspace.workspaceId, target.runId);
         else if (target.kind === 'link') channelId = await deps.dispatch.link(target.linkId);
         else
           channelId = await deps.dispatch.message(workspace.workspaceId, target.externalMessageKey);
-        if (
-          channelId &&
-          isActiveWorkspaceChannel(await deps.channels.getAgentChannelMetadata(channelId))
-        ) {
-          res.json({
-            kind: 'bound',
-            workspaceId: workspace.workspaceId,
-            tenantId: workspace.tenantId || '_',
-            channelId,
-          } satisfies SharedSlackRoute);
-          return;
+        const channel =
+          preferred ?? (channelId ? await deps.channels.getAgentChannelMetadata(channelId) : null);
+        const active = isActiveWorkspaceChannel(channel);
+        if (channel && active) {
+          // A binding can outlive either record. Only a confirmed absence is terminal.
+          const [exists, owners] = await Promise.all([
+            deps.hasAgent(channel.agentId),
+            deps.owners([channel.createdBy]),
+          ]);
+          if (exists && owners.has(channel.createdBy)) {
+            res.json({
+              kind: 'bound',
+              workspaceId: workspace.workspaceId,
+              tenantId: workspace.tenantId || '_',
+              channelId: channel.channelId,
+            } satisfies SharedSlackRoute);
+            return;
+          }
         }
-        if (target.kind !== 'thread') {
+        if (target.kind !== 'thread' && !active) {
           res.sendStatus(404);
           return;
         }

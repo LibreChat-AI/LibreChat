@@ -249,6 +249,7 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').createMarketplaceAwareAgentLoader(...args),
   isGranted: (...args) => mockIsGranted(...args),
   createKeyRunRecorder: jest.requireActual('@librechat/api').createKeyRunRecorder,
+  createProcessPresence: jest.requireActual('@librechat/api').createProcessPresence,
   collectModelBoundAgentFiles: (...args) =>
     jest.requireActual('@librechat/api').collectModelBoundAgentFiles(...args),
   projectsAccessFor: () => async () => true,
@@ -317,7 +318,7 @@ jest.mock('@librechat/api', () => ({
   /** Pass-through: the controller strips UI-only activity-label parts
    *  before SDK formatting; the mock must expose it like any other used
    *  export or the call throws before the assertions run. */
-  stripActivityLabelParts: jest.fn((payload) => payload),
+  collectSemanticIntentToolNames: jest.fn(() => new Set()),
   /** Pass-through by default; the history-strip test swaps in its own result
    *  to prove the formatter receives what this returns. */
   stripUnusableSummaryParts: jest.fn((payload) => payload),
@@ -1042,7 +1043,7 @@ describe('createResponse controller', () => {
       {},
       expect.anything(),
       undefined,
-      undefined,
+      expect.objectContaining({ compactionSemanticIndex: { intentToolNames: new Set() } }),
     );
   });
 
@@ -4353,7 +4354,7 @@ describe('createResponse controller', () => {
     );
 
     it.each([false, true])(
-      'cancels protected remote provider work without persisting late output: stream=%s',
+      'cancels protected remote provider work and keeps the question without late output: stream=%s',
       async (stream) => {
         let started;
         let release;
@@ -4392,8 +4393,11 @@ describe('createResponse controller', () => {
           release();
           await request;
           expect(completed(res, stream)?.status).not.toBe('completed');
-          expect(db.saveMessage).not.toHaveBeenCalled();
-          expect(db.saveConvo).not.toHaveBeenCalled();
+          /** The question was stored as the provider was asked. */
+          expect(db.saveMessage.mock.calls.map(([, message]) => message)).toEqual([
+            expect.objectContaining({ isCreatedByUser: true }),
+          ]);
+          expect(JSON.stringify(db.saveMessage.mock.calls)).not.toContain('Approved answer');
           expect(fixture.provider).toHaveBeenCalledTimes(1);
           expect(JSON.stringify([res.json.mock.calls, res.write.mock.calls])).not.toContain(
             'Approved answer',

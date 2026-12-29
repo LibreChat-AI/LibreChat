@@ -9,6 +9,7 @@ import type {
   SubagentUpdateEvent,
   TTokenUsageEvent,
   PtcToolCallEvent,
+  ToolProgressEvent,
   TContextUsageEvent,
   ArtifactVersionEvent,
   TSteerAppliedEvent,
@@ -145,6 +146,7 @@ export type ChatStepFrame =
   | { event: StepEvents.ON_SUBAGENT_UPDATE; data: SubagentUpdateEvent }
   | { event: StepEvents.ON_SANDBOX_STARTING; data: SandboxStartingEvent }
   | { event: StepEvents.ON_PTC_TOOL_CALL; data: PtcToolCallEvent }
+  | { event: StepEvents.ON_TOOL_PROGRESS; data: ToolProgressEvent }
   | { event: StepEvents.ON_ARTIFACT_VERSION; data: ArtifactVersionEvent };
 
 /** Any `{ event, data }` frame: step events plus the named side channels. */

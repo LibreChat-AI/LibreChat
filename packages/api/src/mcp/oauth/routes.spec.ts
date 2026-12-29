@@ -9,6 +9,7 @@ import type { MCPOAuthFlowMetadata, MCPOAuthTokens } from './types';
 import type { FlowStateManager } from '~/flow/manager';
 import { createMCPOAuthCallbackHandler } from './routes';
 import { getSafeOAuthError } from './errors';
+import { IssuerError } from './issuer';
 
 jest.mock('@librechat/data-schemas', () => {
   const actual = jest.requireActual('@librechat/data-schemas');
@@ -57,6 +58,7 @@ describe('createMCPOAuthCallbackHandler', () => {
   const failFlowIfCurrent = jest.fn().mockResolvedValue('updated');
   const flowManager = {
     failFlowIfCurrent,
+    getFlowState: jest.fn().mockResolvedValue(null),
   } as unknown as FlowStateManager<MCPOAuthTokens>;
   const oauth = {
     parseFlowId: jest.fn(),
@@ -164,9 +166,15 @@ describe('createMCPOAuthCallbackHandler', () => {
       'invalid_scope',
     ],
     ['direct SDK invalid_grant', new InvalidGrantError('sentinel-grant-detail'), 'invalid_grant'],
+    [
+      'an issuer that was not confirmed',
+      new IssuerError('databricks'),
+      'issuer_mismatch',
+      '&serverName=databricks',
+    ],
   ])(
     'logs and redirects safe code when token exchange fails (%s)',
-    async (_label, error, expectedCode) => {
+    async (_label, error, expectedCode, rest = '') => {
       const claimCallback = jest.fn().mockResolvedValue(claimedResult);
       const handler = createMCPOAuthCallbackHandler({
         getFlowManager: () => flowManager,
@@ -190,13 +198,36 @@ describe('createMCPOAuthCallbackHandler', () => {
           error: expectedCode,
         },
       );
-      expect(redirect).toHaveBeenCalledWith(`/oauth/error?error=${expectedCode}`);
+      expect(redirect).toHaveBeenCalledWith(`/oauth/error?error=${expectedCode}${rest}`);
       const serialized = inspect([jest.mocked(logger.error).mock.calls, redirect.mock.calls], {
         depth: null,
       });
       expect(serialized).not.toContain('sentinel-');
     },
   );
+
+  it.each<[string, unknown, string | undefined]>([
+    ['as it came', 'https://auth.example.com', 'https://auth.example.com'],
+    ['given twice, as one that matches nothing', ['https://a.example.com', ''], ''],
+    ['left out', undefined, undefined],
+  ])('hands on the issuer of the callback %s', async (_label, iss, expected) => {
+    jest.mocked(oauth.completeOAuthFlow).mockClear();
+    const handler = createMCPOAuthCallbackHandler({
+      getFlowManager: () => flowManager,
+      oauth,
+      claimCallback: jest.fn().mockResolvedValue(claimedResult),
+      completeAuthorization: jest.fn().mockImplementation(async ({ completeOAuthFlow }) => {
+        await completeOAuthFlow({}, jest.fn(), jest.fn());
+        return {};
+      }),
+    });
+    await handler(
+      createRequest('databricks', { code: 'auth-code', state: 'state-1', iss }),
+      createResponse().res,
+      jest.fn(),
+    );
+    expect(jest.mocked(oauth.completeOAuthFlow).mock.calls[0]?.[8]).toBe(expected);
+  });
 
   it('falls back to callback_failed for non-OAuth callback failures even if message mentions a code', async () => {
     const claimCallback = jest.fn().mockResolvedValue(claimedResult);

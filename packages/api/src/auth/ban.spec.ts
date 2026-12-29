@@ -167,6 +167,13 @@ describe('createRefreshUserLookup', () => {
     await expect(read('owner', 'email')).resolves.toBeNull();
   });
 
+  it('resumes refresh after account deletion is cancelled even with bans disabled', async () => {
+    const { read, getUserById } = lookup(undefined, false);
+    getUserById.mockResolvedValueOnce({ ...user, agentTriggerDeletionStartedAt: new Date() });
+    await expect(read('owner', 'email')).resolves.toBeNull();
+    await expect(read('owner', 'email')).resolves.toBe(user);
+  });
+
   it('returns an account without a ban', async () => {
     const { read, getUserById } = lookup(undefined);
     await expect(read('owner', 'email')).resolves.toBe(user);

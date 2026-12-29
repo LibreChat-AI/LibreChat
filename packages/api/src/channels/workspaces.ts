@@ -33,6 +33,7 @@ export interface SlackWorkspaceApp {
   redirectUri: string;
   /** The gateway's setting, which decides the scopes an installation asks for and needs. */
   nativeSessions: boolean;
+  requireSlackLinkEmailMatch?: boolean;
   flowLifetimeMs: number;
   requestTimeoutMs: number;
   maxResponseBytes: number;
@@ -112,12 +113,19 @@ export function resolveSlackWorkspaceApp(
     ...credentials,
     redirectUri,
     nativeSessions: config.nativeSessions,
+    requireSlackLinkEmailMatch: config.requireSlackLinkEmailMatch,
   };
 }
 
 /** The scopes an installation needs under the current settings that Slack did not grant it. */
-export function missingSlackScopes(granted: readonly string[], nativeSessions: boolean): string[] {
-  return slackWorkspaceBotScopes(nativeSessions).filter((scope) => !granted.includes(scope));
+export function missingSlackScopes(
+  granted: readonly string[],
+  nativeSessions: boolean,
+  requireSlackLinkEmailMatch?: boolean,
+): string[] {
+  return slackWorkspaceBotScopes(nativeSessions, requireSlackLinkEmailMatch).filter(
+    (scope) => !granted.includes(scope),
+  );
 }
 
 export async function readSlackJSON(response: Response, limit: number): Promise<unknown> {
@@ -264,7 +272,10 @@ export function createSlackWorkspaceService(deps: {
       const url = new URL('https://slack.com/oauth/v2/authorize');
       url.searchParams.set('client_id', app.clientId);
       url.searchParams.set('redirect_uri', app.redirectUri);
-      url.searchParams.set('scope', slackWorkspaceBotScopes(app.nativeSessions).join(','));
+      url.searchParams.set(
+        'scope',
+        slackWorkspaceBotScopes(app.nativeSessions, app.requireSlackLinkEmailMatch).join(','),
+      );
       url.searchParams.set('state', state);
       if (current) url.searchParams.set('team', current.teamId);
       return {
@@ -341,7 +352,8 @@ export function createSlackWorkspaceService(deps: {
       )
         return failure('unsupported_installation');
       const scopes = [...new Set(grant.data.scope.split(',').map((scope) => scope.trim()))];
-      if (missingSlackScopes(scopes, app.nativeSessions).length) return failure('missing_scopes');
+      if (missingSlackScopes(scopes, app.nativeSessions, app.requireSlackLinkEmailMatch).length)
+        return failure('missing_scopes');
       const configured = await deps.config(flow.appId);
       if (
         !configured ||

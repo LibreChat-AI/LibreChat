@@ -19,6 +19,7 @@ on:
       - '.github/scripts/test-extraction-compose.mjs'
       - '.github/workflows/agent-host.yml'
       - 'helm/librechat/**'
+      - 'helm/librechat-rag-api/**'
   push:
     branches: [dev]
     paths: *paths
@@ -49,6 +50,10 @@ jobs:
         run: |
           node helm/librechat/tests/agent_host_render_test.mjs
           node helm/librechat/tests/extraction_render_test.mjs
+      - name: Render upgrades with reused values
+        run: |
+          git fetch --depth=1 origin tag v0.8.9
+          bash helm/librechat/tests/reuse_values_render_test.sh
       - name: Render the Compose files
         run: |
           node .github/scripts/test-agent-host-compose.mjs

@@ -4,6 +4,7 @@ import { MongoMemoryServer, MongoMemoryReplSet } from 'mongodb-memory-server';
 import { closeResponseScopes, initializeResponseScopes, responseScopeKeys } from './responseScope';
 import { createResponseScopeModel } from '~/models/responseScope';
 import { createStoredResponseModel } from '~/models/response';
+import { cleanMongoUri } from '~/utils/mongoUri';
 
 interface ScopeFixture {
   _id: string;
@@ -33,7 +34,7 @@ describe('Response scope creation preserves lifecycle authority', () => {
     await standalone.connect(mongo.getUri());
     await replica.connect(repl.getUri());
     if (ferret)
-      await ferret.connect(process.env.FERRETDB_URI!, {
+      await ferret.connect(cleanMongoUri(process.env.FERRETDB_URI!), {
         dbName: `scope_initialization_${randomUUID().replace(/-/g, '')}`,
       });
     for (const [, db] of engines) {

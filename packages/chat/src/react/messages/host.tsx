@@ -263,6 +263,9 @@ export interface MessagesHost {
   useFollowResponse?: () => boolean;
   /** The read-state storage the list marks a conversation seen through. */
   useSeenSource: () => ConversationSeenSource;
+  /** Whether a run writes an answer into the conversation that the page cannot follow, such as one
+   *  started through the API. The list then shows a waiting row under the question. */
+  useIsAnswering?: (conversationId: string | null | undefined) => boolean;
   /** The conversation's cached messages, refreshed as they stream when isStreaming is set; undefined until loaded or without a conversation. */
   useIsCompactionCovered?: (
     conversationId: string | null | undefined,

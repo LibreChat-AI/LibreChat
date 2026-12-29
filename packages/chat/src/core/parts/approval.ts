@@ -2,7 +2,7 @@ import {
   skillEditTitle,
   skillChangeTitle,
   readScheduleReason,
-  SUBSCRIBE_AGENT_LABEL,
+  readSubscribeReason,
   SCHEDULE_APPROVAL_REASON,
   HOOK_FAILURE_APPROVAL_REASON,
   SUBSCRIPTION_APPROVAL_REASON,
@@ -313,10 +313,9 @@ export function buildApprovalPreview(
       ? { body: revealControlCharacters(rawBody), truncated: false }
       : boundPreview(rawBody, remainingBudget);
   const reason = schedule != null ? readScheduleReason(boundedDescription?.label) : undefined;
-  const agent =
-    subscribe != null && boundedDescription?.label.startsWith(SUBSCRIBE_AGENT_LABEL)
-      ? boundedDescription.label.slice(SUBSCRIBE_AGENT_LABEL.length)
-      : reason?.agent;
+  const follow = subscribe && readSubscribeReason(boundedDescription?.label);
+  const agent = follow?.agent ?? reason?.agent;
+  if (subscribe && follow?.terms) Object.assign(subscribe, follow.terms);
   /** From the bounded label, so the name is shown with its controls revealed like the path. */
   const skill = diff != null ? skillOf(boundedTarget?.label) : undefined;
   return {

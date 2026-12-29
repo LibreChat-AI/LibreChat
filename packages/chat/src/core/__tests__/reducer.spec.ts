@@ -15,6 +15,7 @@ import {
   createStreamState,
   subagentProgressKey,
 } from '../reducer';
+import { markApproval } from '../pending';
 
 const user: TMessage = {
   messageId: 'user-1',
@@ -228,6 +229,21 @@ describe('reduceStep', () => {
     expect(writes).toHaveLength(0);
   });
 
+  it('passes on how far a tool is, for the response it belongs to, and writes nothing', () => {
+    const state = createStreamState();
+    const { ctx, writes } = createContext();
+    const data = {
+      tool_call_id: 'call-1',
+      runId: Constants.USE_PRELIM_RESPONSE_MESSAGE_ID as string,
+      progress: 1,
+      total: 3,
+    };
+    expect(reduceStep(state, { event: StepEvents.ON_TOOL_PROGRESS, data }, ctx)).toEqual([
+      { type: 'tool-progress', event: data, messageId: 'resp-1' },
+    ]);
+    expect(writes).toHaveLength(0);
+  });
+
   it('passes on that an artifact has a new version, and ignores events it does not know', () => {
     const state = createStreamState();
     const { ctx, writes } = createContext();
@@ -315,6 +331,64 @@ describe('reduceStep', () => {
       },
     ]);
     expect(state.pendingSubagents.size).toBe(0);
+  });
+
+  describe('a decision on a waiting tool call', () => {
+    const request = { actionId: 'action', allowed_decisions: ['approve', 'reject'] as const };
+    const call = (id: string, fields: object = {}) => ({
+      type: ContentTypes.TOOL_CALL,
+      tool_call: { id, name: 'search', args: '{}', type: 'tool_call', ...fields },
+    });
+    const pause = (content: object[]) => {
+      const state = createStreamState();
+      const { ctx, read } = createContext();
+      const reply = {
+        ...user,
+        messageId: 'resp-1',
+        isCreatedByUser: false,
+        content,
+      } as unknown as TMessage;
+      ctx.setMessages([user, reply]);
+      syncStreamMessage(state, reply);
+      return { state, ctx, reply: () => read()[read().length - 1]?.content };
+    };
+
+    it.each([
+      ['a call of the reply', (own: object) => own],
+      [
+        'a call inside a subagent',
+        (own: object) => call('parent', { name: Constants.SUBAGENT, subagent_content: [own] }),
+      ],
+    ])('stays when the reply streams on: %s', (_name, place) => {
+      const { state, ctx, reply } = pause([place(call('one', { approval: request }))]);
+      const decided = markApproval(ctx.getMessages() ?? [], 'action', [
+        { tool_call_id: 'one', decision: 'reject', reason: 'Too broad' },
+      ]);
+      ctx.setMessages(decided ?? []);
+
+      reduceStep(state, textStep('step-2', 1), ctx);
+      reduceStep(state, text('step-2', 'Next'), ctx);
+      flushResponses(state, ctx, ['resp-1'], []);
+
+      expect(reply()).toEqual([
+        place(call('one', { approval: { ...request, decision: 'reject', reason: 'Too broad' } })),
+        expect.objectContaining({ text: 'Next' }),
+      ]);
+      expect(state.awaitingDecision.size).toBe(0);
+    });
+
+    it('leaves a call of a later request waiting', () => {
+      const later = { ...request, actionId: 'later' };
+      const { state, ctx, reply } = pause([
+        call('one', { approval: { ...request, decision: 'approve' } }),
+        call('two', { approval: later }),
+      ]);
+      reduceStep(state, textStep('step-2', 2), ctx);
+      reduceStep(state, text('step-2', 'Next'), ctx);
+      flushResponses(state, ctx, ['resp-1'], []);
+      expect(reply()?.[1]).toEqual(call('two', { approval: later }));
+      expect(state.awaitingDecision.size).toBe(1);
+    });
   });
 
   it('forgets every step, response and buffer on reset', () => {

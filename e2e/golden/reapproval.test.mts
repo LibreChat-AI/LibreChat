@@ -8,7 +8,7 @@ import { at, text } from './json.mts';
 import { Chat } from './chat.mts';
 
 /* The delay puts every approval between the saved pause and the end of the run that paused. */
-const setup = { redis: true, drainMs: 500 };
+const setup = { redis: true, drainMs: 500, bounded: true, plugins: true };
 const harness = new Harness(setup);
 let other: { server: Server; client: Client } | undefined;
 before(
@@ -125,6 +125,50 @@ test(
         'the previous tool result remains visible after reconnecting during the second pause',
       );
     } finally {
+      stream.leave();
+    }
+  },
+);
+
+test(
+  'a run that another replica resumes keeps to the rules for tools',
+  { timeout: 120_000 },
+  async () => {
+    assert.ok(other);
+    harness.mcp.clear();
+    const chat = new Chat(harness);
+    const run = new Case(harness);
+    const agent = await run.agent('main', {
+      tools: ['guarded_mcp_plain', 'echo_mcp_plain', 'echo_mcp_parented'],
+    });
+    const echo = (value: string) => ({ name: 'echo_mcp_plain', args: { value } });
+    run.script(
+      'main',
+      { tools: [{ name: 'guarded_mcp_plain', args: { value: 'one' } }] },
+      {
+        tools: [
+          { name: 'echo_mcp_parented', args: { value: 'policy denies' } },
+          echo('hook denies'),
+          echo('guard denies'),
+          echo('own'),
+        ],
+      },
+      { tools: [echo('hook fails'), echo('guard fails')] },
+    );
+    const started = await chat.start(chat.turn(agent, 'Use the tools'));
+    const stream = await chat.follow(started);
+    try {
+      await approve(other.client, started, agent, await approval(stream, 0));
+      const second = await approval(stream, 1);
+      const requests = at(second, 'payload', 'action_requests');
+      assert.ok(Array.isArray(requests));
+      assert.equal(requests.length, 2, 'both calls whose rule fails are asked about');
+      assert.deepEqual(
+        harness.mcp.toolCalls().map(({ args }) => at(args, 'value')),
+        ['one', 'own'],
+      );
+    } finally {
+      await chat.stop(started);
       stream.leave();
     }
   },

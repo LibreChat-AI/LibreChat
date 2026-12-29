@@ -3,6 +3,7 @@ import { RetentionMode } from 'librechat-data-provider';
 import type {
   PlaygroundAuthor,
   PlaygroundChange,
+  PluginNote,
   PlaygroundFailure,
   PlaygroundResult,
   PlaygroundState,
@@ -15,6 +16,9 @@ import { activeExpirationFilter } from '~/utils/retention';
 import { FixedScheduleConflict } from './fixedSchedule';
 
 /** Makes the chat temporary by the proposed deadline and resolves the one that took effect. */
+/** A change with what plugins told the model along with its text. */
+export type NotedChange = PlaygroundChange & { pluginContext?: PluginNote[] };
+
 export type ForcedRetention = (proposed: Date) => Promise<Date | undefined>;
 
 class Refusal extends Error {
@@ -26,7 +30,7 @@ class Refusal extends Error {
 export async function writePlayground(
   mongoose: typeof import('mongoose'),
   scope: { user: string; conversationId: string },
-  change: PlaygroundChange,
+  change: NotedChange,
   tokenCount: number,
   state: () => Promise<PlaygroundState | null>,
   fence: () => Promise<void>,
@@ -79,6 +83,7 @@ export async function writePlayground(
         rowId: new mongoose.Types.ObjectId(),
         target,
         text: change.text,
+        ...(change.pluginContext && { pluginContext: change.pluginContext }),
         role: change.role,
         tokenCount,
         endpoint: conversation.endpoint ?? existing.endpoint ?? undefined,

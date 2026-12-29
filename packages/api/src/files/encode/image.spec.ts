@@ -184,11 +184,21 @@ describe('encodeAndFormatImages', () => {
     });
     const gone = { ...file, file_id: 'image-gone', storageKey: 'gone' };
     const onMissingFile = jest.fn();
+    const onSentFile = jest.fn();
+    /** Without its size, a picture is named but not read. */
+    const unread = { ...file, file_id: 'image-unread', height: undefined };
 
-    const result = await encodeAndFormatImages(makeReq(), [gone, file], { onMissingFile }, deps);
+    const result = await encodeAndFormatImages(
+      makeReq(),
+      [gone, file, unread],
+      { onMissingFile, onSentFile },
+      deps,
+    );
+
+    expect(onSentFile.mock.calls.map(([{ file_id }]) => file_id)).toEqual([file.file_id]);
 
     expect(onMissingFile).toHaveBeenCalledWith(gone);
-    expect(result.files.map((entry) => entry.file_id)).toEqual([file.file_id]);
+    expect(result.files.map((entry) => entry.file_id)).toEqual([file.file_id, unread.file_id]);
     expect(result.image_urls).toEqual([
       { type: 'image_url', image_url: { url: dataUrl, detail: 'auto' } },
     ]);
@@ -440,9 +450,22 @@ describe('encodeAndFormatImages', () => {
     { provider: 'openai', endpoint: 'anthropic' },
   ])('resolves the configured size limit for %j', async (params) => {
     const req = makeReq({ fileConfig: { endpoints: { anthropic: { fileSizeLimit: 0.000001 } } } });
-    await expect(encodeAndFormatImages(req, [file], params, deps)).rejects.toThrow(
-      'Image validation failed for image.png: Image file size',
-    );
+    await expect(encodeAndFormatImages(req, [file], params, deps)).rejects.toMatchObject({
+      code: 'AGENT_ATTACHMENT_LIMIT_EXCEEDED',
+      fileId: file.file_id,
+    });
+  });
+
+  it('checks the bytes even when local storage returns metadata without dimensions', async () => {
+    const local = { ...file, source: FileSources.local };
+    prepareImagePayload.mockResolvedValueOnce([{ ...local, height: undefined }, content]);
+    const req = makeReq({ fileConfig: { endpoints: { google: { fileSizeLimit: 0.000001 } } } });
+
+    await expect(
+      encodeAndFormatImages(req, [local], { endpoint: 'google' }, deps),
+    ).rejects.toMatchObject({
+      code: 'AGENT_ATTACHMENT_LIMIT_EXCEEDED',
+    });
   });
 
   describe('a stalled storage read', () => {

@@ -900,20 +900,8 @@ const googleCol1: SettingsConfiguration = [
   librechat.promptPrefix,
 ];
 
-const googleCol2: SettingsConfiguration = [
-  google.maxContextTokens,
-  google.maxOutputTokens,
-  google.temperature,
-  google.topP,
-  google.topK,
-  librechat.resendFiles,
-  google.thinking,
-  google.thinkingBudget,
-  google.thinkingLevel,
-  google.web_search,
-  google.url_context,
-  librechat.fileTokenLimit,
-];
+// The first column already includes the model label and prompt prefix.
+const googleCol2: SettingsConfiguration = googleConfig.slice(2);
 
 const openAI: SettingsConfiguration = [
   librechat.modelLabel,
@@ -996,22 +984,7 @@ const anthropicCol1: SettingsConfiguration = [
   librechat.promptPrefix,
 ];
 
-const anthropicCol2: SettingsConfiguration = [
-  librechat.maxContextTokens,
-  anthropic.maxOutputTokens,
-  anthropic.temperature,
-  anthropic.topP,
-  anthropic.topK,
-  librechat.resendFiles,
-  anthropic.promptCache,
-  anthropic.promptCacheTtl,
-  anthropic.thinking,
-  anthropic.thinkingBudget,
-  anthropic.effort,
-  anthropic.thinkingDisplay,
-  anthropic.web_search,
-  librechat.fileTokenLimit,
-];
+const anthropicCol2: SettingsConfiguration = anthropicConfig.slice(2);
 
 const bedrockAnthropic: SettingsConfiguration = [
   librechat.modelLabel,
@@ -1100,15 +1073,7 @@ const bedrockMistralCol1: SettingsConfiguration = [
   librechat.promptPrefix,
 ];
 
-const bedrockMistralCol2: SettingsConfiguration = [
-  librechat.maxContextTokens,
-  bedrock.maxTokens,
-  mistral.temperature,
-  mistral.topP,
-  librechat.resendFiles,
-  bedrock.region,
-  librechat.fileTokenLimit,
-];
+const bedrockMistralCol2: SettingsConfiguration = bedrockMistral.slice(2);
 
 const bedrockCohereCol1: SettingsConfiguration = [
   baseDefinitions.model as SettingDefinition,
@@ -1116,15 +1081,7 @@ const bedrockCohereCol1: SettingsConfiguration = [
   librechat.promptPrefix,
 ];
 
-const bedrockCohereCol2: SettingsConfiguration = [
-  librechat.maxContextTokens,
-  bedrock.maxTokens,
-  cohere.temperature,
-  cohere.topP,
-  librechat.resendFiles,
-  bedrock.region,
-  librechat.fileTokenLimit,
-];
+const bedrockCohereCol2: SettingsConfiguration = bedrockCohere.slice(2);
 
 const bedrockGeneralCol1: SettingsConfiguration = [
   baseDefinitions.model as SettingDefinition,
@@ -1161,15 +1118,7 @@ const bedrockZAICol1: SettingsConfiguration = [
   librechat.promptPrefix,
 ];
 
-const bedrockZAICol2: SettingsConfiguration = [
-  librechat.maxContextTokens,
-  meta.temperature,
-  meta.topP,
-  librechat.resendFiles,
-  bedrock.region,
-  bedrock.reasoning_effort,
-  librechat.fileTokenLimit,
-];
+const bedrockZAICol2: SettingsConfiguration = bedrockZAI.slice(2);
 
 const bedrockMoonshot: SettingsConfiguration = [
   librechat.modelLabel,

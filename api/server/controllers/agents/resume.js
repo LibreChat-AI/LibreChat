@@ -18,12 +18,11 @@ const {
   createHandoffStoreLoader,
   GenerationJobManager,
   isPendingActionStale,
-  resolveToolApprovalResume,
+  resolveResumeValue,
   recordToolApprovalAllows,
   resolveAgentBuilderAllowAlwaysPolicy,
   resolveRequestTenantId,
   getPluginHookSource,
-  resolveAskUserQuestionResume,
   buildResolvedAskUserQuestion,
   appendResolvedAskUserQuestion,
   attachAskUserQuestionAnswers,
@@ -46,6 +45,7 @@ const {
   reportLocatorTraversalFailure,
   getResumeProvenance,
   stampApprovalDecisions,
+  stampToolInputs,
   getUserFacingResumeError,
   decrementPendingRequest,
   checkAndIncrementPendingRequest,
@@ -328,6 +328,7 @@ async function persistRePauseProgress({
   }
   const content = await resolveSegmentContent(client, streamId, job.createdAt);
   stampApprovalDecisions(content, pendingAction, req.body.decisions);
+  stampToolInputs(content, await GenerationJobManager.getJobStore().getJob(streamId));
   const { userSubmittedPaths, userSubmittedMessageFieldPaths } = getResumeProvenance({
     content,
     pendingAction: meta.pendingAction,
@@ -393,23 +394,6 @@ async function persistRePauseProgress({
 /** Untenanted jobs (pre-multi-tenancy) remain accessible if the userId check passes. */
 function hasTenantMismatch(job, user) {
   return job.metadata?.tenantId != null && job.metadata.tenantId !== user.tenantId;
-}
-
-/**
- * Build the SDK resume value from the wire decision payload, validating against the
- * pending action. Returns `{ resumeValue }` on success or `{ error }` with an HTTP
- * status for the route to surface.
- */
-function resolveResumeValue(pendingAction, body) {
-  const payload = pendingAction.payload;
-  if (payload?.type === 'tool_approval') {
-    const resolutions = Array.isArray(body.decisions) ? body.decisions : [];
-    return resolveToolApprovalResume(payload, resolutions);
-  }
-  if (payload?.type === 'ask_user_question') {
-    return resolveAskUserQuestionResume(payload, body);
-  }
-  return { status: 400, error: 'Unsupported pending action type' };
 }
 
 const observeHandoffResume = createHandoffResumeObserver(
@@ -492,6 +476,7 @@ async function finalizeResumedTurn({
   // part that breaks reload/rendering.
   const content = filterMalformedContentParts(rawContent);
   stampApprovalDecisions(content, pendingAction, req.body.decisions);
+  stampToolInputs(content, jobData);
   const { userSubmittedPaths, userSubmittedMessageFieldPaths } = getResumeProvenance({
     content,
     pendingAction: meta.pendingAction,
@@ -1023,6 +1008,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         ...(mapped.undecided && { undecided: mapped.undecided }),
         ...(mapped.disallowed && { disallowed: mapped.disallowed }),
         ...(mapped.incomplete && { incomplete: mapped.incomplete }),
+        ...(mapped.invalid && { invalid: mapped.invalid }),
       },
       generationProtocolVersion,
     );
@@ -1545,6 +1531,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           providerDrained: true,
           ...(resolvedAskUserQuestion && { resolvedAskUserQuestions }),
           toolDecisions: req.body.decisions,
+          toolInputs: mapped.resumeValue.answers,
           ...(userSubmittedPaths.length > 0 && { userSubmittedPaths }),
           ...(userSubmittedMessageFieldPaths.length > 0 && { userSubmittedMessageFieldPaths }),
         },

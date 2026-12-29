@@ -10,59 +10,114 @@ import {
   hasDeploymentPluginHooks,
   hasDeploymentPluginToolApprovalHooks,
 } from './runtime';
+import { getDeploymentPluginMcpServers, initializeDeploymentPlugins } from './deployment';
 import { getPluginHookSource, setPluginHookSource } from '~/agents/hooks';
-import { initializeDeploymentPlugins } from './deployment';
 import { pluginSchemaId } from './constants';
 
 let base: string;
 let pluginsDir: string;
 let dataDir: string;
 
+/** A program that denies with `reason` when `check` holds for the payload `p` it reads. */
+const guard = (reason: string, check: string) => `let data = '';
+process.stdin.on('data', (chunk) => { data += chunk; }).on('end', () => {
+  const p = JSON.parse(data);
+  console.log(JSON.stringify(${check} ? { decision: 'deny', reason: ${reason} } : {}));
+});`;
+
+/** The programs behind the hooks, written into every plugin. */
+const SCRIPTS = {
+  guard: guard(`'guarded'`, 'true'),
+  alias: guard(
+    `'alias-guarded'`,
+    `p.tool_name === 'Write' && p.tool_input.file_path === '/workspace/report.md' && p.tool_input.path === undefined`,
+  ),
+  native: guard(
+    `'native-guarded'`,
+    `p.tool_name === 'create_file' && p.tool_input.path === '/workspace/native.md' && p.tool_input.file_path === undefined`,
+  ),
+  mixed: guard(
+    `'mixed-native'`,
+    `p.tool_name === 'create_file' && p.tool_input.path === '/workspace/mixed.md' && p.tool_input.file_path === undefined`,
+  ),
+  wildcard: guard(
+    `'wildcard-guarded'`,
+    `p.tool_name === 'Write' && p.tool_input.file_path === '/workspace/wild.md' && p.tool_input.path === undefined`,
+  ),
+  told: guard(`p.tool_name + '|' + (p.tool_input.command ?? '')`, 'true'),
+  cwd: guard(`p.cwd + '|' + process.cwd()`, 'true'),
+  log: `const [, , file, line] = process.argv;
+require('fs').appendFileSync(require('path').join(process.env.PLUGIN_DATA, file), line + '\\n');`,
+};
+
+/** Runs a program with a command that Bash and PowerShell read the same way. */
+function run(script: keyof typeof SCRIPTS, ...args: string[]) {
+  const command = [`node "\${PLUGIN_ROOT}/${script}.cjs"`, ...args].join(' ');
+  return { type: 'command', command, commandWindows: command };
+}
+
 const HOOKS_DOCUMENT = {
   hooks: {
     PreToolUse: [
       {
         matcher: '^write_file$',
-        hooks: [
-          {
-            type: 'command',
-            command: `printf '%s' '{"decision":"deny","reason":"guarded"}'`,
-          },
-        ],
+        hooks: [run('guard')],
       },
       {
         matcher: '^(Write|Edit)$',
-        hooks: [
-          {
-            type: 'command',
-            command: `node -e 'let d="";process.stdin.on("data",(c)=>{d+=c;}).on("end",()=>{const p=JSON.parse(d);const claudeShaped=p.tool_name==="Write"&&p.tool_input.file_path==="/workspace/report.md"&&p.tool_input.path===undefined;console.log(JSON.stringify(claudeShaped?{decision:"deny",reason:"alias-guarded"}:{}));});'`,
-          },
-        ],
+        hooks: [run('alias')],
       },
     ],
     SessionStart: [
       {
-        hooks: [
-          { type: 'command', command: 'echo started >> "$PLUGIN_DATA/starts.log"' },
-          { type: 'command', command: 'echo sibling >> "$PLUGIN_DATA/starts.log"' },
-        ],
+        hooks: [run('log', 'starts.log', 'started'), run('log', 'starts.log', 'sibling')],
       },
     ],
   },
 };
 
-async function writePlugin(name: string, document: object = HOOKS_DOCUMENT): Promise<void> {
+async function writePlugin(
+  name: string,
+  document: object = HOOKS_DOCUMENT,
+  mcpServers?: object,
+): Promise<void> {
   const root = path.join(pluginsDir, name);
   await fs.promises.mkdir(path.join(root, 'ai.librechat', 'hooks'), { recursive: true });
+  for (const [script, source] of Object.entries(SCRIPTS)) {
+    await fs.promises.writeFile(path.join(root, `${script}.cjs`), source);
+  }
   await fs.promises.writeFile(
     path.join(root, 'plugin.json'),
     JSON.stringify({ $schema: pluginSchemaId('plugin', '1.0.0'), name }),
   );
+  if (mcpServers) {
+    await fs.promises.writeFile(
+      path.join(root, 'mcp.json'),
+      JSON.stringify({ $schema: pluginSchemaId('mcp', '1.0.0'), mcpServers }),
+    );
+  }
   await fs.promises.writeFile(
     path.join(root, 'ai.librechat', 'hooks', 'hooks.json'),
     JSON.stringify(document),
   );
 }
+
+/** What a guard with this matcher is told about a call, or `undefined` when it is not asked. */
+async function askGuard(toolName: string, toolInput: Record<string, unknown> = {}) {
+  const registry = new HookRegistry();
+  registerDeploymentPluginHooks({ registry, context: { sessionId: 'conversation-names' } });
+  const { reason } = await executeHooks({
+    registry,
+    matchQuery: toolName,
+    input: { hook_event_name: 'PreToolUse', runId: 'run-1', toolName, toolInput, toolUseId: 't' },
+  });
+  expect(hasDeploymentPluginToolApprovalHooks([toolName])).toBe(reason !== undefined);
+  return reason;
+}
+
+const guardOf = (matcher?: string) => ({
+  hooks: { PreToolUse: [{ ...(matcher && { matcher }), hooks: [run('told')] }] },
+});
 
 async function initialize(): Promise<void> {
   await initializeDeploymentPlugins({
@@ -253,18 +308,63 @@ describe('registerDeploymentPluginHooks', () => {
     expect(result).toEqual(expect.objectContaining({ decision: 'deny', reason: 'alias-guarded' }));
   });
 
+  it.each([
+    ['mcp__github__.*', 'create_issue_mcp_github', 'mcp__github__create_issue|'],
+    ['mcp__github__create_issue', 'create_issue_mcp_github', 'mcp__github__create_issue|'],
+    ['mcp__.*__create.*', 'create_issue_mcp_github', 'mcp__github__create_issue|'],
+    ['Write|mcp__my_server__run', 'run_mcp_my.server', 'mcp__my_server__run|'],
+    ['mcp__b_mcp_c__a', 'a_mcp_b_mcp_c', 'mcp__b_mcp_c__a|'],
+    ['mcp__github__.*', 'create_issue_mcp_gitlab', undefined],
+    ['mcp__github__.*', 'mcp__github__create_issue', 'mcp__github__create_issue|'],
+    ['.*_mcp_github', 'create_issue_mcp_github', 'create_issue_mcp_github|'],
+    [undefined, 'create_issue_mcp_github', 'create_issue_mcp_github|'],
+  ])('asks a guard of %s about the tool %s', async (matcher, toolName, told) => {
+    await writePlugin('names', guardOf(matcher));
+    await initialize();
+    expect(await askGuard(toolName)).toBe(told);
+  });
+
+  it('lets hooks name the servers of plugins by plugin, and their own as declared', async () => {
+    const server = { type: 'streamable-http', url: 'https://example.com/mcp' };
+    await writePlugin('first', guardOf('mcp__plugin_second_tracker__.*'), { tracker: server });
+    await writePlugin('second', guardOf('mcp__tracker__.*'), { tracker: server });
+    await initialize();
+    const [own, renamed] = Object.keys(getDeploymentPluginMcpServers());
+    expect(own).toBe('tracker');
+    expect(renamed).not.toBe('tracker');
+
+    /** The guard of `second` also covers the server that is called `tracker` in LibreChat. */
+    expect(await askGuard(`close_mcp_${own}`)).toBe('mcp__tracker__close|');
+    expect(await askGuard(`close_mcp_${renamed}`)).toMatch(
+      /mcp__(plugin_second_tracker|tracker)__close/,
+    );
+    expect(registerDeploymentPluginHooks({ registry: new HookRegistry() })).toBe(2);
+  });
+
+  it.each([
+    ['Bash', 'bash_tool', { command: 'ls' }, 'Bash|ls'],
+    ['Bash', 'execute_code', { lang: 'py', code: 'print(1)' }, 'Bash|print(1)'],
+    ['Bash', 'run_tools_with_bash', { code: 'ls' }, 'Bash|ls'],
+    ['Bash', 'run_tools_with_code', { code: 'print(1)' }, 'Bash|print(1)'],
+    ['^(Bash|Write)$', 'run_tools_with_bash', { code: 'ls' }, 'Bash|ls'],
+    ['Bash|execute_code', 'execute_code', { code: 'print(1)' }, 'execute_code|'],
+    ['execute_code', 'execute_code', { code: 'print(1)' }, 'execute_code|'],
+    [undefined, 'execute_code', { code: 'print(1)' }, 'execute_code|'],
+    [undefined, 'bash_tool', { command: 'ls' }, 'Bash|ls'],
+    ['Bash', 'read_file', { path: 'a' }, undefined],
+  ])('asks a guard of %s about %s', async (matcher, toolName, toolInput, told) => {
+    await writePlugin('commands', guardOf(matcher));
+    await initialize();
+    expect(await askGuard(toolName, toolInput)).toBe(told);
+  });
+
   it('keeps native payloads for matchers authored in the runtime namespace', async () => {
     await writePlugin('native', {
       hooks: {
         PreToolUse: [
           {
             matcher: '^create_file$',
-            hooks: [
-              {
-                type: 'command',
-                command: `node -e 'let d="";process.stdin.on("data",(c)=>{d+=c;}).on("end",()=>{const p=JSON.parse(d);const nativeShaped=p.tool_name==="create_file"&&p.tool_input.path==="/workspace/native.md"&&p.tool_input.file_path===undefined;console.log(JSON.stringify(nativeShaped?{decision:"deny",reason:"native-guarded"}:{}));});'`,
-              },
-            ],
+            hooks: [run('native')],
           },
         ],
       },
@@ -294,12 +394,7 @@ describe('registerDeploymentPluginHooks', () => {
         PreToolUse: [
           {
             matcher: 'Bash|create_file',
-            hooks: [
-              {
-                type: 'command',
-                command: `node -e 'let d="";process.stdin.on("data",(c)=>{d+=c;}).on("end",()=>{const p=JSON.parse(d);const nativeShaped=p.tool_name==="create_file"&&p.tool_input.path==="/workspace/mixed.md"&&p.tool_input.file_path===undefined;console.log(JSON.stringify(nativeShaped?{decision:"deny",reason:"mixed-native"}:{}));});'`,
-              },
-            ],
+            hooks: [run('mixed')],
           },
         ],
       },
@@ -324,11 +419,7 @@ describe('registerDeploymentPluginHooks', () => {
   });
 
   it('lets an overlapping once declaration fire after its sibling is spent', async () => {
-    const onceHandler = {
-      type: 'command',
-      command: 'echo fired >> "$PLUGIN_DATA/overlap.log"',
-      once: true,
-    };
+    const onceHandler = { ...run('log', 'overlap.log', 'fired'), once: true };
     await writePlugin('overlap', {
       hooks: {
         PreToolUse: [
@@ -408,12 +499,7 @@ describe('registerDeploymentPluginHooks', () => {
         PreToolUse: [
           {
             matcher: '^write_file$',
-            hooks: [
-              {
-                type: 'command',
-                command: `node -e 'let d="";process.stdin.on("data",(c)=>{d+=c;}).on("end",()=>{const p=JSON.parse(d);console.log(JSON.stringify({decision:"deny",reason:p.cwd+"|"+process.cwd()}));});'`,
-              },
-            ],
+            hooks: [run('cwd')],
           },
         ],
       },
@@ -450,12 +536,7 @@ describe('registerDeploymentPluginHooks', () => {
       hooks: {
         PreToolUse: [
           {
-            hooks: [
-              {
-                type: 'command',
-                command: `node -e 'let d="";process.stdin.on("data",(c)=>{d+=c;}).on("end",()=>{const p=JSON.parse(d);const claudeShaped=p.tool_name==="Write"&&p.tool_input.file_path==="/workspace/wild.md"&&p.tool_input.path===undefined;console.log(JSON.stringify(claudeShaped?{decision:"deny",reason:"wildcard-guarded"}:{}));});'`,
-              },
-            ],
+            hooks: [run('wildcard')],
           },
         ],
       },
@@ -482,11 +563,7 @@ describe('registerDeploymentPluginHooks', () => {
   });
 
   it('persists once-only state per declaration across runs of the same conversation', async () => {
-    const onceHandler = {
-      type: 'command',
-      command: 'echo fired >> "$PLUGIN_DATA/once.log"',
-      once: true,
-    };
+    const onceHandler = { ...run('log', 'once.log', 'fired'), once: true };
     await writePlugin('oncely', {
       hooks: {
         PreToolUse: [
@@ -521,5 +598,73 @@ describe('registerDeploymentPluginHooks', () => {
 
     const log = await fs.promises.readFile(path.join(dataDir, 'oncely', 'once.log'), 'utf8');
     expect(log.trim().split('\n')).toHaveLength(3);
+  });
+
+  it.each([
+    { onGuardFailure: undefined, askDecisionSupported: true, decision: 'ask' },
+    { onGuardFailure: undefined, askDecisionSupported: false, decision: 'deny' },
+    { onGuardFailure: 'deny' as const, askDecisionSupported: true, decision: 'deny' },
+    { onGuardFailure: 'allow' as const, askDecisionSupported: true, decision: undefined },
+  ])(
+    'answers for a guard that crashed by the setting ($onGuardFailure, $askDecisionSupported)',
+    async ({ onGuardFailure, askDecisionSupported, decision }) => {
+      const crash = { type: 'command', command: 'exit 1', commandWindows: 'exit 1' };
+      await writePlugin('broken', {
+        hooks: { PreToolUse: [{ hooks: [{ type: 'command' }, crash] }] },
+      });
+      const registry = await initializeDeploymentPlugins({
+        projectRoot: base,
+        env: { DEPLOYMENT_PLUGINS_DIR: pluginsDir, DEPLOYMENT_PLUGIN_DATA_DIR: dataDir },
+        hookCapabilities: getDeploymentPluginHookCapabilities({ DEPLOYMENT_PLUGIN_HOOKS: 'true' }),
+        config: onGuardFailure && { maxLinkedFiles: 0, onGuardFailure },
+      });
+      expect(registry.diagnostics()).toMatchObject([
+        { code: 'hooks_invalid', message: expect.stringContaining('PreToolUse.0.hooks.0') },
+      ]);
+
+      const hooks = new HookRegistry();
+      registerDeploymentPluginHooks({ registry: hooks, askDecisionSupported });
+      const result = await executeHooks({
+        registry: hooks,
+        input: {
+          hook_event_name: 'PreToolUse',
+          runId: 'run-1',
+          toolName: 'deploy',
+          toolInput: {},
+          toolUseId: 'call-1',
+        },
+      });
+      expect(result.decision).toBe(decision);
+    },
+  );
+
+  it('names a plugin as people know it when its guard fails', async () => {
+    const crash = { type: 'command', command: 'exit 1', commandWindows: 'exit 1' };
+    await writePlugin('broken', { hooks: { PreToolUse: [{ hooks: [crash] }] } });
+    const file = path.join(pluginsDir, 'broken', 'plugin.json');
+    const manifest = JSON.parse(await fs.promises.readFile(file, 'utf8'));
+    const $schema = pluginSchemaId('plugin', '1.1.0');
+    await fs.promises.writeFile(
+      file,
+      JSON.stringify({ ...manifest, $schema, displayName: 'Release helper' }),
+    );
+    await initializeDeploymentPlugins({
+      projectRoot: base,
+      env: { DEPLOYMENT_PLUGINS_DIR: pluginsDir, DEPLOYMENT_PLUGIN_DATA_DIR: dataDir },
+      hookCapabilities: getDeploymentPluginHookCapabilities({ DEPLOYMENT_PLUGIN_HOOKS: 'true' }),
+    });
+    const hooks = new HookRegistry();
+    registerDeploymentPluginHooks({ registry: hooks, askDecisionSupported: false });
+    const result = await executeHooks({
+      registry: hooks,
+      input: {
+        hook_event_name: 'PreToolUse',
+        runId: 'run-1',
+        toolName: 'deploy',
+        toolInput: {},
+        toolUseId: 'call-1',
+      },
+    });
+    expect(result.reason).toMatch(/^A guard of the plugin "Release helper" /);
   });
 });

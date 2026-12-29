@@ -134,6 +134,10 @@ const BUILT_IN_BY_ID = new Map<string, BuiltInPattern>(
 );
 const categories = new Set<string>(FILTER_PII_CATEGORIES);
 
+/** Whether a finding comes from a built-in pattern, and not from a custom one with the same id. */
+export const isBuiltInRule = ({ ruleId, label }: { ruleId: string; label: string }): boolean =>
+  BUILT_IN_BY_ID.get(ruleId)?.label === label;
+
 function* matchesText(pattern: BuiltInPattern, text: string): Steps<boolean> {
   if ('pattern' in pattern) return pattern.pattern.test(text);
   for (const span of pattern.search(text)) {

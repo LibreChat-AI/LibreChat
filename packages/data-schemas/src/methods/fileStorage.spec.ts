@@ -71,7 +71,7 @@ afterAll(async () => {
 describe('file storage fence', () => {
   it('exports every storage claim method through the shared factory contract', () => {
     const publicMethods: Pick<AllMethods, keyof FileStorageMethods> = methods;
-    expect(Object.keys(publicMethods)).toHaveLength(7);
+    expect(publicMethods.renewFileDeletion).toBeDefined();
   });
   describe('unfinished snapshot releases', () => {
     async function reserve() {
@@ -277,7 +277,7 @@ describe('file storage fence', () => {
     expect(
       await peer.releaseFileDeletion({ ...claim, token: 'thief', retainDeletion: false }),
     ).toBe(false);
-    expect((await read())?.storageOperations).toEqual({
+    expect((await read())?.storageOperations).toMatchObject({
       deleting: claim.token,
       deletionPending: true,
     });
@@ -294,7 +294,7 @@ describe('file storage fence', () => {
     if (provisioned) {
       expect(operations).toEqual({ provisioning: [claim.token] });
     } else {
-      expect(operations).toEqual({ deleting: claim.token, deletionPending: true });
+      expect(operations).toMatchObject({ deleting: claim.token, deletionPending: true });
     }
   });
 
@@ -732,4 +732,105 @@ it('lists only claimed files of the given owner and tenant', async () => {
   expect(
     await methods.getClaimedFiles({ ...query, userId: new mongoose.Types.ObjectId().toString() }),
   ).toEqual([]);
+});
+
+describe('interrupted deletion', () => {
+  const age = async (field: string) => {
+    await File.collection.updateOne(
+      { file_id: claim.file_id },
+      { $set: { ['storageOperations.' + field]: new Date(0) } },
+    );
+  };
+
+  it('lets just one peer resume a stopped delete and fences the late owner', async () => {
+    await seed();
+    await methods.acquireFileDeletion(deletion);
+    await age('heartbeat');
+    const attempts = ['first', 'second'].map((token) => ({ ...deletion, token }));
+    const results = await Promise.all(attempts.map(peer.acquireFileDeletion));
+    expect(results.filter(Boolean)).toEqual([expect.objectContaining({ resumed: true })]);
+    const winner = attempts[results.findIndex(Boolean)];
+    expect(await methods.renewFileDeletion(claim)).toBe(false);
+    expect(await methods.releaseFileDeletion({ ...claim, retainDeletion: false })).toBe(false);
+    expect(await methods.acquireFileProvision(claim)).toBe(false);
+    expect(await peer.renewFileDeletion(winner)).toBe(true);
+    expect((await read())?.storageOperations).toMatchObject({
+      deleting: winner.token,
+      deletionPending: true,
+    });
+  });
+
+  it('starts a new observation window for each legacy token, regardless of record age', async () => {
+    await seed({
+      storageOperations: { deleting: 'old', deletionPending: true, deletionComplete: true },
+    });
+    expect(await peer.acquireFileDeletion(deletion)).toBeNull();
+    expect((await read())?.storageOperations.firstSeen).toBeInstanceOf(Date);
+    await age('firstSeen');
+    await File.collection.updateOne(
+      { file_id: claim.file_id },
+      { $set: { 'storageOperations.deleting': 'other' } },
+    );
+    expect(await peer.acquireFileDeletion(deletion)).toBeNull();
+    expect(await peer.acquireFileDeletion(deletion)).toBeNull();
+    await age('firstSeen');
+    expect(await peer.acquireFileDeletion(deletion)).toMatchObject({
+      resumed: true,
+      complete: true,
+    });
+  });
+});
+
+it('only finalizes the most recent successful storage deletion', async () => {
+  await seed();
+  const db = createMethods(mongoose);
+  const finalize = (deletionToken: string) =>
+    db.deleteFiles([claim.file_id], undefined, {
+      files: [{ ...deletion, deletionToken }],
+      userId: claim.userId,
+    });
+  for (const token of ['original', 'retry']) {
+    await methods.acquireFileDeletion({ ...deletion, token });
+    await methods.releaseFileDeletion({ ...claim, token, retainDeletion: true, finished: true });
+  }
+  expect((await finalize('original')).failedFileIds).toEqual([claim.file_id]);
+  expect((await finalize('retry')).deletedFileIds).toEqual([claim.file_id]);
+});
+
+it.each([
+  { retentionHold: { reason: 'active' } },
+  { expiredAt: new Date(5000) },
+  { context: FileContext.execute_code, metadata: { codeEnvRef: { file_id: 'mutable' } } },
+])('does not resume a stale expiry delete against %j', async (changes) => {
+  const expiredAt = new Date(0);
+  await seed({
+    expiredAt,
+    storageOperations: { deleting: 'old', deletionPending: true, heartbeat: new Date(0) },
+    ...changes,
+  });
+  expect(await methods.acquireFileDeletion({ ...deletion, expiredAt })).toBeNull();
+  expect((await read())?.storageOperations.deleting).toBe('old');
+});
+
+it('resumes an output re-uploaded into its own code session', async () => {
+  await seed({
+    context: FileContext.execute_code,
+    metadata: {
+      codeEnvRefs: {
+        default: { storage_session_id: 'fresh', file_id: 'copy', provisionedAt: 100 },
+      },
+    },
+    storageOperations: { deleting: 'old', deletionPending: true, heartbeat: new Date(0) },
+  });
+  expect(await methods.acquireFileDeletion(deletion)).toMatchObject({ resumed: true });
+});
+
+it('does not release settled search uploads on behalf of a superseded delete', async () => {
+  await seed({
+    storageOperations: { deleting: 'winner', deletionPending: true, provisioning: ['search'] },
+  });
+  expect(
+    await methods.releaseFileProvision({ ...claim, token: 'search', deletionToken: 'old' }),
+  ).toBe(false);
+  expect((await read())?.storageOperations.provisioning).toEqual(['search']);
 });

@@ -68,6 +68,20 @@ function fileAgnosticErrorCodes(): Set<string> {
   return fileAgnosticCodes;
 }
 
+let fileCodes: Set<string> | undefined;
+
+/** LibreChat's own codes for a failure that a file of the conversation caused. */
+function hostFileCodes(): Set<string> {
+  fileCodes ??= new Set<string>([
+    'invalid_file_input',
+    'file_storage_unavailable',
+    'ATTACHMENT_STORAGE_ERROR',
+    'ATTACHMENT_OBJECT_NOT_FOUND',
+    'AGENT_ATTACHMENT_LIMIT_EXCEEDED',
+  ]);
+  return fileCodes;
+}
+
 /** LangChain codes with a remedy of their own: the model, its key, or its rate limit. */
 const remedialLangChainCodes = new Set([
   'MODEL_NOT_FOUND',
@@ -89,7 +103,13 @@ function readErrorPayload(text: string): ErrorEnvelope | undefined {
     return undefined;
   }
   const payload: unknown = JSON.parse(json);
-  return payload != null && typeof payload === 'object' ? (payload as ErrorEnvelope) : undefined;
+  if (payload == null || typeof payload !== 'object') return undefined;
+  /** A start that failed on the server answers `{ error }` with the text a failed run would keep. */
+  const { error } = payload as { error?: unknown };
+  if (typeof error === 'string' && error.startsWith('{') && isJson(error)) {
+    return readErrorPayload(error);
+  }
+  return payload as ErrorEnvelope;
 }
 
 /** The code a typed payload names, top level first, then an OpenAI-style `error` envelope. */
@@ -125,6 +145,10 @@ export function mayBeAttachmentError(text: string): boolean {
     return false;
   }
   const code = readErrorCode(payload);
+  /** Without a code of its own, a failure of LibreChat's says as little as plain text does. */
+  if (payload.type === ErrorTypes.HOST_ERROR) {
+    return payload.code == null || (code != null && hostFileCodes().has(code));
+  }
   return code == null || fileAgnosticErrorCodes().has(code);
 }
 
@@ -144,19 +168,14 @@ export type AttachmentRecovery = {
 };
 
 /**
- * Which ways out a failed response offers when its branch carries files. Walks only the failed
- * turn's ancestors, through the messages array's memoized id index, so the cost is the branch
- * depth rather than the conversation size.
+ * Which ways out a failed user turn offers when its branch carries files, including a turn held
+ * before reaching the server (not yet in `messages`). Walks only the turn's ancestors.
  */
-export function findAttachmentRecovery(
+export function findAttachmentRecoveryForTurn(
   messages: TMessage[] | null | undefined,
-  failed: Pick<TMessage, 'parentMessageId' | 'isCreatedByUser'>,
+  parent: TMessage,
 ): AttachmentRecovery | null {
-  if (failed.isCreatedByUser === true) {
-    return null;
-  }
-  const parent = findMessageById(messages, failed.parentMessageId);
-  if (parent == null || parent.isCreatedByUser !== true) {
+  if (parent.isCreatedByUser !== true) {
     return null;
   }
 
@@ -195,6 +214,25 @@ export function findAttachmentRecovery(
     return null;
   }
   return { parent, canRetry, branchTargetId, olderCarryFiles };
+}
+
+/**
+ * Which ways out a failed response offers when its branch carries files. Walks only the failed
+ * turn's ancestors, through the messages array's memoized id index, so the cost is the branch
+ * depth rather than the conversation size.
+ */
+export function findAttachmentRecovery(
+  messages: TMessage[] | null | undefined,
+  failed: Pick<TMessage, 'parentMessageId' | 'isCreatedByUser'>,
+): AttachmentRecovery | null {
+  if (failed.isCreatedByUser === true) {
+    return null;
+  }
+  const parent = findMessageById(messages, failed.parentMessageId);
+  if (parent == null) {
+    return null;
+  }
+  return findAttachmentRecoveryForTurn(messages, parent);
 }
 
 /**

@@ -568,6 +568,11 @@ const DialogContent: React.ForwardRefExoticComponent<
             className,
           )}
           {...props}
+          onSubmit={(event) => {
+            // React bubbles submits through portals to the form that opened the dialog.
+            event.stopPropagation();
+            props.onSubmit?.(event);
+          }}
         >
           {/* Absolute, so it takes no row or gap from the content's layout. First, so the spacing
               between the children that follow is unchanged. */}

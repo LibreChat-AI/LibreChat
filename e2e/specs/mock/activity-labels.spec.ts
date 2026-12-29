@@ -1,6 +1,14 @@
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Page } from '@playwright/test';
+import {
+  BATCH_APPROVAL_PROMPT_MARKER,
+  approvalCard,
+  createAndSelectApprovalAgent,
+  startApproval,
+  submitAndCapture,
+} from './approvals.helpers';
 import { NEW_CHAT_PATH, messagesView, selectMockEndpoint, sendMessage } from './helpers';
+import { cleanupAgent } from './agents.helpers';
 
 /** The endpoint dedicated to child-only `activityLabel` coverage. A label
  *  auto-collapses its tool group, hiding the tool cards other specs assert on.
@@ -232,4 +240,63 @@ test.describe('activity labels', () => {
     /** Reload replays persisted content; it must not trigger a new generation. */
     expect(await getLabelRequestsFor(request, label)).toHaveLength(1);
   });
+
+  /** The run reports a comment as the output of the tool, so the prompt has to say it did not run. */
+  for (const { decisions, outcomes } of [
+    {
+      decisions: ['Edit', 'Respond'],
+      outcomes: [
+        /→ E2E approval probe executed: edited-/,
+        /→ NOT EXECUTED, .* answered instead: Use the March report$/,
+      ],
+    },
+    {
+      decisions: ['Approve', 'Reject'],
+      outcomes: [
+        /→ E2E approval probe executed: /,
+        /→ NOT EXECUTED, .* rejected this call: Blocked: Not this account$/,
+      ],
+    },
+  ]) {
+    test(`tells the label model which calls ran after ${decisions.join(' and ')}`, async ({
+      page,
+      request,
+    }) => {
+      const label = uniqueLabel('decided');
+      let agentId: string | undefined;
+      try {
+        agentId = await createAndSelectApprovalAgent(page, LABELED_ENDPOINT);
+        await startApproval(page, label, BATCH_APPROVAL_PROMPT_MARKER);
+        for (const [index, decision] of decisions.entries()) {
+          const card = approvalCard(
+            page,
+            `call_e2e_approval_${label}_${index === 0 ? 'first' : 'second'}`,
+          );
+          await card.getByRole('button', { name: decision }).click();
+          const text = {
+            Edit: JSON.stringify({ value: `edited-${label}` }),
+            Respond: 'Use the March report',
+            Reject: 'Not this account',
+          }[decision];
+          if (text != null) {
+            await card.getByRole('textbox', { name: decision }).fill(text);
+          }
+        }
+        await submitAndCapture(
+          page,
+          messagesView(page).getByRole('button', { name: 'Submit 2 decisions', exact: true }),
+        );
+        await expect
+          .poll(async () => (await getLabelRequestsFor(request, label)).length, { timeout: 30000 })
+          .toBe(1);
+        const [{ prompt }] = await getLabelRequestsFor(request, label);
+        const lines = prompt.split('\n').filter((line) => line.startsWith('- approval_probe'));
+        expect(lines).toHaveLength(2);
+        expect(lines[0]).toMatch(outcomes[0]);
+        expect(lines[1]).toMatch(outcomes[1]);
+      } finally {
+        await cleanupAgent(page, agentId);
+      }
+    });
+  }
 });

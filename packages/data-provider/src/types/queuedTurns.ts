@@ -50,6 +50,8 @@ export const enqueueAgentQueuedTurnSchema = z.object({
   /** Sent when the reader had already stopped the run it is queued behind, so that run's
    * aborted end does not hold it for review. */
   afterStop: z.boolean().optional(),
+  /** The sender knows that a plugin could not check the message and sends it all the same. */
+  sendUnchecked: z.boolean().optional(),
 });
 export type TEnqueueAgentQueuedTurnRequest = z.infer<typeof enqueueAgentQueuedTurnSchema>;
 
@@ -68,40 +70,44 @@ export const cancelAgentQueuedTurnSchema = z.object({
 });
 export type TCancelAgentQueuedTurnRequest = z.infer<typeof cancelAgentQueuedTurnSchema>;
 
-export const agentQueuedTurnReceiptSchema = enqueueAgentQueuedTurnSchema.extend({
-  queuedTurnId: z.string().trim().min(1),
-  status: z.enum(agentQueuedTurnStatuses),
-  /** Effective generation boundary consumed by an admitted turn. This can
-   * advance beyond the originally captured root as queued turns chain. */
-  effectivePredecessorCreatedAt: z.number().int().nonnegative().optional(),
-  generationCreatedAt: z.number().int().nonnegative().optional(),
-  userMessageId: z.string().optional(),
-  responseMessageId: z.string().optional(),
-  /** Explicitly proves that this admission consumed no predecessor boundary. */
-  rootPredecessor: z.literal(true).optional(),
-  position: z.number().int().nonnegative().optional(),
-  /** Immutable queue sequence retained as `revision` for wire compatibility. */
-  revision: z.number().int().nonnegative(),
-  failure: z
-    .object({
-      code: z.string().trim().min(1).max(128),
-      message: z.string().max(2048).optional(),
-    })
-    .optional(),
-  /** Present on a turn promoted from a steer its run accepted but never
-   * applied. It names the steer by both of its ids, so any pane can retire
-   * its own copy of that steer from the receipt list alone. `owned` is set
-   * once the turn was proven the sole holder of the steer's words. */
-  steer: z
-    .object({
-      steerId: z.string().trim().min(1),
-      clientSteerId: z.string().trim().min(1),
-      owned: z.literal(true).optional(),
-    })
-    .optional(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
+export const agentQueuedTurnReceiptSchema = enqueueAgentQueuedTurnSchema
+  .omit({ sendUnchecked: true })
+  .extend({
+    queuedTurnId: z.string().trim().min(1),
+    status: z.enum(agentQueuedTurnStatuses),
+    /** Effective generation boundary consumed by an admitted turn. This can
+     * advance beyond the originally captured root as queued turns chain. */
+    effectivePredecessorCreatedAt: z.number().int().nonnegative().optional(),
+    generationCreatedAt: z.number().int().nonnegative().optional(),
+    userMessageId: z.string().optional(),
+    responseMessageId: z.string().optional(),
+    /** Explicitly proves that this admission consumed no predecessor boundary. */
+    rootPredecessor: z.literal(true).optional(),
+    position: z.number().int().nonnegative().optional(),
+    /** Immutable queue sequence retained as `revision` for wire compatibility. */
+    revision: z.number().int().nonnegative(),
+    failure: z
+      .object({
+        code: z.string().trim().min(1).max(128),
+        message: z.string().max(2048).optional(),
+      })
+      .optional(),
+    /** Set on an unsettled turn that nothing could run yet. It is tried again by itself. */
+    waiting: z.literal(true).optional(),
+    /** Present on a turn promoted from a steer its run accepted but never
+     * applied. It names the steer by both of its ids, so any pane can retire
+     * its own copy of that steer from the receipt list alone. `owned` is set
+     * once the turn was proven the sole holder of the steer's words. */
+    steer: z
+      .object({
+        steerId: z.string().trim().min(1),
+        clientSteerId: z.string().trim().min(1),
+        owned: z.literal(true).optional(),
+      })
+      .optional(),
+    createdAt: z.string(),
+    updatedAt: z.string(),
+  });
 export type TAgentQueuedTurnReceipt = z.infer<typeof agentQueuedTurnReceiptSchema>;
 
 const PROMOTED_STEER_REQUEST_PREFIX = 'steer-leftover:';

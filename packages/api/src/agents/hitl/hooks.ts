@@ -98,6 +98,7 @@ export function resolveHookTimeoutMs(timeoutMs?: number): number {
 export const failClosedHook: ToolApprovalHook = async () => ({
   decision: 'ask',
   reason: HOOK_FAILURE_REASON,
+  failed: true,
 });
 
 /**

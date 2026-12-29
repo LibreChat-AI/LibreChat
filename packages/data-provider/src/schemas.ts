@@ -4,6 +4,7 @@ import type { StoredContentPart } from './types/content';
 import type { SearchResultData } from './types/web';
 import type { A2ADroppedFileReason } from './a2a';
 import type { FunctionTool } from './types/tools';
+import type { PlacedFile } from './placeholders';
 import type { TFile } from './types/files';
 import {
   CODE_ENVIRONMENT_MODES,
@@ -1149,6 +1150,16 @@ export const tMessageTriggerSchema = z.object({
 
 export type TMessageTrigger = z.infer<typeof tMessageTriggerSchema>;
 
+/** Text that a plugin gave the model along with a message. Only the server writes it. */
+export const pluginNoteSchema = z.object({
+  plugin: z.string(),
+  text: z.string(),
+  /** Said as the chat started, so it counts for every branch of the chat. */
+  isStart: z.boolean().optional(),
+});
+
+export type PluginNote = z.infer<typeof pluginNoteSchema>;
+
 export const tMessageSchema = z.object({
   playgroundOrigin: z.boolean().optional(),
   messageId: z.string(),
@@ -1253,6 +1264,7 @@ export const tMessageSchema = z.object({
    * request time and counted in the user message token count.
    */
   quotes: z.array(z.string()).optional(),
+  pluginContext: z.array(pluginNoteSchema).optional(),
   /** The area of an image this turn asks to change; kept so a retry edits the same area. */
   imageEdit: imageEditSchema.optional(),
   /** Request-scoped reasoning selection that produced this user turn. */
@@ -1373,7 +1385,7 @@ export type TMessage = z.input<typeof tMessageSchema> & {
   hasCheckpointSummary?: boolean;
   children?: TMessage[];
   content?: StoredContentPart[];
-  files?: Partial<TFile>[];
+  files?: (Partial<TFile> & PlacedFile)[];
   depth?: number;
   siblingIndex?: number;
   attachments?: TAttachment[];

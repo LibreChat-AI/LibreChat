@@ -101,6 +101,8 @@ export type CompletePromotedSteerHandoff = (
 export interface AgentQueuedTurnResolverDeps {
   methods: QueuedTurnResolverMethods;
   getGenerationJob: (conversationId: string) => Promise<GenerationState | null>;
+  /** The generation a new one would replace, as the job store compares it: 0 when none is known. */
+  getGenerationEpoch?: (conversationId: string) => Promise<number>;
   /** Settles a promoted steer's job-store hand-off before its turn may run. */
   completeSteerHandoff?: CompletePromotedSteerHandoff;
   /** Whether a model-only turn's tools are still allowed; without it none runs. */
@@ -169,6 +171,7 @@ export interface AgentQueuedTurnLifecycle {
 export interface AgentQueuedTurnLifecycleDeps {
   methods: QueuedTurnResolverMethods;
   getGenerationJob: AgentQueuedTurnResolverDeps['getGenerationJob'];
+  getGenerationEpoch?: AgentQueuedTurnResolverDeps['getGenerationEpoch'];
   completeSteerHandoff?: CompletePromotedSteerHandoff;
   authorizeEphemeralRun?: EphemeralRunAccess;
   getSessionRunBudget?: () => Promise<number | undefined>;
@@ -522,6 +525,8 @@ function releaseClaim(
   methods: AgentQueuedTurnMethods,
   envelope: AgentContinueTriggerEnvelope,
   claim: AgentQueuedTurnClaim,
+  /** The turn waits for a run process, which its sender is shown. */
+  waiting?: true,
 ): Promise<unknown> {
   return methods.releaseAgentQueuedTurn({
     user: claim.user,
@@ -532,6 +537,7 @@ function releaseClaim(
     claimBy: claim.claimBy,
     disposition: 'retry',
     availableAt: new Date(),
+    ...(waiting && { waiting }),
   });
 }
 
@@ -634,6 +640,7 @@ async function ownsPromotedSteer(
 function createAgentQueuedTurnResolver({
   methods,
   getGenerationJob,
+  getGenerationEpoch,
   completeSteerHandoff,
   authorizeEphemeralRun,
   getSessionRunBudget,
@@ -654,7 +661,10 @@ function createAgentQueuedTurnResolver({
     }
 
     let generation: GenerationState | null;
+    let latestCreatedAt: number | undefined;
     try {
+      /** Read before the job and the branch: a generation that begins later fails the fence. */
+      latestCreatedAt = await getGenerationEpoch?.(envelope.target.conversationId);
       generation = await getGenerationJob(envelope.target.conversationId);
     } catch (error) {
       throw executionError(
@@ -678,6 +688,7 @@ function createAgentQueuedTurnResolver({
     }
 
     const userId = envelope.principal.userId;
+    const conversationReadAt = now();
     const conversation = await methods.getConvo(userId, envelope.target.conversationId);
     if (
       conversation == null ||
@@ -884,6 +895,11 @@ function createAgentQueuedTurnResolver({
       admissionId: context.idempotencyKey,
       startedAt: new Date(now()),
       admissionProtocolVersion: 2,
+      /** A generation this delivery started itself is not what the turn follows. */
+      ...(latestCreatedAt != null &&
+        generation?.metadata?.idempotencyClientRequestId !== context.idempotencyKey && {
+          settledGenerationCreatedAt: latestCreatedAt,
+        }),
     });
     if (admission.outcome === 'conflict') {
       throw executionError('The queued turn admission fence is no longer owned.', {
@@ -902,6 +918,10 @@ function createAgentQueuedTurnResolver({
       claim.sessionTarget != null
         ? (conversation.codeApprovalMode ?? 'ask')
         : claim.codeApprovalMode;
+    const codeApprovalModeSentAt =
+      claim.sessionTarget != null
+        ? conversationReadAt
+        : (claim.codeApprovalModeSentAt ?? claim.createdAt).getTime();
 
     return {
       status: 'ready',
@@ -912,8 +932,10 @@ function createAgentQueuedTurnResolver({
       }),
       ...(claim.files != null && { files: claim.files }),
       ...(claim.quotes != null && { quotes: claim.quotes }),
+      ...(claim.pluginContext != null && { pluginContext: claim.pluginContext }),
       ...(claim.manualSkills != null && { manualSkills: claim.manualSkills }),
       ...(codeApprovalMode != null && { codeApprovalMode }),
+      codeApprovalModeSentAt,
       ...(claim.reasoningOverride != null && { reasoningOverride: claim.reasoningOverride }),
       ...(claim.ephemeralRun != null && { ephemeral: toEphemeralRequest(claim.ephemeralRun) }),
       ...(claim.sessionTarget && { sessionRecipient: true as const }),
@@ -943,6 +965,9 @@ function createAgentQueuedTurnResolver({
           return;
         }
         await releaseClaim(methods, envelope, claim);
+      },
+      releaseWhileWaiting: async () => {
+        await releaseClaim(methods, envelope, claim, true);
       },
       settleOnAdmission: async (result) => {
         const settled = await methods.markAgentQueuedTurnAdmitted({
@@ -1433,6 +1458,7 @@ async function cancelAgentQueuedTurn(
 export function createAgentQueuedTurnLifecycle({
   methods,
   getGenerationJob,
+  getGenerationEpoch,
   completeSteerHandoff,
   authorizeEphemeralRun,
   getSessionRunBudget,
@@ -1457,6 +1483,7 @@ export function createAgentQueuedTurnLifecycle({
     prepareContinue: createAgentQueuedTurnResolver({
       methods,
       getGenerationJob,
+      ...(getGenerationEpoch != null && { getGenerationEpoch }),
       ...(completeSteerHandoff != null && { completeSteerHandoff }),
       ...(authorizeEphemeralRun != null && { authorizeEphemeralRun }),
       ...(getSessionRunBudget != null && { getSessionRunBudget }),

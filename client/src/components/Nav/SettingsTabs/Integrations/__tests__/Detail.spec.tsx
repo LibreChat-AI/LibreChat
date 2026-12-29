@@ -1,7 +1,7 @@
 import { createRef } from 'react';
 import { Provider } from 'jotai';
 import userEvent from '@testing-library/user-event';
-import { dataService } from 'librechat-data-provider';
+import { dataService, PermissionBits } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within, fireEvent } from '@testing-library/react';
 import type {
@@ -9,7 +9,7 @@ import type {
   TIntegrationList,
   TPullRequestConnection,
 } from 'librechat-data-provider';
-import type { ComponentProps } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { stopPullRequestSignIns } from '~/data-provider/PullRequest/signIn';
 import { OAUTH_SETTLED_CHANNEL } from '~/data-provider/PullRequest/signIn';
 import { leave } from '~/components/Events/pending';
@@ -38,6 +38,9 @@ jest.mock('~/components/Events/pending', () => ({
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values == null ? key : `${key}:${Object.values(values).join(',')}`,
+}));
+jest.mock('~/components/Sharing', () => ({
+  GenericGrantAccessDialog: ({ children }: { children: ReactNode }) => children,
 }));
 jest.mock('~/data-provider/Endpoints', () => ({
   ...jest.requireActual('~/data-provider/Endpoints'),
@@ -215,6 +218,19 @@ describe('Detail', () => {
       }),
     );
     expect(await screen.findByLabelText('com_ui_events_token_field')).toBeInTheDocument();
+  });
+
+  it('labels Share in a connection dialog, which has no row to reveal it', async () => {
+    const access = { resourceId: 'r1', permissions: PermissionBits.SHARE };
+    jest.mocked(dataService.getAgentEventSetupConnections).mockResolvedValue({
+      ...list,
+      connections: [{ ...list.connections[0], access }],
+    } as AdminConnections);
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_manage octocat' }));
+    expect(
+      await screen.findByRole('button', { name: 'com_ui_events_connection_share:octocat' }),
+    ).toHaveTextContent('com_ui_share');
   });
 
   it('offers the authorize flow for a GitHub app that is already installed', async () => {
@@ -500,6 +516,95 @@ describe('Detail', () => {
     );
     expect(dataService.setIntegrationDefault).toHaveBeenCalledWith('a2', 'pulls');
   });
+
+  const mine = (features: object) => ({
+    id: 'a1',
+    provider: 'github',
+    account: { id: 'a1', login: 'octocat' },
+    features: { pulls: false, events: false, tools: false, ...features },
+    defaults: { pulls: false, events: false, tools: false },
+    status: 'active',
+  });
+
+  it.each([
+    ['is switched off or half configured', [], {}],
+    ['no longer looks up pull requests', ['events'], {}],
+  ])('claims no lookups when the server %s', async (_label, features) => {
+    jest.mocked(dataService.getAgentEventSetupConnections).mockResolvedValue({
+      connections: [],
+    } as unknown as AdminConnections);
+    jest.mocked(dataService.getIntegrations).mockResolvedValue({
+      providers: features.length > 0 ? [{ ...offered.providers[0], features }] : [],
+      accounts: [mine({ pulls: true })],
+    } as unknown as TIntegrationList);
+    show();
+    expect(await screen.findByText('com_ui_integrations_account_unused')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_integrations_account_about')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'com_ui_pr_account_disconnect_aria:octocat' }),
+    ).toBeEnabled();
+  });
+
+  it('claims no lookups for a pull request sign-in whose app is off', async () => {
+    mockStartup.current = { pullRequestsEnabled: true };
+    jest
+      .mocked(dataService.getPullRequestConnection)
+      .mockResolvedValue({ configured: false, connected: true, provider: 'github', account });
+    jest.mocked(dataService.getAgentEventSetupConnections).mockResolvedValue({
+      connections: [],
+    } as unknown as AdminConnections);
+    show({ pull: true });
+    expect(await screen.findByText('com_ui_integrations_account_unused')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_integrations_account_about')).not.toBeInTheDocument();
+  });
+
+  it('calls no stored account the one for pull requests once only the older sign-in looks them up', async () => {
+    mockStartup.current = { pullRequestsEnabled: true };
+    jest.mocked(dataService.getPullRequestConnection).mockResolvedValue({
+      configured: true,
+      connected: true,
+      provider: 'github',
+      account: { login: 'octocat' },
+    });
+    /** The connection that account backs gets no token while the integration is off. */
+    jest.mocked(dataService.getAgentEventSetupConnections).mockResolvedValue({
+      connections: [{ ...list.connections[0], status: 'active', integration: 'a1' }],
+    } as unknown as AdminConnections);
+    const second = { ...mine({ pulls: true }), id: 'a2', account: { id: 'a2', login: 'hubot' } };
+    jest.mocked(dataService.getIntegrations).mockResolvedValue({
+      providers: [],
+      accounts: [
+        { ...mine({ pulls: true }), defaults: { pulls: true, events: false, tools: false } },
+        second,
+      ],
+    } as unknown as TIntegrationList);
+    show({ pull: true, follows: true });
+    expect(await screen.findAllByText('com_ui_pr_account_not_in_use')).toHaveLength(2);
+    expect(screen.queryByText('com_ui_integrations_used_pulls')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_integrations_follow_triggers')).not.toBeInTheDocument();
+  });
+
+  it.each(['{Escape}', 'com_ui_cancel'])(
+    'puts the focus back on Disconnect after %s on the question',
+    async (way) => {
+      both(connected, []);
+      jest.mocked(dataService.getIntegrations).mockResolvedValue({
+        ...offered,
+        accounts: [mine({ pulls: true })],
+      } as unknown as TIntegrationList);
+      show({ pull: true });
+      const disconnect = await screen.findByRole('button', {
+        name: 'com_ui_pr_account_disconnect_aria:octocat',
+      });
+      disconnect.focus();
+      await userEvent.keyboard('{Enter}');
+      const question = await screen.findByRole('alertdialog');
+      if (way === '{Escape}') await userEvent.keyboard(way);
+      else await userEvent.click(within(question).getByRole('button', { name: way }));
+      await waitFor(() => expect(question).not.toBeInTheDocument());
+      await waitFor(() => expect(disconnect).toHaveFocus());
+    },
+  );
 
   it('is the same window with one part for GitLab', async () => {
     both(connected);

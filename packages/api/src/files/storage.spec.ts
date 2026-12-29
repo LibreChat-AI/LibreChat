@@ -163,7 +163,7 @@ describe('createDeleteFileWithSecondaryStorage', () => {
         embeddingOwnersTrackedAt: '2026-10-18T00:00:00.000Z',
         metadata: { ...file.metadata, embeddedEntities: ['agent-a'] },
       };
-      await expect(remove(req, damaged)).rejects.toThrow('safe writer rollout');
+      await expect(remove(req, damaged)).rejects.toThrow('vectorOwnershipTrackingStart');
       expect(httpClient.delete).not.toHaveBeenCalled();
       expect(clearFileEmbeddings).not.toHaveBeenCalled();
       if (source === FileSources.local) expect(primary).not.toHaveBeenCalled();
@@ -462,6 +462,7 @@ describe('createDeleteFileWithSecondaryStorage', () => {
       expect(primary).toHaveBeenCalledTimes(1);
       expect(clearFileEmbeddings).toHaveBeenCalledTimes(1);
       expect(clearFileEmbeddings).toHaveBeenCalledWith({
+        deletionToken: expect.any(String),
         file_id: retained.file_id,
         userId: retained.user,
         tenantId: retained.tenantId,
@@ -534,6 +535,7 @@ describe('createDeleteFileWithSecondaryStorage', () => {
 
     await expect(remove(req, retained)).rejects.toBe(failure);
     expect(clearFileEmbeddings).toHaveBeenCalledWith({
+      deletionToken: expect.any(String),
       file_id: 'attachment',
       userId: 'owner',
       tenantId: 'tenant-a',
@@ -565,7 +567,7 @@ describe('createDeleteFileWithSecondaryStorage', () => {
     async (enabled) => {
       const { primary, vectors, code, remove } = setup();
       const staged = { ...req, config: { fileConfig: { retainedFileCleanup: enabled } } };
-      await expect(remove(staged, file)).rejects.toThrow('requires upgraded readers');
+      await expect(remove(staged, file)).rejects.toThrow('fileConfig.retainedFileCleanup');
       expect(primary).not.toHaveBeenCalled();
       expect(vectors).not.toHaveBeenCalled();
       expect(code).not.toHaveBeenCalled();
@@ -577,7 +579,7 @@ describe('createDeleteFileWithSecondaryStorage', () => {
     const { primary, code, vectors, remove } = setup();
     const codeOnly = { ...file, embedded: false };
     await expect(remove({ ...req, config: { fileConfig: {} } }, codeOnly)).rejects.toThrow(
-      'requires upgraded readers',
+      'fileConfig.retainedFileCleanup',
     );
     expect(primary).not.toHaveBeenCalled();
     expect(code).not.toHaveBeenCalled();

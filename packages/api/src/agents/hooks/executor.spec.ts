@@ -11,6 +11,7 @@ import {
   getShellHandlerIssue,
   getCommandShellIssue,
 } from './executor';
+import { PluginHookFailure } from './guard';
 
 let pluginRoot: string;
 let pluginData: string;
@@ -72,6 +73,19 @@ afterEach(async () => {
   await fs.promises.rm(path.dirname(pluginRoot), { recursive: true, force: true });
 });
 
+/** Every tool that runs commands or programs, as `Bash` stands for all of them. */
+const COMMAND_TOOLS = ['execute_code', 'bash_tool', 'run_tools_with_code', 'run_tools_with_bash'];
+const ANY_COMMAND_TOOL = /^\(\?:[a-z_]+(\|[a-z_]+){3}\)$/;
+
+/** Splits a translated matcher into the part that stands for `Bash` and the rest. */
+function readBash(translation: string | { matcher: string } | undefined) {
+  const matcher = typeof translation === 'object' ? translation.matcher : '';
+  const [group = ''] = /\(\?:[^)]*\)/.exec(matcher) ?? [];
+  expect(group).toMatch(ANY_COMMAND_TOOL);
+  expect(group.slice(3, -1).split('|').sort()).toEqual([...COMMAND_TOOLS].sort());
+  return matcher.replace(group, 'BASH');
+}
+
 describe('createCommandExecutor', () => {
   test('advertises the plan-time capabilities', () => {
     const executor = createCommandExecutor({ pluginRoot, pluginData });
@@ -88,16 +102,15 @@ describe('createCommandExecutor', () => {
 
   test('translates Claude tool aliases in matchers and payload names', () => {
     const executor = createCommandExecutor({ pluginRoot, pluginData });
-    expect(
-      executor.capabilities.translateMatcher?.({
-        sourceEvent: 'PreToolUse',
-        targetEvent: 'PreToolUse',
-        matcher: 'Bash|write_file',
-      }),
-    ).toEqual({
-      matcher: 'bash_tool|write_file',
+    const translation = executor.capabilities.translateMatcher?.({
+      sourceEvent: 'PreToolUse',
+      targetEvent: 'PreToolUse',
+      matcher: 'Bash|write_file',
+    });
+    expect(readBash(translation)).toBe('BASH|write_file');
+    expect(translation).toMatchObject({
       requiresToolNameTranslation: true,
-      translatedToolNames: ['bash_tool'],
+      translatedToolNames: expect.arrayContaining(COMMAND_TOOLS),
     });
     expect(
       executor.capabilities.toPluginToolName?.({
@@ -122,11 +135,7 @@ describe('createCommandExecutor', () => {
         targetEvent: 'PreToolUse',
         matcher,
       });
-    expect(translate('^Bash$')).toEqual({
-      matcher: '^bash_tool$',
-      requiresToolNameTranslation: true,
-      translatedToolNames: ['bash_tool'],
-    });
+    expect(readBash(translate('^Bash$'))).toBe('^BASH$');
     expect(translate('^(Write|Edit)$')).toEqual({
       matcher: '^(create_file|edit_file)$',
       requiresToolNameTranslation: true,
@@ -138,11 +147,7 @@ describe('createCommandExecutor', () => {
       'deploy-Bash-v2_action_example_com',
     );
     /** Regex metacharacters delimit aliases — runtime names never contain dots. */
-    expect(translate('^Bash.*$')).toEqual({
-      matcher: '^bash_tool.*$',
-      requiresToolNameTranslation: true,
-      translatedToolNames: ['bash_tool'],
-    });
+    expect(readBash(translate('^Bash.*$'))).toBe('^BASH.*$');
     expect(translate('[Bash]')).toBeUndefined();
     expect(translate('Bash\\d')).toBeUndefined();
     expect(translate('WebSearch')).toEqual({
@@ -197,6 +202,11 @@ describe('createCommandExecutor', () => {
       file_path: '/a.md',
     });
     expect(translate('bash_tool', { command: 'ls' })).toEqual({ command: 'ls' });
+    expect(translate('execute_code', { lang: 'py', code: 'print(1)' })).toEqual({
+      lang: 'py',
+      code: 'print(1)',
+      command: 'print(1)',
+    });
     expect(translate('my_mcp_tool', { path: '/a.md' })).toEqual({ path: '/a.md' });
   });
 
@@ -221,13 +231,13 @@ describe('createCommandExecutor', () => {
     ).toBeUndefined();
   });
 
-  test('skips execution for PowerShell-only handlers on POSIX hosts', async () => {
-    const output = await execute({
+  test('runs no PowerShell-only handler on POSIX hosts', async () => {
+    const output = execute({
       type: 'command',
       command: 'Write-Output should-not-run',
       shell: 'powershell',
     });
-    expect(output).toEqual({});
+    await expect(output).rejects.toThrow('has no command for this system');
   });
 
   test('leaves matchers for non-tool events untranslated', () => {
@@ -297,8 +307,8 @@ describe('createCommandExecutor', () => {
     ).resolves.toEqual({ decision: 'ask', reason: 'confirm' });
   });
 
-  test('returns an empty output when the payload cannot be serialized', async () => {
-    const output = await execute(
+  test('reports a payload that cannot be serialized', async () => {
+    const output = execute(
       { type: 'command', command: 'echo unreachable' },
       {
         sourceEvent: 'PostToolUse',
@@ -311,7 +321,7 @@ describe('createCommandExecutor', () => {
         },
       },
     );
-    expect(output).toEqual({});
+    await expect(output).rejects.toThrow(PluginHookFailure);
   });
 
   test('maps Claude legacy decisions per event channel', async () => {
@@ -425,10 +435,30 @@ describe('createCommandExecutor', () => {
     ).resolves.toEqual({ decision: 'deny', reason: 'unrecognized native' });
   });
 
-  test.each([1, 127])('ignores a started command exiting with code %i', async (code) => {
-    const output = await execute({ type: 'command', command: `echo oops >&2; exit ${code}` });
-    expect(output).toEqual({});
+  test.each([1, 127])('reports a command exiting with code %i, not what it wrote', async (code) => {
+    const output = execute({ type: 'command', command: `echo secret >&2; exit ${code}` });
+    await expect(output).rejects.toEqual(new PluginHookFailure(`exited with status ${code}`));
   });
+
+  test.each([
+    ['plain text', 'looks fine to me'],
+    ['cut-off JSON', '{"decision":"den'],
+    ['an unknown decision', '{"decision":"maybe"}'],
+    ['a decision of another event', '{"decision":"continue"}'],
+    ['an unknown Claude decision', '{"hookSpecificOutput":{"permissionDecision":"defer"}}'],
+    ['a decision of the wrong type', '{"decision":true}'],
+  ])('takes %s from a guard for no answer', async (_name, stdout) => {
+    const output = execute({ type: 'command', command: `printf '%s' '${stdout}'` });
+    await expect(output).rejects.toThrow(PluginHookFailure);
+  });
+
+  test.each(['', '{}', '{"decision":null}', '{"reason":"noted"}'])(
+    'takes %j from a guard for no opinion',
+    async (stdout) => {
+      const output = await execute({ type: 'command', command: `printf '%s' '${stdout}'` });
+      expect(output).not.toHaveProperty('decision');
+    },
+  );
 
   describe('shell launch failures', () => {
     const handler = {
@@ -538,19 +568,20 @@ describe('createCommandExecutor', () => {
     const output = await execute(
       {
         type: 'command',
-        command: `printf '{"reason":"%s|%s|%s|%s|%s"}' "$PWD" "$PLUGIN_ROOT" "$PLUGIN_DATA" "$ALLOWED_TOKEN" "\${SECRET_TOKEN:-absent}"`,
+        command: `printf '{"reason":"%s|%s|%s|%s|%s|%s"}' "$TMPDIR" "$PWD" "$PLUGIN_ROOT" "$PLUGIN_DATA" "$ALLOWED_TOKEN" "\${SECRET_TOKEN:-absent}"`,
         allowedEnvVars: ['ALLOWED_TOKEN', 'PLUGIN_ROOT'],
       },
       {},
       {
         PATH: process.env.PATH,
+        TMPDIR: pluginData,
         ALLOWED_TOKEN: 'granted',
         SECRET_TOKEN: 's3cret',
         PLUGIN_ROOT: '/poisoned/by/host/env',
       },
     );
     expect(output).toEqual({
-      reason: `${pluginRoot}|${pluginRoot}|${pluginData}|granted|absent`,
+      reason: `${pluginData}|${pluginRoot}|${pluginRoot}|${pluginData}|granted|absent`,
     });
   });
 
@@ -580,7 +611,9 @@ describe('createCommandExecutor', () => {
     await expect(
       execute(handler, { sourceEvent: 'UserPromptSubmit', targetEvent: 'UserPromptSubmit' }),
     ).resolves.toEqual({ additionalContext: 'loaded project notes' });
-    await expect(execute(handler)).resolves.toEqual({});
+    await expect(
+      execute(handler, { sourceEvent: 'PostToolUse', targetEvent: 'PostToolUse' }),
+    ).resolves.toEqual({});
   });
 
   const isGone = (pid: number): boolean => {
@@ -677,9 +710,10 @@ exit 2`;
         );
         try {
           let finished = false;
-          void Promise.resolve(pending).then(() => {
+          const finish = () => {
             finished = true;
-          });
+          };
+          void Promise.resolve(pending).then(finish, finish);
           await waitFor(
             () => finished || (fs.existsSync(pidFile) && fs.statSync(pidFile).size > 0),
             `active pid file ${pidFile}`,
@@ -694,12 +728,15 @@ exit 2`;
           expect(process.kill(pid, 0)).toBe(true);
           if (action === 'abort') {
             controller.abort();
+            await expect(pending).resolves.toEqual({});
           } else {
             // Skip the abort handler so taskkill cannot account for this cleanup.
             const shell: childProcess.ChildProcess = launch.mock.results[0].value;
             expect(shell.kill('SIGKILL')).toBe(true);
+            await expect(pending).rejects.toEqual(
+              new PluginHookFailure('was ended before it could answer'),
+            );
           }
-          await pending;
           await waitFor(() => isGone(pid), `worker process ${pid} to exit`);
           expect(isGone(pid)).toBe(true);
         } finally {
@@ -813,8 +850,7 @@ exit 2`;
     await expect(pending).resolves.toEqual({});
   });
 
-  test('returns an empty output when the handler has no runnable command', async () => {
-    const output = await execute({ type: 'command', command: '   ' });
-    expect(output).toEqual({});
+  test('reports a handler without a runnable command', async () => {
+    await expect(execute({ type: 'command', command: '   ' })).rejects.toThrow(PluginHookFailure);
   });
 });

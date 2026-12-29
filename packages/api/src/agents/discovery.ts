@@ -69,6 +69,7 @@ export interface DiscoverConnectedAgentsParams<TRequest extends TurnSource = Ser
   getEndpointModels: ValidateAgentModelParams['getEndpointModels'];
   loadTools: InitializeAgentParams['loadTools'];
   requestFiles?: InitializeAgentParams['requestFiles'];
+  namedFileIds?: InitializeAgentParams['namedFileIds'];
   conversationId?: string | null;
   parentMessageId?: string | null;
   /** Normalized runtime request metadata forwarded to MCP tool loading. */
@@ -313,6 +314,7 @@ export async function initializeLoadedAgent(
         agent,
         loadTools: params.loadTools,
         requestFiles: params.requestFiles,
+        namedFileIds: params.namedFileIds,
         conversationId: params.conversationId,
         parentMessageId: params.parentMessageId,
         requestBody: params.requestBody,

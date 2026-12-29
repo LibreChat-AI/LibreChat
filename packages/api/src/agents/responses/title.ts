@@ -43,6 +43,8 @@ export interface ResponseTitleParams {
 export interface ResponseTitle {
   /** Generates and saves it in the background, once, from the stored turn. Never throws. */
   start(run: Pick<Run<IState>, 'generateTitle'>, response: Response): void;
+  /** Saves the fallback, for a turn that ends without an answer to title. Never throws. */
+  skip(): void;
 }
 
 /** What the user first wrote. */
@@ -122,29 +124,33 @@ export function prepareResponseTitle(
   });
 
   let started = false;
+  const save = (generate: (signal: AbortSignal) => Promise<string | null | undefined>) => {
+    if (started) return;
+    started = true;
+    void tasks
+      .admit({
+        userId,
+        conversationId,
+        tenantId: req.user?.tenantId || undefined,
+        ctx: getConversationWriteContext(req),
+      })
+      .then((attempt) =>
+        attempt.run({ generate, timeoutMs: getOutboundTimeoutMs(req.config, 'titleMs') }),
+      )
+      .catch((error) => {
+        logger.error('[Responses API] Error starting title', getSafeErrorMetadata(error));
+      });
+  };
   return {
-    start(run, response) {
-      if (started) return;
-      started = true;
-      const generate = async (signal: AbortSignal) =>
-        (await generateAgentTitle({ logger, env }, request, {
-          text,
-          signal,
-          client: createClient(run, response),
-        })) ?? fallback;
-      void tasks
-        .admit({
-          userId,
-          conversationId,
-          tenantId: req.user?.tenantId || undefined,
-          ctx: getConversationWriteContext(req),
-        })
-        .then((attempt) =>
-          attempt.run({ generate, timeoutMs: getOutboundTimeoutMs(req.config, 'titleMs') }),
-        )
-        .catch((error) => {
-          logger.error('[Responses API] Error starting title', getSafeErrorMetadata(error));
-        });
-    },
+    start: (run, response) =>
+      save(
+        async (signal) =>
+          (await generateAgentTitle({ logger, env }, request, {
+            text,
+            signal,
+            client: createClient(run, response),
+          })) ?? fallback,
+      ),
+    skip: () => save(async () => fallback),
   };
 }

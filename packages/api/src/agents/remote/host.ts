@@ -22,6 +22,9 @@ export interface ExecuteAgentRunParams<Result> {
   runId: string;
   conversationId: string;
   clientRequestId?: string;
+  /** Says from the start that the answer is stored in the conversation. A turn that stores its
+   *  question early says so then, through `announceChat`. */
+  writesChat?: boolean;
   retainTerminalPersistence?: true;
   captureTerminalOutcome?: true;
   /** Server-validated journal identity only; never copied from an API request body. */
@@ -104,6 +107,7 @@ async function hostAgentRun<Result>(
     runId,
     conversationId,
     clientRequestId,
+    writesChat,
     retainTerminalPersistence,
     captureTerminalOutcome,
     resume,
@@ -142,6 +146,7 @@ async function hostAgentRun<Result>(
         agentId,
         protocol: envelope.protocol,
         clientRequestId,
+        writesChat,
         retainTerminalPersistence,
         captureTerminalOutcome,
         isPrincipalActive,

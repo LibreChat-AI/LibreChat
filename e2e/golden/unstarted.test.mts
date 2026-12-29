@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { ask } from './remote.mts';
 import { Case, pair } from './harness.mts';
 import { at, text } from './json.mts';
+import { DAILY } from './daily.mts';
 import { Chat } from './chat.mts';
 
 /**
@@ -51,7 +52,7 @@ test(
           name: 'Golden schedule',
           prompt: 'What is new?',
           agent_id: agent,
-          cadence: { frequency: 'daily', hour: 8, minute: 0 },
+          cadence: DAILY,
           timezone: 'America/New_York',
           target: 'new',
           enabled: true,

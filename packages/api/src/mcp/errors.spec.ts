@@ -12,9 +12,45 @@ import {
   createScheduledMCPTransportError,
   ScheduledMCPBearerError,
   MCPAuthenticationRejectedError,
+  logMCPCallEnd,
 } from './errors';
+import { MCPQuestionError, MCPQuestionRefusedError } from './questions';
 import { httpError } from './__tests__/helpers/httpError';
 import { OboTokenResolutionError } from './oauth/obo';
+
+describe('logMCPCallEnd', () => {
+  const label = '[MCP][calendar][book]';
+  const end = (error: unknown, stopped = false) => {
+    const logger = { debug: jest.fn(), error: jest.fn() };
+    const controller = new AbortController();
+    if (stopped) controller.abort(new DOMException('Stopped', 'AbortError'));
+    const cancelled = logMCPCallEnd({ error, label, logger, signal: controller.signal });
+    return { cancelled, debug: logger.debug.mock.calls, errors: logger.error.mock.calls };
+  };
+
+  it('keeps a Stop and a question of the server out of the error log', () => {
+    expect(end(new DOMException('Stopped', 'AbortError'), true)).toEqual({
+      cancelled: true,
+      debug: [[`${label} Tool call cancelled by user abort`]],
+      errors: [],
+    });
+    const questions = [
+      new MCPQuestionError({ server: 'calendar', questions: [] }, 'book'),
+      new MCPQuestionRefusedError('calendar', 'book', 'more time than a call may take'),
+    ];
+    for (const question of questions) {
+      expect(end(question)).toEqual({ cancelled: false, debug: [], errors: [] });
+    }
+  });
+
+  it('logs a failure, also one in the moment of a Stop, and an abort nobody asked for', () => {
+    const failure = new Error('refused');
+    const errors = [[`${label} Error calling MCP tool:`, failure]];
+    expect(end(failure)).toEqual({ cancelled: false, debug: [], errors });
+    expect(end(failure, true)).toEqual({ cancelled: false, debug: [], errors });
+    expect(end(new DOMException('timeout', 'AbortError')).errors).toHaveLength(1);
+  });
+});
 
 describe('MCP initialization propagation', () => {
   it.each([

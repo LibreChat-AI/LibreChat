@@ -18,6 +18,44 @@ import { conversationPreset } from './defaults';
 import { contextEntrySchema } from './context';
 import { IConversation } from '~/types';
 
+/** The SDK signs the evidence, so what is read back must be exactly what was stored: without
+ *  `minimize: false` Mongoose drops empty objects, such as the arguments of a call without any. */
+const eventActorSuspensionSchema = new Schema(
+  {
+    suspension: { type: Schema.Types.Mixed, required: true },
+    kind: {
+      type: String,
+      enum: ['human_decision', 'internal_completion'],
+      default: 'human_decision',
+    },
+    appliedAction: {
+      type: {
+        toolName: { type: String, required: true },
+        toolCallId: { type: String, default: undefined },
+      },
+      _id: false,
+      default: undefined,
+    },
+    handlingGenerationCreatedAt: { type: Number, min: 0, default: undefined },
+    actionId: { type: String, required: true },
+    jobCreatedAt: { type: Number, required: true },
+    status: {
+      type: String,
+      enum: ['pending', 'claimed', 'pending_owned', 'claimed_owned', 'closed'],
+      required: true,
+    },
+    resumeAttemptId: { type: String, default: undefined },
+    outcome: {
+      type: String,
+      enum: ['committed', 'stale', 'settled', 'cancelled'],
+      default: undefined,
+    },
+    closedAt: { type: Date, default: undefined },
+    observedAt: { type: Date, required: true },
+  },
+  { _id: false, minimize: false },
+);
+
 const convoSchema: Schema<IConversation> = new Schema(
   {
     importState: { type: String, select: false, enum: ['pending', 'cleaning'] },
@@ -65,6 +103,14 @@ const convoSchema: Schema<IConversation> = new Schema(
     fixedScheduleClaim: { type: String, select: false },
     messageHistoryRevision: { type: String },
     sessionStarted: { type: Boolean, select: false },
+    /** The chat has history but no turn of its own yet, so plugins have not seen it start. */
+    startDue: { type: Boolean, select: false },
+    /** What plugins said as a stored chat started, kept for a first turn that fails. */
+    startNotes: {
+      type: [{ _id: false, plugin: String, text: String, isStart: Boolean }],
+      select: false,
+      default: undefined,
+    },
     messageDeletionInProgress: { type: String, select: false },
     user: {
       type: String,
@@ -423,39 +469,7 @@ const convoSchema: Schema<IConversation> = new Schema(
      * opaque/Mixed so its exact versioned JSON shape survives round trips;
      * mirrored host fields provide bounded CAS predicates. */
     agentEventActorSuspension: {
-      type: {
-        suspension: { type: Schema.Types.Mixed, required: true },
-        kind: {
-          type: String,
-          enum: ['human_decision', 'internal_completion'],
-          default: 'human_decision',
-        },
-        appliedAction: {
-          type: {
-            toolName: { type: String, required: true },
-            toolCallId: { type: String, default: undefined },
-          },
-          _id: false,
-          default: undefined,
-        },
-        handlingGenerationCreatedAt: { type: Number, min: 0, default: undefined },
-        actionId: { type: String, required: true },
-        jobCreatedAt: { type: Number, required: true },
-        status: {
-          type: String,
-          enum: ['pending', 'claimed', 'pending_owned', 'claimed_owned', 'closed'],
-          required: true,
-        },
-        resumeAttemptId: { type: String, default: undefined },
-        outcome: {
-          type: String,
-          enum: ['committed', 'stale', 'settled', 'cancelled'],
-          default: undefined,
-        },
-        closedAt: { type: Date, default: undefined },
-        observedAt: { type: Date, required: true },
-      },
-      _id: false,
+      type: eventActorSuspensionSchema,
       default: undefined,
       select: false,
     },

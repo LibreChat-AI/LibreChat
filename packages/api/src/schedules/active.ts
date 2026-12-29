@@ -6,15 +6,16 @@ import type { ServerRequest } from '~/types/http';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 export interface ActiveJobsDeps {
-  jobs: Pick<GenerationJobManagerClass, 'getActiveJobIdsForUser'>;
+  jobs: Pick<GenerationJobManagerClass, 'getActiveChatsForUser'>;
   getScheduledChat: ScheduleMethods['getScheduledChat'];
 }
 
 /**
- * The caller's running generations. A scheduled run that continues a chat has a private job and
- * is not among them, so a page that names its open chat (`?scheduled=<conversationId>`) is also
- * told when schedules write into it next and whether one is doing so now: that is how the page
- * knows that its messages have moved.
+ * The caller's running generations, and in `answering` the chats that runs with a stream of their
+ * own write into, such as those started through the API, each with the ids of its runs. A scheduled
+ * run that continues a chat has a private job and is not among them, so a page that names its open
+ * chat (`?scheduled=<conversationId>`) is also told when schedules write into it next and whether
+ * one is doing so now: that is how the page knows that its messages have moved.
  */
 export function createActiveJobsHandler({ jobs, getScheduledChat }: ActiveJobsDeps) {
   return async function activeJobs(req: ServerRequest, res: Response): Promise<void> {
@@ -31,10 +32,14 @@ export function createActiveJobsHandler({ jobs, getScheduledChat }: ActiveJobsDe
         logger.warn('[schedules] scheduled chat not read:', getSafeErrorMetadata(error));
         return undefined;
       });
-    const [activeJobIds, scheduled] = await Promise.all([
-      jobs.getActiveJobIdsForUser(user.id, user.tenantId),
+    const [{ activeJobIds, answering }, scheduled] = await Promise.all([
+      jobs.getActiveChatsForUser(user.id, user.tenantId),
       typeof chat === 'string' && chat ? readScheduled(chat) : undefined,
     ]);
-    res.json({ activeJobIds, ...(scheduled && { scheduled }) });
+    res.json({
+      activeJobIds,
+      ...(Object.keys(answering).length > 0 && { answering }),
+      ...(scheduled && { scheduled }),
+    });
   };
 }

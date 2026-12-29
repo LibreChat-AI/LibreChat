@@ -20,6 +20,7 @@ jest.mock('librechat-data-provider', () => ({
     ...jest.requireActual('librechat-data-provider').dataService,
     getAgentEventSubscriptionWatches: jest.fn(),
     deleteAgentEventWatch: jest.fn(),
+    getConversationById: jest.fn(),
   },
 }));
 
@@ -56,9 +57,50 @@ function open() {
 const axiosError = (status: number) =>
   Object.assign(new Error('request failed'), { isAxiosError: true, response: { status } });
 
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => {
+  jest.clearAllMocks();
+  service.getConversationById.mockReturnValue(new Promise(() => {}));
+});
 
 describe('EventFollowed', () => {
+  test('tells two follows of one item apart by chat, and shows what each was told', async () => {
+    service.getAgentEventSubscriptionWatches.mockResolvedValue({
+      watches: [
+        watch({ instructions: 'Fix what the review asks for.' }),
+        watch({ id: 'watch_2', conversationId: 'convo-2' }),
+        watch({ id: 'watch_3', conversationId: 'gone' }),
+        watch({ id: 'watch_4', conversationId: 'slow' }),
+      ],
+    });
+    service.getConversationById.mockImplementation(async (id) => {
+      if (id === 'slow') return new Promise(() => {});
+      if (id === 'gone') throw axiosError(404);
+      return { conversationId: id, title: id === 'convo-1' ? 'Release notes' : '' } as never;
+    });
+    open();
+    const rows = await screen.findAllByRole('listitem');
+    await waitFor(() => expect(rows[2]).toHaveTextContent('com_ui_events_followed_chat_deleted'));
+    expect(rows[0]).toHaveTextContent('com_ui_events_followed_chat:Release notes');
+    expect(rows[0]).toHaveTextContent(
+      'com_ui_events_followed_instructions:Fix what the review asks for.',
+    );
+    expect(rows[1]).toHaveTextContent('com_ui_events_followed_chat:com_ui_untitled');
+    expect(rows[1]).not.toHaveTextContent('com_ui_events_followed_instructions');
+    expect(within(rows[2]).queryByRole('link', { name: /followed_open/ })).toBeNull();
+    expect(rows[3]).toHaveTextContent('com_ui_events_followed_chat_loading');
+  });
+
+  test('does not call a chat deleted while the event that starts it is still queued', async () => {
+    service.getAgentEventSubscriptionWatches.mockResolvedValue({
+      watches: [watch({ origin: 'delivery-1', madeBy: undefined })],
+    });
+    service.getConversationById.mockRejectedValue(axiosError(404));
+    open();
+    const row = await screen.findByRole('listitem');
+    await waitFor(() => expect(row).toHaveTextContent('com_ui_events_followed_chat_unstarted'));
+    expect(within(row).queryByRole('link', { name: /followed_open/ })).toBeNull();
+  });
+
   test('shows each item with its chat, its end, and why it is paused', async () => {
     service.getAgentEventSubscriptionWatches.mockResolvedValue({
       watches: [

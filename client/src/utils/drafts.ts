@@ -4,8 +4,9 @@ import {
   tQueryParamsSchema,
   MAX_FILE_TEXT_PREVIEW_LENGTH,
 } from 'librechat-data-provider';
-import { canWriteAccountStorage } from './storageOwner';
-import { unstoredDrafts } from './localStorage';
+import type { TMessage } from 'librechat-data-provider';
+import { STORAGE_OWNER_KEY, canWriteAccountStorage } from './storageOwner';
+import { COMPOSER_CONTEXT_PREFIX, unstoredDrafts } from './localStorage';
 import { isPasteSubmitted } from './files';
 
 export type PendingTextAttachmentDraft = {
@@ -707,6 +708,9 @@ export const clearAllDrafts = (conversationId?: string | null) =>
 
 function clearDraftStorage(conversationId: string | null | undefined, notify: boolean) {
   const key = conversationId || Constants.NEW_CONVO;
+  if (notify) {
+    setComposerContextDraft(key, {});
+  }
   if (!mayClearComposerDrafts(key)) {
     dropHeldDraft(key);
     return;
@@ -1777,3 +1781,64 @@ export const isAskAnswerDraftId = (id?: string | null): boolean =>
 
 /** Where a chat remembers which pause it last showed, so typed text is found again after it. */
 export const getPauseDraftId = (conversationId: string): string => `ask-pause:${conversationId}`;
+
+export type ComposerContextDraft = {
+  quotes?: string[];
+  manualSkills?: string[];
+  reasoningOverride?: TMessage['reasoningOverride'];
+};
+
+type StoredComposerContextDraft = ComposerContextDraft & { owner?: string | null };
+
+export const getComposerContextDraft = (id: string): ComposerContextDraft | null => {
+  try {
+    const key = `${COMPOSER_CONTEXT_PREFIX}${id}`;
+    const parsed = JSON.parse(
+      sessionStorage.getItem(key) ?? 'null',
+    ) as StoredComposerContextDraft | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    if ((parsed.owner ?? null) !== getLocalStorageItem(STORAGE_OWNER_KEY)) {
+      sessionStorage.removeItem(key);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+export const setComposerContextDraft = (id: string, context: ComposerContextDraft): void => {
+  const quotes = context.quotes?.length ? context.quotes : undefined;
+  const manualSkills = context.manualSkills?.length ? context.manualSkills : undefined;
+  const { reasoningOverride } = context;
+  try {
+    const key = `${COMPOSER_CONTEXT_PREFIX}${id}`;
+    if (!quotes && !manualSkills && reasoningOverride == null) {
+      sessionStorage.removeItem(key);
+    } else if (canWriteAccountStorage()) {
+      const owner = getLocalStorageItem(STORAGE_OWNER_KEY);
+      sessionStorage.setItem(
+        key,
+        JSON.stringify({ owner, quotes, manualSkills, reasoningOverride }),
+      );
+    }
+  } catch {
+    // Ignore blocked or full sessionStorage
+  }
+};
+
+export const clearAllComposerContextDrafts = (keep?: ReadonlySet<string>): void => {
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const key = sessionStorage.key(i);
+      if (
+        key?.startsWith(COMPOSER_CONTEXT_PREFIX) &&
+        !keep?.has(key.slice(COMPOSER_CONTEXT_PREFIX.length))
+      ) {
+        sessionStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // Ignore blocked sessionStorage
+  }
+};

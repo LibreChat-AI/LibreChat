@@ -7,6 +7,7 @@ import {
   UnsupportedOperationError,
 } from '@a2a-js/sdk/errors';
 import type { ErrorDetail } from '@a2a-js/sdk/errors';
+import { RefusedText, TextUnavailable } from '~/protection';
 
 /** One answer for a task or context that does not exist and one that belongs to somebody else. */
 export const notFound = (): Error => new TaskNotFoundError('Task or context not found.');
@@ -29,6 +30,8 @@ export class ServingError extends Error {
 export const unavailable = (): Error =>
   new ServingError('UNAVAILABLE', 'The service is unavailable. Try again later.');
 
+const refused = (): Error => new ServingError('REFUSED', 'The message was refused.');
+
 export interface RpcError {
   code: number;
   message: string;
@@ -38,6 +41,8 @@ export interface RpcError {
 /** The error as the caller reads it. One that is not ours says only that something failed. */
 export function encodeError(error: unknown): RpcError {
   if (error instanceof A2AError) return toJsonRpcError(error);
+  if (error instanceof RefusedText) return encodeError(refused());
+  if (error instanceof TextUnavailable) return encodeError(unavailable());
   if (!(error instanceof ServingError))
     return { code: A2A_ERROR_CODE.INTERNAL_ERROR, message: 'The request failed.' };
   return {
@@ -81,5 +86,5 @@ export function encodeRefusal(status: number, body: unknown): RpcError {
   if (status === 429)
     return encodeError(new ServingError('RATE_LIMIT_EXCEEDED', REFUSALS.rate_limit_exceeded));
   if (status >= 500) return encodeError(unavailable());
-  return encodeError(new ServingError('REFUSED', 'The message was refused.'));
+  return encodeError(refused());
 }

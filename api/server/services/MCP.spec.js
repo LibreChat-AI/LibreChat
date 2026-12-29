@@ -444,6 +444,21 @@ describe('tests for the new helper functions used by the MCP connection status e
       );
     });
 
+    it('should report no flow as soon as a pending one is cancelled', async () => {
+      const mockFlowManager = {
+        getFlowState: jest.fn(() => ({
+          status: 'PENDING',
+          createdAt: Date.now(),
+          cancel: { at: Date.now() + 10_000, error: 'User cancelled OAuth flow' },
+        })),
+      };
+      mockGetFlowStateManager.mockReturnValue(mockFlowManager);
+
+      const result = await checkOAuthFlowStatus(mockUserId, mockServerName);
+
+      expect(result).toEqual({ hasActiveFlow: false, hasFailedFlow: false });
+    });
+
     it('should check the tenant-scoped OAuth flow when tenant context exists', async () => {
       mockGetTenantId.mockReturnValue('tenant/a');
       MCPOAuthHandler.generateFlowId.mockReturnValue('tenant-flow-id');
@@ -1860,6 +1875,39 @@ describe('User parameter passing tests', () => {
 
       await mcpTool._call({});
       expect(callTool).toHaveBeenCalledWith(expect.objectContaining({ imageInputMimeTypes }));
+    });
+
+    it('hands on where the tool may report its progress', async () => {
+      const onProgress = jest.fn();
+      const callTool = jest.fn(async ({ options }) => {
+        options.onprogress({ progress: 1 });
+        return ['ok', undefined];
+      });
+      const { getRoleByName } = require('~/models');
+      getRoleByName.mockResolvedValue({
+        permissions: { [PermissionTypes.MCP_SERVERS]: { [Permissions.USE]: true } },
+      });
+      mockGetMCPManager.mockReturnValue({ callTool });
+
+      const mcpTool = await createMCPTool({
+        res: { write: jest.fn(), flush: jest.fn() },
+        user: { id: 'progress-user', role: 'USER' },
+        config: { url: 'https://slow.example.com/mcp' },
+        toolKey: `test-tool${D}test-server`,
+        provider: 'openai',
+        userMCPAuthMap: {},
+        availableTools: {
+          [`test-tool${D}test-server`]: {
+            function: {
+              description: 'Cached tool',
+              parameters: { type: 'object', properties: {} },
+            },
+          },
+        },
+      });
+
+      await mcpTool._call({}, undefined, { toolCall: { id: 'call-1', onProgress } });
+      expect(onProgress).toHaveBeenCalledWith({ progress: 1 });
     });
 
     it('preserves a completed tool result when optional App enrichment observes cancellation', async () => {

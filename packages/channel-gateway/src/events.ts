@@ -238,57 +238,59 @@ const shortcutSchema = z.object({
 /* The oldest a signature may ever be: the most `signatureToleranceSeconds` can be set to. */
 const UNNAMED_AGE_SECONDS = 300;
 
-/** The text Slack's address check asks to have returned; the caller has checked the signature. */
-export function slackChallenge(body: Buffer): string | undefined {
-  try {
-    return challengeSchema.parse(JSON.parse(body.toString())).challenge;
-  } catch {
-    return undefined;
+/** Slack sends one payload field for interactions and a small fixed set for slash commands.
+ * Bound the number of fields before the untrusted form decoder allocates or decodes them.
+ */
+export function readSlackRoutingForm(body: Buffer): URLSearchParams | undefined {
+  const maxFields = 128;
+  let separator = -1;
+  for (let field = 0; field < maxFields; field++) {
+    separator = body.indexOf(0x26, separator + 1); // '&'
+    if (separator === -1) return new URLSearchParams(body.toString());
   }
 }
 
-/**
- * The app a request names, for an address that names none. Nothing is proven by it: it only chooses
- * the signing secret that the request is then checked against.
- */
-export function namedSlackApp(
+/** Only a routing hint. The original bytes must still pass signature verification. */
+export function readSlackRoutingHint(
   kind: 'events' | 'interactions' | 'commands',
   body: Buffer,
-): string | undefined {
+  form?: URLSearchParams,
+): { appId?: string; teamId?: string; challenge?: string } {
   try {
-    if (kind === 'events') return namedApp.parse(JSON.parse(body.toString())).api_app_id;
-    const form = new URLSearchParams(body.toString());
-    if (kind === 'commands') return appIdSchema.parse(form.get('api_app_id'));
-    return namedApp.parse(JSON.parse(form.get('payload') ?? '')).api_app_id;
+    if (kind === 'commands') {
+      return { appId: appIdSchema.parse(form?.get('api_app_id')) };
+    }
+    const value: unknown = JSON.parse(
+      kind === 'events' ? body.toString() : (form?.get('payload') ?? ''),
+    );
+    const named = namedApp.safeParse(value);
+    if (named.success) return { appId: named.data.api_app_id };
+    if (kind === 'events') return { challenge: challengeSchema.parse(value).challenge };
+    return { teamId: shortcutSchema.parse(value).team.id };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
-/**
- * What a request that names no app can be: Slack's address check, or a message shortcut, signed now
- * and typed as Slack types it. A shortcut's team narrows the apps it can come from. Nothing is proven
- * by it: whatever it does not describe is refused before the server is asked.
- */
+/** Unnamed callbacks must have the shape and age of a real address check or message shortcut. */
 export function unnamedSlackRequest(
   kind: 'events' | 'interactions' | 'commands',
-  body: Buffer,
+  hint: { challenge?: string; teamId?: string },
   headers: { timestamp: string; contentType?: unknown },
   now = Date.now(),
 ): { challenge?: string; teamId?: string } | undefined {
   if (Math.abs(now / 1000 - Number(headers.timestamp)) > UNNAMED_AGE_SECONDS) return undefined;
   if (typeof headers.contentType !== 'string') return undefined;
   const type = headers.contentType.split(';')[0].trim();
-  if (kind === 'events' && type === 'application/json') {
-    const challenge = slackChallenge(body);
-    return challenge === undefined ? undefined : { challenge };
+  if (kind === 'events' && type === 'application/json' && hint.challenge !== undefined) {
+    return { challenge: hint.challenge };
   }
-  if (kind !== 'interactions' || type !== 'application/x-www-form-urlencoded') return undefined;
-  try {
-    const payload = new URLSearchParams(body.toString()).get('payload') ?? '';
-    return { teamId: shortcutSchema.parse(JSON.parse(payload)).team.id };
-  } catch {
-    return undefined;
+  if (
+    kind === 'interactions' &&
+    type === 'application/x-www-form-urlencoded' &&
+    hint.teamId !== undefined
+  ) {
+    return { teamId: hint.teamId };
   }
 }
 

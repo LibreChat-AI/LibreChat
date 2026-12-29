@@ -1323,8 +1323,8 @@ export function validateAndParseOpenAPISpec(
       spec: parsedSpec,
       serverUrl: parsedSpec.servers[0].url,
     };
-  } catch (error) {
-    console.error(error);
+  } catch {
+    // Parser exceptions can contain the complete stored action, including filtered values.
     return { status: false, message: 'Error parsing OpenAPI spec.' };
   }
 }

@@ -26,8 +26,20 @@ const PORTS = { from: 20_000, to: 32_768 };
 /** MongoDB gets 10 seconds otherwise, which a busy machine can take. */
 const MONGO_MS = 60_000;
 /** What the child may keep of this process's environment: never a developer's credentials. */
-const KEPT = ['PATH', 'HOME', 'TEMP', 'TMP', 'TMPDIR', 'SYSTEMROOT', 'USERPROFILE', 'LOCALAPPDATA'];
+const KEPT = [
+  'PATH',
+  'HOME',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'SYSTEMROOT',
+  'USERPROFILE',
+  'LOCALAPPDATA',
+  'PATHEXT',
+];
 
+/** What the gateway of a Slack connection shows for itself. */
+export const CHANNEL_TOKEN = 'golden-channel-service-token-golden';
 export const REDIS_URI = process.env.GOLDEN_REDIS_URI ?? 'redis://127.0.0.1:6379/15';
 /** `E2E_REQUIRE_REDIS_STREAMS` stops a server that would fall back to memory. */
 const REDIS = {
@@ -101,6 +113,8 @@ const LOGIN = {
   JWT_REFRESH_SECRET: undefined,
   RAG_JWT_SECRET: undefined,
   CODEAPI_JWT_PRIVATE_KEY: undefined,
+  CHANNEL_SERVICE_TOKEN: undefined,
+  GOLDEN_MACHINE_TOKEN: undefined,
   GOLDEN_SPLIT: undefined,
 };
 /** The settings of the OpenID sign-in, which is the web process's as well. */
@@ -154,6 +168,8 @@ export interface Urls {
   identity?: { issuer: string; ca: string };
   /** Where a person signs in for an action, and the certificate that one shows. */
   service?: { issuer: string; ca: string };
+  /** The service that a person's computer is connected to. */
+  machine?: string;
 }
 
 /** How a file's server differs from the plain one. */
@@ -164,8 +180,12 @@ export interface Setup {
   redis?: boolean;
   /** Runs of the agents API execute in a process of their own, which needs `redis`. */
   host?: boolean;
+  /** With `host`: the minutes that queued runs wait for that process (`startWithinMinutes`). */
+  waits?: number;
   /** Prompts stay the same from turn to turn (`promptCache.stableContext`). */
   stable?: boolean;
+  /** Models may say with a call what it is for (the `tool_intents` capability). */
+  labelled?: boolean;
   /** Prompts state when each message of the person was sent (`promptMessageTimestamps`). */
   timed?: boolean;
   /** How long a run waits for an approval. */
@@ -181,6 +201,8 @@ export interface Setup {
   exhibits?: boolean;
   /** Its artifacts can be opened, which needs the built client. */
   shown?: boolean;
+  /** Chats show what an answer cost (`interface.contextCost`). */
+  priced?: boolean;
   /** Milliseconds added to each query, as with a database on another machine. */
   queryMs?: number;
   /** Milliseconds a run's server takes to let go of a run, after a pause was shown and saved. */
@@ -196,6 +218,12 @@ export interface Setup {
   filtered?: boolean;
   /** `REPORTED` in messages, files and what goes to and comes from tools is reported, not refused. */
   reported?: boolean;
+  /** Addresses in a person's own text are replaced before anything reads it. */
+  redacted?: boolean;
+  /** A schedule may write into a chat that exists. */
+  fixed?: boolean;
+  /** Agents can be asked in Slack, whose gateway a test plays (`slack.mts`). */
+  slack?: boolean;
   /** Decisions on tool calls are recorded in the audit log. */
   audited?: boolean;
   /** Another checkout whose build this server runs, such as the one before a change. */
@@ -230,8 +258,17 @@ export interface Setup {
    * Actions may reach the provider's address and no other.
    */
   bounded?: boolean;
+  /**
+   * With `bounded`: the person has connected computers (`machine.mts`), and the model `other` keeps
+   * what it learns of them.
+   */
+  personal?: boolean;
   /** MCP servers that are programs, which note their starts in this file. */
   programs?: string;
+  /** The packages in `plugins`, or in `portable`, are installed, and their programs may run. */
+  plugins?: boolean | 'portable';
+  /** Nothing runs without every guard that they declare. */
+  guarded?: boolean;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
   counted?: boolean;
   /** Picks the port to serve on, in place of `freePort`. */
@@ -316,7 +353,15 @@ export class Server {
     const settings = createConfig(
       urls,
       this.setup,
-      host ? { url: this.link?.url ?? host, webUrl: origin, tokenFile, ticketGraceMs } : undefined,
+      host
+        ? {
+            url: this.link?.url ?? host,
+            webUrl: origin,
+            tokenFile,
+            ticketGraceMs,
+            ...(this.setup.waits != null && { startWithinMinutes: this.setup.waits }),
+          }
+        : undefined,
     );
     const config = path.join(this.home, 'librechat.yaml');
     fs.writeFileSync(config, JSON.stringify(settings, null, 2));
@@ -336,10 +381,14 @@ export class Server {
       E2E_RUNTIME_ENV_PATH: path.join(this.home, 'runtime.json'),
       E2E_SCHEDULE_TICK: 'true',
       ...(this.setup.redis && { ...REDIS, REDIS_KEY_PREFIX: this.prefix }),
-      ...(this.setup.host && SIGNING),
+      ...(this.setup.host && { ...SIGNING, GOLDEN_JOINS: urls.provider }),
       ...(urls.code && {
         LIBRECHAT_CODE_BASEURL: urls.code,
         LIBRECHAT_CODE_API_KEY: 'golden-code-key',
+      }),
+      ...(urls.machine && {
+        LIBRECHAT_CODE_BASEURL: urls.machine,
+        GOLDEN_MACHINE_TOKEN: 'golden-machine-token'.repeat(2),
       }),
       ...(this.setup.stored && { CODEAPI_JWT_ENABLED: 'true', CODEAPI_JWT_PRIVATE_KEY: CODE_KEY }),
       ...(urls.search && { RAG_API_URL: urls.search }),
@@ -375,7 +424,16 @@ export class Server {
       }),
       ...(this.setup.rare && { USER_PRINCIPALS_CACHE_TTL_MS: '0' }),
       ...(this.setup.counted && COUNTED.env),
+      ...(this.setup.slack && { CHANNEL_SERVICE_TOKEN: CHANNEL_TOKEN }),
       ...(this.setup.programs && SPLIT),
+      ...(this.setup.plugins && {
+        DEPLOYMENT_PLUGIN_HOOKS: 'true',
+        DEPLOYMENT_PLUGINS_DIR: path.join(
+          import.meta.dirname,
+          this.setup.plugins === 'portable' ? 'portable' : 'plugins',
+        ),
+        DEPLOYMENT_PLUGIN_DATA_DIR: this.pluginData,
+      }),
     };
     this.boot = this.setup.root
       ? path.join(path.resolve(this.setup.root), 'e2e', 'golden', 'boot.cjs')
@@ -388,21 +446,33 @@ export class Server {
   }
 
   /** Starts the process that executes API runs, at the address the server knows. */
-  private async launchHost(): Promise<boolean> {
+  private async launchHost(outdated = false, extra: NodeJS.ProcessEnv = {}): Promise<boolean> {
     if (!this.limited) await this.createLogin();
     const { port } = new URL(this.host);
     const shared = Object.entries(this.env).filter(([name]) => !signsIn(name));
     const own = { ...LOGIN, PORT: port, GOLDEN_ENTRY: 'agent-host' };
     this.hostEnv = { ...Object.fromEntries(shared), ...own };
     Object.assign(this.hostEnv, this.limited && { MONGO_URI: this.limited });
+    if (outdated) this.hostEnv.GOLDEN_OUTDATED = 'true';
+    Object.assign(this.hostEnv, extra);
     this.runner = this.run(this.hostEnv);
     return this.bound(this.runner, this.host, 'Agent host listening on port');
   }
 
-  /** Starts it again after `killHost`. The server knows its address, so the port has to be free. */
-  async startHost(): Promise<void> {
+  /**
+   * Starts it again after `killHost`. The server knows its address, so the port has to be free.
+   * `outdated`: as one of another release, which does not know the version of the hand-overs.
+   * `extra`: settings that differ from those of the web process.
+   */
+  async startHost(outdated = false, extra?: NodeJS.ProcessEnv): Promise<void> {
     this.restarted = fs.statSync(this.log).size;
-    if (!(await this.launchHost())) throw new Error(`Its port was taken:\n${this.tail()}`);
+    if (!(await this.launchHost(outdated, extra)))
+      throw new Error(`Its port was taken:\n${this.tail()}`);
+  }
+
+  /** With `plugins`: where their programs may write. */
+  get pluginData(): string {
+    return path.join(this.home, 'plugin-data');
   }
 
   /** The process that serves the app, and the one that executes runs where there is one. */

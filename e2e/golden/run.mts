@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 export interface Shard {
@@ -15,8 +15,10 @@ const DEFAULT_WEIGHT = 5;
  * Unlisted files default to DEFAULT_WEIGHT so newly added tests balance automatically.
  */
 export const GOLDEN_WEIGHTS: Readonly<Record<string, number>> = {
+  'away.test.mts': 145,
   'entries.test.mts': 90,
   'limits.test.mts': 85,
+  'boundary.test.mts': 85,
   'worker.test.mts': 75,
   'api.test.mts': 65,
   'redis.test.mts': 60,
@@ -26,7 +28,6 @@ export const GOLDEN_WEIGHTS: Readonly<Record<string, number>> = {
   'unstarted.test.mts': 95,
   'standalone-worker.test.mts': 45,
   'stored.test.mts': 45,
-  'boundary.test.mts': 40,
   'unattended.test.mts': 40,
   'audit.test.mts': 35,
   'events.test.mts': 35,
@@ -43,10 +44,15 @@ export const GOLDEN_WEIGHTS: Readonly<Record<string, number>> = {
   'exhibit.test.mts': 15,
   'reach.test.mts': 15,
   'reported.test.mts': 15,
+  'redacted.test.mts': 18,
+  'submitted.test.mts': 25,
+  'guards.test.mts': 8,
+  'portable.test.mts': 25,
   'rare.test.mts': 15,
   'retry.test.mts': 15,
   'sessions.test.mts': 15,
   'a2a.test.mts': 12,
+  'asked.test.mts': 12,
   'expiry.test.mts': 12,
   'hooks.test.mts': 10,
   'teams.test.mts': 10,
@@ -55,18 +61,24 @@ export const GOLDEN_WEIGHTS: Readonly<Record<string, number>> = {
   'delegated.test.mts': 10,
   'standalone-delegated.test.mts': 10,
   'ban.test.mts': 10,
-  'reapproval.test.mts': 8,
+  'personal.test.mts': 25,
+  'reapproval.test.mts': 10,
   'search.test.mts': 6,
   'dates.test.mts': 6,
+  'remembered.test.mts': 12,
   'sent.test.mts': 8,
   'failed.test.mts': 8,
+  'slack.test.mts': 8,
   'repeat.test.mts': 5,
   'picked.test.mts': 8,
   'continued.test.mts': 8,
+  'kept.test.mts': 5,
   'reasoned.test.mts': 5,
   'forged.test.mts': 6,
   'port.test.mts': 4,
   'known.test.mts': 1,
+  'metered.test.mts': 8,
+  'approved.test.mts': 6,
   'rule.test.mts': 1,
   'seats.test.mts': 1,
   'shard.test.mts': 1,
@@ -199,6 +211,7 @@ function main(): void {
     [
       '--test',
       '--test-isolation=process',
+      `--import=${pathToFileURL(path.join(import.meta.dirname, 'ending.mts'))}`,
       `--test-concurrency=${concurrency}`,
       ...targets,
       ...args,

@@ -1,5 +1,5 @@
 import type { MCPOptions } from 'librechat-data-provider';
-import type { PluginHookPlan, PluginHooksDocument } from '~/agents/hooks';
+import type { PluginHookPlan, PluginHooksDocument, PortableHooks } from '~/agents/hooks';
 import type { MCP_PLUGIN_SOURCE } from '~/utils/env';
 import type { JsonValue } from '~/agents/envelope';
 import type { DeploymentSkill } from '~/skills';
@@ -100,6 +100,8 @@ export interface LoadedPlugin {
   skills: DeploymentSkill[];
   mcpServers: PluginMcpServer[];
   hooks?: PluginHookContribution;
+  /** The hooks of the portable `hooks.json`, ready to run. */
+  portableHooks?: PortableHooks;
   diagnostics: PluginDiagnostic[];
 }
 

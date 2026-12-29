@@ -731,23 +731,24 @@ test.describe('chat projects', () => {
         .getByText('pasted-text.txt')
         .or(messages.getByText(/A pasted line long enough/))
         .first();
-      await expect(messages.getByText(typed)).toBeVisible();
-      await expect(pasted).toBeVisible();
+      const notice = page.getByRole('alert');
       await expect(
-        messages.getByText(deleted ? 'Project not found' : 'refused', { exact: true }),
+        notice.getByText(deleted ? 'Project not found' : 'refused', { exact: true }),
       ).toBeVisible();
+      await expect(input).toHaveValue(typed);
+      await expect(attachment).toBeVisible();
       /* Only a project the server says is gone leaves the address, and nothing is sent again. */
       const dropsScope = deleted && !lookupFails;
       await expect(page).toHaveURL(
         (url) => url.searchParams.get('projectId') === (dropsScope ? null : projectId),
       );
-      await expect(messages.getByText(typed)).toBeVisible();
+      await expect(input).toHaveValue(typed);
 
       const retried = page.waitForResponse(
         (response) =>
           response.request().method() === 'POST' && response.url().includes('/api/agents/chat/'),
       );
-      await page.getByRole('button', { name: 'Regenerate' }).click();
+      await page.getByTestId('send-button').click();
       const response = await retried;
       const body = response.request().postDataJSON() as {
         files?: unknown[];
@@ -755,15 +756,17 @@ test.describe('chat projects', () => {
       };
       expect(body.files).toHaveLength(1);
       expect(body.chatProjectId).toBe(dropsScope ? undefined : projectId);
-      /* Accepted, the message is saved with its chat; refused again, it stays where it is. */
+      /* Accepted, the message is saved with its chat; refused again, it stays in the box. */
       if (response.ok()) {
         await expect(page).toHaveURL(/\/c\/(?!new)[0-9a-f-]+/);
         await page.reload();
+        await expect(messages.getByText(typed)).toBeVisible();
+        await expect(pasted).toBeVisible();
       } else {
-        await expect(messages.getByText('Project not found', { exact: true })).toBeVisible();
+        await expect(notice.getByText('Project not found', { exact: true })).toBeVisible();
+        await expect(input).toHaveValue(typed);
+        await expect(attachment).toBeVisible();
       }
-      await expect(messages.getByText(typed)).toBeVisible();
-      await expect(pasted).toBeVisible();
     });
   }
 });
@@ -786,15 +789,15 @@ test.describe('a refused message and the project in the address', () => {
     await expect(page.getByTestId('send-button')).toBeEnabled();
   }
 
-  /** The message is still on screen, the address names no other project, and a rerun goes where
-   *  the screen says. */
+  /** The message is back in the box, the address names no other project, and sending again goes
+   *  where the screen says. */
   async function expectKept(page: Page, typed: string, projectId?: string) {
-    await expect(messagesView(page).getByText(typed)).toBeVisible();
+    await expect(page.getByRole('textbox', { name: 'Message input' })).toHaveValue(typed);
     await expect(page).toHaveURL(
       (url) => url.searchParams.get('projectId') === (projectId ?? null),
     );
     const sent = page.waitForRequest((r) => r.method() === 'POST' && isSend(new URL(r.url())));
-    await page.getByRole('button', { name: 'Regenerate' }).click();
+    await page.getByTestId('send-button').click();
     const body = (await sent).postDataJSON() as { chatProjectId?: string };
     expect(body.chatProjectId).toBe(projectId);
     await expect(messagesView(page).getByText(typed)).toBeVisible();
@@ -813,10 +816,10 @@ test.describe('a refused message and the project in the address', () => {
     await compose(page, typed);
     await page.route(isSend, refuse, { times: 1 });
     await page.getByTestId('send-button').click();
-    await expect(messagesView(page).getByText('refused', { exact: true })).toBeVisible();
+    await expect(page.getByRole('alert').getByText('refused', { exact: true })).toBeVisible();
 
     await page.goBack();
-    await expect(messagesView(page).getByText(typed)).toBeVisible();
+    await expect(page.getByRole('textbox', { name: 'Message input' })).toHaveValue(typed);
     await page.goForward();
     await expectKept(page, typed);
   });
@@ -830,7 +833,7 @@ test.describe('a refused message and the project in the address', () => {
     await compose(page, typed);
     await page.route(isSend, refuse, { times: 1 });
     await page.getByTestId('send-button').click();
-    await expect(messagesView(page).getByText('refused', { exact: true })).toBeVisible();
+    await expect(page.getByRole('alert').getByText('refused', { exact: true })).toBeVisible();
 
     await deleteFromSidebar(page, name);
     await expectKept(page, typed);
@@ -856,7 +859,7 @@ test.describe('a refused message and the project in the address', () => {
     await page.getByTestId('send-button').click();
     await deleteFromSidebar(page, name);
     release();
-    await expect(messagesView(page).getByText('refused', { exact: true })).toBeVisible();
+    await expect(page.getByRole('alert').getByText('refused', { exact: true })).toBeVisible();
     await expectKept(page, typed);
   });
 
@@ -877,12 +880,13 @@ test.describe('a refused message and the project in the address', () => {
     );
     await deleteProjects([projectId]);
     await page.getByTestId('send-button').click();
-    await expect(messagesView(page).getByText('Project not found')).toBeVisible();
-    await page.getByRole('button', { name: 'Regenerate' }).click();
-    await expect(messagesView(page).getByText(typed)).toBeVisible();
+    await expect(page.getByRole('alert').getByText('Project not found')).toBeVisible();
+    await expect(page.getByRole('textbox', { name: 'Message input' })).toHaveValue(typed);
+    await page.getByTestId('send-button').click();
+    await expect(page.getByRole('textbox', { name: 'Message input' })).toHaveValue(typed);
     release();
     await expect(page).toHaveURL((url) => !url.searchParams.has('projectId'));
-    await expect(messagesView(page).getByText(typed)).toBeVisible();
+    await expect(page.getByRole('textbox', { name: 'Message input' })).toHaveValue(typed);
   });
 
   test('does not follow the person into a new chat they open', async ({ page }) => {
@@ -910,7 +914,7 @@ test.describe('a refused message and the project in the address', () => {
     const row = page.getByTestId('queued-message-row').filter({ hasText: followUp });
     await expect(row).toBeVisible();
     release();
-    await expect(messagesView(page).getByText('refused', { exact: true })).toBeVisible();
+    await expect(page.getByRole('alert').getByText('refused', { exact: true })).toBeVisible();
 
     const sent = page.waitForRequest((r) => r.method() === 'POST' && isSend(new URL(r.url())));
     await row.getByRole('button', { name: 'More options' }).click();
@@ -929,7 +933,7 @@ test.describe('a refused message and the project in the address', () => {
     await compose(page, typed);
     await page.route(isSend, refuse, { times: 1 });
     await page.getByTestId('send-button').click();
-    await expect(messagesView(page).getByText('refused', { exact: true })).toBeVisible();
+    await expect(page.getByRole('alert').getByText('refused', { exact: true })).toBeVisible();
 
     await selectMockEndpoint(page, MOCK_ENDPOINTS[1]);
     await expectKept(page, typed, projectId);

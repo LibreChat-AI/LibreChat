@@ -25,12 +25,14 @@ import type {
 } from '~/mcp/types';
 import type { UpstreamTokenProvider, UpstreamTokenProviderResolver } from '~/mcp/oauth/obo';
 import type { RunGrantExecution, RunGrantExecutionFactory } from './execution';
+import type { ServerKeyReader } from '~/agents/credentials/server';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { MCPToolsSnapshot } from '~/mcp/connection';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { RequirementDeps } from './requirements';
 import type { ExecutionPrincipal } from './principal';
 import type { ReadyCache, ReadyKey } from './ready';
+import type { ServerUnit } from './units';
 import {
   getMissingCustomUserVars,
   splitMCPToolKey,
@@ -41,6 +43,8 @@ import { MCPConfigInitializationCanceledError } from '~/mcp/registry/MCPServersR
 import { createMCPRequestContext, cleanupMCPRequestContext } from '~/mcp/request';
 import { createConcurrencyLimiter, mapWithConcurrency } from '~/utils/promise';
 import { RunGrantPolicyError, listedMCPKeys, listedSingles } from './policy';
+import { AgentCredentialError } from '~/agents/credentials/errors';
+import { combinesOwnValues } from '~/agents/credentials/server';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { mcpFailure, PreflightError } from './readiness';
 import { ScheduledMCPBearerError } from '~/mcp/errors';
@@ -49,7 +53,9 @@ import { formatMCPServerTools } from '~/mcp/tools';
 import { checkAccess } from '~/middleware/access';
 import { detachOnAbort } from '~/utils/promises';
 import { getPluginAuthMap } from '~/agents/auth';
+import { loadAgentServerKey } from '~/mcp/auth';
 import { actingPrincipal } from './principal';
+import { splitByKey } from './units';
 
 // The public schedule schema caps mcpPreflightConcurrency at 10. Keep the same
 // ceiling across every preflight owned by this process so concurrent runs
@@ -102,6 +108,8 @@ export interface PreflightDeps<Identity extends RunGrantIdentity = ScheduledMCPI
     role?: string,
   ) => Promise<Record<string, ParsedServerConfig>>;
   findPluginAuthsByKeys: PluginAuthMethods['findPluginAuthsByKeys'];
+  /** Reads the key of an agent for a server. Absent, one that needs it is not ready. */
+  readServerKey?: ServerKeyReader;
   /** Reads the subject's stored grant. Absent, nothing narrows what the agents select. */
   execution?: RunGrantExecutionFactory<Identity>;
   connect: (options: UserMCPConnectionOptions) => Promise<{
@@ -177,7 +185,7 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
       });
       return appConfig;
     };
-    const { tools, serverHints } = await resolveRequirements(
+    const { tools, serverHints, agents } = await resolveRequirements(
       agentId,
       user,
       deps,
@@ -390,12 +398,35 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
       Array.from(new Set([...configNames, ...Object.keys(servers)])),
     );
     throwIfAborted();
-    const auth = await getPluginAuthMap({
-      userId: user.id,
-      pluginKeys: [...selected.keys()].map((server) => `${Constants.mcp_prefix}${server}`),
-      throwError: true,
-      findPluginAuthsByKeys: deps.findPluginAuthsByKeys,
-    });
+    const units = [...selected].flatMap(([server, required]) =>
+      splitByKey(
+        {
+          server,
+          required,
+          serverConfig: servers[server],
+          owners: serverAgentIds.get(server) ?? new Set<string>(),
+          tools: toolAgentIds.get(server) ?? new Map<string, Set<string>>(),
+        },
+        agents,
+        effectiveConfig,
+      ),
+    );
+    /** The person's values are only read for the servers that are used with them. */
+    const personal = new Set(
+      units.flatMap(({ server, serverConfig }) =>
+        serverConfig?.agentKey && !combinesOwnValues(serverConfig)
+          ? []
+          : [`${Constants.mcp_prefix}${server}`],
+      ),
+    );
+    const auth: Record<string, Record<string, string>> = personal.size > 0
+      ? await getPluginAuthMap({
+          userId: user.id,
+          pluginKeys: [...personal],
+          throwError: true,
+          findPluginAuthsByKeys: deps.findPluginAuthsByKeys,
+        })
+      : {};
     const upstreamTokenProviderResolver = credentials.tokens?.(user, identity, signal);
     const upstreamTokenProvider = upstreamTokenProviderResolver
       ? null
@@ -415,8 +446,7 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
      * need, made against that listing, and whether every tool the agents select is there.
      */
     const judge = async (
-      server: string,
-      required: string[],
+      { server, required, owners, tools: unitTools }: ServerUnit,
       serverConfig: ParsedServerConfig,
       snapshot: MCPToolsSnapshot,
       reauth: boolean,
@@ -444,12 +474,12 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
           }
         }
         const checks: Array<{ ownerId: string; selectionName: string; toolName: string }> = [];
-        for (const [toolKey, owners] of toolAgentIds.get(server) ?? []) {
+        for (const [toolKey, users] of unitTools) {
           const [selectionName] = splitMCPToolKey(toolKey, authoritativeCandidates);
           const toolName = names.get(selectionName);
           if (toolName == null)
-            return outcomesForOwners(server, 'mcp_configuration_missing', owners);
-          for (const ownerId of owners) checks.push({ ownerId, selectionName, toolName });
+            return outcomesForOwners(server, 'mcp_configuration_missing', users);
+          for (const ownerId of users) checks.push({ ownerId, selectionName, toolName });
         }
         await mapWithConcurrency(
           checks,
@@ -477,18 +507,22 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
           : [];
       const missingOwners = new Set<string>();
       for (const missingTool of missingTools) {
-        for (const ownerId of toolAgentIds.get(server)?.get(missingTool) ?? []) {
+        for (const ownerId of unitTools.get(missingTool) ?? []) {
           missingOwners.add(ownerId);
         }
       }
-      return outcomesForOwners(server, status, missingOwners.size > 0 ? missingOwners : undefined);
+      return outcomesForOwners(server, status, missingOwners.size > 0 ? missingOwners : owners);
     };
     /** A failure reaching or judging a server, as the outcome it stands for. */
-    const failed = (server: string, error: unknown, reauth: boolean): ScheduleMCPOutcome[] => {
+    const failed = (
+      { server, owners }: ServerUnit,
+      error: unknown,
+      reauth: boolean,
+    ): ScheduleMCPOutcome[] => {
       if (error instanceof ScheduledMCPBearerError || error instanceof RunGrantPolicyError)
         return error.outcomes;
       const { status, detail } = mcpFailure({ error, reauth });
-      return outcomesForOwners(server, status).map((outcome) =>
+      return outcomesForOwners(server, status, owners).map((outcome) =>
         detail != null ? { ...outcome, detail } : outcome,
       );
     };
@@ -496,14 +530,14 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
       outcomes.every((outcome) => outcome.status === 'ready');
     /** Connects to a server for this run and judges its listing; `ready` is told a ready one. */
     const probe = (
-      server: string,
-      required: string[],
+      unit: ServerUnit,
       serverConfig: ParsedServerConfig,
       customUserVars: Record<string, string> | undefined,
       ready: (snapshot: MCPToolsSnapshot) => void,
     ): Promise<ScheduleMCPOutcome[]> =>
       requestProbeLimit(() =>
         sharedProbeLimit(async (): Promise<ScheduleMCPOutcome[]> => {
+          const { server, owners, tools: unitTools } = unit;
           const context = createMCPRequestContext();
           if (identity)
             credentials.attach?.(context, identity, options.stage ?? 'invoke', signal, {
@@ -518,12 +552,12 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
                * The owner's stored token goes nowhere the run could not make a call. Every tool
                * left here is one the grant covers, so asking for the first answers for the server.
                */
-              const [ownerId] = serverAgentIds.get(server) ?? [];
+              const [ownerId] = owners;
               if (execution && (upstreamTokenProvider || upstreamTokenProviderResolver)) {
                 const lapsed = execution.lapsed?.(server);
                 if (lapsed) throw new RunGrantPolicyError(lapsed, server, ownerId);
                 const everyTool = `${Constants.mcp_all}${Constants.mcp_delimiter}${server}`;
-                const [toolKey = everyTool] = toolAgentIds.get(server)?.keys() ?? [];
+                const [toolKey = everyTool] = unitTools.keys();
                 const [selectionName] = splitMCPToolKey(toolKey, authoritativeCandidates);
                 await execution.bind(ownerId, selectionName).authorize({
                   user,
@@ -553,11 +587,11 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
                 signal,
               });
               const snapshot = await connection.fetchToolsSnapshot(options.deadlineMs, signal);
-              const result = await judge(server, required, serverConfig, snapshot, reauth);
+              const result = await judge(unit, serverConfig, snapshot, reauth);
               if (isReady(result)) ready(snapshot);
               return result;
             } catch (error) {
-              return failed(server, error, reauth);
+              return failed(unit, error, reauth);
             }
           } finally {
             // The shared slot bounds live transports, not only tools/list calls.
@@ -568,16 +602,30 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
       );
     const outcomes = (
       await Promise.all(
-        [...selected].map(async ([server, required]): Promise<ScheduleMCPOutcome[]> => {
+        units.map(async (unit): Promise<ScheduleMCPOutcome[]> => {
           throwIfAborted();
-          const serverConfig = servers[server];
-          const customUserVars = auth[`${Constants.mcp_prefix}${server}`];
+          const { server, serverConfig, owners } = unit;
+          const own = auth[`${Constants.mcp_prefix}${server}`];
+          let customUserVars = own;
+          if (serverConfig?.agentKey) {
+            try {
+              customUserVars = await loadAgentServerKey({
+                serverName: server,
+                server: serverConfig,
+                readServerKey: deps.readServerKey,
+                readOwn: async () => own,
+              });
+            } catch (error) {
+              if (!(error instanceof AgentCredentialError)) throw error;
+              return outcomesForOwners(server, 'mcp_configuration_missing', owners);
+            }
+          }
           if (
             !serverConfig ||
             shadowed.has(server) ||
             getMissingCustomUserVars(serverConfig, customUserVars).length > 0
           ) {
-            return outcomesForOwners(server, 'mcp_configuration_missing');
+            return outcomesForOwners(server, 'mcp_configuration_missing', owners);
           }
           // A listing is reused only for the same owner and the server as it is set up now;
           // the grant is still checked against it, every time.
@@ -592,8 +640,8 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
               : undefined;
           /** This run's outcome from a listing it did not fetch, or nothing unless ready. */
           const reuse = async (snapshot: MCPToolsSnapshot) => {
-            const reused = await judge(server, required, serverConfig, snapshot, false).catch(
-              (error: unknown) => failed(server, error, false),
+            const reused = await judge(unit, serverConfig, snapshot, false).catch(
+              (error: unknown) => failed(unit, error, false),
             );
             return isReady(reused) ? reused : undefined;
           };
@@ -616,9 +664,7 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
           const finish = key && cache?.begin(key, ttlMs);
           try {
             // Only a listing that found the server ready is kept or handed to those waiting.
-            return await probe(server, required, serverConfig, customUserVars, (listing) =>
-              finish?.(listing),
-            );
+            return await probe(unit, serverConfig, customUserVars, (listing) => finish?.(listing));
           } finally {
             finish?.();
           }

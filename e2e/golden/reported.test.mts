@@ -7,6 +7,7 @@ import { Case, setup } from './harness.mts';
 import { REPORTED } from './config.mts';
 import { BROWSER } from './client.mts';
 import { at, parse, text } from './json.mts';
+import { DAILY } from './daily.mts';
 import { Chat } from './chat.mts';
 
 /**
@@ -123,7 +124,7 @@ test('the prompt of a schedule', async () => {
       name: 'Golden schedule',
       prompt: FOUND,
       agent_id: agent,
-      cadence: { frequency: 'daily', hour: 8, minute: 0 },
+      cadence: DAILY,
       timezone: 'America/New_York',
       target: 'new',
       enabled: true,
