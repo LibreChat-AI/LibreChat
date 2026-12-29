@@ -2,7 +2,7 @@ import type { UserTextKeyMethods } from '@librechat/data-schemas';
 import type { OwnerText, UnlockedText } from './owner';
 import type { TextPurpose } from './keys';
 import type { TextKey } from './crypto';
-import { createPrivateTextCipher } from './crypto';
+import { createPrivateTextCipher, createUserTextCipher, isUserText } from './crypto';
 import { createOwnerText } from './owner';
 import { derivePurposeKey } from './keys';
 
@@ -22,29 +22,40 @@ export function createMemoryTextKeys(rows: Row[] = []): UserTextKeyMethods {
   };
 }
 
-/** For tests: text under the deployment's key only, ready at once. */
-export function openSharedText(key: TextKey): UnlockedText {
-  const cipher = createPrivateTextCipher(key);
-  return {
-    seal: (text, binding) => cipher.seal(text, binding(cipher.version)),
-    open: (sealed, binding) => cipher.open(sealed, binding(cipher.version)),
-  };
-}
-
-/** For tests: a deployment's key, and what the same person's own key opens for one purpose. */
+/** For tests: a deployment's key, and a person's own as it was made. */
 export const sharedKey = 'ab'.repeat(32);
+const personalKey = Buffer.alloc(32, 0x5c);
+
+/** For tests: texts of a person whose own key is known. */
 export function createTestText(
   purpose: TextPurpose,
-  own: Buffer | undefined = Buffer.alloc(32, 0x5c),
+  { own = personalKey, shared = sharedKey }: { own?: Buffer; shared?: TextKey } = {},
 ): OwnerText {
-  const text = createOwnerText(sharedKey, async () => own && derivePurposeKey(own, purpose));
+  const key = async () => derivePurposeKey(own, purpose);
+  const text = createOwnerText(shared, { find: key, make: key });
   if (!text) throw new Error('Expected a usable key');
   return text;
 }
 
-/** For tests: where the person has no key of their own. */
-export const createKeylessText = (): OwnerText => {
-  const text = createOwnerText(sharedKey, async () => undefined);
+/** For tests: where the person has no key of their own, and none can be made. */
+export function createKeylessText(shared: TextKey = sharedKey): OwnerText {
+  const text = createOwnerText(shared, {
+    find: async () => undefined,
+    make: () => Promise.reject(new Error('no key')),
+  });
   if (!text) throw new Error('Expected a usable key');
   return text;
-};
+}
+
+/** For tests: ready at once. */
+export function openTestText(shared: TextKey = sharedKey, person = personalKey): UnlockedText {
+  const old = createPrivateTextCipher(shared);
+  const own = createUserTextCipher(derivePurposeKey(person, 'responses'));
+  return {
+    sealer: createTestText('responses', { shared, own: person }).sealer,
+    open(value, binding) {
+      const cipher = isUserText(value) ? own : old;
+      return cipher.open(value, binding(cipher.version));
+    },
+  };
+}

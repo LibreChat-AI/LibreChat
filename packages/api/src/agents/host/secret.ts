@@ -19,9 +19,10 @@ import type { ParsedServerConfig } from '~/mcp/types';
 import type { ToolValueReader } from '~/tools/value';
 import type { createRunGrantReader } from './grant';
 import type { Lent, RunSecrets } from './context';
-import type { TextKeyReader } from './keys';
+import type { TextKeys } from './keys';
 import { AgentCredentialError, agentCredentialErrorCodes } from '../credentials/errors';
 import { listCommandSecrets, sealAgentSecrets } from '../secrets/command';
+import { RunQuestionError, RunRefusal, runQuestion } from './question';
 import { agentSecretValuesSchema } from '../credentials/store';
 import { digestServerTarget } from '../credentials/server';
 import { checkRemoteAgentAccess } from '~/apiKeys/service';
@@ -30,7 +31,6 @@ import { textPurposes } from '~/protection/private/keys';
 import { getOutboundTimeoutMs } from '~/utils/timeouts';
 import { checkProjectAccess } from '~/projects/access';
 import { ToolValueNotFoundError } from '~/tools/value';
-import { RunRefusal, runQuestion } from './question';
 import { createRunAutomation } from './automation';
 import { signCodeApiToken } from '~/auth/codeapi';
 import { createRunApprovals } from './approvals';
@@ -72,6 +72,8 @@ const secretRequest = runQuestion.extend({
       plugin: z.string().min(1).optional(),
     }),
     z.object({ kind: z.literal('textKey'), purpose: z.enum(textPurposes) }),
+    /** A kind of its own: a web process that only finds keys refuses it, and the run seals as before. */
+    z.object({ kind: z.literal('makeTextKey'), purpose: z.enum(textPurposes) }),
     /** A kind of its own: a web process that does not know it refuses the question, where one
      *  that dropped an unknown field of `value` would answer with the person's value. */
     z.object({
@@ -170,21 +172,28 @@ export function createRunSecrets(ask: RunAsker): RunSecrets {
   }
 
   /** One key serves the whole run. That there is none, or no answer, is asked again. */
-  function textKey(purpose: TextPurpose): Promise<Buffer | undefined> {
-    const known = textKeys.get(purpose);
-    if (known) return known;
-    const asked = want({ kind: 'textKey', purpose }).then((answer) => {
-      const { value } = textKeySchema.parse(answer);
+  function textKey(
+    purpose: TextPurpose,
+    kind: 'textKey' | 'makeTextKey',
+  ): Promise<Buffer | undefined> {
+    const ask = async () => {
+      const { value } = textKeySchema.parse(await want({ kind, purpose }));
       return value == null ? undefined : Buffer.from(value, 'base64');
-    });
+    };
+    const known = textKeys.get(purpose);
+    const asked = known ? known.then((key) => key ?? ask(), ask) : ask();
     textKeys.set(purpose, asked);
-    const forget = () => void textKeys.delete(purpose);
-    asked.then((key) => key ?? forget(), forget);
     return asked;
   }
 
   return {
-    textKey,
+    textKey: (purpose) => textKey(purpose, 'textKey'),
+    makeTextKey: (purpose) =>
+      textKey(purpose, 'makeTextKey').catch((error: unknown) => {
+        if (error instanceof RunQuestionError && error.code === 'invalid_token_request')
+          return undefined;
+        throw error;
+      }),
     key: async (question) => {
       const { value } = valueSchema.parse(await want({ kind: 'key', ...question }));
       if (value == null) throw new Error(NO_USER_KEY);
@@ -236,7 +245,7 @@ export interface RunSecretDependencies {
     | 'findCodingSecrets'
   >;
   readValue: ToolValueReader;
-  findTextKey: TextKeyReader;
+  textKeys: TextKeys;
   readAgentSecret: AgentSecretReader;
   readServerKey: ServerKeyReader;
   /** The MCP servers of a person, by name. */
@@ -341,7 +350,11 @@ export function addRunSecretCalls(
         }
       }
       case 'textKey': {
-        const key = await deps.findTextKey(userId, want.purpose);
+        const key = await deps.textKeys.find(userId, want.purpose);
+        return { value: key?.toString('base64') ?? null };
+      }
+      case 'makeTextKey': {
+        const key = await deps.textKeys.make(userId, want.purpose);
         return { value: key?.toString('base64') ?? null };
       }
       case 'value': {

@@ -92,7 +92,7 @@ it('opens a v2 reference with the key of its owner only, made for schedules', ()
     for (const text of [
       createKeylessText(),
       createTestText('responses'),
-      createTestText('schedules', Buffer.alloc(32, 0x11)),
+      createTestText('schedules', { own: Buffer.alloc(32, 0x11) }),
     ])
       await expect(refsWith(text).resolve('approval', ref, issued.approval.v2)).resolves.toBeNull();
   }));
@@ -106,7 +106,7 @@ it('fails, rather than refuse the reference, where the key cannot be read now', 
     );
   }));
 
-it('issues new references as v1', () =>
+it('issues new references as v2, which open', () =>
   asOwner(async () => {
     const refs = refsWith(createTestText('schedules'));
     const pair = await refs.issuePair(
@@ -114,6 +114,16 @@ it('issues new references as v1', () =>
       { ...ref, actionId: 'action', createdAt },
       async () => true,
     );
-    expect(pair?.approvalRef).toMatch(/^v1:/);
-    expect(pair?.streamRef).toMatch(/^v1:/);
+    expect(pair?.approvalRef).toMatch(/^v2:/);
+    expect(pair?.streamRef).toMatch(/^v2:/);
+    await expect(refs.resolve('approval', ref, pair?.approvalRef)).resolves.not.toBeNull();
+    await expect(refs.resolve('stream', ref, pair?.streamRef)).resolves.not.toBeNull();
+  }));
+
+it('issues nothing where the key of the owner cannot be had', () =>
+  asOwner(async () => {
+    const refs = refsWith(createKeylessText());
+    const expected = { ...ref, actionId: 'action', createdAt };
+    await expect(refs.issuePair(ref, expected, async () => true)).rejects.toThrow('no key');
+    await expect(refs.issuePair(ref, expected, async () => false)).resolves.toBeNull();
   }));

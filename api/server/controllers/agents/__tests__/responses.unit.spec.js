@@ -213,7 +213,7 @@ jest.mock('~/server/services/ApiKeys/grants', () => ({
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
 jest.mock('@librechat/api', () => ({
-  createTextKeyReader: () => jest.fn(),
+  createTextKeys: () => ({ find: jest.fn(), make: jest.fn() }),
   createToolValueReader: () => jest.fn(),
   createAgentModelHandlers: (deps) =>
     jest.requireActual('@librechat/api').createAgentModelHandlers(deps),
@@ -693,6 +693,7 @@ jest.mock('~/server/services/Agents/balance', () => ({
   admitBackground: jest.fn(),
 }));
 
+const mockTextKeys = new Map();
 jest.mock('~/models', () => ({
   stampConvoLastResponse: jest.fn(),
   getAgent: jest.fn().mockResolvedValue({ id: 'agent-123', name: 'Test Agent' }),
@@ -700,6 +701,11 @@ jest.mock('~/models', () => ({
   getProjectFiles: jest.fn(),
   getFiles: jest.fn(),
   getOwnedFiles: jest.fn(),
+  getUserTextKey: async (userId) => mockTextKeys.get(userId) ?? null,
+  addUserTextKey: async ({ userId, sealedKey }) => {
+    mockTextKeys.set(userId, sealedKey);
+    return sealedKey;
+  },
   getMessages: jest.fn().mockResolvedValue([]),
   getMessage: jest.fn().mockResolvedValue(null),
   saveMessage: jest.fn().mockImplementation(async (_context, message) => ({ ...message })),
@@ -3568,7 +3574,7 @@ describe('createResponse controller', () => {
         const saved = db.saveMessage.mock.calls;
         const [, user, options] = saved.find(([, row]) => row.isUserSubmitted);
         const [, answer] = saved.find(([, row]) => !row.isUserSubmitted);
-        expect(options.responseFileReplay).toMatch(/^v1:/);
+        expect(options.responseFileReplay).toMatch(/^v2:/);
         expect(JSON.stringify(user)).not.toContain('aGVsbG8');
         const continuation = {
           store: false,

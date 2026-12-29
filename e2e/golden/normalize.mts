@@ -46,7 +46,7 @@ const PATTERNS: [kind: string, pattern: RegExp][] = [
   ['object', /\b[0-9a-f]{24}\b/g],
   ['hash', /\b[0-9a-f]{64}\b/g],
   /* Text the server encrypted: version, nonce, tag and ciphertext. */
-  ['sealed', /\bv1:[A-Za-z0-9+/]{16}:[A-Za-z0-9+/]{22}==:[A-Za-z0-9+/]+={0,2}/g],
+  ['sealed', /\bv[12]:[A-Za-z0-9+/]{16}:[A-Za-z0-9+/]{22}==:[A-Za-z0-9+/]+={0,2}/g],
   ['path', /(?<=_sub_)[A-Za-z0-9_-]{20,}/g],
   ['name', /(?<=_img_)[A-Za-z0-9_-]{21}/g],
   ['oauth', /(?<=[?&](?:state|code_challenge)=)[A-Za-z0-9_-]{20,}/g],

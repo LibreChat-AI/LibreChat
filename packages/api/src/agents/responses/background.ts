@@ -10,6 +10,7 @@ import {
   buildAggregatedResponse,
 } from './service';
 import { hasNonPersistableDocumentUrl } from '../remote/documentUrl';
+import { hasStoredFiles, sealFiles } from '../remote/fileCipher';
 import { sealBackgroundFileRequest } from './fileRequest';
 import { publishResponseDispatch } from './outbox';
 
@@ -204,7 +205,10 @@ export function createBackgroundResponseService(deps: BackgroundResponseDependen
         return { ok: false, status: 403, code: 'permission_denied' };
       const normalized = { ...request, store: true };
       const requestJSON = canonicalResponseJSON(normalized);
-      const continuation = await deps.resolveContinuation(owner, request.previous_response_id);
+      const [continuation, seal] = await Promise.all([
+        deps.resolveContinuation(owner, request.previous_response_id),
+        hasStoredFiles(request.input) ? sealFiles(owner.userId, deps.getOwnerText) : undefined,
+      ]);
       const responseId = `resp_${randomUUID().replaceAll('-', '')}`;
       const sealedRequest = sealBackgroundFileRequest(
         normalized,
@@ -215,7 +219,7 @@ export function createBackgroundResponseService(deps: BackgroundResponseDependen
           agentId: request.model,
           responseId,
         },
-        deps.getOwnerText,
+        seal,
       );
       const result = await deps.storage.reserve({
         ...owner,

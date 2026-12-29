@@ -7,17 +7,30 @@ import { createPrivateTextCipher, createUserTextCipher, isTextKey, isUserText } 
  */
 export type TextBinding = (version: TextVersion) => readonly string[];
 
-/** Seals and opens at once: a key that it needs has been read. */
-export interface UnlockedText {
-  seal(text: string, binding: TextBinding): string;
+export type Seal = (text: string, binding: TextBinding) => string;
+
+/** Texts of one person and one purpose, for one request. */
+export interface OwnerText {
+  /**
+   * Seals under the person's own key, which is made with their first text. Fails, rather than seal
+   * under the deployment's key, where there is none to be had.
+   */
+  sealer(): Promise<Seal>;
+  /** Reads the person's key if one of `sealed` needs it, and fails if it cannot be read now. */
+  unlock(sealed: readonly string[]): Promise<UnlockedText>;
+}
+
+export interface UnlockedText extends Pick<OwnerText, 'sealer'> {
   /** Throws where the value does not open. */
   open(sealed: string, binding: TextBinding): string;
 }
 
-/** Texts of one person and one purpose, under the deployment's key or under their own. */
-export interface OwnerText extends Pick<UnlockedText, 'seal'> {
-  /** Reads the person's key if one of `sealed` needs it, and fails if it cannot be read now. */
-  unlock(sealed: readonly string[]): Promise<UnlockedText>;
+/** A person's own key for one purpose. */
+export interface OwnerTextKeys {
+  /** Nothing where they have none that opens. */
+  find(): Promise<Buffer | undefined>;
+  /** Nothing where the process that keeps the keys does not know yet how to make one for a run. */
+  make(): Promise<Buffer | undefined>;
 }
 
 /** Nothing where this process has no key to seal with. */
@@ -25,19 +38,28 @@ export type OwnerTextFactory = (userId: string) => OwnerText | undefined;
 
 export function createOwnerText(
   sharedKey: TextKey | undefined,
-  /** Nothing where the person has no key that opens. */
-  findKey: () => Promise<Buffer | undefined>,
+  keys: OwnerTextKeys,
 ): OwnerText | undefined {
   if (!isTextKey(sharedKey)) return undefined;
   const shared = createPrivateTextCipher(sharedKey);
-  const seal: UnlockedText['seal'] = (text, binding) => shared.seal(text, binding(shared.version));
+  let made: ReturnType<OwnerTextKeys['make']> | undefined;
+  let found: ReturnType<OwnerTextKeys['find']> | undefined;
+  /** One read serves a request that opens and seals. What failed for one is tried by the other. */
+  const none = () => undefined;
+  const make = async () => (await found?.catch(none)) ?? keys.make();
+  const find = async () => (await made?.catch(none)) ?? (found ??= keys.find());
+  const sealer = async (): Promise<Seal> => {
+    const key = await (made ??= make());
+    const cipher = key ? createUserTextCipher(key) : shared;
+    return (text, binding) => cipher.seal(text, binding(cipher.version));
+  };
   return {
-    seal,
+    sealer,
     async unlock(sealed) {
-      const key = sealed.some(isUserText) ? await findKey() : undefined;
+      const key = sealed.some(isUserText) ? await find() : undefined;
       const own = key && createUserTextCipher(key);
       return {
-        seal,
+        sealer,
         open(value, binding) {
           const cipher = isUserText(value) ? own : shared;
           if (!cipher) throw new Error('Private message text is unavailable.');

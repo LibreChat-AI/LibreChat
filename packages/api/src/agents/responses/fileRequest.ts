@@ -1,5 +1,5 @@
 import type { StoredResponseRecord } from '@librechat/data-schemas';
-import type { OwnerTextFactory, TextBinding } from '~/protection/private/owner';
+import type { OwnerTextFactory, Seal, TextBinding } from '~/protection/private/owner';
 import type { ResponsesRunEnvelope } from '../envelope';
 import { requireFileText } from '../remote/fileCipher';
 
@@ -23,28 +23,13 @@ export function sealBackgroundFileRequest(
   payload: Payload,
   originalJSON: string,
   identity: Identity,
-  getOwnerText?: OwnerTextFactory,
+  /** Nothing for a request without files, which is stored as it is. */
+  seal: Seal | undefined,
 ): string {
-  if (
-    !Array.isArray(payload.input) ||
-    !payload.input.some((item) => {
-      const parts =
-        item.type === 'function_call_output' ? item.output : Reflect.get(item, 'content');
-      return (
-        Array.isArray(parts) &&
-        parts.some(
-          (part) =>
-            part?.type === 'input_file' ||
-            (part?.type === 'input_image' && typeof part.file_id === 'string'),
-        )
-      );
-    })
-  )
-    return originalJSON;
-  const text = requireFileText(identity.userId, getOwnerText);
+  if (!seal) return originalJSON;
   return JSON.stringify({
     ...payload,
-    input: { sealedFileInput: text.seal(JSON.stringify(payload.input), requestBinding(identity)) },
+    input: { sealedFileInput: seal(JSON.stringify(payload.input), requestBinding(identity)) },
   });
 }
 

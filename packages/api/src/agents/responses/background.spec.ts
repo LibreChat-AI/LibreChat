@@ -16,15 +16,14 @@ import {
   createResponseContext,
 } from './service';
 import { createBackgroundResponseService, buildPendingBackgroundResponse } from './background';
-import { createKeylessText } from '~/protection/private/keys.helper';
-import { createOwnerText } from '~/protection/private/owner';
+import { createTestText } from '~/protection/private/keys.helper';
 import { readBackgroundFileRequest } from './fileRequest';
 import { createResponseCompletion } from './completion';
 import { createAgentRunEnvelope } from '../envelope';
 
 let mongo: MongoMemoryReplSet;
 let storage: ResponseStorage;
-const getOwnerText = createKeylessText;
+const getOwnerText = () => createTestText('responses');
 
 const owner = { userId: 'owner', tenantId: 'tenant-a' };
 const scope = <T>(work: () => Promise<T>) => tenantStorage.run({ tenantId: owner.tenantId }, work);
@@ -179,11 +178,9 @@ it('seals file inputs before the first Mongo and outbox writes and preserves ide
     expect(stored?.requestJSON).toBe(delivered.requestJSON);
     expect(delivered.requestJSON).not.toMatch(/aGVsbG8|a\.txt|file_data/);
     expect(await readBackgroundFileRequest(delivered, getOwnerText)).toEqual(request.payload);
-    const other = () => createOwnerText('cd'.repeat(32), async () => undefined);
+    const other = () => createTestText('responses', { own: Buffer.alloc(32, 0x11) });
     await expect(readBackgroundFileRequest(delivered, other)).rejects.toThrow();
     for (const other of [
-      { userId: 'other' },
-      { tenantId: 'other' },
       { agentId: 'other' },
       { responseId: 'other' },
       { conversationId: 'other' },

@@ -45,6 +45,8 @@ export interface RunSecrets {
   key: (question: { name: string; activeOnly?: boolean }) => Promise<string>;
   /** The person's own key for texts of one purpose, or nothing where they have none that opens. */
   textKey: (purpose: TextPurpose) => Promise<Buffer | undefined>;
+  /** The same, made if there is none yet. Nothing where the web process does not know this question. */
+  makeTextKey: (purpose: TextPurpose) => Promise<Buffer | undefined>;
   /** A value the person saved for a tool, or nothing. */
   value: (question: { field: string; plugin?: string }) => Promise<string | null>;
   /** The key saved for a tool of an agent that the person may run, or nothing. */

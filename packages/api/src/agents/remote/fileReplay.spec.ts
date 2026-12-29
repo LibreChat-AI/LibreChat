@@ -45,7 +45,8 @@ const url = {
 const getOwnedFiles = jest.fn();
 const stream = jest.fn();
 const host: FileInputHost = {
-  getOwnerText: createKeylessText,
+  getOwnerText: (userId) =>
+    createTestText('responses', userId === 'owner' ? {} : { own: Buffer.alloc(32, 0x11) }),
   req: request,
   principal: owner,
   primaryConfig: provider,
@@ -335,16 +336,15 @@ it('leaves a stored function-result file out when it is gone, and refuses one th
   );
   await expect(run('again', history)).rejects.toMatchObject({ status: 409 });
 });
-it.each(['owner', 'tenant', 'message', 'ciphertext'])(
+it.each(['owner', 'message', 'ciphertext'])(
   'rejects a transplanted or tampered sealed source: %s',
   async (change) => {
     const { history } = await saved([{ role: 'user', content: [fileId] }]);
     const altered = history.map((row) => ({ ...row }));
     const user = { ...owner };
     if (change === 'owner') user.userId = 'other';
-    if (change === 'tenant') user.tenantId = 'other';
     if (change === 'message') altered[0].messageId = 'other';
-    if (change === 'ciphertext') altered[0].responseFileReplay = 'v1:invalid';
+    if (change === 'ciphertext') altered[0].responseFileReplay = 'v2:invalid';
     getOwnedFiles.mockClear();
     await expect(run('again', altered, { ...host, principal: user })).rejects.toMatchObject({
       status: 409,
@@ -449,20 +449,23 @@ describe('a stored file source', () => {
       responseFileReplay,
     },
   ];
-  const withKey = { ...host, getOwnerText: () => createTestText('responses') };
 
   it.each(['v1', 'v2'] as const)('opens in %s at its place only', async (version) => {
-    const { previousMessages } = await run('again', rows(stored[version]), withKey);
+    const { previousMessages } = await run('again', rows(stored[version]));
     const { turn } = await saved([{ role: 'user', content: [inline] }]);
     expect(previousMessages[0].content).toEqual(turn.submitted[0].content);
-    await expect(run('again', rows(stored[version], 'other'), withKey)).rejects.toMatchObject({
+    await expect(run('again', rows(stored[version], 'other'))).rejects.toMatchObject({
       status: 409,
     });
   });
 
   it("opens in v2 with the key of the row's owner only", async () => {
-    const other = () => createTestText('responses', Buffer.alloc(32, 0x11));
-    for (const getOwnerText of [createKeylessText, other, () => createTestText('schedules')])
+    const other = () => createTestText('responses', { own: Buffer.alloc(32, 0x11) });
+    for (const getOwnerText of [
+      () => createKeylessText(),
+      other,
+      () => createTestText('schedules'),
+    ])
       await expect(run('again', rows(stored.v2), { ...host, getOwnerText })).rejects.toMatchObject({
         status: 409,
       });
@@ -478,8 +481,18 @@ describe('a stored file source', () => {
     ).rejects.toThrow('database away');
   });
 
-  it('is written as v1', async () => {
-    const { rows: written } = await saved([{ role: 'user', content: [inline] }], withKey);
-    expect(written[0].responseFileReplay).toMatch(/^v1:/);
+  it('is written as v2', async () => {
+    const { rows: written } = await saved([{ role: 'user', content: [inline] }]);
+    expect(written[0].responseFileReplay).toMatch(/^v2:/);
+  });
+
+  it('is not stored where the key cannot be had, and needs none where nothing is stored', async () => {
+    const input = [{ role: 'user' as const, content: [inline] }];
+    const keyless = { ...host, getOwnerText: () => createKeylessText() };
+    await expect(run(input, [], keyless)).rejects.toMatchObject({ status: 503 });
+    const getOwnerText = jest.fn(host.getOwnerText);
+    await run(input, [], { ...host, getOwnerText }, false);
+    await run('no files', [], { ...host, getOwnerText });
+    expect(getOwnerText).not.toHaveBeenCalled();
   });
 });

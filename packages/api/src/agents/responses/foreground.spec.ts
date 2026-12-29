@@ -41,8 +41,8 @@ import { buildResponseInputChain, resolveResponseContinuation } from './persiste
 import { collectGoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
-import { createKeylessText } from '~/protection/private/keys.helper';
 import { prepareStoredResponseFileTurn } from '../remote/fileReplay';
+import { createTestText } from '~/protection/private/keys.helper';
 import { ContentFilterError } from '~/middleware/contentFilter';
 import { createStoredForegroundResponseReader } from './stored';
 import { prepareResponseRunPrompt } from '../remote/prompt';
@@ -51,7 +51,7 @@ import { createAgentRunEnvelope } from '../envelope';
 import { executeAgentRun } from '../remote/host';
 import { responseSignatures } from './types';
 
-const getOwnerText = createKeylessText;
+const getOwnerText = () => createTestText('responses');
 
 const owner = { userId: '507f1f77bcf86cd799439011', tenantId: 'foreground' };
 const conversationId = '43528be3-42bb-47b8-b0e8-7cc02ef32f45';
@@ -1129,7 +1129,7 @@ it('preserves an authorized document on the retained owner row and rechecks tras
       'responseFileReplay',
     );
     const durable = (await db.getMessages(filter, '+responseFileReplay'))?.[0];
-    expect(durable?.responseFileReplay).toMatch(/^v1:/);
+    expect(durable?.responseFileReplay).toMatch(/^v2:/);
     expect(durable?.expiredAt).toEqual(expiredAt);
     const previous = await loadForegroundResponseHistory(
       { conversationId, userId: owner.userId },

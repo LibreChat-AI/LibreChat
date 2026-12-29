@@ -25,16 +25,17 @@ import {
 } from './worker';
 import { createBackgroundResponseEnvelope, createResponseResumeEnvelope } from './queue';
 import { prepareRemoteResponseFileMessages } from '../remote/documents';
-import { createKeylessText } from '~/protection/private/keys.helper';
 import { prepareStoredResponseFileTurn } from '../remote/fileReplay';
+import { createTestText } from '~/protection/private/keys.helper';
 import { createBackgroundResponseTransport } from './transport';
 import { projectCanonicalResponseTurn } from './turnProjection';
 import { buildPendingBackgroundResponse } from './background';
 import { createStoredToolContinuation } from './continuation';
 import { sealBackgroundFileRequest } from './fileRequest';
 import { convertInputToMessages } from './service';
+import { sealFiles } from '../remote/fileCipher';
 
-const getOwnerText = createKeylessText;
+const getOwnerText = () => createTestText('responses');
 
 const secret = 'worker-test-secret';
 const userId = new mongoose.Types.ObjectId().toString();
@@ -92,7 +93,7 @@ async function fixture(
             payload as Parameters<typeof sealBackgroundFileRequest>[0],
             serialized,
             { ...owner, responseId, conversationId: 'conversation', agentId: 'agent' },
-            getOwnerText,
+            await sealFiles(userId, getOwnerText),
           )
         : serialized,
     });

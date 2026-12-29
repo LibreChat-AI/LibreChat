@@ -9,8 +9,8 @@ import type { TextBinding, UnlockedText } from '~/protection/private/owner';
 import { FileInputError, hasNonPersistableDocumentUrl } from './documentUrl';
 import { assertInspectableFileInput } from '~/middleware/modelBoundContent';
 import { convertInputToMessages, toToolOutput } from '../responses/service';
+import { hasStoredFiles, requireFileText, sealFiles } from './fileCipher';
 import { resolveRemoteInputFiles } from './documents';
-import { requireFileText } from './fileCipher';
 
 type StoredMediaPart = InputFileContent | (InputImageContent & { file_id: string });
 /** `output` is the place inside the tool output that the part carries. */
@@ -207,6 +207,10 @@ export async function prepareStoredResponseFileTurn<T extends Row, H extends Row
 }> {
   const { input, submitted, chain, history, host, conversationId } = params;
   const { principal, getOwnerText } = host;
+  // Begins before the files are read, which takes longer, and is waited for once there is one to store.
+  const sealing =
+    params.store && hasStoredFiles(input) ? sealFiles(principal.userId, getOwnerText) : undefined;
+  sealing?.catch(() => {});
   const sealed = history.flatMap((row) => row.responseFileReplay || []);
   const stored = sealed.length
     ? await requireFileText(principal.userId, getOwnerText).unlock(sealed)
@@ -242,8 +246,8 @@ export async function prepareStoredResponseFileTurn<T extends Row, H extends Row
     : submitted;
   const positions =
     params.store && resolved ? filePositions(input, resolved, digests, leftOut) : undefined;
-  const text = positions?.some((parts) => parts.length)
-    ? requireFileText(principal.userId, getOwnerText)
+  const seal = positions?.some((parts) => parts.length)
+    ? await (sealing ?? sealFiles(principal.userId, getOwnerText))
     : undefined;
   return {
     files,
@@ -255,12 +259,12 @@ export async function prepareStoredResponseFileTurn<T extends Row, H extends Row
         })
       : history,
     messages:
-      positions && text
+      positions && seal
         ? chain.map((row, i) =>
             positions[i]?.length
               ? {
                   ...row,
-                  responseFileReplay: text.seal(
+                  responseFileReplay: seal(
                     JSON.stringify(positions[i]),
                     binding(principal, conversationId, row.messageId),
                   ),

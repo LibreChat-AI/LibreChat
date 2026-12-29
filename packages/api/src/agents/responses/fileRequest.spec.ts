@@ -1,5 +1,6 @@
 import { createKeylessText, createTestText } from '~/protection/private/keys.helper';
 import { readBackgroundFileRequest, sealBackgroundFileRequest } from './fileRequest';
+import { sealFiles } from '../remote/fileCipher';
 
 const identity = {
   userId: 'owner',
@@ -42,16 +43,21 @@ it.each(['v1', 'v2'] as const)('opens a stored %s request at its place only', as
 });
 
 it('opens a v2 request with the key of its owner only', async () => {
-  const other = () => createTestText('responses', Buffer.alloc(32, 0x11));
+  const other = () => createTestText('responses', { own: Buffer.alloc(32, 0x11) });
   const factory = jest.fn(getOwnerText);
   await readBackgroundFileRequest(record(stored.v2), factory);
   expect(factory).toHaveBeenCalledWith('owner');
-  for (const text of [other, createKeylessText, () => createTestText('schedules')])
+  for (const text of [other, () => createKeylessText(), () => createTestText('schedules')])
     await expect(readBackgroundFileRequest(record(stored.v2), text)).rejects.toThrow('unavailable');
 });
 
-it('stores a new request as v1', () => {
+it('stores a new request as v2, and one without files as it is', async () => {
   const payload = { model: 'agent', input };
-  const json = sealBackgroundFileRequest(payload, JSON.stringify(payload), identity, getOwnerText);
-  expect(JSON.parse(json).input.sealedFileInput).toMatch(/^v1:/);
+  const original = JSON.stringify(payload);
+  const seal = await sealFiles('owner', getOwnerText);
+  const json = sealBackgroundFileRequest(payload, original, identity, seal);
+  expect(JSON.parse(json).input.sealedFileInput).toMatch(/^v2:/);
+  const stored = { ...identity, requestJSON: json };
+  await expect(readBackgroundFileRequest(stored, getOwnerText)).resolves.toEqual(payload);
+  expect(sealBackgroundFileRequest(payload, original, identity, undefined)).toBe(original);
 });
