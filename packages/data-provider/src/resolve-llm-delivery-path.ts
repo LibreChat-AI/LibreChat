@@ -106,7 +106,7 @@ const TEXT_RECOVERABLE_MIME_TYPES: RegExp[] = [
   /^text\//,
   /^image\//,
   /^audio\//,
-  /^application\/(json|javascript|xml|sql|yaml|x-yaml|csv|typescript|x-sh|vnd\.coffeescript)$/,
+  /^application\/(json|javascript|xml|sql|yaml|x-yaml|csv|typescript|x-sh|vnd\.coffeescript|markdown|x-markdown)$/,
   /^application\/pdf$/,
   /* Only the formats the built-in document parser handles. PowerPoint templates and
    * OpenDocument presentations and graphics are absent from documentParserMimeTypes, so on
@@ -139,6 +139,8 @@ const TEXTUAL_APPLICATION_MIME_TYPES = new Set([
   'application/typescript',
   'application/x-sh',
   'application/vnd.coffeescript',
+  'application/markdown',
+  'application/x-markdown',
 ]);
 
 function normalizeMimeType(mimeType: string): string {

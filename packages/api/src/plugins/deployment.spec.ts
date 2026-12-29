@@ -193,6 +193,26 @@ describe('the guards that plugins declare', () => {
     await expect(start(true)).resolves.toBeDefined();
   });
 
+  it('are required, and a package has both kinds: each document is counted by itself', async () => {
+    const wrong = portable({ PreToolUse: [{ command: 'check' }, { command: 'check', hooks: [] }] });
+    const right = portable({ PreToolUse: [{ command: 'check' }] });
+    const own = path.join('keeper', 'ai.librechat', 'hooks', 'hooks.json');
+    const other = path.join('keeper', 'hooks.json');
+
+    await writePlugin('keeper', { [HOOKS]: guard('Glob'), 'hooks.json': wrong }, latest);
+    const both = await start(true).catch((error: Error) => error.message);
+    expect(both).toContain(`${own} (2)`);
+    expect(both).toContain(`${other} (1)`);
+
+    await writePlugin('keeper', { [HOOKS]: guard('Glob'), 'hooks.json': right }, latest);
+    const one = await start(true).catch((error: Error) => error.message);
+    expect(one).toContain(`${own} (2)`);
+    expect(one).not.toContain(`${other} (`);
+
+    await writePlugin('keeper', { [HOOKS]: guard('Bash'), 'hooks.json': right }, latest);
+    await expect(start(true)).resolves.toBeDefined();
+  });
+
   it('are required, and there is no plugin folder: LibreChat starts', async () => {
     await fs.promises.rm(pluginsDir, { recursive: true });
     await expect(start(true)).resolves.toBeDefined();

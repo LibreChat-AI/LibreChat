@@ -2,6 +2,44 @@ import type { UIActionResult } from '@mcp-ui/client';
 
 export const OVERSIZED_UI_ACTION = Symbol('oversized UI action');
 
+const ALLOWED_LINK_PROTOCOLS = new Set(['http:', 'https:']);
+
+export type LinkValidation =
+  | { ok: true; url: string }
+  | { ok: false; code: 'invalid_url' | 'url_too_long' };
+
+/** Validates a legacy MCP-UI `link` action payload and returns its normalized http(s) URL. */
+export function parseLinkAction(result: UIActionResult, limit: number): LinkValidation {
+  const raw = result?.type === 'link' ? result.payload?.url : undefined;
+  if (typeof raw !== 'string') {
+    return { ok: false, code: 'invalid_url' };
+  }
+  if (raw.length > limit) {
+    return { ok: false, code: 'url_too_long' };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, code: 'invalid_url' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, code: 'invalid_url' };
+  }
+  if (
+    !ALLOWED_LINK_PROTOCOLS.has(parsed.protocol) ||
+    parsed.username !== '' ||
+    parsed.password !== ''
+  ) {
+    return { ok: false, code: 'invalid_url' };
+  }
+  if (parsed.href.length > limit) {
+    return { ok: false, code: 'url_too_long' };
+  }
+  return { ok: true, url: parsed.href };
+}
+
 /** Converts a legacy MCP-UI request into text the host can show before sending it. */
 export function formatUIAction(
   result: UIActionResult,

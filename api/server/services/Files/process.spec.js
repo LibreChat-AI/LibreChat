@@ -139,12 +139,17 @@ jest.mock('@librechat/api', () => {
     ...jest.requireActual('../../../../packages/api/src/files/mistral/auth'),
     ...jest.requireActual('../../../../packages/api/src/files/mime'),
     ...jest.requireActual('../../../../packages/api/src/files/upload/code'),
+    ...jest.requireActual('../../../../packages/api/src/files/upload/errors'),
+    extractContextText: jest.requireActual('../../../../packages/api/src/files/extract')
+      .extractContextText,
+    persistExtractedTextFile: jest.requireActual('../../../../packages/api/src/files/extract')
+      .persistExtractedTextFile,
     uploadImageBuffer,
     saveBase64Image,
     sanitizeFilename: jest.fn((n) => n),
     /** Grants both; these specs vary the capability set, not the role. */
     resolveToolRoleGrants: jest.fn(async () => ({ runCode: true, fileSearch: true })),
-    parseText: jest.fn().mockResolvedValue({ text: '', bytes: 0 }),
+    parseText: jest.fn().mockResolvedValue({ text: 'parsed text', bytes: 11 }),
     /** Stores no fallback text unless a test opts in; its own rules are covered in packages/api. */
     resolveUploadFallback: jest.fn(async () => ({})),
     MAX_STORED_EXTRACTED_TEXT_BYTES: 15 * 1024 * 1024,
@@ -322,7 +327,6 @@ const {
   extractFileContent,
   processAudioFile,
   extractInspectableFileText,
-  assertExtractedTextInspectable,
   contentFilterBlockResponse,
   createCodeApiRateLimitBudget,
   getCodeApiUploadOptions,
@@ -826,8 +830,12 @@ describe('processAgentFileUpload', () => {
           .fn()
           .mockResolvedValue({ text: '   ', bytes: 3, filepath: 'doc://empty' }),
       });
-      assertExtractedTextInspectable.mockImplementationOnce(() => {
-        throw makeUninspectableExtractedTextError();
+      extractInspectableFileText.mockImplementationOnce(async ({ extract }) => {
+        try {
+          await extract();
+        } catch {
+          throw makeUninspectableExtractedTextError();
+        }
       });
       const req = makeReq({
         mimetype: DOCX_MIME,
@@ -922,6 +930,56 @@ describe('processAgentFileUpload', () => {
         expect(db.addAgentResourceFile).not.toHaveBeenCalled();
       },
     );
+
+    test('falls back to document_parser when configured OCR returns blank text, and rejects blank images', async () => {
+      mergeFileConfig.mockReturnValue(
+        makeFileConfig({ ocrSupportedMimeTypes: [PDF_MIME, 'image/png'] }),
+      );
+      const blankOcr = jest
+        .fn()
+        .mockResolvedValue({ text: '   \n', bytes: 4, filepath: 'mistral_ocr' });
+      const parserResult = jest
+        .fn()
+        .mockResolvedValue({ text: 'recovered pdf text', bytes: 18, filepath: 'document_parser' });
+      getStrategyFunctions
+        .mockReturnValueOnce({ handleFileUpload: blankOcr })
+        .mockReturnValueOnce({ handleFileUpload: parserResult })
+        .mockReturnValueOnce({
+          handleFileUpload: jest.fn().mockResolvedValue({
+            filepath: '/uploads/user-123/recovered.pdf',
+            bytes: 128,
+            filename: 'recovered.pdf',
+            embedded: false,
+          }),
+        });
+      const pdfReq = makeReq({
+        mimetype: PDF_MIME,
+        ocrConfig: { strategy: FileSources.mistral_ocr },
+      });
+
+      await processAgentFileUpload({ req: pdfReq, res: mockRes, metadata: makeMetadata() });
+
+      expect(db.createFile).toHaveBeenCalledWith(
+        expect.objectContaining({ text: 'recovered pdf text', llmDeliveryPath: 'text' }),
+        true,
+      );
+
+      db.createFile.mockClear();
+      getStrategyFunctions.mockReturnValueOnce({ handleFileUpload: blankOcr }).mockReturnValueOnce({
+        handleFileUpload: jest
+          .fn()
+          .mockRejectedValue(new Error('Unsupported file type in document parser: image/png')),
+      });
+      const imageReq = makeReq({
+        mimetype: 'image/png',
+        ocrConfig: { strategy: FileSources.mistral_ocr },
+      });
+
+      await expect(
+        processAgentFileUpload({ req: imageReq, res: mockRes, metadata: makeMetadata() }),
+      ).rejects.toThrow('com_error_files_no_readable_text');
+      expect(db.createFile).not.toHaveBeenCalled();
+    });
 
     test('falls back to document_parser when configured OCR fails for a document MIME type', async () => {
       mergeFileConfig.mockReturnValue(makeFileConfig({ ocrSupportedMimeTypes: [PDF_MIME] }));

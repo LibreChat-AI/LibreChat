@@ -51,3 +51,16 @@ export class UnsupportedTextEncodingError extends Error {
     this.reason = reason;
   }
 }
+
+/** Uploaded file produced no readable text on a text extraction path. */
+export class EmptyExtractedTextError extends Error {
+  readonly code = 'EMPTY_EXTRACTED_TEXT';
+  readonly userErrorStatusCode = 400;
+  readonly reason?: string;
+
+  constructor(reason?: string) {
+    super('com_error_files_no_readable_text');
+    this.name = 'EmptyExtractedTextError';
+    this.reason = reason;
+  }
+}

@@ -3,7 +3,9 @@ import { logger } from '@librechat/data-schemas';
 import type { AudioProcessingResult, AudioFileInfo, STTService, FileObject } from '~/types';
 import type { TurnCaller } from '~/agents/scope';
 import { getBlockedUninspectableFileField, UninspectableFileError } from '~/protection/files';
+import { EmptyExtractedTextError } from './upload/errors';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
+import { hasUsableExtractedText } from './extract';
 import { getSafeErrorMetadata } from '~/utils';
 
 /**
@@ -47,8 +49,11 @@ export async function processAudioFile({
     throw new Error(`Failed to process audio file: ${(error as Error).message}`);
   }
 
-  if (text.trim().length === 0 && uninspectableField != null) {
-    throw new UninspectableFileError(uninspectableField);
+  if (!hasUsableExtractedText(text)) {
+    if (uninspectableField != null) {
+      throw new UninspectableFileError(uninspectableField);
+    }
+    throw new EmptyExtractedTextError('STT service returned no readable text');
   }
   return {
     text,

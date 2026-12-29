@@ -8,6 +8,7 @@ const {
   startUploadSseStream,
   sendUploadPolicyError,
   resolveUploadErrorMessage,
+  sendUploadErrorResponse,
   removeStagedUpload,
   rejectRetiredUpload,
   verifyAgentUploadPermission,
@@ -198,17 +199,7 @@ router.post('/', async (req, res) => {
       'Error processing file',
       contentProtectionActive,
     );
-    if (sseStream) {
-      sseStream.sendError({
-        message,
-        code: 500,
-        temp_file_id: metadata.temp_file_id,
-        tool_resource: metadata.tool_resource,
-        display_to_user: true,
-      });
-    } else {
-      res.status(500).json({ message });
-    }
+    sendUploadErrorResponse({ error, res, sseStream, message, metadata });
   } finally {
     try {
       await removeStagedUpload(req.file.path);

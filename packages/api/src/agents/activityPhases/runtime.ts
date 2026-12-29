@@ -10,8 +10,10 @@ import {
 } from 'librechat-data-provider';
 import type { EventHandler, HookCallback, HookInputByEvent } from '@librechat/agents';
 import type { OpaqueReasoningCursor } from 'librechat-data-provider';
+import type { ReviewedDecisions } from '~/agents/activityLabels/decisions';
 import type { LooseContentPart } from '~/agents/activityLabels/wiring';
 import { stringifyActivityEvidence } from '~/agents/activityLabels/runtime';
+import { describeDecidedEntries } from '~/agents/activityLabels/decisions';
 
 type PostToolBatchInput = HookInputByEvent['PostToolBatch'];
 type BatchEntry = PostToolBatchInput['entries'][number];
@@ -119,6 +121,8 @@ export interface ActivityPhaseHostDeps {
   prompt?: string;
   abortSignal?: AbortSignal;
   initialSnapshot?: ActivityPhaseSnapshot;
+  /** What the reviewer decided, on a run that resumes from an approval pause. */
+  decisions?: ReviewedDecisions;
   getContentParts: () => Array<LooseContentPart | null | undefined>;
   getStepIndex?: (stepId: string) => number | undefined;
   bumpIndexOffset: () => void;
@@ -1496,7 +1500,11 @@ export function createActivityPhaseWiring(deps: ActivityPhaseHostDeps): Activity
       pendingReasoning.delete(reasoningKey);
       return {};
     }
-    const entries = trackedEntries.map((entry: BatchEntry) => ({
+    const entries = describeDecidedEntries({
+      entries: trackedEntries,
+      decisions: deps.decisions,
+      parts,
+    }).map((entry: BatchEntry) => ({
       toolName: entry.toolName,
       toolInput: entry.toolInput,
       toolOutput: entry.toolOutput,

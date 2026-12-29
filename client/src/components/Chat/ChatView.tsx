@@ -10,6 +10,7 @@ import {
   useBranchRecall,
   ChatSessionProvider,
   LiveAskPausesContext,
+  useDrawnAskPauses,
   useScrollbarGutterSeed,
   useChatSessionMessages,
   ComposerRestoreProvider,
@@ -33,7 +34,6 @@ import ProjectBadge from '~/components/Projects/ProjectBadge';
 import { OwnerTextProvider } from './Messages/PrivateText';
 import { TargetContext } from '~/Providers/TargetContext';
 import useScheduledAnswer from '~/hooks/Chat/scheduled';
-import AskHost, { useDrawnAskPauses } from './AskHost';
 import PlaygroundHost from './Playground/Host';
 import { branchMemory } from '~/utils/branch';
 import useTarget from '~/hooks/Chat/target';
@@ -44,6 +44,7 @@ import ChatForm from './Input/ChatForm';
 import { TraceSurface } from './Trace';
 import Lia from '~/components/Lia';
 import Watching from './Watching';
+import AskHost from './AskHost';
 import Landing from './Landing';
 import Header from './Header';
 import store from '~/store';

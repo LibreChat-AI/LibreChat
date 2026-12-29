@@ -33,15 +33,15 @@ jest.mock('~/Providers/AgentsMapContext', () => ({
   useAgentsMapContext: jest.fn(() => mockAgentsMap),
 }));
 
-jest.mock('~/utils', () => ({
-  logger: { log: jest.fn() },
-  specDisplayFieldReset: {
-    spec: null,
-    iconURL: null,
-    modelLabel: null,
-    greeting: undefined,
-  },
-}));
+jest.mock('~/utils', () => {
+  const endpoints = jest.requireActual('~/utils/endpoints');
+  return {
+    logger: { log: jest.fn() },
+    getModelSpecPreset: endpoints.getModelSpecPreset,
+    resolveAgentSpec: endpoints.resolveAgentSpec,
+    specDisplayFieldReset: endpoints.specDisplayFieldReset,
+  };
+});
 
 import { resetCatalogWarmup, useCatalogReady } from '~/hooks/useCatalogWarmup';
 import useSelectAgent from '../useSelectAgent';

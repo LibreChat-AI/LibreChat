@@ -3,7 +3,15 @@ import { getDefaultStore } from 'jotai';
 import { buildTurn } from '@librechat/chat';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import {
   Constants,
   QueryKeys,
@@ -172,6 +180,7 @@ jest.mock('~/utils', () => {
     getPinnedNewChatPreset: endpoints.getPinnedNewChatPreset,
     getDefaultModelSpec: endpoints.getDefaultModelSpec,
     getModelSpecPreset: endpoints.getModelSpecPreset,
+    resolveAgentSpec: endpoints.resolveAgentSpec,
     getLocalStorageItems: () => ({ lastConversationSetup: {} }),
     hasModelSelection: endpoints.hasModelSelection,
     findConversationInInfinite: jest.requireActual('~/utils/convos').findConversationInInfinite,
@@ -1133,4 +1142,119 @@ describe('pinned preset on a new chat', () => {
     );
     expect(options).not.toHaveProperty('disableParams');
   });
+});
+
+it('selects the sole enforced model spec for an agent link and keeps strict behavior otherwise', async () => {
+  mockProcessValidSettings = jest.requireActual(
+    '~/utils/createChatSearchParams',
+  ).processValidSettings;
+  const helperSpec = {
+    name: 'helper',
+    label: 'Helper',
+    iconURL: 'https://example.com/helper.png',
+    preset: {
+      endpoint: EModelEndpoint.agents,
+      agent_id: 'agent-b',
+      greeting: 'Welcome from Helper',
+      instructions: 'Spec instructions',
+    },
+  };
+  const openAndSend = async (
+    url: string,
+    modelSpecs: { enforce: boolean; list: Array<Record<string, unknown>> },
+  ) => {
+    mockSend.mockClear();
+    mockNewConversation.mockClear();
+    mockConversation = null;
+    mockHasSetConversation.current = false;
+    mockStartupQuery = {
+      data: { modelSpecs },
+      isError: false,
+      refetch: mockRefetchStartup,
+    };
+    setup([url]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Send' }));
+    const conversation = mockSend.mock.calls[0][0] as TConversation;
+    const turn = buildTurn({
+      text: 'Hello',
+      params: { text: 'Hello' },
+      options: {},
+      conversation,
+      conversationId: conversation.conversationId,
+      latestMessage: null,
+      canClearFiles: false,
+      routeProjectId: null,
+      isTemporary: false,
+      ephemeralAgent: null,
+      getSender: () => 'Assistant',
+      userKey: undefined,
+      manualSkills: [],
+      quotes: [],
+      reasoningOverride: undefined,
+      code: { approvalMode: undefined, environmentMode: undefined, workspaces: undefined },
+    });
+    cleanup();
+    return { conversation, payload: createPayload(turn.submission).payload };
+  };
+
+  const single = await openAndSend(
+    '/c/new?agent_id=agent-b&greeting=Spoofed&instructions=Spoofed',
+    {
+      enforce: true,
+      list: [
+        {
+          name: 'default-chat',
+          label: 'Default',
+          default: true,
+          preset: { endpoint: EModelEndpoint.openAI, model: 'gpt-4o' },
+        },
+        helperSpec,
+      ],
+    },
+  );
+  expect(single.payload).toMatchObject({
+    endpoint: EModelEndpoint.agents,
+    agent_id: 'agent-b',
+    spec: 'helper',
+    greeting: 'Welcome from Helper',
+    instructions: 'Spec instructions',
+  });
+  expect(single.conversation.iconURL).toBe('https://example.com/helper.png');
+
+  const missing = await openAndSend('/c/new?agent_id=agent-other', {
+    enforce: true,
+    list: [helperSpec],
+  });
+  expect(missing.payload.spec).toBeUndefined();
+
+  const ambiguous = await openAndSend('/c/new?agent_id=agent-b', {
+    enforce: true,
+    list: [helperSpec, { ...helperSpec, name: 'helper-alt' }],
+  });
+  expect(ambiguous.payload.spec).toBeUndefined();
+
+  const colliding = await openAndSend('/c/new?agent_id=agent-b', {
+    enforce: true,
+    list: [
+      {
+        name: 'helper',
+        label: 'Other',
+        preset: { endpoint: EModelEndpoint.agents, agent_id: 'agent-a' },
+      },
+      helperSpec,
+    ],
+  });
+  expect(colliding.payload.spec).toBeUndefined();
+
+  const explicitEmpty = await openAndSend('/c/new?agent_id=agent-b&spec=', {
+    enforce: true,
+    list: [helperSpec],
+  });
+  expect(explicitEmpty.payload.spec).toBeUndefined();
+
+  const unenforced = await openAndSend('/c/new?agent_id=agent-b', {
+    enforce: false,
+    list: [helperSpec],
+  });
+  expect(unenforced.payload.spec).toBeUndefined();
 });
