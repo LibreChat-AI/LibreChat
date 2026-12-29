@@ -82,11 +82,12 @@ test('a push to a draft leaves only the browser tests of the commit it replaced'
     run(6, { head_repository: { full_name: FORK } }),
     run(7, { head_repository: null }),
   ];
-  const found = replaced({ pull, runs: [...kept, run(8), run(9, { status: 'in_progress' })], sha });
-  assert.deepEqual(
-    found.map(({ id }) => id),
-    [8, 9],
-  );
+  const runs = [...kept, run(8), run(9, { status: 'in_progress' })];
+  const found = (head) =>
+    replaced({ pull, runs, open: [{ head: { sha: head } }], sha }).map(({ id }) => id);
+  assert.deepEqual(found('b'.repeat(40)), [8, 9]);
+  /** Force-pushed back to that commit: its tests are the pull request's own again. */
+  assert.deepEqual(found(sha), []);
 });
 
 /** Runs the script as the workflow does, against a server that answers like GitHub. */

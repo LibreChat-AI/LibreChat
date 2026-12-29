@@ -39,9 +39,13 @@ export function leftovers({ pull, runs, open, self }) {
 /**
  * The browser tests of `sha`, the commit a push to the draft `pull` ({ branch, repository })
  * replaced. Only that commit's: this event can arrive after the pull request was marked ready,
- * when the tests of the pushed commit, or of a later one, already run.
+ * when the tests of the pushed commit, or of a later one, already run. And none at all when `sha`
+ * is the head of an open pull request (`open`), as after a force-push back to it.
  */
-export function replaced({ pull, runs, sha }) {
+export function replaced({ pull, runs, open, sha }) {
+  if (open.some(({ head }) => head.sha === sha)) {
+    return [];
+  }
   return runs.filter(
     (run) =>
       run.event === 'pull_request' &&
@@ -119,10 +123,10 @@ async function main() {
         runs.push(...(await listRuns(status)));
       }
       const unique = [...new Map(runs.map((run) => [run.id, run])).values()];
-      if (REPLACED_SHA) {
-        return replaced({ pull, runs: unique, sha: REPLACED_SHA });
-      }
       const open = await listOpen();
+      if (REPLACED_SHA) {
+        return replaced({ pull, runs: unique, open, sha: REPLACED_SHA });
+      }
       return leftovers({ pull, runs: unique, open, self: Number(GITHUB_RUN_ID) });
     },
     cancel: async (run) => {
