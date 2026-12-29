@@ -214,6 +214,21 @@ describe.each([{ use: true, fixed: true }, { use: false }])('with schedules %j',
     expect(reads).toHaveBeenCalledTimes(2);
   });
 
+  it('refreshes messages when a concurrent run changes but ignores a new listing order', async () => {
+    running = ['resp_1', 'resp_2'];
+    answering = { [CHAT]: running };
+    await open();
+    stored = [...stored, message('answer')];
+    answering = { [CHAT]: ['resp_2', 'resp_1'] };
+    await pass(ACTIVE_JOBS_POLL_MS);
+    expect(texts()).toEqual(['question']);
+
+    running = ['resp_2', 'resp_3'];
+    answering = { [CHAT]: running };
+    await pass(ACTIVE_JOBS_POLL_MS);
+    expect(texts()).toEqual(['question', 'answer']);
+  });
+
   it('shows the question of an API run that begins in the open chat', async () => {
     stored = [message('before')];
     running = ['resp_0'];
