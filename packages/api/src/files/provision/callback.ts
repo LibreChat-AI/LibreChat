@@ -278,8 +278,13 @@ function quoteNames(failures: FileFailure[]): string {
   return failures.map(({ file }) => `"${file.filename || file.file_id || 'file'}"`).join(', ');
 }
 
-function formatRefusedSearchNote(refused: FileFailure[]): string {
-  return `Note: These files could not be prepared for file search and were not searched: ${quoteNames(refused)}. The result covers the other files only.`;
+function formatRefusedSearchNote(refused: FileFailure[], agentIds: ReadonlySet<string>): string {
+  // A searched file may have the same name. The primer only loads its record later.
+  const names = refused.map(({ file: { filename, file_id } }) => {
+    const label = agentIds.has(file_id) ? 'agent file ID' : 'file ID';
+    return filename ? `"${filename}" (${label}: ${file_id})` : `"${file_id}"`;
+  });
+  return `Note: These files could not be prepared for file search and were not searched: ${names.join(', ')}. File search covers the other files only.`;
 }
 
 /** The longest wait the Code API asked for, since a sooner retry would be turned away again. */
@@ -853,7 +858,10 @@ export function createProvisionFilesCallback({
       ctx.pendingOversizedCodeFiles = undefined;
     }
     if (refusedVectorFiles.length > 0 && searchFailures.length === 0) {
-      notices.search = formatRefusedSearchNote(refusedVectorFiles);
+      notices.search = formatRefusedSearchNote(
+        refusedVectorFiles,
+        provisionState.agentScopedFileIds,
+      );
     }
     const unavailable = codeFailed || searchFailures.length > 0;
     const files = unavailable && runnable.length === 0 ? [] : provisionedCodeFiles;

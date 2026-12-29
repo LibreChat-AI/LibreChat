@@ -1582,7 +1582,7 @@ describe('createProvisionFilesCallback', () => {
       for (let call = 0; call < 2; call++) {
         const files = await provisionFiles(['file_search'], 'agent-a');
         expect(getProvisionedFileNotice(files, 'file_search')).toBe(
-          'Note: These files could not be prepared for file search and were not searched: "bad.txt". The result covers the other files only.',
+          'Note: These files could not be prepared for file search and were not searched: "bad.txt" (file ID: bad). File search covers the other files only.',
         );
         expect(getProvisionedFileNotice(files, Constants.EXECUTE_CODE)).toBeUndefined();
       }
@@ -1595,7 +1595,7 @@ describe('createProvisionFilesCallback', () => {
     it('keeps a refused agent file out of both search inputs across overlapping calls', async () => {
       const ids = ['bad', 'good'];
       const context: ProvisionToolContext = {
-        provisionState: state([makeFile()], [bad(), good()], ids),
+        provisionState: state([makeFile()], [bad(), { ...good(), filename: 'bad.txt' }], ids),
         tool_resources: { file_search: { file_ids: ids, files: [bad()] } },
       };
       const { provisionFiles, provisionToCodeEnv } = buildHarness({
@@ -1610,7 +1610,9 @@ describe('createProvisionFilesCallback', () => {
       });
 
       const files = await provisionFiles([Constants.EXECUTE_CODE, 'file_search'], 'agent-a');
-      expect(getProvisionedFileNotice(files, 'file_search')).toContain('"bad.txt"');
+      expect(getProvisionedFileNotice(files, 'file_search')).toContain(
+        '"bad.txt" (agent file ID: bad)',
+      );
       expect(context.tool_resources?.file_search).toMatchObject({ file_ids: ['good'], files: [] });
       expect(ids).toEqual(['bad', 'good']);
     });

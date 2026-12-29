@@ -668,7 +668,7 @@ describe('files a tool call needs that did not arrive', () => {
 
     expect(search).toMatchObject({ toolCallId: 'f1', status: 'success' });
     expect(search.content).toBe(
-      'file_search ran\n\nNote: These files could not be prepared for file search and were not searched: "bad.txt". The result covers the other files only.',
+      'file_search ran\n\nNote: These files could not be prepared for file search and were not searched: "bad.txt" (file ID: bad). File search covers the other files only.',
     );
     expect(web.content).toBe('web_search ran');
     expect(ran.sort()).toEqual(['file_search', 'web_search']);
