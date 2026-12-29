@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { getTenantId, getUserId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import type { ScheduleMethods } from '@librechat/data-schemas';
+import type { OwnerText, TextBinding } from '~/protection/private/owner';
 import type { IJobStoreV2 } from '~/stream/interfaces/IJobStore';
 import type { TextKey } from '~/protection/private/crypto';
 import type { ResolvedFixedResume } from './occurrence';
@@ -44,7 +45,7 @@ const claims = z.object({
   expiresAt: z.number().int().positive(),
 });
 
-function binding(purpose: Purpose | 'stop', scope: Scope): string[] | undefined {
+function binding(purpose: Purpose | 'stop', scope: Scope): TextBinding | undefined {
   if (
     (purpose !== 'approval' && purpose !== 'stream' && purpose !== 'stop') ||
     !scope.userId ||
@@ -54,23 +55,32 @@ function binding(purpose: Purpose | 'stop', scope: Scope): string[] | undefined 
     scope.tenantId !== getTenantId()
   )
     return;
-  return [
-    'fixed-schedule-pause-v1',
-    purpose,
-    scope.userId,
-    JSON.stringify(scope.tenantId ?? null),
-    scope.conversationId,
-  ];
+  const { userId, tenantId, conversationId } = scope;
+  return (version) =>
+    version === 'v1'
+      ? [
+          'fixed-schedule-pause-v1',
+          purpose,
+          userId,
+          JSON.stringify(tenantId ?? null),
+          conversationId,
+        ]
+      : ['fixed-schedule-pause', purpose, conversationId];
+}
+
+interface ReferenceDependencies {
+  registry: Pick<ScheduleMethods, 'getFixedScheduleJob'>;
+  store: Pick<IJobStoreV2, 'getJob'>;
 }
 
 /** The deployment credential key must be shared by replicas. Neither path grants a claim
  * or subscribes; the consumer must fence that operation with the returned pause identity. */
-export function createFixedPauseReferences(deps: {
-  key: TextKey;
-  registry: Pick<ScheduleMethods, 'getFixedScheduleJob'>;
-  store: Pick<IJobStoreV2, 'getJob'>;
-}): FixedPauseReferences {
-  const cipher = createPrivateTextCipher(deps.key);
+export function createFixedPauseReferences(
+  deps: ReferenceDependencies & {
+    /** Of the schedule's owner. */
+    text: OwnerText;
+  },
+): FixedPauseReferences {
   const load = (ref: ResolvedFixedResume, expected: Expected) =>
     loadFixedResumeTarget(ref, expected, deps.registry, deps.store);
   function seal(
@@ -78,8 +88,8 @@ export function createFixedPauseReferences(deps: {
     ref: ResolvedFixedResume,
     target: FixedPauseTarget,
   ): string | null {
-    const aad = binding(purpose, ref);
-    if (!aad || target.expiresAt == null || target.expiresAt <= Date.now()) return null;
+    const place = binding(purpose, ref);
+    if (!place || target.expiresAt == null || target.expiresAt <= Date.now()) return null;
     const data = claims.safeParse({
       scheduleId: ref.scheduleId,
       scheduledFor: ref.scheduledFor.getTime(),
@@ -92,7 +102,7 @@ export function createFixedPauseReferences(deps: {
       expiresAt: target.expiresAt,
     });
     if (!data.success) return null;
-    const reference = cipher.seal(JSON.stringify(data.data), aad);
+    const reference = deps.text.seal(JSON.stringify(data.data), place);
     return reference.length <= MAX_REFERENCE_LENGTH ? reference : null;
   }
   return {
@@ -131,12 +141,13 @@ export function createFixedPauseReferences(deps: {
         : null;
     },
     async resolve(purpose, scope, reference) {
-      const aad = binding(purpose, scope);
-      if (!aad || typeof reference !== 'string' || reference.length > MAX_REFERENCE_LENGTH)
+      const place = binding(purpose, scope);
+      if (!place || typeof reference !== 'string' || reference.length > MAX_REFERENCE_LENGTH)
         return null;
+      const text = await deps.text.unlock([reference]);
       let parsed: z.infer<typeof claims>;
       try {
-        parsed = claims.parse(JSON.parse(cipher.open(reference, aad)));
+        parsed = claims.parse(JSON.parse(text.open(reference, place)));
       } catch {
         return null;
       }
@@ -177,7 +188,8 @@ const STOP_REFERENCE_MS = 60_000;
 type StopRef = ResolvedFixedResume & { createdAt: number };
 export type FixedStopTarget = NonNullable<Awaited<ReturnType<typeof loadFixedStopTarget>>>;
 
-export function createFixedStopReferences(deps: Parameters<typeof createFixedPauseReferences>[0]): {
+/** Valid for a minute and read by the web process only, so the deployment's key seals it. */
+export function createFixedStopReferences(deps: ReferenceDependencies & { key: TextKey }): {
   issue(
     ref: StopRef,
     canAccess: (target: FixedStopTarget) => Promise<boolean>,
@@ -192,7 +204,7 @@ export function createFixedStopReferences(deps: Parameters<typeof createFixedPau
   const load = (ref: StopRef) => loadFixedStopTarget(ref, deps.registry, deps.store);
   return {
     async issue(ref, canAccess) {
-      const aad = binding('stop', ref);
+      const aad = binding('stop', ref)?.(cipher.version);
       if (!aad) return null;
       const target = await load(ref);
       if (!target || !(await canAccess(target))) return null;
@@ -215,7 +227,7 @@ export function createFixedStopReferences(deps: Parameters<typeof createFixedPau
         : null;
     },
     async resolve(scope, reference) {
-      const aad = binding('stop', scope);
+      const aad = binding('stop', scope)?.(cipher.version);
       if (!aad || typeof reference !== 'string' || reference.length > MAX_REFERENCE_LENGTH)
         return null;
       let parsed: z.infer<typeof stopClaims>;

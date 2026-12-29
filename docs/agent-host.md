@@ -32,6 +32,10 @@ their messages. It is stored encrypted with `CREDS_KEY`, where the database logi
 cannot read it. The run process gets the key of one person only with a message of theirs in which
 something was replaced.
 
+For reasoning, files and queued requests that the Responses API keeps, and for the approval of a
+paused schedule, the run process can ask for a key that the web process derives from that one. It
+gets it for the person of the run only, and it opens no message.
+
 If people connect their own computers for code execution, the variable that `pairing.tokenEnv` names
 in `librechat.yaml`, such as `CODE_BRIDGE_ADMIN_TOKEN`, is for the web process alone as well. The run
 process asks it for the state of a computer and does not start with that variable.
