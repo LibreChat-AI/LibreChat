@@ -13,11 +13,14 @@ import type { ArtifactCaller } from '../service';
 import { healToolApprovalPolicy, resolveToolApprovalPolicy } from '~/agents/hitl/policy';
 import { getPluginHookSource } from '~/agents/hooks/source';
 import { buildHITLRunWiring } from '~/agents/hitl/runtime';
+import { isShortNameTaken } from '~/mcp/apps/scope';
 
 export interface ToolRequest {
   server: string;
   tool: string;
   args: Record<string, unknown>;
+  /** All tools of the server. Without them a shorter name of the tool can only restrict it. */
+  catalog?: readonly string[];
 }
 
 /** What the deployment's rules say of a tool. */
@@ -120,6 +123,10 @@ async function checkCall(
   return answers.includes('ask') ? 'ask' : 'allow';
 }
 
+/**
+ * What the rules say of a tool of a server. A name that a chat shows it under counts like its own.
+ * While that is not known, or when the name belongs to another tool, it can only restrict.
+ */
 export const checkTool: CheckTool = async (caller, request, signal) => {
   const server = normalizeServerName(request.server);
   const name = `${request.tool}${Constants.mcp_delimiter}${server}`;
@@ -128,11 +135,14 @@ export const checkTool: CheckTool = async (caller, request, signal) => {
     name: 'mcp',
     input: { name: request.tool, arguments: request.args },
   };
+  const alternate = `${short}${Constants.mcp_delimiter}${server}`;
+  if (request.catalog && !isShortNameTaken(request, request.catalog)) {
+    const call = { [name]: request.args, [alternate]: request.args };
+    return checkCall(caller, { call, profile }, signal);
+  }
   const actual = checkCall(caller, { call: { [name]: request.args }, profile }, signal);
   if (short === request.tool) return actual;
 
-  // A shorter spelling can name a different tool. It can tighten the decision, but cannot allow it.
-  const alternate = `${short}${Constants.mcp_delimiter}${server}`;
   const answers = await Promise.all([
     actual,
     checkCall(caller, { call: { [alternate]: request.args }, profile, restrictOnly: true }, signal),

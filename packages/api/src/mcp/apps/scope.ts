@@ -3,6 +3,7 @@ import {
   normalizeServerName,
   splitMCPToolKey,
   stripAgentIdSuffix,
+  stripServerNamePrefix,
   stripServerNamePrefixes,
 } from 'librechat-data-provider';
 
@@ -68,6 +69,19 @@ export function createMCPAppScope({
     resourceUri,
     tools: tools === 'all' ? tools : [...tools, toolName],
   };
+}
+
+/**
+ * Whether a chat keeps the server's name in front of this tool, because the shorter name belongs to
+ * another tool of the server. False for a tool that has no shorter name.
+ */
+export function isShortNameTaken(
+  { server, tool }: { server: string; tool: string },
+  catalog: readonly string[],
+): boolean {
+  const key = normalizeServerName(server);
+  const short = stripServerNamePrefix(tool, key);
+  return short !== tool && stripServerNamePrefixes(catalog, key).get(tool) !== short;
 }
 
 /**
