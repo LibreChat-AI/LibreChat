@@ -12,10 +12,12 @@ import { startSession } from '../hooks/start';
 export async function admitRemoteMessage(
   {
     messages,
-    isDue,
+    start,
     ...ids
-  }: Pick<SubmissionCheck, 'userId'> &
-    SessionStart & { messages: readonly { role: string; content?: unknown }[] },
+  }: Pick<SubmissionCheck, 'userId' | 'sessionId'> & {
+    start: Omit<SessionStart, 'sessionId'>;
+    messages: readonly { role: string; content?: unknown }[];
+  },
   config: Parameters<typeof admitSubmission>[1],
 ): Promise<SubmissionAdmission> {
   const text = readTypedText(messages[findPersonIndex(messages)]?.content);
@@ -26,7 +28,7 @@ export async function admitRemoteMessage(
   if (!admission.ok) {
     return admission;
   }
-  const notes = await startSession({ sessionId: ids.sessionId, isDue }, config);
+  const notes = await startSession({ sessionId: ids.sessionId, ...start }, config);
   return notes.length > 0
     ? { ok: true, pluginContext: [...notes, ...(admission.pluginContext ?? [])] }
     : admission;

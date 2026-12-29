@@ -63,6 +63,7 @@ import { extractManualSkills, injectSkillPrimes } from '../skills';
 import { collectModelBoundAgentFiles } from '../hitl/inspection';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { resolveChatConversationId } from '../openai/output';
+import { keepStartNotes, startStored } from '../hooks/start';
 import { showSentReasoning } from '../openai/sentReasoning';
 import { createRemoteRunFailure } from '../failures/remote';
 import { createMCPRuntimeRequestBody } from '~/mcp/request';
@@ -76,7 +77,6 @@ import { collectTurnSkills } from '../skillFiles';
 import { admitRemoteAgentRun } from './admission';
 import { withArticle } from '~/protection/label';
 import { applyContextToAgent } from '../context';
-import { keepStartNotes } from '../hooks/start';
 import { resolveA2ARequestTurn } from '../a2a';
 import { setUpRemoteAgentRun } from './setup';
 import { getModelEndUsage } from '../usage';
@@ -375,20 +375,16 @@ export async function runRemoteChat(
           messages: request.messages,
           userId: principal.userId,
           sessionId: conversationId,
-          isDue: async () =>
-            request.conversation_id == null ||
-            deps.db.claimSessionStart(principal.userId, conversationId),
+          start:
+            request.conversation_id == null
+              ? { isDue: async () => true }
+              : startStored(deps.db, principal.userId, conversationId),
         },
         { filters: appConfig?.filters, messageFilter: { pii: legacyPii } },
       );
       if (!asked.ok) {
         const { message, code } = asked.body;
         return output.error(asked.status, message, 'invalid_request_error', code);
-      }
-      /** A request that is not stored leaves what plugins said at the start with the last one. */
-      const started = asked.pluginContext?.filter((note) => note.isStart === true) ?? [];
-      if (request.conversation_id != null && request.store !== true && started.length > 0) {
-        await deps.db.addPluginNotes({ user: principal.userId, conversationId, notes: started });
       }
       /** The caller sends the history, which does not have what plugins said. */
       const pluginContext =

@@ -472,7 +472,7 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
     db: {
       getConvo: db.getConvo,
       claimSessionStart: db.claimSessionStart,
-      addPluginNotes: db.addPluginNotes,
+      saveStartNotes: db.saveStartNotes,
       findStartNotes: db.findStartNotes,
       getMessages: db.getMessages,
       saveConvo: db.saveConvo,
