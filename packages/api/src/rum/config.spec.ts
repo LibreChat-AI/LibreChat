@@ -52,12 +52,33 @@ describe('createRumWithholdHeader', () => {
     // Hot-reload disabling redaction resumes stamping 0 once both agree.
     currentBase = { filters: { messages: { pii: { action: 'audit' } } } };
     expect(runMark()).toBe('0');
+
+    // Disabling RUM while enabling redaction still stamps 1 for already-open browser sessions.
+    currentBase = {
+      config: { telemetry: { rum: { enabled: false } } },
+      filters: { messages: { pii: { action: 'redact' } } },
+    } as typeof currentBase;
+    expect(runMark()).toBe('1');
+    const resRumDisabled = makeRes();
+    stampRequestRumWithholdHeader(
+      { config: currentBase, app: { locals: { rumWithhold } } },
+      resRumDisabled,
+    );
+    expect(resRumDisabled.headers[RUM_WITHHOLD_MESSAGE_BODIES_HEADER]).toBe('1');
   });
 
-  it('stamps nothing when RUM is disabled', () => {
+  it('stamps nothing when RUM and redaction are disabled or reader is omitted', () => {
     const rumWithhold = createRumWithholdHeader(() => ({}), {});
     const res = makeRes();
     rumWithhold.mark({} as never, res as never, jest.fn());
     expect(res.headers).toEqual({});
+
+    const noReader = createRumWithholdHeader(undefined, {
+      RUM_ENABLED: 'true',
+      RUM_ADVANCED_NETWORK_CAPTURE: 'true',
+    });
+    const resNoReader = makeRes();
+    noReader.mark({} as never, resNoReader as never, jest.fn());
+    expect(resNoReader.headers).toEqual({});
   });
 });

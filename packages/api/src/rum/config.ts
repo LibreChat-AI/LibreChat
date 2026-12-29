@@ -43,8 +43,18 @@ export interface RumWithholdHeader {
 }
 
 /** Stamps the live RUM message-body rule independently of updateNotice when capture or redaction is active. */
-export function stampRumWithholdHeader(res: RumHeaderResponse, rum?: RumHeaderPolicy): void {
-  if (!rum || (!rum.advancedNetworkCapture && rum.withholdMessageBodies === false)) return;
+export function stampRumWithholdHeader(
+  res: RumHeaderResponse,
+  rum?: RumHeaderPolicy,
+  filters?: FiltersConfig | MessageFilters,
+): void {
+  if (!rum) {
+    if (isMessageRedactionEnabled(filters)) {
+      res.setHeader(RUM_WITHHOLD_MESSAGE_BODIES_HEADER, '1');
+    }
+    return;
+  }
+  if (!rum.advancedNetworkCapture && rum.withholdMessageBodies === false) return;
   res.setHeader(
     RUM_WITHHOLD_MESSAGE_BODIES_HEADER,
     rum.withholdMessageBodies === false ? '0' : '1',
@@ -53,27 +63,33 @@ export function stampRumWithholdHeader(res: RumHeaderResponse, rum?: RumHeaderPo
 
 /**
  * Builds middleware and per-request stamper backed by a live base-config reader so hot-reloaded
- * `filters` never leave routes without `configMiddleware` stamping a stale startup `0`.
+ * `filters` never leave routes without `configMiddleware` stamping a stale startup `0`, and
+ * restrictive `1` headers still reach running browser sessions even if RUM is later disabled.
  */
 export function createRumWithholdHeader(
-  readBaseConfig: () => RumHeaderConfig | undefined,
+  readBaseConfig?: () => RumHeaderConfig | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): RumWithholdHeader {
+  const read = () => (typeof readBaseConfig === 'function' ? readBaseConfig() : undefined);
   const resolve = (config: RumHeaderConfig | undefined): RumHeaderPolicy | undefined => {
     if (!config) return undefined;
-    if (!resolveRumPolicy(config.config?.telemetry, env).enabled) return undefined;
+    const withholdMessageBodies = isMessageRedactionEnabled(
+      config.filters ?? config.config?.filters,
+    );
+    const enabled = resolveRumPolicy(config.config?.telemetry, env).enabled;
+    if (!enabled && !withholdMessageBodies) return undefined;
     return {
-      advancedNetworkCapture: isEnabled(env.RUM_ADVANCED_NETWORK_CAPTURE),
-      withholdMessageBodies: isMessageRedactionEnabled(config.filters ?? config.config?.filters),
+      advancedNetworkCapture: enabled && isEnabled(env.RUM_ADVANCED_NETWORK_CAPTURE),
+      withholdMessageBodies,
     };
   };
   return {
     mark: (_req, res, next) => {
-      stampRumWithholdHeader(res, resolve(readBaseConfig()));
+      stampRumWithholdHeader(res, resolve(read()));
       next();
     },
     stamp: (config, res) => {
-      const current = resolve(readBaseConfig());
+      const current = resolve(read());
       const request = resolve(config);
       if (!current && !request) return;
       const withholdMessageBodies =

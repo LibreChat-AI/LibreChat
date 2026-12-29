@@ -231,7 +231,7 @@ router.get('/', async function (req, res) {
         payload.buildInfo = unauthBuildInfo;
       }
 
-      stampRumWithholdHeader(res, payload.rum);
+      stampRumWithholdHeader(res, payload.rum, baseConfig?.filters ?? baseConfig?.config?.filters);
       return res.status(200).send(payload);
     }
 
@@ -321,7 +321,7 @@ router.get('/', async function (req, res) {
       }
     }
 
-    stampRumWithholdHeader(res, payload.rum);
+    stampRumWithholdHeader(res, payload.rum, appConfig?.filters ?? appConfig?.config?.filters);
     return res.status(200).send(payload);
   } catch (err) {
     logger.error('Error in startup config', err);

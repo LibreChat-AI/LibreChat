@@ -375,6 +375,15 @@ describe('GET /api/config RUM config', () => {
     const unredactedHeader = await request(createApp(mockUser)).get('/api/config');
     expect(unredactedHeader.headers['x-rum-withhold-message-bodies']).toBe('0');
 
+    mockGetAppConfig.mockResolvedValueOnce({
+      ...baseAppConfig,
+      config: { telemetry: { rum: { enabled: false } } },
+      filters: { messages: { pii: { action: 'redact' } } },
+    });
+    const rumDisabledWithRedact = await request(createApp(mockUser)).get('/api/config');
+    expect(rumDisabledWithRedact.body).not.toHaveProperty('rum');
+    expect(rumDisabledWithRedact.headers['x-rum-withhold-message-bodies']).toBe('1');
+
     expect(
       configRoute.buildStartupPayload({
         ...baseAppConfig,
