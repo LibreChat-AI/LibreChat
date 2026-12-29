@@ -74,3 +74,34 @@ describe('MCPConnection ping responses', () => {
     await expect(connection.isConnected()).resolves.toBe(false);
   });
 });
+
+describe('MCPConnection of a program', () => {
+  it('is no longer connected once the program ended, and starts another one', async () => {
+    const servers: Server[] = [];
+    const startProgram = jest.fn(() => {
+      const server = new Server(
+        { name: 'program', version: '1.0.0' },
+        { capabilities: { tools: {} } },
+      );
+      const [near, far] = InMemoryTransport.createLinkedPair();
+      servers.push(server);
+      void server.connect(far);
+      return near;
+    });
+    const connection = new MCPConnection({
+      serverName: 'program',
+      serverConfig: { type: 'stdio', command: 'program', args: [] },
+      useSSRFProtection: false,
+      startProgram,
+    });
+
+    await connection.connect();
+    await expect(connection.isConnected()).resolves.toBe(true);
+    await servers[0].close();
+    await expect(connection.isConnected()).resolves.toBe(false);
+    await connection.connect();
+    await expect(connection.isConnected()).resolves.toBe(true);
+    expect(startProgram).toHaveBeenCalledTimes(2);
+    await connection.disconnect();
+  });
+});

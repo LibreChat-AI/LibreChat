@@ -19,6 +19,7 @@ function setup() {
   };
   const merge = jest.fn(async (_tools: LCAvailableTools) => void steps.push('merge'));
   const programs = {
+    place: 'somewhere',
     start: jest.fn(),
     recover: jest.fn(async (_recovery: Parameters<HostPrograms['recover']>[0]) => undefined),
   };

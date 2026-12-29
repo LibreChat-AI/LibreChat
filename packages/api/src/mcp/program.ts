@@ -55,6 +55,9 @@ export const readSignInNames = (settings: ProgramSettings): string[] =>
 export const namesAccount = (settings: ProgramSettings): boolean =>
   [...readNames(settings)].some((name) => name.startsWith(USER_PREFIX));
 
+/** Whether one person's program differs from that of the next. */
+export const isPersonal = (settings: ProgramSettings): boolean => readNames(settings).size > 0;
+
 /** The token for Microsoft Graph, which was put into a copy of the settings before the rest. */
 function readGraphToken(declared: ProgramSettings, prepared: ProgramSettings): string | null {
   const filled = textsOf(prepared);

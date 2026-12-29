@@ -1,5 +1,6 @@
 import type { HostPrograms, FailedServers } from '~/agents/host/recovery';
 import type { LCAvailableTools, MCPServers } from './types';
+import { reportProgramNeeds } from './programs/needs';
 
 /** The part of the MCP manager that knows the servers everyone shares. */
 export interface AppServers {
@@ -27,6 +28,7 @@ export async function publishAppTools({
   merge,
   programs,
 }: AppToolsPublication): Promise<LCAvailableTools> {
+  reportProgramNeeds(servers, programs?.place);
   const publish = async (): Promise<LCAvailableTools> => {
     const tools = (await manager.getAppToolFunctions()) ?? {};
     try {

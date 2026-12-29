@@ -107,6 +107,9 @@ docker compose -f docker-compose.yml -f docker-compose.agent-host.yml restart ap
 
 ## MCP servers of type `stdio`
 
+With `MCP_PROGRAMS=1` they run in the [program service](mcp-programs.md) for both processes, and this
+section does not apply.
+
 The run process starts the programs of these servers, also for tool lists and MCP Apps. The web
 process starts none and reaches them through the run process.
 

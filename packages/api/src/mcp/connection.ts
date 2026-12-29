@@ -1933,6 +1933,16 @@ export class MCPConnection extends EventEmitter {
     logger[this.getSignInLogLevel(error, 'error')](`${this.getLogPrefix()} ${errorContext}`);
   }
 
+  /** Without this, a program that ended counts as connected until the next health check. */
+  private watchProgram(program: Transport): Transport {
+    program.onclose = () => {
+      if (this.transport !== program) return;
+      logger.info(`${this.getLogPrefix()} Program ended`);
+      this.emit('connectionChange', 'disconnected');
+    };
+    return program;
+  }
+
   private async constructTransport(options: t.MCPOptions): Promise<Transport> {
     try {
       let type: t.MCPOptions['type'];
@@ -1956,12 +1966,14 @@ export class MCPConnection extends EventEmitter {
           if (!isStdioOptions(options)) {
             throw new Error('Invalid options for stdio transport.');
           }
-          return this.startProgram({
-            ...readProgramParameters(options),
-            ...(hasApps(this.capabilityProfile) && {
-              maxBufferSize: getMCPAppOperationLimits(this.operationLimits).maxBytes,
+          return this.watchProgram(
+            this.startProgram({
+              ...readProgramParameters(options),
+              ...(hasApps(this.capabilityProfile) && {
+                maxBufferSize: getMCPAppOperationLimits(this.operationLimits).maxBytes,
+              }),
             }),
-          });
+          );
 
         case 'websocket': {
           if (!isWebSocketOptions(options)) {

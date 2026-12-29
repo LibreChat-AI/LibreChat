@@ -1106,6 +1106,13 @@ actions:
 # Supports wildcards: '*.example.com' matches 'api.example.com', 'staging.example.com', etc.
 # Supports protocol/port restrictions: 'https://api.example.com:8443' restricts to specific protocol/port.
 # mcpSettings:
+#   # Runs MCP servers of `type: stdio` in the program service instead of in the LibreChat server. With
+#   # the default Compose files set MCP_PROGRAMS=1 in .env instead. See docs/mcp-programs.md.
+#   programs:
+#     url: http://mcp-programs:3082      # or unix: and the path of a socket
+#     tokenFile: /run/mcp-programs-token/token
+#     pingMs: 15000                      # how often each side says that it is there
+#     idleMs: 45000                      # a program ends after this long without the other side
 #   # New MCP Apps require explicit opt-in. If omitted, legacy inline HTML remains enabled;
 #   # false disables both MCP Apps and legacy inline HTML.
 #   apps: true
