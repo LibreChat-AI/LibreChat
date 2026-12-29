@@ -122,26 +122,21 @@ export interface ToolInputJob {
   resolvedToolInputs?: readonly ResolvedToolInput[];
 }
 
-/**
- * Puts the answered questions of a run on its content, which is built from events without them,
- * also on the calls of its subagents.
- * One that still waits is not among them: the pending action shows it while it can be answered. Pure.
- */
-export function attachToolInputs<
-  TPart extends {
-    type?: string;
-    tool_call?: {
-      id?: unknown;
-      name?: unknown;
-      inputs?: Agents.ToolInputRecord[];
-      subagent_content?: unknown;
-    };
-  },
->(content: TPart[], job: ToolInputJob | null | undefined): TPart[] {
-  const inputs = new Map<unknown, Agents.ToolInputRecord[]>();
-  for (const { toolCallId, input } of job?.resolvedToolInputs ?? []) {
-    inputs.set(toolCallId, [...(inputs.get(toolCallId) ?? []), input]);
-  }
+interface AskedPart {
+  type?: string;
+  tool_call?: {
+    id?: unknown;
+    name?: unknown;
+    inputs?: Agents.ToolInputRecord[];
+    subagent_content?: unknown;
+  };
+}
+
+/** Puts answered questions on the calls that asked them, also on those of subagents. Pure. */
+export function attachInputRecords<TPart extends AskedPart>(
+  content: TPart[],
+  inputs: ReadonlyMap<unknown, Agents.ToolInputRecord[]> = new Map(),
+): TPart[] {
   if (inputs.size === 0) return content;
   const attach = <T extends TPart>(parts: T[]): T[] => {
     let changed = false;
@@ -167,6 +162,21 @@ export function attachToolInputs<
     return changed ? next : parts;
   };
   return attach(content);
+}
+
+/**
+ * Puts the answered questions of a run on its content, which is built from events without them.
+ * One that still waits is not among them: the pending action shows it while it can be answered. Pure.
+ */
+export function attachToolInputs<TPart extends AskedPart>(
+  content: TPart[],
+  job: ToolInputJob | null | undefined,
+): TPart[] {
+  const inputs = new Map<string, Agents.ToolInputRecord[]>();
+  for (const { toolCallId, input } of job?.resolvedToolInputs ?? []) {
+    inputs.set(toolCallId, [...(inputs.get(toolCallId) ?? []), input]);
+  }
+  return attachInputRecords(content, inputs);
 }
 
 /** The same for content that is about to be saved and is held by others, so it is changed in place. */

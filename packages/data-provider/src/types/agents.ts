@@ -645,8 +645,8 @@ export namespace Agents {
     agent_id?: string;
     /** The call that started it, which may itself be that of a subagent. */
     parent_tool_call_id?: string;
-    /** The call in the reply under which all of that happened. */
-    root_tool_call_id?: string;
+    /** The calls that led to it, from the one in the reply to `parent_tool_call_id`. */
+    path?: string[];
   }
 
   /** Interrupt payload for tool calls that wait for an answer. */

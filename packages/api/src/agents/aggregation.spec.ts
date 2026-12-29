@@ -293,34 +293,35 @@ describe('locateToolInputs', () => {
     requests: [],
     ...(parent_tool_call_id && { subagent: { agent_id: 'agent', parent_tool_call_id } }),
   });
-  const rootOf = (...args: Parameters<typeof locateToolInputs>) =>
-    (locateToolInputs(...args) as Agents.ToolInputInterruptPayload).subagent?.root_tool_call_id;
+  const pathOf = (...args: Parameters<typeof locateToolInputs>) =>
+    (locateToolInputs(...args) as Agents.ToolInputInterruptPayload).subagent?.path;
   const saved = (id: string, ...parts: TMessageContentParts[]) => {
     const part = call(id);
     callOf(part).subagent_content = parts;
     return part;
   };
 
-  it('finds the row of the reply, whether the calls between are saved or still held apart', () => {
+  it('finds the way from the reply, whether the calls are saved or still held apart', () => {
     const live = new Map([
       ['outer', buffer([call('middle')])],
       ['middle', buffer([undefined, call('inner')])],
     ]);
-    expect(rootOf(asking('outer'), [call('outer')], live)).toBe('outer');
-    expect(rootOf(asking('inner'), [call('other'), call('outer')], live)).toBe('outer');
+    expect(pathOf(asking('outer'), [call('outer')], live)).toEqual(['outer']);
+    const way = ['outer', 'middle', 'inner'];
+    expect(pathOf(asking('inner'), [call('other'), call('outer')], live)).toEqual(way);
     const content = [saved('outer', saved('middle', call('inner')))];
-    expect(rootOf(asking('inner'), content)).toBe('outer');
+    expect(pathOf(asking('inner'), content)).toEqual(way);
     const deeper = new Map([['inner', buffer([call('deepest')])]]);
-    expect(rootOf(asking('deepest'), content, deeper)).toBe('outer');
+    expect(pathOf(asking('deepest'), content, deeper)).toEqual([...way, 'deepest']);
   });
 
   it('keeps the call itself when nothing holds it, also when calls name each other', () => {
-    expect(rootOf(asking('lost'), [call('outer')])).toBe('lost');
+    expect(pathOf(asking('lost'), [call('outer')])).toEqual(['lost']);
     const circle = new Map([
       ['one', buffer([call('two')])],
       ['two', buffer([call('one')])],
     ]);
-    expect(['one', 'two']).toContain(rootOf(asking('one'), [], circle));
+    expect(pathOf(asking('one'), [], circle)).toEqual(['two', 'one']);
   });
 
   it('leaves the questions of the reply itself and other pauses alone', () => {

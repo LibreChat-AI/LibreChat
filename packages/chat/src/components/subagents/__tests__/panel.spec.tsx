@@ -2876,7 +2876,14 @@ describe('SubagentThreadPanel', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('ends with what a tool of the subagent asks, once, also when the saved call has it', () => {
+  it.each([
+    ['a tool of the subagent', { parent_tool_call_id: 'foreground-call' }],
+    ['a subagent below it', { parent_tool_call_id: 'in', path: ['foreground-call', 'in'] }],
+    [
+      'a subagent that another one started',
+      { parent_tool_call_id: 'foreground-call', path: ['out', 'foreground-call'] },
+    ],
+  ])('ends with what %s asks, once, also when the saved call has it', (_name, subagent) => {
     mockUseSubagentThreadQuery.mockReturnValue({
       data: undefined,
       isLoading: false,
@@ -2908,7 +2915,7 @@ describe('SubagentThreadPanel', () => {
       payload: {
         type: 'tool_input',
         id: 'pause',
-        subagent: { parent_tool_call_id: 'foreground-call' },
+        subagent,
         requests: [{ tool_call_id: 'deep', name: 'book', arguments: {}, request: form, round: 1 }],
       },
     } as unknown as Agents.PendingAction;

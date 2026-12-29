@@ -177,34 +177,49 @@ export function joinSubagentBuffers(
   return joined;
 }
 
-/**
- * The call of the reply under which `id` was made, through however many subagents. A call that is
- * found nowhere is one of the reply itself.
- */
-function findRootCall(
+/** The calls from the first of `parts` down to `id`, whose activity is saved on each of them. */
+function traceCall(
+  parts: readonly (AnswerPart | undefined)[] | undefined,
   id: string,
-  content: readonly (AnswerPart | undefined)[] = [],
-  buffers: ReadonlyMap<string, SubagentBuffer> = new Map(),
-): string {
-  const holds = (parts: readonly (AnswerPart | undefined)[] | undefined, wanted: string): boolean =>
-    parts?.some((part) => {
-      const call = part && callOf(part);
-      return call?.id === wanted || holds(call?.subagent_content, wanted);
-    }) === true;
-  const open = new Map(buffers);
-  let root = id;
-  for (;;) {
-    const [own] = content.filter((part) => holds([part], root));
-    const ownId = own && callOf(own)?.id;
-    if (ownId) return ownId;
-    open.delete(root);
-    const next = [...open].find(([, buffer]) => holds(bufferedParts(buffer), root));
-    if (!next) return root;
-    [root] = next;
+): string[] | undefined {
+  for (const part of parts ?? []) {
+    const call = part && callOf(part);
+    if (!call?.id) continue;
+    if (call.id === id) return [id];
+    const below = traceCall(call.subagent_content, id);
+    if (below) return [call.id, ...below];
   }
 }
 
-/** Adds the row of the reply that a subagent's question belongs to. Leaves other pauses alone. */
+/**
+ * The calls from the reply down to `id`, through however many subagents. A call that is found
+ * nowhere is one of the reply itself.
+ */
+function findCallPath(
+  id: string,
+  content: readonly (AnswerPart | undefined)[] = [],
+  buffers: ReadonlyMap<string, SubagentBuffer> = new Map(),
+): string[] {
+  const open = new Map(buffers);
+  let path = [id];
+  for (;;) {
+    const [first, ...rest] = path;
+    const own = traceCall(content, first);
+    if (own) return [...own, ...rest];
+    open.delete(first);
+    let above: string[] | undefined;
+    for (const [key, buffer] of open) {
+      const held = traceCall(bufferedParts(buffer), first);
+      if (!held) continue;
+      above = [key, ...held];
+      break;
+    }
+    if (!above) return path;
+    path = [...above, ...rest];
+  }
+}
+
+/** Adds the calls that led to a subagent's question, from the reply on. Leaves other pauses alone. */
 export function locateToolInputs(
   payload: Agents.HumanInterruptPayload,
   content: TMessageContentParts[],
@@ -212,8 +227,8 @@ export function locateToolInputs(
 ): Agents.HumanInterruptPayload {
   const id = payload.type === 'tool_input' && payload.subagent?.parent_tool_call_id;
   if (!id) return payload;
-  const root_tool_call_id = findRootCall(id, content, buffers);
-  return { ...payload, subagent: { ...payload.subagent, root_tool_call_id } };
+  const path = findCallPath(id, content, buffers);
+  return { ...payload, subagent: { ...payload.subagent, path } };
 }
 
 type PausedContent = { aggregatedContent?: (TMessageContentParts | undefined)[] };

@@ -71,30 +71,58 @@ export function collectToolInputs(
   return Object.fromEntries(answers);
 }
 
-type SentToolInputs = Record<string, Record<string, Agents.ToolInputRecord>>;
+interface SentToolInputs {
+  /** The reply that paused, and the call that started the subagent whose tools asked. */
+  messageId?: string;
+  startedBy?: string;
+  records: Record<string, Agents.ToolInputRecord>;
+}
 
-/** The questions answered from here, by action and call. */
-const sentToolInputsAtom: PrimitiveAtom<SentToolInputs> = atom<SentToolInputs>({});
+/** The questions answered from here, by action. */
+const sentToolInputsAtom: PrimitiveAtom<Record<string, SentToolInputs>> = atom<
+  Record<string, SentToolInputs>
+>({});
 
 export function keepSentToolInputs(
   store: ReturnType<typeof useStore>,
   actionId: string,
-  { requests }: Agents.ToolInputInterruptPayload,
+  { requests, subagent }: Agents.ToolInputInterruptPayload,
   answers: Record<string, ToolInputAnswer>,
+  messageId?: string,
 ): void {
   const records = requests.map(({ tool_call_id, request }) => [
     tool_call_id,
     { actionId, form: request, answer: answers[tool_call_id] },
   ]);
-  store.set(sentToolInputsAtom, (sent) => ({ ...sent, [actionId]: Object.fromEntries(records) }));
+  const entry = {
+    messageId,
+    startedBy: subagent?.parent_tool_call_id,
+    records: Object.fromEntries(records),
+  };
+  store.set(sentToolInputsAtom, (sent) => ({ ...sent, [actionId]: entry }));
 }
 
-/** The questions of a call that were answered from here, the oldest first. */
-export function useSentToolInputs(): (toolCallId: string) => Agents.ToolInputRecord[] {
+/**
+ * What the calls that wait in `action` asked before and were answered from here, the oldest first.
+ * Providers use the ids of calls again, so only the same subagent of the same reply counts.
+ */
+export function useSentToolInputs(
+  action: Agents.PendingAction | null | undefined,
+): (toolCallId: string) => Agents.ToolInputRecord[] {
   const sent = useAtomValue(sentToolInputsAtom);
   return useCallback(
-    (toolCallId) => Object.values(sent).flatMap((records) => records[toolCallId] ?? []),
-    [sent],
+    (toolCallId) => {
+      if (!action?.responseMessageId || action.payload.type !== 'tool_input') return [];
+      const { actionId, responseMessageId, payload } = action;
+      return Object.entries(sent).flatMap(([id, { messageId, startedBy, records }]) =>
+        id !== actionId &&
+        messageId === responseMessageId &&
+        startedBy === payload.subagent?.parent_tool_call_id
+          ? (records[toolCallId] ?? [])
+          : [],
+      );
+    },
+    [action, sent],
   );
 }
 
@@ -140,7 +168,7 @@ export function useToolInputs(
   return useMemo(
     () =>
       inputs?.map((input) => {
-        const answer = input.answer ?? sent[input.actionId]?.[toolCallId]?.answer;
+        const answer = input.answer ?? sent[input.actionId]?.records[toolCallId]?.answer;
         return answer === input.answer ? input : { ...input, answer };
       }),
     [inputs, sent, toolCallId],

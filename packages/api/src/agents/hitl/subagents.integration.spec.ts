@@ -225,7 +225,7 @@ describe('a tool of a subagent that asks', () => {
     expect(pauses[0].subagent).toMatchObject({ parent_tool_call_id: 'two' });
     const buffers = new Map([['one', { contentParts: [part('two')] } as SubagentBuffer]]);
     expect(locateToolInputs(pauses[0], [part('one')], buffers)).toMatchObject({
-      subagent: { parent_tool_call_id: 'two', root_tool_call_id: 'one' },
+      subagent: { parent_tool_call_id: 'two', path: ['one', 'two'] },
     });
     expect(results.join()).toContain('booked');
   }, 30_000);

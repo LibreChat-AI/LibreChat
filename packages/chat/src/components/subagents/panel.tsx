@@ -1688,6 +1688,7 @@ export default function SubagentThreadPanel({
             <NestedInputs
               conversationId={selection.parentConversationId}
               toolCallId={selection.toolCallId}
+              isPanel
             />
           </div>
         )}

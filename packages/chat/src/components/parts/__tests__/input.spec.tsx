@@ -274,6 +274,7 @@ describe('the question of a tool that a subagent runs', () => {
   ) =>
     ({
       actionId,
+      responseMessageId: 'reply',
       payload: {
         type: 'tool_input',
         id: actionId,
@@ -331,9 +332,7 @@ describe('the question of a tool that a subagent runs', () => {
   });
 
   it('is shown at the row of the reply when a subagent of a subagent asks', () => {
-    showRows(
-      ask('a', { agent_id: 'gone', parent_tool_call_id: 'below', root_tool_call_id: 'one' }),
-    );
+    showRows(ask('a', { agent_id: 'gone', parent_tool_call_id: 'below', path: ['one', 'below'] }));
     const card = within(screen.getByTestId('one')).getByRole('form', {
       name: /^Calendar is asking/,
     });
@@ -355,6 +354,16 @@ describe('the question of a tool that a subagent runs', () => {
     settle(({ onSuccess }) => onSuccess());
     askNext(ask('b', subagent, pay));
     expect(screen.getByText(/Invoices still waits for you/)).toBeInTheDocument();
+    const other = { agent_id: 'finder', parent_tool_call_id: 'two' };
+    for (const fresh of [
+      ask('c', other, pay),
+      { ...ask('d', subagent, pay), responseMessageId: 'next-reply' },
+      { ...ask('e', subagent, pay), responseMessageId: undefined },
+    ]) {
+      askNext(fresh);
+      expect(screen.getByRole('form')).toBeInTheDocument();
+      expect(screen.queryByText(/still waits for you/)).toBeNull();
+    }
     open.mockRestore();
   });
 });
