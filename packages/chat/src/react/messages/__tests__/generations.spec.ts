@@ -19,6 +19,16 @@ describe('useGenerationsByLatest', () => {
     expect(result.continueSupported).toBe(false);
   });
 
+  it('offers no Continue under a reply that a person stopped, which can be regenerated', () => {
+    const result = useGenerationsByLatest({
+      ...base,
+      parentIsUserMessage: true,
+      finish_reason: String(Constants.CANCELLED_FINISH_REASON),
+    });
+
+    expect(result).toMatchObject({ continueSupported: false, regenerateEnabled: true });
+  });
+
   it('still offers Continue for other incomplete finish reasons', () => {
     const result = useGenerationsByLatest({
       ...base,

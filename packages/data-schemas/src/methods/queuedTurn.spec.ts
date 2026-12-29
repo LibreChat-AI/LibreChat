@@ -1222,6 +1222,29 @@ describe('agent queued turn methods', () => {
     });
   });
 
+  it('tells when a turn was last taken out of the queue to be sent at once', async () => {
+    const scope = { user, tenantId: 'tenant-1', conversationId: 'conversation-1' };
+    const cancel = async (clientRequestId: string, settledAt: Date, resend?: boolean) => {
+      const { turn } = await methods.enqueueAgentQueuedTurn(enqueueInput({ clientRequestId }));
+      await methods.cancelAgentQueuedTurn({
+        ...scope,
+        queuedTurnId: turn.queuedTurnId,
+        settledAt,
+        resend,
+      });
+    };
+
+    await cancel('removed', LATER);
+    await expect(methods.getAgentQueuedTurnResentAt(scope)).resolves.toBeNull();
+
+    await cancel('sent-first', START, true);
+    await cancel('sent-last', LATER, true);
+    await expect(methods.getAgentQueuedTurnResentAt(scope)).resolves.toEqual(LATER);
+    await expect(
+      methods.getAgentQueuedTurnResentAt({ ...scope, conversationId: 'conversation-2' }),
+    ).resolves.toBeNull();
+  });
+
   it('cancels claimed work until its admission fence starts', async () => {
     const cancellable = await methods.enqueueAgentQueuedTurn(enqueueInput());
     const cancelled = await methods.cancelAgentQueuedTurn({

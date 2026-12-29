@@ -46,7 +46,8 @@ async function migrateToPromptGroupPermissions({ dryRun = true, batchSize = 100 
 
   const migratedGroupIds = await AclEntry.distinct('resourceId', {
     resourceType: ResourceType.PROMPTGROUP,
-    principalType: PrincipalType.USER,
+    // Any entry means it was migrated. Naming every type keeps the index in use.
+    principalType: { $in: Object.values(PrincipalType) },
   });
 
   const promptGroupsToMigrate = await PromptGroup.find({

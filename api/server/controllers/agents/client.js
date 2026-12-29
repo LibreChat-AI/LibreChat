@@ -26,6 +26,7 @@ const {
   usageDeps,
   recordCollectedUsage,
   collectedUsageParams,
+  createTurnCharger,
   detachedUsageDeps,
   detachedUsageParams,
   recordTurnFallbackUsage,
@@ -33,7 +34,6 @@ const {
   countSeededParts,
   createSubagentUsageEmitter,
   turnUsage,
-  resolveRunUsageContext,
   grantExecution,
   scheduleExecution,
   asksEveryUse,
@@ -1050,8 +1050,6 @@ class AgentClient extends BaseClient {
       balance: getBalanceConfig(appConfig),
       transactions: getTransactionsConfig(appConfig),
       messageId: this.responseMessageId,
-      /** Billed, but NOT the response's stream usage — see the parameter. */
-      updateStreamUsage: false,
     }).catch((err) => {
       logger.error(
         '[api/server/controllers/agents/client.js #recordActivityLabelUsage] Error recording usage',
@@ -3227,31 +3225,13 @@ class AgentClient extends BaseClient {
   }
 
   /**
-   * Charges collected usage; see `CollectedCharge` in `@librechat/api` for the parameters.
-   * @param {import('@librechat/api').CollectedCharge & {
-   *   collectedUsage?: UsageMetadata[];
-   *   updateStreamUsage?: boolean;
-   * }} params
+   * Charges usage beside the answer's own, such as labels and the title; see `CollectedCharge` in
+   * `@librechat/api` for the parameters. The calls of the answer go through `createTurnCharger`,
+   * which alone decides what `getStreamUsage()` returns.
+   * @param {import('@librechat/api').CollectedCharge} charge
    */
-  async recordCollectedUsage({
-    collectedUsage = this.collectedUsage,
-    /**
-     * Whether this recording owns `getStreamUsage()`. Only the PRIMARY
-     * generation does. Secondary usage (activity labels) must still be
-     * billed, but writing it here would hand `BaseClient` the label's token
-     * counts as the assistant response's authoritative total — and because
-     * the primary call returns early when it collected nothing, the wrong
-     * value would never be replaced, suppressing the text-based token
-     * fallback and leaving the real generation unbilled.
-     */
-    updateStreamUsage = true,
-    ...charge
-  }) {
-    const params = collectedUsageParams(turnUsage(this), { ...charge, collectedUsage });
-    const result = await recordCollectedUsage(usageDeps(db), params);
-    if (result && updateStreamUsage) {
-      this.usage = result;
-    }
+  async recordCollectedUsage(charge) {
+    await recordCollectedUsage(usageDeps(db), collectedUsageParams(turnUsage(this), charge));
   }
 
   /**
@@ -3844,10 +3824,16 @@ class AgentClient extends BaseClient {
     const balanceConfig = getBalanceConfig(appConfig);
     const transactionsConfig = getTransactionsConfig(appConfig);
     let completionContent;
+    let charger;
     try {
       if (!abortController) {
         abortController = new AbortController();
       }
+      charger = createTurnCharger(db, this, {
+        signal: abortController.signal,
+        balance: balanceConfig,
+        transactions: transactionsConfig,
+      });
 
       /** Scheduled approvals are unattended by definition. Their pending action,
        * replay context, and resolution fence must be shared across workers; their
@@ -4400,7 +4386,9 @@ class AgentClient extends BaseClient {
           signal: abortController.signal,
           /** The phase wrapper stays outermost: it claims and offsets the
            *  parent slot before the text step reaches the normal handlers. */
-          customHandlers: reasoningLabel?.handlers(activityHandlers) ?? activityHandlers,
+          customHandlers: charger.handlers(
+            reasoningLabel?.handlers(activityHandlers) ?? activityHandlers,
+          ),
           requestBody: config.configurable.requestBody,
           promptClock: this.options.req,
           codeApprovalMode,
@@ -4423,10 +4411,12 @@ class AgentClient extends BaseClient {
            *  The sink also streams each as an `on_token_usage` event so the
            *  gauge's session cost/totals include billed subagent usage (the
            *  `subagent` tag keeps it out of the live context meter). */
-          subagentUsageSink: createSubagentUsageSink(
-            this.collectedUsage,
-            this.buildSubagentUsageEmitter(appConfig),
-            this.buildDetachedSubagentUsageRecorder(balanceConfig, transactionsConfig),
+          subagentUsageSink: charger.sink(
+            createSubagentUsageSink(
+              this.collectedUsage,
+              this.buildSubagentUsageEmitter(appConfig),
+              this.buildDetachedSubagentUsageRecorder(balanceConfig, transactionsConfig),
+            ),
           ),
           subagentTasks: this.options.subagentTasks,
           runFiles: this.options.runFiles,
@@ -4695,11 +4685,7 @@ class AgentClient extends BaseClient {
         /** The run owns its usage even when stopped: `/api/agents/chat/abort`
          *  only signals the abort, so nothing else records what was consumed.
          *  A stopped turn is labelled as such on its transactions. */
-        await this.recordCollectedUsage({
-          context: resolveRunUsageContext(abortController?.signal?.aborted === true),
-          balance: balanceConfig,
-          transactions: transactionsConfig,
-        });
+        await charger?.settle();
       } catch (err) {
         logger.error(
           '[api/server/controllers/agents/client.js #chatCompletion] Error in cleanup phase',
@@ -4801,12 +4787,18 @@ class AgentClient extends BaseClient {
     });
     const balanceConfig = getBalanceConfig(appConfig);
     const transactionsConfig = getTransactionsConfig(appConfig);
+    let charger;
     /** Leading content parts from before the pause, which the paused run was charged for. */
     this.seededParts = 0;
     try {
       if (!abortController) {
         abortController = new AbortController();
       }
+      charger = createTurnCharger(db, this, {
+        signal: abortController.signal,
+        balance: balanceConfig,
+        transactions: transactionsConfig,
+      });
 
       /** @type {AppConfig['endpoints']['agents']} */
       const agentsEConfig = appConfig.endpoints?.[EModelEndpoint.agents];
@@ -5189,7 +5181,9 @@ class AgentClient extends BaseClient {
         // type mismatch, is silently dropped against) the pre-pause content. The
         // steer wrapper composes on top: resumed indices shift by seed + any
         // steer parts spliced in while the resumed segment streams.
-        customHandlers: reasoningLabel?.handlers(activityHandlers) ?? activityHandlers,
+        customHandlers: charger.handlers(
+          reasoningLabel?.handlers(activityHandlers) ?? activityHandlers,
+        ),
         requestBody: config.configurable.requestBody,
         promptClock: this.options.req,
         codeApprovalMode: this.options.req.body.codeApprovalMode,
@@ -5204,10 +5198,12 @@ class AgentClient extends BaseClient {
         summarizationConfig: appConfig?.summarization,
         appConfig,
         tokenCounter,
-        subagentUsageSink: createSubagentUsageSink(
-          this.collectedUsage,
-          this.buildSubagentUsageEmitter(appConfig),
-          this.buildDetachedSubagentUsageRecorder(balanceConfig, transactionsConfig),
+        subagentUsageSink: charger.sink(
+          createSubagentUsageSink(
+            this.collectedUsage,
+            this.buildSubagentUsageEmitter(appConfig),
+            this.buildDetachedSubagentUsageRecorder(balanceConfig, transactionsConfig),
+          ),
         ),
         subagentTasks: this.options.subagentTasks,
         runFiles: this.options.runFiles,
@@ -5366,11 +5362,7 @@ class AgentClient extends BaseClient {
       }
 
       try {
-        await this.recordCollectedUsage({
-          context: resolveRunUsageContext(abortController?.signal?.aborted === true),
-          balance: balanceConfig,
-          transactions: transactionsConfig,
-        });
+        await charger?.settle();
         await recordResumedFallbackUsage(db, turnUsage(this), {
           seeded: this.seededParts,
           unbilled: this.isUnbilled(),

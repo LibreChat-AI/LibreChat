@@ -18,7 +18,9 @@ import type {
 } from '../types';
 import {
   getRetryAfterDelay,
+  toStartGenerationError,
   waitForRetryDelay,
+  isRunNotTakenError,
   isServerNotReadyError,
   isResumedStartResponse,
   isSettledStartResponse,
@@ -226,17 +228,33 @@ async function requestStart(
   signal: AbortSignal | undefined,
 ): Promise<unknown> {
   const deadline = Date.now() + START_GENERATION_READINESS_TIMEOUT_MS;
+  let uncertain = false;
   for (let attempt = 1, dropped = 0; ; attempt++) {
     try {
-      return await start(request, { signal });
+      const result = await start(request, { signal });
+      if (uncertain && typeof result === 'string') {
+        throw transportError('Unconfirmed generation', 'ERR_BAD_RESPONSE', {
+          status: 200,
+          data: result,
+        });
+      }
+      return result;
     } catch (error) {
       const remaining = deadline - Date.now();
       const networkRetry =
         isRetryableNetworkError(error) && dropped < START_GENERATION_NETWORK_RETRIES - 1;
       const notReady = isServerNotReadyError(error) && remaining > 0;
-      if (signal?.aborted === true || !(networkRetry || notReady)) {
-        throw error;
+      if (signal?.aborted || !(networkRetry || notReady)) {
+        if (!uncertain || (signal?.aborted && !toStartGenerationError(error)?.response))
+          throw error;
+        // A later refusal cannot settle an earlier attempt with a lost reply.
+        throw Object.assign(new Error('Unconfirmed generation'), toStartGenerationError(error), {
+          hadNetworkRetry: true,
+        });
       }
+      // A run host can report SERVER_NOT_READY after taking a turn. Only its
+      // explicit not-taken header rules out acceptance of that attempt.
+      uncertain ||= networkRetry || !isRunNotTakenError(error);
       dropped += networkRetry ? 1 : 0;
       const backoff = Math.min(1000 * Math.pow(2, attempt - 1), 8000);
       const delay = notReady ? Math.min(getRetryAfterDelay(error, backoff), remaining) : backoff;

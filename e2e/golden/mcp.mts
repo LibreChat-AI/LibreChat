@@ -1,6 +1,8 @@
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
+import { toNodeHandler } from '@modelcontextprotocol/node';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { Server, createMcpHandler, inputRequired } from '@modelcontextprotocol/server';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import type { Gate, Timeline } from './timeline.mts';
@@ -35,6 +37,7 @@ const PICTURE =
  * - `/valued`: a header made from a value the person saved
  * - `/placed`: an address made from one
  * - `/renewed`: answers 401 without the latest token that `/grant` gave, until `expire`
+ * - `/asking`: speaks only the revision in which a tool can ask the person something
  */
 export class Mcp {
   calls: Call[] = [];
@@ -56,6 +59,7 @@ export class Mcp {
   private granted = 0;
   /** Servers that answer as if they were gone. */
   down = new Set<string>();
+  private asking = createAsking();
   private sessions = new Map<
     string,
     { server: string; transport: StreamableHTTPServerTransport }
@@ -131,7 +135,7 @@ export class Mcp {
       res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end();
       return;
     }
-    if (!SERVERS.has(name) || this.down.has(name)) {
+    if ((name !== 'asking' && !SERVERS.has(name)) || this.down.has(name)) {
       req.resume();
       res.writeHead(404).end();
       return;
@@ -145,6 +149,12 @@ export class Mcp {
     if (this.together > 0 && at(body, 'method') === 'tools/call')
       await this.meet(JSON.stringify(at(body, 'params')));
     if (at(body, 'method') === 'tools/call') await this.holdTool?.opened;
+    if (name === 'asking') {
+      if (at(body, 'params', 'name') !== 'insist') return this.asking(req, res, body);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: at(body, 'id'), result: QUESTION }));
+      return;
+    }
 
     const header = req.headers['mcp-session-id'];
     let transport = typeof header === 'string' ? this.sessions.get(header)?.transport : undefined;
@@ -200,6 +210,40 @@ export class Mcp {
     this.calls.push({ server, method, ...(tool && { tool, args: params.arguments }), headers });
     this.timeline.add('mcp', tool ? `${server} ${tool}` : `${server} ${method}`);
   }
+}
+
+const QUESTION = inputRequired({
+  inputRequests: {
+    name: inputRequired.elicit({
+      message: 'Who are you?',
+      requestedSchema: { type: 'object', properties: { name: { type: 'string' } } },
+    }),
+  },
+});
+
+/**
+ * Both tools ask who the person is. The SDK refuses the question of `ask` where the call does not
+ * say that somebody can answer. `insist` asks all the same, which is answered above, without it.
+ */
+function createAsking() {
+  const inputSchema = { type: 'object' as const, properties: {} };
+  const handler = createMcpHandler(
+    () => {
+      const info = { name: 'golden-asking', version: '1.0.0' };
+      const server = new Server(info, { capabilities: { tools: {} } });
+      server.setRequestHandler('tools/list', () => ({
+        tools: ['ask', 'insist'].map((name) => ({
+          name,
+          description: `Asks who the person is (${name}).`,
+          inputSchema,
+        })),
+      }));
+      server.setRequestHandler('tools/call', () => QUESTION);
+      return server;
+    },
+    { legacy: 'reject' },
+  );
+  return toNodeHandler(handler);
 }
 
 function tools(name: string): McpServer {

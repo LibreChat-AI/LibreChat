@@ -1,9 +1,9 @@
 import { createContext, useContext, useId, useMemo, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown, Feather } from 'lucide-react';
 import { QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { DropdownPopup, TooltipAnchor, useLocalize } from '@librechat/client';
+import { DropdownPopup, TooltipAnchor, useImageLoad, useLocalize } from '@librechat/client';
 import type { Agent, AgentListResponse } from 'librechat-data-provider';
 import type { UseInfiniteQueryResult } from '@tanstack/react-query';
 import type { Context, ReactElement, ReactNode } from 'react';
@@ -41,7 +41,8 @@ export type ChatTargetOption = {
   icon?: ReactNode;
 };
 
-/** Describes one of the reader's agents in the picker. */
+/** Describes one of the reader's agents in the picker. Without an `icon`, an agent that has a
+ *  picture shows it. */
 export type ChatPanelDescribe = (
   agent: Agent,
 ) => Pick<ChatTargetOption, 'description' | 'icon'> | undefined;
@@ -163,6 +164,24 @@ export function useListedAgent(id: string | null | undefined): Agent | undefined
   );
 }
 
+/** An agent's own picture, as its replies show it, and their feather when it cannot be read. */
+function AgentPicture({ filepath }: { filepath: string }): ReactElement {
+  const { src, showImage, imgRef, onLoad, onError } = useImageLoad(useAvatar(filepath));
+  if (!showImage || src == null) {
+    return <Feather className="text-text-tertiary" aria-hidden="true" />;
+  }
+  return (
+    <img
+      ref={imgRef}
+      src={src}
+      alt=""
+      className="avatar-stroke size-full rounded-full object-cover"
+      onLoad={onLoad}
+      onError={onError}
+    />
+  );
+}
+
 /**
  * The agent a turn runs as, picked from the reader's agents in a menu shaped like LibreChat's
  * model selector. The menu carries the list's own states: loading, empty, a failure with retry,
@@ -213,9 +232,15 @@ export function AgentPicker({
     items.push({ separate: true });
   }
   for (const agent of options) {
-    const { id, name } = agent;
+    const { id, name, avatar } = agent;
+    const shown = describe?.(agent);
+    const picture = avatar?.filepath ? <AgentPicture filepath={avatar.filepath} /> : undefined;
     items.push({
-      ...describedRow({ label: name || id, ...describe?.(agent) }),
+      ...describedRow({
+        label: name || id,
+        description: shown?.description,
+        icon: shown?.icon === undefined ? picture : shown.icon,
+      }),
       id,
       ariaChecked: id === value?.agentId && !picked,
       ariaRole: 'menuitemradio',

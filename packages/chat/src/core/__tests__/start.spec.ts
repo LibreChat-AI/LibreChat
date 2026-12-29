@@ -1,6 +1,7 @@
 import type { TSubmission } from 'librechat-data-provider';
 import {
   getReconnectDelay,
+  sendWhenReady,
   waitForRetryDelay,
   getRecoverySteerId,
   getRetryAfterDelay,
@@ -125,5 +126,53 @@ describe('getStreamStartFailureText', () => {
     expect(getStreamStartFailureText()).toBe(
       'Error connecting to server, try refreshing the page.',
     );
+  });
+});
+
+describe('a decision sent while nothing can take it', () => {
+  const notReady = httpError(503, { code: 'SERVER_NOT_READY' }, { 'retry-after': '1' });
+
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('is sent again until it is taken, and then no more', async () => {
+    const send = jest
+      .fn<Promise<string>, []>()
+      .mockRejectedValueOnce(notReady)
+      .mockRejectedValueOnce(notReady)
+      .mockResolvedValue('taken');
+    const sent = sendWhenReady(send);
+    await jest.advanceTimersByTimeAsync(3000);
+    await expect(sent).resolves.toBe('taken');
+    await jest.advanceTimersByTimeAsync(200_000);
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it('is given up after two minutes, with few enough tries for the message limit', async () => {
+    const send = jest.fn<Promise<string>, []>().mockRejectedValue(notReady);
+    const outcome = sendWhenReady(send).catch((error: unknown) => error);
+    await jest.advanceTimersByTimeAsync(121_000);
+    await expect(outcome).resolves.toBe(notReady);
+    expect(send.mock.calls.length).toBeLessThan(20);
+  });
+
+  it.each([
+    ['a decision that may have been used', httpError(502, { code: 'agent_run_outcome_unknown' })],
+    ['another failure', httpError(503, {})],
+    ['a lost connection', Object.assign(new Error('lost'), { code: 'ERR_NETWORK' })],
+  ])('is not sent again after %s', async (_name, error) => {
+    const send = jest.fn<Promise<string>, []>().mockRejectedValue(error);
+    await expect(sendWhenReady(send)).rejects.toBe(error);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not sent again once its reader is gone', async () => {
+    const controller = new AbortController();
+    const send = jest.fn<Promise<string>, []>().mockRejectedValue(notReady);
+    const outcome = sendWhenReady(send, controller.signal).catch((error: unknown) => error);
+    await jest.advanceTimersByTimeAsync(0);
+    controller.abort();
+    await expect(outcome).resolves.toBe(notReady);
+    expect(send).toHaveBeenCalledTimes(1);
   });
 });

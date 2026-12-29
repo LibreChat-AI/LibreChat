@@ -1967,7 +1967,6 @@ describe('AgentClient - interrupt discovery persistence', () => {
     });
     client.conversationId = streamId;
     client.responseMessageId = 'response-resume-stopped';
-    client.recordCollectedUsage = jest.fn().mockResolvedValue();
 
     await client.resumeCompletion({
       resumeValue: { decisions: [] },
@@ -1976,10 +1975,12 @@ describe('AgentClient - interrupt discovery persistence', () => {
       abortController,
     });
 
-    expect(client.recordCollectedUsage).toHaveBeenCalledTimes(1);
-    expect(client.recordCollectedUsage).toHaveBeenCalledWith(
-      expect.objectContaining({ context: 'abort' }),
-    );
+    const { bulkInsertTransactions } = require('~/models');
+    expect(bulkInsertTransactions).toHaveBeenCalledTimes(1);
+    expect(bulkInsertTransactions.mock.calls[0][0]).toEqual([
+      expect.objectContaining({ tokenType: 'prompt', context: 'abort' }),
+      expect.objectContaining({ tokenType: 'completion', context: 'abort' }),
+    ]);
   });
 
   it.each([
@@ -4105,14 +4106,15 @@ describe('AgentClient - startup telemetry', () => {
     client.conversationId = 'conversation-stopped';
     client.responseMessageId = 'response-conversation-stopped';
     client.parentMessageId = 'parent-conversation-stopped';
-    client.recordCollectedUsage = jest.fn().mockResolvedValue();
 
     await client.chatCompletion({ payload: [], abortController });
 
-    expect(client.recordCollectedUsage).toHaveBeenCalledTimes(1);
-    expect(client.recordCollectedUsage).toHaveBeenCalledWith(
-      expect.objectContaining({ context: 'abort' }),
-    );
+    const { bulkInsertTransactions } = require('~/models');
+    expect(bulkInsertTransactions).toHaveBeenCalledTimes(1);
+    expect(bulkInsertTransactions.mock.calls[0][0]).toEqual([
+      expect.objectContaining({ tokenType: 'prompt', context: 'abort' }),
+      expect.objectContaining({ tokenType: 'completion', context: 'abort' }),
+    ]);
   });
 
   it('records collected usage as a message when the run completes', async () => {
@@ -4147,14 +4149,15 @@ describe('AgentClient - startup telemetry', () => {
     client.conversationId = 'conversation-completed';
     client.responseMessageId = 'response-conversation-completed';
     client.parentMessageId = 'parent-conversation-completed';
-    client.recordCollectedUsage = jest.fn().mockResolvedValue();
 
     await client.chatCompletion({ payload: [], abortController: new AbortController() });
 
-    expect(client.recordCollectedUsage).toHaveBeenCalledTimes(1);
-    expect(client.recordCollectedUsage).toHaveBeenCalledWith(
-      expect.objectContaining({ context: 'message' }),
-    );
+    const { bulkInsertTransactions } = require('~/models');
+    expect(bulkInsertTransactions).toHaveBeenCalledTimes(1);
+    expect(bulkInsertTransactions.mock.calls[0][0]).toEqual([
+      expect.objectContaining({ tokenType: 'prompt', context: 'message' }),
+      expect.objectContaining({ tokenType: 'completion', context: 'message' }),
+    ]);
   });
 
   it('classifies a terminal chat-model failure without logging provider content', async () => {
@@ -4338,9 +4341,6 @@ describe('AgentClient - startup telemetry', () => {
           ]),
         );
         expect(JSON.stringify(client.contentParts)).not.toContain(privateValue);
-        expect(client.recordCollectedUsage).toHaveBeenCalledWith(
-          expect.objectContaining({ context: 'message' }),
-        );
         expect(errorSpy).toHaveBeenCalledWith(
           '[api/server/controllers/agents/client.js #sendCompletion] Upstream model error',
           expect.objectContaining({ errorType }),

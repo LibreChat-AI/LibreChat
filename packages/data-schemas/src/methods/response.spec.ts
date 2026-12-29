@@ -88,6 +88,49 @@ it('tells how far a response is to its owner only', () =>
     expect(await storage.readState(owner, 'resp_two')).toBeNull();
   }));
 
+it('looks up a response and its scope at once for a reader who knows the conversation', () =>
+  scoped(async () => {
+    await storage.reserve(reservation());
+    const reader = { ...owner, conversationId: 'conversation-one' };
+    const scopes = jest.spyOn(mongoose.models.ResponseScope, 'exists');
+    const { StoredResponse } = mongoose.models;
+    const find = StoredResponse.findOne.bind(StoredResponse);
+    let checked = 0;
+    const found = jest.spyOn(StoredResponse, 'findOne').mockImplementation((...args) => {
+      const query = find(...args);
+      const exec = query.exec.bind(query);
+      query.exec = async () => {
+        const row = await exec();
+        checked = scopes.mock.calls.length;
+        return row;
+      };
+      return query;
+    });
+    try {
+      expect(await storage.read(reader, 'resp_one')).toMatchObject({ responseId: 'resp_one' });
+      expect(checked).toBe(1);
+      expect(scopes).toHaveBeenCalledTimes(1);
+      expect(await storage.read(owner, 'resp_one')).toMatchObject({ responseId: 'resp_one' });
+      expect(checked).toBe(1);
+      expect(scopes).toHaveBeenCalledTimes(2);
+    } finally {
+      found.mockRestore();
+      scopes.mockRestore();
+    }
+  }));
+
+it.each(['conversation-one', 'conversation-other'])(
+  'hides a response of a closed conversation from a reader who names %s',
+  (conversationId) =>
+    scoped(async () => {
+      await storage.reserve(reservation());
+      const reader = { ...owner, conversationId };
+      expect(await storage.read(reader, 'resp_one')).toMatchObject({ responseId: 'resp_one' });
+      await closeResponseScopes(mongoose, owner, ['conversation-one']);
+      expect(await storage.read(reader, 'resp_one')).toBeNull();
+    }),
+);
+
 it('expires private reads and mutations immediately while retaining only cleanup identity', () =>
   scoped(async () => {
     const expiredAt = new Date(Date.now() + 60_000);
@@ -1310,6 +1353,58 @@ it.each(['owner_deleted', 'conversation_deleted', 'expired'] as const)(
       ).toBeNull();
     }),
 );
+
+it('creates no scope for the conversation a repeated request would have started', () =>
+  scoped(async () => {
+    await storage.reserve(reservation());
+    const scopes = () => mongoose.models.ResponseScope.distinct('_id');
+    const before = await scopes();
+    expect(
+      await storage.reserve(reservation({ conversationId: 'fresh-conversation' })),
+    ).toMatchObject({ ok: true, replayed: true, record: { conversationId: 'conversation-one' } });
+    expect(await scopes()).toEqual(before);
+  }));
+
+it('explains a row that is erased after its scope was read', () =>
+  scoped(async () => {
+    await storage.reserve(reservation());
+    const retained = await storage.readCleanupIdentity(owner, 'resp_one');
+    const { StoredResponse, ResponseScope } = mongoose.models;
+    const findScopes = ResponseScope.find.bind(ResponseScope);
+    let scopesRead: Promise<unknown> = Promise.resolve();
+    const scopeSpy = jest.spyOn(ResponseScope, 'find').mockImplementationOnce((filter) => {
+      const query = findScopes(filter);
+      const exec = query.exec.bind(query);
+      query.exec = () => {
+        const rows = exec();
+        scopesRead = rows;
+        return rows;
+      };
+      return query;
+    });
+    const findRow = StoredResponse.findOne.bind(StoredResponse);
+    const rowSpy = jest.spyOn(StoredResponse, 'findOne').mockImplementationOnce((filter) => {
+      const query = findRow(filter);
+      const exec = query.exec.bind(query);
+      query.exec = async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        await scopesRead;
+        await closeResponseScopes(mongoose, owner, ['conversation-one']);
+        await StoredResponse.deleteOne({ responseId: 'resp_one' });
+        return exec();
+      };
+      return query;
+    });
+    try {
+      expect(await storage.readCleanupIdentity(owner, 'resp_one', retained!)).toMatchObject({
+        responseId: 'resp_one',
+        retirement: 'conversation_deleted',
+      });
+    } finally {
+      scopeSpy.mockRestore();
+      rowSpy.mockRestore();
+    }
+  }));
 
 it('requires checkpoint cleanup for an initial staged terminal without a review or retained identity', () =>
   scoped(async () => {

@@ -77,7 +77,8 @@ export async function checkPromptPermissionsMigration({
         : Promise.resolve(null),
       AclEntry.distinct('resourceId', {
         resourceType: ResourceType.PROMPTGROUP,
-        principalType: PrincipalType.USER,
+        // Any entry means it was migrated. Naming every type keeps the index in use.
+        principalType: { $in: Object.values(PrincipalType) },
       }),
     ]);
     const globalPromptGroupIds = new Set<string>(
