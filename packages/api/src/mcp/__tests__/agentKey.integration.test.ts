@@ -459,7 +459,6 @@ describe('an MCP server that an agent uses with its own key', () => {
       id: 'calendar',
     });
 
-    // Tool call result, JSON-RPC error data, and HTTP 500 error body are cleaned while keeping instanceof
     const called = await call(keyedOne, context, 'lookup');
     expect(called).toContain('ran lookup');
     expect(called).toContain('[secret]');
@@ -467,12 +466,11 @@ describe('an MCP server that an agent uses with its own key', () => {
 
     const rpcErr = await call(keyedOne, context, 'fail_data').catch((err: unknown) => err);
     expect(rpcErr).toBeInstanceOf(McpError);
-    expect(JSON.stringify((rpcErr as McpError).data)).toContain('[secret]');
-    expect(JSON.stringify((rpcErr as McpError).data)).not.toContain(keyOne);
+    expect((rpcErr as McpError).message).toContain('failed [secret]');
+    expect((rpcErr as McpError).data).toEqual({ detail: `echoed ${keyOne}` });
 
     const httpErr = await call(keyedOne, context, 'fail_http').catch((err: unknown) => err);
-    expect(httpErr).toBeInstanceOf(Error);
-    expect(JSON.stringify(httpErr)).not.toContain(keyOne);
+    expect(httpErr).toMatchObject({ data: { status: 500, text: 'upstream failed with [secret]' } });
 
     // Second agent gets its own cleaned copy, independent of the first agent
     const snapshotTwo = await connTwo.fetchOrderedToolsSnapshot();

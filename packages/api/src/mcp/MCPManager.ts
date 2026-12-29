@@ -1179,13 +1179,27 @@ export class MCPManager extends UserConnectionManager {
       !options.requestScopedConnections.quiesceStarted
         ? options.requestScopedConnections
         : undefined;
-    const isRequestScoped =
-      requiresScheduledMCPBearerConnection(options?.requestScopedConnections, config) ||
-      requiresEphemeralUserConnection(config);
     const profiles: readonly MCPClientCapabilityProfile[] = options?.capabilityProfile
       ? [options.capabilityProfile]
       : [STANDARD_MCP_CAPABILITY_PROFILE, MCP_APPS_CAPABILITY_PROFILE];
     const agentBody = withMCPAgentContext(undefined, options?.agentId);
+    // The registry has the shared definition. Check every eligible profile for this agent first.
+    const pool = requestScopedConnections?.connections;
+    if (pool?.size && !config.agentKey && config.customUserVars && options?.agentId) {
+      const agentKey = { agentId: stripAgentIdSuffix(options.agentId), allowed: true };
+      const keyed = { ...config, agentKey };
+      if (
+        profiles.some((profile) => {
+          const base = getMCPUserConnectionPoolKey(userId, serverName, profile);
+          return pool.has(getMCPAgentConnectionKey(base, keyed, agentBody));
+        })
+      ) {
+        config = keyed;
+      }
+    }
+    const isRequestScoped =
+      requiresScheduledMCPBearerConnection(options?.requestScopedConnections, config) ||
+      requiresEphemeralUserConnection(config);
     const userConnections = isRequestScoped ? undefined : this.userConnections.get(userId);
     let effectiveConfigGeneration: string | null | undefined;
     let publicationGenerationCheck:
@@ -1195,26 +1209,20 @@ export class MCPManager extends UserConnectionManager {
 
     for (const profile of profiles) {
       const candidates: Array<{ connection: MCPConnection; durable: boolean }> = [];
-      let keyedConnection: MCPConnection | undefined;
       if (requestScopedConnections) {
-        const poolKey = getMCPUserConnectionPoolKey(userId, serverName, profile);
-        const { connections } = requestScopedConnections;
-        // The registry has the shared definition, while the run may have bound an agent key.
-        if (connections.size && !config.agentKey && options?.agentId && config.customUserVars) {
-          const agentKey = { agentId: stripAgentIdSuffix(options.agentId), allowed: true };
-          const key = getMCPAgentConnectionKey(poolKey, { ...config, agentKey }, agentBody);
-          keyedConnection = connections.get(key) as MCPConnection | undefined;
-        }
-        const requestConnection =
-          keyedConnection ??
-          (connections.get(getMCPAgentConnectionKey(poolKey, config, agentBody)) as
-            | MCPConnection
-            | undefined);
+        const requestKey = getMCPAgentConnectionKey(
+          getMCPUserConnectionPoolKey(userId, serverName, profile),
+          config,
+          agentBody,
+        );
+        const requestConnection = requestScopedConnections.connections.get(requestKey) as
+          | MCPConnection
+          | undefined;
         if (requestConnection) {
           candidates.push({ connection: requestConnection, durable: false });
         }
       }
-      if (userConnections && !keyedConnection) {
+      if (userConnections) {
         const durableConnection = userConnections.get(getMCPConnectionPoolKey(serverName, profile));
         if (durableConnection) {
           candidates.push({ connection: durableConnection, durable: true });
