@@ -555,3 +555,6 @@ export type TArtifactError = {
     maxDays?: number;
   };
 };
+
+/** Whether taking an artifact out of the archive makes it public again. */
+export type TArtifactExposure = { waiting: 'yes' | 'no' | 'maybe' };

@@ -1,31 +1,32 @@
-import { PermissionBits } from 'librechat-data-provider';
-import type { TArtifactEntry } from 'librechat-data-provider';
-import { useArtifactLinkQuery } from '~/data-provider/Exhibits';
-import { usePublicLinksOffered } from './offer';
-import { isLasting } from './useLinked';
+import { useEffect, useRef } from 'react';
+import { useMutation } from '@tanstack/react-query';
+import { dataService } from 'librechat-data-provider';
+import type { TArtifactExposure } from 'librechat-data-provider';
 
-/** `maybe`: this person may not be told, or it could not be looked up. */
-export type Waiting = 'yes' | 'no' | 'maybe';
+/** Each click needs a new answer, even when another tab changed a link moments ago. */
+export default function useWaiting(id: string, active: boolean) {
+  const pending = useRef<Promise<TArtifactExposure>>();
+  const { mutateAsync, isLoading } = useMutation({
+    mutationFn: dataService.getArtifactExposure,
+    retry: false,
+    networkMode: 'always',
+  });
 
-/**
- * Whether an archived artifact has a public link, which opens it again once it is back. An entry
- * of the library says so itself; on the page of the artifact it is looked up.
- */
-export default function useWaiting(artifact: TArtifactEntry, listed: boolean): Waiting {
-  const isOffered = usePublicLinksOffered() && artifact.archivedAt != null;
-  const mayShare = (artifact.permissions & PermissionBits.SHARE) !== 0;
-  const { data } = useArtifactLinkQuery(artifact.artifactId, isOffered && mayShare && !listed);
-  if (!isOffered) {
-    return 'no';
-  }
-  if (!mayShare) {
-    return 'maybe';
-  }
-  if (listed) {
-    return artifact.isLinked ? 'yes' : 'no';
-  }
-  if (!data) {
-    return 'maybe';
-  }
-  return isLasting(data.link) ? 'yes' : 'no';
+  /** Dismissing the menu or opening another dialog cancels the intent to restore. */
+  useEffect(() => {
+    return () => {
+      pending.current = undefined;
+    };
+  }, [active, id]);
+
+  const check = async () => {
+    const request = mutateAsync(id);
+    pending.current = request;
+    const answer = await request.catch(() => null);
+    if (pending.current === request) {
+      return answer?.waiting ?? 'maybe';
+    }
+  };
+
+  return { check, checking: isLoading && pending.current !== undefined };
 }

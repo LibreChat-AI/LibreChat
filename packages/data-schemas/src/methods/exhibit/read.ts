@@ -12,6 +12,9 @@ import type {
   LeanArtifact,
   IArtifact,
 } from '~/types/exhibit';
+import type { ISharedLink } from '~/types/share';
+import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
+import { activeExpirationFilter } from '~/utils/retention';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { escapeRegExp } from '~/utils/string';
 
@@ -79,6 +82,11 @@ export function isArtifactCursor(cursor: string): boolean {
 
 export interface ExhibitReadMethods {
   getArtifact: (artifactId: string) => Promise<LeanArtifact | null>;
+  /** Null when the lookup exceeds its budget or a legacy share still needs migration. */
+  getArtifactChats: (
+    artifact: Pick<IArtifact, 'artifactId' | 'currentVersion'>,
+    limit: number,
+  ) => Promise<{ _id: Types.ObjectId; user: string }[] | null>;
   /** Several artifacts in one query, in any order. One that cannot be seen is left out. */
   getArtifacts: (artifactIds: string[]) => Promise<LeanArtifact[]>;
   /** Finds an artifact by the id its grants are stored under. */
@@ -107,6 +115,50 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
   async function getArtifact(artifactId: string): Promise<LeanArtifact | null> {
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
     return Artifact.findOne({ ...visibleArtifact, artifactId }).lean<LeanArtifact>();
+  }
+
+  async function getArtifactChats(
+    { artifactId, currentVersion }: Pick<IArtifact, 'artifactId' | 'currentVersion'>,
+    limit: number,
+  ) {
+    const SharedLink: Model<ISharedLink> = mongoose.models.SharedLink;
+    const rows = await SharedLink.find({
+      ...tenantPartitionFilter('getArtifactChats'),
+      ...activeExpirationFilter<ISharedLink>(),
+      'artifacts.artifactId': artifactId,
+      projectId: null,
+      shareId: { $type: 'string', $ne: '' },
+    })
+      .select('_id user artifacts isPublic')
+      .limit(limit + 1)
+      .read('primary')
+      .lean();
+    /** Opening a legacy chat may still create a public grant. Do not migrate it on a read. */
+    if (rows.length > limit || rows.some((row) => 'isPublic' in row && row.isPublic !== false)) {
+      return null;
+    }
+    if (!rows.length) {
+      return [];
+    }
+    const numbers = rows.flatMap(
+      ({ artifacts }) =>
+        artifacts?.filter((ref) => ref.artifactId === artifactId).map((ref) => ref.version) ?? [],
+    );
+    const Version: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
+    const versions = new Set(
+      await Version.find({
+        artifactId,
+        number: { $in: numbers },
+        $or: [{ published: true }, { number: currentVersion }],
+      })
+        .read('primary')
+        .distinct('number'),
+    );
+    return rows.flatMap(({ _id, user, artifacts }) =>
+      user && artifacts?.some((ref) => ref.artifactId === artifactId && versions.has(ref.version))
+        ? [{ _id, user }]
+        : [],
+    );
   }
 
   async function getArtifacts(artifactIds: string[]): Promise<LeanArtifact[]> {
@@ -298,6 +350,7 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
   return {
     getArtifact,
     getArtifacts,
+    getArtifactChats,
     getArtifactByObjectId,
     listArtifacts,
     countArtifacts,

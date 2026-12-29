@@ -7711,6 +7711,8 @@ export const exhibitsConfigSchema = z
         refusalsPerMinute: z.number().int().min(1).max(10_000).default(30),
         /** Links one person may make, change or replace in a minute. */
         changesPerMinute: z.number().int().min(1).max(1_000).default(7),
+        /** Above this many shared chats, ask before restoring without inspecting each publisher. */
+        maxRestoreChats: z.number().int().min(1).max(100).default(20),
       })
       .strict()
       .default({
@@ -7719,6 +7721,7 @@ export const exhibitsConfigSchema = z
         opensPerMinute: 100,
         refusalsPerMinute: 30,
         changesPerMinute: 7,
+        maxRestoreChats: 20,
       }),
     /** Background removal of content that deleted artifacts and pruned versions left behind. */
     sweep: z

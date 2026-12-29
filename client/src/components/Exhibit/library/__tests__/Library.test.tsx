@@ -21,6 +21,7 @@ jest.mock('librechat-data-provider', () => {
     listArtifacts: jest.fn(),
     updateArtifact: jest.fn(),
     deleteArtifact: jest.fn(),
+    getArtifactExposure: jest.fn(),
     archiveArtifact: jest.fn(),
     withdrawArtifactLink: jest.fn(),
   };
@@ -74,6 +75,7 @@ const loaded = jest.mocked(dataService.getArtifact);
 const copied = jest.mocked(dataService.copyArtifact);
 const updated = jest.mocked(dataService.updateArtifact);
 const deleted = jest.mocked(dataService.deleteArtifact);
+const exposure = jest.mocked(dataService.getArtifactExposure);
 const archived = jest.mocked(dataService.archiveArtifact);
 const unlinked = jest.mocked(dataService.withdrawArtifactLink);
 
@@ -138,6 +140,7 @@ const choose = async (title: string, item: string) => {
 const asked = (): TArtifactListParams | undefined => listed.mock.lastCall?.[0];
 
 beforeEach(() => {
+  exposure.mockResolvedValue({ waiting: 'no' });
   jest.clearAllMocks();
   mockStartup = {};
   mockCanShare = true;
@@ -549,13 +552,49 @@ describe('bringing back an artifact whose public link then works again', () => {
   const question = () =>
     screen.findByRole('alertdialog', { name: 'Take Garden out of the archive?' });
 
+  it.each([
+    ['another tab made a link', true],
+    ['only the publisher can make public links', false],
+  ])('checks again when %s', async (_case, offered) => {
+    exposure.mockResolvedValue({ waiting: 'yes' });
+    openArchive({}, offered);
+    await choose('Garden', 'Unarchive');
+    expect(await question()).toBeVisible();
+    expect(archived).not.toHaveBeenCalled();
+  });
+
+  it('ignores a late answer after closing the menu', async () => {
+    let finish!: () => void;
+    exposure.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve({ waiting: 'no' });
+      }),
+    );
+    openArchive({});
+    await choose('Garden', 'Unarchive');
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    await act(async () => finish());
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(archived).not.toHaveBeenCalled();
+  });
+
+  it('asks when the current audience cannot be read', async () => {
+    exposure.mockRejectedValueOnce(refusal(500));
+    openArchive({});
+    await choose('Garden', 'Unarchive');
+    expect(await question()).toHaveAccessibleDescription(/^If this artifact was shared/);
+    expect(archived).not.toHaveBeenCalled();
+  });
+
   it('says so first, and brings it back only after that', async () => {
     archived.mockRejectedValueOnce(refusal(500));
     archived.mockResolvedValueOnce(entry('Garden'));
+    exposure.mockResolvedValue({ waiting: 'yes' });
     openArchive({ isLinked: true });
     await choose('Garden', 'Unarchive');
     const asking = await question();
-    expect(asking).toHaveAccessibleDescription(/^Its public link works again\./);
+    expect(asking).toHaveAccessibleDescription(/^Anyone with a public link/);
     expect(archived).not.toHaveBeenCalled();
     await userEvent.click(within(asking).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
@@ -583,9 +622,10 @@ describe('bringing back an artifact whose public link then works again', () => {
   });
 
   it('tells a manager who may not share it only that there may be one', async () => {
+    exposure.mockResolvedValue({ waiting: 'maybe' });
     openArchive({ permissions: VIEW, managed: true });
     await choose('Garden', 'Unarchive');
-    expect(await question()).toHaveAccessibleDescription(/^If it has a public link,/);
+    expect(await question()).toHaveAccessibleDescription(/^If this artifact was shared/);
   });
 
   it.each([

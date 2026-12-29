@@ -2559,6 +2559,10 @@ export function archiveArtifact(id: string, archived: boolean): Promise<ex.TArti
   return archived ? request.post(url) : request.delete(url);
 }
 
+export function getArtifactExposure(id: string): Promise<ex.TArtifactExposure> {
+  return request.get(endpoints.artifactArchive(id));
+}
+
 export function deleteArtifact(id: string): Promise<void> {
   return request.delete(endpoints.artifact(id));
 }

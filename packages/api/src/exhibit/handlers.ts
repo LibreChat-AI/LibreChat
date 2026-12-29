@@ -77,6 +77,7 @@ export interface ArtifactHandlers {
   copy: Handler;
   get: Handler;
   update: Handler;
+  exposure: Handler;
   archive: Handler;
   unarchive: Handler;
   remove: Handler;
@@ -232,6 +233,10 @@ export function createArtifactHandlers({
       send(res, await service.get(caller, param(req, 'id')));
     }),
     update: handleInput('Update', (req) => parseUpdate(req.body), service.update),
+    exposure: handle('Exposure', async (req, res, caller) => {
+      res.set('Cache-Control', 'private, no-store');
+      send(res, await service.exposure(caller, param(req, 'id')));
+    }),
     archive: handle('Archive', async (req, res, caller) => {
       send(res, await service.archive(caller, param(req, 'id'), true));
     }),

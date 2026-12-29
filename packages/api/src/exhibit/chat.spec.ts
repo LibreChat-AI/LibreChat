@@ -14,6 +14,7 @@ import {
   SystemCapabilities,
 } from '@librechat/data-schemas';
 import {
+  PermissionBits,
   Permissions,
   ResourceType,
   AccessRoleIds,
@@ -125,6 +126,7 @@ beforeEach(async () => {
   enabled = true;
   publicLinks = { enabled: true };
   process.env.ALLOW_SHARED_LINKS_PUBLIC = 'true';
+  env.ALLOW_SHARED_LINKS_PUBLIC = 'true';
   delete env.ALLOW_SHARED_LINKS;
   delete env.TENANT_ISOLATION_STRICT;
   banned.clear();
@@ -288,6 +290,69 @@ async function start() {
 }
 
 describe('an artifact that was shared with a chat', () => {
+  it('identifies an archived artifact that a public chat will show again', async () => {
+    const shared = await share();
+    const { artifactId } = shared.made;
+    const { ask } = await start();
+    await db.setArtifactArchived(artifactId, true);
+    expect((await ask(shared)).status).toBe(404);
+    const artifact = await db.getArtifact(artifactId);
+    if (!artifact) {
+      throw new Error('Missing archived artifact');
+    }
+    const other = await make(shared.owner, 'Other');
+    await models().SharedLink.updateOne({ _id: shared.linkId }, { $push: { artifacts: other } });
+    const waiting = await chats.waiting(artifact, configNow());
+    await db.setArtifactArchived(artifactId, false);
+    expect((await ask(shared)).status).toBe(200);
+    expect(waiting).toBe('yes');
+    publicLinks = { enabled: false };
+    expect(await chats.waiting(artifact, configNow())).toBe('no');
+    publicLinks = { enabled: true };
+    await models().SharedLink.updateOne({ _id: shared.linkId }, { expiredAt: new Date(1) });
+    expect(await chats.waiting(artifact, configNow())).toBe('no');
+  });
+
+  it('does not count a chat shared with groups or roles as public', async () => {
+    const { made, owner, linkId } = await share(await join('reader'));
+    const group = await db.createGroup({ name: 'Team', source: 'local', memberIds: [owner.id] });
+    await db.grantPermission(
+      PrincipalType.GROUP,
+      group._id.toString(),
+      ResourceType.SHARED_LINK,
+      linkId,
+      PermissionBits.VIEW,
+      owner.id,
+    );
+    await db.grantPermission(
+      PrincipalType.ROLE,
+      ROLE,
+      ResourceType.SHARED_LINK,
+      linkId,
+      PermissionBits.VIEW,
+      owner.id,
+    );
+    const artifact = await db.setArtifactArchived(made.artifactId, true);
+    if (!artifact) {
+      throw new Error('Missing archived artifact');
+    }
+    expect(await chats.waiting(artifact, configNow())).toBe('no');
+    await models().SharedLink.create({
+      user: owner.id,
+      shareId: 'another',
+      conversationId: 'another',
+      artifacts: [made],
+    });
+    publicLinks = { enabled: true, maxRestoreChats: 1 };
+    expect(await chats.waiting(artifact, configNow())).toBe('maybe');
+    publicLinks = { enabled: true };
+    await models().SharedLink.collection.updateOne(
+      { shareId: 'another' },
+      { $set: { isPublic: true } },
+    );
+    expect(await chats.waiting(artifact, configNow())).toBe('maybe');
+  });
+
   it.each<[string, (shared: Shared) => Promise<IUser | undefined>]>([
     ['a visitor without an account', async () => undefined],
     ['someone with an account', async () => join('reader')],

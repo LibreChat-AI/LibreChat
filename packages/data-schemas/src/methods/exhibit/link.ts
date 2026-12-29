@@ -139,6 +139,7 @@ export function createExhibitLinkMethods(
       ...active(),
       artifactId: { $in: artifactIds },
     })
+      .read('primary')
       .select('artifactId expiresAt endChosenAt publishedBy tenantId -_id')
       .lean<ArtifactLinkBasis[]>();
   }
