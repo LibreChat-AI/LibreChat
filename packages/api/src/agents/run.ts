@@ -223,6 +223,12 @@ import {
   protectCalculatorHandler,
 } from '~/protection/calculator';
 import {
+  getSummaryKey,
+  getBedrockSummaryAuth,
+  loadSummaryServiceKey,
+  resolveSummaryCredentials,
+} from './summarizer';
+import {
   getBuiltInBaseURL,
   hasFixedAzureOrigin,
   getPromptCacheRetention,
@@ -254,7 +260,6 @@ import {
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
 import { buildPromptCacheKey, PROMPT_CACHE_MARKER_FIELDS } from '~/endpoints/openai/promptCache';
 import { getAzureModelConfig, getOpenAIEndpointParameters } from '~/endpoints/openai/parameters';
-import { getSummaryKey, loadSummaryServiceKey, resolveSummaryCredentials } from './summarizer';
 import { isSessionReadTool, SEND_MESSAGE, sessionSendApprovalAsks } from './sessions/contract';
 import { stripIntentFromToolRegistry, stripIntentFromToolDefinitions } from '~/agents/intent';
 import { getProviderConfig, resolveToolNameMaxLength } from '~/endpoints/config/providers';
@@ -1207,24 +1212,72 @@ function expandTransportURL(url: string, targetsAzure: boolean): string {
     .join('');
 }
 
+function hasUnresolvedAzureURL(url: string): boolean {
+  return splitAzureURLTemplates(url).some(
+    (part, index) => index % 2 === 0 && hasUnresolvedPlaceholder(part),
+  );
+}
+
+const SUMMARY_OPTIONS = ['apiKey', 'baseURL'];
+const AZURE_SUMMARY_OPTIONS = [...SUMMARY_OPTIONS, 'azureOpenAIApiKey'];
+const AZURE_CLIENT_OPTIONS = [
+  ...AZURE_SUMMARY_OPTIONS,
+  'azureOpenAIApiInstanceName',
+  'azureOpenAIApiDeploymentName',
+  'azureOpenAIApiVersion',
+  'azureOpenAIBasePath',
+];
+const BEDROCK_SUMMARY_OPTIONS = [
+  'bedrockApiKey',
+  'bedrockApiSecret',
+  'bedrockApiSessionToken',
+  'bedrockBearerToken',
+  'endpointHost',
+  'region',
+  'profile',
+];
+
 /**
  * Admin-authored transport values may reference environment variables, as endpoint credentials
  * do. Expanded once, before resolution and before the parameters are layered over the client.
  */
 function expandSummarizationTransport(
   parameters: SummarizationConfig['parameters'],
+  options: readonly string[],
   targetsAzure: boolean,
-): SummarizationConfig['parameters'] {
+  tenantId?: string,
+): SummarizationConfig['parameters'] | null {
   if (!isPlainObject(parameters)) {
     return parameters;
   }
   const params = parameters as Record<string, unknown>;
   const expanded: Record<string, unknown> = { ...params };
-  if (typeof params.apiKey === 'string') {
-    expanded.apiKey = extractEnvVariable(params.apiKey);
+  /** Keep expanding shared options for every client, but only require the ones it reads. */
+  for (const key of SUMMARY_OPTIONS) {
+    const value = params[key];
+    if (!options.includes(key) && typeof value === 'string') {
+      expanded[key] = extractEnvVariable(value);
+    }
   }
-  if (typeof params.baseURL === 'string') {
-    expanded.baseURL = expandTransportURL(params.baseURL, targetsAzure);
+  for (const key of options) {
+    const value = params[key];
+    if (typeof value !== 'string') {
+      continue;
+    }
+    const azureTemplate = targetsAzure && key === 'baseURL';
+    const resolved = azureTemplate ? expandTransportURL(value, true) : extractEnvVariable(value);
+    const unresolved = azureTemplate
+      ? hasUnresolvedAzureURL(resolved)
+      : hasUnresolvedPlaceholder(resolved);
+    if (unresolved || isUserProvided(resolved) || !isNonEmptyString(resolved)) {
+      const variable = value.trim().match(/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/)?.[0];
+      warnUnresolvedSummarization(
+        `Summarization is disabled: "summarization.parameters.${key}"${variable ? ` (${variable})` : ''} needs a value set on the server.`,
+        tenantId,
+      );
+      return null;
+    }
+    expanded[key] = resolved;
   }
   if (isPlainObject(params.configuration) && typeof params.configuration.baseURL === 'string') {
     expanded.configuration = {
@@ -1620,9 +1673,9 @@ function resolveAzureSummarization(
   const sourceOptions = source?.model_parameters as Partial<t.OAIClientOptions> | undefined;
   const overridden = storedTransport && overrides.baseURL != null;
   const leavesTarget = address != null && leavesAzureTarget(address, target);
-  let apiKey = overrides.apiKey ?? target.azureOptions.azureOpenAIApiKey;
+  let apiKey = ownKey ?? target.azureOptions.azureOpenAIApiKey;
   if (address != null) {
-    apiKey = getSummaryKey(parameters, ownKey ?? target.azureOptions.azureOpenAIApiKey);
+    apiKey = getSummaryKey(parameters, apiKey);
     if (apiKey == null || (isKeyWithheld && (ownKey != null || leavesTarget))) {
       warnUnresolvedSummarization(
         `Summarization with Azure OpenAI model "${model}" is disabled: ${NO_SUMMARY_KEY}`,
@@ -1645,10 +1698,7 @@ function resolveAzureSummarization(
         typeof value === 'string' && (isUserProvided(value) || hasUnresolvedPlaceholder(value)),
     ) ||
     isUserProvided(resolvedBaseURL) ||
-    (resolvedBaseURL != null &&
-      splitAzureURLTemplates(resolvedBaseURL).some(
-        (segment, index) => index % 2 === 0 && hasUnresolvedPlaceholder(segment),
-      ))
+    (resolvedBaseURL != null && hasUnresolvedAzureURL(resolvedBaseURL))
   ) {
     warnUnresolvedSummarization(
       `Summarization with Azure OpenAI model "${model}" is disabled: it needs a server-configured Azure OpenAI API key and base URL.`,
@@ -2450,15 +2500,50 @@ function shapeSummarizationConfig(
   const targetsAzure =
     rawProvider === EModelEndpoint.azureOpenAI ||
     (agentEndpoint === EModelEndpoint.azureOpenAI && config?.provider == null);
-  const userParameters = expandSummarizationTransport(named, targetsAzure);
+  const selfAzureModel =
+    agentEndpoint === EModelEndpoint.azureOpenAI &&
+    (model === fallbackModel || model === agent?.model);
+  const providerName = rawProvider?.toLowerCase();
+  let options = SUMMARY_OPTIONS;
+  if (targetsAzure) {
+    const azure = appConfig?.endpoints?.azureOpenAI;
+    const name = !selfAzureModel && model && azure?.modelGroupMap[model]?.group;
+    const group = name ? azure?.groupMap[name] : undefined;
+    const serverless = selfAzureModel ? agent?.useLegacyContent : group?.serverless;
+    const usesResponses =
+      typeof named?.useResponsesApi === 'boolean' || selfAzureModel
+        ? usesAzureResponses(named, agent)
+        : group?.addParams?.useResponsesApi === true &&
+          !group.dropParams?.includes('useResponsesApi');
+    options = serverless || usesResponses ? AZURE_SUMMARY_OPTIONS : AZURE_CLIENT_OPTIONS;
+  } else if (providerName === Providers.BEDROCK) {
+    options = BEDROCK_SUMMARY_OPTIONS;
+  } else if (providerName === Providers.ANTHROPIC || providerName === Providers.GOOGLE) {
+    options = ['apiKey'];
+  }
+  const userParameters = expandSummarizationTransport(
+    config?.enabled === false ? undefined : named,
+    options,
+    targetsAzure,
+    headerContext.tenantId,
+  );
+  if (userParameters === null) {
+    return {
+      enabled: false,
+      config: {
+        provider: rawProvider,
+        model,
+        parameters: undefined,
+        reserveRatio: config?.reserveRatio,
+      },
+      contextPruning: config?.contextPruning as ContextPruningConfig | undefined,
+    };
+  }
   /** Compared before variables are expanded, as librechat.yaml holds them. */
   const storedTransport = isStoredSummarization(appConfig, config?.parameters);
   const needsOwnKey =
     storedTransport && appConfig != null && sendsOperatorCredential(appConfig, config?.parameters);
 
-  const selfAzureModel =
-    agentEndpoint === EModelEndpoint.azureOpenAI &&
-    (model === fallbackModel || model === agent?.model);
   const transportOverrides = summarizationTransportOverrides(userParameters);
   const azureSource = selfAzureModel && agent ? azureSummarizationSource(agent) : undefined;
   const azureAddress =
@@ -2467,6 +2552,7 @@ function shapeSummarizationConfig(
   const overridesAzureTransport =
     transportOverrides.baseURL != null ||
     transportOverrides.apiKey != null ||
+    isNonEmptyString(userParameters?.azureOpenAIApiKey) ||
     typeof userParameters?.useResponsesApi === 'boolean' ||
     (azureSource != null && azureAddress != null && leavesAzureTarget(azureAddress, azureSource));
   const selectsAzureDeployment =
@@ -2584,7 +2670,31 @@ function shapeSummarizationConfig(
   }
   const resolvedTarget: typeof selectedTarget = ownTarget ?? selectedTarget;
   const isWithheld = withheld != null && ownTarget == null;
-  const { provider, clientOverrides } = resolvedTarget;
+  const { provider } = resolvedTarget;
+  let { clientOverrides } = resolvedTarget;
+  if (provider === Providers.BEDROCK && provider === fallbackProvider && !clientOverrides) {
+    const auth = getBedrockSummaryAuth(process.env, userParameters);
+    if (auth) {
+      /** A ready AWS client signs as the agent. Keep its proxy handler, not its identity. */
+      const inherited: Record<string, unknown> | undefined = agent?.model_parameters;
+      const client = inherited?.client;
+      const handler =
+        isPlainObject(client) && isPlainObject(client.config)
+          ? client.config.requestHandler
+          : undefined;
+      clientOverrides = {
+        ...auth,
+        client: undefined,
+        credentials: undefined,
+        region: inherited?.region,
+        endpointHost: inherited?.endpointHost ?? process.env.BEDROCK_REVERSE_PROXY,
+        clientOptions: {
+          ...auth.clientOptions,
+          ...(handler != null && { requestHandler: handler }),
+        },
+      };
+    }
+  }
   const targetUnavailable =
     transportUnavailable || isWithheld || selectedTarget.unavailable === true;
   const trigger =

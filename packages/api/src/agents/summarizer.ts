@@ -189,6 +189,22 @@ function canUseServerCredentials(env: Environment, parameters: SummaryParameters
   return ![id, secret, session].some((value) => value === AuthType.USER_PROVIDED);
 }
 
+/** A complete summary sign-in replaces the agent's credentials and the SDK's defaults. */
+export function getBedrockSummaryAuth(env: Environment, parameters: SummaryParameters) {
+  const { bedrockBearerToken, bedrockApiKey, bedrockApiSecret } = parameters ?? {};
+  if (!firstSet(bedrockBearerToken) && !(firstSet(bedrockApiKey) && firstSet(bedrockApiSecret))) {
+    return undefined;
+  }
+  return {
+    /** Empty, so the client reads none from the environment. Explicit parameters replace these. */
+    bedrockApiSessionToken: '',
+    bedrockBearerToken: '',
+    ...(firstSet(env.AWS_BEARER_TOKEN_BEDROCK) && !firstSet(bedrockBearerToken)
+      ? { clientOptions: { authSchemePreference: ['sigv4'] } }
+      : {}),
+  };
+}
+
 /** The client itself reads the static `BEDROCK_AWS_*` keys, and then the default AWS chain. */
 function getBedrockCredentials({ env, parameters }: SummaryTarget): SummaryCredentials {
   const {
@@ -202,16 +218,9 @@ function getBedrockCredentials({ env, parameters }: SummaryTarget): SummaryCrede
   } = env;
   const region = firstSet(AWS_DEFAULT_REGION) ? undefined : firstSet(BEDROCK_AWS_DEFAULT_REGION);
   const options: Record<string, unknown> = region ? { region } : {};
-  const { bedrockBearerToken, bedrockApiKey, bedrockApiSecret } = parameters ?? {};
-  if (firstSet(bedrockBearerToken) || (firstSet(bedrockApiKey) && firstSet(bedrockApiSecret))) {
-    /** Empty, so the client reads none from the environment; one the parameters set replaces it. */
-    options.bedrockApiSessionToken = '';
-    options.bedrockBearerToken = '';
-    if (firstSet(env.AWS_BEARER_TOKEN_BEDROCK) && !firstSet(bedrockBearerToken)) {
-      /** The AWS client also looks for that token itself, and would prefer it to the keys. */
-      options.clientOptions = { authSchemePreference: ['sigv4'] };
-    }
-    return { ok: true, value: { options } };
+  const auth = getBedrockSummaryAuth(env, parameters);
+  if (auth) {
+    return { ok: true, value: { options: { ...options, ...auth } } };
   }
   const isPerUser = [
     BEDROCK_AWS_BEARER_TOKEN,

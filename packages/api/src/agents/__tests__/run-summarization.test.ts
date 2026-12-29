@@ -4607,6 +4607,84 @@ describe('where a credential in `summarization.parameters` is sent', () => {
       expect(handle.mock.calls[0][0].headers['x-amz-security-token']).toBe('summary-session');
     });
 
+    it('uses the Azure summary variables for the request address, version and key', async () => {
+      const env = {
+        AZURE_API_KEY: 'server-key',
+        AZURE_OPENAI_API_INSTANCE_NAME: 'server-instance',
+        AZURE_OPENAI_API_DEPLOYMENT_NAME: 'server-deployment',
+        AZURE_OPENAI_API_VERSION: '2024-10-21',
+        SUMMARY_INSTANCE: 'summary-instance',
+        SUMMARY_DEPLOYMENT: 'west',
+        SUMMARY_VERSION: '2025-04-01-preview',
+      };
+      const { requests } = await send('azureOpenAI', env, endpoints, {
+        azureOpenAIApiKey: '${SUMMARY_KEY}',
+        azureOpenAIApiInstanceName: '${SUMMARY_INSTANCE}',
+        azureOpenAIApiDeploymentName: '${SUMMARY_DEPLOYMENT}',
+        azureOpenAIApiVersion: '${SUMMARY_VERSION}',
+      });
+      const { origin, pathname, search, headers } = requests[0];
+      expect(origin).toBe('https://summary-instance.openai.azure.com');
+      expect(pathname).toBe('/openai/deployments/west/chat/completions');
+      expect(search).toBe('?api-version=2025-04-01-preview');
+      expect(headers.get('api-key')).toBe('summary-value');
+    });
+
+    it.each([
+      ['openAI', 'apiKey', '${MISSING}'],
+      ['Gateway', 'apiKey', 'user_provided'],
+      ['azureOpenAI', 'azureOpenAIApiKey', 'prefix-${SUMMARY_KEY}-${MISSING}'],
+      ['bedrock', 'bedrockBearerToken', '${MISSING}'],
+    ])('disables %s summaries when %s is unavailable', async (provider, field, value) => {
+      const { input, requests } = await send(provider, {}, custom(), { [field]: value });
+      expect(input.summarizationEnabled).toBe(false);
+      expect(requests).toEqual([]);
+      const warnings = jest.mocked(logger.warn).mock.calls.flat().join();
+      expect(warnings).toContain(`summarization.parameters.${field}`);
+      expect(warnings).not.toContain('summary-value');
+    });
+
+    it.each(['anthropic', 'bedrock'])(
+      'signs a Bedrock summary for a %s agent with the configured variables',
+      async (endpoint) => {
+        const handle = jest
+          .spyOn(NodeHttp2Handler.prototype, 'handle')
+          .mockRejectedValue(new Error('offline'));
+        const agent =
+          endpoint === 'bedrock'
+            ? makeAgent({
+                provider: endpoint,
+                endpoint,
+                model: 'm',
+                model_parameters: {
+                  model: 'm',
+                  region: 'us-west-2',
+                  credentials: { accessKeyId: 'main-id', secretAccessKey: 'main-secret' },
+                },
+              })
+            : onGateway(endpoint, endpoint);
+        await summarize({
+          agent,
+          env: { ...awsDefaults, SUMMARY_REGION: 'us-west-1' },
+          served: endpoints,
+          configured: endpoints,
+          summarization: {
+            provider: 'Bedrock',
+            parameters: {
+              streaming: false,
+              bedrockApiKey: '${SUMMARY_KEY}',
+              bedrockApiSecret: '${SUMMARY_KEY}',
+              bedrockApiSessionToken: '${SUMMARY_KEY}',
+              region: '${SUMMARY_REGION}',
+            },
+          },
+        });
+        const { headers } = handle.mock.calls[0][0];
+        expect(headers.authorization).toMatch(/Credential=summary-value.*us-west-1/);
+        expect(headers['x-amz-security-token']).toBe('summary-value');
+      },
+    );
+
     it('still uses a key the parameters set when users enter their own', async () => {
       const own = { apiKey: '${SUMMARY_KEY}' };
       const openAI = await send('openAI', { OPENAI_API_KEY: 'user_provided' }, endpoints, own);
@@ -4802,6 +4880,18 @@ describe('where a credential in `summarization.parameters` is sent', () => {
         ]),
       };
     };
+
+    it.each([false, true])(
+      'uses the Azure key variable for a self-summary with useResponsesApi %s',
+      async (useResponsesApi) => {
+        const { sent } = await send(server, {
+          azureOpenAIApiKey: '${SUMMARY_KEY}',
+          ...(useResponsesApi && { azureOpenAIBasePath: '${UNUSED}' }),
+          useResponsesApi,
+        });
+        expect(sent).toEqual([[expect.any(String), 'summary-value']]);
+      },
+    );
 
     const baseURL = `${SUMMARY}/${DEPLOYMENTS}`;
 
