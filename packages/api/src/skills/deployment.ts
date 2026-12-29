@@ -287,6 +287,8 @@ export class DeploymentSkillRegistry {
   constructor(
     private readonly directory: string | null,
     skills: DeploymentSkill[],
+    /** Names of skills that cannot be read now. No stored skill takes their place. */
+    private readonly unreadable: ReadonlySet<string> = new Set(),
   ) {
     for (const skill of skills) {
       this.skillsById.set(skill._id.toString(), skill);
@@ -311,6 +313,10 @@ export class DeploymentSkillRegistry {
 
   idByName(name: string): string | undefined {
     return this.skillsByName.get(name)?._id.toString();
+  }
+
+  isUnreadable(name: string): boolean {
+    return this.unreadable.has(name);
   }
 
   hasId(id: SkillId | undefined): boolean {
@@ -338,7 +344,7 @@ export class DeploymentSkillRegistry {
 
   namesByAccess(accessibleIds: Types.ObjectId[]): Set<string> {
     const accessibleSet = new Set(accessibleIds.map((id) => id.toString()));
-    const names = new Set<string>();
+    const names = new Set(this.unreadable);
     for (const skill of this.list()) {
       if (accessibleSet.has(skill._id.toString())) {
         names.add(skill.name);
@@ -622,6 +628,9 @@ export function layerSkillMethods<T extends DeploymentSkillBaseMethods>(
         const row = toSkillDetailRow(deployment);
         /* It keeps its name: one the user may not use does not hand it to a stored skill. */
         return !options?.accept || (await options.accept(row)) ? row : null;
+      }
+      if (own.isUnreadable(name)) {
+        return null;
       }
       const dbSkill = base.getSkillByName
         ? await base.getSkillByName(name, strip(accessibleIds), options)

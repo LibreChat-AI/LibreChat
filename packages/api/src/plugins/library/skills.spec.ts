@@ -356,6 +356,49 @@ describe('the skills of the plugins a person has', () => {
     expect(await list()).toBe(2);
   });
 
+  it('never hand their names to stored skills while their package cannot be read', async () => {
+    const who = caller();
+    const away = await add(who);
+    await add(who, { 'plugin.json': manifest('art'), 'skills/draw/SKILL.md': skill('draw') });
+    const [mine, other] = await Promise.all(
+      ['kit-report', 'zebra'].map((name) =>
+        db.createSkill({
+          name,
+          description: 'My own skill',
+          body: 'Mine',
+          author: new mongoose.Types.ObjectId(who.user.id),
+          authorName: 'Me',
+        }),
+      ),
+    );
+    const { findSkillIds, methods } = start({
+      store: {
+        ...store,
+        read: async (stored, app) => {
+          if ('pluginId' in stored && stored.pluginId === away) {
+            throw new Error('storage is away');
+          }
+          return store.read(stored, app);
+        },
+      },
+    });
+    const ids = [...(await findSkillIds(userOf(who))), mine.skill._id, other.skill._id];
+    expect(await methods.getSkillByName('kit-report', ids)).toBeNull();
+    expect((await methods.getSkillByName('art-draw', ids))?.body).toContain('draw');
+    expect((await methods.getSkillByName('zebra', ids))?.body).toBe('Mine');
+    const rows = [
+      await methods.listSkillsByAccess({ accessibleIds: ids, limit: 10 }),
+      await methods.listSkillsByAccess({
+        accessibleIds: ids,
+        limit: 10,
+        listed: { ...listed, author: who.user.id, on: ids.map(String) },
+      }),
+    ];
+    for (const { skills } of rows) {
+      expect(skills.map(({ name }) => name).sort()).toEqual(['art-draw', 'zebra']);
+    }
+  });
+
   it('refuses a stored package that was changed', async () => {
     const who = caller();
     await add(who);
@@ -581,23 +624,53 @@ describe('the skills of the plugins a person has', () => {
     }
   });
 
-  it('deletes the packages used longest ago over the limit and unpacks them again', async () => {
-    const who = caller();
-    const text = 'Long. '.repeat(400);
-    await add(who, kit({ 'skills/report/reference/style.md': text }));
-    await add(who, {
-      'plugin.json': manifest('art'),
-      'skills/draw/SKILL.md': skill('draw', '', text),
-    });
-    const small = await AppService({
-      config: { agentPlugins: { library: { cacheBytes: 1024 } } },
-    });
-    const { findSkillIds, methods } = start({ loadConfig: async () => small });
-    const ids = await findSkillIds(userOf(who));
-    for (const id of [...ids, ...ids]) {
-      expect(await methods.getSkillById(id)).not.toBeNull();
+  describe('over the limit of the folder', () => {
+    async function setup(cacheBytes: number) {
+      const who = caller();
+      const text = 'Long. '.repeat(400);
+      await add(who, kit({ 'skills/report/reference/style.md': text }));
+      await add(who, {
+        'plugin.json': manifest('art'),
+        'skills/draw/SKILL.md': skill('draw', '', text),
+      });
+      const app = await AppService({ config: { agentPlugins: { library: { cacheBytes } } } });
+      const skills = start({ loadConfig: async () => app });
+      const ids = await skills.findSkillIds(userOf(who));
+      const readAll = async () => {
+        for (const id of ids) {
+          expect(await skills.methods.getSkillById(id)).not.toBeNull();
+        }
+      };
+      return { ...skills, ids, readAll };
     }
-    expect(disk.getDownloadStream).toHaveBeenCalledTimes(4);
+
+    it('takes up a dropped package again for as long as its files are there', async () => {
+      const { readAll } = await setup(4000);
+      await readAll();
+      await readAll();
+      await readAll();
+      expect(disk.getDownloadStream).toHaveBeenCalledTimes(2);
+    });
+
+    it('deletes the files at once where the dropped ones take too much', async () => {
+      const { ids, methods, openFile, readAll } = await setup(1024);
+      const files = (await Promise.all(ids.map((id) => methods.listSkillFiles(id)))).flat();
+      await readAll();
+      await readAll();
+      expect(disk.getDownloadStream.mock.calls.length).toBeGreaterThanOrEqual(4);
+      const [{ filepath }] = files;
+      const base = path.resolve(filepath, '../../../../..');
+      for (let tries = 0; (await fs.readdir(base)).length > 1 && tries < 100; tries++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(await fs.readdir(base)).toHaveLength(1);
+      /** A file that was listed before is still found. */
+      const chunks: Buffer[] = [];
+      for await (const chunk of await openFile(filepath)) {
+        chunks.push(Buffer.from(chunk));
+      }
+      expect(Buffer.concat(chunks).toString()).toContain('Long.');
+    });
   });
 });
 

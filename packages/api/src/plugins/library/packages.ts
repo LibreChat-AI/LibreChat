@@ -36,7 +36,7 @@ export interface PackageCache<T> {
 export const hasCode = (error: unknown, code: string | number): boolean =>
   typeof error === 'object' && error !== null && 'code' in error && error.code === code;
 
-/** A file that was listed can still be read for this long after its package was dropped. */
+/** A file that was listed can be opened for this long after its package was dropped. */
 const GRACE_MS = 10 * 60_000;
 /** A package that no run used for this long is dropped. */
 const IDLE_MS = 24 * 60 * 60_000;
@@ -52,7 +52,12 @@ interface Entry<T> {
   usedAt: number;
   loading: Promise<Unpacked<T>>;
   root?: string;
+  /** Deletes the files of a dropped one. */
+  ending?: NodeJS.Timeout;
 }
+
+const sizeOf = (entries: Iterable<Entry<unknown>>): number =>
+  [...entries].reduce((sum, { size }) => sum + size, 0);
 
 /**
  * Unpacks stored packages into a folder that only this process uses, each version once. The files
@@ -65,34 +70,59 @@ export function createPackageCache<T>({
 }: PackageCacheDeps<T>): PackageCache<T> {
   /** In the order of their last use. */
   const entries = new Map<string, Entry<T>>();
+  /** Dropped ones whose files are still there, for whoever asks for them again. */
+  const retired = new Map<string, Entry<T>>();
   /** By folder, for as long as the folder is there. */
   const folders = new Map<string, { stored: StoredPackage; sizes: ReadonlyMap<string, number> }>();
   let base: string | undefined;
   let limit = 0;
   const limitReads = createConcurrencyLimiter(1);
 
-  async function discard(root: string): Promise<void> {
+  const remove = (root: string): Promise<void> =>
+    fs.promises.rm(root, { recursive: true, force: true }).catch(() => undefined);
+
+  function discard(root: string): Promise<void> {
     folders.delete(root);
-    await fs.promises.rm(root, { recursive: true, force: true }).catch(() => undefined);
+    return remove(root);
   }
 
-  function drop(key: string, { root }: Entry<T>): void {
+  function retire(key: string, entry: Entry<T>, root: string): void {
     entries.delete(key);
-    if (root !== undefined) {
-      setTimeout(() => void discard(root), GRACE_MS).unref();
+    retired.set(key, entry);
+    entry.ending = setTimeout(() => {
+      if (retired.get(key) === entry) {
+        retired.delete(key);
+      }
+      void discard(root);
+    }, GRACE_MS).unref();
+  }
+
+  /** The dropped ones may take as much again as those in use. Beyond that they go at once. */
+  function trimRetired(): void {
+    let total = sizeOf(retired.values());
+    for (const [key, { root, size }] of retired) {
+      if (total <= limit) {
+        return;
+      }
+      retired.delete(key);
+      total -= size;
+      if (root !== undefined) {
+        void remove(root);
+      }
     }
   }
 
   function trim(): void {
-    let total = [...entries.values()].reduce((sum, { size }) => sum + size, 0);
+    let total = sizeOf(entries.values());
     const oldest = Date.now() - IDLE_MS;
     for (const [key, entry] of entries) {
       const isOver = total > limit && entries.size > 1;
       if (entry.root !== undefined && (isOver || entry.usedAt < oldest)) {
-        drop(key, entry);
+        retire(key, entry, entry.root);
         total -= entry.size;
       }
     }
+    trimRetired();
   }
 
   function getBase(): string {
@@ -140,11 +170,15 @@ export function createPackageCache<T>({
 
   function load(stored: StoredPackage): Promise<Unpacked<T>> {
     const key = keyOf(stored);
-    const known = entries.get(key);
+    const known = entries.get(key) ?? retired.get(key);
     if (known) {
       known.usedAt = Date.now();
       entries.delete(key);
       entries.set(key, known);
+      if (retired.delete(key)) {
+        clearTimeout(known.ending);
+        trim();
+      }
       return known.loading;
     }
     const entry: Entry<T> = { size: stored.size, usedAt: Date.now(), loading: read(stored) };
@@ -198,7 +232,8 @@ export function createPackageCache<T>({
       const key = keyOf(stored);
       const entry = entries.get(key);
       if (entry?.root === current.root) {
-        drop(key, entry);
+        entries.delete(key);
+        setTimeout(() => void discard(current.root), GRACE_MS).unref();
       }
       const again = await openWhole((await load(stored)).root + rest, size);
       if (!again) {
