@@ -444,7 +444,6 @@ const getRoleSource = (kind, label, tokenset, userinfo) =>
  */
 async function selectOpenIdSyncRole({
   account,
-  username,
   tokenset,
   claims,
   userinfo,
@@ -457,7 +456,7 @@ async function selectOpenIdSyncRole({
 
   if (account.role === SystemRoles.ADMIN) {
     logger.info(
-      `[openidStrategy] OpenID role sync skipped for ${username}; existing ADMIN role is not managed by generic role sync`,
+      `[openidStrategy] OpenID role sync skipped for ${account.username}; existing ADMIN role is not managed by generic role sync`,
     );
     return account.role;
   }
@@ -565,7 +564,7 @@ async function resolveOpenIdClaimsRole(account, claimsContext) {
 }
 
 /** Moves the request-local `user` into the role `claimsRole` decided, before the final update. */
-function applyOpenIdClaimsRole(user, username, { role, adminRoleGranted, demoted }) {
+function applyOpenIdClaimsRole(user, { role, adminRoleGranted, demoted }) {
   if (adminRoleGranted) {
     logger.info(
       `[openidStrategy] User ${user._id} is an admin based on role: ${process.env.OPENID_ADMIN_ROLE}`,
@@ -580,7 +579,7 @@ function applyOpenIdClaimsRole(user, username, { role, adminRoleGranted, demoted
   const syncedFrom = demoted ? SystemRoles.USER : user.role;
   if (!adminRoleGranted && role !== syncedFrom) {
     logger.info(
-      `[openidStrategy] OpenID role sync updated role for ${username}: ${syncedFrom || 'unset'} -> ${role}`,
+      `[openidStrategy] OpenID role sync updated role for ${user.username}: ${syncedFrom || 'unset'} -> ${role}`,
     );
   }
   user.role = role;
@@ -730,7 +729,7 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
     idOnTheSource: lookup.idOnTheSource,
   };
 
-  const claimsContext = { username, tokenset, claims, userinfo, resolvedOverageGroups };
+  const claimsContext = { tokenset, claims, userinfo, resolvedOverageGroups };
   let claimsRole;
   if (user) {
     user = applyOpenIDProfile(user, profile);
@@ -754,7 +753,7 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
 
   const roleBeforeClaims = user.role;
   claimsRole ??= await resolveOpenIdClaimsRole(user, claimsContext);
-  applyOpenIdClaimsRole(user, username, claimsRole);
+  applyOpenIdClaimsRole(user, claimsRole);
 
   /**
    * The earlier login-policy check ran with the role the account had before this token's
