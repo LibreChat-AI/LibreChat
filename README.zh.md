@@ -51,21 +51,24 @@
   </a>
 </p>
 
-## 🚀 v0.8.9 新特性
+## 🚀 v0.9.0 新特性
 
-- **聊天项目：** 通过共享指令和参考文件来组织对话。
-- **账户保护：** 注册 passkey、更改电子邮箱，并管理更强大的账户安全控制。
-- **Agent Channels（测试版）：** 将 Agents 连接到 Slack，支持账号关联、审批和反馈。
-- **后台响应（Background Responses）：** 保存、查看、取消和恢复 Agent API 响应，且不依赖于聊天连接。
-- **SDK 支持的 Agents（实验性）：** 注册具有已授权主机工具访问权限的本地或远程运行时。
-- **工具与提示词：** 在目录和 Agent 指令中使用 MCP Apps、延迟加载的工具搜索（Tool Search）、更清晰的审批流程以及 Langfuse 提示词。
-- **BYOM（高度实验性）：** 注册个人机器、为每个聊天选择工作区、复制附件，并跟踪拉取请求。
-- **Agent controls:** 可直接在对话中回答 Ask User 问题，并通过更清晰的任务进度跟踪可恢复的后台 Subagents。
-- **模型：** 新增 Gemini 4 Hydrogen、GPT-6.1 Terra、Claude Fable 5.2、GPT Image 2.6 Sunburst/Flare，以及限制访问的 Mythos 5.2/GPT-6 Cyber。
-- **界面优化：** 部署主题、聊天控件、通知、从右到左布局、恢复草稿、思考设置和朗读功能。
-- **性能与安全：** 聊天加载更快，输入框重新渲染次数更少，Node.js 安全更新，并强化了身份验证、文件和工具方面的安全防护。
+- **共享项目：** 将项目共享给他人或群组。成员可以使用项目的指令和文件，而聊天始终保持私密，除非其作者主动共享。
+- **Slack（测试版）：** 在频道中提及 Agent，或直接给它发消息。它会在消息列中回复、读取文件，并在 Slack 中请求批准。
+- **自动化（实验性）：** 让 Agent 单次运行或定时运行，也可以在 GitHub 或 Linear 中发生特定事件时，或在 webhook 被调用时运行。
+- **Agent 密钥：** 在 Agent 上保存密钥和令牌，并选择哪些工具可以使用它们。这些值不会写入提示词，保存后任何人都无法再读取。
+- **Artifacts：** Agents 可以将网页、文档和图表保存到独立页面，支持版本、共享、公开链接，以及来自 MCP 服务器的实时数据。您可以直接在 Artifact 上圈画，向 Agent 说明您的意思，也可以给其他人留下备注。聊天中的 Artifacts 保持不变。
+- **图像编辑：** 使用 OpenAI Image Tools 时，可以在图像上标记一个区域，并描述那里需要如何修改。
+- **市场：** 发布您的提示词、Skills、MCP 服务器和 Agents，并安装其他人分享的内容。
+- **Skills：** 从 GitHub 安装 Skills，还可以让 Agents 提出改进建议，由您批准。
+- **侧边聊天：** 在当前聊天旁边打开第二个聊天，并可针对选中的文本进行引用、提问或语音输入。
+- **您自己的电脑（实验性）：** 运行 `lc-code setup`（来自 `@librechat/code`），Agents 就可以在您电脑上的文件夹中工作，访问权限由您决定。
+- **A2A 与 Agents API：** 与运行在其他系统上的 Agents 聊天，将您的 Agents 提供给这些系统使用，还可以通过任意 OpenAI SDK 调用您的 Agents，现在支持双向传输文件。
+- **模型：** Claude Opus 5.6 和 Sonnet 5.6、GPT-6.3 Astra、GPT-6.2 Astra 和 Sol、Gemini 4 Carbon 和 Neon，以及 Gemini Helium。如果管理员已添加 Mistral，还可以使用 Mistral 5 Flash 和 Nano。
 
-阅读 [完整的 v0.8.9 更新日志](https://www.librechat.ai/changelog/v0.8.9)。
+升级之前，请先阅读[需要预先更改的内容](https://www.librechat.ai/changelog/v0.9.0#upgrade-notes)，以及 [Config v1.3.21](https://www.librechat.ai/changelog/config_v1.3.21) 中有变更的设置。
+
+阅读[完整的 v0.9.0 更新日志](https://www.librechat.ai/changelog/v0.9.0)。
 
 # ✨ 功能特性
 
@@ -76,7 +79,7 @@
   - [自定义端点](https://www.librechat.ai/docs/quick_start/custom_endpoints)：在 LibreChat 中使用任何兼容 OpenAI 的 API，无需代理
   - 兼容[本地和远程 AI 提供商](https://www.librechat.ai/docs/configuration/librechat_yaml/ai_endpoints)：
     - Ollama, [AMD Lemonade](https://lemonade-server.ai/), groq, Cohere, Mistral AI, Apple MLX, koboldcpp, together.ai,
-    - OpenRouter, Helicone, Perplexity, ShuttleAI, Deepseek, Qwen 等
+    - OpenRouter, Helicone, Perplexity, ShuttleAI, Deepseek, Qwen, Scaleway 等
 
 - 🔧 **[Code Interpreter API](https://www.librechat.ai/docs/features/code_interpreter)**: 
   - 在沙盒中安全执行 Python、Node.js (JS/TS)、Go、C/C++、Java、PHP、Rust 和 Fortran 代码
@@ -86,7 +89,7 @@
 
 - 🔦 **Agents 与工具集成**：  
   - **[LibreChat Agents](https://www.librechat.ai/docs/features/agents)**:
-    - 无代码自定义助手：构建专业的 AI 驱动助手
+    - 无代码 Agent 构建器：构建专业的 AI 驱动助手
     - Agent 市场：发现并部署社区构建的 Agents
     - 协作共享：与特定用户和群组共享 Agents
     - 灵活可扩展：支持使用 MCP 服务器、工具、文件搜索、代码执行等
@@ -94,7 +97,7 @@
     - [Agent 插件](https://www.librechat.ai/docs/features/agent_plugins)：实验性地将部署级 Skills 和 MCP 服务器打包为启动时加载的软件包
     - [Subagents](https://www.librechat.ai/docs/features/subagents)：将专注的任务委派给拥有各自独立上下文窗口的隔离子 Agent 运行
     - Agent 管理 API：通过绑定部署的 OIDC 客户端自动化管理 Agent、文件和 Skill
-    - 附加代码工作区：让 Agents 在受管或个人工作区中检查、搜索、编辑并运行命令(高度实验性)
+    - 附加代码工作区：让 Agents 在受管或个人工作区中检查、搜索、编辑并运行命令（高度实验性）
     - 兼容自定义端点、OpenAI、Azure、Anthropic、AWS Bedrock、Google、Vertex AI、Responses API 等
     - 工具支持 [Model Context Protocol (MCP)](https://modelcontextprotocol.io/clients#librechat)
 

@@ -8,6 +8,7 @@ import type { Response } from 'express';
 import type { AppConfigServiceDeps } from './service';
 import type { ServerRequest } from '~/types/http';
 import { applyLoadedConfig, recordLoadedConfig, applyStackTraceLimit } from './runtime';
+import { getDocumentService, setDocumentService } from '~/files/documents/service';
 import { getConfigDigest, resetConfigDigestForTests } from '~/telemetry/digest';
 import { startRespServer } from '~/cache/__tests__/resp.helper';
 import { createCustomConfigLoader } from './loader';
@@ -175,6 +176,28 @@ describe('applyLoadedConfig', () => {
     await expect(restarted.reloadBaseConfig()).resolves.toMatchObject({ ok: false });
     expect(Error.stackTraceLimit).toBe(25);
     expect(getConfigDigest()).toBe(digest);
+  });
+
+  it('changes who reads documents only together with the rest of the configuration', async () => {
+    const runtime = createRuntime();
+    runtime.setText('version: 1.3.18\nfileConfig:\n  extractionService: {}\n');
+    try {
+      await runtime.load(false);
+      expect(getDocumentService()).toBeUndefined();
+      await runtime.getAppConfig({ baseOnly: true });
+      const service = getDocumentService();
+      expect(service).toBeDefined();
+
+      runtime.setText('version: 1.3.18\n');
+      runtime.buildConfig.mockRejectedValueOnce(new Error('reload failed'));
+      await expect(runtime.reloadBaseConfig()).resolves.toMatchObject({ ok: false });
+      expect(getDocumentService()).toBe(service);
+
+      await expect(runtime.reloadBaseConfig()).resolves.toEqual({ ok: true });
+      expect(getDocumentService()).toBeUndefined();
+    } finally {
+      setDocumentService();
+    }
   });
 
   it('keeps local YAML and runtime identity when another process replaces the shared base', async () => {

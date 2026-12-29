@@ -19,11 +19,12 @@ export const isTextKey = (key: TextKey | undefined): key is TextKey =>
   typeof key === 'string' ? /^[a-fA-F0-9]{64}$/.test(key) : key?.length === KEY_BYTES;
 
 /** Domain-separated from credential encryption, so a derived key opens only what its label names. */
-export function deriveKey(hexKey: string, label: string, bytes: number = KEY_BYTES): Buffer {
-  if (!isTextKey(hexKey)) {
+export function deriveKey(source: TextKey, label: string, bytes: number = KEY_BYTES): Buffer {
+  if (!isTextKey(source)) {
     throw new Error('Private message encryption is unavailable.');
   }
-  return Buffer.from(hkdfSync('sha256', Buffer.from(hexKey, 'hex'), '', label, bytes));
+  const secret = typeof source === 'string' ? Buffer.from(source, 'hex') : source;
+  return Buffer.from(hkdfSync('sha256', secret, '', label, bytes));
 }
 
 export const deriveTextKey = (hexKey: string): Buffer =>

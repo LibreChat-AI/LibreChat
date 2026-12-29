@@ -16,6 +16,7 @@ export interface ProcessPresenceDependencies extends ProcessPresenceMethods {
   onError: (error: unknown) => void;
   /** True while this process drains its own runs before it exits: it then only renews. */
   isDraining?: () => boolean;
+  publicationFloor?: () => Date;
   ttlMs?: number;
   beatMs?: number;
 }
@@ -26,6 +27,8 @@ export interface ProcessPresence {
   id: () => Promise<string | undefined>;
   /** Whether that process is gone. False whenever this one cannot be sure of it. */
   isGone: (processId: string) => Promise<boolean>;
+  /** For abandoned receipts only. Without an owner id, every other process is a possible owner. */
+  canRecover: (processId?: string, preparedAt?: Date) => Promise<boolean>;
   /** Adds what is ended for a gone process, in the order it was added. */
   onGone: (end: LostWorkEnder) => void;
   /** Records this process, keeps the record fresh and ends what gone processes left. */
@@ -44,6 +47,7 @@ export function createProcessPresence({
   beatMs = BEAT_MS,
   onError,
   isDraining = () => false,
+  publicationFloor,
   ...store
 }: ProcessPresenceDependencies): ProcessPresence {
   const own = randomUUID();
@@ -69,7 +73,13 @@ export function createProcessPresence({
   async function beat(): Promise<boolean> {
     const started = performance.now();
     try {
-      const kept = await store.renewProcessPresence(own, ttlMs);
+      // Teardown can clear the publication tracker at its deadline while writes are
+      // still unwinding. Renew the lease without advancing the floor during shutdown.
+      const kept = await store.renewProcessPresence(
+        own,
+        ttlMs,
+        isDraining() ? undefined : publicationFloor?.(),
+      );
       const now = performance.now();
       /* Half a lease between two renewals: this server or its database was disturbed. */
       if (steady == null || !kept || now - renewed > ttlMs / 2) steady = now;
@@ -132,6 +142,11 @@ export function createProcessPresence({
       return fresh() ? own : undefined;
     },
     isGone,
+    async canRecover(processId, preparedAt) {
+      if (processId === own || !(await beat())) return false;
+      const target = processId ? { id: processId, preparedAt } : { except: own, preparedAt };
+      return !(await store.hasLiveProcess(target, graceMs)) && settled();
+    },
     onGone: (end) => void enders.push(end),
     start,
     stop() {

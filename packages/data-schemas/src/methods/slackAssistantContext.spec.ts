@@ -4,15 +4,35 @@ import {
   SLACK_ASSISTANT_CONTEXT_TTL_MS,
   createSlackAssistantContextStorage,
 } from './slackAssistantContext';
+import { createChannelRunModel, createChannelLaneModel } from '~/models/channelRun';
 import { createSlackAssistantContextModel } from '~/models/slackAssistantContext';
+import { createSlackUserPreferenceModel } from '~/models/slackUserPreference';
+import { createChannelIdentityModel } from '~/models/channelIdentity';
+import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
 import { eraseChannelPersistenceForUser } from './channelErasure';
+import { createResponseScopeModel } from '~/models/responseScope';
+import { createStoredResponseModel } from '~/models/response';
 import { createAgentChannelModel } from '~/models/channel';
+import { createAclEntryModel } from '~/models/aclEntry';
 import { tenantStorage } from '~/config/tenantContext';
 import { closeResponseScopes } from './responseScope';
 import { retireAgentChannel } from './channelScope';
 
 describe('Slack assistant thread context storage', () => {
   const db = new mongoose.Mongoose();
+  /** Every model whose indexes the methods below wait for. */
+  const models = [
+    createSlackAssistantContextModel(db),
+    createAgentChannelModel(db),
+    createSlackUserPreferenceModel(db),
+    createSlackWorkspaceModel(db),
+    createChannelIdentityModel(db),
+    createChannelRunModel(db),
+    createChannelLaneModel(db),
+    createResponseScopeModel(db),
+    createStoredResponseModel(db),
+    createAclEntryModel(db),
+  ];
   let mongo: MongoMemoryServer;
   const baseKey = {
     tenantId: 'org-a',
@@ -27,6 +47,8 @@ describe('Slack assistant thread context storage', () => {
   beforeAll(async () => {
     mongo = await MongoMemoryServer.create();
     await db.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
+    /** Built once, so that no first write of a test waits for them. */
+    await Promise.all(models.map((model) => model.createIndexes()));
   });
 
   afterAll(async () => {
@@ -35,7 +57,26 @@ describe('Slack assistant thread context storage', () => {
   });
 
   beforeEach(async () => {
-    await db.connection.dropDatabase();
+    await Promise.all(models.map((model) => model.collection.deleteMany({})));
+  });
+
+  it('creates its indexes before the first write', async () => {
+    const model = createSlackAssistantContextModel(db);
+    /** Without the indexes from `beforeAll`, and with a store that has not looked for them yet. */
+    await model.collection.drop();
+    await scoped('org-a', () =>
+      createSlackAssistantContextStorage(db).upsert({
+        ...baseKey,
+        userId: 'user-1',
+        viewedChannelId: 'C100',
+        viewedTeamId: 'T1',
+        eventAtUs: 1000,
+        now: Date.UTC(2026, 0, 1, 12, 0, 0),
+      }),
+    );
+
+    const built = (await model.listIndexes()).map((index) => index.key);
+    expect(built).toEqual(expect.arrayContaining(model.schema.indexes().map(([key]) => key)));
   });
 
   it('stores, updates, clears, orders by eventAtUs, and expires viewed channel context', async () => {

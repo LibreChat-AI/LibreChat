@@ -1,4 +1,9 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
+import {
+  dataService,
+  reportAppRevision,
+  reportRumWithholdMessageBodies,
+} from 'librechat-data-provider';
 import useRum from './useRum';
 
 const mockGetSessionId = jest.fn<string | undefined, []>();
@@ -7,9 +12,21 @@ const mockStopSessionRecorder = jest.fn();
 const mockResumeSessionRecorder = jest.fn();
 const mockAddAction = jest.fn();
 const mockSetGlobalAttributes = jest.fn();
+const mockSetWithholdMessageBodies = jest.fn();
 const mockUseGetStartupConfig = jest.fn();
 const mockUseAuthContext = jest.fn();
 const mockUseLocation = jest.fn();
+
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return {
+    ...actual,
+    dataService: {
+      ...actual.dataService,
+      peekStartupConfig: jest.fn(),
+    },
+  };
+});
 
 jest.mock('./browser', () => ({
   __esModule: true,
@@ -20,6 +37,7 @@ jest.mock('./browser', () => ({
     resumeSessionRecorder: () => mockResumeSessionRecorder(),
     getSessionId: () => mockGetSessionId(),
     setGlobalAttributes: (...args: unknown[]) => mockSetGlobalAttributes(...args),
+    setWithholdMessageBodies: (...args: unknown[]) => mockSetWithholdMessageBodies(...args),
   },
 }));
 
@@ -101,6 +119,7 @@ describe('useRum', () => {
         service: 'librechat-web',
         tracePropagationTargets: ['https://librechat.example.com'],
         url: 'https://rum.example.com',
+        withholdMessageBodies: true,
       });
     });
 
@@ -447,6 +466,7 @@ describe('useRum', () => {
         service: 'librechat-web',
         tracePropagationTargets: undefined,
         url: '/api/rum',
+        withholdMessageBodies: true,
       });
     });
 
@@ -699,5 +719,172 @@ describe('useRum', () => {
       expect(startClientLogs).not.toHaveBeenCalled();
       expect(stopClientLogs).toHaveBeenCalled();
     });
+  });
+
+  it('updates message-body withholding across sign-in, settings changes and sign-out without stale values', async () => {
+    const peek = jest.mocked(dataService.peekStartupConfig);
+    try {
+      const publicRum = {
+        provider: 'hyperdx' as const,
+        enabled: true,
+        url: 'https://rum.example.com',
+        serviceName: 'librechat-web',
+        authMode: 'publicToken' as const,
+        publicToken: 'public-token',
+        sessionReplay: { enabled: true },
+        advancedNetworkCapture: true,
+        withholdMessageBodies: false,
+      };
+      let startup: { isFetched: boolean; data?: { rum?: typeof publicRum } } = {
+        isFetched: true,
+        data: { rum: publicRum },
+      };
+      mockUseAuthContext.mockReturnValue({
+        isAuthenticated: false,
+        token: undefined,
+        user: undefined,
+      });
+      mockUseGetStartupConfig.mockImplementation(() => startup);
+      reportAppRevision('app1.rev1', true);
+
+      const { rerender, unmount } = renderHook(() => useRum());
+      await waitFor(() =>
+        expect(mockInit).toHaveBeenCalledWith(
+          expect.objectContaining({ withholdMessageBodies: false }),
+        ),
+      );
+
+      // Sign-in transition: startup config is temporarily absent -> fail closed.
+      mockUseAuthContext.mockReturnValue({
+        isAuthenticated: true,
+        token: 'jwt-token',
+        user: { id: 'user-1', role: 'USER' },
+      });
+      startup = { isFetched: false, data: undefined };
+      rerender();
+      expect(mockSetWithholdMessageBodies).toHaveBeenLastCalledWith(true);
+
+      // Authenticated config arrives -> applies without requiring re-init.
+      startup = { isFetched: true, data: { rum: { ...publicRum, withholdMessageBodies: false } } };
+      rerender();
+      expect(mockSetWithholdMessageBodies).toHaveBeenLastCalledWith(false);
+
+      // Server settings change mid-session -> fail closed immediately, then apply peeked rule.
+      peek.mockResolvedValueOnce({
+        data: { rum: { ...publicRum, withholdMessageBodies: true } } as never,
+        settings: 'rev2',
+      });
+      act(() => reportAppRevision('app1.rev2'));
+      expect(mockSetWithholdMessageBodies).toHaveBeenLastCalledWith(true);
+      await waitFor(() => expect(peek).toHaveBeenCalledTimes(1));
+      expect(mockSetWithholdMessageBodies).toHaveBeenLastCalledWith(true);
+
+      // Route navigation and remount keep the live peeked rule rather than reverting to stale startupConfig.
+      mockUseLocation.mockReturnValue({ pathname: '/c/conversation-456' });
+      rerender();
+      expect(mockSetWithholdMessageBodies).toHaveBeenLastCalledWith(true);
+      const remounted = renderHook(() => useRum());
+      await waitFor(() =>
+        expect(mockInit).toHaveBeenLastCalledWith(
+          expect.objectContaining({ withholdMessageBodies: true }),
+        ),
+      );
+      remounted.unmount();
+
+      // Rolling update mismatch keeps fail-closed mode, then recovers on retry after cooldown.
+      const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(100_000);
+      try {
+        peek.mockResolvedValueOnce({
+          data: { rum: { ...publicRum, withholdMessageBodies: false } } as never,
+          settings: 'rev1',
+        });
+        act(() => reportAppRevision('app1.rev2b'));
+        await waitFor(() => expect(peek).toHaveBeenCalledTimes(2));
+        expect(mockSetWithholdMessageBodies).toHaveBeenLastCalledWith(true);
+
+        // Retry of the same revision succeeds after cooldown and applies false.
+        nowSpy.mockReturnValue(106_000);
+        peek.mockResolvedValueOnce({
+          data: { rum: { ...publicRum, withholdMessageBodies: false } } as never,
+          settings: 'rev2b',
+        });
+        act(() => reportAppRevision('app1.rev2b'));
+        await waitFor(() => expect(mockSetWithholdMessageBodies).toHaveBeenLastCalledWith(false));
+      } finally {
+        nowSpy.mockRestore();
+      }
+
+      // Direct RUM policy header updates mid-session even without x-app-revision (updateNotice: false).
+      act(() => reportRumWithholdMessageBodies('1'));
+      expect(mockSetWithholdMessageBodies).toHaveBeenLastCalledWith(true);
+      act(() => reportRumWithholdMessageBodies('0'));
+      expect(mockSetWithholdMessageBodies).toHaveBeenLastCalledWith(false);
+
+      // Replay route transition on an unredacted install does not force a strict cycle.
+      mockSetWithholdMessageBodies.mockClear();
+      mockInit.mockClear();
+      mockUseLocation.mockReturnValue({ pathname: '/login/2fa' });
+      rerender();
+      await waitFor(() =>
+        expect(mockInit).toHaveBeenCalledWith(
+          expect.objectContaining({ disableReplay: true, withholdMessageBodies: false }),
+        ),
+      );
+      expect(mockSetWithholdMessageBodies).not.toHaveBeenCalledWith(true);
+
+      // Sign-out clears startupConfig -> immediately resets fail closed.
+      mockUseAuthContext.mockReturnValue({
+        isAuthenticated: false,
+        token: undefined,
+        user: undefined,
+      });
+      startup = { isFetched: false, data: undefined };
+      rerender();
+      expect(mockSetWithholdMessageBodies).toHaveBeenLastCalledWith(true);
+      unmount();
+
+      // Remount after relaxing from revA -> revB still detects restoring revA.
+      const strictRum = { ...publicRum, withholdMessageBodies: true };
+      mockUseAuthContext.mockReturnValue({
+        isAuthenticated: true,
+        token: 'jwt-token',
+        user: { id: 'user-1', role: 'USER' },
+      });
+      startup = { isFetched: true, data: { rum: strictRum } };
+      mockUseLocation.mockReturnValue({ pathname: '/c/conversation-789' });
+      reportAppRevision('app1.revA', true);
+      peek.mockClear();
+      const firstMount = renderHook(() => useRum());
+      await waitFor(() =>
+        expect(mockInit).toHaveBeenLastCalledWith(
+          expect.objectContaining({ withholdMessageBodies: true }),
+        ),
+      );
+      peek.mockResolvedValueOnce({
+        data: { rum: { ...strictRum, withholdMessageBodies: false } } as never,
+        settings: 'revB',
+      });
+      act(() => reportAppRevision('app1.revB'));
+      await waitFor(() => expect(mockSetWithholdMessageBodies).toHaveBeenLastCalledWith(false));
+      firstMount.unmount();
+
+      const afterRemount = renderHook(() => useRum());
+      await waitFor(() =>
+        expect(mockInit).toHaveBeenLastCalledWith(
+          expect.objectContaining({ withholdMessageBodies: false }),
+        ),
+      );
+      peek.mockResolvedValueOnce({
+        data: { rum: { ...strictRum, withholdMessageBodies: true } } as never,
+        settings: 'revA',
+      });
+      act(() => reportAppRevision('app1.revA'));
+      expect(mockSetWithholdMessageBodies).toHaveBeenLastCalledWith(true);
+      await waitFor(() => expect(peek).toHaveBeenCalledTimes(2));
+      afterRemount.unmount();
+    } finally {
+      peek.mockReset();
+      reportAppRevision(undefined, true);
+    }
   });
 });

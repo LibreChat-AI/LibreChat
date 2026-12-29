@@ -1,13 +1,14 @@
-import type { ResponseOwner, ResponseStorage, StoredResponseRecord } from '@librechat/data-schemas';
+import type { ResponseOwner, StoredResponseRecord } from '@librechat/data-schemas';
+import type { ResponseCancellationDependencies, ResponseCompletionRecord } from './completion';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
-import type { ResponseFileCipherFactory } from '../remote/fileCipher';
+import type { OwnerTextFactory } from '~/protection/private/owner';
 import type { ResponseCheckpointIdentity } from './checkpoint';
-import type { ResponseCompletionRecord } from './completion';
 import type { A2APausedTask } from '../a2a/model';
 import type { ResponseError } from './types';
 import {
   createResponseCompletion,
   createResponseExecutionRelease,
+  requestResponseCancellation,
   createResponseExecutionConfirmation,
 } from './completion';
 import { buildPendingBackgroundResponse } from './background';
@@ -26,9 +27,8 @@ export const RUN_LOST: ResponseError = {
 /** Why a run is ended for its caller, where its owner did not stop it. */
 type Ending = { error: ResponseError; lost?: boolean };
 
-export interface ResponseRetirementDependencies {
-  getFileCipher?: ResponseFileCipherFactory;
-  storage: ResponseStorage;
+export interface ResponseRetirementDependencies extends ResponseCancellationDependencies {
+  getOwnerText?: OwnerTextFactory;
   jobs: Pick<
     GenerationJobManagerClass,
     'getJob' | 'abortJob' | 'finishProviderTerminalPersistence'
@@ -87,7 +87,7 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
   const recover =
     deps.recoverTerminal ??
     createResponseCompletion({
-      getFileCipher: deps.getFileCipher,
+      getOwnerText: deps.getOwnerText,
       storage: deps.storage,
       confirmExecution: createResponseExecutionConfirmation(deps.jobs),
       cleanupCheckpoint:
@@ -325,7 +325,7 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
     // Only a Stop records its intent. A refusal tried again must not read its own as the owner's.
     let record = refusal
       ? await deps.storage.read(owner, responseId)
-      : await deps.storage.requestCancellation(owner, responseId, (deps.now ?? Date.now)());
+      : await requestResponseCancellation(deps, owner, responseId, (deps.now ?? Date.now)());
     // A refusal is about the decision it was given for. By now another one may wait for its worker.
     const decided = refusal?.record ?? record;
     if (decided?.resume) await deps.releaseDecision?.(decided);
@@ -347,7 +347,10 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
       cancelStopped(record);
       return 'stopped';
     }
-    if (record.pendingTerminal) {
+    if (
+      record.pendingTerminal ||
+      (!refusal && record.preparedTerminal && record.cancellationRequestedAt == null)
+    ) {
       const recovered = await recover(record);
       if (terminal(recovered)) {
         cancelStopped(recovered, record);
@@ -480,7 +483,33 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
       }
       if (current.generationCreatedAt !== epoch)
         throw new Error('Response retirement journal changed');
-      if (terminal(current) || current.pendingTerminal || current.preparedTerminal) return;
+      if (terminal(current) || current.pendingTerminal) return;
+      if (current.preparedTerminal) {
+        // A lost-provider claim has fenced the worker. Stage its answer before the
+        // cleanup abort can be mistaken for a user Stop.
+        const prepared = current.preparedTerminal;
+        // A recorded Stop instead follows the ordinary cancellation path after drain.
+        if (
+          !refusal?.lost ||
+          stopped.status !== 'running' ||
+          current.cancellationRequestedAt != null
+        )
+          return;
+        if (
+          prepared.providerExecutionId !== providerExecutionId ||
+          prepared.ownerId !== providerExecutionOwnerId
+        )
+          throw new Error('Response retirement attempt changed');
+        const saved = await deps.storage.stageTerminal(
+          owner,
+          responseId,
+          { execution: current },
+          prepared,
+          { receipt: prepared },
+        );
+        if (!saved.ok) throw new Error('Response retirement receipt conflicted');
+        return;
+      }
       if (!refusal && current.cancellationRequestedAt == null)
         throw new Error('Response cancellation intent is unavailable');
       if (current.review && (!proof.checkpointNamespace || !deps.cleanupCheckpoint)) return;

@@ -3,11 +3,7 @@ import { cn, useLocalize } from '@librechat/client';
 import { MessageCircleQuestion, TriangleAlert } from 'lucide-react';
 import type { Agents, PartMetadata } from 'librechat-data-provider';
 import type { CSSProperties, ReactNode } from 'react';
-import {
-  getSubmittedAskAnswer,
-  parseAskUserQuestionArgs,
-  parseAskUserQuestionsArgs,
-} from '../../../core/parts/questions';
+import { parseAskUserQuestionArgs, parseAskUserQuestionsArgs } from '../../../core/parts/questions';
 import { toolPanelSpacingClassName, useToolExpansion } from '../../../react/parts/disclosure';
 import { DISCLOSURE_COLLAPSE, TOOL_ROW_CLASSES } from '../rows';
 import useExpandCollapse from '../useExpandCollapse';
@@ -62,19 +58,12 @@ export default function AskUserQuestionCall({
 
   const question = parseAskUserQuestionArgs(args);
   const batch = parseAskUserQuestionsArgs(args);
-  /**
-   * The part's own output arrives from the server only at finalize, and the
-   * streaming handler's message copy can overwrite the optimistic store stamp
-   * mid-stream. Fall back to the locally-recorded submitted answer so the
-   * Q&A record never blinks out while the resumed segment streams.
-   */
-  const effectiveOutput = output.length > 0 ? output : (getSubmittedAskAnswer(toolCallId) ?? '');
   const batchAnswers = (() => {
-    if (batch == null || effectiveOutput.length === 0) {
+    if (batch == null || output.length === 0) {
       return null;
     }
     try {
-      const parsed = JSON.parse(effectiveOutput) as { answers?: unknown };
+      const parsed = JSON.parse(output) as { answers?: unknown };
       return parsed.answers != null && typeof parsed.answers === 'object'
         ? (parsed.answers as Record<string, string>)
         : null;
@@ -87,7 +76,7 @@ export default function AskUserQuestionCall({
     !terminalFailure &&
     (batch != null
       ? batch.questions.every((item) => typeof batchAnswers?.[item.id] === 'string')
-      : effectiveOutput.length > 0);
+      : output.length > 0);
 
   /**
    * While the turn is live and unanswered, the INTERACTIVE card (rendered from
@@ -216,7 +205,7 @@ export default function AskUserQuestionCall({
               <QuestionBody
                 question={question?.question ?? ''}
                 description={question?.description}
-                answer={answered ? effectiveOutput : undefined}
+                answer={answered ? output : undefined}
                 options={question?.options}
                 multiSelect={question?.multiSelect}
                 failed={terminalFailure}

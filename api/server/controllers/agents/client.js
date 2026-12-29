@@ -1407,8 +1407,9 @@ class AgentClient extends BaseClient {
    * @param {string | undefined} streamId
    * @param {AbortSignal} abortSignal
    * @param {import('@librechat/api').ReviewedDecisions} [decisions] - On a resumed run.
+   * @param {import('@librechat/agents').RunStep[]} [steps] - Steps retained at the pause.
    */
-  buildActivityLabelWiring(streamId, abortSignal, decisions) {
+  buildActivityLabelWiring(streamId, abortSignal, decisions, steps) {
     if (!canLabelTurn(this.options, streamId)) {
       return undefined;
     }
@@ -1518,6 +1519,7 @@ class AgentClient extends BaseClient {
       prompt: activityConfig.prompt,
       abortSignal: labelScope.abort.signal,
       decisions,
+      steps,
       isClosed: () => labelScope.closed,
       getContentParts: () => this.contentParts,
       bumpIndexOffset: () => {
@@ -1587,7 +1589,7 @@ class AgentClient extends BaseClient {
   }
 
   /** Builds the independently opt-in parent activity-phase collector. */
-  buildActivityPhaseWiring(streamId, abortSignal, initialSnapshot, decisions) {
+  buildActivityPhaseWiring(streamId, abortSignal, initialSnapshot, decisions, steps) {
     if (
       !canLabelTurn(this.options, streamId) ||
       typeof Run?.prototype?.generateActivityPhaseLabel !== 'function'
@@ -1645,6 +1647,7 @@ class AgentClient extends BaseClient {
       prompt: phaseConfig.prompt,
       initialSnapshot,
       decisions,
+      steps,
       abortSignal: scope.abort.signal,
       isClosed: () => scope.closed,
       getContentParts: () => this.contentParts,
@@ -5075,12 +5078,14 @@ class AgentClient extends BaseClient {
         streamId,
         abortController.signal,
         reviewedToolApprovals?.decisions,
+        runSteps,
       );
       const activityPhase = this.buildActivityPhaseWiring(
         streamId,
         abortController.signal,
         activityPhaseSnapshot,
         reviewedToolApprovals?.decisions,
+        runSteps,
       );
       const reasoningLabel = this.buildReasoningLabelWiring(streamId, abortController.signal, true);
       const offsetHandlers = createSteerIndexOffsetHandlers(

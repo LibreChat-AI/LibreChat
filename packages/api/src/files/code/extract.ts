@@ -5,9 +5,9 @@ import { randomUUID } from 'crypto';
 import { logger } from '@librechat/data-schemas';
 import type { OfficeHtmlOptions } from '~/files/documents/html';
 import type { CodeArtifactCategory } from './classify';
-import { bufferToOfficeHtml, officeHtmlBucket } from '~/files/documents/html';
+import { parseDocument, renderOfficePreview } from '~/files/documents/reader';
 import { createConcurrencyLimiter, withTimeout } from '~/utils/promise';
-import { parseDocument } from '~/files/documents/crud';
+import { officeHtmlBucket } from '~/files/documents/html';
 import { isBinaryBuffer } from '~/skills/binary';
 
 export const MAX_TEXT_CACHE_BYTES: number = 512 * 1024;
@@ -201,6 +201,7 @@ const extractDocumentText = async (
           mimetype: canonicalMime,
           originalname: path.basename(name),
         } as Express.Multer.File,
+        signal: AbortSignal.timeout(DOCUMENT_PARSE_TIMEOUT_MS),
       }),
       DOCUMENT_PARSE_TIMEOUT_MS,
       `parseDocument exceeded ${DOCUMENT_PARSE_TIMEOUT_MS}ms`,
@@ -264,11 +265,15 @@ const renderOfficeHtml = async (
   try {
     const html = await officeHtmlLimit(() =>
       withTimeout(
-        options
-          ? bufferToOfficeHtml(buffer, name, mimeType, options)
-          : bufferToOfficeHtml(buffer, name, mimeType),
+        renderOfficePreview(
+          buffer,
+          name,
+          mimeType,
+          options,
+          AbortSignal.timeout(OFFICE_HTML_TIMEOUT_MS),
+        ),
         OFFICE_HTML_TIMEOUT_MS,
-        `bufferToOfficeHtml exceeded ${OFFICE_HTML_TIMEOUT_MS}ms`,
+        `renderOfficePreview exceeded ${OFFICE_HTML_TIMEOUT_MS}ms`,
       ),
     );
     if (html == null) {

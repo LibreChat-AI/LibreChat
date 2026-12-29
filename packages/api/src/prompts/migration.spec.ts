@@ -65,6 +65,27 @@ describe('checkPromptPermissionsMigration', () => {
     expect(await db.listCollections({ name }).toArray()).toHaveLength(1);
   });
 
+  it('counts legacy groups when an empty collection allows reads but denies metadata and creation', async () => {
+    const db = mongoose.connection.db!;
+    await db.createCollection('chatprojects');
+    await PromptGroupModel.create({
+      name: 'Legacy group',
+      author: new Types.ObjectId(),
+      authorName: 'Author',
+      productionId: new Types.ObjectId(),
+    });
+
+    const denied = Object.assign(new Error('Unauthorized'), { code: 13 });
+    jest.spyOn(db, 'listCollections').mockImplementation(() => {
+      throw denied;
+    });
+    jest.spyOn(db, 'createCollection').mockRejectedValue(denied);
+    jest.spyOn(mongoose.mongo.Collection.prototype, 'indexes').mockRejectedValue(denied);
+
+    expect((await runCheck()).totalToMigrate).toBe(1);
+    await expect(ensureCollectionExists(db, 'chatprojects')).rejects.toBe(denied);
+  });
+
   it('counts a native group without a USER ACL entry', async () => {
     const group = await PromptGroupModel.create({
       name: 'Native group',

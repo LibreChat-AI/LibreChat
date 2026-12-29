@@ -59,7 +59,7 @@ export type StuckSearchUploads = {
 };
 
 type DeletionRun<T> = {
-  file: StorageIdentity & { updatedAt?: Date | string; expiredAt?: Date | string | null };
+  file: StorageIdentity & Pick<FileStorageDeleteClaim, 'updatedAt' | 'expiredAt' | 'purgeClaim'>;
   userId: string;
   storage: FileDeleteStorage;
   unverifiedCodeRef?: true;
@@ -416,6 +416,7 @@ export function createFileProvisionRecovery(): FileProvisionRecovery {
         ...scope,
         updatedAt: file.updatedAt,
         expiredAt: file.expiredAt,
+        ...(file.purgeClaim && { purgeClaim: file.purgeClaim }),
         ...(searchSettledBefore && { searchSettledBefore }),
         ...(options.unverifiedCodeRef && { unverifiedCodeRef: true }),
         token: randomUUID(),

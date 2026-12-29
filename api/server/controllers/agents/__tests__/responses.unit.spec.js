@@ -213,6 +213,7 @@ jest.mock('~/server/services/ApiKeys/grants', () => ({
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
 jest.mock('@librechat/api', () => ({
+  createTextKeyReader: () => jest.fn(),
   createToolValueReader: () => jest.fn(),
   createAgentModelHandlers: (deps) =>
     jest.requireActual('@librechat/api').createAgentModelHandlers(deps),
@@ -233,8 +234,8 @@ jest.mock('@librechat/api', () => ({
       .createRemoteUsageSettlement(...args, require('@librechat/api')),
   setUpRemoteAgentRun: (...args) =>
     jest.requireActual('@librechat/api').setUpRemoteAgentRun(...args, require('@librechat/api')),
-  createPrivateTextCipher: (...args) =>
-    jest.requireActual('@librechat/api').createPrivateTextCipher(...args),
+  createOwnerTextFactory: (...args) =>
+    jest.requireActual('@librechat/api').createOwnerTextFactory(...args),
   discoverRemoteHandoffs: (...args) =>
     jest.requireActual('@librechat/api').discoverRemoteHandoffs(...args, require('@librechat/api')),
   resolveRemoteSubagents: (...args) =>

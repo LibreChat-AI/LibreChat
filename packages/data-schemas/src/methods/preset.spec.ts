@@ -32,6 +32,22 @@ beforeEach(async () => {
   await mongoose.models.Preset.deleteMany({});
 });
 
+/** Give every promotion the same persisted millisecond before cleanup can run. */
+function tiePromotions() {
+  const { collection } = mongoose.models.Preset;
+  const write = collection.findOneAndUpdate.bind(collection);
+  const updatedAt = new Date();
+  jest.spyOn(collection, 'findOneAndUpdate').mockImplementation(async (...args) => {
+    const update = args[1];
+    if (!Array.isArray(update)) {
+      const promotion = update.$currentDate?.promotedAt ? { promotedAt: updatedAt } : {};
+      delete update.$currentDate;
+      update.$set = { ...update.$set, ...promotion, updatedAt };
+    }
+    return write(...args);
+  });
+}
+
 async function defaultsFor(owner: string): Promise<string[]> {
   const docs = await mongoose.models.Preset.find({ user: owner, defaultPreset: true }).lean();
   return docs.map((doc) => doc.presetId as string).sort();
@@ -49,10 +65,39 @@ it('rejects when MongoDB cannot persist the preset', async () => {
 });
 
 describe('savePreset default handling', () => {
+  it('keeps one default in either save order when timestamps tie', async () => {
+    tiePromotions();
+    await methods.savePreset(user, { presetId: 'a', defaultPreset: true });
+    await methods.savePreset(user, { presetId: 'b', defaultPreset: true });
+    expect(await defaultsFor(user)).toEqual(['b']);
+
+    const saved = await methods.savePreset(user, { presetId: 'a', defaultPreset: true });
+    expect(saved.defaultPreset).toBeUndefined();
+    expect(await defaultsFor(user)).toEqual(['b']);
+  });
+
+  it('keeps the explicit choice when an older server edits the previous default during cleanup', async () => {
+    const Preset = mongoose.models.Preset;
+    await methods.savePreset(user, { presetId: 'old', defaultPreset: true });
+    const demote = Preset.updateMany.bind(Preset);
+    jest
+      .spyOn(Preset, 'updateMany')
+      .mockImplementationOnce(((...args: Parameters<typeof demote>) =>
+        Preset.collection
+          .updateOne(
+            { user, presetId: 'old' },
+            { $set: { title: 'Renamed', updatedAt: new Date(Date.now() + 60_000) } },
+          )
+          .then(() => demote(...args))) as never);
+
+    await methods.savePreset(user, { presetId: 'new', defaultPreset: true });
+    expect(await defaultsFor(user)).toEqual(['new']);
+  });
+
   it('demotes every other default of the same user, leaving other users untouched', async () => {
     await mongoose.models.Preset.create([
       { user, presetId: 'a', title: 'a', endpoint: 'openAI', defaultPreset: true, order: 0 },
-      { user, presetId: 'b', title: 'b', endpoint: 'openAI', defaultPreset: true, order: 0 },
+      { user, presetId: 'b', endpoint: 'openAI', defaultPreset: true, promotedAt: new Date(1) },
       {
         user: otherUser,
         presetId: 'x',
@@ -63,6 +108,11 @@ describe('savePreset default handling', () => {
       },
     ]);
 
+    await mongoose.models.Preset.updateMany(
+      { user },
+      { $set: { updatedAt: new Date(Date.now() + 60_000) } },
+      { timestamps: false },
+    );
     await methods.savePreset(user, {
       presetId: 'c',
       title: 'c',
@@ -128,10 +178,11 @@ describe('savePreset default handling', () => {
     });
     expect(await defaultsFor(user)).toEqual(['b']);
 
-    await Preset.deleteMany({});
+    // Keep b as the default so the first promotion has a pending demotion.
     await methods.savePreset(user, { presetId: 'older', title: 'Older', endpoint: 'openAI' });
     await methods.savePreset(user, { presetId: 'newer', title: 'Newer', endpoint: 'openAI' });
 
+    tiePromotions();
     const originalUpdateMany = Preset.updateMany.bind(Preset) as (...args: unknown[]) => unknown;
     let firstEntered!: () => void;
     const olderDemoteEntered = new Promise<void>((resolve) => {
@@ -159,7 +210,6 @@ describe('savePreset default handling', () => {
         defaultPreset: true,
       });
       await olderDemoteEntered;
-      await new Promise((resolve) => setTimeout(resolve, 10));
 
       await methods.savePreset(user, {
         presetId: 'newer',

@@ -39,6 +39,18 @@ const TERMINAL_JOB_OUTCOMES: Record<string, 'success' | 'error' | 'interrupted' 
   aborted: 'interrupted',
 };
 
+let deferred = false;
+
+/** Has this process leave deleted schedules to another one, for a database login that may not
+ *  remove them. */
+export function deferScheduleErasure(): void {
+  deferred = true;
+}
+
+export function isScheduleErasureDeferred(): boolean {
+  return deferred;
+}
+
 export interface ScheduleErasureSweep {
   stop: () => Promise<void>;
   sweep: () => Promise<void>;

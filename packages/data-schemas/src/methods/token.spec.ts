@@ -20,10 +20,13 @@ let methods: ReturnType<typeof createTokenMethods>;
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
   const mongoUri = mongoServer.getUri();
-  await mongoose.connect(mongoUri);
+  await mongoose.connect(mongoUri, { autoIndex: false });
 
   /** Register models */
   Token = createTokenModel(mongoose);
+
+  /** Built once, so that no first write of a test waits for them. */
+  await Token.createIndexes();
 
   /** Initialize methods */
   methods = createTokenMethods(mongoose);
@@ -35,8 +38,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  await mongoose.connection.dropDatabase();
-  methods = createTokenMethods(mongoose);
+  await Token.deleteMany({});
 });
 
 describe('Token Methods - Detailed Tests', () => {
@@ -537,6 +539,23 @@ describe('Token Methods - Detailed Tests', () => {
   });
 
   describe('replaceTokenIfCurrent', () => {
+    test('creates the unique index of a scope before the first insert', async () => {
+      /** Without the indexes from `beforeAll`, and with methods that have not looked for them yet. */
+      await Token.collection.drop();
+      const userId = new mongoose.Types.ObjectId();
+      await createTokenMethods(mongoose).replaceTokenIfCurrent(`email_change:${userId}`, null, {
+        userId,
+        type: 'email_change',
+        email: 'first@example.com',
+        token: 'first-token',
+        expiresIn: 900,
+      });
+
+      expect(await Token.listIndexes()).toContainEqual(
+        expect.objectContaining({ key: { scope: 1 }, unique: true, sparse: true }),
+      );
+    });
+
     test('allows only one concurrent insert into an empty scope', async () => {
       const userId = new mongoose.Types.ObjectId();
       const scope = `email_change:${userId.toString()}`;

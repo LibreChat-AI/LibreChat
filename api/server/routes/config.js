@@ -21,6 +21,7 @@ const {
   resolveBackgroundSignInOffer,
   buildStartupSettings,
   stampSettingsRevision,
+  stampRumWithholdHeader,
 } = require('@librechat/api');
 const { defaultSocialLogins, nameChangeEnabled } = require('librechat-data-provider');
 const { logger, SystemCapabilities, configCapability } = require('@librechat/data-schemas');
@@ -179,6 +180,10 @@ const buildStartupPayload = (appConfig) => ({
     sharedLinksEnabled,
     sharePointFilePickerEnabled,
   }),
+  rum: getRumConfig(appConfig?.config?.telemetry, {
+    filters: appConfig?.filters ?? appConfig?.config?.filters,
+    filtersKnown: appConfig != null,
+  }),
 });
 
 function buildBuildInfoPayload(interfaceConfig) {
@@ -208,7 +213,10 @@ router.get('/', async function (req, res) {
         socialLogins: baseConfig?.registration?.socialLogins ?? defaultSocialLogins,
         turnstile: baseConfig?.turnstileConfig,
         productTracking: req.productTracking,
-        rum: getRumConfig(baseConfig?.config?.telemetry),
+        rum: getRumConfig(baseConfig?.config?.telemetry, {
+          filters: baseConfig?.filters ?? baseConfig?.config?.filters,
+          filtersKnown: baseConfig != null,
+        }),
         clientLimits: getClientLimits(baseConfig?.config?.clientLimits),
       };
 
@@ -223,6 +231,7 @@ router.get('/', async function (req, res) {
         payload.buildInfo = unauthBuildInfo;
       }
 
+      stampRumWithholdHeader(res, payload.rum, baseConfig?.filters ?? baseConfig?.config?.filters);
       return res.status(200).send(payload);
     }
 
@@ -284,7 +293,6 @@ router.get('/', async function (req, res) {
       ...(await marketplaceStartup),
       ...automations,
       productTracking: req.productTracking,
-      rum: getRumConfig(appConfig?.config?.telemetry),
     };
 
     const buildInfo = buildBuildInfoPayload(appConfig?.interfaceConfig);
@@ -313,6 +321,7 @@ router.get('/', async function (req, res) {
       }
     }
 
+    stampRumWithholdHeader(res, payload.rum, appConfig?.filters ?? appConfig?.config?.filters);
     return res.status(200).send(payload);
   } catch (err) {
     logger.error('Error in startup config', err);

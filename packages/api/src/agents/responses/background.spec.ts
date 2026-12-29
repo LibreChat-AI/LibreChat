@@ -16,14 +16,15 @@ import {
   createResponseContext,
 } from './service';
 import { createBackgroundResponseService, buildPendingBackgroundResponse } from './background';
-import { createPrivateTextCipher } from '~/protection/private/crypto';
+import { createKeylessText } from '~/protection/private/keys.helper';
+import { createOwnerText } from '~/protection/private/owner';
 import { readBackgroundFileRequest } from './fileRequest';
 import { createResponseCompletion } from './completion';
 import { createAgentRunEnvelope } from '../envelope';
 
 let mongo: MongoMemoryReplSet;
 let storage: ResponseStorage;
-const getFileCipher = () => createPrivateTextCipher('ab'.repeat(32));
+const getOwnerText = createKeylessText;
 
 const owner = { userId: 'owner', tenantId: 'tenant-a' };
 const scope = <T>(work: () => Promise<T>) => tenantStorage.run({ tenantId: owner.tenantId }, work);
@@ -79,7 +80,7 @@ function fixture() {
     confirmExecution: async () => null,
   });
   const deps: BackgroundResponseDependencies = {
-    getFileCipher,
+    getOwnerText,
     storage,
     authorize: async (principal, agentId) =>
       principal.userId === owner.userId && agentId === 'agent',
@@ -177,10 +178,9 @@ it('seals file inputs before the first Mongo and outbox writes and preserves ide
     const stored = await storage.read(owner, delivered.responseId);
     expect(stored?.requestJSON).toBe(delivered.requestJSON);
     expect(delivered.requestJSON).not.toMatch(/aGVsbG8|a\.txt|file_data/);
-    expect(readBackgroundFileRequest(delivered, getFileCipher)).toEqual(request.payload);
-    expect(() =>
-      readBackgroundFileRequest(delivered, () => createPrivateTextCipher('cd'.repeat(32))),
-    ).toThrow();
+    expect(await readBackgroundFileRequest(delivered, getOwnerText)).toEqual(request.payload);
+    const other = () => createOwnerText('cd'.repeat(32), async () => undefined);
+    await expect(readBackgroundFileRequest(delivered, other)).rejects.toThrow();
     for (const other of [
       { userId: 'other' },
       { tenantId: 'other' },
@@ -188,7 +188,9 @@ it('seals file inputs before the first Mongo and outbox writes and preserves ide
       { responseId: 'other' },
       { conversationId: 'other' },
     ]) {
-      expect(() => readBackgroundFileRequest({ ...delivered, ...other }, getFileCipher)).toThrow();
+      await expect(
+        readBackgroundFileRequest({ ...delivered, ...other }, getOwnerText),
+      ).rejects.toThrow();
     }
   }));
 

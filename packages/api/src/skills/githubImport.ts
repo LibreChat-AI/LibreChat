@@ -93,6 +93,23 @@ async function inspect(buffer: Buffer, maxFiles: number): Promise<string> {
 
 export type DownloadFailure = { error: string; status: number; retryAt?: number };
 
+// The shared rate limiter can choose a default backoff. Only show times supplied by GitHub.
+function retryTime(headers: Headers): number | undefined {
+  const now = Date.now();
+  const after = headers.get('retry-after') ?? '';
+  const seconds = /^\d+$/.test(after);
+  const retry = seconds ? new Date(now + Number(after) * 1000) : new Date(after);
+  if (retry.getTime() > now && (seconds || retry.toUTCString() === after)) {
+    return retry.getTime();
+  }
+  const reset = headers.get('x-ratelimit-reset') ?? '';
+  if (headers.get('x-ratelimit-remaining') === '0' && /^\d+$/.test(reset)) {
+    const time = new Date(Number(reset) * 1000).getTime();
+    return time > now ? time : undefined;
+  }
+  return undefined;
+}
+
 export async function downloadFailure(error: unknown): Promise<DownloadFailure> {
   const unavailable = { status: 502, error: 'github_unavailable' };
   if (!isAxiosError<Buffer>(error)) {
@@ -122,14 +139,11 @@ export async function downloadFailure(error: unknown): Promise<DownloadFailure> 
     const body = response.data?.toString('utf8', 0, 2000);
     const limit = await gitHubRateLimit(new Response(body, { status, headers }));
     if (limit) {
-      // The shared parser also suggests a default backoff for secondary limits.
-      // Show a clock time only when GitHub actually supplied one.
-      const hinted = headers.has('retry-after') || headers.has('x-ratelimit-reset');
-      const retryAt = Date.now() + (limit.waitMs ?? 0);
+      const retryAt = retryTime(headers);
       return {
         status: 429,
         error: 'github_rate_limited',
-        ...(hinted && limit.waitMs && Number.isFinite(new Date(retryAt).getTime()) && { retryAt }),
+        ...(retryAt != null && { retryAt }),
       };
     }
   }

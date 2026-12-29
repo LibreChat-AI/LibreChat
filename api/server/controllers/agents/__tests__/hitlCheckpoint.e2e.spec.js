@@ -187,6 +187,7 @@ const {
 const {
   createChatResumeContext,
   createFixedApprovalResolver,
+  createOwnerTextFactory,
   createFixedDrainRecorder,
   createSchedulesService,
   createSchedulesHandlers,
@@ -777,7 +778,6 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       await GenerationJobManager.markProviderExecutionDrained(streamId, createdAt, first),
     ).toBe(true);
 
-    const getKey = () => process.env.CREDS_KEY;
     const foreign = { userId: '507f1f77bcf86cd799439012', tenantId };
     const otherTenant = { ...owner, tenantId: 'other-tenant' };
     const privateText = 'Private replay text.';
@@ -898,7 +898,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       createChatResumeContext({
         jobs,
         resolveFixed: createFixedApprovalResolver({
-          getKey,
+          getOwnerText: createOwnerTextFactory('schedules', mockMethods),
           canAccess,
           registry: mockMethods,
           jobs,
