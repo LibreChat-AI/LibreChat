@@ -40,7 +40,7 @@ export type OpenIDProfile = {
   openidId: string;
   openidIssuer?: string;
   username: string;
-  name: string;
+  name?: string;
   email?: string;
   emailVerified: boolean;
   idOnTheSource?: string;
@@ -494,16 +494,17 @@ export function openIdProfile(
   info: Record<string, unknown>,
   fields: { name?: string; username?: string },
 ): { name?: string; username: string } {
+  const email = profileEmail(info.email) ? info.email : '';
+  const claim = (key: string, separator?: string) =>
+    key === 'email' ? email : profileText(info[key], separator);
   const name = fields.name
-    ? profileText(info[fields.name])
+    ? claim(fields.name)
     : [profileText(info.given_name), profileText(info.family_name)].filter(Boolean).join(' ') ||
       profileText(info.username) ||
-      profileText(info.email);
+      email;
   const username = fields.username
-    ? profileText(info[fields.username], '_')
-    : profileText(info.preferred_username, '_') ||
-      profileText(info.username, '_') ||
-      profileText(info.email, '_');
+    ? claim(fields.username, '_')
+    : profileText(info.preferred_username, '_') || profileText(info.username, '_') || email;
   return { name: name || undefined, username };
 }
 
@@ -542,8 +543,8 @@ export function applyOpenIDProfile<T extends UserRecord>(user: T, profile: OpenI
     ...user,
     provider: 'openid',
     openidId: profile.openidId,
-    username: profile.username,
-    name: profile.name,
+    username: profile.username || user.username,
+    name: profile.name || user.name,
     idOnTheSource: profile.idOnTheSource,
   };
   if (profile.openidIssuer) {
