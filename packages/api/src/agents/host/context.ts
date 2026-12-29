@@ -4,6 +4,7 @@ import type { ResourceType, ToolApprovalGrantStorage } from 'librechat-data-prov
 import type { CommandSecretName, SealAnswer, SealQuestion } from '../secrets/types';
 import type { AgentCredentialErrorCode } from '../credentials/errors';
 import type { Located, LocateQuestion } from '../events/locate';
+import type { TextPurpose } from '~/protection/private/keys';
 import type { CodeBridgeWorkerStatus } from '~/code/bridge';
 import type { AutomationCall } from '../automations/call';
 import type { MCPOAuthTokens } from '~/mcp/oauth/types';
@@ -42,6 +43,8 @@ export interface Lent {
 export interface RunSecrets {
   /** The person's own key for a provider. Fails as `getUserKey` does where they have none. */
   key: (question: { name: string; activeOnly?: boolean }) => Promise<string>;
+  /** The person's own key for texts of one purpose, or nothing where they have none that opens. */
+  textKey: (purpose: TextPurpose) => Promise<Buffer | undefined>;
   /** A value the person saved for a tool, or nothing. */
   value: (question: { field: string; plugin?: string }) => Promise<string | null>;
   /** The key saved for a tool of an agent that the person may run, or nothing. */

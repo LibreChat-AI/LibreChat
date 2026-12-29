@@ -5,8 +5,7 @@ const {
   createKeyAuthority,
   createLostKeyRunEnder,
   createBindingAuthority,
-  createPrivateTextCipher,
-  readTextKey,
+  createOwnerTextFactory,
   createAgentTriggerProducerBinding,
   checkRemoteAgentAccess,
   getRemoteAgentPermissions,
@@ -73,7 +72,7 @@ const dependencies = {
   isQueueReady: producer.isReady,
   signingSecret: () => process.env.JWT_SECRET,
   handOver: handOverWorker,
-  getFileCipher: () => createPrivateTextCipher(readTextKey()),
+  getOwnerText: createOwnerTextFactory('responses', db),
   onError: (error) =>
     logger.error('[Responses background] Operation failed', getSafeErrorMetadata(error)),
   cancelPausedA2A: cancelPausedA2ATasks,

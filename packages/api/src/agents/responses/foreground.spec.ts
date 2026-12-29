@@ -41,7 +41,7 @@ import { buildResponseInputChain, resolveResponseContinuation } from './persiste
 import { collectGoogleThoughtSignatures } from '~/endpoints/google/signatures';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
-import { createPrivateTextCipher } from '~/protection/private/crypto';
+import { createKeylessText } from '~/protection/private/keys.helper';
 import { prepareStoredResponseFileTurn } from '../remote/fileReplay';
 import { ContentFilterError } from '~/middleware/contentFilter';
 import { createStoredForegroundResponseReader } from './stored';
@@ -51,7 +51,7 @@ import { createAgentRunEnvelope } from '../envelope';
 import { executeAgentRun } from '../remote/host';
 import { responseSignatures } from './types';
 
-const getFileCipher = () => createPrivateTextCipher('ab'.repeat(32));
+const getOwnerText = createKeylessText;
 
 const owner = { userId: '507f1f77bcf86cd799439011', tenantId: 'foreground' };
 const conversationId = '43528be3-42bb-47b8-b0e8-7cc02ef32f45';
@@ -1092,7 +1092,7 @@ it('preserves an authorized document on the retained owner row and rechecks tras
     const config = { provider: 'anthropic', endpoint: 'anthropic' };
     const read = jest.fn(async () => Readable.from(['works']));
     const host = {
-      getFileCipher,
+      getOwnerText,
       req: { config: {} } as ServerRequest,
       principal: owner,
       primaryConfig: config,

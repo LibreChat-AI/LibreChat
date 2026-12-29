@@ -1,6 +1,6 @@
 import type { ResponseOwner, ResponseStorage, StoredResponseRecord } from '@librechat/data-schemas';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
-import type { ResponseFileCipherFactory } from '../remote/fileCipher';
+import type { OwnerTextFactory } from '~/protection/private/owner';
 import type { ResponseCheckpointIdentity } from './checkpoint';
 import type { ResponseCompletionRecord } from './completion';
 import type { A2APausedTask } from '../a2a/model';
@@ -27,7 +27,7 @@ export const RUN_LOST: ResponseError = {
 type Ending = { error: ResponseError; lost?: boolean };
 
 export interface ResponseRetirementDependencies {
-  getFileCipher?: ResponseFileCipherFactory;
+  getOwnerText?: OwnerTextFactory;
   storage: ResponseStorage;
   jobs: Pick<
     GenerationJobManagerClass,
@@ -87,7 +87,7 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
   const recover =
     deps.recoverTerminal ??
     createResponseCompletion({
-      getFileCipher: deps.getFileCipher,
+      getOwnerText: deps.getOwnerText,
       storage: deps.storage,
       confirmExecution: createResponseExecutionConfirmation(deps.jobs),
       cleanupCheckpoint:

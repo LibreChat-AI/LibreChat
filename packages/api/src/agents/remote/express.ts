@@ -1,6 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import { hasActivePiiPatterns, ResourceType } from 'librechat-data-provider';
-import type { FileMethods } from '@librechat/data-schemas';
+import type { FileMethods, UserTextKeyMethods } from '@librechat/data-schemas';
 import type { Agent } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type {
@@ -37,6 +37,7 @@ import { createSkillFilePrimer, primeInvokedSkillsForProfiles } from '../skillFi
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
 import { discoverRemoteHandoffs, resolveRemoteSubagents } from './discovery';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
+import { createOwnerTextFactory, readUsageKey } from '../host/keys';
 import { createRemoteSdkFileTurn } from '../remoteSdk/attachments';
 import { sendResponsesErrorResponse } from '../responses/service';
 import { isContentFilterError } from '~/middleware/contentFilter';
@@ -48,7 +49,6 @@ import { isTemporaryTurn } from '~/conversations/retention';
 import { loadChatEndpointConfig } from '~/endpoints/config';
 import { prepareResponseTitle } from '../responses/title';
 import { buildAgentScopedContext } from '../attachments';
-import { readTextKey, readUsageKey } from '../host/keys';
 import { withRefusedMCP } from '../authority/readiness';
 import { createErrorResponse } from '../openai/service';
 import { checkMCPLoad, resolveMCPStrict } from './mcp';
@@ -120,7 +120,8 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
     getAgentWithVersionCount: AgentLookup;
     getRoleByName: ResolveToolRoleGrantsParams['getRoleByName'];
     getRunFileCandidates: FileMethods['getRunFileCandidates'];
-  } & RemoteRunDb &
+  } & UserTextKeyMethods &
+    RemoteRunDb &
     RemoteMemoryDb &
     RunContextDb &
     Omit<
@@ -526,7 +527,7 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
     resolveMemoryAvailability: wiring.resolveMemoryAvailability,
     getLinkedInstructionsResolver: wiring.getLinkedInstructionsResolver,
     getTokenConfigStore: wiring.getTokenConfigStore,
-    getTextKey: readTextKey,
+    getOwnerText: createOwnerTextFactory('responses', db),
     getUsageKey: readUsageKey,
     getMCPManager: wiring.getMCPManager,
     agentLogHandler: wiring.agentLogHandler,
