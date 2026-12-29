@@ -327,6 +327,10 @@ const textualApplicationTypes = new Set([
 export const isAnthropicTextDocumentType = (mimeType?: string): boolean =>
   mimeType != null && (mimeType.startsWith('text/') || textualApplicationTypes.has(mimeType));
 
+/** Types that a Bedrock model is sent, apart from images: its document formats, and text as text. */
+export const isBedrockDocumentOrTextType = (mimeType?: string): boolean =>
+  isBedrockDocumentType(mimeType) || isAnthropicTextDocumentType(mimeType);
+
 /**
  * MIME types the Anthropic Messages API document path can send to the model
  * (mirrors `isBedrockDocumentType`): PDF via base64, textual types via a

@@ -7,6 +7,7 @@ import {
   resolveEffectiveUseResponsesApi,
   prefersResponsesApiByModel,
   isAnthropicTextDocumentType,
+  isBedrockDocumentOrTextType,
   getConfiguredMimeAccept,
   getDocumentFileExtension,
   bedrockDocumentMimeTypes,
@@ -571,6 +572,20 @@ describe('isAnthropicDocumentType', () => {
     expect(isAnthropicTextDocumentType('application/pdf')).toBe(false);
     expect(isAnthropicTextDocumentType('text/plain')).toBe(true);
   });
+});
+
+describe('isBedrockDocumentOrTextType', () => {
+  it.each([
+    'application/pdf',
+    'application/msword',
+    'text/plain',
+    'application/json',
+    'text/x-ruby',
+  ])('accepts %s', (mimeType) => expect(isBedrockDocumentOrTextType(mimeType)).toBe(true));
+
+  it.each(['application/zip', 'audio/mpeg', 'image/png', '', undefined])('rejects %s', (mimeType) =>
+    expect(isBedrockDocumentOrTextType(mimeType)).toBe(false),
+  );
 });
 
 describe('getEndpointFileConfig', () => {
