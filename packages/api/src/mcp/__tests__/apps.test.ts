@@ -430,6 +430,7 @@ describe('app proxy input validation', () => {
     listResources: jest.fn(),
     listResourceTemplates: jest.fn(),
     validateAppBinding: jest.fn(),
+    getAppOrigin: jest.fn(),
     appToolCall: jest.fn(),
   } as jest.Mocked<MCPAppsProxyManager>;
   const context = { serverName: 'srv' } as MCPAppRequestContext;

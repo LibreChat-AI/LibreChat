@@ -16,7 +16,7 @@ const CUT_OFF: Rating = { verdict: 'no', probability: 0.1, reason: 'cut_off' };
 const LABELS = ['Find the last failed build', 'Read the log around the error'];
 
 /** A stored answer with one call for each rating: what is tested is how it is shown and kept. */
-async function seedAnswer(ratings: Rating[]): Promise<string> {
+async function seedAnswer(ratings: Rating[], more: object[] = []): Promise<string> {
   const conversationId = randomUUID();
   const userEmail = getE2EUser().email;
   const ask = `${conversationId}-ask`;
@@ -52,6 +52,7 @@ async function seedAnswer(ratings: Rating[]): Promise<string> {
             rating,
           },
         })),
+        ...more,
         { type: 'text', text: 'The build failed while packaging.' },
       ],
     },
@@ -116,5 +117,50 @@ test.describe('rated tool calls', () => {
     await page.reload();
     await expect(header).toBeVisible();
     await expect(words).toHaveCount(0);
+  });
+
+  test('keeps the label readable beside every note on a phone', async ({ page }) => {
+    const call = (id: string, extra: object) => ({
+      type: 'tool_call',
+      tool_call: {
+        type: 'tool_call',
+        id,
+        name: 'lookup',
+        args: '{}',
+        output: 'some lines of a log',
+        progress: 1,
+        runStepStatus: 'completed',
+        ...extra,
+      },
+    });
+    const approval = {
+      actionId: 'action',
+      allowed_decisions: ['approve', 'reject'],
+      decision: 'reject',
+    };
+    conversationId = await seedAnswer(
+      [CUT_OFF],
+      [
+        call('empty', { output: '[]', cause: 'empty' }),
+        call('refused', { approval }),
+        call('failed', { output: 'Error: exit code 2', runStepStatus: 'failed' }),
+        { type: 'activity_label', activity_label: 'Looked into the last failed builds' },
+      ],
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/c/${conversationId}`);
+    const header = messagesView(page).getByRole('button', { name: /^Looked into the last/ });
+    const notes = header.getByText('· 1 empty · 1 not run', { exact: true });
+    const doubt = header.getByText('1 to look at', { exact: true });
+    await expect(notes).toBeVisible();
+    await expect(doubt).toBeVisible();
+
+    const label = await header.getByRole('status').boundingBox();
+    const arrow = await header.locator('svg').last().boundingBox();
+    const edges = [await notes.boundingBox(), await doubt.boundingBox()];
+    expect(label?.width).toBeGreaterThanOrEqual(96);
+    for (const edge of edges) {
+      expect((edge?.x ?? Infinity) + (edge?.width ?? 0)).toBeLessThanOrEqual(arrow?.x ?? 0);
+    }
   });
 });

@@ -214,12 +214,17 @@ describe('forkConversation', () => {
     },
   );
 
-  test('leaves the existing fork response shape unchanged', async () => {
+  test('returns the copied end among identical replies without the internal source mapping', async () => {
+    mockIdCounter = 100;
     readBack();
     const result = await forkConversation({ ...input, records: true });
+    const messages = bulkSaveMessages.mock.calls[0][0];
+    const replies = messages.filter(({ text }) => text === 'Child of 2');
+    expect(replies).toHaveLength(2);
     expect(result).toEqual({
       conversation: bulkSaveConvos.mock.calls[0][0][0],
-      messages: bulkSaveMessages.mock.calls[0][0],
+      messages,
+      targetMessageId: replies[0].messageId,
     });
   });
 

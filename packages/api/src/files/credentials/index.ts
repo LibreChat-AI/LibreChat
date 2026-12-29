@@ -213,6 +213,8 @@ export async function signImage(params: {
   parent?: ImageShape;
   /** What the visible label shows; absent when the image has none. */
   label?: WatermarkLabel;
+  /** Nothing has changed the service's bytes, not even a re-encoding that no action records. */
+  unchanged?: boolean;
   toolName: string;
   setting?: CredentialsSetting;
 }): Promise<Buffer | null> {
@@ -235,6 +237,7 @@ export async function signImage(params: {
         type: parent.type,
       },
       source: resolveSource(toolName, params.provider),
+      unchanged: params.unchanged,
       actions: [
         /* The parent is the person's picture, so only this says that a model changed it. */
         ...(parent ? [{ action: 'c2pa.edited', digitalSourceType: EDITED_SOURCE }] : []),

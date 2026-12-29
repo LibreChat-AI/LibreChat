@@ -173,6 +173,13 @@ describe('delete agent resource files', () => {
       deps,
     );
 
+  it('only unlinks a file already in Trash even when this agent is its last holder', async () => {
+    const file = { ...input('trashed', userId), trashedAt: new Date() };
+    const result = await run([file], makeDeps());
+    expect(result.unlinkedFileIds).toEqual(['trashed']);
+    expect(result.destroyedFileIds).toEqual([]);
+  });
+
   it('destroys a file this agent was the last to reference', async () => {
     const deps = makeDeps();
     const result = await run([input('owned', userId)], deps);

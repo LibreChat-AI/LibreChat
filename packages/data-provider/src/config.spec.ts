@@ -2339,6 +2339,7 @@ describe('agent background task config', () => {
       ordinaryToolCancellation: false,
       shutdownInterruptGraceMs: 5_000,
       maxWaitMs: 300_000,
+      runEndWaitMs: 600_000,
     });
   });
 
@@ -2361,6 +2362,7 @@ describe('agent background task config', () => {
       ordinaryToolCancellation: false,
       shutdownInterruptGraceMs: 5_000,
       maxWaitMs: 300_000,
+      runEndWaitMs: 600_000,
     });
   });
 
@@ -2383,6 +2385,7 @@ describe('agent background task config', () => {
       ordinaryToolCancellation: true,
       shutdownInterruptGraceMs: 5_000,
       maxWaitMs: 300_000,
+      runEndWaitMs: 600_000,
     });
   });
 
@@ -2428,6 +2431,24 @@ describe('agent background task config', () => {
       }).success,
     ).toBe(false);
   });
+
+  const parseRunEnd = (runEndWaitMs: number) =>
+    configSchema.safeParse({
+      version: '1.0',
+      endpoints: { agents: { backgroundTasks: { runEndWaitMs } } },
+    });
+
+  it.each([0, 1_800_000])('accepts a bounded wait at the end of a run: %s', (runEndWaitMs) => {
+    const { data } = parseRunEnd(runEndWaitMs);
+    expect(data?.endpoints?.agents?.backgroundTasks?.runEndWaitMs).toBe(runEndWaitMs);
+  });
+
+  it.each([-1, 1_800_001, 1.5])(
+    'rejects an unsafe wait at the end of a run: %s',
+    (runEndWaitMs) => {
+      expect(parseRunEnd(runEndWaitMs).success).toBe(false);
+    },
+  );
 
   it('accepts a bounded durable completion result limit', () => {
     const result = configSchema.safeParse({

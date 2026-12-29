@@ -489,7 +489,7 @@ router.get(
     }
 
     return passport.authenticate('facebookAdmin', {
-      scope: ['public_profile'],
+      scope: ['public_profile', 'email'],
       session: false,
       state,
     })(req, res, next);

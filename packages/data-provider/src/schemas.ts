@@ -665,7 +665,7 @@ export const getGoogleThinkingBudgetBounds = (
 
 export const googleSettings = {
   model: {
-    default: 'gemini-1.5-flash-latest' as const,
+    default: 'gemini-3.5-flash-lite' as const,
   },
   maxContextTokens: {
     min: 10 as const,
@@ -751,7 +751,7 @@ export function isMythosClassModel(model: string): boolean {
 
 export const anthropicSettings = {
   model: {
-    default: 'claude-3-5-sonnet-latest' as const,
+    default: 'claude-sonnet-5-6' as const,
   },
   temperature: {
     min: 0 as const,

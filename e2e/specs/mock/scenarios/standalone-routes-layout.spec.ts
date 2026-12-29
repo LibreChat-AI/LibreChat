@@ -292,9 +292,9 @@ test('response review keeps rendered content stationary while slow startup polic
     const status = main.getByRole('status');
     const stopButton = main.getByRole('button', { name: 'Stop', exact: true });
     const decisionFieldset = main.locator('section fieldset');
-    const returnNote = main.getByText('After authorizing, you can return to the app');
+    const returnNote = main.getByText('When you are done, you can return to the app');
 
-    await expect(status).toContainText('The Agent is running');
+    await expect(status).toContainText('The Agent is waiting for you');
     await expect(main).toHaveAttribute('aria-busy', 'true');
     await expect(stopButton).toBeDisabled();
     await expect(decisionFieldset).toBeDisabled();

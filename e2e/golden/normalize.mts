@@ -32,6 +32,9 @@ const ESTIMATE_KEYS =
 /** The same in the refusal of an empty balance, which is JSON in a string. */
 const ESTIMATED = /("(?:tokenCost|promptTokens)":)\d+/g;
 
+/** How long it ran, in what a background task says of itself. */
+const ELAPSED = /(\\?"elapsed_ms\\?":)\d+/g;
+
 const ID_KEYS =
   /^(id|.*Id|.*_id|.*Ids|streamId|thread_id|item_id|call_id|hash|idempotencyKey|deliveryId)$/;
 
@@ -145,7 +148,8 @@ export class Normalizer {
       .replace(ENCODED, describeFile)
       .replace(ISO, '<time>')
       .replace(MILLIS, '<time>')
-      .replace(ESTIMATED, '$1"<estimate>"');
+      .replace(ESTIMATED, '$1"<estimate>"')
+      .replace(ELAPSED, '$1"<duration>"');
   }
 }
 

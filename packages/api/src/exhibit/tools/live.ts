@@ -42,11 +42,12 @@ function findTwice(names: readonly string[]): string | undefined {
 
 /** Checks calls with the access of the person and of the agent. */
 export const reviewCalls = (
-  { session, agent, review }: LiveAuthor,
+  { session, agent, origin, review }: LiveAuthor,
   live: TArtifactLive,
   version: { kept?: TArtifactLive; artifactId?: string },
   signal: AbortSignal = new AbortController().signal,
-): Promise<ArtifactOutcome<TArtifactLive>> => review(session, { live, agent, ...version }, signal);
+): Promise<ArtifactOutcome<TArtifactLive>> =>
+  review(session, { live, agent, origin, ...version }, signal);
 
 /** Reads what a model has written, and checks it with the access of the person and of the agent. */
 export async function declareCalls(

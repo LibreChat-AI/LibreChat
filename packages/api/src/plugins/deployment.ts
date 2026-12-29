@@ -139,7 +139,7 @@ export class DeploymentPluginRegistry {
           code: 'skill_renamed',
           severity: 'warning',
           message: `Skill "${skill.name}" is called "${name}" in LibreChat`,
-          location: `${plugin.manifest.name}/skills/${skill.name}`,
+          location: `skills/${skill.name}`,
         });
       }
       this.skillsByName.set(name, { ...skill, name });
@@ -152,7 +152,7 @@ export class DeploymentPluginRegistry {
           code: 'mcp_server_renamed',
           severity: 'warning',
           message: `MCP server "${server.name}" is called "${server.key}" in LibreChat and in its tool names`,
-          location: `${plugin.manifest.name}/mcp.json`,
+          location: 'mcp.json',
         });
       }
       this.serversByName.set(server.key, server.options);
@@ -230,7 +230,12 @@ export class DeploymentPluginRegistry {
   }
 
   diagnostics(): PluginDiagnostic[] {
-    return [...this.rejections, ...this.plugins.flatMap((plugin) => plugin.diagnostics)];
+    return [
+      ...this.rejections,
+      ...this.plugins.flatMap(({ manifest, diagnostics }) =>
+        diagnostics.map((diagnostic) => ({ ...diagnostic, plugin: manifest.name })),
+      ),
+    ];
   }
 }
 
@@ -350,7 +355,8 @@ export async function loadPluginsFromDirectory(
 function reportDiagnostics(current: DeploymentPluginRegistry): void {
   for (const diagnostic of current.diagnostics()) {
     const location = diagnostic.location === undefined ? '' : ` (${diagnostic.location})`;
-    const message = `[agentPlugins] ${diagnostic.message}${location}`;
+    const name = diagnostic.plugin === undefined ? '' : `${diagnostic.plugin}: `;
+    const message = `[agentPlugins] ${name}${diagnostic.message}${location}`;
     if (diagnostic.severity === 'error') {
       logger.error(message);
       continue;

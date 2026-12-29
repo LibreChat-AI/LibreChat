@@ -488,7 +488,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
       skillsToggle,
       conversationId,
       agentChain: true,
-      backgroundTools: true,
+      backgroundEndsWithRun: false,
       user: { id: user.id, role: user.role },
     },
     {

@@ -7,6 +7,7 @@ const {
   warnSessionProxy,
   shouldUseSecureCookie,
   registerOpenIdWithRetry,
+  getConfiguredSocialLogins,
 } = require('@librechat/api');
 const { logger, DEFAULT_SESSION_EXPIRY } = require('@librechat/data-schemas');
 const {
@@ -97,41 +98,32 @@ const configureSocialLogins = async (app, appConfig, openIdReadiness) => {
     maxAgeMs: appConfig?.registration?.oauthStateTtlMs,
   };
 
-  if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
+  const providers = getConfiguredSocialLogins(process.env);
+
+  if (providers.google) {
     passport.use(googleLogin(stateOptions));
     passport.use('googleAdmin', googleAdminLogin());
   }
-  if (process.env.FACEBOOK_CLIENT_ID && process.env.FACEBOOK_CLIENT_SECRET) {
+  if (providers.facebook) {
     passport.use(facebookLogin(stateOptions));
     passport.use('facebookAdmin', facebookAdminLogin());
   }
-  if (process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET) {
+  if (providers.github) {
     passport.use(githubLogin(stateOptions));
     passport.use('githubAdmin', githubAdminLogin());
   }
-  if (process.env.DISCORD_CLIENT_ID && process.env.DISCORD_CLIENT_SECRET) {
+  if (providers.discord) {
     passport.use(discordLogin(stateOptions));
     passport.use('discordAdmin', discordAdminLogin());
   }
-  if (process.env.APPLE_CLIENT_ID && process.env.APPLE_PRIVATE_KEY_PATH) {
+  if (providers.apple) {
     passport.use(appleLogin(stateOptions));
     passport.use('appleAdmin', appleAdminLogin());
   }
-  if (
-    process.env.OPENID_CLIENT_ID &&
-    (isEnabled(process.env.OPENID_USE_PKCE) || process.env.OPENID_CLIENT_SECRET?.trim()) &&
-    process.env.OPENID_ISSUER &&
-    process.env.OPENID_SCOPE &&
-    process.env.OPENID_SESSION_SECRET
-  ) {
+  if (providers.openid) {
     await configureOpenId(app, appConfig, openIdReadiness);
   }
-  if (
-    process.env.SAML_ENTRY_POINT &&
-    process.env.SAML_ISSUER &&
-    process.env.SAML_CERT &&
-    process.env.SAML_SESSION_SECRET
-  ) {
+  if (providers.saml) {
     logger.info('Configuring SAML Connect...');
     const sessionExpiry = getSessionExpiry();
     const sessionOptions = {

@@ -781,6 +781,39 @@ describe('standard content compatibility', () => {
   });
 });
 
+it.each(['reject', 'respond'] as const)(
+  'keeps only the decision of a hidden approval that ended in %s',
+  (decision) => {
+    const approval = {
+      actionId: 'private-action',
+      allowed_decisions: ['approve' as const, 'reject' as const],
+      description: 'private request',
+      reason: 'private reason',
+    };
+    const call = (id: string, extra: object = {}) => ({
+      type: ContentTypes.TOOL_CALL as const,
+      tool_call: { id, name: 'bash', args: '{}', output: 'Blocked: no', progress: 1, ...extra },
+    });
+    const inner = call('inner', { approval: { ...approval, decision } });
+    const activity = adaptLivePersistedActivity({
+      title: 'Child',
+      progress: null,
+      persistedContent: [
+        call('outer', { approval: { ...approval, decision }, subagent_content: [inner] }),
+      ],
+      initialProgress: 1,
+      isSubmitting: false,
+      approvalVisibility: 'hidden',
+    });
+    const kept = { actionId: '', allowed_decisions: [], decision };
+    expect(activity.items[0]).toMatchObject({ approval: kept });
+    expect(activity.content?.[0]).toMatchObject({
+      tool_call: { approval: kept, subagent_content: [{ tool_call: { approval: kept } }] },
+    });
+    expect(JSON.stringify(activity)).not.toContain('private');
+  },
+);
+
 it('keeps sparse public content positions while removing nested approval data', () => {
   const sparse = new Array<TMessageContentParts>(2);
   sparse[1] = { type: ContentTypes.TEXT, text: 'Retained text' };

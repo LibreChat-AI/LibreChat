@@ -3,6 +3,7 @@ import { serverReadinessSchema } from 'librechat-data-provider';
 import type { TCustomConfig, TServerReadinessChecks } from 'librechat-data-provider';
 import type { Request, Response, RequestHandler } from 'express';
 import type { Probe } from './probe';
+import { isOpenIdConfigured } from '~/auth/providers';
 import { isShutdownInProgress } from './shutdown';
 import { createProbe } from './probe';
 
@@ -63,14 +64,7 @@ export function createServerReadinessSettings(
   openId: OpenIdReadinessSettings,
 ): ServerReadinessSettings {
   const { checks, silentMs } = serverReadinessSchema.parse(config?.server?.readiness ?? {});
-  const openIdConfigured = Boolean(
-    openId.socialLoginEnabled &&
-      openId.clientId &&
-      (openId.usePkce || openId.clientSecret?.trim()) &&
-      openId.issuer &&
-      openId.scope &&
-      openId.sessionSecret,
-  );
+  const openIdConfigured = openId.socialLoginEnabled && isOpenIdConfigured(openId);
   const shouldGateOnOpenId = checks.oidc && openIdConfigured;
   if (checks.oidc && !shouldGateOnOpenId) {
     logger.warn(

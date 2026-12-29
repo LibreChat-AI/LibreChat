@@ -44,7 +44,7 @@ describe('getLLMConfig', () => {
     const result = getLLMConfig('test-api-key', { modelOptions: {} });
 
     expect(result.llmConfig).toHaveProperty('apiKey', 'test-api-key');
-    expect(result.llmConfig).toHaveProperty('model', 'claude-3-5-sonnet-latest');
+    expect(result.llmConfig).toHaveProperty('model', 'claude-sonnet-5-6');
     expect(result.llmConfig).toHaveProperty('stream', true);
     expect(result.llmConfig).toHaveProperty('maxTokens');
   });
@@ -375,6 +375,7 @@ describe('getLLMConfig', () => {
     it('should handle temperature, stop sequences, and stream settings', () => {
       const result = getLLMConfig('test-api-key', {
         modelOptions: {
+          model: 'claude-sonnet-4-6',
           temperature: 0.7,
           stop: ['\n\n', 'END'],
           stream: false,
@@ -517,6 +518,7 @@ describe('getLLMConfig', () => {
     it('should handle all nullish values removal', () => {
       const result = getLLMConfig('test-api-key', {
         modelOptions: {
+          model: 'claude-3-opus',
           temperature: undefined,
           topP: undefined,
           topK: 0,
@@ -897,9 +899,9 @@ describe('getLLMConfig', () => {
         const result = getLLMConfig('test-key', { modelOptions: {} });
 
         expect(result.llmConfig).toMatchObject({
-          model: 'claude-3-5-sonnet-latest', // default model
+          model: 'claude-sonnet-5-6', // default model
           stream: true, // default stream
-          maxTokens: 8192, // DEFAULT_MAX_OUTPUT for claude-3-5-sonnet
+          maxTokens: 128000, // ANTHROPIC_MAX_OUTPUT for claude-sonnet-5-6
         });
       });
 
@@ -2105,7 +2107,7 @@ describe('getLLMConfig', () => {
 
         testCases.forEach(({ temperature, expected }) => {
           const result = getLLMConfig('test-key', {
-            modelOptions: { temperature },
+            modelOptions: { model: 'claude-sonnet-4-6', temperature },
           });
           expect(result.llmConfig.temperature).toBe(expected);
         });
@@ -2500,6 +2502,7 @@ describe('getLLMConfig', () => {
       it('should handle extremely large numbers', () => {
         const result = getLLMConfig('test-key', {
           modelOptions: {
+            model: 'claude-3-opus',
             temperature: Number.MAX_SAFE_INTEGER,
             topP: Number.MAX_VALUE,
             topK: 999999,
@@ -2518,6 +2521,7 @@ describe('getLLMConfig', () => {
       it('should handle negative numbers', () => {
         const result = getLLMConfig('test-key', {
           modelOptions: {
+            model: 'claude-3-opus',
             temperature: -1,
             topP: -0.5,
             topK: -10,

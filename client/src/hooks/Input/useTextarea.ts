@@ -195,8 +195,11 @@ export default function useTextarea({
         if (pending && !agentsMap?.[currentAgentId]) {
           return '';
         }
-        if (!currentAgentId || agentGone) {
+        if (!currentAgentId) {
           return localize('com_endpoint_agent_placeholder');
+        }
+        if (agentGone) {
+          return localize('com_endpoint_agent_gone_placeholder');
         }
       }
 

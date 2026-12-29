@@ -168,6 +168,29 @@ describe('Apple Login Strategy', () => {
         false,
       );
     });
+
+    it('joins only present Apple name parts and falls back to displayName', () => {
+      jwt.decode.mockReturnValueOnce({
+        sub: 'apple-1',
+        email: 'jane@example.com',
+        name: { firstName: 'Jane' },
+      });
+      expect(getProfileDetails({ idToken: 'token', profile: mockProfile }).name).toBe('Jane');
+
+      jwt.decode.mockReturnValueOnce({
+        sub: 'apple-2',
+        email: 'doe@example.com',
+        name: { lastName: 'Doe' },
+      });
+      expect(getProfileDetails({ idToken: 'token', profile: mockProfile }).name).toBe('Doe');
+
+      jwt.decode.mockReturnValueOnce({
+        sub: 'apple-3',
+        email: 'empty@example.com',
+        name: {},
+      });
+      expect(getProfileDetails({ idToken: 'token', profile: mockProfile }).name).toBe('John Doe');
+    });
   });
 
   describe('Strategy verify callback', () => {

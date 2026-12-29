@@ -455,6 +455,8 @@ export function createA2AServer(deps: A2AServerDeps): A2AServer {
     const action = readPendingAction(record);
     if (action?.payload.type === 'tool_approval')
       throw unsupported("Only the account's owner can approve this, in the browser.");
+    if (action?.payload.type === 'tool_input')
+      throw unsupported("Only the account's owner can answer this, in the browser.");
     if (action?.payload.type !== 'ask_user_question')
       throw unsupported('The task is not waiting for an answer.');
     const { actionId, payload } = action;
