@@ -24,6 +24,7 @@ import { planCodeFileUploads } from '../code/queued';
 import { isCodeFileToolName } from '~/agents/tools';
 import { getProjectFileOwner } from '../rag/owner';
 import { canConsumeCodeFile } from '../consumers';
+import { RagEmbeddingError } from '../rag/errors';
 import { createUploadBatch } from './batch';
 
 /** Deferred database write produced by a successful provisioning call. */
@@ -218,26 +219,36 @@ function getRetryAfterMs(reason: unknown): number {
     : 0;
 }
 
-const OVERSIZED_CODE_FILES_NOTE = Symbol('oversizedCodeFilesNote');
+const FILE_NOTICES = Symbol('fileNotices');
 
-function attachProvisionedCodeFileNotice(files: CodeEnvFile[], note: string): void {
-  Object.defineProperty(files, OVERSIZED_CODE_FILES_NOTE, {
-    value: note,
+/** What a tool that ran must say about files it ran without. */
+interface FileNotices {
+  code?: string;
+  search?: string;
+}
+
+function attachFileNotices(files: CodeEnvFile[], notices: FileNotices): void {
+  Object.defineProperty(files, FILE_NOTICES, {
+    value: notices,
     enumerable: false,
     configurable: true,
   });
 }
 
 /**
- * Reads any model-facing notice attached to a `provisionFiles` result (for example,
- * files skipped because the Code API rejected them with HTTP 413).
+ * Reads the model-facing notice a `provisionFiles` result carries for `toolName`: files the Code
+ * API rejected with HTTP 413, or files the RAG API turned down.
  */
-export function getProvisionedCodeFileNotice(files: unknown): string | undefined {
+export function getProvisionedFileNotice(files: unknown, toolName: string): string | undefined {
   if (!Array.isArray(files)) {
     return undefined;
   }
-  const note = (files as { [OVERSIZED_CODE_FILES_NOTE]?: unknown })[OVERSIZED_CODE_FILES_NOTE];
-  return typeof note === 'string' && note.length > 0 ? note : undefined;
+  const notices = (files as { [FILE_NOTICES]?: FileNotices })[FILE_NOTICES];
+  const notes = [
+    isCodeFileToolName(toolName) ? notices?.code : undefined,
+    readsVectorFiles(toolName) ? notices?.search : undefined,
+  ].filter(Boolean);
+  return notes.length > 0 ? notes.join('\n\n') : undefined;
 }
 
 /** Programmatic tool calling orchestrates nested tools whose names never reach the
@@ -265,6 +276,10 @@ interface FileFailures {
 
 function quoteNames(failures: FileFailure[]): string {
   return failures.map(({ file }) => `"${file.filename || file.file_id || 'file'}"`).join(', ');
+}
+
+function formatRefusedSearchNote(refused: FileFailure[]): string {
+  return `Note: These files could not be prepared for file search and were not searched: ${quoteNames(refused)}. The result covers the other files only.`;
 }
 
 /** The longest wait the Code API asked for, since a sooner retry would be turned away again. */
@@ -531,6 +546,7 @@ export function createProvisionFilesCallback({
      *  outage can retry next turn instead of being silently dropped. */
     const failedCodeFiles: FileFailure[] = [];
     const failedVectorFiles: FileFailure[] = [];
+    let refusedVectorFiles = needsSearch ? (provisionState.refusedVectorFiles ?? []) : [];
     const oversizedCodeFiles: TFile[] = needsCode ? [...(ctx.pendingOversizedCodeFiles ?? [])] : [];
     const recordOversized = (file: TFile): void => {
       if (!oversizedCodeFiles.some((existing) => existing.file_id === file.file_id)) {
@@ -777,12 +793,21 @@ export function createProvisionFilesCallback({
         }),
       );
       signal?.throwIfAborted();
+      const attempted = new Set(queuedVectorFiles.map((file) => file.file_id));
+      refusedVectorFiles = refusedVectorFiles.filter(({ file }) => !attempted.has(file.file_id));
       results.forEach((result, index) => {
         if (result.status === 'rejected') {
           logger.error('[provisionFiles] Vector DB provisioning failed', result.reason);
-          failedVectorFiles.push({ file: queuedVectorFiles[index], reason: result.reason });
+          const { reason } = result;
+          const refused = reason instanceof RagEmbeddingError && reason.fileRefused;
+          (refused ? refusedVectorFiles : failedVectorFiles).push({
+            file: queuedVectorFiles[index],
+            reason,
+          });
         }
       });
+      provisionState.refusedVectorFiles =
+        refusedVectorFiles.length > 0 ? refusedVectorFiles : undefined;
       /* Preserved for a later retry. The search does not run without them: one that silently
        * omits the file the user asked about is a wrong answer, not a smaller one. */
       provisionState.vectorDBFiles = failedVectorFiles.map(({ file }) => file);
@@ -790,13 +815,25 @@ export function createProvisionFilesCallback({
 
     /* The sandbox or vector store does not have an attachment, so the tools that read from
      * there must not run. The refs and the note below go only to a call that will. */
-    const failures = { code: failedCodeFiles, search: failedVectorFiles, unsaved };
+    const { files: ready = [], file_ids: readyIds = [] } =
+      ctx.tool_resources[EToolResources.file_search] ?? {};
+    const refusedIds = new Set(refusedVectorFiles.map(({ file }) => file.file_id));
+    /* A file the RAG API turned down does not hold back the others, as long as there are any and
+     * the result says what is missing. An agent's own file is listed before it is embedded. */
+    const hasOthers =
+      ready.some((file) => !refusedIds.has(file.file_id)) ||
+      readyIds.some((id) => !refusedIds.has(id));
+    const searchFailures =
+      failedVectorFiles.length > 0 || !hasOthers
+        ? [...failedVectorFiles, ...refusedVectorFiles]
+        : [];
+    const failures = { code: failedCodeFiles, search: searchFailures, unsaved };
     const codeFailed = failedCodeFiles.length > 0 || unsaved.length > 0;
     const runnable = codeFailed
       ? []
       : toolNames.filter(
           (name) =>
-            isCodeFileToolName(name) && (failedVectorFiles.length === 0 || !readsVectorFiles(name)),
+            isCodeFileToolName(name) && (searchFailures.length === 0 || !readsVectorFiles(name)),
         );
 
     /* A read_file batch may be a skill reference the host answers without the sandbox, so it
@@ -804,16 +841,22 @@ export function createProvisionFilesCallback({
     if (runnable.some((name) => name !== Constants.READ_FILE)) {
       ctx.pendingProvisionedCodeFiles = undefined;
     }
+    const notices: FileNotices = {};
     if (runnable.length > 0 && oversizedCodeFiles.length > 0) {
-      const note = formatOversizedCodeFilesNote(oversizedCodeFiles);
-      if (note) {
-        attachProvisionedCodeFileNotice(provisionedCodeFiles, note);
-      }
+      notices.code = formatOversizedCodeFilesNote(oversizedCodeFiles);
       ctx.pendingOversizedCodeFiles = undefined;
     }
-    if (codeFailed || failedVectorFiles.length > 0) {
-      throw new FilesUnavailableError(failures, runnable.length > 0 ? provisionedCodeFiles : []);
+    if (refusedVectorFiles.length > 0 && searchFailures.length === 0) {
+      notices.search = formatRefusedSearchNote(refusedVectorFiles);
     }
-    return provisionedCodeFiles;
+    const unavailable = codeFailed || searchFailures.length > 0;
+    const files = unavailable && runnable.length === 0 ? [] : provisionedCodeFiles;
+    if (notices.code || notices.search) {
+      attachFileNotices(files, notices);
+    }
+    if (unavailable) {
+      throw new FilesUnavailableError(failures, files);
+    }
+    return files;
   };
 }

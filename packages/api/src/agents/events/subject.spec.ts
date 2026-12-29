@@ -184,6 +184,29 @@ type TriggerRequest = NonNullable<Parameters<typeof createTriggerExecutionContex
   user: { id: string; tenantId?: string };
 };
 
+/**
+ * Holds the date until the test ends, for deliveries that have to fall in one clock hour: a new
+ * hour starts a new count for the cap. Timers stay real, because the database needs them.
+ */
+function holdDate(): void {
+  jest.useFakeTimers({
+    doNotFake: [
+      'hrtime',
+      'nextTick',
+      'performance',
+      'queueMicrotask',
+      'setImmediate',
+      'clearImmediate',
+      'setInterval',
+      'clearInterval',
+      'setTimeout',
+      'clearTimeout',
+    ],
+  });
+}
+
+afterEach(() => jest.useRealTimers());
+
 /** The request the trigger host makes for a delivery a subscription matched. */
 let deliveries = 0;
 
@@ -937,6 +960,7 @@ describe('manual subscription intent', () => {
   });
 
   it('attaches the current grant before reserving and debits a replay only once; records a capped delivery', async () => {
+    holdDate();
     const subscription = await made(OWNER, { cap: { perHour: 1 } });
     const req = fire(subscription);
     expect(exemptTriggerFromUserLimiter(req)).toBe(false);
@@ -993,6 +1017,7 @@ describe('manual subscription intent', () => {
   ])(
     'records manual delivery and log ($status, capped: $capped, transport first: $first, interleaved: $interleave)',
     async ({ capped, first, status, interleave }) => {
+      holdDate();
       const subscription = await made(OWNER, { cap: { perHour: 1 } });
       await grant(subscription, { everything: true });
       if (capped) await place(inputFor(fire(subscription)));
@@ -1126,6 +1151,7 @@ describe('manual subscription intent', () => {
   );
 
   it('shares the webhook hourly allowance and does not overspend under concurrent manual admissions', async () => {
+    holdDate();
     const subscription = await made(OWNER, { cap: { perHour: 2 } });
     await grant(subscription, { everything: true });
     const webhook = delivery(subscription.id);
@@ -4410,6 +4436,7 @@ describe("a subscription's runs on record", () => {
     });
 
     it('tells an item that waits on an answer that a delivery over the cap will not run', async () => {
+      holdDate();
       const { post, sent } = replying(undefined, true);
       const subscription = await subscriptions.create(OWNER, {
         ...draft,
@@ -4738,6 +4765,7 @@ describe("a subscription's runs on record", () => {
   });
 
   it('records a delivery over the hourly cap as skipped, and does not run it', async () => {
+    holdDate();
     const subscription = await subscriptions.create(OWNER, {
       ...draft,
       connection: connectionId,
@@ -4750,6 +4778,7 @@ describe("a subscription's runs on record", () => {
   });
 
   it("holds an owner's cap to the deployment's ceiling", async () => {
+    holdDate();
     bounds({ maxPerHour: 1 });
     const subscription = await subscriptions.create(OWNER, {
       ...draft,
@@ -4761,6 +4790,7 @@ describe("a subscription's runs on record", () => {
   });
 
   it("holds only what an agent set up to the operator's present limit for that", async () => {
+    holdDate();
     getAppConfig.mockImplementation(async (options) =>
       options?.baseOnly
         ? ({ endpoints: { agents: { subscribe: { maxPerHour: 1 } } } } as unknown as AppConfig)
@@ -4965,6 +4995,7 @@ describe("a subscription's runs on record", () => {
   });
 
   it('lets no more than the cap through a burst of concurrent deliveries', async () => {
+    holdDate();
     bounds({ perHour: 3 });
     const subscription = await made();
     const results = await Promise.all(
@@ -5385,6 +5416,7 @@ describe("a subscription's runs on record", () => {
     });
 
     it('says a delivery the run record refused once: over its cap, then a second time', async () => {
+      holdDate();
       const subscription = await subscriptions.create(OWNER, {
         ...draft,
         connection: connectionId,

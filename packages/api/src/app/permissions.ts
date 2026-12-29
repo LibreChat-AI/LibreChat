@@ -15,6 +15,7 @@ import {
   getConfigDefaults,
   getSharingConflicts,
   normalizeEndpointName,
+  PERMISSION_TYPE_INTERFACE_FIELDS,
 } from 'librechat-data-provider';
 import type { TPreset, ShareScopeType } from 'librechat-data-provider';
 import type { IRole, AppConfig } from '@librechat/data-schemas';
@@ -40,6 +41,45 @@ const shareSections = {
 
 /** The preset fields that select a spec's endpoint and its `web_search` request. */
 type SpecPreset = Partial<Pick<TPreset, 'endpoint' | 'model' | 'web_search'>>;
+
+/** The key that sets each role flag in the object form of an `interface` section. */
+const flagKeys = new Map<string, string>([
+  [Permissions.USE, 'use'],
+  [Permissions.CREATE, 'create'],
+  [Permissions.SHARE, 'share'],
+  [Permissions.SHARE_PUBLIC, 'public'],
+  [Permissions.SHARE_CHATS, 'shareChats'],
+  [Permissions.CONFIGURE_OBO, 'configureObo'],
+  [Permissions.PUBLISH, 'publish'],
+  [Permissions.VIEW_USERS, 'users'],
+  [Permissions.VIEW_GROUPS, 'groups'],
+  [Permissions.VIEW_ROLES, 'roles'],
+]);
+
+/**
+ * Leaves out each flag the role already stores and an object section does not set, so neither a
+ * key that is no permission (`skills.githubImport`) nor one that sets another flag
+ * (`agents.create`) resets it to its default. The boolean form names no flags and passes through.
+ */
+function omitUnnamedFlags(
+  interfaceConfig: AppConfig['interfaceConfig'],
+  permissionType: PermissionTypes,
+  permissions: Record<string, boolean | undefined>,
+  stored: Record<string, boolean | undefined>,
+): Record<string, boolean | undefined> {
+  const section = new Map(Object.entries(interfaceConfig ?? {})).get(
+    PERMISSION_TYPE_INTERFACE_FIELDS[permissionType],
+  );
+  if (typeof section !== 'object' || section == null) {
+    return permissions;
+  }
+  const keys = new Map(Object.entries(section));
+  return Object.fromEntries(
+    Object.entries(permissions).filter(
+      ([flag]) => stored[flag] === undefined || keys.get(flagKeys.get(flag) ?? '') !== undefined,
+    ),
+  );
+}
 
 /**
  * Checks if a permission type has explicit configuration
@@ -68,11 +108,7 @@ function hasExplicitConfig(
     case PermissionTypes.PEOPLE_PICKER:
       return interfaceConfig?.peoplePicker !== undefined;
     case PermissionTypes.MARKETPLACE:
-      // `categories` is a display list: alone, it must not reset the role's stored access.
-      return (
-        interfaceConfig?.marketplace !== undefined &&
-        Object.keys(interfaceConfig.marketplace).join() !== 'categories'
-      );
+      return interfaceConfig?.marketplace !== undefined;
     case PermissionTypes.FILE_SEARCH:
       return interfaceConfig?.fileSearch !== undefined;
     case PermissionTypes.FILE_CITATIONS:
@@ -275,9 +311,10 @@ type MigrationMode =
 
 /**
  * Applies librechat.yaml's `interface` permissions to the base roles. A permission type is
- * written when the role lacks it or when `interface` sets it explicitly; any other stored value,
- * such as one an admin changed through the roles routes, is kept (`hasExplicitConfig`). Startup
- * and the admin config reload both run it, so a file edit lands the same way either way.
+ * written when the role lacks it or when `interface` sets it explicitly (`hasExplicitConfig`), and
+ * then only the flags the file names (`omitUnnamedFlags`); any other stored value, such as one an
+ * admin changed through the roles routes, is kept. Startup and the admin config reload both run
+ * it, so a file edit lands the same way either way.
  */
 export async function updateInterfacePermissions(
   params: {
@@ -413,7 +450,14 @@ export async function updateInterfacePermissions(
 
       // Only update if: doesn't exist OR explicitly configured OR memory state change
       if (!permTypeExists || isExplicitlyConfigured || isMemoryDisabled || isMemoryReenabling) {
-        permissionsToUpdate[permType] = permissions;
+        const update = permTypeExists
+          ? omitUnnamedFlags(interfaceConfig, permType, permissions, permTypeExists)
+          : permissions;
+        if (Object.keys(update).length === 0) {
+          logger.debug(`Role '${roleName}': Preserving existing permissions for '${permType}'`);
+          return;
+        }
+        permissionsToUpdate[permType] = update;
         if (!permTypeExists) {
           logger.debug(`Role '${roleName}': Setting up default permissions for '${permType}'`);
         } else if (isExplicitlyConfigured) {
@@ -1220,7 +1264,16 @@ export async function updateInterfacePermissions(
       permissionsToUpdate[type] = { ...queued, [Permissions.SHARE_GROUPS]: configured };
     }
 
-    const conflicts = getSharingConflicts({ ...existingPermissions, ...permissionsToUpdate });
+    const effectivePermissions: RolePermissions = { ...existingPermissions };
+    for (const type of Object.values(PermissionTypes)) {
+      if (permissionsToUpdate[type]) {
+        effectivePermissions[type] = {
+          ...existingPermissions?.[type],
+          ...permissionsToUpdate[type],
+        };
+      }
+    }
+    const conflicts = getSharingConflicts(effectivePermissions);
     if (conflicts.length > 0) {
       logger.warn(
         `Role '${roleName}': sharing scopes are on without the people picker lookup they need, ` +

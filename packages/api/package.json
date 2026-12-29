@@ -1,6 +1,6 @@
 {
   "name": "@librechat/api",
-  "version": "1.7.57",
+  "version": "1.7.58",
   "type": "commonjs",
   "description": "MCP services for LibreChat",
   "main": "dist/index.cjs",

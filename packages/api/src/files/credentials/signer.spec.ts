@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { generateKeyPairSync } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { ImageSigner, SignRequest } from './signer';
+import type { ImageSource } from './signing-worker';
 import { createTestIdentity, createTestStamp } from './certificate.helper';
 import { createIdentityStore } from './identity';
 import { createImageSigner } from './signer';
@@ -117,6 +118,36 @@ describe('built signing worker', () => {
     const damaged = Buffer.from(image);
     damaged[damaged.length - 20] ^= 1;
     await expect(readRecord(damaged)).resolves.toMatchObject({ state: 'Invalid' });
+  });
+
+  describe.each([
+    ['without edits', []],
+    ['with an edit', [{ action: 'c2pa.addedText', description: 'Visible label added' }]],
+  ])('an image %s', (_edits, actions) => {
+    it.each<[string, string[], number, { recorded?: true; area?: true; source?: ImageSource }]>([
+      ['is new', ['c2pa.created'], 1, {}],
+      ['has an original with a record of its own', ['c2pa.opened'], 2, { recorded: true }],
+      ['has an original without a record', ['c2pa.opened'], 1, { source: 'returned' }],
+      ['is an area edit', ['c2pa.opened', 'c2pa.placed'], 2, { recorded: true, area: true }],
+    ])(
+      'states every action itself when it %s',
+      async (_case, first, records, { recorded, area, source = 'generated' }) => {
+        signer = createImageSigner(built, async () => ({ ...identity, key, chain }));
+        const original = recorded ? { original: (await sign()).image } : {};
+        const parent = area && { parent: { data: original.original, type: 'image/png' } };
+        const { image } = await sign({ ...original, ...parent, source, actions });
+
+        const record = await readRecord(image);
+        expect(record).toMatchObject({ state: 'Valid', records, gathered: [] });
+        expect(record.actionLists).toEqual([
+          {
+            created: true,
+            complete: false,
+            actions: [...first, ...actions.map(({ action }) => action)],
+          },
+        ]);
+      },
+    );
   });
 
   it('says that a certificate chain does not fit in a signature', async () => {

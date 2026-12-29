@@ -20,6 +20,7 @@ import type {
   MCPAppValidationContext,
   MCPAppOperationContext,
   MCPDirectContext,
+  ConfirmAppTool,
   MCPDirectServer,
   MCPDirectTarget,
   MCPToolHints,
@@ -3440,10 +3441,12 @@ export class MCPManager extends UserConnectionManager {
     serverName,
     toolName,
     toolArguments,
+    confirmTool,
     ...context
   }: MCPAppOperationContext & {
     toolName: string;
     toolArguments: Record<string, unknown>;
+    confirmTool?: ConfirmAppTool;
   }): Promise<unknown> {
     const userId = context.user.id;
     const logPrefix = `[MCP][User: ${userId}][${serverName}]`;
@@ -3481,6 +3484,7 @@ export class MCPManager extends UserConnectionManager {
           `${logPrefix} Tool "${toolName}" is not one of this agent's tools on server "${serverName}".`,
         );
       }
+      await confirmTool?.([...(this.knownToolNamesCache.get(cacheKey) ?? [])]);
       return observeToolCall(
         context.turnUsage,
         serverName,
