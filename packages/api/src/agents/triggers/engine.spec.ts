@@ -1143,6 +1143,64 @@ describe('createAgentTriggerDeliveryEngine', () => {
     await tick;
   });
 
+  it('starts a claimed delivery before it looks for more, and stops at an empty search', async () => {
+    const events: string[] = [];
+    const records = [delivery()];
+    const store = storeWith({
+      claimNext: jest.fn(async () => {
+        events.push('search');
+        return records.shift() ?? null;
+      }),
+    });
+    const dispatch = jest.fn(async () => successResult());
+    store.beginAttempt = jest.fn(async () => {
+      events.push('start');
+      return 1;
+    });
+    const engine = createAgentTriggerDeliveryEngine(
+      { store, dispatch, now: () => START },
+      { concurrency: 4 },
+    );
+
+    await expect(engine.runTick()).resolves.toBe(1);
+    expect(store.claimNext).toHaveBeenCalledTimes(2);
+    expect(events[0]).toBe('search');
+    expect(events).toContain('start');
+  });
+
+  it('fills every free slot in one pass when more deliveries wait', async () => {
+    const records = Array.from({ length: 9 }, (_, index) =>
+      delivery({ id: `delivery-row-${index}`, claimToken: `claim-${index}` }),
+    );
+    const store = storeWith({ claimNext: jest.fn(async () => records.shift() ?? null) });
+    const dispatch = jest.fn(async () => successResult());
+    const engine = createAgentTriggerDeliveryEngine(
+      { store, dispatch, now: () => START },
+      { concurrency: 5 },
+    );
+
+    await expect(engine.runTick()).resolves.toBe(5);
+    expect(store.claimNext).toHaveBeenCalledTimes(5);
+    expect(dispatch).toHaveBeenCalledTimes(5);
+  });
+
+  it('keeps what it claimed when a later search fails', async () => {
+    const store = storeWith({
+      claimNext: jest
+        .fn(async (): Promise<AgentTriggerDeliveryRecord | null> => null)
+        .mockResolvedValueOnce(delivery())
+        .mockRejectedValueOnce(new Error('no database')),
+    });
+    const dispatch = jest.fn(async () => successResult());
+    const engine = createAgentTriggerDeliveryEngine(
+      { store, dispatch, now: () => START },
+      { concurrency: 4 },
+    );
+
+    await expect(engine.runTick()).resolves.toBe(1);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
   it('backs off polling while idle and snaps back on a wake', async () => {
     jest.useFakeTimers();
     try {

@@ -35,6 +35,9 @@ export type {
   ResponseTerminalReceipt,
 } from '~/models/response';
 
+/** Who reads a response, with its conversation where the reader knows it. */
+export type ResponseReader = ResponseOwner & { conversationId?: string };
+
 export interface ResponseReservation extends ResponseOwner {
   /** A successful reservation durably accepts publication work. */
   dispatch?: boolean;
@@ -261,7 +264,8 @@ export interface ResponseStorage {
     responseId: string,
     token: { kind: 'create' | 'resume'; id: string },
   ): Promise<boolean>;
-  read(owner: ResponseOwner, responseId: string): Promise<StoredResponseRecord | null>;
+  /** An owner that names the conversation, as a stored response does, saves a round trip. */
+  read(owner: ResponseReader, responseId: string): Promise<StoredResponseRecord | null>;
   /** Only how far it is, and when that was written. */
   readState(
     owner: ResponseOwner,
@@ -428,16 +432,32 @@ export function createResponseStorage(
       ...(rows.length > limit ? { next: String(page[page.length - 1]._id) } : {}),
     };
   }
+  /** The response, unless its scope is closed. Both are looked up at once if the reader knows the
+   * conversation; a response of another one is checked against its own. */
+  async function whileOpen<T extends StoredResponseRecord>(
+    { userId, tenantId, conversationId }: ResponseReader,
+    found: Promise<T | null>,
+  ): Promise<T | null> {
+    const owner = { userId, tenantId };
+    const [record, closed] = await Promise.all([
+      found,
+      conversationId != null && isResponseScopeClosed(mongoose, owner, conversationId),
+    ]);
+    if (!record) return null;
+    if (record.conversationId === conversationId) return closed ? null : record;
+    return (await isResponseScopeClosed(mongoose, owner, record.conversationId)) ? null : record;
+  }
   /** The check every write of an accepted run makes first. The writes that follow only update:
    * a scope that closes in between hides the row from every reader and then sweeps it. */
-  async function readOpen(owner: ResponseOwner, responseId: string) {
-    const record = await model
-      .findOne({ ...scope(owner), responseId })
-      .read('primary')
-      .lean();
-    if (!record || (await isResponseScopeClosed(mongoose, owner, record.conversationId)))
-      return null;
-    return record;
+  function readOpen(owner: ResponseReader, responseId: string) {
+    return whileOpen(
+      owner,
+      model
+        .findOne({ ...scope(owner), responseId })
+        .read('primary')
+        .lean()
+        .exec(),
+    );
   }
   /** Joins a run to its open conversation and aligns every response with the earliest deadline.
    * Raising the revision also stops a replacement of the conversation id that saw no response. */
@@ -968,11 +988,14 @@ export function createResponseStorage(
       );
       return updated.matchedCount === 1;
     },
-    async read(owner, responseId) {
-      const record = await model.findOne({ ...scope(owner), responseId }).lean();
-      if (record && (await isResponseScopeClosed(mongoose, owner, record.conversationId)))
-        return null;
-      return record;
+    read(owner, responseId) {
+      return whileOpen(
+        owner,
+        model
+          .findOne({ ...scope(owner), responseId })
+          .lean()
+          .exec(),
+      );
     },
     async readState(owner, responseId) {
       return model
