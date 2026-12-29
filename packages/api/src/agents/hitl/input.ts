@@ -78,7 +78,10 @@ export function readAnsweredInputs(
   if (action?.payload.type !== 'tool_input') return [];
   const { actionId } = action;
   return action.payload.requests.flatMap(({ tool_call_id: toolCallId, request: form }) => {
-    const answer = answers?.[toolCallId];
+    const answer =
+      answers != null && Object.prototype.hasOwnProperty.call(answers, toolCallId)
+        ? answers[toolCallId]
+        : undefined;
     return answer ? [{ toolCallId, input: { actionId, form, answer } }] : [];
   });
 }

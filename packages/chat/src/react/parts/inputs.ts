@@ -6,7 +6,7 @@ import type { PrimitiveAtom, useStore } from 'jotai';
 import type { FieldDraft } from '../../core/parts/inputs';
 import type { IsAnswered } from '../../core/steer/pause';
 import type { ErrorPayload } from '../../core/errors';
-import { readAnswer } from '../../core/parts/inputs';
+import { own, readAnswer } from '../../core/parts/inputs';
 import { readString } from '../../core/errors';
 
 /** One question of a tool while the reader works on it. */
@@ -35,17 +35,20 @@ export function useQuestionDraft(
   question: string,
 ): [QuestionDraft, (change: Partial<QuestionDraft>) => void] {
   const key = getDraftKey(toolCallId, question);
-  const draft = useAtomValue(toolInputDraftsAtom)[actionId]?.[key] ?? NONE;
+  const draft = own(own(useAtomValue(toolInputDraftsAtom), actionId), key) ?? NONE;
   const setDrafts = useSetAtom(toolInputDraftsAtom);
   const update = useCallback(
     (change: Partial<QuestionDraft>) =>
-      setDrafts((drafts) => ({
-        ...drafts,
-        [actionId]: {
-          ...drafts[actionId],
-          [key]: { ...drafts[actionId]?.[key], ...change },
-        },
-      })),
+      setDrafts((drafts) => {
+        const existing = own(drafts, actionId);
+        return {
+          ...drafts,
+          [actionId]: {
+            ...existing,
+            [key]: { ...own(existing, key), ...change },
+          },
+        };
+      }),
     [actionId, key, setDrafts],
   );
   return [draft, update];
@@ -57,12 +60,12 @@ export function collectToolInputs(
   actionId: string,
   { requests }: Agents.ToolInputInterruptPayload,
 ): Record<string, ToolInputAnswer> | undefined {
-  const drafts = store.get(toolInputDraftsAtom)[actionId] ?? {};
+  const drafts = own(store.get(toolInputDraftsAtom), actionId) ?? {};
   const answers: [string, ToolInputAnswer][] = [];
   for (const { tool_call_id, request } of requests) {
     const replies = request.questions.map(({ key }) => [
       key,
-      drafts[getDraftKey(tool_call_id, key)]?.reply,
+      own(drafts, getDraftKey(tool_call_id, key))?.reply,
     ]);
     const answer = readAnswer(request, Object.fromEntries(replies));
     if (!answer) return undefined;
@@ -92,7 +95,7 @@ export function keepSentToolInputs(
 ): void {
   const records = requests.map(({ tool_call_id, request }) => [
     tool_call_id,
-    { actionId, form: request, answer: answers[tool_call_id] },
+    { actionId, form: request, answer: own(answers, tool_call_id) },
   ]);
   const entry = {
     messageId,
@@ -118,7 +121,7 @@ export function useSentToolInputs(
         id !== actionId &&
         messageId === responseMessageId &&
         startedBy === payload.subagent?.parent_tool_call_id
-          ? (records[toolCallId] ?? [])
+          ? (own(records, toolCallId) ?? [])
           : [],
       );
     },
@@ -147,13 +150,13 @@ export function keepToolInputRefusal(
 }
 
 export function useToolInputRefusal(actionId: string): ErrorPayload | undefined {
-  return useAtomValue(refusedToolInputsAtom)[actionId];
+  return own(useAtomValue(refusedToolInputsAtom), actionId);
 }
 
 /** Tells whether the questions of an action were answered from here. */
 export function useIsAnswered(): IsAnswered {
   const sent = useAtomValue(sentToolInputsAtom);
-  return useCallback((actionId) => sent[actionId] != null, [sent]);
+  return useCallback((actionId) => own(sent, actionId) != null, [sent]);
 }
 
 /**
@@ -168,7 +171,7 @@ export function useToolInputs(
   return useMemo(
     () =>
       inputs?.map((input) => {
-        const answer = input.answer ?? sent[input.actionId]?.records[toolCallId]?.answer;
+        const answer = input.answer ?? own(own(sent, input.actionId)?.records, toolCallId)?.answer;
         return answer === input.answer ? input : { ...input, answer };
       }),
     [inputs, sent, toolCallId],
@@ -181,8 +184,10 @@ export function releaseToolInputs(
   actionId: string,
   keepValues = false,
 ): void {
-  const { [actionId]: drafts, ...others } = store.get(toolInputDraftsAtom);
+  const all = store.get(toolInputDraftsAtom);
+  const drafts = own(all, actionId);
   if (!drafts) return;
+  const { [actionId]: _removed, ...others } = all;
   if (!keepValues) {
     store.set(toolInputDraftsAtom, others);
     return;

@@ -3,6 +3,7 @@ import type { Agents, TMessage, ToolInputAnswer, StoredContentPart } from 'libre
 import type { AskUserQuestionPart } from './ask';
 import { ASK_USER_QUESTION, isAskUserQuestionPart } from './ask';
 import { isOAuthToolCallContent } from './steps/content';
+import { own } from './parts/inputs';
 
 const getToolCallId = (part: StoredContentPart | undefined): string =>
   part?.type === ContentTypes.TOOL_CALL
@@ -77,7 +78,7 @@ export const markToolInputs = (
 ): TMessage[] =>
   messages.map((message) =>
     mapToolCalls(message, (toolCall) => {
-      const answer = answers[toolCall.id ?? ''];
+      const answer = own(answers, toolCall.id ?? '');
       if (!answer || !toolCall.inputs?.some((input) => input.actionId === actionId)) {
         return toolCall;
       }

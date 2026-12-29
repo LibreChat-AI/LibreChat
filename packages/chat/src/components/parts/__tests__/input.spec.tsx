@@ -366,6 +366,31 @@ describe('the question of a tool that a subagent runs', () => {
     }
     open.mockRestore();
   });
+
+  it('ignores prototype keys on subagent ids and earlier sent calls', async () => {
+    const subagent = { agent_id: 'toString', parent_tool_call_id: 'one' };
+    const askNext = showRows(ask('a', subagent, pay));
+    await press('Decline');
+    settle(({ onSuccess }) => onSuccess());
+    const protoAction = {
+      actionId: 'b',
+      responseMessageId: 'reply',
+      payload: {
+        type: 'tool_input',
+        id: 'b',
+        subagent,
+        requests: [
+          { tool_call_id: 'toString', name: 'book', arguments: {}, request: pay, round: 1 },
+        ],
+      },
+    } as unknown as Agents.PendingAction;
+    askNext(protoAction);
+    const card = within(screen.getByTestId('one')).getByRole('form', {
+      name: /^Invoices is asking/,
+    });
+    expect(card).toBeInTheDocument();
+    expect(screen.queryByText(/still waits for you/)).toBeNull();
+  });
 });
 
 it('lists the answers of a call with the labels the reader saw', () => {
@@ -390,4 +415,59 @@ it('lists the answers of a call with the labels the reader saw', () => {
     'Yes',
   ]);
   expect(screen.queryByText('Please approve the payment.')).toBeNull();
+});
+
+it('handles field names and question keys that match Object.prototype', async () => {
+  const protoForm: ToolInputForm = {
+    server: 'Calendar',
+    questions: [
+      {
+        key: 'toString',
+        kind: 'form',
+        message: 'Details',
+        fields: [
+          { name: 'toString', label: 'Label', kind: 'text', default: 'ok' },
+          { name: 'constructor', label: 'Count', kind: 'number', default: 5 },
+          { name: 'valueOf', label: 'Optional note', kind: 'text' },
+        ],
+      },
+    ],
+  };
+  show({ one: protoForm });
+  const labelInput = screen.getByLabelText('Label');
+  const countInput = screen.getByLabelText('Count');
+  expect(labelInput).toHaveValue('ok');
+  expect(labelInput).toBeValid();
+  expect(countInput).toHaveValue(5);
+  expect(countInput).toBeValid();
+
+  await press('Send');
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0][0].inputs).toEqual({
+    one: {
+      replies: {
+        toString: { action: 'accept', content: { toString: 'ok', constructor: 5 } },
+      },
+    },
+  });
+
+  const { container } = render(
+    <AnsweredInputs
+      server="Calendar"
+      inputs={[
+        {
+          actionId: 'done',
+          form: protoForm,
+          answer: {
+            replies: { toString: { action: 'accept' as const, content: { toString: 'ok' } } },
+          },
+        },
+      ]}
+    />,
+  );
+  expect(
+    within(container)
+      .getAllByRole('definition')
+      .map((item) => item.textContent),
+  ).toEqual(['ok']);
 });

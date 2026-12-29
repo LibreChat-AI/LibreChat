@@ -5,7 +5,7 @@ import type { ToolInputField, ToolInputIssue, ToolInputQuestion } from 'librecha
 import type { TranslationKeys } from '@librechat/client';
 import type { ReactNode } from 'react';
 import type { FieldDraft } from '../../../core/parts/inputs';
-import { startField } from '../../../core/parts/inputs';
+import { own, startField } from '../../../core/parts/inputs';
 import { classes } from '../classes';
 
 type Message = [key: TranslationKeys, values?: Record<string, string | number>];
@@ -262,8 +262,8 @@ export default function Fields({
           key={field.name}
           field={field}
           disabled={disabled}
-          issue={issues[field.name]}
-          value={values[field.name] ?? startField(field)}
+          issue={own(issues, field.name)}
+          value={own(values, field.name) ?? startField(field)}
           onChange={(value) => onChange(field.name, value)}
         />
       ))}

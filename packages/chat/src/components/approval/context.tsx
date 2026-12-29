@@ -25,6 +25,7 @@ import { isServerNotReadyError } from '../../core/resumable/start';
 import { takePauseCardText } from '../../react/parts/unsent';
 import { askSubmitStatusAtom } from '../../react/parts/ask';
 import { markApproval } from '../../core/pending';
+import { own } from '../../core/parts/inputs';
 
 export interface ResumeSubmitTransport {
   submitToolApproval: (
@@ -50,7 +51,7 @@ export function useAskSubmitStatus(): {
 } {
   const [statusMap, setStatusMap] = useAtom(askSubmitStatusAtom);
   const getAskStatus = useCallback(
-    (actionId: string): AskAnswerStatus => statusMap[actionId] ?? 'idle',
+    (actionId: string): AskAnswerStatus => own(statusMap, actionId) ?? 'idle',
     [statusMap],
   );
   const setAskStatus = useCallback(
@@ -544,7 +545,7 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
       if ((!transport && !fields) || !hasAnswer) return;
       // Read the shared Jotai store synchronously: two rendered surfaces must
       // not both enter before React publishes their next render.
-      const status = jotaiStore.get(askSubmitStatusAtom)[actionId];
+      const status = own(jotaiStore.get(askSubmitStatusAtom), actionId);
       if (status === 'submitting' || status === 'submitted' || status === 'expired') return;
       setAskStatus(actionId, 'submitting');
       const callbacks = {
@@ -588,7 +589,7 @@ export function useResumeSubmit(host: ApprovalResumeHost | null = null): {
     (actionId: string) => {
       const fields = hosted ? null : (resumeHost?.readFields() ?? null);
       if (!hosted && (!sendToolInputs || !fields)) return;
-      const status = jotaiStore.get(askSubmitStatusAtom)[actionId];
+      const status = own(jotaiStore.get(askSubmitStatusAtom), actionId);
       if (status === 'submitting' || status === 'submitted' || status === 'expired') return;
       const pendingAtom = fields && pendingApprovalActionFamily(fields.conversationId);
       const pending = pendingAtom && jotaiStore.get(pendingAtom);
