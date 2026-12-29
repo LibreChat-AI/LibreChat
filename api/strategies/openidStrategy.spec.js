@@ -160,6 +160,7 @@ jest.mock('openid-client/passport', () => {
     lastVerifyCallback = verify;
     this.name = 'openid';
     this.options = options;
+    this._callbackURL = options.callbackURL;
     this.verify = verify;
   });
   mockStrategy.prototype.authorizationRequestParams = jest.fn(() => new URLSearchParams());

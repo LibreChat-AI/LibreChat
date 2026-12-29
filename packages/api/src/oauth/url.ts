@@ -21,8 +21,56 @@ export function resolveOAuthCallbackUrl(
   return origin ? getOAuthCallbackUrl(origin, path) : path;
 }
 
-/** Build the current callback request URL against `server` without duplicate slashes. */
-export function resolveOAuthRequestUrl(server: string | undefined, requestPath: string): URL {
-  const origin = server?.trim();
-  return new URL(origin ? getOAuthCallbackUrl(origin, requestPath) : requestPath);
+export type RequestOriginSource = {
+  protocol?: string;
+  host?: string;
+  get?: (name: string) => string | undefined;
+};
+
+function requestQuery(requestUrl?: string): string {
+  if (!requestUrl) {
+    return '';
+  }
+  const hashStart = requestUrl.indexOf('#');
+  const withoutHash = hashStart === -1 ? requestUrl : requestUrl.slice(0, hashStart);
+  const queryStart = withoutHash.indexOf('?');
+  return queryStart === -1 ? '' : withoutHash.slice(queryStart);
+}
+
+function requestOrigin(request?: RequestOriginSource): string | undefined {
+  const protocol = request?.protocol?.trim();
+  const host = (request?.host ?? request?.get?.('host'))?.trim();
+  if (!protocol || !host) {
+    return undefined;
+  }
+  return `${protocol}://${host}`;
+}
+
+/**
+ * Build the current callback request URL using the strategy's configured `callbackUrl`
+ * (origin and path) and the incoming request's query string.
+ */
+export function resolveOAuthRequestUrl(
+  callbackUrl: string | undefined,
+  requestUrl: string | undefined,
+  request?: RequestOriginSource,
+): URL {
+  const configured = callbackUrl?.trim();
+  const fallback = requestOrigin(request);
+  let base: string;
+  if (configured && /^https?:\/\//i.test(configured)) {
+    base = configured;
+  } else if (fallback) {
+    let path = requestUrl || '/';
+    if (configured) {
+      path = configured.startsWith('/') ? configured : `/${configured}`;
+    }
+    base = getOAuthCallbackUrl(fallback, path);
+  } else {
+    base = configured || requestUrl || '';
+  }
+  const url = new URL(base);
+  url.search = requestQuery(requestUrl);
+  url.hash = '';
+  return url;
 }

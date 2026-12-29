@@ -132,14 +132,14 @@ let openidConfig = null;
 /**
  * Custom OpenID Strategy
  *
- * Note: Originally overrode currentUrl() to work around Express 4's req.host not including port.
- * With Express 5, req.host now includes the port by default, but we continue to use DOMAIN_SERVER
- * for consistency and explicit configuration control.
+ * Uses the strategy's configured `callbackURL` (`this._callbackURL`) for origin and path while
+ * keeping the incoming request's query string so the token exchange `redirect_uri` matches the
+ * authorization request even behind proxies or with a full `OPENID_CALLBACK_URL`.
  * More info: https://github.com/panva/openid-client/pull/713
  */
 class CustomOpenIDStrategy extends OpenIDStrategy {
   currentUrl(req) {
-    return resolveOAuthRequestUrl(process.env.DOMAIN_SERVER, req.originalUrl ?? req.url);
+    return resolveOAuthRequestUrl(this._callbackURL, req.originalUrl ?? req.url, req);
   }
 
   authorizationRequestParams(req, options) {

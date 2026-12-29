@@ -1,4 +1,4 @@
-import { getOAuthCallbackUrl, resolveOAuthCallbackUrl } from './url';
+import { getOAuthCallbackUrl, resolveOAuthCallbackUrl, resolveOAuthRequestUrl } from './url';
 
 describe('getOAuthCallbackUrl', () => {
   it.each([
@@ -80,5 +80,33 @@ describe('resolveOAuthCallbackUrl', () => {
     ],
   ])('%s', (_label, server, callback, defaultPath, expected) => {
     expect(resolveOAuthCallbackUrl(server, callback, defaultPath)).toBe(expected);
+  });
+});
+
+describe('resolveOAuthRequestUrl', () => {
+  it.each([
+    [
+      'keeps origin and path from the configured callback URL and query from the request',
+      'https://sso.example.org/auth/callback',
+      '/oauth/openid/callback?code=abc&state=1%2F2#ignored',
+      undefined,
+      'https://sso.example.org/auth/callback?code=abc&state=1%2F2',
+    ],
+    [
+      'leaves search empty for authorization start requests',
+      'https://chat.example.com/team/oauth/openid/callback',
+      '/oauth/openid',
+      undefined,
+      'https://chat.example.com/team/oauth/openid/callback',
+    ],
+    [
+      'falls back to the request origin when callback URL is relative',
+      '/oauth/openid/callback',
+      '/oauth/openid/callback?code=abc',
+      { protocol: 'https', host: 'chat.example.com:8443' },
+      'https://chat.example.com:8443/oauth/openid/callback?code=abc',
+    ],
+  ])('%s', (_label, callbackUrl, requestUrl, request, expected) => {
+    expect(resolveOAuthRequestUrl(callbackUrl, requestUrl, request).href).toBe(expected);
   });
 });
