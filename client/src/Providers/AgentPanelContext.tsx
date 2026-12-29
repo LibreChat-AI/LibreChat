@@ -31,6 +31,21 @@ export function useAgentPanelContext() {
   return context;
 }
 
+/** Any part of the tool catalog that failed to load leaves it short: one failure for all of them. */
+function joinCatalog(parts: (LoadFailure | null | undefined)[]): LoadFailure | null {
+  const failures = parts.filter((failure): failure is LoadFailure => failure != null);
+  if (failures.length === 0) {
+    return null;
+  }
+  return {
+    /* One refusal among them is enough to stop the automatic attempts, which repeat all. */
+    error: (failures.find((failure) => !isTransientError(failure.error)) ?? failures[0]).error,
+    isRetrying: failures.some((failure) => failure.isRetrying),
+    stale: failures.every((failure) => failure.stale === true),
+    retry: () => failures.forEach((failure) => failure.retry()),
+  };
+}
+
 /** Houses relevant state for the Agent Form Panels (formerly 'commonProps') */
 export function AgentPanelProvider({
   children,
@@ -104,28 +119,16 @@ export function AgentPanelProvider({
    * yet (e.g., right after a hard refresh). Lets the MCP dialog show a skeleton. */
   const mcpToolsLoading = mcpToolsFetching && mcpData == null;
 
-  /* Each of these fills a part of the tool catalog, so any of them failing leaves it short. */
-  const failures = [
+  const catalogFailure = joinCatalog([
     useLoadFailure(toolsQuery),
     useLoadFailure(actionsQuery),
     useLoadFailure(mcpToolsQuery),
-    serversFailure ?? null,
+    serversFailure,
     useStaleFailure(toolsQuery),
     useStaleFailure(actionsQuery),
     useStaleFailure(mcpToolsQuery),
-    serversStale ?? null,
-  ].filter((failure): failure is LoadFailure => failure != null);
-  const catalogFailure: LoadFailure | null =
-    failures.length === 0
-      ? null
-      : {
-          /* One refusal among them is enough to stop the automatic attempts, which repeat all. */
-          error: (failures.find((failure) => !isTransientError(failure.error)) ?? failures[0])
-            .error,
-          isRetrying: failures.some((failure) => failure.isRetrying),
-          stale: failures.every((failure) => failure.stale === true),
-          retry: () => failures.forEach((failure) => failure.retry()),
-        };
+    serversStale,
+  ]);
 
   const { agentsConfig, endpointsConfig } = useGetAgentsConfig();
   const mcpServerNames = useMemo(
@@ -227,29 +230,50 @@ export function AgentPanelProvider({
     return serversMap;
   }, [mcpData, mcpServerNames, connectionStatus, connectionViews, availableMCPServersMap]);
 
-  const value: AgentPanelContextType = {
-    revealChat,
-    mcp,
-    mcps,
-    action,
-    setMcp,
-    actions,
-    setMcps,
-    agent_id,
-    setAction,
-    activePanel,
-    regularTools,
-    agentsConfig,
-    startupConfig,
-    mcpServersMap,
-    mcpToolsLoading,
-    catalogFailure,
-    setActivePanel,
-    endpointsConfig,
-    setCurrentAgentId,
-    availableMCPServers,
-    availableMCPServersMap,
-  };
+  /** Opening or closing the sidebar renders this provider, and the form has nothing to draw for it. */
+  const value = useMemo<AgentPanelContextType>(
+    () => ({
+      revealChat,
+      mcp,
+      mcps,
+      action,
+      setMcp,
+      actions,
+      setMcps,
+      agent_id,
+      setAction,
+      activePanel,
+      regularTools,
+      agentsConfig,
+      startupConfig,
+      mcpServersMap,
+      mcpToolsLoading,
+      catalogFailure,
+      setActivePanel,
+      endpointsConfig,
+      setCurrentAgentId,
+      availableMCPServers,
+      availableMCPServersMap,
+    }),
+    [
+      revealChat,
+      mcp,
+      mcps,
+      action,
+      actions,
+      agent_id,
+      activePanel,
+      regularTools,
+      agentsConfig,
+      startupConfig,
+      mcpServersMap,
+      mcpToolsLoading,
+      catalogFailure,
+      endpointsConfig,
+      availableMCPServers,
+      availableMCPServersMap,
+    ],
+  );
 
   return <AgentPanelContext.Provider value={value}>{children}</AgentPanelContext.Provider>;
 }
