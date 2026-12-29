@@ -74,6 +74,17 @@ jobs:
           CONTEXT: ${{ matrix.context }}
         run: echo "No workflow reports \"$CONTEXT\" for this commit; the merge group runs it in full."
 
+  # `e2e` passes above exactly as it does after a full run, so this check says that there was none.
+  unneeded:
+    name: Browser tests not needed
+    needs: plan
+    if: contains(needs.plan.outputs.contexts, '"e2e"')
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    steps:
+      - name: Say why the browser tests did not start
+        run: echo "This pull request only changes files that the browser tests do not use; see the paths of playwright-mock.yml." | tee -a "$GITHUB_STEP_SUMMARY"
+
   supersede:
     name: Cancel superseded merge group runs
     if: github.event_name == 'merge_group'

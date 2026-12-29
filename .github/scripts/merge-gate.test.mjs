@@ -465,7 +465,13 @@ test('the companion workflow reports a context only for a suite that did not sta
   const none = simulate(workflow, pullRequest('opened'), { outputs: { plan: { contexts: '[]' } } });
   assert.deepEqual(ran(none), ['plan']);
   const failed = simulate(workflow, pullRequest('opened'), { forced: { plan: 'failure' } });
-  assert.deepEqual(skipped(failed).sort(), ['placeholder', 'supersede']);
+  assert.deepEqual(skipped(failed).sort(), ['placeholder', 'supersede', 'unneeded']);
+  /** A browser suite that did not start is told apart from one that passed. */
+  const unneeded = simulate(workflow, pullRequest('opened'), {
+    outputs: { plan: { contexts: '["frontend","e2e"]' } },
+  });
+  assert.deepEqual(ran(unneeded).sort(), ['placeholder', 'plan', 'unneeded']);
+  assert.equal(workflow.jobs.unneeded.name, 'Browser tests not needed');
   const queued = simulate(workflow, mergeGroup());
   assert.deepEqual(ran(queued), ['supersede']);
   assert.deepEqual(supersede.permissions, { contents: 'read', actions: 'write' });
