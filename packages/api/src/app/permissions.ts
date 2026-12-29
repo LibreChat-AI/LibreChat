@@ -28,7 +28,7 @@ import { isMemoryEnabled } from '~/memory/config';
 
 type RolePermissions = Partial<Record<PermissionTypes, Record<string, boolean | undefined>>>;
 
-/** The librechat.yaml `interface` section of each resource type with sharing scopes. */
+/** The librechat.yaml `interface` section of each resource type with sharing scopes that has one. */
 const shareSections = {
   [PermissionTypes.AGENTS]: 'agents',
   [PermissionTypes.PROMPTS]: 'prompts',
@@ -37,7 +37,7 @@ const shareSections = {
   [PermissionTypes.SKILLS]: 'skills',
   [PermissionTypes.ARTIFACTS]: 'artifacts',
   [PermissionTypes.PROJECTS]: 'projects',
-} as const satisfies Record<ShareScopeType, string>;
+} as const satisfies Partial<Record<ShareScopeType, string>>;
 
 /** The preset fields that select a spec's endpoint and its `web_search` request. */
 type SpecPreset = Partial<Pick<TPreset, 'endpoint' | 'model' | 'web_search'>>;
@@ -1249,7 +1249,8 @@ export async function updateInterfacePermissions(
      * `getShareScopes` for roles it does not seed), so what it could share is unchanged.
      */
     for (const type of SHARE_SCOPE_TYPES) {
-      const section = interfaceConfig?.[shareSections[type]];
+      const section =
+        type === PermissionTypes.PLUGINS ? undefined : interfaceConfig?.[shareSections[type]];
       const configured =
         typeof section === 'object' && section != null
           ? (section.shareGroups ?? section.share)
