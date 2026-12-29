@@ -4963,6 +4963,14 @@ describe('where a credential in `summarization.parameters` is sent', () => {
       },
     );
 
+    it('checks a second Azure key only when the selected client reads it', async () => {
+      const keys = { apiKey: '${SUMMARY_KEY}', azureOpenAIApiKey: '${UNSET}' };
+      const responses = await send(server, { ...keys, useResponsesApi: true });
+      expect(responses.sent).toEqual([[expect.any(String), 'summary-value']]);
+      const chat = await send(server, { ...keys, useResponsesApi: false });
+      expect(chat.sent).toEqual([]);
+    });
+
     it("ignores an unset instance name beside the base path of the agent's own client", async () => {
       const { sent } = await send(perUserAddress, { azureOpenAIApiInstanceName: '${UNUSED}' });
       expect(sent).toEqual([

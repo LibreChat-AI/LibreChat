@@ -1222,13 +1222,14 @@ const SUMMARY_OPTIONS = ['apiKey', 'baseURL'];
 const KEY_OPTIONS = ['apiKey'];
 const URL_OPTIONS = ['baseURL'];
 const AZURE_PATH_OPTIONS = [
+  'azureOpenAIApiKey',
   'azureOpenAIApiDeploymentName',
   'azureOpenAIApiVersion',
   'azureOpenAIBasePath',
 ];
 const AZURE_CLIENT_OPTIONS = [...AZURE_PATH_OPTIONS, 'azureOpenAIApiInstanceName'];
 const AZURE_KEY_OPTIONS = [...SUMMARY_OPTIONS, 'azureOpenAIApiKey'];
-const AZURE_SUMMARY_OPTIONS = [...AZURE_KEY_OPTIONS, ...AZURE_CLIENT_OPTIONS];
+const AZURE_SUMMARY_OPTIONS = [...SUMMARY_OPTIONS, ...AZURE_CLIENT_OPTIONS];
 const BEDROCK_SUMMARY_OPTIONS = [
   'bedrockApiKey',
   'bedrockApiSecret',
@@ -2553,9 +2554,12 @@ function shapeSummarizationConfig(
     options,
     targetsAzure,
   );
+  /** Responses uses the native key only as a fallback. Chat also reads it on its own client. */
+  const azureKeys = isNonEmptyString(userParameters?.apiKey) ? SUMMARY_OPTIONS : AZURE_KEY_OPTIONS;
+  const required = targetsAzure ? azureKeys : options;
   if (
     hasUnavailableSummaryOption(
-      targetsAzure ? AZURE_KEY_OPTIONS : options,
+      required,
       userParameters,
       named,
       targetsAzure,
