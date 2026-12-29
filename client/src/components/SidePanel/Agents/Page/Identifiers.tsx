@@ -23,13 +23,22 @@ export default function Identifiers() {
   return (
     <>
       {id && (
-        <Line label={localize('com_ui_agent_id')}>
-          <Identifier value={id} label={localize('com_ui_agent_id_copy')} />
-        </Line>
+        <section className="flex min-w-0 flex-col gap-2">
+          <h3 className="text-text-primary text-sm font-medium">{localize('com_ui_agent_id')}</h3>
+          <Identifier
+            field={localize('com_ui_agent_id')}
+            value={id}
+            label={localize('com_ui_agent_id_copy')}
+          />
+        </section>
       )}
       {card && (
         <Line label={localize('com_ui_agent_a2a')}>
-          <Identifier value={card} label={localize('com_ui_agent_a2a_copy')} />
+          <Identifier
+            field={localize('com_ui_agent_a2a')}
+            value={card}
+            label={localize('com_ui_agent_a2a_copy')}
+          />
         </Line>
       )}
     </>

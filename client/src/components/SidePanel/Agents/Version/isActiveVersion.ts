@@ -217,30 +217,6 @@ export const isActiveVersion = (
   const matchesArtifacts = (version.artifacts ?? null) === (currentAgent.artifacts ?? null);
   const matchesEdges = edgesMatch(version.edges, currentAgent.edges);
 
-  const toolsMatch = () => {
-    if (!version.tools && !currentAgent.tools) return true;
-    if (!version.tools || !currentAgent.tools) return false;
-    if (version.tools.length !== currentAgent.tools.length) return false;
-
-    const sortedVersionTools = [...version.tools].sort();
-    const sortedCurrentTools = [...currentAgent.tools].sort();
-
-    return sortedVersionTools.every((tool, i) => tool === sortedCurrentTools[i]);
-  };
-
-  const capabilitiesMatch = () => {
-    if (!version.capabilities && !currentAgent.capabilities) return true;
-    if (!version.capabilities || !currentAgent.capabilities) return false;
-    if (version.capabilities.length !== currentAgent.capabilities.length) return false;
-
-    const sortedVersionCapabilities = [...version.capabilities].sort();
-    const sortedCurrentCapabilities = [...currentAgent.capabilities].sort();
-
-    return sortedVersionCapabilities.every(
-      (capability, i) => capability === sortedCurrentCapabilities[i],
-    );
-  };
-
   return (
     matchesName &&
     matchesDescription &&
@@ -248,8 +224,8 @@ export const isActiveVersion = (
     matchesInstructionsPrompt &&
     matchesArtifacts &&
     matchesEdges &&
-    toolsMatch() &&
-    capabilitiesMatch() &&
+    isEqual(sortedStrings(version.tools), sortedStrings(currentAgent.tools)) &&
+    isEqual(sortedStrings(version.capabilities), sortedStrings(currentAgent.capabilities)) &&
     restorableFieldsMatch(version, currentAgent)
   );
 };
@@ -264,6 +240,14 @@ const fileKeys = (resources?: AgentToolResources): string[] =>
     })
     .sort();
 
+const LIST_FIELDS = [
+  'tools',
+  'capabilities',
+  'edges',
+  ...UNSET_STRING_SET_FIELDS,
+  ...UNSET_ARRAY_FIELDS,
+] as const;
+
 /** Versions can differ only by their files, which `isActiveVersion` does not compare. A matching
  * version is current only if restoring it would leave the files as they are: it holds exactly the
  * agent's files, or records no file lists at all. */
@@ -272,13 +256,34 @@ export const findActiveVersion = (
   currentAgent: AgentState,
 ): VersionRecord | null => {
   const files = fileKeys(currentAgent?.tool_resources);
-  return (
-    versions.find(
-      (version) =>
-        isActiveVersion(version, currentAgent, versions) &&
-        (!currentAgent ||
-          !version.tool_resources ||
-          isEqual(fileKeys(version.tool_resources), files)),
-    ) ?? null
-  );
+  let equivalent: VersionRecord | null = null;
+  let fewest = Infinity;
+  for (const version of versions) {
+    if (!isActiveVersion(version, currentAgent, versions)) {
+      continue;
+    }
+    if (
+      currentAgent &&
+      version.tool_resources &&
+      !isEqual(fileKeys(version.tool_resources), files)
+    ) {
+      continue;
+    }
+    /* Restoring older snapshots can materialize omitted lists as []. Prefer the closest
+     * stored shape even if the server has filled in another list on both snapshots. */
+    let differences = 0;
+    for (const key of LIST_FIELDS) {
+      if (currentAgent && Array.isArray(version[key]) !== Array.isArray(currentAgent[key])) {
+        differences++;
+      }
+    }
+    if (!differences) {
+      return version;
+    }
+    if (differences < fewest) {
+      equivalent = version;
+      fewest = differences;
+    }
+  }
+  return equivalent;
 };

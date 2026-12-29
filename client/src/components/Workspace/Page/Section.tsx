@@ -166,10 +166,12 @@ export function RowHead({
 /** The one way to add to a row, always at the end of its head. */
 export function AddButton({
   label,
+  showLabel = false,
   onClick,
   disabled,
 }: {
   label: string;
+  showLabel?: boolean;
   onClick?: () => void;
   disabled?: boolean;
 }) {
@@ -187,7 +189,7 @@ export function AddButton({
       onClick={onClick}
     >
       <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-      {localize('com_ui_add')}
+      {showLabel ? label : localize('com_ui_add')}
     </Button>
   );
 }

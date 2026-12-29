@@ -1,6 +1,5 @@
 /* What the agent editor adds to the shared page layout in Workspace/Page/page.css: its two
- * columns of cards, the history pane beside them where the page is wide enough for it, and the
- * bar's reach over that pane.
+ * columns of cards.
  *
  * It is plain CSS because the columns follow the width the form has rather than the window's,
  * end on one line, and give the height that is left to one card each. */
@@ -12,6 +11,17 @@
   /* Keep the visually hidden card headings inside this scroller. */
   position: relative;
   scrollbar-gutter: stable;
+}
+
+/* The workspace search slot holds the breadcrumb here. Allow the agent name to
+   shorten when Start chat changes to Save and start chat, keeping the bar level. */
+[data-workspace]:has([data-agent-page]) [data-workspace-search] {
+  min-width: 0;
+}
+
+[data-workspace]:has([data-agent-page]) [data-workspace-actions] {
+  max-width: 100%;
+  flex-wrap: wrap;
 }
 
 /* One column: the parts follow each other, and the page scrolls. */
@@ -39,12 +49,11 @@
   gap: 1rem;
 }
 
-/* Two columns once the form is wide enough for both, which a window of 75rem is. Both end on
+/* Two columns once the form can fit the profile beside a full row of actions. Both end on
    one line: with height to spare that is the end of the screen, and otherwise the end of the
    longer one, with the page scrolling as a whole. */
-@container page-build (min-width: 60rem) {
+@container page-build (min-width: 47rem) {
   [data-agent-columns] {
-    --agent-instructions-min: 6rem;
     min-height: 100cqh;
     grid-template-columns: clamp(19.75rem, 20.8cqi, 26rem) minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
@@ -69,136 +78,38 @@
   }
 }
 
-/* The version row opens the history below itself, or in the pane where there is one. */
-[data-agent-versions='pane'] {
-  display: none;
-}
-
-/* Brought back into sight, the row keeps its distance from the edge. */
-[data-agent-versions='pane'] > button {
-  scroll-margin-block: var(--page-gutter);
-}
-
-[data-workspace]:has([data-agent-page]) {
-  /* The history pane's width where it sits beside the editor, and what the bar reserves
-     for it: nothing below 64rem or for a new agent, where it is not shown. */
-  --agent-preview-width: 18rem;
-  --agent-preview: 0rem;
-  --workspace-aside: var(--agent-preview);
-}
-
-[data-agent-preview] {
-  display: none;
-  min-width: 0;
-  /* Clips the pane when its track is 0rem so its full-width child never leaks or rewraps. */
-  overflow: hidden;
-}
-
-/* The pane stands still while the form scrolls, so it is in sight wherever it was opened from. */
-[data-agent-preview] > * {
-  /* Holds the pane's full width so the rows never rewrap when the column opens or closes. */
-  display: flex;
-  width: calc(var(--agent-preview-width) - var(--agent-scrollbar, 0rem));
-  height: 100cqh;
-  box-sizing: border-box;
-  flex-direction: column;
-  padding-block: var(--page-gutter);
-  padding-inline: 0 var(--agent-edge);
-  transition:
-    opacity 220ms cubic-bezier(0.23, 1, 0.32, 1),
-    transform 220ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-
-/* The history pane sits beside the form from 64rem. */
-@media (min-width: 64rem) {
-  [data-workspace]:has([data-agent-page][data-preview='open']) {
-    --agent-preview: var(--agent-preview-width);
-  }
-
-  [data-agent-page][data-preview='open'] [data-page-panes] {
-    grid-template-columns: minmax(0, 1fr) calc(
-        var(--agent-preview) - min(var(--agent-preview), var(--agent-scrollbar, 0rem))
-      );
-  }
-
-  [data-agent-page][data-preview='open'] [data-agent-preview] {
-    display: block;
-    position: sticky;
-    top: 0;
-  }
-
-  /* The pane brings the space at the end of the page, so the form ends in the gap between
-     two columns. */
-  [data-agent-page][data-preview='open'][data-history='open'] [data-agent-columns] {
-    padding-inline-end: 1rem;
-  }
-
-  [data-agent-versions='pane'] {
-    display: block;
-  }
-
-  [data-agent-versions='inline'] {
-    display: none;
-  }
-
-  /* Put away: the pane's column snaps closed immediately while its content resets for the
-     next open slide. */
-  [data-workspace]:has([data-agent-page][data-preview='open'][data-history='closed']) {
-    --agent-preview: 0rem;
-  }
-
-  [data-agent-page][data-history='closed'] [data-agent-preview] > * {
-    opacity: 0;
-    transform: translateX(2rem);
-    /* The grid column snaps to 0rem immediately, so skip any clipped off-screen exit tween. */
-    transition: none;
-  }
-
-  [dir='rtl'] [data-agent-page][data-history='closed'] [data-agent-preview] > * {
-    transform: translateX(-2rem);
-  }
-}
-
-@media (min-width: 80rem) {
-  [data-workspace]:has([data-agent-page]) {
-    --agent-preview-width: 20rem;
-  }
-}
-
-@media (min-width: 99.75rem) {
-  [data-workspace]:has([data-agent-page]) {
-    --agent-preview-width: 22rem;
-  }
-}
-
-@media (min-width: 120rem) {
-  [data-workspace]:has([data-agent-page]) {
-    --agent-preview-width: 24rem;
-  }
-}
-
-@media (min-width: 140rem) {
-  [data-workspace]:has([data-agent-page]) {
-    --agent-preview-width: 26rem;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  [data-agent-preview] > * {
-    transition: none;
-  }
-}
-
-/* The bar spans the build pane, with the history pane's width as padding on its header, so
-   the actions reach back over that width to end where the history pane ends. */
-@media (min-width: 64rem) {
-  [data-workspace]:has([data-agent-page][data-preview='open']) [data-workspace-actions] {
-    margin-inline-end: calc(-1 * var(--agent-preview));
-  }
-}
-
 /* Keep the hover card's full touch target while shrinking the glyph. */
 [data-agent-page] button.cursor-help > svg {
   width: 0.875rem;
   height: 0.875rem;
+}
+
+/* A transition can reverse halfway. Radix waits for the visibility animation before unmounting. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-agent-parameters] {
+    animation: none;
+    transition:
+      opacity var(--resize-dur) var(--resize-ease),
+      transform var(--resize-dur) var(--resize-ease);
+  }
+
+  @starting-style {
+    [data-agent-parameters][data-state='open'] {
+      opacity: 0;
+      transform: scale(0.95);
+    }
+  }
+
+  [data-agent-parameters][data-state='closed'] {
+    pointer-events: none;
+    opacity: 0;
+    transform: scale(0.95);
+    animation: agent-parameters-exit var(--resize-dur);
+  }
+}
+
+@keyframes agent-parameters-exit {
+  to {
+    visibility: hidden;
+  }
 }

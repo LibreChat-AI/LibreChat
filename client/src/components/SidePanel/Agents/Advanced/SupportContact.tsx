@@ -1,8 +1,7 @@
 import { Input } from '@librechat/client';
-import { Controller, useFormContext, useWatch } from 'react-hook-form';
+import { Controller, useFormContext } from 'react-hook-form';
 import type { AgentForm } from '~/common';
 import { useWorkspace } from '~/components/Workspace/presentation';
-import { Disclosure } from '~/components/Workspace/Page/Section';
 import { validateEmail } from '~/utils';
 import { useLocalize } from '~/hooks';
 
@@ -32,12 +31,15 @@ export function getSupportContactErrors(
 export default function SupportContact() {
   const localize = useLocalize();
   const page = useWorkspace();
-  const { control, formState } = useFormContext<AgentForm>();
-  const contact = useWatch({ control, name: 'support_contact' });
-  const invalid = formState.errors.support_contact != null;
+  const { control } = useFormContext<AgentForm>();
 
   const fields = (
-    <div className={page ? 'grid gap-2 @md:grid-cols-2' : 'space-y-2'}>
+    <div className={page ? 'grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2' : 'space-y-2'}>
+      {page && (
+        <label className="text-sm" htmlFor="support-contact-name">
+          {localize('com_ui_support_contact_name')}
+        </label>
+      )}
       <Controller
         name="support_contact.name"
         control={control}
@@ -75,6 +77,11 @@ export default function SupportContact() {
           </div>
         )}
       />
+      {page && (
+        <label className="text-sm" htmlFor="support-contact-email">
+          {localize('com_ui_support_contact_email')}
+        </label>
+      )}
       <Controller
         name="support_contact.email"
         control={control}
@@ -113,13 +120,12 @@ export default function SupportContact() {
 
   if (page) {
     return (
-      <Disclosure
-        title={localize('com_ui_support_contact')}
-        summary={contact?.name?.trim() || contact?.email?.trim() || undefined}
-        invalid={invalid}
-      >
-        <div className="@container pb-2">{fields}</div>
-      </Disclosure>
+      <section className="flex flex-col gap-2" aria-label={localize('com_ui_support_contact')}>
+        <h3 className="text-text-primary text-sm font-medium">
+          {localize('com_ui_support_contact')}
+        </h3>
+        {fields}
+      </section>
     );
   }
 

@@ -56,7 +56,7 @@ describe('SupportContact', () => {
     const user = userEvent.setup();
     renderSupportContact({ workspace: true });
 
-    await user.click(screen.getByRole('button', { name: /com_ui_support_contact/ }));
+    expect(screen.getByLabelText('com_ui_support_contact_name')).toBeVisible();
     await user.type(screen.getByLabelText('com_ui_support_contact_email'), 'bad');
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
