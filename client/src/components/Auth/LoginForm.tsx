@@ -5,7 +5,6 @@ import { ThemeContext, FieldMessage, Spinner, Button, isDark } from '@librechat/
 import type { TLoginUser, TStartupConfig } from 'librechat-data-provider';
 import type { TAuthContext } from '~/common';
 import { AUTH_EMAIL_MAX_LENGTH, getLoginError, validateEmail } from '~/utils';
-import { useGetStartupConfig } from '~/data-provider';
 import { withBasePath } from '~/utils/redirect';
 import { useLocalize } from '~/hooks';
 import AuthField from './AuthField';
@@ -26,8 +25,7 @@ const LoginForm: React.FC<TLoginFormProps> = ({ onSubmit, startupConfig, error }
   } = useForm<TLoginUser>();
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
 
-  const { data: config } = useGetStartupConfig();
-  const useUsernameLogin = config?.ldap?.username;
+  const useUsernameLogin = startupConfig.ldap?.username;
   const validTheme = isDark(theme) ? 'dark' : 'light';
   const requireCaptcha = Boolean(startupConfig.turnstile?.siteKey);
   /** The `webauthn` token lets the browser offer a passkey inline in this field's autofill. */
