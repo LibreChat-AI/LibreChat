@@ -551,6 +551,27 @@ describe('ActivityPhaseGroup failure fast path', () => {
     expect(screen.queryByTestId('failed-reveal-pill')).not.toBeInTheDocument();
   });
 
+  test('says beside the title how many calls the reviewer kept from running', () => {
+    const rejected = toPart(
+      {
+        name: 'lookup',
+        output: 'Blocked: no',
+        runStepStatus: 'completed',
+        approval: { decision: 'reject' },
+      },
+      'r1',
+    );
+    render(
+      <ActivityPhaseGroup labelPart={labelPart} hasContent spanParts={[okCall, rejected]}>
+        <div />
+      </ActivityPhaseGroup>,
+    );
+    expect(screen.getByRole('button', { name: `${LABEL}, 1 not run` })).toHaveTextContent(
+      '· 1 not run',
+    );
+    expect(screen.queryByTestId('failed-reveal-pill')).not.toBeInTheDocument();
+  });
+
   test('counts only tool calls in the phase, not reasoning, labels or missing stream slots', () => {
     const thought = {
       type: ContentTypes.THINK,

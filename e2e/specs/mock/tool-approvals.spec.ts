@@ -133,7 +133,7 @@ test.describe('tool approvals', () => {
         }),
       ]);
 
-      await expectCompletedApprovalToolOutput(page, toolCallId, `Blocked: ${reason}`);
+      await expectCompletedApprovalToolOutput(page, toolCallId, `Blocked: ${reason}`, false);
       await expectSavedApproval(page, body.conversationId!, toolCallId, {
         decision: 'reject',
         reason,
@@ -230,7 +230,7 @@ test.describe('tool approvals', () => {
         }),
       ]);
 
-      await expectCompletedApprovalToolOutput(page, toolCallId, responseText);
+      await expectCompletedApprovalToolOutput(page, toolCallId, responseText, false);
       await expectSavedApproval(page, body.conversationId!, toolCallId, { decision: 'respond' });
       await expectApprovalInvocationCount(originalValue, 0);
     } finally {
@@ -428,7 +428,7 @@ test.describe('tool approvals', () => {
         firstCallId,
         `E2E approval probe executed: ${firstValue}`,
       );
-      await expectCompletedApprovalToolOutput(page, secondCallId, responseText);
+      await expectCompletedApprovalToolOutput(page, secondCallId, responseText, false);
       await expectApprovalInvocationCount(firstValue, 1);
       await expectApprovalInvocationCount(secondValue, 0);
       await expect(approvalCards(page)).toHaveCount(0);
@@ -440,7 +440,7 @@ test.describe('tool approvals', () => {
         firstCallId,
         `E2E approval probe executed: ${firstValue}`,
       );
-      await expectCompletedApprovalToolOutput(page, secondCallId, responseText);
+      await expectCompletedApprovalToolOutput(page, secondCallId, responseText, false);
       await expectApprovalInvocationCount(firstValue, 1);
       await expectApprovalInvocationCount(secondValue, 0);
       await expect(approvalCards(page)).toHaveCount(0);
@@ -805,7 +805,7 @@ test.describe('tool approvals', () => {
         ),
         submit.click(),
       ]);
-      await expectCompletedApprovalToolOutput(page, toolCallId, responseText);
+      await expectCompletedApprovalToolOutput(page, toolCallId, responseText, false);
       await expectApprovalInvocationCount(originalValue, 0);
       expect(resumeRequests).toBe(2);
       await expect(approvalCards(page)).toHaveCount(0);

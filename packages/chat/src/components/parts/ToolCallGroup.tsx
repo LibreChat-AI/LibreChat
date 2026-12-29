@@ -267,6 +267,7 @@ export default function ToolCallGroup({
     let unreportedCount = 0;
     let emptyCount = 0;
     let doubtfulCount = 0;
+    let notRunCount = 0;
 
     for (const { meta: tool } of toolEntries) {
       if (tool.name === Tools.web_search) {
@@ -291,6 +292,9 @@ export default function ToolCallGroup({
       }
       if (tool.doubtful) {
         doubtfulCount++;
+      }
+      if (tool.notRun) {
+        notRunCount++;
       }
       if (tool.unreported) {
         unreportedCount++;
@@ -319,6 +323,7 @@ export default function ToolCallGroup({
       unreportedCount,
       emptyCount,
       doubtfulCount,
+      notRunCount,
       toolNameSummary,
     };
   }, [toolEntries, localize, mcpServerNames]);
@@ -587,6 +592,14 @@ export default function ToolCallGroup({
         { 0: String(preparingCount) },
       );
     }
+    /** No verb below holds for a call that never ran, so the header only counts them. */
+    if (groupDone && activitySummary.notRunCount > 0) {
+      return count === 1
+        ? localize('com_ui_not_run_subject', {
+            0: singleToolLabel || localize('com_ui_tool_call'),
+          })
+        : localize('com_ui_n_actions', { 0: String(count) });
+    }
     if (allSubagents) {
       if (count === 1) {
         return localize(subagentsDone ? 'com_ui_subagent_complete' : 'com_ui_subagent_running');
@@ -694,6 +707,12 @@ export default function ToolCallGroup({
           : 'com_ui_n_actions_cancelled',
         { 0: String(activitySummary.cancelledCount) },
       ),
+    );
+  }
+  /** The label of a lone call says so, unless it was written for it. */
+  if (activitySummary.notRunCount > 0 && (count > 1 || activityLabelText.length > 0)) {
+    groupDetailParts.push(
+      localize('com_ui_n_actions_not_run', { 0: String(activitySummary.notRunCount) }),
     );
   }
   /** A lone call says so on its own row, so its header adds no count. */

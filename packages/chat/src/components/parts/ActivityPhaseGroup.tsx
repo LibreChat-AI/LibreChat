@@ -340,16 +340,19 @@ export default function ActivityPhaseGroup({
     failed: failedCount,
     empty: emptyCount,
     doubtful: doubtfulCount,
+    notRun: notRunCount,
     total: toolCount,
   } = useMemo(
     () =>
       outcomeParts == null
-        ? { failed: 0, empty: 0, doubtful: 0, total: 0 }
+        ? { failed: 0, empty: 0, doubtful: 0, notRun: 0, total: 0 }
         : summarizeSpan(outcomeParts, attachmentsById),
     [outcomeParts, attachmentsById],
   );
   const emptyNote =
     emptyCount > 0 ? localize('com_ui_n_actions_empty', { 0: String(emptyCount) }) : '';
+  const notRunNote =
+    notRunCount > 0 ? localize('com_ui_n_actions_not_run', { 0: String(notRunCount) }) : '';
   const doubtLabel =
     doubtfulCount > 0 ? localize('com_ui_rating_look_label', { 0: String(doubtfulCount) }) : '';
 
@@ -629,7 +632,9 @@ export default function ActivityPhaseGroup({
              *  the previous line, and `sr-only` text still counts toward a
              *  button's computed name. */
             aria-label={
-              showLiveHeader ? undefined : [label, emptyNote, doubtLabel].filter(Boolean).join(', ')
+              showLiveHeader
+                ? undefined
+                : [label, emptyNote, notRunNote, doubtLabel].filter(Boolean).join(', ')
             }
             /** Unresolved ids are skipped, so one list covers a row with no
              *  multiplier, no outcome note and no doubt as well as a row with all. */
@@ -663,6 +668,7 @@ export default function ActivityPhaseGroup({
                 </RailGlyph>
                 <PhaseLabel text={label} animate={smoothStreaming} />
                 {emptyNote && <QuietNote>{emptyNote}</QuietNote>}
+                {notRunNote && <QuietNote>{notRunNote}</QuietNote>}
               </>
             )}
             {doubtfulCount > 0 && <DoubtCount id={doubtId} count={doubtfulCount} />}

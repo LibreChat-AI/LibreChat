@@ -2306,6 +2306,56 @@ describe('ToolCallGroup sole tool', () => {
  * only the call's id to go on.
  */
 
+describe('ToolCallGroup with calls the reviewer kept from running', () => {
+  const decided = (
+    id: string,
+    decision: 'approve' | 'reject' | 'respond',
+    name = 'lookup',
+  ): TMessageContentParts => ({
+    type: ContentTypes.TOOL_CALL,
+    tool_call: {
+      type: ToolCallTypes.TOOL_CALL,
+      id,
+      name,
+      args: '{}',
+      output: 'text',
+      runStepStatus: 'completed',
+      approval: { actionId: 'a', allowed_decisions: ['approve', 'reject', 'respond'], decision },
+    },
+  });
+  const label = (...parts: TMessageContentParts[]) => {
+    renderGroup({
+      parts: parts.map((part, idx) => ({ part, idx })),
+      isSubmitting: false,
+      isLast: false,
+      showThinking: false,
+      lastContentIdx: parts.length - 1,
+      renderPart: () => null,
+    });
+    return screen.getByRole('button', { expanded: false }).getAttribute('aria-label');
+  };
+
+  it('says that all ran when each was approved', () => {
+    expect(label(decided('a', 'approve'), decided('b', 'approve'))).toBe('Ran 2 actions, lookup');
+  });
+
+  it('counts the ones that did not run, and does not say that all did', () => {
+    expect(label(decided('a', 'approve'), decided('b', 'reject'))).toBe(
+      '2 actions, lookup · 1 not run',
+    );
+  });
+
+  it('does not say that rejected searches searched', () => {
+    expect(
+      label(decided('a', 'reject', 'web_search'), decided('b', 'respond', 'web_search')),
+    ).toMatch(/^2 actions, .*2 not run$/);
+  });
+
+  it('names a lone one', () => {
+    expect(label(decided('a', 'respond'))).toBe('Not run: Lookup');
+  });
+});
+
 describe("ToolCallGroup with a remote agent's steps", () => {
   const step = (tool: string, output?: string): TMessageContentParts => ({
     type: ContentTypes.TOOL_CALL,

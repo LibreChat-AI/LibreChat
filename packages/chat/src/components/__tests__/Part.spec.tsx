@@ -102,6 +102,27 @@ describe('Part', () => {
     expect(screen.getByText('generic:unknown_tool:none')).toBeTruthy();
   });
 
+  it.each([
+    ['reject', 'generic'],
+    ['respond', 'generic'],
+    ['approve', 'search'],
+    ['edit', 'search'],
+  ])('after %s draws the call with the %s card', (decision, card) => {
+    render(
+      <Part
+        {...baseProps}
+        part={toolPart({
+          name: 'web_search',
+          output: 'text',
+          runStepStatus: 'completed',
+          approval: { decision },
+        })}
+        renderers={createRenderers()}
+      />,
+    );
+    expect(screen.getByText(`${card}:web_search:none`)).toBeTruthy();
+  });
+
   it.each(['constructor', '__proto__', 'toString', 'hasOwnProperty'])(
     'treats the inherited member %s as unknown in both registries',
     (name) => {

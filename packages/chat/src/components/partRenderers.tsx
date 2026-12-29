@@ -49,6 +49,7 @@ import AskUserQuestionCall from './parts/ask/Call';
 import { getPartKeyIndex } from '../core/content';
 import { WebSearchCall } from './parts/WebSearch';
 import ErrorMessage from './errors/ErrorMessage';
+import { isNotRun } from '../core/parts/outcome';
 import ReadFileCall from './parts/ReadFileCall';
 import SubagentCall from './parts/SubagentCall';
 import AgentHandoff from './parts/AgentHandoff';
@@ -489,6 +490,7 @@ const renderDefaultTool: ToolRenderer = ({
     isLast={isLast}
     hideAttachments={hideAttachments}
     onExpand={onToolExpand}
+    notRun={isNotRun(toolCall)}
     runStepStatus={
       toolCall.backgroundTask?.cancelled === true ? 'cancelled' : toolCall.runStepStatus
     }
