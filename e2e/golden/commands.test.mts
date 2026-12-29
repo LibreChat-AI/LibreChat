@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ToolUse, Turn } from './provider.mts';
 import type { Client } from './client.mts';
+import type { Route } from './remote.mts';
 import { ask, over, received, Remote, ROUTES } from './remote.mts';
 import { Case, pair } from './harness.mts';
 import { createWays, until } from './ways.mts';
 import { auditUsage } from './store.mts';
 import { check } from './provider.mts';
+import { Gate } from './timeline.mts';
 import { at } from './json.mts';
 
 /**
@@ -53,6 +55,22 @@ async function begin(...turns: Turn[]): Promise<{ agent: string; run: Case }> {
   const agent = await run.agent('main', { tools: ['execute_code', 'guarded_mcp_plain'] });
   run.script('main', ...turns);
   return { agent, run };
+}
+
+/**
+ * Asks for a command. The model's answer after it waits at the gate until it runs: one that is
+ * cancelled before it was sent never reaches the code service.
+ */
+async function post(
+  route: Route,
+  agent: string,
+  { started }: ReturnType<typeof command>,
+  gate: Gate,
+) {
+  const answer = remote.post(route, ask(route, agent, 'Run it'));
+  await started();
+  gate.open();
+  return answer;
 }
 
 /** What the model was sent last. */
@@ -149,12 +167,13 @@ for (const route of ROUTES) {
 
   test(`${route}: the model can end a command itself`, { timeout }, async () => {
     const server = command(30_000);
+    const wait = new Gate();
     const { agent } = await begin(
       { tools: [server.use] },
-      { tools: [check(0, { action: 'cancel' })] },
+      { wait, tools: [check(0, { action: 'cancel' })] },
       { text: ['Stopped.'] },
     );
-    const { status } = await remote.post(route, ask(route, agent, 'Try it'));
+    const { status } = await post(route, agent, server, wait);
     assert.equal(status, 200);
     await finished();
     assert.equal(await server.ended(), 'dropped');
@@ -164,15 +183,16 @@ for (const route of ROUTES) {
 
   test(`${route}: one limit holds for all the waiting of a run`, { timeout }, async () => {
     const [one, two] = [command(30_000), command(30_000)];
+    const wait = new Gate();
     const { agent } = await begin(
       { tools: [one.use] },
       { text: ['It runs. '] },
       { tools: [two.use] },
-      { text: ['Another one. '] },
+      { wait, text: ['Another one. '] },
       { text: ['Neither ended.'] },
     );
     const begun = Date.now();
-    const { status } = await remote.post(route, ask(route, agent, 'Run it'));
+    const { status } = await post(route, agent, two, wait);
     const took = Date.now() - begun;
     assert.equal(status, 200);
     assert.ok(took >= LIMIT_MS && took < 2 * LIMIT_MS, `${took} ms`);
@@ -198,23 +218,25 @@ for (const route of ROUTES) {
 
   test(`${route}: a provider that fails ends the command`, { timeout }, async () => {
     const slow = command(30_000);
+    const wait = new Gate();
     const { agent } = await begin(
       { tools: [slow.use] },
-      { refuse: { status: 400, message: 'Refused' } },
+      { wait, refuse: { status: 400, message: 'Refused' } },
     );
-    await remote.post(route, ask(route, agent, 'Run it'));
+    await post(route, agent, slow, wait);
     assert.equal(await slow.ended(), 'dropped');
   });
 
   test(`${route}: a run that uses up its steps ends the command`, { timeout }, async () => {
     const slow = command(30_000);
+    const wait = new Gate();
     const { agent, run } = await begin(
       { tools: [slow.use] },
-      { tools: [check(0)] },
+      { wait, tools: [check(0)] },
       { tools: [check(0)] },
     );
     await run.change(agent, { recursion_limit: 4 });
-    await remote.post(route, ask(route, agent, 'Run it'));
+    await post(route, agent, slow, wait);
     assert.equal(await slow.ended(), 'dropped');
   });
 }
@@ -294,6 +316,7 @@ async function pause(ms: number, ...turns: Turn[]) {
   const run = await ways['background responses'].start(agent, 'Run both');
   const question = await run.rests();
   assert.ok(question, 'the run waits');
+  await slow.started();
   const id = run.response ?? '';
   const approve = async (client: Client) => {
     const pending = at(question, 'pendingAction');
