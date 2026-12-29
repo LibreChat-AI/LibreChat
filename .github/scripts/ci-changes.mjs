@@ -327,13 +327,36 @@ function runGit(args, cwd) {
 }
 
 /**
+ * The base branch commit that a pull_request merge commit was made on: its first parent. Empty
+ * when `HEAD` is no merge commit. The parents are read from the commit itself, since a shallow
+ * checkout hides the ones it did not fetch. Throws when that parent cannot be read.
+ */
+function mergeBase(cwd) {
+  const commit = runGit(['cat-file', 'commit', 'HEAD'], cwd);
+  if (commit.status !== 0) {
+    throw new Error('cannot read the checked out commit');
+  }
+  const [header] = commit.stdout.split('\n\n', 1);
+  const parents = [...header.matchAll(/^parent ([0-9a-f]+)$/gm)].map(([, sha]) => sha);
+  if (parents.length < 2) {
+    return '';
+  }
+  if (runGit(['cat-file', '-e', `${parents[0]}^{commit}`], cwd).status !== 0) {
+    throw new Error(`cannot read the first parent of the merge commit (${parents[0]})`);
+  }
+  return parents[0];
+}
+
+/**
  * Resolves the changed file list for a GitHub Actions pull_request checkout.
- * Uses `baseSha` when reachable locally, otherwise `HEAD^1` (first parent of the
- * pull_request merge commit). Throws on any git ambiguity so callers fail open.
+ * A merge commit is compared with its first parent: `baseSha` is the base branch when the event
+ * was sent, and what landed there before the merge commit was made is not the pull request's.
+ * Any other commit is compared with `baseSha` when reachable locally, otherwise with `HEAD^1`.
+ * Throws on any git ambiguity so callers fail open.
  */
 export function resolveChangedFiles({ cwd, baseSha = '' }) {
-  let diffBase = '';
-  if (baseSha) {
+  let diffBase = mergeBase(cwd);
+  if (!diffBase && baseSha) {
     const check = runGit(['cat-file', '-e', `${baseSha}^{commit}`], cwd);
     if (check.status === 0) {
       diffBase = baseSha;
