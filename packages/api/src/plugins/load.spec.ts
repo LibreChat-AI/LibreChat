@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { execFileSync } from 'child_process';
 import type { PluginHookCapabilities } from '~/agents/hooks';
 import { pluginSchemaId } from './constants';
 import { loadPlugin } from './load';
@@ -72,6 +73,20 @@ describe('loadPlugin', () => {
     const dataDirectory = path.join(dataRoot, 'demo');
     expect(result.plugin.dataDirectory).toBe(dataDirectory);
     expect((await fs.promises.stat(dataDirectory)).isDirectory()).toBe(true);
+  });
+
+  it('keeps the data of a plugin when its package is replaced', async () => {
+    await writeManifest({ version: '1.0.0' });
+    await load();
+    const file = path.join(dataRoot, 'demo', 'notes.txt');
+    await fs.promises.writeFile(file, 'kept');
+    await fs.promises.rm(root, { recursive: true });
+    await writeManifest({ version: '2.0.0' });
+    expect(await load()).toMatchObject({
+      status: 'loaded',
+      plugin: { manifest: { version: '2.0.0' }, dataDirectory: path.join(dataRoot, 'demo') },
+    });
+    expect(await fs.promises.readFile(file, 'utf8')).toBe('kept');
   });
 
   it('loads a package written for 1.1.0', async () => {
@@ -267,6 +282,63 @@ describe('loadPlugin', () => {
       expect(result.plugin.diagnostics.map((issue) => issue.code)).toContain('skill_invalid');
     });
 
+    it('skips a skill whose file has another spelling, also where the disk ignores case', async () => {
+      await writeManifest();
+      await write('skills/good/SKILL.md', skillDocument('good'));
+      await write('skills/small/skill.md', skillDocument('small'));
+      const result = await load();
+      expect(result).toHaveProperty('plugin.skills', [expect.objectContaining({ name: 'good' })]);
+    });
+
+    /** Windows has no pipes among its files. */
+    const kinds: [string, (target: string) => void][] = [
+      ['folder', (target) => fs.mkdirSync(target)],
+    ];
+    if (process.platform !== 'win32') {
+      kinds.push(['pipe', (target) => void execFileSync('mkfifo', [target])]);
+    }
+
+    it.each(
+      kinds.flatMap(([kind, create]) => [
+        { kind, create, name: 'mcp.json', code: 'component_location_invalid' },
+        { kind, create, name: 'hooks.json', code: 'hooks_invalid' },
+      ]),
+    )('leaves out only $name when it is a $kind', async ({ create, name, code }) => {
+      await writeManifest({ $schema: pluginSchemaId('plugin', '1.1.0') });
+      await write('skills/good/SKILL.md', skillDocument('good'));
+      create(path.join(root, name));
+      expect(await load()).toMatchObject({
+        status: 'loaded',
+        plugin: { skills: [{ name: 'good' }], diagnostics: [{ code, location: name }] },
+      });
+    });
+
+    it('gives other contents of the package no meaning', async () => {
+      await writeManifest({ $schema: pluginSchemaId('plugin', '1.1.0') });
+      await write('assets/icon.svg', '<svg/>');
+      await write('assets/SKILL.md', 'no skill');
+      await write('assets/later/plugin.json', '{');
+      await write('later.json', '{');
+      const result = await load();
+      expect(result).toMatchObject({
+        status: 'loaded',
+        plugin: { skills: [], mcpServers: [], diagnostics: [] },
+      });
+    });
+
+    it('fetches nothing, whatever a document names as its schema', async () => {
+      const fetched = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('no network'));
+      const $schema = (kind: 'plugin' | 'mcp' | 'hooks') => pluginSchemaId(kind, '1.1.0');
+      await writeManifest({ $schema: $schema('plugin') });
+      await write('mcp.json', JSON.stringify({ $schema: $schema('mcp'), mcpServers: {} }));
+      await write('hooks.json', JSON.stringify({ $schema: $schema('hooks'), hooks: {} }));
+      expect(await load()).toHaveProperty('plugin.diagnostics', []);
+      await write('hooks.json', JSON.stringify({ $schema: 'https://example.com/x', hooks: {} }));
+      expect(await load()).toHaveProperty('plugin.diagnostics.length', 1);
+      expect(fetched).not.toHaveBeenCalled();
+      fetched.mockRestore();
+    });
+
     it('does not search deeper than the immediate children of skills/', async () => {
       await writeManifest();
       await write('skills/group/nested/SKILL.md', skillDocument('nested'));
@@ -378,6 +450,29 @@ describe('loadPlugin', () => {
       await write('skills/summarize/SKILL.md', skillDocument('summarize'));
       const result = await load();
       expect(result.status).toBe('rejected');
+      expect(result).not.toHaveProperty('plugin');
+      expect(await fs.promises.readdir(dataRoot)).toEqual([]);
+    });
+
+    it.each([
+      ['a wrong name', { name: 'Not valid' }, 'name'],
+      ['a wrong version', { version: 7 }, 'version'],
+    ])('names the field that has %s', async (_case, fields, field) => {
+      await writeManifest(fields);
+      const result = await load();
+      expect(result).toMatchObject({
+        status: 'rejected',
+        diagnostics: [{ message: expect.stringContaining(field) }],
+      });
+    });
+
+    it('accepts links for its policies that are no addresses', async () => {
+      await writeManifest({
+        $schema: pluginSchemaId('plugin', '1.1.0'),
+        privacyPolicyUrl: 'ask us',
+        termsOfServiceUrl: '',
+      });
+      expect(await load()).toMatchObject({ status: 'loaded', plugin: { diagnostics: [] } });
     });
   });
 
@@ -508,6 +603,60 @@ describe('loadPlugin', () => {
       }
       expect(result.plugin.skills).toHaveLength(0);
       expect(result.plugin.diagnostics.map((issue) => issue.code)).toContain('path_escape');
+    });
+
+    const outside = async (name: string, contents: string) => {
+      const target = path.join(base, 'elsewhere', name);
+      await fs.promises.mkdir(path.dirname(target), { recursive: true });
+      await fs.promises.writeFile(target, contents);
+      return target;
+    };
+
+    it('rejects a plugin whose plugin.json leads out of it', async () => {
+      const manifest = { $schema: pluginSchemaId('plugin', '1.1.0'), name: 'demo' };
+      const target = await outside('plugin.json', JSON.stringify(manifest));
+      await fs.promises.symlink(target, path.join(root, 'plugin.json'));
+      expect(await load()).toMatchObject({
+        status: 'rejected',
+        diagnostics: [{ code: 'path_escape', location: 'plugin.json' }],
+      });
+    });
+
+    it.each([
+      ['skills', 'skills/other/SKILL.md', skillDocument('other')],
+      [
+        'mcp.json',
+        'mcp.json',
+        JSON.stringify({
+          $schema: pluginSchemaId('mcp', '1.1.0'),
+          mcpServers: { other: { type: 'stdio', command: 'node' } },
+        }),
+      ],
+      [
+        'hooks.json',
+        'hooks.json',
+        JSON.stringify({
+          $schema: pluginSchemaId('hooks', '1.1.0'),
+          hooks: { Stop: [{ command: 'node' }] },
+        }),
+      ],
+    ])('leaves out %s that leads out of the plugin, and only that', async (name, file, text) => {
+      await writeManifest({ $schema: pluginSchemaId('plugin', '1.1.0') });
+      if (name !== 'skills') {
+        await write('skills/good/SKILL.md', skillDocument('good'));
+      }
+      await outside(file, text);
+      await fs.promises.symlink(path.join(base, 'elsewhere', name), path.join(root, name));
+      const result = await load();
+      expect(result).toMatchObject({
+        status: 'loaded',
+        plugin: {
+          mcpServers: [],
+          skills: name === 'skills' ? [] : [{ name: 'good' }],
+          diagnostics: [{ code: 'path_escape', location: name }],
+        },
+      });
+      expect(result).not.toHaveProperty('plugin.portableHooks.Stop');
     });
 
     it('accepts a symlink that resolves within the plugin root', async () => {

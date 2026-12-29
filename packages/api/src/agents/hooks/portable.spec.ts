@@ -335,8 +335,84 @@ describe('registerPortableHooks', () => {
     const review = await handler('review', `answer({ additional_context: raw });`);
     const { result } = await fire({ alpha: { PostToolUse: [review] } }, input);
     expect(result.additionalContexts.map((entry) => JSON.parse(entry))).toEqual([
-      { hook_event_name: 'PostToolUse', ...common, ...tool, tool_result: output },
+      {
+        hook_event_name: 'PostToolUse',
+        ...common,
+        ...tool,
+        tool_use_id: 'run-1:call-1',
+        tool_result: output,
+      },
     ]);
+  });
+
+  it('gives a call one id before and after it, which no other answer uses again', async () => {
+    const guard = await handler(
+      'guard',
+      `answer({ decision: 'deny', reason: input.tool_use_id });`,
+    );
+    const review = await handler('review', `answer({ additional_context: input.tool_use_id });`);
+    const hooks = { alpha: { PreToolUse: [guard], PostToolUse: [review] } };
+    const post: HookInput = {
+      hook_event_name: 'PostToolUse',
+      toolUseId: 'call-1',
+      toolOutput: 'ok',
+      ...call,
+    };
+    const calls = [
+      { stepId: 'step_1' },
+      { stepId: 'step_2' },
+      { executingAgentId: 'agent_1' },
+      { executingAgentId: 'agent_2' },
+      { executingAgentId: 'agent_1', runId: 'run-2' },
+    ];
+    const ids = await Promise.all(
+      calls.map(async (fields) => {
+        const before = await fire(hooks, { ...pre, ...fields });
+        const after = await fire(hooks, { ...post, ...fields });
+        expect(after.result.additionalContexts).toEqual([before.result.reason]);
+        return before.result.reason;
+      }),
+    );
+    expect(new Set(ids).size).toBe(calls.length);
+  });
+
+  it('lets a denial win over a guard that fails', async () => {
+    const broken = await handler('broken', `process.exitCode = 1;`);
+    const deny = await handler('deny', `answer({ decision: 'deny', reason: 'No.' });`);
+    for (const guards of [
+      [broken, deny],
+      [deny, broken],
+    ]) {
+      const { result } = await fire({ alpha: { PreToolUse: guards } }, pre);
+      expect(result).toMatchObject({ decision: 'deny', reason: 'No.' });
+    }
+  });
+
+  it('tells a program the folders of its plugin', async () => {
+    const say = `[process.env.PLUGIN_ROOT, process.env.PLUGIN_DATA].join('|')`;
+    const review = await handler('review', `answer({ additional_context: ${say} });`);
+    const { result } = await fire(
+      { alpha: { PostToolUse: [review] } },
+      { hook_event_name: 'PostToolUse', toolUseId: 'call-1', toolOutput: 'ok', ...call },
+    );
+    expect(result.additionalContexts).toEqual([`${root}|${path.join(root, 'alpha')}`]);
+  });
+
+  it('asks nobody whether an agent should go on that cannot', () => {
+    const count = (canContinue?: boolean) => {
+      const registry = new HookRegistry();
+      const never = { command: 'never', args: [] };
+      registerPortableHooks({
+        registry,
+        canContinue,
+        plugins: [{ id: 'alpha', root, dataDirectory: root, hooks: { Stop: [never] } }],
+        context: { sessionId: common.session_id, cwd: common.cwd },
+        timeoutMs: 20_000,
+        onGuardFailure: () => ({}),
+      });
+      return registry.hasHookFor('Stop') || registry.hasHookFor('StopFinalize');
+    };
+    expect([count(), count(true), count(false)]).toEqual([true, true, false]);
   });
 
   it('keeps what a failed handler wrote out of the log and out of the message', async () => {

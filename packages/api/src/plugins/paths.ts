@@ -10,6 +10,15 @@ export function isPluginRelativePath(value: string): boolean {
   return value.startsWith('./');
 }
 
+/** False for a folder, a pipe, a device, and where nothing is. */
+export async function isRegularFile(target: string): Promise<boolean> {
+  try {
+    return (await fs.promises.stat(target)).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /** The number of symlinks one path may lead through, as on Linux. */
 const MAX_LINK_HOPS = 40;
 

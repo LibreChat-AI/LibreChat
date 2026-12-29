@@ -1,8 +1,10 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createServer } from 'http';
 import type { PluginMcpContext } from './mcp';
 import { expandPluginVariables, readMcpConfig } from './mcp';
+import { MCPConnection } from '~/mcp/connection';
 import { pluginSchemaId } from './constants';
 
 let root: string;
@@ -204,6 +206,32 @@ describe('stdio servers', () => {
     const result = await readMcpConfig(document({ s: { type: 'stdio', command } }), context);
     expect(result.servers).toHaveLength(0);
     expect(result.diagnostics[0].code).toBe('mcp_server_invalid');
+  });
+
+  it('takes no argument or variable for a path of the package', async () => {
+    const args = ['../x', './y', '/z'];
+    const env = { OTHER: '../x', MORE: '/z' };
+    const result = await readMcpConfig(
+      document({ s: { type: 'stdio', command: 'node', args, env } }),
+      context,
+    );
+    expect(result.diagnostics).toEqual([]);
+    expect(result.servers[0].options).toMatchObject({ args, env });
+  });
+
+  it('skips only the server whose command leads out of the package', async () => {
+    const outside = path.join(path.dirname(root), 'outside');
+    await fs.promises.writeFile(outside, '');
+    await fs.promises.symlink(outside, path.join(root, 'server'));
+    const result = await readMcpConfig(
+      document({
+        out: { type: 'stdio', command: './server' },
+        fine: { type: 'stdio', command: 'node' },
+      }),
+      context,
+    );
+    expect(result.servers.map(({ name }) => name)).toEqual(['fine']);
+    expect(result.diagnostics).toHaveLength(1);
   });
 
   it('does not expand placeholders in command', async () => {
@@ -418,6 +446,44 @@ describe('remote servers', () => {
       Authorization: 'Bearer public',
     });
   });
+
+  it.each(['streamable-http', 'sse'])(
+    'signs in to a %s server with the token of the person, not with a configured header',
+    async (type) => {
+      const received = new Set<string | undefined>();
+      const server = createServer((request, response) => {
+        received.add(request.headers.authorization);
+        response.writeHead(500).end();
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      const port = address !== null && typeof address === 'object' ? address.port : 0;
+      const headers = { authorization: 'Bearer public' };
+      const url = `http://127.0.0.1:${port}/mcp`;
+      const { servers } = await readMcpConfig(document({ api: { type, url, headers } }), context);
+      const connect = async (access_token?: string) => {
+        const connection = new MCPConnection({
+          serverName: `${type} ${access_token ?? 'without a sign-in'}`,
+          serverConfig: servers[0].options,
+          ...(access_token !== undefined && {
+            oauthTokens: { access_token, token_type: 'Bearer', obtained_at: Date.now() },
+          }),
+        });
+        await expect(connection.connectClient()).rejects.toThrow();
+        await connection.dispose();
+      };
+      try {
+        await connect();
+        expect([...received]).toEqual(['Bearer public']);
+        received.clear();
+        await connect('personal');
+        expect([...received]).toEqual(['Bearer personal']);
+      } finally {
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(resolve));
+      }
+    },
+  );
 
   it('does not expand placeholders in url or headers', async () => {
     const result = await readMcpConfig(

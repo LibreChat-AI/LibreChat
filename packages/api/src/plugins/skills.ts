@@ -4,8 +4,8 @@ import { DEFAULT_PLUGIN_MAX_LINKED_FILES } from 'librechat-data-provider';
 import type { DeploymentSkill } from '~/skills';
 import type { PluginDiagnostic } from './types';
 import { PLUGIN_SKILLS_DIR, SKILL_MANIFEST_FILE } from './constants';
+import { isRegularFile, resolveWithinRoot } from './paths';
 import { loadSkillFromDirectory } from '~/skills';
-import { resolveWithinRoot } from './paths';
 
 export interface PluginSkillsResult {
   skills: DeploymentSkill[];
@@ -20,9 +20,10 @@ async function isDirectory(target: string): Promise<boolean> {
   }
 }
 
-async function isRegularFile(target: string): Promise<boolean> {
+/** Whether the folder has a file of exactly this name, also on a disk that ignores case. */
+async function hasEntry(directory: string, name: string): Promise<boolean> {
   try {
-    return (await fs.promises.stat(target)).isFile();
+    return (await fs.promises.readdir(directory)).includes(name);
   } catch {
     return false;
   }
@@ -100,6 +101,15 @@ export async function loadPluginSkills(
       continue;
     }
     if (!(await isRegularFile(manifestPath))) {
+      continue;
+    }
+    if (!(await hasEntry(candidate, SKILL_MANIFEST_FILE))) {
+      diagnostics.push({
+        code: 'skill_invalid',
+        severity: 'warning',
+        message: `The file has to be named exactly "${SKILL_MANIFEST_FILE}"; the skill was skipped`,
+        location: relativeDirectory,
+      });
       continue;
     }
 
