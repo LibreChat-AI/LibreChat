@@ -1,5 +1,6 @@
 import path from 'path';
 import type { PluginContents, PluginNotice, PluginGrant } from 'librechat-data-provider';
+import type { PluginSummary } from '@librechat/data-schemas';
 import type { PluginHookHandler } from '~/agents/hooks/schema';
 import type { LoadedPlugin, PluginMcpServer } from '../types';
 import { commandExecutorCapabilities } from '~/agents/hooks/executor';
@@ -114,6 +115,14 @@ export async function describePlugin(
     },
   };
 }
+
+/** What a list of plugins shows of a version. */
+export const summarize = ({ info, skills, servers, hooks }: PluginContents): PluginSummary => ({
+  skills: skills.map(({ name }) => name),
+  servers: servers.length,
+  hooks: hooks.length,
+  ...(info.version && { label: info.version }),
+});
 
 /**
  * What a person agrees to with this version. Texts are not part of it, unless the package brings a

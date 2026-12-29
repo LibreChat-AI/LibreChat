@@ -1,5 +1,6 @@
 import { randomBytes } from 'crypto';
 import { isDeepStrictEqual } from 'util';
+import { AsyncResource } from 'async_hooks';
 import { SystemCapabilities } from '@librechat/data-schemas';
 import {
   AccessRoleIds,
@@ -8,20 +9,22 @@ import {
   ResourceType,
 } from 'librechat-data-provider';
 import type {
+  PluginInstallRecord,
+  PluginVersionRecord,
+  PluginVersionEntry,
+  PluginRecord,
+  AllMethods,
+  AppConfig,
+} from '@librechat/data-schemas';
+import type {
   PluginChoices,
   PluginInstall,
   PluginPreview,
   PluginDetail,
   PluginEntry,
   PluginError,
+  PluginGrant,
 } from 'librechat-data-provider';
-import type {
-  PluginInstallRecord,
-  PluginVersionRecord,
-  PluginRecord,
-  AllMethods,
-  AppConfig,
-} from '@librechat/data-schemas';
 import type { CapabilityUser, HasCapabilityFn } from '~/middleware/capabilities';
 import type { SkillRepoDownload } from '~/skills/githubImport';
 import type { PackageRequest, ReadPackage } from './read';
@@ -29,9 +32,10 @@ import type { GrantPermission } from '~/agents/host/own';
 import type { ArtifactStore } from '~/exhibit/store';
 import { PLUGIN_SKILLS_DIR, SKILL_MANIFEST_FILE } from '../constants';
 import { PackageError, packPackage, readPackedFile } from './package';
+import { createConcurrencyLimiter } from '~/utils/promise';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { newGrants, summarize } from './contents';
 import { pluginLimits } from './limits';
-import { newGrants } from './contents';
 import { readPackage } from './read';
 
 /** Who is asking, and the configuration that applies to them. */
@@ -67,7 +71,7 @@ export interface PluginServiceDeps {
     | 'getAgreedPluginVersion'
     | 'findAccessibleResources'
     | 'getEffectivePermissions'
-    | 'countPluginInstalls'
+    | 'countUserPlugins'
     | 'deletePluginInstall'
     | 'listPluginInstalls'
     | 'listRetiredPlugins'
@@ -134,7 +138,7 @@ const toInstall = ({ enabled, version }: PluginInstallRecord): PluginInstall => 
 
 function toEntry(
   plugin: PluginRecord,
-  version: PluginVersionRecord,
+  version: PluginVersionEntry,
   {
     user,
     permissions,
@@ -147,7 +151,7 @@ function toEntry(
     owner?: string;
   },
 ): PluginEntry {
-  const { skills, servers, hooks, info } = version.contents;
+  const { skills, servers, hooks, label } = version.summary;
   return {
     id: plugin.pluginId,
     name: plugin.name,
@@ -156,8 +160,8 @@ function toEntry(
     ...(plugin.displayName && { displayName: plugin.displayName }),
     ...(plugin.description && { description: plugin.description }),
     ...(version.commit && { commit: version.commit }),
-    ...(info.version && { label: info.version }),
-    counts: { skills: skills.length, servers: servers.length, hooks: hooks.length },
+    ...(label && { label }),
+    counts: { skills: skills.length, servers, hooks },
     permissions,
     isOwn: plugin.owner === user,
     ...(owner && plugin.owner !== user && { owner }),
@@ -171,10 +175,17 @@ function toEntry(
 export function createPluginService(deps: PluginServiceDeps): PluginService {
   const { db, store, logger } = deps;
 
-  /** Turns what a package can be refused for into an answer; everything else stays an error. */
-  async function attempt<T>(run: () => Outcome<T>): Outcome<T> {
+  const limitReads = createConcurrencyLimiter(1);
+
+  /**
+   * Reads a package once it is its turn: each one is held in memory until it is stored or shown.
+   * Turns what it can be refused for into an answer; everything else stays an error.
+   */
+  async function attempt<T>({ config }: PluginCaller, run: () => Outcome<T>): Outcome<T> {
     try {
-      return await run();
+      limitReads.setConcurrency(pluginLimits(config).maxReadsAtOnce);
+      /** Bound to its own request: it is started by whichever one ended before it. */
+      return await limitReads(AsyncResource.bind(run));
     } catch (error) {
       if (error instanceof PackageError) {
         return { ok: false, error: error.error };
@@ -238,11 +249,13 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
       entry.isWaiting && install
         ? await db.getAgreedPluginVersion(plugin, install.version)
         : version;
-    return {
-      ...entry,
-      contents: version.contents,
-      added: newGrants(agreed?.grants ?? [], version.grants),
-    };
+    let added = newGrants(agreed?.grants ?? [], version.grants);
+    if (entry.isWaiting && added.length === 0) {
+      /** Something was taken out and came back: what it brought back is what waits. */
+      const before = await db.getPluginVersion(plugin.pluginId, version.before);
+      added = newGrants(before?.grants ?? [], version.grants);
+    }
+    return { ...entry, contents: version.contents, added };
   }
 
   const show = (read: ReadPackage): PluginPreview => ({
@@ -272,6 +285,25 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
   }
 
   /**
+   * Whose agreement covers a new version: everybody's who agreed to a version that already had all
+   * of it, also when others in between brought something that is gone again.
+   */
+  async function findAgreement(
+    grants: PluginGrant[],
+    number: number,
+    base?: PluginVersionRecord,
+  ): Promise<Pick<PluginVersionRecord, 'since' | 'before'>> {
+    let covered = { since: number, before: base?.number ?? 0 };
+    let earlier: PluginVersionRecord | null | undefined = base;
+    while (earlier && newGrants(earlier.grants, grants).length === 0) {
+      covered = { since: earlier.since, before: earlier.before };
+      earlier =
+        earlier.before > 0 ? await db.getPluginVersion(earlier.pluginId, earlier.before) : null;
+    }
+    return covered;
+  }
+
+  /**
    * Stores a version that nobody sees yet. The record goes first, so that the file is found again
    * whatever happens after it.
    */
@@ -284,7 +316,6 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
     if (number === null) {
       return null;
     }
-    const isNew = !base || newGrants(base.grants, read.grants).length > 0;
     const reserve = store.createReserver({ config, userId: user.id, tenantId: user.tenantId });
     const { storage, write } = await reserve(`plugin-${pluginId}-${number}.zip`);
     await db.savePluginVersion({
@@ -292,10 +323,10 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
       number,
       storage,
       createdBy: user.id,
-      since: isNew ? number : base.since,
-      before: isNew ? (base?.number ?? 0) : base.before,
+      ...(await findAgreement(read.grants, number, base)),
       checksum: read.checksum,
       ...(read.commit && { commit: read.commit }),
+      summary: summarize(read.contents),
       contents: read.contents,
       grants: read.grants,
       fileCount: read.files.size,
@@ -324,7 +355,7 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
   }
 
   async function hasRoom({ user, config }: PluginCaller): Promise<boolean> {
-    return (await db.countPluginInstalls(user.id)) < pluginLimits(config).maxPerUser;
+    return (await db.countUserPlugins(user.id)) < pluginLimits(config).maxPerUser;
   }
 
   async function add(caller: PluginCaller, input: PackageOrder): Outcome<PluginDetail> {
@@ -453,12 +484,12 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
   }
 
   return {
-    add: (caller, input) => attempt(() => add(caller, input)),
-    update: (caller, id, input) => attempt(() => update(caller, id, input)),
-    previewUpdate: (caller, id, input) => attempt(() => previewUpdate(caller, id, input)),
+    add: (caller, input) => attempt(caller, () => add(caller, input)),
+    update: (caller, id, input) => attempt(caller, () => update(caller, id, input)),
+    previewUpdate: (caller, id, input) => attempt(caller, () => previewUpdate(caller, id, input)),
 
     preview: (caller, input) =>
-      attempt(async () => {
+      attempt(caller, async () => {
         const read = await readPackage(input, deps.download, caller.config);
         return { ok: true, value: read.type === 'choices' ? read : show(read) };
       }),
@@ -527,7 +558,7 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
       if (!opened.ok) {
         return opened;
       }
-      const { currentVersion } = opened.value.plugin;
+      const { currentVersion, owner } = opened.value.plugin;
       const user = caller.user.id;
       const install = await db.getPluginInstall(user, id);
       if (accept !== undefined && accept !== currentVersion) {
@@ -537,7 +568,8 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
       if (version === undefined) {
         return failed('agreement_required');
       }
-      if (!install && !(await hasRoom(caller))) {
+      /** One's own counts anyway. */
+      if (!install && owner !== user && !(await hasRoom(caller))) {
         return failed('plugin_limit');
       }
       const saved = await db.savePluginInstall({ user, pluginId: id, enabled, version });

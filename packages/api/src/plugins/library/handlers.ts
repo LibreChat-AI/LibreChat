@@ -1,3 +1,4 @@
+import fs from 'fs';
 import { z } from 'zod';
 import type { PluginErrorCode, PluginError } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
@@ -45,7 +46,7 @@ const installChange = z.object({
 type PluginRequest = Request<Record<string, string | string[]>> & {
   user?: { id: string; role?: string; tenantId?: string; idOnTheSource?: string | null };
   config?: AppConfig;
-  file?: { buffer: Buffer };
+  file?: { path: string };
 };
 type Handler = (req: PluginRequest, res: Response) => Promise<void>;
 type Middleware = (
@@ -72,7 +73,7 @@ export interface PluginHandlers {
 
 export interface PluginHandlerDeps {
   service: PluginService;
-  /** Middleware that reads the field `file` of a form into memory. */
+  /** Middleware that writes the field `file` of a form to the disk, where it can wait its turn. */
   receiveFile: (limits: ReturnType<typeof pluginUploadLimits>) => Middleware;
   logger: { error: (...args: unknown[]) => void };
 }
@@ -80,7 +81,7 @@ export interface PluginHandlerDeps {
 /** An uploaded file comes before an address. */
 function originOf({ file }: PluginRequest, address?: string) {
   if (file) {
-    return { file: file.buffer };
+    return { file: file.path };
   }
   return address === undefined ? undefined : { address };
 }
@@ -139,6 +140,10 @@ export function createPluginHandlers({
     readUpload: (req, res, next) =>
       receiveFile(pluginUploadLimits(req.config))(req, res, (error) => {
         if (!error) {
+          const { file } = req;
+          if (file) {
+            res.once('close', () => fs.rm(file.path, { force: true }, () => undefined));
+          }
           next();
           return;
         }

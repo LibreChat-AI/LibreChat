@@ -7124,6 +7124,8 @@ export const agentPluginsConfigSchema = z
         maxPerUser: z.number().int().min(1).max(10_000).default(50),
         /** How long the download of a repository may take. */
         downloadTimeoutMs: z.number().int().min(1000).max(600_000).default(30_000),
+        /** Packages one server process reads at the same time. Each is held in memory meanwhile. */
+        maxReadsAtOnce: z.number().int().min(1).max(100).default(2),
       })
       .strict()
       .prefault({}),

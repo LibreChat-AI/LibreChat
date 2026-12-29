@@ -38,6 +38,7 @@ export const pluginVersionSchema: Schema<PluginVersionRecord> = new Schema<Plugi
     before: { type: Number, required: true },
     checksum: { type: String, required: true },
     commit: { type: String },
+    summary: { type: Schema.Types.Mixed, required: true },
     contents: { type: Schema.Types.Mixed, required: true },
     grants: { type: Schema.Types.Mixed, required: true },
     fileCount: { type: Number, required: true },
