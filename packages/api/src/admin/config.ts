@@ -738,7 +738,7 @@ const SKIP_DESCRIPTIONS: Readonly<Record<AdminConfigSkipReason, string>> = {
 /** Logs a skipped path; `action` is how the route words it (`Stripping`, `Ignoring tombstone for`). */
 function logSkippedField(action: string, fieldPath: string, reason: AdminConfigSkipReason): void {
   logger.warn(
-    `[adminConfig] ${action} ${SKIP_DESCRIPTIONS[reason].replace('%s', JSON.stringify(fieldPath))}`,
+    `[adminConfig] ${action} ${SKIP_DESCRIPTIONS[reason].replace('%s', () => JSON.stringify(fieldPath))}`,
   );
 }
 

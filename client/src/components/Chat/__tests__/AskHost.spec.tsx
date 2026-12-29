@@ -1,11 +1,16 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
 import { AskUserQuestionProgress } from '@librechat/chat/components';
-import { useAskAnswerHost, useLiveAskPauses, LiveAskPausesContext } from '@librechat/chat/react';
+import {
+  useAskAnswerHost,
+  useLiveAskPauses,
+  useDrawnAskPauses,
+  LiveAskPausesContext,
+} from '@librechat/chat/react';
 import type { LiveAskPauses } from '@librechat/chat/react';
 import type { TMessage } from 'librechat-data-provider';
-import AskHost, { useDrawnAskPauses } from '../AskHost';
 import { ChatContext } from '~/Providers/ChatContext';
+import AskHost from '../AskHost';
 
 let mockPauses = { ids: [] as string[], hasUnattributed: false };
 

@@ -132,10 +132,17 @@ describe('saving a message without a run', () => {
     expect(unread.saveMessage.mock.calls[0][1]).not.toHaveProperty('pluginContext');
   });
 
-  it('asks nobody about a message without text', async () => {
-    const { sent } = await save({ files: [] });
+  it('has a message without text read too', async () => {
+    const body = { files: [{ file_id: 'file-1' }] };
+    const { sent } = await save(body);
     expect(sent.status).toBe(201);
-    expect(checker).not.toHaveBeenCalled();
+    expect(read).toEqual(['']);
+    checker.mockImplementation(async (check) =>
+      judgeSubmission([{ plugin: 'Guard', failures: [], notes: [], refusal: 'No.' }], check),
+    );
+    const refused = await save(body);
+    expect(refused.sent).toMatchObject({ status: 400, body: refusal });
+    expect(refused.saveMessage).not.toHaveBeenCalled();
   });
 
   it('reads every text once', () => {
@@ -200,6 +207,17 @@ describe('editing a message', () => {
     setPluginHookSource(undefined);
     expect((await edit({ text: 'Fine' }, earlier)).update).toMatchObject({ pluginContext: [] });
     expect((await edit({ text: 'Fine' })).update).not.toHaveProperty('pluginContext');
+  });
+
+  it('keeps what plugins said as the chat started', async () => {
+    const start = { plugin: 'Guide', text: 'Be brief', isStart: true };
+    const earlier = { pluginContext: [start, { plugin: 'Guard', text: 'Old' }] };
+    const noted = await edit({ text: 'NOTED' }, earlier);
+    expect(noted.update).toMatchObject({ pluginContext: [start, note] });
+    setPluginHookSource(undefined);
+    expect((await edit({ text: 'Fine' }, earlier)).update).toMatchObject({
+      pluginContext: [start],
+    });
   });
 
   it('shows the stored quotes with the new text', async () => {

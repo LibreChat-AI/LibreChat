@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import { useAtom } from 'jotai';
 import isEqual from 'lodash/isEqual';
+import { useNavigate } from 'react-router-dom';
 import { LockKeyhole, Plus } from 'lucide-react';
 import { PanelRightClose, PanelRightOpen } from 'lucide';
 import { useWatch, useForm, FormProvider } from 'react-hook-form';
@@ -78,6 +79,7 @@ import ResetApprovals from '~/components/Agents/ResetApprovals';
 import { canWriteAccountStorage } from '~/utils/storageOwner';
 import { Section } from '~/components/Workspace/Page/Section';
 import BackButton from '~/components/SidePanel/BackButton';
+import useResetNewConvo from '~/hooks/useResetNewConvo';
 import Failed from '~/components/Workspace/Page/Failed';
 import { LoadError } from './InstructionsPromptFields';
 import AgentPanelSkeleton from './AgentPanelSkeleton';
@@ -572,8 +574,34 @@ function getAgentPanelVisibility({
   };
 }
 
+function WorkspaceAgentPanel() {
+  const resetNewConvo = useResetNewConvo();
+  const navigate = useNavigate();
+  const openPageChat = useCallback(
+    (id: string) => {
+      /* A page has no chat beside it to hand the agent to. The chat it opens begins from its
+         address, and one that names no agent begins with what was used last. */
+      resetNewConvo();
+      const params = new URLSearchParams({ endpoint: EModelEndpoint.agents, agent_id: id });
+      navigate({ pathname: '/c/new', search: `?${params.toString()}` });
+    },
+    [navigate, resetNewConvo],
+  );
+  return <AgentPanelBody workspace={true} openPageChat={openPageChat} />;
+}
+
 export default function AgentPanel() {
   const workspace = useWorkspace();
+  return workspace ? <WorkspaceAgentPanel /> : <AgentPanelBody workspace={false} />;
+}
+
+function AgentPanelBody({
+  workspace,
+  openPageChat,
+}: {
+  workspace: boolean;
+  openPageChat?: (id: string) => void;
+}) {
   const formId = useId();
   const localize = useLocalize();
   const { user } = useAuthContext();
@@ -1367,8 +1395,8 @@ export default function AgentPanel() {
   useSaveShortcut(formRef, workspace && canEditAgent, create.isLoading || update.isLoading);
 
   const openChat = useCallback(
-    (id: string) => revealChat(() => onSelectAgent(id)),
-    [onSelectAgent, revealChat],
+    (id: string) => revealChat(() => (openPageChat ? openPageChat(id) : onSelectAgent(id))),
+    [onSelectAgent, openPageChat, revealChat],
   );
   /** Saves, then runs `action` with the stored agent's id once the save has landed. A chat
    *  only ever runs what is stored, so this is how unsaved edits reach one. */

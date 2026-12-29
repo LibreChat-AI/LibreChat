@@ -36,6 +36,8 @@ export interface AgentExecutionEnrollmentParams {
   retainTerminalPersistence?: true;
   /** Request a rendering outcome captured before transient generation cleanup. */
   captureTerminalOutcome?: true;
+  /** Whether the answer is stored in the conversation. */
+  writesChat?: boolean;
 }
 
 export interface AgentExecutionEnrollmentDeps {
@@ -147,6 +149,11 @@ export class AgentExecutionEnrollment {
     this.trailingWrites.push(write);
     void write.catch(() => undefined);
     return write;
+  }
+
+  /** Tells open pages that this run writes into its chat, once the chat can show its question. */
+  async announceChat(): Promise<void> {
+    await this.manager.updateMetadata(this.runId, { writesChat: true }, this.createdAt);
   }
 
   async beginProviderExecution(): Promise<void> {
@@ -653,6 +660,7 @@ export async function enrollAgentExecution(
         responseMessageId: runId,
         ...(params.retainTerminalPersistence && { terminalPersistenceOwner: 'external' as const }),
         ...(runTicketId && { runTicketId }),
+        ...(params.writesChat && { writesChat: true as const }),
       },
     });
   } catch (error) {

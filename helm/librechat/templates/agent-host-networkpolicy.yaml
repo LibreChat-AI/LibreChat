@@ -1,5 +1,5 @@
-{{- if and .Values.agentHost.enabled .Values.agentHost.networkPolicy.enabled }}
-{{- $policy := .Values.agentHost.networkPolicy }}
+{{- $policy := default dict (.Values.agentHost).networkPolicy }}
+{{- if and (.Values.agentHost).enabled (dig "enabled" true $policy) }}
 {{- $port := include "librechat.agentHost.port" . | int }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -29,7 +29,15 @@ spec:
           protocol: TCP
   egress:
     - to:
+        {{- if hasKey $policy "dns" }}
         {{- toYaml $policy.dns | nindent 8 }}
+        {{- else }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+        - ipBlock:
+            cidr: 169.254.20.10/32
+        {{- end }}
       ports:
         - port: 53
           protocol: UDP
@@ -40,7 +48,7 @@ spec:
             matchLabels:
               {{- include "librechat.selectorLabels" . | nindent 14 }}
       ports:
-        - port: {{ .Values.service.containerPort | default .Values.service.port }}
+        - port: {{ (.Values.service).containerPort | default (include "librechat.servicePort" .) }}
           protocol: TCP
     - to:
         - podSelector:
@@ -86,7 +94,7 @@ spec:
         - port: 8000
           protocol: TCP
     {{- end }}
-    {{- if .Values.langfuseFanout.enabled }}
+    {{- if (.Values.langfuseFanout).enabled }}
     - to:
         - podSelector:
             matchLabels:
@@ -95,7 +103,7 @@ spec:
         - port: 4318
           protocol: TCP
     {{- end }}
-    {{- with $policy.publicPorts }}
+    {{- with dig "publicPorts" (list 443) $policy }}
     # Public addresses only: model providers, remote MCP servers, file storage.
     - to:
         - ipBlock:

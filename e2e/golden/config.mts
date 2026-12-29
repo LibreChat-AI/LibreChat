@@ -131,6 +131,7 @@ export function createConfig(
     stored,
     holds,
     granted,
+    guarded,
     rare,
     bounded,
     personal,
@@ -287,6 +288,7 @@ export function createConfig(
         },
       }),
     },
+    ...(guarded && { agentPlugins: { requireGuards: true } }),
     endpoints: {
       ...(stored && { allowedAddresses: [new URL(urls.provider).host] }),
       agents: {

@@ -67,22 +67,23 @@ function getParserForMimeType(
   mimetype: string,
   configured?: Partial<SpreadsheetParsing>,
 ): FileParseFn | undefined {
-  if (mimetype === 'application/pdf') {
+  const normalized = mimetype.split(';', 1)[0].trim().toLowerCase();
+  if (normalized === 'application/pdf') {
     return pdfToText;
   }
-  if (mimetype === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
+  if (normalized === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
     return wordDocToText;
   }
   if (
-    excelMimeTypes.test(mimetype) ||
-    mimetype === 'application/vnd.oasis.opendocument.spreadsheet'
+    excelMimeTypes.test(normalized) ||
+    normalized === 'application/vnd.oasis.opendocument.spreadsheet'
   ) {
     return (file) => spreadsheetToText(file, configured);
   }
-  if (mimetype === 'application/vnd.oasis.opendocument.text') {
+  if (normalized === 'application/vnd.oasis.opendocument.text') {
     return odtToText;
   }
-  if (mimetype === 'application/vnd.openxmlformats-officedocument.presentationml.presentation') {
+  if (normalized === 'application/vnd.openxmlformats-officedocument.presentationml.presentation') {
     return slidesToText;
   }
   return undefined;

@@ -1,10 +1,10 @@
 import { AppService } from '@librechat/data-schemas';
 import { agentsEndpointSchema } from 'librechat-data-provider';
-import type { PreToolUseHookOutput } from '@librechat/agents';
+import type { PreToolUseHookInput, PreToolUseHookOutput } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
 import { clearToolApprovalHooks, registerToolApprovalHook } from '~/agents/hitl/hooks';
+import { checkTool, approveTool, checkProgram } from './approve';
 import { setPluginHookSource } from '~/agents/hooks/source';
-import { checkTool, approveTool } from './approve';
 
 const user = { id: 'viewer', role: 'USER', idOnTheSource: null };
 let base: AppConfig;
@@ -23,16 +23,24 @@ const ask = <T>(
   toolApproval?: Record<string, unknown>,
   tool = 'run',
   server = 'My Warehouse',
+  catalog?: string[],
 ): Promise<T> => {
   const agents =
     toolApproval &&
     agentsEndpointSchema.parse({ toolApproval: { enabled: true, ...toolApproval } });
   const config = agents ? { ...base, endpoints: { ...base.endpoints, agents } } : base;
   const { signal } = new AbortController();
-  return rules({ user, config }, { server, tool, args: { limit: 1 } }, signal);
+  return rules({ user, config }, { server, tool, args: { limit: 1 }, catalog }, signal);
 };
 const approve = (toolApproval?: Record<string, unknown>, tool?: string, server?: string) =>
   ask(approveTool, toolApproval, tool, server);
+
+/** The tools of a server, by whether a chat shows `warehouse_run` as `run` or in full. */
+const CATALOGS: Record<string, string[] | undefined> = {
+  alone: ['warehouse_run', 'list'],
+  sibling: ['warehouse_run', 'run'],
+  unknown: undefined,
+};
 
 const addPluginHook = (answer: () => Promise<PreToolUseHookOutput>) =>
   setPluginHookSource({
@@ -110,6 +118,37 @@ describe('checkTool', () => {
     expect(await ask(checkTool, policy)).toBe(expected);
   });
 
+  const askFor = (catalog: string, policy: Record<string, unknown>, tool = 'warehouse_run') =>
+    ask(checkTool, policy, tool, 'warehouse', CATALOGS[catalog]);
+  const exact = 'warehouse_run_mcp_warehouse';
+  const short = 'run_mcp_warehouse';
+
+  it.each([
+    ['alone', 'default', 'allow'],
+    ['alone', 'dontAsk', 'allow'],
+    ['sibling', 'default', 'ask'],
+    ['sibling', 'dontAsk', 'deny'],
+    ['unknown', 'default', 'ask'],
+    ['unknown', 'dontAsk', 'deny'],
+  ])(
+    'lets the short name allow a tool only where a chat shows it so (%s, %s)',
+    async (catalog, mode, expected) => {
+      expect(await askFor(catalog, { mode, allow: [short] })).toBe(expected);
+    },
+  );
+
+  it.each(Object.keys(CATALOGS))('follows the rules of both names otherwise (%s)', async (name) => {
+    expect(await askFor(name, { mode: 'dontAsk', allow: [exact] })).toBe('allow');
+    expect(await askFor(name, { mode: 'dontAsk', allow: [short] }, 'run')).toBe('allow');
+    for (const rule of [exact, short]) {
+      expect(await askFor(name, { mode: 'bypass', deny: [rule] })).toBe('deny');
+      expect(await askFor(name, { mode: 'bypass', ask: [rule] })).toBe('ask');
+      expect(await askFor(name, { mode: 'default', allow: [exact, short], deny: [rule] })).toBe(
+        'deny',
+      );
+    }
+  });
+
   it('takes the strictest answer to the names of a tool', async () => {
     const policy = { mode: 'default', deny: ['warehouse_run_mcp_warehouse'] };
     expect(await ask(checkTool, policy, 'warehouse_run', 'warehouse')).toBe('deny');
@@ -139,5 +178,32 @@ describe('checkTool', () => {
     setPluginHookSource({ hasHooks: () => true, register });
     await ask(checkTool);
     expect(register).toHaveBeenCalledWith(expect.objectContaining({ askDecisionSupported: false }));
+  });
+
+  it('tells portable hooks what a call does, as a chat would', async () => {
+    const profiles: unknown[] = [];
+    setPluginHookSource({
+      hasHooks: () => true,
+      register: ({ registry, profiler }) => {
+        const hook = async ({ toolName, toolInput }: PreToolUseHookInput) => {
+          profiles.push(profiler?.pending({ toolName, toolInput }));
+          return {};
+        };
+        registry.register('PreToolUse', { hooks: [hook] });
+        return 1;
+      },
+    });
+    await ask(checkTool);
+    expect(profiles).toEqual([{ name: 'mcp', input: { name: 'run', arguments: { limit: 1 } } }]);
+
+    const program = async (lang: string) => {
+      profiles.length = 0;
+      const { signal } = new AbortController();
+      await checkProgram({ user, config: base }, { lang, code: 'ls' }, signal);
+      return profiles;
+    };
+    const shell = { name: 'shell', input: { command: 'ls' } };
+    expect(await program('bash')).toEqual([shell, shell]);
+    expect(await program('py')).toEqual([undefined, undefined]);
   });
 });

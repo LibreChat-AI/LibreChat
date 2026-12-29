@@ -185,6 +185,22 @@ export const useListAgentsInfiniteQuery = (
   });
 };
 
+/**
+ * Whether the agent catalog the app loads after startup can still name an agent. A catalog that
+ * failed, or that this user cannot read, will not: nothing should wait for it.
+ */
+export const useAgentCatalogPending = (): boolean => {
+  const canUseAgents = useHasAccess({
+    permissionType: PermissionTypes.AGENTS,
+    permission: Permissions.USE,
+  });
+  const { isError, isLoading, isFetched, hasNextPage } = useListAgentsInfiniteQuery(
+    { requiredPermission: PermissionBits.VIEW },
+    { enabled: false },
+  );
+  return canUseAgents && !isError && ((isLoading && !isFetched) || hasNextPage === true);
+};
+
 export type AgentListQueryOptions<TData> = Omit<
   UseInfiniteQueryOptions<t.AgentListResponse>,
   'select' | 'onSuccess' | 'onSettled'

@@ -551,6 +551,7 @@ export async function buildToolClassification(
     toolRegistry.set(BashProgrammaticToolCallingDefinition.name, {
       name: BashProgrammaticToolCallingDefinition.name,
       allowed_callers: ['direct'],
+      toolType: 'builtin',
     });
 
     logger.debug(`[buildToolClassification] PTC tool enabled for agent ${agentId}`);

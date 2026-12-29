@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 export interface Shard {
@@ -46,6 +46,8 @@ export const GOLDEN_WEIGHTS: Readonly<Record<string, number>> = {
   'reported.test.mts': 15,
   'redacted.test.mts': 18,
   'submitted.test.mts': 25,
+  'guards.test.mts': 8,
+  'portable.test.mts': 25,
   'rare.test.mts': 15,
   'retry.test.mts': 15,
   'sessions.test.mts': 15,
@@ -209,6 +211,7 @@ function main(): void {
     [
       '--test',
       '--test-isolation=process',
+      `--import=${pathToFileURL(path.join(import.meta.dirname, 'ending.mts'))}`,
       `--test-concurrency=${concurrency}`,
       ...targets,
       ...args,

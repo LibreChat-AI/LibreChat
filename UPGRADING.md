@@ -1,5 +1,29 @@
 # Upgrading LibreChat
 
+## Upgrading from v0.8.9
+
+Back up the database and stop every v0.8.9 server and worker before starting
+the new version. Running both versions side by side is not supported.
+
+MongoDB 4.4 or newer is required.
+
+`useNewUrlParser` and `useUnifiedTopology` no longer have any effect. LibreChat
+ignores them with a warning. Remove them from `MONGO_URI`.
+
+Optional, for the Popular sort in the agent marketplace: if the start log
+mentions `AgentFavoriteCountMigration`, run
+`npm run migrate:agent-favorite-counts:dry-run`, then
+`npm run migrate:agent-favorite-counts`. Until then LibreChat counts favorites
+on each page. The warning does not stop the start.
+
+Before going back to v0.8.9, turn off or delete unfinished one-time schedules
+and repeating schedules with an end date. When calculating the next run,
+v0.8.9 treats a one-time schedule as a yearly one and ignores end dates.
+
+If you go back to v0.8.9 and later upgrade again, check the permissions of
+the built-in `USER` and `ADMIN` roles. Permissions that are new in v0.9.0,
+such as Projects, return to their defaults.
+
 ## Deleting files from File Search and the Code Interpreter
 
 A file in File Search or the Code Interpreter has a second copy in the vector
@@ -11,7 +35,7 @@ cannot be deleted. Other files are not affected.
 ```yaml
 fileConfig:
   retainedFileCleanup: true
-  vectorOwnershipTrackingStart: '2027-01-15T00:00:00Z'
+  vectorOwnershipTrackingStart: '2026-12-01T00:00:00Z' # example: use your own time, never one in the future
 ```
 
 - `retainedFileCleanup` covers both kinds of file. Set it once every running

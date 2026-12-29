@@ -27,13 +27,13 @@ data:
   {{- if and $adminPanelUrl (not $configAdminPanelUrl) }}
   ADMIN_PANEL_URL: {{ $adminPanelUrl | quote }}
   {{- end }}
-  {{- if and .Values.langfuseFanout.enabled (not (hasKey $configEnv "LANGFUSE_FANOUT_ENABLED")) }}
+  {{- if and (.Values.langfuseFanout).enabled (not (hasKey $configEnv "LANGFUSE_FANOUT_ENABLED")) }}
   LANGFUSE_FANOUT_ENABLED: "true"
   {{- end }}
-  {{- if and .Values.langfuseFanout.enabled (not (hasKey $configEnv "LANGFUSE_FANOUT_COLLECTOR_URL")) }}
+  {{- if and (.Values.langfuseFanout).enabled (not (hasKey $configEnv "LANGFUSE_FANOUT_COLLECTOR_URL")) }}
   LANGFUSE_FANOUT_COLLECTOR_URL: http://{{ include "librechat.langfuseFanout.fullname" . }}.{{ .Release.Namespace | lower }}.svc.cluster.local:{{ .Values.langfuseFanout.service.port }}
   {{- end }}
-  {{- if and .Values.langfuseFanout.enabled (not (hasKey $configEnv "LANGFUSE_FANOUT_TENANT_DESTINATIONS")) }}
+  {{- if and (.Values.langfuseFanout).enabled (not (hasKey $configEnv "LANGFUSE_FANOUT_TENANT_DESTINATIONS")) }}
   {{- include "librechat.langfuseFanout.validateDestinationKeys" . }}
   {{- $tenantDestinations := list }}
   {{- range $name, $destination := .Values.langfuseFanout.tenant.destinations }}
@@ -41,7 +41,7 @@ data:
   {{- end }}
   LANGFUSE_FANOUT_TENANT_DESTINATIONS: {{ join "," $tenantDestinations | quote }}
   {{- end }}
-  {{- if and .Values.channelGateway.enabled (eq .Values.channelGateway.mode "shared") }}
+  {{- if and (.Values.channelGateway).enabled (eq .Values.channelGateway.mode "shared") }}
   {{- if not (hasKey $configEnv "SLACK_WORKSPACES_ENABLED") }}
   SLACK_WORKSPACES_ENABLED: "true"
   {{- end }}

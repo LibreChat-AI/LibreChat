@@ -359,6 +359,9 @@ const ChatForm = memo(function ChatForm({
   });
   useKeptPauseText(conversationId, textAreaRef, index);
 
+  const codeWorkspace = useCodeWorkspace(conversation, addedConvo);
+  /** A first turn waits until it is known which workspace it runs in. */
+  const awaitingWorkspace = codeWorkspace.state === 'loading' && !codeWorkspace.canSubmit;
   const {
     isPreparing: isPreparingFromUrl,
     settingsError: urlSettingsError,
@@ -367,7 +370,7 @@ const ChatForm = memo(function ChatForm({
     routed,
     textAreaRef,
     routePending,
-    targetReady: target.ready,
+    targetReady: target.ready && !awaitingWorkspace,
     onBeforePrompt: preserveText,
     onPromptSettled: settleText,
   });
@@ -409,7 +412,6 @@ const ChatForm = memo(function ChatForm({
   const isPasteActionPending = pastedTextEdit.isActionPending;
 
   const { submitMessage, submitPrompt } = useSubmitMessage();
-  const codeWorkspace = useCodeWorkspace(conversation, addedConvo);
   const projectNotice = useProjectNotice(conversation, addedConvo);
   const workspaceInSession =
     routed &&
@@ -466,6 +468,7 @@ const ChatForm = memo(function ChatForm({
     isSubmitting,
     conversationId,
     editToComposer,
+    settleText,
   });
   /* Surfaces outside the composer (a steer cancelled from the thread) re-home
      their words through the same guarded restore the queue rail gets as a
@@ -781,12 +784,28 @@ const ChatForm = memo(function ChatForm({
   useEffect(() => {
     publishSubmit((options) => {
       const text = methods.getValues('text') ?? '';
+      if (options?.withoutFiles && text.trim() === '') {
+        return false;
+      }
       const sent = !isPreparingFromUrl && submitComposerText({ text }, options) !== false;
+      if (sent && options?.withoutFiles) {
+        setFiles(new Map());
+        clearAllDrafts(getComposerDraftId(index, conversationId, false));
+      }
       focusTextArea();
       return sent;
     });
     return () => publishSubmit(null);
-  }, [publishSubmit, methods, isPreparingFromUrl, submitComposerText, focusTextArea]);
+  }, [
+    publishSubmit,
+    methods,
+    isPreparingFromUrl,
+    submitComposerText,
+    focusTextArea,
+    setFiles,
+    index,
+    conversationId,
+  ]);
 
   return (
     <ComposerFrame
@@ -949,6 +968,7 @@ const ChatForm = memo(function ChatForm({
           canSteer={steering.canSteer && steering.pendingReasoningOverride == null}
           answerModeActive={answerMode.active}
           uploadingCount={uploadingCount}
+          awaitingWorkspace={awaitingWorkspace}
           idleActions={idleActions}
         />
       }

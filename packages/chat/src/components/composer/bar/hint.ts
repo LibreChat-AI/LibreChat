@@ -38,6 +38,8 @@ export interface ComposerHintState {
   /** The composer is the answer box for a paused `ask_user_question`. */
   answerModeActive: boolean;
   uploadingCount: number;
+  /** Sending waits for the status of the chat's code workspaces. */
+  awaitingWorkspace?: boolean;
   /** Plain Enter submits. When off, Enter inserts a newline and the modifier
    *  chord is what submits, which inverts every shortcut named below. */
   enterToSend: boolean;
@@ -96,6 +98,10 @@ export function composeHint(
       ),
       kind: 'state',
     };
+  }
+
+  if (state.awaitingWorkspace) {
+    return { text: localize('com_ui_code_workspace_loading'), kind: 'state' };
   }
 
   if (state.duringRunActive && state.hasText) {

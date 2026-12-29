@@ -1656,6 +1656,35 @@ describe('GitHub skill import', () => {
     expect(importSummary(saved.body).filesProcessed).toBe(1);
   });
 
+  it.each([
+    [404, {}, 404, 'skill_repository_not_found'],
+    [403, {}, 404, 'skill_repository_not_found'],
+    [413, {}, 413, 'skill_repository_too_large'],
+    [503, {}, 502, 'github_unavailable'],
+    [429, {}, 429, 'github_rate_limited'],
+    [403, { 'x-ratelimit-remaining': '0' }, 429, 'github_rate_limited'],
+    [429, { 'retry-after': '60' }, 429, 'github_rate_limited'],
+    [504, {}, 504, 'github_timeout'],
+  ] as const)('reports GitHub %i %j safely', async (status, headers, expected, error) => {
+    const req = mockZipRequest(Buffer.alloc(0));
+    req.body = { source: 'owner/repo' };
+    const res = mockResponse();
+    await createImportHandler({
+      ...mockImportDeps(),
+      download: async () => {
+        throw Object.assign(new Error('private'), {
+          isAxiosError: true,
+          response: { status, headers, data: Buffer.from('private') },
+        });
+      },
+    })(req, res);
+    expect(res.statusCode).toBe(expected);
+    expect(res.body).toEqual({
+      error,
+      ...('retry-after' in headers && { retryAt: expect.any(Number) }),
+    });
+  });
+
   it('bounds running installs per user and per process, then frees the slot', async () => {
     let fail = () => {};
     const handler = createImportHandler({

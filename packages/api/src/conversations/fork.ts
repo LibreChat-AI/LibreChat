@@ -355,13 +355,16 @@ export function createNativeFork(deps: Deps): NativeFork {
           if (!latestMessageId) {
             throw new Error('Latest `messageId` is required for forking from target message.');
           }
-          /* A newest message from another tree cannot pick a branch of this one, so the copy
-           * ends at the message it was split at. */
-          const apart = inSeparateTrees(messages, target, latestMessageId);
-          messages = deps.splitAtLevel(messages, target);
-          if (!apart) {
+          const split = deps.splitAtLevel(messages, target);
+          // A stale tail above the cut cannot select a path in the split. Internal copies
+          // still require their exact anchor within the same tree.
+          const useTail = withAnchor
+            ? !inSeparateTrees(messages, target, latestMessageId)
+            : split.some((message) => message.messageId === latestMessageId);
+          if (useTail) {
             target = latestMessageId;
           }
+          messages = split;
         }
         selected = [];
         if (option === ForkOptions.DIRECT_PATH) {

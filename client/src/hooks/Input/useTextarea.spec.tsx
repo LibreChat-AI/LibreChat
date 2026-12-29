@@ -30,7 +30,10 @@ let mockIndex = 0;
 let mockIsSubmitting = false;
 let mockIsUploadConfigPending = false;
 let mockIsUnifiedMode = false;
-let mockConversation: { endpoint: string; conversationId?: string } = {
+let mockAgentsMap: Record<string, { name: string }> | undefined = {};
+const mockReady = { pending: false, missing: false, denied: false };
+let mockTarget = mockReady;
+let mockConversation: { endpoint: string; conversationId?: string; agent_id?: string } = {
   endpoint: 'openAI',
   conversationId: 'convo-1',
 };
@@ -41,8 +44,18 @@ jest.mock('~/utils', () => ({
   forceResize: mockForceResize,
   insertTextAtCursor: mockInsertTextAtCursor,
   resolvePastedTextFile: mockResolvePastedTextFile,
-  getEntityName: jest.fn(() => ''),
-  getEntity: jest.fn(() => ({ entity: undefined, isAgent: false, isAssistant: false })),
+  getEntityName: jest.fn(({ name }: { name?: string }) => name || 'com_ui_agent'),
+  getEntity: jest.fn(
+    ({
+      endpoint,
+      agent_id = '',
+      agentsMap,
+    }: {
+      endpoint: string;
+      agent_id?: string;
+      agentsMap?: Record<string, { name: string }>;
+    }) => ({ entity: agentsMap?.[agent_id], isAgent: endpoint === 'agents', isAssistant: false }),
+  ),
   checkIfScrollable: jest.fn(() => false),
 }));
 
@@ -79,7 +92,11 @@ jest.mock('~/hooks/Files/useFileUploadRouter', () => ({
 }));
 
 jest.mock('~/Providers/AgentsMapContext', () => ({
-  useAgentsMapContext: jest.fn(() => ({})),
+  useAgentsMapContext: jest.fn(() => mockAgentsMap),
+}));
+
+jest.mock('~/Providers/TargetContext', () => ({
+  useTargetContext: jest.fn(() => mockTarget),
 }));
 
 jest.mock('~/hooks/Conversations/useGetSender', () => ({
@@ -1188,5 +1205,78 @@ describe('useTextarea placeholder updates', () => {
     // Once the user deletes the restored text, the empty field shows the chat hint.
     textArea.value = '';
     expect(textArea.getAttribute('placeholder')).toBe('com_endpoint_message_new');
+  });
+
+  describe('in a chat with an agent', () => {
+    const SELECT = 'com_endpoint_agent_placeholder';
+    const loading = { target: { ...mockReady, pending: true } };
+    type State = { map?: Record<string, { name: string }>; target: typeof mockReady };
+
+    /** What the empty box says in one state after another. */
+    const show = (states: State[], agentId?: string) => {
+      const texts: Array<string | null> = [];
+      const enter = ({ map, target }: State) => {
+        mockAgentsMap = map;
+        mockTarget = target;
+      };
+      mockConversation = { endpoint: 'agents', conversationId: 'convo-1', agent_id: agentId };
+      const textArea = document.createElement('textarea');
+      const submitButton = document.createElement('button');
+      enter(states[0]);
+      const { rerender } = renderHook(() =>
+        useTextarea({
+          textAreaRef: { current: textArea },
+          submitButtonRef: { current: submitButton },
+          setIsScrollable: jest.fn(),
+          enterToSend: true,
+        }),
+      );
+      for (const state of states) {
+        enter(state);
+        rerender();
+        act(() => {
+          jest.advanceTimersByTime(100);
+        });
+        texts.push(textArea.getAttribute('placeholder'));
+      }
+      return texts;
+    };
+
+    beforeEach(() => {
+      mockLocalize.mockImplementation((key: string, options?: Record<string, string>) =>
+        options ? `${key}:${options[0]}` : key,
+      );
+    });
+
+    afterEach(() => {
+      mockLocalize.mockImplementation((key: string) => key);
+      mockAgentsMap = {};
+      mockTarget = mockReady;
+    });
+
+    it('says nothing until the selected agent has loaded', () => {
+      const map = { agent_1: { name: 'Accounts' } };
+      expect(show([loading, { map, target: mockReady }], 'agent_1')).toEqual([
+        '',
+        'com_endpoint_message_new:Accounts',
+      ]);
+    });
+
+    it('asks for an agent only once loading is over and none is selected', () => {
+      expect(show([loading, { map: {}, target: mockReady }])).toEqual(['', SELECT]);
+      expect(show([loading, { target: mockReady }])).toEqual(['', SELECT]);
+    });
+
+    it.each(['missing', 'denied'] as const)('asks for another agent when it is %s', (reason) => {
+      const gone = { map: {}, target: { ...mockReady, [reason]: true } };
+      expect(show([loading, gone], 'agent_1')).toEqual(['', SELECT]);
+    });
+
+    it('falls back to the usual text when the selected agent fails to load', () => {
+      expect(show([loading, { target: mockReady }], 'agent_1')).toEqual([
+        '',
+        'com_endpoint_message_new:com_ui_agent',
+      ]);
+    });
   });
 });

@@ -1,4 +1,4 @@
-{{- $sharedSlack := and .Values.channelGateway.enabled (eq .Values.channelGateway.mode "shared") -}}
+{{- $sharedSlack := and (.Values.channelGateway).enabled (eq .Values.channelGateway.mode "shared") -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -35,8 +35,8 @@ spec:
         {{- end }}
     spec:
       {{- include "librechat.podSettings" . | nindent 6 }}
-      {{- if not (kindIs "invalid" .Values.terminationGracePeriodSeconds) }}
-      terminationGracePeriodSeconds: {{ int64 .Values.terminationGracePeriodSeconds }}
+      {{- with include "librechat.shutdownGrace" . }}
+      terminationGracePeriodSeconds: {{ . }}
       {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
@@ -57,7 +57,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: http
-              containerPort: {{ .Values.service.containerPort | default .Values.service.port }}
+              containerPort: {{ (.Values.service).containerPort | default (include "librechat.servicePort" .) }}
               protocol: TCP
           lifecycle:
             {{- toYaml .Values.lifecycle | nindent 12 }}
@@ -78,7 +78,7 @@ spec:
           - name: image-volume
             mountPath: "/app/client/public/images"
           {{- end }}
-          {{- if .Values.agentHost.enabled }}
+          {{- if (.Values.agentHost).enabled }}
           {{- include "librechat.agentHost.tokenMount" . | nindent 10 }}
           {{- end }}
           {{- if .Values.volumeMounts }}
@@ -144,7 +144,7 @@ spec:
         persistentVolumeClaim:
           claimName: {{ include "librechat.fullname" $ }}-images
       {{- end }}
-      {{- if .Values.agentHost.enabled }}
+      {{- if (.Values.agentHost).enabled }}
       {{- include "librechat.agentHost.tokenVolume" . | nindent 6 }}
       {{- end }}
       {{- if .Values.volumes }}

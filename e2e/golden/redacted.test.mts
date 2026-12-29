@@ -1,20 +1,21 @@
 import fs from 'node:fs';
-import { Redis } from 'ioredis';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDecipheriv, createHmac, hkdfSync, randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import type { Document } from 'mongodb';
+import type { Redis } from 'ioredis';
 import type { Route } from './remote.mts';
 import type { Json } from './json.mts';
 import { ask, ENTRIES, over, PATHS, Remote, ROUTES } from './remote.mts';
 import { connectSlack } from './slack.mts';
 import { Case, setup } from './harness.mts';
 import { at, parse, text } from './json.mts';
+import { DAILY } from './daily.mts';
 import { A2A, message, state } from './a2a.mts';
-import { REDIS_URI } from './server.mts';
 import { Chat, ROOT } from './chat.mts';
 import { Gate } from './timeline.mts';
+import { watch } from './monitor.mts';
 import { until } from './ways.mts';
 
 /**
@@ -44,26 +45,20 @@ const MARKER = /\[EMAIL_1_[a-p]{16}\]/g;
 const commands: string[] = [];
 let monitor: Promise<Redis> | undefined;
 
-async function watch(): Promise<Redis> {
-  const redis = new Redis(REDIS_URI);
-  try {
-    return await redis.monitor();
-  } finally {
-    redis.disconnect();
-  }
-}
-
-before(async () => {
-  monitor = watch();
-  (await monitor).on('monitor', (_time: string, args: string[]) => {
-    const command = args.join(' ');
-    if (command.includes(harness.server.prefix)) commands.push(command);
-  });
-});
+before(
+  async () => {
+    monitor = watch();
+    (await monitor).on('monitor', (_time: string, args: string[]) => {
+      const command = args.join(' ');
+      if (command.includes(harness.server.prefix)) commands.push(command);
+    });
+  },
+  { timeout: 60_000 },
+);
 
 /* This runs while the monitor still connects when the server did not start, and a connection that
  * is left open keeps the file from ending. */
-after(async () => (await monitor)?.disconnect());
+after(async () => (await monitor)?.disconnect(), { timeout: 60_000 });
 
 const rows = (name: string, filter: Document = {}) =>
   harness.store.db.collection(name).find(filter).sort({ createdAt: 1 }).toArray();
@@ -247,7 +242,7 @@ async function occur(way: 'by hand' | 'when it is due', body: Json): Promise<voi
     body: {
       name: 'Golden schedule',
       prompt: FOUND,
-      cadence: { frequency: 'daily', hour: 8, minute: 0 },
+      cadence: DAILY,
       timezone: 'America/New_York',
       target: 'new',
       enabled: true,

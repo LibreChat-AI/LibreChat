@@ -1,5 +1,5 @@
-{{- if .Values.channelGateway.enabled }}
-{{- $gateway := .Values.channelGateway }}
+{{- if (.Values.channelGateway).enabled }}
+{{- $gateway := mustMergeOverwrite (dict "metricsSecretKey" "") .Values.channelGateway }}
 {{- $mode := $gateway.mode | default "single" }}
 {{- if not (has $mode (list "single" "shared")) }}
 {{- fail "channelGateway.mode must be single or shared" }}
@@ -71,7 +71,7 @@ spec:
             - name: LISTEN_HOST
               value: "0.0.0.0"
             - name: LIBRECHAT_INTERNAL_URL
-              value: {{ $gateway.internalUrl | default (printf "http://%s:%v" (include "librechat.fullname" .) .Values.service.port) | quote }}
+              value: {{ $gateway.internalUrl | default (printf "http://%s:%v" (include "librechat.fullname" .) (include "librechat.servicePort" .)) | quote }}
             {{- if eq $mode "single" }}
             - name: CHANNEL_ID
               value: {{ required "channelGateway.channelId is required when enabled" $gateway.channelId | quote }}

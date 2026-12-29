@@ -13,7 +13,7 @@ import type {
   Types,
   UpdateQuery,
 } from 'mongoose';
-import type { CodeApprovalMode, TConversationChannel } from 'librechat-data-provider';
+import type { PluginNote, CodeApprovalMode, TConversationChannel } from 'librechat-data-provider';
 import type { ClientSession, QueryOptions } from 'mongoose';
 import type { SearchParams } from 'meilisearch';
 import type {
@@ -484,6 +484,8 @@ export interface ConversationMethods extends ReturnType<typeof createChatPublica
       };
       /** Advance the reply version and clear the catch-up after persisting an assistant reply. */
       stampReply?: boolean;
+      /** A chat that this save creates has yet to start: no turn of an agent comes with it. */
+      startsLater?: boolean;
       /** Durable messageId paired atomically with a reply stamp. */
       replyMessageId?: string;
     },
@@ -674,6 +676,10 @@ export interface ConversationMethods extends ReturnType<typeof createChatPublica
     user: string,
     conversationId: string,
   ): Promise<Pick<IConversation, 'sessionStarted' | 'isTemporary' | 'expiredAt'> | null>;
+  /** Whether the start of the chat is still due. True for one caller only, and only once. */
+  claimSessionStart(user: string, conversationId: string): Promise<boolean>;
+  /** Keeps what plugins said as the chat started. `findStartNotes` reads it. */
+  saveStartNotes(user: string, conversationId: string, notes: PluginNote[]): Promise<void>;
   getConvoForDisplay(
     user: string,
     conversationId: string,
@@ -1087,6 +1093,29 @@ export function createConversationMethods(
     return Conversation.findOne({ user, conversationId })
       .select('sessionStarted isTemporary expiredAt -_id')
       .lean<Pick<IConversation, 'sessionStarted' | 'isTemporary' | 'expiredAt'>>();
+  }
+
+  async function claimSessionStart(user: string, conversationId: string): Promise<boolean> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const result = await Conversation.updateOne(
+      { user, conversationId, startDue: true },
+      { $unset: { startDue: '' } },
+      { timestamps: false },
+    );
+    return result.modifiedCount === 1;
+  }
+
+  async function saveStartNotes(
+    user: string,
+    conversationId: string,
+    notes: PluginNote[],
+  ): Promise<void> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    await Conversation.updateOne(
+      { user, conversationId },
+      { $set: { startNotes: notes } },
+      { timestamps: false },
+    );
   }
 
   /** Expose the history-edit capability without returning private actor state to the browser. */
@@ -2774,6 +2803,8 @@ export function createConversationMethods(
       delete update.initial_agent_id;
       delete update.titleSetByUser;
       delete update.sessionStarted;
+      delete update.startDue;
+      delete update.startNotes;
       delete update.titleRevision;
       if (metadata?.titleSource === 'manual') {
         update.titleSetByUser = true;
@@ -2835,6 +2866,8 @@ export function createConversationMethods(
       delete unsetFields.initial_agent_id;
       delete unsetFields.titleSetByUser;
       delete unsetFields.sessionStarted;
+      delete unsetFields.startDue;
+      delete unsetFields.startNotes;
       delete unsetFields.titleRevision;
       delete unsetFields.toolApprovalAllows;
       delete unsetFields.excludedFiles;
@@ -3081,6 +3114,7 @@ export function createConversationMethods(
             titleSetByUser: true,
             sessionStarted: true,
           }),
+          ...(metadata?.startsLater && { startDue: true }),
           ...decisionOnInsert,
           ...retentionOnInsert,
           ...(chatProjectIdOnInsert ? { chatProjectId: chatProjectIdOnInsert } : {}),
@@ -4399,6 +4433,8 @@ export function createConversationMethods(
         delete sanitized.codeApprovalModeChangedAt;
         delete sanitized.initial_agent_id;
         delete sanitized.toolApprovalAllows;
+        delete sanitized.startDue;
+        delete sanitized.startNotes;
         stripFields(sanitized, CHAT_PUBLICATION_FIELDS);
         stripFields(sanitized, LANE_PRIVATE_FIELDS);
         stripFields(sanitized, CONTEXT_PRIVATE_FIELDS);
@@ -4444,6 +4480,7 @@ export function createConversationMethods(
             update: {
               $set: meiliStamp ? { ...sanitized, ...meiliStamp } : sanitized,
               $setOnInsert: {
+                startDue: true,
                 initial_agent_id: null,
                 ...(importDigest && { importDigest, importState: 'pending' }),
                 ...(codeEnvironmentMode != null && { codeEnvironmentMode }),
@@ -5827,6 +5864,8 @@ export function createConversationMethods(
     ...createChatPublicationMethods(mongoose),
     getConvo,
     getSessionStartState,
+    claimSessionStart,
+    saveStartNotes,
     getConvoTitleState,
     getConvoForDisplay,
     getSubagentThreadForParent,

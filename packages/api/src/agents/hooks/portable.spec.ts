@@ -3,9 +3,18 @@ import os from 'os';
 import path from 'path';
 import { logger } from '@librechat/data-schemas';
 import { HookRegistry, executeHooks } from '@librechat/agents';
+import { AIMessage, HumanMessage, ToolMessage } from '@librechat/agents/langchain/messages';
+import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { HookInput } from '@librechat/agents';
 import type { PortableHookEvent, PortableHookHandler, PortableHooks } from './portable';
-import { readPortableAnswer, registerPortableToolHooks, runPortableHook } from './portable';
+import type { ContinuationMessage } from './continuation';
+import {
+  runPortableHook,
+  askPortableHooks,
+  readPortableAnswer,
+  startPortableHooks,
+  registerPortableHooks,
+} from './portable';
 
 let root: string;
 
@@ -216,7 +225,7 @@ wait();`,
   });
 });
 
-describe('registerPortableToolHooks', () => {
+describe('registerPortableHooks', () => {
   const call = { runId: 'run-1', toolName: 'bash_tool', toolInput: { command: 'ls' } };
 
   function fire(
@@ -225,7 +234,7 @@ describe('registerPortableToolHooks', () => {
     registry = new HookRegistry(),
   ) {
     const onGuardFailure = jest.fn(() => ({ decision: 'ask' as const, reason: 'guard failed' }));
-    registerPortableToolHooks({
+    registerPortableHooks({
       registry,
       plugins: Object.entries(plugins).map(([id, hooks]) => ({
         id,
@@ -326,8 +335,84 @@ describe('registerPortableToolHooks', () => {
     const review = await handler('review', `answer({ additional_context: raw });`);
     const { result } = await fire({ alpha: { PostToolUse: [review] } }, input);
     expect(result.additionalContexts.map((entry) => JSON.parse(entry))).toEqual([
-      { hook_event_name: 'PostToolUse', ...common, ...tool, tool_result: output },
+      {
+        hook_event_name: 'PostToolUse',
+        ...common,
+        ...tool,
+        tool_use_id: 'run-1:call-1',
+        tool_result: output,
+      },
     ]);
+  });
+
+  it('gives a call one id before and after it, which no other answer uses again', async () => {
+    const guard = await handler(
+      'guard',
+      `answer({ decision: 'deny', reason: input.tool_use_id });`,
+    );
+    const review = await handler('review', `answer({ additional_context: input.tool_use_id });`);
+    const hooks = { alpha: { PreToolUse: [guard], PostToolUse: [review] } };
+    const post: HookInput = {
+      hook_event_name: 'PostToolUse',
+      toolUseId: 'call-1',
+      toolOutput: 'ok',
+      ...call,
+    };
+    const calls = [
+      { stepId: 'step_1' },
+      { stepId: 'step_2' },
+      { executingAgentId: 'agent_1' },
+      { executingAgentId: 'agent_2' },
+      { executingAgentId: 'agent_1', runId: 'run-2' },
+    ];
+    const ids = await Promise.all(
+      calls.map(async (fields) => {
+        const before = await fire(hooks, { ...pre, ...fields });
+        const after = await fire(hooks, { ...post, ...fields });
+        expect(after.result.additionalContexts).toEqual([before.result.reason]);
+        return before.result.reason;
+      }),
+    );
+    expect(new Set(ids).size).toBe(calls.length);
+  });
+
+  it('lets a denial win over a guard that fails', async () => {
+    const broken = await handler('broken', `process.exitCode = 1;`);
+    const deny = await handler('deny', `answer({ decision: 'deny', reason: 'No.' });`);
+    for (const guards of [
+      [broken, deny],
+      [deny, broken],
+    ]) {
+      const { result } = await fire({ alpha: { PreToolUse: guards } }, pre);
+      expect(result).toMatchObject({ decision: 'deny', reason: 'No.' });
+    }
+  });
+
+  it('tells a program the folders of its plugin', async () => {
+    const say = `[process.env.PLUGIN_ROOT, process.env.PLUGIN_DATA].join('|')`;
+    const review = await handler('review', `answer({ additional_context: ${say} });`);
+    const { result } = await fire(
+      { alpha: { PostToolUse: [review] } },
+      { hook_event_name: 'PostToolUse', toolUseId: 'call-1', toolOutput: 'ok', ...call },
+    );
+    expect(result.additionalContexts).toEqual([`${root}|${path.join(root, 'alpha')}`]);
+  });
+
+  it('asks nobody whether an agent should go on that cannot', () => {
+    const count = (canContinue?: boolean) => {
+      const registry = new HookRegistry();
+      const never = { command: 'never', args: [] };
+      registerPortableHooks({
+        registry,
+        canContinue,
+        plugins: [{ id: 'alpha', root, dataDirectory: root, hooks: { Stop: [never] } }],
+        context: { sessionId: common.session_id, cwd: common.cwd },
+        timeoutMs: 20_000,
+        onGuardFailure: () => ({}),
+      });
+      return registry.hasHookFor('Stop') || registry.hasHookFor('StopFinalize');
+    };
+    expect([count(), count(true), count(false)]).toEqual([true, true, false]);
   });
 
   it('keeps what a failed handler wrote out of the log and out of the message', async () => {
@@ -352,5 +437,199 @@ describe('registerPortableToolHooks', () => {
     );
     expect(result.additionalContexts).toEqual([]);
     expect(result.preventContinuation).toBeUndefined();
+  });
+});
+
+describe('the Stop hooks of all plugins', () => {
+  const stop = (
+    count = 0,
+    more: { stopReason?: string; left?: number; messages?: BaseMessage[] } = {},
+  ): HookInput => ({
+    hook_event_name: 'Stop',
+    runId: 'run-1',
+    messages: more.messages ?? [],
+    stopHookActive: count > 0,
+    stopReason: more.stopReason,
+    continuationCount: count,
+    continuationBudgetRemaining: more.left ?? 8 - count,
+  });
+  const settled = (continuationPlanned: boolean): HookInput => ({
+    hook_event_name: 'StopFinalize',
+    runId: 'run-1',
+    messages: [],
+    stopHookActive: false,
+    continuationPlanned,
+    continuationPrevented: false,
+    continuationCount: 0,
+    continuationBudgetRemaining: 8,
+  });
+
+  /** One run in which every handler writes down its input, and asks for more with `reason`. */
+  async function run(
+    reasons: (string | null)[],
+    readEarlier?: () => Promise<ContinuationMessage[]>,
+  ) {
+    const registry = new HookRegistry();
+    const log = path.join(root, 'stops');
+    const hooks = await Promise.all(
+      reasons.map((reason, index) =>
+        handler(
+          `stop-${index}`,
+          `fs.appendFileSync(${JSON.stringify(log)}, raw + '\\n');
+${reason === null ? 'process.exitCode = 1;' : reason && `answer({ decision: 'continue', reason: ${JSON.stringify(reason)} });`}`,
+        ),
+      ),
+    );
+    const count = registerPortableHooks({
+      registry,
+      plugins: hooks.map((entry, index) => ({
+        id: `plugin-${index}`,
+        root,
+        dataDirectory: root,
+        hooks: { Stop: [entry] },
+      })),
+      context: { sessionId: common.session_id, cwd: common.cwd },
+      timeoutMs: 20_000,
+      onGuardFailure: () => ({}),
+      readEarlier,
+    });
+    const seen = () =>
+      fs.existsSync(log)
+        ? fs
+            .readFileSync(log, 'utf8')
+            .trim()
+            .split('\n')
+            .map((line) => JSON.parse(line))
+        : [];
+    return { count, seen, fire: (input: HookInput) => executeHooks({ registry, input }) };
+  }
+
+  const given = (continuation_active: boolean) => ({
+    hook_event_name: 'Stop',
+    ...common,
+    continuation_active,
+  });
+
+  it('get one input, and the agent goes on once with every reason', async () => {
+    const { count, seen, fire } = await run(['Run the tests.', '', 'Write the notes.']);
+    expect(count).toBe(3);
+    const result = await fire(stop());
+    expect(result.stopDecision).toBe('block');
+    expect(result.additionalContexts).toEqual(['Run the tests.\n\nWrite the notes.']);
+    expect(seen()).toEqual([given(false), given(false), given(false)]);
+  });
+
+  it('let the agent end when none asks for more, or when they fail', async () => {
+    const { fire } = await run(['', null]);
+    const result = await fire(stop());
+    expect(result.stopDecision).toBeUndefined();
+    expect(result.additionalContexts).toEqual([]);
+  });
+
+  it('are told that hooks asked for the work, until a person asks for some', async () => {
+    const { seen, fire } = await run(['']);
+    await fire(stop());
+    await fire(settled(true));
+    await fire(stop(1));
+    await fire(settled(false));
+    await fire(stop(1));
+    expect(seen()).toEqual([given(false), given(true), given(false)]);
+  });
+
+  it('are told that a person asked, who wrote to the agent at work', async () => {
+    const { seen, fire } = await run(['']);
+    const steer = new HumanMessage({
+      content: 'And this.',
+      additional_kwargs: { source: 'steer' },
+    });
+    const result = new ToolMessage({ content: 'ok', tool_call_id: 'call-1' });
+    await fire(settled(true));
+    await fire(stop(1, { messages: [result, steer, new AIMessage('Done')] }));
+    await fire(stop(1));
+    expect(seen()).toEqual([given(false), given(false)]);
+  });
+
+  it('read who asked from the messages after a pause, once', async () => {
+    const readEarlier = jest.fn(async () => [
+      { _getType: () => 'human', additional_kwargs: { source: 'hook' } },
+    ]);
+    const { seen, fire } = await run([''], readEarlier);
+    await fire(stop(1));
+    await fire(stop(1));
+    expect(seen()).toEqual([given(true), given(true)]);
+    expect(readEarlier).toHaveBeenCalledTimes(1);
+  });
+
+  it('read no messages where no hook has asked for work yet', async () => {
+    const readEarlier = jest.fn(async () => []);
+    const { fire } = await run([''], readEarlier);
+    await fire(stop());
+    expect(readEarlier).not.toHaveBeenCalled();
+  });
+
+  it('do not run for an answer that did not end by itself', async () => {
+    const { seen, fire } = await run(['More.']);
+    expect((await fire(stop(0, { stopReason: 'max_tokens' }))).stopDecision).toBeUndefined();
+    expect(seen()).toEqual([]);
+  });
+
+  it('cannot go past the limit, and the log says so', async () => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const { seen, fire } = await run(['More.']);
+    expect((await fire(stop(8, { left: 0 }))).stopDecision).toBeUndefined();
+    expect(seen()).toHaveLength(1);
+    await fire(settled(false));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('the run had to end'));
+    warn.mockRestore();
+  });
+});
+
+describe('the hooks around a message', () => {
+  const settings = {
+    context: { sessionId: common.session_id, cwd: common.cwd },
+    timeoutMs: 20_000,
+  };
+  const plugin = (hooks: PortableHooks) => ({ id: 'alpha', root, dataDirectory: root, hooks });
+
+  it('all read it, and each gives its own answer', async () => {
+    const note = await handler('note', `answer({ additional_context: raw });`);
+    const deny = await handler('deny', `answer({ decision: 'deny', reason: 'No.' });`);
+    const broken = await handler('broken', `process.exitCode = 1;`);
+    const results = await askPortableHooks(
+      plugin({ UserPromptSubmit: [note, deny, broken] }),
+      'Hello',
+      settings,
+      new AbortController().signal,
+    );
+    expect(results).toEqual([
+      { ok: true, answer: { additional_context: expect.any(String) } },
+      { ok: true, answer: { decision: 'deny', reason: 'No.' } },
+      { ok: false, error: { code: 'exit_status', message: 'exited with status 1' } },
+    ]);
+    const texts = results.flatMap((result) =>
+      result.ok && result.answer && 'additional_context' in result.answer
+        ? [JSON.parse(result.answer.additional_context)]
+        : [],
+    );
+    expect(texts).toEqual([
+      {
+        hook_event_name: 'UserPromptSubmit',
+        ...common,
+        prompt: 'Hello',
+      },
+    ]);
+  });
+
+  it('hear of a chat that starts, and one that fails adds nothing', async () => {
+    const say = await handler('say', `answer({ additional_context: raw });`);
+    const silent = await handler('silent', '');
+    const deny = await handler('deny', `answer({ decision: 'deny', reason: 'No.' });`);
+    const contexts = await startPortableHooks(
+      plugin({ SessionStart: [say, silent, deny] }),
+      settings,
+    );
+    expect(contexts.map((entry) => JSON.parse(entry))).toEqual([
+      { hook_event_name: 'SessionStart', ...common },
+    ]);
   });
 });

@@ -72,6 +72,7 @@ const message = (messageId: string): TMessage => ({
 /** What the server would answer now. */
 let scheduled: TScheduledChat | undefined;
 let running: string[];
+let answering: Record<string, string[]> | undefined;
 let stored: TMessage[];
 let mockSchedules: { use: boolean; fixed?: boolean };
 let jobs: jest.SpyInstance;
@@ -157,9 +158,11 @@ beforeEach(() => {
   stored = [message('question')];
   scheduled = {};
   running = [];
+  answering = undefined;
   mockSchedules = { use: true, fixed: true };
   jobs = jest.spyOn(dataService, 'getActiveJobs').mockImplementation(async (params) => ({
     activeJobIds: running,
+    ...(answering && { answering }),
     ...(params && scheduled && { scheduled }),
   }));
   reads = jest
@@ -188,6 +191,142 @@ it('shows the answer of a run it saw going on', async () => {
   await pass(ACTIVE_JOBS_POLL_MS);
   expect(texts()).toEqual(['question', 'answer']);
   expect(reads).toHaveBeenCalledTimes(2);
+});
+
+describe.each([{ use: true, fixed: true }, { use: false }])('with schedules %j', (schedules) => {
+  beforeEach(() => {
+    mockSchedules = schedules;
+    stored = [{ ...message('question'), isCreatedByUser: true }];
+    running = ['resp_1'];
+    answering = { [CHAT]: ['resp_1'] };
+  });
+
+  it('shows the answer of an API run that went on when the chat was opened', async () => {
+    await open();
+    await pass(3 * ACTIVE_JOBS_POLL_MS);
+    expect(reads).toHaveBeenCalledTimes(1);
+
+    stored = [...stored, message('answer')];
+    running = [];
+    answering = undefined;
+    await pass(ACTIVE_JOBS_POLL_MS);
+    expect(texts()).toEqual(['question', 'answer']);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshes messages when a concurrent run changes but ignores a new listing order', async () => {
+    running = ['resp_1', 'resp_2'];
+    answering = { [CHAT]: running };
+    await open();
+    stored = [...stored, message('answer')];
+    answering = { [CHAT]: ['resp_2', 'resp_1'] };
+    await pass(ACTIVE_JOBS_POLL_MS);
+    expect(texts()).toEqual(['question']);
+
+    running = ['resp_2', 'resp_3'];
+    answering = { [CHAT]: running };
+    await pass(ACTIVE_JOBS_POLL_MS);
+    expect(texts()).toEqual(['question', 'answer']);
+  });
+
+  it('shows the question of an API run that begins in the open chat', async () => {
+    stored = [message('before')];
+    running = ['resp_0'];
+    answering = undefined;
+    await open();
+    stored = [...stored, message('question')];
+    answering = { [CHAT]: ['resp_1'] };
+    await pass(ACTIVE_JOBS_POLL_MS);
+    expect(texts()).toEqual(['before', 'question']);
+  });
+
+  it('shows the question of a run that follows another between two answers', async () => {
+    await open();
+    stored = [...stored, message('answer'), { ...message('next question'), isCreatedByUser: true }];
+    running = ['resp_2'];
+    answering = { [CHAT]: ['resp_2'] };
+    await pass(ACTIVE_JOBS_POLL_MS);
+    expect(texts()).toEqual(['question', 'answer', 'next question']);
+  });
+
+  it('waits for the answer of a run whose job has ended', async () => {
+    running = [];
+    await open();
+    await pass(2 * ACTIVE_JOBS_SUCCESSOR_GRACE_MS);
+    stored = [...stored, message('answer')];
+    answering = undefined;
+    await pass(ACTIVE_JOBS_POLL_MS);
+    expect(texts()).toEqual(['question', 'answer']);
+  });
+
+  it('shows a question that was stored just after the messages were read', async () => {
+    const question = stored;
+    stored = [message('before')];
+    let list = () => {};
+    const listed = new Promise<void>((resolve) => (list = resolve));
+    jobs.mockImplementationOnce(async () => {
+      await listed;
+      return { activeJobIds: running, answering };
+    });
+    await open();
+    expect(texts()).toEqual(['before']);
+    stored = [...stored, ...question];
+    list();
+    await pass(1_000);
+    expect(texts()).toEqual(['before', 'question']);
+  });
+
+  it('shows a question that the first read of the messages, still under way, misses', async () => {
+    const question = stored;
+    const before = [message('before')];
+    let answer = () => {};
+    reads.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => (answer = resolve));
+      return before;
+    });
+    stored = [...before, ...question];
+    await open();
+    await pass(1_000);
+    answer();
+    await pass(1_000);
+    expect(texts()).toEqual(['before', 'question']);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it('finds the run of a question that was stored just after an empty answer', async () => {
+    running = [];
+    answering = undefined;
+    const view = await open('chat-0');
+    await skip(MINUTE);
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    await pass(1_000);
+    answering = { [CHAT]: ['resp_1'] };
+    view.show({ id: CHAT });
+    await pass(ACTIVE_JOBS_POLL_MS);
+    stored = [...stored, message('answer')];
+    answering = undefined;
+    await pass(ACTIVE_JOBS_POLL_MS);
+    expect(texts()).toEqual(['question', 'answer']);
+  });
+
+  it('asks for a run when a chat that ends in a question is opened later', async () => {
+    running = [];
+    answering = undefined;
+    const view = await open('chat-0');
+    await pass(MINUTE);
+    const sent = jobs.mock.calls.length;
+    running = ['resp_1'];
+    answering = { [CHAT]: ['resp_1'] };
+    view.show({ id: CHAT });
+    await pass(1_000);
+    expect(jobs).toHaveBeenCalledTimes(sent + 1);
+    stored = [...stored, message('answer')];
+    running = [];
+    answering = undefined;
+    await pass(ACTIVE_JOBS_POLL_MS);
+    expect(texts()).toEqual(['question', 'answer']);
+  });
 });
 
 it('shows the answer of a run that started late and was over before it looked', async () => {

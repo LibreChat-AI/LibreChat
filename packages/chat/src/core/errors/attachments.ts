@@ -168,19 +168,14 @@ export type AttachmentRecovery = {
 };
 
 /**
- * Which ways out a failed response offers when its branch carries files. Walks only the failed
- * turn's ancestors, through the messages array's memoized id index, so the cost is the branch
- * depth rather than the conversation size.
+ * Which ways out a failed user turn offers when its branch carries files, including a turn held
+ * before reaching the server (not yet in `messages`). Walks only the turn's ancestors.
  */
-export function findAttachmentRecovery(
+export function findAttachmentRecoveryForTurn(
   messages: TMessage[] | null | undefined,
-  failed: Pick<TMessage, 'parentMessageId' | 'isCreatedByUser'>,
+  parent: TMessage,
 ): AttachmentRecovery | null {
-  if (failed.isCreatedByUser === true) {
-    return null;
-  }
-  const parent = findMessageById(messages, failed.parentMessageId);
-  if (parent == null || parent.isCreatedByUser !== true) {
+  if (parent.isCreatedByUser !== true) {
     return null;
   }
 
@@ -219,6 +214,25 @@ export function findAttachmentRecovery(
     return null;
   }
   return { parent, canRetry, branchTargetId, olderCarryFiles };
+}
+
+/**
+ * Which ways out a failed response offers when its branch carries files. Walks only the failed
+ * turn's ancestors, through the messages array's memoized id index, so the cost is the branch
+ * depth rather than the conversation size.
+ */
+export function findAttachmentRecovery(
+  messages: TMessage[] | null | undefined,
+  failed: Pick<TMessage, 'parentMessageId' | 'isCreatedByUser'>,
+): AttachmentRecovery | null {
+  if (failed.isCreatedByUser === true) {
+    return null;
+  }
+  const parent = findMessageById(messages, failed.parentMessageId);
+  if (parent == null) {
+    return null;
+  }
+  return findAttachmentRecoveryForTurn(messages, parent);
 }
 
 /**

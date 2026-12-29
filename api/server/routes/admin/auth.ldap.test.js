@@ -49,6 +49,7 @@ const ENV_KEYS = [
   'LDAP_USER_SEARCH_BASE',
   'BAN_VIOLATIONS',
   'LOGIN_MAX',
+  'IPV6_RANGE_SIGN_IN_FACTOR',
   'DOMAIN_CLIENT',
   'DOMAIN_SERVER',
   'CONFIG_PATH',
@@ -85,6 +86,7 @@ async function loadApp(env) {
     LDAP_USER_SEARCH_BASE: undefined,
     BAN_VIOLATIONS: 'false',
     LOGIN_MAX: '1000',
+    IPV6_RANGE_SIGN_IN_FACTOR: undefined,
     DOMAIN_CLIENT: 'http://localhost:3080',
     DOMAIN_SERVER: 'http://localhost:3080',
     CONFIG_PATH: path.join(__dirname, 'missing-librechat.yaml'),
@@ -140,9 +142,11 @@ async function loadApp(env) {
    *  is off shows up as a consulted strategy instead of a missing one. */
   passport.use(require('~/strategies/ldapStrategy'));
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json());
   app.use(passport.initialize());
   app.use('/api/admin', require('./auth'));
+  app.use('/api/auth', require('../auth'));
   return app;
 }
 
@@ -206,6 +210,57 @@ describe('admin panel sign-in with LDAP configured', () => {
     expect(response.body).toEqual({ message: 'Invalid credentials' });
     expect(mockConsulted).toEqual([]);
   });
+});
+
+describe('password sign-in limits by IPv6 range', () => {
+  const directory = { LDAP_URL, LDAP_USER_SEARCH_BASE };
+  const signInFrom = (app, route, ip, email, password) =>
+    request(app).post(route).set('X-Forwarded-For', ip).send({ email, password });
+
+  it.each([
+    ['/api/auth/login', 'directory', directory, 'ada@corp.example', DIRECTORY_PASSWORD],
+    ['/api/auth/login', 'local', {}, 'root@local.example', LOCAL_PASSWORD],
+    ['/api/admin/login/local', 'directory', directory, 'ada@corp.example', DIRECTORY_PASSWORD],
+    ['/api/admin/login/local', 'local', {}, 'root@local.example', LOCAL_PASSWORD],
+  ])(
+    '%s (%s) counts failed tries only',
+    async (route, _kind, env, email, password) => {
+      const app = await loadApp({ ...env, LOGIN_MAX: '1' });
+      const from = (ip, secret) => signInFrom(app, route, ip, email, secret);
+      for (let n = 1; n <= 15; n++) {
+        expect((await from(`2001:db8:1:200::${n}`, password)).status).toBe(200);
+      }
+      for (let n = 21; n <= 30; n++) {
+        expect((await from(`2001:db8:1:200::${n}`, 'not-the-secret')).status).toBe(404);
+      }
+      const refused = await from('2001:db8:1:2ab::1', password);
+      expect(refused.status).toBe(429);
+      expect(refused.body).toEqual({
+        message: 'Too many login attempts, please try again after 5 minutes.',
+      });
+      expect((await from('2001:db8:1:300::1', password)).status).toBe(200);
+      expect((await from('198.51.100.4', password)).status).toBe(200);
+    },
+    180000,
+  );
+
+  it.each(['/api/auth/login', '/api/admin/login/local'])(
+    '%s counts addresses only while the range is off',
+    async (route) => {
+      const app = await loadApp({ LOGIN_MAX: '1', IPV6_RANGE_SIGN_IN_FACTOR: '0' });
+      for (let n = 1; n <= 12; n++) {
+        const response = await signInFrom(
+          app,
+          route,
+          `2001:db8:1:200::${n}`,
+          'root@local.example',
+          'not-the-secret',
+        );
+        expect(response.status).toBe(404);
+      }
+    },
+    180000,
+  );
 });
 
 describe.each([

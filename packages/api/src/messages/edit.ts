@@ -90,7 +90,7 @@ export async function handleMessageEdit(
       return res.status(400).json({ error: 'Invalid index' });
     }
     /** Plugins read what a person wrote, once the content rules have let it pass. What they added
-     *  to the earlier text goes with it. */
+     *  to the earlier text goes with it; what they said as the chat started stays. */
     const admit = async (): Promise<SubmissionAdmission> => {
       if (message.isCreatedByUser !== true) {
         return { ok: true };
@@ -106,9 +106,11 @@ export async function handleMessageEdit(
         },
         req.config,
       );
-      return admission.ok && message.pluginContext?.length
-        ? { pluginContext: [], ...admission }
-        : admission;
+      if (!admission.ok || !message.pluginContext?.length) {
+        return admission;
+      }
+      const started = message.pluginContext.filter((note) => note.isStart === true);
+      return { ok: true, pluginContext: [...started, ...(admission.pluginContext ?? [])] };
     };
     const reqCtx = { userId: req?.user?.id, interfaceConfig: req?.config?.interfaceConfig };
 

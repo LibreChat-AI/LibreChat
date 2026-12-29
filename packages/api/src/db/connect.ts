@@ -1,4 +1,4 @@
-import { logger } from '@librechat/data-schemas';
+import { logger, cleanMongoUri, mongoQueryStart } from '@librechat/data-schemas';
 import { optionalEnabled } from '~/utils/common';
 
 /** Applied when `MONGO_MAX_IDLE_TIME_MS` is unset or invalid and the URI does not set `maxIdleTimeMS`. */
@@ -84,7 +84,7 @@ function uriHasQueryParam(uri: string | undefined, paramName: string): boolean {
   if (!uri) {
     return false;
   }
-  const queryStart = uri.indexOf('?');
+  const queryStart = mongoQueryStart(uri);
   if (queryStart === -1) {
     return false;
   }
@@ -208,6 +208,7 @@ export function createMongoConnector<TConn extends MongoConnectionLike = MongoCo
     throw new Error('Please define the MONGO_URI environment variable');
   }
 
+  const address = cleanMongoUri(uri);
   const host: { mongoose?: MongoConnectionCache<TConn> } = cacheHost ?? {};
   if (!host.mongoose) {
     host.mongoose = { conn: null, promise: null };
@@ -227,12 +228,12 @@ export function createMongoConnector<TConn extends MongoConnectionLike = MongoCo
     }
 
     if (!cached.promise) {
-      const opts = { ...buildMongoConnectionOptions(env ?? process.env, uri), ...extra };
+      const opts = { ...buildMongoConnectionOptions(env ?? process.env, address), ...extra };
       logger.info('Mongo Connection options');
       logger.info(JSON.stringify(opts, null, 2));
       mongoose.set('strictQuery', true);
       const pending = mongoose
-        .connect(uri, opts)
+        .connect(address, opts)
         .then(async ({ connection }) => {
           await prepareCollections(connection, opts);
           return connection;

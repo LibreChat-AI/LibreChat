@@ -4,6 +4,7 @@
  * gets the rights its own release needs. All logins live in `admin`.
  */
 const { MongoClient } = require('mongoose').mongo;
+const { cleanMongoUri } = require('@librechat/data-schemas');
 const { createRunPrivileges } = require('@librechat/api');
 
 const DATABASE = 'LibreChat';
@@ -43,8 +44,9 @@ function readLogins() {
   return logins;
 }
 
+const uri = cleanMongoUri(`mongodb://${process.env.MONGO_ADDRESS ?? '127.0.0.1:27017'}/admin`);
 const connect = (auth) =>
-  new MongoClient(`mongodb://${process.env.MONGO_ADDRESS ?? '127.0.0.1:27017'}/admin`, {
+  new MongoClient(uri, {
     auth,
     directConnection: true,
     serverSelectionTimeoutMS: 10000,

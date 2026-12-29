@@ -209,6 +209,24 @@ describe('a run that no run process takes', () => {
     expect(tried).toHaveLength(tries);
   });
 
+  it('is not started by a run process that is back right after the last try', async () => {
+    const key = await queue('event-1');
+    let back = false;
+    const { pass, tried } = server(() => {
+      if (back) return;
+      back = clock === NOON + 60 * MINUTE;
+      throw notTaken();
+    });
+    await pass(65 * MINUTE, 5 * SECOND);
+    expect(back).toBe(true);
+    expect(tried[tried.length - 1].at).toBe(NOON + 60 * MINUTE);
+    expect(tried.filter(({ at }) => at === NOON + 60 * MINUTE)).toHaveLength(1);
+    expect(await row(key)).toMatchObject({
+      status: 'dead',
+      lastError: { code: 'START_EXPIRED' },
+    });
+  });
+
   it('starts when the run process is back for the last try', async () => {
     const key = await queue('event-1');
     const { pass } = server(() => {

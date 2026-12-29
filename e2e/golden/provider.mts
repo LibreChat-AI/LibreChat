@@ -15,6 +15,8 @@ export const MOVED = '/moved';
 export interface ToolUse {
   name: string;
   args: Record<string, unknown>;
+  /** For a provider that uses an id again in a later answer. */
+  id?: string;
 }
 
 /** What the provider does with one request. */
@@ -191,7 +193,7 @@ export class Provider {
     };
     const calls = (turn.tools ?? []).map((tool, index) => ({
       index,
-      id: `call_golden_${serial}_${index + 1}`,
+      id: tool.id ?? `call_golden_${serial}_${index + 1}`,
       type: 'function',
       function: { name: tool.name, arguments: JSON.stringify(tool.args) },
     }));

@@ -10,7 +10,7 @@ import type {
   PartRenderProps,
   ToolRenderProps,
 } from './partTypes';
-import { getToolMeta, settledStatus } from '../core/parts/outcome';
+import { getToolMeta, isNotRun, settledStatus } from '../core/parts/outcome';
 import { useMessageContext } from '../react/message';
 import { partRenderers } from './partRenderers';
 import { RatedCall } from './parts/rating';
@@ -45,7 +45,9 @@ const renderToolCall = (
   }
   /** A dispatcher call renders as the tool it ran. */
   const ranCall = resolveDisplayToolCall(toolCall);
-  const status = settledStatus(ranCall);
+  /** Drawn by the generic card, as the tool's own would present what it never did. */
+  const notRun = isNotRun(ranCall);
+  const status = notRun ? ranCall.runStepStatus : settledStatus(ranCall);
   const displayCall =
     status === ranCall.runStepStatus ? ranCall : { ...ranCall, runStepStatus: status };
   const toolProps: ToolRenderProps = {
@@ -55,16 +57,18 @@ const renderToolCall = (
     info: renderers.toolInfo ? ownEntry(renderers.toolInfo, displayCall.name) : undefined,
     matchInfo: renderers.matchToolInfo,
   };
-  const render = toolCall.clientToolCall
-    ? renderers.defaultTool
-    : (renderers.matchTool?.(displayCall) ??
-      ownEntry(renderers.tools, displayCall.name) ??
-      renderers.defaultTool);
+  const render =
+    toolCall.clientToolCall || notRun
+      ? renderers.defaultTool
+      : (renderers.matchTool?.(displayCall) ??
+        ownEntry(renderers.tools, displayCall.name) ??
+        renderers.defaultTool);
   const card = render(toolProps);
-  /** A failed or stopped call keeps its own words, and nothing is put on top of them. */
+  /** A call that failed, stopped or never ran keeps its own words, and nothing is put on top. */
   const meta =
     toolCall.rating && getToolMeta(props.part, { [displayCall.id ?? '']: props.attachments });
-  const rating = meta && !meta.failed && !meta.cancelled ? toolCall.rating : undefined;
+  const rating =
+    meta && !meta.failed && !meta.cancelled && !meta.notRun ? toolCall.rating : undefined;
   return (
     <ToolNote name={displayCall.name} cause={displayCall.cause}>
       <RatedCall

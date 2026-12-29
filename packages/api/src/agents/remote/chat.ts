@@ -63,10 +63,12 @@ import { extractManualSkills, injectSkillPrimes } from '../skills';
 import { collectModelBoundAgentFiles } from '../hitl/inspection';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { resolveChatConversationId } from '../openai/output';
+import { keepStartNotes, startStored } from '../hooks/start';
 import { showSentReasoning } from '../openai/sentReasoning';
 import { createRemoteRunFailure } from '../failures/remote';
 import { createMCPRuntimeRequestBody } from '~/mcp/request';
 import { waitForAgentExecutionWrites } from './lifecycle';
+import { admitRemoteMessage, withNotes } from './message';
 import { shouldReplayReasoningContent } from '../run';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { convertMessages } from '../openai/service';
@@ -75,7 +77,6 @@ import { collectTurnSkills } from '../skillFiles';
 import { admitRemoteAgentRun } from './admission';
 import { withArticle } from '~/protection/label';
 import { applyContextToAgent } from '../context';
-import { admitRemoteMessage } from './message';
 import { resolveA2ARequestTurn } from '../a2a';
 import { setUpRemoteAgentRun } from './setup';
 import { getModelEndUsage } from '../usage';
@@ -305,6 +306,7 @@ export async function runRemoteChat(
     envelope,
     runId: responseId,
     conversationId,
+    writesChat: request.store === true,
     record: services.openRecord({
       runId: responseId,
       agentId,
@@ -370,13 +372,31 @@ export async function runRemoteChat(
       }
       const { agent, runtime, codeEnvironmentDecision } = admission.value;
       const asked = await admitRemoteMessage(
-        { messages: request.messages, userId: principal.userId, sessionId: conversationId },
+        {
+          messages: request.messages,
+          userId: principal.userId,
+          sessionId: conversationId,
+          start:
+            request.conversation_id == null
+              ? { isDue: async () => true }
+              : startStored(deps.db, principal.userId, conversationId),
+        },
         { filters: appConfig?.filters, messageFilter: { pii: legacyPii } },
       );
       if (!asked.ok) {
         const { message, code } = asked.body;
         return output.error(asked.status, message, 'invalid_request_error', code);
       }
+      /** The caller sends the history, which does not have what plugins said. */
+      const pluginContext =
+        request.conversation_id != null
+          ? await keepStartNotes(
+              asked.pluginContext ?? [],
+              [],
+              () => deps.db.findStartNotes(principal.userId, conversationId),
+              { filters: appConfig?.filters, messageFilter: { pii: legacyPii } },
+            )
+          : asked.pluginContext;
       const a2aTurn = resolveA2ARequestTurn(agent, appConfig?.endpoints?.agents, request);
 
       const parentMessageId = request.parent_message_id ?? null;
@@ -476,7 +496,7 @@ export async function runRemoteChat(
         await prepareRemoteChatPrompt(
           {
             messages: request.messages,
-            pluginContext: asked.pluginContext,
+            pluginContext,
             replaysReasoning,
             onSkillPrimed: setup.turnUsage?.skill,
             primaryConfig,
@@ -686,7 +706,12 @@ export async function runRemoteChat(
 
       const usage = helpers.buildCompletionUsage(collectedUsage);
 
-      const result = await completion.complete(usage, finish, run.readUsage());
+      const result = await completion.complete(
+        usage,
+        finish,
+        run.readUsage(),
+        withNotes(request.messages, asked.pluginContext),
+      );
 
       // Finalize response
       const duration = Date.now() - receivedAt;

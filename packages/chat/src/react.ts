@@ -97,7 +97,7 @@ export {
   pendingQueuedTurnEnqueueIdsByConvoId,
 } from './react/steer/queue';
 export { recoveryDispositionsFamily } from './react/steer/recovery';
-export { heldSendFamily, returnedDraftFamily } from './react/held';
+export { heldSendFamily, returnedDraftFamily, clearHeldSends } from './react/held';
 export { ComposerRestoreProvider, useComposerRestoreHost } from './react/steer/restore';
 export type {
   RewakeDrain,
@@ -370,6 +370,7 @@ export {
   askAnswerTextAtom,
   useAskAnswerHost,
   useLiveAskPauses,
+  useDrawnAskPauses,
   askSubmitStatusAtom,
   askAnswerCheckedAtom,
   LiveAskPausesContext,

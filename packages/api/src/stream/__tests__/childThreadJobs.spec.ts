@@ -72,6 +72,36 @@ describe('child-thread jobs in the active chat list', () => {
     });
   });
 
+  it('names the chat that a run with a stream of its own writes into', async () => {
+    await manager.createJob('resp_1', userId, 'api-chat', {
+      initialMetadata: { writesChat: true },
+    });
+    await manager.createJob('resp_2', userId, 'unstored-chat');
+
+    const active = await manager.getActiveChatsForUser(userId);
+    expect(active.activeJobIds).toEqual([chatId]);
+    expect(active.answering).toEqual({ 'api-chat': ['resp_1'] });
+  });
+
+  it('names the chat of a run that has ended until its answer is stored', async () => {
+    const { createdAt } = await manager.createJob('resp_1', userId, 'api-chat', {
+      initialMetadata: { writesChat: true },
+    });
+    await jobStore.updateJob(
+      'resp_1',
+      { status: 'complete', completedAt: Date.now(), terminalPersistencePending: true },
+      createdAt,
+    );
+    const active = await manager.getActiveChatsForUser(userId);
+    expect(active).toEqual({ activeJobIds: [chatId], answering: { 'api-chat': ['resp_1'] } });
+
+    await jobStore.finalizeTerminalPersistence('resp_1', createdAt, '{}');
+    await expect(manager.getActiveChatsForUser(userId)).resolves.toEqual({
+      activeJobIds: [chatId],
+      answering: {},
+    });
+  });
+
   it('tells a background child apart from an event-bound one', () => {
     expect(isBackgroundChildJob({ subagentTaskId: 'task-1' })).toBe(true);
     expect(isBackgroundChildJob({ subagentTaskId: '' })).toBe(false);

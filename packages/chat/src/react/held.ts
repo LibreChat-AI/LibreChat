@@ -2,13 +2,13 @@ import { atom } from 'jotai';
 import { atomFamily } from 'jotai/utils';
 import type { TMessage, TSubmission } from 'librechat-data-provider';
 import type { PrimitiveAtom, createStore } from 'jotai';
-import type { HeldSend, ReturnedDraft } from '../core/turns/refused';
-import type { PluginRefusal } from '../core/errors/plugin';
+import type { HeldReason, HeldSend, ReturnedDraft } from '../core/turns/refused';
 import { undoRefusedTurn } from '../core/turns/refused';
 
 type Family<T> = {
   (key: string): PrimitiveAtom<T>;
   remove: (key: string) => void;
+  getParams: () => Iterable<string>;
 };
 
 /**
@@ -28,14 +28,42 @@ export const returnedDraftFamily: Family<ReturnedDraft | null> = atomFamily((_ke
 export function holdRefusedTurn(
   store: Pick<ReturnType<typeof createStore>, 'set'>,
   key: string,
-  { refusal, submission }: { refusal: PluginRefusal; submission: TSubmission },
+  {
+    submission,
+    persist,
+    ...reason
+  }: HeldReason & {
+    submission: TSubmission;
+    persist?: (draft: ReturnedDraft) => void;
+  },
 ): TMessage[] {
   const { messages, retry, draft } = undoRefusedTurn(submission);
   if (retry != null) {
-    store.set(heldSendFamily(key), { refusal, retry });
+    if (reason.refusal != null) {
+      store.set(heldSendFamily(key), { refusal: reason.refusal, retry });
+    } else if (retry.kind === 'send') {
+      store.set(heldSendFamily(key), { ...reason, retry, failedTurn: submission.userMessage });
+    }
   }
   if (draft != null) {
+    persist?.(draft);
     store.set(returnedDraftFamily(key), draft);
   }
   return messages;
+}
+
+/** Releases held refusals and pending returned drafts except under `keep` (for logout/reset). */
+export function clearHeldSends(
+  store: Pick<ReturnType<typeof createStore>, 'set'>,
+  keep: ReadonlySet<string> = new Set(),
+): void {
+  const clear = <T>(family: Family<T | null>): void => {
+    for (const key of Array.from(family.getParams())) {
+      if (keep.has(key)) continue;
+      store.set(family(key), null);
+      family.remove(key);
+    }
+  };
+  clear(heldSendFamily);
+  clear(returnedDraftFamily);
 }

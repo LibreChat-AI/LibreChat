@@ -21,6 +21,7 @@ const mockRecovery = jest.fn();
 const mockStartupConfig = jest.fn();
 const mockAgentsMap = jest.fn();
 const mockAccess = jest.fn();
+const mockCatalogPending = jest.fn();
 const mockPreference = jest.fn();
 const mockRememberPreference = jest.fn();
 jest.mock('../workspacePreferences', () => ({
@@ -37,6 +38,7 @@ jest.mock('../useGetAgentsConfig', () => () => mockAgentsConfig());
 jest.mock('~/Providers', () => ({ useAgentsMapContext: () => mockAgentsMap() }));
 jest.mock('~/data-provider', () => ({
   useCodeEnvironmentStatusQueries: (...args: unknown[]) => mockStatus(...args),
+  useAgentCatalogPending: () => mockCatalogPending(),
   useGetStartupConfig: () => ({ data: mockStartupConfig() }),
   useIsReplacingConversationCodeEnvironment: () => mockReplacingDecision(),
   useConversationCodeEnvironmentRecovery: () => mockRecovery(),

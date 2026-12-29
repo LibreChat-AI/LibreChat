@@ -23,48 +23,61 @@ const NAMED_KEYS: ReadonlySet<string> = new Set([
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+// The catalog byte budget bounds total input. This ceiling bounds the traversal stack.
+const MAX_SCHEMA_DEPTH = 64;
+
 /**
- * The arguments that go into headers too. `null` if a mark breaks the rules of the protocol: it
- * then says that the tool must not be offered, because its calls could not be sent as it asks.
+ * The arguments that go into headers too. A malformed or overly deep schema is refused: until
+ * the traversal succeeds we cannot tell which headers are required for a call.
  */
 export function readHeaderParameters(inputSchema: unknown): HeaderParameter[] | null {
   const parameters: HeaderParameter[] = [];
   const names = new Set<string>();
-  /** A schema without a path sits where the call has no single value for it, as in a list. */
-  const open: { schema: unknown; path?: string[] }[] = [{ schema: inputSchema, path: [] }];
+  const path: string[] = [];
 
-  for (let next = open.pop(); next; next = open.pop()) {
-    const { schema, path } = next;
+  function visit(schema: unknown, depth: number, hasPath: boolean): boolean {
+    if (depth > MAX_SCHEMA_DEPTH) return false;
+
     if (Array.isArray(schema)) {
-      for (const item of schema) open.push({ schema: item });
-      continue;
+      for (const child of schema) {
+        if (!visit(child, depth + 1, false)) return false;
+      }
+      return true;
     }
-    if (!isRecord(schema)) continue;
+    if (!isRecord(schema)) return true;
 
-    if (MARK in schema) {
+    if (Object.prototype.hasOwnProperty.call(schema, MARK)) {
       const header = schema[MARK];
-      if (!path?.length || typeof header !== 'string' || !TOKEN.test(header)) return null;
+      if (!hasPath || path.length === 0 || typeof header !== 'string' || !TOKEN.test(header)) {
+        return false;
+      }
       const name = header.toLowerCase();
-      if (!TYPES.has(schema.type) || names.has(name)) return null;
+      if (!TYPES.has(schema.type) || names.has(name)) return false;
       names.add(name);
-      parameters.push({ header: `Mcp-Param-${header}`, path });
+      parameters.push({ header: `Mcp-Param-${header}`, path: [...path] });
     }
 
-    for (const [key, value] of Object.entries(schema)) {
+    for (const key in schema) {
+      if (!Object.prototype.hasOwnProperty.call(schema, key)) continue;
       if (DATA_KEYS.has(key)) continue;
+      const value = schema[key];
       if (!NAMED_KEYS.has(key) || !isRecord(value)) {
-        open.push({ schema: value });
+        if (!visit(value, depth + 1, false)) return false;
         continue;
       }
-      for (const [name, child] of Object.entries(value)) {
-        open.push({
-          schema: child,
-          path: key === 'properties' && path ? [...path, name] : undefined,
-        });
+      const childHasPath = hasPath && key === 'properties';
+      for (const name in value) {
+        if (!Object.prototype.hasOwnProperty.call(value, name)) continue;
+        if (childHasPath) path.push(name);
+        const accepted = visit(value[name], depth + 1, childHasPath);
+        if (childHasPath) path.pop();
+        if (!accepted) return false;
       }
     }
+    return true;
   }
-  return parameters;
+
+  return visit(inputSchema, 0, true) ? parameters : null;
 }
 
 function readText(args: unknown, path: string[]): string | undefined {

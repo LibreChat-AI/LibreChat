@@ -207,8 +207,8 @@ import {
   storesSkillReferences,
   selectCodeEnvSkillFiles,
 } from '~/skills/codeEnv';
-import { FilesUnavailableError, getProvisionedCodeFileNotice } from '~/files/provision/callback';
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
+import { FilesUnavailableError, getProvisionedFileNotice } from '~/files/provision/callback';
 import { skillEditTitle, withSkillRevision, storeSkillSuggestion } from '~/skills/revisions';
 import { runWithDetachedTelemetry, withDetachedTelemetry } from '~/protection/detached';
 import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './skills';
@@ -1038,7 +1038,7 @@ function getThrownValueMessage(error: unknown): string {
   return stringifyThrownValue(error);
 }
 
-function appendCodeProvisionNotice(result: ToolExecuteResult, notice: string): ToolExecuteResult {
+function appendFileNotice(result: ToolExecuteResult, notice: string): ToolExecuteResult {
   if (result.status === 'error') {
     if (typeof result.errorMessage === 'string') {
       return {
@@ -5636,8 +5636,9 @@ async function handleSkillToolCall(
   }
 
   let body = skill.body;
-  if (args.args) {
-    body = body.replace(/\$ARGUMENTS/g, args.args);
+  const input = args.args;
+  if (input) {
+    body = body.replace(/\$ARGUMENTS/g, () => input);
   }
   const filtered = filteredSkillResult(tc, req, {
     name: skill.name,
@@ -6253,45 +6254,37 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             allowedToolCalls = allowedToolCalls.filter(
               (tc) => !files.unavailable.has(tc.name) || canUseSkillStorage(tc, true),
             );
-            const codeProvisionNotice = getProvisionedCodeFileNotice(provisionedCodeFiles);
-            const withCodeProvisionNotice = (
+            const fileNoticeFor = (tc: ToolCallRequest): string | undefined =>
+              runSignal?.aborted === true
+                ? undefined
+                : getProvisionedFileNotice(provisionedCodeFiles, tc.name);
+            const withFileNotice = (
               tc: ToolCallRequest,
               result: ToolExecuteResult,
             ): ToolExecuteResult => {
-              if (
-                !codeProvisionNotice ||
-                !isCodeFileToolName(tc.name) ||
-                runSignal?.aborted === true
-              ) {
+              const notice = fileNoticeFor(tc);
+              if (!notice) {
                 return result;
               }
-              return appendCodeProvisionNotice(result, codeProvisionNotice);
+              return appendFileNotice(result, notice);
             };
-            const withCodeProvisionNoticeText = (tc: ToolCallRequest, text: string): string => {
-              if (
-                !codeProvisionNotice ||
-                !isCodeFileToolName(tc.name) ||
-                runSignal?.aborted === true
-              ) {
+            const withFileNoticeText = (tc: ToolCallRequest, text: string): string => {
+              const notice = fileNoticeFor(tc);
+              if (!notice) {
                 return text;
               }
-              return text ? `${text}\n\n${codeProvisionNotice}` : codeProvisionNotice;
+              return text ? `${text}\n\n${notice}` : notice;
             };
-            const withCodeProvisionNoticeContent = <T>(tc: ToolCallRequest, content: T): T => {
-              if (
-                !codeProvisionNotice ||
-                !isCodeFileToolName(tc.name) ||
-                runSignal?.aborted === true
-              ) {
+            const withFileNoticeContent = <T>(tc: ToolCallRequest, content: T): T => {
+              const notice = fileNoticeFor(tc);
+              if (!notice) {
                 return content;
               }
               if (typeof content === 'string') {
-                return (
-                  content ? `${content}\n\n${codeProvisionNotice}` : codeProvisionNotice
-                ) as T;
+                return (content ? `${content}\n\n${notice}` : notice) as T;
               }
               if (Array.isArray(content)) {
-                return [...content, { type: 'text', text: codeProvisionNotice }] as T;
+                return [...content, { type: 'text', text: notice }] as T;
               }
               return content;
             };
@@ -8008,7 +8001,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     () => dispatchBackgroundToolCall(tc),
                     'tool',
                   );
-                  const noticedBackground = withCodeProvisionNotice(tc, backgroundResult);
+                  const noticedBackground = withFileNotice(tc, backgroundResult);
                   if (noticedBackground !== backgroundResult) {
                     const filteredBackground = filteredToolOutputResult(tc, backgroundReq, {
                       content: noticedBackground.content,
@@ -8178,7 +8171,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                         return errorResult(tc, modelBoundContentFilterErrorMessage(toolError.body));
                       }
                       const { message, logContext } = getSafeToolError(toolError);
-                      const noticedMessage = withCodeProvisionNoticeText(tc, message);
+                      const noticedMessage = withFileNoticeText(tc, message);
                       const filteredError = filteredToolOutputResult(tc, req, {
                         errorMessage: noticedMessage,
                         upstreamBody:
@@ -8213,7 +8206,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     if (runSignal?.reason instanceof SteerToolInterrupt) {
                       return interruptedToolResult(tc.id);
                     }
-                    const noticedHandlerResult = withCodeProvisionNotice(tc, handlerResult);
+                    const noticedHandlerResult = withFileNotice(tc, handlerResult);
                     const filteredOutput = filteredToolOutputResult(tc, req, {
                       content: noticedHandlerResult.content,
                       artifact: noticedHandlerResult.artifact,
@@ -8554,7 +8547,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       typeof result.content === 'string'
                         ? cleanCodeToolOutput(result.content)
                         : result.content;
-                    const outputContent = withCodeProvisionNoticeContent(tc, cleanedContent);
+                    const outputContent = withFileNoticeContent(tc, cleanedContent);
                     const filteredOutput = filteredToolOutputResult(
                       tc,
                       mergedConfigurable?.req as ServerRequest | undefined,
@@ -8649,7 +8642,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                         backgroundControlEnabled,
                       ),
                     );
-                    const noticedMessage = withCodeProvisionNoticeText(tc, message);
+                    const noticedMessage = withFileNoticeText(tc, message);
                     /** A user Stop rejects every in-flight call at once. That is
                      *  the abort working, not a fault, so it is logged at debug.
                      *  An aborted run says the turn is over, not that THIS

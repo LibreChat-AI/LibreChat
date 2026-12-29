@@ -5,13 +5,18 @@ const path = require('node:path');
 require('module-alias').addAlias('~', path.resolve(__dirname, '../api'));
 const { runPostgresCommand } = require('@librechat/api/cli');
 const mongoose = require('mongoose');
-const { createMongoFavoriteStore, createPostgresDatabase } = require('@librechat/data-schemas');
+const {
+  cleanMongoUri,
+  createMongoFavoriteStore,
+  createPostgresDatabase,
+} = require('@librechat/data-schemas');
 const { exitWhenFlushed } = require('./helpers');
 const loadCustomConfig = require('~/server/services/Config/loadCustomConfig');
 runPostgresCommand({
   favorites: createMongoFavoriteStore(mongoose),
   createDatabase: createPostgresDatabase,
-  connectDb: () => mongoose.connect(process.env.MONGO_URI, { autoCreate: false, autoIndex: false }),
+  connectDb: () =>
+    mongoose.connect(cleanMongoUri(process.env.MONGO_URI), { autoCreate: false, autoIndex: false }),
   disconnectDb: () => mongoose.disconnect(),
   loadCustomConfig,
   args: process.argv.slice(2),

@@ -154,6 +154,9 @@ const ASK_USER_QUESTIONS_MARKER = 'E2E_ASK_USER_QUESTIONS:';
 const ASK_USER_LONG_QUESTIONS_MARKER = 'E2E_ASK_USER_LONG_QUESTIONS:';
 const RESUME_ICON_REPLY_MARKER = 'E2E_RESUME_ICON_REPLY:';
 const FORCED_ERROR_MARKER = 'E2E_FORCED_ERROR:';
+/** Fails only after a while, so messages can be queued behind a reply that will not succeed. */
+const LATE_ERROR_MARKER = 'E2E_LATE_ERROR:';
+const LATE_ERROR_DELAY_MS = 8_000;
 /** `<CODE>:<label>`: throws mid-stream the way LangChain classifies a provider failure, with a
  *  gateway's explanation after the status code (the `BARE` variant carries the status alone, the
  *  `LONG` one a multi-line explanation with a link, past a sentence's length). */
@@ -1016,6 +1019,15 @@ function replyResponses(text) {
     return {
       responses: [`E2E forced error prelude ${errorName}`],
       thrownError: `E2E forced stream error ${errorName}`,
+    };
+  }
+
+  const lateErrorName = getMarkerValue(text, LATE_ERROR_MARKER);
+  if (lateErrorName) {
+    return {
+      responses: [`E2E late error prelude ${lateErrorName}`],
+      thrownError: `E2E late stream error ${lateErrorName}`,
+      sleep: LATE_ERROR_DELAY_MS,
     };
   }
 

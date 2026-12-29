@@ -3,8 +3,16 @@ const os = require('os');
 const path = require('path');
 const { Constants, rateLimitSchema } = require('librechat-data-provider');
 
-/** The object or number a field holds, without its `optional` and `default` wrappers. */
-const unwrap = (schema) => (typeof schema.unwrap === 'function' ? unwrap(schema.unwrap()) : schema);
+/** The object a key holds, without its `optional` and `default` wrappers and its off switch. */
+const unwrap = (schema) => {
+  if (typeof schema.unwrap === 'function') {
+    return unwrap(schema.unwrap());
+  }
+  return schema.options?.find((option) => option.shape) ?? schema;
+};
+
+/** Fields whose schema refuses the numbers used here. */
+const BOUNDED = { prefix: 49 };
 
 /**
  * Every key of `rateLimits` with a number of its own in every field, far from any default, so that
@@ -17,7 +25,7 @@ function createRateLimits() {
   for (const [key, schema] of Object.entries(rateLimitSchema.shape)) {
     rateLimits[key] = {};
     for (const field of Object.keys(unwrap(schema).shape)) {
-      rateLimits[key][field] = next++;
+      rateLimits[key][field] = BOUNDED[field] ?? next++;
     }
   }
   return rateLimitSchema.parse(rateLimits);
@@ -37,9 +45,12 @@ function writeConfig(config) {
 
 /** The limits and windows (in minutes) of the limiters that were built, as a request meets them. */
 async function readLimits(limiters, config) {
-  const req = { config, user: { id: 'user' }, headers: {}, body: {} };
+  const req = { config, user: { id: 'user' }, headers: {}, body: {}, ip: '2001:db8::1' };
   const values = new Set();
-  for (const { limit, max, windowMs } of limiters) {
+  for (const { limit, max, windowMs, keyGenerator, requestPropertyName } of limiters) {
+    if (requestPropertyName === 'rangeLimit') {
+      values.add(Number(keyGenerator(req).split('/')[1]));
+    }
     const value = limit ?? max;
     values.add(typeof value === 'function' ? await value(req, {}) : Number(value));
     values.add(windowMs / 60_000);

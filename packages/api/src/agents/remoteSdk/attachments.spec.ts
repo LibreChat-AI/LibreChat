@@ -84,7 +84,32 @@ function setup(
     },
   };
 }
+/** A read whose time limit ends once storage has been asked for the file, however long that takes. */
+async function timeOut(f: ReturnType<typeof setup>) {
+  jest.useFakeTimers({
+    doNotFake: [
+      'Date',
+      'hrtime',
+      'performance',
+      'nextTick',
+      'queueMicrotask',
+      'setImmediate',
+      'clearImmediate',
+      'setInterval',
+      'clearInterval',
+    ],
+  });
+  const reading = f.read();
+  const end = Date.now() + 10_000;
+  while (!f.download.mock.calls.length && Date.now() < end) {
+    await new Promise<void>((done) => setImmediate(done));
+  }
+  expect(f.download).toHaveBeenCalledTimes(1);
+  jest.advanceTimersByTime(limits.timeoutMs);
+  return reading;
+}
 afterEach(async () => {
+  jest.useRealTimers();
   await Promise.all(sessions.splice(0).map((session) => session.close()));
   jest.restoreAllMocks();
 });
@@ -264,10 +289,10 @@ test('rechecks revocation during a download before returning any bytes', async (
 });
 
 test('retains reservations for a timed-out snapshot until run cleanup settles', async () => {
-  const f = setup(createSdkFileHost({ ...limits, timeoutMs: 25 })!);
+  const f = setup();
   const stream = new PassThrough();
   f.download.mockResolvedValueOnce(stream);
-  await expect(f.read()).rejects.toMatchObject({ code: 'timeout' });
+  await expect(timeOut(f)).rejects.toMatchObject({ code: 'timeout' });
   expect(f.host.snapshot().snapshots.reservedBytes).toBe(8);
   await f.session.close();
   expect(stream.destroyed).toBe(true);
@@ -309,14 +334,14 @@ test('retains process quota when failed capture cleanup cannot remove private by
 });
 
 test('keeps admission for an uncooperative opener until its late stream is destroyed', async () => {
-  const f = setup(createSdkFileHost({ ...limits, timeoutMs: 25 })!);
+  const f = setup();
   let resolve!: (stream: Readable) => void;
   f.download.mockReturnValueOnce(
     new Promise<Readable>((done) => {
       resolve = done;
     }),
   );
-  await expect(f.read()).rejects.toMatchObject({ code: 'timeout' });
+  await expect(timeOut(f)).rejects.toMatchObject({ code: 'timeout' });
   const closing = f.session.close();
   await new Promise<void>((done) => setImmediate(done));
   const late = new PassThrough();
@@ -334,14 +359,14 @@ test('keeps admission for an uncooperative opener until its late stream is destr
 });
 
 test('keeps the process up when a file that is gone finishes opening after a Stop', async () => {
-  const f = setup(createSdkFileHost({ ...limits, timeoutMs: 25 })!);
+  const f = setup();
   let resolve!: (stream: Readable) => void;
   f.download.mockReturnValueOnce(
     new Promise<Readable>((done) => {
       resolve = done;
     }),
   );
-  await expect(f.read()).rejects.toMatchObject({ code: 'timeout' });
+  await expect(timeOut(f)).rejects.toMatchObject({ code: 'timeout' });
   const closing = f.session.close();
   await new Promise<void>((done) => setImmediate(done));
   const stream = createReadStream('/nonexistent/librechat-missing.txt');

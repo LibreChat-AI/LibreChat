@@ -66,6 +66,9 @@ describe('rateLimits in the running server', () => {
     /* The file wins over the environment, for the settings that have a variable too. */
     process.env.AGENT_RUN_USER_MAX = '7';
     process.env.EMAIL_CHANGE_USER_MAX = '7';
+    /* A range gets the limit of one address times its factor: with 1, the factor itself. */
+    process.env.LOGIN_MAX = '1';
+    process.env.REGISTER_MAX = '1';
 
     /* index.js listens at module scope and exports only the app, so capture the server to close it. */
     const listen = jest.spyOn(express.application, 'listen');

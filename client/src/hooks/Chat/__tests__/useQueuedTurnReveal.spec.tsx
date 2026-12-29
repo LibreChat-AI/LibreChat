@@ -94,11 +94,21 @@ describe('selectQueuedTurnReveal', () => {
     ).toBeNull();
   });
 
-  it('skips rejected server rows and local rows ahead of the admissible successor', () => {
+  it('reveals nothing behind a failed row the server does not go past', () => {
+    const failed = serverRow({
+      id: 'q-failed',
+      clientRequestId: 'client-request-0',
+      server: { id: 'server-queue-0', status: 'rejected', errorCode: 'PREDECESSOR_FAILED' },
+    });
+    expect(selectQueuedTurnReveal(completedEnd(), [failed, serverRow()])).toBeNull();
+    expect(selectQueuedTurnReveal(completedEnd(), [serverRow(), failed])?.id).toBe('q-server');
+  });
+
+  it('skips rows the server never took and local rows ahead of the admissible successor', () => {
     const rejected = serverRow({
       id: 'q-rejected',
       clientRequestId: 'client-request-0',
-      server: { id: 'server-queue-0', status: 'rejected', revision: 0 },
+      server: { status: 'rejected' },
     });
     const local: QueuedMessage = { id: 'q-local', text: 'local first', createdAt: 5 };
     expect(selectQueuedTurnReveal(completedEnd(), [rejected, serverRow()])?.id).toBe('q-server');

@@ -2,7 +2,13 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import type { Transport } from '@modelcontextprotocol/client';
 import type { IUser } from '@librechat/data-schemas';
 import type { ProgramStart, ProgramStarter, StdioOptions } from './types';
-import { fillProgram, namesAccount, readProgramValues, readSignInNames } from './program';
+import {
+  fillProgram,
+  namesAccount,
+  readProgramParameters,
+  readProgramValues,
+  readSignInNames,
+} from './program';
 import { MCP_PLUGIN_SOURCE, processMCPEnv } from '~/utils/env';
 import { MCPConnectionFactory } from './MCPConnectionFactory';
 import { preProcessGraphTokens } from '~/utils/graph';
@@ -188,6 +194,16 @@ describe('where a program starts', () => {
       'cwd',
       'env',
     ]);
+  });
+
+  it('finds a program by its bare name, whose own variables count more than ours', () => {
+    const { PATH } = process.env;
+    expect(readProgramParameters(program({ command: 'node' }))).toMatchObject({
+      command: 'node',
+      env: { PATH },
+    });
+    const own = readProgramParameters(program({ command: 'node', env: { PATH: '/tools' } }));
+    expect(own.env).toMatchObject({ PATH: '/tools' });
   });
 
   it('is up to what was handed in for every program, and only for programs', async () => {

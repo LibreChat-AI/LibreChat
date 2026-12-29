@@ -1,6 +1,6 @@
-{{- $ingress := .Values.channelGateway.ingress -}}
+{{- $ingress := (.Values.channelGateway).ingress -}}
 {{- if $ingress.enabled -}}
-{{- if not .Values.channelGateway.enabled -}}
+{{- if not (.Values.channelGateway).enabled -}}
 {{- fail "Enable channelGateway.enabled before enabling its ingress" -}}
 {{- end -}}
 {{- if not (semverCompare ">=1.19-0" .Capabilities.KubeVersion.GitVersion) -}}

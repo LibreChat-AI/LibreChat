@@ -13,6 +13,7 @@ const {
   encryptCredential,
 } = require('@librechat/api');
 const {
+  cleanMongoUri,
   createModels,
   createMethods,
   tenantStorage,
@@ -36,7 +37,7 @@ if (!mongoUri || !publicKey) {
 
 const db = new mongoose.Mongoose();
 db.set('strictQuery', true);
-await db.connect(mongoUri, { autoIndex: false });
+await db.connect(cleanMongoUri(mongoUri), { autoIndex: false });
 createModels(db);
 const methods = createMethods(db);
 const applications = createDiscordApplicationStorage(db);

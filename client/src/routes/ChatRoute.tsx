@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, useLayoutEffect } from 'react';
-import { useAtom, useAtomValue } from 'jotai';
 import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
+import { useAtom, useAtomValue, useStore } from 'jotai';
 import { useRecoilCallback, useRecoilValue } from 'recoil';
-import { submissionByIndex, isSubmittingFamily } from '@librechat/chat/react';
 import {
   useParams,
   useLocation,
@@ -11,6 +10,12 @@ import {
   useSearchParams,
   useNavigationType,
 } from 'react-router-dom';
+import {
+  heldSendFamily,
+  submissionByIndex,
+  isSubmittingFamily,
+  getReasoningStateKey,
+} from '@librechat/chat/react';
 import {
   Constants,
   QueryKeys,
@@ -29,6 +34,7 @@ import {
   getModelSpecPreset,
   getLocalStorageItems,
   hasModelSelection,
+  resolveAgentSpec,
   isNotFoundError,
   isTemporaryConversation,
   logger,
@@ -76,6 +82,7 @@ export default function ChatRoute() {
   const { isAuthenticated, user } = useAuthRedirect();
   const roles = useChatRoles();
   const queryClient = useQueryClient();
+  const jotaiStore = useStore();
 
   const defaultTemporaryChat = useRecoilValue(temporaryStore.defaultTemporaryChat);
   const setIsTemporary = useRecoilCallback(
@@ -193,8 +200,12 @@ export default function ChatRoute() {
   /** A new chat with a turn on screen is not a blank draft: starting it over would discard what
    * the person typed and attached, so a change in what is known about its project never does. */
   const holdsTurn = useCallback(
-    () => !!queryClient.getQueryData<TMessage[]>([QueryKeys.messages, Constants.NEW_CONVO])?.length,
-    [queryClient],
+    () =>
+      Boolean(
+        queryClient.getQueryData<TMessage[]>([QueryKeys.messages, Constants.NEW_CONVO])?.length ||
+          jotaiStore.get(heldSendFamily(getReasoningStateKey(Constants.NEW_CONVO, index))),
+      ),
+    [queryClient, jotaiStore, index],
   );
 
   /** Opening `/c/new` asks for a new chat, so a turn kept from earlier does not come with it. It
@@ -444,6 +455,15 @@ export default function ChatRoute() {
       const urlSpec = querySettings.spec
         ? startupConfig?.modelSpecs?.list?.find((spec) => spec.name === querySettings.spec)
         : undefined;
+      const agentSpec =
+        !searchParams.has('spec') &&
+        querySettings.spec == null &&
+        isAgentsEndpoint(querySettings.endpoint)
+          ? resolveAgentSpec(startupConfig?.modelSpecs, querySettings.agent_id)
+          : undefined;
+      if (agentSpec) {
+        return getModelSpecPreset(agentSpec);
+      }
 
       const result = urlSpec
         ? undefined

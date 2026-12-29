@@ -130,7 +130,8 @@ export function splitSkillFrontmatter(content: string):
   | { error: string }
   | null {
   const trimmed = content.trimStart();
-  if (!/^---(?:[ \t]+#[^\r\n]*)?[ \t]*\r?\n/.test(trimmed)) {
+  // A comment consumes the rest of its line, including trailing spaces.
+  if (!/^---(?:[ \t]+#[^\r\n]*|[ \t]*)\r?\n/.test(trimmed)) {
     return null;
   }
   const afterOpening = trimmed.slice(3);

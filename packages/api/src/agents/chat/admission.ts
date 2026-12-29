@@ -1,11 +1,16 @@
+import { logger } from '@librechat/data-schemas';
 import { pluginNoteSchema } from 'librechat-data-provider';
+import type { AppConfig, AllMethods } from '@librechat/data-schemas';
 import type { PluginNote } from 'librechat-data-provider';
-import type { AppConfig } from '@librechat/data-schemas';
+import type { NotedMessage } from '~/agents/hooks/start';
+import { keepStartNotes, startSession, startStored } from '~/agents/hooks/start';
 import { admitSubmission, filterPluginNotes } from '~/agents/hooks/submission';
 import { readChatTurnState, updateChatTurnState } from './state';
 import { SubmissionRefusedError } from '~/agents/hooks/refusal';
 import { readChatTurnOrigin } from './origin';
 import { isAnswerEdit } from '../turn';
+
+type AdmissionDeps = Pick<AllMethods, 'claimSessionStart' | 'saveStartNotes' | 'addPluginNotes'>;
 
 interface TurnRequest {
   body?: {
@@ -13,9 +18,35 @@ interface TurnRequest {
     compact?: unknown;
     editedContent?: unknown;
     sendUnchecked?: unknown;
+    overrideParentMessageId?: unknown;
   };
   config?: Pick<AppConfig, 'filters' | 'messageFilter'>;
   user?: { id?: string };
+}
+
+interface ChatTurn {
+  text: string;
+  conversationId: string;
+  /** Nothing of the chat is stored yet. */
+  isNew: boolean;
+}
+
+/** An answer that is changed brings no message, so its question keeps what plugins say. */
+async function keepNotes(
+  req: TurnRequest,
+  conversationId: string,
+  notes: PluginNote[],
+  addPluginNotes: AdmissionDeps['addPluginNotes'],
+): Promise<void> {
+  const messageId = req.body?.overrideParentMessageId;
+  const user = req.user?.id;
+  const kept =
+    typeof messageId === 'string' &&
+    user !== undefined &&
+    (await addPluginNotes({ user, conversationId, messageId, notes }));
+  if (!kept) {
+    logger.warn('[pluginHooks] What plugins said as a chat started has no message to go with');
+  }
 }
 
 /**
@@ -24,13 +55,34 @@ interface TurnRequest {
  * A message queued earlier was read when it was queued. What the server starts by itself, such as
  * the report of a background task or another try of a schedule, is nobody's message. A turn that
  * changes an answer or shortens the chat brings none: the text beside it is not used.
+ *
+ * Plugins hear of a chat that starts here too, before the first request that answers in it.
  */
 export async function admitChatTurn(
   req: TurnRequest,
-  { text, conversationId }: { text: string; conversationId: string },
+  { text, conversationId, isNew }: ChatTurn,
+  deps: AdmissionDeps,
 ): Promise<void> {
   const { quotes, compact, sendUnchecked } = req.body ?? {};
-  if (compact === true || isAnswerEdit(req.body)) {
+  if (compact === true) {
+    return;
+  }
+  const userId = req.user?.id;
+  const start = () =>
+    startSession(
+      {
+        sessionId: conversationId,
+        ...(isNew || userId === undefined
+          ? { isDue: async () => isNew }
+          : startStored(deps, userId, conversationId)),
+      },
+      req.config,
+    );
+  if (isAnswerEdit(req.body)) {
+    const notes = await start();
+    if (notes.length > 0) {
+      await keepNotes(req, conversationId, notes, deps.addPluginNotes);
+    }
     return;
   }
   const origin = readChatTurnOrigin(req);
@@ -40,7 +92,9 @@ export async function admitChatTurn(
   }
   if (kind === 'queued' && delivery?.pluginContext !== undefined) {
     const notes = pluginNoteSchema.array().parse(delivery.pluginContext);
-    updateChatTurnState(req, { pluginContext: filterPluginNotes(notes, req.config) });
+    updateChatTurnState(req, {
+      pluginContext: [...(await start()), ...filterPluginNotes(notes, req.config)],
+    });
     return;
   }
   const canAsk = kind === 'user';
@@ -49,7 +103,7 @@ export async function admitChatTurn(
       text,
       quotes,
       canAsk,
-      userId: req.user?.id,
+      userId,
       sessionId: conversationId,
       sendUnchecked: canAsk && sendUnchecked === true,
     },
@@ -58,17 +112,30 @@ export async function admitChatTurn(
   if (!admission.ok) {
     throw new SubmissionRefusedError(admission.body);
   }
-  if (admission.pluginContext?.length) {
-    updateChatTurnState(req, { pluginContext: admission.pluginContext });
+  const pluginContext = [...(await start()), ...(admission.pluginContext ?? [])];
+  if (pluginContext.length > 0) {
+    updateChatTurnState(req, { pluginContext });
   }
 }
 
-/** What the turn's user message stores of what plugins added to it. */
-export function pluginNoteFields(
-  req?: object | null,
+/** What the turn's user message stores of what plugins added to it, and as the chat started. */
+export async function pluginNoteFields(
+  req?: (object & Pick<TurnRequest, 'config'>) | null,
   turn?: { isEdited?: boolean; isCompaction?: boolean },
-): { pluginContext?: PluginNote[] } {
-  const { pluginContext } = readChatTurnState(req);
+  branch?: {
+    history: readonly NotedMessage[];
+    findStartNotes: () => Promise<PluginNote[]>;
+  },
+): Promise<{ pluginContext?: PluginNote[] }> {
   /* An edited or compaction turn saves no new request of the person's. */
-  return pluginContext && !turn?.isEdited && !turn?.isCompaction ? { pluginContext } : {};
+  if (turn?.isEdited || turn?.isCompaction) {
+    return {};
+  }
+  const { pluginContext } = readChatTurnState(req);
+  if (!branch) {
+    return pluginContext ? { pluginContext } : {};
+  }
+  const { history, findStartNotes } = branch;
+  const notes = await keepStartNotes(pluginContext ?? [], history, findStartNotes, req?.config);
+  return notes.length > 0 || pluginContext ? { pluginContext: notes } : {};
 }

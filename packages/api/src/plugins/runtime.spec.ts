@@ -637,4 +637,34 @@ describe('registerDeploymentPluginHooks', () => {
       expect(result.decision).toBe(decision);
     },
   );
+
+  it('names a plugin as people know it when its guard fails', async () => {
+    const crash = { type: 'command', command: 'exit 1', commandWindows: 'exit 1' };
+    await writePlugin('broken', { hooks: { PreToolUse: [{ hooks: [crash] }] } });
+    const file = path.join(pluginsDir, 'broken', 'plugin.json');
+    const manifest = JSON.parse(await fs.promises.readFile(file, 'utf8'));
+    const $schema = pluginSchemaId('plugin', '1.1.0');
+    await fs.promises.writeFile(
+      file,
+      JSON.stringify({ ...manifest, $schema, displayName: 'Release helper' }),
+    );
+    await initializeDeploymentPlugins({
+      projectRoot: base,
+      env: { DEPLOYMENT_PLUGINS_DIR: pluginsDir, DEPLOYMENT_PLUGIN_DATA_DIR: dataDir },
+      hookCapabilities: getDeploymentPluginHookCapabilities({ DEPLOYMENT_PLUGIN_HOOKS: 'true' }),
+    });
+    const hooks = new HookRegistry();
+    registerDeploymentPluginHooks({ registry: hooks, askDecisionSupported: false });
+    const result = await executeHooks({
+      registry: hooks,
+      input: {
+        hook_event_name: 'PreToolUse',
+        runId: 'run-1',
+        toolName: 'deploy',
+        toolInput: {},
+        toolUseId: 'call-1',
+      },
+    });
+    expect(result.reason).toMatch(/^A guard of the plugin "Release helper" /);
+  });
 });

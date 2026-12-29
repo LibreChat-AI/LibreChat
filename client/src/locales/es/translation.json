@@ -1576,7 +1576,6 @@
   "com_ui_agent_graphs_add": "Añadir equipo de grafo",
   "com_ui_agent_graphs_add_edge": "Añadir conexión",
   "com_ui_agent_graphs_add_member": "Añadir miembro al equipo",
-  "com_ui_agent_graphs_approvals": "El SDK de agentes no admite la aprobación de herramientas dentro de equipos de grafo. Desactiva la aprobación de herramientas para este despliegue antes de ejecutar un equipo de grafo.",
   "com_ui_agent_graphs_description": "Cuándo utilizar este equipo",
   "com_ui_agent_graphs_drawing": "Cómo se conectan los agentes de {{0}}",
   "com_ui_agent_graphs_edges": "Conexiones",

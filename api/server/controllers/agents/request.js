@@ -148,6 +148,9 @@ const {
   bindFixedScheduleJob,
   getFixedScheduleJob,
   saveConvo,
+  addPluginNotes,
+  claimSessionStart,
+  saveStartNotes,
   getMessages,
   getConvo,
   getChatProjectGrant,
@@ -1850,7 +1853,15 @@ async function continueRequest({
     const responseModel = getAgentResponseModel(req, endpointOption);
     const executionContext = createTriggerExecutionContext(req);
     updateChatTurnState(req, { trigger: toMessageTrigger(executionContext, req) });
-    await admitChatTurn(req, { text, conversationId: effectiveConversationId });
+    await admitChatTurn(
+      req,
+      {
+        text,
+        conversationId: effectiveConversationId,
+        isNew: isNewConvo || req.resolvedConversation === null,
+      },
+      { claimSessionStart, saveStartNotes, addPluginNotes },
+    );
     const preliminaryUserMessage = isCompaction
       ? projectCompactionAnchor({ messageId: parentMessageId, conversationId })
       : stampMessageTrigger(

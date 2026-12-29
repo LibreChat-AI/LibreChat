@@ -1,5 +1,5 @@
 import { Constants, MAX_FILE_TEXT_PREVIEW_LENGTH } from 'librechat-data-provider';
-import type { TFile, TMessage } from 'librechat-data-provider';
+import type { PluginNote, TFile, TMessage } from 'librechat-data-provider';
 import { withoutTraceRefs } from '../langfuse/trace';
 
 /** Shared wire bounds, not deployment settings. */
@@ -481,7 +481,8 @@ type ForkPrivateFields = 'privateText' | 'privacyRevision' | 'privateTextTokens'
  * Removes server-private provenance, trace refs, and provider items from a cloned message
  * before saving a conversation fork. A remote agent's context stays with the original too: two
  * chats that shared it would read each other's later messages. The API key that received an answer
- * stays there as well: it received none in the copy.
+ * stays there as well: it received none in the copy. So does what plugins said as the chat started,
+ * because the copy starts on its own.
  */
 export function withoutForkPrivateFields<T extends object>(
   message: T,
@@ -492,10 +493,12 @@ export function withoutForkPrivateFields<T extends object>(
     privateTextTokens: _privateTextTokens,
     providerItems: _providerItems,
     contextMeta,
+    pluginContext,
     ...rest
   } = message as T &
     Partial<Record<ForkPrivateFields, unknown>> & {
       content?: unknown;
+      pluginContext?: PluginNote[] | null;
       contextMeta?: { a2a?: unknown } | null;
       metadata?: { responseReceipt?: { keyId?: string } } | null;
     };
@@ -507,8 +510,10 @@ export function withoutForkPrivateFields<T extends object>(
     rest.metadata = { ...rest.metadata, responseReceipt };
   }
   const { a2a: _a2a, ...calibration } = contextMeta ?? {};
+  const notes = pluginContext?.filter((note) => note.isStart !== true) ?? [];
   return {
     ...withoutTraceRefs(rest as Parameters<typeof withoutTraceRefs>[0]),
     ...(contextMeta != null && { contextMeta: calibration }),
+    ...(notes.length > 0 && { pluginContext: notes }),
   } as Omit<T, ForkPrivateFields> & { langfuseSampled: false };
 }

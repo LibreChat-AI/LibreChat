@@ -1085,6 +1085,31 @@ describe('Queue', () => {
   });
 
   describe('server-owned queue states', () => {
+    it('says that a row waits for the failed one above it, and lets both be sent', () => {
+      renderQueue(
+        [
+          queued({
+            id: 'q1',
+            clientRequestId: 'req-1',
+            server: { id: 'server-q1', status: 'rejected', errorCode: 'PREDECESSOR_FAILED' },
+          }),
+          queued({
+            id: 'q2',
+            clientRequestId: 'req-2',
+            server: { id: 'server-q2', status: 'queued' },
+          }),
+        ],
+        steeringWith({ duringRunActive: false, canSteer: false, canSendQueuedNow: true }),
+      );
+
+      const [first, second] = screen.getAllByTestId('queued-message-row').map((row) => within(row));
+      expect(first.getByText('Queued message failed')).toBeInTheDocument();
+      expect(first.queryByText('Waiting for the message above')).not.toBeInTheDocument();
+      expect(second.getByText('Waiting for the message above')).toBeInTheDocument();
+      expect(first.getByRole('button', { name: 'Send now' })).toBeEnabled();
+      expect(second.getByRole('button', { name: 'Send now' })).toBeEnabled();
+    });
+
     it.each(['sending', 'claimed', 'uncertain'] as const)(
       'disables local actions while a %s row remains server-owned',
       (status) => {

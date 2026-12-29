@@ -283,6 +283,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'server.readiness.checks.oidc': 'startup',
   'server.streams': 'startup',
   'registration.samlPendingRequests': 'startup',
+  'endpoints.agents.avatarRefresh': 'operator',
   'endpoints.agents.sessionReadBudgets': 'operator',
   'endpoints.agents.sessionRunBudget': 'operator',
   'endpoints.agents.signInRenewal': 'operator',
@@ -4691,7 +4692,29 @@ export const lookupConcurrencySchema = z.object({
 
 export type TLookupConcurrency = z.infer<typeof lookupConcurrencySchema>;
 
+const switchedOff = z.literal([false, 0]);
+const rangeFactor = z.union([switchedOff, z.number().min(1)]).optional();
+
 export const rateLimitSchema = z.object({
+  /** Counts sign-in and account requests per IPv6 range too, next to the limit of one address.
+   *  `false` or `0` switches both factors off. */
+  ipv6Range: z
+    .union([
+      switchedOff,
+      z
+        .object({
+          /** Prefix length of a range, /48 to /64; default 56. */
+          prefix: z.number().int().min(48).max(64).optional(),
+          /** How many times the limit of one address a range gets for failed password sign-ins,
+           *  two-factor codes and two-factor setup before sign-in; default 10. */
+          signInFactor: rangeFactor,
+          /** The same for every registration, password reset, email verification and email change
+           *  confirmation; default 0, which is off. */
+          accountFactor: rangeFactor,
+        })
+        .strict(),
+    ])
+    .optional(),
   twoFactorManagement: z
     .object({
       /** Shared budget; setup needs enable, verify, and confirm within five minutes. */
@@ -7072,6 +7095,8 @@ export type PluginGuardFailure = z.infer<typeof pluginGuardFailureSchema>;
 
 export const DEFAULT_PLUGIN_GUARD_FAILURE: PluginGuardFailure = 'ask';
 
+export const DEFAULT_PLUGIN_HOOK_TIMEOUT_MS = 60_000;
+
 /** The Agent Plugins packages an operator installs in `DEPLOYMENT_PLUGINS_DIR`. */
 export const agentPluginsConfigSchema = z
   .object({
@@ -7079,6 +7104,13 @@ export const agentPluginsConfigSchema = z
     maxLinkedFiles: z.number().int().min(0).max(1_000_000).default(DEFAULT_PLUGIN_MAX_LINKED_FILES),
     /** `ask` refuses the call where nobody can be asked. A plugin may demand more, never less. */
     onGuardFailure: pluginGuardFailureSchema.default(DEFAULT_PLUGIN_GUARD_FAILURE),
+    /**
+     * Ends the start when a guard that a plugin declares will not run, and lets no run start in an
+     * agent host that has other plugins or hooks than the web process.
+     */
+    requireGuards: z.boolean().default(false),
+    /** How long one hook of a portable `hooks.json` may run. That format has no limit of its own. */
+    hookTimeoutMs: z.number().int().min(100).max(600_000).default(DEFAULT_PLUGIN_HOOK_TIMEOUT_MS),
   })
   .strict();
 
@@ -8949,7 +8981,7 @@ export enum Constants {
    */
   VERSION = '__LIBRECHAT_VERSION__',
   /** Key for the Custom Config's version (librechat.yaml). */
-  CONFIG_VERSION = '1.3.20',
+  CONFIG_VERSION = '1.3.21',
   /** Standard value for the first message's `parentMessageId` value, to indicate no parent exists. */
   NO_PARENT = '00000000-0000-0000-0000-000000000000',
   /** Standard value to use whatever the submission prelim. `responseMessageId` is */

@@ -7,6 +7,7 @@ const require = createRequire(new URL('../../packages/data-schemas/package.json'
 const mongoose = require('mongoose');
 const {
   createMethods,
+  cleanMongoUri,
   createModels,
   createDiscordApplicationStorage,
   createDiscordGuildStorage,
@@ -164,7 +165,7 @@ async function seed(db) {
   });
 }
 try {
-  await mongoose.connect(process.env.MONGO_URI, { autoIndex: false });
+  await mongoose.connect(cleanMongoUri(process.env.MONGO_URI), { autoIndex: false });
   await seed(mongoose.connection.db);
   console.log('Created the synthetic Discord latency fixture.');
 } finally {

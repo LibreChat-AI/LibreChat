@@ -6,6 +6,7 @@ import { buildMCPToolReviewAuthority, getMCPToolApprovalAuthKind } from '~/mcp/a
 import { buildMCPToolApprovalBinding, attachMCPToolApprovalBindings } from './modes';
 import { bindToolApproval, bindToolApprovalIdentity } from '~/tools/approval';
 import { normalizeJsonSchema, resolveJsonSchemaRefs } from '~/mcp/zod';
+import { bindDropsEmptyArgs } from '~/tools/empty';
 import { createSafeUser } from '~/utils/env';
 
 interface MetadataInput extends Omit<MCPToolReviewAuthorityInput, 'user'> {
@@ -33,6 +34,7 @@ export function createMCPToolApprovalMetadata(): MCPToolApprovalMetadata {
   const bindings = new Map<string, string | undefined>();
   const authorities = new Map<string, string | undefined>();
   const authKinds = new Map<string, ToolApprovalAuthKind | undefined>();
+  const dropsEmpty = new Set<string>();
   const project = (input: MetadataInput): ApprovalMetadata => ({
     binding: buildMCPToolApprovalBinding(input.serverName, input.config),
     authority: buildMCPToolReviewAuthority({ ...input, user: createSafeUser(input.user) }),
@@ -44,9 +46,13 @@ export function createMCPToolApprovalMetadata(): MCPToolApprovalMetadata {
       bindings.set(input.serverName, metadata.binding);
       authorities.set(input.serverName, metadata.authority);
       authKinds.set(input.serverName, metadata.authKind);
+      if (input.config?.omitEmptyOptionalArgs === true) dropsEmpty.add(input.serverName);
     },
     attach(definitions) {
       attachMCPToolApprovalBindings(definitions, bindings, authorities, authKinds);
+      for (const definition of definitions) {
+        if (dropsEmpty.has(definition.serverName ?? '')) bindDropsEmptyArgs(definition);
+      }
     },
     bindInstance(tool, input) {
       const metadata = project(input);

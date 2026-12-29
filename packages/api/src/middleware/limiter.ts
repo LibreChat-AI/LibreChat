@@ -1,12 +1,12 @@
 import { rateLimit } from 'express-rate-limit';
-import type { Store, RateLimitRequestHandler } from 'express-rate-limit';
+import type { RateLimitRequestHandler } from 'express-rate-limit';
+import type { Request, Response, RequestHandler } from 'express';
 import type { ViolationTypes } from 'librechat-data-provider';
-import type { Request, Response } from 'express';
+import type { RangePolicy, RangeDependencies } from './range';
+import { createRangeLimiter, tooManyAttempts } from './range';
 
-export interface LimiterDependencies<Score extends string | number = string> {
-  env: NodeJS.ProcessEnv;
-  limiterCache: (namespace: string) => Store | undefined;
-  removePorts: (req: Request) => string | undefined;
+export interface LimiterDependencies<Score extends string | number = string>
+  extends RangeDependencies {
   logViolation: (
     req: Request,
     res: Response,
@@ -34,8 +34,25 @@ interface Policy {
   skip?: (req: Request) => boolean;
   /** Counts only requests that end in an error, such as lookups that found nothing. */
   onlyFailed?: boolean;
+  /**
+   * Counts only refused requests (4xx). Unlike `onlyFailed`, a server error (5xx) does not count,
+   * so use it only where a 5xx never answers a wrong guess. The limiter's own 429 does not count
+   * either: nothing was tried, and requests at the same moment would keep the address closed.
+   */
+  onlyRefused?: boolean;
   handler?: (req: Request, res: Response) => Promise<void>;
   redirect?: (req: Request, res: Response) => boolean;
+}
+
+/** `createLimiter` for a limit by address, followed by the counter for the address's IPv6 range. */
+export function createAddressLimiter(
+  deps: LimiterDependencies,
+  policy: Omit<Policy, 'key' | 'max' | 'onlyFailed'> & Pick<RangePolicy, 'max'>,
+): RequestHandler {
+  const address = createLimiter(deps, policy);
+  const range = createRangeLimiter(deps, policy);
+  return (req, res, next) =>
+    address(req, res, (error) => (error ? next(error) : range(req, res, next)));
 }
 
 export function createLimiter(
@@ -45,16 +62,18 @@ export function createLimiter(
 ): RateLimitRequestHandler {
   const windowMs = Number(policy.window) * 60 * 1000;
   const windowInMinutes = windowMs / 60000;
-  const message =
-    policy.message?.(windowInMinutes) ??
-    `Too many attempts, please try again after ${windowInMinutes} minute(s)`;
+  const message = (policy.message ?? tooManyAttempts)(windowInMinutes);
   return rateLimit({
     windowMs,
     max: typeof policy.max === 'function' ? policy.max : Number(policy.max),
     keyGenerator: (policy.key ?? deps.removePorts) as (req: Request) => string,
     store: deps.limiterCache(policy.namespace),
     ...(policy.skip && { skip: policy.skip }),
-    ...(policy.onlyFailed && { skipSuccessfulRequests: true }),
+    ...((policy.onlyFailed || policy.onlyRefused) && { skipSuccessfulRequests: true }),
+    ...(policy.onlyRefused && {
+      requestWasSuccessful: (_req: Request, res: Response) =>
+        res.statusCode < 400 || res.statusCode === 429 || res.statusCode >= 500,
+    }),
     handler:
       policy.handler ??
       (async (req: Request, res: Response) => {

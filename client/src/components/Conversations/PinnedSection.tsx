@@ -26,6 +26,7 @@ import {
 } from '~/data-provider';
 import useFavoritesData from '~/components/Nav/Favorites/useFavoritesData';
 import FavoriteItem from '~/components/Nav/Favorites/FavoriteItem';
+import { runningChats } from '~/components/Conversations/running';
 import { useLocalize, useLocalStorage } from '~/hooks';
 import { getSpecAgentAvatarURL, cn } from '~/utils';
 import { NotificationSeverity } from '~/common';
@@ -345,10 +346,7 @@ const PinnedSection = ({
   const pinMutation = usePinConversationMutation();
   const { showToast } = useToastContext();
   const sectionRef = useRef<HTMLDivElement | null>(null);
-  const activeJobIds = useMemo(
-    () => new Set(activeJobsData?.activeJobIds ?? []),
-    [activeJobsData?.activeJobIds],
-  );
+  const activeJobIds = useMemo(() => runningChats(activeJobsData), [activeJobsData]);
 
   /* Dropping an unpinned conversation anywhere on the section pins it. Row
    * drops reorder instead (their targets carry no drop handler, so a drop that

@@ -1,5 +1,18 @@
-{{- if .Values.agentHost.enabled }}
-{{- $host := .Values.agentHost }}
+{{- if (.Values.agentHost).enabled }}
+{{- $host := mustMergeOverwrite (include "librechat.agentHost.defaults" . | fromYaml) (deepCopy .Values.agentHost) }}
+{{- /* Kubernetes allows only one action per probe or hook. */}}
+{{- range $name := list "startupProbe" "livenessProbe" "readinessProbe" }}
+{{- $probe := get $host $name | default dict }}
+{{- if or $probe.exec $probe.tcpSocket $probe.grpc }}
+{{- $_ := unset $probe "httpGet" }}
+{{- end }}
+{{- end }}
+{{- $stop := ($host.lifecycle).preStop | default dict }}
+{{- if not $stop }}
+{{- $_ := unset (default dict $host.lifecycle) "preStop" }}
+{{- else if or $stop.httpGet $stop.tcpSocket $stop.sleep }}
+{{- $_ := unset $stop "exec" }}
+{{- end }}
 {{- $name := include "librechat.agentHost.fullname" . }}
 {{- $secret := required "agentHost.existingSecretName is required: the Secret with the run process's own variables" $host.existingSecretName }}
 {{- if eq $secret (.Values.global.librechat.existingSecretName | default "") }}
@@ -21,7 +34,7 @@ metadata:
     {{- include "librechat.agentHost.labels" . | nindent 4 }}
 data:
   {{- $config | nindent 2 }}
-{{- if $host.serviceAccount.create }}
+{{- if dig "create" true (default dict $host.serviceAccount) }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -29,7 +42,7 @@ metadata:
   name: {{ include "librechat.agentHost.serviceAccountName" . }}
   labels:
     {{- include "librechat.agentHost.labels" . | nindent 4 }}
-  {{- with $host.serviceAccount.annotations }}
+  {{- with ($host.serviceAccount).annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}
@@ -43,7 +56,7 @@ metadata:
   labels:
     {{- include "librechat.agentHost.labels" . | nindent 4 }}
 spec:
-  replicas: {{ $host.replicaCount }}
+  replicas: {{ dig "replicaCount" 1 $host }}
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -67,7 +80,7 @@ spec:
     spec:
       automountServiceAccountToken: false
       {{- toYaml $podSettings | nindent 6 }}
-      terminationGracePeriodSeconds: {{ int64 $host.terminationGracePeriodSeconds }}
+      terminationGracePeriodSeconds: {{ int64 (dig "terminationGracePeriodSeconds" 75 $host) }}
       securityContext:
         {{- mergeOverwrite (dict "seccompProfile" (dict "type" "RuntimeDefault")) (deepCopy (default dict .Values.podSecurityContext)) | toYaml | nindent 8 }}
       containers:
@@ -115,7 +128,7 @@ spec:
             - name: NODE_ENV
               value: production
             - name: HOST
-              value: {{ $host.listenAddress | quote }}
+              value: {{ dig "listenAddress" "0.0.0.0" $host | quote }}
             - name: PORT
               value: {{ include "librechat.agentHost.port" . | quote }}
             {{- if include "librechat.agentHost.bundledRedisPassword" . }}
@@ -147,7 +160,7 @@ metadata:
   name: {{ $name }}
   labels:
     {{- include "librechat.agentHost.labels" . | nindent 4 }}
-  {{- with $host.service.annotations }}
+  {{- with ($host.service).annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}

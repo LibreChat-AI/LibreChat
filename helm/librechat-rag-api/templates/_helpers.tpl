@@ -50,9 +50,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 Create the name of the service account to use
 */}}
 {{- define "rag.serviceAccountName" -}}
-{{- if .Values.serviceAccount.create }}
-{{- default (include "rag.fullname" .) .Values.serviceAccount.name }}
+{{- $account := default dict .Values.serviceAccount }}
+{{- if $account.create }}
+{{- default (include "rag.fullname" .) $account.name }}
 {{- else }}
-{{- default "default" .Values.serviceAccount.name }}
+{{- default "default" $account.name }}
 {{- end }}
 {{- end }}

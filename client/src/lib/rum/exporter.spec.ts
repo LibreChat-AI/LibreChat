@@ -71,6 +71,8 @@ it.each([
   ['/api/user//', true],
   ['/api/user/preferences', false],
   ['/api/messages', false],
+  ['/api/messages/convo-1/owner-text', true],
+  ['/librechat/api/messages/convo%2F1/owner-text//', true],
   ['/api/messages?search=private', true],
   ['/app/API/CONVOS//?%73earch=private', true],
   ['/api/messages/?search%5B0%5D=private', true],

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { MongoMemoryServer, MongoMemoryReplSet } from 'mongodb-memory-server';
 import { ResourceType, AccessRoleIds, PrincipalType } from 'librechat-data-provider';
 import {
+  cleanMongoUri,
   createModels,
   createMethods,
   supportsTransactions,
@@ -41,7 +42,7 @@ describe.each(backends)('ACL updates on %s with secondaryPreferred defaults', (b
           ? await MongoMemoryReplSet.create({ replSet: { count: 2 } })
           : await MongoMemoryServer.create();
     }
-    await db.connect(server?.getUri() ?? process.env.FERRETDB_URI!, {
+    await db.connect(server?.getUri() ?? cleanMongoUri(process.env.FERRETDB_URI!), {
       dbName: `acl_transactions_${randomUUID().replaceAll('-', '')}`,
       readPreference: 'secondaryPreferred',
       autoIndex: false,

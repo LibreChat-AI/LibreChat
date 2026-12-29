@@ -124,12 +124,85 @@ for (const mode of MODES) {
   });
 }
 
+/** The chats that the page marks as being answered, though it has no stream to follow there. */
+const answering = async () => {
+  const active = await harness.client.expect('/api/agents/chat/active', {
+    token: harness.owner.token,
+  });
+  const chats = at(active, 'answering');
+  return chats === undefined ? undefined : Object.keys(Object(chats));
+};
+
+/** What the page reads once it is no longer told so. */
+async function readAfter(conversation: string): Promise<unknown[]> {
+  await until('the end of the run', async () =>
+    (await answering()) === undefined ? true : undefined,
+  );
+  const path = `/api/messages/${conversation}`;
+  const messages = await harness.client.expect(path, { token: harness.owner.token });
+  assert.ok(Array.isArray(messages));
+  return messages.map((row) => at(row, 'isCreatedByUser'));
+}
+
+for (const mode of MODES) {
+  test(`${mode}: a page is told of the run until its answer can be read`, { timeout }, async () => {
+    const run = await begin(mode);
+    const told = await until('the chat', answering);
+    const conversation = String((await turnOf(run.words)).asked?.conversationId);
+    assert.deepEqual(told, [conversation], 'its question can be read by then');
+    run.wait.open();
+    assert.deepEqual(await readAfter(conversation), [true, false]);
+  });
+}
+
+test('completions: a page is told of a run that is stored', { timeout }, async () => {
+  const wait = new Gate();
+  const id = await agent({ wait, text: ['An answer'] });
+  const sent = remote.post('completions', ask('completions', id, 'Hi', { store: true }));
+  try {
+    const [conversation, ...others] = await until('the chat', answering);
+    assert.deepEqual(others, []);
+    wait.open();
+    await sent;
+    assert.deepEqual(await readAfter(conversation), [true, false]);
+  } finally {
+    wait.open();
+  }
+});
+
+for (const mode of MODES) {
+  test(`${mode}: a page is not told of a run that never asks a model`, { timeout }, async () => {
+    const words = `Question ${++count}`;
+    const id = await agent({ text: ['An answer'] });
+    await table('agents').updateOne({ id }, { $set: { provider: 'Nobody' } });
+    let over = false;
+    const sent = harness.client
+      .send('/api/agents/v1/responses', {
+        token: token(),
+        body: ask('responses', id, words, {
+          store: true,
+          ...(mode === 'stream' && { stream: true }),
+          ...(mode === 'background' && { background: true }),
+        }),
+      })
+      .finally(() => (over = true));
+    const seen: unknown[] = [];
+    while (!over) seen.push(await answering());
+    await sent;
+    for (let i = 0; i < 20; i++) seen.push(await answering());
+    assert.deepEqual([...new Set(seen)], [undefined]);
+    assert.equal(harness.provider.attempts.length, 0);
+    await settled();
+  });
+}
+
 for (const mode of ['json', 'stream'] as const) {
   test(`${mode}: a question that is not to be stored never is`, { timeout }, async () => {
     const chats = await table('conversations').countDocuments();
     const run = await begin(mode, { store: false });
     await new Promise((resolve) => setTimeout(resolve, 500));
     assert.equal((await question(run.words)).length, 0);
+    assert.equal(await answering(), undefined);
     run.wait.open();
     await run.ended;
     await settled();

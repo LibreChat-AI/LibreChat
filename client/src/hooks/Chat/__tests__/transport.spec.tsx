@@ -13,12 +13,15 @@ import {
   activeGenerationProtocolVersionByConvoId,
   queuedMessagesByConvoId,
   pendingSteersByConvoId,
+  getReasoningStateKey,
   resetSteerFamilies,
   submissionByIndex,
   clearSubmissions,
   resetQueueFamilies,
   useSteerReclaim,
   useSteerEscalate,
+  clearHeldSends,
+  heldSendFamily,
   useSteering,
 } from '@librechat/chat/react';
 import type {
@@ -224,6 +227,7 @@ beforeEach(() => {
 
 afterEach(() => {
   clearSubmissions(getDefaultStore());
+  clearHeldSends(getDefaultStore());
 });
 
 describe('chat transport boundary', () => {
@@ -261,8 +265,14 @@ describe('chat transport boundary', () => {
       await waitFor(() => expect(helpers.setIsSubmitting).toHaveBeenCalledWith(false));
       expect(fake.transport.start).toHaveBeenCalledTimes(1);
       expect(fake.streams).toHaveLength(0);
+      expect(getDefaultStore().get(heldSendFamily(getReasoningStateKey('convo-1', 0)))).toEqual(
+        expect.objectContaining({
+          error: expect.stringContaining('Bad request'),
+          retry: { kind: 'send' },
+        }),
+      );
       const written = helpers.setMessages.mock.calls.flatMap(([messages]) => messages);
-      expect(written.some((message: { error?: boolean }) => message.error === true)).toBe(true);
+      expect(written.some((message: { error?: boolean }) => message.error === true)).toBe(false);
     });
   });
 

@@ -1,7 +1,9 @@
 import type { PluginGuardFailure, PluginNote } from 'librechat-data-provider';
 import type { HookRegistry } from '@librechat/agents';
+import type { ContinuationMessage } from './continuation';
 import type { PluginHookRuntimeContext } from './runtime';
 import type { ToolNames } from '~/agents/hitl/names';
+import type { ToolProfiler } from './portable';
 
 /** A message on its way in, after filters and moderation. Plugins get its text and the ids only. */
 export interface SubmissionCheck {
@@ -67,6 +69,20 @@ export interface PluginHookSourceOptions {
   /** Whether the run can raise resumable `ask` interrupts (HITL wiring attached). */
   askDecisionSupported?: boolean;
   names?: ToolNames;
+  profiler?: ToolProfiler;
+  /** For a run that goes on after a pause: what it said and was told before. */
+  readEarlier?: () => Promise<readonly ContinuationMessage[]>;
+  /** `false` where a hook that asks for more could not make the agent go on. */
+  canContinue?: boolean;
+}
+
+/** A chat that is about to ask the model for the first time. */
+export interface SessionStart {
+  sessionId: string;
+  /** Asked only where a plugin wants to know. Whether nobody has told the plugins yet. */
+  isDue: () => Promise<boolean>;
+  /** Stores what they say at once, so that a turn that fails later does not lose it. */
+  keep?: (notes: PluginNote[]) => Promise<void>;
 }
 
 /**
@@ -80,10 +96,18 @@ export interface PluginHookSource {
   /** Whether a ready deployment hook can participate in tool-approval decisions. */
   hasToolApprovalHooks?(toolNames?: readonly string[]): boolean;
   register(options: PluginHookSourceOptions): number;
+  /** Stands for the plugins and hooks of this process. Equal where another process has the same. */
+  fingerprint?(): string;
+  /** Whether nothing may run without every guard that the plugins declare. */
+  requiresGuards?(): boolean;
   /** The plugins that read messages before the agent does, if there are any. */
   submissionPlugins?(): SubmissionPlugins | undefined;
   /** Asks them, in this process. */
   checkSubmission?: SubmissionChecker;
+  /** Whether a plugin wants to know when a chat starts. */
+  startsSessions?(): boolean;
+  /** Tells plugins that a chat starts, and gives back what they tell the model. */
+  startSession?(start: SessionStart): Promise<PluginNote[]>;
 }
 
 let source: PluginHookSource | undefined;
