@@ -1221,7 +1221,6 @@ function hasUnresolvedAzureURL(url: string): boolean {
 
 const SUMMARY_OPTIONS = ['apiKey', 'baseURL'];
 const KEY_OPTIONS = ['apiKey'];
-const URL_OPTIONS = ['baseURL'];
 const AZURE_PATH_OPTIONS = [
   'azureOpenAIApiKey',
   'azureOpenAIApiDeploymentName',
@@ -2556,7 +2555,7 @@ function shapeSummarizationConfig(
   );
   const selfBedrock = providerName === Providers.BEDROCK && fallbackProvider === Providers.BEDROCK;
   const summaryAuth = selfBedrock ? getBedrockSummaryAuth(process.env, userParameters) : undefined;
-  let required = options;
+  let required: string[] | undefined;
   if (targetsAzure) {
     /** Responses uses the native key only as a fallback. Chat also reads it on its own client. */
     required = isNonEmptyString(userParameters?.apiKey) ? SUMMARY_OPTIONS : AZURE_KEY_OPTIONS;
@@ -2564,9 +2563,10 @@ function shapeSummarizationConfig(
     /** A ready client already has its region and host unless summary credentials replace it. */
     const inherited: Record<string, unknown> | undefined = agent?.model_parameters;
     const keepsClient = selfBedrock && inherited?.client != null && !summaryAuth;
-    required = keepsClient ? [] : BEDROCK_CLIENT_OPTIONS;
+    required = keepsClient ? undefined : BEDROCK_CLIENT_OPTIONS;
   }
   if (
+    required != null &&
     hasUnavailableSummaryOption(
       required,
       userParameters,
@@ -2675,7 +2675,15 @@ function shapeSummarizationConfig(
       selectedTarget.clientOverrides ?? agent?.model_parameters,
     );
   } else if (!targetsAzure && isOpenAILikeProvider(selectedTarget.provider)) {
-    clientOptions = URL_OPTIONS;
+    clientOptions = SUMMARY_OPTIONS;
+  } else if (selectedTarget.provider === Providers.ANTHROPIC) {
+    /** Bearer and Vertex factories hold their own credentials. */
+    const client: Record<string, unknown> | undefined =
+      selectedTarget.clientOverrides ??
+      (fallbackProvider === Providers.ANTHROPIC ? agent?.model_parameters : undefined);
+    clientOptions = client?.createClient == null ? KEY_OPTIONS : undefined;
+  } else if (selectedTarget.provider === Providers.GOOGLE) {
+    clientOptions = KEY_OPTIONS;
   } else if (selectedTarget.provider === Providers.BEDROCK) {
     clientOptions = getBedrockSummaryOptions(
       process.env,

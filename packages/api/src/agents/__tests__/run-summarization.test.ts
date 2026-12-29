@@ -5176,6 +5176,25 @@ describe('where a credential in `summarization.parameters` is sent', () => {
       },
     );
 
+    it.each(['Bearer', 'Other'])(
+      'keeps bearer authentication with an unused summary key for a %s agent',
+      async (endpoint) => {
+        const gateway = native('Bearer', {
+          baseURL: GATEWAY,
+          apiKey: 'static-key',
+          bearerAuth: true,
+        });
+        const { requests } = await send(
+          endpoint,
+          {},
+          { provider: 'Bearer', parameters: { apiKey: '${UNSET}' } },
+          { custom: [gateway, native('Other', { baseURL: OTHER, apiKey: 'other-key' })] },
+        );
+        expect(requests.map(({ origin }) => origin)).toEqual([GATEWAY]);
+        expect(requests[0].headers.get('authorization')).toBe('Bearer static-key');
+      },
+    );
+
     it('uses the client of another endpoint as a whole', async () => {
       const { requests } = await send('Bearer', {}, { provider: 'Other' });
       expect(requests.map(({ origin }) => origin)).toEqual([OTHER]);
