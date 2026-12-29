@@ -10,7 +10,8 @@
 # reports, which would leave its required check pending forever. `plan` asks GitHub which of
 # them started for the head commit, and `placeholder` reports the context of each one that did
 # not. A suite that did start is never given a placeholder, so a context is reported by exactly
-# one job: the suite's own gate when the suite runs, this workflow when it does not.
+# one job: the suite's own gate when the suite runs, this workflow when it does not. GitHub's path
+# filters look at 300 files at most, so with that many `e2e` gets no placeholder and has to run.
 #
 # Merge groups: `merge_group` has no path filter, so every gated workflow starts and reports its
 # own gate, and no placeholder is needed. A rebuilt group gets a new branch name, so concurrency
@@ -56,6 +57,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
         run: node .github/scripts/merge-gate.mjs plan
 
   # The name has to be the bare context: it is what the ruleset matches.

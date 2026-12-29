@@ -518,6 +518,19 @@ test('plan reports the suites GitHub did not start and waits for late runs', asy
   );
   assert.deepEqual(sleeps, [10_000, 10_000]);
 
+  /** From 300 files on, the path filters may have missed one: `e2e` stays missing. */
+  const few = await plan({ started: started(docsOnly), sleep, files: 299 });
+  assert.ok(few.includes('e2e'));
+  const many = await plan({ started: started(docsOnly), sleep, files: 300 });
+  assert.deepEqual(
+    many,
+    few.filter((context) => context !== 'e2e'),
+  );
+  assert.equal(
+    workflows['merge-gate.yml'].jobs.plan.steps.at(-1).env.CHANGED_FILES,
+    '${{ github.event.pull_request.changed_files }}',
+  );
+
   Object.keys(polls).forEach((key) => delete polls[key]);
   const late = { 'backend-review.yml': [false, true], 'static-checks.yml': false };
   assert.deepEqual(await plan({ started: started(late), sleep }), ['static']);
