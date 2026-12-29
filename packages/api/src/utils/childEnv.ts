@@ -1,9 +1,10 @@
-const system = ['TEMP', 'TMP', 'TZ', 'LANG', 'LC_ALL', 'LC_CTYPE', 'LC_MESSAGES', 'LC_TIME'];
+const system = ['TEMP', 'TMP', 'LANG', 'LC_ALL', 'LC_CTYPE', 'LC_MESSAGES', 'LC_TIME'];
 const windows = ['SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE'];
-/** Only commands look up programs by name. PowerShell also needs PATHEXT. */
-const command = ['PATH', 'PATHEXT', 'HOME'];
+// PowerShell needs PATHEXT for program lookup. Keep TZ command-only because SheetJS
+// can shift calendar dates in zones that skipped a day (Kiritimati, 1994-12-31).
+const command = ['PATH', 'PATHEXT', 'HOME', 'TZ'];
 
-/** File workers run Node by absolute path and need neither a search path nor a user profile. */
+/** File workers run Node by absolute path. Leave Windows profile defaults to libuv. */
 export function childEnv(
   kind: 'worker' | 'command',
   source: NodeJS.ProcessEnv = process.env,
@@ -22,19 +23,6 @@ export function childEnv(
     if (!names.includes(name) || env[name] !== undefined) continue;
     const value = source[key];
     if (value !== undefined && !value.startsWith('()')) env[name] = value;
-  }
-  if (platform === 'win32' && kind === 'worker') {
-    // libuv fills omitted entries from the parent in make_program_env on Windows.
-    return {
-      ...env,
-      PATH: '',
-      HOMEDRIVE: '',
-      HOMEPATH: '',
-      USERPROFILE: '',
-      USERNAME: '',
-      USERDOMAIN: '',
-      LOGONSERVER: '',
-    };
   }
   return env;
 }

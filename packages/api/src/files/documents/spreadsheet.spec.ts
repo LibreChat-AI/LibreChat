@@ -364,19 +364,17 @@ describe('spreadsheet process lifecycle', () => {
     }
   });
 
-  it('keeps the system time zone without inheriting application settings', async () => {
-    const original = process.env.TZ;
-    process.env.TZ = 'Asia/Tokyo';
-    process.env.SPREADSHEET_MARKER = 'marker';
-    try {
-      const names = await createSpreadsheetParser(fixture)('environment');
-      expect(names.split(' ')).toContain('TZ');
-      expect(names).not.toContain('SPREADSHEET_MARKER');
-    } finally {
-      delete process.env.SPREADSHEET_MARKER;
-      if (original === undefined) delete process.env.TZ;
-      else process.env.TZ = original;
-    }
+  it('keeps the temporary directory without inheriting the server time zone or secrets', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      TMP: tmpdir(),
+      TZ: 'Pacific/Kiritimati',
+      SPREADSHEET_MARKER: 'marker',
+    });
+    const names = (await createSpreadsheetParser(fixture)('environment')).split(' ');
+    expect(names).toContain('TMP');
+    expect(names).not.toContain('TZ');
+    expect(names).not.toContain('SPREADSHEET_MARKER');
   });
 
   it('sanitizes asynchronous startup failures and releases admission', async () => {
