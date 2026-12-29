@@ -106,7 +106,7 @@ router.get('/', (req, res) =>
  * Get files specific to an agent
  * @route GET /files/agent/:agent_id
  * @param {string} agent_id - The agent ID to get files for
- * @returns {Promise<TFile[]>} Array of files attached to the agent
+ * @returns {Promise<AgentFileEntry[]>} Attached files and labels for the caller’s trashed files
  */
 router.get('/agent/:agent_id', async (req, res) => {
   try {
@@ -149,8 +149,9 @@ router.get('/agent/:agent_id', async (req, res) => {
       return res.status(200).json([]);
     }
 
-    const files = await db.getFiles({ file_id: { $in: [...agentFileIds] } }, null, {
-      text: 0,
+    const files = await db.listAgentFiles([...agentFileIds], {
+      userId,
+      tenantId: req.user.tenantId,
     });
 
     res.status(200).json(sanitizeAzureFiles(files));
@@ -264,6 +265,7 @@ router.delete('/', async (req, res) => {
           files: dbFiles.map((file) => ({
             file_id: file.file_id,
             owner: file.user?.toString() ?? null,
+            trashedAt: file.trashedAt,
             file,
           })),
           userId: req.user.id.toString(),

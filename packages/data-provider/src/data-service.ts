@@ -1271,7 +1271,7 @@ export const getSharedFilePreview = (
   return request.get(endpoints.sharedFilePreview(shareId, fileId, projectId));
 };
 
-export const getAgentFiles = (agentId: string): Promise<f.TFile[]> => {
+export const getAgentFiles = (agentId: string): Promise<f.AgentFileEntry[]> => {
   return request.get(endpoints.agentFiles(agentId));
 };
 

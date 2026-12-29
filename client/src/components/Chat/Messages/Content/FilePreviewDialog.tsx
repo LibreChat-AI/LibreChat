@@ -28,6 +28,7 @@ import {
 } from '~/data-provider';
 import { getDownloadFilename, logger, sortPagesByRelevance, triggerDownload } from '~/utils';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
+import { getResponseStatus } from '~/utils/errors';
 import { useShareContext } from '~/Providers';
 import { useLocalize } from '~/hooks';
 
@@ -48,6 +49,11 @@ interface FilePreviewDialogProps {
   projectId?: string | null;
   /** Where focus returns on close when the dialog is opened without a trigger. */
   triggerRef?: React.RefObject<HTMLElement | null>;
+}
+
+function isUnavailable(error: unknown) {
+  const status = getResponseStatus(error);
+  return status === 403 || status === 404 || status === 410;
 }
 
 type PreviewView = 'original' | 'text';
@@ -163,30 +169,34 @@ export default function FilePreviewDialog({
   const [fileContent, setFileContent] = useState<string | null>(null);
   const [fileBlobUrl, setFileBlobUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [previewError, setPreviewError] = useState(false);
+  const [previewError, setPreviewError] = useState<'unavailable' | 'failed' | null>(null);
   const [isCopied, setIsCopied] = useState(false);
 
   const previewKind = textDelivery && !dual ? false : kind;
   /** A missing, unreadable or non-PDF original falls back to the extracted text. */
   const hasOriginal = dual && !previewError;
   const showExtractedText = textDelivery && (!hasOriginal || view === 'text');
+  const checkAccess = !kind && !textDelivery;
   const {
     data: extractedPreview,
     isInitialLoading: extractedTextLoading,
     isFetching: extractedTextFetching,
     isError: extractedTextError,
+    error: extractionError,
     refetch: refetchExtractedPreview,
   } = useFilePreview(
     fileId,
     {
-      enabled: open && showExtractedText && !!fileId,
+      enabled: open && (showExtractedText || checkAccess) && !!fileId,
+      ...(checkAccess && { accessOnly: true }),
     },
     shareId,
-    sharedProjectId,
+    shareId ? sharedProjectId : (projectId ?? undefined),
   );
   const downloadFilename = getDownloadFilename(fileName, fileId, fileSource, fileType);
   const displayedText = showExtractedText ? (extractedPreview?.text ?? null) : fileContent;
   const isLoading =
+    (checkAccess && extractedTextLoading) ||
     (!showExtractedText && loading) ||
     (showExtractedText &&
       isExtractedTextPreviewLoading(
@@ -194,8 +204,13 @@ export default function FilePreviewDialog({
         extractedTextLoading,
         extractedTextError,
       ));
+  const unavailable =
+    showExtractedText || checkAccess
+      ? extractedTextError && isUnavailable(extractionError)
+      : previewError === 'unavailable';
   const hasPreviewError =
-    (!showExtractedText && previewError) ||
+    (checkAccess && extractedTextError) ||
+    (!showExtractedText && previewError != null) ||
     (showExtractedText &&
       (extractedTextError ||
         extractedPreview?.status === 'failed' ||
@@ -206,7 +221,7 @@ export default function FilePreviewDialog({
     let objectUrl: string | undefined;
     setFileContent(null);
     setFileBlobUrl(null);
-    setPreviewError(false);
+    setPreviewError(null);
     setLoading(false);
     if (!open || !fileId || !previewKind) {
       return;
@@ -215,7 +230,10 @@ export default function FilePreviewDialog({
     setLoading(true);
     const load = async () => {
       try {
-        const { data: blob } = await previewFile();
+        const { data: blob, error } = await previewFile();
+        if (error) {
+          throw error;
+        }
         if (!blob) {
           throw new Error('Preview download unavailable');
         }
@@ -237,9 +255,9 @@ export default function FilePreviewDialog({
           objectUrl = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
           setFileBlobUrl(objectUrl);
         }
-      } catch {
+      } catch (error) {
         if (!cancelled) {
-          setPreviewError(true);
+          setPreviewError(isUnavailable(error) ? 'unavailable' : 'failed');
         }
       } finally {
         if (!cancelled) {
@@ -254,7 +272,7 @@ export default function FilePreviewDialog({
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [open, fileId, previewKind, previewFile, shareId, user?.id]);
+  }, [open, fileId, previewKind, previewFile, shareId, user?.id, projectId, sharedProjectId]);
 
   const handleDownload = useCallback(async () => {
     if (!fileId) {
@@ -262,7 +280,7 @@ export default function FilePreviewDialog({
     }
     try {
       const result = await downloadFile();
-      if (!result.data) {
+      if (result.error || !result.data) {
         return;
       }
       triggerDownload(result.data, downloadFilename);
@@ -330,7 +348,7 @@ export default function FilePreviewDialog({
             <OGDialogDescription className="min-w-0 truncate">
               {metaParts.join(' · ')}
             </OGDialogDescription>
-            {fileId && (
+            {fileId && !unavailable && previewError !== 'unavailable' && (
               <button
                 type="button"
                 onClick={handleDownload}
@@ -367,9 +385,9 @@ export default function FilePreviewDialog({
           {hasPreviewError && !isLoading && (
             <div className="bg-surface-secondary flex h-32 flex-col items-center justify-center gap-2 rounded-lg">
               <span className="text-text-secondary text-sm">
-                {localize('com_ui_preview_unavailable')}
+                {localize(unavailable ? 'com_ui_exhibit_shared_gone' : 'com_files_load_failed')}
               </span>
-              {showExtractedText && (
+              {(showExtractedText || checkAccess) && !unavailable && (
                 <Button
                   type="button"
                   variant="outline"
@@ -407,7 +425,7 @@ export default function FilePreviewDialog({
               </div>
             </>
           )}
-          {!previewKind && !showExtractedText && !isLoading && (
+          {!previewKind && !showExtractedText && !isLoading && !hasPreviewError && (
             <div className="bg-surface-secondary flex h-32 items-center justify-center rounded-lg">
               <span className="text-text-secondary text-sm">
                 {localize('com_ui_preview_unavailable')}
