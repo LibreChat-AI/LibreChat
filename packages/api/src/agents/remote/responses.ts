@@ -1142,7 +1142,7 @@ export async function runRemoteResponse(
           graph.ending && 'incomplete',
         );
         const response = graph.ending ? incompleteResponse(whole, graph.ending) : whole;
-        reasonState.append(response, handlerConfig);
+        await reasonState.append(response, handlerConfig);
         await stage(graph, response, tracker, output.transport({ finalize: finalizeStream, fail }));
 
         // Register artifact writes before the host drains and publishes the terminal response.
@@ -1182,7 +1182,7 @@ export async function runRemoteResponse(
         snapshotAccounting(),
       );
       const response = graph.ending ? incompleteResponse(whole, graph.ending) : whole;
-      reasonState.append(response);
+      await reasonState.append(response);
       await stage(graph, response, aggregator, output.transport());
 
       logger.debug(

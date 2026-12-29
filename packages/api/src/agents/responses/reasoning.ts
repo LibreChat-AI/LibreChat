@@ -7,8 +7,8 @@ import { EModelEndpoint, responseReasoningLimitsSchema } from 'librechat-data-pr
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { ResponseReasoningLimits } from 'librechat-data-provider';
 import type { EventHandler, ModelEndData } from '@librechat/agents';
+import type { OwnerText, Seal, TextBinding, UnlockedText } from '~/protection/private/owner';
 import type { InputItem, ReasoningItem, Response, ResponseReasoningReceipt } from './types';
-import type { OwnerText, TextBinding, UnlockedText } from '~/protection/private/owner';
 import type { StreamHandlerConfig } from './handlers';
 import {
   nativeToolPosition,
@@ -20,6 +20,7 @@ import { formattedResponseItems, indexSubmittedItems, isResponseItemId } from '.
 import { getOpenAITransportTarget } from '~/endpoints/openai/transportIdentity';
 import { getAnthropicBearerClientTarget } from '~/endpoints/anthropic/bearer';
 import { getWrappedFetch } from '~/endpoints/environment';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { responsePrivateReasoning } from './types';
 import { writeEvent } from './handlers';
 
@@ -430,7 +431,7 @@ export function createResponseReasoning(
     input: string | InputItem[],
     previousResponseId?: string,
   ): { restored: number; previous?: { previousResponseId: string; startIndex: number } };
-  append(response: Response, stream?: StreamHandlerConfig): void;
+  append(response: Response, stream?: StreamHandlerConfig): Promise<void>;
 } {
   const params = object(agent.model_parameters);
   const provider = String(agent.provider ?? '').toLowerCase();
@@ -468,6 +469,8 @@ export function createResponseReasoning(
   let captured: Array<z.infer<typeof record>> | undefined = [];
   const textTurns = new Map<string, number>();
   let bytes = 0;
+  /** Asked for with the first reasoning, so that the end of the run does not have to wait for it. */
+  let sealing: Promise<Seal | undefined> | undefined;
   return {
     wrapHandlers(handlers) {
       return {
@@ -529,6 +532,13 @@ export function createResponseReasoning(
           return;
         }
         captured.push(draft);
+        sealing ??= cipher.sealer().catch((error: unknown) => {
+          logger.warn(
+            '[Responses API] Reasoning is not kept: its key could not be had',
+            getSafeErrorMetadata(error),
+          );
+          return undefined;
+        });
       }
     },
     prepareProviderPrompt(messages, history, input, previousResponseId, allowPrevious) {
@@ -798,12 +808,17 @@ export function createResponseReasoning(
         }),
       };
     },
-    append(response, stream) {
+    async append(response, stream) {
       if (!captured) {
         response[responsePrivateReasoning] = null;
         return;
       }
-      if (!cipher || !captured.length) return;
+      if (!captured.length) return;
+      const seal = await sealing;
+      if (!seal) {
+        response[responsePrivateReasoning] = null;
+        return;
+      }
       // IDs are assigned independently by the streaming and aggregated public formatters.
       const outputIds = new Map<string, string | null>();
       if (textTurns.size) {
@@ -835,7 +850,7 @@ export function createResponseReasoning(
           id,
           status: 'completed',
           summary: [],
-          encrypted_content: marker + cipher.seal(body, binding(id)),
+          encrypted_content: marker + seal(body, binding(id)),
         });
       }
       if (!policy.includeEncrypted) {

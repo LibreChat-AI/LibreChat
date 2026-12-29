@@ -36,7 +36,7 @@ import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createResponseRetirement } from '~/agents/responses/retirement';
 import { createBackgroundResponsesHost } from '~/agents/responses/host';
 import { createAgentTriggerService } from '~/agents/triggers/service';
-import { createKeylessText } from '~/protection/private/keys.helper';
+import { createTestText } from '~/protection/private/keys.helper';
 import { createAgentRunEnvelope } from '~/agents/envelope';
 import { createChannelRunHandlers } from './runs';
 
@@ -587,7 +587,7 @@ describe('Responses execution binding', () => {
     app.post('/runs/:runId/bind', handlers.bindResponse);
     const responses = createBackgroundResponseService({
       storage: createResponseStorage(mongoose),
-      getOwnerText: createKeylessText,
+      getOwnerText: () => createTestText('responses'),
       authorize: async () => true,
       resolveContinuation: async () => ({
         conversationId: 'conversation',

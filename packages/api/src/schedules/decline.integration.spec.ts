@@ -34,7 +34,7 @@ import { buildToolApprovalPayload } from '~/agents/hitl/__fixtures__/approval';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { clearRedisTestPrefix } from '~/stream/__tests__/helpers/redis';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
-import { createKeylessText } from '~/protection/private/keys.helper';
+import { createTestText } from '~/protection/private/keys.helper';
 import { buildPendingAction } from '~/agents/hitl/policy';
 import { createFixedPauseReferences } from './reference';
 import { createFixedDispatchJob } from './dispatch';
@@ -1240,7 +1240,7 @@ async function expectPrivateSettlement(outcome: Outcome, redis?: Redis) {
       await expect(
         loadFixedResumeTarget(resolved, { ...expected, actionId: 'old' }, methods, store),
       ).resolves.toBeNull();
-      const text = createKeylessText();
+      const text = createTestText('schedules');
       const deps = { text, registry: methods, store };
       const issuer = createFixedPauseReferences(deps);
       const reader = createFixedPauseReferences(deps);

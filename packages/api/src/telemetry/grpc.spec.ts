@@ -22,8 +22,8 @@ import { RedisEventTransport } from '../stream/implementations/RedisEventTranspo
 import { InMemoryJobStore } from '../stream/implementations/InMemoryJobStore';
 import { createMockPublisher } from '../stream/__tests__/helpers/publisher';
 import { resetConfigDigestForTests, setConfigDigest } from './digest';
-import { createKeylessText } from '~/protection/private/keys.helper';
 import { createFixedPauseReferences } from '../schedules/reference';
+import { createTestText } from '~/protection/private/keys.helper';
 import { asTurn } from '~/agents/chat/turn.helper';
 import { observeToolExecution } from './tools';
 
@@ -165,7 +165,7 @@ async function fixedReplay(): Promise<void> {
       pausedProviderExecutionId: provider,
     }),
   };
-  const text = createKeylessText();
+  const text = createTestText('schedules');
   const subscription = {
     activate: jest.fn(),
     unsubscribe: jest.fn(() => emitCanary('protected-fixed-close')),

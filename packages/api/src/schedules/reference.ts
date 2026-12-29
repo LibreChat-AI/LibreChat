@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { getTenantId, getUserId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import type { ScheduleMethods } from '@librechat/data-schemas';
-import type { OwnerText, TextBinding } from '~/protection/private/owner';
+import type { OwnerText, Seal, TextBinding } from '~/protection/private/owner';
 import type { IJobStoreV2 } from '~/stream/interfaces/IJobStore';
 import type { TextKey } from '~/protection/private/crypto';
 import type { ResolvedFixedResume } from './occurrence';
@@ -83,7 +83,8 @@ export function createFixedPauseReferences(
 ): FixedPauseReferences {
   const load = (ref: ResolvedFixedResume, expected: Expected) =>
     loadFixedResumeTarget(ref, expected, deps.registry, deps.store);
-  function seal(
+  function issueRef(
+    seal: Seal,
     purpose: Purpose,
     ref: ResolvedFixedResume,
     target: FixedPauseTarget,
@@ -102,25 +103,23 @@ export function createFixedPauseReferences(
       expiresAt: target.expiresAt,
     });
     if (!data.success) return null;
-    const reference = deps.text.seal(JSON.stringify(data.data), place);
+    const reference = seal(JSON.stringify(data.data), place);
     return reference.length <= MAX_REFERENCE_LENGTH ? reference : null;
   }
   return {
     async issue(purpose, ref, expected) {
       if (!binding(purpose, ref)) return null;
       const target = await load(ref, expected);
-      return target && seal(purpose, ref, target);
+      return target && issueRef(await deps.text.sealer(), purpose, ref, target);
     },
     async issuePair(ref, expected, canAccess) {
       if (!binding('approval', ref)) return null;
       const target = await load(ref, expected);
-      if (
-        !target ||
-        target.expiresAt == null ||
-        target.expiresAt <= Date.now() ||
-        !(await canAccess(target))
-      )
-        return null;
+      if (!target || target.expiresAt == null || target.expiresAt <= Date.now()) return null;
+      const sealing = deps.text.sealer();
+      sealing.catch(() => {});
+      if (!(await canAccess(target))) return null;
+      const seal = await sealing;
       // Authorization can take several reads. Re-probe the exact pause before sealing both purposes.
       const fresh = await load(ref, expected);
       if (
@@ -134,8 +133,8 @@ export function createFixedPauseReferences(
         fresh.expiresAt !== target.expiresAt
       )
         return null;
-      const approvalRef = seal('approval', ref, fresh);
-      const streamRef = seal('stream', ref, fresh);
+      const approvalRef = issueRef(seal, 'approval', ref, fresh);
+      const streamRef = issueRef(seal, 'stream', ref, fresh);
       return approvalRef && streamRef
         ? { approvalRef, streamRef, target: fresh, expiresAt: fresh.expiresAt }
         : null;

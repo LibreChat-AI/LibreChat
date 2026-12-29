@@ -84,6 +84,8 @@ jest.mock('~/models', () => ({
   getConvoOwnership: (...args) => mockMethods.getConvoOwnership(...args),
   listScheduleRunHistory: (...args) => mockMethods.listScheduleRunHistory(...args),
   getRoleByName: (...args) => mockRole(...args),
+  getUserTextKey: (...args) => mockMethods.getUserTextKey(...args),
+  addUserTextKey: (...args) => mockMethods.addUserTextKey(...args),
 }));
 
 jest.mock('~/server/cleanup', () => ({
@@ -361,6 +363,8 @@ beforeAll(async () => {
   createModels(mongoose);
   mockMethods = createMethods(mongoose);
   await mockMethods.ensureScheduleIndexes();
+  /** A key for references is made only for a user who exists. */
+  await mongoose.models.User.collection.insertOne({ _id: new mongoose.Types.ObjectId(USER_ID) });
   __resetCheckpointerForTests();
   saver = await getAgentCheckpointer(MONGO_CFG);
 

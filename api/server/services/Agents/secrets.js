@@ -1,7 +1,7 @@
 /** What the web process opens or signs for a run that executes elsewhere. */
 const { CacheKeys } = require('librechat-data-provider');
 const {
-  createTextKeyReader,
+  createTextKeys,
   createToolValueReader,
   createActionTokenReader,
   createAgentSecretReader,
@@ -28,7 +28,7 @@ module.exports = {
     require('~/server/services/ChannelAuthority').authorizeChannelResponseKeySource(...key),
   adopt: (...connection) => require('~/server/services/Events/sharing').adopt(...connection),
   readValue: createToolValueReader(db),
-  findTextKey: createTextKeyReader(db),
+  textKeys: createTextKeys(db),
   readAgentSecret: createAgentSecretReader(db),
   readServerKey: createServerKeyReader(db),
   resolveServers: resolveAllMcpConfigs,

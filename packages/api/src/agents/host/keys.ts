@@ -31,17 +31,31 @@ const credentialsKey = (): string | undefined => process.env.CREDS_KEY || undefi
 export const readTextKey = (): string | Buffer | undefined =>
   getRunGrant()?.keys.text ?? credentialsKey();
 
-/** Nothing where the person has no key, or none that opens. Fails where that cannot be found out. */
-export type TextKeyReader = (userId: string, purpose: TextPurpose) => Promise<Buffer | undefined>;
+type TextKeyReader = (userId: string, purpose: TextPurpose) => Promise<Buffer | undefined>;
 
-/** Finds a person's key for one purpose. The web process does so for a run, and for its user only. */
-export function createTextKeyReader(store: UserTextKeyMethods): TextKeyReader {
+/** The own keys of people for one purpose each. */
+export interface TextKeys {
+  /** Nothing where the person has no key, or none that opens. Fails where that cannot be found out. */
+  find: TextKeyReader;
+  /** Makes the person's key with their first text. Nothing for a run whose web process cannot. */
+  make: TextKeyReader;
+}
+
+/** The web process finds and makes keys for a run, and for its user only. */
+export function createTextKeys(store: UserTextKeyMethods): TextKeys {
   const keys = createUserTextKeys({ store, getKey: () => credentialsKey() ?? '' });
-  return async (userId, purpose) => {
-    const run = getRunSecrets();
-    if (run) return run.textKey(purpose);
-    const key = await keys.find(userId);
-    return key && derivePurposeKey(key, purpose);
+  return {
+    async find(userId, purpose) {
+      const run = getRunSecrets();
+      if (run) return run.textKey(purpose);
+      const key = await keys.find(userId);
+      return key && derivePurposeKey(key, purpose);
+    },
+    async make(userId, purpose) {
+      const run = getRunSecrets();
+      if (run) return run.makeTextKey(purpose);
+      return derivePurposeKey(await keys.ensure(userId), purpose);
+    },
   };
 }
 
@@ -50,8 +64,12 @@ export function createOwnerTextFactory(
   purpose: TextPurpose,
   store: UserTextKeyMethods,
 ): OwnerTextFactory {
-  const findKey = createTextKeyReader(store);
-  return (userId) => createOwnerText(readTextKey(), () => findKey(userId, purpose));
+  const keys = createTextKeys(store);
+  return (userId) =>
+    createOwnerText(readTextKey(), {
+      find: () => keys.find(userId, purpose),
+      make: () => keys.make(userId, purpose),
+    });
 }
 
 export const readUsageKey = (): string | Buffer | undefined =>

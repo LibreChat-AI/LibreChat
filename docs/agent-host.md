@@ -27,14 +27,14 @@ the sandbox. The other `CODEAPI_JWT_*` settings go to both processes.
 `CREDS_KEY` and `CREDS_IV`, which open stored keys, also stay in the web process. The run process
 asks it for the keys of a run and does not start with either of the two.
 
-With `redact` in `filters.messages.pii` every person has a key of their own for the originals of
-their messages. It is stored encrypted with `CREDS_KEY`, where the database login of the run process
-cannot read it. The run process gets the key of one person only with a message of theirs in which
-something was replaced.
+Every person gets a key of their own with the first text of theirs that needs one. It is stored
+encrypted with `CREDS_KEY`, where the database login of the run process cannot read it. With `redact`
+in `filters.messages.pii` it opens the originals of their messages. The run process gets it for one
+person only, with a message of theirs in which something was replaced.
 
-For reasoning, files and queued requests that the Responses API keeps, and for the approval of a
-paused schedule, the run process can ask for a key that the web process derives from that one. It
-gets it for the person of the run only, and it opens no message.
+Reasoning, files and queued requests that the Responses API keeps, and the approval of a paused
+schedule, are sealed with a key that the web process derives from that one, with or without `redact`.
+The run process asks for it. It gets it for the person of the run only, and it opens no message.
 
 If people connect their own computers for code execution, the variable that `pairing.tokenEnv` names
 in `librechat.yaml`, such as `CODE_BRIDGE_ADMIN_TOKEN`, is for the web process alone as well. The run
