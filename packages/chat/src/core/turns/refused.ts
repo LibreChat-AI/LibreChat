@@ -39,7 +39,13 @@ export type HeldReason =
 
 export type HeldSend =
   | { refusal: PluginRefusal; error?: undefined; plain?: undefined; retry: HeldRetry }
-  | { refusal?: undefined; error: string; plain?: boolean; retry: { kind: 'send' } };
+  | {
+      refusal?: undefined;
+      error: string;
+      plain?: boolean;
+      retry: { kind: 'send' };
+      failedTurn?: TMessage;
+    };
 
 export interface RefusedTurn {
   /** The chat as it was before the turn was asked for. */

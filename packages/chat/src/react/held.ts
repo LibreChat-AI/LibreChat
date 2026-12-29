@@ -42,7 +42,7 @@ export function holdRefusedTurn(
     if (reason.refusal != null) {
       store.set(heldSendFamily(key), { refusal: reason.refusal, retry });
     } else if (retry.kind === 'send') {
-      store.set(heldSendFamily(key), { ...reason, retry });
+      store.set(heldSendFamily(key), { ...reason, retry, failedTurn: submission.userMessage });
     }
   }
   if (draft != null) {

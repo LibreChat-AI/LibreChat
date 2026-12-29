@@ -105,6 +105,7 @@ function renderRecovery({
   messages,
   messageId = 'a2',
   partIndex,
+  failedTurn,
   text = uploadErrorText,
   inChat = true,
   readOnly = false,
@@ -115,6 +116,7 @@ function renderRecovery({
   messages: TMessage[];
   messageId?: string;
   partIndex?: number;
+  failedTurn?: TMessage;
   text?: string;
   inChat?: boolean;
   readOnly?: boolean;
@@ -144,7 +146,7 @@ function renderRecovery({
           <MessageContext.Provider
             value={{ messageId, partIndex, isExpanded: true, conversationId: 'convo' }}
           >
-            <AttachmentRecoveryActions text={text} />
+            <AttachmentRecoveryActions text={text} failedTurn={failedTurn} />
           </MessageContext.Provider>
         </MessagesViewContext.Provider>
       </MessagesSubmittingContext.Provider>
@@ -432,6 +434,33 @@ describe('AttachmentRecoveryActions', () => {
       expect(
         screen.queryByRole('button', { name: catalog.com_ui_retry_without_older_files }),
       ).toBeNull();
+      expect(
+        screen.getByRole('button', { name: catalog.com_ui_branch_without_files }),
+      ).toBeTruthy();
+    });
+
+    it('offers older-file and branch recovery for a held pre-start turn not in messages', async () => {
+      setFileExclusion.mockResolvedValue({ excludedFiles: ['screenshot'] });
+      const earlier = [
+        user('u1', Constants.NO_PARENT, { files: [screenshot] }),
+        answer('a1', 'u1'),
+      ];
+      const failedTurn = user('u2', 'a1', { text: 'Explain the report' });
+
+      renderRecovery({
+        messages: earlier,
+        failedTurn,
+        text: JSON.stringify({ type: 'resource_recovery_required' }),
+      });
+      await listRead();
+
+      await userEvent.click(
+        screen.getByRole('button', { name: catalog.com_ui_retry_without_older_files }),
+      );
+      expect(setFileExclusion).toHaveBeenCalledWith('convo', {
+        fileIds: ['screenshot'],
+        excluded: true,
+      });
       expect(
         screen.getByRole('button', { name: catalog.com_ui_branch_without_files }),
       ).toBeTruthy();

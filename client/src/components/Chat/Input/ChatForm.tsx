@@ -784,12 +784,28 @@ const ChatForm = memo(function ChatForm({
   useEffect(() => {
     publishSubmit((options) => {
       const text = methods.getValues('text') ?? '';
+      if (options?.withoutFiles && text.trim() === '') {
+        return false;
+      }
       const sent = !isPreparingFromUrl && submitComposerText({ text }, options) !== false;
+      if (sent && options?.withoutFiles) {
+        setFiles(new Map());
+        clearAllDrafts(getComposerDraftId(index, conversationId, false));
+      }
       focusTextArea();
       return sent;
     });
     return () => publishSubmit(null);
-  }, [publishSubmit, methods, isPreparingFromUrl, submitComposerText, focusTextArea]);
+  }, [
+    publishSubmit,
+    methods,
+    isPreparingFromUrl,
+    submitComposerText,
+    focusTextArea,
+    setFiles,
+    index,
+    conversationId,
+  ]);
 
   return (
     <ComposerFrame

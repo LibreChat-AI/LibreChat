@@ -15,10 +15,12 @@ import {
   collectOlderFileIds,
   mayBeAttachmentError,
   findAttachmentRecovery,
+  findAttachmentRecoveryForTurn,
 } from '@librechat/chat';
 import {
   pendingQuotesByConvoId,
   getReasoningStateKey,
+  useComposerRestoreHost,
   pendingManualSkillsByConvoId,
   pendingComposerTextByConvoId,
   pendingReasoningOverrideFamily,
@@ -90,15 +92,24 @@ function RecoveryActions({
   text,
   recovery,
   conversationId,
+  fromHeld = false,
 }: {
   text: string;
   recovery: AttachmentRecovery;
   conversationId: string;
+  fromHeld?: boolean;
 }) {
   const localize = useLocalize();
   const run = useSetAtom(runPlaygroundAction);
-  const isSubmitting = useMessagesIsSubmitting();
-  const { ask, getMessages } = useOptionalMessagesOperations();
+  const chat = useContext(ChatContext);
+  const { submit } = useComposerRestoreHost();
+  const viewSubmitting = useMessagesIsSubmitting();
+  const isSubmitting = viewSubmitting || chat?.isSubmitting === true;
+  const { ask: viewAsk, getMessages: viewGetMessages } = useOptionalMessagesOperations();
+  const { conversation: viewConversation } = useOptionalMessagesConversation();
+  const ask = fromHeld && viewConversation == null ? (chat?.ask ?? viewAsk) : viewAsk;
+  const getMessages =
+    fromHeld && viewConversation == null ? (chat?.getMessages ?? viewGetMessages) : viewGetMessages;
   const getAddedConvo = useGetAddedConvo();
   const { navigateToConvo } = useNavigateToConvo();
   const { showToast } = useToastContext();
@@ -194,6 +205,9 @@ function RecoveryActions({
       { conversationId, fileIds, excluded: true },
       {
         onSuccess: () => {
+          if (fromHeld && submit()) {
+            return;
+          }
           ask(
             { text: parent.text, parentMessageId: parent.parentMessageId, conversationId },
             {
@@ -217,6 +231,9 @@ function RecoveryActions({
   };
 
   const retryWithoutFiles = () => {
+    if (fromHeld && submit({ withoutFiles: true })) {
+      return;
+    }
     ask(
       { text: parent.text, parentMessageId: parent.parentMessageId, conversationId },
       {
@@ -293,15 +310,18 @@ function RecoveryActions({
 export default function AttachmentRecoveryActions({
   text,
   messageId: rowMessageId,
+  failedTurn,
 }: {
   text: string;
   messageId?: string;
+  failedTurn?: TMessage;
 }) {
   const chat = useContext(ChatContext);
   const readOnly = useIsMessagesViewReadOnly();
-  const { conversation } = useOptionalMessagesConversation();
-  const { getMessages } = useOptionalMessagesOperations();
+  const { conversation: viewConversation } = useOptionalMessagesConversation();
+  const { getMessages: viewGetMessages } = useOptionalMessagesOperations();
   const { messageId: contextMessageId, partIndex } = useMessageContext();
+  const conversation = viewConversation ?? chat?.conversation;
 
   if (
     chat == null ||
@@ -313,19 +333,34 @@ export default function AttachmentRecoveryActions({
   ) {
     return null;
   }
-  const messages = getMessages();
-  const message = findMessageById(messages, rowMessageId ?? contextMessageId);
-  if (
-    message == null ||
-    message.metadata?.projectRefused === true ||
-    !isLastErrorPart(message, rowMessageId ? undefined : partIndex)
-  ) {
-    return null;
+  const messages =
+    failedTurn != null && viewConversation == null
+      ? (chat.getMessages?.() ?? [])
+      : viewGetMessages();
+  let recovery: AttachmentRecovery | null;
+  if (failedTurn != null) {
+    recovery = findAttachmentRecoveryForTurn(messages, failedTurn);
+  } else {
+    const message = findMessageById(messages, rowMessageId ?? contextMessageId);
+    if (
+      message == null ||
+      message.metadata?.projectRefused === true ||
+      !isLastErrorPart(message, rowMessageId ? undefined : partIndex)
+    ) {
+      return null;
+    }
+    recovery = findAttachmentRecovery(messages, message);
   }
-  const recovery = findAttachmentRecovery(messages, message);
   const conversationId = recovery?.parent.conversationId ?? conversation?.conversationId;
   if (recovery == null || !conversationId) {
     return null;
   }
-  return <RecoveryActions text={text} recovery={recovery} conversationId={conversationId} />;
+  return (
+    <RecoveryActions
+      text={text}
+      recovery={recovery}
+      conversationId={conversationId}
+      fromHeld={failedTurn != null}
+    />
+  );
 }

@@ -253,11 +253,14 @@ describe('pre-start refusal recovery in main chat', () => {
       triggerFailure(submission, data, { response: { status: 404, data } });
     });
 
-    expect(store.get(heldSendFamily(getReasoningStateKey(NEW_CHAT, 0)))).toEqual({
-      error: 'Project not found',
-      plain: true,
-      retry: { kind: 'send' },
-    });
+    expect(store.get(heldSendFamily(getReasoningStateKey(NEW_CHAT, 0)))).toEqual(
+      expect.objectContaining({
+        error: 'Project not found',
+        plain: true,
+        retry: { kind: 'send' },
+        failedTurn: submission.userMessage,
+      }),
+    );
     expect(queryClient.getQueryData([QueryKeys.messages, NEW_CHAT])).toEqual([]);
     expect(box).toHaveValue('First project message\n\nand one more note');
     expect(Array.from(currentFiles.keys())).toEqual(['file-1']);

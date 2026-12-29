@@ -5,6 +5,7 @@ import { ErrorBox, ERROR_CONNECTION_TEXT } from '../errors/ErrorMessage';
 import { useComposerRestoreHost } from '../../react/steer/restore';
 import { getReasoningStateKey } from '../../react/composer';
 import { useChatContext } from '../../react/chat/context';
+import { useMessagePartsHost } from '../../react/host';
 import { heldSendFamily } from '../../react/held';
 import PluginNotice from '../errors/PluginNotice';
 import { getMessageRowWidthClass } from './width';
@@ -29,6 +30,7 @@ export default function HeldSend({
 }): ReactElement | null {
   const localize = useLocalize();
   const online = useOnline();
+  const { renderErrorActions } = useMessagePartsHost();
   const { submit } = useComposerRestoreHost();
   const { ask, regenerate, isSubmitting } = useChatContext();
   const held = useAtomValue(heldSendFamily(getReasoningStateKey(conversationId, index)));
@@ -89,6 +91,9 @@ export default function HeldSend({
               <ErrorText text={held.error} />
             )}
             <p className="text-text-secondary text-xs">{outcome()}</p>
+            {!held.plain &&
+              held.error !== ERROR_CONNECTION_TEXT &&
+              renderErrorActions?.({ text: held.error, failedTurn: held.failedTurn })}
           </ErrorBody>
         </ErrorBox>
       )}
