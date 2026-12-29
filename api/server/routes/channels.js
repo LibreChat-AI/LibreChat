@@ -16,6 +16,7 @@ router.put('/service/:channelId/threads/:externalThreadKey', handlers.putThread)
 router.post('/service/:channelId/runs', handlers.runs.admit);
 router.post('/service/:channelId/runs/claim', handlers.runs.claim);
 router.post('/service/:channelId/runs/stop-thread', handlers.runs.stopThread);
+router.post('/service/:channelId/runs/:runId/noticed', handlers.runs.noticed);
 router.post('/service/:channelId/runs/:runId/renew', handlers.runs.renew);
 router.post('/service/:channelId/runs/:runId/yield', handlers.runs.yieldLease);
 router.post('/service/:channelId/runs/:runId/advance', handlers.runs.advance);

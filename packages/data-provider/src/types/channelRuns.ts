@@ -436,6 +436,16 @@ export interface ChannelRunLease extends ChannelRunLeaseRenewal {
 export interface ChannelRunUnposted {
   unposted: Pick<ChannelRunView, 'admission'>;
 }
+/**
+ * Answers a claim when an older server stopped a held run during an update. One gateway at a time
+ * gets it: it takes back what the run wrote in the channel, tells the person unless there is nothing
+ * left to say (`told`: a button press said it, or the whole answer is in the channel), and confirms
+ * with `noticed`. Without that it is answered again after the lease. With the text in the channel,
+ * `unsent` names the files of the answer that never followed, which the person still has to hear.
+ */
+export interface ChannelRunInterrupted {
+  interrupted: { run: ChannelRunView; told?: true; unsent?: string[] };
+}
 /** Credentials are absent when a cancelled or refused run settles before execution starts. */
 export interface ChannelResponseGrant {
   settled?: never;

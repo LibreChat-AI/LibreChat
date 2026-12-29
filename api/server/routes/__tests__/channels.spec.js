@@ -29,6 +29,7 @@ jest.mock('~/server/services/Channels', () => {
   const names = [
     'admit',
     'claim',
+    'noticed',
     'stopThread',
     'renew',
     'yieldLease',
@@ -141,6 +142,7 @@ it.each([
   ['post', '/run/retry', 'retry'],
   ['post', '/run/review', 'review'],
   ['post', '/run/review/decision', 'submitReview'],
+  ['post', '/run/noticed', 'noticed'],
   ['post', '/run/tell', 'tell'],
   ['post', '/run/shown', 'shown'],
   ['post', '/run/post', 'post'],

@@ -140,6 +140,12 @@ export function createChannelResponseCredentials(deps: ChannelResponseCredential
     if (execution.protocol !== 'responses' || !execution.encryptedApiKey) return false;
     return eligibleKey(run, await deps.getKey(execution.apiKeyId, run.principal.userId));
   }
+  /** Whether an ended run's key record still exists, belongs to this run, and has not expired. */
+  async function hasCurrentKey(run: ChannelRunRecord): Promise<boolean> {
+    const execution = run.execution;
+    if (!execution?.apiKeyId || execution.protocol !== 'responses') return false;
+    return validKeyRecord(run, await deps.getKey(execution.apiKeyId, run.principal.userId));
+  }
   async function reveal(run: ChannelRunRecord): Promise<string> {
     const execution = run.execution;
     if (!execution?.apiKeyId || !execution.encryptedApiKey)
@@ -149,6 +155,7 @@ export function createChannelResponseCredentials(deps: ChannelResponseCredential
   }
   return {
     isCurrent: (run: ChannelRunRecord): Promise<boolean> => isCurrent(run),
+    hasCurrentKey: (run: ChannelRunRecord): Promise<boolean> => hasCurrentKey(run),
     /** Deletes the run's key, so that no Response can be created or executed with it anymore. */
     async retire(run: ChannelRunRecord): Promise<void> {
       if (run.execution?.apiKeyId)

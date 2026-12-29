@@ -53,6 +53,20 @@ export interface ChannelRunRecord
   };
   errorCode?: string;
   deliveredAt?: number;
+  /** This server stopped the run because its person may not have it any more. A run with that
+   * `errorCode` and without this was stopped by a server from before an update. */
+  revokedAt?: number;
+  /** How far the person of a run that an update stopped has heard of it. */
+  notice?: ChannelRunNotice;
+}
+
+export interface ChannelRunNotice {
+  /** One gateway works on it until then. */
+  leaseUntil?: number;
+  /** The person read why the run stopped. */
+  toldAt?: number;
+  /** Nothing is left to say or to take back. */
+  doneAt?: number;
 }
 
 export interface ChannelLaneRecord {
@@ -163,6 +177,8 @@ export function createChannelRunModel(
       cancellationRequested: { type: Boolean, required: true, default: false },
       errorCode: String,
       deliveredAt: Number,
+      revokedAt: Number,
+      notice: Schema.Types.Mixed,
     },
     { timestamps: true, minimize: false },
   );

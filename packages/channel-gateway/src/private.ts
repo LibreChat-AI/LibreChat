@@ -37,6 +37,10 @@ export const accessLost = (appTitle: string): string =>
 export const postFailed = (appTitle: string): string =>
   `Your answer could not be posted in the channel. It is still in your ${appTitle} chats.`;
 
+/** What the person reads when an older server stopped a held run during an update. */
+export const updateStopped = (appTitle: string): string =>
+  `This answer was stopped while ${appTitle} was being updated. Some steps may already be done. Send your message again if you still need an answer.`;
+
 export interface PrivateMessage {
   text: string;
   blocks?: SlackBlocks;

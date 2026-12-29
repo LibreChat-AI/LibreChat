@@ -151,6 +151,7 @@ beforeEach(async () => {
       if (!credential) throw new Error('A run must not start here');
       return credential;
     },
+    isCredentialCurrent: credentials.hasCurrentKey,
     publicBaseUrl: 'https://chat.example',
     advance,
     artifacts: { missing } as unknown as ChannelArtifactService,
@@ -177,6 +178,7 @@ beforeEach(async () => {
   app.post('/:runId/plan', handlers.plan);
   app.post('/:runId/yield', handlers.yieldLease);
   app.post('/:runId/renew', handlers.renew);
+  app.post('/:runId/noticed', handlers.noticed);
   app.post('/:runId/shown', handlers.shown);
   app.post('/:runId/prepare', handlers.prepareResponse);
   app.post('/:runId/bind', handlers.bindResponse);
@@ -844,3 +846,429 @@ it(
     expect(await tell()).toEqual({ told: false });
   }),
 );
+
+describe('what becomes of a run, call by call', () => {
+  const owner = { userId: 'user-U1', tenantId };
+  /** How a server from before this one stops a held run whose key it does not know: the same
+   *  storage steps, without the mark this server leaves when a person loses a run. */
+  async function olderCleanup(runId: string, finish = true) {
+    const claimed = await storage.claimAuthorityLost(
+      (await stored(runId))!,
+      'older-cleanup',
+      clock,
+      1_000,
+    );
+    expect(claimed).not.toBeNull();
+    await runs().updateOne({ runId }, { $unset: { revokedAt: 1 } });
+    if (!finish) return;
+    const fence = { runId, owner: 'older-cleanup', epoch: claimed!.leaseEpoch };
+    await storage.finishAuthorityLost(tenantId, fence, clock);
+  }
+  /** This server's own cleanup, for a person who lost the run. */
+  async function ownCleanup(runId: string) {
+    const claimed = await storage.claimAuthorityLost(
+      (await stored(runId))!,
+      'cleanup',
+      clock,
+      1_000,
+    );
+    const fence = { runId, owner: 'cleanup', epoch: claimed!.leaseEpoch };
+    await storage.finishAuthorityLost(tenantId, fence, clock);
+  }
+  async function running(person: ChannelRunAccess = false) {
+    usesOwnAccess.mockResolvedValue(person);
+    const fence = await start('Ev1');
+    await execute(fence);
+    return fence;
+  }
+  async function waiting(person: ChannelRunAccess = false) {
+    const fence = await running(person);
+    await storage.saveSnapshot(
+      tenantId,
+      fence,
+      {
+        responseId: `answer-${fence.runId}`,
+        status: 'requires_action',
+        text: '',
+        elapsedMs: 1,
+        pendingAction: { actionId: 'act-1', kind: 'tool_approval', expiresAt: clock + 600_000 },
+      },
+      clock,
+    );
+    return fence;
+  }
+  /** The run with its key and no response yet. */
+  async function preparing(person: ChannelRunAccess = false) {
+    usesOwnAccess.mockResolvedValue(person);
+    const fence = await start('Ev1');
+    await storage.prepareExecution(tenantId, fence, clock);
+    await credentials.provision((await stored(fence.runId))!);
+    return fence;
+  }
+  /** Slack confirmed the whole answer; only the commit is left. */
+  async function posted(fence: ChannelRunFence) {
+    await post(`/${fence.runId}/delivery/begin`, { fence, operationId: 'part-1' }).expect(200);
+    await post(`/${fence.runId}/delivery/settle`, {
+      fence,
+      receipt: { ...part, outcome: 'confirmed', externalMessageKey: 'C1:posted' },
+    }).expect(200);
+  }
+  const states: Record<string, () => Promise<ChannelRunFence>> = {
+    'running, public': () => running(),
+    'running, private': () => running(true),
+    'turned private in the middle': async () => {
+      const fence = await running();
+      const { execution, principal } = (await stored(fence.runId))!;
+      const key = { tenantId, userId: principal.userId, apiKeyId: execution!.apiKeyId! };
+      await storage.allowOwnAccess(key, clock);
+      expect((await stored(fence.runId))?.privacy).toMatchObject({ private: true, stopped: true });
+      return fence;
+    },
+    'in flight at the update, private since': async () => {
+      const fence = await running();
+      const { runId } = fence;
+      await runs().updateOne({ runId }, { $unset: { privacy: 1 } });
+      await post(`/${runId}/yield`, { fence }).expect(204);
+      usesOwnAccess.mockResolvedValue(true);
+      clock += 61_000;
+      return (await claim().expect(200)).body.fence;
+    },
+    'waiting for approval': () => waiting(),
+    'stopped by the update': async () => {
+      const fence = await waiting('thread');
+      await olderCleanup(fence.runId);
+      return fence;
+    },
+    'stopped by the update, not finished yet': async () => {
+      const fence = await running('thread');
+      await olderCleanup(fence.runId, false);
+      return fence;
+    },
+    'stopped before its answer began, not finished': async () => {
+      const fence = await preparing('thread');
+      await olderCleanup(fence.runId, false);
+      return fence;
+    },
+    'stopped by the update, its answer posted': async () => {
+      usesOwnAccess.mockResolvedValue('thread');
+      const fence = await start('Ev1');
+      await answer(fence);
+      await posted(fence);
+      await olderCleanup(fence.runId);
+      return fence;
+    },
+    'stopped by the update, only a link not posted': async () => {
+      usesOwnAccess.mockResolvedValue('thread');
+      const fence = await start('Ev1');
+      const link = {
+        operationId: 'trace',
+        kind: 'message' as const,
+        required: false,
+        text: 'a link',
+      };
+      await answer(fence, 'completed', [], [link]);
+      await posted(fence);
+      await olderCleanup(fence.runId);
+      return fence;
+    },
+    'stopped by the update, a file not posted': async () => {
+      usesOwnAccess.mockResolvedValue('thread');
+      const fence = await start('Ev1');
+      const file = {
+        operationId: 'file',
+        kind: 'artifact' as const,
+        required: false,
+        artifactId: 'file-1',
+        text: 'report.csv',
+      };
+      await answer(fence, 'completed', [file]);
+      await posted(fence);
+      await olderCleanup(fence.runId);
+      return fence;
+    },
+    'lost: key withdrawn': async () => {
+      const fence = await waiting('thread');
+      keys.delete((await stored(fence.runId))!.execution!.apiKeyId!);
+      await olderCleanup(fence.runId);
+      return fence;
+    },
+    'lost: key expired': async () => {
+      const fence = await waiting('thread');
+      const { apiKeyId } = (await stored(fence.runId))!.execution!;
+      keys.get(apiKeyId!)!.expiresAt = new Date(clock - 1);
+      await olderCleanup(fence.runId);
+      return fence;
+    },
+    'lost: unlinked': async () => {
+      const fence = await waiting('thread');
+      await olderCleanup(fence.runId);
+      linked.delete('U1');
+      return fence;
+    },
+    'lost, rights given back since': async () => {
+      const fence = await waiting('thread');
+      linked.delete('U1');
+      await ownCleanup(fence.runId);
+      linked.add('U1');
+      return fence;
+    },
+    finished: async () => {
+      usesOwnAccess.mockResolvedValue(false);
+      const fence = await start('Ev1');
+      await answer(fence);
+      await deliver(fence);
+      return fence;
+    },
+  };
+
+  const mayAct = async (runId: string) => {
+    const keyId = (await stored(runId))?.execution?.apiKeyId ?? '';
+    const binding = keys.get(keyId)?.binding;
+    return binding ? credentials.authorizeSource(binding, keyId, owner, 'agent') : false;
+  };
+  const answered = ({ status, body }: { status: number; body: { error?: string } }) =>
+    status < 300 ? status : `${status} ${body.error}`;
+  const calls = {
+    key: (fence: ChannelRunFence) => mayAct(fence.runId),
+    renew: async (fence: ChannelRunFence) =>
+      answered(await post(`/${fence.runId}/renew`, { fence })),
+    advance: async (fence: ChannelRunFence) =>
+      answered(await post(`/${fence.runId}/advance`, { fence })),
+    press: async (fence: ChannelRunFence) =>
+      answered(
+        await post(`/${fence.runId}/review`, {
+          actor: actor(),
+          revision: 'v1',
+          externalChannelId: 'C1',
+        }),
+      ),
+    /** What claims hand out once every lease has run out. */
+    claim: async () => {
+      const got: string[] = [];
+      for (let round = 0; round < 3; round++) {
+        clock += 61_000;
+        const { status, body } = await claim();
+        if (status === 204) continue;
+        const { told, unsent } = body.interrupted ?? {};
+        if (unsent) got.push(`name ${unsent}`);
+        else if (body.interrupted) got.push(told ? 'take back' : 'notice');
+        else got.push('run');
+        if (body.interrupted) {
+          await post(`/${body.interrupted.run.runId}/noticed`, { told: true, cleared: true });
+          continue;
+        }
+        await post(`/${body.fence.runId}/yield`, { fence: body.fence });
+      }
+      return [...new Set(got)].join();
+    },
+  };
+
+  const over = '409 channel_run_interrupted';
+  const none = '409 run_action_unavailable';
+  const stale = '409 stale_fence';
+  it.each`
+    state                                              | key      | renew    | advance  | press                              | claim
+    ${'running, public'}                               | ${true}  | ${200}   | ${200}   | ${none}                            | ${'run'}
+    ${'running, private'}                              | ${true}  | ${200}   | ${200}   | ${none}                            | ${'run'}
+    ${'turned private in the middle'}                  | ${true}  | ${200}   | ${200}   | ${none}                            | ${'run'}
+    ${'in flight at the update, private since'}        | ${true}  | ${200}   | ${200}   | ${none}                            | ${'run'}
+    ${'waiting for approval'}                          | ${true}  | ${200}   | ${200}   | ${200}                             | ${'run'}
+    ${'stopped by the update'}                         | ${false} | ${over}  | ${over}  | ${over}                            | ${'notice'}
+    ${'stopped by the update, not finished yet'}       | ${false} | ${over}  | ${over}  | ${over}                            | ${'notice'}
+    ${'stopped before its answer began, not finished'} | ${false} | ${over}  | ${over}  | ${over}                            | ${'notice'}
+    ${'stopped by the update, its answer posted'}      | ${false} | ${over}  | ${over}  | ${over}                            | ${'take back'}
+    ${'stopped by the update, only a link not posted'} | ${false} | ${over}  | ${over}  | ${over}                            | ${'take back'}
+    ${'stopped by the update, a file not posted'}      | ${false} | ${over}  | ${over}  | ${over}                            | ${'name report.csv'}
+    ${'lost: key withdrawn'}                           | ${false} | ${stale} | ${stale} | ${none}                            | ${''}
+    ${'lost: key expired'}                             | ${false} | ${stale} | ${stale} | ${none}                            | ${''}
+    ${'lost: unlinked'}                                | ${false} | ${stale} | ${stale} | ${'403 channel_authority_changed'} | ${''}
+    ${'lost, rights given back since'}                 | ${false} | ${stale} | ${stale} | ${none}                            | ${''}
+    ${'finished'}                                      | ${false} | ${stale} | ${200}   | ${none}                            | ${''}
+  `('$state', ({ state, ...expected }) =>
+    tenantStorage.run({ tenantId }, async () => {
+      const got: Record<string, unknown> = {};
+      for (const [name, call] of Object.entries(calls)) {
+        await Promise.all([runs().deleteMany({}), lanes().deleteMany({})]);
+        await mongoose.models.StoredResponse.deleteMany({});
+        await mongoose.models.Message.deleteMany({});
+        linked = new Set(['U1', 'U2']);
+        keys.clear();
+        got[name] = await call(await states[state]());
+      }
+      expect(got).toEqual(expected);
+    }),
+  );
+
+  type Heard = (fence: ChannelRunFence) => Promise<unknown>;
+  const first: Array<[string, Heard]> = [
+    ['nothing but a claim', async () => undefined],
+    ['renew', calls.renew],
+    ['advance', calls.advance],
+    ['yield', (fence) => post(`/${fence.runId}/yield`, { fence })],
+    ['a progress write', (fence) => post(`/${fence.runId}/preview/begin`, { fence })],
+  ];
+  it.each(first)('tells the person once when %s heard of the stop first', (_name, hear) =>
+    tenantStorage.run({ tenantId }, async () => {
+      const fence = await waiting('thread');
+      const { runId } = fence;
+      await olderCleanup(runId);
+      await hear(fence);
+      const given = async () => (await claim()).body?.interrupted;
+
+      const notice = await given();
+      expect(notice).toMatchObject({ run: { runId, admission: { eventId: 'Ev1' } } });
+      expect(notice).not.toHaveProperty('told');
+      expect(notice.run).not.toHaveProperty('snapshot');
+      // Another gateway gets nothing while the first has it.
+      expect(await given()).toBeUndefined();
+      // Its answer was lost, or it died: handed out again, never dropped.
+      clock += 61_000;
+      expect(await given()).toMatchObject({ run: { runId } });
+      // Told, but a message could not be taken back: again, without the sentence.
+      await post(`/${runId}/noticed`, { told: true, release: true }).expect(204);
+      expect(await given()).toMatchObject({ told: true });
+      await post(`/${runId}/noticed`, { told: true, cleared: true }).expect(204);
+      clock += 61_000;
+      expect(await given()).toBeUndefined();
+    }),
+  );
+
+  it(
+    'takes a button press for the sentence, and leaves the taking back to a claim',
+    scoped(async () => {
+      const fence = await waiting('thread');
+      const { runId } = fence;
+      await olderCleanup(runId);
+      const pressed = { actor: actor(), revision: 'v1', externalChannelId: 'C1' };
+      const decision = { actionId: 'act-1', answer: 'yes' };
+      await post(`/${runId}/review/decision`, { ...pressed, decision }).expect(409, {
+        error: 'channel_run_interrupted',
+      });
+      expect((await claim()).body?.interrupted).toBeUndefined();
+      await post(`/${runId}/noticed`, { told: true, release: true }).expect(204);
+      expect((await claim().expect(200)).body.interrupted).toMatchObject({ told: true });
+    }),
+  );
+
+  it(
+    'tells a busy channel first and goes on with its work',
+    scoped(async () => {
+      const fence = await waiting('thread');
+      await storage.yieldLease(tenantId, channel.channelId, fence, clock);
+      await olderCleanup(fence.runId);
+      await post('/runs', {
+        eventId: 'Ev-busy',
+        externalChannelId: 'C2',
+        externalThreadKey: 'C2:1',
+        externalMessageKey: 'C2:Ev-busy',
+        actor: actor('U2'),
+        input: 'Busy channel work',
+      }).expect(201);
+      const told = await claim().expect(200);
+      expect(told.body.interrupted.run.runId).toBe(fence.runId);
+      const work = await claim().expect(200);
+      expect(work.body.run.admission.eventId).toBe('Ev-busy');
+    }),
+  );
+
+  it(
+    'looks on every claim for an hour, then once a minute, and for a day',
+    scoped(async () => {
+      const fence = await waiting('thread');
+      const given = async () => (await claim()).body?.interrupted;
+      clock += 3_600_001;
+      expect(await given()).toBeUndefined();
+      await olderCleanup(fence.runId);
+      expect(await given()).toBeUndefined();
+      clock += 60_000;
+      expect(await given()).toBeDefined();
+      clock += 86_400_000;
+      expect(await given()).toBeUndefined();
+    }),
+  );
+
+  it(
+    'finishes a stop that another server left only once its lease is out, and frees the thread',
+    scoped(async () => {
+      const fence = await preparing('thread');
+      const { runId } = fence;
+      await olderCleanup(runId, false);
+      await post('/runs', {
+        eventId: 'Ev2',
+        externalChannelId: 'C1',
+        externalThreadKey: 'C1:1',
+        externalMessageKey: 'C1:Ev2',
+        actor: actor(),
+        input: 'Are you there?',
+      }).expect(201);
+      await claim().expect(204);
+      expect(await stored(runId)).toMatchObject({
+        state: 'executing',
+        leaseOwner: 'older-cleanup',
+      });
+      clock += 1_001;
+      await claim().expect(204);
+      expect((await stored(runId))?.state).toBe('cancelled');
+      const told = await claim().expect(200);
+      expect(told.body.interrupted).toEqual({ run: expect.objectContaining({ runId }) });
+      await post(`/${runId}/noticed`, { told: true, cleared: true }).expect(204);
+      expect((await claim().expect(200)).body.run.admission.eventId).toBe('Ev2');
+    }),
+  );
+
+  it(
+    'answers Post here as the notice does when the answer was shown as the update stopped it',
+    scoped(async () => {
+      const fence = await start('Ev1');
+      await answer(fence);
+      await olderCleanup(fence.runId);
+      await press(fence.runId).expect(409, { error: 'channel_run_interrupted' });
+      // The press was answered with the sentence, so the claim after it only takes back.
+      await post(`/${fence.runId}/noticed`, { told: true, release: true }).expect(204);
+      expect((await claim().expect(200)).body.interrupted).toMatchObject({ told: true });
+    }),
+  );
+
+  it(
+    'reads no run of the channel that is too old to be told of',
+    scoped(async () => {
+      const long = clock - 30 * 86_400_000;
+      await runs().collection.insertMany(
+        Array.from({ length: 200 }, (_, index) => ({
+          tenantId,
+          channelId: channel.channelId,
+          runId: `old-${index}`,
+          laneId: `held:old-${index}`,
+          sequence: 1,
+          admission: { actor: actor(), eventId: `Old-${index}` },
+          state: 'cancelled',
+          errorCode: 'channel_authority_changed',
+          execution: { apiKeyId: 'gone' },
+          leaseExpiresAt: 0,
+          receivedAt: long,
+          updatedAt: new Date(long),
+        })),
+      );
+      const { db } = mongoose.connection;
+      await db!.command({ profile: 2 });
+      await claim().expect(204);
+      await db!.command({ profile: 0 });
+      const looks = await db!
+        .collection('system.profile')
+        .find({ 'command.filter.state': 'cancelled' })
+        .toArray();
+      expect(looks.map(({ docsExamined }) => docsExamined)).toEqual([0]);
+    }),
+  );
+
+  it(
+    'says nothing of a run whose key is gone by the time of the claim',
+    scoped(async () => {
+      const fence = await waiting('thread');
+      await olderCleanup(fence.runId);
+      keys.clear();
+      await claim().expect(204);
+      expect((await stored(fence.runId))?.notice?.doneAt).toEqual(expect.any(Number));
+    }),
+  );
+});

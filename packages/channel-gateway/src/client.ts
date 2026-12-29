@@ -7,6 +7,7 @@ import {
 } from 'librechat-data-provider';
 import type {
   ChannelRunUnposted,
+  ChannelRunInterrupted,
   ChannelRunActor,
   ChannelRunAdmission,
   ChannelRunView,
@@ -286,15 +287,18 @@ export class ChannelClient extends ServiceClient {
   ): Promise<{ runId: string; duplicate: boolean }> {
     return this.runs('', input, signal);
   }
-  async claim(owner: string, signal?: AbortSignal): Promise<Lease | ChannelRunUnposted | null> {
+  async claim(
+    owner: string,
+    signal?: AbortSignal,
+  ): Promise<Lease | ChannelRunUnposted | ChannelRunInterrupted | null> {
     // `private` says that this gateway keeps the answer of a private run out of the channel.
-    const lease = await this.runs<Lease | ChannelRunUnposted | null>(
+    const lease = await this.runs<Lease | ChannelRunUnposted | ChannelRunInterrupted | null>(
       '/claim',
       { owner, private: true },
       signal,
       null,
     );
-    if (lease === null || 'unposted' in lease) return lease;
+    if (lease === null || 'unposted' in lease || 'interrupted' in lease) return lease;
     if (
       !validFence(lease?.fence, { owner }) ||
       !Number.isSafeInteger(lease.leaseExpiresAt) ||
@@ -303,6 +307,17 @@ export class ChannelClient extends ServiceClient {
       throw new Error('Invalid channel run lease');
     this.assertRun(lease.run, lease.fence.runId);
     return lease;
+  }
+  /**
+   * What became of the notice of a run an update stopped: `told`, the person read it; `cleared`,
+   * nothing is left to do; `release`, the next claim may take it over at once.
+   */
+  noticed(
+    runId: string,
+    outcome: { told?: true; cleared?: true; release?: true },
+    signal?: AbortSignal,
+  ): Promise<null> {
+    return this.runs(`/${encodeURIComponent(runId)}/noticed`, outcome, signal, null);
   }
   /** Whether the person still has to be told that their private run works. */
   async tell(fence: ChannelRunFence, signal?: AbortSignal): Promise<boolean> {

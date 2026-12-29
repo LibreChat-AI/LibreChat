@@ -3386,6 +3386,29 @@ describe('a run that only its person may see', () => {
     expect(finished(f)).toEqual([true]);
   });
 
+  test.each([
+    ['was public before the update', {}, ['eyes', 'hourglass_flowing_sand'], ['active']],
+    ['was private when its person was told', { toldAt: 1 }, [], []],
+  ])(
+    'takes back reactions and status only from a run that %s',
+    async (_, privacy, reactions, statuses) => {
+      const f = privateRun({ first: true, ...privacy });
+      // An earlier claim worked on it and wrote no message.
+      f.lease.fence.epoch = 2;
+      await f.execute();
+      expect(
+        f.slackRequests
+          .filter(({ method }) => method === 'reactions.remove')
+          .map(({ body }) => body.get('name')),
+      ).toEqual(reactions);
+      expect(
+        f.slackRequests
+          .filter(({ method }) => method === 'agents.sessions.setStatus')
+          .map(({ body }) => body.get('status')),
+      ).toEqual(statuses);
+    },
+  );
+
   test('logs once which side to update when the server does not know private runs', async () => {
     const f = fixture();
     f.hooks.claim = () => json({ error: 'invalid_request' }, 400);
@@ -3836,4 +3859,217 @@ describe('a run that only its person may see', () => {
       );
     });
   });
+});
+
+describe('an update stops a run', () => {
+  const interrupted = () => json({ error: 'channel_run_interrupted' }, 409);
+  /** The server side of the stop: from the call named `first` on, every call of the run answers
+   *  that it is over, and a claim hands out its notice until the gateway says nothing is left. */
+  function stopping(first: string) {
+    const f = fixture();
+    f.bundle.gateway.lifecycleReactions = true;
+    f.hooks.advance = () => {
+      f.state.state = 'executing';
+    };
+    const real = f.backend.getMockImplementation()!;
+    const server = {
+      stopped: false,
+      noticed: [] as object[],
+      seen: 0,
+      unsent: undefined as string[] | undefined,
+    };
+    f.backend.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith('/noticed')) {
+        server.noticed.push(JSON.parse(String(init?.body)));
+        return new Response(null, { status: 204 });
+      }
+      // The first advance starts the work, so that there is something to take back.
+      if (path.endsWith(`/${first}`) && (first !== 'advance' || server.seen++))
+        server.stopped = true;
+      if (!server.stopped || path.includes('/service/slack/')) return real(input, init);
+      if (path.endsWith('/claim')) {
+        const done = server.noticed.some((outcome) => 'cleared' in outcome);
+        const told = server.noticed.some((outcome) => 'told' in outcome);
+        return done
+          ? new Response(null, { status: 204 })
+          : json({
+              interrupted: {
+                run: structuredClone(f.state),
+                ...((told || server.unsent) && { told: true }),
+                ...(!told && server.unsent && { unsent: server.unsent }),
+              },
+            });
+      }
+      return interrupted();
+    });
+    const sentences = () =>
+      f.slackRequests.filter(({ body }) => /being updated/.test(body.get('text') ?? ''));
+    const count = (method: string) =>
+      f.slackRequests.filter((request) => request.method === method).length;
+    /** Reactions still on the message. */
+    const working = () => {
+      const on = new Set<string>();
+      for (const { method, body } of f.slackRequests) {
+        if (method === 'reactions.add') on.add(body.get('name')!);
+        if (method === 'reactions.remove') on.delete(body.get('name')!);
+      }
+      return [...on];
+    };
+    /** Messages the run posted where others read, and did not take back. */
+    const left = () => count('chat.postMessage') - count('chat.delete');
+    return { f, server, sentences, count, working, left };
+  }
+
+  /** The run writes its answer, one more word at each poll, and is final after the last one. */
+  function streaming(f: ReturnType<typeof fixture>, texts: string[]) {
+    f.bundle.delivery.preview = channelPreviewConfigSchema.parse({ mode: 'auto' });
+    let poll = 0;
+    f.hooks.advance = () => {
+      const text = texts[poll++];
+      f.state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs: 1 };
+      if (text !== undefined) {
+        f.state.state = 'executing';
+        f.state.live = { text, length: text.length, activity: 'thinking' };
+        return;
+      }
+      f.state.state = 'delivering';
+      delete f.state.live;
+      f.state.snapshot = { ...f.state.snapshot, status: 'completed', text: 'Hello world' };
+    };
+  }
+
+  it.each([
+    'advance',
+    'yield',
+    'renew',
+    'progress/plan',
+    'progress/begin',
+    'progress/settle',
+    'preview/begin',
+  ])(
+    'says it once and leaves nothing that says working, when %s hears of it first',
+    async (first) => {
+      const { f, server, sentences, count, working, left } = stopping(first);
+      if (first === 'renew') f.lease.leaseExpiresAt = Date.now() + 1_500;
+      if (first === 'preview/begin') streaming(f, ['Hello']);
+      await f.worker.tick(f.controller.signal);
+      expect(server.stopped).toBe(true);
+      expect(sentences()).toHaveLength(0);
+      // The turn ends where it heard of the stop: no status says that the agent still thinks.
+      expect(count('chat.update')).toBe(0);
+
+      const next = new AbortController();
+      await f.worker.tick(next.signal);
+      expect(sentences()).toHaveLength(1);
+      expect(working()).toEqual([]);
+      expect(left()).toBe(0);
+      expect(server.noticed).toEqual([{ told: true, cleared: true }]);
+      await expect(f.worker.tick(next.signal)).resolves.toBe(false);
+    },
+    20_000,
+  );
+
+  it('names a file of a posted answer that never followed, once', async () => {
+    const { f, server, sentences } = stopping('claim');
+    server.unsent = ['report.csv'];
+    await f.worker.tick(f.controller.signal);
+    const named = f.slackRequests.filter(({ body }) =>
+      /posted without report\.csv, which could not be sent/.test(body.get('text') ?? ''),
+    );
+    expect(named.map(({ method }) => method)).toEqual(['chat.postEphemeral']);
+    expect(sentences()).toHaveLength(0);
+    expect(server.noticed).toEqual([{ told: true, cleared: true }]);
+  }, 20_000);
+
+  it('takes back what a turn still at work wrote when the claim hears of it first', async () => {
+    const { f, server, sentences, working, left } = stopping('never');
+    const answer = f.backend.getMockImplementation()!;
+    let handedOut = false;
+    f.backend.mockImplementation(async (input, init) => {
+      if (f.state.progress?.externalMessageKey) server.stopped = true;
+      // The server leases the notice, so only one claim gets it while it is worked on.
+      if (server.stopped && new URL(String(input)).pathname.endsWith('/claim')) {
+        if (handedOut) return new Response(null, { status: 204 });
+        handedOut = true;
+      }
+      return answer(input, init);
+    });
+    const done = f.worker.run(f.controller.signal, 2);
+    for (let tries = 0; tries < 80 && !server.noticed.length; tries++) await delay(100);
+    f.controller.abort();
+    await done;
+    expect(sentences()).toHaveLength(1);
+    expect(working()).toEqual([]);
+    expect(left()).toBe(0);
+    expect(server.noticed).toEqual([{ told: true, cleared: true }]);
+  }, 20_000);
+
+  it('keeps the answer that it finished in the streamed message', async () => {
+    const { f, server, count, working } = stopping('commit');
+    streaming(f, ['Hello', 'Hello', 'Hello', 'Hello', 'Hello']);
+    f.hooks.slack = async (method, body) =>
+      slackOK({
+        channel: 'C1',
+        ts: method === 'chat.startStream' ? '555.001' : (body.get('ts') ?? '123.800'),
+      });
+    await f.worker.tick(f.controller.signal);
+    // A long run is given back and claimed again, with the preview in the view of the next turn.
+    f.hooks.claim = () => json({ ...f.lease, run: structuredClone(f.state) });
+    // The server says nothing of a stop when the whole answer is in the channel.
+    server.noticed.push({ told: true });
+    // The yield ended the first signal, so the later turns get their own.
+    const next = new AbortController();
+    await f.worker.tick(next.signal);
+    expect(server.stopped).toBe(true);
+    await f.worker.tick(next.signal);
+    expect(f.state.receipts[0]).toMatchObject({
+      outcome: 'confirmed',
+      externalMessageKey: 'C1:555.001',
+    });
+    expect(
+      f.slackRequests
+        .filter(({ method }) => method === 'chat.delete')
+        .map(({ body }) => body.get('ts')),
+    ).not.toContain('555.001');
+    expect(count('chat.startStream')).toBe(1);
+    expect(working()).toEqual([]);
+    expect(server.noticed.at(-1)).toEqual({ told: true, cleared: true });
+  }, 20_000);
+
+  it('does not repeat the sentence a button press answered with', async () => {
+    const { f, server, sentences } = stopping('claim');
+    server.noticed.push({ told: true, release: true });
+    await f.worker.tick(f.controller.signal);
+    expect(sentences()).toHaveLength(0);
+    expect(server.noticed.at(-1)).toEqual({ told: true, cleared: true });
+  });
+
+  it('keeps the notice open while Slack cannot take back a message or deliver it', async () => {
+    const { f, server, sentences } = stopping('claim');
+    f.state.progress = {
+      revision: 1,
+      rendererVersion: 'v1',
+      text: 'Working',
+      outcome: 'confirmed',
+      attempts: 1,
+      externalMessageKey: 'C1:123.999',
+    };
+    let down = ['chat.delete', 'chat.postEphemeral'];
+    f.hooks.slack = async (method) =>
+      down.includes(method)
+        ? json({ ok: false, error: 'internal_error' }, 500)
+        : slackOK({ channel: 'C1', ts: '123.800' });
+    await f.worker.tick(f.controller.signal);
+    expect(server.noticed).toEqual([]);
+
+    down = ['chat.delete'];
+    await f.worker.tick(f.controller.signal);
+    expect(server.noticed).toEqual([{ told: true }]);
+
+    down = [];
+    await f.worker.tick(f.controller.signal);
+    expect(server.noticed.at(-1)).toEqual({ told: true, cleared: true });
+    expect(sentences().length).toBeGreaterThan(0);
+  }, 20_000);
 });

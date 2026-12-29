@@ -105,6 +105,7 @@ describe('channel run retry and conversationUrl', () => {
       admit,
       claim,
       decidePrivacy: claim,
+      findInterrupted: jest.fn(async () => null),
     } as unknown as ChannelRunStorage;
     const config = channelConfigSchema.parse({ enabled: true });
     const handlers = createChannelRunHandlers({
