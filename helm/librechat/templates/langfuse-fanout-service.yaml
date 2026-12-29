@@ -1,4 +1,4 @@
-{{- if .Values.langfuseFanout.enabled }}
+{{- if (.Values.langfuseFanout).enabled }}
 apiVersion: v1
 kind: Service
 metadata:
