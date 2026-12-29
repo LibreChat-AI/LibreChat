@@ -729,10 +729,12 @@ export default function ToolCallGroup({
     );
   }
   /** The label of a lone call says so, unless it was written for it. */
-  if (activitySummary.notRunCount > 0 && (count > 1 || activityLabelText.length > 0)) {
-    groupDetailParts.push(
-      localize('com_ui_n_actions_not_run', { 0: String(activitySummary.notRunCount) }),
-    );
+  const notRunNote =
+    activitySummary.notRunCount > 0 && (count > 1 || activityLabelText.length > 0)
+      ? localize('com_ui_n_actions_not_run', { 0: String(activitySummary.notRunCount) })
+      : '';
+  if (notRunNote !== '') {
+    groupDetailParts.push(notRunNote);
   }
   /** A lone call says so on its own row, so its header adds no count. */
   const emptyNote =
@@ -763,8 +765,10 @@ export default function ToolCallGroup({
     .filter(Boolean)
     .join(', ');
   const visibleGroupDetail = groupDetailParts
-    .filter((part) => part && part !== failedNote && part !== emptyNote)
+    .filter((part) => part && part !== failedNote && part !== emptyNote && part !== notRunNote)
     .join(' · ');
+  /** Never cut. In the order of the phase header. */
+  const headerNote = [emptyNote, notRunNote].filter(Boolean).join(' · ');
   /** Single category glyph for homogeneous groups (else StackedToolIcons). */
   let CategoryIcon = ListChecks;
   if (allSubagents) {
@@ -806,7 +810,7 @@ export default function ToolCallGroup({
         <ToolGroupHeader
           label={groupLabel}
           detail={visibleGroupDetail}
-          note={emptyNote}
+          note={headerNote}
           doubt={doubtfulCount > 0 && <DoubtCount count={doubtfulCount} />}
           ariaLabel={groupAriaLabel}
           expanded={isExpanded}
