@@ -16,6 +16,8 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  /** The last request takes its count back after its answer, which needs the connection. */
+  await new Promise((resolve) => setTimeout(resolve, 200));
   await closeRedisClients(clients);
 });
 

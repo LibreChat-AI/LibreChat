@@ -1,4 +1,5 @@
 const fs = require('fs');
+const { cleanMongoUri } = require('@librechat/data-schemas');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
@@ -107,7 +108,7 @@ function getBaseEnv() {
     NODE_ENV: 'CI',
     HOST: process.env.E2E_HOST || host,
     PORT: process.env.E2E_PORT || port,
-    MONGO_URI: process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/LibreChat-e2e',
+    MONGO_URI: cleanMongoUri(process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/LibreChat-e2e'),
     DOMAIN_CLIENT: process.env.E2E_DOMAIN_CLIENT || baseURL,
     DOMAIN_SERVER: process.env.E2E_DOMAIN_SERVER || baseURL,
     E2E_RUNTIME_ENV_PATH:

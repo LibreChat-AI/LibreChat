@@ -105,6 +105,7 @@ const ephemeralRunAccess = createEphemeralRunAccess({
 const queuedTurnLifecycle = createAgentQueuedTurnLifecycle({
   methods,
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
+  getGenerationEpoch: (conversationId) => GenerationJobManager.getGenerationEpoch(conversationId),
   completeSteerHandoff: (handoff) =>
     completePromotedSteerHandoff(GenerationJobManager.steering, handoff),
   authorizeEphemeralRun: ephemeralRunAccess.authorize,

@@ -1,4 +1,5 @@
 const fs = require('fs');
+const { cleanMongoUri } = require('@librechat/data-schemas');
 const http = require('http');
 const net = require('net');
 const path = require('path');
@@ -133,7 +134,7 @@ function writeRuntimeEnv(extra = {}) {
 }
 
 async function maybeStartMemoryMongo() {
-  const mongoUri = process.env.MONGO_URI ?? DEFAULT_MONGO_URI;
+  const mongoUri = cleanMongoUri(process.env.MONGO_URI ?? DEFAULT_MONGO_URI);
   const mode = process.env.E2E_USE_MEMORY_MONGO ?? 'auto';
 
   if (mode === 'false') {

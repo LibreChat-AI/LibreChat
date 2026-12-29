@@ -106,10 +106,12 @@ function resolverMethods() {
       }),
     ),
     releaseAgentQueuedTurn: jest.fn(async () => ({ outcome: 'released' as const, turn })),
-    beginAgentQueuedTurnAdmission: jest.fn(async () => ({
-      outcome: 'started' as const,
-      turn,
-    })),
+    beginAgentQueuedTurnAdmission: jest.fn(
+      async (..._args: Parameters<AgentQueuedTurnMethods['beginAgentQueuedTurnAdmission']>) => ({
+        outcome: 'started' as const,
+        turn,
+      }),
+    ),
     getEffectiveAgentQueuedTurnPredecessor: jest.fn(
       async (
         ..._args: Parameters<AgentQueuedTurnMethods['getEffectiveAgentQueuedTurnPredecessor']>
@@ -538,6 +540,38 @@ describe('Agent queued-turn continuation', () => {
       status: 'settled',
     });
     expect(spies.markAgentQueuedTurnAdmitted).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['one that has settled', { status: 'complete' }, NOW + 50],
+    ['one whose job expired', null, NOW + 50],
+    [
+      'none when this delivery started it',
+      { status: 'complete', metadata: { idempotencyClientRequestId: 'trigger-1' } },
+      undefined,
+    ],
+  ])('admits behind the latest generation: %s', async (_case, job, latest) => {
+    const { methods, spies } = resolverMethods();
+    const reads: string[] = [];
+    const resolve = createAgentQueuedTurnResolver({
+      methods,
+      getGenerationJob: async () => {
+        reads.push('job');
+        return job;
+      },
+      getGenerationEpoch: async () => {
+        reads.push('epoch');
+        return NOW + 50;
+      },
+      now: () => NOW,
+      claimBy: 'worker-1',
+    });
+
+    await resolve(envelope(), { idempotencyKey: 'trigger-1' });
+
+    const [[input]] = spies.beginAgentQueuedTurnAdmission.mock.calls;
+    expect(input.settledGenerationCreatedAt).toBe(latest);
+    expect(reads).toEqual(['epoch', 'job']);
   });
 
   it('uses the latest admitted queued generation as the effective predecessor epoch', async () => {

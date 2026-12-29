@@ -7,6 +7,7 @@ import { createAgentApiKeyMethods } from './agentApiKey';
 import { createChannelRunStorage } from './channelRun';
 import { createAgentChannelMethods } from './channel';
 import { retireAgentChannel } from './channelScope';
+import { cleanMongoUri } from '~/utils/mongoUri';
 import { createModels } from '~/models';
 
 jest.mock('~/config/winston', () => ({
@@ -28,7 +29,7 @@ describe('on engines without transactions', () => {
     mongo = await MongoMemoryServer.create();
     await standalone.connect(mongo.getUri(), { autoIndex: false });
     if (ferret)
-      await ferret.connect(process.env.FERRETDB_URI!, {
+      await ferret.connect(cleanMongoUri(process.env.FERRETDB_URI!), {
         dbName: `guards_${randomUUID().replace(/-/g, '')}`,
         autoIndex: false,
       });

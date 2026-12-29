@@ -8,6 +8,7 @@
  */
 export default {
   rootDir: '../..',
+  setupFiles: ['<rootDir>/misc/mongo.cjs'],
   testMatch: ['<rootDir>/misc/ferretdb/**/*.ferretdb.spec.ts'],
   moduleNameMapper: {
     '^@src/(.*)$': '<rootDir>/src/$1',

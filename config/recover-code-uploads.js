@@ -2,7 +2,7 @@ require('dotenv').config();
 process.env.MONGO_AUTO_INDEX = 'false';
 process.env.MONGO_AUTO_CREATE = 'false';
 const mongoose = require('mongoose');
-const { recoverStuckCodeUploads } = require('@librechat/data-schemas');
+const { cleanMongoUri, recoverStuckCodeUploads } = require('@librechat/data-schemas');
 const { runCodeUploadRecoveryCommand } = require('@librechat/api/cli');
 const { exitWhenFlushed } = require('./helpers');
 
@@ -12,7 +12,7 @@ runCodeUploadRecoveryCommand(process.argv.slice(2), {
       throw new Error('MONGO_URI is required');
     }
     // Maintenance owns one primary connection; do not import application bootstrapping or seeders.
-    await mongoose.connect(process.env.MONGO_URI, {
+    await mongoose.connect(cleanMongoUri(process.env.MONGO_URI), {
       autoIndex: false,
       autoCreate: false,
       readPreference: 'primary',

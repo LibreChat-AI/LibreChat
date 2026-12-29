@@ -1,6 +1,7 @@
-import { logger } from '@librechat/data-schemas';
 import { rateLimitSchema } from 'librechat-data-provider';
+import { logger, AppService } from '@librechat/data-schemas';
 import { checkRangeSettings } from '../middleware/range';
+import { performStartupChecks } from './checks';
 import { handleRateLimits } from './limits';
 
 const names = ['IPV6_RANGE_PREFIX', 'IPV6_RANGE_SIGN_IN_FACTOR', 'IPV6_RANGE_ACCOUNT_FACTOR'];
@@ -72,5 +73,39 @@ describe('checkRangeSettings', () => {
         IPV6_RANGE_ACCOUNT_FACTOR: '',
       }),
     ).toEqual([]);
+  });
+});
+
+describe('range settings at startup', () => {
+  const original = process.env;
+  let warn: jest.SpyInstance;
+
+  beforeEach(() => {
+    process.env = { ...original, IPV6_RANGE_PREFIX: '65', IPV6_RANGE_SIGN_IN_FACTOR: 'off' };
+    delete process.env.IPV6_RANGE_ACCOUNT_FACTOR;
+    jest.spyOn(global, 'fetch').mockRejectedValue(new Error('no RAG API'));
+    warn = jest.spyOn(logger, 'warn').mockReturnValue(logger);
+  });
+
+  afterEach(() => {
+    process.env = original;
+    jest.restoreAllMocks();
+  });
+
+  const warned = () =>
+    warn.mock.calls
+      .map(([line]) => String(line).match(/IPV6_RANGE_\w+/)?.[0])
+      .filter((name) => name !== undefined);
+
+  it('names every variable that is not understood, also without a librechat.yaml', async () => {
+    await performStartupChecks();
+    expect(warned()).toEqual(['IPV6_RANGE_PREFIX', 'IPV6_RANGE_SIGN_IN_FACTOR']);
+  });
+
+  it('checks after librechat.yaml has replaced what it sets', async () => {
+    const rateLimits = rateLimitSchema.parse({ ipv6Range: { signInFactor: 3 } });
+    const config = { rateLimits };
+    await performStartupChecks(await AppService({ config }));
+    expect(warned()).toEqual(['IPV6_RANGE_PREFIX']);
   });
 });
