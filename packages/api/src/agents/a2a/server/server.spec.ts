@@ -113,6 +113,25 @@ const APPROVAL = {
   ],
 } as never;
 
+const TOOL_INPUT = {
+  type: 'tool_input' as const,
+  id: 'batch',
+  requests: [
+    {
+      tool_call_id: 'secret-call',
+      name: 'secret-tool',
+      arguments: {},
+      round: 1,
+      request: {
+        server: 'secret-server',
+        questions: [
+          { key: 'q', kind: 'link' as const, message: 'secret?', url: 'https://secret.example' },
+        ],
+      },
+    },
+  ],
+};
+
 const SECRET = /secret/i;
 
 it('answers 404 while either switch is off, before it looks at the key', async () => {
@@ -476,6 +495,35 @@ describe('a pause', () => {
     expect(silent.text.match(/^data: /gm)).toHaveLength(1);
     const canceled = await cancel(client, task.id);
     expect(canceled.status?.state).toBe(CANCELED);
+  });
+
+  it('for what a tool asks cannot be answered by a caller, and says nothing of it', async () => {
+    const { connect, state, decisions, call } = await serve();
+    const client = await connect(key.key);
+    state.generate = ({ pause }) => pause(TOOL_INPUT);
+    const task = await send(client, 'Pay it');
+    expect(task.status?.state).toBe(AUTH_REQUIRED);
+    expect(statusText(task)).toContain("needs an answer from the account's owner");
+    expect(statusText(task)).toContain(`https://chat.example/responses/${task.id}/review`);
+    expect(JSON.stringify(task)).not.toMatch(SECRET);
+    const message = {
+      messageId: 'a',
+      role: 'ROLE_USER',
+      parts: [{ text: 'done' }],
+      taskId: task.id,
+    };
+    const { text } = await call(key.key, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'SendMessage',
+      params: { message },
+    });
+    expect(JSON.parse(text).error).toMatchObject({
+      code: -32004,
+      message: expect.stringContaining('can answer this'),
+    });
+    expect(decisions).toHaveLength(0);
+    expect((await cancel(client, task.id)).status?.state).toBe(CANCELED);
   });
 
   it('that nobody decides in time ends the task', async () => {

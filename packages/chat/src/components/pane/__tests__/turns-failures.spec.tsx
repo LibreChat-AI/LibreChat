@@ -38,6 +38,29 @@ describe('a failure the reader can do something about', () => {
     ['a limit without a name', { status: 429 }, { cause: 'limit' }, 'com_ui_chat_limit_reached'],
   ];
 
+  it('returns the text when a new chat starts with a streamed limit refusal', async () => {
+    const body =
+      'event: error\ndata: ' + JSON.stringify({ text: JSON.stringify(limited) }) + '\n\n';
+    harness.routes['POST /api/agents/chat/openAI'] = { body };
+    const chat = create();
+    render(harness.panel(chat));
+    await ready(chat);
+    type('Hello');
+    submit();
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_chat_limit_reached');
+    expect(field()).toHaveValue('Hello');
+  });
+
+  it('does not present a timeout as a definite refusal to the host', async () => {
+    harness.routes['POST /api/agents/chat/openAI'] = { status: 408 };
+    const chat = create();
+    render(harness.panel(chat));
+    await ready(chat);
+    await act(async () => {
+      await expect(chat.send('Hello')).resolves.toEqual({ accepted: false, code: 'unconfirmed' });
+    });
+  });
+
   it.each(refusals)('names %s of a message', async (_name, answer, told, notice) => {
     harness.routes['POST /api/agents/chat/openAI'] = answer;
     const chat = create();

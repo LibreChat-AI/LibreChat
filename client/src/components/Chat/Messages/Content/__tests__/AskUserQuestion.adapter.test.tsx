@@ -6,13 +6,13 @@ import AskUserQuestions from '../AskUserQuestions';
 import ApprovalProvider from '../ApprovalContext';
 import AskUserQuestion from '../AskUserQuestion';
 
-const mockMutate = jest.fn();
+const mockMutate = jest.fn((_body: object) => new Promise<void>(() => undefined));
 
 jest.mock('~/data-provider', () => ({
   useCachedMessages: () => ({ data: null }),
-  useSubmitToolApprovalMutation: () => ({ mutate: jest.fn() }),
-  useSubmitAskAnswerMutation: () => ({ mutate: mockMutate }),
-  useSubmitToolInputsMutation: () => ({ mutate: jest.fn() }),
+  useSubmitToolApprovalMutation: () => ({ mutateAsync: jest.fn() }),
+  useSubmitAskAnswerMutation: () => ({ mutateAsync: mockMutate }),
+  useSubmitToolInputsMutation: () => ({ mutateAsync: jest.fn() }),
 }));
 
 const conversation = {
@@ -81,7 +81,6 @@ describe('ask card adapters', () => {
         actionId: 'ask-1',
         answer: 'staging',
       }),
-      expect.any(Object),
     );
   });
 
@@ -109,7 +108,6 @@ describe('ask card adapters', () => {
         actionId: 'ask-batch',
         answers: { confirm: 'yes' },
       }),
-      expect.any(Object),
     );
   });
 });

@@ -104,6 +104,8 @@ export interface SteerHost {
   useCancelQueuedTurn(): (input: {
     conversationId: string;
     queuedTurnId: string;
+    /** The message is sent at once instead: the ones queued behind it wait for its reply. */
+    resend?: boolean;
   }) => Promise<TAgentQueuedTurnReceipt>;
   /** The server's queued-turn receipts for a conversation, polled while any is unresolved. */
   useQueuedTurns(

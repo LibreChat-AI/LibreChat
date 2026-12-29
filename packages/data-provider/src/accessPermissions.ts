@@ -43,6 +43,8 @@ export enum ResourceType {
   ARTIFACT = 'artifact',
   /** A chat project: shared instructions and files. Its chats stay private to their authors. */
   PROJECT = 'project',
+  /** A plugin a person added: one stored package that everybody who has it reads. */
+  PLUGIN = 'plugin',
   SHARED_LINK = 'sharedLink',
   SLACK_BOT = 'slackBot',
   /** An agent events connection: a provider install or webhook source agents subscribe through. */
@@ -98,6 +100,9 @@ export enum AccessRoleIds {
   PROJECT_VIEWER = 'project_viewer',
   PROJECT_EDITOR = 'project_editor',
   PROJECT_OWNER = 'project_owner',
+  PLUGIN_VIEWER = 'plugin_viewer',
+  PLUGIN_EDITOR = 'plugin_editor',
+  PLUGIN_OWNER = 'plugin_owner',
   SHARED_LINK_VIEWER = 'sharedLink_viewer',
   SHARED_LINK_OWNER = 'sharedLink_owner',
   SLACK_BOT_MANAGER = 'slackBot_manager',

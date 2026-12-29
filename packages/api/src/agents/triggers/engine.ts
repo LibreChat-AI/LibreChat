@@ -985,6 +985,30 @@ export function createAgentTriggerDeliveryEngine(
     });
   };
 
+  /** Handles a claimed delivery and keeps its slot taken until then. */
+  const startDelivery = (delivery: AgentTriggerDeliveryRecord): Promise<void> => {
+    const userId = String(delivery.user);
+    const task = processDelivery(delivery).catch((error) => {
+      logger.error('[agent-triggers] delivery processing failed:', error);
+    });
+    const tracked = task.finally(() => {
+      processing.delete(tracked);
+      const userProcessing = processingByUser.get(userId);
+      userProcessing?.delete(tracked);
+      if (userProcessing?.size === 0) {
+        processingByUser.delete(userId);
+      }
+      if (started && !stopped) {
+        queueMicrotask(wake);
+      }
+    });
+    processing.add(tracked);
+    const userProcessing = processingByUser.get(userId) ?? new Set<Promise<void>>();
+    userProcessing.add(tracked);
+    processingByUser.set(userId, userProcessing);
+    return tracked;
+  };
+
   const runClaimPass = async (): Promise<ClaimPassResult> => {
     if (stopped) {
       return { count: 0, processing: [] };
@@ -994,55 +1018,25 @@ export function createAgentTriggerDeliveryEngine(
       return { count: 0, processing: [] };
     }
 
-    const deliveries: AgentTriggerDeliveryRecord[] = [];
-    try {
-      const first = await claimOne();
-      if (first == null) {
-        return { count: 0, processing: [] };
-      }
-      deliveries.push(first);
-    } catch (error) {
-      logger.error('[agent-triggers] delivery claim failed:', error);
-      return { count: 0, processing: [], claimFailed: true };
-    }
-
-    if (openSlots > 1) {
-      const claimed = await Promise.allSettled(
-        Array.from({ length: openSlots - 1 }, () => claimOne()),
-      );
-      for (const result of claimed) {
-        if (result.status === 'fulfilled' && result.value != null) {
-          deliveries.push(result.value);
-        } else if (result.status === 'rejected') {
-          logger.error('[agent-triggers] delivery claim failed:', result.reason);
-        }
-      }
-    }
-
     const batch: Promise<void>[] = [];
-    for (const delivery of deliveries) {
-      const userId = String(delivery.user);
-      const task = processDelivery(delivery).catch((error) => {
-        logger.error('[agent-triggers] delivery processing failed:', error);
-      });
-      const tracked = task.finally(() => {
-        processing.delete(tracked);
-        const userProcessing = processingByUser.get(userId);
-        userProcessing?.delete(tracked);
-        if (userProcessing?.size === 0) {
-          processingByUser.delete(userId);
+    /* Most messages come alone. The first starts as soon as it is claimed, and only a second one
+     * sends all other free slots looking, so that a lone message costs one empty search. */
+    for (const searches of [1, 1, openSlots - 2]) {
+      if (searches <= 0 || openSlots === batch.length || stopped) break;
+      const claims = await Promise.allSettled(Array.from({ length: searches }, () => claimOne()));
+      let found = 0;
+      for (const claim of claims) {
+        if (claim.status === 'rejected') {
+          logger.error('[agent-triggers] delivery claim failed:', claim.reason);
+          if (batch.length === 0) return { count: 0, processing: [], claimFailed: true };
+        } else if (claim.value != null) {
+          batch.push(startDelivery(claim.value));
+          found += 1;
         }
-        if (started && !stopped) {
-          queueMicrotask(wake);
-        }
-      });
-      processing.add(tracked);
-      const userProcessing = processingByUser.get(userId) ?? new Set<Promise<void>>();
-      userProcessing.add(tracked);
-      processingByUser.set(userId, userProcessing);
-      batch.push(tracked);
+      }
+      if (found < searches) break;
     }
-    return { count: deliveries.length, processing: batch };
+    return { count: batch.length, processing: batch };
   };
 
   const claimAvailable = withDetachedTelemetry((): Promise<ClaimPassResult> => {

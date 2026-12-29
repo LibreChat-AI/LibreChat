@@ -118,6 +118,7 @@ const {
   enqueueAgentTrigger,
   isAgentTriggerServiceReady,
   expediteCompletionWakeups,
+  fillEventPlace,
 } = require('./services/Agents/triggers');
 const {
   initializeBackgroundResponses,
@@ -450,7 +451,11 @@ const startServer = async () => {
     createRunQueueRouter({
       signingSecret,
       settings: () => readHostSettings(appConfig),
-      service: { enqueue: enqueueAgentTrigger, expediteCompletionWakeups },
+      service: {
+        enqueue: enqueueAgentTrigger,
+        expediteCompletionWakeups,
+        fillPlace: fillEventPlace,
+      },
       signIn: require('./services/Agents/signin'),
       secrets: require('./services/Agents/secrets'),
       approvals: require('./services/Agents/secrets'),
@@ -567,6 +572,7 @@ const startServer = async () => {
   app.use('/api/prompts', routes.prompts);
   app.use('/api/skills', routes.skills);
   app.use('/api/artifacts', routes.exhibits);
+  app.use('/api/agent-plugins', routes.agentPlugins);
   app.use('/api/categories', routes.categories);
   app.use('/api/endpoints', routes.endpoints);
   app.use('/api/balance', routes.balance);

@@ -14,6 +14,7 @@ import {
   encodeResizedImageBuffer,
   prepareGeneratedImage,
   saveDirectGeneratedImage,
+  prepareUploadedImageBuffer,
   writeGeneratedImageFile,
 } from '../resize';
 import {
@@ -438,6 +439,52 @@ describe('Content Credentials on generated images', () => {
       resize: false,
     });
     await expect(save(() => Promise.reject(new Error('too large')))).resolves.toBe('streamed');
+  });
+
+  it.each<
+    [
+      string,
+      { recorded?: boolean; label?: boolean; resized?: boolean; maxSizeMB?: number },
+      string[],
+      boolean,
+    ]
+  >([
+    ['opened and stored as it is', { recorded: true }, ['c2pa.opened'], true],
+    ['made by the service', {}, ['c2pa.created'], false],
+    ['labelled', { recorded: true, label: true }, ['c2pa.opened', 'c2pa.addedText'], false],
+    ['resized before', { recorded: true, resized: true }, ['c2pa.opened'], false],
+    ['stored without its record', { recorded: true, maxSizeMB: 0.001 }, ['c2pa.opened'], false],
+  ])(
+    'tells whether every action is listed for an image %s',
+    async (_case, { recorded, label = false, resized, maxSizeMB }, actions, complete) => {
+      const buffer = recorded ? await makeRecorded(original) : original;
+
+      const image = await prepareUploadedImageBuffer(
+        { buffer },
+        {
+          resized,
+          toolName: 'flux',
+          context: FileContext.image_generation,
+          setting: settings({ maxSizeMB }, label),
+        },
+      );
+
+      await expect(readRecord(image.buffer)).resolves.toMatchObject({
+        state: 'Valid',
+        actionLists: [{ created: true, complete, actions }],
+      });
+    },
+  );
+
+  it('does not call the list complete for an image that was only re-encoded', async () => {
+    const recorded = await makeRecorded(original);
+
+    const image = await prepare(recorded, 'flux', settings({}, false));
+
+    await expect(readRecord(image.buffer)).resolves.toMatchObject({
+      state: 'Valid',
+      actionLists: [{ created: true, complete: false, actions: ['c2pa.opened'] }],
+    });
   });
 
   it('never tells clients how images are signed', () => {

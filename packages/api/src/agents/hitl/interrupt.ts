@@ -1,16 +1,12 @@
-import type { HumanInterruptPayload, RunInterruptResult } from '@librechat/agents';
+import type { RunInterruptResult } from '@librechat/agents';
+import type { Agents } from 'librechat-data-provider';
 
-/**
- * A pause that a review can settle. The SDK also has `tool_input`, which only a run with `toolsAsk`
- * can raise: a web chat, where the person answers under the tool call.
- */
-export type ReviewInterrupt = RunInterruptResult<
-  Exclude<HumanInterruptPayload, { type: 'tool_input' }>
->;
+/** A pause that a review can settle. What a tool asks is a form that our tool handler has read. */
+export type ReviewInterrupt = RunInterruptResult<Agents.HumanInterruptPayload>;
 
 export function isReviewInterrupt(
-  interrupt: RunInterruptResult | undefined,
+  interrupt: Partial<RunInterruptResult<{ type?: string }>> | undefined,
 ): interrupt is ReviewInterrupt {
   const type = interrupt?.payload?.type;
-  return type === 'tool_approval' || type === 'ask_user_question';
+  return type === 'tool_approval' || type === 'ask_user_question' || type === 'tool_input';
 }

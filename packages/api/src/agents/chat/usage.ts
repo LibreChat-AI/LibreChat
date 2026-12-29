@@ -10,6 +10,7 @@ import type { AllMethods, AppConfig } from '@librechat/data-schemas';
 import type {
   RecordUsageDeps,
   RecordUsageParams,
+  RecordUsageResult,
   FallbackTokenUsageParams,
   DetachedSubagentUsageRecorderParams,
 } from '../usage';
@@ -18,9 +19,11 @@ import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { BulkWriteDeps, PricingFns } from '../transactions';
 import type { EndpointTokenConfig } from '~/types/tokens';
 import type { sendEvent } from '~/utils/events';
+import type { UsageCharger } from '../charger';
 import type { TurnScope } from '../scope';
 import {
   computeUsageCostUSD,
+  recordCollectedUsage,
   hasRecordedPrimaryUsage,
   buildModelEndUsageEvent,
   resolveAgentTokenConfig,
@@ -29,6 +32,7 @@ import {
 } from '../usage';
 import { countFormattedMessageTokens } from '../client';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { createUsageCharger } from '../charger';
 import { readChatTurnState } from './state';
 
 /** The database methods a chat turn bills with. */
@@ -187,6 +191,38 @@ export function collectedUsageParams(turn: TurnUsage, charge: CollectedCharge): 
     ...(crossEndpoint
       ? {}
       : { resolveEndpointTokenConfig: (usage: UsageMetadata) => agentRates(turn.rates, usage) }),
+  };
+}
+
+export interface TurnCharger extends Pick<UsageCharger, 'handlers' | 'sink'> {
+  /** Charges what is left at the end of the turn, and notes on the client what the answer took. */
+  settle: () => Promise<void>;
+}
+
+/** Charges the model calls of a chat turn as they end, taken from what the turn holds. */
+export function createTurnCharger(
+  methods: ChargeMethods,
+  client: UsageClient & { collectedUsage: UsageMetadata[]; usage?: RecordUsageResult },
+  charge: Pick<CollectedCharge, 'balance' | 'transactions'> & { signal?: AbortSignal },
+): TurnCharger {
+  const { signal, balance, transactions } = charge;
+  const { settle, handlers, sink } = createUsageCharger({
+    signal,
+    collectedUsage: client.collectedUsage,
+    record: (collectedUsage, context) => {
+      const turn = turnUsage(client);
+      return recordCollectedUsage(usageDeps(methods), {
+        ...collectedUsageParams(turn, { collectedUsage, context, balance, transactions }),
+        hold: readChatTurnState(turn.caller).hold,
+      });
+    },
+  });
+  return {
+    sink,
+    handlers,
+    settle: async () => {
+      client.usage = (await settle(signal?.aborted === true)) ?? client.usage;
+    },
   };
 }
 

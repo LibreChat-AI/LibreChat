@@ -225,7 +225,7 @@ export function createAgentRunBalance(deps: AgentRunBalanceDeps): AgentRunBalanc
     txData: Parameters<typeof reserve>[1],
   ): Promise<HeldBalance | undefined> => {
     const held = await reserve(owner, txData, deps);
-    if (held) updateChatTurnState(owner.req, { heldCredits: held.credits });
+    if (held) updateChatTurnState(owner.req, { heldCredits: held.credits, hold: held.hold });
     return held;
   };
 
@@ -328,8 +328,11 @@ export function createAgentRunBalance(deps: AgentRunBalanceDeps): AgentRunBalanc
         }
         const credits = paused.metadata.pendingAction?.heldCredits;
         await withBalanceReservations(async (holds) => {
+          let held: HeldBalance | undefined;
           try {
-            await holds.track(reserveCredits({ req, res, user, appConfig: req.config }, credits));
+            held = await holds.track(
+              reserveCredits({ req, res, user, appConfig: req.config }, credits),
+            );
           } catch (error) {
             if (!isRefusal(error)) return next(error);
             const generationProtocolVersion = getProtocol(req, paused);
@@ -337,7 +340,7 @@ export function createAgentRunBalance(deps: AgentRunBalanceDeps): AgentRunBalanc
             res.status(429).json({ code: ViolationTypes.TOKEN_BALANCE, generationProtocolVersion });
             return;
           }
-          updateChatTurnState(req, { heldCredits: credits });
+          updateChatTurnState(req, { heldCredits: credits, hold: held?.hold });
           await resume(req, res, next);
         });
       },
@@ -369,7 +372,7 @@ export function createAgentRunBalance(deps: AgentRunBalanceDeps): AgentRunBalanc
         { user: admission.record.userId, handoverId: admission.resume.intentId, credits },
         { ...deps, balanceConfig },
       );
-      if (held) updateChatTurnState(req, { heldCredits: credits });
+      if (held) updateChatTurnState(req, { heldCredits: credits, hold: held.hold });
       return held;
     },
     releaseDecision: async (record) => {

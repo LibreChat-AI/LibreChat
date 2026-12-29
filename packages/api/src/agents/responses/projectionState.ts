@@ -1,4 +1,4 @@
-import type { TResponseUsage, ToolCause, ToolRating } from 'librechat-data-provider';
+import type { Agents, ToolCause, ToolRating, TResponseUsage } from 'librechat-data-provider';
 import type { IAgentEventActorContextMeta } from '@librechat/data-schemas';
 import type { ResponseReasoningReceipt, ForwardedCall, RunSummary, Response } from './types';
 import type { GoogleThoughtSignatures } from '~/endpoints/google/signatures';
@@ -13,6 +13,7 @@ import {
   responseSignatures,
   responseContextMeta,
   responseForwards,
+  responseInputs,
   responseCacheReset,
   responseUsageRecord,
   responsePrivateReasoning,
@@ -29,6 +30,7 @@ export interface ResponseTurnProjectionState {
   causes?: Array<[callId: string, cause: ToolCause]>;
   ratings?: Array<[callId: string, rating: ToolRating]>;
   forwards?: Array<[callId: string, call: ForwardedCall]>;
+  inputs?: Array<[callId: string, inputs: Agents.ToolInputRecord[]]>;
   contextMeta?: IAgentEventActorContextMeta;
   signatures?: GoogleThoughtSignatures;
   usage?: UsageRecord;
@@ -67,6 +69,7 @@ export function captureResponseProjectionState(
   const causes = [...(response[responseCauses] ?? [])];
   const ratings = [...(response[responseRatings] ?? [])];
   const forwards = [...(response[responseForwards] ?? [])];
+  const inputs = [...(response[responseInputs] ?? [])];
   const contextMeta = response[responseContextMeta];
   const signatures = response[responseSignatures];
   const usage = response[responseUsageRecord];
@@ -77,6 +80,7 @@ export function captureResponseProjectionState(
     ...(causes.length && { causes }),
     ...(ratings.length && { ratings }),
     ...(forwards.length && { forwards }),
+    ...(inputs.length && { inputs }),
     ...(contextMeta && { contextMeta }),
     ...(signatures && fitsSignatures(signatures) && { signatures }),
     ...(usage && { usage }),
@@ -122,6 +126,7 @@ export function readResponseProjectionState(
     causes = [],
     ratings = [],
     forwards = [],
+    inputs = [],
     signatures,
     usage,
     cacheReset,
@@ -138,6 +143,8 @@ export function readResponseProjectionState(
     !Array.isArray(ratings) ||
     !Array.isArray(forwards) ||
     forwards.some((entry) => !entry?.[0] || typeof entry[1]?.dispatched?.name !== 'string') ||
+    !Array.isArray(inputs) ||
+    inputs.some((entry) => !entry?.[0] || !Array.isArray(entry[1])) ||
     (signatures !== undefined && (signatures === null || typeof signatures !== 'object')) ||
     (usage !== undefined && (usage === null || typeof usage !== 'object')) ||
     (cacheReset !== undefined && !Array.isArray(cacheReset)) ||
@@ -191,6 +198,7 @@ export function readResponseProjectionState(
   if (causes.length) response[responseCauses] = new Map(causes);
   if (ratings.length) response[responseRatings] = new Map(ratings);
   if (forwards.length) response[responseForwards] = new Map(forwards);
+  if (inputs.length) response[responseInputs] = new Map(inputs);
   if (contextMeta) response[responseContextMeta] = contextMeta;
   if (signatures) response[responseSignatures] = signatures;
   if (usage) response[responseUsageRecord] = usage;
@@ -271,6 +279,9 @@ export function composeResponseCalls(
     ...(current[responseForwards] ?? []),
   ]);
   if (forwards.size) result[responseForwards] = forwards;
+  /** Only the part after a pause knows its answer, and it starts from the ones before. */
+  const inputs = current[responseInputs] ?? previous[responseInputs];
+  if (inputs?.size) result[responseInputs] = inputs;
   const before = previous[responseSignatures];
   const after = current[responseSignatures];
   if (before || after)

@@ -246,6 +246,43 @@ describe('getDisplayValue', () => {
     ).toBe('claude-sonnet-4-6');
   });
 
+  describe('for an agent the chat can no longer reach', () => {
+    const show = (options: Partial<Parameters<typeof getDisplayValue>[0]>) =>
+      getDisplayValue({
+        localize,
+        mappedEndpoints: [agentsEndpoint],
+        selectedValues: { endpoint: 'agents', model: 'agent_1', modelSpec: '' },
+        modelSpecs: [],
+        ...options,
+      });
+
+    it.each([undefined, {}])(
+      'says that it is unavailable when its name is unknown',
+      (agentsMap) => {
+        expect(show({ agentsMap, agentGone: true })).toBe('com_ui_agent_unavailable');
+      },
+    );
+
+    it('says so to a person without any agent as well', () => {
+      expect(show({ mappedEndpoints: [], agentGone: true })).toBe('com_ui_agent_unavailable');
+      const selectedValues = { endpoint: 'openAI', model: 'gpt-4o', modelSpec: '' };
+      expect(show({ mappedEndpoints: [], selectedValues, agentGone: true })).toBe(
+        'com_ui_select_model',
+      );
+    });
+
+    it('keeps a name that the person may still see', () => {
+      const agentsMap = { agent_1: { id: 'agent_1', name: 'Accounts' } as Agent };
+      expect(show({ agentsMap, agentGone: true })).toBe('Accounts');
+      const named = { ...agentsEndpoint, agentNames: { agent_1: 'Accounts' } };
+      expect(show({ mappedEndpoints: [named], agentGone: true })).toBe('Accounts');
+    });
+
+    it('does not call it unavailable unless the server said so', () => {
+      expect(show({ agentsMap: {} })).toBe('agent_1');
+    });
+  });
+
   it('keeps model spec labels ahead of modelLabels', () => {
     expect(
       getDisplayValue({

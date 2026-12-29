@@ -5,6 +5,7 @@ import { fireEvent, render, renderHook, screen, act } from '@testing-library/rea
 import type { TStartupConfig, UIResource } from 'librechat-data-provider';
 import {
   callMCPAppTool,
+  MCPAppToolRefusedError,
   fetchMCPResourceHtml,
   listMCPResources,
   listMCPResourceTemplates,
@@ -210,6 +211,7 @@ function mountBridge(
   callbacks: {
     onFailed?: () => void;
     onTeardown?: () => void;
+    onToolRefused?: (toolName: string) => void;
     userId?: string;
     withoutApproval?: boolean;
     withholdPostApprovalProof?: boolean;
@@ -252,6 +254,7 @@ function mountBridge(
         toolArgs: { q: 1 },
         toolResult: { content: [] },
         userId: callbacks.userId,
+        onToolRefused: callbacks.onToolRefused,
         onRequestAction: callbacks.withoutApproval ? undefined : mockApproveAction,
         attempt: 0,
         onSizeChanged: jest.fn(),
@@ -1339,6 +1342,22 @@ describe('useAppBridge', () => {
         { q: 2 },
         expect.any(AbortSignal),
       );
+      view.unmount();
+    });
+
+    it('gives the person and the App the reason when the rules refuse an approved tool', async () => {
+      const onToolRefused = jest.fn();
+      const text = 'The rules of this server do not allow this tool.';
+      mockCallTool.mockRejectedValueOnce(new MCPAppToolRefusedError(text));
+      const { view } = mountBridge(makeResource(), client, { onToolRefused });
+      await flush();
+      const call = () => latest().oncalltool?.({ name: 'next', arguments: {} }, requestExtra());
+      expect(await call()).toEqual({ content: [{ type: 'text', text }], isError: true });
+      expect(onToolRefused.mock.calls).toEqual([['next']]);
+
+      mockCallTool.mockRejectedValueOnce(new Error('MCP App request failed (500)'));
+      expect(await call()).toEqual({ content: [], isError: true });
+      expect(onToolRefused).toHaveBeenCalledTimes(1);
       view.unmount();
     });
 

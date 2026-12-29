@@ -11,20 +11,21 @@ import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { ConversationDragItem } from './dnd';
 import {
+  isStatusGroup,
+  runningChats,
+  splitRunningIds,
+  unlistedRunningIds,
+  RUNNING_CHATS_GROUP,
+  FINISHED_CHATS_GROUP,
+  groupConversationsByStatus,
+} from './running';
+import {
   CONVERSATION_DRAG_TYPE,
   markExternalHover,
   useAssignDroppedConversation,
   useEffectiveProjectId,
   useUnpinDroppedConversation,
 } from './dnd';
-import {
-  isStatusGroup,
-  runningChats,
-  unlistedRunningIds,
-  RUNNING_CHATS_GROUP,
-  FINISHED_CHATS_GROUP,
-  groupConversationsByStatus,
-} from './running';
 import {
   chatFilterCountAtom,
   chatFilterTagsAtom,
@@ -34,6 +35,7 @@ import {
 } from './chatFilters';
 import { useLocalize, TranslationKeys, useElementSize, useOuterScrollWindow } from '~/hooks';
 import { useActiveJobs, useRunningConversationsQuery } from '~/data-provider';
+import useListedConversations from '~/hooks/Conversations/listed';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { ErrorCard, ListLoading } from '~/components/ui';
 import { groupConversations, cn } from '~/utils';
@@ -359,24 +361,25 @@ const Conversations: FC<ConversationsProps> = ({
   const isUnnarrowed =
     !search.query && !isArchivedView && filterTags.length === 0 && facetFilterCount === 0;
   const listsNewestFirst = sort.field === 'updatedAt' && sort.direction === 'desc';
-  const runningIdsToFetch = useMemo(
+  const unlistedIds = useMemo(
     () =>
       isUnnarrowed && isChatsExpanded && listsNewestFirst
-        ? unlistedRunningIds(datedConversations, activeJobIds).filter((id) =>
-            /** API runs can be many at once. `useReplyWatcher` refreshes the list for theirs. */
-            activeJobsData?.activeJobIds.includes(id),
-          )
+        ? unlistedRunningIds(datedConversations, activeJobIds)
         : [],
-    [
-      isUnnarrowed,
-      isChatsExpanded,
-      listsNewestFirst,
-      datedConversations,
-      activeJobIds,
-      activeJobsData,
-    ],
+    [isUnnarrowed, isChatsExpanded, listsNewestFirst, datedConversations, activeJobIds],
   );
-  const unlistedRunning = useRunningConversationsQuery(runningIdsToFetch);
+  const [runningIdsToFetch, answeringIds] = useMemo(
+    () => splitRunningIds(unlistedIds, activeJobsData),
+    [unlistedIds, activeJobsData],
+  );
+  const fetchedRunning = useRunningConversationsQuery(runningIdsToFetch);
+  /** API runs can be many at once, so nothing is asked for one: `useReplyWatcher` has refreshed
+   *  the lists when it began. */
+  const answeringRows = useListedConversations(answeringIds);
+  const unlistedRunning = useMemo(
+    () => [...fetchedRunning, ...answeringRows],
+    [fetchedRunning, answeringRows],
+  );
   /** The archive keeps its server order, while search still promotes active matches. */
   const groupedConversations = useMemo(
     () =>

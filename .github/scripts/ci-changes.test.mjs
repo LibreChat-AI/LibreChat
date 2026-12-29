@@ -435,7 +435,9 @@ test('fail-open triggers on shared, root, config, workflow, e2e, scripts, unknow
     ['.github/scripts/ci-changes.mjs'],
     ['.github/guard-specs.json'],
     ['config/jest.swc.cjs'],
-    ['e2e/golden/run.mts'],
+    ['e2e/setup/start-server.js'],
+    ['e2e/golden/run.mts', 'e2e/setup/mongo.js'],
+    ['packages/api/src/app/theme.spec.ts', 'package-lock.json'],
     ['scripts/typecheck.mts'],
     ['formal/authz/vectors/cases.json'],
     ['vendor/code/bridge.js'],
@@ -452,6 +454,47 @@ test('fail-open triggers on shared, root, config, workflow, e2e, scripts, unknow
       JSON.stringify(files),
     );
   }
+});
+
+test('a unit test selects its own suite, and the recorded runs select the golden job', () => {
+  const graph = loadWorkspaceGraph(repoRoot);
+  const guardSpecs = loadGuardSpecs(repoRoot);
+  const selected = (...files) => {
+    const { full, ...flags } = flagsOf(classifyFiles(files, graph, guardSpecs));
+    assert.equal(full, false, files.join());
+    return Object.keys(flags).filter((flag) => flags[flag]);
+  };
+  const core = 'packages/api/src/user/erasure.spec.ts';
+  const chat = 'packages/chat/src/components/errors/registry.spec.ts';
+  assert.deepEqual(selected('client/src/__tests__/hosts.test.tsx'), ['client']);
+  /** Suites whose guard specs read these trees run as well; the golden runs do not. */
+  assert.deepEqual(selected(chat), ['chat', 'client']);
+  assert.deepEqual(selected(core), ['api', 'data_schemas', 'packages_api']);
+  assert.deepEqual(selected('api/server/index.spec.js'), ['api', 'data_schemas', 'packages_api']);
+  assert.deepEqual(selected('packages/data-schemas/src/methods/token.spec.ts'), [
+    'data_schemas',
+    'packages_api',
+  ]);
+  /** The checks jobs always run these two packages' tests; what is selected are guard readers. */
+  assert.deepEqual(selected('packages/data-provider/src/config.spec.ts'), ['api']);
+  assert.deepEqual(selected('packages/client/src/theme/tailwind.spec.js'), ['client']);
+
+  assert.deepEqual(selected('e2e/golden/ending.mts', 'e2e/golden/recordings/a.json'), ['golden']);
+  assert.deepEqual(selected('e2e/golden/code.mts', 'e2e/discord/cluster.cjs', core), [
+    'api',
+    'data_schemas',
+    'packages_api',
+    'golden',
+  ]);
+  /** Next to a source file, the dependents of that file's workspace run as always. */
+  assert.deepEqual(selected(chat, 'packages/data-schemas/src/methods/token.ts'), [
+    'api',
+    'data_schemas',
+    'packages_api',
+    'golden',
+    'chat',
+    'client',
+  ]);
 });
 
 test('non-PR events and --full always fail open to all true', () => {

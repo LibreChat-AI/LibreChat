@@ -862,18 +862,18 @@ export const modelSchema: z.ZodObject<{
   context_length: z.number(),
 });
 
-export const inputSchema: z.ZodObject<{
-  data: z.ZodArray<typeof modelSchema>;
-}> = z.object({
-  /** A list in which no model states both prices as text is not a price list. */
-  data: z
-    .array(modelSchema)
-    .refine(
-      (models) =>
-        models.length === 0 ||
-        models.some(({ pricing }) => pricing.prompt != null && pricing.completion != null),
-    ),
-});
+/** A list in which no model states both prices as text is not a price list. */
+const modelListSchema: z.ZodArray<typeof modelSchema> = z
+  .array(modelSchema)
+  .refine(
+    (models) =>
+      models.length === 0 ||
+      models.some(({ pricing }) => pricing.prompt != null && pricing.completion != null),
+  );
+
+export const inputSchema: z.ZodUnion<
+  [z.ZodObject<{ data: typeof modelListSchema }>, typeof modelListSchema]
+> = z.union([z.object({ data: modelListSchema }), modelListSchema]);
 
 /** A fetched price field, with the key admins use for it and the key billing reads. */
 const CACHE_PRICES = [
@@ -915,7 +915,7 @@ function toTierRates(overrides: readonly unknown[] = []): TokenConfig {
 
 /**
  * Processes a list of model data from an API and organizes it into structured data based on URL and specifics of rates and context.
- * @param {{ data: Array<z.infer<typeof modelSchema>> }} input The input object containing base URL and data fetched from the API.
+ * @param {z.infer<typeof inputSchema>} input The model list fetched from the API, either wrapped in `{ data }` or as a plain array.
  * @returns {EndpointTokenConfig} The processed model data.
  */
 export function processModelData(input: z.infer<typeof inputSchema>): EndpointTokenConfig {
@@ -923,7 +923,9 @@ export function processModelData(input: z.infer<typeof inputSchema>): EndpointTo
   if (!validationResult.success) {
     throw new Error('Invalid input data');
   }
-  const { data } = validationResult.data;
+  const data = Array.isArray(validationResult.data)
+    ? validationResult.data
+    : validationResult.data.data;
 
   /** @type {EndpointTokenConfig} */
   const tokenConfig: EndpointTokenConfig = {};

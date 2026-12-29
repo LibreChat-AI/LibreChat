@@ -1,4 +1,5 @@
 import { EModelEndpoint } from 'librechat-data-provider';
+import { toStartGenerationError } from '../resumable/start';
 import { createChatBackend } from '../transport';
 
 it('classifies a failed network request without masking HTTP errors', async () => {
@@ -111,12 +112,26 @@ it('requests owner-scoped images with host headers but does not follow redirects
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
-it('retries a dropped start acknowledgement with one request identity per send', async () => {
+it.each([
+  ['lost acknowledgement', true, 'dropped'],
+  ['server not ready with not-taken header', false, 'not-taken'],
+  ['server not ready without header', true, 'not-ready'],
+] as const)('keeps one request identity across a retry (%s)', async (_label, uncertain, kind) => {
   jest.useFakeTimers();
   try {
     const fetch = jest.spyOn(globalThis, 'fetch');
-    const interrupted = new Response();
-    jest.spyOn(interrupted, 'json').mockRejectedValueOnce(new TypeError('terminated'));
+    const interrupted =
+      kind === 'dropped'
+        ? new Response()
+        : Response.json(
+            { code: 'SERVER_NOT_READY' },
+            {
+              status: 503,
+              headers: kind === 'not-taken' ? { 'x-lc-run-not-taken': '1' } : {},
+            },
+          );
+    if (kind === 'dropped')
+      jest.spyOn(interrupted, 'json').mockRejectedValueOnce(new TypeError('terminated'));
     fetch.mockResolvedValueOnce(interrupted);
     fetch.mockResolvedValueOnce(Response.json({}, { status: 403 }));
     fetch.mockResolvedValueOnce(Response.json({}, { status: 403 }));
@@ -138,11 +153,11 @@ it('retries a dropped start acknowledgement with one request identity per send',
           isTemporary: false,
         },
       });
-    const first = send();
-    await Promise.all([
-      expect(first).rejects.toMatchObject({ response: { status: 403 } }),
-      jest.runAllTimersAsync(),
-    ]);
+    const first = send().catch((error: unknown) => error);
+    await jest.runAllTimersAsync();
+    const failure = await first;
+    expect(failure).toMatchObject({ response: { status: 403 } });
+    expect(toStartGenerationError(failure)?.hadNetworkRetry === true).toBe(uncertain);
     await expect(send()).rejects.toMatchObject({ response: { status: 403 } });
     const [initial, retry, next] = fetch.mock.calls.map(
       ([, init]) => JSON.parse(String(init?.body)).clientRequestId,

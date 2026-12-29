@@ -314,6 +314,7 @@ import {
   type SkillSuggestionOutcome,
 } from './skillRevision';
 import { createExhibitMethods, type ExhibitMethods } from './exhibit';
+import { createPluginMethods, type PluginMethods } from './plugin';
 import type {
   SkillSyncStatusInput,
   SkillSyncCredentialSummary,
@@ -470,6 +471,7 @@ export type AllMethods = {
   SkillSyncMethods &
   SkillLifecycleMethods &
   SkillRevisionMethods &
+  PluginMethods &
   ExhibitMethods &
   ListingMethods &
   ListingModerationMethods &
@@ -777,6 +779,7 @@ export function createMethods(
     ...createSkillLifecycleMethods(mongoose),
     ...createSkillRevisionMethods(mongoose),
     ...createExhibitMethods(mongoose, aclEntryMethods),
+    ...createPluginMethods(mongoose, aclEntryMethods),
     ...createListingMethods(mongoose),
     ...createListingModerationMethods(mongoose),
     ...createListingBrowseMethods(mongoose, {
@@ -949,6 +952,7 @@ export type {
   SkillLifecycleMethods,
   SkillRevisionMethods,
   SkillSuggestionOutcome,
+  PluginMethods,
   ExhibitMethods,
   AgentTriggerDeliveryMethods,
   AgentQueuedTurnMethods,

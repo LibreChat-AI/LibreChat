@@ -205,6 +205,8 @@ export interface Setup {
   priced?: boolean;
   /** Milliseconds added to each query, as with a database on another machine. */
   queryMs?: number;
+  /** Milliseconds a run of the agents API waits for its background commands (`runEndWaitMs`). */
+  runEndMs?: number;
   /** Milliseconds a run's server takes to let go of a run, after a pause was shown and saved. */
   drainMs?: number;
   /** Runs can be held just before they start (`hold`), and count as lost after 75 seconds. */
@@ -488,6 +490,11 @@ export class Server {
   /** Ends it as a crash does, with no time to finish anything. */
   killHost(): Promise<void> {
     return crash(this.runner);
+  }
+
+  /** Shuts down the process that executes runs, as a deployment does. It is not started again. */
+  shutDown(): Promise<void> {
+    return end(this.runner ?? this.child);
   }
 
   /** With `holds`: from now on no run of this server gets to its start. */

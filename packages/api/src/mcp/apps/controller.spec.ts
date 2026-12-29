@@ -130,6 +130,7 @@ function makeDependencies(manager: MCPAppsProxyManager) {
 
 const makeManager = (): jest.Mocked<MCPAppsProxyManager> => ({
   validateAppBinding: jest.fn(),
+  getAppOrigin: jest.fn(),
   readResource: jest.fn(),
   listResources: jest.fn(),
   listResourceTemplates: jest.fn(),
@@ -515,6 +516,7 @@ describe('createMCPAppsController', () => {
     catalog = [toolName],
   ) => {
     const manager = makeManager();
+    manager.getAppOrigin.mockReturnValue({ agentId: 'agent_1', conversationId: 'chat-1' });
     const sent = jest.fn();
     manager.appToolCall.mockImplementation(async ({ confirmTool }) => {
       await confirmTool?.(catalog);
@@ -581,6 +583,17 @@ describe('createMCPAppsController', () => {
     expect(response.json).toHaveBeenCalledWith(
       expect.objectContaining({ error: 'tool_not_allowed' }),
     );
+  });
+
+  it('tells the rules which agent and chat opened the App, before the server is used', async () => {
+    const seen: unknown[] = [];
+    registerToolApprovalHook(({ conversationId }) => ({ executingAgentId, threadId }) => {
+      seen.push([conversationId, executingAgentId, threadId]);
+      return { decision: 'deny' };
+    });
+    const { manager } = await callUnderRules({ mode: 'bypass' });
+    expect(seen).toEqual([['chat-1', 'agent_1', 'chat-1']]);
+    expect(manager.appToolCall).not.toHaveBeenCalled();
   });
 
   it.each([

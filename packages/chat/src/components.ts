@@ -184,7 +184,7 @@ export { default as PendingTurn } from './components/messages/PendingTurn';
 export type { PendingTurnProps } from './components/messages/PendingTurn';
 export { default as PendingSteers } from './components/messages/PendingSteers';
 export type { PendingSteersProps } from './components/messages/PendingSteers';
-export { default as HeldSend } from './components/messages/HeldSend';
+export { default as HeldSend, HeldNotice } from './components/messages/HeldSend';
 export { default as PluginNotes } from './components/messages/PluginNotes';
 export { default as PluginNotice } from './components/errors/PluginNotice';
 export type { PluginNoticeProps } from './components/errors/PluginNotice';
@@ -509,6 +509,9 @@ export type {
 } from './components/approval/context';
 export { default as ToolApproval } from './components/approval/ToolApproval';
 export { default as ApprovalCard } from './components/approval/Card';
+/** What a tool asks its reader while the call waits, and what the reader answered. */
+export { default as ToolInputCard } from './components/parts/input/Card';
+export { default as AnsweredInputs } from './components/parts/input/Answers';
 export { default as DiffBand } from './components/parts/DiffBand';
 export type { ApprovalCardProps } from './components/approval/Card';
 export { PendingToolApprovalButton, PendingToolApprovalPanel } from './components/approval/Review';

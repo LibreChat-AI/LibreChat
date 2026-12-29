@@ -204,7 +204,8 @@ export default function useQueuedSend({
         return;
       }
       queuedActionClaimsRef.current.add(item.id);
-      void discardQueued(item)
+      /** Into a live run it goes as a steer, and starts no reply that the next row could follow. */
+      void discardQueued(item, { resend: !isSubmitting })
         .then((discarded) => {
           if (discarded) {
             sendLocalRef.current(item, opts);
@@ -214,7 +215,7 @@ export default function useQueuedSend({
           queuedActionClaimsRef.current.delete(item.id);
         });
     },
-    [duringRunActive, discardQueued, sendLocalQueuedNow],
+    [isSubmitting, duringRunActive, discardQueued, sendLocalQueuedNow],
   );
 
   return useMemo(

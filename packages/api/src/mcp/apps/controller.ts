@@ -401,7 +401,8 @@ export function createMCPAppsController(dependencies: MCPAppsControllerDependenc
       const args = input ?? {};
       let confirmTool: ConfirmAppTool | undefined;
       if (typeof toolName === 'string' && isArguments(args)) {
-        const call = { server: context.serverName, tool: toolName, args };
+        const origin = manager.getAppOrigin(context);
+        const call = { server: context.serverName, tool: toolName, args, origin };
         const check = async (catalog: readonly string[]) => {
           if ((await dependencies.checkTool(request, { ...call, catalog }, signal)) === 'deny') {
             throw new ToolRefusedError('The rules of this server do not allow this tool.');

@@ -42,6 +42,8 @@ const {
   DEFAULT_OAUTH_TOKEN_TTL_SECONDS,
   deleteReplacedAvatar,
   saveIdentityProviderAvatar,
+  resolveOAuthRequestUrl,
+  resolveOAuthCallbackUrl,
 } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
@@ -130,15 +132,14 @@ let openidConfig = null;
 /**
  * Custom OpenID Strategy
  *
- * Note: Originally overrode currentUrl() to work around Express 4's req.host not including port.
- * With Express 5, req.host now includes the port by default, but we continue to use DOMAIN_SERVER
- * for consistency and explicit configuration control.
+ * Uses the strategy's configured `callbackURL` (`this._callbackURL`) for origin and path while
+ * keeping the incoming request's query string so the token exchange `redirect_uri` matches the
+ * authorization request even behind proxies or with a full `OPENID_CALLBACK_URL`.
  * More info: https://github.com/panva/openid-client/pull/713
  */
 class CustomOpenIDStrategy extends OpenIDStrategy {
   currentUrl(req) {
-    const hostAndProtocol = process.env.DOMAIN_SERVER;
-    return new URL(`${hostAndProtocol}${req.originalUrl ?? req.url}`);
+    return resolveOAuthRequestUrl(this._callbackURL, req.originalUrl ?? req.url, req);
   }
 
   authorizationRequestParams(req, options) {
@@ -897,7 +898,11 @@ const setupOpenIdAdmin = (openidConfig) => {
         scope: process.env.OPENID_SCOPE,
         usePKCE: isEnabled(process.env.OPENID_USE_PKCE),
         clockTolerance: process.env.OPENID_CLOCK_TOLERANCE || 300,
-        callbackURL: process.env.DOMAIN_SERVER + '/api/admin/oauth/openid/callback',
+        callbackURL: resolveOAuthCallbackUrl(
+          process.env.DOMAIN_SERVER,
+          undefined,
+          '/api/admin/oauth/openid/callback',
+        ),
       },
       createOpenIDCallback(true),
     );
@@ -963,7 +968,11 @@ async function setupOpenId() {
       {
         config: openidConfig,
         scope: process.env.OPENID_SCOPE,
-        callbackURL: process.env.DOMAIN_SERVER + process.env.OPENID_CALLBACK_URL,
+        callbackURL: resolveOAuthCallbackUrl(
+          process.env.DOMAIN_SERVER,
+          process.env.OPENID_CALLBACK_URL,
+          '/oauth/openid/callback',
+        ),
         clockTolerance: process.env.OPENID_CLOCK_TOLERANCE || 300,
         usePKCE,
       },

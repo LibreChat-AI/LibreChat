@@ -301,6 +301,49 @@ describe('preflightResumeContent', () => {
     });
   });
 
+  it.each([
+    ['answers', { filters: { messages: { pii: { fields: ['answer'] } } } }],
+    ['messages', { filters: { messages: { pii: { fields: ['text'] } } } }],
+    ['the older setting', { messageFilter: { pii: {} } }],
+  ])('refuses a protected answer to a tool under rules for %s', async (_name, rules) => {
+    const pii = {
+      starterPatterns: [],
+      customPatterns: [{ id: 'project', label: 'Project', regex: 'TOPSECRET' }],
+    };
+    const { filters, messageFilter } = rules as { filters?: object; messageFilter?: object };
+    const fields = (filters as { messages: { pii: object } } | undefined)?.messages.pii;
+    const appConfig = {
+      ...(filters && { filters: { messages: { pii: { ...pii, ...fields } } } }),
+      ...(messageFilter && { messageFilter: { pii } }),
+    } as unknown as PreflightResumeContentInput['appConfig'];
+    const form = {
+      server: 'calendar',
+      questions: [{ key: 'room', kind: 'form' as const, message: 'Which room?', fields: [] }],
+    };
+    const call = { tool_call_id: 'ask-2', name: 'book', arguments: {}, round: 1, request: form };
+    const pendingAction: Agents.PendingAction = {
+      ...createAskPendingAction(),
+      payload: { type: 'tool_input', id: 'batch', requests: [call] },
+    };
+    const send = (room: string) =>
+      preflightResumeContent(
+        createInput({
+          appConfig,
+          pendingAction,
+          body: {},
+          isTemporary: true,
+          resumeValue: {
+            type: 'tool_input',
+            id: 'batch',
+            answers: { 'ask-2': { replies: { room: { action: 'accept', content: { room } } } } },
+          },
+        }),
+        createDependencies(),
+      );
+    await expect(send('TOPSECRET')).rejects.toMatchObject({ code: 'content_filter_block' });
+    await expect(send('Atlas')).resolves.toBeDefined();
+  });
+
   it('inspects user-attributed seed content when a legacy job has no response id', async () => {
     const pattern = [{ id: 'private', label: 'private', regex: 'PRIVATE-SEED' }];
     const input = createInput({

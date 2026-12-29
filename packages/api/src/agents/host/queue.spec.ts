@@ -2,6 +2,7 @@ import express from 'express';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
+import type { PlaceFreedListener } from '~/middleware/concurrency';
 import type { RunHostSettings } from './settings';
 import type { RunHostTarget } from './client';
 import {
@@ -45,6 +46,7 @@ const receipt = {
 
 const enqueue = jest.fn();
 const expediteCompletionWakeups = jest.fn();
+const fillPlace = jest.fn();
 let server: Server;
 let client: ReturnType<typeof createRunQueueClient>;
 let target: RunHostTarget;
@@ -56,7 +58,7 @@ beforeAll(async () => {
     '/api/agents/host',
     createRunQueueRouter({
       settings: () => configured,
-      service: { enqueue, expediteCompletionWakeups },
+      service: { enqueue, expediteCompletionWakeups, fillPlace },
       signingSecret: () => secret,
     }),
   );
@@ -138,9 +140,14 @@ describe('work a run queues from another process', () => {
 describe('a trigger service in a process that only executes runs', () => {
   it('is ready without a queue of its own and passes work and wake-ups on', async () => {
     let settled: (event: { userId: string; conversationId: string }) => void = () => {};
+    let freed: PlaceFreedListener = () => {};
     const service = createAgentTriggerService({
       subscribeGenerationSettled: (listener) => {
         settled = listener;
+        return () => {};
+      },
+      subscribePlaceFreed: (listener) => {
+        freed = listener;
         return () => {};
       },
     });
@@ -153,9 +160,12 @@ describe('a trigger service in a process that only executes runs', () => {
 
     service.expediteCompletionWakeups({ deliveryKeys: ['key-1'] });
     settled({ userId: user, conversationId: 'conversation-1' });
+    freed(user);
+    freed(user, async () => true);
     const { calls } = expediteCompletionWakeups.mock;
+    const places = fillPlace.mock.calls;
     const end = Date.now() + 5000;
-    while (calls.length < 2 && Date.now() < end) {
+    while (calls.length + places.length < 4 && Date.now() < end) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     expect(calls).toEqual(
@@ -163,6 +173,10 @@ describe('a trigger service in a process that only executes runs', () => {
         [{ deliveryKeys: ['key-1'] }],
         [{ user, conversationId: 'conversation-1', settled: true }],
       ]),
+    );
+    expect(places).toHaveLength(2);
+    expect(places).toEqual(
+      expect.arrayContaining([[{ placeOf: user, open: false }], [{ placeOf: user, open: true }]]),
     );
   });
 });

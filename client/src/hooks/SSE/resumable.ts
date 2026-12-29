@@ -1,9 +1,11 @@
 import { useCallback } from 'react';
 import { documentVisibility } from '@librechat/chat';
+import { dataService } from 'librechat-data-provider';
 import type { ResumableServices, ResumableStreamParams } from '@librechat/chat/react';
 import { useGetUserBalance, fetchStreamStatus } from '~/data-provider';
 import { useChatTransport } from '~/Providers/ChatTransportContext';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
+import { trackDraftStart } from '~/utils/startDraft';
 import useResumableEvents from './events';
 import useResumableSteers from './steers';
 import useResumableCache from './cache';
@@ -25,7 +27,7 @@ export function useResumableServices({
   isAddedRequest,
   setStreamId,
 }: ResumableStreamParams): () => ResumableServices {
-  const { auth, config } = useChatSettings();
+  const { auth, config, saveDrafts, isTemporary } = useChatSettings();
   const { token, isAuthenticated = false } = auth;
   const transport = useChatTransport();
   const { setMessages, getMessages, setConversation, setIsSubmitting, newConversation } = chat;
@@ -61,6 +63,16 @@ export function useResumableServices({
     (): ResumableServices => ({
       logger,
       visibility: documentVisibility,
+      reachable: () =>
+        dataService.healthCheck().then(
+          () => true,
+          () => false,
+        ),
+      trackDraft:
+        isAddedRequest || !saveDrafts || (runIndex === 0 && isTemporary)
+          ? undefined
+          : (submission) =>
+              submission.isTemporary ? undefined : trackDraftStart(submission, runIndex),
       fetchStatus: fetchStreamStatus,
       cache,
       queue,
@@ -83,6 +95,21 @@ export function useResumableServices({
           }
         : undefined,
     }),
-    [cache, queue, pane, steers, events, usage, getMessages, setMessages, transport, token],
+    [
+      cache,
+      queue,
+      pane,
+      steers,
+      events,
+      usage,
+      isAddedRequest,
+      isTemporary,
+      saveDrafts,
+      runIndex,
+      getMessages,
+      setMessages,
+      transport,
+      token,
+    ],
   );
 }

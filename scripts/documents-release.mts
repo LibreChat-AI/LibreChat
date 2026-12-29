@@ -65,11 +65,17 @@ export async function plan({
     : { reason: `The build equals ${newest}.` };
 }
 
+const list = (directory: string): string[] =>
+  readdirSync(directory, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.relative(directory, path.join(entry.parentPath, entry.name)))
+    .sort();
+
 /** Whether two directories hold other files, or files with other content. */
 export function differ(a: string, b: string): boolean {
-  const names = readdirSync(a).sort();
+  const names = list(a);
   return (
-    names.join('\n') !== readdirSync(b).sort().join('\n') ||
+    names.join('\n') !== list(b).join('\n') ||
     names.some((name) => !readFileSync(path.join(a, name)).equals(readFileSync(path.join(b, name))))
   );
 }

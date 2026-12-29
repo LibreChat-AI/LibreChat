@@ -25,6 +25,7 @@ const events = require('./events');
 const ingress = require('./ingress');
 const skills = require('./skills');
 const exhibits = require('./exhibits');
+const agentPlugins = require('./agent-plugins');
 const artifactShare = require('./artifactShare');
 const balance = require('./balance');
 const actions = require('./actions');
@@ -98,6 +99,7 @@ module.exports = {
   ingress,
   skills,
   exhibits,
+  agentPlugins,
   artifactShare,
   actions,
   presets,

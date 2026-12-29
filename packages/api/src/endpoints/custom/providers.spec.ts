@@ -102,6 +102,13 @@ describe('resolveEndpointProviderId', () => {
     ['https://aiplatform.googleapis.com/v1', ProviderId.google],
     ['https://api.scaleway.ai/v1', ProviderId.scaleway],
     ['https://api.scaleway.ai/12345678-1234-1234-1234-123456789abc/v1', ProviderId.scaleway],
+    ['https://router.huggingface.co/v1', ProviderId.huggingface],
+    ['https://api-inference.huggingface.co/v1', ProviderId.huggingface],
+    ['https://api.together.ai/v1', ProviderId.together],
+    ['https://us-api.together.ai/v1', ProviderId.together],
+    ['https://api.together.xyz/v1', ProviderId.together],
+    ['https://api.shuttleai.com/v1', ProviderId.shuttleai],
+    ['https://api.shuttleai.app/v1', ProviderId.shuttleai],
   ])('brands %s from its host alone', (baseURL, expected) => {
     expect(resolveEndpointProviderId({ name: 'Team Gateway', baseURL })).toBe(expected);
   });

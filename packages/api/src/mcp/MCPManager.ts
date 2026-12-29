@@ -111,6 +111,7 @@ import {
 } from './errors';
 import {
   projectMCPAppRuntimeTarget,
+  type MCPAppOrigin,
   type MCPAppBindingCodec,
   type MCPAppBindingSubject,
   type MCPAppRuntimeTarget,
@@ -2864,6 +2865,7 @@ export class MCPManager extends UserConnectionManager {
                       resourceUri: resourceMeta.uri,
                     })
                   : undefined,
+                { agentId: agent?.id, conversationId: requestBody?.conversationId },
               )
             : undefined;
         if (resourceMeta && !serverBinding) {
@@ -3374,6 +3376,11 @@ export class MCPManager extends UserConnectionManager {
       );
     }
     return scope;
+  }
+
+  /** Where the App was opened, for the rules about the tools that it calls. */
+  getAppOrigin({ serverBinding, user }: MCPAppOperationContext): MCPAppOrigin | undefined {
+    return this.appBindingCodec?.readOrigin(serverBinding, user.id);
   }
 
   async readResource({
