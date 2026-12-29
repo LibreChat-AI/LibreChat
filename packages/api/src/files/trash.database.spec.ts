@@ -580,11 +580,9 @@ it('propagates storage verification outages as 500 on restore and honors per-own
     { user: userId, conversationId: 'chat-override', messageId: 'mo2', createdAt: turnAt },
   ]);
   const base = { ...config(true), fileTrashRetentionDays: 5 } as AppConfig;
+  const loadAppConfig = jest.fn(async () => ({ ...base, fileTrashRetentionDays: 30 }) as AppConfig);
   const overrideSweep = startTrashPurge(
-    {
-      appConfig: base,
-      loadAppConfig: async () => ({ ...base, fileTrashRetentionDays: 30 }) as AppConfig,
-    },
+    { appConfig: base, loadAppConfig },
     {
       ...methods,
       processDeleteRequest: deleter(true),
@@ -594,8 +592,32 @@ it('propagates storage verification outages as 500 on restore and honors per-own
   );
   await overrideSweep.stop();
   await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(loadAppConfig).toHaveBeenCalledWith(
+    expect.objectContaining({ userId, role: 'USER', failClosed: true }),
+  );
   const row = await File.findOne({ file_id: 'notes' }).lean();
   expect(row?.purgeAfter?.toISOString()).toBe(new Date(turnAt.getTime() + 30 * day).toISOString());
+
+  // When failClosed config loading rejects transiently, the file is retried rather than purged.
+  await File.updateOne({ file_id: 'notes' }, { $set: { purgeAfter: new Date(now - 1000) } });
+  const failedPolicySweep = startTrashPurge(
+    {
+      appConfig: base,
+      loadAppConfig: async () => {
+        throw new Error('override store unavailable');
+      },
+    },
+    {
+      ...methods,
+      processDeleteRequest: deleter(true),
+      getUserById: async () => ({ role: 'USER' }),
+      runAsSystem,
+    },
+  );
+  await failedPolicySweep.stop();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const retriedRow = await File.findOne({ file_id: 'notes' }).lean();
+  expect(retriedRow).toMatchObject({ purgeRetryable: true, purgeIntact: true });
 });
 
 it('preserves purgeIntact when a manual purge is refused before removing anything', async () => {

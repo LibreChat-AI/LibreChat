@@ -51,6 +51,7 @@ type LoadAppConfig = (options?: {
   role?: string;
   idOnTheSource?: string;
   tenantId?: string;
+  failClosed?: boolean;
 }) => Promise<AppConfig | undefined>;
 
 interface PurgeDependencies {
@@ -447,6 +448,7 @@ export function startTrashPurge(
                       role: user?.role ?? undefined,
                       idOnTheSource: user?.idOnTheSource ?? undefined,
                       tenantId: file.tenantId,
+                      failClosed: true,
                     })) ?? options.appConfig
                   );
                 },

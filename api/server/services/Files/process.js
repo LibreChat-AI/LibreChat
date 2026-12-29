@@ -329,7 +329,7 @@ function startExpiredFileSweep(options = {}) {
     retryTrashedFile: db.retryTrashedFile,
     processDeleteRequest,
     hasStoredFile,
-    getUserById: db.getUserById,
+    getUserById: (userId) => db.getUserById(userId, 'role idOnTheSource'),
     sweepExpiredFiles,
     runAsSystem,
     isLeader,
