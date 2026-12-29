@@ -2641,6 +2641,7 @@ it('ends nothing that a gone server left while it drains its own runs', async ()
     removeGoneProcess: db.removeGoneProcess,
     onError: () => {},
     isDraining: () => draining,
+    publicationFloor: () => new Date(),
     ttlMs: 500,
     beatMs: 50,
   });
@@ -2650,9 +2651,11 @@ it('ends nothing that a gone server left while it drains its own runs', async ()
     return false;
   });
   await db.renewProcessPresence('left-while-draining', -3_600_000);
-  presence.start();
+  const preparedAt = new Date();
+  const id = (await presence.id())!;
   await settle(900);
   expect(ended).not.toContain('left-while-draining');
+  expect(await db.hasLiveProcess({ id, preparedAt }, 0)).toBe(true);
 
   draining = false;
 

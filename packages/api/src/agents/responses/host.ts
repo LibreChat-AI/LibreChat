@@ -310,7 +310,13 @@ export function createBackgroundResponsesHost(
     async finish(record) {
       // A run-only host has no maintenance loop. Its heartbeat tells a peer when
       // publication has returned, even if the worker itself is still alive.
-      if (record.processId && record.processId !== (await deps.presence?.id())) {
+      // Already staged receipts are durable and repeatable. An unrelated, slower
+      // publication on that worker must not block their existing recovery path.
+      if (
+        record.preparedTerminal &&
+        record.processId &&
+        record.processId !== (await deps.presence?.id())
+      ) {
         if (!(await deps.presence?.canRecover(record.processId, record.updatedAt))) return false;
       } else if (deps.jobs.isPublishing(record.responseId)) return false;
       const result = await recover(record);

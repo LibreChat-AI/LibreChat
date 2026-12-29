@@ -73,7 +73,13 @@ export function createProcessPresence({
   async function beat(): Promise<boolean> {
     const started = performance.now();
     try {
-      const kept = await store.renewProcessPresence(own, ttlMs, publicationFloor?.());
+      // Teardown can clear the publication tracker at its deadline while writes are
+      // still unwinding. Renew the lease without advancing the floor during shutdown.
+      const kept = await store.renewProcessPresence(
+        own,
+        ttlMs,
+        isDraining() ? undefined : publicationFloor?.(),
+      );
       const now = performance.now();
       /* Half a lease between two renewals: this server or its database was disturbed. */
       if (steady == null || !kept || now - renewed > ttlMs / 2) steady = now;
