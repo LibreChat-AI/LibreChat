@@ -376,6 +376,17 @@ describe('browser tab ownership of unsaved-chat drafts', () => {
     });
   });
 
+  it('leaves a live tab its attachments when Duplicate Tab reports back_forward', () => {
+    const original = 'active-original';
+    sessionStorage.setItem('librechat-tab-session', original);
+    markTabLive(original);
+    withNavigationType('back_forward', () => {
+      expect(
+        isFilesDraftOwnedByThisTab({ fileIds: ['note'], pendingPastes: {}, tabId: original }),
+      ).toBe(false);
+    });
+  });
+
   it('still mints an id when the browser has no randomUUID', () => {
     /** Insecure origins and older webviews have none, and an empty id would leave every draft
      * unowned and every guard reading another tab's record as its own. */
