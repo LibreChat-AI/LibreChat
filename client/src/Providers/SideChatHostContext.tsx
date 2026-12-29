@@ -180,6 +180,7 @@ function useChat(
     settlesLost: true,
     onWithdrawn: options?.onWithdrawn,
     onRefused: options?.onRefused,
+    onStartRefused: options?.onStartRefused,
     onGeneration,
     onRunEnd,
     onStopped: options?.onStopped,

@@ -6,7 +6,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, ReactElement, ReactNode } fro
 import type { ComposerStopProps, ComposerKeyVerdict } from '@librechat/client';
 import type { Agents, TMessage } from 'librechat-data-provider';
 import type { FollowedGeneration, FollowedRunEnd } from '../../react/follow';
-import type { DetachedRun, PluginRefusal, SubmittedTurn } from '../../core';
+import type { DetachedRun, HeldReason, SubmittedTurn } from '../../core';
 import type { ChatContract } from '../../react/chat/contract';
 import type { SideChat } from '../../react/side/state';
 import {
@@ -23,14 +23,15 @@ import {
   activeGenerationProtocolVersionByConvoId,
 } from '../../react/steer/atoms';
 import { SIDE_CHAT_PANE, sideChatDraftFamily } from '../../react/side/state';
+import { holdRefusedTurn, returnedDraftFamily } from '../../react/held';
 import { clearMatchingDrainAfterAbort } from '../../core/steer/drain';
+import { mergeReturnedDraftText } from '../../core/turns/refused';
 import { useChatSurface } from '../../react/subagents/surface';
 import { showStopButtonByIndex } from '../../react/generation';
 import { resolveComposerKeyDown } from '../../core/shortcuts';
 import { getReasoningStateKey } from '../../react/composer';
 import { useSideChatHost } from '../../react/side/host';
 import { useChatHost } from '../../react/chat/host';
-import { holdRefusedTurn } from '../../react/held';
 import DrivenThread from '../pane/Driven';
 
 type SideChatComposerProps = {
@@ -78,9 +79,19 @@ function SideChatComposer({
     enterToSend,
     composerBindings: { shortcutsEnabled, submitOverride, yieldedChords },
   } = useChatSurface();
-  const { ask, index, isSubmitting, stopGenerating } = contract;
+  const { ask, conversation, index, isSubmitting, stopGenerating } = contract;
   /** Up while a run can still be stopped, not while one that is over is settling. */
   const showStop = useAtomValue(showStopButtonByIndex(index));
+  const [returnedDraft, setReturnedDraft] = useAtom(
+    returnedDraftFamily(getReasoningStateKey(conversation?.conversationId, index)),
+  );
+  useEffect(() => {
+    if (returnedDraft == null || isSubmitting) {
+      return;
+    }
+    setValue(mergeReturnedDraftText(returnedDraft.text, value));
+    setReturnedDraft(null);
+  }, [returnedDraft, isSubmitting, setValue, setReturnedDraft, value]);
 
   const field = useRef<HTMLTextAreaElement>(null);
   const focused = useRef(false);
@@ -361,13 +372,18 @@ export default function SideChatPanel({
    */
   const store = useStore();
   const takeRefused = useCallback(
-    ({ submission }: SubmittedTurn, refusal: PluginRefusal) => {
+    ({ submission }: SubmittedTurn, reason: HeldReason) => {
+      const normalized: HeldReason =
+        reason.refusal == null &&
+        reason.error === JSON.stringify({ error: 'Conversation context unavailable' })
+          ? { error: localize('com_ui_project_not_found'), plain: true }
+          : reason;
       holdRefusedTurn(store, getReasoningStateKey(conversationId, SIDE_CHAT_PANE), {
-        refusal,
+        ...normalized,
         submission,
       });
     },
-    [conversationId, store],
+    [conversationId, localize, store],
   );
   const noteGeneration = useCallback(
     (generation: FollowedGeneration | null) => {
@@ -435,7 +451,8 @@ export default function SideChatPanel({
   );
   const followed = host.useChat(chat.conversation, {
     onWithdrawn: takeBack,
-    onRefused: takeRefused,
+    onRefused: (turn, refusal) => takeRefused(turn, { refusal }),
+    onStartRefused: (turn, error) => takeRefused(turn, { error }),
     onGeneration: noteGeneration,
     onRunEnd: noteRunEnd,
     onStopped: noteStop,
