@@ -21,6 +21,8 @@ const mockEndpoints = jest.fn<TEndpointsConfig, []>(() => ({}));
 const mockStartupConfig = jest.fn<Partial<TStartupConfig>, []>(() => ({}));
 
 jest.mock('@librechat/client', () => ({
+  TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
+  disclosureChevronVariants: () => '',
   Label: ({ children }: React.PropsWithChildren) => <span>{children}</span>,
   InfoHoverCard: ({ text, content }: { text?: string; content?: React.ReactNode }) => (
     <div>{content ?? text}</div>
@@ -375,12 +377,12 @@ describe('ModelPanel', () => {
     expect(queryByRole('status')).toBeNull();
   });
 
-  it('displays a configured model label in the workspace header while keeping the model id', () => {
+  it('keeps the configured model without repeating its name in settings', () => {
     mockEndpoints.mockReturnValue({
       custom: { order: 0, modelLabels: { 'custom-model': ' Custom Model ' } },
     });
     const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
-    const { getByTestId } = render(
+    const { queryByText } = render(
       <WorkspaceContext.Provider value={true}>
         <TestForm
           defaultProvider="custom"
@@ -392,7 +394,7 @@ describe('ModelPanel', () => {
       </WorkspaceContext.Provider>,
     );
 
-    expect(getByTestId('parameters-model')).toHaveTextContent('Custom Model');
+    expect(queryByText('Custom Model')).toBeNull();
     expect(formRef.current?.getValues('model')).toBe('custom-model');
   });
 
@@ -456,8 +458,8 @@ describe('ModelPanel', () => {
     expect(queryByTestId('parameters-model')).toBeNull();
   });
 
-  it('shows the parameters alone on a full page, naming the model as context', () => {
-    const { getByRole, getByTestId, queryByTestId } = render(
+  it('shows the parameters alone on a full page', () => {
+    const { getByRole, queryByText, queryByTestId } = render(
       <WorkspaceContext.Provider value={true}>
         <TestForm
           defaultProvider="custom"
@@ -469,16 +471,14 @@ describe('ModelPanel', () => {
     );
 
     expect(getByRole('heading', { name: 'com_ui_model_parameters' })).toBeInTheDocument();
-    expect(getByTestId('parameters-model')).toHaveTextContent('custom-model');
+    expect(queryByText('custom-model')).toBeNull();
     expect(queryByTestId('model-select')).toBeNull();
   });
 
-  /** A dialog over a wide page has room a panel does not, so it packs the sections and
-   *  moves the two ways out of it into the title line. */
-  it('packs the parameters on a full page, with Reset and Close in the title line', () => {
+  it('resets the model parameters even when a group is collapsed', () => {
     const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
     const setActivePanel = jest.fn();
-    const { container, getByRole, getByTestId } = render(
+    const { getByRole, queryByRole } = render(
       <WorkspaceContext.Provider value={true}>
         <TestForm
           defaultProvider={EModelEndpoint.openAI}
@@ -492,13 +492,9 @@ describe('ModelPanel', () => {
       </WorkspaceContext.Provider>,
     );
 
-    expect(getByTestId('parameters-packed')).toHaveTextContent('sampling');
-    expect(container.querySelector('section')).toBeNull();
-    const header = container.querySelector('header') as HTMLElement;
+    fireEvent.click(getByRole('button', { name: 'com_ui_params_limits_input' }));
+    expect(queryByRole('switch', { name: 'com_ui_agent_text_only' })).toBeNull();
     const reset = getByRole('button', { name: /com_ui_reset_var/ });
-    expect(header).toContainElement(reset);
-    expect(reset).toHaveTextContent('com_ui_reset');
-
     fireEvent.click(reset);
     expect(formRef.current?.getValues('model_parameters')).toEqual({});
     /* A parameter change alone is an edit: leaving asks first and a chat saves it first. */
@@ -522,15 +518,6 @@ describe('ModelPanel', () => {
     expect(container.querySelector('section')).not.toBeNull();
     const reset = getByRole('button', { name: /com_ui_reset_var/ });
     expect(container.querySelector('header')).not.toContainElement(reset);
-  });
-
-  it('asks for a model on a full page when none has been chosen yet', () => {
-    const { getByTestId } = render(
-      <WorkspaceContext.Provider value={true}>
-        <TestForm models={{}} modelsReady={true} />
-      </WorkspaceContext.Provider>,
-    );
-    expect(getByTestId('parameters-model')).toHaveTextContent('com_ui_select_model');
   });
 
   it.each([

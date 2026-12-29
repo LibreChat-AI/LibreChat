@@ -1,11 +1,10 @@
-/* The rc-input-number field renders its input inside a wrapper the `option` variant classes, so
-   the nested input is reset here, where the component ships, rather than in the app stylesheet. */
-.reset-rc-number-input input {
+/* The input lives inside rc-input-number. The shared field owns its border and focus ring. */
+[data-number-field] input {
   width: 100%;
-  border: none !important;
+  min-width: 0;
+  padding: 0;
+  border: none;
   background: transparent;
-}
-
-.reset-rc-number-input-text-right input {
-  text-align: end;
+  text-align: center;
+  outline: none;
 }

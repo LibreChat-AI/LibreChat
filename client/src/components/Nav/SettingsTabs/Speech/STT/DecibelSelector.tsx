@@ -43,7 +43,6 @@ export default function DecibelSelector() {
         max={-30}
         aria-labelledby="decibel-selector-label"
         variant="option"
-        className="w-12"
       />
     </Row>
   );

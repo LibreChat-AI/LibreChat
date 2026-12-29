@@ -1,6 +1,16 @@
 import { SlidersHorizontal } from 'lucide-react';
 import { Controller, useWatch, useFormContext } from 'react-hook-form';
-import { Button, Input, TextareaAutosize, TooltipAnchor } from '@librechat/client';
+import {
+  Button,
+  Input,
+  TextareaAutosize,
+  TooltipAnchor,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  PopoverPortal,
+  useMediaQuery,
+} from '@librechat/client';
 import type { ReactNode } from 'react';
 import type { InstructionsPromptStatus } from '~/components/SidePanel/Agents/Instructions';
 import type { RemoteChoice } from '~/components/SidePanel/Agents/remote';
@@ -112,16 +122,19 @@ function Identity() {
 /** What runs the agent, and what the people who use it may change about that. */
 function Behavior({
   providers,
+  modelPanel,
   remote,
   local,
 }: {
   providers: StringOption[];
+  modelPanel: ReactNode;
   remote: RemoteChoice;
   /** The agent runs here, so step limits and a chain mean something to it. */
   local: boolean;
 }) {
   const localize = useLocalize();
-  const { setActivePanel } = useAgentPanelContext();
+  const { activePanel, setActivePanel } = useAgentPanelContext();
+  const wide = useMediaQuery('(min-width: 52rem)');
   const { control, formState } = useFormContext<AgentForm>();
   const id = useWatch({ control, name: 'id' });
   const model = useWatch({ control, name: 'model' });
@@ -149,34 +162,47 @@ function Behavior({
           />
           <div className="flex items-center gap-2">
             <div className="min-w-0 flex-1">
-              {/* On the page the menus open over a surface their own edge matches, so they
-                  take a stronger one here. */}
               <ModelSelect
                 providers={providers}
                 invalid={missing}
                 describedBy={missing ? 'agent-model-error' : undefined}
                 labelledBy="agent-model-label"
-                popoverClassName="border-border-medium"
               />
             </div>
-            <TooltipAnchor
-              description={parameters}
-              render={
-                <Button
-                  type="button"
-                  variant="outline-toggle"
-                  size="icon"
-                  className="shrink-0"
-                  aria-label={parameters}
-                  aria-haspopup="dialog"
-                  /* Parameters belong to a model, so there is nothing to tune until one is picked. */
-                  disabled={!model}
-                  onClick={() => setActivePanel(Panel.model)}
+            <Popover
+              open={!!model && activePanel === Panel.model}
+              onOpenChange={(open) => setActivePanel(open ? Panel.model : Panel.builder)}
+            >
+              <PopoverTrigger asChild>
+                <TooltipAnchor
+                  description={parameters}
+                  render={
+                    <Button
+                      type="button"
+                      variant="outline-toggle"
+                      size="icon"
+                      className="shrink-0"
+                      aria-label={parameters}
+                      disabled={!model}
+                    >
+                      <SlidersHorizontal className="size-4" aria-hidden="true" />
+                    </Button>
+                  }
+                />
+              </PopoverTrigger>
+              <PopoverPortal>
+                <PopoverContent
+                  aria-label={localize('com_ui_model_parameters')}
+                  side={wide ? 'right' : 'bottom'}
+                  sideOffset={8}
+                  collisionPadding={12}
+                  className="w-[min(27rem,calc(100vw-2rem))] overflow-y-auto overscroll-contain"
+                  style={{ maxHeight: 'var(--radix-popover-content-available-height)' }}
                 >
-                  <SlidersHorizontal className="size-4" aria-hidden="true" />
-                </Button>
-              }
-            />
+                  <div className="p-4">{modelPanel}</div>
+                </PopoverContent>
+              </PopoverPortal>
+            </Popover>
           </div>
         </div>
       )}
@@ -206,6 +232,7 @@ export default function Form({
   channels,
   automations,
   providers,
+  modelPanel,
   remote,
   history,
 }: {
@@ -217,6 +244,7 @@ export default function Form({
   automations?: ReactNode;
   /** The endpoints an agent may run on, which is all the model selector lists. */
   providers: StringOption[];
+  modelPanel: ReactNode;
   /** The remote agents that can stand in for a model, and whether one does. */
   remote: RemoteChoice;
   /** Absent for an agent without one, such as a new agent. */
@@ -240,7 +268,7 @@ export default function Form({
     lead: (
       <>
         <Identity />
-        <Behavior providers={providers} remote={remote} local={local} />
+        <Behavior modelPanel={modelPanel} providers={providers} remote={remote} local={local} />
       </>
     ),
     main: (
