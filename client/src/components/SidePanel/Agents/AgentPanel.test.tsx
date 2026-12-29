@@ -931,6 +931,29 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
       });
     });
 
+    it('forgets a cleared step limit in the saved option before another edit', async () => {
+      const { mockUseGetAgentByIdQuery, mockUpdateAgent } = setupMocks();
+      const saved = createMockAgent({ name: 'Garden', version: 3 });
+      const previous = { ...saved, recursion_limit: 27, version: 2 };
+      mockAgentQuery(mockUseGetAgentByIdQuery, previous);
+      mockFormDefaults = {
+        agent: { ...previous, label: 'Garden', value: previous.id },
+        recursion_limit: 27,
+      };
+      mockUpdateAgent.mockResolvedValue(saved);
+      const { container } = render(<AgentPanel />, { wrapper: createWrapper() });
+      await act(async () => {
+        await capturedFormMethods!.register('recursion_limit').onChange({
+          target: { name: 'recursion_limit', value: null },
+        });
+      });
+      fireEvent.submit(container.querySelector('form')!);
+      mockFormSubmitHandler?.();
+      await waitFor(() => expect(capturedFormMethods!.getValues('agent')?.version).toBe(3));
+      expect(mockUpdateAgent.mock.calls[0][0].data.recursion_limit).toBeNull();
+      expect(capturedFormMethods!.getValues('agent')).not.toHaveProperty('recursion_limit');
+    });
+
     it('should show "update success" toast when an edited agent reuses the same version', async () => {
       const { mockUseGetAgentByIdQuery, mockUpdateAgent } = setupMocks();
 

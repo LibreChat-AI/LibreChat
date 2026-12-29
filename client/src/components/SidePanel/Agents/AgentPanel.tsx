@@ -199,6 +199,13 @@ export function isSavedAgentOption(
   return option != null && typeof option !== 'string' && option.id === savedId;
 }
 
+function savedOption(option: NonNullable<AgentForm['agent']>, saved: Agent) {
+  const next = { ...option, ...saved };
+  // The response omits a cleared limit, so spreading it alone keeps the old value.
+  if (saved.recursion_limit == null) delete next.recursion_limit;
+  return next;
+}
+
 /**
  * Normalizes the payload sent to the agent update/create endpoints.
  * Handles avatar reset requests for persistent agents independently of avatar uploads.
@@ -338,7 +345,10 @@ export function composeAgentUpdatePayload(
       code_workspace_id,
       code_additional_workspace_ids,
       git_identity: normalizedGitIdentity,
-      recursion_limit,
+      recursion_limit:
+        typeof recursion_limit === 'number' || recursion_limit === undefined
+          ? recursion_limit
+          : null,
       category,
       support_contact,
       conversation_starters: resolveConversationStarters(
@@ -820,7 +830,7 @@ function AgentPanelBody({
 
       const agentOption = getValues('agent');
       if (isSavedAgentOption(agentOption, updatedAgent.id)) {
-        setValue('agent', { ...agentOption, ...updatedAgent }, { shouldDirty: false });
+        setValue('agent', savedOption(agentOption, updatedAgent), { shouldDirty: false });
       }
     },
     onError: () => {
@@ -998,7 +1008,7 @@ function AgentPanelBody({
 
       const agentOption = getValues('agent');
       if (isSavedAgentOption(agentOption, data.id)) {
-        setValue('agent', { ...agentOption, ...data }, { shouldDirty: false });
+        setValue('agent', savedOption(agentOption, data), { shouldDirty: false });
       }
 
       /* A failed upload leaves its file pending, so a queued leave or chat waits for a retry. */
@@ -1201,6 +1211,7 @@ function AgentPanelBody({
       submittedStartersRef.current = { agentId: '', starters: data.conversation_starters };
       create.mutate({
         ...basePayload,
+        recursion_limit: basePayload.recursion_limit ?? undefined,
         git_identity: basePayload.git_identity ?? undefined,
         repositoryInstructions: basePayload.repositoryInstructions,
       });

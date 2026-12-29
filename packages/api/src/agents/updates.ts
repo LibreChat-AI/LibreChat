@@ -502,6 +502,9 @@ async function runUpdateAgent(
     delete updateData.code_environment_id;
     updateData.$unset = { code_environment_id: 1 };
   }
+  if (validatedData.recursion_limit === null) {
+    updateData.$unset = { ...updateData.$unset, recursion_limit: 1 };
+  }
   if (updateData.git_identity === null) {
     delete updateData.git_identity;
     updateData.$unset = { ...updateData.$unset, git_identity: 1 };

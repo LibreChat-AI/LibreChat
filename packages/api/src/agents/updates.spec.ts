@@ -496,6 +496,25 @@ describe('restoring a version of an agent with attached files', () => {
 });
 
 describe('updateAgent service', () => {
+  it('clears a step override only on explicit null and restores the inherited limit from history', async () => {
+    const { id } = await saveAgent({ recursion_limit: 27 });
+    const write = async (data: Record<string, unknown>) => {
+      const result = await updateAgent(await authorize(id), data, makeContext());
+      expect(result.ok).toBe(true);
+      return mongoose.models.Agent.collection.findOne({ id });
+    };
+
+    expect(await write({ name: 'Renamed' })).toHaveProperty('recursion_limit', 27);
+    const cleared = await write({ recursion_limit: null });
+    expect(cleared).not.toHaveProperty('recursion_limit');
+    expect(cleared?.versions.at(-1)).not.toHaveProperty('recursion_limit');
+    await write({ recursion_limit: 1 });
+    await methods.revertAgentVersion({ id }, 2);
+    expect(await mongoose.models.Agent.collection.findOne({ id })).not.toHaveProperty(
+      'recursion_limit',
+    );
+  });
+
   it('saves the update on the authorized agent with one agent read', async () => {
     const saved = await saveAgent();
     const getAgentSpy = jest.spyOn(methods, 'getAgent');
