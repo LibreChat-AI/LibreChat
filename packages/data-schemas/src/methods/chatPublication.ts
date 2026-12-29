@@ -263,6 +263,7 @@ export function createChatPublicationMethods(
         messageRefs.map((_id) => ({
           _id,
           messageId: _id.toHexString(),
+          trashAware: true,
           tenantId,
           __v: 0,
           expiredAt: new Date(Date.now() + GENERATION_PLACEHOLDER_TTL_MS),
