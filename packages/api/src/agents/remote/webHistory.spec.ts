@@ -105,6 +105,26 @@ it('leaves out the files the agent does not send again, and says that there were
   expect(without.getOwnedFileContents).not.toHaveBeenCalled();
 });
 
+it('names the files that only tools open on the message that brought them', async () => {
+  const [north, west, left] = ['north', 'west', 'left'].map(
+    (name): IMongoFile => ({
+      ...picture,
+      type: 'text/csv',
+      file_id: name,
+      filename: `${name}.csv`,
+      llmDeliveryPath: 'none',
+    }),
+  );
+  const messages = [user('How much?', attach(north)), user('And this one?', attach(west, left))];
+  const { host } = createHost({ excludedFiles: ['left'] }, [north, west, left]);
+  const { messages: restored, files } = await restoreWebMessages(messages, host);
+  expect(files).toEqual([]);
+  expect(restored.map(({ content }) => content)).toEqual([
+    'Files attached to this message: "north.csv"\nHow much?',
+    'Files attached to this message: "west.csv"\nAnd this one?',
+  ]);
+});
+
 it('counts its files together with those of API callers for the size limit of a turn', async () => {
   const limit = 1 / 1024;
   const fileConfig = { endpoints: { [Providers.OPENAI]: { fileLimit: 1, totalSizeLimit: limit } } };

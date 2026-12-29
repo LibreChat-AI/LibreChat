@@ -19,7 +19,7 @@ export function formatFileSearchEntry(
   agentFileIds: ReadonlySet<string>,
 ): string {
   const name = file.filename || file.file_id;
-  return `\n\t- ${name}${agentFileIds.has(file.file_id) ? '' : ' (just attached by user)'}`;
+  return `\n\t- ${name}${agentFileIds.has(file.file_id) ? '' : ' (attached by user)'}`;
 }
 
 /** Formats the `file_search` runtime note for primed or queued searchable files. */

@@ -7013,7 +7013,7 @@ describe('initializeAgent — authorized run file snapshots', () => {
 
     expect(result.provisionState?.vectorDBFiles.map((entry) => entry.file_id)).toEqual(['pptx-1']);
     expect(result.dynamicToolContextMap?.[Tools.file_search]).toBe(
-      '- Note: Use the file_search tool to find relevant information within:\n\t- deck.pptx (just attached by user)',
+      '- Note: Use the file_search tool to find relevant information within:\n\t- deck.pptx (attached by user)',
     );
   });
 
