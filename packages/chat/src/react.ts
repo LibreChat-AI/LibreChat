@@ -370,6 +370,7 @@ export {
   askAnswerTextAtom,
   useAskAnswerHost,
   useLiveAskPauses,
+  useDrawnAskPauses,
   askSubmitStatusAtom,
   askAnswerCheckedAtom,
   LiveAskPausesContext,
