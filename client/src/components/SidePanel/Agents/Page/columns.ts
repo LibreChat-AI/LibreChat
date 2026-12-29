@@ -14,7 +14,7 @@ function useObserved(read: (node: HTMLElement) => void, change?: unknown) {
     observer.observe(node);
     return () => observer.disconnect();
   }, [node, read, change]);
-  return setNode;
+  return { node, ref: setNode };
 }
 
 /**
@@ -29,7 +29,7 @@ export default function useColumns(change?: unknown) {
     () => (node: HTMLElement) =>
       setSplit(getComputedStyle(node).gridTemplateColumns.trim().split(/\s+/).length > 1),
   );
-  return { ref: useObserved(read, change), split };
+  return { ...useObserved(read, change), split };
 }
 
 /** Tells the page's stylesheet how wide the scrollbar of the node is, which differs by browser
@@ -39,5 +39,31 @@ export function useScrollbar() {
     () => (node: HTMLElement) =>
       node.style.setProperty('--agent-scrollbar', `${node.offsetWidth - node.clientWidth}px`),
   );
-  return useObserved(read);
+  return useObserved(read).ref;
+}
+
+/** The left cards are separate flex containers. Share the intrinsic widths of their
+ * captions, never the values or validation messages beside them. */
+export function useLabels(
+  node: HTMLElement | null,
+  id?: string,
+  remote?: boolean,
+  history?: boolean,
+) {
+  useLayoutEffect(() => {
+    if (!node) return;
+    const labels = node.querySelectorAll<HTMLElement>(
+      '[data-agent-field] > span:first-child, [data-agent-field] > div:first-child > label, [data-agent-field] > h3, [data-agent-details] .grid > label',
+    );
+    const fit = () => {
+      let width = 0;
+      for (const label of labels) width = Math.max(width, label.getBoundingClientRect().width);
+      if (width) node.style.setProperty('--agent-label', `${Math.ceil(width)}px`);
+    };
+    fit();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(fit);
+    for (const label of labels) observer.observe(label);
+    return () => observer.disconnect();
+  }, [node, id, remote, history]);
 }

@@ -1,16 +1,15 @@
 import { useWatch, useFormContext } from 'react-hook-form';
-import type { ReactNode } from 'react';
 import type { AgentForm } from '~/common';
 import Identifier from '~/components/Workspace/Page/Identifier';
 import useA2ACard from '~/hooks/Agents/useA2ACard';
 import { useLocalize } from '~/hooks';
 
-function Line({ label, children }: { label: string; children: ReactNode }) {
+function Line({ label, value, copy }: { label: string; value: string; copy: string }) {
   return (
-    <div className="flex min-h-8 items-center justify-between gap-4">
-      <h3 className="text-text-primary shrink-0 text-sm font-medium">{label}</h3>
-      {children}
-    </div>
+    <section data-agent-field="identifier" className="flex min-w-0 flex-col gap-1">
+      <h3 className="text-text-primary text-sm font-medium">{label}</h3>
+      <Identifier field={label} value={value} label={copy} />
+    </section>
   );
 }
 
@@ -23,23 +22,18 @@ export default function Identifiers() {
   return (
     <>
       {id && (
-        <section className="flex min-w-0 flex-col gap-2">
-          <h3 className="text-text-primary text-sm font-medium">{localize('com_ui_agent_id')}</h3>
-          <Identifier
-            field={localize('com_ui_agent_id')}
-            value={id}
-            label={localize('com_ui_agent_id_copy')}
-          />
-        </section>
+        <Line
+          label={localize('com_ui_agent_id')}
+          value={id}
+          copy={localize('com_ui_agent_id_copy')}
+        />
       )}
       {card && (
-        <Line label={localize('com_ui_agent_a2a')}>
-          <Identifier
-            field={localize('com_ui_agent_a2a')}
-            value={card}
-            label={localize('com_ui_agent_a2a_copy')}
-          />
-        </Line>
+        <Line
+          label={localize('com_ui_agent_a2a')}
+          value={card}
+          copy={localize('com_ui_agent_a2a_copy')}
+        />
       )}
     </>
   );

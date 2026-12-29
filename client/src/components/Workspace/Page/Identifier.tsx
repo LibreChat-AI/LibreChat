@@ -64,11 +64,13 @@ export default function Identifier({
       )}
       <CopyButton
         iconOnly
-        compact
+        compact={!field}
         label={label}
         isCopied={copied}
         onClick={onCopy}
-        className="shrink-0 max-md:min-h-11 max-md:min-w-11"
+        className={
+          field ? 'size-9 shrink-0 max-md:size-11' : 'shrink-0 max-md:min-h-11 max-md:min-w-11'
+        }
       />
     </div>
   );

@@ -59,13 +59,13 @@ import { useModelCatalog } from '~/data-provider/Endpoints/models';
 import { hasUnsavedEdits, withStarterDraft } from './Page/unsaved';
 import ResetApprovals from '~/components/Agents/ResetApprovals';
 import { canWriteAccountStorage } from '~/utils/storageOwner';
+import { ErrorCard, PanelTransition } from '~/components/ui';
 import BackButton from '~/components/SidePanel/BackButton';
 import useResetNewConvo from '~/hooks/useResetNewConvo';
 import Failed from '~/components/Workspace/Page/Failed';
 import { LoadError } from './InstructionsPromptFields';
 import AgentPanelSkeleton from './AgentPanelSkeleton';
 import SecretsPage from '~/components/Secrets/Page';
-import { PanelTransition } from '~/components/ui';
 import useQueuedSave from './Page/queue';
 import PageLoading from './Page/Loading';
 import Leaving from './Page/Leaving';
@@ -727,6 +727,9 @@ function AgentPanelBody({
   const modelsReady = !selectedProvider || isProviderReady(selectedProvider);
   const modelsError =
     selectedModelsQuery?.isFetchedAfterMount === true && selectedModelsQuery.isError;
+  const failedModels = providerEndpoints
+    .map((endpoint) => modelsQuery.endpointQueries[endpoint])
+    .filter((query) => query?.isError && query.isFetchedAfterMount);
   const submittedStartersRef = useRef<SubmittedStarters | null>(null);
   const submittedInstructionsRef = useRef<{
     agentId: string;
@@ -1390,8 +1393,11 @@ function AgentPanelBody({
     }
   }, [agent_id, canEditAgent, getValues, methods, openChat, saveThen, workspace]);
 
+  // A restore replaces the entire draft, unlike a background refetch of this same agent.
+  const [revision, setRevision] = useState(0);
   const agentSelect = (
     <AgentSelect
+      key={revision}
       createMutation={create}
       agentQuery={agentQuery}
       setCurrentAgentId={setCurrentAgentId}
@@ -1510,6 +1516,17 @@ function AgentPanelBody({
               {editable && (
                 <PageForm
                   modelPanel={modelPanel}
+                  modelError={
+                    failedModels.length > 0 && (
+                      <ErrorCard
+                        message={localize('com_error_models_not_loaded')}
+                        action={{
+                          label: localize('com_ui_retry'),
+                          onClick: () => failedModels.forEach((query) => void query.refetch()),
+                        }}
+                      />
+                    )
+                  }
                   instructionsPromptStatus={instructionsPromptStatus}
                   onRetryInstructionsPrompt={retryInstructionsPrompt}
                   channels={channelsSection}
@@ -1517,6 +1534,9 @@ function AgentPanelBody({
                   providers={providers}
                   remote={remote}
                   history={hasHistory}
+                  onRestored={() => {
+                    setRevision((value) => value + 1);
+                  }}
                 />
               )}
               {showNotAvailable && (

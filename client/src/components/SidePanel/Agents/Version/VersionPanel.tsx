@@ -6,6 +6,7 @@ import {
   useRevertAgentVersionMutation,
   useGetExpandedAgentByIdQuery,
 } from '~/data-provider';
+import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import BackButton from '~/components/SidePanel/BackButton';
 import { findActiveVersion } from './isActiveVersion';
@@ -16,7 +17,8 @@ import Versions from '../Page/Versions';
 import { useLocalize } from '~/hooks';
 import { Panel } from '~/common';
 
-export default function VersionPanel() {
+export default function VersionPanel({ onRestored }: { onRestored?: () => void }) {
+  const ask = useAskBeforeLeaving();
   const localize = useLocalize();
   const workspace = useWorkspace();
   const { showToast } = useToastContext();
@@ -105,13 +107,15 @@ export default function VersionPanel() {
       if (versionWithId) {
         const originalIndex = versionWithId.originalIndex;
 
-        revertAgentVersion.mutate({
-          agent_id: selectedAgentId,
-          version_index: originalIndex,
-        });
+        const variables = { agent_id: selectedAgentId, version_index: originalIndex };
+        if (workspace) {
+          ask(() => revertAgentVersion.mutate(variables, { onSuccess: onRestored }));
+        } else {
+          revertAgentVersion.mutate(variables);
+        }
       }
     },
-    [revertAgentVersion, selectedAgentId, versionIds],
+    [ask, onRestored, revertAgentVersion, selectedAgentId, versionIds, workspace],
   );
 
   const versionCount = versionIds.length;

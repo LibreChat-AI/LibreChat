@@ -230,17 +230,34 @@ test.describe('workspace sections', () => {
       await page.goto(`/workspace/agents?agent=${encodeURIComponent(id)}`, { timeout: 10000 });
       const row = page.getByRole('button', { name: /^Version history/ });
       await row.click();
+      const history = page.getByRole('menu', { name: /^Version history/, includeHidden: true });
+      await expect(history).toBeVisible();
       const current = page.getByRole('menuitemradio', { checked: true });
       await expect(current).toHaveAccessibleName(/Version 3/);
       const previous = page.getByRole('menuitemradio', { name: /Version 2/ });
       await previous.click();
       const confirm = page.getByRole('dialog', { name: /restore this version/i });
       await expect(confirm).toBeVisible();
+      await expect(history).toBeHidden();
       await page.keyboard.press('Escape');
-      await expect(previous).toBeFocused();
+      await expect(confirm).toBeHidden();
+      await expect(row).toBeFocused();
+      const description = page.locator('#description');
+      const stored = await description.inputValue();
+      await description.fill('Unsaved description');
+      await row.click();
       await expect(current).toHaveAccessibleName(/Version 3/);
       await previous.click();
       await confirm.getByRole('button', { name: 'Restore', exact: true }).click();
+      const discard = page.getByRole('button', { name: 'Discard changes' });
+      await expect(discard).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(description).toHaveValue('Unsaved description');
+      await row.click();
+      await previous.click();
+      await confirm.getByRole('button', { name: 'Restore', exact: true }).click();
+      await discard.click();
+      await expect(description).toHaveValue(stored);
       await expect(page.locator('#instructions')).toHaveValue(
         'The second revision of the instructions.',
       );
