@@ -1,5 +1,4 @@
 import mongoose from 'mongoose';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { discordChannelConfigSchema } from 'librechat-data-provider';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import { createDiscordWebhookPause, createDiscordPaceStore } from '@librechat/data-schemas';
@@ -107,9 +106,16 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
       fetch: request,
       health: async () => true,
     });
-    let delay = 0;
-    request.mockImplementation(async (url, init) => {
-      await sleep(delay, undefined, { signal: init?.signal ?? undefined });
+    let arrived = 0;
+    let release!: () => void;
+    const together = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    request.mockImplementation(async (url) => {
+      arrived += 1;
+      if (arrived === 4) release();
+      /** The first two only name their buckets, one after the other. The next two wait for each other. */
+      if (arrived > 2) await together;
       return new Response(null, { status: 204, headers: { 'X-RateLimit-Bucket': String(url) } });
     });
     const read = (path: string) =>
@@ -117,24 +123,32 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
         'https://discord.com/api/v10/' + path,
         {
           headers: { authorization: 'Bot concurrent-reads' },
-          signal: AbortSignal.timeout(1000),
+          signal: AbortSignal.timeout(10_000),
         },
         '732',
       );
     const paths = ['applications/@me', 'users/@me'];
     await Promise.all(paths.map(read));
-    delay = 650;
     const replies = await Promise.all(paths.map(read));
     expect(replies.map((r) => r.status)).toEqual([204, 204]);
-  });
-  it('verifies an application whose token Discord has not paced yet within each timeout', async () => {
-    const fetch = createDiscordPacer({
+  }, 20_000);
+  it('starts each read of an unpaced token after the one before, so it has its whole timeout', async () => {
+    const pacer = createDiscordPacer({
       mongo: createDiscordPaceStore(db),
       redis: null,
       policy: async () => ({ pacer: discordChannelConfigSchema.shape.pacer.parse({}) }),
       fetch: request,
       health: async () => true,
     });
+    let open = 0;
+    const atOnce: number[] = [];
+    const fetch: typeof pacer = (...read) => {
+      open += 1;
+      atOnce.push(open);
+      return pacer(...read).finally(() => {
+        open -= 1;
+      });
+    };
     const [applicationId, botUserId] = ['123456789012345678', '123456789012345679'];
     const bodies = new Map<string, object>([
       [
@@ -149,14 +163,7 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
       ],
       ['https://discord.com/api/v10/users/@me', { id: botUserId, bot: true }],
     ]);
-    /**
-     * Each read takes more than half the timeout, so two reads that wait for each other run out
-     * of it. The rest of each timeout covers the pacer's database work around a read.
-     */
-    const timeout = 2000;
-    const latency = 1200;
-    request.mockImplementation(async (url, init) => {
-      await sleep(latency, undefined, { signal: init?.signal ?? undefined });
+    request.mockImplementation(async (url) => {
       return Response.json(bodies.get(String(url)), {
         headers: { 'X-RateLimit-Bucket': String(url) },
       });
@@ -164,7 +171,7 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
     const client = createDiscordProviderClient({
       config: {
         redirectUri: 'https://chat.example/api/channels/discord/oauth/callback',
-        requestTimeoutMs: timeout,
+        requestTimeoutMs: 10_000,
         maxResponseBytes: 8192,
         botPermissions: '274877975552',
       },
@@ -173,7 +180,8 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
     await expect(
       client.verifyApplication({ applicationId, botToken: 'unpaced-bot-token', fresh: true }),
     ).resolves.toMatchObject({ ok: true, value: { applicationId, botUserId } });
-  });
+    expect(atOnce).toEqual([1, 1]);
+  }, 20_000);
 
   it('serializes a learned shared bucket and an exclusive write across pacer instances', async () => {
     const store = createDiscordPaceStore(db);

@@ -1,5 +1,5 @@
 import { AppService } from '@librechat/data-schemas';
-import { agentsEndpointSchema } from 'librechat-data-provider';
+import { Constants, agentsEndpointSchema } from 'librechat-data-provider';
 import type { PreToolUseHookInput, PreToolUseHookOutput } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
 import { clearToolApprovalHooks, registerToolApprovalHook } from '~/agents/hitl/hooks';
@@ -110,6 +110,53 @@ describe('approveTool', () => {
 });
 
 describe('checkTool', () => {
+  it('tells the rules which agent and chat the call belongs to', async () => {
+    const seen: unknown[] = [];
+    const hook = async ({ executingAgentId, threadId }: PreToolUseHookInput) => {
+      seen.push([executingAgentId, threadId]);
+      return {};
+    };
+    registerToolApprovalHook(({ conversationId, unknown }) => {
+      seen.push([conversationId, unknown]);
+      return hook;
+    });
+    const config = {
+      ...base,
+      endpoints: {
+        ...base.endpoints,
+        agents: agentsEndpointSchema.parse({ toolApproval: { enabled: true, mode: 'bypass' } }),
+      },
+    };
+    const origin = { agentId: 'agent_1', conversationId: 'chat-1' };
+    const request = { server: 'warehouse', tool: 'run', args: {}, catalog: ['run'], origin };
+    await checkTool({ user, config }, request, new AbortController().signal);
+    expect(seen).toEqual([
+      ['chat-1', []],
+      ['agent_1', 'chat-1'],
+    ]);
+
+    seen.length = 0;
+    const copy = { agentId: 'agent_1____2', conversationId: String(Constants.NEW_CONVO) };
+    const unsaved = { ...request, origin: copy };
+    await checkTool({ user, config }, unsaved, new AbortController().signal);
+    expect(seen).toEqual([
+      [undefined, ['conversation']],
+      ['agent_1', undefined],
+    ]);
+
+    for (const [origin, unknown] of [
+      [undefined, ['agent', 'conversation']],
+      [{ agentId: null, conversationId: null }, []],
+    ] as const) {
+      seen.length = 0;
+      await checkTool({ user, config }, { ...request, origin }, new AbortController().signal);
+      expect(seen).toEqual([
+        [undefined, unknown],
+        [undefined, undefined],
+      ]);
+    }
+  });
+
   it.each([
     ['allows', { mode: 'default', allow: ['run_mcp_*'] }, 'allow'],
     ['asks', { mode: 'default' }, 'ask'],

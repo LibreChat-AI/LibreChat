@@ -151,6 +151,30 @@ test('submits login form', async () => {
   expect(mockLogin).toHaveBeenCalledWith({ email: 'test@example.com', password: 'password' });
 });
 
+test('retries with a username while the startup config reloads after a rejected login', async () => {
+  const config = { ...mockStartupConfig, ldap: { enabled: true, username: true } };
+  const query = { isLoading: false, isError: false, data: config };
+  setup({ useGetStartupConfigReturnValue: query });
+  const { getByLabelText, getByRole, rerender } = render(
+    <Login onSubmit={mockLogin} startupConfig={config} error={undefined} />,
+  );
+  const password = getByLabelText(/password/i);
+  const submit = getByRole('button', { name: /continue/i });
+  await userEvent.type(getByLabelText(/username/i), 'alex');
+  await userEvent.type(password, 'wrong-password');
+  await userEvent.click(submit);
+  expect(mockLogin).toHaveBeenCalledWith({ email: 'alex', password: 'wrong-password' });
+
+  Object.assign(query, { data: undefined, isLoading: true });
+  rerender(<Login onSubmit={mockLogin} startupConfig={config} error="401" />);
+  expect(getByLabelText(/username/i)).toHaveValue('alex');
+  expect(password).toHaveValue('wrong-password');
+  await userEvent.clear(password);
+  await userEvent.type(password, 'new-password');
+  await userEvent.click(submit);
+  expect(mockLogin).toHaveBeenCalledWith({ email: 'alex', password: 'new-password' });
+});
+
 test('displays validation error messages', async () => {
   const { getByLabelText, getByText, container } = render(
     <Login onSubmit={mockLogin} startupConfig={mockStartupConfig} error={undefined} />,

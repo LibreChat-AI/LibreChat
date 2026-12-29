@@ -4,11 +4,13 @@ const { logger } = require('@librechat/data-schemas');
 const { Tool } = require('@librechat/agents/langchain/tools');
 const {
   applyAxiosProxyConfig,
+  cleanToolText,
   createFluxApiSchema,
   createMinimalRetentionRequest,
   formatToolError,
   getImageArea,
   guardAreaEdit,
+  logToolFailure,
   readFluxImage,
   resolveFluxResultRequest,
   createImageToolArtifact,
@@ -73,6 +75,7 @@ class FluxAPI extends Tool {
     }
 
     this.apiKey = fields.FLUX_API_KEY || this.getApiKey();
+    this.redact = fields.redact;
 
     this.name = 'flux';
     this.description =
@@ -96,14 +99,6 @@ class FluxAPI extends Tool {
   getAxiosConfig() {
     const config = {};
     return applyAxiosProxyConfig(config, this.baseUrl);
-  }
-
-  /** @param {Object|string} value */
-  getDetails(value) {
-    if (typeof value === 'string') {
-      return value;
-    }
-    return JSON.stringify(value, null, 2);
   }
 
   getApiKey() {
@@ -228,19 +223,37 @@ class FluxAPI extends Tool {
           resultData = resultResponse.data.result;
           break;
         } else if (status === 'Error') {
-          logger.error('[FluxAPI] Error in task:', resultResponse.data);
+          logToolFailure({
+            tool: this.name,
+            message: 'Error in task',
+            status: resultResponse.status,
+            detail: resultResponse.data,
+            redact: this.redact,
+            secrets: [requestApiKey],
+          });
           return this.returnValue('An error occurred during image generation.');
         }
       } catch (error) {
-        const details = this.getDetails(error?.response?.data || error.message);
-        logger.error('[FluxAPI] Error while getting result:', details);
+        logToolFailure({
+          tool: this.name,
+          message: 'Error while getting result',
+          error,
+          redact: this.redact,
+          secrets: [requestApiKey],
+        });
         return this.returnValue('An error occurred while retrieving the image.');
       }
     }
 
     // If no result data
     if (!resultData || !resultData.sample) {
-      logger.error('[FluxAPI] No image data received from API. Response:', resultData);
+      logToolFailure({
+        tool: this.name,
+        message: 'No image data received from API',
+        detail: resultData,
+        redact: this.redact,
+        secrets: [requestApiKey],
+      });
       return this.returnValue('No image data received from Flux API.');
     }
 
@@ -267,7 +280,10 @@ class FluxAPI extends Tool {
     }
 
     try {
-      logger.debug('[FluxAPI] Saving image:', imageUrl);
+      logger.debug(
+        '[FluxAPI] Saving image:',
+        cleanToolText(imageUrl, { redact: this.redact, secrets: [requestApiKey] }),
+      );
       const result = await this.saveDirectImage(imageUrl, imageName);
 
       logger.debug('[FluxAPI] Image saved to path:', result.filepath);
@@ -293,8 +309,9 @@ class FluxAPI extends Tool {
     const detailsUrl = `${this.baseUrl}/v1/finetune_details`;
 
     try {
+      const requestApiKey = apiKey || this.getApiKey();
       const headers = {
-        'x-key': apiKey || this.getApiKey(),
+        'x-key': requestApiKey,
         'Content-Type': 'application/json',
         Accept: 'application/json',
       };
@@ -319,7 +336,14 @@ class FluxAPI extends Tool {
               ...detailResponse.data,
             };
           } catch (error) {
-            logger.error(`[FluxAPI] Error fetching details for finetune ${finetuneId}:`, error);
+            logToolFailure({
+              tool: this.name,
+              message: 'Error fetching finetune details',
+              error,
+              redact: this.redact,
+              secrets: [requestApiKey],
+              context: { finetuneId },
+            });
             return {
               id: finetuneId,
               error: 'Failed to fetch details',
@@ -432,19 +456,37 @@ class FluxAPI extends Tool {
           resultData = resultResponse.data.result;
           break;
         } else if (status === 'Error') {
-          logger.error('[FluxAPI] Error in finetuned task:', resultResponse.data);
+          logToolFailure({
+            tool: this.name,
+            message: 'Error in finetuned task',
+            status: resultResponse.status,
+            detail: resultResponse.data,
+            redact: this.redact,
+            secrets: [requestApiKey],
+          });
           return this.returnValue('An error occurred during finetuned image generation.');
         }
       } catch (error) {
-        const details = this.getDetails(error?.response?.data || error.message);
-        logger.error('[FluxAPI] Error while getting finetuned result:', details);
+        logToolFailure({
+          tool: this.name,
+          message: 'Error while getting finetuned result',
+          error,
+          redact: this.redact,
+          secrets: [requestApiKey],
+        });
         return this.returnValue('An error occurred while retrieving the finetuned image.');
       }
     }
 
     // If no result data
     if (!resultData || !resultData.sample) {
-      logger.error('[FluxAPI] No image data received from API. Response:', resultData);
+      logToolFailure({
+        tool: this.name,
+        message: 'No image data received from API',
+        detail: resultData,
+        redact: this.redact,
+        secrets: [requestApiKey],
+      });
       return this.returnValue('No image data received from Flux API.');
     }
 
@@ -470,7 +512,10 @@ class FluxAPI extends Tool {
     }
 
     try {
-      logger.debug('[FluxAPI] Saving finetuned image:', imageUrl);
+      logger.debug(
+        '[FluxAPI] Saving finetuned image:',
+        cleanToolText(imageUrl, { redact: this.redact, secrets: [requestApiKey] }),
+      );
       const result = await this.saveDirectImage(imageUrl, imageName);
 
       logger.debug('[FluxAPI] Finetuned image saved to path:', result.filepath);

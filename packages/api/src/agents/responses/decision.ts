@@ -13,10 +13,12 @@ import type {
   ResponseReviewDecisionReceipt,
 } from 'librechat-data-provider';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import type { ToolInputResumeValue } from '../hitl/input';
 import type { GenerationJob } from '~/types/stream';
 import type { DecisionHold } from '../balance';
 import { resolveAskUserQuestionResume, resolveToolApprovalResume } from '../hitl/resume';
 import { responseTenantId, responseProcessId } from './scope';
+import { resolveToolInputResume } from '../hitl/input';
 import { canonicalResponseJSON } from './background';
 import { publishResponseDispatch } from './outbox';
 
@@ -34,7 +36,8 @@ export type ResponseDecisionResolution =
         ReturnType<typeof resolveToolApprovalResume>,
         { resumeValue: object }
       >['resumeValue'];
-    };
+    }
+  | { type: 'tool_input'; value: ToolInputResumeValue };
 
 /** Keep question batches distinct from arbitrary tool-call identifiers. */
 export function resolveResponseReviewDecision(
@@ -51,6 +54,12 @@ export function resolveResponseReviewDecision(
     const mapped = resolveToolApprovalResume(action.payload, decision.decisions ?? []);
     return 'resumeValue' in mapped
       ? { resolution: { type: 'tool_approval', value: mapped.resumeValue } }
+      : { status: mapped.status };
+  }
+  if (action.payload?.type === 'tool_input') {
+    const mapped = resolveToolInputResume(action.payload, decision.inputs);
+    return 'resumeValue' in mapped
+      ? { resolution: { type: 'tool_input', value: mapped.resumeValue } }
       : { status: mapped.status };
   }
   return { status: 400 };
@@ -158,10 +167,11 @@ export function createResponseDecisionSubmission(
       action.expiresAt !== review.expiresAt
     )
       return unavailable;
+    const kind = action.payload?.type;
     if (
-      (action.payload?.type === 'ask_user_question' && decision.decisions != null) ||
-      (action.payload?.type === 'tool_approval' &&
-        (decision.answer != null || decision.answers != null)) ||
+      (kind !== 'tool_approval' && decision.decisions != null) ||
+      (kind !== 'ask_user_question' && (decision.answer != null || decision.answers != null)) ||
+      (kind !== 'tool_input' && decision.inputs != null) ||
       (decision.answer != null && decision.answers != null)
     )
       return invalid;

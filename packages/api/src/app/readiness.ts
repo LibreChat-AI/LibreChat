@@ -4,6 +4,7 @@ import type { TCustomConfig, TServerReadinessChecks } from 'librechat-data-provi
 import type { Request, Response, RequestHandler } from 'express';
 import type { RedisClientType } from '@redis/client';
 import type { Redis, Cluster } from 'ioredis';
+import { isOpenIdConfigured } from '~/auth/providers';
 import { isShutdownInProgress } from './shutdown';
 
 type NodeRedisReadiness = Pick<RedisClientType, 'isReady'>;
@@ -52,14 +53,7 @@ export function createServerReadinessSettings(
   openId: OpenIdReadinessSettings,
 ): ServerReadinessSettings {
   const checks = serverReadinessChecksSchema.parse(config?.server?.readiness?.checks ?? {});
-  const openIdConfigured = Boolean(
-    openId.socialLoginEnabled &&
-      openId.clientId &&
-      (openId.usePkce || openId.clientSecret?.trim()) &&
-      openId.issuer &&
-      openId.scope &&
-      openId.sessionSecret,
-  );
+  const openIdConfigured = openId.socialLoginEnabled && isOpenIdConfigured(openId);
   const shouldGateOnOpenId = checks.oidc && openIdConfigured;
   if (checks.oidc && !shouldGateOnOpenId) {
     logger.warn(

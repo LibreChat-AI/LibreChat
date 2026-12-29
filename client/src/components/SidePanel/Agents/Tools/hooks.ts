@@ -12,7 +12,7 @@ import {
   PermissionTypes,
   AgentCapabilities,
 } from 'librechat-data-provider';
-import type { TSkillSummary } from 'librechat-data-provider';
+import type { AgentFileEntry, TSkillSummary } from 'librechat-data-provider';
 import type { AgentForm, ExtendedFile } from '~/common';
 import type { AgentItem } from './items/types';
 import { useVerifyAgentToolAuth, useGetAgentFiles } from '~/data-provider';
@@ -89,6 +89,7 @@ export interface AgentFileEntries {
   codeFiles: Array<[string, ExtendedFile]>;
 }
 
+const missingLabels = { loading: 'loading', error: 'failed', success: 'unavailable' } as const;
 const NO_FILES: Array<[string, ExtendedFile]> = [];
 
 /**
@@ -106,7 +107,7 @@ export function useAgentFileEntries(): AgentFileEntries {
   const agent = useWatch({ control, name: 'agent' });
   const agentId = useWatch({ control, name: 'id' });
   const fileMap = useFileMapContext();
-  const { data: agentFiles = [] } = useGetAgentFiles(agentId);
+  const { data: agentFiles, status } = useGetAgentFiles(agentId);
 
   return useMemo(() => {
     if (agent == null || agent.id !== agentId) {
@@ -116,20 +117,24 @@ export function useAgentFileEntries(): AgentFileEntries {
       agent.context_files == null || agent.knowledge_files == null || agent.code_files == null;
     let processed: ReturnType<typeof processAgentOption> | null = null;
     if (needsHydration) {
-      const mergedFileMap = { ...fileMap };
-      for (const file of agentFiles) {
+      const mergedFileMap: Record<string, AgentFileEntry> = { ...fileMap };
+      for (const file of agentFiles ?? []) {
         if (file.file_id) {
           mergedFileMap[file.file_id] = file;
         }
       }
-      processed = processAgentOption({ agent, fileMap: mergedFileMap });
+      processed = processAgentOption({
+        agent,
+        fileMap: mergedFileMap,
+        missing: missingLabels[status],
+      });
     }
     return {
       contextFiles: agent.context_files ?? processed?.context_files ?? NO_FILES,
       knowledgeFiles: agent.knowledge_files ?? processed?.knowledge_files ?? NO_FILES,
       codeFiles: agent.code_files ?? processed?.code_files ?? NO_FILES,
     };
-  }, [agent, agentId, fileMap, agentFiles]);
+  }, [agent, agentId, fileMap, agentFiles, status]);
 }
 
 interface UseAgentItemsOptions {

@@ -407,6 +407,23 @@ describe('createClientToolRunStepHandler', () => {
     expect([...(graph.invokedToolIds ?? [])]).toEqual(['call_2']);
   });
 
+  it('does not hand a call off while background tasks of the run are open', () => {
+    let isOpen = true;
+    const handler = createClientToolRunStepHandler({
+      delegate: { handle: jest.fn() },
+      clientToolNames: new Set(['open_service_page']),
+      tasks: { isOpen: () => isOpen, finish: async () => undefined },
+    });
+    const graph: { invokedToolIds?: Set<string> } = {};
+    const call = (id: string) => step([{ id, name: 'open_service_page' }]);
+
+    handler.handle('on_run_step', call('call_1'), undefined, asGraph(graph));
+    expect(graph.invokedToolIds?.size ?? 0).toBe(0);
+    isOpen = false;
+    handler.handle('on_run_step', call('call_2'), undefined, asGraph(graph));
+    expect([...(graph.invokedToolIds ?? [])]).toEqual(['call_2']);
+  });
+
   it('adds to an existing set rather than replacing it', () => {
     const invokedToolIds = new Set(['call_0']);
     const graph = { invokedToolIds };
@@ -548,6 +565,32 @@ describe('createClientToolExecuteHandler', () => {
         content: clientToolDeferralContent('submit_sql'),
       },
     ]);
+  });
+
+  it('has a call wait for the background tasks of the run, then asks for it again', async () => {
+    const delegate = makeDelegate();
+    let end = (_news: string) => {};
+    const tasks = {
+      isOpen: () => true,
+      finish: () => new Promise<string>((resolve) => (end = resolve)),
+    };
+    const handler = createClientToolExecuteHandler({
+      delegate,
+      clientToolNames,
+      responseId,
+      tasks,
+    });
+    const { data, resolve } = makeBatch([toolCall('call_2', 'submit_sql')]);
+
+    const handled = handler.handle('on_tool_execute', data);
+    expect(resolve).not.toHaveBeenCalled();
+    end('Task one has ended.');
+    await handled;
+
+    expect(delegate.handle).not.toHaveBeenCalled();
+    const [[[{ content }]]] = resolve.mock.calls as [[ToolExecuteResult[]]];
+    expect(content).toContain('Task one has ended.');
+    expect(content).toContain('Then call "submit_sql" again as the only tool call of its turn.');
   });
 
   it('keeps the batch fields the delegate depends on', () => {

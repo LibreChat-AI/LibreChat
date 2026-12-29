@@ -86,6 +86,17 @@ describe('Agent execution enrollment', () => {
     expect(execution.terminalOutcome).toBe('error');
   });
 
+  it('is over once its response has ended, and not while it is paused', async () => {
+    const enrolled = await enrollAgentExecution(enrollmentParams('assistant-over'), { manager });
+    await expect(enrolled.isOver()).resolves.toBe(false);
+    await enrolled.beginProviderExecution();
+    await enrolled.pauseForReview(action(enrolled.runId), async () => {});
+    await enrolled.settle();
+    await expect(enrolled.isOver()).resolves.toBe(false);
+    await manager.abortJob(enrolled.runId);
+    await expect(enrolled.isOver()).resolves.toBe(true);
+  });
+
   it('notes the ticket of a run that was handed over, and none otherwise', async () => {
     const { ticket, ticketId } = mintRunTicket({ runId: 'request', userId: 'user' }, 'secret');
     const enroll = (id: string) => enrollAgentExecution(enrollmentParams(id), { manager });

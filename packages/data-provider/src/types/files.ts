@@ -435,6 +435,8 @@ export type TrashPage = FilePage<TrashedFile> & {
   total?: number;
 };
 
+export type AgentFileEntry = TFile | (Pick<TFile, 'file_id' | 'filename'> & { trashed: true });
+
 export type TrashedFile = Pick<
   TFile,
   'file_id' | 'filename' | 'originalName' | 'bytes' | 'type' | 'context'
@@ -460,6 +462,8 @@ export type DeleteFilesResponse = {
   result?: Record<string, unknown>;
   deletedFileIds?: string[];
   failedFileIds?: string[];
+  /** Files moved to Trash instead of being deleted. */
+  trashedFileIds?: string[];
   /** The failed files that an upload still holds. */
   lockedFiles?: FileLock[];
   /** The failed files this server is not set up to delete. An administrator has to act. */

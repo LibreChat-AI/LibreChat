@@ -1,11 +1,13 @@
-import { useSetAtom } from 'jotai';
+import { useSetAtom, useStore } from 'jotai';
 import { ConversationListResponse } from 'librechat-data-provider';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { siblingIdxFamily, siblingKey } from '@librechat/chat/react';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import type { InfiniteData, QueryClient, QueryKey, UseMutationResult } from '@tanstack/react-query';
 import type * as t from 'librechat-data-provider';
 import {
   logger,
+  getBranchSiblingIndexesForTarget,
   /* Conversations */
   addConvoToAllQueries,
   markRunningRemoval,
@@ -1569,6 +1571,7 @@ export const useDuplicateConversationMutation = (
 export const useForkConvoMutation = (
   options?: t.ForkConvoOptions,
 ): UseMutationResult<t.TForkConvoResponse, unknown, t.TForkConvoRequest, unknown> => {
+  const store = useStore();
   const queryClient = useQueryClient();
   const { onSuccess, ..._options } = options || {};
 
@@ -1581,6 +1584,16 @@ export const useForkConvoMutation = (
       const forkedConversationId = forkedConversation.conversationId;
       if (!forkedConversationId) {
         return;
+      }
+
+      // Set the copied path before navigation so branch recall saves it on the first visit.
+      const path = getBranchSiblingIndexesForTarget(
+        data.messages,
+        data.targetMessageId,
+        forkedConversationId,
+      );
+      for (const { parentMessageId, siblingIdx } of path) {
+        store.set(siblingIdxFamily(siblingKey(parentMessageId)), siblingIdx);
       }
 
       queryClient.setQueryData([QueryKeys.conversation, forkedConversationId], forkedConversation);

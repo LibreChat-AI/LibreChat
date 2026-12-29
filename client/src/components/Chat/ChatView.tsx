@@ -292,6 +292,7 @@ function ChatViewPane({
         target.retry();
         if (addedChatHelpers.conversation) addedTarget.retry();
       },
+      selected: target,
     }),
     [target, addedTarget, addedChatHelpers.conversation],
   );

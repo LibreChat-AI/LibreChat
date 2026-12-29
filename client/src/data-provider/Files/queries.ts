@@ -89,18 +89,18 @@ export const useGetRecentFiles = <TData = t.TFile[]>(
   );
 };
 
-export const useGetAgentFiles = <TData = t.TFile[]>(
+export const useGetAgentFiles = <TData = t.AgentFileEntry[]>(
   agentId: string | undefined,
-  config?: UseQueryOptions<t.TFile[], unknown, TData>,
+  config?: UseQueryOptions<t.AgentFileEntry[], unknown, TData>,
 ): QueryObserverResult<TData, unknown> => {
   const queriesEnabled = useRecoilValue<boolean>(store.queriesEnabled);
-  return useQuery<t.TFile[], unknown, TData>(
+  return useQuery<t.AgentFileEntry[], unknown, TData>(
     DynamicQueryKeys.agentFiles(agentId ?? ''),
     () => (agentId ? dataService.getAgentFiles(agentId) : Promise.resolve([])),
     {
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
-      refetchOnMount: false,
+      refetchOnMount: true,
       ...config,
       enabled: (config?.enabled ?? true) === true && queriesEnabled && !isEphemeralAgent(agentId),
     },
@@ -351,6 +351,30 @@ export const _resetPreviewErrorCounter = (fileId?: string): void => {
   else consecutivePreviewErrors.clear();
 };
 
+/** Unsupported originals need an access check only. Never fetch the whole download to test it. */
+async function checkFileAccess(
+  fileId: string,
+  shareId?: string,
+  projectId?: string,
+): Promise<t.TFilePreview> {
+  if (shareId) {
+    return dataService.getSharedFilePreview(shareId, fileId, projectId);
+  }
+  try {
+    return await dataService.getFilePreview(fileId);
+  } catch (error) {
+    const status = getResponseStatus(error);
+    if (!projectId || (status !== 403 && status !== 404)) {
+      throw error;
+    }
+    const files = await dataService.getProjectFiles(projectId);
+    if (!files.some((file) => file.file_id === fileId && file.availability === 'ready')) {
+      throw error;
+    }
+    return { file_id: fileId, status: 'ready' };
+  }
+}
+
 /**
  * Poll the lifecycle of an inline file preview while background HTML
  * extraction runs.
@@ -365,16 +389,24 @@ export const _resetPreviewErrorCounter = (fileId?: string): void => {
  */
 export const useFilePreview = (
   file_id: string | undefined,
-  config?: UseQueryOptions<t.TFilePreview, unknown, t.TFilePreview>,
+  config?: UseQueryOptions<t.TFilePreview, unknown, t.TFilePreview> & { accessOnly?: boolean },
   shareId?: string,
   projectId?: string,
 ): QueryObserverResult<t.TFilePreview, unknown> => {
+  const { accessOnly, ...options } = config ?? {};
+  const key = shareId
+    ? [QueryKeys.filePreview, file_id, shareId]
+    : [QueryKeys.filePreview, file_id];
   return useQuery<t.TFilePreview, unknown, t.TFilePreview>(
-    shareId ? [QueryKeys.filePreview, file_id, shareId] : [QueryKeys.filePreview, file_id],
-    () =>
-      shareId
+    accessOnly ? [QueryKeys.filePreview, file_id, 'availability', shareId, projectId] : key,
+    () => {
+      if (accessOnly) {
+        return checkFileAccess(file_id ?? '', shareId, projectId);
+      }
+      return shareId
         ? fetchSharedFilePreview(shareId, file_id ?? '', projectId)
-        : fetchFilePreview(file_id ?? ''),
+        : fetchFilePreview(file_id ?? '');
+    },
     {
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
@@ -388,8 +420,8 @@ export const useFilePreview = (
        * and `refetchInterval` would never start polling. (Codex P1
        * round-3 review on PR #12957.) */
       retry: false,
-      refetchInterval: previewRefetchInterval,
-      ...config,
+      refetchInterval: accessOnly ? false : previewRefetchInterval,
+      ...options,
       enabled: !!file_id && (config?.enabled ?? true),
     },
   );

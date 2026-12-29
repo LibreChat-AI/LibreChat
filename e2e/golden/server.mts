@@ -205,6 +205,8 @@ export interface Setup {
   priced?: boolean;
   /** Milliseconds added to each query, as with a database on another machine. */
   queryMs?: number;
+  /** Milliseconds a run of the agents API waits for its background commands (`runEndWaitMs`). */
+  runEndMs?: number;
   /** Milliseconds a run's server takes to let go of a run, after a pause was shown and saved. */
   drainMs?: number;
   /** Runs can be held just before they start (`hold`), and count as lost after 75 seconds. */

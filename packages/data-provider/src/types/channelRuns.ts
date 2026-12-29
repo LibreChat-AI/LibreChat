@@ -145,6 +145,7 @@ export const CHANNEL_RUN_FAILURES = [
   'content_blocked',
   'step_limit',
   'timed_out',
+  'not_started_in_time',
   'tool_sign_in',
   'tool_missing',
   'tool_denied',

@@ -7,20 +7,21 @@ import type { ResumeSubmitTransport } from '../ApprovalContext';
 import ApprovalProvider, {
   ResumeSubmitContext,
   useApprovalContext,
+  useAskSubmitStatus,
   useResumeSubmit,
 } from '../ApprovalContext';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
 import { recordSavedApproval } from '~/utils/draftApproval';
 import { ChatContext } from '~/Providers/ChatContext';
 
-const mockApprovalMutate = jest.fn();
-const mockAskMutate = jest.fn();
+const mockApprovalMutate = jest.fn((_body: object) => new Promise<void>(() => undefined));
+const mockAskMutate = jest.fn((_body: object) => new Promise<void>(() => undefined));
 const getEphemeralAgent = jest.fn(() => ({ mcp: ['server'] }));
 
 jest.mock('~/data-provider', () => ({
-  useSubmitToolApprovalMutation: () => ({ mutate: mockApprovalMutate }),
-  useSubmitAskAnswerMutation: () => ({ mutate: mockAskMutate }),
-  useSubmitToolInputsMutation: () => ({ mutate: jest.fn() }),
+  useSubmitToolApprovalMutation: () => ({ mutateAsync: mockApprovalMutate }),
+  useSubmitAskAnswerMutation: () => ({ mutateAsync: mockAskMutate }),
+  useSubmitToolInputsMutation: () => ({ mutateAsync: jest.fn() }),
 }));
 
 const chatContextValue = {
@@ -85,11 +86,9 @@ describe('app approval resume host', () => {
 
     expect(mockApprovalMutate).toHaveBeenCalledWith(
       expect.objectContaining({ resumeCodeApprovalMode: 'ask' }),
-      expect.any(Object),
     );
     expect(mockAskMutate).toHaveBeenCalledWith(
       expect.objectContaining({ resumeCodeApprovalMode: 'fullAccess' }),
-      expect.any(Object),
     );
   });
 
@@ -125,7 +124,6 @@ describe('app approval resume host', () => {
         actionId: 'action-1',
         decisions: [{ tool_call_id: 'call-1', decision: 'approve' }],
       }),
-      expect.any(Object),
     );
     expect(mockAskMutate).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -135,7 +133,6 @@ describe('app approval resume host', () => {
         answer: 'answer',
         ephemeralAgent: { mcp: ['server'] },
       }),
-      expect.any(Object),
     );
   });
 
@@ -167,7 +164,34 @@ describe('app approval resume host', () => {
     act(() => result.current.submitAskAnswer('chat-action', 'ordinary'));
     expect(mockAskMutate).toHaveBeenCalledWith(
       expect.objectContaining({ actionId: 'chat-action', answer: 'ordinary' }),
-      expect.any(Object),
     );
+  });
+
+  test('an answer refused after the chat was left can be sent again', async () => {
+    let refuse: (error: unknown) => void = () => undefined;
+    mockAskMutate.mockImplementationOnce(
+      () => new Promise<void>((_resolve, reject) => (refuse = reject)),
+    );
+    const store = createStore();
+    const Wrapper = createWrapper(1000);
+    const open = () =>
+      renderHook(() => ({ resume: useResumeSubmit(), ask: useAskSubmitStatus() }), {
+        wrapper: ({ children }) => (
+          <Wrapper>
+            <JotaiProvider store={store}>{children}</JotaiProvider>
+          </Wrapper>
+        ),
+      });
+    const left = open();
+    act(() => left.result.current.resume.submitAskAnswer('ask-left', 'answer'));
+    left.unmount();
+    await act(async () =>
+      refuse({ response: { status: 503, data: { code: 'SERVER_NOT_READY' } } }),
+    );
+
+    const { result } = open();
+    expect(result.current.ask.getAskStatus('ask-left')).toBe('unavailable');
+    act(() => result.current.resume.submitAskAnswer('ask-left', 'answer'));
+    expect(mockAskMutate).toHaveBeenCalledTimes(2);
   });
 });

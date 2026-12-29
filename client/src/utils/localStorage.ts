@@ -14,6 +14,7 @@ export { canWriteAccountStorage, isLocalStorageOwnedByAnotherUser };
 
 export const FILE_SEARCH_UPLOAD_PREFIX = 'file-search-upload:';
 export const COMPOSER_CONTEXT_PREFIX = 'librechat-composer-context:';
+export const PARKED_DRAFTS_PREFIX = 'librechat-parked-drafts:';
 /** Choices that outlive a sign-out for the same account but do not pass to another one. */
 const ACCOUNT_CHOICE_PREFIXES = [
   LocalStorageKeys.LAST_WEB_SEARCH_TOGGLE_,
@@ -73,7 +74,7 @@ export function clearComposerDraftStorage() {
   unstoredDrafts.clear();
   try {
     Object.keys(sessionStorage).forEach((key) => {
-      if (key.startsWith(COMPOSER_CONTEXT_PREFIX)) {
+      if (key.startsWith(COMPOSER_CONTEXT_PREFIX) || key.startsWith(PARKED_DRAFTS_PREFIX)) {
         sessionStorage.removeItem(key);
       }
     });
@@ -186,7 +187,7 @@ export function clearAllConversationStorage() {
   unstoredDrafts.clear();
   try {
     Object.keys(sessionStorage).forEach((key) => {
-      if (key.startsWith(COMPOSER_CONTEXT_PREFIX)) {
+      if (key.startsWith(COMPOSER_CONTEXT_PREFIX) || key.startsWith(PARKED_DRAFTS_PREFIX)) {
         sessionStorage.removeItem(key);
       }
     });
