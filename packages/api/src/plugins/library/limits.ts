@@ -8,7 +8,7 @@ export type PluginLimits = TPluginLibraryConfig;
 export const pluginLimits = (config?: AppConfig): PluginLimits =>
   agentPluginsConfigSchema.parse(config?.config?.agentPlugins ?? {}).library;
 
-/** One ZIP file and the few fields of `parseSource`. */
+/** One ZIP file and the few fields beside it. */
 export const pluginUploadLimits = (
   config?: AppConfig,
 ): { fileSize: number; files: number; fields: number } => ({

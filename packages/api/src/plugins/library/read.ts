@@ -61,7 +61,7 @@ export async function readPackage(
   try {
     const root = path.join(directory, 'package');
     await fs.promises.mkdir(root);
-    const { checksum, programs, size } = await unpackPackage(files, root, limits, config?.filters);
+    const { checksum, size } = await unpackPackage(files, root, limits, config?.filters);
     const { contents, texts } = await describePlugin(root, path.join(directory, 'data'));
     contents.notices.unshift(...notices);
     const { path: _folder, ...source } = opened.source;
@@ -72,7 +72,7 @@ export async function readPackage(
       texts,
       checksum,
       contents,
-      grants: listGrants(contents, programs),
+      grants: listGrants(contents, checksum),
       source: {
         ...source,
         ...(source.type === 'github' && choice.path && { path: choice.path }),

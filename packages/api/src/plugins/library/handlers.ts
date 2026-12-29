@@ -5,6 +5,7 @@ import type { Request, Response } from 'express';
 import type { PluginCaller, PluginOutcome, PluginService } from './service';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { pluginUploadLimits } from './limits';
 
 /** Codes that are not simply a bad request. */
 const statuses: Partial<Record<PluginErrorCode, number>> = {
@@ -47,6 +48,11 @@ type PluginRequest = Request<Record<string, string | string[]>> & {
   file?: { buffer: Buffer };
 };
 type Handler = (req: PluginRequest, res: Response) => Promise<void>;
+type Middleware = (
+  req: PluginRequest,
+  res: Response,
+  next: (error?: { code?: string }) => void,
+) => void;
 type Run<T> = (req: PluginRequest, caller: PluginCaller) => Promise<PluginOutcome<T>>;
 
 export interface PluginHandlers {
@@ -60,12 +66,14 @@ export interface PluginHandlers {
   remove: Handler;
   saveInstall: Handler;
   removeInstall: Handler;
-  /** Answers for an upload that ended before its handler: a file that is too large or not one. */
-  refuseUpload: (error: { code?: string }, res: Response) => void;
+  /** Reads an uploaded ZIP file within the configured limits, before the handlers that take one. */
+  readUpload: Middleware;
 }
 
 export interface PluginHandlerDeps {
   service: PluginService;
+  /** Middleware that reads the field `file` of a form into memory. */
+  receiveFile: (limits: ReturnType<typeof pluginUploadLimits>) => Middleware;
   logger: { error: (...args: unknown[]) => void };
 }
 
@@ -88,7 +96,11 @@ const invalid: { ok: false; error: PluginError } = {
 };
 
 /** REST boundary of the plugins people add: reads the request, calls the service, maps the result. */
-export function createPluginHandlers({ service, logger }: PluginHandlerDeps): PluginHandlers {
+export function createPluginHandlers({
+  logger,
+  service,
+  receiveFile,
+}: PluginHandlerDeps): PluginHandlers {
   function sendFailure(res: Response, error: PluginError): void {
     res.status(statuses[error.code] ?? 400).json({ error });
   }
@@ -124,9 +136,14 @@ export function createPluginHandlers({ service, logger }: PluginHandlerDeps): Pl
     };
 
   return {
-    refuseUpload: (error, res) =>
-      sendFailure(res, {
-        code: error.code === 'LIMIT_FILE_SIZE' ? 'plugin_too_large' : 'invalid_request',
+    readUpload: (req, res, next) =>
+      receiveFile(pluginUploadLimits(req.config))(req, res, (error) => {
+        if (!error) {
+          next();
+          return;
+        }
+        const isTooLarge = error.code === 'LIMIT_FILE_SIZE';
+        sendFailure(res, { code: isTooLarge ? 'plugin_too_large' : 'invalid_request' });
       }),
     list: handle('List', (_req, caller) => service.list(caller)),
     preview: handle('Preview', async (req, caller) => {

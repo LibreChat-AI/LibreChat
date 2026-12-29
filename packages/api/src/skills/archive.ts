@@ -39,10 +39,16 @@ export function inspectZip(buffer: Buffer, maxFiles: number): Promise<string> {
   });
 }
 
+/** How many more bytes may be read. Entries that share one are counted together as they arrive. */
+export interface ByteBudget {
+  left: number;
+}
+
 export async function readZipEntry(
   zipEntry: JSZip.JSZipObject,
-  effectiveLimit: number,
+  limit: number | ByteBudget,
 ): Promise<{ buffer: Buffer | null; bytesRead: number }> {
+  const budget = typeof limit === 'number' ? { left: limit } : limit;
   const chunks: Buffer[] = [];
   let bytesRead = 0;
   let exceededLimit = false;
@@ -54,8 +60,10 @@ export async function readZipEntry(
         return;
       }
       bytesRead += chunk.length;
-      if (bytesRead > effectiveLimit) {
+      budget.left -= chunk.length;
+      if (budget.left < 0) {
         exceededLimit = true;
+        chunks.length = 0;
         if ('destroy' in entryStream && typeof entryStream.destroy === 'function') {
           entryStream.destroy();
         }

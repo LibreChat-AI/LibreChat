@@ -1,4 +1,5 @@
 import { randomBytes } from 'crypto';
+import { isDeepStrictEqual } from 'util';
 import { SystemCapabilities } from '@librechat/data-schemas';
 import {
   AccessRoleIds,
@@ -413,7 +414,20 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
     }
     const base = await currentOf(plugin);
     if (base.checksum === read.checksum) {
-      return { ok: true, value: await detail(caller, plugin, permissions) };
+      /** The same files from another place: no new version, but the next update comes from there. */
+      const { source } = read;
+      const moved = isDeepStrictEqual(source, plugin.source)
+        ? plugin
+        : await db.publishPlugin({
+            info,
+            source,
+            pluginId: id,
+            base: base.number,
+            number: base.number,
+          });
+      return moved
+        ? { ok: true, value: await detail(caller, moved, permissions) }
+        : failed('version_conflict');
     }
     const number = await storeVersion(caller, read, { pluginId: id, base });
     if (number === null) {

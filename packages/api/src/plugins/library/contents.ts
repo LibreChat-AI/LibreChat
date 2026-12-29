@@ -116,10 +116,10 @@ export async function describePlugin(
 }
 
 /**
- * What a person agrees to with this version. Texts are not part of it. A package that brings a
- * program is agreed to with all files a program could consist of.
+ * What a person agrees to with this version. Texts are not part of it, unless the package brings a
+ * program: any file can be part of that, so it is agreed to with all of them.
  */
-export function listGrants(contents: PluginContents, programs: string): PluginGrant[] {
+export function listGrants(contents: PluginContents, checksum: string): PluginGrant[] {
   const { skills, servers, hooks } = contents;
   const grants: PluginGrant[] = [
     ...servers.map(({ name, type, url, command, headers = [] }) => ({
@@ -138,7 +138,7 @@ export function listGrants(contents: PluginContents, programs: string): PluginGr
     ]),
   ];
   const hasPrograms = hooks.length > 0 || servers.some(({ type }) => type === 'stdio');
-  return hasPrograms ? [...grants, { kind: 'program', name: 'files', value: programs }] : grants;
+  return hasPrograms ? [...grants, { kind: 'program', name: 'files', value: checksum }] : grants;
 }
 
 const keyOf = ({ kind, name, value }: PluginGrant): string => JSON.stringify([kind, name, value]);

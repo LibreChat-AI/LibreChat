@@ -4,7 +4,7 @@ import type { PluginError } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
-import type { PluginHandlers } from './handlers';
+import type { PluginHandlerDeps, PluginHandlers } from './handlers';
 import type { PluginService } from './service';
 import { createPluginHandlers } from './handlers';
 
@@ -27,7 +27,14 @@ let server: Server;
 let base: string;
 
 beforeAll(async () => {
-  const handlers = createPluginHandlers({ service, logger: { error } });
+  const receiveFile: PluginHandlerDeps['receiveFile'] =
+    ({ fileSize }) =>
+    (req, _res, next) => {
+      const { size, code } = req.query;
+      const failure = Number(size) > fileSize ? 'LIMIT_FILE_SIZE' : code;
+      next(failure ? { code: String(failure) } : undefined);
+    };
+  const handlers = createPluginHandlers({ service, receiveFile, logger: { error } });
   const app = express();
   app.use(express.json());
   const config = await AppService({ config: {} });
@@ -45,7 +52,9 @@ beforeAll(async () => {
   app.put('/:id/install', on(handlers.saveInstall));
   app.delete('/:id', on(handlers.remove));
   app.post('/:id/versions', on(handlers.update));
-  app.post('/upload', (_req, res) => handlers.refuseUpload({ code: 'LIMIT_FILE_SIZE' }, res));
+  app.post('/upload', (req, res) =>
+    handlers.readUpload(Object.assign(req, { user: undefined, config }), res, () => res.json({})),
+  );
   server = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -98,7 +107,19 @@ it('answers with the status of each failure', async () => {
   const limited: PluginError = { code: 'github_rate_limited', retryAt: 5 };
   service.preview.mockResolvedValueOnce({ ok: false, error: limited });
   expect(await send('POST', '/preview', order)).toEqual({ status: 429, body: { error: limited } });
-  expect((await send('POST', '/upload', {})).status).toBe(413);
+});
+
+it('takes an upload within the limits', async () => {
+  const limit = 50 * 1024 * 1024;
+  expect((await send('POST', `/upload?size=${limit}`, {})).status).toBe(200);
+  expect(await send('POST', `/upload?size=${limit + 1}`, {})).toEqual({
+    status: 413,
+    body: { error: { code: 'plugin_too_large' } },
+  });
+  expect(await send('POST', '/upload?code=broken', {})).toEqual({
+    status: 400,
+    body: { error: { code: 'invalid_request' } },
+  });
 });
 
 it('says nothing about an unexpected error', async () => {

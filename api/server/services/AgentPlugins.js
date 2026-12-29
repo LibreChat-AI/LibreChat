@@ -1,3 +1,4 @@
+const multer = require('multer');
 const {
   createArtifactStore,
   createPluginCleaner,
@@ -25,8 +26,11 @@ const clearPlugins = createPluginCleaner({
   loadConfig: () => getAppConfig({ baseOnly: true }),
 });
 
+const storage = multer.memoryStorage();
+
 const pluginHandlers = createPluginHandlers({
   logger,
+  receiveFile: (limits) => multer({ storage, limits }).single('file'),
   service: createPluginService({
     db,
     store,

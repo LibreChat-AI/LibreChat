@@ -216,13 +216,7 @@ export async function selectPackage(
 export interface UnpackedPackage {
   /** Of paths, contents and execute bits. The same files always give the same one. */
   checksum: string;
-  /** The same for everything that is not Markdown: what a program of the package may consist of. */
-  programs: string;
   size: number;
-}
-
-function digest(lines: string[]): string {
-  return createHash('sha256').update(lines.sort().join('\n')).digest('hex');
 }
 
 /** Writes the package into an empty folder. Nothing in it is run. */
@@ -232,18 +226,16 @@ export async function unpackPackage(
   { maxUnpackedBytes }: Pick<PackageLimits, 'maxUnpackedBytes'>,
   filters?: FiltersConfig,
 ): Promise<UnpackedPackage> {
-  let size = 0;
+  const budget = { left: maxUnpackedBytes };
   const lines: string[] = [];
-  const programs: string[] = [];
   const write = async (name: string, entry: JSZip.JSZipObject): Promise<void> => {
     if (name.length > PATH_LENGTH || name.split('/').some(isLongName)) {
       throw new PackageError('plugin_invalid', {
         notices: [{ code: 'path_invalid', message: 'This file name is too long', location: name }],
       });
     }
-    const { buffer } = await readZipEntry(entry, maxUnpackedBytes - size);
-    size += buffer?.length ?? 0;
-    if (!buffer || size > maxUnpackedBytes) {
+    const { buffer } = await readZipEntry(entry, budget);
+    if (!buffer) {
       throw new PackageError('plugin_too_large');
     }
     assertSkillFileContentAllowed(filters, {
@@ -259,11 +251,7 @@ export async function unpackPackage(
       mode: isProgram(entry) ? 0o700 : 0o600,
     });
     const hash = createHash('sha256').update(buffer).digest('hex');
-    const line = `${JSON.stringify(name)} ${isProgram(entry) ? 'x' : '-'} ${hash}`;
-    lines.push(line);
-    if (!name.toLowerCase().endsWith('.md')) {
-      programs.push(line);
-    }
+    lines.push(`${JSON.stringify(name)} ${isProgram(entry) ? 'x' : '-'} ${hash}`);
   };
   const limit = createConcurrencyLimiter(WRITERS);
   const results = await Promise.allSettled(
@@ -277,7 +265,8 @@ export async function unpackPackage(
         : result.reason;
     }
   }
-  return { checksum: digest(lines), programs: digest(programs), size };
+  const checksum = createHash('sha256').update(lines.sort().join('\n')).digest('hex');
+  return { checksum, size: maxUnpackedBytes - budget.left };
 }
 
 /** One archive with only the files of the package. Files stay compressed as they are. */

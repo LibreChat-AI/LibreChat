@@ -652,24 +652,44 @@ describe('updating', () => {
     });
   });
 
-  it('asks again for a tool of a skill, and for a changed program', async () => {
+  it('asks again for a tool of a skill, and for any changed file beside a program', async () => {
     const owner = caller();
     const local = {
       'mcp.json': servers({ local: { type: 'stdio', command: 'node', args: ['server.js'] } }),
       'server.js': 'one',
     };
     const plugin = await add(owner, { ...basic, ...local });
-    const added = async (files: Files) => {
-      const origin = { file: await zip({ ...basic, ...local, ...files }) };
-      const shown = value(await service().previewUpdate(owner, plugin.id, { origin }));
+    const texts = await add(owner);
+    const added = async (files: Files, id = texts.id, kept: Files = {}) => {
+      const origin = { file: await zip({ ...basic, ...kept, ...files }) };
+      const shown = value(await service().previewUpdate(owner, id, { origin }));
       return shown.type === 'preview' && shown.added?.map(({ kind }) => kind);
     };
     expect(await added({ 'readme.md': 'New' })).toEqual([]);
-    expect(await added({ 'server.js': 'two' })).toEqual(['program']);
+    for (const file of ['server.js', 'readme.md']) {
+      expect(await added({ [file]: 'two' }, plugin.id, local)).toEqual(['program']);
+    }
     const tools = skill('report', 'allowed-tools: web_search\n');
     expect(await added({ 'skills/report/SKILL.md': tools })).toEqual(['tool']);
     const always = skill('report', 'always-apply: true\n');
     expect(await added({ 'skills/report/SKILL.md': always })).toEqual(['always']);
+  });
+
+  it('updates from the new place once the same files come from there', async () => {
+    const owner = caller();
+    const plugin = await add(owner);
+    download.mockResolvedValue(await zip(basic, COMMIT));
+    const origin = { address: 'acme/kits' };
+    const { checksum } = await look(owner, { origin });
+    const moved = value(await service().update(owner, plugin.id, { origin, checksum }));
+    expect(moved).toMatchObject({
+      version: 1,
+      source: { type: 'github', repository: 'acme/kits' },
+    });
+    expect(value(await service().previewUpdate(owner, plugin.id, {}))).toMatchObject({
+      isCurrent: true,
+    });
+    expect(await stored()).toHaveLength(1);
   });
 
   it('needs the next file for a plugin that came as one', async () => {

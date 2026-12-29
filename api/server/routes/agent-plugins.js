@@ -1,10 +1,5 @@
-const multer = require('multer');
 const express = require('express');
-const {
-  pluginUploadLimits,
-  generateCheckAccess,
-  restoreTenantContextFromReq,
-} = require('@librechat/api');
+const { generateCheckAccess, restoreTenantContextFromReq } = require('@librechat/api');
 const { PermissionTypes, Permissions } = require('librechat-data-provider');
 const { createFileLimiters } = require('~/server/middleware/limiters/uploadLimiters');
 const { requireJwtAuth, strictConfigMiddleware } = require('~/server/middleware');
@@ -18,17 +13,12 @@ const checkAccess = (...permissions) =>
   generateCheckAccess({ permissionType: PermissionTypes.PLUGINS, permissions, getRoleByName });
 const checkCreate = checkAccess(Permissions.USE, Permissions.CREATE);
 
-const storage = multer.memoryStorage();
-const readUpload = (req, res, next) =>
-  multer({ storage, limits: pluginUploadLimits(req.config) }).single('file')(req, res, (error) =>
-    error ? handlers.refuseUpload(error, res) : next(),
-  );
 /** For routes that read a package: a ZIP file, or the address of a repository as JSON. */
 const receive = [
   checkCreate,
   fileUploadIpLimiter,
   fileUploadUserLimiter,
-  readUpload,
+  handlers.readUpload,
   restoreTenantContextFromReq,
 ];
 
