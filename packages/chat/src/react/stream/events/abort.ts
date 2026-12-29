@@ -110,11 +110,16 @@ export default function useAbortHandlers(ctx: EventHandlerContext): AbortHandler
         if (skipDraft) {
           const { draft } = undoRefusedTurn(submission);
           if (draft != null) {
-            parkInterruptedDraft(store, conversationId, draft, {
+            const row = parkInterruptedDraft(store, conversationId, draft, {
               id: userMessage.messageId,
               refusal: reason.refusal,
               requestId: submission.clientRequestId,
             });
+            if (row != null && !isAddedRequest) {
+              drafts.parkDraft?.(conversationId, runIndex, row, {
+                isTemporary: submission.isTemporary === true,
+              });
+            }
           }
           return;
         }

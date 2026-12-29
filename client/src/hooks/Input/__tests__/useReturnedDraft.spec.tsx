@@ -134,7 +134,7 @@ describe('useReturnedDraft', () => {
   ])(
     'keeps live staged %s untouched and parks the interrupted draft in the follow-up queue',
     (_label, stage, assertKept) => {
-      render(view(false));
+      const { unmount } = render(view(false));
       act(() => {
         stage(store);
         setComposerContextDraft(CHAT, {
@@ -144,6 +144,7 @@ describe('useReturnedDraft', () => {
         });
         store.set(returnedDraftFamily(getReasoningStateKey(CHAT, 0)), {
           interrupted: true,
+          messageId: 'm-1',
           text: 'Interrupted message',
           quotes: ['old quote'],
           manualSkills: ['old-skill'],
@@ -164,6 +165,22 @@ describe('useReturnedDraft', () => {
           quotes: ['old quote'],
           manualSkills: ['old-skill'],
           reasoningOverride: { key: 'reasoning_effort', value: ReasoningEffort.high },
+        }),
+      ]);
+
+      // Parked interrupted draft survives a full page reload (fresh Jotai store).
+      unmount();
+      const reloaded = createStore();
+      render(
+        <JotaiProvider store={reloaded}>
+          <Box isSubmitting={false} />
+        </JotaiProvider>,
+      );
+      expect(reloaded.get(queuedMessagesByConvoId(CHAT))).toEqual([
+        expect.objectContaining({
+          id: 'returned-m-1',
+          text: 'Interrupted message',
+          needsExplicitSend: true,
         }),
       ]);
     },

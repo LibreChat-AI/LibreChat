@@ -7,6 +7,7 @@ import {
   returnedDraftFamily,
   parkInterruptedDraft,
   getReasoningStateKey,
+  queuedMessagesByConvoId,
   pendingQuotesByConvoId,
   pendingManualSkillsByConvoId,
   pendingReasoningOverrideFamily,
@@ -18,7 +19,10 @@ import {
   forceResize,
   getFilesDraft,
   setFilesDraft,
+  getParkedDrafts,
+  setParkedDrafts,
   watchDraftDiscard,
+  persistParkedDraft,
   setDraft as saveDraft,
   mayClearComposerDrafts,
   getConversationDraftId,
@@ -62,6 +66,7 @@ export default function useReturnedDraft({
   const stateKey = getReasoningStateKey(conversationId, index);
   const draftId = getConversationDraftId(index, conversationId);
   const [draft, setDraft] = useAtom(returnedDraftFamily(stateKey));
+  const queued = useAtomValue(queuedMessagesByConvoId(conversationId));
   const quotes = useAtomValue(pendingQuotesByConvoId(conversationId));
   const manualSkills = useAtomValue(pendingManualSkillsByConvoId(conversationId));
   const reasoningOverride = useAtomValue(pendingReasoningOverrideFamily(stateKey));
@@ -99,10 +104,13 @@ export default function useReturnedDraft({
       if (matchesHeld) {
         store.set(heldSendFamily(stateKey), null);
       }
-      parkInterruptedDraft(store, conversationId, draft, {
+      const parked = parkInterruptedDraft(store, conversationId, draft, {
         id: messageId,
         refusal: matchesHeld ? held?.refusal : undefined,
       });
+      if (parked != null && index === 0 && saveDrafts && !temporary) {
+        persistParkedDraft(draftId, parked);
+      }
       if (saveDrafts && !temporary) {
         const storedContext = getComposerContextDraft(draftId);
         if (storedContext != null) {
@@ -186,7 +194,15 @@ export default function useReturnedDraft({
       return;
     }
     const stored = getComposerContextDraft(draftId);
+    const parked = index === 0 ? getParkedDrafts(draftId) : [];
     hydratedRef.current = draftId;
+    if (parked.length > 0) {
+      store.set(queuedMessagesByConvoId(conversationId), (prev) => {
+        const existingIds = new Set(prev.map((row) => row.id));
+        const additions = parked.filter((row) => !existingIds.has(row.id));
+        return additions.length > 0 ? [...prev, ...additions] : prev;
+      });
+    }
     if (stored == null) {
       return;
     }
@@ -207,7 +223,20 @@ export default function useReturnedDraft({
         (current) => current ?? stored.reasoningOverride,
       );
     }
-  }, [draftId, conversationId, stateKey, isSubmitting, saveDrafts, temporary, store]);
+  }, [index, draftId, conversationId, stateKey, isSubmitting, saveDrafts, temporary, store]);
+
+  useEffect(() => {
+    if (index !== 0 || !saveDrafts || temporary || hydratedRef.current !== draftId) {
+      return;
+    }
+    const liveQueued = store.get(queuedMessagesByConvoId(conversationId));
+    if (
+      liveQueued.some((row) => row.id.startsWith('returned-')) ||
+      getParkedDrafts(draftId).length > 0
+    ) {
+      setParkedDrafts(draftId, liveQueued);
+    }
+  }, [index, store, draftId, conversationId, saveDrafts, temporary, queued]);
 
   useEffect(() => {
     const startedRun = !prevSubmittingRef.current && isSubmitting;

@@ -70,7 +70,7 @@ export function parkInterruptedDraft(
   conversationId: string,
   draft: ReturnedDraft,
   options?: { id?: string; refusal?: PluginRefusal; requestId?: string },
-): void {
+): QueuedMessage | null {
   if (
     draft.text.trim().length === 0 &&
     (draft.files?.length ?? 0) === 0 &&
@@ -78,7 +78,7 @@ export function parkInterruptedDraft(
     (draft.manualSkills?.length ?? 0) === 0 &&
     draft.reasoningOverride == null
   ) {
-    return;
+    return null;
   }
   const key = conversationId || Constants.NEW_CONVO;
   const id = options?.id ? `returned-${options.id}` : `returned-${Date.now()}`;
@@ -99,6 +99,7 @@ export function parkInterruptedDraft(
   store.set(queuedMessagesByConvoId(key), (prev) =>
     prev.some((item) => item.id === id) ? prev : [...prev, row],
   );
+  return row;
 }
 
 /** Releases held refusals and pending returned drafts except under `keep` (for logout/reset). */
