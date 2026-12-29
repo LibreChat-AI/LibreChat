@@ -59,6 +59,8 @@ jest.mock('@librechat/api', () => ({
   },
 }));
 
+jest.mock('./pluginLibrary', () => ({ findServers: jest.fn() }));
+
 jest.mock('./Config/mcp', () => ({
   getMCPToolsCacheGeneration: jest.fn(),
   renewMCPToolsCacheGeneration: jest.fn(),

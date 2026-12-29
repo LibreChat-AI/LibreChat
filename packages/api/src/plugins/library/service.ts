@@ -95,6 +95,8 @@ export interface PluginServiceDeps {
   download: SkillRepoDownload;
   hasCapability: HasCapabilityFn;
   grantPermission: GrantPermission;
+  /** Called after what somebody gets from plugins has changed. */
+  onChange?: () => Promise<void>;
   logger: { error: (...args: unknown[]) => void };
 }
 
@@ -483,7 +485,18 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
     return { ok: true, value: await detail(caller, published, permissions) };
   }
 
-  return {
+  /** The change is stored already, so a failure here must not look like one of the change. */
+  async function announce<T>(change: Outcome<T>): Outcome<T> {
+    const result = await change;
+    if (result.ok) {
+      await deps.onChange?.().catch((error) => {
+        deps.logger.error('[plugins] A change was not announced', getSafeErrorMetadata(error));
+      });
+    }
+    return result;
+  }
+
+  const service: PluginService = {
     add: (caller, input) => attempt(caller, () => add(caller, input)),
     update: (caller, id, input) => attempt(caller, () => update(caller, id, input)),
     previewUpdate: (caller, id, input) => attempt(caller, () => previewUpdate(caller, id, input)),
@@ -589,5 +602,13 @@ export function createPluginService(deps: PluginServiceDeps): PluginService {
       await db.retirePlugin(id);
       return { ok: true, value: null };
     },
+  };
+  return {
+    ...service,
+    add: (...input) => announce(service.add(...input)),
+    update: (...input) => announce(service.update(...input)),
+    remove: (...input) => announce(service.remove(...input)),
+    saveInstall: (...input) => announce(service.saveInstall(...input)),
+    removeInstall: (...input) => announce(service.removeInstall(...input)),
   };
 }

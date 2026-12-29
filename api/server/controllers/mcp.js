@@ -296,7 +296,7 @@ async function computeCanEditByServer(req, serverConfigs, { skipCapabilityWithou
       dbIdToServerName.set(String(config.dbId), name);
       continue;
     }
-    canEditByServer.set(name, isUserSourced(config));
+    canEditByServer.set(name, isUserSourced(config) && !config.pluginId);
   }
   if (skipCapabilityWithoutDbIds === true && dbIdsToCheck.length === 0) {
     return canEditByServer;
@@ -308,8 +308,8 @@ async function computeCanEditByServer(req, serverConfigs, { skipCapabilityWithou
     logger.warn(`[computeCanEditByServer] Capability bypass check failed: ${err.message}`);
   }
   if (bypass) {
-    for (const name of Object.keys(serverConfigs)) {
-      canEditByServer.set(name, true);
+    for (const [name, { pluginId }] of Object.entries(serverConfigs)) {
+      canEditByServer.set(name, !pluginId);
     }
     return canEditByServer;
   }

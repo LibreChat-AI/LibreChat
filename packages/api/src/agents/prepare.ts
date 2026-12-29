@@ -198,6 +198,19 @@ function scopeSkills(
   });
 }
 
+/** All servers of the person's plugins, or none: a list of chosen skills names no server. */
+function scopeServers(
+  agent: Agent,
+  { pluginServers, skillsCapabilityEnabled, ephemeralSkillsToggle }: RunAccess,
+): string[] {
+  return resolveAgentScopedSkillIds({
+    agent,
+    accessibleSkillIds: pluginServers,
+    skillsCapabilityEnabled,
+    ephemeralSkillsToggle,
+  });
+}
+
 function canAuthor(agent: Agent, access: RunAccess): boolean {
   const { skillCreateAllowed, skillsCapabilityEnabled, ephemeralSkillsToggle } = access;
   return canAuthorSkillFiles({
@@ -300,6 +313,7 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn, TContext
     manualSkills,
     isInitialAgent: true,
     accessibleSkillIds: scopeSkills(agent, access.accessibleSkillIds, access),
+    pluginServers: scopeServers(agent, access),
     skillAuthoringAvailable: canAuthor(agent, access),
   });
   const onAgent: OnAgentInitializedCallback = (agentId, agent, config) => {
@@ -312,6 +326,7 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn, TContext
     primaryConfig,
     agent_ids: run.agentChain ? primaryConfig.agent_ids : undefined,
     computeAccessibleSkillIds: (agent) => scopeSkills(agent, access.accessibleSkillIds, access),
+    computePluginServers: (agent) => scopeServers(agent, access),
     computeSkillAuthoringAvailable: (agent) => canAuthor(agent, access),
   };
   const hasHandoffs = !!primaryConfig.edges?.length;

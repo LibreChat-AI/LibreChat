@@ -13,18 +13,19 @@ import {
   PermissionTypes,
 } from 'librechat-data-provider';
 import type { AllMethods, AppConfig, IRole } from '@librechat/data-schemas';
+import type { PluginServiceDeps, PluginCaller } from './service';
 import type { ArtifactStorageStrategy } from '~/exhibit/store';
-import type { PluginSkillsDeps } from './skills';
-import type { PluginCaller } from './service';
+import type { PluginLibraryDeps } from './library';
 import {
   loadSkillAccess,
   createSkillUseCheck,
   createSkillStrategies,
   pruneOrphanSkillStates,
 } from '~/skills';
-import { createPluginSkills, namePluginSkills } from './skills';
 import { createArtifactStore } from '~/exhibit/store';
+import { createPluginLibrary } from './library';
 import { createPluginService } from './service';
+import { namePluginSkills } from './skills';
 import { isPluginSkillId } from './ids';
 
 type Files = Record<string, string>;
@@ -59,6 +60,7 @@ let db: AllMethods;
 let config: AppConfig;
 let server: MongoMemoryServer;
 let mayUse = true;
+let mayUseServers = true;
 const errors = jest.fn();
 const warnings = jest.fn();
 
@@ -80,12 +82,13 @@ const store = createArtifactStore({
 const getRoleByName = async () =>
   ({
     permissions: {
+      [PermissionTypes.MCP_SERVERS]: { [Permissions.USE]: mayUseServers },
       [PermissionTypes.SKILLS]: { [Permissions.USE]: true },
       [PermissionTypes.PLUGINS]: { [Permissions.USE]: mayUse },
     },
   }) as IRole;
 const principalsOf = (userId: string) => db.getUserPrincipals({ userId, role: 'USER' });
-type Deps = PluginSkillsDeps<mongoose.Types.ObjectId>;
+type Deps = PluginLibraryDeps<mongoose.Types.ObjectId>;
 const findAccessibleResources: Deps['findAccessibleResources'] = async ({
   userId,
   idOnTheSource,
@@ -98,7 +101,7 @@ const findAccessibleResources: Deps['findAccessibleResources'] = async ({
     requiredPermissions,
   );
 
-const service = () =>
+const service = (more: Partial<PluginServiceDeps> = {}) =>
   createPluginService({
     db,
     store,
@@ -114,10 +117,11 @@ const service = () =>
         RoleBits.OWNER,
         grant.grantedBy,
       ),
+    ...more,
   });
 /** What one server process has: nothing in its memory yet. */
 const start = (overrides: Partial<Deps> = {}) => {
-  const skills = createPluginSkills({
+  const skills = createPluginLibrary({
     db,
     store,
     getRoleByName,
@@ -189,6 +193,7 @@ afterAll(async () => {
 });
 afterEach(async () => {
   mayUse = true;
+  mayUseServers = true;
   jest.clearAllMocks();
   await Promise.all(
     ['Plugin', 'PluginVersion', 'PluginInstall', 'AclEntry', 'Skill', 'User'].map((name) =>
@@ -598,6 +603,128 @@ describe('the skills of the plugins a person has', () => {
       expect(await methods.getSkillById(id)).not.toBeNull();
     }
     expect(disk.getDownloadStream).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('the remote servers of the plugins a person has', () => {
+  const servers = (url: string): Files => ({
+    'mcp.json': JSON.stringify({
+      $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
+      mcpServers: { docs: { type: 'streamable-http', url } },
+    }),
+  });
+
+  it('are found for each person who has them, with nothing of the person in them', async () => {
+    const [owner, other] = [caller(), caller()];
+    const pluginId = await add(owner, kit(servers('https://docs.example.com/mcp')));
+    await share(pluginId, other);
+    const { findServers } = start();
+    expect(await findServers(userOf(other))).toEqual({});
+    await service().saveInstall(other, pluginId, { enabled: true, accept: 1 });
+    const found = await findServers(userOf(owner));
+    expect(Object.values(found)).toEqual([
+      {
+        pluginId,
+        source: 'user',
+        title: 'kit docs',
+        oauthPrompt: 'on_use',
+        type: 'streamable-http',
+        url: 'https://docs.example.com/mcp',
+      },
+    ]);
+    expect(await findServers(userOf(other))).toEqual(found);
+    await service().saveInstall(other, pluginId, { enabled: false });
+    expect(await findServers(userOf(other))).toEqual({});
+  });
+
+  it('are found only for a role that may use MCP servers', async () => {
+    const who = caller();
+    await add(who, kit(servers('https://docs.example.com/mcp')));
+    const { findServerNames, findSkillIds } = start();
+    expect(await findServerNames(userOf(who))).toHaveLength(1);
+    mayUseServers = false;
+    expect(await findServerNames(userOf(who))).toEqual([]);
+    expect(await findSkillIds(userOf(who))).not.toEqual([]);
+  });
+
+  it('cost a run no read beside the ones for the skills', async () => {
+    const who = caller();
+    await add(who, kit(servers('https://docs.example.com/mcp')));
+    const { findServerNames, findSkillIds } = start();
+    const list = jest.spyOn(db, 'listPluginInstalls');
+    const [, names] = await Promise.all([findSkillIds(userOf(who)), findServerNames(userOf(who))]);
+    expect(names).toHaveLength(1);
+    expect(list).toHaveBeenCalledTimes(1);
+    /** Nothing is kept for the next one. */
+    await findSkillIds(userOf(who));
+    expect(list).toHaveBeenCalledTimes(2);
+    list.mockRestore();
+  });
+
+  it('are found for a lookup that only knows who the person is', async () => {
+    const who = caller();
+    await mongoose.models.User.create({
+      _id: who.user.id,
+      role: 'USER',
+      name: 'Ann',
+      provider: 'local',
+      email: 'ann@example.com',
+    });
+    await add(who, kit(servers('https://docs.example.com/mcp')));
+    const { findServers } = start();
+    const { userId } = userOf(who);
+    expect(Object.keys(await findServers({ userId }))).toHaveLength(1);
+    expect(await findServers({ userId: newId() })).toEqual({});
+  });
+
+  it('are another server, which needs agreement, once the address is another one', async () => {
+    const [owner, other] = [caller(), caller()];
+    const pluginId = await add(owner, kit(servers('https://docs.example.com/mcp')));
+    await share(pluginId, other);
+    await service().saveInstall(other, pluginId, { enabled: true, accept: 1 });
+    const { findServers } = start();
+    const namesFor = async (who: PluginCaller) => Object.keys(await findServers(userOf(who)));
+    const [first] = await namesFor(other);
+
+    await update(owner, pluginId, kit(servers('https://elsewhere.example.com/mcp')));
+    expect(await namesFor(other)).toEqual([first]);
+    const [next] = await namesFor(owner);
+    expect(next).not.toBe(first);
+    await service().saveInstall(other, pluginId, { enabled: true, accept: 2 });
+    expect(await namesFor(other)).toEqual([next]);
+  });
+
+  it('keep their name while only the texts of the plugin change', async () => {
+    const who = caller();
+    const address = servers('https://docs.example.com/mcp');
+    const pluginId = await add(who, kit(address));
+    const { findServers } = start();
+    const before = Object.keys(await findServers(userOf(who)));
+    expect(before).toHaveLength(1);
+    await update(who, pluginId, kit({ ...address, 'skills/report/reference/style.md': 'New' }));
+    expect(Object.keys(await findServers(userOf(who)))).toEqual(before);
+  });
+
+  it('are not looked for in a package that has none', async () => {
+    const who = caller();
+    await add(who);
+    expect(await start().findServers(userOf(who))).toEqual({});
+    expect(disk.getDownloadStream).not.toHaveBeenCalled();
+  });
+
+  it('are announced when they change, and only then', async () => {
+    const onChange = jest.fn().mockRejectedValue(new Error('cache is away'));
+    const announcing = service({ onChange });
+    const who = caller();
+    const pluginId = await add(who);
+    expect(await announcing.saveInstall(who, pluginId, { enabled: false })).toMatchObject({
+      ok: true,
+    });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(await announcing.remove(who, newId())).toMatchObject({ ok: false });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(await announcing.remove(who, pluginId)).toMatchObject({ ok: true });
+    expect(onChange).toHaveBeenCalledTimes(2);
   });
 });
 

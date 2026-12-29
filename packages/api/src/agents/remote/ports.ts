@@ -231,7 +231,10 @@ export interface RemoteAgentDeps
     Pick<RemoteSubagentsDeps<RemoteToolContext>, 'getVersionedAgent' | 'getAppConfig'>,
     Pick<
       SkillAccessDeps<SkillId>,
-      'findAccessibleResources' | 'findPluginSkillIds' | 'withDeploymentSkillIds'
+      | 'findAccessibleResources'
+      | 'findPluginSkillIds'
+      | 'findPluginServers'
+      | 'withDeploymentSkillIds'
     >,
     Pick<FileInputHost, 'getStrategyFunctions'>,
     GetRemoteAgentPermissionsDeps {

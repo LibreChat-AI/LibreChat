@@ -167,6 +167,7 @@ export interface ChatRunDeps
     canCreate: () => Promise<boolean>;
     findAccessible: SkillAccessDeps<SkillIds[number]>['findAccessibleResources'];
     findPlugins: SkillAccessDeps<SkillIds[number]>['findPluginSkillIds'];
+    findPluginServers?: SkillAccessDeps<SkillIds[number]>['findPluginServers'];
     /** Uploads the files of skills the history used, once per code environment of the run. */
     prime: (
       input: Pick<
@@ -501,6 +502,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
         canCreateSkill: skills.canCreate,
         findAccessibleResources: skills.findAccessible,
         findPluginSkillIds: skills.findPlugins,
+        findPluginServers: skills.findPluginServers,
         withDeploymentSkillIds: mergeDeploymentSkillIds,
       },
       loadTools,
@@ -519,6 +521,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     editableSkillIds,
     skillCreateAllowed,
     accessibleSkillIds,
+    pluginServers,
     fileSearchAvailable,
     toolIntentsAvailable,
     defaultActiveOnShare,
@@ -543,6 +546,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     allowedProviders: connected.allowedProviders,
     primaryAgentId: primaryConfig.id,
     accessibleSkillIds,
+    pluginServers,
     editableSkillIds,
     skillsCapabilityEnabled,
     ephemeralSkillsToggle,

@@ -1,4 +1,5 @@
 import { Providers } from '@librechat/agents';
+import { Constants } from 'librechat-data-provider';
 import type { AgentToolOptions } from 'librechat-data-provider';
 import type { GenericTool } from '@librechat/agents';
 import type { CodeEnvironmentConfig } from '~/agents/execution';
@@ -112,6 +113,23 @@ describe('classification.ts', () => {
       expect(agentToolOptions['acme_search_mcp_acme']).toEqual({ defer_loading: true });
       const registry = buildToolRegistryFromAgentOptions(defs, agentToolOptions);
       expect(registry.get('acme_search_mcp_acme')?.defer_loading).toBe(true);
+    });
+
+    it('takes what is set for all tools of a server unless a tool has its own', () => {
+      const defs = [
+        { name: 'search_mcp_acme', serverName: 'acme' },
+        { name: 'read_mcp_acme', serverName: 'acme' },
+        { name: 'read_mcp_other', serverName: 'other' },
+      ];
+      const registry = buildToolRegistryFromAgentOptions(defs, {
+        [`${Constants.mcp_all}${Constants.mcp_delimiter}acme`]: { defer_loading: true },
+        read_mcp_acme: { defer_loading: false },
+      });
+      expect([...registry.values()].map(({ defer_loading }) => defer_loading)).toEqual([
+        true,
+        false,
+        false,
+      ]);
     });
 
     it('never overrides an explicit entry under the instance name', () => {

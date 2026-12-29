@@ -361,6 +361,7 @@ export class MCPServersRegistry {
     private readonly sealer?: Sealer | undefined,
     /** Starts the programs of `stdio` servers. Unset where they run in this process. */
     public readonly programs?: t.ProgramStarter | undefined,
+    private readonly findAddedServers?: t.FindAddedServers | undefined,
   ) {
     this.dbConfigsRepo = new ServerConfigsDB(mongoose, sealed);
     this.cacheConfigsRepo = ServerConfigsCacheFactory.create(APP_CACHE_NAMESPACE, false, sealer);
@@ -402,6 +403,7 @@ export class MCPServersRegistry {
    * nothing from the caches that are encrypted, and leaves inspecting a server to the web process.
    * @param sealer Encrypts the credentials of a sign-in where inspected servers are shared.
    * @param programs Starts the programs of `stdio` servers somewhere else than in this process.
+   * @param findAddedServers Finds the servers a person has beside the stored ones.
    */
   public static createInstance(
     mongoose: typeof import('mongoose'),
@@ -412,6 +414,7 @@ export class MCPServersRegistry {
     sealed?: boolean,
     sealer?: Sealer,
     programs?: t.ProgramStarter,
+    findAddedServers?: t.FindAddedServers,
   ): MCPServersRegistry {
     if (!mongoose) {
       throw new Error(
@@ -433,6 +436,7 @@ export class MCPServersRegistry {
       sealed,
       sealer,
       programs,
+      findAddedServers,
     );
     return MCPServersRegistry.instance;
   }
@@ -730,7 +734,8 @@ export class MCPServersRegistry {
     const cacheKey = this.getReadThroughCacheKey(serverName, userId, role);
     const find = async () =>
       (await this.cacheConfigsRepo.get(serverName)) ??
-      (await this.dbConfigsRepo.get(serverName, userId, role));
+      (await this.dbConfigsRepo.get(serverName, userId, role)) ??
+      (await this.getAddedServers(userId, role, serverName))[serverName];
     if (this.sealed) {
       return this.runReads.read(cacheKey, find);
     }
@@ -892,17 +897,65 @@ export class MCPServersRegistry {
     role?: string,
     fill?: FillToken,
   ): Promise<Record<string, t.ParsedServerConfig>> {
-    const [dbConfigs, yamlConfigs] = await Promise.all([
+    const [dbConfigs, yamlConfigs, addedConfigs] = await Promise.all([
       this.dbConfigsRepo.getAll(userId, role),
       this.cacheConfigsRepo.getAll(),
+      this.getAddedServers(userId, role),
     ]);
 
     this.warnOnOperatorManagedNameCollisions(yamlConfigs, dbConfigs, 'YAML');
 
-    const result = { ...dbConfigs, ...yamlConfigs };
+    const result = { ...addedConfigs, ...dbConfigs, ...yamlConfigs };
 
     await this.readThroughCacheAll.set(cacheKey, result, fill);
     return result;
+  }
+
+  /**
+   * The servers a person has beside the stored ones, or the one with this name. What the inspection
+   * finds is shared by all who have the same server, and holds nothing of any of them. One that
+   * could not be reached is tried again without holding up the request.
+   */
+  private async getAddedServers(
+    userId?: string,
+    role?: string,
+    only?: string,
+  ): Promise<Record<string, t.ParsedServerConfig>> {
+    if (!userId || !this.findAddedServers) {
+      return {};
+    }
+    const found = Object.entries(await this.findAddedServers({ userId, role })).filter(
+      ([name]) => only === undefined || name === only,
+    );
+    if (found.length === 0) {
+      return {};
+    }
+    const { allowedDomains, allowedAddresses } = await this.resolveAllowlists({ userId, role });
+    const allowlists = { allowedDomains, allowedAddresses };
+    const servers = await Promise.all(
+      found.map(async ([name, config]): Promise<[string, t.ParsedServerConfig]> => {
+        const inspected = this.ensureSingleConfigServer(
+          name,
+          config,
+          allowlists,
+          undefined,
+          'user',
+        );
+        const known = await this.configCacheRepo.get(this.configCacheKey(name, config, allowlists));
+        if (known) {
+          inspected.catch(() => logger.error('[MCP][added] Unexpected initialization error'));
+          return [name, known];
+        }
+        const parsed = await inspected.catch(() => undefined);
+        return [name, parsed ?? { ...config, inspectionFailed: true }];
+      }),
+    );
+    return Object.fromEntries(servers);
+  }
+
+  /** Drops the read views of everybody here after the servers of some of them changed. */
+  public async invalidateAddedServers(): Promise<void> {
+    await Promise.all([this.readThroughCache.clear(), this.readThroughCacheAll.invalidateAll()]);
   }
 
   /**
@@ -1558,7 +1611,8 @@ export class MCPServersRegistry {
     serverName: string,
     rawConfig: t.MCPOptions,
     allowlists: ResolvedMCPAllowlists,
-    limit: <T>(task: () => Promise<T>) => Promise<T>,
+    limit: <T>(task: () => Promise<T>) => Promise<T> = (task) => task(),
+    tier: 'config' | 'user' = 'config',
   ): Promise<t.ParsedServerConfig | undefined> {
     const cacheKey = this.configCacheKey(serverName, rawConfig, allowlists);
 
@@ -1578,7 +1632,7 @@ export class MCPServersRegistry {
         return await pending;
       } catch (error) {
         if (error instanceof MCPConfigInitializationCanceledError) {
-          return this.ensureSingleConfigServer(serverName, rawConfig, allowlists, limit);
+          return this.ensureSingleConfigServer(serverName, rawConfig, allowlists, limit, tier);
         }
         throw error;
       }
@@ -1588,7 +1642,7 @@ export class MCPServersRegistry {
     // Joiners await the single-flight promise directly instead of filling every
     // slot while the same inspection runs once.
     const initPromise = limit(() =>
-      this.lazyInitConfigServer(cacheKey, serverName, rawConfig, allowlists),
+      this.lazyInitConfigServer(cacheKey, serverName, rawConfig, allowlists, tier),
     );
     this.pendingConfigInits.set(cacheKey, initPromise);
 
@@ -1608,17 +1662,18 @@ export class MCPServersRegistry {
     serverName: string,
     rawConfig: t.MCPOptions,
     allowlists: ResolvedMCPAllowlists,
+    tier: 'config' | 'user',
   ): Promise<t.ParsedServerConfig | undefined> {
-    const prefix = '[MCP][config]';
+    const prefix = `[MCP][${tier === 'user' ? 'added' : 'config'}]`;
     if (this.sealed) {
       await this.inspectThroughWeb();
       return this.configCacheRepo.getCurrent
         ? this.configCacheRepo.getCurrent(cacheKey)
         : this.configCacheRepo.get(cacheKey);
     }
-    logger.info(`${prefix} Lazy-initializing config-source server`);
+    logger.info(`${prefix} Lazy-initializing ${tier}-source server`);
 
-    const source = resolveServerSource(rawConfig, 'config');
+    const source = resolveServerSource(rawConfig, tier);
 
     try {
       const configForInspection = { ...rawConfig, source } as t.ParsedServerConfig;

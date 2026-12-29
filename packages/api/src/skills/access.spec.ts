@@ -23,6 +23,7 @@ describe('loadSkillAccess', () => {
     expect(access).toEqual({
       accessibleSkillIds: [],
       editableSkillIds: [],
+      pluginServers: [],
       skillCreateAllowed: false,
       skillStates: {},
       defaultActiveOnShare: false,
@@ -30,6 +31,17 @@ describe('loadSkillAccess', () => {
     expect(deps.getUserById).not.toHaveBeenCalled();
     expect(deps.findAccessibleResources).not.toHaveBeenCalled();
     expect(deps.canCreateSkill).not.toHaveBeenCalled();
+  });
+
+  it('names the servers of plugins only for a role that may use skills', async () => {
+    const deps = { ...makeDeps(), findPluginServers: jest.fn(async () => ['kit-docs']) };
+    const user = { enabled: true, userId: 'user-1', role: 'USER' };
+    expect((await loadSkillAccess(user, deps)).pluginServers).toEqual(['kit-docs']);
+    deps.canUseSkills.mockResolvedValue(false);
+    expect((await loadSkillAccess(user, deps)).pluginServers).toEqual([]);
+    deps.findPluginServers.mockClear();
+    await loadSkillAccess({ ...user, enabled: false }, deps);
+    expect(deps.findPluginServers).not.toHaveBeenCalled();
   });
 
   it('starts the view, edit and create reads together', async () => {
@@ -55,6 +67,7 @@ describe('loadSkillAccess', () => {
     expect(await pending).toEqual({
       accessibleSkillIds: ['view-1', 'deployment-1'],
       editableSkillIds: ['edit-1'],
+      pluginServers: [],
       skillCreateAllowed: true,
       skillStates: { 'view-1': false },
       defaultActiveOnShare: false,

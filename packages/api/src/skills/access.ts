@@ -53,6 +53,8 @@ export interface SkillAccessDeps<TId> extends Pick<LoadSkillStatesParams, 'getUs
   withDeploymentSkillIds: (ids: TId[]) => TId[];
   /** The skills of the plugins the user has switched on. */
   findPluginSkillIds: FindPluginSkillIds<TId>;
+  /** The MCP servers of those plugins, by name. */
+  findPluginServers?: FindPluginSkillIds<string>;
   canCreateSkill: () => Promise<boolean>;
   /** Whether the user's role may use skills at all, deployment skills included. */
   canUseSkills: () => Promise<boolean>;
@@ -62,6 +64,8 @@ export interface SkillAccess<TId> extends LoadedSkillStates {
   accessibleSkillIds: TId[];
   editableSkillIds: TId[];
   skillCreateAllowed: boolean;
+  /** They follow the skills: an agent has them where it has all skills of the person. */
+  pluginServers: string[];
 }
 
 /**
@@ -81,13 +85,14 @@ export async function loadSkillAccess<TId extends { toString(): string }>(
     ...(await loadStates([])),
     accessibleSkillIds: [],
     editableSkillIds: [],
+    pluginServers: [],
     skillCreateAllowed: false,
   });
   if (!enabled) {
     return none();
   }
   const plugged = deps.findPluginSkillIds({ userId, role, idOnTheSource });
-  const [allowed, pluginSkillIds, viewable, editableSkillIds, skillCreateAllowed] =
+  const [allowed, pluginSkillIds, viewable, editableSkillIds, skillCreateAllowed, pluginServers] =
     await Promise.all([
       deps.canUseSkills(),
       plugged,
@@ -111,12 +116,14 @@ export async function loadSkillAccess<TId extends { toString(): string }>(
         requiredPermissions: PermissionBits.EDIT,
       }),
       deps.canCreateSkill(),
+      deps.findPluginServers?.({ userId, role, idOnTheSource }) ?? [],
     ]);
   if (!allowed) {
     return none();
   }
   const { ids, skillStates, defaultActiveOnShare } = viewable;
   return {
+    pluginServers,
     editableSkillIds,
     skillCreateAllowed,
     defaultActiveOnShare,

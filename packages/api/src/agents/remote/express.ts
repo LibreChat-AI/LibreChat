@@ -544,6 +544,7 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
     contextualizeModelUsage: wiring.contextualizeModelUsage,
     findAccessibleResources: wiring.findAccessibleResources,
     findPluginSkillIds: wiring.findPluginSkillIds,
+    findPluginServers: wiring.findPluginServers,
     withDeploymentSkillIds: wiring.withDeploymentSkillIds,
     getEffectivePermissions: wiring.getEffectivePermissions,
   };
