@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A decision, an answer or a tool's input sent while the server cannot run agents waits up to two minutes and is sent again. When that is over, the card says that nothing was sent instead of a general error, and the reader can try again.
+
 ## 0.1.0-next.24
 
 - A command stopped at its time limit or for lack of memory counts as failed again, and its card says why. Commands whose run time or memory was measured read as successful.

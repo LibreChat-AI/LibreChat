@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { ask } from './remote.mts';
 import { Case, setup } from './harness.mts';
 import { Chat } from './chat.mts';
+import { Gate } from './timeline.mts';
 import { at, text } from './json.mts';
 import { DAILY } from './daily.mts';
 
@@ -267,4 +268,31 @@ test('a run that no process takes in time is missed', { timeout: 240_000 }, asyn
   await pause(5_000);
   const arrived = harness.provider.attempts.map(({ messages }) => messages.at(-1));
   assert.deepEqual(arrived, []);
+});
+
+test('an event that waits for a place starts as soon as one frees', async () => {
+  harness.provider.clear();
+  const run = new Case(harness);
+  const agent = await run.agent('main');
+  const holds = Array.from({ length: 5 }, () => new Gate());
+  run.script('main', ...holds.map((hold) => ({ text: ['Done'], hold })));
+  const { attempts } = harness.provider;
+  const started = async () => attempts.length;
+  try {
+    /* A person has two places for the runs of events. */
+    for (let sent = 1; sent <= holds.length; sent++) {
+      assert.ok([200, 202].includes((await event(agent, `line-${sent}`)).status));
+      if (sent <= 2) await until(started, (count) => count === sent);
+    }
+    await pause(3_000);
+    assert.equal(attempts.length, 2);
+
+    for (let next = 3; next <= holds.length; next++) {
+      holds[next - 3].open();
+      /* The regular look at the line comes every ten seconds at most. */
+      await until(started, (count) => count === next, 3_000);
+    }
+  } finally {
+    holds.forEach((hold) => hold.open());
+  }
 });

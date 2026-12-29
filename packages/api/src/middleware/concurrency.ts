@@ -186,7 +186,7 @@ async function eventPools(userId: string): Promise<[Pool, Pool]> {
 }
 
 /** Whether one more event run of the person's stays within their own limit. */
-async function mayStart(userId: string): Promise<boolean> {
+export async function mayStartEventRun(userId: string): Promise<boolean> {
   const [{ owner, limit }] = await eventPools(userId);
   return limit <= 0 || (await getSlots().count(owner)) < limit;
 }
@@ -283,7 +283,7 @@ export async function decrementPendingRequest(req?: PendingRequest): Promise<voi
   const userId = req.user?.id;
   /** Nothing waits for a place to chat in. */
   if (!userId || !freed.some((owner) => owner.startsWith(EVENT_RUNS))) return;
-  const open = freed.includes(ALL_EVENT_RUNS) ? mayStart : undefined;
+  const open = freed.includes(ALL_EVENT_RUNS) ? mayStartEventRun : undefined;
   freedListeners.forEach((listener) => listener(userId, open));
 }
 
