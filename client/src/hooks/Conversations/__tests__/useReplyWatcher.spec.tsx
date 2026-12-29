@@ -901,6 +901,36 @@ describe('useReplyWatcher', () => {
       rows('2026-08-16T10:12:00.000Z', '2026-08-16T10:11:00.000Z');
       expect(await round()).toBe(1);
     });
+
+    it('and again in the next round when the jobs could not be read', async () => {
+      rows('2026-08-16T10:05:00.000Z');
+      const { queryClient } = setup({ badge: true });
+      const readJobs = jest.fn().mockResolvedValue({ activeJobIds: [] });
+      const close = new QueryObserver(queryClient, {
+        queryKey: [QueryKeys.activeJobs],
+        queryFn: readJobs,
+        staleTime: Infinity,
+      }).subscribe(() => {});
+      const round = async () => {
+        readJobs.mockClear();
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(30_000);
+        });
+        return readJobs.mock.calls.length;
+      };
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(0);
+      });
+
+      readJobs.mockRejectedValueOnce(new Error('offline'));
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(30_000);
+      });
+      expect(readJobs).toHaveBeenCalledTimes(2);
+      expect(await round()).toBe(1);
+      expect(await round()).toBe(0);
+      close();
+    });
   });
 
   it('refreshes only the newest page while preserving scrolled rows and cursors', async () => {

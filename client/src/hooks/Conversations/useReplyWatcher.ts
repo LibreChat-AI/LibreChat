@@ -492,14 +492,18 @@ export default function useReplyWatcher() {
   /** The newest chats as a timer last read them; see `hasNewQuestion`. */
   const seenRowsRef = useRef<SeenRows>(new Map());
   const findRuns = useCallback(
-    (rows: readonly TConversation[]) => {
-      const seen = seenRowsRef.current;
+    async (rows: readonly TConversation[]) => {
+      if (hasNewQuestion(seenRowsRef.current, rows)) {
+        try {
+          await queryClient.invalidateQueries([QueryKeys.activeJobs], {}, { throwOnError: true });
+        } catch {
+          /* The question stays unseen, so the next round of a timer asks again. */
+          return;
+        }
+      }
       seenRowsRef.current = new Map(
         rows.map(({ conversationId, updatedAt }) => [conversationId ?? '', updatedAt]),
       );
-      if (hasNewQuestion(seen, rows)) {
-        void queryClient.invalidateQueries([QueryKeys.activeJobs]);
-      }
     },
     [queryClient],
   );
@@ -595,7 +599,7 @@ export default function useReplyWatcher() {
           .then(() => {
             const newest = queryClient.getQueryData<ConversationPages>(discoveryKey)?.pages[0];
             if (mountedRef.current && newest) {
-              findRuns(newest.conversations);
+              void findRuns(newest.conversations);
             }
           })
           .catch(() => {});
@@ -635,7 +639,7 @@ export default function useReplyWatcher() {
         if (!isCurrent()) {
           return;
         }
-        findRuns(conversations);
+        void findRuns(conversations);
         const merge = (convo: Partial<TConversation>) =>
           mergeTimestamps(queryClient, convo, aggregateRevealedRef.current, false, isCurrent);
         const pending: Promise<void>[] = [];
