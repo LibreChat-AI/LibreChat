@@ -1,4 +1,4 @@
-import { FileSources, isAllDataRetention } from 'librechat-data-provider';
+import { FileSources } from 'librechat-data-provider';
 import {
   decodeFileCursor,
   InvalidFileCursorError,
@@ -43,7 +43,7 @@ interface PurgeDependencies {
     now: Date,
     target?: Target,
     leaseHours?: number,
-    batch?: { limit: number; additional: TrashRecord[]; forced?: boolean },
+    batch?: { limit: number; additional: TrashRecord[] },
   ) => Promise<TrashRecord | null>;
   processDeleteRequest: (params: {
     req: ReturnType<typeof createExpiredFileSweepRequest>;
@@ -94,7 +94,7 @@ interface TrashDependencies extends PurgeDependencies {
     purgeAfter: Date,
     settledBefore?: Date,
   ) => Promise<boolean>;
-  restoreFile: (target: Target, now: Date, forced?: boolean) => Promise<boolean>;
+  restoreFile: (target: Target, now: Date) => Promise<boolean>;
   getClaimedFiles?: FileLockDeps['getClaimedFiles'];
 }
 
@@ -175,10 +175,9 @@ export function createTrashHandlers(
       try {
         const ids = [...new Set<string>(input)];
         const limit = createConcurrencyLimiter(req.config?.fileTrashWriteConcurrency ?? 4);
-        const forced = isAllDataRetention(req.config?.interfaceConfig?.retentionMode);
         const results = restore
           ? await Promise.allSettled(
-              ids.map((fileId) => limit(() => deps.restoreFile({ ...scope, fileId }, now, forced))),
+              ids.map((fileId) => limit(() => deps.restoreFile({ ...scope, fileId }, now))),
             )
           : await trashFiles(deps.trashFile, scope, ids, req.config, now);
         for (const [index, result] of results.entries()) {
@@ -364,7 +363,6 @@ export function startTrashPurge(
         await deps.runAsSystem(async () => {
           const now = new Date();
           const limit = options.appConfig?.fileTrashWriteConcurrency ?? 4;
-          const forced = isAllDataRetention(options.appConfig?.interfaceConfig?.retentionMode);
           const remove = async (file: TrashRecord) => {
             try {
               const outcome = await tenantStorage.run(
@@ -385,7 +383,7 @@ export function startTrashPurge(
               now,
               undefined,
               options.appConfig?.fileTrashPurgeLeaseHours,
-              { limit, additional, forced },
+              { limit, additional },
             );
             if (!file) return;
             await Promise.all([file, ...additional].map(remove));

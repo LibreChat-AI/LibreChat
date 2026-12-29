@@ -8,16 +8,16 @@ import type { QueryFilter, Model, SortOrder } from 'mongoose';
 import type { FileStorageDeleteClaim, IMongoFile } from '~/types';
 import { buildCursorPredicate, decodeFileCursor, encodeFileCursor } from './fileCursor';
 import { deletionCutoff, getSettledSearchUploads } from './fileStorage';
+import { RECHECK_MS, UNHELD_CONTEXTS } from './fileHolds';
 import { createDatabaseClock } from './resourceLock';
 import { findReusedFiles } from './usedFiles';
 import { escapeRegExp } from '~/utils/string';
-import { UNHELD_CONTEXTS } from './fileHolds';
 import { BATCH } from './retentionFiles';
 import logger from '../config/winston';
 
 type Scope = { userId: string; tenantId?: string | null };
 type Target = Scope & { fileId: string };
-type Batch = { limit: number; additional: TrashRecord[]; forced?: boolean };
+type Batch = { limit: number; additional: TrashRecord[] };
 type TrashRecord = {
   user: string;
   file_id: string;
@@ -78,7 +78,7 @@ interface FileTrashMethods {
   hasOtherImageReference(userId: string, path: string, fileId: string): Promise<boolean>;
   /** Search uploads without an answer count as finished when they started before `settledBefore`. */
   trashFile(target: Target, now: Date, purgeAfter: Date, settledBefore?: Date): Promise<boolean>;
-  restoreFile(target: Target, now: Date, forced?: boolean): Promise<boolean>;
+  restoreFile(target: Target, now: Date): Promise<boolean>;
   /** Keeps files whose deletion started, so a failed one can be tried again. */
   listTrashedFiles(scope: ListTrashedFilesOptions, now?: Date): Promise<TrashPage>;
   /** `untouched` says the attempt removed nothing, which returns the file to plain Trash. */
@@ -195,11 +195,13 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
 
   // Move a dated upload into the ordinary retention sweep's hold queue atomically
   // with restoration. releaseHeldFiles checks live holders before expiry can claim it.
-  function deadline(file: Pick<IMongoFile, 'context' | 'expiredAt'>, forced?: boolean) {
-    return !forced && !UNHELD_CONTEXTS.includes(file.context ?? '') && file.expiredAt;
+  function deadline(file: Pick<IMongoFile, 'context' | 'expiredAt'>) {
+    if (!file.expiredAt || UNHELD_CONTEXTS.includes(file.context ?? '')) return;
+    // Usage can be recorded before the message holding the upload is saved.
+    return new Date(Math.max(file.expiredAt.getTime(), Date.now() + RECHECK_MS));
   }
 
-  async function restoreFile(target: Target, now: Date, forced?: boolean) {
+  async function restoreFile(target: Target, now: Date) {
     const scope = {
       ...owner(target),
       file_id: target.fileId,
@@ -221,11 +223,12 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
       trashedAt: file.trashedAt,
       trashUsage: file.trashUsage,
     };
-    const hold = deadline(file, forced);
-    const reused =
-      (file.trashUploadExpiry || hold) &&
-      ((file.trashUsage != null && (file.usage ?? 0) > file.trashUsage) ||
-        (await findReusedFiles(mongoose, [candidate], target.tenantId ?? null)).has(candidate));
+    const hold = deadline(file);
+    const keep =
+      hold ||
+      (file.trashUploadExpiry &&
+        ((file.trashUsage != null && (file.usage ?? 0) > file.trashUsage) ||
+          (await findReusedFiles(mongoose, [candidate], target.tenantId ?? null)).has(candidate)));
     const result = await files().updateOne(
       {
         ...scope,
@@ -235,14 +238,14 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
         usage: file.usage ?? null,
       },
       {
-        ...(!reused && { $rename: { trashUploadExpiry: 'expiresAt' } }),
-        ...(reused && hold && { $max: { retentionHold: hold } }),
+        ...(!keep && { $rename: { trashUploadExpiry: 'expiresAt' } }),
+        ...(hold && { $max: { retentionHold: hold } }),
         $unset: {
           trashedAt: 1,
           purgeAfter: 1,
           trashUsage: 1,
-          ...(reused && { trashUploadExpiry: 1 }),
-          ...(reused && hold && { expiredAt: 1 }),
+          ...(keep && { trashUploadExpiry: 1 }),
+          ...(hold && { expiredAt: 1 }),
         },
       },
       { timestamps: false },
@@ -440,7 +443,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     if (target) return claim(now, target, leaseHours);
     const limit = Math.min(BATCH, batch?.limit ?? 1);
     for (;;) {
-      const files = await claimTrashBatch(now, leaseHours, limit, batch?.forced);
+      const files = await claimTrashBatch(now, leaseHours, limit);
       if (!files) return null;
       if (!files.length) continue;
       const [first, ...others] = files;
@@ -451,12 +454,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
 
   /** Claim before checking references. A tenant-wide scan per file would read every
    * message once for each expired upload. An empty batch means all were kept. */
-  async function claimTrashBatch(
-    now: Date,
-    leaseHours: number | undefined,
-    limit: number,
-    forced?: boolean,
-  ) {
+  async function claimTrashBatch(now: Date, leaseHours: number | undefined, limit: number) {
     const clock = await readTime();
     const groups = new Map<string | null, NonNullable<Awaited<ReturnType<typeof claim>>>[]>();
     let fresh = true;
@@ -495,8 +493,8 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
           await retryTrashedFile(file);
           continue;
         }
-        const hold = deadline(file, forced);
-        await files().updateOne(
+        const hold = deadline(file);
+        const restored = await files().updateOne(
           {
             _id: file._id,
             user: file.user,
@@ -524,6 +522,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
           },
           { timestamps: false },
         );
+        if (!restored.matchedCount) await retryTrashedFile(file, true);
       }
     }
     return pending;
@@ -550,10 +549,8 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     await files().updateOne(
       claim,
       {
-        $set: {
-          purgeRetryable: true,
-          ...(untouched && record.purgeIntact && { purgeIntact: true }),
-        },
+        // An overlapping storage claim can clear the proof. A retry must never recreate it.
+        $set: { purgeRetryable: true },
         ...(!untouched && { $unset: { purgeIntact: 1 } }),
       },
       { timestamps: false },

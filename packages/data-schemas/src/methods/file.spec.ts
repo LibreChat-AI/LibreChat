@@ -9,6 +9,7 @@ import { _resetStrictCache } from '~/models/plugins/tenantIsolation';
 import { createFileMethods, FileStorageConflictError } from './file';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createFileStorageMethods } from './fileStorage';
+import { RECHECK_MS } from './fileHolds';
 import { createModels } from '~/models';
 
 let File: mongoose.Model<unknown>;
@@ -339,13 +340,17 @@ describe('File Methods', () => {
   it('returns reused uploads to the retention sweep before ordinary expiry can select them', async () => {
     const user = new mongoose.Types.ObjectId();
     const now = new Date();
-    const later = new Date(+now + 60000);
+    const recheck = new Date(+now + RECHECK_MS + 60000);
+    const later = new Date(+recheck + 60000);
     const base = { user, trashedAt: now, purgeAfter: now, expiredAt: now, usage: 2, trashUsage: 1 };
     const permanent = uuidv4();
     const temporary = uuidv4();
     await File.collection.insertMany(
       [permanent, temporary].map((file_id) => ({ ...base, file_id })),
     );
+    expect(await fileMethods.claimTrashedFile(now)).toBeNull();
+    await fileMethods.releaseHeldFiles(10, { now: new Date(+now + 1000) });
+    expect(await fileMethods.getExpiredFiles()).toEqual([]);
     await mongoose.models.Message.collection.insertMany([
       { user: String(user), messageId: uuidv4(), files: [{ file_id: permanent }] },
       {
@@ -355,9 +360,8 @@ describe('File Methods', () => {
         expiredAt: later,
       },
     ]);
-    expect(await fileMethods.claimTrashedFile(now)).toBeNull();
-    expect(await fileMethods.getExpiredFiles()).toEqual([]);
-    await fileMethods.releaseHeldFiles(10, { now });
+    await fileMethods.releaseHeldFiles(10, { now: recheck });
+    expect(await fileMethods.getExpiredFiles(10, { now: recheck })).toEqual([]);
     expect(await fileMethods.getExpiredFiles(10, { now: later })).toMatchObject([
       { file_id: temporary },
     ]);
