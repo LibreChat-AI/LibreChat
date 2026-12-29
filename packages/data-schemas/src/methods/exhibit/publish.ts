@@ -107,6 +107,7 @@ async function withBundle(
  */
 async function withDeclared(
   manifest: Manifest,
+  records: boolean,
   source: Pick<IArtifactVersion, 'live' | 'embeds'>,
   {
     calls: given = source.live?.calls,
@@ -114,6 +115,10 @@ async function withDeclared(
     findLinks,
   }: Pick<PublishArtifactInput, 'calls' | 'embeds' | 'findLinks'>,
 ): Promise<ArtifactResult<Manifest>> {
+  /** Only the record operations are available. Keep strict framing even on a restore. */
+  if (records) {
+    return { ok: true, value: { ...manifest, live: { calls: NO_ARTIFACT_CALLS, links: [] } } };
+  }
   const calls = given ?? NO_ARTIFACT_CALLS;
   const shown = embeds ?? [];
   const declared: Manifest = { ...manifest, ...(shown.length > 0 && { embeds: shown }) };
@@ -686,6 +691,7 @@ export function createExhibitPublishMethods(
       title: title.value,
       ...(description.value && { description: description.value }),
       ...(copiedFrom && { copiedFrom }),
+      ...(input.records && { records: true }),
       checkAt: new Date(Date.now() + PURGE_DELAY_MS),
     };
     const write = (artifact: LeanArtifact) =>
@@ -810,7 +816,9 @@ export function createExhibitPublishMethods(
       entry,
       limits: withStorage(limits, reserve),
     });
-    const complete = sources.ok ? await withDeclared(sources.value, source, input) : sources;
+    const complete = sources.ok
+      ? await withDeclared(sources.value, artifact.records === true, source, input)
+      : sources;
     const manifest = complete.ok ? await withBundle(complete.value, input.build, limits) : complete;
     if (!manifest.ok) {
       /** The live version only loses its content to one that has replaced it. */

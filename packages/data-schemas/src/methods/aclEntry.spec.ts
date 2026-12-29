@@ -13,6 +13,7 @@ import {
   permissionBitSupersets,
 } from './aclEntry';
 import { tenantStorage } from '~/config/tenantContext';
+import { MAX_PERM_BITS } from '~/common/permissions';
 import aclEntrySchema from '~/schema/aclEntry';
 import logger from '~/config/winston';
 
@@ -2261,11 +2262,10 @@ describe('AclEntry Model Tests', () => {
   });
 
   describe('permissionBitSupersets', () => {
-    test('requiredBits=0 matches every permBits value in [0, 63]', () => {
+    test('requiredBits=0 matches every supported permBits value', () => {
       const result = permissionBitSupersets(0);
-      expect(result).toHaveLength(64);
       expect([...result].sort((a, b) => a - b)).toEqual(
-        Array.from({ length: 64 }, (_, value) => value),
+        Array.from({ length: MAX_PERM_BITS + 1 }, (_, value) => value),
       );
     });
 
@@ -2276,9 +2276,10 @@ describe('AclEntry Model Tests', () => {
           PermissionBits.DELETE |
           PermissionBits.SHARE |
           PermissionBits.VIEW_INSIGHTS |
-          PermissionBits.COMMENT,
+          PermissionBits.COMMENT |
+          PermissionBits.CONTRIBUTE,
       );
-      expect([...result].sort((a, b) => a - b)).toEqual([63]);
+      expect(result).toEqual([MAX_PERM_BITS]);
     });
 
     test('every returned value is a bitwise superset of requiredBits', () => {
@@ -2289,6 +2290,7 @@ describe('AclEntry Model Tests', () => {
         PermissionBits.SHARE,
         PermissionBits.VIEW_INSIGHTS,
         PermissionBits.COMMENT,
+        PermissionBits.CONTRIBUTE,
         PermissionBits.VIEW | PermissionBits.VIEW_INSIGHTS,
         PermissionBits.VIEW | PermissionBits.EDIT,
         PermissionBits.VIEW | PermissionBits.EDIT | PermissionBits.DELETE,
@@ -2303,12 +2305,12 @@ describe('AclEntry Model Tests', () => {
     test('returns exactly the values satisfying $bitsAllSet semantics', () => {
       /**
        * Parity check against the literal definition: for every required mask,
-       * the returned set must equal the set of all v in [0,63] whose bits
+       * the returned set must equal the set of all supported values whose bits
        * include `required`.
        */
-      for (let required = 0; required <= 63; required++) {
+      for (let required = 0; required <= MAX_PERM_BITS; required++) {
         const expected: number[] = [];
-        for (let v = 0; v <= 63; v++) {
+        for (let v = 0; v <= MAX_PERM_BITS; v++) {
           if ((v & required) === required) {
             expected.push(v);
           }
@@ -2344,13 +2346,7 @@ describe('AclEntry Model Tests', () => {
      * out-of-range shape without touching the cache.
      */
     describe('rejection of out-of-range inputs (cache-growth safety)', () => {
-      const MAX =
-        PermissionBits.VIEW |
-        PermissionBits.EDIT |
-        PermissionBits.DELETE |
-        PermissionBits.SHARE |
-        PermissionBits.VIEW_INSIGHTS |
-        PermissionBits.COMMENT;
+      const MAX = MAX_PERM_BITS;
       const FIRST_TRUNCATED_32_BIT_VALUE = 2 ** 32;
       const SHARED_EMPTY = permissionBitSupersets(MAX + 1);
 
@@ -2383,11 +2379,6 @@ describe('AclEntry Model Tests', () => {
       });
 
       test('rejects inputs with bits above MAX_PERM_BITS even if some in-range bits are set', () => {
-        /**
-         * `permBits = 33 = 0b100001` has VIEW set and an out-of-range bit. A
-         * stored `permBits` can never be both ≤ 31 and have bit 5 set, so the
-         * match set is necessarily empty — reject before caching.
-         */
         expect(permissionBitSupersets(MAX + 1 + PermissionBits.VIEW)).toBe(SHARED_EMPTY);
       });
 
@@ -2457,14 +2448,6 @@ describe('AclEntry Model Tests', () => {
    * See the second review pass on issue #12729.
    */
   describe('permBits schema bounds', () => {
-    const MAX_PERM_BITS =
-      PermissionBits.VIEW |
-      PermissionBits.EDIT |
-      PermissionBits.DELETE |
-      PermissionBits.SHARE |
-      PermissionBits.VIEW_INSIGHTS |
-      PermissionBits.COMMENT;
-
     test('accepts permBits at the upper bound (all enum bits set)', async () => {
       const resource = new mongoose.Types.ObjectId();
       await expect(

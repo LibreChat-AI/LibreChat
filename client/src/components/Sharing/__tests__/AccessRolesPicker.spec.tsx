@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AccessRoleIds, QueryKeys, ResourceType } from 'librechat-data-provider';
 import type { TStartupConfig } from 'librechat-data-provider';
 import AccessRolesPicker from '../AccessRolesPicker';
+import { RecordSharingContext } from '../container';
 
 jest.mock('~/hooks', () => ({
   useLocalize: jest.requireActual('~/hooks/useLocalize').default,
@@ -20,6 +21,7 @@ function renderPicker(
   resourceType: ResourceType,
   [selectedRoleId, ...roles]: AccessRoleIds[],
   config: Partial<TStartupConfig> = {},
+  records = false,
 ) {
   mockConfig = config;
   const client = new QueryClient();
@@ -31,11 +33,13 @@ function renderPicker(
     <QueryClientProvider client={client}>
       <OGDialog open onOpenChange={jest.fn()}>
         <OGDialogContent>
-          <AccessRolesPicker
-            resourceType={resourceType}
-            selectedRoleId={selectedRoleId}
-            onRoleChange={onRoleChange}
-          />
+          <RecordSharingContext.Provider value={records}>
+            <AccessRolesPicker
+              resourceType={resourceType}
+              selectedRoleId={selectedRoleId}
+              onRoleChange={onRoleChange}
+            />
+          </RecordSharingContext.Provider>
         </OGDialogContent>
       </OGDialog>
     </QueryClientProvider>,
@@ -137,6 +141,32 @@ describe('AccessRolesPicker', () => {
       screen.getByRole('button', { name: 'Can view the artifact and leave notes on it' }),
     ).toHaveTextContent('Commenter');
   });
+
+  it.each([
+    [true, true],
+    [true, false],
+    [false, true],
+  ])(
+    'offers Contributor only for a records app (%s) where records are enabled (%s)',
+    async (records, enabled) => {
+      const { ARTIFACT_VIEWER, ARTIFACT_EDITOR, ARTIFACT_CONTRIBUTOR } = AccessRoleIds;
+      renderPicker(
+        ResourceType.ARTIFACT,
+        [ARTIFACT_VIEWER, ARTIFACT_EDITOR, ARTIFACT_CONTRIBUTOR],
+        enabled ? { exhibitsRecords: { refreshSeconds: 5 } } : {},
+        records,
+      );
+      await userEvent.click(screen.getByRole('button', { name: /artifact/ }));
+      const item = screen.queryByRole('menuitem', { name: /Contributor.*add shared records/ });
+      if (records && enabled) {
+        expect(item).toBeInTheDocument();
+        await userEvent.click(screen.getByText('Contributor'));
+        expect(onRoleChange).toHaveBeenCalledWith(ARTIFACT_CONTRIBUTOR);
+      } else {
+        expect(item).toBeNull();
+      }
+    },
+  );
 
   it('keeps the fallback for an unrecognized custom role', async () => {
     renderPicker(ResourceType.EVENT_CONNECTION, ['custom_role' as AccessRoleIds]);

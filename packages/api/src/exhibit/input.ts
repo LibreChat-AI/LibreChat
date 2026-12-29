@@ -27,6 +27,7 @@ const number = z.number().int().min(1);
 const queryNumber = z.coerce.number().int().min(1);
 
 const createSchema = z.object({
+  records: z.literal(true).optional(),
   title: z.string(),
   description: z.string().optional(),
   kind: z.enum(['html', 'react', 'document', 'diagram']),
@@ -83,6 +84,7 @@ const versionListSchema = z.object({
 type FileInput = z.infer<typeof file>;
 
 export interface CreateInput {
+  records?: true;
   title: string;
   description?: string;
   kind: ArtifactKind;

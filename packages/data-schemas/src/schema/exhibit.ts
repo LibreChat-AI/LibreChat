@@ -15,6 +15,7 @@ import type {
   ArtifactStorage,
   IArtifactBlob,
   ArtifactLive,
+  StoredArtifactRow,
   IArtifactFile,
   IArtifact,
 } from '~/types/exhibit';
@@ -43,6 +44,22 @@ export const artifactSchema: Schema<IArtifact> = new Schema<IArtifact>(
     kind: { type: String, enum: ['html', 'react', 'document', 'diagram'], required: true },
     currentVersion: { type: Number, required: true, default: 0 },
     isLive: { type: Boolean },
+    records: { type: Boolean },
+    recordRevision: { type: String },
+    rows: {
+      type: [
+        new Schema<StoredArtifactRow>(
+          {
+            id: { type: String, required: true },
+            revision: { type: String, required: true },
+            json: { type: String, required: true },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+      select: false,
+    },
     notedAt: { type: Date },
     hidesNames: { type: Boolean },
     readerCount: { type: Number },

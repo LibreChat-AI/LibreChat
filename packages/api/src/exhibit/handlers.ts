@@ -1,4 +1,4 @@
-import { EXHIBITS_CONFIG_KEY } from 'librechat-data-provider';
+import { EXHIBITS_CONFIG_KEY, readArtifactRecordChange } from 'librechat-data-provider';
 import type { TArtifactAddress, TArtifactError, TArtifactErrorCode } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import type { AppConfig } from '@librechat/data-schemas';
@@ -35,6 +35,10 @@ const statuses: Partial<Record<TArtifactErrorCode, number>> = {
   markup_too_large: 413,
   markup_disabled: 403,
   notes_full: 409,
+  records_disabled: 403,
+  records_full: 409,
+  record_conflict: 409,
+  record_too_large: 413,
   names_changed: 409,
   note_not_found: 404,
   version_conflict: 409,
@@ -90,6 +94,8 @@ export interface ArtifactHandlers {
   report: Handler;
   /** Keeps where the person marked a version, for their agent. */
   markup: Handler;
+  listRecords: Handler;
+  changeRecord: Handler;
   listNotes: Handler;
   /** Keeps notes on a version, for everybody who sees the artifact. */
   keepNotes: Handler;
@@ -196,6 +202,17 @@ export function createArtifactHandlers({
       const number = parseNumber(param(req, 'number'));
       if (number === null) {
         sendFailure(res, { code: 'not_found' });
+        return;
+      }
+      await run(req, res, caller, number);
+    });
+
+  /** A session may have switched accounts in another tab while this page was open. */
+  const handleRecords = (name: string, run: NumberedRun) =>
+    handleNumber(name, async (req, res, caller, number) => {
+      res.set('Cache-Control', 'no-store');
+      if (req.query.viewer !== caller.user.id) {
+        sendFailure(res, { code: 'forbidden' });
         return;
       }
       await run(req, res, caller, number);
@@ -310,6 +327,18 @@ export function createArtifactHandlers({
         ? await service.markup(caller, param(req, 'id'), number, input.value)
         : input;
       send(res, saved, 201);
+    }),
+    listRecords: handleRecords('Shared records', async (req, res, caller, number) => {
+      const since = typeof req.query.since === 'string' ? req.query.since : undefined;
+      send(res, await service.records.list(caller, param(req, 'id'), number, since));
+    }),
+    changeRecord: handleRecords('Change record', async (req, res, caller, number) => {
+      const input = readArtifactRecordChange(req.body);
+      if (!input) {
+        sendFailure(res, { code: 'invalid_request' });
+        return;
+      }
+      send(res, await service.records.change(caller, param(req, 'id'), number, input));
     }),
     listNotes: handle('Note list', async (req, res, caller) => {
       send(res, await service.notes.list(caller, param(req, 'id')));

@@ -67,6 +67,8 @@ export enum PermissionBits {
   VIEW_INSIGHTS = 16,
   /** 100000 - Can leave notes on an artifact. EDIT allows it too, so no older grant needs this bit. */
   COMMENT = 32,
+  /** May add shared records to an artifact. Editing its files still requires EDIT. */
+  CONTRIBUTE = 64,
 }
 
 /**
@@ -93,6 +95,7 @@ export enum AccessRoleIds {
   SKILL_OWNER = 'skill_owner',
   ARTIFACT_VIEWER = 'artifact_viewer',
   ARTIFACT_COMMENTER = 'artifact_commenter',
+  ARTIFACT_CONTRIBUTOR = 'artifact_contributor',
   ARTIFACT_EDITOR = 'artifact_editor',
   ARTIFACT_OWNER = 'artifact_owner',
   PROJECT_VIEWER = 'project_viewer',

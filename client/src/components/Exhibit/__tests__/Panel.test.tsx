@@ -74,6 +74,7 @@ jest.mock('../markup/Layer', () => ({
 }));
 /** What answers the calls of a live page, which `Live.test.tsx` covers. */
 jest.mock('../live/Live', () => ({ __esModule: true, default: () => <p>{'Live bar'}</p> }));
+jest.mock('../records/Access', () => ({ __esModule: true, default: () => <p>{'Records bar'}</p> }));
 jest.mock('~/components/Sharing', () => ({
   GenericGrantAccessDialog: ({
     isLinked,
@@ -311,6 +312,29 @@ it('has the live bar only for a version with calls', async () => {
   await frame(3);
   expect(screen.getByTestId('frame')).toHaveAttribute('data-live', 'true');
   expect(await screen.findByText('Live bar')).toBeInTheDocument();
+});
+
+it('opens records only on the current version in its restricted frame', async () => {
+  view.mockImplementation(async (_id, number) => ({
+    artifact: { ...artifact(), records: true, isLive: true },
+    version: {
+      ...version(number === 'live' ? newest : number),
+      ...(number !== 'live' && { live: { calls: {} } }),
+    },
+    url: `https://view.example/${number}`,
+    expiresAt: '2026-12-01T11:00:00.000Z',
+  }));
+  for (const shown of [2, 'live'] as const) {
+    const { unmount } = open(shown);
+    await screen.findByText(`https://view.example/${shown}`);
+    expect(screen.getByTestId('frame')).toHaveAttribute('data-live', 'false');
+    expect(screen.queryByText('Records bar')).toBeNull();
+    unmount();
+  }
+  open(3);
+  expect(await screen.findByText('Records bar')).toBeInTheDocument();
+  expect(screen.queryByText('Live bar')).toBeNull();
+  expect(screen.getByTestId('frame')).toHaveAttribute('data-live', 'true');
 });
 
 it('offers a copy of the version on screen, also to a person who may only view it', async () => {

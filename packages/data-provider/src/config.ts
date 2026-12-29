@@ -6062,6 +6062,8 @@ export type TStartupConfig = {
   exhibitsMarkup?: true;
   /** Notes can be kept on an artifact, for everybody who may see it. */
   exhibitsNotes?: true;
+  /** Only present for signed-in people on deployments that enable shared records. */
+  exhibitsRecords?: { refreshSeconds: number };
   /** `exhibits.publicLinks.enabled`, and shared links are on; signed in only. Making one also
    *  needs the role's SHARE_PUBLIC and the right to share the artifact. */
   exhibitsPublicLinks?: boolean;
@@ -7426,6 +7428,24 @@ export const exhibitsConfigSchema = z
      * it saves the next one.
      */
     live: exhibitsLiveSchema.default(() => exhibitsLiveSchema.parse({})),
+    /** Shared rows stay with the artifact. Both maxima together leave room in one MongoDB document. */
+    records: z
+      .object({
+        enabled: z.boolean().default(false),
+        maxRows: z.number().int().min(1).max(1000).default(250),
+        maxRowBytes: z.number().int().min(1).max(8192).default(4096),
+        /** Changes a person may submit in a minute, independent of file uploads. */
+        maxPerMinute: z.number().int().min(1).max(1_000).default(30),
+        refreshSeconds: z.number().int().min(2).max(300).default(5),
+      })
+      .strict()
+      .default({
+        enabled: false,
+        maxRows: 250,
+        maxRowBytes: 4096,
+        maxPerMinute: 30,
+        refreshSeconds: 5,
+      }),
     /**
      * Pages that show other artifacts inside them. Each person sees there only what they may open
      * themselves. Turn this on once every server runs a release that knows it: an older one drops

@@ -1,4 +1,6 @@
+import { useContext } from 'react';
 import type { TArtifactKind } from 'librechat-data-provider';
+import { RecordSharingContext } from '~/components/Sharing/container';
 import { useArtifactLiveQuery } from '~/data-provider/Exhibits';
 import { useGetStartupConfig } from '~/data-provider';
 import useLocalize from '~/hooks/useLocalize';
@@ -45,11 +47,15 @@ export default function Sharing({
 }) {
   const localize = useLocalize();
   const { data: startup } = useGetStartupConfig();
-  const readsLive = Boolean(isLive && startup?.exhibitsLive);
+  const hasRecords = useContext(RecordSharingContext);
+  const readsLive = Boolean(!hasRecords && isLive && startup?.exhibitsLive);
   return (
     <>
       {startup?.exhibitsNotes && <Names artifactId={artifactId} isNamed={!hidesNames} />}
       <p className="text-text-secondary text-sm">{localize('com_ui_exhibit_share_copies')}</p>
+      {hasRecords && (
+        <p className="text-text-secondary text-sm">{localize('com_ui_exhibit_share_records')}</p>
+      )}
       {readsLive && <Reads artifactId={artifactId} />}
       <PublicLink artifactId={artifactId} kind={kind} shown={shown} isLive={readsLive} />
     </>

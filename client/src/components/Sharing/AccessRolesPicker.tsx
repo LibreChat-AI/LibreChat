@@ -6,9 +6,9 @@ import { useGetAccessRolesQuery } from 'librechat-data-provider/react-query';
 import { DropdownPopup, Skeleton, disabledFillClasses } from '@librechat/client';
 import type { AccessRole } from 'librechat-data-provider';
 import type * as t from '~/common';
+import { MenuContainerContext, RecordSharingContext } from './container';
 import { cn, getRoleLocalizationKeys, RESOURCE_CONFIGS } from '~/utils';
 import { useGetStartupConfig } from '~/data-provider';
-import { MenuContainerContext } from './container';
 import { useLocalize } from '~/hooks';
 
 const ROLE_IDS: readonly AccessRoleIds[] = Object.values(AccessRoleIds);
@@ -40,6 +40,7 @@ export default function AccessRolesPicker({
 }: AccessRolesPickerProps) {
   const localize = useLocalize();
   const menuContainer = useContext(MenuContainerContext);
+  const hasRecords = useContext(RecordSharingContext);
   const menuId = React.useId();
   const [isOpen, setIsOpen] = React.useState(false);
   const { data: config } = useGetStartupConfig();
@@ -56,6 +57,9 @@ export default function AccessRolesPicker({
 
   const ownerRoleId = RESOURCE_CONFIGS[resourceType]?.defaultOwnerRoleId;
   const isOffered = ({ accessRoleId }: AccessRole): boolean => {
+    if (accessRoleId === AccessRoleIds.ARTIFACT_CONTRIBUTOR) {
+      return (hasRecords && config?.exhibitsRecords != null) || accessRoleId === selectedRoleId;
+    }
     if (accessRoleId === AccessRoleIds.ARTIFACT_COMMENTER) {
       /** Where notes cannot be kept it would be the same as a viewer. */
       return config?.exhibitsNotes === true || accessRoleId === selectedRoleId;

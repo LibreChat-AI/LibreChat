@@ -24,11 +24,13 @@ import {
   useRefreshSharedArtifact,
 } from '~/data-provider/Exhibits';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
+import { RecordSharingContext } from '~/components/Sharing/container';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import useLocalize from '~/hooks/useLocalize';
 import useMembers from './embed/useMembers';
 import useLinked from './public/useLinked';
+import { createDesk } from './live/desk';
 import useFindings from './useFindings';
 import Options from './library/Options';
 import { changingAtom } from './state';
@@ -46,6 +48,7 @@ import Drawing from './Drawing';
 import Viewer from './Viewer';
 import Code from './Code';
 
+const Records = lazyWithRecovery(() => import('./records/Access'));
 const Live = lazyWithRecovery(() => import('./live/Live'));
 const Markup = lazyWithRecovery(() => import('./markup/Markup'));
 
@@ -213,7 +216,7 @@ export default function Panel({
     serve,
   } = useMembers({
     artifactId,
-    live: data?.version.live,
+    live: data?.artifact?.records ? undefined : data?.version.live,
     title: known?.title ?? title,
     version: data?.version.number,
   });
@@ -261,6 +264,19 @@ export default function Panel({
   const shown =
     data?.version.number ?? (typeof version === 'number' ? version : known?.currentVersion);
   const newest = known?.currentVersion ?? shown;
+  /** Never release current records to a historical version, a non-strict frame, or an embedded page. */
+  const hasRecords =
+    data?.artifact?.records &&
+    data.artifact.isLive &&
+    data.version.live &&
+    !data.version.embeds &&
+    Object.keys(data.version.live.calls).length === 0 &&
+    data.version.number === newest &&
+    data.artifact.currentVersion === newest &&
+    !data.artifact.archivedAt &&
+    !known?.archivedAt;
+  const recordPage = hasRecords ? `${artifactId}:${shown}` : undefined;
+  const records = useMemo(() => (recordPage ? createDesk() : undefined), [recordPage]);
   /** What was the newest version is no longer, but it is still the one that is drawn on. */
   const isOvertaken = marked !== null && shown !== undefined && shown !== marked.number;
   useEffect(() => {
@@ -291,6 +307,7 @@ export default function Panel({
     <>
       <Leaving edit={edit} ended={ended} onFailed={() => setCode(true)} />
       <Viewer
+        key={recordPage}
         kind={known?.kind ?? kind}
         title={known?.title ?? title}
         version={version}
@@ -302,7 +319,7 @@ export default function Panel({
         absent={absent}
         onRenew={load}
         onFindings={take}
-        onCall={answer}
+        onCall={records?.take ?? answer}
         slots={slots}
         round={round}
         layer={
@@ -334,6 +351,18 @@ export default function Panel({
           address.status === 'ready' && (
             <>
               {findings && <Problems findings={findings} onFix={ask} />}
+              {records && data && (
+                <Suspense fallback={null}>
+                  <Records
+                    artifactId={artifactId}
+                    version={data.version.number}
+                    origin={new URL(data.url).origin}
+                    desk={records}
+                    isHidden={isCode}
+                    onReload={reload}
+                  />
+                </Suspense>
+              )}
               {data && members.length > 0 && (
                 <Suspense fallback={null}>
                   <Live
@@ -477,26 +506,28 @@ export default function Panel({
                 <Versions artifactId={artifactId} version={shown} onShow={show} />
               )}
               {can(PermissionBits.SHARE) && (
-                <GenericGrantAccessDialog
-                  compact
-                  isLinked={isLinked}
-                  /** Its icon and name still tell who has access where the word has no room. */
-                  buttonClassName="@max-md/exhibit:[&>:last-child]:hidden"
-                  resourceDbId={known._id}
-                  resourceName={known.title}
-                  resourceType={ResourceType.ARTIFACT}
-                  onGrantAccess={refresh}
-                  alone={<Alone artifactId={artifactId} />}
-                  extra={
-                    <Sharing
-                      artifactId={artifactId}
-                      kind={known.kind}
-                      isLive={known.isLive}
-                      hidesNames={known.hidesNames}
-                      shown={shown ?? known.currentVersion}
-                    />
-                  }
-                />
+                <RecordSharingContext.Provider value={known.records === true}>
+                  <GenericGrantAccessDialog
+                    compact
+                    isLinked={isLinked}
+                    /** Its icon and name still tell who has access where the word has no room. */
+                    buttonClassName="@max-md/exhibit:[&>:last-child]:hidden"
+                    resourceDbId={known._id}
+                    resourceName={known.title}
+                    resourceType={ResourceType.ARTIFACT}
+                    onGrantAccess={refresh}
+                    alone={<Alone artifactId={artifactId} />}
+                    extra={
+                      <Sharing
+                        artifactId={artifactId}
+                        kind={known.kind}
+                        isLive={known.isLive}
+                        hidesNames={known.hidesNames}
+                        shown={shown ?? known.currentVersion}
+                      />
+                    }
+                  />
+                </RecordSharingContext.Provider>
               )}
               {!onClose && <Options artifact={known} shown={shown} />}
             </>

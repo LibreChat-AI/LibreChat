@@ -2812,6 +2812,12 @@ endpoints:
 #                            # program. See docs/artifact-library.md
 #     enabled: false         # (default: false) turn it on only after every server was updated
 #     timeoutMs: 30000       # Time a build may take, with sending the files and fetching the result
+#   records:                 # Persistent shared entries in new HTML and React artifacts
+#     enabled: false         # Enable only after every server has been updated
+#     maxRows: 250           # Per artifact, up to 1000
+#     maxRowBytes: 4096      # UTF-8 bytes of one entry's JSON values, up to 8192
+#     maxPerMinute: 30       # Record changes per person across all artifacts
+#     refreshSeconds: 5      # How often the open panel checks for changes, from 2 to 300
 #   live:                    # Pages that read current data through MCP tools, with the access of the person
 #                            # who looks at them, after asking them. See docs/artifact-library.md
 #     enabled: false         # (default: false) turn it on only after every server was updated

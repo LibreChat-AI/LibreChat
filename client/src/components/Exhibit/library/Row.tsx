@@ -22,11 +22,12 @@ function Row({
 } & Pick<ComponentProps<typeof Menu>, 'isAsking' | 'onAsk'>) {
   const localize = useLocalize();
   const { data: startup } = useGetStartupConfig();
-  const isLive = entry.isLive && startup?.exhibitsLive !== undefined;
+  const isLive = !entry.records && entry.isLive && startup?.exhibitsLive !== undefined;
   const id = useId();
   const { label, icon: Icon } = KINDS[entry.kind];
   const facts = [
     localize(label),
+    ...(entry.records ? [localize('com_ui_exhibit_records_mark')] : []),
     ...(isLive ? [localize('com_ui_exhibit_live_mark')] : []),
     localize('com_ui_exhibit_version', { 0: entry.currentVersion }),
     ...(entry.owner ? [entry.owner] : []),

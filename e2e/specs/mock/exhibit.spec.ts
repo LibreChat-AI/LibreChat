@@ -653,6 +653,124 @@ test('a React artifact is built from its sources, and only they are shown as its
   });
 });
 
+test('a contributor submits a shipment that the owner sees across sessions', async ({
+  page,
+  browser,
+  baseURL,
+  browserName,
+}) => {
+  test.skip(
+    browserName !== 'chromium' || parseInt(browser.version(), 10) < 152,
+    'This browser cannot display shared records.',
+  );
+  test.setTimeout(120_000);
+  const title = 'Shipment board';
+  const writer = getSecondaryE2EUser();
+  await cleanupUser(writer);
+  const { name, email, password } = writer;
+  const context = await browser.newContext({
+    baseURL,
+    locale: 'en-US',
+    storageState: { cookies: [], origins: [] },
+  });
+  await page.goto('/c/new');
+  const token = await getAccessToken(page);
+  const { artifact } = await requestJson<{ artifact: Listed }>(page, {
+    path: '/api/artifacts',
+    method: 'POST',
+    token,
+    body: {
+      title,
+      kind: 'html',
+      records: true,
+      files: [
+        {
+          path: 'index.html',
+          content:
+            '<!doctype html><form><label>Shipment<input></label><button disabled>Add</button></form><output>Waiting</output><script src="app.js"></script>',
+        },
+        {
+          path: 'app.js',
+          content: `const input = document.querySelector('input');
+            librechat.watch('records', {}, reply => {
+              document.querySelector('button').disabled = !reply.ok || !reply.data.canAdd;
+              document.querySelector('output').textContent = reply.ok
+                ? reply.data.rows.map(row => row.values.shipment).join(', ') || 'Empty'
+                : 'Unavailable';
+            });
+            document.querySelector('form').addEventListener('submit', async event => {
+              event.preventDefault();
+              const saved = await librechat.call('add_record', { shipment: input.value });
+              if (saved.ok) input.value = '';
+            });`,
+        },
+      ],
+    },
+  });
+  const address = `/a/${artifact.artifactId}`;
+  const inside = (tab: Page) =>
+    tab.getByRole('main', { name: title }).frameLocator('iframe[src]').frameLocator('iframe');
+  const show = (tab: Page) => tab.getByRole('button', { name: 'Show records' }).click();
+  try {
+    const registration = await context.request.post('/api/auth/register', {
+      data: { name, email, password, confirm_password: password },
+    });
+    expect(registration.ok()).toBe(true);
+    const other = await context.newPage();
+    await other.goto(address);
+    await login(other, writer);
+    await expect(
+      other.getByRole('heading', { name: 'This artifact is not available' }),
+    ).toBeVisible();
+
+    await page.goto(address);
+    await show(page);
+    await expect(inside(page).locator('output')).toHaveText('Empty');
+    await page.getByRole('button', { name: `Share ${title}` }).click();
+    const dialog = page.getByRole('dialog', { name: `Share ${title}` });
+    await dialog.getByRole('combobox', { name: 'Search people or groups' }).fill(email);
+    await page.getByRole('option').filter({ hasText: name }).click();
+    await dialog
+      .getByRole('button', { name: /Can view the artifact but cannot change it/ })
+      .click();
+    await dialog.getByRole('menuitem', { name: /Contributor/ }).click();
+    const saved = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'PUT' &&
+        response.url().endsWith(`/api/permissions/artifact/${artifact._id}`),
+    );
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    expect((await saved).ok()).toBe(true);
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+
+    await other.reload();
+    await show(other);
+    const form = inside(other);
+    await expect(form.locator('output')).toHaveText('Empty');
+    await form.getByLabel('Shipment').fill('Box 37');
+    await form.getByRole('button', { name: 'Add' }).click();
+    await other.getByRole('button', { name: 'Review change' }).click();
+    const review = other.getByRole('dialog', { name: 'Add a shared record?' });
+    await expect(review).toContainText('Box 37');
+    await expect(inside(page).locator('output')).toHaveText('Empty');
+    await review.getByRole('button', { name: 'Save' }).click();
+    await expect(form.getByLabel('Shipment')).toHaveValue('');
+    await expect(inside(page).locator('output')).toHaveText('Box 37');
+    await page.reload();
+    await expect(inside(page).locator('output')).toHaveText('Waiting');
+    await show(page);
+    await expect(inside(page).locator('output')).toHaveText('Box 37');
+  } finally {
+    await context.close();
+    await requestJson(page, {
+      path: `/api/artifacts/${artifact.artifactId}`,
+      token,
+      method: 'DELETE',
+    }).catch(() => undefined);
+    await cleanupUser(writer);
+  }
+});
+
 test('another person has an artifact only for as long as it is shared', async ({
   page,
   baseURL,

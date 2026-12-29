@@ -487,6 +487,8 @@ it.each([
   '/api/artifacts/artifact-123/versions/2/report',
   '/chat/api/artifacts/artifact-123/versions/2/report/',
   '/api/artifacts/artifact-123/versions/2/calls',
+  '/api/artifacts/artifact-123/versions/2/records',
+  '/chat/api/artifacts/artifact-123/versions/2/records/',
   '/chat/api/artifacts/artifact-123/versions/2/consent/',
   '/api/artifacts/embeds',
   '/chat/api/artifacts/embeds/',

@@ -105,6 +105,21 @@ for (const mode of ['proxy', 'direct'] as const) {
       const { traces } = await fixture(page, secret, base);
       const scenarios = [
         {
+          path: '/api/artifacts/shipments/versions/3/records',
+          query: '?viewer=reader&since=empty',
+          method: 'GET',
+          responseBody: JSON.stringify({ rows: [{ values: { shipment: secret } }] }),
+          credential: true,
+        },
+        {
+          path: '/api/artifacts/shipments/versions/1/records',
+          query: '?viewer=writer',
+          method: 'POST',
+          requestBody: JSON.stringify({ action: 'add', values: { shipment: secret } }),
+          responseBody: 'null',
+          credential: true,
+        },
+        {
           path: '/api/channels/discord/control/123/interaction',
           method: 'POST',
           requestBody: JSON.stringify({ body: secret, signature: secret }),
