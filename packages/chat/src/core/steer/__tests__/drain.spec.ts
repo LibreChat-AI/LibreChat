@@ -9,6 +9,7 @@ import {
   matchesInterruptArm,
   collectQueuedFileIds,
   selectQueuedTurnReveal,
+  isQueuedTurnBlocked,
   consumeAdmittedBoundary,
 } from '../drain';
 
@@ -113,6 +114,40 @@ describe('selectQueuedTurnReveal', () => {
     expect(selectQueuedTurnReveal(stopped, [server, later])).toBe(later);
     expect(selectQueuedTurnReveal({ ...stopped, outcome: 'error' }, [server, later])).toBe(null);
     expect(selectQueuedTurnReveal({ ...stopped, generationCreatedAt: 6 }, [later])).toBe(null);
+  });
+});
+
+describe('isQueuedTurnBlocked', () => {
+  const next = row('next', { clientRequestId: 'r2', server: { id: 'q2', status: 'queued' } });
+  const failed = (errorCode: string) =>
+    row('failed', { clientRequestId: 'r1', server: { id: 'q1', status: 'rejected', errorCode } });
+  const unconfirmed = row('unconfirmed', {
+    clientRequestId: 'r3',
+    server: { id: 'q3', status: 'indeterminate' },
+  });
+
+  it('holds a row behind one that failed, not ahead of it', () => {
+    const blocker = failed('PREDECESSOR_FAILED');
+    expect(isQueuedTurnBlocked([blocker, next], next)).toBe(true);
+    expect(isQueuedTurnBlocked([next, blocker], next)).toBe(false);
+    expect(isQueuedTurnBlocked([blocker, next], blocker)).toBe(false);
+  });
+
+  it('holds every row while an admission is unconfirmed', () => {
+    expect(isQueuedTurnBlocked([unconfirmed, next], next)).toBe(true);
+    expect(isQueuedTurnBlocked([next, unconfirmed], next)).toBe(true);
+  });
+
+  it('lets a row past a local one and one that never reached the server', () => {
+    const refused = row('refused', { clientRequestId: 'r1', server: { status: 'rejected' } });
+    expect(isQueuedTurnBlocked([row('local'), refused, next], next)).toBe(false);
+  });
+
+  it('lets a message sent after a stop past the ones that stop held, and no others', () => {
+    const later = { ...next, afterStop: true };
+    expect(isQueuedTurnBlocked([failed('PREDECESSOR_ABORTED'), later], later)).toBe(false);
+    expect(isQueuedTurnBlocked([failed('PREDECESSOR_FAILED'), later], later)).toBe(true);
+    expect(isQueuedTurnBlocked([failed('PREDECESSOR_ABORTED'), next], next)).toBe(true);
   });
 });
 

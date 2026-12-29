@@ -4507,6 +4507,7 @@
   "com_ui_queued_attachment_count": "{{0}} attachments queued with this message",
   "com_ui_queued_messages": "Queued messages",
   "com_ui_queued_quote_count": "{{0}} quoted excerpts included with this message",
+  "com_ui_queued_turn_blocked": "Waiting for the message above",
   "com_ui_queued_turn_failed": "Queued message failed",
   "com_ui_queued_turn_reconciliation_hint": "We could not yet confirm whether this message reached the agent. Messages queued after it wait until it is confirmed or released, which happens on its own.",
   "com_ui_queued_turn_reconciliation_required": "Awaiting reconciliation",

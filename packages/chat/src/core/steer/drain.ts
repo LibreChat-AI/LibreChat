@@ -152,12 +152,38 @@ export const isStopPassed = (
     ));
 
 /**
+ * Whether the server holds this row back until another one is settled by its sender. The server
+ * starts its rows in order and does not go past one that failed, except with a message sent after
+ * the stop that held it. An admission it cannot confirm holds every other row. A refused row
+ * without an id never reached the server and holds nothing.
+ */
+export function isQueuedTurnBlocked(queue: QueuedMessage[], item: QueuedMessage): boolean {
+  if (!isAdmissibleQueuedTurn(item)) {
+    return false;
+  }
+  const at = queue.indexOf(item);
+  return queue.some(({ server }, index) => {
+    if (server?.id == null || index === at) {
+      return false;
+    }
+    if (server.status === 'indeterminate') {
+      return true;
+    }
+    return (
+      index < at &&
+      server.status === 'rejected' &&
+      !(item.afterStop === true && server.errorCode === 'PREDECESSOR_ABORTED')
+    );
+  });
+}
+
+/**
  * The server-owned row the backend will admit behind a run that just
- * completed cleanly: the first durably enqueued row that has not settled.
- * Rows ahead of it never stand in for the successor: a local row cannot
- * drain while the server owns the boundary, and a rejected or still-sending
- * server row is not what the backend will admit. An error leaves every chip in
- * place, and so does a Stop, except the messages sent after it.
+ * completed cleanly: the first durably enqueued row that has not settled,
+ * unless a failed row ahead of it holds it back. A local row ahead of it never
+ * stands in for the successor, as it cannot drain while the server owns the
+ * boundary. An error leaves every chip in place, and so does a Stop, except the
+ * messages sent after it.
  */
 export function selectQueuedTurnReveal(end: RunEnd, queue: QueuedMessage[]): QueuedMessage | null {
   if (end.responseMessageId == null || end.generationCreatedAt == null) {
@@ -166,7 +192,9 @@ export function selectQueuedTurnReveal(end: RunEnd, queue: QueuedMessage[]): Que
   return (
     queue.find(
       (item) =>
-        isAdmissibleQueuedTurn(item) && (end.outcome === 'completed' || isSentAfterStop(item, end)),
+        isAdmissibleQueuedTurn(item) &&
+        !isQueuedTurnBlocked(queue, item) &&
+        (end.outcome === 'completed' || isSentAfterStop(item, end)),
     ) ?? null
   );
 }

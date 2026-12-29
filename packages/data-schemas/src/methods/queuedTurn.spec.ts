@@ -1178,6 +1178,50 @@ describe('agent queued turn methods', () => {
     });
   });
 
+  it('holds a turn whose predecessor is claimed and fails while it looks for the head', async () => {
+    const first = await methods.enqueueAgentQueuedTurn(enqueueInput());
+    const second = await methods.enqueueAgentQueuedTurn(
+      enqueueInput({ clientRequestId: 'client-2' }),
+    );
+    const firstClaim = claimInput(first.turn.queuedTurnId);
+    const failFirst = () =>
+      methods.releaseAgentQueuedTurn({
+        ...firstClaim,
+        disposition: 'dead',
+        settledAt: START,
+        failure: { code: 'PREDECESSOR_FAILED', message: 'The preceding generation failed.' },
+      });
+    const findOne = Turn.findOne.bind(Turn);
+    const spy = jest.spyOn(Turn, 'findOne').mockImplementation((...args) => {
+      const query = findOne(...args);
+      if (!JSON.stringify(args[0]).includes('"$in"')) {
+        return query;
+      }
+      /** The predecessor is claimed as the head is read, and has failed once it was. */
+      const exec = query.exec.bind(query);
+      query.exec = async () => {
+        spy.mockRestore();
+        await methods.claimNextAgentQueuedTurn(firstClaim);
+        const head = await exec();
+        await failFirst();
+        return head;
+      };
+      return query;
+    });
+
+    await expect(
+      methods.claimNextAgentQueuedTurn(
+        claimInput(second.turn.queuedTurnId, { claimId: 'claim-2' }),
+      ),
+    ).resolves.toEqual({ outcome: 'blocked', claim: null });
+    await expect(Turn.findById(first.turn.queuedTurnId).lean()).resolves.toMatchObject({
+      status: 'dead',
+    });
+    await expect(Turn.findById(second.turn.queuedTurnId).lean()).resolves.toMatchObject({
+      status: 'queued',
+    });
+  });
+
   it('cancels claimed work until its admission fence starts', async () => {
     const cancellable = await methods.enqueueAgentQueuedTurn(enqueueInput());
     const cancelled = await methods.cancelAgentQueuedTurn({
@@ -2365,6 +2409,43 @@ describe('agent queued turn methods', () => {
     ).resolves.toMatchObject({
       terminalReceipt: { effectivePredecessorCreatedAt: 11 },
     });
+  });
+
+  it.each([
+    ['a newer one sent outside the queue', 10, 20, 20],
+    ['none that is still known', 10, 0, 0],
+    ['no reading from the caller', 10, undefined, 10],
+    ['a turn that follows no generation', undefined, 20, undefined],
+  ])('fences an admission on the latest generation: %s', async (_case, root, latest, fence) => {
+    const { turn } = await methods.enqueueAgentQueuedTurn(
+      enqueueInput({
+        clientRequestId: 'latest-generation',
+        ...(root != null && { expectedPredecessorCreatedAt: root }),
+      }),
+    );
+    const delivery = 'latest-generation-delivery';
+    const scope = {
+      user,
+      tenantId: 'tenant-1',
+      conversationId: 'conversation-1',
+      queuedTurnId: turn.queuedTurnId,
+      deliveryKey: delivery,
+    };
+    await methods.reserveAgentQueuedTurnDelivery(scope);
+    await methods.markQueuedTurnScheduled({ ...scope, scheduledAt: START });
+    const claimed = claimInput(turn.queuedTurnId, { claimId: delivery });
+    await methods.claimNextAgentQueuedTurn(claimed);
+
+    const admission = await methods.beginAgentQueuedTurnAdmission({
+      ...claimed,
+      admissionId: delivery,
+      startedAt: START,
+      ...(latest != null && { settledGenerationCreatedAt: latest }),
+    });
+
+    expect(admission.outcome).toBe('started');
+    expect(admission.turn?.admissionEffectivePredecessorCreatedAt).toBe(fence);
+    expect(admission.turn?.admissionLineagePredecessorId).toBe(rootLineageId());
   });
 
   it('uses queued-turn identity when consecutive generations share a timestamp', async () => {

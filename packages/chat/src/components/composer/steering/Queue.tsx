@@ -45,6 +45,7 @@ import {
   hasQueuedIntent,
 } from '../../../core/steer/intent';
 import { queuedMessagesByConvoId } from '../../../react/steer/queue';
+import { isQueuedTurnBlocked } from '../../../core/steer/drain';
 import { useQueuedTurnPortal } from './QueuedTurnPortal';
 import EscalateNowButton from '../EscalateNowButton';
 import { getUnsentText } from '../../errors/unsent';
@@ -148,6 +149,8 @@ interface QueueRowProps {
   onStartNewChat: (text: string) => void;
   /** The server has revealed this row as the next user turn; only removal remains meaningful. */
   revealed?: boolean;
+  /** A failed row ahead of this one has to be sent or removed first. */
+  blocked?: boolean;
   /** The matching user turn owns this row's actions when its bubble is visible. */
   portalElement?: HTMLSpanElement;
   /** Play the one-shot compositor fade only for rows appended while the rail is already open. */
@@ -194,6 +197,7 @@ function QueueRow({
   onStartNewChat,
   onAnnounce,
   revealed = false,
+  blocked = false,
   portalElement,
   animateEnter = false,
 }: QueueRowProps) {
@@ -731,6 +735,11 @@ function QueueRow({
               {getUnsentText(localize, refusal)}
             </span>
           )}
+          {blocked && !revealed && !message.server?.waiting && (
+            <span className="text-text-secondary text-xs">
+              {localize('com_ui_queued_turn_blocked')}
+            </span>
+          )}
         </span>
         {quoteCount > 0 && (
           <span className="text-text-secondary flex shrink-0 items-center gap-0.5 text-xs">
@@ -1053,6 +1062,7 @@ function Queue({
         message.clientRequestId != null &&
         revealed.clientRequestId === message.clientRequestId
       }
+      blocked={isQueuedTurnBlocked(queued, message)}
       portalElement={portalElement}
       animateEnter={animateEnter}
       onAnnounce={setAnnouncement}
