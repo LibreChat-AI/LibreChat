@@ -4,7 +4,7 @@ import { createProbe } from './probe';
 type Request = { answer: () => void; fail: () => void };
 
 /** A service whose answers the test gives. */
-function createService() {
+function createService(silentMs?: number) {
   const requests: Request[] = [];
   const ask = jest.fn(
     () =>
@@ -12,7 +12,7 @@ function createService() {
         requests.push({ answer: resolve, fail: () => reject(new Error('refused')) });
       }),
   );
-  return { ask, requests, probe: createProbe('The service', ask) };
+  return { ask, requests, probe: createProbe('The service', ask, silentMs) };
 }
 
 const pass = (ms: number) => jest.advanceTimersByTimeAsync(ms);
@@ -77,6 +77,16 @@ describe('createProbe', () => {
     await pass(500);
     expect(await next).toBe(true);
     expect(logger.info).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits as long as configured, and tells the request to end after half of it', async () => {
+    const { ask, probe } = createService(20_000);
+    void probe();
+    await pass(19_000);
+    expect(ask).toHaveBeenCalledWith(10_000);
+    expect(await probe()).toBe(true);
+    await pass(1000);
+    expect(await probe()).toBe(false);
   });
 
   it('stays available after one failed request, and not when they keep failing', async () => {

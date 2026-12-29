@@ -418,6 +418,26 @@ describe('services that stay connected and do not answer', () => {
     expect(await read(on)).toBe(503);
   });
 
+  it('goes by the configured time for Redis and the database', async () => {
+    const { checks, silentMs } = createServerReadinessSettings(
+      { server: { readiness: { checks: { database: true }, silentMs: 20_000 } } },
+      { socialLoginEnabled: false, usePkce: false },
+    );
+    const handlers = [
+      createReadinessHandler(() => true, clients({ keyv: { isReady: true, ping: silent } }), {
+        silentMs,
+      }),
+      createReadinessHandler(() => true, clients(), { checks, silentMs, pingDatabase: silent }),
+    ];
+    for (const handler of handlers) {
+      await read(handler);
+      await pass(15_000);
+      expect(await read(handler)).toBe(200);
+      await pass(5000);
+      expect(await read(handler)).toBe(503);
+    }
+  });
+
   it('returns 503 when a shutdown begins while the database is asked', async () => {
     let draining = false;
     const handler = createReadinessHandler(() => true, clients(), {

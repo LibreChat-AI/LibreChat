@@ -151,6 +151,25 @@ describe('server readiness checks', () => {
   });
 });
 
+describe('server readiness silence', () => {
+  const read = (readiness?: object) =>
+    configSchema.safeParse({ version: '1.3.18', ...(readiness && { server: { readiness } }) });
+
+  it('is 5 seconds by default, whichever part of the section is given', () => {
+    for (const readiness of [undefined, {}, { checks: { database: true } }]) {
+      expect(read(readiness).data?.server.readiness.silentMs).toBe(5000);
+    }
+  });
+
+  it('accepts 3 seconds to 5 minutes', () => {
+    expect(read({ silentMs: 3000 }).data?.server.readiness.silentMs).toBe(3000);
+    expect(read({ silentMs: 300_000 }).success).toBe(true);
+    for (const silentMs of [2999, 300_001, 4000.5, '5000']) {
+      expect(read({ silentMs }).success).toBe(false);
+    }
+  });
+});
+
 describe('independent browser replay opt-in', () => {
   it('preserves absent configuration for existing environment-based RUM deployments', () => {
     expect(configSchema.parse({ version: '1.3.17' }).telemetry).toBeUndefined();

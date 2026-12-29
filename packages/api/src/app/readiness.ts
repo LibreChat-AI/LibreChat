@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import { serverReadinessChecksSchema } from 'librechat-data-provider';
+import { serverReadinessSchema } from 'librechat-data-provider';
 import type { TCustomConfig, TServerReadinessChecks } from 'librechat-data-provider';
 import type { Request, Response, RequestHandler } from 'express';
 import type { Probe } from './probe';
@@ -30,8 +30,10 @@ export type ReadinessOptions = {
   checks?: Partial<TServerReadinessChecks>;
   isOpenIdReady?: () => boolean;
   isDraining?: () => boolean;
-  /** Resolves when the database answers. Called only with `checks.database`. */
-  pingDatabase?: () => Promise<unknown>;
+  /** Resolves when the database answers in time. Called only with `checks.database`. */
+  pingDatabase?: (limitMs: number) => Promise<unknown>;
+  /** How long Redis or the database may stay silent before the server is not ready. */
+  silentMs?: number;
 };
 
 export type OpenIdReadinessState = {
@@ -51,6 +53,7 @@ export type OpenIdReadinessSettings = {
 
 export type ServerReadinessSettings = {
   checks: TServerReadinessChecks;
+  silentMs: number;
   openIdReadiness: OpenIdReadinessState;
 };
 
@@ -59,7 +62,7 @@ export function createServerReadinessSettings(
   config: TCustomConfig | undefined,
   openId: OpenIdReadinessSettings,
 ): ServerReadinessSettings {
-  const checks = serverReadinessChecksSchema.parse(config?.server?.readiness?.checks ?? {});
+  const { checks, silentMs } = serverReadinessSchema.parse(config?.server?.readiness ?? {});
   const openIdConfigured = Boolean(
     openId.socialLoginEnabled &&
       openId.clientId &&
@@ -75,7 +78,7 @@ export function createServerReadinessSettings(
     );
   }
 
-  return { checks, openIdReadiness: createOpenIdReadiness(shouldGateOnOpenId) };
+  return { checks, silentMs, openIdReadiness: createOpenIdReadiness(shouldGateOnOpenId) };
 }
 
 /** Tracks this process's OpenID registration without relying on Passport's internal strategy map. */
@@ -125,14 +128,15 @@ export function isRedisReady({ useRedis, ioredis, keyv }: RedisReadinessClients)
 /**
  * Asks each server that the shared clients use now, so one that a cluster has replaced no longer
  * counts. An error is an answer too: the server sent it, or the client noticed a lost connection,
- * which `isRedisReady` reports.
+ * which `isRedisReady` reports. There is no time limit, because these connections carry the real
+ * requests as well: while one is silent, so is Redis for this server.
  */
-function createRedisProbe({ ioredis, keyv }: RedisReadinessClients): Probe {
+function createRedisProbe({ ioredis, keyv }: RedisReadinessClients, silentMs?: number): Probe {
   const probes = new WeakMap<Pingable, Probe>();
   const getProbe = (connection: Pingable): Probe => {
     const known = probes.get(connection);
     if (known) return known;
-    const probe = createProbe('Redis', () => connection.ping().catch(() => undefined));
+    const probe = createProbe('Redis', () => connection.ping().catch(() => undefined), silentMs);
     probes.set(connection, probe);
     return probe;
   };
@@ -149,14 +153,14 @@ function createRedisProbe({ ioredis, keyv }: RedisReadinessClients): Probe {
 /** The services whose connections can look fine while they answer nothing. */
 function createProbes(
   redis: RedisReadinessClients,
-  { checks, pingDatabase }: ReadinessOptions,
+  { checks, pingDatabase, silentMs }: ReadinessOptions,
 ): Probe[] {
   const probes: Probe[] = [];
   if (checks?.redis !== false && redis.useRedis) {
-    probes.push(createRedisProbe(redis));
+    probes.push(createRedisProbe(redis, silentMs));
   }
   if (checks?.database === true && pingDatabase) {
-    probes.push(createProbe('The database', pingDatabase));
+    probes.push(createProbe('The database', pingDatabase, silentMs));
   }
   return probes;
 }

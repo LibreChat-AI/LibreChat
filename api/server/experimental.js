@@ -566,25 +566,26 @@ if (cluster.isMaster) {
       appConfig?.endpoints?.agents?.channels?.discord?.worker?.placement,
       GenerationJobManager.isRedis,
     );
-    const { checks: readinessChecks, openIdReadiness } = createServerReadinessSettings(
-      appConfig?.config,
-      {
-        socialLoginEnabled: isEnabled(ALLOW_SOCIAL_LOGIN),
-        clientId: process.env.OPENID_CLIENT_ID,
-        clientSecret: process.env.OPENID_CLIENT_SECRET,
-        issuer: process.env.OPENID_ISSUER,
-        scope: process.env.OPENID_SCOPE,
-        sessionSecret: process.env.OPENID_SESSION_SECRET,
-        usePkce: isEnabled(process.env.OPENID_USE_PKCE),
-      },
-    );
+    const {
+      checks: readinessChecks,
+      silentMs,
+      openIdReadiness,
+    } = createServerReadinessSettings(appConfig?.config, {
+      socialLoginEnabled: isEnabled(ALLOW_SOCIAL_LOGIN),
+      clientId: process.env.OPENID_CLIENT_ID,
+      clientSecret: process.env.OPENID_CLIENT_SECRET,
+      issuer: process.env.OPENID_ISSUER,
+      scope: process.env.OPENID_SCOPE,
+      sessionSecret: process.env.OPENID_SESSION_SECRET,
+      usePkce: isEnabled(process.env.OPENID_USE_PKCE),
+    });
     const readiness = createStartupReadiness(
       {
         useRedis: cacheConfig.USE_REDIS,
         ioredis: ioredisClient,
         keyv: keyvRedisClient,
       },
-      { checks: readinessChecks, isOpenIdReady: openIdReadiness.isReady, pingDatabase },
+      { checks: readinessChecks, isOpenIdReady: openIdReadiness.isReady, pingDatabase, silentMs },
     );
     registerShutdownTask('artifact checker', closeArtifactChecker, { phase: 'pre-drain' });
     await mountArtifactOrigin(app, appConfig);
