@@ -1143,29 +1143,48 @@ describe('createAgentTriggerDeliveryEngine', () => {
     await tick;
   });
 
-  it('starts a claimed delivery before it looks for more, and stops at an empty search', async () => {
-    const events: string[] = [];
-    const records = [delivery()];
-    const store = storeWith({
-      claimNext: jest.fn(async () => {
-        events.push('search');
-        return records.shift() ?? null;
-      }),
+  /** An engine whose second search ends only when `find` says what it found. */
+  const searching = () => {
+    let find: (found: AgentTriggerDeliveryRecord | null) => void = () => {};
+    const second = new Promise<AgentTriggerDeliveryRecord | null>((resolve) => {
+      find = resolve;
     });
-    const dispatch = jest.fn(async () => successResult());
-    store.beginAttempt = jest.fn(async () => {
-      events.push('start');
-      return 1;
+    let start = () => {};
+    const started = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    const claimNext = jest.fn(() => second).mockResolvedValueOnce(delivery());
+    const store = storeWith({ claimNext });
+    const dispatch = jest.fn(async () => {
+      start();
+      return successResult();
     });
     const engine = createAgentTriggerDeliveryEngine(
       { store, dispatch, now: () => START },
       { concurrency: 4 },
     );
+    return { engine, store, dispatch, started, find };
+  };
 
-    await expect(engine.runTick()).resolves.toBe(1);
+  it('starts a claimed delivery while it looks for more, and stops at an empty search', async () => {
+    const { engine, store, started, find } = searching();
+    const tick = engine.runTick();
+    await started;
+    find(null);
+    await expect(tick).resolves.toBe(1);
     expect(store.claimNext).toHaveBeenCalledTimes(2);
-    expect(events[0]).toBe('search');
-    expect(events).toContain('start');
+  });
+
+  it('hands back what a search finds after the stop, and searches no more', async () => {
+    const { engine, store, dispatch, started, find } = searching();
+    const tick = engine.runTick();
+    await started;
+    const stopping = engine.stop();
+    find(delivery({ id: 'late', claimToken: 'claim-late' }));
+    await Promise.all([tick, stopping]);
+    expect(store.release).toHaveBeenCalledWith(expect.objectContaining({ id: 'late' }));
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(store.claimNext).toHaveBeenCalledTimes(2);
   });
 
   it('fills every free slot in one pass when more deliveries wait', async () => {
