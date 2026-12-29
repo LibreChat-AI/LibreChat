@@ -34,6 +34,7 @@ import { createResponseExecutionRuntime, retireWorkerResponse } from '../respons
 import { toAttachmentData, writeAttachmentEvent, writeDone } from '../responses/handlers';
 import { createChatCompletionOutput, handleChatStorageError } from '../openai/output';
 import { createSkillFilePrimer, primeInvokedSkillsForProfiles } from '../skillFiles';
+import { resolveStreamKeepaliveMs, startSseKeepalive } from '~/stream/keepalive';
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
 import { discoverRemoteHandoffs, resolveRemoteSubagents } from './discovery';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
@@ -316,11 +317,18 @@ function bindServices(
   };
 }
 
+/** Opens the event stream, and keeps it open through a proxy while the run has nothing to send. */
+function openStream({ req, res }: Http, helpers: RemoteAgentHelpers): void {
+  helpers.setupStreamingResponse(res);
+  startSseKeepalive(res, resolveStreamKeepaliveMs(req.config?.endpoints?.agents));
+}
+
 function bindChatOutput(
-  { req, res }: Http,
+  http: Http,
   wiring: RemoteAgentWiring,
   helpers: RemoteAgentHelpers,
 ): RemoteChatOutput {
+  const { req, res } = http;
   const error: RemoteChatOutput['error'] = (
     status,
     message,
@@ -369,7 +377,7 @@ function bindChatOutput(
         return () => res.off('close', abortOnResponseClose);
       },
     },
-    beginStream: () => helpers.setupStreamingResponse(res),
+    beginStream: () => openStream(http, helpers),
     end: () => {
       res.end();
     },
@@ -396,15 +404,16 @@ function bindChatOutput(
 }
 
 function bindResponsesOutput(
-  { req, res }: Http,
+  http: Http,
   wiring: RemoteAgentWiring,
   helpers: RemoteAgentHelpers,
 ): RemoteResponsesOutput {
+  const { req, res } = http;
   const error = (...args: Parameters<RemoteResponsesOutput['error']>): void =>
     helpers.sendResponsesErrorResponse(res, ...args);
   return {
     writer: res,
-    beginStream: () => helpers.setupStreamingResponse(res),
+    beginStream: () => openStream(http, helpers),
     error,
     executionError: (failure, message, spent, fail) => {
       const { filters, messageFilter } = req.config ?? {};
