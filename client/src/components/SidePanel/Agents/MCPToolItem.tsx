@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Button } from '@librechat/client';
-import { Check, Clock, Code2, Captions, Info, Zap } from 'lucide-react';
+import { Button, TooltipAnchor } from '@librechat/client';
+import { Check, Clock, Code2, Captions, ChevronDown, Zap } from 'lucide-react';
 import type { AgentToolType, AgentToolApprovalMode } from 'librechat-data-provider';
 import ApprovalOption from './ApprovalOption';
+import { Collapse } from '~/components/ui';
 import OptionToggle from './OptionToggle';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -33,8 +34,6 @@ interface MCPToolItemProps {
   approvalsEnabled?: boolean;
   onApprovalModeChange?: (mode?: AgentToolApprovalMode) => void;
 }
-
-const iconButton = 'size-6 rounded-md';
 
 export default function MCPToolItem({
   tool,
@@ -68,21 +67,19 @@ export default function MCPToolItem({
 
   return (
     <div className="overflow-hidden rounded-lg">
-      <div className="hover:bg-surface-secondary flex items-center gap-1 rounded-lg pe-1 transition-colors">
-        <button
+      <div className="hover:bg-surface-secondary relative flex min-h-12 flex-col rounded-lg pe-9 transition-colors @[39rem]:flex-row @[39rem]:items-center">
+        <Button
+          variant="row-content"
           type="button"
           onClick={onToggleSelect}
           aria-pressed={isSelected}
           aria-label={tool.metadata.name}
-          className={cn(
-            'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg p-2 text-start',
-            'focus-visible:ring-focus-control focus:outline-hidden focus-visible:ring-2',
-          )}
+          className="min-h-9 w-full min-w-0 flex-1"
         >
           <span
             aria-hidden="true"
             className={cn(
-              'border-border-medium flex size-4 shrink-0 items-center justify-center rounded border transition-colors',
+              'border-border-control flex size-4 shrink-0 items-center justify-center rounded border transition-colors',
               isSelected && 'bg-surface-inverted text-text-inverted',
             )}
           >
@@ -91,8 +88,8 @@ export default function MCPToolItem({
           <span className="text-text-primary min-w-0 flex-1 truncate text-sm">
             {tool.metadata.name}
           </span>
-        </button>
-        <div className="flex shrink-0 items-center gap-0.5">
+        </Button>
+        <div className="-me-8 grid shrink-0 auto-cols-fr grid-flow-col grid-cols-(--option-columns) place-items-center gap-x-0.5 pb-2 @[39rem]:me-0 @[39rem]:pb-0">
           {deferredToolsEnabled && (
             <OptionToggle
               icon={Clock}
@@ -100,6 +97,7 @@ export default function MCPToolItem({
               label={localize('com_ui_mcp_defer_loading')}
               tooltip={localize('com_ui_mcp_click_to_defer')}
               activeClass="border-series-4 text-series-4 hover:text-series-4"
+              disabled={!isSelected}
               onToggle={onToggleDefer}
             />
           )}
@@ -114,7 +112,7 @@ export default function MCPToolItem({
                   : 'com_ui_mcp_programmatic_requires_code',
               )}
               activeClass="border-series-6 text-series-6 hover:text-series-6"
-              disabled={!programmaticToolsAvailable && !isProgrammatic}
+              disabled={!isSelected || (!programmaticToolsAvailable && !isProgrammatic)}
               onToggle={onToggleProgrammatic}
             />
           )}
@@ -125,6 +123,7 @@ export default function MCPToolItem({
               label={localize('com_ui_mcp_background')}
               tooltip={localize('com_ui_mcp_click_to_background')}
               activeClass="border-series-1 text-series-1 hover:text-series-1"
+              disabled={!isSelected}
               onToggle={onToggleBackground}
             />
           )}
@@ -132,7 +131,7 @@ export default function MCPToolItem({
             <OptionToggle
               icon={Captions}
               pressed={isIntent}
-              disabled={intentDisabled}
+              disabled={!isSelected || intentDisabled}
               label={localize('com_ui_mcp_intent')}
               tooltip={localize(
                 intentDisabled ? 'com_ui_mcp_intent_programmatic' : 'com_ui_mcp_click_to_intent',
@@ -148,43 +147,36 @@ export default function MCPToolItem({
               toolName={tool.tool_id}
               mode={approvalMode}
               onChange={onApprovalModeChange}
-              disabled={!approvalsEnabled}
+              disabled={!approvalsEnabled || !isSelected}
             />
           )}
-          <Button
-            variant="quiet"
-            size="icon"
-            onClick={() => setExpanded((value) => !value)}
-            aria-expanded={expanded}
-            aria-controls={detailsId}
-            aria-label={localize('com_ui_tools_info')}
-            className={cn(iconButton, expanded && 'text-text-primary')}
-          >
-            <Info className="size-4" aria-hidden="true" />
-          </Button>
         </div>
+        <TooltipAnchor
+          description={localize('com_ui_tools_info')}
+          render={
+            <Button
+              variant="quiet"
+              size="icon-xs"
+              onClick={() => setExpanded((value) => !value)}
+              aria-expanded={expanded}
+              aria-controls={detailsId}
+              aria-label={localize('com_ui_tools_info')}
+              className="absolute end-1 top-2 @[39rem]:top-1/2 @[39rem]:-translate-y-1/2"
+            >
+              <ChevronDown
+                className={cn('size-4 motion-safe:transition-transform', expanded && 'rotate-180')}
+                aria-hidden="true"
+              />
+            </Button>
+          }
+        />
       </div>
-      {/* Auto-height reveal via grid-template-rows 0fr -> 1fr so the panel — and
-          the auto-sized dialog around it — grow/shrink smoothly instead of jumping. */}
-      <div
-        id={detailsId}
-        className={cn(
-          'resize-rows grid motion-reduce:transition-none',
-          expanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
-        )}
-      >
-        <div className="min-h-0 overflow-hidden">
-          <div
-            className={cn(
-              'border-border-light border-t px-3 py-3 transition-opacity duration-200 ease-out motion-reduce:transition-none',
-              expanded ? 'opacity-100' : 'opacity-0',
-            )}
-          >
-            <p className="text-text-secondary max-h-44 overflow-y-auto text-xs leading-relaxed whitespace-pre-wrap">
-              {description || localize('com_ui_mcp_no_description')}
-            </p>
-          </div>
-        </div>
+      <div id={detailsId}>
+        <Collapse open={expanded}>
+          <p className="text-text-secondary max-h-44 overflow-y-auto p-3 text-xs leading-relaxed wrap-anywhere whitespace-pre-wrap">
+            {description || localize('com_ui_mcp_no_description')}
+          </p>
+        </Collapse>
       </div>
     </div>
   );

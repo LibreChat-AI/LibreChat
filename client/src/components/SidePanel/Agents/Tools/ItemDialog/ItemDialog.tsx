@@ -50,6 +50,7 @@ export default function ItemDialog({ item, agentId, onClose }: Props) {
   const isOrchestration =
     item?.kind === 'builtin' &&
     (item.id === 'subagents' || item.id === 'subagent_graphs' || item.id === 'handoffs');
+  const isServer = item?.kind === 'mcp';
   const isAction = item?.kind === 'action';
   const contentRef = useRef<HTMLDivElement | null>(null);
   const openedFrom = useRef<HTMLElement[]>([]);
@@ -88,23 +89,38 @@ export default function ItemDialog({ item, agentId, onClose }: Props) {
         tabIndex={-1}
         focusOutline="hidden"
         onOpenAutoFocus={handleOpenAutoFocus}
+        onEscapeKeyDown={(event) => {
+          // The dialog receives Escape in capture before the help card can dismiss itself.
+          if (
+            isServer &&
+            contentRef.current?.querySelector(
+              '[data-options] button[data-state="open"], [data-options] input:focus:not(:placeholder-shown)',
+            )
+          ) {
+            event.preventDefault();
+          }
+        }}
         onCloseAutoFocus={handleCloseAutoFocus}
         className={cn(
           'w-11/12 gap-0 md:max-h-[85dvh]',
           isOrchestration ? 'overflow-visible' : 'overflow-hidden',
           isAction && 'max-w-5xl',
-          !isAction && (item?.id === 'subagent_graphs' ? 'max-w-3xl' : 'max-w-[35rem]'),
+          isServer && 'max-w-[52rem]',
+          !isAction &&
+            !isServer &&
+            (item?.id === 'subagent_graphs' ? 'max-w-3xl' : 'max-w-[35rem]'),
         )}
         data-testid="item-dialog"
       >
         {item && (
           <div className="flex max-h-[calc(85dvh-3rem)] min-w-0 flex-col">
-            <ItemDialogHeader item={item} />
+            {!isServer && <ItemDialogHeader item={item} />}
             <div
               className={cn(
-                'pt-2',
-                isAction
-                  ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
+                !isServer && 'pt-2',
+                isAction && 'overflow-hidden',
+                isAction || isServer
+                  ? 'flex min-h-0 flex-1 flex-col'
                   : '-mx-theme-dialog-x px-theme-dialog-x flex-1 overflow-y-auto',
               )}
             >

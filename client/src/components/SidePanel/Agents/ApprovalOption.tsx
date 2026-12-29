@@ -30,6 +30,7 @@ export default function ApprovalOption({
   onChange,
   bulk = false,
   disabled = false,
+  inactive = false,
   constraint,
   agentId,
   toolName,
@@ -38,6 +39,7 @@ export default function ApprovalOption({
   onChange: (mode?: AgentToolApprovalMode) => void;
   bulk?: boolean;
   disabled?: boolean;
+  inactive?: boolean;
   constraint?: 'ask' | 'deny';
   agentId?: string;
   toolName?: string;
@@ -53,7 +55,7 @@ export default function ApprovalOption({
     id: `${menuId}-${value}`,
     label: localize(LABELS[value]),
     ariaChecked: selected === value,
-    disabled: constraint != null && value !== 'inherit' && value !== 'ask',
+    disabled: value !== 'inherit' && (inactive || (constraint != null && value !== 'ask')),
     icon: selected === value ? <Check className="size-4" aria-hidden="true" /> : undefined,
     onClick: () => onChange(value === 'inherit' ? undefined : value),
   }));
@@ -108,7 +110,7 @@ export default function ApprovalOption({
             <Ariakit.MenuButton
               aria-label={tooltip}
               aria-expanded={open}
-              disabled={disabled}
+              disabled={disabled || (inactive && mode == null)}
               accessibleWhenDisabled={true}
               render={
                 <Button

@@ -45,7 +45,7 @@ for (const [theme, width] of [
       await expect(form.getByLabel('Agent name')).toHaveValue(name);
       await form.getByRole('button', { name: 'Configure', exact: true }).last().click();
       const dialog = page.getByTestId('item-dialog');
-      await expect(dialog.getByText('Tools in this server')).toBeVisible();
+      await expect(dialog.getByRole('radiogroup', { name: 'Tools' })).toBeVisible();
       const row = dialog.getByRole('button', { name: 'remember_fact', exact: true }).locator('..');
       await row.getByRole('button', { name: /^Tool approval mode:/ }).click();
       const menu = page.getByRole('menu');
