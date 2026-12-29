@@ -6,6 +6,7 @@ import {
   createSamlRelayBinding,
   createSamlRequestStore,
   resolveSamlSubject,
+  samlProfile,
   TRANSIENT_SAML_NAME_ID_FORMAT,
 } from './saml';
 
@@ -47,6 +48,25 @@ describe('resolveSamlSubject', () => {
       ).toEqual({ error: 'issuer_mismatch' });
     },
   );
+});
+
+describe('samlProfile', () => {
+  test.each([
+    ['one@example.com', 'one@example.com', undefined],
+    [['one@example.com', 'one@example.com'], 'one@example.com', undefined],
+    [undefined, '', undefined],
+    [' ', '', undefined],
+    [[], '', undefined],
+    [['', null], '', undefined],
+    ['"A B"@example.com', '', ['"A B"@example.com']],
+    [['a@example.com', 'b@other.example', 7], '', ['a@example.com', 'b@other.example']],
+    ['login', '', []],
+    [{ mail: 'a@example.com' }, '', []],
+  ])('separates an unusable address from a missing one: %p', (claim, email, rejected) => {
+    const profile = samlProfile({ email: claim }, {});
+    expect(profile.email).toBe(email);
+    expect(profile.rejected).toEqual(rejected);
+  });
 });
 
 describe('SAML request correlation', () => {
