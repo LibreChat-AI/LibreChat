@@ -602,7 +602,9 @@ describe('the skills of the plugins a person has', () => {
     const queries: string[] = [];
     const count = async () => {
       queries.length = 0;
-      await start().findSkillIds(userOf(who));
+      const { findSkillIds, findServerNames } = start();
+      /** As a run does it. */
+      await Promise.all([findSkillIds(userOf(who)), findServerNames(userOf(who))]);
       return queries.length;
     };
     mongoose.set('debug', (name: string, method: string) => {
