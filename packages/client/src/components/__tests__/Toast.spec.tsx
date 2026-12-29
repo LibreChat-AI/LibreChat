@@ -250,6 +250,16 @@ describe('Announcements', () => {
     expect(assertive).toHaveTextContent(/^com_ui_notification Could not save$/);
   });
 
+  test('does not read a dismissed message after two cards merge', () => {
+    setup();
+    request({ id: 'a', message: 'Loading' });
+    request({ id: 'b', message: 'Done' });
+    request({ id: 'a', message: 'Done', duration: Infinity });
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_close' }));
+    advance(300);
+    expect(region('polite')).toBeEmptyDOMElement();
+  });
+
   test('reads a repeated and an updated toast again', () => {
     setup();
     request({ id: 'memory', message: 'Memory deleted' });

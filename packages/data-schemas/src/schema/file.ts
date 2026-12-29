@@ -84,9 +84,11 @@ const file: Schema<IMongoFile> = new Schema(
     },
     trashedAt: Date,
     trashUploadExpiry: Date,
+    trashUsage: Number,
     purgeAfter: Date,
     purgeStartedAt: Date,
     purgeRetryable: Boolean,
+    purgeIntact: Boolean,
     storageKey: {
       type: String,
     },

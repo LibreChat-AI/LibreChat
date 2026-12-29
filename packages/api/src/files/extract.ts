@@ -6,7 +6,11 @@ import {
   hasActiveFilePolicy,
   UninspectableFileError,
 } from '../protection/files';
-import { EmptyExtractedTextError, SpreadsheetBusyError } from './upload/errors';
+import {
+  DocumentServiceError,
+  EmptyExtractedTextError,
+  SpreadsheetBusyError,
+} from './upload/errors';
 import { contentFilterBlockResponse } from '../middleware/contentFilter';
 import { extractFileContent } from '../protection/adapters/submissions';
 import { SpreadsheetLimitError } from './documents/workbook';
@@ -90,6 +94,7 @@ export async function extractInspectableFileText<T extends ExtractedFileText>(in
       blockedField == null ||
       error instanceof UninspectableFileError ||
       error instanceof SpreadsheetBusyError ||
+      error instanceof DocumentServiceError ||
       error instanceof SpreadsheetLimitError
     ) {
       throw error;

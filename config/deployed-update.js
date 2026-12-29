@@ -61,6 +61,16 @@ const shouldRebase = process.argv.includes('--rebase');
   console.orange(pullCommand);
   execSync(pullCommand, { stdio: 'inherit' });
 
+  const pullExtraction = 'sudo docker compose -f ./deploy-compose.yml pull extraction';
+  console.orange(pullExtraction);
+  try {
+    execSync(pullExtraction, { stdio: 'inherit' });
+  } catch {
+    console.yellow(
+      'The image of the document service was not updated. See docs/document-extraction.md.',
+    );
+  }
+
   /* The tag-removal above only covers the stock repositories; any overridden
    * `api` image (or other freshly pulled service) leaves its previous version
    * dangling — ~1.7GB per update that nothing reclaimed. Prune AFTER the pull

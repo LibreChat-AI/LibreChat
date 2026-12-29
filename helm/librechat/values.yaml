@@ -351,6 +351,34 @@ channelGateway:
   # Global security contexts are honored; gateway defaults also enable seccomp,
   # a read-only root filesystem and disable privilege escalation/API token mounting.
 
+# Reads uploaded documents and renders their previews, each file in a process of its own that has
+# neither LibreChat's keys nor a network. A second container in the pod of LibreChat, and in that
+# of the agent host. With `enabled: false` LibreChat reads documents itself. To use a service that
+# runs elsewhere, disable it here and set `fileConfig.extractionService` in librechat.yaml.
+# These defaults are applied by the templates; set only what you want to change.
+# extraction:
+#   enabled: true
+#   image:
+#     registry: ghcr.io
+#     repository: librechat-ai/code-interpreter-extraction
+#     # The version that belongs to this chart. Leave it out to get the right one with every
+#     # upgrade. Keep the quotes: 1.340 is not 1.34.
+#     tag: "1.362"
+#     pullPolicy: IfNotPresent
+#   # The port on the pod's loopback address.
+#   port: 8000
+#   # Documents read at the same time, per pod; further ones wait. One may use up to 2 GiB, and
+#   # Kubernetes ends the whole container at its limit, so add 2Gi there for every further one.
+#   concurrency: 1
+#   # Further settings of the service, for example EXTRACTION_REQUIRE_LANDLOCK.
+#   env: []
+#   resources:
+#     requests:
+#       cpu: 50m
+#       memory: 256Mi
+#     limits:
+#       memory: 2560Mi
+
 # Optional second Deployment that executes agent runs (`endpoints.agents.host` in librechat.yaml).
 # Needs Redis. Setup, and what each process holds: readme.md, "Agent runs in their own process".
 # These defaults are applied by the templates. Keeping this example commented lets Helm

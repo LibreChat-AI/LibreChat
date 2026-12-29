@@ -83,6 +83,10 @@ spec:
       terminationGracePeriodSeconds: {{ int64 (dig "terminationGracePeriodSeconds" 75 $host) }}
       securityContext:
         {{- mergeOverwrite (dict "seccompProfile" (dict "type" "RuntimeDefault")) (deepCopy (default dict .Values.podSecurityContext)) | toYaml | nindent 8 }}
+      {{- if include "librechat.extraction.enabled" . }}
+      initContainers:
+        {{- include "librechat.extraction.initContainer" . | nindent 8 }}
+      {{- end }}
       containers:
         - name: agent-host
           image: "{{ .Values.image.registry }}/{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
@@ -115,6 +119,9 @@ spec:
             - name: image-volume
               mountPath: /app/client/public/images
             {{- end }}
+            {{- if include "librechat.extraction.enabled" . }}
+            {{- include "librechat.extraction.tokenMount" . | nindent 12 }}
+            {{- end }}
             {{- with $host.volumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -141,6 +148,9 @@ spec:
             {{- with $host.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+        {{- if include "librechat.extraction.enabled" . }}
+        {{- include "librechat.extraction.container" . | nindent 8 }}
+        {{- end }}
       volumes:
         - name: config-yaml
           configMap:
@@ -149,6 +159,9 @@ spec:
         - name: image-volume
           persistentVolumeClaim:
             claimName: {{ include "librechat.fullname" . }}-images
+        {{- end }}
+        {{- if include "librechat.extraction.enabled" . }}
+        {{- include "librechat.extraction.volumes" . | nindent 8 }}
         {{- end }}
         {{- with $host.volumes }}
         {{- toYaml . | nindent 8 }}

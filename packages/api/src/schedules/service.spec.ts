@@ -81,6 +81,7 @@ function makeService(
   getActiveRunsForUser: jest.Mock<Promise<ActiveRun[]>, [string]>,
   getAppConfig?: SchedulesServiceDeps['getAppConfig'],
   enqueueAgentTrigger: SchedulesServiceDeps['enqueueAgentTrigger'] = jest.fn(async () => undefined),
+  isErasureDeferred?: SchedulesServiceDeps['isErasureDeferred'],
 ): ReturnType<typeof createSchedulesService> {
   recordRunOutcome = jest.fn(async () => undefined);
   const methods = {
@@ -112,6 +113,7 @@ function makeService(
     isUserDeleting: jest.fn(async () => false),
     enqueueAgentTrigger,
     getTriggerDelivery: jest.fn(async () => null),
+    isErasureDeferred,
   } as unknown as SchedulesServiceDeps;
   return createSchedulesService(deps, timings);
 }
@@ -949,6 +951,36 @@ describe('erase-on-settle', () => {
     });
     expect(methods.eraseScheduleIfDrained).not.toHaveBeenCalled();
   });
+
+  it.each(['success', 'error', 'interrupted'] as const)(
+    'stores the outcome %s and leaves the erase to another process where it is deferred',
+    async (status) => {
+      const service = makeService(
+        jest.fn<Promise<ActiveRun[]>, [string]>().mockResolvedValue([]),
+        undefined,
+        undefined,
+        () => true,
+      );
+      const methods = service.engineDeps.methods as unknown as {
+        getScheduleById: jest.Mock;
+        eraseScheduleIfDrained: jest.Mock;
+      };
+      methods.getScheduleById = jest.fn(async () => null);
+      methods.eraseScheduleIfDrained = jest.fn(async () => true);
+
+      await expect(
+        service.recordScheduleOutcome({
+          scheduleId: 's1',
+          scheduledFor: '2026-01-01T00:00:00.000Z',
+          status,
+        }),
+      ).resolves.toBe(true);
+      expect(recordRunOutcome).toHaveBeenCalledWith(
+        expect.objectContaining({ scheduleId: 's1', status }),
+      );
+      expect(methods.eraseScheduleIfDrained).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('scheduled OBO tool failure settlement', () => {

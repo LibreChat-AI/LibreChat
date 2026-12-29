@@ -8,6 +8,7 @@ import type { IProcessPresence } from '~/types';
 const processPresenceSchema: Schema<IProcessPresence> = new Schema<IProcessPresence>(
   {
     _id: { type: String, required: true },
+    publicationFloor: Date,
     expiresAt: { type: Date, required: true },
   },
   // A lagging replica would show a process that renewed as gone.

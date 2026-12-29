@@ -8,7 +8,7 @@ import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { ResponseReasoningLimits } from 'librechat-data-provider';
 import type { EventHandler, ModelEndData } from '@librechat/agents';
 import type { InputItem, ReasoningItem, Response, ResponseReasoningReceipt } from './types';
-import type { TextKey } from '~/protection/private/crypto';
+import type { OwnerText, TextBinding, UnlockedText } from '~/protection/private/owner';
 import type { StreamHandlerConfig } from './handlers';
 import {
   nativeToolPosition,
@@ -17,7 +17,6 @@ import {
   restoreSignedToolTurns,
 } from './replayTurn';
 import { formattedResponseItems, indexSubmittedItems, isResponseItemId } from './replayItem';
-import { createPrivateTextCipher, isTextKey } from '~/protection/private/crypto';
 import { getOpenAITransportTarget } from '~/endpoints/openai/transportIdentity';
 import { getAnthropicBearerClientTarget } from '~/endpoints/anthropic/bearer';
 import { getWrappedFetch } from '~/endpoints/environment';
@@ -103,6 +102,21 @@ export function hasResponseReasoning(
     (Array.isArray(input) &&
       input.some((item) => item.type === 'reasoning' && item.encrypted_content != null))
   );
+}
+
+/** Makes ready what the stored turns and the caller bring, before `createResponseReasoning`. */
+export function unlockResponseReasoning(
+  text: OwnerText,
+  history: readonly HistoryView[],
+  input?: string | InputItem[],
+): Promise<UnlockedText> {
+  const tokens = history.flatMap(({ responseReasoning }) =>
+    (responseReasoning ?? []).map((receipt) => receipt.encrypted_content),
+  );
+  for (const item of Array.isArray(input) ? input : [])
+    if (item.type === 'reasoning' && typeof item.encrypted_content === 'string')
+      tokens.push(item.encrypted_content);
+  return text.unlock(tokens.map((token) => token.slice(marker.length)));
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -384,7 +398,7 @@ export function createResponseReasoning(
   owner: Owner,
   agent: AgentView,
   sharedHistoryAgents: readonly AgentView[],
-  key: TextKey | undefined,
+  text: UnlockedText | undefined,
   policy: {
     /** A later turn may remove the instructions stored behind this response ID. */
     instructions?: boolean;
@@ -440,15 +454,14 @@ export function createResponseReasoning(
   );
   // A credential, endpoint or deployment rotation invalidates the token without disclosing the old value.
   const target = providerTarget(agent, provider, model);
-  const binding = (id: string) => [
-    'remote-responses-provider-reasoning-v1',
-    owner.tenantId ?? '',
-    owner.userId,
-    agent.id,
-    target ?? '',
-    id,
-  ];
-  const cipher = allowed && target && isTextKey(key) ? createPrivateTextCipher(key) : undefined;
+  const binding = (id: string): TextBinding => {
+    const place = [agent.id, target ?? '', id];
+    return (version) =>
+      version === 'v1'
+        ? ['remote-responses-provider-reasoning-v1', owner.tenantId ?? '', owner.userId, ...place]
+        : ['responses-reasoning', ...place];
+  };
+  const cipher = allowed && target ? text : undefined;
   // A stored override can name one limit and leave out the others.
   const limits = responseReasoningLimitsSchema.safeParse(policy.limits ?? {});
   const { retentionDays, maxReplayItems, maxReplayBytes } = limits.success ? limits.data : defaults;

@@ -17,6 +17,8 @@ describe('cacheConfig', () => {
 
     // Clear all related env vars first
     delete process.env.REDIS_URI;
+    delete process.env.REDIS_USERNAME;
+    delete process.env.REDIS_PASSWORD;
     delete process.env.REDIS_CA;
     delete process.env.REDIS_KEY_PREFIX_VAR;
     delete process.env.REDIS_KEY_PREFIX;
@@ -112,6 +114,51 @@ describe('cacheConfig', () => {
       await expect(async () => {
         await import('../cacheConfig');
       }).rejects.toThrow('USE_REDIS is enabled but REDIS_URI is not set.');
+    });
+  });
+
+  describe('empty connection settings', () => {
+    test('should read an empty value as not set', async () => {
+      const names = [
+        'REDIS_URI',
+        'REDIS_USERNAME',
+        'REDIS_PASSWORD',
+        'REDIS_CA',
+        'REDIS_KEY_PREFIX',
+      ] as const;
+      const { cacheConfig: unset } = await import('../cacheConfig');
+      const expected = names.map((name) => unset[name]);
+
+      jest.resetModules();
+      for (const name of names) {
+        process.env[name] = '';
+      }
+
+      const { cacheConfig } = await import('../cacheConfig');
+      expect(names.map((name) => cacheConfig[name])).toEqual(expected);
+      expect(cacheConfig.REDIS_URI).toBeUndefined();
+    });
+
+    test('should keep the values that are set', async () => {
+      process.env.REDIS_URI = 'redis://localhost:6379';
+      process.env.REDIS_USERNAME = 'user';
+      process.env.REDIS_PASSWORD = 'test-password';
+
+      const { cacheConfig } = await import('../cacheConfig');
+      expect(cacheConfig).toMatchObject({
+        REDIS_URI: 'redis://localhost:6379',
+        REDIS_USERNAME: 'user',
+        REDIS_PASSWORD: 'test-password',
+      });
+    });
+
+    test('should load the Redis clients with Redis off and an empty REDIS_URI', async () => {
+      process.env.USE_REDIS = 'false';
+      process.env.REDIS_URI = '';
+
+      const { ioredisClient, keyvRedisClient } = await import('../redisClients');
+      expect(ioredisClient).toBeNull();
+      expect(keyvRedisClient).toBeNull();
     });
   });
 

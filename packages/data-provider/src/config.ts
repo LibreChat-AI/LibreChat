@@ -273,6 +273,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'interface.colorModeFromUrl': 'startup',
   'fileConfig.skills.deletionCleanupConcurrency': 'operator',
   'fileConfig.pptxMetafile': 'operator',
+  'fileConfig.extractionService': 'operator',
   'fileConfig.imageGeneration.contentCredentials.timestampUrl': 'startup',
   'langfuse.protectedTraces': 'operator',
   'registration.openidDiscovery': 'startup',
@@ -3056,7 +3057,7 @@ export const agentsEndpointSchema = baseEndpointSchema
         .min(0)
         .max(86_400_000)
         .default(DEFAULT_AGENT_MODEL_RESPONSE_HEADERS_TIMEOUT_MS),
-      /** Interval between SSE comment frames on an otherwise silent chat stream, so
+      /** Interval between SSE comment frames on a silent chat or agents API stream, so
        * proxies with an idle timeout keep it open; 0 disables the keepalive. */
       streamKeepaliveIntervalMs: z
         .number()
@@ -5826,6 +5827,8 @@ export type TRumConfig = {
   /** Positive replay policy; disableReplay is retained for older browser bundles. */
   sessionReplay?: { enabled: boolean };
   advancedNetworkCapture?: boolean;
+  /** Omit request and response bodies for routes carrying chat text. */
+  withholdMessageBodies?: boolean;
   sampleRate?: number;
   environment?: string;
   /** Opt-in, proxy mode only: export client logger warnings/errors as OTLP logs via the RUM proxy. */

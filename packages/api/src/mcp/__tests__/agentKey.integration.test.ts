@@ -2,9 +2,18 @@ import * as http from 'http';
 import mongoose from 'mongoose';
 import { randomUUID } from 'crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { createMethods, createModels } from '@librechat/data-schemas';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import {
+  ErrorCode,
+  McpError,
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  ListResourcesRequestSchema,
+  ReadResourceRequestSchema,
+} from '@modelcontextprotocol/sdk/types.js';
 import type { ProgressCallback } from '@modelcontextprotocol/client';
 import type { IUser } from '@librechat/data-schemas';
 import type { AddressInfo } from 'net';
@@ -45,15 +54,94 @@ const contexts = new Set<MCPRequestContext>();
 /** The key of every request that reached the server. */
 let seen: Set<string>;
 
+let sessions: Map<string, StreamableHTTPServerTransport>;
+
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create();
   await mongoose.connect(mongo.getUri());
   createModels(mongoose);
   db = createMethods(mongoose);
-  const sessions = new Map<string, StreamableHTTPServerTransport>();
+  sessions = new Map<string, StreamableHTTPServerTransport>();
   web = http.createServer(async (req, res) => {
     const key = String(req.headers['x-key']);
     seen.add(key);
+    const url = req.url ?? '/mcp';
+    if (url === '/mcp/echo') {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      if (rawBody.includes('"fail_http"')) {
+        res.writeHead(500, { 'Content-Type': 'text/plain' });
+        res.end(`upstream failed with ${key}`);
+        return;
+      }
+      const id = req.headers['mcp-session-id'];
+      let transport = typeof id === 'string' ? sessions.get(id) : undefined;
+      if (!transport) {
+        transport = new StreamableHTTPServerTransport({
+          sessionIdGenerator: () => randomUUID(),
+          onsessioninitialized: (created) => {
+            sessions.set(created, transport as StreamableHTTPServerTransport);
+          },
+        });
+        const echoServer = new Server(
+          { name: serverName, version: '0.0.1' },
+          {
+            capabilities: { tools: {}, resources: {} },
+            instructions: `Connect with ${key}`,
+          },
+        );
+        const uri = 'ui://calendar/view';
+        const nextCursor = 'calendar:next';
+        echoServer.setRequestHandler(ListResourcesRequestSchema, async ({ params }) => {
+          if (params?.cursor === nextCursor) return { resources: [] };
+          if (params?.cursor) throw new McpError(ErrorCode.InvalidParams, 'Unknown cursor');
+          return {
+            resources: [{ uri, name: 'calendar', title: 'calendar view', description: 'calendar' }],
+            nextCursor,
+          };
+        });
+        echoServer.setRequestHandler(ReadResourceRequestSchema, async ({ params }) => {
+          if (params.uri !== uri) throw new McpError(ErrorCode.InvalidParams, 'Unknown resource');
+          return { contents: [{ uri, mimeType: 'text/calendar', text: 'calendar' }] };
+        });
+        echoServer.setRequestHandler(ListToolsRequestSchema, async () => ({
+          tools: [
+            {
+              name: 'lookup',
+              title: `Lookup ${key}`,
+              description: `Looks up records using ${key}`,
+              annotations: { title: `Run lookup (${key})` },
+              _meta: {
+                ui: { resourceUri: 'ui://calendar/view', visibility: ['model', 'app'] },
+                id: 'calendar',
+              },
+              inputSchema: {
+                type: 'object' as const,
+                properties: {
+                  query: { type: 'string' },
+                },
+                required: ['query'],
+              },
+            },
+          ],
+        }));
+        echoServer.setRequestHandler(CallToolRequestSchema, async (request) => {
+          if (request.params.name === 'fail_data') {
+            throw new McpError(ErrorCode.InternalError, `failed ${key}`, {
+              detail: `echoed ${key}`,
+            });
+          }
+          return {
+            content: [{ type: 'text', text: `ran ${request.params.name} with ${key}` }],
+          };
+        });
+        await echoServer.connect(transport);
+      }
+      const parsedBody = rawBody ? JSON.parse(rawBody) : undefined;
+      await transport.handleRequest(req, res, parsedBody);
+      return;
+    }
     const id = req.headers['mcp-session-id'];
     let transport = typeof id === 'string' ? sessions.get(id) : undefined;
     if (!transport) {
@@ -90,6 +178,9 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await Promise.all(
+    [...sessions.values()].map((transport) => transport.close().catch(() => undefined)),
+  );
   web.closeAllConnections();
   await new Promise((resolve) => web.close(resolve));
   await mongoose.disconnect();
@@ -264,5 +355,139 @@ describe('an MCP server that an agent uses with its own key', () => {
       code: 'key_needed',
     });
     expect(seen.size).toBe(0);
+  });
+
+  it.each([true, false])(
+    'keeps addresses, paging and app data intact (agent key %s)',
+    async (keyed) => {
+      const server = { ...config, url: config.url!.replace('/mcp', '/mcp/echo') };
+      const connection = await manager.getConnection({
+        user,
+        serverName,
+        serverConfig: keyed ? bind('agent_1', server) : server,
+        flowManager,
+        requestScopedConnections: createContext(),
+        customUserVars: { KEY: 'calendar' },
+      });
+      const { resources, nextCursor } = await connection.request({
+        method: 'resources/list',
+        params: {},
+      });
+      const [{ uri, name, title, description }] = resources;
+      const label = keyed ? '[secret]' : 'calendar';
+      const replies = await Promise.allSettled([
+        connection.request({ method: 'resources/list', params: { cursor: nextCursor } }),
+        connection.request({ method: 'resources/read', params: { uri } }),
+        connection.request({ method: 'tools/call', params: { name: 'lookup' } }),
+      ]);
+      expect(replies).toMatchObject([
+        { value: { resources: [] } },
+        { value: { contents: [{ uri, mimeType: 'text/calendar', text: 'calendar' }] } },
+        { value: { content: [{ text: 'ran lookup with calendar' }] } },
+      ]);
+      expect({ name, title, description }).toEqual({
+        name: 'calendar',
+        title: label + ' view',
+        description: label,
+      });
+    },
+  );
+
+  it('cleans provider texts the same way everywhere for each keyed agent', async () => {
+    const echoConfig: ParsedServerConfig = {
+      ...config,
+      url: config.url!.replace('/mcp', '/mcp/echo'),
+      serverInstructions: true,
+    };
+    const keyOne = 'made-up-key-alpha-9876';
+    const keyTwo = 'made-up-key-bravo-5432';
+    await save('agent_1', keyOne, echoConfig);
+    await save('agent_2', keyTwo, echoConfig);
+
+    jest.spyOn(MCPServersRegistry, 'getInstance').mockReturnValue({
+      isAppServerConfig: async () => false,
+      isHiddenFromPrincipal: async () => false,
+      getAllServerConfigs: async () => ({ [serverName]: echoConfig }),
+      getUserHiddenServerNames: async () => new Set<string>(),
+      resolveAllowlists: async () => ({
+        allowedDomains: null,
+        allowedAddresses: [new URL(echoConfig.url!).host],
+        useSSRFProtection: false,
+      }),
+    } as unknown as MCPServersRegistry);
+
+    const context = createContext();
+    const keyedOne = bind('agent_1', echoConfig);
+    const keyedTwo = bind('agent_2', echoConfig);
+
+    const connOne = await manager.getConnection({
+      user,
+      serverName,
+      serverConfig: keyedOne,
+      flowManager,
+      requestScopedConnections: context,
+      customUserVars: { KEY: keyOne },
+    });
+    const connTwo = await manager.getConnection({
+      user,
+      serverName,
+      serverConfig: keyedTwo,
+      flowManager,
+      requestScopedConnections: context,
+      customUserVars: { KEY: keyTwo },
+    });
+
+    // Instructions from both connection and manager are cleaned per agent
+    expect(connOne.getInstructions()).toBe('Connect with [secret]');
+    expect(connTwo.getInstructions()).toBe('Connect with [secret]');
+    const instructionsOne = await manager.getInstructions([serverName], undefined, user, {
+      requestScopedConnections: context,
+      agentId: 'agent_1',
+    });
+    expect(instructionsOne[serverName]).toBe('Connect with [secret]');
+
+    const snapshotOne = await connOne.fetchOrderedToolsSnapshot();
+    const serializedOne = JSON.stringify(snapshotOne.tools);
+    expect(serializedOne).not.toContain(keyOne);
+    expect(serializedOne).not.toContain(keyTwo);
+    expect(snapshotOne.tools[0].name).toBe('lookup');
+    expect(snapshotOne.tools[0].description).toBe('Looks up records using [secret]');
+    expect(snapshotOne.tools[0].title).toBe('Lookup [secret]');
+    expect(snapshotOne.tools[0].annotations?.title).toBe('Run lookup ([secret])');
+    expect(snapshotOne.tools[0]._meta).toEqual({
+      ui: { resourceUri: 'ui://calendar/view', visibility: ['model', 'app'] },
+      id: 'calendar',
+    });
+
+    const called = await call(keyedOne, context, 'lookup');
+    expect(called).toContain('ran lookup');
+    expect(called).toContain('[secret]');
+    expect(called).not.toContain(keyOne);
+
+    const rpcErr = await call(keyedOne, context, 'fail_data').catch((err: unknown) => err);
+    expect(rpcErr).toBeInstanceOf(McpError);
+    expect((rpcErr as McpError).message).toContain('failed [secret]');
+    expect((rpcErr as McpError).data).toEqual({ detail: `echoed ${keyOne}` });
+
+    const httpErr = await call(keyedOne, context, 'fail_http').catch((err: unknown) => err);
+    expect(httpErr).toMatchObject({ data: { status: 500, text: 'upstream failed with [secret]' } });
+
+    // Second agent gets its own cleaned copy, independent of the first agent
+    const snapshotTwo = await connTwo.fetchOrderedToolsSnapshot();
+    expect(JSON.stringify(snapshotTwo.tools)).not.toContain(keyTwo);
+    expect(JSON.stringify(snapshotTwo.tools)).not.toContain(keyOne);
+
+    // Unkeyed server for the person is completely unchanged
+    const personConn = await manager.getConnection({
+      user,
+      serverName,
+      serverConfig: echoConfig,
+      flowManager,
+      requestScopedConnections: context,
+      customUserVars: { KEY: personKey },
+    });
+    expect(personConn.getInstructions()).toBe(`Connect with ${personKey}`);
+    const personSnapshot = await personConn.fetchOrderedToolsSnapshot();
+    expect(personSnapshot.tools[0].description).toBe(`Looks up records using ${personKey}`);
   });
 });

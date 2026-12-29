@@ -766,3 +766,139 @@ it.each([
     'http.status_code': 200,
   });
 });
+
+it.each([
+  // Message text routes: withheld only when message redaction is active.
+  ['/api/agents/chat', false, true],
+  ['/app/api/agents/chat/openAI', false, true],
+  ['/api/agents/chat/stream/chat%2F123/', false, true],
+  ['/api/agents/chat/status/convo-1', false, true],
+  ['/api/agents/chat/resume', false, true],
+  ['/api/agents/chat/steer', false, true],
+  ['/api/agents/chat/queued-turns/v3', false, true],
+  ['/api/agents/chat/compact', false, true],
+  ['/api/agents/chat/abort', false, true],
+  ['/api/agents/v1/chat/completions', false, true],
+  ['/app/api/agents/v1/chat/completions/chatcmpl%2F1/messages/', false, true],
+  ['/api/agents/v1/responses', false, true],
+  ['/api/agents/v1/responses/resp%2F1/cancel', false, true],
+  ['/api/agents/v1/events', false, true],
+  ['/api/agents/v1/events/evt%2F1/', false, true],
+  ['/api/agents/responses/resp-1/review', false, true],
+  ['/app/api/agents/responses/resp%2F1/cancel/', false, true],
+  ['/api/agents/a2a/v1/agent-1', false, true],
+  ['/api/agents/events/subscriptions', false, true],
+  ['/app/api/agents/events/subscriptions/sub%2F1/test/', false, true],
+  ['/api/messages', false, true],
+  ['/librechat/api/messages/convo-1', false, true],
+  ['/api/messages/convo%201/msg%2F1/parts/0', false, true],
+  ['/api/messages/branch', false, true],
+  ['/api/messages/artifact/msg-1', false, true],
+  ['/api/messages/playground/convo-1', false, true],
+  ['/api/convos/fork', false, true],
+  ['/api/convos/duplicate/', false, true],
+  ['/api/convos/import/jobs/job%2F1', false, true],
+  ['/api/convos/parent-1/subagents/thread-1/messages', false, true],
+  ['/api/convos/parent%2F1/subagents/thread%2F1/tasks/task%2F1/activity/', false, true],
+  ['/api/convos/parent-1/subagents/thread-1/control', false, true],
+  ['/api/projects/proj-1/chats/chat-1', false, true],
+  ['/app/api/projects/proj%2F1/chats/chat%2F1/continue/', false, true],
+  ['/api/traces/convo-1/records', false, true],
+  ['/app/api/traces/convo%2F1/records/rec%2F1/', false, true],
+  ['/api/insights/conversations', false, true],
+  ['/api/agents/tools/calls', false, true],
+  ['/api/agents/tools/execute%2Fcode/call/', false, true],
+  ['/api/mcp/app-tool-call', false, true],
+  ['/app/api/mcp/app-tool-call/', false, true],
+  ['/api/schedules', false, true],
+  ['/app/api/schedules/sched%2F1/', false, true],
+  ['/api/files/speech/stt', false, true],
+  ['/api/files/speech/tts', false, true],
+  ['/api/files/speech/tts/manual/', false, true],
+  ['/api/share/share_1', false, true],
+  ['/app/api/share/share%2F1/fork/', false, true],
+  // Credential routes: withheld regardless of message redaction.
+  ['/api/auth/refresh', true, true],
+  ['/librechat/api/messages/convo-1/owner-text', true, true],
+  ['/api/share/artifact/Abc_def-0123456789abcdefGHIJKLMN', true, true],
+  ['/api/share/share_1/artifacts/one/versions/2', true, true],
+  // Ordinary non-text routes: preserved in both modes.
+  ['/api/convos', false, false],
+  ['/api/convos/convo-1', false, false],
+  ['/api/user/preferences', false, false],
+  ['/api/agents/v1/models', false, false],
+  ['/api/agents/v1/conversations', false, false],
+  ['/api/projects/proj-1/files', false, false],
+  ['/api/traces/convo-1/availability', false, false],
+  ['/api/insights/access', false, false],
+  ['/api/agents/tools', false, false],
+  ['/api/mcp/tools', false, false],
+  ['/api/files/speech/tts/voices', false, false],
+  ['/api/messages-extra', false, false],
+  ['/api/share-status', false, false],
+])(
+  'applies message-body withholding for %s (off=%s, on=%s)',
+  (pathname, withheldWhenOff, withheldWhenOn) => {
+    const requestUrl = `https://librechat.example${pathname}?ignored=1`;
+    const source = Object.freeze({
+      'http.url': requestUrl,
+      'http.method': 'POST',
+      'http.status_code': 500,
+      'error.message': 'upstream timeout',
+      'http.request.body': 'chat-request-body',
+      'http.response.body': 'chat-response-body',
+    });
+
+    for (const [withholdMessageBodies, expectedWithheld] of [
+      [false, withheldWhenOff],
+      [true, withheldWhenOn],
+    ] as const) {
+      const sanitized = sanitizeSpanAttributes(source, false, withholdMessageBodies);
+      expect(sanitized['http.url']).toBe(
+        pathname.includes('/share/artifact/')
+          ? 'https://librechat.example/api/share/artifact/redacted'
+          : `https://librechat.example${pathname}`,
+      );
+      expect(sanitized['http.method']).toBe('POST');
+      expect(sanitized['http.status_code']).toBe(500);
+      expect(sanitized['error.message']).toBe('upstream timeout');
+      if (expectedWithheld) {
+        expect(sanitized).not.toHaveProperty('http.request.body');
+        expect(sanitized).not.toHaveProperty('http.response.body');
+      } else {
+        expect(sanitized['http.request.body']).toBe('chat-request-body');
+        expect(sanitized['http.response.body']).toBe('chat-response-body');
+      }
+    }
+  },
+);
+
+it('honors x-rum-withhold-message-bodies response header on chat spans and removes the internal header', () => {
+  const chatSpan = sanitizeSpanAttributes(
+    {
+      'http.url': 'https://librechat.example/api/agents/chat',
+      'http.response.header.x_rum_withhold_message_bodies': ['1'],
+      'http.request.body': 'chat-request-body',
+      'http.response.body': 'chat-response-body',
+    },
+    false,
+    false,
+  );
+  expect(chatSpan).toEqual({ 'http.url': 'https://librechat.example/api/agents/chat' });
+
+  const ordinarySpan = sanitizeSpanAttributes(
+    {
+      'http.url': 'https://librechat.example/api/user/preferences',
+      'http.response.header.x_rum_withhold_message_bodies': ['1'],
+      'http.request.body': 'ordinary-request-body',
+      'http.response.body': 'ordinary-response-body',
+    },
+    false,
+    false,
+  );
+  expect(ordinarySpan).toEqual({
+    'http.url': 'https://librechat.example/api/user/preferences',
+    'http.request.body': 'ordinary-request-body',
+    'http.response.body': 'ordinary-response-body',
+  });
+});

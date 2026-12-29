@@ -2,11 +2,13 @@ const mockRecordExpiredScheduleApproval = jest.fn();
 const mockCreateSchedulesService = jest.fn(() => ({}));
 
 const mockIsShutdownInProgress = jest.fn(() => false);
+const mockIsScheduleErasureDeferred = jest.fn(() => false);
 
 jest.mock('@librechat/api', () => ({
   createSchedulesService: (...args) => mockCreateSchedulesService(...args),
   recordExpiredScheduleApproval: (...args) => mockRecordExpiredScheduleApproval(...args),
   isShutdownInProgress: mockIsShutdownInProgress,
+  isScheduleErasureDeferred: mockIsScheduleErasureDeferred,
 }));
 jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/server/services/Agents/triggers', () => ({ enqueueAgentTrigger: jest.fn() }));
@@ -70,6 +72,9 @@ describe('schedule owner lookup', () => {
     );
     expect(mockCreateSchedulesService.mock.calls.at(-1)[0].isShuttingDown).toBe(
       mockIsShutdownInProgress,
+    );
+    expect(mockCreateSchedulesService.mock.calls.at(-1)[0].isErasureDeferred).toBe(
+      mockIsScheduleErasureDeferred,
     );
   });
 });

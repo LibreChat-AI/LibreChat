@@ -45,7 +45,7 @@ export class Code {
   }
 
   async stop(): Promise<void> {
-    if (!this.child || this.child.exitCode != null) return;
+    if (!this.child || this.child.exitCode != null || this.child.signalCode != null) return;
     const ended = once(this.child, 'exit');
     this.child.kill();
     await ended;

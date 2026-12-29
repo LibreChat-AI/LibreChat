@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { sameResponseTerminalReceipt } from '@librechat/data-schemas';
 import type {
+  ResponseOwner,
   ResponseStorage,
   StoredResponseRecord,
   ResponseTerminalReceipt,
@@ -8,7 +9,8 @@ import type {
   ResponseCleanupIdentity,
 } from '@librechat/data-schemas';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
-import type { ResponseFileCipherFactory } from '../remote/fileCipher';
+import type { OwnerTextFactory } from '~/protection/private/owner';
+import type { ProcessPresence } from '../presence';
 import { projectCanonicalResponseTurn } from './turnProjection';
 import { responseTenantId } from './scope';
 
@@ -30,7 +32,7 @@ export interface ResponseCompletion {
 }
 
 export interface ResponseCompletionDependencies {
-  getFileCipher?: ResponseFileCipherFactory;
+  getOwnerText?: OwnerTextFactory;
   storage: ResponseStorage;
   cleanupCheckpoint: (record: StoredResponseRecord, namespace: string) => Promise<void>;
   /** A prepared result is a proposal; only exact canonical drain permits its promotion. */
@@ -102,6 +104,32 @@ async function readExecutionJob(
   )
     throw new Error('Response terminal execution identity changed');
   return { job, providerExecutionId: job.metadata.providerExecutionId };
+}
+
+export interface ResponseCancellationDependencies {
+  storage: ResponseStorage;
+  jobs?: Pick<GenerationJobManagerClass, 'getJob'>;
+  presence?: Pick<ProcessPresence, 'canRecover'>;
+}
+
+/** A Stop can still win during preparation, but only against a matching live attempt.
+ * Recording a new intent after restart would turn its saved answer into a cancellation. */
+export async function requestResponseCancellation(
+  deps: ResponseCancellationDependencies,
+  owner: ResponseOwner,
+  responseId: string,
+  now: number,
+): Promise<StoredResponseRecord | null> {
+  const record = await deps.storage.requestCancellation(owner, responseId, now, {
+    unlessPrepared: deps.jobs != null,
+  });
+  if (!deps.jobs || !record?.preparedTerminal || record.cancellationRequestedAt != null)
+    return record;
+  // A Redis job can still say running after its worker is known to be gone.
+  if (record.processId && (await deps.presence?.canRecover(record.processId))) return record;
+  const proof = await readExecutionJob(deps.jobs, record, record.preparedTerminal);
+  if (proof?.job.status !== 'running' || proof.job.metadata.providerDrained) return record;
+  return deps.storage.requestCancellation(owner, responseId, now);
 }
 
 /** Candidate bytes and possession of a provider ID do not prove that execution drained. */
@@ -381,7 +409,7 @@ export function createResponseCompletion(deps: ResponseCompletionDependencies): 
         record.responseId,
         record.revision,
         receipt,
-        projectCanonicalResponseTurn(record, receipt, deps.getFileCipher),
+        await projectCanonicalResponseTurn(record, receipt, deps.getOwnerText),
       );
       current = result.ok ? result.record : await deps.storage.read(record, record.responseId);
     } catch (error) {
@@ -469,7 +497,7 @@ export function createResponseCompletion(deps: ResponseCompletionDependencies): 
     stageAndFinish,
     async prepare(record, receipt) {
       assertReceipt(record, receipt);
-      projectCanonicalResponseTurn(record, receipt, deps.getFileCipher);
+      await projectCanonicalResponseTurn(record, receipt, deps.getOwnerText);
       try {
         const staged = await deps.storage.prepareTerminal(
           record,

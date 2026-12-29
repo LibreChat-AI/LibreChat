@@ -79,3 +79,14 @@ export function createUserTextKeys({ store, getKey }: UserTextKeyOptions): UserT
     },
   };
 }
+
+/**
+ * What a key made from a person's own opens: what the Responses API stores for later turns, or the
+ * references to a paused schedule.
+ */
+export const textPurposes = ['responses', 'schedules'] as const;
+export type TextPurpose = (typeof textPurposes)[number];
+
+/** Such a key opens no original of a message, so a run may have it. */
+export const derivePurposeKey = (key: Buffer, purpose: TextPurpose): Buffer =>
+  deriveKey(key, `librechat-user-text-${purpose}-v1`);

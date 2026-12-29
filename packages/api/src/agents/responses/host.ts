@@ -26,7 +26,7 @@ import type { ResponseDecisionDependencies, ResponseDecisionSubmission } from '.
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { BackgroundResponseAuthorityDependencies } from './authority';
 import type { BackgroundResponseTransportDependencies } from './transport';
-import type { ResponseFileCipherFactory } from '../remote/fileCipher';
+import type { OwnerTextFactory } from '~/protection/private/owner';
 import type { AgentTriggerService } from '../triggers/service';
 import type { BackgroundResponseResult } from './background';
 import type { AgentRunConcurrency } from '../limits/runs';
@@ -72,7 +72,7 @@ const LOST_PAGE = 100;
 
 export interface BackgroundResponsesHostDependencies
   extends BackgroundResponseAuthorityDependencies {
-  getFileCipher?: ResponseFileCipherFactory;
+  getOwnerText?: OwnerTextFactory;
   storage: ResponseStorage;
   enqueue: AgentTriggerService['enqueue'];
   /** Reuse the queue owner’s live producer capability; listener binding alone is insufficient. */
@@ -82,6 +82,7 @@ export interface BackgroundResponsesHostDependencies
     | 'getJob'
     | 'getCleanupJob'
     | 'isRedis'
+    | 'isPublishing'
     | 'abortJob'
     | 'getResumeState'
     | 'finishProviderTerminalPersistence'
@@ -110,8 +111,8 @@ export interface BackgroundResponsesHostDependencies
   };
   /** Tells paused remote A2A agents to cancel their task when a review stops or expires. */
   cancelPausedA2A?: typeof cancelPausedA2ATasks;
-  /** Without Redis, how the runs of a process that is gone are ended. */
-  presence?: Pick<ProcessPresence, 'id' | 'isGone' | 'onGone' | 'start'>;
+  /** Identifies the worker that owns a proposal, including after its job expires. */
+  presence?: Pick<ProcessPresence, 'id' | 'isGone' | 'canRecover' | 'onGone' | 'start'>;
   claimKeyRun?: AgentKeyRunMethods['claimPausedKeyRun'];
 }
 
@@ -170,7 +171,7 @@ export function createBackgroundResponsesHost(
   const authorize = async (...args: Parameters<typeof resolveAuthority>) =>
     Boolean(await resolveAuthority(...args));
   const worker: BackgroundResponseWorkerDependencies = {
-    getFileCipher: deps.getFileCipher,
+    getOwnerText: deps.getOwnerText,
     storage: deps.storage,
     findUser: deps.findUser,
     onError: deps.onError,
@@ -185,16 +186,28 @@ export function createBackgroundResponsesHost(
     !deps.jobs.isRedis && deps.presence != null && (await deps.presence.isGone(processId));
   const confirmExecution = createResponseExecutionConfirmation(deps.jobs);
   const completion = createResponseCompletion({
-    getFileCipher: deps.getFileCipher,
+    getOwnerText: deps.getOwnerText,
     storage: deps.storage,
     cleanupCheckpoint: cleanupResponseCheckpoint,
     releaseExecution: createResponseExecutionRelease(deps.jobs),
-    // A gone process runs nothing any more, so what it had prepared is final.
-    confirmExecution: async (record, receipt) =>
-      (await confirmExecution(record, receipt)) ??
-      (record.processId != null && (await isProcessGone(record.processId)) ? 'complete' : null),
+    async confirmExecution(record, receipt) {
+      const outcome = await confirmExecution(record, receipt);
+      if (outcome || (await deps.jobs.getCleanupJob(record.responseId))) return outcome;
+      // A gone worker cannot change its proposal. Keep its recorded outcome, including
+      // any Stop, without replaying usage writes that may already have succeeded.
+      if (record.processId) {
+        if (await deps.presence?.canRecover(record.processId, record.updatedAt)) return 'complete';
+        return !deps.jobs.isPublishing(record.responseId) &&
+          record.processId === (await deps.presence?.id())
+          ? 'complete'
+          : null;
+      }
+      if (deps.jobs.isPublishing(record.responseId)) return null;
+      return (await deps.presence?.canRecover(undefined, record.updatedAt)) ? 'complete' : null;
+    },
   });
   const retire = createResponseRetirement({
+    presence: deps.presence,
     storage: deps.storage,
     jobs: deps.jobs,
     now: deps.now,
@@ -282,7 +295,21 @@ export function createBackgroundResponsesHost(
     resume: resumeQueue ?? (decisions ? { enqueue: decisions.enqueue } : undefined),
     authorize: (record) => authorize(record, record.agentId, record.sourceKeyId),
     retire: (record) => retire(record, record.responseId),
-    finish: completion.finish,
+    async finish(record) {
+      // A run-only host has no maintenance loop. Its heartbeat tells a peer when
+      // publication has returned, even if the worker itself is still alive.
+      // Already staged receipts are durable and repeatable. An unrelated, slower
+      // publication on that worker must not block their existing recovery path.
+      if (
+        record.preparedTerminal &&
+        record.processId &&
+        record.processId !== (await deps.presence?.id())
+      ) {
+        if (!(await deps.presence?.canRecover(record.processId, record.updatedAt))) return false;
+      } else if (deps.jobs.isPublishing(record.responseId)) return false;
+      const result = await completion.finish(record);
+      return !result.preparedTerminal && !result.pendingTerminal;
+    },
     expire: (record) =>
       retire(record, record.responseId, undefined, { record, error: REVIEW_EXPIRED }),
     onError: deps.onError,
@@ -290,8 +317,6 @@ export function createBackgroundResponsesHost(
 
   /** Ends the responses a gone process was executing, which nobody cancels. */
   async function endLostResponses(processId: string): Promise<boolean> {
-    // The Redis lost-run sweep ends these from their jobs.
-    if (deps.jobs.isRedis) return false;
     let left = false;
     let cursor: string | undefined;
     do {
@@ -306,8 +331,17 @@ export function createBackgroundResponsesHost(
             const record = await deps.storage.read(owner, owner.responseId);
             if (record?.processId !== processId) return;
             /* Ending the earlier ones may have taken long, and a lost run's hold is released. */
-            if (!(await isProcessGone(processId))) {
+            // Redis owns lost running jobs. Recover drained results here too, before their proof
+            // expires, even when the administrator has set a long maintenance interval.
+            if (deps.jobs.isRedis && !record.preparedTerminal && !record.pendingTerminal) return;
+            if (!(await deps.presence?.isGone(processId))) {
               left = true;
+              return;
+            }
+            if (deps.jobs.isRedis) {
+              const result = await completion.finish(record);
+              if (result.preparedTerminal || result.pendingTerminal) left = true;
+              else await deps.runs?.release(record.userId, record.responseId);
               return;
             }
             const refusal = { record, error: RUN_LOST, lost: true };
@@ -386,7 +420,9 @@ export function createBackgroundResponsesHost(
     const limited = req && getLimitedKeyId(req);
     const runs = deps.runs;
     return createBackgroundResponseService({
-      getFileCipher: deps.getFileCipher,
+      presence: deps.presence,
+      jobs: deps.jobs,
+      getOwnerText: deps.getOwnerText,
       storage: deps.storage,
       enqueue: queue.enqueue,
       onDispatchError: deps.onError,

@@ -7,6 +7,7 @@ import {
   cleanOutput,
   definitions,
   describe,
+  describeFailure,
   hash,
   isSwitcher,
   localizeAnchors,
@@ -62,7 +63,9 @@ async function complete(code, chunk) {
     body: JSON.stringify({ model, messages: buildMessages(LANGUAGES[code].name, chunk) }),
     signal: AbortSignal.timeout(120_000),
   });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) {
+    throw new Error(describeFailure(response.status, await response.json().catch(() => null)));
+  }
   const data = await response.json();
   const content = data?.choices?.[0]?.message?.content;
   if (typeof content !== 'string' || content.trim() === '') throw new Error('empty completion');

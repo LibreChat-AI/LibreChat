@@ -1,4 +1,4 @@
-import { Providers } from '@librechat/agents';
+import { Providers, StepTypes } from '@librechat/agents';
 import type { PostToolBatchHookInput } from '@librechat/agents';
 import type { GenerateLabelPayload } from '../runtime';
 import type { LooseContentPart } from '../wiring';
@@ -165,6 +165,66 @@ describe('createActivityLabelWiring', () => {
       ]);
       expect(outcomes?.[0].toolOutput).toMatch(/^NOT EXECUTED/);
       expect(outcomes?.[1].toolOutput).toBe('deleted b.txt');
+    });
+
+    it('keeps decisions on the reviewed calls when a later step reuses their ids', async () => {
+      const parts: LooseContentPart[] = [
+        { type: 'tool_call', tool_call: { id: 'missing', approval: { decision: 'reject' } } },
+        { type: 'tool_call', tool_call: { id: 'old', approval: { decision: 'reject' } } },
+        { type: 'tool_call', tool_call: { id: 'call_0' } },
+        { type: 'tool_call', tool_call: { id: 'call_1', approval: { decision: 'respond' } } },
+      ];
+      const outputs: unknown[][] = [];
+      const { hook } = createActivityLabelWiring({
+        getContentParts: () => parts,
+        bumpIndexOffset: jest.fn(),
+        emitLabelEvent: async () => undefined,
+        trackPendingFill: jest.fn(),
+        resolveLLM: jest.fn(),
+        steps: [
+          {
+            type: StepTypes.TOOL_CALLS,
+            id: 'previous',
+            index: 0,
+            stepDetails: {
+              type: StepTypes.TOOL_CALLS,
+              tool_calls: [{ id: 'old', name: 'weather', args: {} }],
+            },
+          },
+        ],
+        decisions: [
+          { tool_call_id: 'call_0', decision: 'reject' },
+          { tool_call_id: '', decision: 'respond' },
+        ],
+        generateLabel: async ({ entries }) => {
+          outputs.push(entries.map((call) => call.toolOutput));
+          return 'Label';
+        },
+      });
+      const run = async (entries: Entry[]) => {
+        await hook({ ...batchInput(), entries }, new AbortController().signal);
+        await flushDetached();
+      };
+      await run([
+        { ...rejected, toolUseId: 'call_0', toolName: 'weather', stepId: 'a' },
+        entry('call_1', { toolOutput: 'skip' }),
+        entry('old', { stepId: 'c', toolOutput: 'sunny' }),
+      ]);
+      parts.push({ type: 'tool_call', tool_call: { id: 'call_0' } });
+      await run([
+        entry('call_0', { toolName: 'calculator', stepId: 'b', toolOutput: '4' }),
+        entry('call_1', { toolOutput: 'done' }),
+        entry('', { toolOutput: 'anonymous' }),
+        entry('missing', { stepId: 'd', toolOutput: 'ok' }),
+      ]);
+      expect(outputs).toEqual([
+        [
+          expect.stringContaining('user rejected'),
+          expect.stringContaining('user answered'),
+          'sunny',
+        ],
+        ['4', 'done', 'anonymous', 'ok'],
+      ]);
     });
 
     it.each([undefined, []])('changes nothing without a decision (%j)', async (none) => {

@@ -54,6 +54,7 @@ import type { GetRemoteAgentPermissionsDeps } from '~/apiKeys/service';
 import type { BalanceReservation } from '~/middleware/checkBalance';
 import type { createChatCompletionOutput } from '../openai/output';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
+import type { OwnerTextFactory } from '~/protection/private/owner';
 import type { ResponseStreamFailure } from '../responses/service';
 import type { LoadSkillStatesParams } from '~/skills/skillStates';
 import type { RemoteSdkFileTurn } from '../remoteSdk/attachments';
@@ -64,7 +65,6 @@ import type { buildAgentScopedContext } from '../attachments';
 import type { ToolRoleGrants } from '~/tools/rolePermissions';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { resolveCallerParameters } from './parameters';
-import type { TextKey } from '~/protection/private/crypto';
 import type { maybePrewarmCodeSandbox } from '../prewarm';
 import type { ProjectGrantDeps } from '~/projects/access';
 import type { PreparedTools, ToolBatch } from '../batch';
@@ -250,7 +250,7 @@ export interface RemoteAgentDeps
   getTokenConfigStore(): TokenConfigStore | undefined;
   getMCPManager(): OpenAIRunContextParams['mcpManager'];
   /** The key for the private text a run stores encrypted. */
-  getTextKey(): TextKey | undefined;
+  getOwnerText: OwnerTextFactory;
   /** The key that hides who used an item in the usage records. */
   getUsageKey(): string | Buffer | undefined;
   agentLogHandler: EventHandler;

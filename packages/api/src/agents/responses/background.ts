@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { ResponseOwner, ResponseStorage, StoredResponseRecord } from '@librechat/data-schemas';
-import type { ResponseFileCipherFactory } from '../remote/fileCipher';
+import type { ResponseOwner, StoredResponseRecord } from '@librechat/data-schemas';
+import type { ResponseCancellationDependencies, ResponseCompletionRecord } from './completion';
+import type { OwnerTextFactory } from '~/protection/private/owner';
 import type { ResponsesRunEnvelope, JsonValue } from '../envelope';
-import type { ResponseCompletionRecord } from './completion';
 import type { Response } from './types';
 import {
   createResponseContext,
@@ -10,6 +10,7 @@ import {
   buildAggregatedResponse,
 } from './service';
 import { hasNonPersistableDocumentUrl } from '../remote/documentUrl';
+import { requestResponseCancellation } from './completion';
 import { sealBackgroundFileRequest } from './fileRequest';
 import { publishResponseDispatch } from './outbox';
 
@@ -18,9 +19,8 @@ export type BackgroundResponseResult =
   | { ok: false; status: 400 | 403 | 404 | 409; code: string };
 
 /** The host supplies the existing durable queue and Responses execution runtime. */
-export interface BackgroundResponseDependencies {
-  getFileCipher?: ResponseFileCipherFactory;
-  storage: ResponseStorage;
+export interface BackgroundResponseDependencies extends ResponseCancellationDependencies {
+  getOwnerText?: OwnerTextFactory;
   /** Recheck current credential/owner/Agent authority; possession of a response ID is not authority. */
   authorize: (owner: ResponseOwner, agentId: string, sourceKeyId?: string) => Promise<boolean>;
   /** Whether the caller's key may reach this response. Left out, every response of its owner. */
@@ -215,7 +215,7 @@ export function createBackgroundResponseService(deps: BackgroundResponseDependen
           agentId: request.model,
           responseId,
         },
-        deps.getFileCipher,
+        deps.getOwnerText,
       );
       const result = await deps.storage.reserve({
         ...owner,
@@ -268,9 +268,10 @@ export function createBackgroundResponseService(deps: BackgroundResponseDependen
       const authorized = await readAuthorized(owner, responseId);
       if (!authorized) return { ok: false, status: 404, code: 'response_not_found' };
       if (hasTerminalResult(authorized)) return responseResult(authorized);
-      const record = await deps.storage.requestCancellation(owner, responseId, now());
+      const record = await requestResponseCancellation(deps, owner, responseId, now());
       if (!record) return { ok: false, status: 404, code: 'response_not_found' };
-      if (!hasTerminalResult(record)) await deps.cancel(record);
+      if (!hasTerminalResult(record) && record.cancellationRequestedAt != null)
+        await deps.cancel(record);
       const current = await readAuthorized(owner, responseId);
       if (!current) return { ok: false, status: 404, code: 'response_not_found' };
       const result = await responseResult(current);

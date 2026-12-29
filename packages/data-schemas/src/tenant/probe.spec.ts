@@ -60,6 +60,9 @@ beforeAll(async () => {
   });
   applyTenantIsolation(widgetSchema);
   Widget = mongoose.model<WidgetDocument>('ProbeWidget', widgetSchema);
+  /* Mongoose creates both collections in the background. MongoDB refuses an aggregation whose
+   * collection appears while it runs. */
+  await Promise.all([Part.init(), Widget.init()]);
 
   probe = attachTenantProbe(mongoose.connection, [
     Widget.collection.collectionName,
