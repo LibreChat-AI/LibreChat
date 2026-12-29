@@ -5517,6 +5517,8 @@ class GenerationJobManagerClass {
       retainTerminalPersistence?: true;
       /** Nobody stopped it: the run ends as failed, with the same final event. */
       failed?: boolean;
+      /** A person stopped it: the reply of the final event is marked so. */
+      stopped?: boolean;
       /** Epoch observed by the authenticated route. Without this fence, a
        * same-stream replacement between authorization and the manager read
        * could be stopped by a stale request intended for its predecessor. */
@@ -5956,7 +5958,7 @@ class GenerationJobManagerClass {
               parentMessageId: userMessageId,
               conversationId: jobData.conversationId,
               content: abortContent,
-              ...partialAssistantFields(jobData),
+              ...partialAssistantFields(jobData, options?.stopped),
               sender: jobData.sender ?? 'AI',
               endpoint: jobData.endpoint,
               iconURL: jobData.iconURL,

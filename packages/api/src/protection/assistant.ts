@@ -808,6 +808,7 @@ function projectAssistantFinal(
     response.error = reply.error ? true : undefined;
     const reason = reply.finish_reason;
     if (
+      reason === Constants.CANCELLED_FINISH_REASON ||
       reason === Constants.ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON ||
       reason === Constants.ASSISTANT_OUTPUT_FAILED_FINISH_REASON
     ) {

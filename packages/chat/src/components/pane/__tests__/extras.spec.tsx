@@ -517,6 +517,35 @@ describe('what the host is told', () => {
 });
 
 describe('the picker', () => {
+  it("shows an agent's own picture where the host names no icon", async () => {
+    const pictured = {
+      id: 'agent_analyst',
+      name: 'Analyst',
+      avatar: { filepath: 'https://chat.example/images/analyst.png', source: 'local' },
+    };
+    routes['GET /api/agents'] = {
+      body: { data: [pictured, { ...pictured, id: 'agent_own', name: 'Own' }] },
+    };
+    await mount({
+      picker: {
+        describe: ({ id }) =>
+          id === 'agent_own'
+            ? { icon: <svg data-testid="mark" /> }
+            : { description: 'Knows the numbers' },
+      },
+    });
+    fireEvent.click(screen.getByTestId('chat-agent-picker'));
+    const row = await screen.findByRole('menuitemradio', { name: 'Analyst' });
+    const picture = row.querySelector('img');
+    expect(picture).toHaveAttribute('src', pictured.avatar.filepath);
+    if (picture) fireEvent.error(picture);
+    expect(row.querySelector('img')).toBeNull();
+    expect(row.querySelector('svg')).not.toBeNull();
+    const own = screen.getByRole('menuitemradio', { name: 'Own' });
+    expect(within(own).getByTestId('mark')).toBeInTheDocument();
+    expect(own.querySelector('img')).toBeNull();
+  });
+
   it("puts a line and an icon of the host's beside an agent, and beside a choice of its own", async () => {
     await mount({
       picker: {

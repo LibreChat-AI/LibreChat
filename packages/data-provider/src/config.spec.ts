@@ -120,10 +120,11 @@ describe('local configuration cache limits', () => {
 });
 
 describe('server readiness checks', () => {
-  it('defaults Redis on and OIDC off', () => {
+  it('defaults Redis on, and OIDC and the database off', () => {
     expect(configSchema.parse({ version: '1.3.18' }).server.readiness.checks).toEqual({
       redis: true,
       oidc: false,
+      database: false,
     });
   });
 
@@ -131,22 +132,41 @@ describe('server readiness checks', () => {
     expect(
       configSchema.parse({
         version: '1.3.18',
-        server: { readiness: { checks: { redis: false, oidc: true } } },
+        server: { readiness: { checks: { redis: false, oidc: true, database: true } } },
       }).server.readiness.checks,
-    ).toEqual({ redis: false, oidc: true });
+    ).toEqual({ redis: false, oidc: true, database: true });
   });
 
   it('defaults omitted checks and rejects unknown checks', () => {
     expect(
       configSchema.parse({ version: '1.3.18', server: { readiness: { checks: { oidc: true } } } })
         .server.readiness.checks,
-    ).toEqual({ redis: true, oidc: true });
+    ).toEqual({ redis: true, oidc: true, database: false });
     expect(
       configSchema.safeParse({
         version: '1.3.18',
-        server: { readiness: { checks: { database: true } } },
+        server: { readiness: { checks: { mongo: true } } },
       }).success,
     ).toBe(false);
+  });
+});
+
+describe('server readiness silence', () => {
+  const read = (readiness?: object) =>
+    configSchema.safeParse({ version: '1.3.18', ...(readiness && { server: { readiness } }) });
+
+  it('is 5 seconds by default, whichever part of the section is given', () => {
+    for (const readiness of [undefined, {}, { checks: { database: true } }]) {
+      expect(read(readiness).data?.server.readiness.silentMs).toBe(5000);
+    }
+  });
+
+  it('accepts 3 seconds to 5 minutes', () => {
+    expect(read({ silentMs: 3000 }).data?.server.readiness.silentMs).toBe(3000);
+    expect(read({ silentMs: 300_000 }).success).toBe(true);
+    for (const silentMs of [2999, 300_001, 4000.5, '5000']) {
+      expect(read({ silentMs }).success).toBe(false);
+    }
   });
 });
 
