@@ -20,6 +20,12 @@ export interface ToolApprovalHookContext {
   userId?: string;
   /** The conversation (== LangGraph `thread_id`) the run belongs to. */
   conversationId?: string;
+  /**
+   * What of this call the server does not know or may not tell, for calls from MCP Apps and
+   * artifacts. Something that is missing and not listed here does not exist: an artifact that a
+   * person made by hand has neither an agent nor a conversation.
+   */
+  unknown?: readonly ('agent' | 'conversation')[];
   /** Tenant id, in multi-tenant deployments. */
   tenantId?: string;
   /** The resolved app config for the request. */

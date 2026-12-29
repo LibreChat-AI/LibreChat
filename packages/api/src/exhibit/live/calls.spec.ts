@@ -845,21 +845,37 @@ describe('a rule that wants to know where a page comes from', () => {
     const origin = { by: 'model' as const, agentId: 'agent_1', conversationId: 'chat-1' };
     await publish(page, { sales: report }, 1, author, origin);
     const seen: unknown[] = [];
-    registerToolApprovalHook(({ userId, conversationId }) => ({ executingAgentId, threadId }) => {
-      seen.push([userId, conversationId, executingAgentId, threadId]);
+    registerToolApprovalHook((context) => ({ executingAgentId, threadId }) => {
+      const { userId, conversationId, unknown } = context;
+      seen.push([userId, conversationId, executingAgentId, threadId, unknown]);
       return {};
     });
     toolApproval = { enabled: true, mode: 'bypass' };
-    for (const [user, chat] of [
-      [author, 'chat-1'],
-      [viewer, undefined],
+    for (const [user, chat, unknown] of [
+      [author, 'chat-1', []],
+      [viewer, undefined, ['conversation']],
     ]) {
       seen.length = 0;
       await agree(String(user), page, { version: 2 });
       expect(await run(String(user), page, [EU], 2)).toEqual(['ok']);
       expect(seen.length).toBeGreaterThan(1);
-      for (const told of seen) expect(told).toEqual([user, chat, 'agent_1', chat]);
+      for (const told of seen) expect(told).toEqual([user, chat, 'agent_1', chat, unknown]);
     }
+  });
+
+  it('can tell a page that a person made by hand from one it knows nothing about', async () => {
+    const { author, viewer, page } = await setUp();
+    await publish(page, { sales: report }, 1, author, { by: 'person' });
+    const seen: unknown[] = [];
+    registerToolApprovalHook(({ unknown }) => {
+      seen.push(unknown);
+      return undefined;
+    });
+    toolApproval = { enabled: true, mode: 'bypass' };
+    await run(viewer, page, [EU], 2);
+    expect(seen.pop()).toEqual([]);
+    await run(viewer, page, [EU], 1);
+    expect(seen.pop()).toEqual(['agent', 'conversation']);
   });
 
   it('stops a call by it', async () => {

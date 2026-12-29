@@ -116,8 +116,8 @@ describe('checkTool', () => {
       seen.push([executingAgentId, threadId]);
       return {};
     };
-    registerToolApprovalHook(({ conversationId }) => {
-      seen.push(conversationId);
+    registerToolApprovalHook(({ conversationId, unknown }) => {
+      seen.push([conversationId, unknown]);
       return hook;
     });
     const config = {
@@ -130,13 +130,31 @@ describe('checkTool', () => {
     const origin = { agentId: 'agent_1', conversationId: 'chat-1' };
     const request = { server: 'warehouse', tool: 'run', args: {}, catalog: ['run'], origin };
     await checkTool({ user, config }, request, new AbortController().signal);
-    expect(seen).toEqual(['chat-1', ['agent_1', 'chat-1']]);
+    expect(seen).toEqual([
+      ['chat-1', []],
+      ['agent_1', 'chat-1'],
+    ]);
 
     seen.length = 0;
     const copy = { agentId: 'agent_1____2', conversationId: String(Constants.NEW_CONVO) };
     const unsaved = { ...request, origin: copy };
     await checkTool({ user, config }, unsaved, new AbortController().signal);
-    expect(seen).toEqual([undefined, ['agent_1', undefined]]);
+    expect(seen).toEqual([
+      [undefined, ['conversation']],
+      ['agent_1', undefined],
+    ]);
+
+    for (const [origin, unknown] of [
+      [undefined, ['agent', 'conversation']],
+      [{ agentId: null, conversationId: null }, []],
+    ] as const) {
+      seen.length = 0;
+      await checkTool({ user, config }, { ...request, origin }, new AbortController().signal);
+      expect(seen).toEqual([
+        [undefined, unknown],
+        [undefined, undefined],
+      ]);
+    }
   });
 
   it.each([

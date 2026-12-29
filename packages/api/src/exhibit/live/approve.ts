@@ -8,6 +8,7 @@ import {
   stripServerNamePrefix,
 } from 'librechat-data-provider';
 import type { HookCallback, PreToolUseHookInput } from '@librechat/agents';
+import type { ToolApprovalHookContext } from '~/agents/hitl/hooks';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { ToolProfile } from '~/agents/hooks/portable';
 import type { ArtifactCaller } from '../service';
@@ -16,10 +17,13 @@ import { getPluginHookSource } from '~/agents/hooks/source';
 import { buildHITLRunWiring } from '~/agents/hitl/runtime';
 import { isShortNameTaken } from '~/mcp/apps/scope';
 
-/** Where the App or the artifact that calls a tool was made. */
+/**
+ * Where the App or the artifact that calls a tool was made. `null` says that there is none. What is
+ * left out is not known, or not for this person to learn.
+ */
 export interface ToolOrigin {
-  agentId?: string;
-  conversationId?: string;
+  agentId?: string | null;
+  conversationId?: string | null;
 }
 
 export interface ToolRequest {
@@ -28,9 +32,19 @@ export interface ToolRequest {
   args: Record<string, unknown>;
   /** All tools of the server. Without them a shorter name of the tool can only restrict it. */
   catalog?: readonly string[];
-  /** Left out where it is not known, or not for this person to learn. */
   origin?: ToolOrigin;
 }
+
+/** A program that a person starts by hand. */
+const NOWHERE: ToolOrigin = { agentId: null, conversationId: null };
+
+const listUnknown = ({
+  agentId,
+  conversationId,
+}: ToolOrigin): NonNullable<ToolApprovalHookContext['unknown']> => [
+  ...(agentId === undefined ? (['agent'] as const) : []),
+  ...(conversationId === undefined ? (['conversation'] as const) : []),
+];
 
 /** What the deployment's rules say of a tool. */
 type Answer = 'allow' | 'ask' | 'deny';
@@ -76,7 +90,7 @@ async function checkCall(
   { user, config }: ArtifactCaller,
   {
     call,
-    origin,
+    origin = NOWHERE,
     profile,
     restrictOnly = false,
   }: { call: NamedCall; origin?: ToolOrigin; profile?: ToolProfile; restrictOnly?: boolean },
@@ -97,7 +111,8 @@ async function checkCall(
       userId: user.id,
       tenantId: user.tenantId,
       appConfig: config,
-      conversationId: origin?.conversationId,
+      conversationId: origin.conversationId ?? undefined,
+      unknown: listUnknown(origin),
     },
     aliases,
   );
@@ -118,8 +133,8 @@ async function checkCall(
     const input: PreToolUseHookInput = {
       hook_event_name: 'PreToolUse',
       runId: randomUUID(),
-      threadId: origin?.conversationId,
-      executingAgentId: origin?.agentId,
+      threadId: origin.conversationId ?? undefined,
+      executingAgentId: origin.agentId ?? undefined,
       toolName,
       toolInput: structuredClone(call[toolName]),
       toolUseId: randomUUID(),
@@ -141,7 +156,7 @@ async function checkCall(
 }
 
 /** The saved agent, also where several copies of it answer, and no chat before it has an id. */
-const readOrigin = ({ agentId, conversationId }: ToolOrigin): ToolOrigin => ({
+const readOrigin = ({ agentId, conversationId }: ToolOrigin = {}): ToolOrigin => ({
   agentId: agentId && stripAgentIdSuffix(agentId),
   conversationId: conversationId === Constants.NEW_CONVO ? undefined : conversationId,
 });
@@ -151,7 +166,7 @@ const readOrigin = ({ agentId, conversationId }: ToolOrigin): ToolOrigin => ({
  * While that is not known, or when the name belongs to another tool, it can only restrict.
  */
 export const checkTool: CheckTool = async (caller, request, signal) => {
-  const origin = request.origin && readOrigin(request.origin);
+  const origin = readOrigin(request.origin);
   const server = normalizeServerName(request.server);
   const name = `${request.tool}${Constants.mcp_delimiter}${server}`;
   const short = stripServerNamePrefix(request.tool, server);

@@ -112,8 +112,10 @@ export interface Declared {
 
 /** The chat is a private one, so it is left out for anybody but the person who made the version. */
 function getOrigin({ origin, createdBy }: LeanArtifactVersion, userId: string): ToolOrigin {
-  const { agentId, conversationId } = origin ?? {};
-  return createdBy.user.toString() === userId ? { agentId, conversationId } : { agentId };
+  const absent = origin?.by === 'person' ? null : undefined;
+  const { agentId = absent, conversationId = absent } = origin ?? {};
+  const isHidden = conversationId !== null && createdBy.user.toString() !== userId;
+  return { agentId, conversationId: isHidden ? undefined : conversationId };
 }
 
 type FindServer = (call: TLiveCall) => { ok: true; server: LiveServer } | Failed;
