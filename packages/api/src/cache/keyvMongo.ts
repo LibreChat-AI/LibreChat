@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { EventEmitter } from 'events';
 import { GridFSBucket } from 'mongodb';
 import { buildIndexWithRetry, logger } from '@librechat/data-schemas';
-import type { Db, ReadPreference, Collection } from 'mongodb';
+import type { Db, Collection, ReadPreference, IndexDescriptionInfo } from 'mongodb';
 
 interface KeyvMongoOptions {
   url?: string;
@@ -25,6 +25,34 @@ interface CollectionClient {
 type Client = GridFSClient | CollectionClient;
 
 const storeMap = new Map<string, Client>();
+
+/** Whether every lookup by `key` can use this index. */
+const servesKey = ({
+  key,
+  sparse,
+  hidden,
+  collation,
+  partialFilterExpression,
+}: IndexDescriptionInfo): boolean =>
+  key.key === 1 &&
+  Object.keys(key).length === 1 &&
+  !sparse &&
+  !hidden &&
+  !collation &&
+  !partialFilterExpression;
+
+/**
+ * Indexes the collection by `key`. An older version may have left a unique `key_1`, which makes
+ * the database refuse ours. It serves the same lookups, so that is no failure.
+ */
+async function indexByKey(store: Collection): Promise<void> {
+  try {
+    await store.createIndex({ key: 1 });
+  } catch (error) {
+    const existing = await store.indexes().catch(() => []);
+    if (!existing.some(servesKey)) throw error;
+  }
+}
 
 class KeyvMongoCustom extends EventEmitter {
   private opts: KeyvMongoOptions;
@@ -79,12 +107,11 @@ class KeyvMongoCustom extends EventEmitter {
         /** Every read and upsert filters on `key`; unindexed, each one scans the collection.
          *  Built in the background, and skipped when the deployment disables auto indexing. */
         if (mongoose.connection.config?.autoIndex !== false) {
-          buildIndexWithRetry(
-            () => store.createIndex({ key: 1 }),
-            `KeyvMongo "${collection}" key index`,
-          ).catch((error: unknown) => {
-            logger.warn(`[KeyvMongo] Could not index "${collection}" by key`, error);
-          });
+          buildIndexWithRetry(() => indexByKey(store), `KeyvMongo "${collection}" key index`).catch(
+            (error: unknown) => {
+              logger.warn(`[KeyvMongo] Could not index "${collection}" by key`, error);
+            },
+          );
           /** `set` stamps `expiresAt` from the ttl (null when there is none, which a TTL index
            *  ignores), so entries Keyv already treats as expired are also removed from disk. */
           buildIndexWithRetry(
