@@ -11,7 +11,8 @@ import { expect, test } from '../fixtures';
  */
 test.use({ viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false });
 
-const SELECT_AGENT = 'Please select an agent';
+/** What the message box says when no agent is selected, or when the selected one is gone. */
+const SELECT_AGENT = /Please select an agent|Select another agent/;
 
 type Sample = { background: string; hint: string | null };
 
@@ -150,7 +151,7 @@ test.describe('the message box of a reload', () => {
       `Message ${agent.name}`,
       { timeout: 30_000 },
     );
-    expect((await samples(page)).map(({ hint }) => hint)).not.toContain(SELECT_AGENT);
+    expect((await samples(page)).filter(({ hint }) => SELECT_AGENT.test(hint ?? ''))).toEqual([]);
   });
 
   test('has a hint when the agent of the chat fails to load @scenario:chat-reload-agent-fails', async ({
@@ -163,6 +164,7 @@ test.describe('the message box of a reload', () => {
       'Message Agent',
       { timeout: 30_000 },
     );
-    expect((await samples(page)).map(({ hint }) => hint)).not.toContain(SELECT_AGENT);
+    await expect(page.getByText('Unavailable agent')).toHaveCount(0);
+    expect((await samples(page)).filter(({ hint }) => SELECT_AGENT.test(hint ?? ''))).toEqual([]);
   });
 });
