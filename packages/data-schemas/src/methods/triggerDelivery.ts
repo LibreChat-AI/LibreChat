@@ -1101,7 +1101,11 @@ export function createAgentTriggerDeliveryMethods(
     return released.modifiedCount === 1;
   }
 
-  async function recoverLanePublisher(lane: IAgentTriggerLaneSequence): Promise<boolean> {
+  /** `read` is the publisher's delivery, if it was read since the lane was taken for it. */
+  async function recoverLanePublisher(
+    lane: IAgentTriggerLaneSequence,
+    read?: IAgentTriggerDelivery | null,
+  ): Promise<boolean> {
     const publisherDeliveryId = lane.publisherDeliveryId;
     if (publisherDeliveryId == null) {
       return false;
@@ -1110,7 +1114,10 @@ export function createAgentTriggerDeliveryMethods(
       throw new Error('Agent trigger lane publisher has an invalid sequence');
     }
 
-    const staged = await Delivery().findById(publisherDeliveryId).lean<IAgentTriggerDelivery>();
+    const staged =
+      read === undefined
+        ? await Delivery().findById(publisherDeliveryId).lean<IAgentTriggerDelivery>()
+        : read;
     const publicationGeneration = lane.publisherRequeueCount ?? staged?.requeueCount ?? 0;
     if (lane.publisherRequeueCount == null) {
       /** Upgrade a publisher acquired by a pre-generation binary before
@@ -1531,8 +1538,18 @@ export function createAgentTriggerDeliveryMethods(
       return adopted;
     };
 
-    for (;;) {
-      const current = await Delivery().findById(deliveryId).lean<IAgentTriggerDelivery>();
+    const readLane = () =>
+      Promise.all([
+        UserPurge().exists({ _id: delivery.user }),
+        LaneSequence().findById(orderingKey).lean<IAgentTriggerLaneSequence>().exec(),
+      ]);
+
+    for (let first = true; ; first = false) {
+      // A later round mostly finds the delivery published and needs no lane.
+      const [current, early] = await Promise.all([
+        Delivery().findById(deliveryId).lean<IAgentTriggerDelivery>().exec(),
+        first ? readLane() : undefined,
+      ]);
       if (current == null) {
         // A join-only delivery that found no open batch was dropped by its publisher.
         if (delivery.joinOnly === true) return null;
@@ -1545,14 +1562,14 @@ export function createAgentTriggerDeliveryMethods(
       if (adoptedCurrent != null) {
         return adoptedCurrent;
       }
-      if ((await UserPurge().exists({ _id: current.user })) != null) {
+      const [purge, lane] = early ?? (await readLane());
+      if (purge != null) {
         return current;
       }
       if (!(await prepareBatchMembersForRequeue(current))) {
         continue;
       }
 
-      const lane = await LaneSequence().findById(orderingKey).lean<IAgentTriggerLaneSequence>();
       if (lane?.publisherDeliveryId != null) {
         if ((await UserPurge().exists({ _id: lane.user })) != null) {
           return current;
@@ -1561,30 +1578,33 @@ export function createAgentTriggerDeliveryMethods(
         continue;
       }
 
-      const legacyPublished = await Delivery()
-        .findOne({
-          orderingKey,
-          status: { $in: ['pending', 'capability_pending'] },
-          capabilityStatus: 'publishing',
-          laneSequence: { $gt: 0 },
-        })
-        .sort({ laneSequence: 1, _id: 1 })
-        .lean<IAgentTriggerDelivery>();
+      const [legacyPublished, next] = await Promise.all([
+        Delivery()
+          .findOne({
+            orderingKey,
+            status: { $in: ['pending', 'capability_pending'] },
+            capabilityStatus: 'publishing',
+            laneSequence: { $gt: 0 },
+          })
+          .sort({ laneSequence: 1, _id: 1 })
+          .lean<IAgentTriggerDelivery>()
+          .exec(),
+        // The durable staging row exists before sequence allocation. Publishing
+        // the oldest visible row first lets any replica repair a writer that
+        // stopped in that gap without allowing a later enqueue to overtake it.
+        Delivery()
+          .findOne({ orderingKey, ...stagingDeliveryScope })
+          // updatedAt is the current staging admission time: initial enqueue
+          // sets it on insert, while explicit requeue refreshes it so an old
+          // dead letter is admitted behind staging work that already exists.
+          .sort({ updatedAt: 1, _id: 1 })
+          .lean<IAgentTriggerDelivery>()
+          .exec(),
+      ]);
       if (legacyPublished != null) {
         await adoptLegacyPublishedCapability(legacyPublished);
         continue;
       }
-
-      // The durable staging row exists before sequence allocation. Publishing
-      // the oldest visible row first lets any replica repair a writer that
-      // stopped in that gap without allowing a later enqueue to overtake it.
-      const next = await Delivery()
-        .findOne({ orderingKey, ...stagingDeliveryScope })
-        // updatedAt is the current staging admission time: initial enqueue
-        // sets it on insert, while explicit requeue refreshes it so an old
-        // dead letter is admitted behind staging work that already exists.
-        .sort({ updatedAt: 1, _id: 1 })
-        .lean<IAgentTriggerDelivery>();
       if (next?._id == null) {
         continue;
       }
@@ -1622,12 +1642,16 @@ export function createAgentTriggerDeliveryMethods(
       // Account deletion creates this durable marker before it can delete
       // rows or lanes. Recheck after acquisition to close the cross-collection
       // race in which the marker appears between the first check and upsert.
-      if ((await UserPurge().exists({ _id: next.user })) != null) {
+      const [nextPurge, reserved] = await Promise.all([
+        UserPurge().exists({ _id: next.user }),
+        Delivery().findById(next._id).lean<IAgentTriggerDelivery>().exec(),
+      ]);
+      if (nextPurge != null) {
         await abandonLanePublisher(acquired);
         return current;
       }
 
-      await recoverLanePublisher(acquired);
+      await recoverLanePublisher(acquired, reserved);
     }
   }
 

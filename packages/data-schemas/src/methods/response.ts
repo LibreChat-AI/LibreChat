@@ -16,6 +16,7 @@ import {
   responseOwnerScope,
   responseOwnerFilter,
   isResponseScopeClosed,
+  readResponseScopes,
   initializeResponseScopes,
 } from './responseScope';
 import { createStoredResponseModel, A2A_TASK_PREFIX } from '~/models/response';
@@ -871,14 +872,16 @@ export function createResponseStorage(
           replayed: true,
         };
       };
-      const prior = await find();
-      await initializeResponseScopes(
-        mongoose,
-        responseScopeKeys(input, prior?.conversationId ?? input.conversationId),
-      );
-      if (prior) return replay(prior);
-      if (await isResponseScopeClosed(mongoose, input, input.conversationId))
-        return { ok: false, code: 'response_unavailable' };
+      const [prior, scopes] = await Promise.all([
+        find(),
+        readResponseScopes(mongoose, input, input.conversationId),
+      ]);
+      if (prior) {
+        await initializeResponseScopes(mongoose, responseScopeKeys(input, prior.conversationId));
+        return replay(prior);
+      }
+      await scopes.createMissing();
+      if (scopes.closed) return { ok: false, code: 'response_unavailable' };
       // Add first, then check. An eraser closes a scope and then sweeps its rows, so either it
       // finds this row or `admit` finds the scope closed. The unique request key picks one winner.
       let record: StoredResponseRecord & { _id: unknown };
@@ -1004,12 +1007,23 @@ export function createResponseStorage(
         .lean();
     },
     async readCleanupIdentity(owner, responseId, retained) {
-      const record = await model
+      const readAnchors = (conversationId: string) =>
+        createResponseScopeModel(mongoose)
+          .find({ _id: { $in: responseScopeKeys(owner, conversationId) } })
+          .select('closed expiredAt deadline')
+          .lean()
+          .exec();
+      const readRecord = model
         .findOne({ ...responseOwnerScope(owner), responseId })
         .select(
           'userId tenantId responseId agentId conversationId requestKey sourceKeyId parentMessageId generationCreatedAt expiredAt pendingTerminal.checkpointNamespace pendingTerminal.checkpointConfigJSON preparedTerminal.checkpointNamespace preparedTerminal.checkpointConfigJSON review.checkpointConfigJSON review.providerExecutionId',
         )
-        .lean();
+        .lean()
+        .exec();
+      const [record, retainedAnchors] = await Promise.all([
+        readRecord,
+        retained && readAnchors(retained.conversationId),
+      ]);
       // Retained data comes only from an internal job/receipt, never request input.
       // Validate it even when the row exists before using any fallback checkpoint fields.
       const retainedCandidate =
@@ -1028,10 +1042,11 @@ export function createResponseStorage(
       if (!source) return null;
       const now = new Date();
       const [ownerKey, conversationKey] = responseScopeKeys(owner, source.conversationId);
-      const anchors = await createResponseScopeModel(mongoose)
-        .find({ _id: { $in: [ownerKey, conversationKey] } })
-        .select('closed expiredAt deadline')
-        .lean();
+      // A scope closes before its rows go, so the scope that explains a missing row is read after it.
+      const anchors =
+        record && retainedAnchors && record.conversationId === retained?.conversationId
+          ? retainedAnchors
+          : await readAnchors(source.conversationId);
       const ownerAnchor = anchors.find((anchor) => anchor._id === ownerKey);
       const conversationAnchor = anchors.find((anchor) => anchor._id === conversationKey);
       // A noted deadline counts once the row is gone, even if the scope still has a later one.
