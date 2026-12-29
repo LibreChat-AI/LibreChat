@@ -8,6 +8,7 @@ import { A2A, message, state } from './a2a.mts';
 import { ask, over, Remote } from './remote.mts';
 import { HOSTED } from './server.mts';
 import { at, text } from './json.mts';
+import { DAILY } from './daily.mts';
 import { Chat, ROOT } from './chat.mts';
 
 /** A run on its way. */
@@ -176,7 +177,7 @@ export function createWays(harness: Harness) {
         name: 'Golden schedule',
         prompt: words,
         agent_id: agent,
-        cadence: { frequency: 'daily', hour: 8, minute: 0 },
+        cadence: DAILY,
         timezone: 'America/New_York',
         target: 'new',
         enabled: true,

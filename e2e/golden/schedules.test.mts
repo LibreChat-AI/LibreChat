@@ -2,6 +2,7 @@ import { golden as record, setup } from './harness.mts';
 import type { Case, Seen } from './harness.mts';
 import type { Turn } from './provider.mts';
 import { at, text } from './json.mts';
+import { DAILY } from './daily.mts';
 import { Chat } from './chat.mts';
 
 /** Schedules: an agent runs because it is time, or because its owner asks for a run now. */
@@ -20,7 +21,7 @@ async function run(current: Case, way: 'due' | 'now', ...turns: Turn[]): Promise
     name: 'Golden schedule',
     prompt: 'What is new?',
     agent_id: agent,
-    cadence: { frequency: 'daily', hour: 8, minute: 0 },
+    cadence: DAILY,
     timezone: 'America/New_York',
     target: 'new',
     enabled: true,
