@@ -95,6 +95,7 @@ const {
   markRoleMigration,
   getPartitionRole,
   getRoleByName,
+  pingDatabase,
   seedDatabase,
   initializeFavorites,
   closeFavorites,
@@ -254,18 +255,19 @@ const startServer = async () => {
   const appConfig = await getAppConfig({ baseOnly: true });
   /** Merges the stored base config once, which reports the stored addresses that are refused. */
   void getAppConfig().catch(() => undefined);
-  const { checks: readinessChecks, openIdReadiness } = createServerReadinessSettings(
-    appConfig?.config,
-    {
-      socialLoginEnabled: isEnabled(ALLOW_SOCIAL_LOGIN),
-      clientId: process.env.OPENID_CLIENT_ID,
-      clientSecret: process.env.OPENID_CLIENT_SECRET,
-      issuer: process.env.OPENID_ISSUER,
-      scope: process.env.OPENID_SCOPE,
-      sessionSecret: process.env.OPENID_SESSION_SECRET,
-      usePkce: isEnabled(process.env.OPENID_USE_PKCE),
-    },
-  );
+  const {
+    checks: readinessChecks,
+    silentMs,
+    openIdReadiness,
+  } = createServerReadinessSettings(appConfig?.config, {
+    socialLoginEnabled: isEnabled(ALLOW_SOCIAL_LOGIN),
+    clientId: process.env.OPENID_CLIENT_ID,
+    clientSecret: process.env.OPENID_CLIENT_SECRET,
+    issuer: process.env.OPENID_ISSUER,
+    scope: process.env.OPENID_SCOPE,
+    sessionSecret: process.env.OPENID_SESSION_SECRET,
+    usePkce: isEnabled(process.env.OPENID_USE_PKCE),
+  });
   registerShutdownTask('artifact checker', closeArtifactChecker, { phase: 'pre-drain' });
   await mountArtifactOrigin(app, appConfig);
   await mountProtectedSearch(
@@ -432,6 +434,8 @@ const startServer = async () => {
         checks: readinessChecks,
         isOpenIdReady: openIdReadiness.isReady,
         isDraining: isShutdownInProgress,
+        pingDatabase,
+        silentMs,
       },
     ),
   );

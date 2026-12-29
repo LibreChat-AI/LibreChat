@@ -18,10 +18,12 @@ import {
 } from './readiness';
 import { startRespServer, waitFor } from '~/cache/__tests__/resp.helper';
 
+const ping = async (): Promise<string> => 'PONG';
+
 const clients = (overrides: Partial<RedisReadinessClients> = {}): RedisReadinessClients => ({
   useRedis: true,
-  ioredis: { status: 'ready' },
-  keyv: { isReady: true },
+  ioredis: { status: 'ready', ping },
+  keyv: { isReady: true, ping },
   ...overrides,
 });
 
@@ -37,12 +39,12 @@ describe('isRedisReady', () => {
   it.each(['connecting', 'reconnecting', 'close', 'end', 'wait'] as const)(
     'is not ready when ioredis is %s',
     (status) => {
-      expect(isRedisReady(clients({ ioredis: { status } }))).toBe(false);
+      expect(isRedisReady(clients({ ioredis: { status, ping } }))).toBe(false);
     },
   );
 
   it('is not ready when the Keyv client is disconnected', () => {
-    expect(isRedisReady(clients({ keyv: { isReady: false } }))).toBe(false);
+    expect(isRedisReady(clients({ keyv: { isReady: false, ping } }))).toBe(false);
   });
 
   it('is not ready when a configured client is missing', () => {
@@ -51,9 +53,9 @@ describe('isRedisReady', () => {
   });
 
   it('requires every master of a Keyv cluster to be ready', () => {
-    const ready = { isReady: true };
-    const down = { isReady: false };
-    const cluster = (isOpen: boolean, masters: { client?: { isReady: boolean } }[]) =>
+    const ready = { isReady: true, ping };
+    const down = { isReady: false, ping };
+    const cluster = (isOpen: boolean, masters: { client?: typeof ready }[]) =>
       isRedisReady(clients({ keyv: { isOpen, masters } }));
 
     expect(cluster(true, [{ client: ready }, { client: ready }])).toBe(true);
@@ -100,9 +102,9 @@ describe('isRedisReady with live clients', () => {
 });
 
 describe('createReadinessHandler', () => {
-  const respond = (handler: ReturnType<typeof createReadinessHandler>) => {
+  const respond = async (handler: ReturnType<typeof createReadinessHandler>) => {
     const res = { status: jest.fn().mockReturnThis(), send: jest.fn() };
-    handler({} as Request, res as unknown as Response);
+    await handler({} as Request, res as unknown as Response);
     return { code: res.status.mock.calls[0][0], body: res.send.mock.calls[0][0] };
   };
   const probe = (
@@ -111,57 +113,57 @@ describe('createReadinessHandler', () => {
     options: ReadinessOptions = {},
   ) => respond(createReadinessHandler(() => serverReady, redis, options));
 
-  it('returns 503 before startup completes', () => {
-    expect(probe(false, clients())).toEqual({ code: 503, body: 'NOT_READY' });
+  it('returns 503 before startup completes', async () => {
+    expect(await probe(false, clients())).toEqual({ code: 503, body: 'NOT_READY' });
   });
 
-  it('returns 503 while draining even with startup complete and Redis connected', () => {
+  it('returns 503 while draining even with startup complete and Redis connected', async () => {
     expect(
-      respond(createReadinessHandler(() => true, clients(), { isDraining: () => true })),
+      await respond(createReadinessHandler(() => true, clients(), { isDraining: () => true })),
     ).toEqual({ code: 503, body: 'NOT_READY' });
   });
 
-  it('returns 503 after startup when Redis drops', () => {
-    expect(probe(true, clients({ ioredis: { status: 'reconnecting' } }))).toEqual({
+  it('returns 503 after startup when Redis drops', async () => {
+    expect(await probe(true, clients({ ioredis: { status: 'reconnecting', ping } }))).toEqual({
       code: 503,
       body: 'NOT_READY',
     });
   });
 
-  it('returns 200 when started and Redis is connected', () => {
-    expect(probe(true, clients())).toEqual({ code: 200, body: 'OK' });
+  it('returns 200 when started and Redis is connected', async () => {
+    expect(await probe(true, clients())).toEqual({ code: 200, body: 'OK' });
   });
 
-  it('returns 200 when started with Redis disabled', () => {
-    expect(probe(true, { useRedis: false, ioredis: null, keyv: null })).toEqual({
+  it('returns 200 when started with Redis disabled', async () => {
+    expect(await probe(true, { useRedis: false, ioredis: null, keyv: null })).toEqual({
       code: 200,
       body: 'OK',
     });
   });
 
-  it('can opt out of Redis and gate readiness on OIDC', () => {
+  it('can opt out of Redis and gate readiness on OIDC', async () => {
     expect(
-      probe(true, clients({ ioredis: { status: 'reconnecting' } }), {
+      await probe(true, clients({ ioredis: { status: 'reconnecting', ping } }), {
         checks: { redis: false, oidc: true },
         isOpenIdReady: () => false,
       }),
     ).toEqual({ code: 503, body: 'NOT_READY' });
     expect(
-      probe(true, clients({ ioredis: { status: 'reconnecting' } }), {
+      await probe(true, clients({ ioredis: { status: 'reconnecting', ping } }), {
         checks: { redis: false, oidc: true },
         isOpenIdReady: () => true,
       }),
     ).toEqual({ code: 200, body: 'OK' });
   });
 
-  it('re-evaluates readiness on every request', () => {
-    const keyv = { isReady: true };
+  it('re-evaluates readiness on every request', async () => {
+    const keyv = { isReady: true, ping };
     const handler = createReadinessHandler(() => true, clients({ keyv }));
-    expect(respond(handler).code).toBe(200);
+    expect((await respond(handler)).code).toBe(200);
     keyv.isReady = false;
-    expect(respond(handler).code).toBe(503);
+    expect((await respond(handler)).code).toBe(503);
     keyv.isReady = true;
-    expect(respond(handler).code).toBe(200);
+    expect((await respond(handler)).code).toBe(200);
   });
 });
 
@@ -182,7 +184,7 @@ describe('OpenID readiness state', () => {
       { socialLoginEnabled: true, usePkce: false },
     );
 
-    expect(checks).toEqual({ redis: true, oidc: true });
+    expect(checks).toEqual({ redis: true, oidc: true, database: false });
     expect(openIdReadiness.isReady()).toBe(true);
     expect(warn).toHaveBeenCalledWith(
       '[readiness] The OIDC readiness check is enabled, but OpenID login is disabled or not configured; skipping the check.',
@@ -203,7 +205,7 @@ describe('OpenID readiness state', () => {
       },
     );
 
-    expect(settings.checks).toEqual({ redis: false, oidc: true });
+    expect(settings.checks).toEqual({ redis: false, oidc: true, database: false });
     expect(settings.openIdReadiness.isReady()).toBe(false);
     settings.openIdReadiness.markReady();
     expect(settings.openIdReadiness.isReady()).toBe(true);
@@ -253,7 +255,7 @@ describe('worker startup readiness', () => {
   });
 
   it('rechecks Redis readiness for both the probe and API admission', async () => {
-    const keyv = { isReady: true };
+    const keyv = { isReady: true, ping };
     const { app, readiness } = worker(clients({ keyv }));
     readiness.markReady();
     await request(app).get('/api/work').expect(200);
@@ -318,5 +320,133 @@ describe('createChatReadinessGate', () => {
       .expect(503)
       .expect(({ body }) => expect(body.code).toBe('SERVER_NOT_READY'));
     await request(app).post('/abort').expect(204);
+  });
+});
+
+describe('services that stay connected and do not answer', () => {
+  const silent = () => new Promise<never>(() => undefined);
+  /** A cluster client keeps its connections, so `nodes` gives the same ones each time. */
+  const ioredisMasters = [{ ping }, { ping: silent }];
+  const pass = (ms: number) => jest.advanceTimersByTimeAsync(ms);
+  const read = async (handler: ReturnType<typeof createReadinessHandler>) => {
+    const res = { status: jest.fn().mockReturnThis(), send: jest.fn() };
+    const done = handler({} as Request, res as unknown as Response);
+    await pass(500);
+    await done;
+    return res.status.mock.calls[0][0];
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it.each([
+    ['ioredis', { ioredis: { status: 'ready', ping: silent } }],
+    ['Keyv', { keyv: { isReady: true, ping: silent } }],
+    [
+      'one master of an ioredis cluster',
+      { ioredis: { status: 'ready', ping, nodes: () => ioredisMasters } },
+    ],
+    [
+      'one master of a Keyv cluster',
+      {
+        keyv: {
+          isOpen: true,
+          masters: [
+            { client: { isReady: true, ping } },
+            { client: { isReady: true, ping: silent } },
+          ],
+        },
+      },
+    ],
+  ])('returns 503 when Redis is silent for %s, unless its check is off', async (_name, redis) => {
+    const handler = createReadinessHandler(() => true, clients(redis));
+    const unchecked = createReadinessHandler(() => true, clients(redis), {
+      checks: { redis: false },
+    });
+    expect(await read(handler)).toBe(200);
+    await pass(5000);
+    expect(await read(handler)).toBe(503);
+    expect(await read(unchecked)).toBe(200);
+  });
+
+  it('returns 200 again once a cluster has replaced its silent master', async () => {
+    let masters = [{ ping: silent as () => Promise<unknown> }];
+    const handler = createReadinessHandler(
+      () => true,
+      clients({ ioredis: { status: 'ready', ping, nodes: () => masters } }),
+    );
+    await read(handler);
+    await pass(5000);
+    expect(await read(handler)).toBe(503);
+    masters = [{ ping }];
+    expect(await read(handler)).toBe(200);
+  });
+
+  it('takes an error reply from Redis as an answer', async () => {
+    const refuse = async () => {
+      throw new Error('NOPERM');
+    };
+    const handler = createReadinessHandler(
+      () => true,
+      clients({ ioredis: { status: 'ready', ping: refuse } }),
+    );
+    await read(handler);
+    await pass(5000);
+    expect(await read(handler)).toBe(200);
+  });
+
+  it('asks the database only when its check is on', async () => {
+    const pingDatabase = jest.fn(silent);
+    const off = createReadinessHandler(() => true, clients(), { pingDatabase });
+    await read(off);
+    await pass(5000);
+    expect(await read(off)).toBe(200);
+    expect(pingDatabase).not.toHaveBeenCalled();
+
+    const on = createReadinessHandler(() => true, clients(), {
+      checks: { database: true },
+      pingDatabase,
+    });
+    expect(await read(on)).toBe(200);
+    await pass(5000);
+    expect(await read(on)).toBe(503);
+  });
+
+  it('goes by the configured time for Redis and the database', async () => {
+    const { checks, silentMs } = createServerReadinessSettings(
+      { server: { readiness: { checks: { database: true }, silentMs: 20_000 } } },
+      { socialLoginEnabled: false, usePkce: false },
+    );
+    const handlers = [
+      createReadinessHandler(() => true, clients({ keyv: { isReady: true, ping: silent } }), {
+        silentMs,
+      }),
+      createReadinessHandler(() => true, clients(), { checks, silentMs, pingDatabase: silent }),
+    ];
+    for (const handler of handlers) {
+      await read(handler);
+      await pass(15_000);
+      expect(await read(handler)).toBe(200);
+      await pass(5000);
+      expect(await read(handler)).toBe(503);
+    }
+  });
+
+  it('returns 503 when a shutdown begins while the database is asked', async () => {
+    let draining = false;
+    const handler = createReadinessHandler(() => true, clients(), {
+      checks: { database: true },
+      isDraining: () => draining,
+      pingDatabase: async () => {
+        draining = true;
+      },
+    });
+    expect(await read(handler)).toBe(503);
   });
 });

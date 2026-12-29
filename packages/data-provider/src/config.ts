@@ -293,6 +293,8 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'registration.oauthStateTtlMs': 'startup',
   'server.readiness.checks.redis': 'startup',
   'server.readiness.checks.oidc': 'startup',
+  'server.readiness.checks.database': 'startup',
+  'server.readiness.silentMs': 'startup',
   'server.streams': 'startup',
   'registration.samlPendingRequests': 'startup',
   'endpoints.agents.avatarRefresh': 'operator',
@@ -7200,10 +7202,22 @@ export const persistenceConfigSchema = z
 export const DEFAULT_CONFIG_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_CONFIG_CACHE_MAX_ENTRIES = 1000;
 
-export const serverReadinessChecksSchema = z
+const serverReadinessChecksSchema = z
   .object({
     redis: z.boolean().default(true),
     oidc: z.boolean().default(false),
+    /** Off by default: servers that share a database would all be taken out of traffic at once. */
+    database: z.boolean().default(false),
+  })
+  .strict();
+
+export const DEFAULT_READINESS_SILENT_MS = 5000;
+
+export const serverReadinessSchema = z
+  .object({
+    checks: serverReadinessChecksSchema.default({ redis: true, oidc: false, database: false }),
+    /** How long Redis or the database may leave `/readyz` without an answer before it returns 503. */
+    silentMs: z.number().int().min(3000).max(300_000).default(DEFAULT_READINESS_SILENT_MS),
   })
   .strict();
 
@@ -7218,13 +7232,18 @@ const serverConfigSchema = z
       })
       .strict()
       .optional(),
-    readiness: z
-      .object({ checks: serverReadinessChecksSchema.default({ redis: true, oidc: false }) })
-      .strict()
-      .default({ checks: { redis: true, oidc: false } }),
+    readiness: serverReadinessSchema.default({
+      checks: { redis: true, oidc: false, database: false },
+      silentMs: DEFAULT_READINESS_SILENT_MS,
+    }),
   })
   .strict()
-  .default({ readiness: { checks: { redis: true, oidc: false } } });
+  .default({
+    readiness: {
+      checks: { redis: true, oidc: false, database: false },
+      silentMs: DEFAULT_READINESS_SILENT_MS,
+    },
+  });
 
 export type TServerReadinessChecks = z.infer<typeof serverReadinessChecksSchema>;
 const localCacheLimits = z
