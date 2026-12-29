@@ -104,9 +104,11 @@ describe('channel run retry and conversationUrl', () => {
       read: jest.fn(async () => stored),
       admit,
       claim,
+      decidePrivacy: claim,
     } as unknown as ChannelRunStorage;
     const config = channelConfigSchema.parse({ enabled: true });
     const handlers = createChannelRunHandlers({
+      usesOwnAccess: async () => false,
       storage,
       guard: (handler) => (req, res, next) => {
         Promise.resolve(handler(req, res, { ...channel, threadContext }, config)).catch(next);
@@ -127,12 +129,15 @@ describe('channel run retry and conversationUrl', () => {
 
   it('exposes conversationUrl on presentRun when publicBaseUrl and responseId are present', async () => {
     const { app } = setup(failedRun({ state: 'delivering' }), 'https://chat.example.com');
-    const response = await request(app).post('/runs/claim').send({ owner: 'worker-1' }).expect(200);
+    const response = await request(app)
+      .post('/runs/claim')
+      .send({ owner: 'worker-1', private: true })
+      .expect(200);
     expect(response.body.run.conversationUrl).toBe('https://chat.example.com/c/conv-123');
     const withoutBase = setup(failedRun({ state: 'delivering' }));
     const resNoBase = await request(withoutBase.app)
       .post('/runs/claim')
-      .send({ owner: 'worker-1' })
+      .send({ owner: 'worker-1', private: true })
       .expect(200);
     expect(resNoBase.body.run.conversationUrl).toBeUndefined();
   });
@@ -357,6 +362,7 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
     } as unknown as ChannelRunStorage;
     const config = channelConfigSchema.parse({ enabled: true });
     const handlers = createChannelRunHandlers({
+      usesOwnAccess: async () => false,
       storage,
       ...(replace && { text: { replace } }),
       guard: (handler) => (req, res, next) => {
@@ -922,6 +928,7 @@ describe('inbound Slack file routes and prepareResponse assembly', () => {
     } as unknown as ChannelRunStorage;
     const config = channelConfigSchema.parse({ enabled: true });
     const handlers = createChannelRunHandlers({
+      usesOwnAccess: async () => false,
       storage,
       guard: (handler) => (req, res, next) => {
         Promise.resolve(handler(req, res, channel, config)).catch(next);
@@ -1197,6 +1204,7 @@ describe('Slack provenance on advance', () => {
       saveSnapshot: jest.fn(async (_tenant, _fence, snapshot) => ({ ...run, snapshot })),
     } as unknown as ChannelRunStorage;
     const handlers = createChannelRunHandlers({
+      usesOwnAccess: async () => false,
       storage,
       guard: (handler) => (req, res, next) => {
         Promise.resolve(

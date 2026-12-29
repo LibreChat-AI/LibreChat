@@ -151,12 +151,15 @@ export const CHANNEL_RUN_FAILURES = [
   'tool_unavailable',
   'plugin_refused',
   'plugin_check_failed',
+  'access_unchecked',
 ] as const;
 export type ChannelRunFailure = (typeof CHANNEL_RUN_FAILURES)[number];
 
 export type ChannelRunFailureCode =
   | ChannelRunRefusal
   | ChannelRunFailure
+  | 'waited_too_long'
+  | 'review_expired'
   | 'inbound_files_missing_scope'
   | 'inbound_files_vision_disabled'
   | 'inbound_files_disabled'
@@ -332,6 +335,29 @@ export interface ChannelRunPreview
   rendererVersion: string;
 }
 
+/** Who may see what a run says. A run without one is undecided, and says nothing in public. */
+export interface ChannelRunPrivacy {
+  /** The run uses what belongs to the asking person, so only they see it until they post it. */
+  private: boolean;
+  /** The first private run of its thread: the person is told once why the others see nothing. */
+  first?: boolean;
+  /** It started as a normal run and was stopped before it used the person's own access. */
+  stopped?: boolean;
+  /** The person was told that the run works. */
+  toldAt?: number;
+  /** The answer was sent to the person. */
+  shownAt?: number;
+  /** Slack refused every private way, so the person got nothing. */
+  undelivered?: boolean;
+  /** The person pressed "Post here". */
+  postedAt?: number;
+}
+
+/** Whether a run may write where others read: decided as normal, or posted by its person. */
+export function isPublicRun(run: { privacy?: ChannelRunPrivacy }): boolean {
+  return run.privacy?.private === false || typeof run.privacy?.postedAt === 'number';
+}
+
 export interface ChannelRunView {
   runId: string;
   channelId: string;
@@ -345,6 +371,9 @@ export interface ChannelRunView {
   plan?: ChannelDeliveryPlan;
   receipts: ChannelDeliveryReceipt[];
   cancellationRequested: boolean;
+  privacy?: ChannelRunPrivacy;
+  /** Messages that wait in the thread while a private run asks for input; never stored on the run. */
+  waiting?: number;
   /** Public web link to continue this run's conversation in LibreChat; never stored on the run. */
   conversationUrl?: string;
   /** Public web link to sign in when the run ended for want of it; never stored on the run. */
@@ -392,6 +421,10 @@ export interface ChannelRunLeaseRenewal {
 }
 export interface ChannelRunLease extends ChannelRunLeaseRenewal {
   run: ChannelRunView;
+}
+/** Answers a claim when a person lost the agent after they posted an answer: it stays private. */
+export interface ChannelRunUnposted {
+  unposted: Pick<ChannelRunView, 'admission'>;
 }
 /** Credentials are absent when a cancelled or refused run settles before execution starts. */
 export interface ChannelResponseGrant {

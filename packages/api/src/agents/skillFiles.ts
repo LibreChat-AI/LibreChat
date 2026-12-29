@@ -11,7 +11,7 @@ import {
 import type { CodeEnvFile, ToolSessionMap, CodeSessionContext } from '@librechat/agents';
 import type { SkillLearningMode } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
-import type { SkillInstructionLocation, ResolvedSkillPrime } from './skills';
+import type { SkillInstructionLocation, ResolvedSkillPrime, SkillScope } from './skills';
 import type { SkillCandidate, SkillUseCheck } from '~/skills/access';
 import type { CodeApiUploadRegistry } from '~/utils';
 import type { ServerRequest } from '~/types';
@@ -789,6 +789,8 @@ export interface PrimeInvokedSkillsDeps {
   accessibleSkillIds: Types.ObjectId[];
   /** The same check a call to a skill asks. */
   checkSkillUse: SkillUseCheck;
+  /** The scopes of the run's agents, so the check knows which skills their authors selected. */
+  skillScopes?: SkillScope[];
   /** `execute_code` capability flag for the run. When false, the batch-upload
    *  path is skipped entirely — skill bodies still reconstruct for history
    *  rebuilds, but no sandbox traffic is generated. */
@@ -971,7 +973,7 @@ export async function primeInvokedSkills(
     }
   }
 
-  const use = deps.checkSkillUse({ req: deps.req, history: true });
+  const use = deps.checkSkillUse({ req: deps.req, history: true, scopes: deps.skillScopes });
   const lookup = (name: string) => {
     if (picked.has(name)) {
       return { preferUserInvocable: true, accept: use.accept };

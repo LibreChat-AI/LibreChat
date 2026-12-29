@@ -15,6 +15,7 @@ import {
   isUserSourced,
   requiresEphemeralUserConnection,
   requiresOAuthMachinery,
+  usesOwnAccess,
 } from './utils';
 import {
   cancelMCPToolsChanged,
@@ -43,6 +44,7 @@ import {
 import { resolveDirectOpenIDBearerConfig, usesDirectOpenIDBearerRecovery } from '~/mcp/openid';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
+import { isOwnServer, requireOwnAccess } from '~/agents/ownAccess';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { processMCPEnv, isPluginSourced } from '~/utils/env';
 import { OAuthLifecycleRelay } from '~/mcp/oauth/pending';
@@ -604,6 +606,15 @@ export abstract class UserConnectionManager {
     });
   }
 
+  /** Before a server is reached with the person's own access, asks whether the run may. */
+  protected async requireServerAccess(config: t.ParsedServerConfig): Promise<void> {
+    if (
+      usesOwnAccess(config) ||
+      (isUserSourced(config) && !config.consumeOnly && (await isOwnServer(config.dbId)))
+    )
+      await requireOwnAccess();
+  }
+
   private async getUserConnectionForTarget(
     inputOpts: t.UserMCPConnectionOptions,
     connectionTarget: t.MCPConnectionTarget,
@@ -620,6 +631,8 @@ export abstract class UserConnectionManager {
     const directBearerRecoveryState = opts.directBearerRecoveryState ?? { attempted: false };
 
     const config = connectionTarget.serverConfig;
+    // Before a cached connection is looked up: it carries the same personal access as a new one.
+    await this.requireServerAccess(config);
     const configGeneration = getMCPAppToolsPublicationGeneration(config);
     const missingBodyFields = config
       ? getMissingRuntimeBodyPlaceholderFields(config, opts.requestBody)

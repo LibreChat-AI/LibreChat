@@ -1,5 +1,8 @@
 import type { ChatCompletionRunEnvelope } from '../envelope';
 import type { AgentExecutionConnection } from './host';
+import { OwnAccessUncheckedError, requireOwnAccess } from '../ownAccess';
+import { inPublicRun } from '../__tests__/helpers/publicRun';
+import { createToolPreparation } from '../preparation';
 import { GenerationJobManager } from '~/stream';
 import { executeAgentRun } from './host';
 
@@ -216,6 +219,44 @@ describe('executeAgentRun', () => {
         expect(execution.signal.aborted).toBe(true);
       },
     });
+  });
+
+  it('aborts a run that is refused the access of its person, also when the refusal is swallowed', async () => {
+    let aborted: boolean | undefined;
+    await inPublicRun(() =>
+      executeAgentRun({
+        envelope: createEnvelope(),
+        runId: 'run-1',
+        conversationId: 'conversation-1',
+        isPrincipalActive: async () => true,
+        execute: async ({ signal }) => {
+          await requireOwnAccess().catch(() => undefined);
+          aborted = signal.aborted;
+        },
+      }),
+    );
+    expect(aborted).toBe(true);
+  });
+
+  it('ends a run whose access cannot be checked, also when a tool goes on without it', async () => {
+    const unreadable = async (): Promise<boolean> => {
+      throw new Error('not authorized on the database');
+    };
+    const run = () =>
+      executeAgentRun({
+        envelope: createEnvelope(),
+        runId: 'run-1',
+        conversationId: 'conversation-1',
+        isPrincipalActive: async () => true,
+        execute: async ({ signal }) => {
+          await createToolPreparation(signal)
+            .prepare(['tool'], requireOwnAccess)
+            .catch(() => undefined);
+        },
+      });
+
+    await expect(inPublicRun(run, [], unreadable)).rejects.toThrow(OwnAccessUncheckedError);
+    expect(manager.completeJob).toHaveBeenCalledWith('run-1', 'Remote agent execution failed', 10);
   });
 
   it('settles failed execution with terminal error evidence', async () => {

@@ -5,6 +5,7 @@ const { logger } = require('@librechat/data-schemas');
 const {
   sendEvent,
   isAbortError,
+  requireOwnAccess,
   getSafeErrorMetadata,
   describeActionFailure,
   getOAuthCallbackUrl,
@@ -259,6 +260,7 @@ async function createActionTool({
               }
             };
 
+            await requireOwnAccess();
             const token = await signIn.read(config?.signal);
             if (token) {
               metadata.oauth_access_token = token.access_token;

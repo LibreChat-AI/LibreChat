@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isPublicRun } from 'librechat-data-provider';
 import type {
   ChannelRunAdmission,
   ChannelRunPrincipal,
@@ -30,6 +31,7 @@ export class ChannelRunConflict extends Error {
       | 'stale_fence'
       | 'invalid_transition'
       | 'delivery_incomplete'
+      | 'private_run'
       | 'thread_route_changed',
   ) {
     super(code);
@@ -65,6 +67,45 @@ export function laneKey(scope: ChannelLaneScope): string {
     linkRevision: scope.principal.linkRevision ?? null,
     linkId: scope.principal.linkId ?? null,
   });
+}
+/**
+ * A private run is stored under a thread ID that no lane has, so that a server from before private
+ * runs leaves it alone: it would write the answer where everybody reads it. `laneOf` finds the lane.
+ */
+const PRIVATE_LANE = 'held:';
+export const privateLane = (laneId: string): string => `${PRIVATE_LANE}${laneOf(laneId)}`;
+export const laneOf = (laneId: string): string =>
+  laneId.startsWith(PRIVATE_LANE) ? laneId.slice(PRIVATE_LANE.length) : laneId;
+/** Both IDs that the runs of a lane can have. */
+export const laneRuns = (laneId: string): { $in: string[] } => ({
+  $in: [laneOf(laneId), privateLane(laneId)],
+});
+
+/** Every step that writes where others read asks this first, whatever it writes. */
+export function assertPublic(run: ChannelRunRecord): void {
+  if (run.privacy != null && !isPublicRun(run)) throw new ChannelRunConflict('private_run');
+}
+/** A run that was stopped for its person's access has one end left, `finishPrivate`. Whatever else
+ * the gateway asks for gets this answer, so that it takes back what it wrote and tells the person. */
+export function assertNotStopped(run: Pick<ChannelRunRecord, 'privacy'>): void {
+  if (run.privacy?.stopped) throw new ChannelRunConflict('private_run');
+}
+
+/** Whether the answer of a private run can go to the channel, or why not. */
+export function channelPostState({
+  state,
+  snapshot,
+  plan,
+  privacy,
+}: ChannelRunRecord): 'ready' | 'posting' | 'again' | 'failed' | 'gone' {
+  if (privacy?.postedAt != null) {
+    if (state === 'delivering') return 'posting';
+    return state === 'delivered' ? 'again' : 'failed';
+  }
+  const seen = privacy?.shownAt != null && !privacy.undelivered;
+  return seen && plan && state === 'delivered' && snapshot?.status === 'completed'
+    ? 'ready'
+    : 'gone';
 }
 /** Provider occurrence identity survives changes to the versioned execution principal. */
 export function stopScopeKey(scope: ChannelLaneScope): string {
@@ -157,6 +198,14 @@ export function assertReconciliation(
 }
 
 const terminalSnapshots = ['completed', 'failed', 'cancelled'];
+
+/** What is stored of a run that was stopped before it used its person's access: that it ended, and
+ * nothing it wrote. Whatever it reports later is no answer. */
+export function withoutAnswer(snapshot: ChannelRunSnapshot): ChannelRunSnapshot {
+  const { responseId, status, elapsedMs } = snapshot;
+  if (!terminalSnapshots.includes(status)) return { ...snapshot, text: '' };
+  return { ...(responseId ? { responseId } : {}), status: 'cancelled', text: '', elapsedMs };
+}
 
 export function snapshotPatch(
   run: ChannelRunRecord,

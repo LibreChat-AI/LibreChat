@@ -224,6 +224,8 @@ export {
   createChannelRunStorage,
   createChannelSummaryStorage,
   CHANNEL_SUMMARY_MAX_PRIOR_ROWS,
+  channelPostState,
+  assertNotStopped,
   ChannelRunConflict,
   buildChannelResponseInput,
   channelResponseInputsEqual,

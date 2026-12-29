@@ -22,6 +22,7 @@ import type { BackgroundResponseResult } from '~/agents/responses/background';
 import type { GenerationJobMetadata } from '~/types';
 import { sanitizePreviewTaskIdentity } from '~/agents/remote/preview';
 import { responseOutputText } from '~/agents/responses/segments';
+import { REVIEW_EXPIRED } from '~/agents/responses/expiry';
 import { getToolFailure } from '~/agents/failures/reason';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { ownsGeneration } from '~/stream/metadata';
@@ -117,12 +118,15 @@ const passing = new Set<ChannelRunFailureCode>([
   'tool_sign_in',
   'tool_unavailable',
   'plugin_check_failed',
+  'review_expired',
+  'access_unchecked',
 ]);
 
 const reasons = new Set<string>([...CHANNEL_RUN_FAILURES, 'insufficient_quota']);
 
 /** The stored reason of a failed response, if this server knows it. */
-function failureReason({ status, reason }: Response): ChannelRunFailureCode | undefined {
+function failureReason({ status, reason, error }: Response): ChannelRunFailureCode | undefined {
+  if (status === 'failed' && error?.code === REVIEW_EXPIRED.code) return 'review_expired';
   return status === 'failed' && reason && reasons.has(reason) ? reason : undefined;
 }
 

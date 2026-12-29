@@ -38,6 +38,7 @@ const { getHeldCapabilities } = require('~/server/middleware/roles/capabilities'
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const backgroundSignIn = require('./BackgroundSignIn');
 const readSlackProfile = require('./SlackProfile');
+const usesOwnAccess = require('./ChannelOwnAccess');
 const db = require('~/models');
 const { storage, text, authority, responseCredentials, policy } = require('./ChannelAuthority');
 const { channelName, permalink } = require('./SlackWorkspaceAdmin');
@@ -123,6 +124,9 @@ const runs = createChannelRunHandlers({
   guard: handlers.service,
   publicBaseUrl: process.env.DOMAIN_CLIENT || 'http://localhost:3080',
   getLeaseMs: async () => (await getChannelConfig()).leaseMs,
+  getMaxWaitMs: async () => (await getChannelConfig()).maxWaitMs,
+  usesOwnAccess,
+  warn: (message, details) => logger.warn(`[Channels] ${message}`, details),
   resolvePrincipal: authority.resolvePrincipal,
   requireSignIn: backgroundSignIn.requireInChannel,
   readSlackProfile,

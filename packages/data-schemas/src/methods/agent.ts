@@ -1027,6 +1027,11 @@ export interface AgentGraphNode {
   skills_scope?: IAgent['skills_scope'];
   /** The tools and servers that use a secret of the agent. */
   secret_tools?: IAgent['secret_tools'];
+  /** Where the agent runs code: read to tell whether that is a place of the person's own. */
+  stateful_code_sessions?: IAgent['stateful_code_sessions'];
+  stateful_code_environment?: IAgent['stateful_code_environment'];
+  code_environment_id?: IAgent['code_environment_id'];
+  code_environment_ids?: IAgent['code_environment_ids'];
 }
 
 export interface AgentGraphAccess {
@@ -1862,6 +1867,10 @@ export function createAgentMethods(
         skills_enabled: 1,
         skills_scope: 1,
         secret_tools: 1,
+        stateful_code_sessions: 1,
+        stateful_code_environment: 1,
+        code_environment_id: 1,
+        code_environment_ids: 1,
       },
     ).lean<
       Array<
@@ -1880,6 +1889,10 @@ export function createAgentMethods(
           | 'skills_enabled'
           | 'skills_scope'
           | 'secret_tools'
+          | 'stateful_code_sessions'
+          | 'stateful_code_environment'
+          | 'code_environment_id'
+          | 'code_environment_ids'
         >
       >
     >();
@@ -1909,6 +1922,10 @@ export function createAgentMethods(
         skills_enabled,
         skills_scope,
         secret_tools,
+        stateful_code_sessions,
+        stateful_code_environment,
+        code_environment_id,
+        code_environment_ids,
       }) => ({
         id,
         provider,
@@ -1922,6 +1939,10 @@ export function createAgentMethods(
         ...(skills_scope != null && { skills_scope }),
         ...(skills != null && skills.length > 0 && { skills }),
         ...(secret_tools != null && secret_tools.length > 0 && { secret_tools }),
+        ...(stateful_code_sessions != null && { stateful_code_sessions }),
+        ...(stateful_code_environment != null && { stateful_code_environment }),
+        ...(code_environment_id != null && { code_environment_id }),
+        ...(code_environment_ids != null && { code_environment_ids }),
       }),
     );
   }

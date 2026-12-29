@@ -1827,6 +1827,8 @@ export const channelConfigSchema = channelStorageConfigSchema.extend({
     .min(60_000)
     .max(90 * 24 * 60 * 60_000)
     .default(30 * 24 * 60 * 60_000),
+  /** A message that waited longer than this gets a plain notice instead of a late answer. */
+  maxWaitMs: z.number().int().min(60_000).max(604_800_000).default(3_600_000),
   leaseMs: z.number().int().min(10_000).max(300_000).default(60_000),
   responseCredentialLifetimeMs: z
     .number()

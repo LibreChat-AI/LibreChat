@@ -205,6 +205,55 @@ it('hashes exact saved response bytes and reauthorizes the immutable file at dow
   expect(downloaded.descriptor).toEqual(listed.artifacts[0]);
 });
 
+it('names the planned files that expired or changed since the answer was written', async () => {
+  const update = (query: object, change: object) =>
+    runAsSystem(async () => void (await mongoose.models.File.updateOne(query, change)));
+  for (const name of ['kept', 'expired'])
+    await publish(name, { ...scope, sourceFileId: name }, { filename: `${name}.txt` });
+  const file_id = await generate();
+  const { artifacts } = await service.list(run, run.snapshot!);
+  run.plan = {
+    revision: 'r1',
+    rendererVersion: 'v1',
+    parts: artifacts.map(({ artifactId, filename: text }) => ({
+      operationId: artifactId,
+      kind: 'artifact',
+      required: false,
+      artifactId,
+      text,
+    })),
+  };
+  await expect(service.missing(run)).resolves.toEqual([]);
+  await update({ filename: 'expired.txt' }, { expiredAt: new Date(0) });
+  await update({ file_id }, { 'metadata.codeOutput.sha256': digest('after') });
+  const missing = await service.missing(run);
+  expect(missing.map(({ text }) => text).sort()).toEqual(['expired.txt', 'result.txt']);
+});
+
+it('names a planned file that is too large by now, or whose chat was deleted', async () => {
+  const text = '```\nfull answer\n```';
+  run.snapshot = { ...run.snapshot!, text };
+  const { artifacts } = await service.list(run, run.snapshot);
+  run.snapshot.artifacts = artifacts;
+  const [{ artifactId, filename }] = artifacts;
+  const part = { operationId: 'file', kind: 'artifact' as const, required: false, artifactId };
+  run.plan = { revision: 'r1', rendererVersion: 'v1', parts: [{ ...part, text: filename }] };
+  await expect(service.missing(run)).resolves.toEqual([]);
+  limits.artifactMaxBytes = 5;
+  await expect(service.missing(run)).resolves.toHaveLength(1);
+  limits.artifactMaxBytes = 10000;
+  await runAsSystem(async () => void (await mongoose.models.Message.deleteMany({})));
+  await expect(service.missing(run)).resolves.toHaveLength(1);
+});
+
+it('cuts a long file name between characters, so that the file can still be fetched', async () => {
+  const name = `${'a'.repeat(179)}😀 and more.txt`;
+  await publish('result', scope, { filename: name });
+  const { artifacts } = await service.list(run, run.snapshot!);
+  expect(artifacts[0].filename).toBe(`${'a'.repeat(179)}😀`);
+  expect(() => encodeURIComponent(artifacts[0].filename)).not.toThrow();
+});
+
 it('real Mongo scope excludes other users, tenants, conversations, responses and expired artifacts', async () => {
   const allowed = await publish();
   await publish('other owner', { ...scope, userId: new mongoose.Types.ObjectId().toString() });

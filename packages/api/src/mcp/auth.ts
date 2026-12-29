@@ -13,6 +13,7 @@ import { AgentCredentialError } from '~/agents/credentials/errors';
 import { hasSteeringField } from '~/agents/credentials/server';
 import { getRunSecrets } from '~/agents/host/context';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isAccessChecked } from '~/agents/ownAccess';
 import { getPluginAuthMap } from '~/agents/auth';
 
 /** Reads one server's customUserVars from a `getUserMCPAuthMap` result */
@@ -131,9 +132,11 @@ export async function loadCurrentUserVars({
 }): Promise<Record<string, string>> {
   const readOwn = async (): Promise<Record<string, string> | undefined> => {
     try {
-      /** A server with variables of its own has values as a rule, so no look at the store first. */
+      /** A server with variables of its own has values as a rule, so no look at the store first.
+       *  A run that has to ask before it uses them looks first, to ask only for values that exist. */
+      const secrets = isAccessChecked() ? undefined : getRunSecrets();
       const auths =
-        (await getRunSecrets()?.servers.values([`${Constants.mcp_prefix}${serverName}`])) ??
+        (await secrets?.servers.values([`${Constants.mcp_prefix}${serverName}`])) ??
         (await getUserMCPAuthMap({
           userId,
           servers: [serverName],

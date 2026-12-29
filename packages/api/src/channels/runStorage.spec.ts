@@ -577,6 +577,7 @@ describe('Responses execution binding', () => {
       resolvePrincipal: async () => ({ userId: 'owner', channelRevision: 'v1' }),
       responseCredential: async () => 'sk-bound-test',
       readSlackProfile: async () => (zone ? { timezone: zone } : {}),
+      usesOwnAccess: async () => false,
       advance: jest.fn(),
       retireForAuthorityLoss: jest.fn(),
       now: () => 102,

@@ -129,6 +129,8 @@ export type { ChannelFeedbackStorage, ChannelFeedbackReplySource } from './chann
 export type { ChannelFeedbackEventRecord, ChannelFeedbackLedger } from '~/models/channelFeedback';
 export {
   createChannelRunStorage,
+  channelPostState,
+  assertNotStopped,
   ChannelRunConflict,
   buildChannelResponseInput,
   channelResponseInputsEqual,

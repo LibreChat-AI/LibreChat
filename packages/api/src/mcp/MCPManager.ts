@@ -807,6 +807,8 @@ export class MCPManager extends UserConnectionManager {
      *  connection itself needs can block it. A server whose body placeholders
      *  live solely in `requestHeaders` still lists its tools. */
     const catalogConfig = toCatalogConnectionConfig(serverConfig);
+    /** A connection of its own opens the server's key and the person's sign-in. */
+    await this.requireServerAccess(catalogConfig);
     const missingBodyFields = getMissingRuntimeBodyPlaceholderFields(
       catalogConfig,
       args.requestBody,
@@ -1195,6 +1197,8 @@ export class MCPManager extends UserConnectionManager {
             }
           }
         }
+        /** An earlier connection of the person is read only where it could be opened. */
+        if (durable) await this.requireServerAccess(config);
         const liveInstructions = connection.getInstructions();
         if (liveInstructions) {
           return liveInstructions;

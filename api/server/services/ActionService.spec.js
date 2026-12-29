@@ -43,6 +43,7 @@ jest.mock('~/config', () => ({
 }));
 
 const { getActions } = require('~/models');
+const { inPublicRun } = require('~/test/helpers/publicRun');
 const { createActionTool, domainParser, legacyDomainEncode } = require('./ActionService');
 
 jest.mock('~/cache/getLogStores', () => jest.fn(() => ({})));
@@ -377,6 +378,16 @@ describe('createActionTool sign-in on a run nobody can sign in for', () => {
     expect(mockActionFlowManager.createFlowWithHandler.mock.calls[0][1]).toBe('oauth_refresh');
     expect(mockActionFlowManager.createFlow).not.toHaveBeenCalled();
     expect(res.write).not.toHaveBeenCalled();
+    expect(preparedExecutor.execute).not.toHaveBeenCalled();
+  });
+
+  it('leaves a stored token alone in a run that others can read, and stops that run', async () => {
+    const { actionTool, preparedExecutor } = await unattendedTool();
+
+    const { stopped } = await inPublicRun(() => actionTool._call({}, config));
+
+    expect(stopped).toBe(true);
+    expect(mockFindToken).not.toHaveBeenCalled();
     expect(preparedExecutor.execute).not.toHaveBeenCalled();
   });
 

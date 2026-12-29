@@ -74,6 +74,7 @@ import {
   isFlowCancelled,
 } from '~/flow/manager';
 import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oauth/obo';
+import { isAccessChecked, requireOwnAccess } from '~/agents/ownAccess';
 import { isStdioOptions, readProgramValues } from './program';
 import { IssuerError, getIssuerPolicy } from './oauth/issuer';
 import { refuseUnattendedOAuth } from './oauth/unattended';
@@ -1309,6 +1310,8 @@ export class MCPConnectionFactory {
   private async askForTokens(
     renewal?: Pick<RunTokenQuestion, 'renew' | 'rejected'>,
   ): Promise<MCPOAuthTokens | null> {
+    /** The web process answers for the run without knowing what the run may use. */
+    await requireOwnAccess();
     let tokens: MCPOAuthTokens | null;
     try {
       tokens = await this.remote!.tokens({ ...this.getRemoteQuestion(), ...renewal }, this.signal);
@@ -1338,6 +1341,7 @@ export class MCPConnectionFactory {
     try {
       this.assertAttended();
       const flowId = this.getBaseFlowId();
+      await requireOwnAccess();
       const url = await this.remote!.signIn(this.getRemoteQuestion(), this.signal);
       let signedIn: MCPOAuthTokens | null | undefined;
       if (url) {
@@ -1435,6 +1439,8 @@ export class MCPConnectionFactory {
   protected async getOAuthTokens(): Promise<MCPOAuthTokens | null> {
     if (this.remote) return this.askForTokens();
     if (!this.tokenMethods?.findToken) return null;
+    // A server can turn out to need a sign-in only once it is called.
+    await requireOwnAccess();
 
     try {
       const tokens = await this.renewExpiredFlowResult(await this.loadOAuthTokens());
@@ -1567,6 +1573,8 @@ export class MCPConnectionFactory {
     if (!this.tokenMethods?.findToken || !this.tokenMethods?.createToken) {
       return null;
     }
+    /** Awaited only where there is something to ask: the renewal otherwise starts at once. */
+    if (isAccessChecked()) await requireOwnAccess();
 
     // Scope the lock by tenant and OAuth binding so neither another tenant nor a
     // same-name server whose URL/client configuration changed can join the refresh.
@@ -2200,6 +2208,7 @@ export class MCPConnectionFactory {
     }
     try {
       if (this.remote) {
+        await requireOwnAccess();
         await this.remote.reject({ ...this.getRemoteQuestion(), rejected: credentialSetId });
         return;
       }

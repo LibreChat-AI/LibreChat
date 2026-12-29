@@ -2,6 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import type { IPluginAuth, PluginAuthMethods } from '@librechat/data-schemas';
 import { decryptCredential } from '~/crypto/credentials';
 import { getRunSecrets } from './host/context';
+import { requireOwnAccess } from './ownAccess';
 
 export interface GetPluginAuthMapParams {
   userId: string;
@@ -42,6 +43,9 @@ export async function getPluginAuthMap({
       existing.push(auth);
       authsByPlugin.set(auth.pluginKey, existing);
     }
+
+    /** Saved values are the person's own: asked before one is opened here or by the web process. */
+    if (authsByPlugin.size) await requireOwnAccess();
 
     const servers = getRunSecrets()?.servers;
     if (servers) {

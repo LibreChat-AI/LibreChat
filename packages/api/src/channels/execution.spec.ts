@@ -127,6 +127,7 @@ describe('mounted service-token advance cannot execute an unbound run', () => {
         responseProjection,
       });
       const runs = createChannelRunHandlers({
+        usesOwnAccess: async () => false,
         storage,
         guard: handlers.service,
         resolvePrincipal: async () => fixture.principal,

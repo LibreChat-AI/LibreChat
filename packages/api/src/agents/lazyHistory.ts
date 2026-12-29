@@ -13,6 +13,7 @@ import {
   hasSelectedSkills,
   resolveAlwaysApplySkills,
   resolveSkillCatalog,
+  visibleSkillIds,
 } from './skills';
 import { agentHasInlineMemoryTools } from './memory';
 import { buildHistoricalToolNames } from './tools';
@@ -30,6 +31,8 @@ export interface LazyAgentHistoryCapabilities {
 
 export interface CreateLazyAgentHistoryResolverParams extends LazyAgentHistoryCapabilities {
   accessibleSkillIds: Types.ObjectId[];
+  /** Set when others read the answer, see `visibleSkillIds`. */
+  sharedSkillIds?: Types.ObjectId[];
   editableSkillIds: Types.ObjectId[];
   skillsCapabilityEnabled: boolean;
   ephemeralSkillsToggle: boolean;
@@ -143,7 +146,7 @@ export function createLazyAgentHistoryResolver(
     async resolve({ agent, codeExecutionAvailable, memoryAvailable }) {
       const scopedSkillIds = resolveAgentScopedSkillIds({
         agent,
-        accessibleSkillIds: params.accessibleSkillIds,
+        accessibleSkillIds: visibleSkillIds(agent, params),
         skillsCapabilityEnabled: params.skillsCapabilityEnabled,
         ephemeralSkillsToggle: params.ephemeralSkillsToggle,
       });

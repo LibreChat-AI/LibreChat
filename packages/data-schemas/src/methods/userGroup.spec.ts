@@ -363,6 +363,19 @@ describe('userGroup methods', () => {
       expect(groupPrincipal!.principalId!.toString()).toBe(group._id.toString());
     });
 
+    it('leaves out only the user when asked for what they share with others', async () => {
+      const user = await createTestUser({ idOnTheSource: 'user-ext-2' });
+      await Group.create({ name: 'Team', source: 'local', memberIds: ['user-ext-2'] });
+      const params = { userId: user._id.toString(), role: SystemRoles.USER };
+      const [all, shared] = await Promise.all([
+        methods.getUserPrincipals(params),
+        methods.getUserPrincipals({ ...params, shared: true }),
+      ]);
+      expect(all[0].principalType).toBe(PrincipalType.USER);
+      expect(shared).toEqual(all.slice(1));
+      expect(shared.map((p) => p.principalType)).toContain(PrincipalType.GROUP);
+    });
+
     it('queries user role from DB when role param is undefined', async () => {
       const user = await createTestUser({ role: SystemRoles.ADMIN });
       const principals = await methods.getUserPrincipals({ userId: user._id.toString() });

@@ -1,8 +1,9 @@
 import { Types } from 'mongoose';
 import { HumanMessage } from '@langchain/core/messages';
+import { injectSkillPrimes, OWN_SKILLS_WITHHELD } from '../skills';
 import { modelSpecAgentId, loadModelSpecHandoff } from '../specs';
 import { createTurnUsage } from '~/insights/record';
-import { injectSkillPrimes } from '../skills';
+import { inPublicRun } from './helpers/publicRun';
 /**
  * Stub `buildBashExecutionToolDescription` since the installed SDK version
  * may pre-date the export. Kept as a partial mock so `Providers` and the
@@ -48,6 +49,7 @@ import {
   Tools,
   Constants,
   ErrorTypes,
+  SkillsScope,
   Permissions,
   EModelEndpoint,
   EImageOutputType,
@@ -4843,6 +4845,82 @@ describe('initializeAgent — execute_code capability expansion', () => {
     );
   });
 
+  it.each([
+    ['a workspace that outlasts the chat', 'user', undefined, false],
+    ['a computer the user connected', 'conversation', 'laptop', false],
+    ['a workspace of the chat', 'conversation', 'managed-code', true],
+  ] as const)(
+    'in a run that others can read, starts a late agent with %s only if nothing personal is in it',
+    async (_name, workspace, environmentId, starts) => {
+      const { agent, req, res, loadTools, db } = createMocks();
+      agent.tools = [Tools.execute_code];
+      agent.stateful_code_sessions = true;
+      agent.stateful_code_environment = workspace;
+      agent.code_environment_id = environmentId;
+      const environment = { type: 'managed', baseURL: 'https://code.example.com/v1' };
+      req.config = {
+        endpoints: {
+          [EModelEndpoint.agents]: {
+            statefulCodeSessions: {
+              environments: [
+                { ...environment, id: 'managed-code', name: 'Managed code', default: true },
+                { ...environment, id: 'laptop', name: 'Laptop', owner: 'principal' },
+              ],
+            },
+          },
+        },
+      } as NonNullable<typeof req.config>;
+
+      const started = inPublicRun(() =>
+        initializeAgent(
+          {
+            req,
+            res,
+            agent,
+            loadTools,
+            conversationId: 'conversation-1',
+            endpointOption: { endpoint: EModelEndpoint.agents },
+            allowedProviders: new Set([Providers.OPENAI]),
+            isInitialAgent: false,
+            codeEnvAvailable: true,
+            statefulSessionsAvailable: true,
+          },
+          db,
+        ),
+      );
+      if (starts) await expect(started).resolves.toMatchObject({ codeEnvAvailable: true });
+      else await expect(started).rejects.toMatchObject({ code: 'own_access_refused' });
+    },
+  );
+
+  it.each([
+    ['every skill', SkillsScope.all, true],
+    ['selected skills', SkillsScope.selected, false],
+  ])(
+    'tells an agent with %s that those of the user are left out only where it would miss them',
+    async (_name, scope, told) => {
+      const { agent, req, res, loadTools, db } = createMocks();
+      agent.skills_enabled = true;
+      agent.skills_scope = scope;
+      agent.skills = ['64b000000000000000000001'];
+      const { instructions, additional_instructions } = await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+          ownSkillsWithheld: true,
+        },
+        db,
+      );
+      const read = `${instructions ?? ''}${additional_instructions ?? ''}`;
+      expect(read.includes(OWN_SKILLS_WITHHELD)).toBe(told);
+    },
+  );
+
   it('does not disable managed code tools for the without-attached decision', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
     agent.tools = [Tools.execute_code];
@@ -8826,6 +8904,13 @@ describe('initializeAgent — agent_builder marker', () => {
 
   const byName = (result: Awaited<ReturnType<typeof initializeAgent>>) =>
     new Map((result.toolDefinitions ?? []).map((def) => [def.name, def]));
+
+  it("does not start with the user's agents in a run that others can read", async () => {
+    await expect(inPublicRun(() => initialize(undefined, true))).rejects.toMatchObject({
+      code: 'own_access_refused',
+    });
+    await expect(inPublicRun(() => initialize(undefined, false))).resolves.toBeDefined();
+  });
 
   it('expands the marker into direct-only read tools that stay bound by default', async () => {
     const tools = byName(await initialize(undefined, true));

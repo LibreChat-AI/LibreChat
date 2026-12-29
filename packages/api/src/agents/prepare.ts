@@ -15,10 +15,11 @@ import type {
 import type { InitializedAgent, InitializeAgentParams } from './initialize';
 import type { SkillAccess, SkillAccessDeps } from '~/skills/access';
 import type { ToolRoleGrants } from '~/tools/rolePermissions';
-import { canAuthorSkillFiles, resolveAgentScopedSkillIds } from './skills';
+import { canAuthorSkillFiles, resolveAgentScopedSkillIds, visibleSkillIds } from './skills';
 import { isContentFilterError } from '~/middleware/contentFilter';
 import { isFatalAgentInitializationError } from './errors';
 import { loadSkillAccess } from '~/skills/access';
+import { isPublicChannelRun } from './ownAccess';
 
 export type LoadTools = NonNullable<InitializeAgentParams['loadTools']>;
 export type SkillIds = NonNullable<InitializeAgentParams['accessibleSkillIds']>;
@@ -198,6 +199,11 @@ function scopeSkills(
   });
 }
 
+/** The skills an agent may use in this run. */
+function visibleSkills(agent: Agent, access: RunAccess): SkillIds {
+  return scopeSkills(agent, visibleSkillIds(agent, access), access);
+}
+
 function canAuthor(agent: Agent, access: RunAccess): boolean {
   const { skillCreateAllowed, skillsCapabilityEnabled, ephemeralSkillsToggle } = access;
   return canAuthorSkillFiles({
@@ -240,6 +246,7 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn, TContext
         role: user.role,
         idOnTheSource: user.idOnTheSource,
         appConfig,
+        isPublic: skillsCapabilityEnabled ? isPublicChannelRun() : undefined,
       },
       { ...host.skills, canUseSkills: async () => (await roleGrants)?.skills === true },
     ),
@@ -281,6 +288,7 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn, TContext
     skillStates: access.skillStates,
     defaultActiveOnShare: access.defaultActiveOnShare,
     memoryAvailable: access.memoryAvailable,
+    ownSkillsWithheld: access.sharedSkillIds != null,
     codeEnvAvailable: access.codeEnvAvailable,
     fileSearchAvailable: access.fileSearchAvailable,
     toolIntentsAvailable: access.toolIntentsAvailable,
@@ -299,7 +307,7 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn, TContext
     modelSpec,
     manualSkills,
     isInitialAgent: true,
-    accessibleSkillIds: scopeSkills(agent, access.accessibleSkillIds, access),
+    accessibleSkillIds: visibleSkills(agent, access),
     skillAuthoringAvailable: canAuthor(agent, access),
   });
   const onAgent: OnAgentInitializedCallback = (agentId, agent, config) => {
@@ -311,7 +319,7 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn, TContext
     ...shared,
     primaryConfig,
     agent_ids: run.agentChain ? primaryConfig.agent_ids : undefined,
-    computeAccessibleSkillIds: (agent) => scopeSkills(agent, access.accessibleSkillIds, access),
+    computeAccessibleSkillIds: (agent) => visibleSkills(agent, access),
     computeSkillAuthoringAvailable: (agent) => canAuthor(agent, access),
   };
   const hasHandoffs = !!primaryConfig.edges?.length;

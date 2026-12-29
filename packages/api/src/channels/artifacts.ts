@@ -7,7 +7,11 @@ import type {
   ResponseArtifactFile,
   ResponseArtifactQuery,
 } from '@librechat/data-schemas';
-import type { ChannelArtifact, ChannelRunSnapshot } from 'librechat-data-provider';
+import type {
+  ChannelArtifact,
+  ChannelRunSnapshot,
+  ChannelDeliveryPart,
+} from 'librechat-data-provider';
 import type { ChannelConfig } from 'librechat-data-provider';
 import type { Readable } from 'node:stream';
 
@@ -40,9 +44,9 @@ export class ChannelArtifactError extends Error {
 }
 const hash = (buffer: Buffer) => createHash('sha256').update(buffer).digest('hex');
 const filename = (value: string) =>
-  basename(value.replace(/\\/g, '/'))
-    .replace(/\p{Cc}/gu, '')
-    .slice(0, 180) || 'artifact.bin';
+  Array.from(basename(value.replace(/\\/g, '/')).replace(/\p{Cc}/gu, ''))
+    .slice(0, 180)
+    .join('') || 'artifact.bin';
 const mediaType = (value: string) =>
   /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(value) ? value : 'application/octet-stream';
 
@@ -55,6 +59,8 @@ export interface ChannelArtifactService {
     run: ChannelRunRecord,
     artifactId: string,
   ): Promise<{ descriptor: ChannelArtifact; bytes: Buffer }>;
+  /** The planned files that expired or changed since the answer was written. */
+  missing(run: ChannelRunRecord): Promise<ChannelDeliveryPart[]>;
 }
 function artifactScope(run: ChannelRunRecord, responseId: string): RunArtifactRunScope {
   if (!run.execution || run.execution.responseId !== responseId)
@@ -306,6 +312,32 @@ export function createChannelArtifactService(
       } finally {
         budget.dispose();
       }
+    },
+    async missing(run) {
+      const planned = run.plan?.parts.filter(({ kind }) => kind === 'artifact') ?? [];
+      const responseId = run.snapshot?.responseId;
+      if (!planned.length || !responseId) return planned;
+      const scope = artifactScope(run, responseId);
+      const { artifactMaxBytes } = await deps.limits();
+      const kept = await Promise.all(
+        planned.map(async ({ artifactId = '' }) => {
+          const { bytes = 0 } =
+            run.snapshot?.artifacts?.find((item) => item.artifactId === artifactId) ?? {};
+          if (bytes > artifactMaxBytes) return false;
+          const end = artifactId.lastIndexOf(':');
+          const fileId = artifactId.slice(0, end);
+          if (fileId === 'answer')
+            return (await deps.readArtifacts(scope, { kind: 'authorize' })) != null;
+          const file = (await deps.readArtifacts(scope, { kind: 'file', fileId }))?.[0];
+          const { sha256 } = file ?? {};
+          return (
+            file != null &&
+            !isChannelArtifactExpired(file) &&
+            (sha256 == null || sha256 === artifactId.slice(end + 1))
+          );
+        }),
+      );
+      return planned.filter((_part, index) => !kept[index]);
     },
   };
 }

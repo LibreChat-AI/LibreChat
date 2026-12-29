@@ -5,6 +5,7 @@ import type {
   ChannelStorageConfig,
 } from 'librechat-data-provider';
 import type { ChannelRunRecord } from '~/models/channelRun';
+import { laneRuns } from './channelProtocol';
 
 export type ChannelSummaryScope = Pick<
   ChannelRunRecord,
@@ -44,7 +45,7 @@ export function createChannelSummaryStorage(
         .model<ChannelRunRecord>('ChannelRun')
         .find({
           tenantId: scope.tenantId,
-          laneId: scope.laneId,
+          laneId: laneRuns(scope.laneId),
           sequence: { $gte: 1, $lt: scope.sequence },
           channelId: scope.channelId,
           agentId: scope.agentId,

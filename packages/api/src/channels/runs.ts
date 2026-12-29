@@ -1,10 +1,16 @@
 import { z } from 'zod';
 import { basename } from 'node:path';
-import { ChannelRunConflict, buildChannelResponseInput } from '@librechat/data-schemas';
+import {
+  channelPostState,
+  assertNotStopped,
+  ChannelRunConflict,
+  buildChannelResponseInput,
+} from '@librechat/data-schemas';
 import {
   slackRunActorSchema,
   sameChannelRunActor,
   channelActorMatchesChannel,
+  isPublicRun,
   isSlackAppUnanswered,
   responseReviewDecisionSchema,
   BACKGROUND_SIGN_IN_PATH,
@@ -19,6 +25,7 @@ import {
 } from 'librechat-data-provider';
 import type {
   ChannelRunLease,
+  ChannelRunUnposted,
   ChannelRunLeaseRenewal,
   ChannelResponsePreparation,
   ChannelRunFailureCode,
@@ -104,6 +111,12 @@ export interface ChannelRunDependencies {
   inboundFiles?: ChannelInboundFileService;
   /** Test-only flag permitting loopback http file URLs alongside Slack's HTTPS file hosts. */
   allowLoopbackFileUrls?: boolean;
+  /** Whether a run would use what belongs to its person, so that only they may see it. */
+  usesOwnAccess: (run: ChannelRunRecord) => Promise<boolean>;
+  /** How long a message may wait before its run starts. */
+  getMaxWaitMs?: () => Promise<number>;
+  /** Tells the operator, in plain words, of a fault that nobody in the channel is told. */
+  warn?: (message: string, details?: { channelId: string; runId: string }) => void;
   /** Marks a completed run's conversation with its Slack thread; never throws. */
   stampProvenance?: (run: ChannelRunRecord) => Promise<void>;
 }
@@ -186,6 +199,7 @@ const skipInboundFileBody = z
   })
   .strict();
 const fenceBody = z.object({ fence: fenceSchema }).strict();
+const shownBody = z.object({ fence: fenceSchema, delivered: z.boolean() }).strict();
 const prepareResponseBody = z
   .object({
     fence: fenceSchema,
@@ -338,6 +352,21 @@ const reconcileProgressBody = z
   })
   .strict();
 
+const actionSchema = z.object({
+  actor: actorSchema,
+  revision: id,
+  externalChannelId: id.optional(),
+});
+const decisionSchema = actionSchema.extend({ decision: responseReviewDecisionSchema });
+const postSchema = actionSchema.extend({ withoutFiles: z.literal(true).optional() });
+
+/** Why an answer cannot be posted, as the gateway tells the person who pressed the button. */
+const POST_REFUSALS = {
+  again: 'run_already_posted',
+  failed: 'run_post_failed',
+  gone: 'run_answer_gone',
+} as const;
+
 function withoutSession(summary: ChannelRunSummary): ChannelRunSummary {
   const { session: _previous, ...metrics } = summary;
   return metrics;
@@ -384,6 +413,7 @@ export function channelRunView(run: ChannelRunRecord): ChannelRunView {
         !run.plan?.parts.find((part) => part.operationId === receipt.operationId)?.traceUrl,
     ),
     cancellationRequested: run.cancellationRequested,
+    ...(run.privacy ? { privacy: run.privacy } : {}),
     ...(run.previousExternalMessageKey
       ? { previousExternalMessageKey: run.previousExternalMessageKey }
       : {}),
@@ -507,6 +537,9 @@ export type ChannelRunHandlers = Record<
   | 'stopThread'
   | 'admit'
   | 'claim'
+  | 'tell'
+  | 'shown'
+  | 'post'
   | 'renew'
   | 'yieldLease'
   | 'advance'
@@ -533,7 +566,10 @@ export type ChannelRunHandlers = Record<
 /** The person's memories stay out of an answer that others may read. Only a chat with the app itself,
  *  whose id starts with `D`, has no other readers. */
 export const channelMemory = (run: Pick<ChannelRunRecord, 'admission'>): 'none' | undefined =>
-  run.admission.externalChannelId.startsWith('D') ? undefined : 'none';
+  isDirectMessage(run) ? undefined : 'none';
+
+const isDirectMessage = (run: Pick<ChannelRunRecord, 'admission'>): boolean =>
+  run.admission.externalChannelId.startsWith('D');
 
 export async function hasChannelRunAuthority(
   channel: AgentChannelRecord,
@@ -622,17 +658,19 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
     }
     return view;
   }
-  /** Ends a refused run, unless all it lacks is Slack's answer about an app: that one waits. */
+  /** Ends a refused run, unless all it lacks is Slack's answer about an app: that one waits. True
+   * once it has ended. */
   async function retireAuthorityLost(
     channel: AgentChannelRecord,
     run: ChannelRunRecord,
     fence: Parameters<ChannelRunStorage['markAuthorityLost']>[1],
   ) {
     if (await hasChannelRunAuthority(channel, run, deps.resolvePrincipal, { unanswered: true }))
-      return;
+      return false;
     const stopped = await deps.storage.markAuthorityLost(run.tenantId, fence, now());
-    if ((await deps.retireForAuthorityLoss(stopped)) === 'stopped')
-      await deps.storage.finishAuthorityLost(run.tenantId, fence, now());
+    if ((await deps.retireForAuthorityLoss(stopped)) !== 'stopped') return false;
+    await deps.storage.finishAuthorityLost(run.tenantId, fence, now());
+    return true;
   }
   const guarded = (handler: Parameters<ChannelServiceGuard>[0]) =>
     deps.guard(async (req, res, channel, config) => {
@@ -684,16 +722,22 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
     }
     return { run, fence: fence.data };
   }
+  /**
+   * `bound` for every step that writes where others read: a run that only its person may see, or
+   * that nobody decided yet, gets none of them until the person posts it.
+   */
+  async function boundPublic(...args: Parameters<typeof bound>) {
+    const binding = await bound(...args);
+    if (binding && !isPublicRun(binding.run)) throw new ChannelRunConflict('private_run');
+    return binding;
+  }
   async function actionRun(
     req: Request,
     res: Response,
     channel: AgentChannelRecord,
-    decision = false,
+    schema: typeof actionSchema = actionSchema,
   ) {
-    const schema = z.object({ actor: actorSchema, revision: id, externalChannelId: id.optional() });
-    const parsed = (decision ? schema.extend({ decision: responseReviewDecisionSchema }) : schema)
-      .strict()
-      .safeParse(req.body);
+    const parsed = schema.strict().safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'invalid_run_action' });
       return;
@@ -829,7 +873,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       });
     }),
     submitReview: guarded(async (req, res, channel) => {
-      const run = await actionRun(req, res, channel, true);
+      const run = await actionRun(req, res, channel, decisionSchema);
       if (!run) return;
       if (
         !deps.interactive ||
@@ -943,7 +987,10 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         .json({ runId: result.run.runId, duplicate: result.duplicate });
     }),
     claim: guarded(async (req, res, channel) => {
-      const parsed = z.object({ owner: id }).strict().safeParse(req.body);
+      const parsed = z
+        .object({ owner: id, private: z.literal(true).optional() })
+        .strict()
+        .safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: 'invalid_run_claim' });
         return;
@@ -952,7 +999,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         res.status(204).end();
         return;
       }
-      const run = await deps.storage.claim(
+      let run = await deps.storage.claim(
         channel.tenantId ?? '_',
         channel.channelId,
         parsed.data.owner,
@@ -964,19 +1011,84 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         return;
       }
       if (!(await hasAuthority(channel, run))) {
-        await retireAuthorityLost(channel, run, {
+        const ended = await retireAuthorityLost(channel, run, {
           runId: run.runId,
           owner: run.leaseOwner!,
           epoch: run.leaseEpoch,
         });
-        res.status(204).end();
+        if (ended && run.privacy?.postedAt != null)
+          res.json({ unposted: { admission: run.admission } } satisfies ChannelRunUnposted);
+        else res.status(204).end();
         return;
       }
+      const fence = { runId: run.runId, owner: run.leaseOwner!, epoch: run.leaseEpoch };
+      /** A gateway that cannot show an answer to one person is served as before: in the channel. */
+      const holdsPrivate = parsed.data.private === true;
+      run = await deps.storage.decidePrivacy(run.tenantId, fence, now(), async (undecided) =>
+        !holdsPrivate || isDirectMessage(undecided) ? false : deps.usesOwnAccess(undecided),
+      );
       res.json({
         run: await presentRun(channel, run),
-        fence: { runId: run.runId, owner: run.leaseOwner!, epoch: run.leaseEpoch },
+        fence,
         leaseExpiresAt: run.leaseExpiresAt,
       } satisfies ChannelRunLease);
+    }),
+    tell: guarded(async (req, res, channel) => {
+      const parsed = fenceBody.safeParse(req.body);
+      const binding = await bound(req, res, channel, parsed.success ? parsed.data.fence : null);
+      if (!binding) return;
+      res.json({
+        told: await deps.storage.tellPrivately(channel.tenantId ?? '_', binding.fence, now()),
+      });
+    }),
+    shown: guarded(async (req, res, channel) => {
+      const parsed = shownBody.safeParse(req.body);
+      const binding = await bound(req, res, channel, parsed.success ? parsed.data.fence : null);
+      if (!binding || !parsed.success) return;
+      const { delivered } = parsed.data;
+      const run = await deps.storage.finishPrivate(
+        channel.tenantId ?? '_',
+        binding.fence,
+        now(),
+        delivered,
+      );
+      if (!delivered)
+        deps.warn?.(
+          'Slack took a private answer neither in the channel nor as a direct message. The person finds it in their LibreChat chats.',
+          { channelId: channel.channelId, runId: run.runId },
+        );
+      res.json(await presentRun(channel, run));
+    }),
+    post: guarded(async (req, res, channel) => {
+      const run = await actionRun(req, res, channel, postSchema);
+      if (!run) return;
+      assertNotStopped(run);
+      const state = channelPostState(run);
+      const missing = state === 'ready' && deps.artifacts ? await deps.artifacts.missing(run) : [];
+      if (missing.length && !req.body.withoutFiles) {
+        res.json({
+          run: await presentRun(channel, run),
+          missing: missing.map((part) => part.text),
+        });
+        return;
+      }
+      const result =
+        state === 'ready'
+          ? await deps.storage.postPrivate(
+              run.tenantId,
+              channel.channelId,
+              run.runId,
+              now(),
+              missing.map((part) => part.operationId),
+            )
+          : state;
+      if (result !== 'posting') {
+        res.status(409).json({ error: POST_REFUSALS[result] });
+        return;
+      }
+      const posting = await deps.storage.read(run.tenantId, channel.channelId, run.runId);
+      if (!posting) throw new Error('Posted run is gone');
+      res.status(202).json({ run: await presentRun(channel, posting) });
     }),
     renew: guarded(async (req, res, channel) => {
       const parsed = fenceBody.safeParse(req.body);
@@ -1386,6 +1498,23 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         } satisfies ChannelResponsePreparation);
         return;
       }
+      if (
+        !run.execution?.apiKeyId &&
+        !run.execution?.responseId &&
+        deps.getMaxWaitMs &&
+        now() - run.receivedAt > (await deps.getMaxWaitMs())
+      ) {
+        const settled = await deps.storage.finishUnstartedResponse(
+          channel.tenantId ?? '_',
+          binding.fence,
+          now(),
+          'waited_too_long',
+        );
+        res.json({
+          settled: await presentRun(channel, settled),
+        } satisfies ChannelResponsePreparation);
+        return;
+      }
       /** It ended after the message was admitted. Nothing has run, so the message ends here. */
       const signInUrl = run.execution?.apiKeyId
         ? null
@@ -1500,8 +1629,13 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         result.generationCreatedAt,
       );
       const view = await presentRun(channel, run);
-      if (result.live && run.state === 'executing' && !run.plan) view.live = result.live;
-      if (result.tasks?.length && !run.plan) view.tasks = result.tasks;
+      if (run.state === 'requires_action' && !isPublicRun(run))
+        view.waiting = await deps.storage.countWaiting(run);
+      /** A private run shows nothing of itself before its answer, so none of it leaves the server. */
+      if (isPublicRun(run) && !run.plan) {
+        if (result.live && run.state === 'executing') view.live = result.live;
+        if (result.tasks?.length) view.tasks = result.tasks;
+      }
       res.json(view);
     }),
     plan: guarded(async (req, res, channel) => {
@@ -1512,6 +1646,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       }
       const binding = await bound(req, res, channel, parsed.data.fence);
       if (!binding) return;
+      assertNotStopped(binding.run);
       if (
         parsed.data.plan.parts.some(
           (part) =>
@@ -1549,7 +1684,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         res.status(400).json({ error: 'invalid_progress_plan' });
         return;
       }
-      const binding = await bound(req, res, channel, parsed.data.fence);
+      const binding = await boundPublic(req, res, channel, parsed.data.fence);
       if (!binding) return;
       const { revision, rendererVersion, text } = parsed.data;
       res.json(
@@ -1570,7 +1705,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         res.status(400).json({ error: 'invalid_progress_operation' });
         return;
       }
-      const binding = await bound(req, res, channel, parsed.data.fence);
+      const binding = await boundPublic(req, res, channel, parsed.data.fence);
       if (!binding) return;
       res.json(
         await presentRun(
@@ -1615,7 +1750,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         res.status(400).json({ error: 'invalid_preview_operation' });
         return;
       }
-      const binding = await bound(req, res, channel, parsed.data.fence);
+      const binding = await boundPublic(req, res, channel, parsed.data.fence);
       if (!binding) return;
       res.json(
         await presentRun(
@@ -1687,7 +1822,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         res.status(400).json({ error: 'invalid_delivery_operation' });
         return;
       }
-      const binding = await bound(req, res, channel, parsed.data.fence);
+      const binding = await boundPublic(req, res, channel, parsed.data.fence);
       if (!binding) return;
       const part = binding.run.plan?.parts.find(
         (item) => item.operationId === parsed.data.operationId,
@@ -1717,7 +1852,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         res.status(400).json({ error: 'invalid_upload_checkpoint' });
         return;
       }
-      const binding = await bound(req, res, channel, parsed.data.fence);
+      const binding = await boundPublic(req, res, channel, parsed.data.fence);
       if (!binding) return;
       res.json(
         await presentRun(
@@ -1735,7 +1870,12 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
     }),
     artifact: guarded(async (req, res, channel) => {
       const parsed = fenceBody.safeParse(req.body);
-      const binding = await bound(req, res, channel, parsed.success ? parsed.data.fence : null);
+      const binding = await boundPublic(
+        req,
+        res,
+        channel,
+        parsed.success ? parsed.data.fence : null,
+      );
       if (!binding) return;
       const leased = (run: ChannelRunRecord) =>
         run.leaseOwner === binding.fence.owner &&
@@ -1750,7 +1890,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         return;
       }
       const content = await deps.artifacts.content(binding.run, req.params.artifactId);
-      const refreshed = await bound(req, res, channel, binding.fence);
+      const refreshed = await boundPublic(req, res, channel, binding.fence);
       if (!refreshed) return;
       if (!leased(refreshed.run)) {
         res.status(409).json({ error: 'stale_fence' });
@@ -1813,7 +1953,12 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
     }),
     commit: guarded(async (req, res, channel) => {
       const parsed = fenceBody.safeParse(req.body);
-      const binding = await bound(req, res, channel, parsed.success ? parsed.data.fence : null);
+      const binding = await boundPublic(
+        req,
+        res,
+        channel,
+        parsed.success ? parsed.data.fence : null,
+      );
       if (!binding) return;
       res.json(
         await presentRun(
