@@ -14,6 +14,7 @@ import {
 import type {
   TEndpointsConfig,
   TModelsConfig,
+  MessageFilterPiiConfig,
   EModelEndpoint,
   PluginNote,
   PlaygroundAuthor,
@@ -35,7 +36,7 @@ import {
   assertChatMutationAllowed,
   assertStoredMessageMutationAllowed,
 } from '../protection/messageMutations';
-import { isContentFilterError } from '../middleware/contentFilter';
+import { isContentFilterError, messageFilterErrorBody } from '../middleware/contentFilter';
 import { applyForcedRetention } from '../conversations/retention';
 import { admitSubmission } from '../agents/hooks/submission';
 import { getSafeErrorMetadata } from '../utils/errors';
@@ -53,6 +54,7 @@ type Request = {
 };
 
 type Dependencies = {
+  getLegacyPii?: (req: Request) => MessageFilterPiiConfig | undefined;
   retentionStore: ForcedRetentionStore;
   lease: LeaseDeps;
   resolveAuthor: (
@@ -108,11 +110,10 @@ export function playgroundHandler(
       const parsed = playgroundChange.safeParse(req.body);
       if (!parsed.success) return res.sendStatus(400);
       const { sendUnchecked, ...change } = parsed.data;
-      assertStoredMessageMutationAllowed(req.config.filters, {
-        text: change.text,
-        role: change.role,
-      });
-      assertChatMutationAllowed(req.config.filters, { text: change.text });
+      const legacyPii = deps.getLegacyPii?.(req);
+      const { text, role } = change;
+      assertStoredMessageMutationAllowed(req.config.filters, { text, role }, legacyPii);
+      assertChatMutationAllowed(req.config.filters, { text }, legacyPii);
       const selection = change.role === 'assistant' ? change.selection : undefined;
       const author = selection ? await deps.resolveAuthor(req, selection) : undefined;
       if (author === null) return res.sendStatus(403);
@@ -157,7 +158,8 @@ export function playgroundHandler(
       if ('code' in result) return res.status(409).json(result);
       return res.json(result);
     } catch (error) {
-      if (isContentFilterError(error)) return res.status(error.statusCode).json(error.body);
+      if (isContentFilterError(error))
+        return res.status(error.statusCode).json(messageFilterErrorBody(error));
       if (error instanceof ResourcePermissionsBusyError)
         return res.status(409).json({ code: 'conversation_busy' });
       if (error instanceof ResourcePermissionsUnavailableError) return res.sendStatus(503);

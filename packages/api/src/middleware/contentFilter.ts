@@ -46,6 +46,19 @@ export function contentFilterBlockResponse(finding: ProtectionFinding): ContentF
   };
 }
 
+type MessageBlock =
+  | ContentFilterBlockResponse
+  | { error: 'message_filter_pii_block'; message: string };
+
+/** Chat and stored message writes share the reply for the original message-only policy. */
+export function messageFilterBlockResponse(finding: ProtectionFinding): MessageBlock {
+  if (finding.detectorId !== 'legacy-pattern') return contentFilterBlockResponse(finding);
+  return {
+    error: 'message_filter_pii_block',
+    message: `Message contains ${withArticle(finding.label)}. Remove it and try again.`,
+  };
+}
+
 export function contentFilterModelBoundBlockResponse(
   finding: Pick<ProtectionFinding, 'source' | 'field'>,
 ): ContentFilterBlockResponse {
@@ -62,9 +75,16 @@ export class ContentFilterError extends Error {
   public readonly statusCode = 400;
   public readonly body: ContentFilterBlockResponse;
 
+  readonly #finding: ProtectionFinding;
+
+  get messageBody(): MessageBlock {
+    return messageFilterBlockResponse(this.#finding);
+  }
+
   constructor(finding: ProtectionFinding) {
     const body = contentFilterBlockResponse(finding);
     super(body.message);
+    this.#finding = finding;
     this.name = 'ContentFilterError';
     this.body = body;
     Object.setPrototypeOf(this, ContentFilterError.prototype);
@@ -102,7 +122,14 @@ export function isContentFilterError(
   );
 }
 
+export function messageFilterErrorBody(
+  error: ContentPolicyError,
+): MessageBlock | ContentPolicyError['body'] {
+  return error instanceof ContentFilterError ? error.messageBody : error.body;
+}
+
 export interface CreateContentFilterOptions {
+  readonly blockResponse?: typeof messageFilterBlockResponse;
   readonly messageCount?: number;
   readonly onTraversalFailure?: LocatorTraversalReporter;
   getFilters: (req: ServerRequest) => FiltersConfig | undefined;
@@ -114,6 +141,7 @@ export interface CreateContentFilterOptions {
 }
 
 export function createContentFilter(options: CreateContentFilterOptions): RequestHandler {
+  const blockResponse = options.blockResponse ?? contentFilterBlockResponse;
   return async function contentFilter(
     req: ServerRequest,
     res: ServerResponse,
@@ -181,7 +209,7 @@ export function createContentFilter(options: CreateContentFilterOptions): Reques
         }
         const partialFinding = inspector.inspect(partialFragments);
         if (partialFinding != null) {
-          res.status(400).json(contentFilterBlockResponse(partialFinding));
+          res.status(400).json(blockResponse(partialFinding));
           return;
         }
         if (
@@ -206,6 +234,6 @@ export function createContentFilter(options: CreateContentFilterOptions): Reques
       return;
     }
 
-    res.status(400).json(contentFilterBlockResponse(finding));
+    res.status(400).json(blockResponse(finding));
   };
 }
