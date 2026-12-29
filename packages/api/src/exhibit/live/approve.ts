@@ -33,13 +33,6 @@ export type CheckTool = AskRules<Answer>;
 /** Whether the deployment's rules let a tool run without anybody being asked. */
 export type ApproveTool = AskRules<boolean>;
 
-/** The names that rules can know a tool by: a chat leaves out a server's name at the beginning. */
-function spell({ server, tool }: ToolRequest): string[] {
-  const key = normalizeServerName(server);
-  const names = [tool, stripServerNamePrefix(tool, key)];
-  return [...new Set(names)].map((name) => `${name}${Constants.mcp_delimiter}${key}`);
-}
-
 /**
  * A hook that fails asks in a chat, where the question says so. Here nobody would learn of it, so
  * the tool is denied.
@@ -69,14 +62,22 @@ type NamedCall = Record<string, Record<string, unknown>>;
  */
 async function checkCall(
   { user, config }: ArtifactCaller,
-  { call, profile }: { call: NamedCall; profile?: ToolProfile },
+  {
+    call,
+    profile,
+    restrictOnly = false,
+  }: { call: NamedCall; profile?: ToolProfile; restrictOnly?: boolean },
   signal: AbortSignal,
 ): Promise<Answer> {
   const names = Object.keys(call);
   const aliases: MCPToolAlias[] = names.flatMap((name) =>
     names.filter((other) => other !== name).map((aliasName) => ({ name, aliasName })),
   );
-  const policy = resolveToolApprovalPolicy({ endpoint: config.endpoints?.agents?.toolApproval });
+  const configured = resolveToolApprovalPolicy({
+    endpoint: config.endpoints?.agents?.toolApproval,
+  });
+  const policy =
+    restrictOnly && configured?.enabled ? { ...configured, mode: 'bypass' as const } : configured;
   const wiring = buildHITLRunWiring(
     healToolApprovalPolicy(policy, aliases),
     { userId: user.id, tenantId: user.tenantId, appConfig: config },
@@ -119,15 +120,26 @@ async function checkCall(
   return answers.includes('ask') ? 'ask' : 'allow';
 }
 
-export const checkTool: CheckTool = (caller, request, signal) =>
-  checkCall(
-    caller,
-    {
-      call: Object.fromEntries(spell(request).map((name) => [name, request.args])),
-      profile: { name: 'mcp', input: { name: request.tool, arguments: request.args } },
-    },
-    signal,
-  );
+export const checkTool: CheckTool = async (caller, request, signal) => {
+  const server = normalizeServerName(request.server);
+  const name = `${request.tool}${Constants.mcp_delimiter}${server}`;
+  const short = stripServerNamePrefix(request.tool, server);
+  const profile: ToolProfile = {
+    name: 'mcp',
+    input: { name: request.tool, arguments: request.args },
+  };
+  const actual = checkCall(caller, { call: { [name]: request.args }, profile }, signal);
+  if (short === request.tool) return actual;
+
+  // A shorter spelling can name a different tool. It can tighten the decision, but cannot allow it.
+  const alternate = `${short}${Constants.mcp_delimiter}${server}`;
+  const answers = await Promise.all([
+    actual,
+    checkCall(caller, { call: { [alternate]: request.args }, profile, restrictOnly: true }, signal),
+  ]);
+  if (answers.includes('deny')) return 'deny';
+  return answers.includes('ask') ? 'ask' : 'allow';
+};
 
 /** What the rules say of a program that a person starts by hand. A run may know its tool as Bash. */
 export const checkProgram = (

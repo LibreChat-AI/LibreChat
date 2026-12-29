@@ -68,6 +68,14 @@ describe('approveTool', () => {
     },
   );
 
+  it('grants a prefixed tool only with its own allow rule', async () => {
+    const short = { mode: 'dontAsk', allow: ['run_mcp_warehouse'] };
+    expect(await approve(short, 'run', 'warehouse')).toBe(true);
+    expect(await approve(short, 'warehouse_run', 'warehouse')).toBe(false);
+    const exact = { mode: 'dontAsk', allow: ['warehouse_run_mcp_warehouse'] };
+    expect(await approve(exact, 'warehouse_run', 'warehouse')).toBe(true);
+  });
+
   it('asks the hooks beside the policy, with what the call would send', async () => {
     const hook = jest.fn(async () => ({ decision: 'deny' as const }));
     registerToolApprovalHook(() => hook);
