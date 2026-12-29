@@ -1,3 +1,4 @@
+import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentItem, ItemFilter } from './types';
 import { itemKey } from './selectors';
 
@@ -13,6 +14,7 @@ export interface FilterContext {
    * of one kind from matching a favorite of another kind with the same id.
    */
   favoritedIds?: Set<string>;
+  localize?: (key: TranslationKeys) => string;
 }
 
 function getCategory(item: AgentItem): string | undefined {
@@ -22,9 +24,22 @@ function getCategory(item: AgentItem): string | undefined {
   return undefined;
 }
 
-function matchesSearch(item: AgentItem, search: string): boolean {
+function matchesSearch(
+  item: AgentItem,
+  search: string,
+  localize: FilterContext['localize'],
+): boolean {
   if (!search) return true;
-  const term = search.toLowerCase();
+  const term = search.trim().toLowerCase();
+  if (item.kind === 'builtin' && localize) {
+    return [item.name, item.description].some(
+      (key) =>
+        key &&
+        localize(key as TranslationKeys)
+          .toLowerCase()
+          .includes(term),
+    );
+  }
   if (item.name.toLowerCase().includes(term) || item.description.toLowerCase().includes(term)) {
     return true;
   }
@@ -64,7 +79,7 @@ export function applyFilter(
 ): AgentItem[] {
   return items.filter(
     (item) =>
-      matchesSearch(item, filter.search ?? '') &&
+      matchesSearch(item, filter.search ?? '', context.localize) &&
       matchesKind(item, filter.kind) &&
       matchesCategory(item, filter.category) &&
       matchesView(item, filter.view, context),

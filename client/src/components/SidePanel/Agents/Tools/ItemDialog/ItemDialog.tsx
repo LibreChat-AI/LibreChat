@@ -10,6 +10,7 @@ import { cn } from '~/utils';
 
 interface Props {
   item: AgentItem | null;
+  triggerRef?: React.RefObject<HTMLButtonElement>;
   agentId: string;
   onClose: () => void;
 }
@@ -46,7 +47,7 @@ const returnTarget = ([opener, ...holders]: HTMLElement[]): HTMLElement | null =
   return null;
 };
 
-export default function ItemDialog({ item: selected, agentId, onClose }: Props) {
+export default function ItemDialog({ item: selected, agentId, onClose, triggerRef }: Props) {
   const workspace = useWorkspace();
   // Radix owns the exit animation. Keep the last body and its width until it unmounts.
   const previous = useRef(selected);
@@ -73,7 +74,7 @@ export default function ItemDialog({ item: selected, agentId, onClose }: Props) 
    *  dialog underneath still holds focus, and is undone. */
   const handleOpenAutoFocus = (event: Event) => {
     event.preventDefault();
-    openedFrom.current = focusPath();
+    openedFrom.current = triggerRef?.current ? [triggerRef.current] : focusPath();
     const content = contentRef.current;
     (content?.querySelector<HTMLElement>('[data-autofocus]') ?? content)?.focus();
   };
@@ -92,7 +93,11 @@ export default function ItemDialog({ item: selected, agentId, onClose }: Props) 
   };
 
   return (
-    <OGDialog open={selected !== null} onOpenChange={(next) => !next && onClose()}>
+    <OGDialog
+      triggerRef={triggerRef}
+      open={selected !== null}
+      onOpenChange={(next) => !next && onClose()}
+    >
       <OGDialogContent
         ref={setContent}
         showCloseButton={!workspace || !isServer}

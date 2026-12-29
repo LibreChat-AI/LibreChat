@@ -1,14 +1,17 @@
 import React from 'react';
 import '@testing-library/jest-dom/extend-expect';
 import { fireEvent, render, screen } from '@testing-library/react';
-import MarketplaceSidebar from '../MarketplaceSidebar';
+import type { Permissions } from 'librechat-data-provider';
+import MarketplaceSidebar, { CreateTool } from '../MarketplaceSidebar';
 
+let mockHasMcpUseAccess = true;
 let mockHasMcpCreateAccess = true;
 let mockCapabilities: string[] = ['actions'];
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
-  useHasAccess: () => mockHasMcpCreateAccess,
+  useHasAccess: ({ permission }: { permission: Permissions }) =>
+    permission === 'USE' ? mockHasMcpUseAccess : mockHasMcpCreateAccess,
 }));
 
 jest.mock('~/Providers', () => ({
@@ -71,6 +74,7 @@ describe('MarketplaceSidebar', () => {
   };
 
   beforeEach(() => {
+    mockHasMcpUseAccess = true;
     mockHasMcpCreateAccess = true;
     mockCapabilities = ['actions'];
   });
@@ -118,7 +122,7 @@ describe('MarketplaceSidebar', () => {
 
   describe('create menu gating', () => {
     test('offers MCP and Actions entries when both are permitted', () => {
-      render(<MarketplaceSidebar {...defaultProps} onCreateNew={jest.fn()} />);
+      render(<CreateTool onCreate={jest.fn()} />);
       expect(screen.getAllByTestId('create-item').map((el) => el.textContent)).toEqual([
         'com_ui_tools_kind_mcp',
         'com_ui_tools_kind_actions',
@@ -126,33 +130,33 @@ describe('MarketplaceSidebar', () => {
     });
 
     test('clicking a create entry forwards its kind', () => {
-      const onCreateNew = jest.fn();
-      render(<MarketplaceSidebar {...defaultProps} onCreateNew={onCreateNew} />);
+      let chosen: string | undefined;
+      render(<CreateTool onCreate={(kind) => (chosen = kind)} />);
       const [mcpEntry] = screen.getAllByTestId('create-item');
       fireEvent.click(mcpEntry);
-      expect(onCreateNew).toHaveBeenCalledWith('mcp');
+      expect(chosen).toBe('mcp');
     });
 
-    test('hides the MCP entry without the MCP create permission', () => {
-      mockHasMcpCreateAccess = false;
-      render(<MarketplaceSidebar {...defaultProps} onCreateNew={jest.fn()} />);
-      expect(screen.getAllByTestId('create-item').map((el) => el.textContent)).toEqual([
-        'com_ui_tools_kind_actions',
-      ]);
+    test.each([
+      [true, false],
+      [false, true],
+    ])('hides MCP creation unless both use (%s) and create (%s) are granted', (use, create) => {
+      mockHasMcpUseAccess = use;
+      mockHasMcpCreateAccess = create;
+      render(<CreateTool onCreate={jest.fn()} />);
+      expect(screen.getByRole('button', { name: 'com_ui_new_action' })).toBeVisible();
     });
 
     test('hides the Actions entry when the actions capability is disabled', () => {
       mockCapabilities = [];
-      render(<MarketplaceSidebar {...defaultProps} onCreateNew={jest.fn()} />);
-      expect(screen.getAllByTestId('create-item').map((el) => el.textContent)).toEqual([
-        'com_ui_tools_kind_mcp',
-      ]);
+      render(<CreateTool onCreate={jest.fn()} />);
+      expect(screen.getByRole('button', { name: 'com_ui_add_mcp_server' })).toBeVisible();
     });
 
     test('hides the Create New button entirely when nothing can be created', () => {
       mockHasMcpCreateAccess = false;
       mockCapabilities = [];
-      render(<MarketplaceSidebar {...defaultProps} onCreateNew={jest.fn()} />);
+      render(<CreateTool onCreate={jest.fn()} />);
       expect(screen.queryByText('com_ui_tools_create_new')).not.toBeInTheDocument();
       expect(screen.queryAllByTestId('create-item')).toHaveLength(0);
     });

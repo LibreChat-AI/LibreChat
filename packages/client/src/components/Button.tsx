@@ -77,6 +77,7 @@ type ButtonVariantOptions =
         | 'icon-theme'
         | 'xs'
         | 'sm'
+        | 'sm-touch'
         | 'lg'
         | 'auth'
         | 'auth-action'
@@ -401,6 +402,8 @@ const buttonVariantRecipe = cva(
          */
         xs: 'h-theme-button-xs rounded-md px-2.5 text-xs',
         sm: 'h-theme-button-sm rounded-lg px-3',
+        /** A small filter button with the full touch target on touch screens. */
+        'sm-touch': 'h-theme-button-sm touch:min-h-theme-control-touch rounded-lg px-3',
         lg: 'h-theme-button-lg rounded-lg px-8',
         /** The height of a sign-in form's submit button, the `authButtonHeight` role. */
         auth: 'h-theme-auth-button px-theme-button-x',

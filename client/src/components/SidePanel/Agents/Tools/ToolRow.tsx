@@ -135,7 +135,7 @@ function ToolRowImpl({ item, onInfo, onRemove, secrets, status }: Props) {
               onClick={() => onInfo(item)}
               aria-describedby={hint ? hintId : undefined}
               aria-label={[displayName, status?.label, action].filter(Boolean).join(', ')}
-              className="focus-visible:ring-focus-control flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 text-start focus-visible:ring-2 focus-visible:ring-inset"
+              className="focus-visible:ring-focus-control flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 text-start focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset"
             >
               <span className="relative shrink-0">
                 <RowIcon item={item} />
