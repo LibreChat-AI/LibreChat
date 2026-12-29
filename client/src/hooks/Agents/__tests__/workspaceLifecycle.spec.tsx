@@ -13,6 +13,7 @@ jest.mock('librechat-data-provider', () => {
 });
 jest.mock('~/data-provider', () => ({
   ...jest.requireActual('~/data-provider/CodeEnvironments'),
+  useAgentCatalogPending: () => false,
   useGetStartupConfig: () => ({ data: { codeEnvironmentDecisionVersion: 1 } }),
 }));
 jest.mock('../workspacePreferences', () => ({

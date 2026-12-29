@@ -57,6 +57,11 @@ describe('composer hints', () => {
     },
   );
 
+  it('says that sending waits for the code workspace', () => {
+    render(hints({ awaitingWorkspace: true }));
+    expect(description()).toHaveTextContent('Loading workspace…');
+  });
+
   it('keeps answer mode ahead of upload status', () => {
     const { rerender } = render(hints({ answerModeActive: true }));
     const answer = description()?.textContent;

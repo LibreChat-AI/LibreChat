@@ -359,6 +359,9 @@ const ChatForm = memo(function ChatForm({
   });
   useKeptPauseText(conversationId, textAreaRef, index);
 
+  const codeWorkspace = useCodeWorkspace(conversation, addedConvo);
+  /** A first turn waits until it is known which workspace it runs in. */
+  const awaitingWorkspace = codeWorkspace.state === 'loading' && !codeWorkspace.canSubmit;
   const {
     isPreparing: isPreparingFromUrl,
     settingsError: urlSettingsError,
@@ -367,7 +370,7 @@ const ChatForm = memo(function ChatForm({
     routed,
     textAreaRef,
     routePending,
-    targetReady: target.ready,
+    targetReady: target.ready && !awaitingWorkspace,
     onBeforePrompt: preserveText,
     onPromptSettled: settleText,
   });
@@ -409,7 +412,6 @@ const ChatForm = memo(function ChatForm({
   const isPasteActionPending = pastedTextEdit.isActionPending;
 
   const { submitMessage, submitPrompt } = useSubmitMessage();
-  const codeWorkspace = useCodeWorkspace(conversation, addedConvo);
   const projectNotice = useProjectNotice(conversation, addedConvo);
   const workspaceInSession =
     routed &&
@@ -949,6 +951,7 @@ const ChatForm = memo(function ChatForm({
           canSteer={steering.canSteer && steering.pendingReasoningOverride == null}
           answerModeActive={answerMode.active}
           uploadingCount={uploadingCount}
+          awaitingWorkspace={awaitingWorkspace}
           idleActions={idleActions}
         />
       }
