@@ -64,6 +64,7 @@ import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import { resolveCapabilityTools } from './Tools/items/capabilities';
 import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import { useModelCatalog } from '~/data-provider/Endpoints/models';
+import { hasUnsavedEdits, withStarterDraft } from './Page/unsaved';
 import ResetApprovals from '~/components/Agents/ResetApprovals';
 import { canWriteAccountStorage } from '~/utils/storageOwner';
 import { Section } from '~/components/Workspace/Page/Section';
@@ -76,7 +77,6 @@ import { agentHistoryOpenAtom } from './Page/state';
 import SecretsPage from '~/components/Secrets/Page';
 import { PanelTransition } from '~/components/ui';
 import VersionPanel from './Version/VersionPanel';
-import { hasUnsavedEdits } from './Page/unsaved';
 import useQueuedSave from './Page/queue';
 import PageLoading from './Page/Loading';
 import Leaving from './Page/Leaving';
@@ -1073,9 +1073,19 @@ function AgentPanelBody({
   });
 
   const onSubmit = useCallback(
-    async (data: AgentForm): Promise<SubmitOutcome> => {
+    async (form: AgentForm): Promise<SubmitOutcome> => {
       if (!selectionReady) {
         return 'stopped';
+      }
+      /* The page's free starter line reads as a starter, so every save takes what stands on it,
+         also one that starts while somebody is still typing there. */
+      const starters = workspace ? withStarterDraft(form) : null;
+      const data = starters ? { ...form, conversation_starters: starters } : form;
+      if (starters) {
+        /* Not an edit made while the save runs, which would hold back the chat or the way out. */
+        afterSave.quietly();
+        setValue('conversation_starters', starters, { shouldDirty: true });
+        setValue('conversation_starter_draft', '');
       }
       const supportContactErrors = getSupportContactErrors(data.support_contact, localize);
       if (supportContactErrors.name != null || supportContactErrors.email != null) {
@@ -1127,7 +1137,7 @@ function AgentPanelBody({
       const { provider, model } = basePayload;
 
       if (agent_id) {
-        if (data.avatar_action === 'upload' && isAvatarUploadOnlyDirty(dirtyFields)) {
+        if (data.avatar_action === 'upload' && !starters && isAvatarUploadOnlyDirty(dirtyFields)) {
           try {
             const uploaded = await handleAvatarUpload(agent_id);
             if (uploaded) {
@@ -1213,6 +1223,8 @@ function AgentPanelBody({
       selectionReady,
       setActivePanel,
       setError,
+      setValue,
+      afterSave,
       update,
       showToast,
       startupConfig,
@@ -1378,14 +1390,18 @@ function AgentPanelBody({
   );
   const startChat = useCallback(() => {
     const { dirtyFields: dirty, defaultValues } = methods.formState;
-    if (canEditAgent && hasUnsavedEdits(dirty, getValues(), defaultValues)) {
+    const values = getValues();
+    const unsaved =
+      (workspace && withStarterDraft(values) != null) ||
+      hasUnsavedEdits(dirty, values, defaultValues);
+    if (canEditAgent && unsaved) {
       saveThen(openChat);
       return;
     }
     if (agent_id) {
       openChat(agent_id);
     }
-  }, [agent_id, canEditAgent, getValues, methods, openChat, saveThen]);
+  }, [agent_id, canEditAgent, getValues, methods, openChat, saveThen, workspace]);
 
   const agentSelect = (
     <AgentSelect

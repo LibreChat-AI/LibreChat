@@ -3,6 +3,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { UseFormReturn } from 'react-hook-form';
 import type { AgentForm } from '~/common';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
 import Back from '../Back';
 
 jest.mock('~/hooks', () => ({
@@ -28,7 +29,9 @@ function Harness({ onSaveAndLeave }: { onSaveAndLeave: (leave: () => void) => vo
 function mount(unsaved: boolean, onSaveAndLeave = jest.fn()) {
   render(
     <MemoryRouter initialEntries={['/workspace/agents?agent=agent_1']}>
-      <Harness onSaveAndLeave={onSaveAndLeave} />
+      <WorkspaceContext.Provider value={true}>
+        <Harness onSaveAndLeave={onSaveAndLeave} />
+      </WorkspaceContext.Provider>
     </MemoryRouter>,
   );
   if (unsaved) {
@@ -54,6 +57,13 @@ describe('Back', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'com_agents_editor_leave_keep' }));
     expect(screen.getByTestId('search')).toHaveTextContent('?agent=agent_1');
+  });
+
+  it('asks before a starter still on the free line is dropped', () => {
+    mount(false);
+    act(() => form.setValue('conversation_starter_draft', 'Where is my order?'));
+    fireEvent.click(screen.getByRole('button', { name: 'com_agents_editor_back' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('com_agents_editor_leave_title');
   });
 
   it('leaves at once when the edits are discarded', () => {

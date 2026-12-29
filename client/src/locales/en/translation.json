@@ -1118,6 +1118,7 @@
   "com_agents_editor_saving": "Saving",
   "com_agents_editor_untitled": "Untitled agent",
   "com_agents_editor_version": "Version {{0}}",
+  "com_agents_starters_add": "Add a conversation starter",
   "com_agents_editor_view": "Editor view",
   "com_agents_editor_view_only": "View only",
   "com_agents_editor_view_only_desc": "You can start chats with this agent. Only its editors can change it.",
