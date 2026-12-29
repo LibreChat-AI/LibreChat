@@ -787,6 +787,7 @@ export default function ToolCallGroup({
         <ToolGroupHeader
           label={groupLabel}
           detail={visibleGroupDetail}
+          waiting={hasLiveAskPause}
           note={emptyNote}
           doubt={doubtfulCount > 0 && <DoubtCount count={doubtfulCount} />}
           ariaLabel={groupAriaLabel}
