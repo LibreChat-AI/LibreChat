@@ -1,107 +1,255 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronDown } from 'lucide-react';
-import { PanelRightClose, PanelRightOpen } from 'lucide';
-import {
-  Button,
-  MorphIcon,
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-  disclosureChevronVariants,
-} from '@librechat/client';
-import VersionPanel from '~/components/SidePanel/Agents/Version/VersionPanel';
-import { useLocalize } from '~/hooks';
+import { useId, useMemo, useState, createRef, useRef, useLayoutEffect } from 'react';
+import isEqual from 'lodash/isEqual';
+import * as Ariakit from '@ariakit/react';
+import { Check, ChevronDown } from 'lucide-react';
+import { Button, DropdownPopup, OGDialog, OGDialogTemplate } from '@librechat/client';
+import type { VersionContext, VersionRecord, VersionWithId } from '../Version/types';
+import type { MenuItemProps } from '~/common/menus';
+import type { TranslationKeys } from '~/hooks';
+import { useClockFormat, useLocalize } from '~/hooks';
 
-export interface History {
-  /** The id of the pane beside the form. */
-  paneId: string;
-  open: boolean;
-  onToggle: () => void;
+const fields: [TranslationKeys, string[]][] = [
+  ['com_ui_name', ['name']],
+  ['com_ui_description', ['description']],
+  ['com_ui_category', ['category']],
+  ['com_ui_model', ['provider', 'model', 'sdk_runtime']],
+  ['com_ui_model_parameters', ['model_parameters', 'text_only']],
+  ['com_ui_instructions', ['instructions', 'instructionsPrompt']],
+  ['com_ui_conversation_starters', ['conversation_starters']],
+  ['com_ui_tools_section_title', ['tools', 'capabilities', 'tool_options', 'actions']],
+  ['com_ui_skills', ['skills', 'skills_enabled', 'skills_scope', 'skill_authoring_enabled']],
+  ['com_agents_file_context_label', ['tool_resources']],
+  ['com_ui_support_contact', ['support_contact']],
+  ['com_ui_agent_recursion_limit', ['recursion_limit']],
+  ['com_ui_agent_callers', ['allow_parameter_overrides', 'allow_caller_instructions']],
+];
+
+function changes(
+  version: VersionRecord,
+  previous: VersionRecord | undefined,
+  localize: ReturnType<typeof useLocalize>,
+) {
+  if (!previous) {
+    return [localize('com_ui_created')];
+  }
+  const labels = fields
+    .filter(([, keys]) => keys.some((key) => !isEqual(version[key], previous[key])))
+    .map(([label]) =>
+      label === 'com_ui_name' && version.name
+        ? localize('com_agents_changed_name', { name: version.name })
+        : localize(label).toLocaleLowerCase(),
+    );
+  if (!labels.length) {
+    labels.push(localize('com_agents_other_settings'));
+  }
+  return labels.map((_, index) => {
+    const count = labels.length - index - 1;
+    const names = labels.slice(0, index + 1).join(', ');
+    return count
+      ? localize('com_agents_changed_more', { fields: names, count })
+      : localize('com_agents_changed', { fields: names });
+  });
 }
 
-/** The version the agent is at, which opens its history: in the pane beside the form where the
- *  page has room for one, and below this row where it has not. The stylesheet shows one of the two. */
-export default function Versions({
-  version,
-  history,
-  split,
-}: {
-  version?: number;
-  history: History;
-  /** Whether the page is in two columns, which decides where on it this row stands. */
-  split: boolean;
-}) {
-  const localize = useLocalize();
-  const id = useId();
-  const [unfolded, setUnfolded] = useState(false);
-  const toggle = useRef<HTMLButtonElement>(null);
-  const { open, paneId, onToggle } = history;
-  /* The pane takes width from the form, which can turn it into one column and move this row a
-     long way down the page. Whoever pressed it keeps it in sight. */
+/** Keep the complete list in the accessible name. The visible line fits as many fields as
+ * the menu allows, including the translated suffix in the measured width. */
+function Summary({ choices }: { choices: string[] }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [index, setIndex] = useState(choices.length - 1);
   useLayoutEffect(() => {
-    const button = toggle.current;
-    if (button != null && document.activeElement === button) {
-      button.scrollIntoView?.({ block: 'nearest' });
+    const line = ref.current;
+    if (!line || choices.length < 2) {
+      return;
     }
-  }, [open, split]);
-
-  const numbered = typeof version === 'number' && version > 0;
-  const label = numbered
-    ? localize('com_agents_editor_version', { 0: version })
-    : localize('com_ui_agent_version_history');
-  /* Without a number the button already says what the row is called. */
-  const named = (key: string) => (numbered ? `${id} ${id}-${key}` : `${id}-${key}`);
-  const text = (key: string) => (
-    <span id={`${id}-${key}`} className="truncate">
-      {label}
-    </span>
-  );
+    const fit = () => {
+      const width = line.clientWidth;
+      const last = Array.from(line.children).findLastIndex((item) => item.scrollWidth <= width);
+      setIndex(Math.max(0, last));
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(line);
+    return () => observer.disconnect();
+  }, [choices]);
 
   return (
-    <Collapsible open={unfolded} onOpenChange={setUnfolded}>
-      <div className="flex min-h-9 items-center justify-between gap-4">
-        <h3 id={id} className="text-text-primary min-w-0 truncate text-sm font-medium">
-          {localize('com_ui_agent_version_history')}
-        </h3>
-        <div data-agent-versions="pane" className="shrink-0">
-          <Button
-            ref={toggle}
-            type="button"
-            variant="outline-toggle"
-            size="sm"
-            aria-labelledby={named('pane')}
-            aria-expanded={open}
-            aria-controls={paneId}
-            onClick={onToggle}
+    <span ref={ref} className="text-text-secondary relative truncate text-xs" aria-hidden="true">
+      {choices[index] ?? choices.at(-1)}
+      {choices.length > 1 &&
+        choices.map((text, i) => (
+          <span key={i} className="invisible absolute inset-0 w-max">
+            {text}
+          </span>
+        ))}
+    </span>
+  );
+}
+
+export default function Versions({
+  context,
+  count,
+  pending,
+  failed,
+  retry,
+  restore,
+}: {
+  context: VersionContext;
+  count: string | null;
+  pending: boolean;
+  failed: boolean;
+  retry: () => void;
+  restore: (index: number) => void;
+}) {
+  const localize = useLocalize();
+  const hour12 = useClockFormat();
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const [chosen, setChosen] = useState<{
+    entry: VersionWithId;
+    trigger: React.RefObject<HTMLButtonElement>;
+  } | null>(null);
+  const { versionIds, versions } = context;
+  const triggers = useMemo(
+    () => versionIds.map(() => createRef<HTMLButtonElement>()),
+    [versionIds],
+  );
+  const live = versionIds.find((entry) => entry.isActive);
+  const title = localize('com_ui_agent_version_history');
+  const label = (entry: VersionWithId) =>
+    localize('com_ui_agent_version_title', { versionNumber: entry.originalIndex + 1 });
+  const when = ({ version }: VersionWithId) => {
+    const date = new Date(version.updatedAt ?? version.createdAt);
+    return Number.isNaN(date.getTime())
+      ? localize('com_ui_agent_version_no_date')
+      : date.toLocaleString(undefined, {
+          month: 'short',
+          day: 'numeric',
+          year: date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+          hour12,
+        });
+  };
+
+  if (failed) {
+    return (
+      <div role="alert" className="flex items-center justify-between gap-2 text-sm">
+        {localize('com_ui_agent_version_error')}
+        <Button type="button" variant="outline" size="sm" onClick={retry}>
+          {localize('com_ui_retry')}
+        </Button>
+      </div>
+    );
+  }
+  if (!versionIds.length) {
+    return (
+      <p role="status" className="text-text-secondary text-sm">
+        {localize(pending ? 'com_ui_loading' : 'com_ui_agent_version_empty')}
+      </p>
+    );
+  }
+
+  const items: MenuItemProps[] = !open
+    ? []
+    : versionIds.map((entry) => {
+        const trigger = triggers[entry.id];
+        const { version, isActive } = entry;
+        const action = localize(
+          isActive ? 'com_ui_agent_version_current' : 'com_ui_agent_version_restore',
+        );
+        const date = when(entry);
+        const summary = changes(version, versions[entry.id + 1], localize);
+        return {
+          label: label(entry),
+          ariaLabel: [action, label(entry), date, summary.at(-1)].join(', '),
+          ariaChecked: isActive,
+          ariaRole: 'menuitemradio',
+          hideOnClick: isActive,
+          disabled: pending,
+          ref: trigger,
+          onClick: () => {
+            if (!isActive) {
+              setChosen({ entry, trigger });
+            }
+          },
+          render: (props) => (
+            <button {...props} type="button">
+              <span className="flex w-[min(20rem,calc(100vw-4rem))] min-w-0 items-center gap-2 text-start">
+                <span className="flex min-w-0 flex-1 flex-col gap-1">
+                  <span className="flex items-center justify-between gap-2">
+                    <span className="shrink-0 font-medium">{label(entry)}</span>
+                    <span className="text-text-secondary truncate text-xs">{date}</span>
+                  </span>
+                  <Summary choices={summary} />
+                </span>
+                <span className="size-4 shrink-0" aria-hidden="true">
+                  {isActive && <Check className="size-4" />}
+                </span>
+              </span>
+            </button>
+          ),
+        };
+      });
+
+  return (
+    <section className="flex min-w-0 flex-col gap-2">
+      <h3 id={id} className="text-sm font-medium">
+        {localize('com_ui_agent_version')}
+      </h3>
+      <DropdownPopup
+        portal
+        unmountOnHide
+        focusLoop
+        menuId={id + '-versions'}
+        isOpen={open}
+        setIsOpen={setOpen}
+        items={items}
+        trigger={
+          <Ariakit.MenuButton
+            aria-label={[title, count, live && label(live)].filter(Boolean).join(', ')}
+            render={
+              <Button type="button" variant="outline-toggle" className="w-full justify-start" />
+            }
           >
-            {text('pane')}
-            <MorphIcon icon={open ? PanelRightClose : PanelRightOpen} className="size-4" />
-          </Button>
-        </div>
-        <div data-agent-versions="inline" className="shrink-0">
-          <CollapsibleTrigger asChild>
-            <Button
-              type="button"
-              variant="outline-toggle"
-              size="sm"
-              aria-labelledby={named('inline')}
-            >
-              {text('inline')}
-              <ChevronDown
-                className={disclosureChevronVariants({ expanded: unfolded, className: 'size-4' })}
-                aria-hidden="true"
-              />
-            </Button>
-          </CollapsibleTrigger>
-        </div>
-      </div>
-      <div data-agent-versions="inline">
-        <CollapsibleContent motion="height">
-          <div className="pt-3">
-            <VersionPanel />
-          </div>
-        </CollapsibleContent>
-      </div>
-    </Collapsible>
+            <span className="shrink-0">{live ? label(live) : title}</span>
+            <span className="text-text-secondary ms-auto truncate text-xs">
+              {live && when(live)}
+            </span>
+            <ChevronDown className="size-4 shrink-0" aria-hidden="true" />
+          </Ariakit.MenuButton>
+        }
+      />
+      <OGDialog
+        open={chosen != null}
+        triggerRef={chosen?.trigger}
+        onOpenChange={(next) => {
+          if (!next) setChosen(null);
+        }}
+      >
+        {chosen && (
+          <OGDialogTemplate
+            title={localize('com_ui_agent_version_restore_confirm')}
+            main={
+              <div className="space-y-2 text-sm">
+                <p>{localize('com_ui_agent_version_restore_description')}</p>
+                <p className="wrap-anywhere">
+                  {label(chosen.entry)}, {when(chosen.entry)}
+                </p>
+              </div>
+            }
+            selection={{
+              selectText: localize('com_ui_agent_version_restore'),
+              selectHandler: () => {
+                const entry = versionIds.find((item) => item.version === chosen.entry.version);
+                if (!pending && entry && !entry.isActive) {
+                  restore(entry.id);
+                  setOpen(false);
+                }
+              },
+            }}
+          />
+        )}
+      </OGDialog>
+    </section>
   );
 }

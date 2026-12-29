@@ -207,7 +207,7 @@ test.describe('workspace sections', () => {
     }
   });
 
-  test('the version history pane opens from the version row, stays open after a reload and closes again @scenario:agent-editor-history-pane-toggle-persists', async ({
+  test('the version menu confirms restore and identifies the restored version after reload @scenario:agent-editor-history-pane-toggle-persists', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1800, height: 1000 });
@@ -228,38 +228,35 @@ test.describe('workspace sections', () => {
       }
 
       await page.goto(`/workspace/agents?agent=${encodeURIComponent(id)}`, { timeout: 10000 });
-      const pane = page.getByRole('complementary', { name: 'Version history' });
-      const row = page.getByRole('button', { name: 'Version history Version 3', exact: true });
-      const paneWidth = async () => (await pane.boundingBox())?.width ?? 0;
-
-      await expect(row).toHaveAttribute('aria-expanded', 'false', { timeout: 30000 });
-      await expect(pane).toHaveAttribute('inert', /.*/);
-      await expect.poll(paneWidth).toBeLessThan(2);
-
+      const row = page.getByRole('button', { name: /^Version history/ });
       await row.click();
-      await expect(row).toHaveAttribute('aria-expanded', 'true');
-      await expect(pane).not.toHaveAttribute('inert', /.*/);
-      await expect.poll(paneWidth).toBeGreaterThan(100);
-      await expect(pane.getByRole('list', { name: 'Version history' })).toBeVisible();
-
+      const current = page.getByRole('menuitemradio', { checked: true });
+      await expect(current).toHaveAccessibleName(/Version 3/);
+      const previous = page.getByRole('menuitemradio', { name: /Version 2/ });
+      await previous.click();
+      const confirm = page.getByRole('dialog', { name: /restore this version/i });
+      await expect(confirm).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(previous).toBeFocused();
+      await expect(current).toHaveAccessibleName(/Version 3/);
+      await previous.click();
+      await confirm.getByRole('button', { name: 'Restore', exact: true }).click();
+      await expect(page.locator('#instructions')).toHaveValue(
+        'The second revision of the instructions.',
+      );
       await page.reload();
-      await expect(row).toHaveAttribute('aria-expanded', 'true', { timeout: 30000 });
-      await expect(pane).toBeVisible();
-      expect(await paneWidth()).toBeGreaterThan(100);
-
       await row.click();
-      await expect(row).toHaveAttribute('aria-expanded', 'false');
-      await expect(pane).toHaveAttribute('inert', /.*/);
-      await expect.poll(paneWidth).toBeLessThan(2);
+      await expect(current).toHaveAccessibleName(/Version 2/);
+      await page.keyboard.press('Escape');
+      await expect(row).toBeFocused();
     } finally {
       await deleteAgents(page, id ? [id] : []);
     }
   });
 
-  test('the version row keeps focus and stays in sight when its pane turns the form into one column and back @scenario:agent-editor-history-toggle-keeps-focus', async ({
+  test('the version menu returns focus without moving the editor columns @scenario:agent-editor-history-toggle-keeps-focus', async ({
     page,
   }) => {
-    /** One column with the pane open, two once it is put away: the row moves down the page. */
     await page.setViewportSize({ width: 1300, height: 900 });
     await preferWorkspace(page);
     await page.goto('/c/new', { timeout: 10000 });
@@ -269,7 +266,7 @@ test.describe('workspace sections', () => {
     try {
       id = await createAgent(page, auth, name);
       await page.goto(`/workspace/agents?agent=${encodeURIComponent(id)}`, { timeout: 10000 });
-      const row = page.getByRole('button', { name: 'Version history Version 1', exact: true });
+      const row = page.getByRole('button', { name: /^Version history/ });
       const columns = () =>
         page
           .locator('[data-agent-columns]')
@@ -279,11 +276,10 @@ test.describe('workspace sections', () => {
       expect(await columns()).toBe(2);
       await row.focus();
       await page.keyboard.press('Enter');
-      await expect.poll(columns).toBe(1);
-      await expect(row).toBeFocused();
+      await expect(page.getByRole('menuitemradio', { checked: true })).toBeVisible();
+      await expect.poll(columns).toBe(2);
       await expect(row).toBeInViewport();
-
-      await page.keyboard.press('Enter');
+      await page.keyboard.press('Escape');
       await expect.poll(columns).toBe(2);
       await expect(row).toBeFocused();
       await expect(row).toBeInViewport();
@@ -419,7 +415,7 @@ test.describe('workspace sections', () => {
    * segmented Effort slider takes a keyboard pick inside the modal and the pick survives closing
    * and reopening the dialog.
    */
-  test('the model parameters dialog takes a pick inside the modal and keeps it @scenario:model-parameters-dialog-combobox-and-cache-duration', async ({
+  test('the model parameters panel keeps a pick when reopened @scenario:model-parameters-dialog-combobox-and-cache-duration', async ({
     page,
   }) => {
     await preferWorkspace(page);

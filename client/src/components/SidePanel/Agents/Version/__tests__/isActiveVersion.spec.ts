@@ -22,6 +22,20 @@ describe('isActiveVersion', () => {
     ...overrides,
   });
 
+  test.each(['tools', 'capabilities', 'skills'])(
+    'prefers the saved shape of %s but recognizes an inherited empty list',
+    (key) => {
+      const absent = createVersion({ [key]: undefined });
+      const empty = createVersion({ [key]: [] });
+      const current = createAgentState({ [key]: [], edges: [] });
+      expect(findActiveVersion([absent, empty], current)).toBe(empty);
+      expect(findActiveVersion([absent], current)).toBe(absent);
+      expect(findActiveVersion([empty, absent], createAgentState({ [key]: undefined }))).toBe(
+        absent,
+      );
+    },
+  );
+
   test('returns true for the first version in versions array when currentAgent is null', () => {
     const versions = [
       createVersion({ name: 'First Version' }),

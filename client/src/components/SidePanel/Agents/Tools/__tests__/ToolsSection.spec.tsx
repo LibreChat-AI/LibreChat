@@ -640,7 +640,7 @@ describe('ToolsSection page view (workspace)', () => {
         <ToolsSection agentId="agent_1" />
       </WorkspaceContext.Provider>,
     );
-    expect(screen.getByRole('button', { name: 'com_ui_add_tools' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'com_ui_add_tool' })).toHaveFocus();
   });
 
   test('places Secrets after Skills in page view tab order and preserves it when skills are hidden', () => {

@@ -15,7 +15,6 @@ import type { ReactNode } from 'react';
 import type { InstructionsPromptStatus } from '~/components/SidePanel/Agents/Instructions';
 import type { RemoteChoice } from '~/components/SidePanel/Agents/remote';
 import type { AgentForm, StringOption } from '~/common';
-import type { History } from './Versions';
 import AgentCategorySelector from '~/components/SidePanel/Agents/AgentCategorySelector';
 import { isRemoteChoice, showsLocalTools } from '~/components/SidePanel/Agents/remote';
 import SupportContact from '~/components/SidePanel/Agents/Advanced/SupportContact';
@@ -33,9 +32,9 @@ import { FieldLabel } from '~/components/Workspace/Page/Field';
 import Starters from '~/components/SidePanel/Agents/Starters';
 import { useLocalize, useAgentCapabilities } from '~/hooks';
 import { useAgentPanelContext } from '~/Providers';
+import VersionPanel from '../Version/VersionPanel';
 import Identifiers from './Identifiers';
 import useColumns from './columns';
-import Versions from './Versions';
 import { Panel } from '~/common';
 import Card from './Card';
 
@@ -163,6 +162,7 @@ function Behavior({
           <div className="flex items-center gap-2">
             <div className="min-w-0 flex-1">
               <ModelSelect
+                select
                 providers={providers}
                 invalid={missing}
                 describedBy={missing ? 'agent-model-error' : undefined}
@@ -192,6 +192,7 @@ function Behavior({
               </PopoverTrigger>
               <PopoverPortal>
                 <PopoverContent
+                  data-agent-parameters=""
                   aria-label={localize('com_ui_model_parameters')}
                   side={wide ? 'right' : 'bottom'}
                   sideOffset={8}
@@ -248,10 +249,10 @@ export default function Form({
   /** The remote agents that can stand in for a model, and whether one does. */
   remote: RemoteChoice;
   /** Absent for an agent without one, such as a new agent. */
-  history?: History;
+  history?: boolean;
 }) {
   const localize = useLocalize();
-  const { ref, split } = useColumns(history?.open);
+  const { ref, split } = useColumns();
   const { agentsConfig } = useAgentPanelContext();
   const { contextEnabled } = useAgentCapabilities(agentsConfig?.capabilities);
   const { control, getValues } = useFormContext<AgentForm>();
@@ -297,9 +298,9 @@ export default function Form({
     rest: (
       <Card title={localize('com_ui_advanced')} grow>
         {!starts && automations}
-        <div className="flex flex-col gap-1">
+        <div className="flex min-w-0 flex-col gap-4">
           <SupportContact />
-          {history && <Versions version={agent?.version} history={history} split={split} />}
+          {history && <VersionPanel key={id} />}
           <Identifiers />
         </div>
       </Card>

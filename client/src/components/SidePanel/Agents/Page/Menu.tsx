@@ -87,7 +87,7 @@ export default function Menu({
     },
     {
       label: localize('com_ui_delete_agent'),
-      icon: <Trash2 className="text-text-destructive size-4" aria-hidden="true" />,
+      icon: <Trash2 className="text-text-secondary size-4" aria-hidden="true" />,
       show: canDelete,
       onClick: () => setDeleting(true),
       /** A menu item that opens a dialog keeps the menu mounted and hands the dialog its

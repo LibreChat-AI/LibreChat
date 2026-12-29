@@ -244,9 +244,7 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd, resetKey
           label={localize('com_ui_skills')}
           info={localize('com_ui_skills_info')}
         >
-          {showAddInHeader && (
-            <AddButton label={localize('com_ui_skills_add_row')} onClick={onAdd} />
-          )}
+          <AddButton showLabel label={localize('com_ui_skills_add_row')} onClick={onAdd} />
           <Radio
             options={modeOptions}
             value={mode}
@@ -264,49 +262,24 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd, resetKey
                 action={{ label: localize('com_ui_retry'), onClick: handleRetry }}
               />
             )}
-            {bodyMode === SkillsScope.all && !catalogError && (
-              <div className="flex min-w-0 flex-col">
-                <button
-                  type="button"
-                  onClick={() => setAllExpanded((prev) => !prev)}
-                  aria-expanded={allExpanded}
-                  aria-controls="skills-all-list"
-                  className={cn(
-                    PAGE_ROW,
-                    'hover:bg-surface-secondary focus-visible:ring-focus-control -mx-2 w-[calc(100%+1rem)] text-start transition-colors focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
-                  )}
-                >
-                  <ChevronRight
-                    className={cn(
-                      'text-text-secondary size-4 shrink-0 transition-transform rtl:-scale-x-100',
-                      allExpanded && 'rotate-90 rtl:-rotate-90',
-                    )}
-                    aria-hidden="true"
-                  />
-                  <span className="text-text-primary truncate text-sm">{countLabel}</span>
-                </button>
-                {allExpanded && (
-                  <List
-                    id="skills-all-list"
-                    items={availableSkills}
-                    resetKey={resetKey}
-                    getKey={(item) => item.id}
-                    renderItem={(item) => (
-                      <button
-                        type="button"
-                        onClick={() => onInfo(item)}
-                        className={cn(
-                          PAGE_ROW,
-                          'hover:bg-surface-secondary focus-visible:ring-focus-control w-full min-w-0 text-start transition-none focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
-                        )}
-                      >
-                        <SkillIcon item={item} />
-                        <span className="text-text-secondary truncate text-sm">{item.name}</span>
-                      </button>
-                    )}
-                  />
+            {bodyMode === SkillsScope.all && (
+              <button
+                type="button"
+                onClick={onAdd}
+                className={cn(
+                  PAGE_ROW,
+                  'hover:bg-surface-secondary focus-visible:ring-focus-control -mx-2 w-[calc(100%+1rem)] text-start focus-visible:ring-2 focus-visible:ring-inset',
                 )}
-              </div>
+              >
+                <span className={CHIP}>
+                  <SectionIcons.skills className="size-4" aria-hidden="true" />
+                </span>
+                <span className="text-text-primary truncate text-sm font-medium">
+                  {localize(
+                    catalogLoading && !catalogError ? 'com_ui_loading' : 'com_agents_all_skills',
+                  )}
+                </span>
+              </button>
             )}
             {bodyMode !== SkillsScope.all && (
               <List
@@ -318,6 +291,7 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd, resetKey
                   <div className="hover:bg-surface-secondary flex min-h-12 items-center rounded-lg transition-colors has-[[data-skill-remove]:hover]:bg-transparent">
                     <button
                       type="button"
+                      aria-label={item.name}
                       onClick={() => onInfo(item)}
                       className={cn(
                         PAGE_ROW,
@@ -325,8 +299,15 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd, resetKey
                       )}
                     >
                       <SkillIcon item={item} />
-                      <span className="text-text-primary truncate text-sm font-medium">
-                        {item.name}
+                      <span className="min-w-0">
+                        <span className="text-text-primary block truncate text-sm font-medium">
+                          {item.name}
+                        </span>
+                        {item.description && (
+                          <span className="text-text-secondary block truncate text-xs">
+                            {item.description}
+                          </span>
+                        )}
                       </span>
                     </button>
                     <TooltipAnchor

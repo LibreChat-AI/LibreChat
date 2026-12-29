@@ -1,6 +1,6 @@
 import { memo, useId, useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { Folder, Plus } from 'lucide-react';
+import { Folder, Plus, Upload } from 'lucide-react';
 import { EModelEndpoint, EToolResources } from 'librechat-data-provider';
 import { Button, DropdownPopup, InfoHoverCard, SharePointIcon } from '@librechat/client';
 import type { ExtendedFile } from '~/common';
@@ -35,7 +35,7 @@ function FileContext({
   const { endpointFileConfig, providerValue, endpointType } = useAgentFileConfig();
   const endpointOverride = providerValue || EModelEndpoint.agents;
 
-  const { handleFileChange } = useFileHandlingNoChatContext(
+  const { handleFileChange, handleFiles } = useFileHandlingNoChatContext(
     {
       additionalMetadata: { agent_id, tool_resource: EToolResources.context },
       endpointOverride,
@@ -89,7 +89,7 @@ function FileContext({
     },
   ];
 
-  const addLabel = localize('com_ui_upload_file_context');
+  const addLabel = localize(workspace ? 'com_ui_add_file' : 'com_ui_upload_file_context');
   const fileCount = files.size;
 
   const addControl = sharePointEnabled ? (
@@ -106,7 +106,7 @@ function FileContext({
           render={<Button variant="section-add" className={workspace ? '-me-2' : undefined} />}
         >
           <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-          {localize('com_ui_add')}
+          {workspace ? addLabel : localize('com_ui_add')}
         </Ariakit.MenuButton>
       }
       items={dropdownItems}
@@ -122,7 +122,7 @@ function FileContext({
       onClick={handleLocalFileClick}
     >
       <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-      {localize('com_ui_add')}
+      {workspace ? addLabel : localize('com_ui_add')}
     </Button>
   );
 
@@ -172,9 +172,37 @@ function FileContext({
           setFiles={setFiles}
           agent_id={agent_id}
           tool_resource={EToolResources.context}
-          chipClassName={workspace ? 'bg-transparent' : undefined}
+          chipClassName={workspace ? 'h-auto max-w-full bg-transparent' : undefined}
           Wrapper={({ children }) => <div className="flex flex-wrap gap-2">{children}</div>}
         />
+      )}
+      {workspace && (
+        <div
+          onDragOver={(event) => {
+            if (event.dataTransfer.types.includes('Files')) {
+              event.preventDefault();
+              event.stopPropagation();
+              event.dataTransfer.dropEffect = disabledUploadButton ? 'none' : 'copy';
+            }
+          }}
+          onDrop={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!disabledUploadButton && event.dataTransfer.files.length > 0) {
+              void handleFiles(event.dataTransfer.files);
+            }
+          }}
+        >
+          <button
+            type="button"
+            disabled={disabledUploadButton}
+            onClick={handleLocalFileClick}
+            className="border-border-control text-text-secondary hover:enabled:bg-surface-hover focus-visible:ring-focus-control disabled:text-text-tertiary flex min-h-14 w-full items-center justify-center gap-2 rounded-lg border border-dashed px-3 py-2 text-sm focus-visible:ring-2 disabled:cursor-not-allowed"
+          >
+            <Upload aria-hidden="true" className="size-4 shrink-0" />
+            {localize(disabledUploadButton ? 'com_agents_save_to_upload' : 'com_agents_drop_files')}
+          </button>
+        </div>
       )}
       <input
         multiple={true}

@@ -75,7 +75,7 @@ export default function Instructions({
       <div
         className={cn(
           'flex items-center justify-between gap-3 max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-1',
-          workspace && 'min-h-8',
+          workspace && 'min-h-8 flex-wrap gap-y-1',
         )}
       >
         <Heading
@@ -87,9 +87,18 @@ export default function Instructions({
         >
           {localize('com_ui_instructions')}
         </Heading>
-        <div className="flex shrink-0 items-center gap-2 max-md:contents">
-          <div className="max-md:min-h-11 max-md:min-w-24">
-            <div ref={setActionsContainer} hidden={!isReady || isPromptMode} />
+        <div
+          className={cn(
+            'flex shrink-0 items-center gap-2 max-md:contents',
+            workspace && 'contents',
+          )}
+        >
+          <div className={cn('max-md:min-h-11 max-md:min-w-24', workspace && 'ms-auto')}>
+            <div
+              ref={setActionsContainer}
+              hidden={!workspace && (!isReady || isPromptMode)}
+              className={workspace && (!isReady || isPromptMode) ? 'invisible' : undefined}
+            />
           </div>
           <SourceToggle disabled={!isReady} />
         </div>
@@ -123,6 +132,7 @@ export default function Instructions({
             >
               <VariableEditor
                 id="instructions"
+                variant={workspace ? 'editor' : undefined}
                 actionsContainer={actionsContainer}
                 label={localize('com_ui_instructions')}
                 value={field.value ?? ''}

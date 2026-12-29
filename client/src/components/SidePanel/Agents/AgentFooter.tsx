@@ -230,6 +230,7 @@ export default function AgentFooter({
             (hasAccessToShareAgents || isAdmin) &&
             !permissionsLoading && (
               <GenericGrantAccessDialog
+                showPeople
                 compact
                 resourceDbId={agent?._id}
                 resourceId={agent_id}
