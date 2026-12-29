@@ -203,13 +203,11 @@ export function createBackgroundResponsesHost(
           : null;
       }
       if (deps.jobs.isPublishing(record.responseId)) return null;
-      return (await deps.presence?.canRecover(undefined, record.updatedAt)) ||
-        (await isRestartOrphan(record))
-        ? 'complete'
-        : null;
+      return (await deps.presence?.canRecover(undefined, record.updatedAt)) ? 'complete' : null;
     },
   });
   const retire = createResponseRetirement({
+    presence: deps.presence,
     storage: deps.storage,
     jobs: deps.jobs,
     now: deps.now,
@@ -422,6 +420,8 @@ export function createBackgroundResponsesHost(
     const limited = req && getLimitedKeyId(req);
     const runs = deps.runs;
     return createBackgroundResponseService({
+      presence: deps.presence,
+      jobs: deps.jobs,
       getOwnerText: deps.getOwnerText,
       storage: deps.storage,
       enqueue: queue.enqueue,

@@ -295,6 +295,7 @@ export interface ResponseStorage {
     owner: ResponseOwner,
     responseId: string,
     now: number,
+    options?: { unlessPrepared: boolean },
   ): Promise<StoredResponseRecord | null>;
 }
 
@@ -1185,7 +1186,7 @@ export function createResponseStorage(
         .lean();
       return record ? { ok: true, record } : conflict;
     },
-    async requestCancellation(owner, responseId, now) {
+    async requestCancellation(owner, responseId, now, options) {
       if (!Number.isFinite(now) || now <= 0) throw new TypeError('Invalid cancellation time');
       await model.updateOne(
         {
@@ -1194,6 +1195,7 @@ export function createResponseStorage(
           status: { $in: [...active, 'materializing'] },
           cancellationRequestedAt: { $exists: false },
           pendingTerminal: { $exists: false },
+          ...(options?.unlessPrepared && { preparedTerminal: { $exists: false } }),
         },
         { $set: { cancellationRequestedAt: now } },
       );

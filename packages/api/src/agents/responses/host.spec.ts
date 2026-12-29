@@ -2685,12 +2685,14 @@ it('ends a background response once its server is gone, and never while it lives
 }, 30_000);
 
 it.each([
-  { proof: 'retained', stopped: false, status: 'completed' },
-  { proof: 'expired', stopped: false, status: 'completed' },
-  { proof: 'expired', stopped: true, status: 'cancelled' },
+  { proof: 'retained', stop: 'none', status: 'completed' },
+  { proof: 'expired', stop: 'none', status: 'completed' },
+  { proof: 'expired', stop: 'recorded', status: 'cancelled' },
+  { proof: 'expired', stop: 'late', status: 'completed' },
+  { proof: 'running', stop: 'late', status: 'completed' },
 ])(
-  'recovers after the worker stops with Redis proof $proof and Stop $stopped',
-  async ({ proof, stopped, status }) => {
+  'recovers after the worker stops with Redis proof $proof and Stop $stop',
+  async ({ proof, stop, status }) => {
     let alive = true;
     const presence = {
       id: async () => (alive ? 'worker' : 'survivor'),
@@ -2717,7 +2719,7 @@ it.each([
       const redis = jest.spyOn(GenerationJobManager, 'isRedis', 'get').mockReturnValue(true);
       cleanup.push(async () => redis.mockRestore());
       if (proof === 'expired') await jobStore.deleteJob(responseId);
-      if (stopped)
+      if (stop === 'recorded')
         await scoped(() =>
           storage.requestCancellation(
             { userId: String(user._id), tenantId },
@@ -2734,7 +2736,21 @@ it.each([
       const read = () =>
         scoped(() => storage.read({ userId: String(user._id), tenantId }, responseId));
       expect((await read())?.status).toBe('materializing');
+      // A new Stop after the job disappeared must not change what a later sweep publishes.
+      if (stop === 'late' && proof === 'expired')
+        await scoped(() =>
+          f.host.cancelResponse({ userId: String(user._id), tenantId }, responseId),
+        );
       alive = false;
+      if (proof === 'running') {
+        // The worker died before recording its drain. Redis has not fenced the job yet.
+        await jobStore.updateJob(responseId, { status: 'running', providerDrained: false });
+        await scoped(() =>
+          f.host.cancelResponse({ userId: String(user._id), tenantId }, responseId),
+        );
+        expect((await read())?.cancellationRequestedAt).toBeUndefined();
+        await jobStore.deleteJob(responseId);
+      }
       await Promise.all([1, 2].map(() => runAsSystem(() => recover(25, { found: false }))));
       const saved = await read();
       expect(saved?.status).toBe(status);
