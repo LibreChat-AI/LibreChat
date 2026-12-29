@@ -664,7 +664,7 @@ function formatDocumentBlock(
  * including when it is reached through an OpenAI-compatible gateway. OpenAI Chat
  * Completions accepts only PDF as `file.file_data`, so generated non-PDF binaries
  * (code outputs, tool artifacts) are also skipped there while Responses API keeps
- * its existing behavior.
+ * its existing behavior. Bedrock takes its document formats and any text.
  */
 function filterProviderDocumentFiles(
   provider: Providers,
@@ -673,7 +673,21 @@ function filterProviderDocumentFiles(
   useResponsesApi?: boolean | null,
 ): DocumentInputFile[] {
   if (provider === Providers.BEDROCK) {
-    return files.filter((file) => isBedrockDocumentType(file.type));
+    const processable: DocumentInputFile[] = [];
+    const skipped: string[] = [];
+    for (const file of files) {
+      if (isBedrockDocumentType(file.type) || isAnthropicTextDocumentType(file.type)) {
+        processable.push(file);
+      } else {
+        skipped.push(`"${file.filename}" (${file.type})`);
+      }
+    }
+    if (skipped.length) {
+      logger.warn(
+        `Skipping attachment(s) unsupported by Bedrock document input: ${skipped.join(', ')}`,
+      );
+    }
+    return processable;
   }
 
   if (usesAnthropicDocumentCapabilities(provider, model)) {
@@ -719,6 +733,24 @@ function filterProviderDocumentFiles(
   return processable;
 }
 
+/** A document block for the formats Bedrock reads as documents, and a text part for other text. */
+function formatBedrockDocument(
+  mimeType: string,
+  content: string,
+  filename?: string,
+): DocumentBlock {
+  if (!isBedrockDocumentType(mimeType)) return formatTextDocument(content, filename);
+  /** Raw bytes would serialize as a number array in traces and checkpoints, and a restored
+   *  checkpoint would hold a plain object instead of bytes; base64 stays a string. */
+  return {
+    type: 'file',
+    source_type: 'base64',
+    mime_type: BEDROCK_DOCUMENT_MIME_TYPES[bedrockDocumentFormats[mimeType]],
+    data: content,
+    metadata: { name: getBedrockDocumentName(filename) },
+  };
+}
+
 function getBase64DecodedByteCount(content: string): number {
   let paddingChars = 0;
 
@@ -737,7 +769,8 @@ function getBase64DecodedByteCount(content: string): number {
  * Callers are responsible for pre-filtering `files` to types the endpoint accepts
  * (e.g., via `supportedMimeTypes` in `processAttachments`). This function processes
  * every file it receives and dispatches to the appropriate provider format:
- * - **Bedrock**: Only encodes types in `bedrockDocumentFormats`; all others are skipped.
+ * - **Bedrock**: Encodes types in `bedrockDocumentFormats` as documents and other textual types
+ *   as text; all others are skipped.
  * - **Anthropic**: Only encodes PDFs (base64 source) and textual types (plain-text source);
  *   all others are skipped.
  * - **PDF**: Validated via `validatePdf` before encoding.
@@ -926,9 +959,8 @@ export async function encodeAndFormatDocuments(
       throw new DocumentValidationError('Invalid text document content.');
     }
 
-    if (isBedrock && isBedrockDocumentType(mimeType)) {
+    if (isBedrock) {
       const fileBuffer = strictBuffer ?? Buffer.from(content, 'base64');
-      const format = bedrockDocumentFormats[mimeType];
 
       const validation = await validateBedrockDocument(
         fileBuffer.length,
@@ -950,17 +982,9 @@ export async function encodeAndFormatDocuments(
         vertex,
       );
 
-      /** Raw bytes would serialize as a number array in traces and checkpoints, and a restored
-       *  checkpoint would hold a plain object instead of bytes; base64 stays a string. */
-      const block: DocumentBlock = shared
+      const block = shared
         ? formatSharedDocumentBlock(mimeType, content, file.filename, isGeneratedFile(file))
-        : {
-            type: 'file',
-            source_type: 'base64',
-            mime_type: BEDROCK_DOCUMENT_MIME_TYPES[format],
-            data: content,
-            metadata: { name: getBedrockDocumentName(file.filename) },
-          };
+        : formatBedrockDocument(mimeType, content, file.filename);
       pages ??= readerPages;
       if (pages) Object.assign(block, { [pdfPages]: pages });
       result.documents.push(block);
@@ -1001,7 +1025,7 @@ export async function encodeAndFormatDocuments(
         onSentFile?.(metadata);
         result.files.push(metadata);
       }
-    } else if (isDocSupported && !isBedrock) {
+    } else if (isDocSupported) {
       const decodedByteCount = getBase64DecodedByteCount(content);
       if (configuredFileSizeLimit && decodedByteCount > configuredFileSizeLimit) {
         throw new DocumentValidationError(

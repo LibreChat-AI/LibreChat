@@ -190,9 +190,9 @@ export default function useTextarea({
         return localize('com_endpoint_config_placeholder');
       }
       const currentAgentId = conversation?.agent_id ?? '';
-      if (isAgent && !(currentAgentId && agentsMap?.[currentAgentId])) {
+      if (isAgent) {
         /* No text while the agent is still loading: it may well be there. */
-        if (pending) {
+        if (pending && !agentsMap?.[currentAgentId]) {
           return '';
         }
         if (!currentAgentId || agentGone) {

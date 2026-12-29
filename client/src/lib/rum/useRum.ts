@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
+import {
+  dataService,
+  onAppRevision,
+  getAppliedSettingsRevision,
+  onRumWithholdMessageBodies,
+} from 'librechat-data-provider';
 import type { TRumConfig, TUser } from 'librechat-data-provider';
 import type { HyperDXActionClient } from './diagnostics';
 import type { BrowserConfig } from './browser';
@@ -18,13 +24,17 @@ import { normalizeRumPath } from './routes';
 import { getClientBuildId } from './build';
 
 const PROXY_API_KEY = 'librechat-rum-proxy';
+const PEEK_RETRY_COOLDOWN_MS = 5_000;
 
 let rumProxyToken: string | undefined;
 let rumProxyFetchPatched = false;
+/** Preserves live policy and its revision across remounts while the same startupConfig object stays cached. */
+const liveWithholdByConfig = new WeakMap<TRumConfig, { value: boolean; settings?: string }>();
 
 type HyperDXBrowser = HyperDXActionClient & {
   init: (config: BrowserConfig) => void;
   setGlobalAttributes: (attributes: Record<string, string>) => void;
+  setWithholdMessageBodies?: (value: boolean) => void;
   getSessionId?: () => string | undefined;
   stopSessionRecorder: () => void;
   resumeSessionRecorder: () => void;
@@ -164,7 +174,14 @@ export default function useRum(): void {
   const sampledInitKeyRef = useRef<string | undefined>(undefined);
   const sampledInRef = useRef<boolean>(true);
   const hyperDxRef = useRef<HyperDXBrowser | undefined>(undefined);
+  const browserRef = useRef<HyperDXBrowser | undefined>(undefined);
   const rumConfig = startupConfig?.rum;
+  /** Fail closed until startup config explicitly reports message redaction is off. */
+  const liveWithhold = rumConfig != null ? liveWithholdByConfig.get(rumConfig) : undefined;
+  const withholdMessageBodies =
+    liveWithhold !== undefined ? liveWithhold.value : rumConfig?.withholdMessageBodies !== false;
+  const withholdRef = useRef<boolean>(withholdMessageBodies);
+  withholdRef.current = withholdMessageBodies;
   const replayEnabled =
     (rumConfig?.sessionReplay?.enabled ?? rumConfig?.disableReplay === false) &&
     isReplayRouteAllowed(location.pathname);
@@ -194,6 +211,8 @@ export default function useRum(): void {
 
   useEffect(() => {
     if (!rumConfig) {
+      withholdRef.current = true;
+      browserRef.current?.setWithholdMessageBodies?.(true);
       if (startupConfigFetched) {
         discardEarlyRumQueue();
         stopClientLogs();
@@ -203,6 +222,9 @@ export default function useRum(): void {
     }
 
     if (!shouldInitializeRum(rumConfig, token)) {
+      liveWithholdByConfig.delete(rumConfig);
+      withholdRef.current = true;
+      browserRef.current?.setWithholdMessageBodies?.(true);
       stopClientLogs();
       hyperDxRef.current?.stopSessionRecorder();
       if (rumConfig?.authMode === 'proxy') {
@@ -231,6 +253,7 @@ export default function useRum(): void {
     const getSessionId = () => hyperDxRef.current?.getSessionId?.();
 
     if (initializedKeyRef.current === initKey) {
+      browserRef.current?.setWithholdMessageBodies?.(withholdMessageBodies);
       if (hyperDxRef.current) {
         restoreRumEmitter(hyperDxRef.current);
         if (replayEnabled) {
@@ -242,6 +265,7 @@ export default function useRum(): void {
     }
 
     /* Retire the previous recorder and correlation before accepting new records. */
+    browserRef.current?.setWithholdMessageBodies?.(withholdMessageBodies);
     stopClientLogs();
     hyperDxRef.current?.stopSessionRecorder();
     hyperDxRef.current = undefined;
@@ -266,7 +290,9 @@ export default function useRum(): void {
 
     loadHyperDX()
       .then((HyperDX) => {
+        browserRef.current = HyperDX;
         if (cancelled || initializedKeyRef.current === initKey) {
+          HyperDX.setWithholdMessageBodies?.(withholdRef.current);
           return;
         }
 
@@ -281,6 +307,7 @@ export default function useRum(): void {
           service: config.serviceName,
           tracePropagationTargets: config.tracePropagationTargets,
           url: config.url,
+          withholdMessageBodies: withholdRef.current,
         });
 
         hyperDxRef.current = HyperDX;
@@ -296,7 +323,88 @@ export default function useRum(): void {
     return () => {
       cancelled = true;
     };
-  }, [rumConfig, replayEnabled, startupConfigFetched, token, user]);
+  }, [rumConfig, replayEnabled, startupConfigFetched, token, user, withholdMessageBodies]);
+
+  const rumActive = shouldInitializeRum(rumConfig, token);
+
+  /** Refresh body-withholding policy from RUM response headers or server settings revisions. */
+  useEffect(() => {
+    if (!rumConfig?.advancedNetworkCapture || !rumActive || !sampledInRef.current) {
+      return;
+    }
+    let cancelled = false;
+    let knownSettings =
+      liveWithholdByConfig.get(rumConfig)?.settings ?? getAppliedSettingsRevision();
+    let latestSettings = knownSettings;
+    let failedSettings: string | undefined;
+    let retryAfter = 0;
+    const stopHeader = onRumWithholdMessageBodies((value, settings) => {
+      if (settings) {
+        knownSettings = settings;
+        latestSettings = settings;
+        failedSettings = undefined;
+        retryAfter = 0;
+      }
+      liveWithholdByConfig.set(rumConfig, { value, settings: settings ?? knownSettings });
+      withholdRef.current = value;
+      browserRef.current?.setWithholdMessageBodies?.(value);
+    });
+    const stopRevision = onAppRevision(({ settings, applied }) => {
+      if (!settings) {
+        return;
+      }
+      if (applied) {
+        knownSettings = settings;
+        latestSettings = settings;
+        failedSettings = undefined;
+        retryAfter = 0;
+        return;
+      }
+      if (settings === knownSettings || settings === latestSettings) {
+        return;
+      }
+      if (settings === failedSettings && Date.now() < retryAfter) {
+        return;
+      }
+      latestSettings = settings;
+      liveWithholdByConfig.set(rumConfig, { value: true, settings: knownSettings });
+      withholdRef.current = true;
+      browserRef.current?.setWithholdMessageBodies?.(true);
+      const scheduleRetry = () => {
+        if (cancelled || latestSettings !== settings) {
+          return;
+        }
+        latestSettings = knownSettings;
+        failedSettings = settings;
+        retryAfter = Date.now() + PEEK_RETRY_COOLDOWN_MS;
+      };
+      void dataService
+        .peekStartupConfig()
+        .then(({ data, settings: peekedSettings }) => {
+          if (cancelled || latestSettings !== settings) {
+            return;
+          }
+          if (peekedSettings != null && peekedSettings !== settings) {
+            scheduleRetry();
+            return;
+          }
+          const nextWithhold = data?.rum?.withholdMessageBodies !== false;
+          knownSettings = peekedSettings ?? settings;
+          latestSettings = knownSettings;
+          failedSettings = undefined;
+          retryAfter = 0;
+          liveWithholdByConfig.set(rumConfig, { value: nextWithhold, settings: knownSettings });
+          withholdRef.current = nextWithhold;
+          browserRef.current?.setWithholdMessageBodies?.(nextWithhold);
+        })
+        .catch(scheduleRetry);
+    });
+    return () => {
+      cancelled = true;
+      stopHeader();
+      stopRevision();
+    };
+  }, [rumConfig, rumActive, user?.id]);
 
   useEffect(() => {
     hyperDxRef.current?.setGlobalAttributes(

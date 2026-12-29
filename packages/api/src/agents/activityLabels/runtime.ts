@@ -524,16 +524,16 @@ export function createActivityLabelHook(
   };
 
   return async (batch: PostToolBatchInput, hookSignal?: AbortSignal) => {
+    /** Subagent scopes are skipped (`batch.agentId` set), mirroring the steer
+     *  drain: subagent content is buffered per spawning tool call, so a slot
+     *  claimed here would land in the WRONG transcript (the main message). */
+    if (batch.agentId != null) {
+      return {};
+    }
     const input =
       opts.describeEntries == null
         ? batch
         : { ...batch, entries: opts.describeEntries(batch.entries) };
-    /** Subagent scopes are skipped (`input.agentId` set), mirroring the steer
-     *  drain: subagent content is buffered per spawning tool call, so a slot
-     *  claimed here would land in the WRONG transcript (the main message). */
-    if (input.agentId != null) {
-      return {};
-    }
     if (
       generated >= maxPerRun ||
       input.entries.length === 0 ||
