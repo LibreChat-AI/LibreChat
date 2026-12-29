@@ -115,8 +115,8 @@ function UnifiedSidebar({
   const links = useUnifiedSidebarLinks();
   const isInsightsRoute = isPagePath(location.pathname, INSIGHTS_PATH);
   const isWorkspacePath = isWorkspaceRoute(location.pathname);
-  const workspaceActiveId =
-    presentation === 'workspace' ? workspacePanel(location.pathname) : undefined;
+  const currentPage = workspacePanel(location.pathname);
+  const workspaceActiveId = presentation === 'workspace' ? currentPage : undefined;
   const routeActiveId = isInsightsRoute ? 'insights' : workspaceActiveId;
   /** Like Insights, the marketplace is a full page with its own rail entry: the panel folds away
    *  while it is open, and a panel entry leads back to the chat. */
@@ -471,6 +471,7 @@ function UnifiedSidebar({
             onNewChat={handleCollapse}
             switchToHistory={switchToHistory}
             onLeaveInsights={handleLeaveInsights}
+            currentPage={currentPage}
             routeActiveId={routeActiveId}
           />
           {/* Above the panel rather than inside it: the marketplace is a
@@ -487,7 +488,7 @@ function UnifiedSidebar({
                 className="flex h-full flex-col gap-1 overflow-y-auto p-3"
               >
                 {links.map((link) => {
-                  const isActive = link.id === workspacePanel(location.pathname);
+                  const isActive = link.id === currentPage;
                   return (
                     <Button
                       key={link.id}

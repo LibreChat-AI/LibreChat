@@ -72,9 +72,13 @@ export async function openChatHistory(page: Page) {
   const narrow = (page.viewportSize()?.width ?? Infinity) <= NARROW_MAX_WIDTH;
   if (!narrow) {
     /* The rail button of the panel already showing collapses the sidebar, so it is pressed
-       only to switch panels. */
+       only to switch panels. On a Projects page the rail marks Projects, so there the list
+       itself tells that it is showing. */
     const trigger = page.getByTestId('nav-panel-conversations');
-    if ((await trigger.getAttribute('aria-pressed')) !== 'true') {
+    const list = page
+      .getByLabel('Control panel')
+      .getByRole('region', { name: 'Chats', exact: true });
+    if ((await trigger.getAttribute('aria-pressed')) !== 'true' && !(await list.isVisible())) {
       await trigger.click();
     }
     return;
