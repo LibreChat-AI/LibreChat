@@ -7,68 +7,58 @@ import Row from '~/components/Nav/Settings/Row';
 import { logger } from '~/utils';
 import store from '~/store';
 
-export function BrowserVoiceDropdown({ disabled = false }: { disabled?: boolean }) {
+function VoiceRow({
+  kind,
+  voices,
+  isLoading = false,
+  disabled,
+}: {
+  kind: 'Browser' | 'External';
+  voices: (string | Option)[];
+  isLoading?: boolean;
+  disabled: boolean;
+}) {
   const localize = useLocalize();
-  const { voices = [] } = useTTSBrowser();
   const [voice, setVoice] = useRecoilState(store.voice);
+  const isEmpty = voices.length === 0;
+  const slug = `${kind.toLowerCase()}-voice-dropdown`;
+  const labelId = `${slug}-label`;
 
   const handleVoiceChange = (newValue?: string | Option) => {
-    logger.log('Browser Voice changed:', newValue);
+    logger.log(`${kind} Voice changed:`, newValue);
     const newVoice = typeof newValue === 'string' ? newValue : newValue?.value;
     if (newVoice != null) {
       return setVoice(newVoice.toString());
     }
   };
 
-  const labelId = 'browser-voice-dropdown-label';
-
   return (
     <Row id={labelId} label={localize('com_nav_voice_select')}>
       <Dropdown
-        key={`browser-voice-dropdown-${voices.length}`}
-        value={voice ?? ''}
+        key={`${slug}-${voices.length}`}
+        value={isEmpty ? '' : (voice ?? '')}
         options={voices}
         onChange={handleVoiceChange}
+        placeholder={
+          isEmpty ? localize(isLoading ? 'com_ui_loading' : 'com_nav_voice_none') : undefined
+        }
         minWidth="12.5rem"
         sizeClasses="max-w-[min(25rem,90vw)]"
-        testId="BrowserVoiceDropdown"
+        testId={`${kind}VoiceDropdown`}
         className="z-50"
         aria-labelledby={labelId}
-        disabled={disabled}
+        disabled={disabled || isEmpty}
       />
     </Row>
   );
 }
 
+export function BrowserVoiceDropdown({ disabled = false }: { disabled?: boolean }) {
+  const { voices = [] } = useTTSBrowser();
+  return <VoiceRow kind="Browser" voices={voices} disabled={disabled} />;
+}
+
 export function ExternalVoiceDropdown({ disabled = false }: { disabled?: boolean }) {
-  const localize = useLocalize();
-  const { voices = [] } = useTTSExternal();
-  const [voice, setVoice] = useRecoilState(store.voice);
-
-  const handleVoiceChange = (newValue?: string | Option) => {
-    logger.log('External Voice changed:', newValue);
-    const newVoice = typeof newValue === 'string' ? newValue : newValue?.value;
-    if (newVoice != null) {
-      return setVoice(newVoice.toString());
-    }
-  };
-
-  const labelId = 'external-voice-dropdown-label';
-
-  return (
-    <Row id={labelId} label={localize('com_nav_voice_select')}>
-      <Dropdown
-        key={`external-voice-dropdown-${voices.length}`}
-        value={voice ?? ''}
-        options={voices}
-        onChange={handleVoiceChange}
-        minWidth="12.5rem"
-        sizeClasses="max-w-[min(25rem,90vw)]"
-        testId="ExternalVoiceDropdown"
-        className="z-50"
-        aria-labelledby={labelId}
-        disabled={disabled}
-      />
-    </Row>
-  );
+  const { voices = [], voicesLoading } = useTTSExternal();
+  return <VoiceRow kind="External" voices={voices} isLoading={voicesLoading} disabled={disabled} />;
 }
