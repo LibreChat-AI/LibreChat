@@ -663,6 +663,7 @@ describe('message route conversation ownership filters', () => {
       },
       {
         context: 'POST /api/messages/:conversationId',
+        startsLater: true,
         appendMessageIds: [savedMessage._id],
       },
     );

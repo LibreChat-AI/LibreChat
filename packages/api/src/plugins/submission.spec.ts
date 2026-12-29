@@ -4,6 +4,8 @@ import path from 'path';
 import type { SubmissionVerdict } from '~/agents/hooks/submission';
 import {
   checkPluginSubmission,
+  startDeploymentPluginSession,
+  startsDeploymentPluginSessions,
   getSubmissionPlugins,
   getDeploymentPluginHookCapabilities,
 } from './runtime';
@@ -220,5 +222,108 @@ describe('plugins that read messages', () => {
     expect(await seen()).toHaveLength(2);
     await expect(check('third')).resolves.toMatchObject({ ok: true });
     expect(await seen()).toHaveLength(2);
+  });
+});
+
+describe('plugins with portable hooks', () => {
+  /** Each handler answers with its text, or fails where it has none. */
+  async function writePortable(name: string, events: Record<string, (object | null)[]>) {
+    const root = path.join(pluginsDir, name);
+    await fs.promises.mkdir(root, { recursive: true });
+    await fs.promises.writeFile(
+      path.join(root, 'plugin.json'),
+      JSON.stringify({
+        $schema: pluginSchemaId('plugin', '1.1.0'),
+        name,
+        displayName: `My ${name}`,
+      }),
+    );
+    const hooks: Record<string, object[]> = {};
+    for (const [event, says] of Object.entries(events)) {
+      hooks[event] = says.map((_, index) => ({
+        command: 'node',
+        args: [`\${PLUGIN_ROOT}/${event}-${index}.cjs`],
+      }));
+      await Promise.all(
+        says.map((say, index) =>
+          fs.promises.writeFile(
+            path.join(root, `${event}-${index}.cjs`),
+            SOURCE(say ?? undefined, say ? 0 : 1, false),
+          ),
+        ),
+      );
+    }
+    await fs.promises.writeFile(
+      path.join(root, 'hooks.json'),
+      JSON.stringify({ $schema: pluginSchemaId('hooks', '1.1.0'), hooks }),
+    );
+  }
+
+  const context = (text: string) => ({ additional_context: text });
+
+  it('add text to a message, all of them', async () => {
+    await writePortable('notes', { UserPromptSubmit: [context('One.'), context('Two.')] });
+    await writePlugin('own', { say: { systemMessage: 'x' } });
+    await load();
+    await expect(check('Hello')).resolves.toEqual({
+      ok: true,
+      context: [
+        { plugin: 'My notes', text: 'One.' },
+        { plugin: 'My notes', text: 'Two.' },
+      ],
+    });
+    expect(await seen()).toContainEqual({
+      hook_event_name: 'UserPromptSubmit',
+      session_id: 'chat-1',
+      cwd: '/mnt/data',
+      prompt: 'Hello',
+    });
+  });
+
+  it('refuse a message, also where another handler fails', async () => {
+    await writePortable('guard', {
+      UserPromptSubmit: [null, { decision: 'deny', reason: 'No codenames.' }],
+    });
+    await load();
+    await expect(check('Aurora')).resolves.toEqual({
+      ok: false,
+      code: 'prompt_refused',
+      plugin: 'My guard',
+      reason: 'No codenames.',
+    });
+  });
+
+  it('that fail stop the message, and it can be sent all the same', async () => {
+    await writePortable('broken', { UserPromptSubmit: [null, context('Never seen.')] });
+    await load();
+    await expect(check('Hello')).resolves.toMatchObject({
+      ok: false,
+      code: 'prompt_check_failed',
+      plugin: 'My broken',
+      canSend: true,
+    });
+  });
+
+  it('hear of a chat only when it starts', async () => {
+    await writePortable('style', { SessionStart: [context('Be short.'), null] });
+    await load();
+    expect(getSubmissionPlugins()).toBeUndefined();
+    const start = (due: boolean) =>
+      startDeploymentPluginSession({ sessionId: 'chat-1', isDue: async () => due });
+    await expect(start(false)).resolves.toEqual([]);
+    await expect(start(true)).resolves.toEqual([{ plugin: 'My style', text: 'Be short.' }]);
+    expect(await seen()).toEqual([
+      { hook_event_name: 'SessionStart', session_id: 'chat-1', cwd: '/mnt/data' },
+      { hook_event_name: 'SessionStart', session_id: 'chat-1', cwd: '/mnt/data' },
+    ]);
+  });
+
+  it('without that hook ask nobody whether the chat starts', async () => {
+    await writePortable('notes', { UserPromptSubmit: [context('One.')] });
+    await load();
+    const isDue = jest.fn(async () => true);
+    await expect(startDeploymentPluginSession({ sessionId: 'chat-1', isDue })).resolves.toEqual([]);
+    expect(isDue).not.toHaveBeenCalled();
+    expect(startsDeploymentPluginSessions()).toBe(false);
   });
 });

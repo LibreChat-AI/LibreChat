@@ -24,8 +24,11 @@ export interface MissingGuards {
   count: number;
 }
 
-/** How many guards a document declares. One that cannot be understood may declare a guard. */
-function countGuards(raw: string): number {
+/**
+ * How many guards a document declares. One that cannot be understood may declare a guard. Only our
+ * own format has groups; in a portable document each entry is a handler, whatever is in it.
+ */
+function countGuards(raw: string, hasGroups: boolean): number {
   let document: unknown;
   try {
     document = JSON.parse(raw);
@@ -41,20 +44,23 @@ function countGuards(raw: string): number {
       continue;
     }
     for (const group of Array.isArray(groups) ? groups : [groups]) {
-      const handlers = isPlainObject(group) ? group.hooks : undefined;
+      const handlers = hasGroups && isPlainObject(group) ? group.hooks : undefined;
       count += Array.isArray(handlers) ? handlers.length : 1;
     }
   }
   return count;
 }
 
-async function countDeclared(file: string): Promise<number> {
+async function countDeclared(file: string, hasGroups: boolean): Promise<number> {
   try {
-    return countGuards(await fs.promises.readFile(file, 'utf8'));
+    return countGuards(await fs.promises.readFile(file, 'utf8'), hasGroups);
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 0 : 1;
   }
 }
+
+const countPortable = ({ portableHooks }: LoadedPlugin): number =>
+  (portableHooks?.PreToolUse?.length ?? 0) + (portableHooks?.UserPromptSubmit?.length ?? 0);
 
 const countReady = ({ hooks, dataDirectory }: LoadedPlugin): number =>
   dataDirectory === undefined
@@ -80,13 +86,13 @@ export async function findMissingGuards(
       /** A package of version 1.0.0 can have a file of this name that means something else. */
       const hasPortable =
         plugin === undefined || pluginSchemaVersion('plugin', plugin.manifest.$schema) !== '1.0.0';
-      const [declared, unsupported] = await Promise.all([
-        countDeclared(own),
-        hasPortable ? countDeclared(portable) : 0,
+      const [declared, declaredPortable] = await Promise.all([
+        countDeclared(own, true),
+        hasPortable ? countDeclared(portable, false) : 0,
       ]);
       return [
         { location: own, count: declared - (plugin ? countReady(plugin) : 0) },
-        { location: portable, count: unsupported },
+        { location: portable, count: declaredPortable - (plugin ? countPortable(plugin) : 0) },
       ];
     }),
   );

@@ -7092,6 +7092,8 @@ export type PluginGuardFailure = z.infer<typeof pluginGuardFailureSchema>;
 
 export const DEFAULT_PLUGIN_GUARD_FAILURE: PluginGuardFailure = 'ask';
 
+export const DEFAULT_PLUGIN_HOOK_TIMEOUT_MS = 60_000;
+
 /** The Agent Plugins packages an operator installs in `DEPLOYMENT_PLUGINS_DIR`. */
 export const agentPluginsConfigSchema = z
   .object({
@@ -7104,6 +7106,8 @@ export const agentPluginsConfigSchema = z
      * agent host that has other plugins or hooks than the web process.
      */
     requireGuards: z.boolean().default(false),
+    /** How long one hook of a portable `hooks.json` may run. That format has no limit of its own. */
+    hookTimeoutMs: z.number().int().min(100).max(600_000).default(DEFAULT_PLUGIN_HOOK_TIMEOUT_MS),
   })
   .strict();
 

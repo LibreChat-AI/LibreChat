@@ -1,4 +1,7 @@
+import { HumanMessage } from '@librechat/agents/langchain/messages';
 import {
+  LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
+  readCheckpointMessages,
   resolveCheckpointerConfig,
   getApprovalTtlMs,
   getAgentCheckpointer,
@@ -116,6 +119,43 @@ describe('deleteAgentCheckpoint', () => {
     ).resolves.toEqual({
       threadId: 'conversation-1',
       checkpointIds: [],
+    });
+  });
+});
+
+describe('readCheckpointMessages', () => {
+  const read = (messages: unknown, namespace?: string) => {
+    const getTuple = jest.fn(async () => ({
+      config: {},
+      checkpoint: {
+        v: 1,
+        id: 'checkpoint',
+        ts: '',
+        channel_values: { messages },
+        channel_versions: {},
+        versions_seen: {},
+      },
+    }));
+    return { getTuple, result: readCheckpointMessages({ getTuple }, 'chat-1', namespace) };
+  };
+
+  it('gives back the messages, and none where the run kept nothing', async () => {
+    const message = new HumanMessage('Hello');
+    expect(await read([message, 'odd']).result).toEqual([message]);
+    expect(await read(undefined).result).toEqual([]);
+    const getTuple = async () => undefined;
+    expect(await readCheckpointMessages({ getTuple }, 'chat-1')).toEqual([]);
+  });
+
+  it('looks where the run was kept', async () => {
+    const { getTuple, result } = read([], 'run-1');
+    await result;
+    expect(getTuple).toHaveBeenCalledWith({
+      configurable: expect.objectContaining({
+        thread_id: 'chat-1',
+        checkpoint_ns: '',
+        [LIBRECHAT_CHECKPOINT_NAMESPACE_KEY]: 'run-1',
+      }),
     });
   });
 });

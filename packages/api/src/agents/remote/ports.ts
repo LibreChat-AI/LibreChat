@@ -3,8 +3,13 @@ import type {
   StandardGraph,
   ToolEndCallback as GraphToolEndCallback,
 } from '@librechat/agents';
+import type {
+  AppConfig,
+  UserMethods,
+  MessageMethods,
+  ConversationMethods,
+} from '@librechat/data-schemas';
 import type { Agent, ResourceType, TAttachment, TFile } from 'librechat-data-provider';
-import type { AppConfig, MessageMethods, UserMethods } from '@librechat/data-schemas';
 import type {
   RemoteRunAgents,
   RemoteHandoffDeps,
@@ -189,7 +194,8 @@ export interface RemoteRunDb
     Pick<LoadSkillStatesParams, 'getUserById'>,
     Pick<CheckAccessParams, 'getRoleByName'>,
     Pick<UserMethods, 'isSubagentOwnerAdmissible'>,
-    Pick<MessageMethods, 'addToolRating'>,
+    Pick<MessageMethods, 'addToolRating' | 'findStartNotes'>,
+    Pick<ConversationMethods, 'claimSessionStart' | 'saveStartNotes'>,
     Pick<FileInputHost, 'getOwnedFiles'>,
     Pick<WebHistoryHost, 'getOwnedFileContents'>,
     Pick<RecordUsageDeps, 'spendTokens' | 'spendStructuredTokens'>,

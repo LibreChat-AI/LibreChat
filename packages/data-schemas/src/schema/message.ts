@@ -392,7 +392,7 @@ const messageSchema: Schema<IMessage> = new Schema(
     quotes: { type: [String], default: undefined },
     /** What plugins told the model along with this message. Only the server writes it. */
     pluginContext: {
-      type: [{ _id: false, plugin: String, text: String }],
+      type: [{ _id: false, plugin: String, text: String, isStart: Boolean }],
       default: undefined,
     },
     /** The area of an image this user turn asks to change: the source file and the shapes. */

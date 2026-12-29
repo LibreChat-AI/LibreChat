@@ -164,6 +164,7 @@ export interface ResponseExecutionRuntime {
       | 'discoveredToolNames'
       | 'reviewedToolApprovals'
       | 'sessionStartSource'
+      | 'checkpointNamespace'
       | 'toolApprovalStorage'
       | 'previewFollow'
       | 'toolApprovalAllows'
@@ -998,6 +999,7 @@ export function createResponseExecutionRuntime(
         ...choices,
         ...policy(),
         sessionStartSource: 'resume',
+        checkpointNamespace: admission.resume.checkpointNamespace,
         ...(Array.isArray(discovered) ? { discoveredToolNames: discovered } : {}),
         reviewedToolApprovals: {
           bindings: action.toolApprovalBindings,

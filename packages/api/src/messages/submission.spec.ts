@@ -202,6 +202,17 @@ describe('editing a message', () => {
     expect((await edit({ text: 'Fine' })).update).not.toHaveProperty('pluginContext');
   });
 
+  it('keeps what plugins said as the chat started', async () => {
+    const start = { plugin: 'Guide', text: 'Be brief', isStart: true };
+    const earlier = { pluginContext: [start, { plugin: 'Guard', text: 'Old' }] };
+    const noted = await edit({ text: 'NOTED' }, earlier);
+    expect(noted.update).toMatchObject({ pluginContext: [start, note] });
+    setPluginHookSource(undefined);
+    expect((await edit({ text: 'Fine' }, earlier)).update).toMatchObject({
+      pluginContext: [start],
+    });
+  });
+
   it('shows the stored quotes with the new text', async () => {
     const quotes = ['It is late'];
     expect((await edit({ text: 'And now?' }, { quotes })).sent.status).toBe(200);

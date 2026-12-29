@@ -81,11 +81,11 @@ describe('the guards that plugins declare', () => {
   const guard = (matcher: string) =>
     hooks({ PreToolUse: [{ matcher, hooks: [handler, { ...handler, timeout: 5 }] }] });
 
-  function start(requireGuards: boolean, hooksOn = true) {
+  function start(requireGuards: boolean, hooksOn = true, hookTimeoutMs = 60_000) {
     return initializeDeploymentPlugins({
       projectRoot: base,
       env: {},
-      config: { maxLinkedFiles: 100, onGuardFailure: 'ask', requireGuards },
+      config: { maxLinkedFiles: 100, onGuardFailure: 'ask', requireGuards, hookTimeoutMs },
       ...(hooksOn && { hookCapabilities: commandExecutorCapabilities }),
     });
   }
@@ -101,6 +101,8 @@ describe('the guards that plugins declare', () => {
   });
 
   const latest = { $schema: pluginSchemaId('plugin', '1.1.0') };
+  const portable = (events: Record<string, unknown>) =>
+    JSON.stringify({ $schema: pluginSchemaId('hooks', '1.1.0'), hooks: events });
   it.each<[string, Record<string, string>, Record<string, unknown> | null, boolean, number]>([
     ['hooks are switched off', { [HOOKS]: guard('Bash') }, {}, false, 2],
     ['its tool does not exist here', { [HOOKS]: guard('Glob') }, {}, true, 2],
@@ -130,8 +132,22 @@ describe('the guards that plugins declare', () => {
       1,
     ],
     [
-      'it is portable',
-      { 'hooks.json': hooks({ PreToolUse: [{ command: 'check' }] }) },
+      'it is portable and hooks are switched off',
+      { 'hooks.json': portable({ PreToolUse: [{ command: 'check' }] }) },
+      latest,
+      false,
+      1,
+    ],
+    [
+      'its portable document has a mistake',
+      { 'hooks.json': portable({ PreToolUse: [{ command: 'check', timeout: 5 }] }) },
+      latest,
+      true,
+      1,
+    ],
+    [
+      'its portable document has groups as our own format does',
+      { 'hooks.json': portable({ PreToolUse: [{ command: 'check', hooks: [] }] }) },
       latest,
       true,
       1,
@@ -160,6 +176,11 @@ describe('the guards that plugins declare', () => {
 
   it.each<[string, Record<string, string>, Record<string, unknown>]>([
     ['all are ready', { [HOOKS]: guard('Bash|mcp__github__.*') }, {}],
+    [
+      'all portable ones are ready',
+      { 'hooks.json': portable({ PreToolUse: [{ command: 'check' }] }) },
+      latest,
+    ],
     ['there is none', {}, {}],
     [
       'only a hook that refuses nothing is missing',
@@ -169,6 +190,26 @@ describe('the guards that plugins declare', () => {
     ['a file has the name of portable hooks in version 1.0.0', { 'hooks.json': '{' }, {}],
   ])('are required, and %s: LibreChat starts', async (_case, files, manifest) => {
     await writePlugin('keeper', files, manifest);
+    await expect(start(true)).resolves.toBeDefined();
+  });
+
+  it('are required, and a package has both kinds: each document is counted by itself', async () => {
+    const wrong = portable({ PreToolUse: [{ command: 'check' }, { command: 'check', hooks: [] }] });
+    const right = portable({ PreToolUse: [{ command: 'check' }] });
+    const own = path.join('keeper', 'ai.librechat', 'hooks', 'hooks.json');
+    const other = path.join('keeper', 'hooks.json');
+
+    await writePlugin('keeper', { [HOOKS]: guard('Glob'), 'hooks.json': wrong }, latest);
+    const both = await start(true).catch((error: Error) => error.message);
+    expect(both).toContain(`${own} (2)`);
+    expect(both).toContain(`${other} (1)`);
+
+    await writePlugin('keeper', { [HOOKS]: guard('Glob'), 'hooks.json': right }, latest);
+    const one = await start(true).catch((error: Error) => error.message);
+    expect(one).toContain(`${own} (2)`);
+    expect(one).not.toContain(`${other} (`);
+
+    await writePlugin('keeper', { [HOOKS]: guard('Bash'), 'hooks.json': right }, latest);
     await expect(start(true)).resolves.toBeDefined();
   });
 
@@ -188,6 +229,17 @@ describe('the guards that plugins declare', () => {
     expect(changed).not.toBe(first);
     await writePlugin('other', {});
     expect((await start(false)).fingerprint()).not.toBe(changed);
+  });
+
+  it('give portable guards with another command or time limit another fingerprint', async () => {
+    const seen = new Set<string>();
+    for (const command of ['check', 'other']) {
+      const hooks = portable({ PreToolUse: [{ command }] });
+      await writePlugin('keeper', { 'hooks.json': hooks }, latest);
+      seen.add((await start(false)).fingerprint());
+    }
+    seen.add((await start(false, true, 5_000)).fingerprint());
+    expect(seen.size).toBe(3);
   });
 
   it('give a guard with another condition or another written name another fingerprint', async () => {

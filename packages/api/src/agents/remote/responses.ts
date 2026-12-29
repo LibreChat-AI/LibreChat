@@ -107,6 +107,7 @@ import { formatResponseMessages } from '../responses/continuation';
 import { buildResponseInputChain } from '../responses/persistence';
 import { collectModelBoundAgentFiles } from '../hitl/inspection';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
+import { keepStartNotes, startStored } from '../hooks/start';
 import { createRemoteRunFailure } from '../failures/remote';
 import { createMCPRuntimeRequestBody } from '~/mcp/request';
 import { incompleteResponse } from '../responses/segments';
@@ -529,7 +530,15 @@ export async function runRemoteResponse(
       const asked = isResume
         ? ({ ok: true } as const)
         : await admitRemoteMessage(
-            { messages: inputMessages, userId: principal.userId, sessionId: conversationId },
+            {
+              messages: inputMessages,
+              userId: principal.userId,
+              sessionId: conversationId,
+              start:
+                request.previous_response_id == null
+                  ? { isDue: async () => true }
+                  : startStored(deps.db, principal.userId, conversationId),
+            },
             filterConfig,
           );
       if (!asked.ok) {
@@ -571,7 +580,17 @@ export async function runRemoteResponse(
         instructions: request.instructions,
         messages: [...toA2ARequestMessages(previousMessages), ...inputMessages],
       });
-      const pluginContext = 'pluginContext' in asked ? asked.pluginContext : undefined;
+      const added = 'pluginContext' in asked ? asked.pluginContext : undefined;
+      /** The checkpoint of a resumed run has them. */
+      const pluginContext =
+        request.previous_response_id && !isResume
+          ? await keepStartNotes(
+              added ?? [],
+              previousMessages,
+              () => deps.db.findStartNotes(principal.userId, conversationId),
+              filterConfig,
+            )
+          : added;
       const submitted = withNotes(
         bindStoredClientResults(inputMessages, previousMessages, previousMessageId),
         pluginContext,

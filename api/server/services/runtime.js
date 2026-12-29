@@ -25,6 +25,8 @@ const {
   registerDeploymentPluginHooks,
   getSubmissionPlugins,
   checkPluginSubmission,
+  startDeploymentPluginSession,
+  startsDeploymentPluginSessions,
   registerBackgroundTaskShutdown,
   warnOnUnreachableDeliveryPaths,
   createAgentEventTerminalHandler,
@@ -134,6 +136,8 @@ const startRuntime = async (app, appConfig, { getBudgetMs } = {}) => {
     requiresGuards: requiresDeploymentPluginGuards,
     submissionPlugins: getSubmissionPlugins,
     checkSubmission: checkPluginSubmission,
+    startSession: startDeploymentPluginSession,
+    startsSessions: startsDeploymentPluginSessions,
   });
   await initializeDeploymentSkills({
     projectRoot,

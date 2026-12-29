@@ -4,7 +4,7 @@ import type { PluginDiagnostic, PluginLoadResult } from './types';
 import type { PluginHookCapabilities } from '~/agents/hooks';
 import type { PluginHooksResult } from './hooks';
 import type { ManifestResult } from './manifest';
-import { loadPluginHooks, reportPortableHooks, reportUnexecutedHooks } from './hooks';
+import { loadPluginHooks, loadPortableHooks, reportUnexecutedHooks } from './hooks';
 import { realpathAllowingMissing, resolveWithinRoot } from './paths';
 import { PLUGIN_MANIFEST_FILE, PLUGIN_MCP_FILE } from './constants';
 import { validateManifest } from './manifest';
@@ -206,7 +206,11 @@ export async function loadPlugin(
     loadPluginSkills(realRoot, manifest.name, options.maxLinkedFiles),
     readMcpDocument(realRoot),
     readHooks(realRoot, options.hookCapabilities, dataDirectory),
-    reportPortableHooks(realRoot, version),
+    loadPortableHooks(realRoot, {
+      dataDirectory,
+      declaredVersion: version,
+      enabled: options.hookCapabilities !== undefined,
+    }),
   ]);
 
   const diagnostics: PluginDiagnostic[] = [
@@ -215,7 +219,7 @@ export async function loadPlugin(
     ...skillsResult.diagnostics,
     ...mcpDocument.diagnostics,
     ...hooksResult.diagnostics,
-    ...portableHooks,
+    ...portableHooks.diagnostics,
   ];
 
   const mcpResult =
@@ -237,6 +241,7 @@ export async function loadPlugin(
       skills: skillsResult.skills,
       mcpServers: mcpResult.servers,
       ...(hooksResult.hooks !== undefined && { hooks: hooksResult.hooks }),
+      ...(Object.keys(portableHooks.hooks).length > 0 && { portableHooks: portableHooks.hooks }),
       diagnostics,
     },
   };

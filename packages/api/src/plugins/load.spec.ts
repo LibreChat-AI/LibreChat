@@ -143,11 +143,57 @@ describe('loadPlugin', () => {
   });
 
   describe('portable hooks', () => {
-    it('reports hooks.json of a 1.1.0 package as not run', async () => {
-      await writeManifest({ $schema: pluginSchemaId('plugin', '1.1.0') });
-      await write('hooks.json', '{}');
+    const document = (events: object, version: '1.0.0' | '1.1.0' = '1.1.0') =>
+      JSON.stringify({ $schema: pluginSchemaId('hooks', version), hooks: events });
+
+    beforeEach(() => writeManifest({ $schema: pluginSchemaId('plugin', '1.1.0') }));
+
+    it('are read from hooks.json, with the folders of the plugin filled in', async () => {
+      await write(
+        'hooks.json',
+        document({
+          Stop: [{ command: 'node', args: ['${PLUGIN_ROOT}/end.js', '${PLUGIN_DATA}'] }],
+        }),
+      );
       const result = await load();
-      expect(result.status).toBe('loaded');
+      expect(result).toHaveProperty('plugin.diagnostics', []);
+      expect(result).toHaveProperty('plugin.portableHooks', {
+        Stop: [{ command: 'node', args: [`${root}/end.js`, expect.stringContaining(dataRoot)] }],
+      });
+    });
+
+    it('are left out alone when one has a mistake', async () => {
+      await write(
+        'hooks.json',
+        document({ Stop: [{ command: 'node' }, { command: '' }], Later: [{ command: 'node' }] }),
+      );
+      const result = await load();
+      expect(result).toHaveProperty('plugin.portableHooks', {
+        Stop: [{ command: 'node', args: [] }],
+      });
+      expect(result).toHaveProperty('plugin.diagnostics', [
+        expect.objectContaining({ code: 'hooks_invalid', location: 'hooks.json#/hooks/Stop/1' }),
+        expect.objectContaining({ code: 'hooks_invalid', location: 'hooks.json#/hooks/Later' }),
+      ]);
+    });
+
+    it.each([
+      ['no JSON', '{'],
+      ['of another version', JSON.stringify({ $schema: pluginSchemaId('plugin', '1.0.0') })],
+    ])('do not run when the document is %s, and the rest of the plugin works', async (_, text) => {
+      await write('hooks.json', text);
+      await write('skills/summarize/SKILL.md', skillDocument('summarize'));
+      const result = await load();
+      expect(result).toHaveProperty('plugin.skills.length', 1);
+      expect(result).toHaveProperty('plugin.diagnostics', [
+        expect.objectContaining({ code: 'hooks_invalid', location: 'hooks.json' }),
+      ]);
+    });
+
+    it('are reported when hooks are switched off', async () => {
+      await write('hooks.json', document({ Stop: [{ command: 'node' }] }));
+      const result = await loadPlugin(root, { dataRoot });
+      expect(result).not.toHaveProperty('plugin.portableHooks');
       expect(result).toHaveProperty('plugin.diagnostics', [
         expect.objectContaining({ code: 'hooks_unsupported', location: 'hooks.json' }),
       ]);

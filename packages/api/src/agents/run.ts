@@ -90,6 +90,7 @@ import type { ToolInputValidationError } from '~/agents/toolValidation';
 import type { RunGrantExecution } from '~/agents/authority/execution';
 import type { RunGrantPolicyError } from '~/agents/authority/policy';
 import type { LiveCodeApprovalModeSource } from '~/agents/hitl/byom';
+import type { PluginHookSourceOptions } from '~/agents/hooks/source';
 import type { ScheduledPauseGap } from '~/agents/hitl/admission';
 import type { LangfuseTraceContext } from '~/langfuse/identity';
 import type { ResolvedAlwaysApplySkill } from '~/agents/skills';
@@ -261,6 +262,7 @@ import { getProviderConfig, resolveToolNameMaxLength } from '~/endpoints/config/
 import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hitl/modes';
 import { createSdkAgentRun, resolveSdkAgentBinding, SdkAgentRuntimeError } from './sdk';
 import { interruptToolHandler, supportsRunInterruption } from '~/agents/steering/tools';
+import { getAgentCheckpointer, readCheckpointMessages } from '~/agents/checkpointer';
 import { ARTIFACT_WRITE_TOOL_NAMES, INSPECT_ARTIFACT } from '~/exhibit/tools/names';
 import { formatRunDateContext, hasConversationDateContext } from './contextUpdates';
 import { createSafeUser, createSafeAgent, toSendableParameters } from '~/utils/env';
@@ -279,7 +281,6 @@ import { isObjectOption, isTransportOption } from '~/app/rebinding';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { shareDeferredDefinitions } from '~/agents/deferral';
 import { buildToolApprovalHooks } from '~/agents/hitl/hooks';
-import { getAgentCheckpointer } from '~/agents/checkpointer';
 import { getReasoningReplayTarget } from './reasoningReplay';
 import { usesVertexAI } from '~/endpoints/anthropic/vertex';
 import { getPluginHookSource } from '~/agents/hooks/source';
@@ -3855,9 +3856,11 @@ function registerPluginHooks(
   {
     agent,
     names,
+    readEarlier,
     askDecisionSupported,
     ...context
   }: {
+    readEarlier?: PluginHookSourceOptions['readEarlier'];
     agent: RunAgent | undefined;
     names?: ToolNames;
     askDecisionSupported: boolean;
@@ -3872,6 +3875,7 @@ function registerPluginHooks(
   source.register({
     names,
     registry,
+    readEarlier,
     askDecisionSupported,
     context: {
       ...context,
@@ -3944,6 +3948,7 @@ export async function createRun({
   toolApprovalAllows,
   toolInputValidationErrors,
   sessionStartSource,
+  checkpointNamespace,
   loadSdkRuntime,
   sdkModelHost,
   sdkFiles,
@@ -4152,6 +4157,8 @@ export async function createRun({
   recordGrantDenial?: (error: RunGrantPolicyError) => Promise<boolean>;
   /** Plugin-hook SessionStart lifecycle source: 'startup' (default) or 'resume' on HITL-rebuild paths. */
   sessionStartSource?: string;
+  /** Where the checkpoints of a run that goes on after a pause are kept. */
+  checkpointNamespace?: string;
   /** Request-scoped tool input failures consumed by the completion handler. */
   toolInputValidationErrors?: Map<string, ToolInputValidationError>;
   loadSdkRuntime?: SdkAgentRuntimeLoader;
@@ -4169,6 +4176,14 @@ export async function createRun({
   'tokenCounter' | 'customHandlers' | 'indexTokenCountMap' | 'initialSessions'
 >): Promise<Run<IState>> {
   if (sessionSpend) hitlCapable = false;
+  const threadId = conversationId ?? requestBody?.conversationId;
+  const readEarlier =
+    sessionStartSource === 'resume' && threadId != null
+      ? async () => {
+          const saver = await getAgentCheckpointer(appConfig?.endpoints?.agents?.checkpointer);
+          return saver ? readCheckpointMessages(saver, threadId, checkpointNamespace) : [];
+        }
+      : undefined;
   agents = agents.map((agent) => ({
     ...agent,
     subagents: resolveSubagents(agent.subagents, appConfig?.endpoints?.agents?.capabilities),
@@ -4267,6 +4282,7 @@ export async function createRun({
       agentRequestsAskUserQuestion(agent);
     const hooks = registerPluginHooks(undefined, {
       agent,
+      readEarlier,
       sessionStartSource,
       userId: user?.id,
       askDecisionSupported: false,
@@ -5484,6 +5500,7 @@ export async function createRun({
    */
   hooks = registerPluginHooks(hooks, {
     names,
+    readEarlier,
     agent: agents[0],
     userId: user?.id,
     sessionStartSource,

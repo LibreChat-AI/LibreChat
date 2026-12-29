@@ -29,7 +29,7 @@ interface Dependencies {
   saveConvo: (
     ctx: SaveContext,
     update: Record<string, unknown>,
-    options: { context: string; appendMessageIds?: unknown[] },
+    options: { context: string; startsLater: true; appendMessageIds?: unknown[] },
   ) => Promise<unknown>;
   admitSubmission: typeof admitSubmission;
   toClientMessage: (message: IMessage) => unknown;
@@ -135,6 +135,7 @@ export async function handleMessageSave(
     };
     await deps.saveConvo(ctx, update, {
       context: CONTEXT,
+      startsLater: true,
       ...(saved._id != null && { appendMessageIds: [saved._id] }),
     });
     res.status(201).json(deps.toClientMessage(saved));

@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
+import { DEFAULT_PLUGIN_HOOK_TIMEOUT_MS } from 'librechat-data-provider';
 import type { MCPOptions, PluginGuardFailure, TCustomConfig } from 'librechat-data-provider';
 import type { LoadedPlugin, PluginDiagnostic } from './types';
 import type { PluginHookCapabilities } from '~/agents/hooks';
@@ -60,6 +61,22 @@ export function resolveDeploymentPluginDataDirectory(
   ).directory;
 }
 
+/** The portable hooks of a plugin without the folders of this machine, which another may not have. */
+function describePortableHooks({
+  root,
+  dataDirectory = '',
+  portableHooks = {},
+}: Pick<LoadedPlugin, 'root' | 'dataDirectory' | 'portableHooks'>): unknown {
+  const strip = (value: string): string => {
+    const inRoot = value.replaceAll(root, '${PLUGIN_ROOT}');
+    return dataDirectory ? inRoot.replaceAll(dataDirectory, '${PLUGIN_DATA}') : inRoot;
+  };
+  return Object.entries(portableHooks).map(([event, handlers]) => [
+    event,
+    handlers.map(({ command, args }) => [command, ...args].map(strip)),
+  ]);
+}
+
 /**
  * Holds the plugins installed by the operator. Names are unique across the
  * registry: a later plugin declaring an already-claimed plugin name is refused,
@@ -82,6 +99,8 @@ export class DeploymentPluginRegistry {
     readonly onGuardFailure: PluginGuardFailure | undefined = undefined,
     /** Whether the operator wants no start and no run without every declared guard. */
     readonly requireGuards: boolean = false,
+    /** How long one portable hook may run. */
+    readonly hookTimeoutMs: number = DEFAULT_PLUGIN_HOOK_TIMEOUT_MS,
   ) {
     for (const plugin of loaded) {
       this.add(plugin);
@@ -184,7 +203,7 @@ export class DeploymentPluginRegistry {
     this.digest ??= createHash('sha256')
       .update(
         JSON.stringify([
-          this.plugins.map(({ manifest, hooks }) => [
+          this.plugins.map(({ manifest, hooks, ...plugin }) => [
             manifest.name,
             manifest.version,
             hooks?.plan.entries.map((entry) => [
@@ -196,10 +215,12 @@ export class DeploymentPluginRegistry {
               entry.timeoutMs,
               entry.handler,
             ]),
+            describePortableHooks(plugin),
           ]),
           [...this.skillsByName.keys()],
           [...this.serversByName.keys()],
           this.onGuardFailure,
+          this.hookTimeoutMs,
         ]),
       )
       .digest('base64url');
@@ -259,7 +280,7 @@ export async function loadPluginsFromDirectory(
   directory: string,
   options: DeploymentPluginOptions & { explicitlyConfigured?: boolean } = {},
 ): Promise<DeploymentPluginRegistry> {
-  const { onGuardFailure, requireGuards } = options.config ?? {};
+  const { onGuardFailure, requireGuards, hookTimeoutMs } = options.config ?? {};
   let candidates: string[];
   try {
     candidates = await listPackages(directory);
@@ -268,7 +289,13 @@ export async function loadPluginsFromDirectory(
       (error as NodeJS.ErrnoException).code === 'ENOENT' &&
       options.explicitlyConfigured !== true
     ) {
-      return new DeploymentPluginRegistry(directory, [], onGuardFailure, requireGuards);
+      return new DeploymentPluginRegistry(
+        directory,
+        [],
+        onGuardFailure,
+        requireGuards,
+        hookTimeoutMs,
+      );
     }
     throw new Error(`Deployment plugins directory could not be read: ${directory}`);
   }
@@ -312,6 +339,7 @@ export async function loadPluginsFromDirectory(
     loaded,
     onGuardFailure,
     requireGuards,
+    hookTimeoutMs,
   );
   nextRegistry.addRejection(rejections);
   return nextRegistry;
