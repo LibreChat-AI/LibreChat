@@ -12426,6 +12426,29 @@ describe('the start of a chat', () => {
     expect(await methods.claimSessionStart(user, now)).toBe(false);
   });
 
+  it('keeps what plugins said for a first turn that fails, and out of what people get', async () => {
+    const [conversationId, copied] = [uuidv4(), uuidv4()];
+    const messages = createMessageMethods(mongoose);
+    const notes = [{ plugin: 'Style', text: 'Be kind.', isStart: true }];
+    await methods.bulkSaveConvos([{ user, conversationId, endpoint: EModelEndpoint.agents }]);
+    await methods.saveStartNotes('someone-else', conversationId, notes);
+    expect(await messages.findStartNotes(user, conversationId)).toEqual([]);
+
+    await methods.saveStartNotes(user, conversationId, notes);
+    expect(await messages.findStartNotes(user, conversationId)).toEqual(notes);
+    expect(await messages.findStartNotes('someone-else', conversationId)).toEqual([]);
+    expect(await methods.getConvo(user, conversationId)).not.toHaveProperty('startNotes');
+
+    await methods.saveConvo(
+      { userId: user },
+      { conversationId, startNotes: [] },
+      { unsetFields: { startNotes: 1 } },
+    );
+    expect(await messages.findStartNotes(user, conversationId)).toEqual(notes);
+    await methods.bulkSaveConvos([{ user, conversationId: copied, startNotes: notes }]);
+    expect(await messages.findStartNotes(user, copied)).toEqual([]);
+  });
+
   it('is no field that a save can set or clear', async () => {
     const conversationId = uuidv4();
     await methods.saveConvo({ userId: user }, { conversationId, startDue: true });

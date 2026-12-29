@@ -79,6 +79,8 @@ export interface SessionStart {
   sessionId: string;
   /** Asked only where a plugin wants to know. Whether nobody has told the plugins yet. */
   isDue: () => Promise<boolean>;
+  /** Stores what they say at once, so that a turn that fails later does not lose it. */
+  keep?: (notes: PluginNote[]) => Promise<void>;
 }
 
 /**

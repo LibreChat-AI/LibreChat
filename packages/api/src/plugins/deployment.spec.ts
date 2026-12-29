@@ -145,6 +145,13 @@ describe('the guards that plugins declare', () => {
       true,
       1,
     ],
+    [
+      'its portable document has groups as our own format does',
+      { 'hooks.json': portable({ PreToolUse: [{ command: 'check', hooks: [] }] }) },
+      latest,
+      true,
+      1,
+    ],
   ])('are required, but %s: the start ends', async (_case, files, manifest, hooksOn, count) => {
     await writePlugin('keeper', files, manifest);
     await expect(start(true, hooksOn)).rejects.toThrow(`hooks.json (${count})`);

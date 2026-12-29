@@ -1187,14 +1187,11 @@ export interface MessageMethods {
     kind: 'manual' | 'wakeup';
     claimId: string;
   }): Promise<boolean>;
-  /**
-   * Adds text of plugins to a stored message of a person, or to the newest one in the chat. False
-   * where there is no such message.
-   */
+  /** Adds text of plugins to a stored message of a person. False where there is no such message. */
   addPluginNotes(params: {
     user: string;
     conversationId: string;
-    messageId?: string;
+    messageId: string;
     notes: readonly PluginNote[];
   }): Promise<boolean>;
   /** What plugins said as the chat started. */
@@ -3484,25 +3481,31 @@ export function createMessageMethods(
 
   async function addPluginNotes({
     notes,
-    messageId,
-    ...chat
+    ...message
   }: Parameters<MessageMethods['addPluginNotes']>[0]): Promise<boolean> {
     const Message = mongoose.models.Message as Model<IMessage>;
-    const stored = await Message.findOneAndUpdate(
-      { ...chat, ...(messageId !== undefined && { messageId }), isCreatedByUser: true },
+    const result = await Message.updateOne(
+      { ...message, isCreatedByUser: true },
       { $push: { pluginContext: { $each: [...notes] } } },
-      { sort: { createdAt: -1 }, projection: { _id: 1 } },
-    ).lean();
-    return stored !== null;
+    );
+    return result.matchedCount === 1;
   }
 
   async function findStartNotes(user: string, conversationId: string): Promise<PluginNote[]> {
     const Message = mongoose.models.Message as Model<IMessage>;
-    const stored = await Message.findOne(
-      { user, conversationId, 'pluginContext.isStart': true },
-      { _id: 0, pluginContext: 1 },
-    ).lean();
-    return stored?.pluginContext?.filter((note) => note.isStart === true) ?? [];
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const [stored, chat] = await Promise.all([
+      Message.findOne(
+        { user, conversationId, 'pluginContext.isStart': true },
+        { _id: 0, pluginContext: 1 },
+      ).lean(),
+      /** The message is missing where the first turn failed, or was not stored. */
+      Conversation.findOne({ user, conversationId })
+        .select('startNotes -_id')
+        .lean<Pick<IConversation, 'startNotes'>>(),
+    ]);
+    const notes = stored?.pluginContext?.filter((note) => note.isStart === true);
+    return notes ?? chat?.startNotes ?? [];
   }
 
   /**

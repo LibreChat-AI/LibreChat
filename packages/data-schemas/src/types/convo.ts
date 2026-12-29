@@ -2,6 +2,7 @@ import type {
   CodeApprovalMode,
   CodeEnvironmentMode,
   CodeWorkspaceSelection,
+  PluginNote,
   TConversationChannel,
   TSubagentThreadLineage,
 } from 'librechat-data-provider';
@@ -291,6 +292,7 @@ export interface PlaygroundPublication {
 export interface IConversation extends Document {
   sessionStarted?: boolean;
   startDue?: boolean;
+  startNotes?: PluginNote[];
   importState?: 'pending' | 'cleaning';
   importDigest?: string;
   chatWriteReservations?: string[];

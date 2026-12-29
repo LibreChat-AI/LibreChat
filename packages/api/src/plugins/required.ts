@@ -24,8 +24,11 @@ export interface MissingGuards {
   count: number;
 }
 
-/** How many guards a document declares. One that cannot be understood may declare a guard. */
-function countGuards(raw: string): number {
+/**
+ * How many guards a document declares. One that cannot be understood may declare a guard. Only our
+ * own format has groups; in a portable document each entry is a handler, whatever is in it.
+ */
+function countGuards(raw: string, hasGroups: boolean): number {
   let document: unknown;
   try {
     document = JSON.parse(raw);
@@ -41,16 +44,16 @@ function countGuards(raw: string): number {
       continue;
     }
     for (const group of Array.isArray(groups) ? groups : [groups]) {
-      const handlers = isPlainObject(group) ? group.hooks : undefined;
+      const handlers = hasGroups && isPlainObject(group) ? group.hooks : undefined;
       count += Array.isArray(handlers) ? handlers.length : 1;
     }
   }
   return count;
 }
 
-async function countDeclared(file: string): Promise<number> {
+async function countDeclared(file: string, hasGroups: boolean): Promise<number> {
   try {
-    return countGuards(await fs.promises.readFile(file, 'utf8'));
+    return countGuards(await fs.promises.readFile(file, 'utf8'), hasGroups);
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 0 : 1;
   }
@@ -84,8 +87,8 @@ export async function findMissingGuards(
       const hasPortable =
         plugin === undefined || pluginSchemaVersion('plugin', plugin.manifest.$schema) !== '1.0.0';
       const [declared, declaredPortable] = await Promise.all([
-        countDeclared(own),
-        hasPortable ? countDeclared(portable) : 0,
+        countDeclared(own, true),
+        hasPortable ? countDeclared(portable, false) : 0,
       ]);
       return [
         { location: own, count: declared - (plugin ? countReady(plugin) : 0) },

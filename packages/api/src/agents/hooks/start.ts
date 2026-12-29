@@ -1,10 +1,21 @@
 import { logger } from '@librechat/data-schemas';
+import type { ConversationMethods } from '@librechat/data-schemas';
 import type { PluginNote } from 'librechat-data-provider';
 import type { NoteFilters } from './submission';
 import type { SessionStart } from './source';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { filterPluginNotes } from './submission';
 import { getPluginHookSource } from './source';
+
+/** How a stored chat starts whose first turn is still to come, such as a copy. */
+export const startStored = (
+  db: Pick<ConversationMethods, 'claimSessionStart' | 'saveStartNotes'>,
+  user: string,
+  conversationId: string,
+): Pick<SessionStart, 'isDue' | 'keep'> => ({
+  isDue: () => db.claimSessionStart(user, conversationId),
+  keep: (notes) => db.saveStartNotes(user, conversationId, notes),
+});
 
 /**
  * Tells plugins that a chat starts, once its first message was let through, and gives back what
@@ -14,13 +25,17 @@ export async function startSession(
   start: SessionStart,
   config: NoteFilters | undefined,
 ): Promise<PluginNote[]> {
+  let notes: PluginNote[] = [];
   try {
-    const notes = await getPluginHookSource()?.startSession?.(start);
-    return filterPluginNotes(notes, config).map((note) => ({ ...note, isStart: true }));
+    const said = await getPluginHookSource()?.startSession?.(start);
+    notes = filterPluginNotes(said, config).map((note) => ({ ...note, isStart: true }));
+    if (notes.length > 0) {
+      await start.keep?.(notes);
+    }
   } catch (error) {
-    logger.error('[pluginHooks] Plugins missed a chat that starts', getSafeErrorMetadata(error));
-    return [];
+    logger.error('[pluginHooks] A chat starts without plugins', getSafeErrorMetadata(error));
   }
+  return notes;
 }
 
 interface NotedMessage {

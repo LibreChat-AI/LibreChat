@@ -1236,4 +1236,15 @@ describe('provider items and signed reasoning wire/history helpers', () => {
     expect(withoutForkPrivateFields({ metadata: { mode: 'x' } }).metadata).toEqual({ mode: 'x' });
     expect(withoutForkPrivateFields({ messageId: 'f2' })).not.toHaveProperty('metadata');
   });
+
+  it('keeps what plugins said as the chat started out of a copy, which starts on its own', () => {
+    const start = { plugin: 'Style', text: 'Be short.', isStart: true };
+    const note = { plugin: 'Calendar', text: 'It ships on Friday.' };
+    expect(withoutForkPrivateFields({ pluginContext: [start, note] })).toMatchObject({
+      pluginContext: [note],
+    });
+    expect(withoutForkPrivateFields({ pluginContext: [start] })).not.toHaveProperty(
+      'pluginContext',
+    );
+  });
 });

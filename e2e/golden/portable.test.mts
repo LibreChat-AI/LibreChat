@@ -131,6 +131,10 @@ test('a copy starts once, with the first message sent in it', { timeout }, async
   assert.equal(seen('SessionStart', copied).length, 0);
   await talk(await reply(agent, copied, 'In the copy'));
   await talk(await reply(agent, copied, 'Again in the copy'));
+  assert.deepEqual(
+    requests().map((sent) => count(sent, STYLE)),
+    [1, 1, 1],
+  );
   assert.equal(seen('SessionStart', copied).length, 1);
   const own = (await messages(copied)).find((row) => row.text === 'In the copy');
   assert.deepEqual(own?.pluginContext, START);
@@ -140,11 +144,7 @@ test('a copy starts once, with the first message sent in it', { timeout }, async
 
 test('a copy starts with a changed answer too', { timeout }, async () => {
   const agent = await begin(...say('One', 'Two'));
-  const original = await talk(chat.turn(agent, 'Original'));
-  await harness.store.db
-    .collection('messages')
-    .updateMany({ conversationId: original }, { $unset: { pluginContext: '' } });
-  const copied = await copy(original);
+  const copied = await copy(await talk(chat.turn(agent, 'Original')));
   const { prompt, reply: answer } = await chat.last(copied);
   await talk(
     chat.turn(agent, 'Original', {
@@ -190,11 +190,6 @@ test('every branch keeps what the hook said, and a shortened chat too', { timeou
 test('a copy keeps what the hook said when its first turn asks again', { timeout }, async () => {
   const agent = await begin(...say('One', 'Again', 'Later', 'Remote', 'Last'));
   const original = await talk(chat.turn(agent, 'Original'));
-  const forget = () =>
-    harness.store.db
-      .collection('messages')
-      .updateMany({ conversationId: original }, { $unset: { pluginContext: '' } });
-  await forget();
   const copied = await copy(original);
   const { prompt, reply: answer } = await chat.last(copied);
   await talk(
@@ -219,6 +214,24 @@ test('a copy keeps what the hook said when its first turn asks again', { timeout
     [1, 1, 1, 1, 1],
   );
   for (const session of [copied, other]) assert.equal(seen('SessionStart', session).length, 1);
+});
+
+test('a first turn that fails does not lose what the hook said', { timeout }, async () => {
+  const refuse = { status: 400, message: 'Not today' };
+  const agent = await begin(...say('One'), { refuse }, ...say('Two', 'Three'));
+  const copied = await copy(await talk(chat.turn(agent, 'Original')));
+  const more = { conversation_id: copied, store: true };
+  const failed = await remote.post('completions', ask('completions', agent, 'Remote', more));
+  assert.ok(failed.status >= 400, JSON.stringify(failed.body));
+  await harness.store.settled(() => chat.idle());
+  await talk(await reply(agent, copied, 'In the chat'));
+  const again = await remote.post('completions', ask('completions', agent, 'Again', more));
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.deepEqual(
+    requests().map((sent) => count(sent, STYLE)),
+    [1, 1, 1, 1],
+  );
+  assert.equal(seen('SessionStart', copied).length, 1);
 });
 
 test('a refused message starts no chat and reaches no model', { timeout }, async () => {

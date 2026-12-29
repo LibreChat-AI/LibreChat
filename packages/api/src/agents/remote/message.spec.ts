@@ -7,12 +7,13 @@ const NOTE = { plugin: 'Calendar', text: 'It ships on Friday.' };
 const person = { role: 'user', content: 'When do we ship?' };
 const answer = { role: 'assistant', content: 'Soon.' };
 
+const keep = jest.fn(async () => {});
 const checkSubmission = jest.fn();
 const startSession = jest.fn(async ({ isDue }: SessionStart) => ((await isDue()) ? [START] : []));
 
 const admit = (messages: (typeof person)[], due: boolean) =>
   admitRemoteMessage(
-    { messages, userId: 'user-1', sessionId: 'chat-1', isDue: async () => due },
+    { messages, userId: 'user-1', sessionId: 'chat-1', start: { isDue: async () => due, keep } },
     undefined,
   );
 
@@ -33,6 +34,15 @@ describe('admitRemoteMessage', () => {
   it('puts what plugins say as a conversation starts before what they say about the message', async () => {
     expect(await admit([person], true)).toEqual({ ok: true, pluginContext: [START, NOTE] });
     expect(await admit([person], false)).toMatchObject({ ok: true, pluginContext: [NOTE] });
+  });
+
+  it('stores what they said at the start before the run, and goes on where that fails', async () => {
+    await admit([person], false);
+    expect(keep).not.toHaveBeenCalled();
+    await admit([person], true);
+    expect(keep).toHaveBeenCalledWith([START]);
+    keep.mockRejectedValueOnce(new Error('The database is away'));
+    expect(await admit([person], true)).toEqual({ ok: true, pluginContext: [START, NOTE] });
   });
 
   it('starts nothing with a message that is refused', async () => {

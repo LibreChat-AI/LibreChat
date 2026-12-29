@@ -7877,15 +7877,7 @@ describe('addPluginNotes', () => {
 
     expect(await findStartNotes(target.user, target.conversationId)).toEqual([]);
     const start = { plugin: 'Style', text: 'Be kind.', isStart: true };
-    await Message.create({
-      ...target,
-      messageId: 'newest',
-      isCreatedByUser: true,
-      createdAt: new Date(Date.now() + 1000),
-    });
-    expect(await addPluginNotes({ ...target, notes: [start] })).toBe(true);
-    const [newest] = await Message.find({ messageId: 'newest' }).lean();
-    expect(newest.pluginContext).toEqual([start]);
+    expect(await addPluginNotes({ ...target, messageId: 'question', notes: [start] })).toBe(true);
     expect(await findStartNotes(target.user, target.conversationId)).toEqual([start]);
     expect(await findStartNotes('someone-else', target.conversationId)).toEqual([]);
   });

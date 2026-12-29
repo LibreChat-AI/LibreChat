@@ -150,6 +150,7 @@ const {
   saveConvo,
   addPluginNotes,
   claimSessionStart,
+  saveStartNotes,
   getMessages,
   getConvo,
   getChatProjectGrant,
@@ -1859,7 +1860,7 @@ async function continueRequest({
         conversationId: effectiveConversationId,
         isNew: isNewConvo || req.resolvedConversation === null,
       },
-      { claimSessionStart, addPluginNotes },
+      { claimSessionStart, saveStartNotes, addPluginNotes },
     );
     const preliminaryUserMessage = isCompaction
       ? projectCompactionAnchor({ messageId: parentMessageId, conversationId })

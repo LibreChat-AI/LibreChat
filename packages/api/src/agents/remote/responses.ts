@@ -107,6 +107,7 @@ import { formatResponseMessages } from '../responses/continuation';
 import { buildResponseInputChain } from '../responses/persistence';
 import { collectModelBoundAgentFiles } from '../hitl/inspection';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
+import { keepStartNotes, startStored } from '../hooks/start';
 import { createRemoteRunFailure } from '../failures/remote';
 import { createMCPRuntimeRequestBody } from '~/mcp/request';
 import { incompleteResponse } from '../responses/segments';
@@ -126,7 +127,6 @@ import { collectTurnSkills } from '../skillFiles';
 import { admitRemoteAgentRun } from './admission';
 import { withArticle } from '~/protection/label';
 import { applyContextToAgent } from '../context';
-import { keepStartNotes } from '../hooks/start';
 import { setUpRemoteAgentRun } from './setup';
 import { getModelEndUsage } from '../usage';
 import { buildRunToolSet } from '../tools';
@@ -534,9 +534,10 @@ export async function runRemoteResponse(
               messages: inputMessages,
               userId: principal.userId,
               sessionId: conversationId,
-              isDue: async () =>
-                request.previous_response_id == null ||
-                deps.db.claimSessionStart(principal.userId, conversationId),
+              start:
+                request.previous_response_id == null
+                  ? { isDue: async () => true }
+                  : startStored(deps.db, principal.userId, conversationId),
             },
             filterConfig,
           );

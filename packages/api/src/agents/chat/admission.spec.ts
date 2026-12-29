@@ -12,7 +12,8 @@ const checker = jest.fn<ReturnType<SubmissionChecker>, Parameters<SubmissionChec
 const turn = { text: 'hello', conversationId: 'chat-1', isNew: false };
 const claimSessionStart = jest.fn(async () => false);
 const addPluginNotes = jest.fn(async () => true);
-const deps = { claimSessionStart, addPluginNotes };
+const saveStartNotes = jest.fn(async () => {});
+const deps = { claimSessionStart, saveStartNotes, addPluginNotes };
 const startSession = jest.fn(async ({ isDue }: SessionStart) =>
   (await isDue()) ? [{ plugin: 's', text: 'start' }] : [],
 );
@@ -138,6 +139,7 @@ describe('admitChatTurn', () => {
       await admitChatTurn(req, { ...turn, isNew: true }, deps);
       expect(readChatTurnState(req).pluginContext).toEqual([start, note]);
       expect(claimSessionStart).not.toHaveBeenCalled();
+      expect(saveStartNotes).not.toHaveBeenCalled();
     });
 
     it('with the first message of a copy, and only once', async () => {
@@ -146,6 +148,7 @@ describe('admitChatTurn', () => {
       await admitChatTurn(first, turn, deps);
       await admitChatTurn(second, turn, deps);
       expect(claimSessionStart).toHaveBeenCalledWith('user-1', 'chat-1');
+      expect(saveStartNotes.mock.calls).toEqual([['user-1', 'chat-1', [start]]]);
       expect(readChatTurnState(first).pluginContext).toEqual([start, note]);
       expect(readChatTurnState(second).pluginContext).toEqual([note]);
     });

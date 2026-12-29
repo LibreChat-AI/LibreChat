@@ -2,14 +2,14 @@ import { logger } from '@librechat/data-schemas';
 import { pluginNoteSchema } from 'librechat-data-provider';
 import type { AppConfig, AllMethods } from '@librechat/data-schemas';
 import type { PluginNote } from 'librechat-data-provider';
+import { keepStartNotes, startSession, startStored } from '~/agents/hooks/start';
 import { admitSubmission, filterPluginNotes } from '~/agents/hooks/submission';
-import { keepStartNotes, startSession } from '~/agents/hooks/start';
 import { readChatTurnState, updateChatTurnState } from './state';
 import { SubmissionRefusedError } from '~/agents/hooks/refusal';
 import { readChatTurnOrigin } from './origin';
 import { isAnswerEdit } from '../turn';
 
-type AdmissionDeps = Pick<AllMethods, 'claimSessionStart' | 'addPluginNotes'>;
+type AdmissionDeps = Pick<AllMethods, 'claimSessionStart' | 'saveStartNotes' | 'addPluginNotes'>;
 
 interface TurnRequest {
   body?: {
@@ -60,7 +60,7 @@ async function keepNotes(
 export async function admitChatTurn(
   req: TurnRequest,
   { text, conversationId, isNew }: ChatTurn,
-  { claimSessionStart, addPluginNotes }: AdmissionDeps,
+  deps: AdmissionDeps,
 ): Promise<void> {
   const { quotes, compact, sendUnchecked } = req.body ?? {};
   if (compact === true) {
@@ -71,15 +71,16 @@ export async function admitChatTurn(
     startSession(
       {
         sessionId: conversationId,
-        isDue: async () =>
-          isNew || (userId !== undefined && (await claimSessionStart(userId, conversationId))),
+        ...(isNew || userId === undefined
+          ? { isDue: async () => isNew }
+          : startStored(deps, userId, conversationId)),
       },
       req.config,
     );
   if (isAnswerEdit(req.body)) {
     const notes = await start();
     if (notes.length > 0) {
-      await keepNotes(req, conversationId, notes, addPluginNotes);
+      await keepNotes(req, conversationId, notes, deps.addPluginNotes);
     }
     return;
   }
