@@ -20,9 +20,18 @@ function VoiceRow({
 }) {
   const localize = useLocalize();
   const [voice, setVoice] = useRecoilState(store.voice);
-  const isEmpty = voices.length === 0;
   const slug = `${kind.toLowerCase()}-voice-dropdown`;
   const labelId = `${slug}-label`;
+
+  if (voices.length === 0) {
+    return (
+      <Row id={labelId} label={localize('com_nav_voice_select')}>
+        <span role="status" aria-labelledby={labelId} className="text-text-secondary text-sm">
+          {localize(isLoading ? 'com_ui_loading' : 'com_nav_voice_none')}
+        </span>
+      </Row>
+    );
+  }
 
   const handleVoiceChange = (newValue?: string | Option) => {
     logger.log(`${kind} Voice changed:`, newValue);
@@ -36,18 +45,15 @@ function VoiceRow({
     <Row id={labelId} label={localize('com_nav_voice_select')}>
       <Dropdown
         key={`${slug}-${voices.length}`}
-        value={isEmpty ? '' : (voice ?? '')}
+        value={voice ?? ''}
         options={voices}
         onChange={handleVoiceChange}
-        placeholder={
-          isEmpty ? localize(isLoading ? 'com_ui_loading' : 'com_nav_voice_none') : undefined
-        }
         minWidth="12.5rem"
         sizeClasses="max-w-[min(25rem,90vw)]"
         testId={`${kind}VoiceDropdown`}
         className="z-50"
         aria-labelledby={labelId}
-        disabled={disabled || isEmpty}
+        disabled={disabled}
       />
     </Row>
   );

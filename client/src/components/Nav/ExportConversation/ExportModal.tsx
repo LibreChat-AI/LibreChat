@@ -41,7 +41,7 @@ function ExportOption({
   const localize = useLocalize();
   const hintId = `${id}-hint`;
   return (
-    <div className="flex w-full items-start gap-3">
+    <div className="grid w-full grid-cols-[auto_1fr] items-start gap-x-3 gap-y-1">
       <Checkbox
         id={id}
         disabled={!supported}
@@ -50,16 +50,14 @@ function ExportOption({
         aria-labelledby={`${id}-label`}
         aria-describedby={supported ? undefined : hintId}
       />
-      <div className="min-w-0">
-        <Label id={`${id}-label`} htmlFor={id} className="text-sm leading-none font-medium">
-          {label}
-        </Label>
-        {!supported && (
-          <p id={hintId} className="text-text-secondary mt-1 text-xs">
-            {localize('com_nav_not_supported')}
-          </p>
-        )}
-      </div>
+      <Label id={`${id}-label`} htmlFor={id} className="text-sm leading-none font-medium">
+        {label}
+      </Label>
+      {!supported && (
+        <p id={hintId} className="text-text-secondary col-start-2 text-xs">
+          {localize('com_nav_not_supported')}
+        </p>
+      )}
     </div>
   );
 }

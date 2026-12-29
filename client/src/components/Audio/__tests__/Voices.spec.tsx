@@ -18,9 +18,9 @@ describe('voice setting', () => {
     mockBrowser.mockReturnValue({ voices: [] });
     const { rerender } = show(<BrowserVoiceDropdown />);
 
-    const field = screen.getByTestId('BrowserVoiceDropdown');
+    const field = screen.getByRole('status');
     expect(field).toHaveTextContent('com_nav_voice_none');
-    expect(field).toBeDisabled();
+    expect(screen.queryByTestId('BrowserVoiceDropdown')).not.toBeInTheDocument();
 
     mockBrowser.mockReturnValue({ voices: [{ value: 'anna', label: 'Anna' }] });
     rerender(
@@ -35,7 +35,7 @@ describe('voice setting', () => {
     mockExternal.mockReturnValue({ voices: [], voicesQuery: { isLoading: true } });
     show(<ExternalVoiceDropdown />);
 
-    expect(screen.getByTestId('ExternalVoiceDropdown')).toHaveTextContent('com_ui_loading');
+    expect(screen.getByRole('status')).toHaveTextContent('com_ui_loading');
   });
 
   it('offers retry after a failed request instead of reporting an empty list', () => {
