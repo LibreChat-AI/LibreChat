@@ -105,6 +105,29 @@ describe('SearchBar across a breakpoint remount', () => {
     });
   });
 
+  /** On a phone the drawer and the results page each have the field. */
+  it('follows a query typed in the other field, but never while being typed in', () => {
+    const { rerender } = render(<SearchBar />);
+
+    mockSearchState = { ...mockSearchState, query: 'from the drawer' };
+    rerender(<SearchBar />);
+    expect(input().value).toBe('from the drawer');
+
+    input().focus();
+    mockSearchState = { ...mockSearchState, query: 'late echo' };
+    rerender(<SearchBar />);
+    expect(input().value).toBe('from the drawer');
+  });
+
+  it('does not publish an older query when the drawer closes after another edit', () => {
+    const { unmount } = render(<SearchBar />);
+    type('earlier');
+    mockSearchState = { ...mockSearchState, query: 'later', isTyping: true };
+    unmount();
+    expect(mockSearchState.debouncedQuery).toBe('');
+    expect(mockSearchState.isTyping).toBe(true);
+  });
+
   describe('what the field offers while it rests', () => {
     /** The chord is painted under the pointer only, which is CSS; what is checked
      *  here is which of the two the trailing slot holds. */
