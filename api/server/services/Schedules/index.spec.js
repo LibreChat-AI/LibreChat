@@ -2,11 +2,13 @@ const mockRecordExpiredScheduleApproval = jest.fn();
 const mockCreateSchedulesService = jest.fn(() => ({}));
 
 const mockIsShutdownInProgress = jest.fn(() => false);
+const mockIsScheduleErasureDeferred = jest.fn(() => false);
 
 jest.mock('@librechat/api', () => ({
   createSchedulesService: (...args) => mockCreateSchedulesService(...args),
   recordExpiredScheduleApproval: (...args) => mockRecordExpiredScheduleApproval(...args),
   isShutdownInProgress: mockIsShutdownInProgress,
+  isScheduleErasureDeferred: mockIsScheduleErasureDeferred,
 }));
 jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/server/services/Agents/triggers', () => ({ enqueueAgentTrigger: jest.fn() }));
@@ -71,26 +73,8 @@ describe('schedule owner lookup', () => {
     expect(mockCreateSchedulesService.mock.calls.at(-1)[0].isShuttingDown).toBe(
       mockIsShutdownInProgress,
     );
-  });
-});
-
-describe('deferErasure', () => {
-  it.each([
-    ['erases at once', false],
-    ['leaves deleted schedules to another process', true],
-  ])('%s', (_name, deferred) => {
-    mockCreateSchedulesService.mockClear();
-    mockRecordExpiredScheduleApproval.mockImplementationOnce((_id, _job, getService) => {
-      getService();
-    });
-    jest.isolateModules(() => {
-      const facade = require('./index');
-      if (deferred) facade.deferErasure();
-      facade.recordExpiredScheduleApproval('conversation-1', {});
-    });
-
-    expect(mockCreateSchedulesService).toHaveBeenCalledWith(
-      expect.objectContaining({ erasureDeferred: deferred }),
+    expect(mockCreateSchedulesService.mock.calls.at(-1)[0].isErasureDeferred).toBe(
+      mockIsScheduleErasureDeferred,
     );
   });
 });

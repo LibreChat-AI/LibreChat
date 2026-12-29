@@ -81,7 +81,7 @@ function makeService(
   getActiveRunsForUser: jest.Mock<Promise<ActiveRun[]>, [string]>,
   getAppConfig?: SchedulesServiceDeps['getAppConfig'],
   enqueueAgentTrigger: SchedulesServiceDeps['enqueueAgentTrigger'] = jest.fn(async () => undefined),
-  erasureDeferred?: boolean,
+  isErasureDeferred?: SchedulesServiceDeps['isErasureDeferred'],
 ): ReturnType<typeof createSchedulesService> {
   recordRunOutcome = jest.fn(async () => undefined);
   const methods = {
@@ -113,7 +113,7 @@ function makeService(
     isUserDeleting: jest.fn(async () => false),
     enqueueAgentTrigger,
     getTriggerDelivery: jest.fn(async () => null),
-    erasureDeferred,
+    isErasureDeferred,
   } as unknown as SchedulesServiceDeps;
   return createSchedulesService(deps, timings);
 }
@@ -959,7 +959,7 @@ describe('erase-on-settle', () => {
         jest.fn<Promise<ActiveRun[]>, [string]>().mockResolvedValue([]),
         undefined,
         undefined,
-        true,
+        () => true,
       );
       const methods = service.engineDeps.methods as unknown as {
         getScheduleById: jest.Mock;
