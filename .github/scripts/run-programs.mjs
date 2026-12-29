@@ -3,7 +3,7 @@
  * own code, in LibreChat's container with its user, networks, volumes and variables.
  *
  * Usage: node .github/scripts/run-programs.mjs <image>
- * Writes .env and librechat.yaml into the checkout.
+ * The data, logs and settings of the containers go to a temporary folder, not to the checkout.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -17,26 +17,23 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 const scripts = join(root, '.github/scripts');
 const probe = `${join(scripts, 'program-probe.mjs')}:/test/probe.mjs:ro`;
 
-const env = readFileSync(join(root, '.env.example'), 'utf8');
-const own = [`UID=${process.getuid()}`, `GID=${process.getgid()}`, 'MCP_PROGRAMS=1'];
-writeFileSync(join(root, '.env'), `${env}\n${own.join('\n')}\nMCP_PROGRAMS_KEEP_HOURS=0\n`);
-writeFileSync(join(root, 'librechat.yaml'), 'version: 1.2.8\n');
-const temporary = mkdtempSync(join(tmpdir(), 'programs-'));
-const override = join(temporary, 'override.json');
-/** Not the database of this checkout, which may hold something or be started with a password. */
-const database = join(temporary, 'database');
-mkdirSync(database);
 const services = {
   api: { image },
-  mongodb: { volumes: [`${database}:/data/db`] },
   'mcp-programs-init': { image },
   'mcp-programs': { image, volumes: [probe] },
 };
-writeFileSync(override, JSON.stringify({ services }));
 
-/** Docker would create them for `root`, and LibreChat runs as the user of this checkout. */
-for (const folder of ['images', 'uploads', 'logs']) {
-  mkdirSync(join(root, folder), { recursive: true });
+/** A folder with what the Compose files expect beside them. */
+function createProject() {
+  const project = mkdtempSync(join(tmpdir(), 'programs-'));
+  const env = readFileSync(join(root, '.env.example'), 'utf8');
+  const own = [`UID=${process.getuid()}`, `GID=${process.getgid()}`, 'MCP_PROGRAMS=1'];
+  writeFileSync(join(project, '.env'), `${env}\n${own.join('\n')}\nMCP_PROGRAMS_KEEP_HOURS=0\n`);
+  writeFileSync(join(project, 'librechat.yaml'), 'version: 1.2.8\n');
+  writeFileSync(join(project, 'override.json'), JSON.stringify({ services }));
+  /** Docker would create them for `root`, and the containers run as the user of this process. */
+  for (const folder of ['data-node', 'images', 'uploads', 'logs']) mkdirSync(join(project, folder));
+  return project;
 }
 
 const options = { cwd: root, encoding: 'utf8' };
@@ -46,7 +43,9 @@ const read = (command, ...args) => execFileSync(command, args, options).trim();
 
 for (const file of ['docker-compose.yml', 'deploy-compose.yml']) {
   console.log(`== ${file}`);
-  const compose = ['compose', '-p', 'programs-check', '-f', file, '-f', override];
+  const project = createProject();
+  const files = ['-f', join(root, file), '-f', join(project, 'override.json')];
+  const compose = ['compose', '-p', 'programs-check', '--project-directory', project, ...files];
   const docker = (...args) => run('docker', ...compose, ...args);
   const inService = (...args) =>
     read('docker', ...compose, 'exec', '-T', 'mcp-programs', ...args)
