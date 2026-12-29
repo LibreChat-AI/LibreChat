@@ -64,11 +64,7 @@ describe('Content Credentials on generated images', () => {
 
   /** Gives a picture a record of its own, made by another program with a name of its choice. */
   const makeRecorded = async (image: Buffer): Promise<Buffer> => {
-    const [key, chain] = await Promise.all(
-      [process.env.IMAGE_SIGNING_KEY_PATH, process.env.IMAGE_SIGNING_CERT_PATH].map((file) =>
-        fs.readFile(file ?? '', 'utf8'),
-      ),
-    );
+    const { key, chain } = createTestIdentity();
     const other = createImageSigner(
       path.join(
         path.dirname(require.resolve('@librechat/api')),
