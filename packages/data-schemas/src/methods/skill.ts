@@ -995,7 +995,8 @@ function extractFlagFromBody(
     return { status: 'absent' };
   }
   const trimmed = body.trim();
-  if (!/^---(?:[ \t]+#[^\r\n]*)?[ \t]*\r?\n/.test(trimmed)) {
+  // A comment consumes the rest of its line, including trailing spaces.
+  if (!/^---(?:[ \t]+#[^\r\n]*|[ \t]*)\r?\n/.test(trimmed)) {
     return { status: 'absent' };
   }
   const after = trimmed.slice(3);
