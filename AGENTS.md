@@ -171,11 +171,10 @@ and that sensitive diagnostics cannot reach a user-visible surface.
 ## RUM privacy
 
 When adding, renaming, or changing an endpoint that accepts or returns passwords, tokens, API keys,
-other credentials, or original or replaced message text, review
-[the RUM privacy rules](client/src/lib/rum/privacy.ts) in the same change. Check every route and
-alias, including deployment base paths. Update `CREDENTIAL_ROUTES` when the endpoint needs request
-and response bodies removed from telemetry. Check `CREDENTIAL_HEADER` when introducing a credential
-header. Keep body capture for ordinary non-text API requests.
+or other credentials, review [the RUM privacy rules](client/src/lib/rum/privacy.ts) in the same change.
+Check every route and alias, including deployment base paths. Update `CREDENTIAL_ROUTES` when the
+endpoint needs request and response bodies removed from telemetry. Check `CREDENTIAL_HEADER` when
+introducing a credential header. Keep body capture for ordinary chat and API requests.
 
 Add regression cases to [the privacy tests](client/src/lib/rum/privacy.spec.ts). Verify that both
 request and response secrets are absent and that ordinary payloads remain. For changes to the

@@ -70,14 +70,14 @@ it.each([
   ['/api/user', true],
   ['/api/user//', true],
   ['/api/user/preferences', false],
-  ['/api/messages', true],
+  ['/api/messages', false],
   ['/api/messages/convo-1/owner-text', true],
+  ['/librechat/api/messages/convo%2F1/owner-text//', true],
   ['/api/messages?search=private', true],
   ['/app/API/CONVOS//?%73earch=private', true],
   ['/api/messages/?search%5B0%5D=private', true],
-  ['/api/messages?conversationId=ordinary', true],
-  ['/api/convos', false],
-  ['/api/convos/id?search=ordinary', false],
+  ['/api/messages?conversationId=ordinary', false],
+  ['/api/messages/id?search=ordinary', false],
 ])('applies the body policy to every attribute bag for %s', (path, sensitive) => {
   const context = { traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), traceFlags: 1 };
   const bodies = {

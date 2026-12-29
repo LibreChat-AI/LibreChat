@@ -98,7 +98,7 @@ function networkSpans(traces: Buffer[], url: string): ISpan[] {
 
 for (const mode of ['proxy', 'direct'] as const) {
   for (const base of ['', '/librechat']) {
-    test(`${mode}: protected and message-text bodies are removed while ordinary bodies remain at ${base || '/'}`, async ({
+    test(`${mode}: auth and credential bodies are removed while chat bodies remain at ${base || '/'}`, async ({
       page,
     }) => {
       const secret = `synthetic-body-secret-${Date.now()}`;
@@ -283,23 +283,10 @@ for (const mode of ['proxy', 'direct'] as const) {
           credential: true,
         },
         {
-          path: '/api/share/share_1',
-          method: 'GET',
-          responseBody: JSON.stringify({ messages: [{ text: secret }] }),
-          credential: true,
-        },
-        {
           path: '/api/agents/chat',
           method: 'POST',
-          requestBody: JSON.stringify({ text: secret }),
-          responseBody: JSON.stringify({ text: secret }),
-          credential: true,
-        },
-        {
-          path: '/api/user/settings/favorites',
-          method: 'POST',
-          requestBody: JSON.stringify({ favorites: ['ordinary-request'] }),
-          responseBody: JSON.stringify({ favorites: ['ordinary-response'] }),
+          requestBody: JSON.stringify({ text: 'normal-chat-request' }),
+          responseBody: JSON.stringify({ text: 'normal-chat-response' }),
           credential: false,
         },
       ];

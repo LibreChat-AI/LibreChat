@@ -38,31 +38,12 @@ const PRODUCT_HEADERS = new Set(
 );
 const BODY_SPAN_ATTRIBUTE = /^http\.(?:request|response)\.body$/i;
 const CREDENTIAL_ROUTES = [
-  // Scheduled chat prompts and private run streams, pauses and stops.
-  /\/api\/schedules(?:\/|$)/i,
-  // Chat turns, streams, status, steering, queued turns and fixed-run replay.
-  /\/api\/agents\/chat(?:\/|$)/i,
-  // Agents API completions, responses, events, reviews and A2A turns.
-  /\/api\/agents\/v1\/(?:chat\/completions|responses|events)(?:\/|$)/i,
-  /\/api\/agents\/responses(?:\/|$)/i,
-  /\/api\/agents\/a2a\/v1(?:\/|$)/i,
-  // Event subscription prompts and test runs.
-  /\/api\/agents\/events\/subscriptions(?:\/|$)/i,
-  // Message text, owner text, edits, branches, playground, tool parts and chat search results.
-  /\/api\/messages(?:\/|$)/i,
-  // Conversation forks, duplicates, imports and subagent threads.
-  /\/api\/convos\/(?:fork|duplicate|import)(?:\/|$)/i,
-  /\/api\/convos\/.+\/subagents(?:\/|$)/i,
-  // Project-shared chats, continuations and shared file previews.
-  /\/api\/projects\/.+\/chats(?:\/|$)/i,
-  // Conversation trace records carry model inputs and outputs.
-  /\/api\/traces\/.+\/records(?:\/|$)/i,
-  // Insights conversation rows carry each conversation's first user message.
-  /\/api\/insights\/conversations(?:\/|$)/i,
-  // Direct tool calls from a message and their saved results.
-  /\/api\/agents\/tools\/(?:calls|.+\/call)\/*$/i,
-  // Speech transcription and synthesis carry spoken and read message text.
-  /\/api\/files\/speech\/(?:stt|tts(?:\/manual)?)\/*$/i,
+  /\/api\/schedules\/runs\/[^/]+\/(?:pause|stop|stream)\/?$/i,
+  // Private fixed-run replay carries owner-only text even with network body capture enabled.
+  /\/api\/agents\/chat\/fixed\/dispatch\/?$/i,
+  /\/api\/agents\/chat\/fixed\/stream\/[^/]+\/?$/i,
+  // Owner-view message text for a conversation.
+  /\/api\/messages\/.+\/owner-text\/*$/i,
   /\/oauth\/(?:google|facebook|openid|github|discord|apple|saml)(?:\/callback)?\/?$/i,
   /\/api\/(?:auth|keys|api-keys)(?:\/|$)/i,
   // The current user's profile: email, name, username and provider ids.
@@ -102,6 +83,11 @@ const CREDENTIAL_ROUTES = [
   /\/api\/artifacts\/[^/]+\/versions\/[^/]+\/view\/?$/i,
   // The same for one that is shown inside another. The request holds what it is exchanged for.
   /\/api\/artifacts\/embeds\/?$/i,
+  /\/api\/share\/artifact\/[^/]+\/embeds\/?$/i,
+  /\/api\/share\/[^/]+\/artifacts\/embeds\/?$/i,
+  // An open page sends the signed addresses of what it shows, to ask whether it may go on.
+  /\/api\/share\/artifact\/[^/]+\/check\/?$/i,
+  /\/api\/share\/[^/]+\/artifacts\/[^/]+\/versions\/[^/]+\/check\/?$/i,
   // A report holds what the page says, which can include that address. The server removes it later.
   /\/api\/artifacts\/[^/]+\/versions\/[^/]+\/report\/?$/i,
   // What a live artifact reads for a person, and what it asks them.
@@ -109,8 +95,9 @@ const CREDENTIAL_ROUTES = [
   // The id of a public link is its address: anyone who has it can open the artifact. A change
   // sends the id it saw, and every answer, also a conflict, carries the link.
   /\/api\/artifacts\/[^/]+\/link\/?$/i,
-  // Shared chats, forks, shared files and public artifact links.
-  /\/api\/share(?:\/|$)/i,
+  // A visitor's answer holds the signed address of the artifact, as does that of a shared chat.
+  /\/api\/share\/artifact\/[^/]+\/?$/i,
+  /\/api\/share\/[^/]+\/artifacts\/[^/]+\/versions\/[^/]+\/?$/i,
 ];
 
 const SEARCH_BODY_ROUTE = /\/api\/(?:messages|convos)\/{0,2}$/i;
