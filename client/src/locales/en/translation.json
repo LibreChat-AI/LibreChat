@@ -2239,7 +2239,6 @@
   "com_ui_agent_handoff_prompt_placeholder": "What to generate and pass to the handoff agent",
   "com_ui_agent_handoff_remove": "Remove handoff to {{0}}",
   "com_ui_agent_graphs": "Subagent graphs",
-  "com_ui_agent_graphs_approvals": "The agents SDK does not support tool approval inside graph teams. Disable tool approval for this deployment before executing a graph team.",
   "com_ui_agent_graphs_hint": "Delegate a task to a team of agents in an isolated graph.",
   "com_ui_agent_graphs_info": "The parent selects a saved team dynamically. Direct connections define execution order and parallel branches. All members must be reachable from one entry and converge on one result. Multiple sources on a connection wait for all branches.",
   "com_ui_agent_graphs_self": "This agent",
