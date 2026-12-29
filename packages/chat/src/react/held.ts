@@ -31,9 +31,11 @@ export function holdRefusedTurn(
   {
     submission,
     persist,
+    interrupted,
     ...reason
   }: HeldReason & {
     submission: TSubmission;
+    interrupted?: boolean;
     persist?: (draft: ReturnedDraft) => void;
   },
 ): TMessage[] {
@@ -47,7 +49,7 @@ export function holdRefusedTurn(
   }
   if (draft != null) {
     persist?.(draft);
-    store.set(returnedDraftFamily(key), draft);
+    store.set(returnedDraftFamily(key), interrupted ? { ...draft, interrupted } : draft);
   }
   return messages;
 }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useAtom, useAtomValue, useStore } from 'jotai';
 import { mergeReturnedDraftText } from '@librechat/chat';
 import {
+  filesFamily,
   returnedDraftFamily,
   getReasoningStateKey,
   pendingQuotesByConvoId,
@@ -101,8 +102,18 @@ export default function useReturnedDraft({
     if (draft == null || isSubmitting) {
       return;
     }
-    const { text, files, ...context } = draft;
+    const { text, files, interrupted, ...context } = draft;
     const typed = methods.getValues('text') ?? '';
+    if (
+      interrupted &&
+      ((typed !== '' && typed !== text) ||
+        Array.from(store.get(filesFamily(index)).keys()).some(
+          (id) => !files?.some((file) => file.file_id === id),
+        ))
+    ) {
+      setDraft(null);
+      return;
+    }
     const merged = mergeReturnedDraftText(text, typed);
     if (!editToComposer(merged, files, context)) {
       return;
@@ -110,7 +121,7 @@ export default function useReturnedDraft({
     trackingRef.current = draftId;
     setDraft(null);
     setLanded(merged);
-  }, [draft, draftId, isSubmitting, methods, editToComposer, setDraft]);
+  }, [draft, draftId, isSubmitting, methods, editToComposer, setDraft, store, index]);
 
   useEffect(() => {
     const startedRun = !prevSubmittingRef.current && isSubmitting;

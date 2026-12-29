@@ -4,7 +4,7 @@ import { ResumableRun } from '@librechat/chat';
 import { Provider as JotaiProvider, createStore } from 'jotai';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Constants, LocalStorageKeys, QueryKeys } from 'librechat-data-provider';
+import { Constants, LocalStorageKeys, QueryKeys, ErrorTypes } from 'librechat-data-provider';
 import {
   StreamHostProvider,
   heldSendFamily,
@@ -542,6 +542,11 @@ describe('pre-start refusal recovery in main chat', () => {
       [
         { code: 'SERVER_NOT_READY' },
         { response: { status: 503, data: { code: 'SERVER_NOT_READY' } } },
+      ],
+      [
+        { code: ErrorTypes.PLUGIN_REFUSED, plugin: 'check' },
+        { response: { status: 403 } },
+        { hadNetworkRetry: true },
       ],
       [{ error: 'Bad gateway' }, { response: { status: 502, data: { error: 'Bad gateway' } } }],
       [

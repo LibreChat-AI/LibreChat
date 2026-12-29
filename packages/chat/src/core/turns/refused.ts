@@ -6,6 +6,7 @@ import { getPreliminaryRegenerateResponseMessageId } from '../regenerate';
 
 /** A message that did not go out, on its way back to where it was written. */
 export interface ReturnedDraft extends QueuedMessageContext {
+  interrupted?: boolean;
   text: string;
   files?: TMessage['files'];
 }
