@@ -165,6 +165,8 @@ export function createPluginSkills<TId>(deps: PluginSkillsDeps<TId>): PluginSkil
         stored.add(found);
       }
     }
+    /** By name, with the id. */
+    const unreadable = new Map<string, string>();
     const loaded = await Promise.all(
       [...stored].map(async (item): Promise<ReadonlyMap<string, DeploymentSkill>> => {
         try {
@@ -175,6 +177,12 @@ export function createPluginSkills<TId>(deps: PluginSkillsDeps<TId>): PluginSkil
             pluginId: item.pluginId,
             ...getSafeErrorMetadata(error),
           });
+          for (const [own, name] of namePluginSkills(item.summary.skills, item.name)) {
+            const id = pluginSkillId(item, own);
+            if (wanted.has(id) && id < (unreadable.get(name) ?? '~')) {
+              unreadable.set(name, id);
+            }
+          }
           return new Map();
         }
       }),
@@ -187,7 +195,15 @@ export function createPluginSkills<TId>(deps: PluginSkillsDeps<TId>): PluginSkil
         skills.set(skill.name, skill);
       }
     }
-    return new DeploymentSkillRegistry(null, [...skills.values()]);
+    for (const [name, id] of unreadable) {
+      const other = skills.get(name);
+      if (other && other._id.toString() < id) {
+        unreadable.delete(name);
+      } else {
+        skills.delete(name);
+      }
+    }
+    return new DeploymentSkillRegistry(null, [...skills.values()], new Set(unreadable.keys()));
   }
 
   const layer: SkillLayer = {
