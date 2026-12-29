@@ -2,6 +2,7 @@ import {
   cn,
   composerSurfaceClasses,
   composerSurfaceShadow,
+  composerSurfaceOutline,
   composerPlacementTransition,
 } from '@librechat/client';
 import type { FormEventHandler, MouseEvent, ReactNode, RefObject } from 'react';
@@ -131,6 +132,7 @@ export default function ComposerFrame({
                    floor and the action row is the last thing in it. */
                 'rounded-t-theme-surface-lg sm:rounded-theme-surface-lg relative flex w-full grow flex-col overflow-hidden',
                 composerSurfaceClasses(),
+                composerSurfaceOutline,
                 focused ? composerSurfaceShadow.focused : composerSurfaceShadow.blurred,
                 /* The temporary accent layers a series-6 tint over the opaque surface, at half
                    alpha in the standard palettes and opaque in the contrast modes, where only

@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useRef, useState, useMemo, useCallback } from 'react';
 import { Search } from 'lucide-react';
 import { useFormContext } from 'react-hook-form';
 import {
@@ -71,6 +71,7 @@ export default function ToolsMarketplaceDialog({
   );
   const applyDeferDefault = useDeferDefault(defaultDeferLoadingEnabled);
 
+  const createRef = useRef<HTMLButtonElement>(null);
   const [view, setView] = useState<View>('marketplace');
   const [kind, setKind] = useState<Kind>('all');
   const [search, setSearch] = useState('');
@@ -308,6 +309,7 @@ export default function ToolsMarketplaceDialog({
               onSelectKind={setKind}
               counts={counts}
               totalCount={catalog.length}
+              createRef={createRef}
               onCreateNew={handleCreateNew}
             />
           )}
@@ -336,6 +338,7 @@ export default function ToolsMarketplaceDialog({
                 onSelectKind={setKind}
                 counts={counts}
                 totalCount={catalog.length}
+                createRef={createRef}
                 onCreateNew={handleCreateNew}
               />
             )}
@@ -367,7 +370,7 @@ export default function ToolsMarketplaceDialog({
           </div>
         </div>
         <ItemDialog item={detailItem} agentId={agentId} onClose={() => setDetailItem(null)} />
-        <AddMcpServerDialog open={addMcpOpen} onOpenChange={setAddMcpOpen} />
+        <AddMcpServerDialog triggerRef={createRef} open={addMcpOpen} onOpenChange={setAddMcpOpen} />
       </OGDialogContent>
     </OGDialog>
   );

@@ -70,7 +70,7 @@ const AUTOSIZE_VARIANTS: Record<
   note,
   embedded: fieldEmbedded,
   message,
-  composer,
+  composer: `${FIELD_OWN_FOCUS} ${composer}`,
 };
 
 type BaseTextareaAutosizeProps = Omit<TextareaAutosizeProps, 'aria-label' | 'aria-labelledby'> & {
