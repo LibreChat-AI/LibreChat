@@ -121,7 +121,7 @@ export function buildSandboxResponse({
       .replace(CSP_APPLIED_PLACEHOLDER, CSP_APPLIED_MARKER)
       .replace(
         VIEW_CSP_PLACEHOLDER,
-        `window.__MCP_VIEW_CSP = ${serializeInlineScriptString(viewPolicy)};`,
+        () => `window.__MCP_VIEW_CSP = ${serializeInlineScriptString(viewPolicy)};`,
       ),
   };
 }

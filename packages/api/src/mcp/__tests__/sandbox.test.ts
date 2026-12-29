@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { Script } from 'node:vm';
 import { MCP_APP_CSP_MAX_LENGTH } from 'librechat-data-provider';
 import { buildSandboxResponse } from '../sandbox';
 
@@ -202,6 +203,18 @@ describe('buildSandboxResponse resource policy', () => {
 });
 
 describe('buildSandboxResponse document', () => {
+  it.each(['https://a.b/$$x', 'https://a.b/$`x'])('preserves %s in the View policy', (source) => {
+    const query = { csp: JSON.stringify({ connectDomains: [source] }) };
+    const policy = resourcePolicy(query);
+    expect(policy).toContain(`connect-src ${source}`);
+    const script = serve(query).body.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+    if (!script) {
+      throw new Error('Sandbox script was not found');
+    }
+    expect(() => new Script(script)).not.toThrow();
+    expect(viewPolicy(query)).toBe(policy.replace('frame-src blob:', "frame-src 'none'"));
+  });
+
   it('substitutes both trusted policy markers in the supplied document', () => {
     expect(SANDBOX_HTML).toContain('/*__CSP_APPLIED__*/');
     expect(SANDBOX_HTML).toContain('/*__VIEW_CSP__*/');
