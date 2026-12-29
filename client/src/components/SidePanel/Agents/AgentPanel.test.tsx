@@ -2068,6 +2068,28 @@ describe('AgentPanel - full page', () => {
     expect(mockRevealChat).toHaveBeenCalledTimes(1);
   });
 
+  it('stores the starter still on the free line when the save shortcut is pressed', async () => {
+    const { mockUpdateAgent } = setupMocks();
+    mockUpdateAgent.mockResolvedValue(createMockAgent({ version: 3 }));
+    mockFormDefaults = {
+      conversation_starters: ['First'],
+      conversation_starter_draft: ' Still typing ',
+    };
+    render(<AgentPanel />, { wrapper: createPageWrapper() });
+
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    act(() => {
+      mockFormSubmitHandler?.();
+    });
+
+    await waitFor(() => {
+      expect(mockUpdateAgent.mock.calls[0]?.[0].data.conversation_starters).toEqual([
+        'First',
+        'Still typing',
+      ]);
+    });
+  });
+
   describe('a chat started while the save runs', () => {
     const pendingUpdate = () => {
       const { mockUpdateAgent } = setupMocks();
@@ -2096,6 +2118,28 @@ describe('AgentPanel - full page', () => {
         finish();
       });
       await waitFor(() => expect(mockRevealChat).toHaveBeenCalledTimes(1));
+    });
+
+    it('saves a pending starter before opening the chat even without other changes', async () => {
+      mockFormDefaults = { conversation_starter_draft: 'Still typing' };
+      mockRevealChat.mockImplementationOnce((start) => start());
+      const finish = pendingUpdate();
+      render(<AgentPanel />, { wrapper: createPageWrapper() });
+      act(() => mockFooterProps?.onStartChat?.());
+      act(() => {
+        mockFormSubmitHandler?.();
+      });
+      const { mockUpdateAgent } = setupMocks();
+      await waitFor(() => {
+        expect(mockUpdateAgent.mock.calls[0]?.[0].data.conversation_starters).toContain(
+          'Still typing',
+        );
+      });
+      expect(address).not.toContain('/c/new');
+      await act(async () => {
+        finish();
+      });
+      await waitFor(() => expect(address).toBe('/c/new?endpoint=agents&agent_id=agent-123'));
     });
 
     it('starts no second save while one is still running', async () => {

@@ -1,6 +1,8 @@
 import isEqual from 'lodash/isEqual';
+import { Constants } from 'librechat-data-provider';
 import { useFormContext, useFormState, useWatch } from 'react-hook-form';
 import type { AgentForm } from '~/common';
+import { useWorkspace } from '~/components/Workspace/presentation';
 
 /** Form values by field name. The form's own types differ between its watched values, its
  *  defaults and its dirty flags, and only the top-level field names matter here. */
@@ -8,6 +10,17 @@ type Fields = Readonly<{ [field: string]: unknown }>;
 
 /** Form state that is not part of what gets stored. */
 const IGNORED = new Set(['agent', 'conversation_starter_draft']);
+
+/** The starters with the one still on the page's free line, or null when nothing there counts:
+ *  only spaces, or a line that is gone because every starter is in use. */
+export function withStarterDraft(form: {
+  conversation_starters?: string[];
+  conversation_starter_draft?: string;
+}): string[] | null {
+  const draft = form.conversation_starter_draft?.trim();
+  const starters = form.conversation_starters ?? [];
+  return draft && starters.length < Constants.MAX_CONVO_STARTERS ? [...starters, draft] : null;
+}
 
 const flagged = (value: unknown): boolean => {
   if (value === true) {
@@ -43,10 +56,15 @@ export function hasUnsavedEdits(
   });
 }
 
-/** The same answer, kept current for a component that shows it. */
+/** The same answer, kept current for a component that shows it. On a page it counts the starter
+ *  still on the free line, which every save there stores. */
 export function useUnsaved(): boolean {
+  const page = useWorkspace();
   const { control } = useFormContext<AgentForm>();
   const { dirtyFields, defaultValues } = useFormState({ control });
   const values = useWatch({ control });
-  return hasUnsavedEdits(dirtyFields, values, defaultValues);
+  return (
+    (page && withStarterDraft(values) != null) ||
+    hasUnsavedEdits(dirtyFields, values, defaultValues)
+  );
 }
