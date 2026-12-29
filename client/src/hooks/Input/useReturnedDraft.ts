@@ -53,6 +53,7 @@ export default function useReturnedDraft({
   const manualSkills = useAtomValue(pendingManualSkillsByConvoId(conversationId));
   const reasoningOverride = useAtomValue(pendingReasoningOverrideFamily(stateKey));
   const hydratedRef = useRef<string | null>(null);
+  const trackingRef = useRef<string | null>(null);
   const prevSubmittingRef = useRef(isSubmitting);
 
   const [landed, setLanded] = useState<string | null>(null);
@@ -60,7 +61,10 @@ export default function useReturnedDraft({
   useEffect(
     () =>
       watchDraftDiscard((id) => {
-        if (id === index || id === draftId) setComposerContextDraft(draftId, {});
+        if (id === index || id === draftId) {
+          if (trackingRef.current === draftId) trackingRef.current = null;
+          setComposerContextDraft(draftId, {});
+        }
       }),
     [index, draftId],
   );
@@ -74,6 +78,7 @@ export default function useReturnedDraft({
     if (stored == null) {
       return;
     }
+    trackingRef.current = draftId;
     if (stored.quotes?.length) {
       store.set(pendingQuotesByConvoId(conversationId), (prev) => [
         ...new Set([...stored.quotes!, ...prev]),
@@ -102,9 +107,10 @@ export default function useReturnedDraft({
     if (!editToComposer(merged, files, context)) {
       return;
     }
+    trackingRef.current = draftId;
     setDraft(null);
     setLanded(merged);
-  }, [draft, isSubmitting, methods, editToComposer, setDraft]);
+  }, [draft, draftId, isSubmitting, methods, editToComposer, setDraft]);
 
   useEffect(() => {
     const startedRun = !prevSubmittingRef.current && isSubmitting;
@@ -115,13 +121,19 @@ export default function useReturnedDraft({
     if ((isSubmitting && !startedRun) || (draft != null && !startedRun)) {
       return;
     }
-    if (getComposerContextDraft(draftId) == null) {
+    if (trackingRef.current !== draftId && getComposerContextDraft(draftId) == null) {
       return;
     }
+    const nextQuotes = store.get(pendingQuotesByConvoId(conversationId));
+    const nextSkills = store.get(pendingManualSkillsByConvoId(conversationId));
+    const nextReasoning = store.get(pendingReasoningOverrideFamily(stateKey));
+    if (startedRun && nextQuotes.length === 0 && nextSkills.length === 0 && nextReasoning == null) {
+      trackingRef.current = null;
+    }
     setComposerContextDraft(draftId, {
-      quotes: store.get(pendingQuotesByConvoId(conversationId)),
-      manualSkills: store.get(pendingManualSkillsByConvoId(conversationId)),
-      reasoningOverride: store.get(pendingReasoningOverrideFamily(stateKey)),
+      quotes: nextQuotes,
+      manualSkills: nextSkills,
+      reasoningOverride: nextReasoning,
     });
   }, [
     store,

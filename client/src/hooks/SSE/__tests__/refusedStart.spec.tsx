@@ -292,6 +292,23 @@ describe('pre-start refusal recovery in main chat', () => {
     act(() => clearComposerDrafts(0, NEW_CHAT, { includeNewChatDraft: true }));
     expect(sessionStorage.getItem(`librechat-composer-context:${NEW_CHAT}`)).not.toBeNull();
 
+    // Clearing all returned selections and then adding a replacement keeps persisting across reload
+    act(() => {
+      reloadedStore.set(pendingQuotesByConvoId(NEW_CHAT), []);
+      reloadedStore.set(pendingManualSkillsByConvoId(NEW_CHAT), []);
+      reloadedStore.set(
+        pendingReasoningOverrideFamily(getReasoningStateKey(NEW_CHAT, 0)),
+        undefined,
+      );
+    });
+    expect(sessionStorage.getItem(`librechat-composer-context:${NEW_CHAT}`)).toBeNull();
+    act(() => {
+      reloadedStore.set(pendingQuotesByConvoId(NEW_CHAT), ['replacement quote']);
+    });
+    expect(sessionStorage.getItem(`librechat-composer-context:${NEW_CHAT}`)).toContain(
+      'replacement quote',
+    );
+
     // Sending (which drains quotes/skills/reasoning as submitting starts) clears persisted context
     // so an ambiguous 500 or reload during the run never brings the sent context back
     act(() => {
