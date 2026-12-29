@@ -1,17 +1,56 @@
 name: Pull & Push RAG API Image (NJ)
+run-name: "RAG API: ${{ inputs.environment == 'prod' && 'prod' || inputs.deploy_kitchensink && 'kitchensink' || 'dev' }}"
 
 on:
   workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        type: choice
+        options:
+          - dev
+          - prod
+        default: dev
+      deploy_kitchensink:
+        description: 'Restart Kitchen Sink RAG API (requires dev selection)'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.environment }}
+  cancel-in-progress: false
+
+env:
+  RAG_API_SOURCE: ghcr.io/librechat-ai/librechat-rag-api-dev
+  RAG_API_VERSION: v0.10.0
+  # linux/amd64 digest from upstream GitHub librechat-rag-api-dev package.
+  RAG_API_DIGEST: sha256:989cfb16530e117f557b0f9b1f69abbc837ea518e4c1edc68d243d4903f84c0c
 
 jobs:
   pull-and-push:
     runs-on: ubuntu-latest
     environment:
-      name: dev
+      name: ${{ inputs.environment == 'prod' && 'prod-deploy' || 'dev' }}
     steps:
-      - name: Pull RAG API image from LibreChat registry
+      - name: Fail if branch is not newjersey
+        if: github.ref != 'refs/heads/newjersey'
         run: |
-          docker pull registry.librechat.ai/danny-avila/librechat-rag-api-dev:latest
+          echo "This workflow should not be triggered on a branch other than newjersey"
+          exit 1
+
+      - name: Validate inputs
+        if: inputs.deploy_kitchensink && inputs.environment != 'dev'
+        run: |
+          echo "deploy_kitchensink is only supported for the dev environment"
+          exit 1
+
+      - name: Pull pinned RAG API image
+        run: docker pull "$RAG_API_SOURCE@$RAG_API_DIGEST"
 
       - name: Log in to ECR
         uses: docker/login-action@v3
@@ -21,10 +60,13 @@ jobs:
           password: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
 
       - name: Tag and push to ECR
+        env:
+          ECR_IMAGE: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com/newjersey/rag-api
         run: |
-          docker tag registry.librechat.ai/danny-avila/librechat-rag-api-dev:latest \
-            ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com/newjersey/rag-api:latest
-          docker push ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com/newjersey/rag-api:latest
+          for tag in "$RAG_API_VERSION" latest; do
+            docker tag "$RAG_API_SOURCE@$RAG_API_DIGEST" "$ECR_IMAGE:$tag"
+            docker push "$ECR_IMAGE:$tag"
+          done
 
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v1
@@ -36,5 +78,5 @@ jobs:
       - name: Redeploy RAG API service
         uses: apideck-libraries/ecs-restart-service@v1
         with:
-          service: EcsStack-RagApiService
-          cluster: ai-assistant-cluster
+          service: ${{ inputs.deploy_kitchensink && secrets.KITCHENSINK_RAG_SERVICE_NAME || secrets.RAG_SERVICE_NAME }}
+          cluster: ${{ inputs.deploy_kitchensink && secrets.KITCHENSINK_CLUSTER_NAME || secrets.CLUSTER_NAME }}
