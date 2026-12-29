@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import { InfoHoverCard } from '@librechat/client';
-import { Captions, ChevronUp, Clock, Code2, Shield, Zap } from 'lucide-react';
+import { Captions, ChevronDown, Clock, Code2, Shield, Zap } from 'lucide-react';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { useLocalize } from '~/hooks';
 import { ESide } from '~/common';
 
@@ -16,6 +17,7 @@ interface Props {
 export default function Options(props: Props) {
   const { defer, programmatic, background, intent, approvals, summary } = props;
   const localize = useLocalize();
+  const workspace = useWorkspace();
   const header = useRef<HTMLDivElement>(null);
   // Let the browser size columns for translated words, then reuse the tracks below the header.
   useLayoutEffect(() => {
@@ -82,8 +84,10 @@ export default function Options(props: Props) {
     <InfoHoverCard
       side={ESide.Top}
       label={label}
-      className="min-h-8 w-full justify-between [&_svg]:size-3.5"
-      contentClassName="w-[min(34rem,90vw)] max-w-none"
+      className="group min-h-8 w-full justify-between [&_svg]:size-3.5"
+      contentClassName={
+        workspace ? 'w-(--radix-hover-card-trigger-width)' : 'w-[min(34rem,90vw)] max-w-none'
+      }
       content={
         <dl className="space-y-2">
           {shown.map(([, Icon, name, help]) => (
@@ -99,7 +103,10 @@ export default function Options(props: Props) {
       }
     >
       <span className="text-text-secondary text-sm font-medium">{label}</span>
-      <ChevronUp aria-hidden="true" />
+      <ChevronDown
+        className={workspace ? 'group-data-[state=open]:rotate-180' : 'rotate-180'}
+        aria-hidden="true"
+      />
     </InfoHoverCard>
   );
 }

@@ -12,6 +12,7 @@ interface MCPToolItemProps {
   tool: AgentToolType;
   isSelected: boolean;
   isDeferred: boolean;
+  customDefer?: boolean;
   isProgrammatic: boolean;
   isBackground: boolean;
   isIntent: boolean;
@@ -39,6 +40,7 @@ export default function MCPToolItem({
   tool,
   isSelected,
   isDeferred,
+  customDefer = isDeferred,
   onToggleDefer,
   onToggleSelect,
   isProgrammatic,
@@ -97,7 +99,7 @@ export default function MCPToolItem({
               label={localize('com_ui_mcp_defer_loading')}
               tooltip={localize('com_ui_mcp_click_to_defer')}
               activeClass="border-series-4 text-series-4 hover:text-series-4"
-              disabled={!isSelected}
+              disabled={!isSelected && !customDefer}
               onToggle={onToggleDefer}
             />
           )}
@@ -112,7 +114,7 @@ export default function MCPToolItem({
                   : 'com_ui_mcp_programmatic_requires_code',
               )}
               activeClass="border-series-6 text-series-6 hover:text-series-6"
-              disabled={!isSelected || (!programmaticToolsAvailable && !isProgrammatic)}
+              disabled={!isProgrammatic && (!isSelected || !programmaticToolsAvailable)}
               onToggle={onToggleProgrammatic}
             />
           )}
@@ -123,7 +125,7 @@ export default function MCPToolItem({
               label={localize('com_ui_mcp_background')}
               tooltip={localize('com_ui_mcp_click_to_background')}
               activeClass="border-series-1 text-series-1 hover:text-series-1"
-              disabled={!isSelected}
+              disabled={!isSelected && !isBackground}
               onToggle={onToggleBackground}
             />
           )}
@@ -131,7 +133,7 @@ export default function MCPToolItem({
             <OptionToggle
               icon={Captions}
               pressed={isIntent}
-              disabled={!isSelected || intentDisabled}
+              disabled={(!isSelected && !isIntent) || intentDisabled}
               label={localize('com_ui_mcp_intent')}
               tooltip={localize(
                 intentDisabled ? 'com_ui_mcp_intent_programmatic' : 'com_ui_mcp_click_to_intent',
@@ -147,7 +149,8 @@ export default function MCPToolItem({
               toolName={tool.tool_id}
               mode={approvalMode}
               onChange={onApprovalModeChange}
-              disabled={!approvalsEnabled || !isSelected}
+              disabled={!approvalsEnabled}
+              inactive={!isSelected}
             />
           )}
         </div>

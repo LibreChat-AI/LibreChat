@@ -37,6 +37,7 @@ import {
 import { setSubagentsEnabled, removeHandoffs } from './items/orchestration';
 import { allowsSecrets, isStoredAgent } from '~/components/Secrets/shown';
 import { AddButton, RowHead } from '~/components/Workspace/Page/Section';
+import { useLocalize, useHasAccess, useMCPServerManager } from '~/hooks';
 import { compareMCPServerNames } from '~/components/MCP/mcpServerUtils';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { requiresFileManagerRemoval } from './items/capabilities';
@@ -46,11 +47,11 @@ import ToolsMarketplaceDialog from './ToolsMarketplaceDialog';
 import { KIND_ORDER, mcpAllToken } from './items/selectors';
 import { useSecretLine } from '~/components/Secrets/line';
 import { computeToggleAction } from './items/mutations';
-import { useLocalize, useHasAccess } from '~/hooks';
 import { useAgentPanelContext } from '~/Providers';
 import { Panel, isEphemeralAgent } from '~/common';
 import ItemDialog from './ItemDialog/ItemDialog';
 import Secrets from '~/components/Secrets/Entry';
+import { getMcpStatus } from './items/auth';
 import { LoadError } from '~/components/ui';
 import SkillsSection from './SkillsSection';
 import SkillsDialog from './SkillsDialog';
@@ -76,8 +77,14 @@ export default function ToolsSection({ agentId }: Props) {
   const [pendingMcpRemoval, setPendingMcpRemoval] = useState<string | null>(null);
 
   const { control, getValues, setValue } = useFormContext<AgentForm>();
-  const { activePanel, agentsConfig, regularTools, mcpServersMap, catalogFailure } =
-    useAgentPanelContext();
+  const {
+    activePanel,
+    agentsConfig,
+    regularTools,
+    mcpServersMap,
+    catalogFailure,
+    mcpToolsFailure,
+  } = useAgentPanelContext();
   const isStored = isStoredAgent(agentId);
   const mayUseSecrets = allowsSecrets(agentsConfig);
   const { data: secretsData } = useAgentSecretsQuery(agentId, isStored && agentsConfig != null);
@@ -359,7 +366,7 @@ export default function ToolsSection({ agentId }: Props) {
       emptyLabel={localize('com_ui_tools_empty')}
       emptyHint={localize('com_ui_tools_empty_hint')}
       items={toolItems}
-      failure={tools.length > 0 ? catalogFailure : null}
+      failure={tools.length > 0 ? catalogFailure : mcpToolsFailure}
       onAdd={() => setOpen(true)}
       onInfo={setDialogItem}
       onRemove={handleQuickRemove}
@@ -496,6 +503,9 @@ function SelectedSection({
   const localize = useLocalize();
   const workspace = useWorkspace();
   const headingId = useId();
+  const { getServerStatusIconProps: statusOf } = useMCPServerManager({
+    observeToolAuthorization: workspace,
+  });
   const notice = failure != null && (
     <LoadError
       beside
@@ -521,6 +531,11 @@ function SelectedSection({
             <ToolRow
               item={item}
               onInfo={onInfo}
+              status={
+                item.kind === 'mcp'
+                  ? getMcpStatus(item.server, statusOf(item.server.serverName), localize)
+                  : undefined
+              }
               onRemove={isMemoryItem(item) ? undefined : onRemove}
               secrets={secretsOf(item)}
             />

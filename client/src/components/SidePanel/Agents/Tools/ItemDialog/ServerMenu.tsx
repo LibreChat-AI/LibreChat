@@ -1,25 +1,42 @@
 import { useRef, useState } from 'react';
-import { Mail, Unlink } from 'lucide-react';
+import { Mail, Pencil, Unlink } from 'lucide-react';
 import { OGDialog, OGDialogContent, OGDialogTitle } from '@librechat/client';
+import {
+  PermissionBits,
+  Permissions,
+  PermissionTypes,
+  hasPermissions,
+} from 'librechat-data-provider';
 import type { MCPServerDefinition } from '~/hooks';
 import type { MCPServerInfo } from '~/common';
+import MCPServerDialog from '~/components/SidePanel/MCPBuilder/MCPServerDialog';
 import { useMCPServerContactEnabled } from '~/components/MCP/MCPServerContact';
 import More from '~/components/Workspace/Page/More';
+import { useHasAccess, useLocalize } from '~/hooks';
 import Revoke from '~/components/MCP/Revoke';
-import { useLocalize } from '~/hooks';
 
 interface Props {
   server: MCPServerInfo;
   definition?: MCPServerDefinition;
   connected: boolean;
   onRevoke?: () => void;
+  onDelete: () => void;
 }
 
-export default function ServerMenu({ server, definition, connected, onRevoke }: Props) {
+export default function ServerMenu({ server, definition, connected, onRevoke, onDelete }: Props) {
   const localize = useLocalize();
-  const [dialog, setDialog] = useState<'contact' | 'revoke'>();
+  const [dialog, setDialog] = useState<'contact' | 'edit' | 'revoke'>();
   const contactRef = useRef<HTMLButtonElement>(null);
+  const editRef = useRef<HTMLButtonElement>(null);
   const revokeRef = useRef<HTMLButtonElement>(null);
+  const permissionType = PermissionTypes.MCP_SERVERS;
+  const canUse = useHasAccess({ permissionType, permission: Permissions.USE });
+  const canCreate = useHasAccess({ permissionType, permission: Permissions.CREATE });
+  const canEdit =
+    canUse &&
+    canCreate &&
+    definition != null &&
+    hasPermissions(definition.effectivePermissions, PermissionBits.EDIT);
   const support = definition?.support_contact ?? server.support_contact;
   const email = support?.email?.trim();
   const name =
@@ -29,7 +46,7 @@ export default function ServerMenu({ server, definition, connected, onRevoke }: 
   const close = (open: boolean) => {
     if (!open) setDialog(undefined);
   };
-  if (!contact && !onRevoke) return null;
+  if (!contact && !canEdit && !onRevoke) return null;
   return (
     <>
       <More
@@ -42,6 +59,15 @@ export default function ServerMenu({ server, definition, connected, onRevoke }: 
             hideOnClick: false,
             ariaHasPopup: 'dialog',
             onClick: () => setDialog('contact'),
+          },
+          {
+            label: localize('com_ui_edit_mcp_server'),
+            show: canEdit,
+            icon: <Pencil className="size-4" aria-hidden="true" />,
+            ref: editRef,
+            hideOnClick: false,
+            ariaHasPopup: 'dialog',
+            onClick: () => setDialog('edit'),
           },
           {
             label: localize(connected ? 'com_ui_disconnect' : 'com_ui_mcp_remove_sign_in'),
@@ -82,6 +108,15 @@ export default function ServerMenu({ server, definition, connected, onRevoke }: 
             </dl>
           </OGDialogContent>
         </OGDialog>
+      )}
+      {canEdit && (
+        <MCPServerDialog
+          open={dialog === 'edit'}
+          onOpenChange={close}
+          server={definition}
+          triggerRef={editRef}
+          onDelete={onDelete}
+        />
       )}
       {onRevoke && (
         <Revoke

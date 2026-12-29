@@ -13,7 +13,7 @@ export function pluginNeedsAuth(plugin: TPlugin): boolean {
 }
 
 export function getMcpStatus(
-  server: MCPServerInfo,
+  server: Pick<MCPServerInfo, 'isConfigured' | 'isConnected'>,
   props: MCPServerStatusIconProps | null | undefined,
   localize: LocalizeFunction,
 ): Required<ItemStatus> {

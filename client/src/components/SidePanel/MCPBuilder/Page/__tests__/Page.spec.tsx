@@ -102,6 +102,37 @@ describe('MCPServerPage', () => {
     await waitFor(() => expect(mockCreate.mock.calls[0]?.[0].config.url).toBe('https://' + url));
   });
 
+  it('keeps dynamic registration when editing a description and requires an ID for a secret', async () => {
+    const oauth = { scope: 'read', grant_types_supported: ['authorization_code'] };
+    mockUpdate.mockResolvedValueOnce({ serverName: 'docs' });
+    renderPage({
+      serverName: 'docs',
+      servers: [{ ...server, config: { ...server.config, oauth } }],
+    });
+    await userEvent.type(screen.getByLabelText(/com_ui_description/), 'Reference');
+    const secret = screen.getByLabelText(/com_ui_client_secret/);
+    const save = screen.getAllByRole('button', { name: 'com_ui_save' })[0];
+    await userEvent.type(secret, 'example');
+    await userEvent.click(save);
+    expect(await screen.findByText('com_ui_field_required')).toBeInTheDocument();
+    await userEvent.clear(secret);
+    await userEvent.click(save);
+    await waitFor(() => expect(mockUpdate.mock.calls[0]?.[0].data.config.oauth).toEqual(oauth));
+  });
+
+  it('keeps a configured public client when the ID input is cleared', async () => {
+    const oauth = { client_id: 'docs-client' };
+    mockUpdate.mockResolvedValueOnce({ serverName: 'docs' });
+    renderPage({
+      serverName: 'docs',
+      servers: [{ ...server, config: { ...server.config, oauth } }],
+    });
+    await userEvent.clear(screen.getByLabelText(/com_ui_client_id/));
+    await userEvent.type(screen.getByLabelText(/com_ui_description/), 'Reference');
+    await userEvent.click(screen.getAllByRole('button', { name: 'com_ui_save' })[0]);
+    await waitFor(() => expect(mockUpdate.mock.calls[0]?.[0].data.config.oauth).toEqual(oauth));
+  });
+
   it('keeps the original address byte for byte when editing only a description', async () => {
     const url = 'https://docs.example.com/mcp ';
     mockUpdate.mockResolvedValueOnce({ serverName: 'docs' });

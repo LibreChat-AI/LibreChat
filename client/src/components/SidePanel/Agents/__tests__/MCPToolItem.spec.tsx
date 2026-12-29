@@ -92,11 +92,12 @@ describe('MCPToolItem', () => {
     expect(props.onToggleSelect).toHaveBeenCalledTimes(1);
   });
 
-  test('an unselected tool keeps its settings but cannot change them', () => {
+  test('an unselected tool can reset an override', () => {
     setup({ isSelected: false, isDeferred: true, deferredToolsEnabled: true });
     const option = screen.getByRole('button', { name: 'com_ui_mcp_defer_loading' });
     expect(option).toHaveAttribute('aria-pressed', 'true');
-    expect(option).toHaveAttribute('aria-disabled', 'true');
+    expect(option).toBeEnabled();
+    expect(option).not.toHaveAttribute('aria-disabled', 'true');
   });
 
   test('reflects selection via aria-pressed', () => {

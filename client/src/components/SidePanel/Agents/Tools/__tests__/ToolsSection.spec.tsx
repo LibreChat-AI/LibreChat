@@ -36,6 +36,7 @@ jest.mock('react-hook-form', () => ({
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useHasAccess: () => mockHasSkillsAccess,
+  useMCPServerManager: () => ({ getServerStatusIconProps: () => null }),
 }));
 
 jest.mock('~/Providers', () => ({

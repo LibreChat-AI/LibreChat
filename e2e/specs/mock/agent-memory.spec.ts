@@ -50,7 +50,7 @@ test.describe('agent memory choice', () => {
 
       const form = await openAgent(page, name);
       const row = form.getByRole('listitem').filter({ hasText: 'Memory' });
-      await expect(row).toContainText('Not chosen yet');
+      await expect(row).toContainText('Automatic');
 
       const save = async () => {
         const saved = page.waitForResponse(
@@ -69,7 +69,7 @@ test.describe('agent memory choice', () => {
       let dialog = await openMemory(page, form);
       await expect(dialog.getByRole('radio', { name: 'Read only' })).not.toBeChecked();
       await expect(
-        dialog.getByText('API calls and events sent with an API key get none until you choose.'),
+        dialog.getByText(/reads your memories if it runs first or automatic memory is on/),
       ).toBeVisible();
       await dialog.getByText('Never', { exact: true }).click();
       await expect(dialog.getByText('Where memories are kept')).toBeHidden();

@@ -238,7 +238,7 @@ export function useMCPServerForm({ server, onSuccess, onClose }: UseMCPServerFor
       }
 
       // Add OAuth configuration
-      const oauthConfig = getOAuthConfig(formData.auth);
+      const oauthConfig = getOAuthConfig(formData.auth, server?.config.oauth);
       if (oauthConfig) {
         config.oauth = oauthConfig;
       }
