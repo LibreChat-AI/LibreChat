@@ -64,6 +64,7 @@ export async function startGeneration(
 /** Only a direct composer send consumed the draft. */
 export function isDraftSubmission(submission: TSubmission): boolean {
   return (
+    submission.compact !== true &&
     submission.isRegenerate !== true &&
     submission.isContinued !== true &&
     submission.editOf == null &&
@@ -349,9 +350,13 @@ async function requestGeneration(
   const startError = toStartGenerationError(lastError);
   const errorData = startError?.response?.data;
   // The server rejected admission before exposing a generation. Restore
-  // the exact queue row/position; ambiguous transport/5xx outcomes must
-  // first reconcile durable state instead of risking a duplicate start.
-  if (mayHaveReachedServer || !restoreRefusedStart(host.steers, currentSubmission, startError)) {
+  // the exact queue row/position; after an uncertain retry a plain row
+  // waits for manual send while recovery steers reconcile durable state.
+  if (
+    !restoreRefusedStart(host.steers, currentSubmission, startError, {
+      uncertain: mayHaveReachedServer,
+    })
+  ) {
     const recoverySteerId = getRecoverySteerId(currentSubmission);
     const recoveryConvoId = currentSubmission.conversation?.conversationId;
     if (recoverySteerId != null && recoveryConvoId) {

@@ -187,7 +187,9 @@ describe('startGeneration', () => {
             refusal,
             { hadNetworkRetry: true },
           );
-          expect(host.steers.restoreQueued).not.toHaveBeenCalled();
+          expect(host.steers.restoreQueued).toHaveBeenCalledWith(submission, undefined, undefined, {
+            needsExplicitSend: true,
+          });
         } else {
           expect(host.events.showStartFailure).toHaveBeenCalledWith(
             submission,
@@ -196,6 +198,71 @@ describe('startGeneration', () => {
             refusal,
           );
           expect(host.steers.restoreQueued).toHaveBeenCalledWith(submission);
+        }
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
+    ['certain refusal', null, false],
+    ['uncertain by network', Object.assign(new Error('offline'), { code: 'ERR_NETWORK' }), true],
+    [
+      'uncertain by server not ready',
+      httpError(503, { code: 'SERVER_NOT_READY' }, { 'retry-after': '0' }),
+      true,
+    ],
+    [
+      'server not ready with not-taken header',
+      httpError(
+        503,
+        { code: 'SERVER_NOT_READY' },
+        { 'retry-after': '0', 'x-lc-run-not-taken': '1' },
+      ),
+      false,
+    ],
+  ])(
+    'restores a plain queued row on refusal (%s) and keeps recovery steers on status check',
+    async (_label, firstError, needsExplicitSend) => {
+      jest.useFakeTimers();
+      try {
+        const queued = {
+          ...submission,
+          queuedMessageOrigin: {
+            item: { id: 'q-1', text: 'Hi', createdAt: 1 },
+            beforeIds: [],
+            afterIds: [],
+          },
+        } as unknown as TSubmission;
+        const refusal = httpError(429, { type: 'message_limit' });
+        const { host, run } = setup();
+        if (firstError != null) {
+          (host.start as jest.Mock).mockRejectedValueOnce(firstError);
+        }
+        (host.start as jest.Mock).mockRejectedValueOnce(refusal);
+        const pending = startGeneration(run, host, queued);
+        await jest.runAllTimersAsync();
+        await expect(pending).resolves.toBeNull();
+        if (needsExplicitSend) {
+          expect(host.steers.restoreQueued).toHaveBeenCalledWith(queued, undefined, undefined, {
+            needsExplicitSend: true,
+          });
+        } else {
+          expect(host.steers.restoreQueued).toHaveBeenCalledWith(queued);
+        }
+
+        if (needsExplicitSend) {
+          const recovery = { ...queued, recoverySteerId: 'steer-1' } as unknown as TSubmission;
+          const recoverySetup = setup();
+          (recoverySetup.host.start as jest.Mock)
+            .mockRejectedValueOnce(firstError)
+            .mockRejectedValueOnce(refusal);
+          const pendingRecovery = startGeneration(recoverySetup.run, recoverySetup.host, recovery);
+          await jest.runAllTimersAsync();
+          await expect(pendingRecovery).resolves.toBeNull();
+          expect(recoverySetup.host.steers.restoreQueued).not.toHaveBeenCalled();
+          expect(recoverySetup.host.fetchStatus).toHaveBeenCalledWith('c-1');
         }
       } finally {
         jest.useRealTimers();

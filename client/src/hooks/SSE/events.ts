@@ -199,9 +199,11 @@ export default function useResumableEvents({
       stepHandler,
       showStartFailure: (failedSubmission, errorData, reason, startError, startOptions) => {
         const interrupted = startOptions?.interrupted === true;
+        const isCompact = failedSubmission.compact === true;
         const composer = !isAddedRequest && isDraftSubmission(failedSubmission);
         const canHold =
           !isAddedRequest &&
+          !isCompact &&
           failedSubmission.isContinued !== true &&
           failedSubmission.queuedMessageOrigin == null;
         const submission = failedSubmission as EventSubmission;
@@ -221,7 +223,8 @@ export default function useResumableEvents({
           });
         }
         const refusal = readPluginRefusal(errorData);
-        const pluginRefusal = refusal != null && !startOptions?.hadNetworkRetry ? refusal : null;
+        const pluginRefusal =
+          refusal != null && !startOptions?.hadNetworkRetry && !isCompact ? refusal : null;
         let text: string | undefined;
         let projectRefused = false;
         let failureText: string | undefined;

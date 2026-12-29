@@ -54,6 +54,7 @@ export interface RefusedTurn {
 /** Undoes a turn that a plugin kept back before it began: nothing of it stays in the chat. */
 export function undoRefusedTurn({
   editOf,
+  compact,
   messages,
   addedConvo,
   userMessage,
@@ -64,6 +65,9 @@ export function undoRefusedTurn({
   regenerateMessages,
   queuedMessageOrigin,
 }: TSubmission): RefusedTurn {
+  if (compact === true) {
+    return { messages: regenerateMessages ?? messages };
+  }
   if (isRegenerate === true) {
     const before = regenerateMessages ?? messages;
     // An assistant edit reruns the parent, but the unsent change belongs to

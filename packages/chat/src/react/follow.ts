@@ -699,24 +699,25 @@ export function useFollowChat({
     ): void => {
       const steers = host.current.beside?.steers;
       const startError = toStartGenerationError(error);
-      // A retry can be refused after the original turn was taken. Reconcile
-      // before releasing its source, including for a queued turn.
-      if (startError?.hadNetworkRetry) {
-        if (current != null) current.unanswered = true;
-        return;
-      }
+      const uncertain = startError?.hadNetworkRetry === true;
+      const winner = getPredecessorMismatchStartResponse(error);
       const errorData = startError?.response?.data;
-      const pluginRefusal = readPluginRefusalError(error);
+      const pluginRefusal =
+        !uncertain && winner == null && turn?.submission.compact !== true
+          ? readPluginRefusalError(error)
+          : null;
       if (pluginRefusal != null && current != null) {
         current.displaced = 'refused';
         current.held = { refusal: pluginRefusal };
       } else if (
+        !uncertain &&
         current != null &&
         host.current.onStartRefused != null &&
         turn != null &&
+        turn.submission.compact !== true &&
         turn.submission.isContinued !== true &&
         turn.submission.queuedMessageOrigin == null &&
-        getPredecessorMismatchStartResponse(error) == null &&
+        winner == null &&
         isStartRefusal(startError, errorData, {
           isNewConversation: isInitialNewConversation(turn.submission),
           hadNetworkRetry: startError?.response == null && startError?.code !== HEADERS_ERROR,
@@ -726,9 +727,11 @@ export function useFollowChat({
         current.held = { error: getStreamStartFailureText(errorData) };
       }
       if (turn == null || steers == null) {
+        if (uncertain && current != null) {
+          current.unanswered = true;
+        }
         return;
       }
-      const winner = getPredecessorMismatchStartResponse(error);
       if (winner != null) {
         steers.restoreQueued(turn.submission, winner.generationCreatedAt);
         if (current != null) {
@@ -736,7 +739,7 @@ export function useFollowChat({
         }
         return;
       }
-      const restored = restoreRefusedStart(steers, turn.submission, startError);
+      const restored = restoreRefusedStart(steers, turn.submission, startError, { uncertain });
       if (!restored && current != null) {
         current.unanswered = true;
       }
