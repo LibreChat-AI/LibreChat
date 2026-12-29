@@ -256,7 +256,7 @@ export default function Fields({
   onChange: (name: string, value: FieldDraft) => void;
 }): ReactNode {
   return (
-    <div className="grid grid-cols-1 gap-3 px-3 pt-3 sm:grid-cols-2">
+    <div className="grid grid-cols-1 gap-3 px-3 pt-3 @sm:grid-cols-2">
       {question.fields.map((field) => (
         <Field
           key={field.name}

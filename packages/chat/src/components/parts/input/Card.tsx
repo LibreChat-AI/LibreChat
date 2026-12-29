@@ -179,7 +179,7 @@ function Question({
       noValidate
       onSubmit={send}
       aria-labelledby={`${id}server ${id}message`}
-      className="border-border-light bg-surface-secondary my-2 w-full max-w-2xl rounded-lg border"
+      className="border-border-light bg-surface-secondary @container my-2 w-full max-w-2xl rounded-lg border"
       data-testid="tool-input"
       data-tool-call-id={toolCallId}
     >
