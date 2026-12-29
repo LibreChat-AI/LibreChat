@@ -701,6 +701,7 @@ describe('forking a history with a message whose parent is missing', () => {
     [ForkOptions.DEFAULT, [], []],
   ])('%s after a split never copies a message outside it', async (option, within, outside) => {
     const split = { targetMessageId: 'B', splitAtTarget: true, option };
+    await expect(fork(rooted, { ...split, latestMessageId: 'R' })).resolves.toEqual(outside);
     await expect(fork(rooted, { ...split, latestMessageId: 'E' })).resolves.toEqual(within);
     await expect(
       fork([...rooted, ...orphaned], { ...split, latestMessageId: 'E' }),
