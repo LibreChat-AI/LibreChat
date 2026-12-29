@@ -77,10 +77,21 @@ async function post(
 const read = () => JSON.stringify(harness.provider.attempts.at(-1)?.messages);
 const notes = () => read().split('Background tasks of this response have ended').length - 1;
 
+/** Waits until so many model calls were charged, which happens once the app has read an answer. */
+const paid = (calls: number) =>
+  until(`the charge of ${calls} calls`, async () =>
+    (await harness.store.fresh('transactions')).length >= 2 * calls ? true : undefined,
+  );
+
 /** Every scripted turn was asked for, and each paid model call was charged once. */
 async function finished(): Promise<void> {
   assert.deepEqual(harness.provider.unscripted, []);
   assert.deepEqual(harness.provider.left(), []);
+  await charged();
+}
+
+/** Each paid model call was charged once, also when its charge comes after the answer. */
+async function charged(): Promise<void> {
   await harness.store.settled(async () => true);
   const spent = await harness.store.fresh('transactions');
   assert.deepEqual(auditUsage(harness.provider.attempts, spent), []);
@@ -207,9 +218,7 @@ for (const route of ROUTES) {
     const { agent } = await begin({ tools: [slow.use] }, { text: ['It runs. '] });
     const caller = remote.begin(route, ask(route, agent, 'Run it'));
     await slow.started();
-    await harness.timeline.reached('provider', 'golden-main', 2);
-    /* Until the app has read the whole answer, which it charges for. */
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await paid(2);
     caller.leave();
     await caller.ended;
     assert.equal(await slow.ended(), 'dropped');
@@ -225,6 +234,7 @@ for (const route of ROUTES) {
     );
     await post(route, agent, slow, wait);
     assert.equal(await slow.ended(), 'dropped');
+    await charged();
   });
 
   test(`${route}: a run that uses up its steps ends the command`, { timeout }, async () => {
@@ -238,6 +248,7 @@ for (const route of ROUTES) {
     await run.change(agent, { recursion_limit: 4 });
     await post(route, agent, slow, wait);
     assert.equal(await slow.ended(), 'dropped');
+    await charged();
   });
 }
 
@@ -246,7 +257,7 @@ test('a stopped background response ends the command', { timeout }, async () => 
   const { agent } = await begin({ tools: [slow.use] }, { text: ['It runs. '] });
   const run = await ways['background responses'].start(agent, 'Run it');
   await slow.started();
-  await harness.timeline.reached('provider', 'golden-main', 2);
+  await paid(2);
   await run.cancel();
   assert.equal(await slow.ended(), 'dropped');
   await finished();
