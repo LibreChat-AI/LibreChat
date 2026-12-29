@@ -155,23 +155,25 @@ export function removeAskUserQuestionPart(message: TMessage, actionId: string): 
 
 /**
  * The stream can replay a copy from before the answer was stamped. Providers
- * reuse call ids, even for identical questions, so match the host's run step.
- * Without a step, only the original part from the paused message is safe.
+ * reuse call ids, even for identical questions, and a step can hold several
+ * calls. Without both ids, only the original part from the pause is safe.
  */
-const submitted = new Map<string, { id: string; output: string }>();
-const unscoped = new WeakMap<StoredContentPart, string>();
+const submitted = new Map<string, string>();
+const byPart = new WeakMap<StoredContentPart, string>();
+
+function answerKey(part: StoredContentPart): string | undefined {
+  const step = partStepId(part);
+  const id = partToolCallId(part);
+  return step && id ? JSON.stringify([step, id]) : undefined;
+}
 
 /** The locally submitted answer for this particular ask, if any. */
 export function getSubmittedAskAnswer(part: StoredContentPart | undefined): string | undefined {
   if (part == null) {
     return;
   }
-  const step = partStepId(part);
-  if (!step) {
-    return unscoped.get(part);
-  }
-  const answer = submitted.get(step);
-  return answer?.id === partToolCallId(part) ? answer.output : undefined;
+  const key = answerKey(part);
+  return key == null ? byPart.get(part) : submitted.get(key);
 }
 
 /**
@@ -249,11 +251,11 @@ export function resolveAskUserQuestionPart(
         progress: 1,
       },
     } as TMessageContentParts;
-    const step = partStepId(part);
-    if (step) {
-      submitted.set(step, { id: partToolCallId(part), output });
+    const key = answerKey(part);
+    if (key == null) {
+      byPart.set(part, output);
     } else {
-      unscoped.set(part, output);
+      submitted.set(key, output);
     }
     patched = true;
     break;

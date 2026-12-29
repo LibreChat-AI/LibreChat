@@ -512,10 +512,7 @@ describe('resolveAskUserQuestionPart', () => {
 
   it('stamps the exact tool_call when the payload carried tool_call_id (multi-ask turn)', () => {
     const askToolCallPart = (id: string) =>
-      ({
-        type: 'tool_call',
-        tool_call: { id, name: 'ask_user_question', args: '', type: 'tool_call' },
-      }) as unknown as TMessageContentParts;
+      toolCallPart(id, { name: 'ask_user_question', stepId: 'multi', args: '' });
     const base = msg({ content: [askToolCallPart('tc_a'), askToolCallPart('tc_b')] });
     const withCard = applyPendingAction(
       base,
@@ -533,6 +530,10 @@ describe('resolveAskUserQuestionPart', () => {
     // Without the id, the newest-unanswered fallback would stamp tc_b.
     expect(content[0]?.tool_call?.output).toBe('us-east');
     expect(content[1]?.tool_call?.output).toBeUndefined();
+    const second = applyPendingAction(resolved, askAction({ actionId: 'a-multi-second' }));
+    resolveAskUserQuestionPart(second, 'a-multi-second', 'blue');
+    expect(getSubmittedAskAnswer(askToolCallPart('tc_a'))).toBe('us-east');
+    expect(getSubmittedAskAnswer(askToolCallPart('tc_b'))).toBe('blue');
   });
 
   it('stamps one batched tool call with structured args and answers', () => {
