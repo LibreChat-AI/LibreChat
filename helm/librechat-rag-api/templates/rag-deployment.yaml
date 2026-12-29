@@ -26,7 +26,8 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- if or .Values.serviceAccount.create .Values.serviceAccount.name }}
+      {{- $account := default dict .Values.serviceAccount }}
+      {{- if or $account.create $account.name }}
       serviceAccountName: {{ include "rag.serviceAccountName" . | quote }}
       {{- end }}
       {{- if kindIs "bool" .Values.enableServiceLinks }}

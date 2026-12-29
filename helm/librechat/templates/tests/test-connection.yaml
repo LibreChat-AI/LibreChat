@@ -11,5 +11,5 @@ spec:
     - name: wget
       image: busybox
       command: ['wget']
-      args: ['{{ include "librechat.fullname" . }}:{{ .Values.service.port }}']
+      args: ['{{ include "librechat.fullname" . }}:{{ include "librechat.servicePort" . }}']
   restartPolicy: Never

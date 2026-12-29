@@ -1,3 +1,4 @@
+{{- $service := default dict .Values.service -}}
 apiVersion: v1
 kind: Service
 metadata:
@@ -5,14 +6,14 @@ metadata:
   labels:
     {{- include "librechat.labels" . | nindent 4 }}
   annotations:
-  {{- toYaml .Values.service.annotations | nindent 4 }}
+  {{- toYaml (default dict $service.annotations) | nindent 4 }}
 spec:
-  type: {{ .Values.service.type }}
-  {{- if and (eq .Values.service.type "LoadBalancer") .Values.service.loadBalancerClass }}
-  loadBalancerClass: {{ .Values.service.loadBalancerClass | quote }}
+  type: {{ $service.type | default "ClusterIP" }}
+  {{- if and (eq $service.type "LoadBalancer") $service.loadBalancerClass }}
+  loadBalancerClass: {{ $service.loadBalancerClass | quote }}
   {{- end }}
   ports:
-    - port: {{ .Values.service.port }}
+    - port: {{ include "librechat.servicePort" . }}
       targetPort: http
       protocol: TCP
       name: http

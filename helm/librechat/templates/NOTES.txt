@@ -5,9 +5,9 @@ and LibreChat will fail to connect. Either set mongodb.auth.enabled=false to kee
 root user in the existing database first (see the chart readme, "Upgrading from an unauthenticated bundled MongoDB").
 
 {{ end -}}
-{{- $grace := .Values.terminationGracePeriodSeconds }}
-{{- if or (kindIs "invalid" $grace) (le (int64 $grace) 60) }}
-WARNING: terminationGracePeriodSeconds is {{ if kindIs "invalid" $grace }}unset (Kubernetes default 30){{ else }}{{ int64 $grace }}{{ end }}, which does not exceed LibreChat's 60 s shutdown budget.
+{{- $grace := include "librechat.shutdownGrace" . }}
+{{- if or (not $grace) (le (int64 $grace) 60) }}
+WARNING: terminationGracePeriodSeconds is {{ if not $grace }}unset (Kubernetes default 30){{ else }}{{ int64 $grace }}{{ end }}, which does not exceed LibreChat's 60 s shutdown budget.
 A pod killed before it finishes shutting down leaves its runs unclaimed until the stale reap and, without Redis,
 loses queued steers. Set it above 60 (the chart default is 75), plus the duration of any preStop hook.
 
@@ -18,7 +18,7 @@ all users share one address for login and message limits, and OpenID sign-in can
 Set librechat.configEnv.TRUST_PROXY to the number of proxies in front of LibreChat ("1" for the ingress controller alone).
 
 {{ end -}}
-{{- if and .Values.agentHost.enabled .Values.librechat.existingConfigYaml }}
+{{- if and (.Values.agentHost).enabled .Values.librechat.existingConfigYaml }}
 Agent runs execute in {{ include "librechat.agentHost.fullname" . }} once librechat.yaml in ConfigMap {{ .Values.librechat.existingConfigYaml }} holds:
 
 {{ include "librechat.agentHost.exampleConfig" . }}
@@ -29,6 +29,7 @@ once the web process has started with it:
   kubectl rollout restart --namespace {{ .Release.Namespace }} deployment/{{ include "librechat.fullname" . }} deployment/{{ include "librechat.agentHost.fullname" . }}
 
 {{ end -}}
+{{- $serviceType := (.Values.service).type | default "ClusterIP" -}}
 1. Get the application URL by running these commands:
 {{- if .Values.ingress.enabled }}
 {{- $covered := list }}
@@ -51,16 +52,16 @@ Set ingress.tls with a secretName and hosts, or terminate TLS at your load balan
   http{{ if or $tlsAll (has $host.host $covered) }}s{{ end }}://{{ $host.host }}{{ .path }}
   {{- end }}
 {{- end }}
-{{- else if contains "NodePort" .Values.service.type }}
+{{- else if contains "NodePort" $serviceType }}
   export NODE_PORT=$(kubectl get --namespace {{ .Release.Namespace }} -o jsonpath="{.spec.ports[0].nodePort}" services {{ include "librechat.fullname" . }})
   export NODE_IP=$(kubectl get nodes --namespace {{ .Release.Namespace }} -o jsonpath="{.items[0].status.addresses[0].address}")
   echo http://$NODE_IP:$NODE_PORT
-{{- else if contains "LoadBalancer" .Values.service.type }}
+{{- else if contains "LoadBalancer" $serviceType }}
      NOTE: It may take a few minutes for the LoadBalancer IP to be available.
            You can watch the status of by running 'kubectl get --namespace {{ .Release.Namespace }} svc -w {{ include "librechat.fullname" . }}'
   export SERVICE_IP=$(kubectl get svc --namespace {{ .Release.Namespace }} {{ include "librechat.fullname" . }} --template "{{"{{ range (index .status.loadBalancer.ingress 0) }}{{.}}{{ end }}"}}")
-  echo http://$SERVICE_IP:{{ .Values.service.port }}
-{{- else if contains "ClusterIP" .Values.service.type }}
+  echo http://$SERVICE_IP:{{ include "librechat.servicePort" . }}
+{{- else if contains "ClusterIP" $serviceType }}
   export POD_NAME=$(kubectl get pods --namespace {{ .Release.Namespace }} -l "app.kubernetes.io/name={{ include "librechat.fullname" . }},app.kubernetes.io/instance={{ .Release.Name }}" -o jsonpath="{.items[0].metadata.name}")
   export CONTAINER_PORT=$(kubectl get pod --namespace {{ .Release.Namespace }} $POD_NAME -o jsonpath="{.spec.containers[0].ports[0].containerPort}")
   echo "Visit http://127.0.0.1:8080 to use your application"

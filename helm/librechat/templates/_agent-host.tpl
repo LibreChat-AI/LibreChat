@@ -18,12 +18,12 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{- define "librechat.agentHost.port" -}}
-{{- int .Values.agentHost.service.port -}}
+{{- int (dig "port" 3081 (default dict .Values.agentHost.service)) -}}
 {{- end }}
 
 {{- define "librechat.agentHost.serviceAccountName" -}}
-{{- $account := .Values.agentHost.serviceAccount -}}
-{{- if $account.create -}}
+{{- $account := default dict .Values.agentHost.serviceAccount -}}
+{{- if dig "create" true $account -}}
 {{- $account.name | default (include "librechat.agentHost.fullname" .) -}}
 {{- else -}}
 {{- $account.name | default "default" -}}
@@ -43,21 +43,21 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 
 {{/* The run process has it in its environment, which its copy of `node` keeps to itself. */}}
 {{- define "librechat.agentHost.tokenEnv" -}}
-{{- $token := .Values.agentHost.tokenSecret -}}
+{{- $token := default dict .Values.agentHost.tokenSecret -}}
 - name: AGENT_HOST_TOKEN
   valueFrom:
     secretKeyRef:
       name: {{ required "agentHost.tokenSecret.name is required: a Secret with a random token of 32 characters or more" $token.name | quote }}
-      key: {{ $token.key | quote }}
+      key: {{ dig "key" "token" $token | quote }}
 {{- end }}
 
 {{- define "librechat.agentHost.tokenVolume" -}}
-{{- $token := .Values.agentHost.tokenSecret -}}
+{{- $token := default dict .Values.agentHost.tokenSecret -}}
 - name: agent-host-token
   secret:
     secretName: {{ required "agentHost.tokenSecret.name is required: a Secret with a random token of 32 characters or more" $token.name | quote }}
     items:
-      - key: {{ $token.key | quote }}
+      - key: {{ dig "key" "token" $token | quote }}
         path: {{ include "librechat.agentHost.tokenFile" . | base }}
 {{- end }}
 
@@ -67,7 +67,7 @@ endpoints:
   agents:
     host:
       url: http://{{ include "librechat.agentHost.fullname" . }}:{{ include "librechat.agentHost.port" . }}
-      webUrl: http://{{ include "librechat.fullname" . }}:{{ .Values.service.port }}
+      webUrl: http://{{ include "librechat.fullname" . }}:{{ include "librechat.servicePort" . }}
       tokenFile: {{ include "librechat.agentHost.tokenFile" . }}
 {{- end }}
 
@@ -148,4 +148,26 @@ process's alone.
 {{- range .Values.agentHost.env -}}{{- $names = append $names .name -}}{{- end -}}
 {{- if not (or (has "REDIS_URI" $names) (has "REDIS_PASSWORD" $names)) -}}true{{- end -}}
 {{- end -}}
+{{- end }}
+
+{{/* Non-empty defaults for a host first enabled during an upgrade with --reuse-values. */}}
+{{- define "librechat.agentHost.defaults" -}}
+lifecycle:
+  preStop:
+    exec:
+      command: [sleep, "5"]
+startupProbe:
+  httpGet: {path: /livez, port: http}
+  periodSeconds: 5
+  failureThreshold: 60
+livenessProbe:
+  httpGet: {path: /livez, port: http}
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 6
+readinessProbe:
+  httpGet: {path: /readyz, port: http}
+  periodSeconds: 5
+  timeoutSeconds: 5
+resources: {}
 {{- end }}
