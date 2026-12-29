@@ -176,6 +176,77 @@ describe('local file deletion', () => {
   });
 });
 
+describe('local images outside publicPath', () => {
+  let root: string;
+  let paths: { publicPath: string; uploads: string; imageOutput: string };
+  const deleteRagFile = jest.fn().mockResolvedValue(undefined);
+  const logger = { warn: jest.fn(), error: jest.fn() };
+  const remove = createLocalFileDeleter({ deleteRagFile, logger });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-images-'));
+    paths = {
+      publicPath: path.join(root, 'public'),
+      uploads: path.join(root, 'uploads'),
+      imageOutput: path.join(root, 'served'),
+    };
+  });
+
+  afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  it('saves an image where /images is served from and deletes it there', async () => {
+    const filepath = await saveLocalBuffer({
+      paths,
+      userId: 'user-1',
+      buffer: Buffer.from('png'),
+      fileName: 'chart #1.png',
+    });
+    const stored = path.join(paths.imageOutput, 'user-1', 'chart #1.png');
+    expect(fs.existsSync(stored)).toBe(true);
+    expect(fs.existsSync(path.join(paths.publicPath, 'images'))).toBe(false);
+
+    await remove({ user: { id: 'user-1' }, config: { paths } }, { file_id: 'file-1', filepath });
+
+    expect(fs.existsSync(stored)).toBe(false);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('deletes a served image and leaves a same-named file under publicPath alone', async () => {
+    const served = path.join(paths.imageOutput, 'user-1', 'old.png');
+    const unserved = path.join(paths.publicPath, 'images', 'user-1', 'old.png');
+    [served, unserved].forEach((file) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, 'png');
+    });
+
+    await remove(
+      { user: { id: 'user-1' }, config: { paths } },
+      { file_id: 'file-1', filepath: '/images/user-1/old.png' },
+    );
+
+    expect(fs.existsSync(served)).toBe(false);
+    expect(fs.existsSync(unserved)).toBe(true);
+  });
+
+  it.each([
+    '/images/user-2/protected.png',
+    '/images/user-1/../user-2/protected.png',
+    '/images/user-1/..%2Fuser-2%2Fprotected.png',
+  ])('does not delete %s from another owner', async (filepath) => {
+    const other = path.join(paths.imageOutput, 'user-2', 'protected.png');
+    fs.mkdirSync(path.dirname(other), { recursive: true });
+    fs.writeFileSync(other, 'png');
+
+    await expect(
+      remove({ user: { id: 'user-1' }, config: { paths } }, { file_id: 'file-1', filepath }),
+    ).rejects.toThrow('Invalid file path');
+
+    expect(deleteRagFile).not.toHaveBeenCalled();
+    expect(fs.existsSync(other)).toBe(true);
+  });
+});
+
 describe('local file deletion with win32 paths', () => {
   const req = {
     user: { id: 'user-1' },

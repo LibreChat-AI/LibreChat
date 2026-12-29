@@ -9,6 +9,12 @@ import { stripCacheBust, toLocalUrlPath, fromLocalUrlPath } from './path';
 export interface LocalStoragePaths {
   publicPath: string;
   uploads: string;
+  imageOutput?: string;
+}
+
+/** `/images` is served from `imageOutput`, which defaults to `publicPath/images`. */
+export function getImageDir(paths: Pick<LocalStoragePaths, 'publicPath' | 'imageOutput'>): string {
+  return paths.imageOutput ?? path.join(paths.publicPath, 'images');
 }
 
 interface LocalFile {
@@ -92,8 +98,16 @@ export function createLocalFileDeleter({
       logger.warn(`Agent File ${file.file_id} is missing filepath, may have been deleted already`);
       return;
     }
-    const filePath = await resolveLocalFile(publicPath, cleanFilepath);
-    if (!subfolder || !isStrictlyWithin(path.join(publicPath, subfolder, ownerId), filePath)) {
+    const images = !base && subfolder === 'images';
+    const root = images ? getImageDir(req.config.paths) : publicPath;
+    const filePath = await resolveLocalFile(
+      root,
+      images ? cleanFilepath.slice('/images/'.length) : cleanFilepath,
+    );
+    const scope = images
+      ? path.join(root, ownerId)
+      : subfolder && path.join(publicPath, subfolder, ownerId);
+    if (!scope || !isStrictlyWithin(scope, filePath)) {
       throw new Error('Invalid file path');
     }
     if ((await deleteRagFile(ragParams)) === false) {
@@ -210,7 +224,7 @@ export async function moveLocalFile(
 }
 
 /**
- * Saves a buffer under `publicPath/images/userId` (served statically) or `uploads/userId`
+ * Saves a buffer under the image directory's `userId` folder (served statically) or `uploads/userId`
  * (downloaded through the API) and returns its percent-encoded URL path. Rejects a `fileName`
  * that resolves outside that directory or below it, or that cannot be encoded, before touching the
  * file system.
@@ -230,7 +244,7 @@ export async function saveLocalBuffer({
 }): Promise<string> {
   const directory =
     basePath === 'images'
-      ? path.join(paths.publicPath, basePath, userId)
+      ? path.join(getImageDir(paths), userId)
       : path.join(paths.uploads, userId);
   const urlPath = toLocalUrlPath(basePath, userId, fileName);
   await writeLocalFile(directory, fileName, buffer);
