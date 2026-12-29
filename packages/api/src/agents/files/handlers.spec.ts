@@ -14,6 +14,7 @@ import type { CodeExecutionContext } from '../execution';
 import type { ToolExecuteOptions } from '../handlers';
 import { createProvisionFilesCallback } from '~/files/provision/callback';
 import { createFileProvisionRecovery } from '~/files/operations';
+import { RagEmbeddingError } from '~/files/rag/errors';
 import { createToolExecuteHandler } from '../handlers';
 import { RunFileAccessError } from './members';
 
@@ -642,6 +643,35 @@ describe('files a tool call needs that did not arrive', () => {
       'This tool was not run. These files could not be prepared for file search and cannot be searched: "manual.pdf".',
     );
     expect(ran).toEqual(['execute_code']);
+  });
+
+  it('runs the search on the other files and names the one the RAG API turned down', async () => {
+    let embeds = 0;
+    const { execute, ran } = build({
+      upload: store,
+      embed: async () => {
+        if (embeds++ === 1) {
+          throw new RagEmbeddingError('RAG_EMBEDDING_REFUSED', { fileRefused: true });
+        }
+        return { embedded: true, fileUpdate: {} };
+      },
+      vectorDBFiles: [
+        file({ file_id: 'good', filename: 'good.txt' }),
+        file({ file_id: 'bad', filename: 'bad.txt' }),
+      ],
+    });
+
+    const [search, web] = await execute([
+      { id: 'f1', name: 'file_search', args: { query: 'test' } },
+      { id: 's1', name: 'web_search', args: { query: 'test' } },
+    ]);
+
+    expect(search).toMatchObject({ toolCallId: 'f1', status: 'success' });
+    expect(search.content).toBe(
+      'file_search ran\n\nNote: These files could not be prepared for file search and were not searched: "bad.txt". The result covers the other files only.',
+    );
+    expect(web.content).toBe('web_search ran');
+    expect(ran.sort()).toEqual(['file_search', 'web_search']);
   });
 
   it('does not start a background call without its file', async () => {
