@@ -1733,7 +1733,6 @@
   "com_ui_agent_graphs": "Graphes de sous-agents",
   "com_ui_agent_graphs_add_edge": "Ajouter une liaison",
   "com_ui_agent_graphs_add_member": "Ajouter un membre à l’équipe",
-  "com_ui_agent_graphs_approvals": "Le SDK d’agents ne prend pas en charge l’approbation des outils au sein des équipes d’agents en graphe. Désactivez l’approbation des outils pour ce déploiement avant d’exécuter une équipe d’agents en graphe.",
   "com_ui_agent_graphs_description": "Quand utiliser cette équipe",
   "com_ui_agent_graphs_drawing": "Comment les agents de {{0}} sont reliés",
   "com_ui_agent_graphs_edges": "Liaisons",
