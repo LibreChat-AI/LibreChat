@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'crypto';
-import { logger } from '@librechat/data-schemas';
+import { isFileDeleting, logger } from '@librechat/data-schemas';
 import {
   SteerEvents,
   CODE_APPROVAL_MODES,
@@ -24,6 +24,7 @@ import {
 import { backgroundChildJobRefusal, CHILD_THREAD_READ_ONLY_CODE } from '~/agents/guard';
 import { toSteerFileRef, collectFileIds, buildOwnerFilter } from './refs';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
+import { resolveHoldExpiredAt } from '~/conversations/retention';
 import { sanitizeFileForTransmit } from '../../utils/message';
 import { admitSubmission } from '../hooks/submission';
 import { isSteeringSupported } from './runtime';
@@ -171,6 +172,15 @@ export interface SteerRequestDeps {
    *  client-supplied ref must resolve to an owned DB doc at enqueue and the
    *  queued refs are replaced with DB-derived ones. */
   getFiles?: SteerFileFetcher;
+  /** Holds dated files for the originating chat's lifetime before enqueueing the steer. */
+  holdFiles?: (
+    fileIds: string[],
+    scope: { user: string; tenantId?: string | null },
+    holder?: { expiredAt?: Date | null },
+  ) => Promise<number>;
+  /** Temporary chat deadline computed from interface config when the running temporary turn
+   *  has no stored `retentionExpiresAt` yet (first turn under default temporary mode). */
+  temporaryExpiredAt?: Date;
   /** Marks resolved uploads used so the upload-window TTL cannot reap a file
    *  the persisted steer part references (parity with normal sends). */
   updateFilesUsage?: (
@@ -251,7 +261,11 @@ async function resolveSteerFiles(
   const resolved: Partial<TFile>[] = [];
   for (const id of ids) {
     const doc = docsById.get(id);
-    const ref = doc == null ? null : toSteerFileRef(sanitizeFileForTransmit(doc));
+    const sameTenant =
+      doc != null &&
+      (user.tenantId == null ? doc.tenantId == null : doc.tenantId === user.tenantId);
+    const ref =
+      !sameTenant || isFileDeleting(doc) ? null : toSteerFileRef(sanitizeFileForTransmit(doc));
     if (ref == null) {
       return { error: 'INVALID_FILES' };
     }
@@ -350,6 +364,7 @@ async function markSteerFilesUsed(
   item: Pick<SteerQueueItem, 'files'>,
   owner: SteerRequestUser,
   deps: SteerRequestDeps,
+  retention?: { isTemporary?: boolean; retentionExpiresAt?: string },
 ): Promise<boolean> {
   if (!deps.updateFilesUsage) {
     return true;
@@ -360,6 +375,16 @@ async function markSteerFilesUsed(
   }
 
   try {
+    if (deps.holdFiles != null && owner.id != null) {
+      const hold = resolveHoldExpiredAt(retention, deps.temporaryExpiredAt);
+      if (hold.skip !== true) {
+        await deps.holdFiles(
+          fileIds,
+          { user: owner.id, tenantId: owner.tenantId ?? null },
+          { expiredAt: hold.expiredAt },
+        );
+      }
+    }
     const updated = await deps.updateFilesUsage(
       fileIds.map((file_id) => ({ file_id })),
       undefined,
@@ -669,7 +694,12 @@ async function handleSteerRequestInternal(
    * the same before enqueue: once a 202 is visible, neither an upload-window
    * sweep nor a process crash may turn the accepted steer into text-only
    * history. A failure here commits no fresh queue item, so retry is safe. */
-  if (!(await markSteerFilesUsed(streamId, { files: queuedFiles }, user, deps))) {
+  if (
+    !(await markSteerFilesUsed(streamId, { files: queuedFiles }, user, deps, {
+      isTemporary: owner.metadata?.isTemporary,
+      retentionExpiresAt: owner.metadata?.retentionExpiresAt,
+    }))
+  ) {
     return { status: 503, body: { code: 'STEER_FILE_RETENTION_FAILED' } };
   }
   if (isAborted(deps.signal)) {

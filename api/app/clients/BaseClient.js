@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const fetch = require('node-fetch');
-const { logger } = require('@librechat/data-schemas');
+const { isFileDeleting, logger } = require('@librechat/data-schemas');
 const {
   countTokens,
   getBalanceConfig,
@@ -127,7 +127,8 @@ const getOwnerHistoricalFiles = async (fileIds, user) => {
   if (!fileFilter) {
     return [];
   }
-  return (await db.getFiles(fileFilter, {}, {})) ?? [];
+  const files = (await db.getFiles(fileFilter, {}, {})) ?? [];
+  return files.filter((file) => !isFileDeleting(file));
 };
 
 const TOOL_ATTACHMENT_KEYS = [

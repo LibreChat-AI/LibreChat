@@ -1,5 +1,5 @@
-import { logger } from '@librechat/data-schemas';
 import { randomUUID, createHash } from 'node:crypto';
+import { isFileDeleting, logger } from '@librechat/data-schemas';
 import {
   EModelEndpoint,
   paramEndpoints,
@@ -437,7 +437,11 @@ async function admitFiles(
   const files = submitted.map((value) => {
     if (typeof value !== 'string') return value;
     const file = byId.get(value);
-    if (!file || (file.expiredAt && new Date(file.expiredAt).getTime() <= Date.now()))
+    if (
+      !file ||
+      isFileDeleting(file) ||
+      (file.expiredAt && new Date(file.expiredAt).getTime() <= Date.now())
+    )
       throw new FileInputError('File not found.', 404);
     if (!Number.isSafeInteger(file.bytes) || file.bytes <= 0) {
       throw new FileInputError('Stored file has no valid size.');

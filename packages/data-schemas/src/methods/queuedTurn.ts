@@ -21,7 +21,9 @@ import type {
   IAgentQueuedTurnSequence,
   IAgentQueuedTurnSequenceDocument,
 } from '~/types/queuedTurn';
+import type { IConversation, IMongoFile } from '~/types';
 import { keepMarkup, mentionedMarkup } from './exhibit/markup';
+import { holdFiles, NOT_DELETING_FILTER } from './fileHolds';
 import { createIndexesWithRetry } from '~/utils/retry';
 
 const DUPLICATE_KEY = 11000;
@@ -90,6 +92,13 @@ export class AgentQueuedTurnLaneRetiredError extends Error {
   }
 }
 
+export class AgentQueuedTurnFilesUnavailableError extends Error {
+  constructor() {
+    super('One or more attached files are no longer available');
+    this.name = 'AgentQueuedTurnFilesUnavailableError';
+  }
+}
+
 class AgentQueuedTurnLaneMissingError extends Error {
   constructor() {
     super('Agent queued turn lane is missing');
@@ -154,6 +163,8 @@ export interface EnqueueAgentQueuedTurnInput extends AgentQueuedTurnConversation
   steerSource?: Omit<AgentQueuedTurnSteerSource, 'handoffAt'>;
   /** The model-only run this row replays; it requires a versioned reservation. */
   ephemeralRun?: AgentQueuedTurnEphemeralRun;
+  /** When true, require every attached file to still exist and not be deleting right before write. */
+  requireLiveFiles?: boolean;
 }
 
 /** A queue lineage's root: every turn queued behind one run shares this pair.
@@ -1340,6 +1351,47 @@ export function createAgentQueuedTurnMethods(
           };
         }
 
+        const uniqueFileIds =
+          normalized.files && normalized.files.length > 0
+            ? [...new Set(normalized.files.map((file) => file.file_id))]
+            : [];
+        const holdOwner = { user: String(input.user), tenantId: input.tenantId ?? null };
+        const countLiveFiles = async (): Promise<number> => {
+          const File = mongoose.models.File as Model<IMongoFile> | undefined;
+          return File
+            ? File.countDocuments({
+                file_id: { $in: uniqueFileIds },
+                user: holdOwner.user,
+                tenantId: holdOwner.tenantId,
+                trashedAt: null,
+                ...NOT_DELETING_FILTER,
+              })
+            : 0;
+        };
+        if (uniqueFileIds.length > 0) {
+          const Conversation = mongoose.models.Conversation as Model<IConversation> | undefined;
+          const conversation = Conversation
+            ? await Conversation.findOne({
+                user: holdOwner.user,
+                conversationId: input.conversationId,
+                tenantId: holdOwner.tenantId,
+              })
+                .select('expiredAt')
+                .lean<Pick<IConversation, 'expiredAt'>>()
+            : null;
+          /** Hold attached files before writing the queued turn so an expiry sweep cannot delete
+           *  them while the turn waits. A temporary chat holds only until its own deadline. */
+          await holdFiles(mongoose, uniqueFileIds, holdOwner, {
+            expiredAt: conversation?.expiredAt ?? undefined,
+          });
+          if (
+            input.requireLiveFiles === true &&
+            (await countLiveFiles()) !== uniqueFileIds.length
+          ) {
+            throw new AgentQueuedTurnFilesUnavailableError();
+          }
+        }
+
         const firstSlot =
           createHash('sha256').update(normalized.clientRequestId).digest().readUInt32BE(0) %
           MAX_ACTIVE_AGENT_QUEUED_TURNS;
@@ -1376,6 +1428,14 @@ export function createAgentQueuedTurnMethods(
               }),
               reservationWriterId: writer.writerId,
             });
+            if (
+              input.requireLiveFiles === true &&
+              uniqueFileIds.length > 0 &&
+              (await countLiveFiles()) !== uniqueFileIds.length
+            ) {
+              await Turn().deleteOne({ _id: created._id, status: 'reserving' });
+              throw new AgentQueuedTurnFilesUnavailableError();
+            }
             return {
               turn: await finalizeVisibleReservation(created.toObject(), writer),
               replayed: false,

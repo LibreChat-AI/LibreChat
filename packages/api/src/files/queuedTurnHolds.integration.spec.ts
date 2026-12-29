@@ -1,0 +1,512 @@
+import mongoose from 'mongoose';
+import { randomUUID } from 'node:crypto';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createMethods, createModels } from '@librechat/data-schemas';
+import type { IAgentQueuedTurn, IMongoFile } from '@librechat/data-schemas';
+import { createFileProvisionRecovery, withFileDeletion } from './operations';
+import { getInitializationFailure } from '~/agents/failures/initialization';
+import { handleAgentQueuedTurnEnqueue } from '~/agents/queuedTurnHttp';
+import { AttachmentObjectNotFoundError } from './encode/utils';
+import { admitChatTurn } from '~/agents/chat/admission';
+import { sweepExpiredFiles } from './sweep';
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+
+let server: InstanceType<typeof MongoMemoryServer>;
+let methods: ReturnType<typeof createMethods>;
+let models: ReturnType<typeof createModels>;
+const userId = new mongoose.Types.ObjectId();
+const user = userId.toString();
+const otherUserId = new mongoose.Types.ObjectId();
+const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+
+beforeAll(async () => {
+  server = await MongoMemoryServer.create();
+  await mongoose.connect(server.getUri());
+  models = createModels(mongoose);
+  methods = createMethods(mongoose);
+  await Promise.all([
+    models.File.createIndexes(),
+    models.Conversation.createIndexes(),
+    models.AgentQueuedTurn.createIndexes(),
+  ]);
+}, 60_000);
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server?.stop();
+});
+
+beforeEach(async () => {
+  jest.clearAllMocks();
+  await Promise.all([
+    models.File.deleteMany({}),
+    models.Message.deleteMany({}),
+    models.Conversation.deleteMany({}),
+    models.AgentQueuedTurn.deleteMany({}),
+    models.AgentQueuedTurnSequence.deleteMany({}),
+  ]);
+});
+
+async function createUpload(extra: Partial<IMongoFile> = {}) {
+  const file_id = randomUUID();
+  await models.File.create({
+    user: userId,
+    file_id,
+    context: 'message_attachment',
+    filename: 'notes.txt',
+    filepath: `${file_id}.txt`,
+    type: 'text/plain',
+    bytes: 12,
+    ...extra,
+  });
+  return file_id;
+}
+
+async function createConversation(
+  extra: { expiredAt?: Date; isTemporary?: boolean; tenantId?: string } = {},
+) {
+  const conversationId = randomUUID();
+  await models.Conversation.create({
+    user,
+    conversationId,
+    endpoint: 'agents',
+    agent_id: 'agent_1',
+    ...extra,
+  });
+  return conversationId;
+}
+
+function createDeleteSweep() {
+  const storage = { ...methods, recovery: createFileProvisionRecovery() };
+  return jest.fn(
+    async ({
+      files,
+    }: {
+      files: Array<{ file_id: string; updatedAt?: Date; expiredAt?: Date | null }>;
+    }) => {
+      const [file] = files;
+      try {
+        await withFileDeletion({
+          file: { ...file, user, tenantId: undefined },
+          userId: user,
+          storage,
+          operation: async (primaryDeleted) => {
+            primaryDeleted(true);
+          },
+        });
+        await models.File.deleteOne({ file_id: file.file_id });
+        return { deletedFileIds: [file.file_id], failedFileIds: [] };
+      } catch {
+        return { deletedFileIds: [], failedFileIds: [file.file_id] };
+      }
+    },
+  );
+}
+
+function queuedTurnDeps(
+  overrides: Partial<Parameters<typeof handleAgentQueuedTurnEnqueue>[2]> = {},
+): Parameters<typeof handleAgentQueuedTurnEnqueue>[2] {
+  return {
+    methods,
+    lifecycle: {
+      schedule: jest.fn(async () => 'delivery-1'),
+      cancel: jest.fn(),
+    },
+    getFiles: methods.getFiles as Parameters<typeof handleAgentQueuedTurnEnqueue>[2]['getFiles'],
+    holdFiles: methods.holdFiles,
+    updateFilesUsage: methods.updateFilesUsage,
+    checkAgentAccess: jest.fn(async () => true),
+    ...overrides,
+  };
+}
+
+function admissionDeps(
+  extra: Partial<Parameters<typeof admitChatTurn>[2]> = {},
+): Parameters<typeof admitChatTurn>[2] {
+  return {
+    claimSessionStart: jest.fn(async () => false),
+    saveStartNotes: jest.fn(async () => {}),
+    addPluginNotes: jest.fn(async () => true),
+    getFiles: methods.getFiles,
+    holdFiles: methods.holdFiles,
+    getMessages: methods.getMessages,
+    ...extra,
+  };
+}
+
+it('keeps a dated file for a waiting queued turn past its end date and releases it after cancellation', async () => {
+  const now = Date.now();
+  const expiredAt = new Date(now + HOUR);
+  const conversationId = await createConversation();
+  const file_id = await createUpload({ expiredAt });
+
+  const queued = await handleAgentQueuedTurnEnqueue(
+    { id: user },
+    {
+      conversationId,
+      parentMessageId: 'parent-1',
+      clientRequestId: 'req-hold-1',
+      text: 'analyze this',
+      files: [{ file_id }],
+    },
+    queuedTurnDeps(),
+  );
+
+  expect(queued.status).toBe(202);
+  const held = await models.File.findOne({ file_id }).select('+retentionHold').lean();
+  expect(held?.expiredAt ?? null).toBeNull();
+  expect(held?.retentionHold).toBeInstanceOf(Date);
+
+  // Past the original end date: sweep must not remove the file while the turn waits.
+  const processDeleteRequest = createDeleteSweep();
+  const afterOriginalExpiry = new Date(now + 2 * HOUR);
+  expect(
+    await sweepExpiredFiles(
+      { limit: 10 },
+      {
+        getExpiredFiles: (limit) => methods.getExpiredFiles(limit, { now: afterOriginalExpiry }),
+        processDeleteRequest,
+        incrementFileDeletionAttempts: methods.incrementFileDeletionAttempts,
+        deferExpiredFile: methods.deferExpiredFile,
+        logger,
+      },
+    ),
+  ).toEqual({ scanned: 0, deleted: 0, failed: 0 });
+  expect(processDeleteRequest).not.toHaveBeenCalled();
+
+  // Release check past RECHECK_MS must keep the file while the turn is queued or claimed.
+  const recheckAt = new Date(now + 30 * HOUR);
+  expect(await methods.releaseHeldFiles(10, { now: recheckAt })).toEqual({
+    examined: 1,
+    released: 0,
+  });
+
+  const turnId = (queued.body.receipt as { queuedTurnId: string }).queuedTurnId;
+  await models.AgentQueuedTurn.updateOne({ _id: turnId }, { $set: { status: 'claimed' } });
+  const whileClaimedAt = new Date(recheckAt.getTime() + 30 * HOUR);
+  expect(await methods.releaseHeldFiles(10, { now: whileClaimedAt })).toEqual({
+    examined: 1,
+    released: 0,
+  });
+
+  // Lookup on AgentQueuedTurn must use an index rather than scanning the full collection.
+  const explained = (await models.AgentQueuedTurn.collection
+    .find({
+      tenantId: null,
+      'files.0': { $exists: true },
+      'files.file_id': { $in: [file_id] },
+      status: { $in: ['reserving', 'queued', 'claimed'] },
+    })
+    .explain('executionStats')) as {
+    queryPlanner?: { winningPlan?: unknown };
+  };
+  expect(JSON.stringify(explained.queryPlanner?.winningPlan)).toContain('IXSCAN');
+  expect(JSON.stringify(explained.queryPlanner?.winningPlan)).not.toContain('COLLSCAN');
+
+  // Cancelling the turn lets releaseHeldFiles restore the end date so the sweep deletes it.
+  await models.AgentQueuedTurn.updateOne({ _id: turnId }, { $set: { status: 'queued' } });
+  await methods.cancelAgentQueuedTurn({
+    user: userId,
+    conversationId,
+    queuedTurnId: turnId,
+    settledAt: whileClaimedAt,
+  });
+
+  const afterCancelAt = new Date(whileClaimedAt.getTime() + 30 * HOUR);
+  expect(await methods.releaseHeldFiles(10, { now: afterCancelAt })).toEqual({
+    examined: 1,
+    released: 1,
+  });
+  const released = await models.File.findOne({ file_id }).select('+retentionHold').lean();
+  expect(released?.expiredAt).toBeInstanceOf(Date);
+  expect(released?.retentionHold ?? null).toBeNull();
+
+  expect(
+    await sweepExpiredFiles(
+      { limit: 10 },
+      {
+        getExpiredFiles: (limit) => methods.getExpiredFiles(limit, { now: afterCancelAt }),
+        processDeleteRequest,
+        incrementFileDeletionAttempts: methods.incrementFileDeletionAttempts,
+        deferExpiredFile: methods.deferExpiredFile,
+        logger,
+      },
+    ),
+  ).toEqual({ scanned: 1, deleted: 1, failed: 0 });
+  expect(await models.File.countDocuments({ file_id })).toBe(0);
+});
+
+it('holds temporary-chat queued turns only until chat expiry and keeps shared files until the last waiting turn settles', async () => {
+  const now = Date.now();
+  const early = new Date(now + DAY);
+  const chatEnd = new Date(now + 5 * DAY);
+  const tempConvoId = await createConversation({ isTemporary: true, expiredAt: chatEnd });
+  const tempFileId = await createUpload({ expiredAt: early });
+
+  const tempQueued = await handleAgentQueuedTurnEnqueue(
+    { id: user },
+    {
+      conversationId: tempConvoId,
+      parentMessageId: 'parent-1',
+      clientRequestId: 'req-temp-1',
+      text: 'in temp chat',
+      files: [{ file_id: tempFileId }],
+    },
+    queuedTurnDeps(),
+  );
+  expect(tempQueued.status).toBe(202);
+  const tempFile = await models.File.findOne({ file_id: tempFileId })
+    .select('+retentionHold')
+    .lean();
+  expect(tempFile?.expiredAt?.getTime()).toBe(chatEnd.getTime());
+  expect(tempFile?.retentionHold ?? null).toBeNull();
+
+  const permConvoId = await createConversation();
+  const sharedFileId = await createUpload({ expiredAt: early });
+  const first = await handleAgentQueuedTurnEnqueue(
+    { id: user },
+    {
+      conversationId: permConvoId,
+      parentMessageId: 'parent-1',
+      clientRequestId: 'req-shared-1',
+      text: 'first queued turn',
+      files: [{ file_id: sharedFileId }],
+    },
+    queuedTurnDeps(),
+  );
+  const second = await handleAgentQueuedTurnEnqueue(
+    { id: user },
+    {
+      conversationId: permConvoId,
+      parentMessageId: 'parent-1',
+      clientRequestId: 'req-shared-2',
+      text: 'second queued turn',
+      files: [{ file_id: sharedFileId }],
+    },
+    queuedTurnDeps(),
+  );
+  expect(first.status).toBe(202);
+  expect(second.status).toBe(202);
+
+  const firstId = (first.body.receipt as { queuedTurnId: string }).queuedTurnId;
+  const secondId = (second.body.receipt as { queuedTurnId: string }).queuedTurnId;
+  await methods.cancelAgentQueuedTurn({
+    user: userId,
+    conversationId: permConvoId,
+    queuedTurnId: firstId,
+    settledAt: new Date(now),
+  });
+  const check1 = new Date(now + 3 * DAY);
+  expect(await methods.releaseHeldFiles(10, { now: check1 })).toEqual({ examined: 1, released: 0 });
+
+  await methods.cancelAgentQueuedTurn({
+    user: userId,
+    conversationId: permConvoId,
+    queuedTurnId: secondId,
+    settledAt: check1,
+  });
+  const check2 = new Date(check1.getTime() + 2 * DAY);
+  expect(await methods.releaseHeldFiles(10, { now: check2 })).toEqual({ examined: 1, released: 1 });
+});
+
+it('refuses files being deleted on queueing, handles sweep race, and keeps clientRequestId replays working', async () => {
+  const conversationId = await createConversation();
+  const deletingId = await createUpload({
+    storageOperations: { deleting: 'tok-active', deletionPending: true },
+  });
+  const pendingId = await createUpload({
+    storageOperations: { deletionPending: true },
+  });
+
+  for (const [label, file_id] of [
+    ['deleting', deletingId],
+    ['pending', pendingId],
+  ] as const) {
+    const res = await handleAgentQueuedTurnEnqueue(
+      { id: user },
+      {
+        conversationId,
+        parentMessageId: 'parent-1',
+        clientRequestId: `req-${label}`,
+        text: 'attach deleting file',
+        files: [{ file_id }],
+      },
+      queuedTurnDeps(),
+    );
+    expect(res).toEqual({ status: 400, body: { code: 'INVALID_FILES' } });
+  }
+  expect(await models.AgentQueuedTurn.countDocuments({ conversationId })).toBe(0);
+
+  // Sweep claims the file between getFiles and the hold/usage write.
+  const racedId = await createUpload({ expiredAt: new Date(Date.now() - 1000) });
+  const racedDoc = await models.File.findOne({ file_id: racedId }).lean();
+  let claimedDuringCheck = false;
+  const racedGetFiles: NonNullable<
+    Parameters<typeof handleAgentQueuedTurnEnqueue>[2]['getFiles']
+  > = async (filter, sort, select) => {
+    const docs = await methods.getFiles(filter, sort as never, select as never);
+    if (!claimedDuringCheck && racedDoc) {
+      claimedDuringCheck = true;
+      await methods.acquireFileDeletion({
+        file_id: racedId,
+        userId: user,
+        tenantId: null,
+        token: 'sweep-winner',
+        updatedAt: racedDoc.updatedAt,
+        expiredAt: racedDoc.expiredAt,
+      });
+    }
+    return docs;
+  };
+  const racedRes = await handleAgentQueuedTurnEnqueue(
+    { id: user },
+    {
+      conversationId,
+      parentMessageId: 'parent-1',
+      clientRequestId: 'req-raced',
+      text: 'raced with sweep',
+      files: [{ file_id: racedId }],
+    },
+    queuedTurnDeps({ getFiles: racedGetFiles }),
+  );
+  expect(racedRes).toEqual({ status: 400, body: { code: 'INVALID_FILES' } });
+  expect(await models.AgentQueuedTurn.countDocuments({ conversationId })).toBe(0);
+
+  // Replay by clientRequestId succeeds even after the file starts deleting.
+  const liveId = await createUpload();
+  const body = {
+    conversationId,
+    parentMessageId: 'parent-1',
+    clientRequestId: 'req-replay-1',
+    text: 'replay me',
+    files: [{ file_id: liveId }],
+  };
+  const first = await handleAgentQueuedTurnEnqueue({ id: user }, body, queuedTurnDeps());
+  expect(first.status).toBe(202);
+  await models.File.updateOne(
+    { file_id: liveId },
+    { $set: { storageOperations: { deleting: 'later', deletionPending: true } } },
+  );
+  const replayed = await handleAgentQueuedTurnEnqueue({ id: user }, body, queuedTurnDeps());
+  expect(replayed.status).toBe(202);
+  expect((replayed.body.receipt as IAgentQueuedTurn & { queuedTurnId: string }).queuedTurnId).toBe(
+    (first.body.receipt as { queuedTurnId: string }).queuedTurnId,
+  );
+});
+
+it('refuses files being deleted on normal send before saving while allowing history regenerate and continue', async () => {
+  const conversationId = await createConversation();
+  const deletingId = await createUpload({
+    storageOperations: { deleting: 'tok-active', deletionPending: true },
+  });
+  const pendingId = await createUpload({
+    storageOperations: { deletionPending: true },
+  });
+  const trashedId = await createUpload({ trashedAt: new Date() });
+  const foreignId = await createUpload({ user: otherUserId });
+  const otherTenantId = await createUpload({ tenantId: 'tenant-other' });
+  const recoveredId = await createUpload({ storageOperations: {} });
+
+  for (const file_id of [deletingId, pendingId, trashedId, foreignId, otherTenantId]) {
+    let caught: unknown;
+    try {
+      await admitChatTurn(
+        {
+          user: { id: user },
+          body: { files: [{ file_id }] },
+        },
+        { text: 'hello', conversationId, isNew: false },
+        admissionDeps(),
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(AttachmentObjectNotFoundError);
+    expect(getInitializationFailure(caught)).toMatchObject({
+      status: 400,
+      code: 'ATTACHMENT_OBJECT_NOT_FOUND',
+    });
+  }
+
+  // A file whose deletion failed before touching storage (both flags cleared) is usable again.
+  await expect(
+    admitChatTurn(
+      { user: { id: user }, body: { files: [{ file_id: recoveredId }] } },
+      { text: 'hello again', conversationId, isNew: false },
+      admissionDeps(),
+    ),
+  ).resolves.toBeUndefined();
+
+  // Regenerating or continuing history that names a file being deleted keeps working.
+  await expect(
+    admitChatTurn(
+      {
+        user: { id: user },
+        body: {
+          isRegenerate: true,
+          overrideParentMessageId: 'msg-1',
+          files: [{ file_id: deletingId }],
+        },
+      },
+      { text: 'old prompt', conversationId, isNew: false },
+      admissionDeps(),
+    ),
+  ).resolves.toBeUndefined();
+
+  await expect(
+    admitChatTurn(
+      {
+        user: { id: user },
+        body: {
+          isContinued: true,
+          overrideParentMessageId: 'msg-1',
+          files: [{ file_id: pendingId }],
+        },
+      },
+      { text: 'continue', conversationId, isNew: false },
+      admissionDeps(),
+    ),
+  ).resolves.toBeUndefined();
+
+  // Editing or retrying an existing user message carrying a trashed or deleting file keeps working.
+  await models.Message.create({
+    messageId: 'saved-user-msg',
+    conversationId,
+    parentMessageId: '00000000-0000-0000-0000-000000000000',
+    user,
+    sender: 'User',
+    text: 'original prompt',
+    isCreatedByUser: true,
+    files: [{ file_id: trashedId }, { file_id: deletingId }],
+  });
+  await expect(
+    admitChatTurn(
+      {
+        user: { id: user },
+        body: {
+          parentMessageId: '00000000-0000-0000-0000-000000000000',
+          files: [{ file_id: trashedId }, { file_id: deletingId }],
+        },
+      },
+      { text: 'edited prompt', conversationId, isNew: false },
+      admissionDeps(),
+    ),
+  ).resolves.toBeUndefined();
+
+  // Adding a brand-new deleting file alongside a carried-over file is still refused.
+  await expect(
+    admitChatTurn(
+      {
+        user: { id: user },
+        body: {
+          parentMessageId: '00000000-0000-0000-0000-000000000000',
+          files: [{ file_id: trashedId }, { file_id: pendingId }],
+        },
+      },
+      { text: 'edited with bad new file', conversationId, isNew: false },
+      admissionDeps(),
+    ),
+  ).rejects.toThrow(AttachmentObjectNotFoundError);
+});

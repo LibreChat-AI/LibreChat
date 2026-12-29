@@ -42,6 +42,8 @@ export interface ChatTurnState {
   readonly heldCredits?: number;
   /** The reservation that holds them, which the turn's charges lower. */
   readonly hold?: BalanceHold;
+  /** Unavailable files already referenced by a saved sibling user turn (edit or retry). */
+  readonly carriedOverFileIds?: ReadonlySet<string>;
 }
 
 /** See `ORIGIN` in `agents/chat/origin.ts` for why this is a registered symbol. */

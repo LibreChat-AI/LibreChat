@@ -36,6 +36,7 @@ jest.mock('~/models', () => ({
   getRoleByName: jest.fn(),
   getAgent: (...args) => mockGetAgent(...args),
   getFiles: jest.fn(),
+  holdFiles: jest.fn(),
   updateFilesUsage: jest.fn(),
 }));
 
@@ -103,6 +104,8 @@ describe('SteerController (wrapper)', () => {
         generationProtocolVersion: 1,
         signal: expect.any(AbortSignal),
         getFiles: expect.any(Function),
+        holdFiles: expect.any(Function),
+        temporaryExpiredAt: expect.any(Date),
         updateFilesUsage: expect.any(Function),
         checkAgentAccess: expect.any(Function),
       },

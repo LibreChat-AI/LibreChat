@@ -18,6 +18,7 @@ const {
   getViolationInfo,
   applyForcedTemporaryRequest,
   resolveResumableRetention,
+  resolveHoldExpiredAt,
   buildMessageFiles,
   getReferencedQuotes,
   resolveTitleTiming,
@@ -152,6 +153,8 @@ const {
   claimSessionStart,
   saveStartNotes,
   getMessages,
+  getFiles,
+  holdFiles,
   getConvo,
   getChatProjectGrant,
   getProjectFiles,
@@ -1853,14 +1856,19 @@ async function continueRequest({
     const responseModel = getAgentResponseModel(req, endpointOption);
     const executionContext = createTriggerExecutionContext(req);
     updateChatTurnState(req, { trigger: toMessageTrigger(executionContext, req) });
+    const resumableRetention = resolveResumableRetention(req, createChatExpirationDate);
+    const hold = resolveHoldExpiredAt(resumableRetention, () =>
+      createChatExpirationDate(req.config?.interfaceConfig, true),
+    );
     await admitChatTurn(
       req,
       {
         text,
         conversationId: effectiveConversationId,
         isNew: isNewConvo || req.resolvedConversation === null,
+        expiredAt: hold.expiredAt,
       },
-      { claimSessionStart, saveStartNotes, addPluginNotes },
+      { claimSessionStart, saveStartNotes, addPluginNotes, getFiles, holdFiles, getMessages },
     );
     const preliminaryUserMessage = isCompaction
       ? projectCompactionAnchor({ messageId: parentMessageId, conversationId })
@@ -1924,7 +1932,7 @@ async function continueRequest({
         ...getStartedCodeApproval(req),
         // Persist temporary-chat state so a HITL resume keeps the resumed response
         // non-persisted instead of trusting the resume request to re-send the flag.
-        ...resolveResumableRetention(req, createChatExpirationDate),
+        ...resumableRetention,
         ...(agentEventDelivery != null && {
           agentEventDeliveryKey: agentEventDelivery.deliveryKey,
           ...(internalDetachedCompletion == null
