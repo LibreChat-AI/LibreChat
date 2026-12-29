@@ -7126,6 +7126,8 @@ export const agentPluginsConfigSchema = z
         downloadTimeoutMs: z.number().int().min(1000).max(600_000).default(30_000),
         /** Unpacked packages each server process keeps on its disk for the runs that use them. */
         cacheBytes: z.number().int().min(1024).max(100_000_000_000).default(1_073_741_824),
+        /** Packages one server process reads at the same time. Each is held in memory meanwhile. */
+        maxReadsAtOnce: z.number().int().min(1).max(100).default(2),
       })
       .strict()
       .prefault({}),

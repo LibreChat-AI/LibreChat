@@ -1,3 +1,4 @@
+import fs from 'fs';
 import type { PluginErrorCode, PluginSource } from 'librechat-data-provider';
 import type { SkillRepoDownload } from '~/skills/githubImport';
 import type { PackageFiles } from './package';
@@ -5,8 +6,14 @@ import type { PluginLimits } from './limits';
 import { parseGitHubSkillSource, downloadFailure } from '~/skills/githubImport';
 import { PackageError, openArchive } from './package';
 
-/** Where the files come from: an address a person typed, a ZIP file, or where they came from before. */
-export type PluginOrigin = { address: string } | { file: Buffer } | { source: PluginSource };
+/**
+ * Where the files come from: an address a person typed, a ZIP file (its content or its path), or
+ * where they came from before.
+ */
+export type PluginOrigin =
+  | { address: string }
+  | { file: Buffer | string }
+  | { source: PluginSource };
 
 export interface OpenedSource {
   files: PackageFiles;
@@ -43,7 +50,9 @@ export async function openSource(
   commit?: string,
 ): Promise<OpenedSource> {
   if ('file' in origin) {
-    const { files } = await openArchive(origin.file, limits);
+    const { file } = origin;
+    const archive = typeof file === 'string' ? await fs.promises.readFile(file) : file;
+    const { files } = await openArchive(archive, limits);
     return { files, source: { type: 'upload' } };
   }
   const source = 'source' in origin ? origin.source : readAddress(origin.address);

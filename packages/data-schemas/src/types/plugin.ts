@@ -25,6 +25,17 @@ export interface PluginRecord {
   updatedAt: Date;
 }
 
+/** The few facts of a version that are needed for every plugin of a person at once. */
+export interface PluginSummary {
+  /** Names of its skills. */
+  skills: string[];
+  /** How many of each it has. */
+  servers: number;
+  hooks: number;
+  /** What the package calls its version. */
+  label?: string;
+}
+
 /** Never changed after writing. */
 export interface PluginVersionRecord {
   pluginId: string;
@@ -36,6 +47,7 @@ export interface PluginVersionRecord {
   /** Of the files, not of the archive, so that packing it again changes nothing. */
   checksum: string;
   commit?: string;
+  summary: PluginSummary;
   contents: PluginContents;
   grants: PluginGrant[];
   fileCount: number;
@@ -45,6 +57,9 @@ export interface PluginVersionRecord {
   tenantId?: string;
   createdAt: Date;
 }
+
+/** A version without its two large fields. */
+export type PluginVersionEntry = Omit<PluginVersionRecord, 'contents' | 'grants'>;
 
 /** A person's own entry for a plugin, theirs or shared. */
 export interface PluginInstallRecord {

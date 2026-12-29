@@ -1,4 +1,7 @@
+import os from 'node:os';
+import path from 'node:path';
 import express from 'express';
+import { promises as fs, existsSync } from 'node:fs';
 import { AppService } from '@librechat/data-schemas';
 import type { PluginError } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
@@ -52,15 +55,27 @@ beforeAll(async () => {
   app.put('/:id/install', on(handlers.saveInstall));
   app.delete('/:id', on(handlers.remove));
   app.post('/:id/versions', on(handlers.update));
-  app.post('/upload', (req, res) =>
-    handlers.readUpload(Object.assign(req, { user: undefined, config }), res, () => res.json({})),
-  );
+  app.post('/upload', (req, res) => {
+    const file = req.query.path ? { path: String(req.query.path) } : undefined;
+    handlers.readUpload(Object.assign(req, { user: undefined, config, file }), res, () => {
+      res.json({ isThere: file && existsSync(file.path) });
+    });
+  });
   server = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
 afterAll(() => new Promise((resolve) => server.close(resolve)));
 afterEach(() => jest.clearAllMocks());
+
+async function waitFor(isDone: () => boolean): Promise<void> {
+  for (let tries = 0; !isDone(); tries++) {
+    if (tries === 100) {
+      throw new Error('It did not happen');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
 
 async function send(method: string, route: string, body?: unknown) {
   const response = await fetch(`${base}${route}`, {
@@ -120,6 +135,16 @@ it('takes an upload within the limits', async () => {
     status: 400,
     body: { error: { code: 'invalid_request' } },
   });
+});
+
+it('deletes an upload once it is answered', async () => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-upload-'));
+  const file = path.join(folder, 'kit.zip');
+  await fs.writeFile(file, 'zip');
+  const answer = await send('POST', `/upload?path=${encodeURIComponent(file)}`, {});
+  expect(answer.body).toEqual({ isThere: true });
+  await waitFor(() => !existsSync(file));
+  await fs.rm(folder, { recursive: true });
 });
 
 it('says nothing about an unexpected error', async () => {

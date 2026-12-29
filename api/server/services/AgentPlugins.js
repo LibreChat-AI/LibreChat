@@ -26,7 +26,8 @@ const clearPlugins = createPluginCleaner({
   loadConfig: () => getAppConfig({ baseOnly: true }),
 });
 
-const storage = multer.memoryStorage();
+/** In the system's temporary folder, so that an upload waits for its turn without memory. */
+const storage = multer.diskStorage({});
 
 const pluginHandlers = createPluginHandlers({
   logger,

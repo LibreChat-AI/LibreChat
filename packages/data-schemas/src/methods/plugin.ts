@@ -4,6 +4,7 @@ import type {
   SavePluginVersionInput,
   PluginInstallRecord,
   PluginVersionRecord,
+  PluginVersionEntry,
   PublishPluginInput,
   CreatePluginInput,
   PluginRecord,
@@ -29,10 +30,10 @@ export interface PluginMethods {
   getPlugin: (pluginId: string) => Promise<PluginRecord | null>;
   getPlugins: (pluginIds: string[]) => Promise<PluginRecord[]>;
   getPluginVersion: (pluginId: string, number: number) => Promise<PluginVersionRecord | null>;
-  /** The current version of each, by `pluginId`. */
+  /** The current version of each, by `pluginId`, without its two large fields. */
   getCurrentPluginVersions: (
     plugins: Pick<PluginRecord, 'pluginId' | 'currentVersion'>[],
-  ) => Promise<Map<string, PluginVersionRecord>>;
+  ) => Promise<Map<string, PluginVersionEntry>>;
   /**
    * The version a person gets who agreed to `agreed`: the current one, or the last one before
    * something was added that they have not agreed to.
@@ -43,7 +44,8 @@ export interface PluginMethods {
   ) => Promise<PluginVersionRecord | null>;
   getPluginInstall: (user: string, pluginId: string) => Promise<PluginInstallRecord | null>;
   listPluginInstalls: (user: string) => Promise<PluginInstallRecord[]>;
-  countPluginInstalls: (user: string) => Promise<number>;
+  /** How many plugins a person has: those they own, listed or not, and those of others in their list. */
+  countUserPlugins: (user: string) => Promise<number>;
   /** Creates or changes the person's entry. */
   savePluginInstall: (
     input: Pick<PluginInstallRecord, 'pluginId' | 'user' | 'enabled' | 'version'>,
@@ -148,7 +150,7 @@ export function createPluginMethods(
 
   async function getCurrentPluginVersions(
     records: Pick<PluginRecord, 'pluginId' | 'currentVersion'>[],
-  ): Promise<Map<string, PluginVersionRecord>> {
+  ): Promise<Map<string, PluginVersionEntry>> {
     if (records.length === 0) {
       return new Map();
     }
@@ -156,7 +158,9 @@ export function createPluginMethods(
       pluginId,
       number: currentVersion,
     }));
-    const found = await versions().find({ $or: wanted }, plain).lean<PluginVersionRecord[]>();
+    const found = await versions()
+      .find({ $or: wanted }, { ...plain, contents: 0, grants: 0 })
+      .lean<PluginVersionEntry[]>();
     return new Map(found.map((version) => [version.pluginId, version]));
   }
 
@@ -182,8 +186,16 @@ export function createPluginMethods(
     return installs().find({ user }, plain).lean<PluginInstallRecord[]>();
   }
 
-  async function countPluginInstalls(user: string): Promise<number> {
-    return installs().countDocuments({ user });
+  async function countUserPlugins(user: string): Promise<number> {
+    const listed = await installs()
+      .find({ user }, { pluginId: 1, _id: 0 })
+      .lean<Pick<PluginInstallRecord, 'pluginId'>[]>();
+    return plugins().countDocuments({
+      $and: [
+        { $or: [{ owner: user }, { pluginId: { $in: listed.map(({ pluginId }) => pluginId) } }] },
+        { $or: [present, { expiresAt: { $gt: new Date() } }] },
+      ],
+    });
   }
 
   async function savePluginInstall({
@@ -274,7 +286,7 @@ export function createPluginMethods(
     getAgreedPluginVersion,
     getPluginInstall,
     listPluginInstalls,
-    countPluginInstalls,
+    countUserPlugins,
     savePluginInstall,
     deletePluginInstall,
     retirePlugin,

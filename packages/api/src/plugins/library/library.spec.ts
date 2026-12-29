@@ -3,6 +3,7 @@ import JSZip from 'jszip';
 import path from 'node:path';
 import mongoose from 'mongoose';
 import { AxiosError } from 'axios';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { promises as fs, createReadStream } from 'node:fs';
 import {
@@ -386,6 +387,55 @@ describe('looking at a package', () => {
     expect(codeOf(await service().add(single, { origin, checksum }))).toBe('plugin_limit');
   });
 
+  it('counts own plugins also when they are not in the list, and each only once', async () => {
+    const config = await AppService({ config: { agentPlugins: { library: { maxPerUser: 2 } } } });
+    const who = { ...caller(), config };
+    const origin = { file: await zip(basic) };
+    const { checksum } = await look(who, { origin });
+    const one = value(await service().add(who, { origin, checksum }));
+    value(await service().removeInstall(who, one.id));
+    const shared = await add(caller());
+    await share(shared.id, who);
+    value(await service().saveInstall(who, shared.id, { enabled: true, accept: 1 }));
+    expect(codeOf(await service().add(who, { origin, checksum }))).toBe('plugin_limit');
+    /** It never stopped counting, so it needs no second place. */
+    value(await service().saveInstall(who, one.id, { enabled: true, accept: 1 }));
+    const other = await add(caller());
+    await share(other.id, who);
+    const input = { enabled: true, accept: 1 };
+    expect(codeOf(await service().saveInstall(who, other.id, input))).toBe('plugin_limit');
+    value(await service().remove(who, one.id));
+    value(await service().saveInstall(who, other.id, input));
+  });
+
+  it('reads only so many packages at once, each for the request it belongs to', async () => {
+    const config = await AppService({
+      config: { agentPlugins: { library: { maxReadsAtOnce: 2 } } },
+    });
+    const request = new AsyncLocalStorage<number>();
+    const archive = await zip(basic, COMMIT);
+    const seen: (number | undefined)[] = [];
+    let [active, most] = [0, 0];
+    download.mockImplementation(async () => {
+      most = Math.max(most, ++active);
+      seen.push(request.getStore());
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      active--;
+      return archive;
+    });
+    const library = service();
+    const shown = await Promise.all(
+      [1, 2, 3, 4, 5].map((number) =>
+        request.run(number, () =>
+          library.preview({ ...caller(), config }, { origin: { address: 'acme/kits' } }),
+        ),
+      ),
+    );
+    expect(shown.map(codeOf)).toEqual(Array(5).fill('ok'));
+    expect(seen).toEqual([1, 2, 3, 4, 5]);
+    expect(most).toBe(2);
+  });
+
   it('checks the files against the content filters', async () => {
     const strict = {
       ...caller(),
@@ -512,7 +562,12 @@ describe('adding', () => {
     expect(files).toHaveLength(1);
     const packed = await JSZip.loadAsync(await fs.readFile(path.join(root, files[0])));
     expect(Number(packed.file('run.sh')?.unixPermissions) & 0o111).toBeTruthy();
-    expect(value(await service().list(who)).plugins).toHaveLength(1);
+    expect(value(await service().list(who)).plugins).toEqual([
+      expect.objectContaining({ label: '1.2.0', counts: { skills: 1, servers: 0, hooks: 0 } }),
+    ]);
+    const [listed] = (await db.getCurrentPluginVersions(await db.getPlugins([plugin.id]))).values();
+    expect(listed).not.toHaveProperty('contents');
+    expect(listed).not.toHaveProperty('grants');
     const { text } = value(await service().getSkill(who, plugin.id, 'report'));
     expect(text).toBe(skill('report'));
     expect(codeOf(await service().getSkill(who, plugin.id, 'other'))).toBe('not_found');
@@ -650,6 +705,50 @@ describe('updating', () => {
       isWaiting: false,
       added: [],
     });
+  });
+
+  it('asks nobody again for what they agreed to before something came and went', async () => {
+    const [owner, reader] = [caller(), caller()];
+    const mcp = (...names: string[]): Files => ({
+      ...basic,
+      'mcp.json': servers(
+        Object.fromEntries(
+          names.map((name) => [
+            name,
+            { type: 'streamable-http', url: `https://${name}.example.com/mcp` },
+          ]),
+        ),
+      ),
+    });
+    const plugin = await add(owner, mcp('one'));
+    await share(plugin.id, reader);
+    value(await service().saveInstall(reader, plugin.id, { enabled: true, accept: 1 }));
+    const seen = async () => {
+      const { version, isWaiting, added } = value(await service().get(reader, plugin.id));
+      return { version, isWaiting, added: added.map(({ name }) => name) };
+    };
+
+    value(await update(owner, plugin.id, mcp('one', 'two')));
+    value(await update(owner, plugin.id, mcp('one', 'two', 'three')));
+    expect(await seen()).toEqual({ version: 3, isWaiting: true, added: ['two', 'three'] });
+    expect(await agreed(plugin.id, 1)).toBe(1);
+
+    value(await update(owner, plugin.id, mcp('one')));
+    expect(await seen()).toEqual({ version: 4, isWaiting: false, added: [] });
+    for (const version of [1, 2, 3, 4]) {
+      expect(await agreed(plugin.id, version)).toBe(4);
+    }
+
+    value(await update(owner, plugin.id, mcp('one', 'two')));
+    expect(await seen()).toEqual({ version: 5, isWaiting: true, added: ['two'] });
+    expect(await agreed(plugin.id, 4)).toBe(4);
+    value(await service().saveInstall(reader, plugin.id, { enabled: true, accept: 5 }));
+
+    /** Exchanged and exchanged back: what waits is named, although it was agreed to before. */
+    value(await update(owner, plugin.id, mcp('one', 'three')));
+    value(await update(owner, plugin.id, mcp('one', 'two')));
+    expect(await agreed(plugin.id, 5)).toBe(5);
+    expect(await seen()).toEqual({ version: 7, isWaiting: true, added: ['two'] });
   });
 
   it('asks again for a tool of a skill, and for any changed file beside a program', async () => {
