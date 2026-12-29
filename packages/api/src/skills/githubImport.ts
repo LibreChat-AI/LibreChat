@@ -72,6 +72,8 @@ export function createSkillRepoDownload(client: Pick<AxiosInstance, 'get'>): Ski
       httpsAgent,
       proxy: false,
       maxRedirects: 0,
+      // Keep ZIP bytes intact and body-only rate limit messages readable.
+      headers: { 'Accept-Encoding': 'identity' },
       decompress: false,
       maxContentLength: limit,
       responseType: 'arraybuffer',
