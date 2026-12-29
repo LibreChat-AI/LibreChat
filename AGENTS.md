@@ -69,7 +69,8 @@ Open every pull request as a draft (`gh pr create --draft --base dev`) and do th
 draft. Drafts skip the Playwright browser tests, which take most of a pull request's machine time; all
 other checks run. Mark it ready (`gh pr ready <number>`) once the review is done and the head is final:
 that runs the full browser suite. Merge only when the suite is green on that exact head; a skipped `e2e`
-check is not a pass. Each push to a ready pull request runs the suite again, so go back to a draft
+check is not a pass. A pull request that changes only files the browser tests do not use shows a check
+named "Browser tests not needed" instead, and its `e2e` passes without a run. Each push to a ready pull request runs the suite again, so go back to a draft
 (`gh pr ready <number> --undo`) before another review round. To run the suite on a draft, for example
 after a large UI change, use `gh workflow run playwright-mock.yml --ref <branch> -f coverage=pr`.
 
