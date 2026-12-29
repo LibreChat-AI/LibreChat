@@ -20,6 +20,7 @@ import {
   getRetryAfterDelay,
   toStartGenerationError,
   waitForRetryDelay,
+  isRunNotTakenError,
   isServerNotReadyError,
   isResumedStartResponse,
   isSettledStartResponse,
@@ -253,9 +254,7 @@ async function requestStart(
       }
       // A run host can report SERVER_NOT_READY after taking a turn. Only its
       // explicit not-taken header rules out acceptance of that attempt.
-      uncertain ||=
-        networkRetry ||
-        toStartGenerationError(error)?.response?.headers?.['x-lc-run-not-taken'] !== '1';
+      uncertain ||= networkRetry || !isRunNotTakenError(error);
       dropped += networkRetry ? 1 : 0;
       const backoff = Math.min(1000 * Math.pow(2, attempt - 1), 8000);
       const delay = notReady ? Math.min(getRetryAfterDelay(error, backoff), remaining) : backoff;

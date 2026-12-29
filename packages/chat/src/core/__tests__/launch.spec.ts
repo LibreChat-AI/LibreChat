@@ -9,8 +9,8 @@ const submission = {
   endpointOption: { endpoint: 'agents' },
 } as unknown as TSubmission;
 
-const httpError = (status: number, data: unknown) =>
-  Object.assign(new Error('failed'), { response: { status, data, headers: {} } });
+const httpError = (status: number, data: unknown, headers: Record<string, string> = {}) =>
+  Object.assign(new Error('failed'), { response: { status, data, headers } });
 
 const setup = () => {
   const host = createHost();
@@ -109,4 +109,97 @@ describe('startGeneration', () => {
     await expect(startGeneration(run, host, submission, controller.signal)).resolves.toBeNull();
     expect(host.events.showStartFailure).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      'server not ready with not-taken header (open)',
+      httpError(
+        503,
+        { code: 'SERVER_NOT_READY' },
+        { 'retry-after': '0', 'x-lc-run-not-taken': '1' },
+      ),
+      false,
+      false,
+    ],
+    [
+      'server not ready without header (open)',
+      httpError(503, { code: 'SERVER_NOT_READY' }, { 'retry-after': '0' }),
+      false,
+      true,
+    ],
+    [
+      'lost connection (open)',
+      Object.assign(new Error('offline'), { code: 'ERR_NETWORK' }),
+      false,
+      true,
+    ],
+    [
+      'server not ready with not-taken header (left)',
+      httpError(
+        503,
+        { code: 'SERVER_NOT_READY' },
+        { 'retry-after': '0', 'x-lc-run-not-taken': '1' },
+      ),
+      true,
+      false,
+    ],
+    [
+      'server not ready without header (left)',
+      httpError(503, { code: 'SERVER_NOT_READY' }, { 'retry-after': '0' }),
+      true,
+      true,
+    ],
+  ])(
+    'marks a later refusal uncertain only when an earlier retry may have started: %s',
+    async (_label, firstError, left, expectedUncertain) => {
+      jest.useFakeTimers();
+      try {
+        const { host, run } = setup();
+        const controller = new AbortController();
+        const transport = new AbortController();
+        const body = { type: 'message_limit' };
+        const refusal = httpError(429, body);
+        if (left) {
+          host.trackDraft = () => ({ current: () => true, release: jest.fn() });
+        }
+        (host.start as jest.Mock)
+          .mockRejectedValueOnce(firstError)
+          .mockImplementationOnce(async () => {
+            if (left) controller.abort();
+            throw refusal;
+          });
+        const pending = startGeneration(run, host, submission, controller.signal, transport.signal);
+        await jest.runAllTimersAsync();
+        await expect(pending).resolves.toBeNull();
+        if (left) {
+          expect(host.events.showStartFailure).toHaveBeenCalledWith(
+            submission,
+            body,
+            undefined,
+            refusal,
+            { interrupted: true, hadNetworkRetry: expectedUncertain },
+          );
+        } else if (expectedUncertain) {
+          expect(host.events.showStartFailure).toHaveBeenCalledWith(
+            submission,
+            body,
+            undefined,
+            refusal,
+            { hadNetworkRetry: true },
+          );
+          expect(host.steers.restoreQueued).not.toHaveBeenCalled();
+        } else {
+          expect(host.events.showStartFailure).toHaveBeenCalledWith(
+            submission,
+            body,
+            undefined,
+            refusal,
+          );
+          expect(host.steers.restoreQueued).toHaveBeenCalledWith(submission);
+        }
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
 });

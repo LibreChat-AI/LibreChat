@@ -496,7 +496,7 @@ describe('pre-start refusal recovery in main chat', () => {
     expect(getDraft(NEW_CHAT)).toBe('other tab draft');
   });
 
-  function startFailure() {
+  function startFailure(isAddedRequest = false) {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const store = createStore();
     const run = new ResumableRun();
@@ -504,14 +504,14 @@ describe('pre-start refusal recovery in main chat', () => {
       submission: TSubmission,
       errorData: unknown,
       startError?: { code?: string; response?: { status?: number; data?: unknown } },
-      options?: { hadNetworkRetry?: boolean },
+      options?: { hadNetworkRetry?: boolean; interrupted?: boolean },
     ) => void;
 
     function Harness() {
       const { events } = useResumableEvents({
         run,
-        runIndex: 0,
-        isAddedRequest: false,
+        runIndex: isAddedRequest ? 1 : 0,
+        isAddedRequest,
         chatHelpers: {
           setMessages: jest.fn(),
           getMessages: () => [],
@@ -535,27 +535,67 @@ describe('pre-start refusal recovery in main chat', () => {
       </QueryClientProvider>,
     );
 
-    return { store, triggerFailure };
+    return { store, queryClient, triggerFailure };
   }
 
-  it.each(['edit', 'regenerate', 'area'])('keeps a refused %s with its original action', (kind) => {
-    const { store, triggerFailure } = startFailure();
-    const id = 'convo-saved';
-    const turn = buildSubmission(id);
-    if (kind === 'edit') turn.editOf = 'previous';
-    if (kind === 'regenerate') turn.isRegenerate = true;
-    if (kind === 'area') {
-      turn.userMessage.imageEdit = {
-        file_id: 'picture',
-        shapes: [{ type: 'rect', x: 0, y: 0, width: 0.5, height: 0.5 }],
-      };
-    }
-    const data = { type: 'message_limit' };
-    act(() => triggerFailure(turn, data, { response: { status: 429, data } }));
-    const key = getReasoningStateKey(id, 0);
-    expect(store.get(heldSendFamily(key))?.retry.kind).toBe(kind);
-    expect(store.get(returnedDraftFamily(key))).toBeNull();
-  });
+  it.each([
+    ['send', 'open', false, 'send', true],
+    ['send', 'open', true, null, false],
+    ['send', 'left', false, 'send', true],
+    ['send', 'left', true, null, false],
+    ['edit', 'open', false, 'edit', false],
+    ['edit', 'open', true, null, false],
+    ['edit', 'left', false, null, false],
+    ['regenerate', 'open', false, 'regenerate', false],
+    ['regenerate', 'open', true, null, false],
+    ['regenerate', 'left', false, null, false],
+    ['area', 'open', false, 'area', false],
+    ['area', 'open', true, null, false],
+    ['area', 'left', false, null, false],
+    ['queued', 'open', false, null, false],
+    ['queued', 'left', false, null, false],
+    ['added', 'open', false, null, false],
+    ['added', 'left', false, null, false],
+    ['continued', 'open', false, null, false],
+    ['continued', 'left', false, null, false],
+  ] as const)(
+    'handles refused %s when chat is %s (uncertain: %s)',
+    (kind, where, uncertain, expectedHeld, expectedDraft) => {
+      const isAdded = kind === 'added';
+      const { store, queryClient, triggerFailure } = startFailure(isAdded);
+      const id = 'convo-saved';
+      queryClient.setQueryData([QueryKeys.messages, id], []);
+      const turn = buildSubmission(id);
+      if (kind === 'edit') turn.editOf = 'previous';
+      if (kind === 'regenerate') turn.isRegenerate = true;
+      if (kind === 'area') {
+        turn.userMessage.imageEdit = {
+          file_id: 'picture',
+          shapes: [{ type: 'rect', x: 0, y: 0, width: 0.5, height: 0.5 }],
+        };
+      }
+      if (kind === 'queued') {
+        turn.queuedMessageOrigin = { item: { id: 'q-1', text: 'queued', createdAt: 1 } } as never;
+      }
+      if (kind === 'continued') turn.isContinued = true;
+      const data = { type: 'message_limit' };
+      act(() =>
+        triggerFailure(
+          turn,
+          data,
+          { response: { status: 429, data } },
+          { interrupted: where === 'left', hadNetworkRetry: uncertain },
+        ),
+      );
+      const key = getReasoningStateKey(id, isAdded ? 1 : 0);
+      expect(store.get(heldSendFamily(key))?.retry.kind ?? null).toBe(expectedHeld);
+      expect(store.get(returnedDraftFamily(key)) != null).toBe(expectedDraft);
+      expect(getDraft(id)).toBe(expectedDraft ? 'First project message' : '');
+      if (kind === 'send' && where === 'left' && uncertain) {
+        expect(queryClient.getQueryState([QueryKeys.messages, id])?.isInvalidated).toBe(true);
+      }
+    },
+  );
 
   it('never returns a message as a draft for ambiguous, replaced, post-retry, or saved failures', () => {
     const { store, triggerFailure } = startFailure();

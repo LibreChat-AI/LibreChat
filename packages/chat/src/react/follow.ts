@@ -714,6 +714,7 @@ export function useFollowChat({
         current != null &&
         host.current.onStartRefused != null &&
         turn != null &&
+        turn.submission.isContinued !== true &&
         turn.submission.queuedMessageOrigin == null &&
         getPredecessorMismatchStartResponse(error) == null &&
         isStartRefusal(startError, errorData, {

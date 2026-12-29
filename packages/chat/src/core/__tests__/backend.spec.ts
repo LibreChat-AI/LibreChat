@@ -112,64 +112,70 @@ it('requests owner-scoped images with host headers but does not follow redirects
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
-it.each([true, false])(
-  'keeps one request identity across a retry (lost acknowledgement: %s)',
-  async (lost) => {
-    jest.useFakeTimers();
-    try {
-      const fetch = jest.spyOn(globalThis, 'fetch');
-      const interrupted = lost
+it.each([
+  ['lost acknowledgement', true, 'dropped'],
+  ['server not ready with not-taken header', false, 'not-taken'],
+  ['server not ready without header', true, 'not-ready'],
+] as const)('keeps one request identity across a retry (%s)', async (_label, uncertain, kind) => {
+  jest.useFakeTimers();
+  try {
+    const fetch = jest.spyOn(globalThis, 'fetch');
+    const interrupted =
+      kind === 'dropped'
         ? new Response()
         : Response.json(
             { code: 'SERVER_NOT_READY' },
-            { status: 503, headers: { 'x-lc-run-not-taken': '1' } },
+            {
+              status: 503,
+              headers: kind === 'not-taken' ? { 'x-lc-run-not-taken': '1' } : {},
+            },
           );
-      if (lost) jest.spyOn(interrupted, 'json').mockRejectedValueOnce(new TypeError('terminated'));
-      fetch.mockResolvedValueOnce(interrupted);
-      fetch.mockResolvedValueOnce(Response.json({}, { status: 403 }));
-      fetch.mockResolvedValueOnce(Response.json({}, { status: 403 }));
-      const extendPayload = jest.fn(() => ({ fixtureContext: 'external', text: 'ignored' }));
-      const backend = createChatBackend({
-        baseUrl: 'https://example.test',
-        headers: () => ({}),
-        extendPayload,
-      });
-      const send = () =>
-        backend.sendMessages({
-          chatId: 'new',
-          trigger: 'submit-message',
-          payload: {
-            endpoint: EModelEndpoint.agents,
-            conversationId: 'new',
-            text: 'Hello',
-            isContinued: false,
-            isTemporary: false,
-          },
-        });
-      const first = send().catch((error: unknown) => error);
-      await jest.runAllTimersAsync();
-      const failure = await first;
-      expect(failure).toMatchObject({ response: { status: 403 } });
-      expect(toStartGenerationError(failure)?.hadNetworkRetry === true).toBe(lost);
-      await expect(send()).rejects.toMatchObject({ response: { status: 403 } });
-      const [initial, retry, next] = fetch.mock.calls.map(
-        ([, init]) => JSON.parse(String(init?.body)).clientRequestId,
-      );
-      expect(extendPayload).toHaveBeenCalledTimes(2);
-      for (const [, init] of fetch.mock.calls) {
-        expect(JSON.parse(String(init?.body))).toMatchObject({
-          fixtureContext: 'external',
+    if (kind === 'dropped')
+      jest.spyOn(interrupted, 'json').mockRejectedValueOnce(new TypeError('terminated'));
+    fetch.mockResolvedValueOnce(interrupted);
+    fetch.mockResolvedValueOnce(Response.json({}, { status: 403 }));
+    fetch.mockResolvedValueOnce(Response.json({}, { status: 403 }));
+    const extendPayload = jest.fn(() => ({ fixtureContext: 'external', text: 'ignored' }));
+    const backend = createChatBackend({
+      baseUrl: 'https://example.test',
+      headers: () => ({}),
+      extendPayload,
+    });
+    const send = () =>
+      backend.sendMessages({
+        chatId: 'new',
+        trigger: 'submit-message',
+        payload: {
+          endpoint: EModelEndpoint.agents,
+          conversationId: 'new',
           text: 'Hello',
-        });
-      }
-      expect(initial).toEqual(expect.any(String));
-      expect(retry).toBe(initial);
-      expect(next).not.toBe(initial);
-    } finally {
-      jest.useRealTimers();
+          isContinued: false,
+          isTemporary: false,
+        },
+      });
+    const first = send().catch((error: unknown) => error);
+    await jest.runAllTimersAsync();
+    const failure = await first;
+    expect(failure).toMatchObject({ response: { status: 403 } });
+    expect(toStartGenerationError(failure)?.hadNetworkRetry === true).toBe(uncertain);
+    await expect(send()).rejects.toMatchObject({ response: { status: 403 } });
+    const [initial, retry, next] = fetch.mock.calls.map(
+      ([, init]) => JSON.parse(String(init?.body)).clientRequestId,
+    );
+    expect(extendPayload).toHaveBeenCalledTimes(2);
+    for (const [, init] of fetch.mock.calls) {
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        fixtureContext: 'external',
+        text: 'Hello',
+      });
     }
-  },
-);
+    expect(initial).toEqual(expect.any(String));
+    expect(retry).toBe(initial);
+    expect(next).not.toBe(initial);
+  } finally {
+    jest.useRealTimers();
+  }
+});
 
 it('sets transport-owned headers without duplicating case variants', async () => {
   const fetch = jest
