@@ -446,12 +446,17 @@ describe('the log lines about plugins', () => {
   });
 
   it('name the plugin of a warning, so that two plugins with the same mistake can be told apart', async () => {
-    await writePlugin('one', { 'skills/review/skill.md': skillDocument('review') });
-    await writePlugin('two', { 'skills/review/skill.md': skillDocument('review') });
+    const twice = {
+      'skills/a/SKILL.md': skillDocument('review'),
+      'skills/b/SKILL.md': skillDocument('review'),
+    };
+    await writePlugin('one', twice);
+    await writePlugin('two', twice);
     await initializeDeploymentPlugins({ projectRoot: base, env: {} });
     const rest =
-      'The file has to be named exactly "SKILL.md"; the skill was skipped (skills/review)';
-    expect(lines.sort()).toEqual([`[agentPlugins] one: ${rest}`, `[agentPlugins] two: ${rest}`]);
+      'Skill "review" is declared more than once in this plugin; the later directory was skipped (skills/b)';
+    const same = lines.filter((line) => line.endsWith(rest)).sort();
+    expect(same).toEqual([`[agentPlugins] one: ${rest}`, `[agentPlugins] two: ${rest}`]);
   });
 
   it('name the plugin of an error', async () => {
