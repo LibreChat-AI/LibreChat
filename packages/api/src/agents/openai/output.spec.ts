@@ -3,6 +3,8 @@ import type { OpenAIResponseContext } from './types';
 import { createChatCompletionOutput, handleChatStorageError } from './output';
 import { ChatStorageError } from './stored';
 
+type Storage = Parameters<typeof createChatCompletionOutput>[0]['storage'];
+
 const base = { requestId: 'chatcmpl-result', created: 10, model: 'agent' };
 const usage = { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 };
 
@@ -19,7 +21,7 @@ function session(streaming: boolean, store: boolean, context: OpenAIResponseCont
     renewChatPublication: jest.fn(),
     acknowledgeChatPublication: jest.fn(),
     reconcileChatPublication: jest.fn(),
-    saveMessage: jest.fn(),
+    saveMessage: jest.fn<Promise<unknown>, Parameters<Storage['saveMessage']>>(),
     saveConvo: jest.fn(),
   };
   const res = writer as unknown as Response;
@@ -76,7 +78,13 @@ it.each([false, true])(
     const { output, storage, writer, res } = session(streaming, true);
     const failure = await output.complete(usage, 'stop').catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(ChatStorageError);
-    expect(storage.reserveChatPublication).toHaveBeenCalledWith('owner', 'conversation', false, 1);
+    expect(storage.reserveChatPublication).toHaveBeenCalledWith(
+      'owner',
+      'conversation',
+      false,
+      1,
+      {},
+    );
     expect(storage.saveConvo).not.toHaveBeenCalled();
     expect(storage.acknowledgeChatPublication).not.toHaveBeenCalled();
     const fallback = jest.fn();
@@ -97,3 +105,36 @@ it.each([false, true])(
     expect(fallback).toHaveBeenCalledTimes(1);
   },
 );
+
+it('has no question to store for a completion that is not stored', () => {
+  expect(session(true, false).output.ask).toBeUndefined();
+});
+
+it.each([
+  ['stored', undefined],
+  ['left to the end of the run', new Error('no database')],
+])('tells open pages of a run whose question was %s', async (_outcome, failure) => {
+  const { output, storage } = session(true, true);
+  const tracked: Promise<unknown>[] = [];
+  const execution = {
+    signal: new AbortController().signal,
+    track: <T>(write: Promise<T>) => {
+      tracked.push(write);
+      return write;
+    },
+    announceChat: jest.fn(async () => {}),
+  };
+  const held = { target: 'chat', token: 'ticket', fresh: true, messageRefs: ['row'] };
+  storage.reserveChatPublication.mockResolvedValue(held as never);
+  storage.renewChatPublication.mockResolvedValue(true);
+  storage.saveMessage.mockImplementation(async (_context, fields) => ({ ...fields, _id: 'row' }));
+  storage.saveConvo.mockResolvedValue({ conversationId: 'conversation' });
+  if (failure) storage.saveMessage.mockRejectedValue(failure);
+  const messages = [{ role: 'user' as const, content: 'input' }];
+  output.ask?.(execution, messages);
+  output.ask?.(execution, messages);
+  await Promise.all(tracked);
+  expect(tracked).toHaveLength(1);
+  expect(storage.reserveChatPublication).toHaveBeenCalledTimes(1);
+  expect(execution.announceChat).toHaveBeenCalledTimes(1);
+});

@@ -184,7 +184,7 @@ export { default as PendingTurn } from './components/messages/PendingTurn';
 export type { PendingTurnProps } from './components/messages/PendingTurn';
 export { default as PendingSteers } from './components/messages/PendingSteers';
 export type { PendingSteersProps } from './components/messages/PendingSteers';
-export { default as HeldSend } from './components/messages/HeldSend';
+export { default as HeldSend, HeldNotice } from './components/messages/HeldSend';
 export { default as PluginNotes } from './components/messages/PluginNotes';
 export { default as PluginNotice } from './components/errors/PluginNotice';
 export type { PluginNoticeProps } from './components/errors/PluginNotice';

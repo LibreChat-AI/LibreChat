@@ -412,6 +412,21 @@ describe('SideChatPanel', () => {
     opener.remove();
   });
 
+  it('returns a refused question to the side composer and keeps the previous reply', async () => {
+    const { sendMessages } = setup();
+    await waitFor(() => expect(rows()).toContain('reply=It shipped.'));
+    sendMessages.mockRejectedValueOnce(
+      Object.assign(new Error('Limited'), {
+        response: { status: 429, data: { type: 'message_limit' } },
+      }),
+    );
+    fireEvent.change(field(), { target: { value: 'What changed?' } });
+    fireEvent.click(screen.getByTestId('composer-send-button'));
+    await waitFor(() => expect(field()).toHaveValue('What changed?'));
+    expect(rows()).toContain('reply=It shipped.');
+    expect(rows()).not.toContain('user=What changed?');
+  });
+
   it('sends what the reader types as the conversation’s next turn, and stops it', async () => {
     const { sendMessages, streams, abort } = setup();
     await waitFor(() => expect(rows()).toHaveLength(2));

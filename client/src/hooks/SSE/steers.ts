@@ -33,14 +33,20 @@ export default function useResumableSteers(steerState: SteerState): ResumableSte
       failedSubmission: TSubmission,
       expectedPredecessorCreatedAt?: number,
       refusal?: PluginRefusal,
+      options?: { needsExplicitSend?: boolean },
     ) => {
       const conversationId = failedSubmission.conversation?.conversationId;
       const origin = failedSubmission.queuedMessageOrigin as QueuedMessageOrigin | undefined;
       if (!conversationId || origin == null) {
         return;
       }
-      const restored =
-        refusal == null ? origin : { ...origin, item: refuseQueued(origin.item, refusal) };
+      let item = origin.item;
+      if (refusal != null) {
+        item = refuseQueued(origin.item, refusal);
+      } else if (options?.needsExplicitSend === true) {
+        item = { ...origin.item, needsExplicitSend: true };
+      }
+      const restored = item === origin.item ? origin : { ...origin, item };
       jotaiStore.set(queuedMessagesByConvoId(conversationId), (prev) =>
         canRestoreRecovery(jotaiStore.get(recoveryDispositionsFamily(conversationId)), origin.item)
           ? insertQueuedOrigin(prev, restored, expectedPredecessorCreatedAt)

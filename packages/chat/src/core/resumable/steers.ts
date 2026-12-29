@@ -144,19 +144,29 @@ export function settleStoredSteers(
  * admission before exposing a generation, so the exact queue row goes back in its position; a
  * recovery it rejected as such is first barred from being restored again. Only for a response
  * that is a refusal (4xx): a transport failure or a 5xx may have started the turn, and putting
- * the row back then risks sending it twice.
+ * the row back then risks sending it twice. When `options.uncertain` is set (an earlier retry
+ * may have reached the server), a recovery steer keeps status reconciliation while a plain
+ * queued row returns at its place with `needsExplicitSend: true` so it waits for manual send.
  */
 export function restoreRefusedStart(
   steers: Pick<ResumableSteers, 'blockRecovery' | 'restoreQueued'>,
   submission: TSubmission,
   error: StartGenerationError | undefined,
+  options?: { uncertain?: boolean },
 ): boolean {
   const responseStatus = error?.response?.status;
   if (responseStatus == null || responseStatus < 400 || responseStatus >= 500) {
     return false;
   }
-  const errorData = error?.response?.data;
   const recoverySteerId = getRecoverySteerId(submission);
+  if (options?.uncertain === true) {
+    if (recoverySteerId != null) {
+      return false;
+    }
+    steers.restoreQueued(submission, undefined, undefined, { needsExplicitSend: true });
+    return true;
+  }
+  const errorData = error?.response?.data;
   const conversationId = submission.conversation?.conversationId;
   const recoveryRejected =
     errorData != null &&

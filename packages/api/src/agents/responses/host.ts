@@ -22,6 +22,7 @@ import type {
   BackgroundResponseWorkerAuthDependencies,
   BackgroundResponseWorkerDependencies,
 } from './worker';
+import type { BackgroundResponseQueue, BackgroundResponseQueueDependencies } from './queue';
 import type { ResponseDecisionDependencies, ResponseDecisionSubmission } from './decision';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { BackgroundResponseAuthorityDependencies } from './authority';
@@ -31,7 +32,6 @@ import type { AgentTriggerService } from '../triggers/service';
 import type { BackgroundResponseResult } from './background';
 import type { AgentRunConcurrency } from '../limits/runs';
 import type { GetAppConfigOptions } from '~/app/service';
-import type { BackgroundResponseQueue } from './queue';
 import type { cancelPausedA2ATasks } from '../a2a/run';
 import type { ProcessPresence } from '../presence';
 import type { ServerRequest } from '~/types/http';
@@ -256,22 +256,20 @@ export function createBackgroundResponsesHost(
       if (!listener) throw new Error('Background Responses local listener is not initialized');
       return listener;
     },
-    acknowledgementTimeoutMs: async (record) => {
-      const user = await deps.findUser(record.userId);
-      if (!user || responseTenantId(user.tenantId) !== responseTenantId(record.tenantId))
-        throw new Error('Response principal unavailable');
-      const timeout = (await deps.getConfig(user)).endpoints?.agents?.remoteApi?.background
-        ?.acknowledgementTimeoutMs;
-      if (timeout == null)
-        throw new Error('Background response acknowledgement policy unavailable');
-      return timeout;
-    },
+  };
+  const authorizeStart: BackgroundResponseQueueDependencies['authorize'] = async (record) => {
+    const config = await resolveAuthority(record, record.agentId, record.sourceKeyId);
+    if (!config) return false;
+    const { acknowledgementTimeoutMs } = config.endpoints?.agents?.remoteApi?.background ?? {};
+    if (acknowledgementTimeoutMs == null)
+      throw new Error('Background response acknowledgement policy unavailable');
+    return { acknowledgementTimeoutMs };
   };
   const transport = createBackgroundResponseTransport(transportDependencies);
   const queue = createBackgroundResponseQueue({
     storage: deps.storage,
     enqueue: deps.enqueue,
-    authorize: (record) => authorize(record, record.agentId, record.sourceKeyId),
+    authorize: authorizeStart,
     execute: transport,
     refuse,
   });
@@ -279,7 +277,7 @@ export function createBackgroundResponsesHost(
     ? createResponseResumeQueue({
         storage: deps.storage,
         enqueue: deps.enqueue,
-        authorize: (record) => authorize(record, record.agentId, record.sourceKeyId),
+        authorize: authorizeStart,
         resume: createResponseResumeTransport({ ...transportDependencies, jobs: deps.jobs }),
         refuse,
       })

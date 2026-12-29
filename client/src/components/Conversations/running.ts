@@ -60,6 +60,15 @@ export function unlistedRunningIds(
   return unlisted.size === 0 ? noUnlistedIds : [...unlisted];
 }
 
+/** Tells the chats whose stream the page can follow from those that only API runs write into. */
+export function splitRunningIds(
+  ids: readonly string[],
+  jobs?: ActiveJobsResponse,
+): [followed: string[], answering: string[]] {
+  const followed = new Set(jobs?.activeJobIds);
+  return [ids.filter((id) => followed.has(id)), ids.filter((id) => !followed.has(id))];
+}
+
 /**
  * Partition the existing server-ordered groups without re-sorting them on every job update.
  * Running chats lead; chats whose reply arrived unseen follow as Finished, so a run that

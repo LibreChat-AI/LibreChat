@@ -920,6 +920,50 @@ describe('editing the text', () => {
     expect(screen.queryByLabelText('Text of index.html')).not.toBeInTheDocument();
   });
 
+  it('goes on with the keyboard in the text, and at Edit once editing is over', async () => {
+    const field = () => screen.findByLabelText('Text of index.html');
+    const button = (name: string) => screen.findByRole('button', { name });
+    const press = async (name: string) => {
+      const target = await button(name);
+      act(() => target.focus());
+      await userEvent.keyboard('{Enter}');
+    };
+    start(3);
+    await frame(3);
+    await press('Show code');
+    await press('Edit index.html');
+    expect(await field()).toHaveFocus();
+    await press('Stop editing');
+    expect(await button('Edit index.html')).toHaveFocus();
+
+    await press('Edit index.html');
+    fireEvent.change(await field(), { target: { value: '<h1>Dropped</h1>' } });
+    await press('Discard changes');
+    expect(await button('Edit index.html')).toHaveFocus();
+
+    await press('Edit index.html');
+    fireEvent.change(await field(), { target: { value: '<h1>Mine</h1>' } });
+    await press('Save');
+    await frame(4);
+    await waitFor(async () => expect(await button('Edit index.html')).toHaveFocus());
+  });
+
+  it('leaves the focus where the person has moved it while a save was running', async () => {
+    const saved = later<TArtifactDetail>();
+    publish.mockReturnValueOnce(saved.promise);
+    start(3);
+    await frame(3);
+    await edit('<h1>Mine</h1>');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    screen.getByRole('button', { name: 'Preview' }).focus();
+    await act(async () => {
+      newest = 4;
+      saved.resolve({ artifact: artifact(), version: version(4) });
+    });
+    expect(await screen.findByRole('button', { name: 'Edit index.html' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Preview' })).toHaveFocus();
+  });
+
   it('shows the saved version also where the newest one is followed', async () => {
     const onShow = jest.fn();
     render(

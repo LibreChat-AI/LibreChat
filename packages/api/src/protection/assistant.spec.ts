@@ -387,6 +387,23 @@ it('allows an authenticated empty abort terminal but not unchecked partial prose
   ).toBe(false);
 });
 
+it('keeps the mark of a person who stopped the reply on a replayed terminal', () => {
+  const job: Parameters<typeof projectAssistantReplayEvent>[1] = {
+    streamId: 'chat',
+    createdAt: 1,
+    metadata: { userId: 'owner', tenantId: 'tenant-a', assistantProtected: true },
+  };
+  const req = { config: appConfig, user: { id: 'owner', tenantId: 'tenant-a' } };
+  const replay = (finish_reason: string) =>
+    projectAssistantReplayEvent(req, job, {
+      final: true,
+      aborted: true,
+      responseMessage: { unfinished: true, text: '', content: [], finish_reason },
+    });
+  expect(replay('cancelled')).toMatchObject({ responseMessage: { finish_reason: 'cancelled' } });
+  expect(replay(marker)).not.toHaveProperty('responseMessage.finish_reason');
+});
+
 it('does not append a clean-looking delta without SDK release evidence', () => {
   const append = jest.fn();
   const protection = createAssistantProtection(config.outputProtection.assistantText);

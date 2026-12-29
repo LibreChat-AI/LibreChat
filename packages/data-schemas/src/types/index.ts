@@ -43,6 +43,7 @@ export * from './skillDeletion';
 export * from './skillRevision';
 /* Artifacts */
 export * from './exhibit';
+export * from './plugin';
 export * from './triggerDelivery';
 export * from './queuedTurn';
 export * from './schedule';

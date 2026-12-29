@@ -1,6 +1,11 @@
 import { Types } from 'mongoose';
 import { randomUUID } from 'node:crypto';
-import { Constants, isAgentsEndpoint, isRetiredEndpoint } from 'librechat-data-provider';
+import {
+  Constants,
+  isAgentsEndpoint,
+  isRetiredEndpoint,
+  DEFAULT_QUEUED_SEND_LOCK_TIMEOUT_MS,
+} from 'librechat-data-provider';
 import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
@@ -15,6 +20,7 @@ import type {
   AgentQueuedTurnClaim,
   AgentQueuedTurnMethods,
   AgentQueuedTurnRecord,
+  AppConfig,
   ConversationMethods,
   IMessage,
   MessageMethods,
@@ -28,6 +34,7 @@ import type { EphemeralRunAccess, EphemeralRunAccessResult } from './ephemeral';
 import type { SteerPromotionOutcome } from '~/stream/interfaces/IJobStore';
 import type { AgentTriggerEnqueueOptions } from './triggers/delivery';
 import type { AgentTriggerDeliveryFailure } from './triggers/engine';
+import type { GetAppConfigOptions } from '~/app/service';
 import { getAgentTriggerIdempotencyKey, parseAgentTriggerEnvelope } from './triggers/envelope';
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from './recovery';
 import { createAgentTriggerEnvelope } from './triggers/envelope';
@@ -108,6 +115,8 @@ export interface AgentQueuedTurnResolverDeps {
   /** Whether a model-only turn's tools are still allowed; without it none runs. */
   authorizeEphemeralRun?: EphemeralRunAccess;
   getSessionRunBudget?: () => Promise<number | undefined>;
+  /** `interface.queuedSendLockTimeoutMs`: how long a message sent from the queue may take to start. */
+  getSendLockMs?: (tenantId?: string) => Promise<number | undefined>;
   /** Wakes the conversation's other queued turns, as the end of a run does. */
   expedite?: (input: { user: string; conversationId: string; settled: true }) => void;
   now?: () => number;
@@ -175,6 +184,7 @@ export interface AgentQueuedTurnLifecycleDeps {
   completeSteerHandoff?: CompletePromotedSteerHandoff;
   authorizeEphemeralRun?: EphemeralRunAccess;
   getSessionRunBudget?: () => Promise<number | undefined>;
+  getSendLockMs?: AgentQueuedTurnResolverDeps['getSendLockMs'];
   expedite?: AgentQueuedTurnResolverDeps['expedite'];
   getGenerationAdmissionEvidence: GetGenerationAdmissionEvidence;
   enqueue: EnqueueAgentQueuedTurnDelivery;
@@ -635,6 +645,15 @@ async function ownsPromotedSteer(
   return false;
 }
 
+/** Reads how long the page waits for a message sent from the queue to start. */
+export function createSendLockReader(
+  load: (options: GetAppConfigOptions) => Promise<AppConfig>,
+): NonNullable<AgentQueuedTurnResolverDeps['getSendLockMs']> {
+  return async (tenantId) =>
+    (await load({ ...(tenantId != null && { tenantId }) })).interfaceConfig
+      ?.queuedSendLockTimeoutMs;
+}
+
 /** Resolves one queued message into a fresh ordinary Agent turn. The durable
  * claim remains owned by the queue record until generation admission is known. */
 function createAgentQueuedTurnResolver({
@@ -644,10 +663,24 @@ function createAgentQueuedTurnResolver({
   completeSteerHandoff,
   authorizeEphemeralRun,
   getSessionRunBudget,
+  getSendLockMs,
   expedite,
   now = Date.now,
   claimBy = PROCESS_CLAIM_OWNER,
 }: AgentQueuedTurnResolverDeps): NonNullable<AgentTriggerExecutionHostDeps['prepareContinue']> {
+  /** Whether the sender is sending an earlier message of this queue, whose run has not begun yet. */
+  const isResending = async (claim: AgentQueuedTurnClaim, latestCreatedAt = 0) => {
+    const resentAt = await methods.getAgentQueuedTurnResentAt({
+      user: claim.user,
+      ...(claim.tenantId != null && { tenantId: claim.tenantId }),
+      conversationId: claim.conversationId,
+    });
+    if (resentAt == null || resentAt.getTime() <= latestCreatedAt) {
+      return false;
+    }
+    const lockMs = (await getSendLockMs?.(claim.tenantId)) ?? DEFAULT_QUEUED_SEND_LOCK_TIMEOUT_MS;
+    return now() - resentAt.getTime() < lockMs;
+  };
   return async (envelope, context) => {
     const queuedTurnId = payloadQueuedTurnId(envelope);
     if (queuedTurnId === undefined) {
@@ -823,6 +856,36 @@ function createAgentQueuedTurnResolver({
       (generation?.status === 'aborted' ||
         (claim.priority !== true && parentMessage.unfinished === true));
     if (predecessorAborted || predecessorFailed) {
+      let resending: boolean;
+      try {
+        resending = await isResending(claim, latestCreatedAt);
+      } catch (error) {
+        await releaseClaim(methods, envelope, claim).catch(() => undefined);
+        logger.warn(
+          '[agent-queued-turns] Could not tell whether an earlier message is being sent',
+          {
+            conversationId: claim.conversationId,
+            queuedTurnId: claim.queuedTurnId,
+            ...getSafeErrorMetadata(error),
+          },
+        );
+        throw executionError('The state of the queue is temporarily unavailable.', {
+          code: 'QUEUED_TURN_PREPARATION_UNAVAILABLE',
+          retryable: true,
+          deferWithoutAttempt: true,
+        });
+      }
+      /** The run of that message is what this turn follows, not the one that ended here. */
+      if (resending) {
+        await releaseClaim(methods, envelope, claim);
+        throw executionError('An earlier message of the queue is being sent.', {
+          code: 'PARENT_NOT_READY',
+          retryable: true,
+          status: 409,
+          retryAfter: '1',
+          deferWithoutAttempt: true,
+        });
+      }
       await deadClaim(
         methods,
         envelope,
@@ -1462,6 +1525,7 @@ export function createAgentQueuedTurnLifecycle({
   completeSteerHandoff,
   authorizeEphemeralRun,
   getSessionRunBudget,
+  getSendLockMs,
   expedite,
   getGenerationAdmissionEvidence,
   enqueue,
@@ -1487,6 +1551,7 @@ export function createAgentQueuedTurnLifecycle({
       ...(completeSteerHandoff != null && { completeSteerHandoff }),
       ...(authorizeEphemeralRun != null && { authorizeEphemeralRun }),
       ...(getSessionRunBudget != null && { getSessionRunBudget }),
+      ...(getSendLockMs != null && { getSendLockMs }),
       ...(expedite != null && { expedite }),
       ...(now != null && { now }),
       ...(claimBy != null && { claimBy }),

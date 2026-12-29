@@ -199,7 +199,13 @@ export default function useResumableEvents({
       stepHandler,
       showStartFailure: (failedSubmission, errorData, reason, startError, startOptions) => {
         const interrupted = startOptions?.interrupted === true;
+        const isCompact = failedSubmission.compact === true;
         const composer = !isAddedRequest && isDraftSubmission(failedSubmission);
+        const canHold =
+          !isAddedRequest &&
+          !isCompact &&
+          failedSubmission.isContinued !== true &&
+          failedSubmission.queuedMessageOrigin == null;
         const submission = failedSubmission as EventSubmission;
         const newChat = isInitialNewConversation(failedSubmission);
         const conversationId = submission.conversation.conversationId;
@@ -207,7 +213,7 @@ export default function useResumableEvents({
           isNewConversation: newChat,
           hadNetworkRetry: startOptions?.hadNetworkRetry,
         });
-        if (composer && !refused && reason !== 'recovery_held') {
+        if ((interrupted ? composer : canHold) && !refused && reason !== 'recovery_held') {
           // A lost acknowledgement can hide a saved turn. Refresh its owner, but never
           // interpret a missing row (the write could still be pending) as a refusal.
           void queryClient.invalidateQueries({
@@ -217,7 +223,8 @@ export default function useResumableEvents({
           });
         }
         const refusal = readPluginRefusal(errorData);
-        const pluginRefusal = refusal != null && !startOptions?.hadNetworkRetry ? refusal : null;
+        const pluginRefusal =
+          refusal != null && !startOptions?.hadNetworkRetry && !isCompact ? refusal : null;
         let text: string | undefined;
         let projectRefused = false;
         let failureText: string | undefined;
@@ -257,7 +264,7 @@ export default function useResumableEvents({
           refusedHandler({ refusal: pluginRefusal, submission });
           return;
         }
-        if (reason !== 'recovery_held' && composer && refused) {
+        if (reason !== 'recovery_held' && canHold && refused) {
           refusedHandler({ error: text ?? failureText!, plain: text != null, submission });
           return;
         }

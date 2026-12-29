@@ -1,3 +1,4 @@
+import { ContentTypes } from 'librechat-data-provider';
 import type { TMessage, TSubmission } from 'librechat-data-provider';
 import { undoRefusedTurn } from '../refused';
 
@@ -58,6 +59,24 @@ describe('undoRefusedTurn', () => {
     const origin = { conversationId: 'convo-1' };
     const turn = undoRefusedTurn(submission({ queuedMessageOrigin: origin }));
     expect(turn).toEqual({ messages: before });
+  });
+
+  it('returns an edited assistant part to its own editor after a refused rerun', () => {
+    const answer = message('answer', { parentMessageId: 'question' });
+    const turn = undoRefusedTurn(
+      submission({
+        isRegenerate: true,
+        regenerateMessages: [...before, answer],
+        initialResponse: answer,
+        editedContent: { index: 2, type: ContentTypes.THINK, think: 'Revised reasoning' },
+      }),
+    );
+    expect(turn.retry).toMatchObject({
+      kind: 'edit',
+      messageId: answer.messageId,
+      partIndex: 2,
+      draft: { text: 'Revised reasoning' },
+    });
   });
 
   it('keeps the earlier answer when it was to be written again', () => {

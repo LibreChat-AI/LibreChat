@@ -5411,9 +5411,11 @@ class GenerationJobManagerClass {
 
     if (beforeErrorPublication) {
       const recovery = this.terminalClaimRecoveries.get(claim);
+      let turnStored = false;
       let persistenceFinalized = false;
       try {
         const conversation = await beforeErrorPublication();
+        turnStored = true;
         persistenceFinalized =
           claim.terminalPersistenceOwner === 'external' ||
           (await this.finalizeTerminalPayload(
@@ -5428,8 +5430,17 @@ class GenerationJobManagerClass {
           `[GenerationJobManager] Failed required error persistence for ${streamId}:`,
           persistenceError,
         );
+        const owned = claim.terminalPersistenceOwner !== 'external';
+        /** Without a stored turn an open page has no history to read the reason from. Once the job
+         * is settled it gets the error the job holds, as a page that connects later does. */
+        if (owned && !turnStored) {
+          persistenceFinalized = await this.finalizeTerminalPayload(
+            claim,
+            JSON.stringify(buildTerminalPersistenceReconcile(claim)),
+          ).catch(() => false);
+        }
         try {
-          if (claim.terminalPersistenceOwner !== 'external')
+          if (owned && !persistenceFinalized)
             await this.publishTerminalPayload(claim, null, recovery != null);
         } catch (publishError) {
           logger.error(
@@ -5506,6 +5517,8 @@ class GenerationJobManagerClass {
       retainTerminalPersistence?: true;
       /** Nobody stopped it: the run ends as failed, with the same final event. */
       failed?: boolean;
+      /** A person stopped it: the reply of the final event is marked so. */
+      stopped?: boolean;
       /** Epoch observed by the authenticated route. Without this fence, a
        * same-stream replacement between authorization and the manager read
        * could be stopped by a stale request intended for its predecessor. */
@@ -5945,7 +5958,7 @@ class GenerationJobManagerClass {
               parentMessageId: userMessageId,
               conversationId: jobData.conversationId,
               content: abortContent,
-              ...partialAssistantFields(jobData),
+              ...partialAssistantFields(jobData, options?.stopped),
               sender: jobData.sender ?? 'AI',
               endpoint: jobData.endpoint,
               iconURL: jobData.iconURL,

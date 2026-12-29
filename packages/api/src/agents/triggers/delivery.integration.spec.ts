@@ -324,18 +324,30 @@ describe('durable trigger delivery integration', () => {
     const methods = createMethods(mongoose);
     let freed: PlaceFreedListener | undefined;
     const wake = jest.spyOn(methods, 'wakeParkedAgentTriggerDeliveries');
+    const another = async () => false;
     service = createAgentTriggerService({
       methods: methods as typeof methods & AgentTriggerDeliveryPersistence,
       subscribePlaceFreed: (listener) => {
         freed = listener;
         return () => undefined;
       },
+      mayStart: another,
     });
     await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3080 } });
     const owner = new mongoose.Types.ObjectId().toString();
     const mayStart = async () => true;
     freed?.(owner, mayStart);
     expect(wake).toHaveBeenLastCalledWith(expect.objectContaining({ user: owner, mayStart }));
+
+    /** One that freed in another process, which can only say whether anyone may have it. */
+    service.fillPlace({ placeOf: owner, open: true });
+    expect(wake).toHaveBeenLastCalledWith(
+      expect.objectContaining({ user: owner, mayStart: another }),
+    );
+    service.fillPlace({ placeOf: owner });
+    expect(wake).toHaveBeenLastCalledWith(
+      expect.objectContaining({ user: owner, mayStart: undefined }),
+    );
   });
 
   describe('events that arrive as the line fills up', () => {

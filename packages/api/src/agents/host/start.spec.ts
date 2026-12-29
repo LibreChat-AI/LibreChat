@@ -63,6 +63,7 @@ beforeEach(async () => {
     open: step('open'),
     close: jest.fn(async () => undefined),
     redis: { useRedis: false, ioredis: null, keyv: null },
+    pingDatabase: jest.fn(async () => undefined),
     env: { HOST: '127.0.0.1', PORT: String(port) },
   };
 });
@@ -113,6 +114,17 @@ describe('startRunHost', () => {
     expect(await get('/readyz')).toBe(200);
     expect(steps).toEqual(['cache', 'database', 'prepare', 'mount']);
   });
+
+  it.each([true, false])(
+    'asks the database for `/readyz` when its check is %s',
+    async (database) => {
+      deps.loadConfig = async () =>
+        ({ config: { server: { readiness: { checks: { database } } } } }) as never;
+      server = await startRunHost(deps);
+      expect(await get('/readyz')).toBe(200);
+      expect(deps.pingDatabase).toHaveBeenCalledTimes(database ? 1 : 0);
+    },
+  );
 
   it('lists programs before it is ready, and only for the holder of the service token', async () => {
     const during: number[] = [];

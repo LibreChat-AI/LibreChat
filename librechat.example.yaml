@@ -21,12 +21,16 @@ cache: true
 
 # Readiness checks used by /readyz in addition to mandatory server startup checks.
 # Redis is checked by default; set false to opt out. OIDC is opt-in and only gates
-# readiness after OpenID login is configured.
+# readiness after OpenID login is configured. The database is opt-in: servers that
+# share one database all leave traffic together while it does not answer.
+# Redis and the database count as down after silentMs without an answer.
 # server:
 #   readiness:
 #     checks:
 #       redis: true
 #       oidc: true
+#       database: false
+#     silentMs: 5000 # 3000-300000
 
 # Role entries expire and use generation fencing by default. Coming from
 # v0.8.9, stop every old server before the new version takes traffic, and add
@@ -1596,8 +1600,10 @@ endpoints:
   #   # the limits under `interface.schedules` apply on top.
   #   # Creating a schedule asks the person first, even where `toolApproval` is off. Add
   #   # `create_schedule` to `toolApproval.allow` to skip that, or to `toolApproval.deny` to
-  #   # refuse it. Where nobody can be asked (an API call, or a chat app that does not know who
-  #   # wrote), agents can create schedules only with it in `toolApproval.allow`.
+  #   # refuse it. A background response of the Responses API asks the owner of its API key, in
+  #   # the browser and each time, unless the key is limited to its own chats or to approved MCP
+  #   # servers. Where nobody can be asked (any other API call, or a chat app that does not know
+  #   # who wrote), agents can create schedules only with it in `toolApproval.allow`.
   #   schedule:
   #     maxPerChat: 5           # Unfinished schedules per chat (default: 5)
   #     minIntervalMinutes: 60  # Shortest time between two runs (default: none)
@@ -1634,8 +1640,9 @@ endpoints:
   #     # create and update refuse a provider or model that the agent panel does not offer
   #     # the user.
   #     # Each write asks the user for approval, whether the tool came from the agent or a
-  #     # skill. Where no approval card can be shown (scheduled runs, the Agents API) or
-  #     # toolApproval turns approval off, write tools are not offered. To skip the question,
+  #     # skill. In a background response of the Responses API that is the owner of the API key,
+  #     # as for schedules above. Where no approval card can be shown (scheduled runs, other API
+  #     # calls) or toolApproval turns approval off, write tools are not offered. To skip the question,
   #     # name the tool in toolApproval.allow, for example
   #     # allow: ["create_agent", "update_agent"]. allow also offers the tool in scheduled
   #     # runs, the Agents API and with approval turned off, so those runs can write agents

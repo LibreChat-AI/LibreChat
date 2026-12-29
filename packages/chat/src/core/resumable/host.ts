@@ -151,6 +151,8 @@ export interface ResumableSteers {
     expectedPredecessorCreatedAt?: number,
     /** Why a plugin did not let it in. The row then waits for the reader. */
     refusal?: PluginRefusal,
+    /** Hold the restored row for an explicit send instead of auto-draining. */
+    options?: { needsExplicitSend?: boolean },
   ) => void;
   /** Re-seeds the chips from the server's still-queued steers. */
   seed: (

@@ -330,6 +330,17 @@ It also checks in every case, even while recording, that each provider attempt t
 has exactly one usage record. Ids, times and durations are replaced in `normalize.mts`, and only
 there.
 
+`channels/` asks an agent in Slack and in Discord. The gateway and the Discord worker are the real
+programs; Slack and Discord are small servers in the test process, so no workspace and no token is
+needed. A tool that needs an approval runs once, after the person has approved it, and a tool that a
+rule denies does not run. These files run in `channel-gateway.yml`, and here with a built gateway and
+Redis:
+
+```bash
+npm run build --workspace @librechat/channel-gateway
+node --test --import=./e2e/golden/ending.mts "e2e/golden/channels/*.test.mts"
+```
+
 `npm run e2e:golden:host` runs the same files with API runs in a process of their own
 (`endpoints.agents.host`) and holds them to the same recordings. It needs Redis. It also fails when
 such a run looks for a header or a field on its request that was not handed over. `host.test.mts`
