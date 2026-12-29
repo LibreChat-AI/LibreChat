@@ -195,10 +195,17 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
 
   // Move a dated upload into the ordinary retention sweep's hold queue atomically
   // with restoration. releaseHeldFiles checks live holders before expiry can claim it.
-  function deadline(file: Pick<IMongoFile, 'context' | 'expiredAt'>) {
-    if (!file.expiredAt || UNHELD_CONTEXTS.includes(file.context ?? '')) return;
+  function deadline(file: Pick<IMongoFile, 'context' | 'expiredAt' | 'retentionHold'>) {
+    if ((!file.expiredAt && !file.retentionHold) || UNHELD_CONTEXTS.includes(file.context ?? ''))
+      return;
     // Usage can be recorded before the message holding the upload is saved.
-    return new Date(Math.max(file.expiredAt.getTime(), Date.now() + RECHECK_MS));
+    return new Date(
+      Math.max(
+        file.expiredAt?.getTime() ?? 0,
+        file.retentionHold?.getTime() ?? 0,
+        Date.now() + RECHECK_MS,
+      ),
+    );
   }
 
   async function restoreFile(target: Target, now: Date) {
@@ -213,7 +220,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     };
     const file = await files()
       .findOne(scope)
-      .select('trashedAt trashUploadExpiry usage trashUsage context expiredAt')
+      .select('trashedAt trashUploadExpiry usage trashUsage context expiredAt +retentionHold')
       .lean();
     if (!file) return false;
     // Do not rearm the upload TTL on a staged file used on an older server.
@@ -224,11 +231,10 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
       trashUsage: file.trashUsage,
     };
     const hold = deadline(file);
-    const keep =
-      hold ||
-      (file.trashUploadExpiry &&
-        ((file.trashUsage != null && (file.usage ?? 0) > file.trashUsage) ||
-          (await findReusedFiles(mongoose, [candidate], target.tenantId ?? null)).has(candidate)));
+    const reused =
+      file.trashUploadExpiry &&
+      ((file.trashUsage != null && (file.usage ?? 0) > file.trashUsage) ||
+        (await findReusedFiles(mongoose, [candidate], target.tenantId ?? null)).has(candidate));
     const result = await files().updateOne(
       {
         ...scope,
@@ -238,13 +244,13 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
         usage: file.usage ?? null,
       },
       {
-        ...(!keep && { $rename: { trashUploadExpiry: 'expiresAt' } }),
+        ...(!reused && { $rename: { trashUploadExpiry: 'expiresAt' } }),
         ...(hold && { $max: { retentionHold: hold } }),
         $unset: {
           trashedAt: 1,
           purgeAfter: 1,
           trashUsage: 1,
-          ...(keep && { trashUploadExpiry: 1 }),
+          ...(reused && { trashUploadExpiry: 1 }),
           ...(hold && { expiredAt: 1 }),
         },
       },
@@ -420,7 +426,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
         },
         { returnDocument: 'before', timestamps: false, sort: { purgeAfter: 1 } },
       )
-      .select({ text: 0 })
+      .select('-text +retentionHold')
       .lean();
     if (!record) return null;
     const { purgeStartedAt, purgeAfter } = record;

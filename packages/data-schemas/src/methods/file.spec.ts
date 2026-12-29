@@ -342,17 +342,25 @@ describe('File Methods', () => {
     const now = new Date();
     const recheck = new Date(+now + RECHECK_MS + 60000);
     const later = new Date(+recheck + 60000);
-    const base = { user, trashedAt: now, purgeAfter: now, expiredAt: now, usage: 2, trashUsage: 1 };
+    const base = { user, trashedAt: now, purgeAfter: now, usage: 2, trashUsage: 1 };
     const permanent = uuidv4();
     const temporary = uuidv4();
-    await File.collection.insertMany(
-      [permanent, temporary].map((file_id) => ({ ...base, file_id })),
-    );
+    const manual = uuidv4();
+    await File.collection.insertMany([
+      { ...base, file_id: permanent, retentionHold: now },
+      { ...base, file_id: temporary, expiredAt: now },
+      { ...base, file_id: manual, retentionHold: now, purgeAfter: later },
+    ]);
+    expect(await fileMethods.restoreFile({ fileId: manual, userId: String(user) }, now)).toBe(true);
     expect(await fileMethods.claimTrashedFile(now)).toBeNull();
     await fileMethods.releaseHeldFiles(10, { now: new Date(+now + 1000) });
     expect(await fileMethods.getExpiredFiles()).toEqual([]);
     await mongoose.models.Message.collection.insertMany([
-      { user: String(user), messageId: uuidv4(), files: [{ file_id: permanent }] },
+      {
+        user: String(user),
+        messageId: uuidv4(),
+        files: [{ file_id: permanent }, { file_id: manual }],
+      },
       {
         user: String(user),
         messageId: uuidv4(),
@@ -365,7 +373,7 @@ describe('File Methods', () => {
     expect(await fileMethods.getExpiredFiles(10, { now: later })).toMatchObject([
       { file_id: temporary },
     ]);
-    expect(await fileMethods.getFiles({ user })).toHaveLength(2);
+    expect(await fileMethods.getFiles({ user })).toHaveLength(3);
   });
 
   it('keeps an old attachment when the chat continues without a new attachment snapshot', async () => {
@@ -560,6 +568,7 @@ describe('File Methods', () => {
       type: 'text/plain',
       bytes: 1,
       expiresAt,
+      expiredAt: retention,
     });
     await fileMethods.trashFile(target, now, retention);
     expect((await fileMethods.listTrashedFiles(target)).files).toMatchObject([
