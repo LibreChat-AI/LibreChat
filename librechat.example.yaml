@@ -1477,7 +1477,7 @@ endpoints:
   #   # Header generation is a separate model call whose usage and cost are recorded.
   #   activityLabel: true
   #   activityEndpoint: openAI
-  #   activityModel: gpt-4.1-nano
+  #   activityModel: gpt-6-luna
   #   # Model settings for labels; same names as titleModelParameters. Without a length setting
   #   # a label is limited to 256 tokens, unless `thinking` is on. A block set lower than the
   #   # place that picks the label's model or endpoint is ignored. This also holds for the
@@ -1494,7 +1494,7 @@ endpoints:
   #   # With Langfuse tracing enabled, that snapshot is also recorded as generation input
   #   # unless the active redaction policy suppresses the label call.
   #   # reasoningLabel: true
-  #   # reasoningLabelModel: gpt-4.1-nano # falls back to activity/title/run model
+  #   # reasoningLabelModel: gpt-6-luna # falls back to activity/title/run model
   #   # reasoningLabelEndpoint: openAI    # falls back to activity/run endpoint
   #   # reasoningLabelModelParameters:    # falls back to activityModelParameters, unless
   #   #   reasoning_effort: none          # reasoning labels name their own model or endpoint
@@ -2078,7 +2078,7 @@ endpoints:
   #   # `vision` on the endpoint itself covers every model without its own entry.
   #   models:
   #     - 'gpt-4o'
-  #     - name: 'gpt-3.5-turbo'
+  #     - name: 'gpt-6-luna'
   #       vision: false
   #   # (optional) Prompt caching on first-party OpenAI. The same four options are
   #   # available under `azureOpenAI` and, as a global default, under `endpoints.all`.
@@ -2134,7 +2134,7 @@ endpoints:
   #   # smoothing. (The legacy Ollama path sleeps this long per chunk instead.)
   #   streamRate: 20
   #   # (optional) Title model for conversation titles
-  #   titleModel: claude-3.5-haiku  # Use the visible model name (key from models config)
+  #   titleModel: claude-haiku-4.5  # Use the visible model name (key from models config)
   #   # (optional) Custom request headers, same placeholder resolution as above.
   #   # Useful for correlating reverse-proxied requests by conversation, since an
   #   # unknown header is simply ignored by the native Anthropic API.
@@ -2178,9 +2178,8 @@ endpoints:
   #     #   - "claude-opus-5"
   #     #   - "claude-opus-4-8"
   #     #   - "claude-sonnet-4-6"
-  #     #   - "claude-3-7-sonnet-20250219"
-  #     #   - "claude-3-5-sonnet-v2@20241022"
-  #     #   - "claude-3-5-haiku@20241022"
+  #     #   - "claude-haiku-5-5"
+  #     #   - "claude-haiku-4-5@20251001"
   #
   #     # Option 2: Object format with custom visible names (RECOMMENDED)
   #     # The key is the visible model name shown in the UI (can be any name you want)
@@ -2205,22 +2204,20 @@ endpoints:
   #         deploymentName: claude-opus-4-8
   #       claude-opus-4.5:
   #         deploymentName: claude-opus-4-5@20251101
-  #       claude-sonnet-4:
+  #       claude-sonnet-4.6:
   #         deploymentName: claude-sonnet-4-6
-  #       claude-3.7-sonnet:
-  #         deploymentName: claude-3-7-sonnet-20250219
-  #       claude-3.5-sonnet:
-  #         deploymentName: claude-3-5-sonnet-v2@20241022
-  #       claude-3.5-haiku:
-  #         deploymentName: claude-3-5-haiku@20241022
+  #       claude-haiku-5.5:
+  #         deploymentName: claude-haiku-5-5
+  #       claude-haiku-4.5:
+  #         deploymentName: claude-haiku-4-5@20251001
   #
   #     # Option 3: Mixed format with default deploymentName
   #     # Set a default deploymentName and use boolean values for models
   #     # deploymentName: claude-sonnet-4-6
   #     # models:
-  #     #   claude-sonnet-4: true  # Will use the default deploymentName
-  #     #   claude-3.5-haiku:
-  #     #     deploymentName: claude-3-5-haiku@20241022  # Override for this model
+  #     #   claude-sonnet-4.6: true  # Will use the default deploymentName
+  #     #   claude-haiku-4.5:
+  #     #     deploymentName: claude-haiku-4-5@20251001  # Override for this model
 
   custom:
     # xAI: Grok 4.7 uses the existing OpenAI-compatible chat and agent paths.
@@ -2258,17 +2255,17 @@ endpoints:
         anthropic-version: '2023-06-01'
       models:
         default:
-          - 'claude-sonnet-4-5'
+          - 'claude-sonnet-5-6'
           - 'claude-opus-4-5'
         fetch: false
       titleConvo: true
-      titleModel: 'claude-sonnet-4-5'
+      titleModel: 'claude-sonnet-5-6'
       # titleModelParameters:           # model settings for title calls
       #   temperature: 0.2
       # Agent activity groups: collapse each block of reasoning + tool calls
       # under a generated one-line header. Same shape as the title options.
       activityLabel: true
-      activityModel: 'claude-3-5-haiku'
+      activityModel: 'claude-haiku-5-5'
       # activityEndpoint: 'anthropic'   # run labels on another endpoint's credentials
       # Model settings for labels. Labels that run on `titleModel` because no `activityModel`
       # is set use `titleModelParameters` when they have no settings of their own.
@@ -2281,7 +2278,7 @@ endpoints:
       # Parent phase summaries are an independent opt-in. They collapse 2+
       # logical activities before the answer into one run-level summary.
       # activityPhaseLabel: true
-      # activityPhaseModel: 'claude-3-5-haiku' # falls back to activity/title/run model
+      # activityPhaseModel: 'claude-haiku-5-5' # falls back to activity/title/run model
       # activityPhaseEndpoint: 'anthropic'     # falls back to activity/run endpoint
       # activityPhaseModelParameters:          # falls back to activityModelParameters, unless
       #   temperature: 0.2                     # phase summaries name their own model or endpoint
@@ -2294,7 +2291,7 @@ endpoints:
       # With Langfuse tracing enabled, that snapshot is also recorded as generation input
       # unless the active redaction policy suppresses the label call.
       # reasoningLabel: true
-      # reasoningLabelModel: 'claude-3-5-haiku' # falls back to activity/title/run model
+      # reasoningLabelModel: 'claude-haiku-5-5' # falls back to activity/title/run model
       # reasoningLabelEndpoint: 'anthropic'     # falls back to activity/run endpoint
       # reasoningLabelModelParameters:          # falls back to activityModelParameters, unless
       #   temperature: 0.2                      # reasoning labels name their own model or endpoint
@@ -2409,8 +2406,8 @@ endpoints:
   #   # Models Configuration
   #   # Specify which models are available (equivalent to BEDROCK_AWS_MODELS env variable)
   #   models:
-  #     - "anthropic.claude-3-7-sonnet-20250219-v1:0"
-  #     - "anthropic.claude-3-5-sonnet-20241022-v2:0"
+  #     - "global.anthropic.claude-sonnet-5-6"
+  #     - "global.anthropic.claude-opus-5-6"
   #
   #   # Inference Profiles Configuration
   #   # Maps model IDs to their inference profile ARNs
@@ -2419,7 +2416,7 @@ endpoints:
   #   # Both the model ID and ARN are sent to AWS - the model ID for validation/metadata, the ARN for routing
   #   inferenceProfiles:
   #     "us.anthropic.claude-sonnet-4-6": "${BEDROCK_INFERENCE_PROFILE_CLAUDE_SONNET}"
-  #     "anthropic.claude-3-7-sonnet-20250219-v1:0": "arn:aws:bedrock:us-west-2:123456789012:application-inference-profile/abc123"
+  #     "global.anthropic.claude-sonnet-5-6": "arn:aws:bedrock:us-west-2:123456789012:application-inference-profile/abc123"
   #
   #   # Guardrail Configuration
   #   guardrailConfig:
@@ -2496,7 +2493,7 @@ endpoints:
 #       # No need to set groupIcon again - the first spec's icon is used
 #       preset:
 #         endpoint: "anthropic"
-#         model: "claude-sonnet-4"
+#         model: "claude-sonnet-5-6"
 #         instructions: "You are a creative writing expert..."
 #
 #     # Example 4: Custom group using built-in icon key
