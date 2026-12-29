@@ -11,6 +11,7 @@ import SignIn from '../SignIn';
 
 let mockAgent: { mcpServerNames: string[] } | undefined;
 let mockReady = true;
+let mockCanUseMcp = true;
 let mockViews: Record<string, MCPConnectionView> = {};
 let mockServers: MCPServersListResponse = {};
 const mockConnect = jest.fn();
@@ -28,6 +29,7 @@ jest.mock('~/data-provider', () => ({
   },
 }));
 jest.mock('~/hooks', () => ({
+  useCanUseMCP: () => mockCanUseMcp,
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${values['0']}` : key,
   useCatalogReady: () => mockReady,
@@ -110,6 +112,7 @@ beforeEach(() => {
   session = createStore();
   mockAgent = undefined;
   mockReady = true;
+  mockCanUseMcp = true;
   mockViews = {};
   mockServers = { linear: server('linear', 'Linear'), github: server('github', 'GitHub') };
 });
@@ -162,6 +165,13 @@ describe('SignIn', () => {
     mockReady = true;
     show({ agentId: 'agent_1' });
     expect(mockStatusQuery).toHaveBeenLastCalledWith(true);
+
+    mockCanUseMcp = false;
+    show({ agentId: 'agent_1' });
+    expect(mockStatusQuery).toHaveBeenLastCalledWith(false);
+    act(() => session.set(isSubmittingFamily(0), true));
+    act(() => session.set(isSubmittingFamily(0), false));
+    expect(mockRefetch).not.toHaveBeenCalled();
   });
 
   it('reads the status once more when an answer ends, and shows a sign-in that ended meanwhile', () => {

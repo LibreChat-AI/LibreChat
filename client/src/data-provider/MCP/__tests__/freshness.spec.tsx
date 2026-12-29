@@ -1,15 +1,24 @@
 import React from 'react';
 import { act, renderHook } from '@testing-library/react';
-import { QueryKeys, dataService } from 'librechat-data-provider';
 import {
   QueryClient,
   QueryClientProvider,
   focusManager,
   onlineManager,
 } from '@tanstack/react-query';
+import {
+  QueryKeys,
+  Permissions,
+  SystemRoles,
+  PermissionTypes,
+  dataService,
+} from 'librechat-data-provider';
 import type { MCPServersResponse, MCPConnectionStatusResponse } from 'librechat-data-provider';
+import type { TAuthContext } from '~/common';
+import { useMCPConnectionStatus } from '~/hooks/MCP/useMCPConnectionStatus';
 import { useMCPConnectionStatusQuery } from '../../Tools/queries';
 import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
+import { AuthContext } from '~/hooks/AuthContext';
 import { useMCPToolsQuery } from '../queries';
 
 jest.mock('librechat-data-provider', () => {
@@ -45,12 +54,26 @@ function useCatalogQueries(enabled = true) {
 
 describe('MCP cache freshness', () => {
   let client: QueryClient;
+  let canUseMcp = true;
+  const auth = () =>
+    ({
+      isAuthenticated: true,
+      user: { id: 'u1', role: SystemRoles.USER },
+      roles: {
+        [SystemRoles.USER]: {
+          permissions: { [PermissionTypes.MCP_SERVERS]: { [Permissions.USE]: canUseMcp } },
+        },
+      },
+    }) as unknown as TAuthContext;
   const wrapper = ({ children }: { children: React.ReactNode }) => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    <AuthContext.Provider value={auth()}>
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    </AuthContext.Provider>
   );
 
   beforeEach(() => {
     jest.useFakeTimers();
+    canUseMcp = true;
     mockRefreshConfig.statusRefreshInterval = 30_000;
     mockRefreshConfig.toolsRefreshInterval = 300_000;
     focusManager.setFocused(true);
@@ -279,6 +302,28 @@ describe('MCP cache freshness', () => {
 
   it('keeps disabled queries idle across polling, focus, and reconnect', async () => {
     const { unmount } = renderHook(() => useCatalogQueries(false), { wrapper });
+    await act(async () => {
+      jest.advanceTimersByTime(600_000);
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+    });
+    expect(dataService.getMCPTools).not.toHaveBeenCalled();
+    expect(dataService.getMCPConnectionStatus).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('sends no status or tools requests when MCP_SERVERS.USE is off', async () => {
+    canUseMcp = false;
+    jest.advanceTimersByTime(300_001);
+    const { unmount } = renderHook(
+      () => {
+        useCatalogQueries(true);
+        useMCPConnectionStatus();
+      },
+      { wrapper },
+    );
     await act(async () => {
       jest.advanceTimersByTime(600_000);
       focusManager.setFocused(false);
