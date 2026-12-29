@@ -71,7 +71,7 @@ function createReport(namespace: string): (range: string, limit: number, reset: 
     }
     reported.set(range, reset);
     logger.warn(
-      `[${namespace}] IPv6 range ${range} is refused until ${new Date(reset).toISOString()}: over its limit of ${limit}`,
+      `[${namespace}] IPv6 range ${range} went over its limit of ${limit}. Its requests are refused while it is over the limit, until ${new Date(reset).toISOString()} at the latest.`,
     );
   };
 }

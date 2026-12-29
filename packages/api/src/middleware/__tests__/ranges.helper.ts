@@ -234,7 +234,7 @@ export function describeRanges(name: string, stores: () => Stores): void {
       expect(warn).toHaveBeenCalledTimes(1);
       const [line] = warn.mock.calls[0];
       expect(line).toMatch(
-        /^\[login_limiter\] IPv6 range 2001:db8:1:200::\/56 is refused until \S+Z: over its limit of 70$/,
+        /^\[login_limiter\] IPv6 range 2001:db8:1:200::\/56 went over its limit of 70\. Its requests are refused while it is over the limit, until \S+Z at the latest\.$/,
       );
 
       await send(
