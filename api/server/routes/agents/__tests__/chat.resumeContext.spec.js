@@ -9,6 +9,7 @@ jest.mock('@librechat/api', () => ({
   bindViolationReporter: jest.requireActual('@librechat/api').bindViolationReporter,
   rejectClientOrigin: jest.requireActual('@librechat/api').rejectClientOrigin,
   createKeyRunResume: jest.requireActual('@librechat/api').createKeyRunResume,
+  createOwnAccessContext: () => (_req, _res, next) => next(),
   rejectSessionBudgetModeration: jest.requireActual('@librechat/api').rejectSessionBudgetModeration,
   createFixedPauseAccess: jest.requireActual('@librechat/api').createFixedPauseAccess,
   createFixedApprovalResolver: jest.requireActual('@librechat/api').createFixedApprovalResolver,

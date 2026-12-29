@@ -36,6 +36,7 @@ jest.mock('@librechat/data-schemas', () => ({
 jest.mock('@librechat/api', () => ({
   keyRunContext: jest.requireActual('@librechat/api').keyRunContext,
   createTurnSteps: jest.requireActual('@librechat/api').createTurnSteps,
+  createOwnAccessContext: () => (_req, _res, next) => next(),
   createFixedPauseAccess: jest.requireActual('@librechat/api').createFixedPauseAccess,
   createActiveJobsHandler: jest.requireActual('@librechat/api').createActiveJobsHandler,
   createFixedStreamHandler: jest.requireActual('@librechat/api').createFixedStreamHandler,

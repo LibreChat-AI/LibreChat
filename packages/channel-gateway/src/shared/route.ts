@@ -9,6 +9,7 @@ import {
 import { isSlackMessage, isSlackNotice } from '../events';
 import { INLINE_APPROVAL_ACTION_IDS } from '../review';
 import { interactionSchema } from '../app';
+import { POST_ACTION } from '../private';
 
 const reference = z.object({ runId: z.string().min(1).max(256) });
 const linkReference = z.object({ linkId: z.string().min(1).max(256) });
@@ -141,6 +142,7 @@ export function slackRouteLookup(
       'channel_run_cancel',
       'channel_run_retry',
       'channel_run_review',
+      POST_ACTION,
       'channel_native_write',
     ].includes(action.action_id) &&
     !(INLINE_APPROVAL_ACTION_IDS as readonly string[]).includes(action.action_id) &&

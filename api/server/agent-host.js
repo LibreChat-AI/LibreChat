@@ -95,6 +95,7 @@ const mount = (app, appConfig) => {
   const { chatCompletion, response } = require('./routes/agents/execution');
   const { checkRemoteAgentsFeature } = require('./routes/agents/middleware');
   const { handedOver } = require('./routes/agents/turn');
+  const ownAccessContext = require('./middleware/ownAccess');
   const { firstTurn } = require('./routes/agents/sessionHandoff');
   const chat = require('./routes/agents/chat');
   const {
@@ -122,6 +123,7 @@ const mount = (app, appConfig) => {
     tracking,
     strictConfigMiddleware,
     keyRunContext,
+    ownAccessContext,
     ...chatCompletion,
   );
   app.post(
@@ -132,10 +134,11 @@ const mount = (app, appConfig) => {
     strictConfigMiddleware,
     ...onlyQueued([checkRemoteAgentsFeature]),
     keyRunContext,
+    ownAccessContext,
     ...onlyQueued(agentRunLimiters),
     ...response,
   );
-  app.post('/api/agents/chat', intake('chat'), tracking, ...handedOver, chat);
+  app.post('/api/agents/chat', intake('chat'), tracking, ...handedOver, ownAccessContext, chat);
   app.post(
     '/api/agents/session-handoff/confirmations',
     intake('handoff'),

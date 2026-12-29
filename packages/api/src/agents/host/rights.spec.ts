@@ -12,6 +12,7 @@ import {
   createTriggerRuns,
   createSubscriptions,
   createRoleChangeSource,
+  createChannelRunStorage,
   createSubscriptionGrantStorage,
   createAgentKeyMCPConsentStorage,
 } from '@librechat/data-schemas';
@@ -292,6 +293,33 @@ describe('with the rights of the run process', () => {
       expect(await watches.drop(user, 'chat', draft.item)).toBe(true);
     });
     expect(await createEventStops(mongoose).covers({ id: 'conn' }, draft.item, 1)).toBe(false);
+  });
+
+  it("a channel run that others can read is refused its person's access and stays private", async () => {
+    const thread = { tenantId: '_', laneId: 'lane', activeRunId: 'channel-run' };
+    await rows('channellanes').insertOne({ ...thread });
+    await rows('channelruns').insertOne({
+      tenantId: '_',
+      runId: thread.activeRunId,
+      laneId: thread.laneId,
+      state: 'executing',
+      principal: { userId: user },
+      execution: { apiKeyId: 'channel-key' },
+      admission: { externalChannelId: 'C1' },
+    });
+    const channels = createChannelRunStorage(mongoose);
+    const key = { tenantId: '_', userId: user, apiKeyId: 'channel-key' };
+
+    await expect(channels.isPublicRun(key)).resolves.toBe(true);
+    await expect(channels.allowOwnAccess(key, Date.now())).resolves.toBe(false);
+    await expect(channels.isPublicRun(key)).resolves.toBe(false);
+    expect(await rows('channellanes').findOne(thread)).toMatchObject({
+      private: { runId: thread.activeRunId },
+    });
+    expect(await rows('channelruns').findOne({ runId: thread.activeRunId })).toMatchObject({
+      cancellationRequested: true,
+      privacy: { private: true, stopped: true },
+    });
   });
 
   it("an event's run is recorded, counted and settled", async () => {

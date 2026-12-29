@@ -727,16 +727,16 @@ describe('a public run that turns out to use the access of its person', () => {
 });
 
 it(
-  'serves a gateway from before private answers as before, in the channel',
+  'gives a gateway from before private answers no work, and says once what to update',
   scoped(async () => {
-    const { runId } = await start('Ev1');
-    usesOwnAccess.mockClear();
-    await runs().updateOne({ runId }, { $unset: { privacy: 1 } });
-    await lanes().updateOne({ activeRunId: runId }, { $unset: { private: 1 } });
+    await start('Ev1');
     clock += 120_000;
-    const { body } = await post('/claim', { owner: 'old-worker' }).expect(200);
-    expect(body.run.privacy).toEqual({ private: false });
-    expect(usesOwnAccess).not.toHaveBeenCalled();
+    const old = { owner: 'old-worker' };
+    await post('/claim', old).expect(409, { error: 'gateway_outdated' });
+    await post('/claim', old).expect(409, { error: 'gateway_outdated' });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('update the gateway'));
+    await claim().expect(200);
   }),
 );
 

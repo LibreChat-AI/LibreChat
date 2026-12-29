@@ -39,7 +39,7 @@ function plain(text: string, maxPoints = 3000): PlainTextElement {
   return { type: 'plain_text', text: bounded || ' ', emoji: false };
 }
 
-function truncateCodePoints(points: readonly string[], count: number): string {
+export function truncateCodePoints(points: readonly string[], count: number): string {
   if (count <= 0) return '';
   if (count >= points.length) return points.join('');
   if (count === 1) return '…';

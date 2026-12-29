@@ -1,15 +1,21 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { DEFAULT_CHANNEL_GATEWAY_POLICY } from 'librechat-data-provider';
+import {
+  isPublicRun,
+  channelPreviewConfigSchema,
+  DEFAULT_CHANNEL_GATEWAY_POLICY,
+} from 'librechat-data-provider';
 import type {
   ChannelDeliveryPlan,
   ChannelDeliveryReceipt,
   ChannelRunActivity,
+  ChannelRunPrivacy,
   ChannelRunRefusal,
   ChannelRunView,
 } from 'librechat-data-provider';
 import type { ChannelBundle, Lease, Logger, ResponseGrant, ResponsePreparation } from './types';
 import { ChannelWorker, deriveThreadTitle, liveStatusText, progressText } from './worker';
+import { POST_ACTION, PRIVATE_TEXTS } from './private';
 import { ChannelClient } from './client';
 import { makeSlackPlan } from './render';
 import { loadConfig } from './config';
@@ -36,7 +42,12 @@ interface MutationBody {
   attempts?: number;
   upload?: ChannelDeliveryReceipt['upload'];
   receipt?: ChannelDeliveryReceipt;
+  delivered?: boolean;
 }
+
+/** What the API refuses for a private run before its person posted it. */
+const PUBLIC_STEP =
+  /\/(progress\/plan|progress\/begin|preview\/begin|delivery\/begin|delivery\/checkpoint|artifacts\/.*|commit)$/;
 
 function fixture() {
   const config = loadConfig({
@@ -78,6 +89,7 @@ function fixture() {
     sequence: 1,
     cancellationRequested: false,
     receipts: [],
+    privacy: { private: false },
     admission: {
       actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U1' },
       eventId: 'event-1',
@@ -127,6 +139,9 @@ function fixture() {
     checkpoint?: () => Promise<Response>;
     begin?: (body: MutationBody) => Response | undefined;
     commit?: () => Response | undefined;
+    review?: () => object;
+    claim?: () => Response;
+    refuse?: (path: string) => boolean;
   } = {};
   const snapshot = () => structuredClone(state);
   const backend = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>(
@@ -153,7 +168,10 @@ function fixture() {
         });
       }
       if (path.endsWith('/claim')) {
-        if (claimCount++) return new Response(null, { status: 204 });
+        const refused = hooks.claim?.();
+        if (refused) return refused;
+        const open = state.privacy?.stopped && state.state !== 'delivered';
+        if (claimCount++ && !open) return new Response(null, { status: 204 });
         lease.fence.owner = body.owner ?? '';
         return json({ ...lease, run: snapshot() });
       }
@@ -164,6 +182,20 @@ function fixture() {
       if (path.endsWith('/yield')) {
         controller.abort();
         return new Response(null, { status: 204 });
+      }
+      const refused =
+        (!isPublicRun(state) && PUBLIC_STEP.test(path)) ||
+        (state.privacy?.stopped && /\d\/plan$/.test(path));
+      if (refused || hooks.refuse?.(path)) return json({ error: 'private_run' }, 409);
+      if (path.endsWith('/tell')) {
+        const told = state.privacy?.private === true && !state.privacy.toldAt;
+        if (told) state.privacy = { ...state.privacy!, toldAt: 1 };
+        return json({ told });
+      }
+      if (path.endsWith('/review')) return json(hooks.review?.() ?? {});
+      if (path.endsWith('/shown')) {
+        state.state = 'delivered';
+        return json(snapshot());
       }
       if (path.endsWith('/response/prepare')) return json(hooks.prepare?.() ?? grant);
       if (path.endsWith('/response/bind')) grant.responseId = body.responseId;
@@ -3294,5 +3326,514 @@ describe('dynamic native session and Assistant thread titles', () => {
     };
     await cancelled.execute();
     expect(downloadedUrls).toEqual(['https://files.slack.com/files-pri/T1-F1/a.png']);
+  });
+});
+
+describe('a run that only its person may see', () => {
+  const privateRun = (privacy: Partial<ChannelRunPrivacy> = {}) => {
+    const f = fixture();
+    f.state.privacy = { private: true, ...privacy };
+    f.bundle.gateway.lifecycleReactions = true;
+    f.bundle.gateway.nativeSessions = true;
+    f.bundle.delivery.preview = channelPreviewConfigSchema.parse({ mode: 'auto' });
+    return f;
+  };
+  const texts = (f: ReturnType<typeof fixture>) =>
+    f.slackRequests.map(({ method, body }) => [method, body.get('text')]);
+  const finished = (f: ReturnType<typeof fixture>) =>
+    f.requests.filter(({ path }) => path.endsWith('/shown')).map(({ body }) => body.delivered);
+  const refuse = (error: string) => json({ ok: false, error });
+
+  test('says why at the start, and shows the answer with its files and the button to them alone', async () => {
+    const f = privateRun({ first: true });
+    let polls = 0;
+    f.hooks.advance = () => {
+      if (!polls++) {
+        f.state.live = { text: 'Half an', activity: 'writing' } as ChannelRunView['live'];
+        f.state.snapshot = { status: 'running', text: '', elapsedMs: 100, responseId: 'resp_test' };
+        return;
+      }
+      f.state.state = 'delivering';
+      f.state.snapshot = {
+        status: 'completed',
+        text: 'Three meetings',
+        responseId: 'resp_test',
+        elapsedMs: 200,
+        artifacts: [
+          {
+            artifactId: 'file-1',
+            filename: 'week.pdf',
+            mediaType: 'application/pdf',
+            bytes: 1,
+            sha256: 'a'.repeat(64),
+          },
+        ],
+      };
+    };
+    await f.execute();
+    expect(new Set(f.slackRequests.map(({ method }) => method))).toEqual(
+      new Set(['chat.postEphemeral']),
+    );
+    expect(f.slackRequests.every(({ body }) => body.get('user') === 'U1')).toBe(true);
+    expect(f.slackRequests).toHaveLength(2);
+    expect(f.slackRequests[0].body.get('text')).toBe(PRIVATE_TEXTS.first);
+    const blocks = f.slackRequests[1].body.get('blocks');
+    expect(blocks).toContain('Three meetings');
+    expect(blocks).toContain('week.pdf');
+    expect(blocks).toContain('Only you see this. It is also in your LibreChat chats.');
+    expect(blocks).toContain(POST_ACTION);
+    expect(blocks).not.toContain('channel_feedback');
+    expect(finished(f)).toEqual([true]);
+  });
+
+  test('logs once which side to update when the server does not know private runs', async () => {
+    const f = fixture();
+    f.hooks.claim = () => json({ error: 'invalid_request' }, 400);
+    for (let i = 0; i < 2; i++)
+      await f.worker.tick(new AbortController().signal).catch(() => undefined);
+    expect(jest.mocked(f.log.error).mock.calls).toEqual([
+      [
+        'librechat_server_outdated',
+        { fix: expect.stringContaining('Update the LibreChat server') },
+      ],
+    ]);
+  });
+
+  test('says once that it works when the answer takes long', async () => {
+    const f = privateRun();
+    let polls = 0;
+    f.hooks.advance = () => {
+      f.state.snapshot = {
+        status: 'running',
+        text: '',
+        elapsedMs: polls++ ? 12_000 : 5000,
+        responseId: 'resp_test',
+      };
+    };
+    await expect(f.execute()).rejects.toThrow();
+    expect(texts(f)).toEqual([['chat.postEphemeral', PRIVATE_TEXTS.working]]);
+  });
+
+  test.each([
+    ['failed', { failureCode: 'tool_sign_in' as const }, 'needs your sign-in'],
+    ['cancelled', {}, 'cancelled'],
+  ] as const)(
+    'tells them alone how a %s run ended, without the button',
+    async (status, extra, said) => {
+      const f = privateRun();
+      f.hooks.advance = () => {
+        f.state.state = 'delivering';
+        f.state.snapshot = { status, text: '', elapsedMs: 1, responseId: 'resp_test', ...extra };
+      };
+      await f.execute();
+      expect(f.slackRequests.map(({ method }) => method)).toEqual(['chat.postEphemeral']);
+      expect(f.slackRequests[0].body.get('blocks')).toContain(said);
+      expect(f.slackRequests[0].body.get('blocks')).not.toContain(POST_ACTION);
+    },
+  );
+
+  test('uses their direct messages when Slack refuses, and reports when it refuses those too', async () => {
+    const f = privateRun({ toldAt: 1 });
+    f.hooks.slack = async (method) => {
+      if (method === 'chat.postEphemeral') return refuse('user_not_in_channel');
+      if (method === 'conversations.open') return slackOK({ channel: { id: 'D1' } });
+      return slackOK({ channel: 'D1', ts: '1.1' });
+    };
+    await f.execute();
+    const direct = f.slackRequests.find(({ method }) => method === 'chat.postMessage');
+    expect(direct?.body.get('channel')).toBe('D1');
+    expect(direct?.body.get('blocks')).toContain('Final answer');
+    expect(finished(f)).toEqual([true]);
+
+    const none = privateRun({ toldAt: 1 });
+    none.hooks.slack = async (method) =>
+      refuse(method === 'chat.postEphemeral' ? 'user_not_in_channel' : 'cannot_dm_bot');
+    await none.execute();
+    expect(finished(none)).toEqual([false]);
+  });
+
+  test('keeps a long answer and all lines around it below what Slack takes, also by direct message', async () => {
+    const f = privateRun({ toldAt: 1 });
+    f.hooks.slack = async (method) => {
+      if (method === 'chat.postEphemeral') return refuse('user_not_in_channel');
+      if (method === 'conversations.open') return slackOK({ channel: { id: 'D1' } });
+      return slackOK({ channel: 'D1', ts: '1.1' });
+    };
+    const artifacts = Array.from({ length: 20 }, (_, index) => ({
+      artifactId: `file-${index}`,
+      filename: `${index}-${'😀'.repeat(77)}.pdf`,
+      mediaType: 'application/pdf',
+      bytes: 1,
+      sha256: 'a'.repeat(64),
+    }));
+    f.hooks.advance = () => {
+      f.state.state = 'delivering';
+      f.state.snapshot = {
+        status: 'completed',
+        text: 'Three meetings. '.repeat(2430),
+        responseId: 'resp_test',
+        elapsedMs: 200,
+        artifacts,
+      };
+    };
+    await f.execute();
+    const sent = f.slackRequests
+      .filter(({ method }) => method === 'chat.postMessage')
+      .map(({ body }) => body);
+    const about = 'About your message in <#C1>:';
+    for (const body of sent) {
+      expect(body.get('blocks')).toContain(about);
+      expect(Buffer.byteLength(body.get('text') + about)).toBeLessThanOrEqual(40_000);
+      expect(body.get('blocks')).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    }
+    expect(sent.map((body) => body.get('text')).join('')).toContain('Three meetings.');
+    expect(sent.at(-1)?.get('blocks')).toContain(POST_ACTION);
+    expect(finished(f)).toEqual([true]);
+  });
+
+  test.each([
+    ['chat.postEphemeral', 'the channel', []],
+    ['chat.postMessage', 'their direct messages', ['chat.postEphemeral']],
+  ])(
+    'says in plain words by %s when the answer is too long for %s',
+    async (method, _place, refusing: string[]) => {
+      const f = privateRun({ toldAt: 1 });
+      f.hooks.slack = async (asked, body) => {
+        if (refusing.includes(asked)) return refuse('user_not_in_channel');
+        if (asked === 'conversations.open') return slackOK({ channel: { id: 'D1' } });
+        if (body.get('blocks')?.includes('Final answer')) return refuse('msg_blocks_too_long');
+        return slackOK({ channel: 'D1', ts: '1.1', message_ts: '1.1' });
+      };
+      await f.execute();
+      expect(texts(f).at(-1)).toEqual([
+        method,
+        'This answer is too long for Slack. It is in your LibreChat chats.',
+      ]);
+      expect(finished(f)).toEqual([false]);
+    },
+  );
+
+  test('shows the answer again when Slack did not say whether it arrived', async () => {
+    const f = privateRun({ toldAt: 1 });
+    f.hooks.slack = async () => new Response('', { status: 502 });
+    await expect(f.execute()).rejects.toThrow();
+    expect(finished(f)).toEqual([]);
+    f.hooks.slack = undefined;
+    await f.execute();
+    expect(finished(f)).toEqual([true]);
+  });
+
+  test('takes back what it wrote in the channel when it is stopped, and asks to ask again', async () => {
+    const f = privateRun({ stopped: true, toldAt: 1 });
+    f.savedProgress();
+    f.state.preview = {
+      rendererVersion: 'slack-preview-v1',
+      outcome: 'confirmed',
+      attempts: 1,
+      externalMessageKey: 'C1:123.800',
+    };
+    f.state.cancellationRequested = true;
+    f.hooks.advance = () => {
+      f.state.state = 'delivering';
+      f.state.snapshot = {
+        status: 'cancelled',
+        text: 'Half',
+        elapsedMs: 1,
+        responseId: 'resp_test',
+      };
+    };
+    await f.execute();
+    const deleted = f.slackRequests.filter(({ method }) => method === 'chat.delete');
+    expect(deleted.map(({ body }) => body.get('ts')).sort()).toEqual(['123.700', '123.800']);
+    const said = f.slackRequests.filter(({ method }) => method.startsWith('chat.post'));
+    expect(said.map(({ method, body }) => [method, body.get('text')])).toEqual([
+      ['chat.postEphemeral', PRIVATE_TEXTS.stopped],
+    ]);
+    expect(
+      f.slackRequests
+        .filter(({ method }) => method.startsWith('reactions.'))
+        .every(({ method }) => method === 'reactions.remove'),
+    ).toBe(true);
+  });
+
+  test('writes nothing more in the channel from the moment the API makes it private', async () => {
+    const f = fixture();
+    let polls = 0;
+    f.hooks.advance = () => {
+      f.state.snapshot = { status: 'running', text: '', elapsedMs: 1, responseId: 'resp_test' };
+      if (polls++ !== 1) return;
+      f.state.privacy = { private: true, first: true, stopped: true, toldAt: 1 };
+      f.state.state = 'delivering';
+      f.state.snapshot = { status: 'cancelled', text: '', elapsedMs: 1, responseId: 'resp_test' };
+    };
+    await f.execute();
+    expect(f.slackRequests.map(({ method }) => method)).toEqual([
+      'chat.postMessage',
+      'chat.delete',
+      'chat.postEphemeral',
+    ]);
+  });
+
+  test('gives the run back when the API refuses to let it write in the channel', async () => {
+    const f = fixture();
+    f.hooks.refuse = (path) => /\/progress/.test(path);
+    await f.worker.tick(new AbortController().signal);
+    expect(f.slackRequests).toEqual([]);
+    expect(f.requests.at(-1)?.path).toMatch(/\/yield$/);
+  });
+
+  /** Where a public run is when it needs its person's access, by what the gateway asks next. */
+  test.each([
+    ['before the start', '/v1/responses', 1, 'stopped'],
+    ['before its status message', '/progress/plan', 1, 'stopped'],
+    ['while its status message is written', '/progress/settle', 1, 'stopped'],
+    ['in the middle', '/advance', 2, 'stopped'],
+    ['before its preview', '/preview/begin', 1, 'stopped'],
+    ['while its preview is written', '/preview/settle', 1, 'stopped'],
+    ['after the last snapshot', 'run-1/plan', 1, 'stopped'],
+    ['after the last snapshot of an answer with a file', 'run-1/plan', 1, 'stopped', true],
+    ['after the plan', '/delivery/begin', 1, 'answered'],
+    ['after the answer', '/commit', 1, 'answered'],
+  ] as const)(
+    'a stop %s leaves nothing in the channel, or comes too late for the answer',
+    async (_when, step, nth, end, withFile: boolean = false) => {
+      const f = fixture();
+      f.bundle.gateway.lifecycleReactions = true;
+      f.bundle.gateway.nativeSessions = true;
+      f.bundle.delivery.preview = channelPreviewConfigSchema.parse({ mode: 'auto' });
+      f.grant.responseId = undefined;
+      // The API finds the response an earlier turn started, once the run is cancelled.
+      f.hooks.prepare = () => ({
+        ...f.grant,
+        ...(f.state.cancellationRequested && { responseId: 'resp_test' }),
+      });
+      // Slack has no session status here, so the status message is written as well.
+      const inChannel = new Set<string>();
+      const toPerson: Array<string | null> = [];
+      let sent = 0;
+      f.hooks.slack = async (method, body) => {
+        const ts = body.get('ts') ?? `200.${++sent}`;
+        if (method === 'agents.sessions.setStatus') return refuse('unknown_method');
+        if (method === 'chat.postEphemeral') toPerson.push(body.get('text'));
+        else if (method === 'chat.delete') inChannel.delete(ts);
+        else if (method === 'reactions.add') inChannel.add(`:${body.get('name')}:`);
+        else if (method === 'reactions.remove') inChannel.delete(`:${body.get('name')}:`);
+        else if (method.startsWith('chat.')) inChannel.add(ts);
+        if (method === 'files.getUploadURLExternal')
+          return slackOK({ file_id: 'F1', upload_url: 'http://127.0.0.1:8080/upload' });
+        if (method === 'files.completeUploadExternal') return slackOK({ files: [{ id: 'F1' }] });
+        return slackOK({ channel: 'C1', ts });
+      };
+      let polls = 0;
+      f.hooks.advance = () => {
+        const { privacy } = f.state;
+        const responseId = 'resp_test';
+        if (!privacy?.stopped && polls++ < 2) {
+          f.state.live = { text: 'Half an answer', activity: 'writing' } as ChannelRunView['live'];
+          f.state.snapshot = { status: 'running', text: '', elapsedMs: 1, responseId };
+          return;
+        }
+        delete f.state.live;
+        f.state.state = 'delivering';
+        f.state.snapshot = privacy?.stopped
+          ? { status: 'cancelled', text: '', elapsedMs: 1, responseId }
+          : { status: 'completed', text: 'Half an answer, done', elapsedMs: 2, responseId };
+        if (withFile && !privacy?.stopped)
+          f.state.snapshot.artifacts = [
+            {
+              artifactId: 'file-1',
+              filename: 'week.pdf',
+              mediaType: 'application/pdf',
+              bytes: 1,
+              sha256: 'a'.repeat(64),
+            },
+          ];
+      };
+      let asked = 0;
+      const reach = f.backend.getMockImplementation()!;
+      f.backend.mockImplementation(async (input, init) => {
+        const { state } = f;
+        if (new URL(String(input)).pathname.endsWith(step) && ++asked === nth && !state.plan) {
+          state.privacy = { private: true, first: true, stopped: true, toldAt: 1 };
+          state.cancellationRequested = true;
+          if (state.state === 'delivering')
+            state.snapshot = { ...state.snapshot!, status: 'cancelled', text: '', artifacts: [] };
+        }
+        return reach(input, init);
+      });
+      for (let turn = 0; turn < 3; turn++) await f.worker.tick(new AbortController().signal);
+
+      expect(asked).toBeGreaterThanOrEqual(nth);
+      expect(f.state.state).toBe('delivered');
+      if (end === 'stopped') {
+        expect([...inChannel]).toEqual([]);
+        expect(toPerson).toEqual([PRIVATE_TEXTS.stopped]);
+        expect(f.state.plan).toBeUndefined();
+        expect(finished(f)).toEqual([true]);
+      } else {
+        expect([...inChannel]).toEqual([':eyes:', expect.any(String), ':white_check_mark:']);
+        expect(toPerson).toEqual([]);
+        expect(f.log.warn).not.toHaveBeenCalledWith('channel_yield_unconfirmed');
+      }
+    },
+  );
+
+  describe('asks for input', () => {
+    const asking = (kind: 'ask_user_question' | 'tool_approval') => {
+      const f = privateRun({ toldAt: 1 });
+      f.hooks.advance = () => {
+        f.state.state = 'requires_action';
+        f.state.snapshot = {
+          status: 'requires_action',
+          text: '',
+          elapsedMs: 1,
+          responseId: 'resp_test',
+          pendingAction: { actionId: 'action', kind, expiresAt: Date.now() + 60_000 },
+        };
+      };
+      f.state.admission.externalThreadKey = f.state.admission.externalMessageKey;
+      f.hooks.review = () => ({ url: 'https://chat.example/c/1', actionId: 'action' });
+      return f;
+    };
+
+    test.each(['ask_user_question', 'tool_approval'] as const)(
+      'privately for %s, with a button to answer',
+      async (kind) => {
+        const f = asking(kind);
+        await expect(f.execute()).rejects.toThrow();
+        expect(f.slackRequests.map(({ method }) => method)).toEqual(['chat.postEphemeral']);
+        expect(f.slackRequests[0].body.get('blocks')).toContain('channel_run_review');
+        // There is no thread yet, and Slack would show nothing private in it.
+        expect(f.slackRequests[0].body.has('thread_ts')).toBe(false);
+      },
+    );
+
+    test('again when they write in the thread, since Slack forgets a private card', async () => {
+      const f = asking('tool_approval');
+      let polls = 0;
+      const pause = f.hooks.advance;
+      f.hooks.advance = (...args) => {
+        pause?.(...args);
+        f.state.waiting = polls++ < 2 ? 0 : 1;
+      };
+      for (let i = 0; i < 4; i++) await f.execute().catch(() => undefined);
+      expect(f.slackRequests.map(({ method }) => method)).toEqual([
+        'chat.postEphemeral',
+        'chat.postEphemeral',
+      ]);
+    });
+
+    test('by direct message with a link when Slack refuses a private reply', async () => {
+      const f = asking('ask_user_question');
+      f.hooks.slack = async (method) => {
+        if (method === 'chat.postEphemeral') return refuse('user_not_in_channel');
+        if (method === 'conversations.open') return slackOK({ channel: { id: 'D1' } });
+        return slackOK({ channel: 'D1', ts: '1.1' });
+      };
+      await expect(f.execute()).rejects.toThrow();
+      const direct = f.slackRequests.filter(({ method }) => method === 'chat.postMessage');
+      expect(direct.map(({ body }) => body.get('channel'))).toEqual(['D1']);
+      expect(direct[0].body.get('blocks')).toContain('https://chat.example/c/1');
+    });
+
+    test('by direct message on a later turn when the first one does not get through', async () => {
+      const f = asking('ask_user_question');
+      let down = true;
+      f.hooks.slack = async (method) => {
+        if (method === 'chat.postEphemeral') return refuse('user_not_in_channel');
+        if (method === 'conversations.open') return slackOK({ channel: { id: 'D1' } });
+        if (!down) return slackOK({ channel: 'D1', ts: '1.1' });
+        down = false;
+        return refuse('internal_error');
+      };
+      for (let i = 0; i < 3; i++) await f.execute().catch(() => undefined);
+      // The one that failed and the one that arrived; nothing after that.
+      expect(f.slackRequests.filter(({ method }) => method === 'chat.postMessage')).toHaveLength(2);
+    });
+  });
+
+  describe('once they posted it', () => {
+    const posted = () => {
+      const f = privateRun({ shownAt: 1, postedAt: 2, toldAt: 1 });
+      f.savedPlan(true);
+      return f;
+    };
+
+    test('sends the stored answer and its files to the channel, and nothing else', async () => {
+      const f = posted();
+      await f.execute();
+      const said = f.slackRequests.filter(({ method }) => method.startsWith('chat.'));
+      expect(said.map(({ method }) => method)).toEqual(['chat.postMessage']);
+      expect(said[0].body.get('text')).toContain('Saved final answer');
+      expect(said[0].body.get('text')).not.toContain('Only you');
+      expect(
+        f.slackRequests.filter(({ method }) => method === 'files.completeUploadExternal'),
+      ).toHaveLength(1);
+      expect(f.slackRequests.some(({ method }) => method.startsWith('reactions.'))).toBe(false);
+      expect(f.state.state).toBe('delivered');
+    });
+
+    test.each(['/artifacts/', 'upload', 'files.completeUploadExternal'])(
+      'tells them alone, and nobody else, which file could not go with it: %s fails',
+      async (step) => {
+        const f = posted();
+        const [api, slack] = [f.backend, f.slackTransport].map((to) => to.getMockImplementation()!);
+        f.backend.mockImplementation(async (input, init) =>
+          String(input).includes(step)
+            ? json({ error: 'artifact_unavailable' }, 409)
+            : api(input, init),
+        );
+        f.slackTransport.mockImplementation(async (input, init) =>
+          String(input).endsWith(`/${step}`) ? refuse('not_in_channel') : slack(input, init),
+        );
+        if (step === 'upload')
+          f.slackTransport.mockImplementation(async (input, init) =>
+            String(input).endsWith('/upload')
+              ? new Response('', { status: 500 })
+              : slack(input, init),
+          );
+        await f.execute();
+        expect(f.state.state).toBe('delivered');
+        const said = f.slackRequests.filter(({ method }) => method.startsWith('chat.'));
+        expect(said.map(({ method, body }) => [method, body.get('user')])).toEqual([
+          ['chat.postMessage', null],
+          ['chat.postEphemeral', 'U1'],
+        ]);
+        expect(said[1].body.get('text')).toBe(
+          'Your answer was posted without report.txt, which could not be sent.',
+        );
+      },
+    );
+
+    test('tells them alone that it was not posted when they lost the agent before that', async () => {
+      const f = posted();
+      const { admission } = f.state;
+      f.hooks.claim = () => json({ unposted: { admission } });
+      await f.worker.tick(new AbortController().signal);
+      expect(texts(f)).toEqual([
+        [
+          'chat.postEphemeral',
+          'You cannot use this agent here any more, so the answer was not posted. It is still in your LibreChat chats.',
+        ],
+      ]);
+    });
+
+    test('tells them alone when the bot may not write in the channel any more', async () => {
+      const f = posted();
+      f.hooks.slack = async (method) => {
+        if (method === 'conversations.open') return slackOK({ channel: { id: 'D1' } });
+        return ['chat.postMessage', 'chat.postEphemeral'].includes(method) &&
+          f.slackRequests.at(-1)?.body.get('channel') === 'C1'
+          ? refuse('not_in_channel')
+          : slackOK({ channel: 'D1', ts: '1.1' });
+      };
+      await f.execute();
+      expect(f.state.state).toBe('failed');
+      const last = f.slackRequests.at(-1);
+      expect([last?.method, last?.body.get('channel')]).toEqual(['chat.postMessage', 'D1']);
+      expect(last?.body.get('text')).toBe(
+        'Your answer could not be posted in the channel. It is still in your LibreChat chats.',
+      );
+    });
   });
 });

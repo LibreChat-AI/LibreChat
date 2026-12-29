@@ -41,6 +41,7 @@ import { ingressReaders } from './config';
 import { IdentityFlow } from './identity';
 import { ChannelClient } from './client';
 import { SlackHTTPServer } from './http';
+import { POST_ACTION } from './private';
 import { SlackClient } from './slack';
 
 const id = z.string().min(1).max(256);
@@ -407,6 +408,7 @@ export class GatewayApp {
             'channel_run_cancel',
             'channel_run_retry',
             'channel_run_review',
+            POST_ACTION,
             'channel_native_write',
           ].includes(action.action_id)
         )

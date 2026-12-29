@@ -55,11 +55,13 @@ const NOTICE_REFUSALS: ReadonlySet<string> = new Set([
   'users_not_found',
   'invalid_users',
   'msg_too_long',
+  'msg_blocks_too_long',
   'not_allowed_token_type',
   'team_access_not_granted',
 ]);
 
-function refusal(error: unknown): string | undefined {
+/** Why Slack refused a message for good; undefined when it may still arrive or did arrive. */
+export function refusal(error: unknown): string | undefined {
   if (!(error instanceof SlackWriteError)) return undefined;
   if (error.outcome === 'permanent') return error.platform || 'rejected';
   return NOTICE_REFUSALS.has(error.platform) ? error.platform : undefined;
@@ -79,51 +81,65 @@ export async function sendPrivate(
   else await slack.ephemeral(token, { ...message, user }, signal);
 }
 
+const about = (channel: string): string =>
+  `About your message in ${isDirectMessage(channel) ? 'another conversation' : `<#${channel}>`}:`;
+/** The most the line above a redirected notice takes, for whoever has to stay below a limit. */
+export const ABOUT_BYTES = 200;
+
+/** Slack's word for a message no chat takes, so that sending it elsewhere is no use. */
+const TOO_LONG: ReadonlySet<string> = new Set(['msg_too_long', 'msg_blocks_too_long']);
+
+export type NoticeOutcome = 'sent' | 'refused' | 'too_long';
+
 /**
  * Says a notice Slack refused where the person wrote in their own chat with the app, which only
  * they read.
  */
-async function redirect(
+export async function redirect(
   slack: SlackClient,
   token: string,
   { channel, user, text, blocks }: Notice,
   refused: string,
   log: Logger,
   signal?: AbortSignal,
-): Promise<boolean> {
+): Promise<NoticeOutcome> {
   try {
     const own = await slack.openConversation(token, user, signal);
     if (!isDirectMessage(own)) {
       log.warn('slack_notice_undelivered', { reason: 'no_direct_message' });
-      return false;
+      return 'refused';
     }
     // The refusal came from this very chat, so there is nowhere else to say it.
     if (own === channel) {
       log.warn('slack_notice_undelivered', { reason: refused });
-      return false;
+      return 'refused';
     }
-    const about = isDirectMessage(channel) ? 'another conversation' : `<#${channel}>`;
     await slack.postMessage(
       token,
       {
         channel: own,
         text,
-        blocks: [
-          {
-            type: 'context',
-            elements: [{ type: 'mrkdwn', text: `About your message in ${about}:` }],
-          },
-          ...(blocks ?? [{ type: 'section', text: { type: 'plain_text', text } }]),
-        ],
+        // Text too long for a block goes out as it is.
+        ...(blocks || text.length <= 3000
+          ? {
+              blocks: [
+                {
+                  type: 'context',
+                  elements: [{ type: 'mrkdwn', text: about(channel) }],
+                },
+                ...(blocks ?? [{ type: 'section', text: { type: 'plain_text', text } }]),
+              ],
+            }
+          : {}),
       },
       signal,
     );
-    return true;
+    return 'sent';
   } catch (error) {
     const reason = refusal(error);
     if (!reason) throw error;
     log.warn('slack_notice_undelivered', { reason });
-    return false;
+    return TOO_LONG.has(reason) ? 'too_long' : 'refused';
   }
 }
 
@@ -132,16 +148,16 @@ async function redirect(
  * A channel gets a private reply, and never a message everyone reads, since a notice can carry
  * an account-link ticket. One Slack refuses for good goes to the person's own chat with the app.
  *
- * Returns false when Slack refuses it there too. Every other failure is thrown, also one
- * that leaves open whether Slack received it: a notice is better said twice than never.
+ * A notice too long for any chat is not tried there. A failure that is not a refusal is thrown,
+ * also one that leaves open whether Slack received it: a notice is better said twice than never.
  */
-export async function sendNotice(
+export async function deliverNotice(
   slack: SlackClient,
   token: string,
   notice: Notice,
   log: Logger,
   signal?: AbortSignal,
-): Promise<boolean> {
+): Promise<NoticeOutcome> {
   signal?.throwIfAborted();
   const { channel, user, text, blocks, thread, channelThread } = notice;
   const direct = isDirectMessage(channel);
@@ -160,14 +176,20 @@ export async function sendNotice(
       },
       signal,
     );
-    return true;
+    return 'sent';
   } catch (error) {
     const reason = refusal(error);
     if (!reason) throw error;
     log.warn('slack_private_reply_refused', { reason });
+    if (TOO_LONG.has(reason)) return 'too_long';
     refused = reason;
   }
   return redirect(slack, token, notice, refused, log, signal);
+}
+
+/** `deliverNotice` for a notice of our own words: whether it was sent. */
+export async function sendNotice(...notice: Parameters<typeof deliverNotice>): Promise<boolean> {
+  return (await deliverNotice(...notice)) === 'sent';
 }
 
 /**

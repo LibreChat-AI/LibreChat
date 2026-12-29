@@ -55,6 +55,7 @@ jest.mock('@librechat/api', () => ({
   createStoredChatReader: () => mockStep('stored'),
   createChatContinuationCheck: () => (_req, _res, next) => next(),
   keyRunContext: (_req, _res, next) => next(),
+  createOwnAccessContext: () => (_req, _res, next) => next(),
   restoreResponseToolSchemas: (_req, _res, next) => next(),
   reportLocatorTraversalFailure: jest.fn(),
 }));

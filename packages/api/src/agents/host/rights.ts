@@ -32,6 +32,8 @@ export const RUN_RIGHTS: Readonly<Record<string, readonly Right[]>> = {
   channelfeedbacks: ['find', 'update', 'remove'],
   channelfeedbackevents: ['find', 'update', 'remove'],
   channelruns: CHANGE,
+  /* A run that may not use its person's access keeps its thread private itself. */
+  channellanes: CHANGE,
 
   /* The state of runs. */
   agent_checkpoints: [...WRITE, 'listIndexes'],

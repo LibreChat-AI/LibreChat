@@ -626,6 +626,26 @@ describe('durable Slack ingress', () => {
     ).toEqual(['1793000000.000001', '1793000000.000001']);
   });
 
+  test('asks LibreChat to post a private answer for the person who pressed', async () => {
+    const { app, backend, slack } = setup();
+    backend
+      .mockResolvedValueOnce(json(bundle))
+      .mockResolvedValueOnce(json({ error: 'channel_action_forbidden' }, 403));
+    await app.dispatch(
+      callback('channel_run_post', JSON.stringify({ runId: 'run-1', revision: 'r1' })),
+      true,
+    );
+    const [url, init] = backend.mock.calls[1];
+    expect(String(url)).toMatch(/\/runs\/run-1\/post$/);
+    expect(JSON.parse(String(init?.body))).toEqual({
+      actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U1' },
+      revision: 'r1',
+    });
+    const said = new URLSearchParams(String(slack.mock.calls[0][1]?.body));
+    expect(said.get('user')).toBe('U1');
+    expect(said.get('text')).toBe('Only the person who asked can post this answer.');
+  });
+
   test('keeps overload unacknowledged rather than queueing memory', async () => {
     const { app, backend } = setup();
     let release: (response: Response) => void = () => {};
