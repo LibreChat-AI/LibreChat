@@ -112,6 +112,11 @@ jest.mock('~/components/MCPUIResource', () => {
   };
 });
 
+/** Render the actual approval controls without a live submission transport. */
+jest.mock('../ApprovalContext', () => ({
+  useChatApprovalHost: () => null,
+}));
+
 jest.mock('../ToolOutput', () => ({
   StackedToolIcons: () => <span data-testid="stacked-icons" />,
   getMCPServerName: () => '',
@@ -1712,7 +1717,11 @@ describe('ContentParts: synthesized activity folds', () => {
         name: `getTinyImage${MCP_DELIMITER}Everything`,
         args: '{}',
         output: '',
-        approval: { state: 'pending' },
+        approval: {
+          state: 'pending',
+          actionId: 'pending',
+          allowed_decisions: ['approve', 'reject'],
+        },
       },
     } as unknown as TMessageContentParts;
 
@@ -1725,6 +1734,7 @@ describe('ContentParts: synthesized activity folds', () => {
      *  behind a disclosure they have to discover. */
     expect(screen.queryByTestId('activity-phase-panel')).toBeNull();
     expect(screen.getByRole('button', { name: FIRST })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_approve' })).toBeVisible();
   });
 
   it('never mounts a fold expanded while the run is live', () => {

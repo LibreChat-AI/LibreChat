@@ -10,6 +10,7 @@ import { RailGlyph } from '../rail';
 export type ToolGroupHeaderProps = {
   label: string;
   detail: string;
+  waiting?: boolean;
   /** Stays whole when a long `detail` is cut. */
   note?: string;
   /** Says that some results need a look. */
@@ -30,6 +31,7 @@ export type ToolGroupHeaderProps = {
 export default function ToolGroupHeader({
   label,
   detail,
+  waiting,
   note,
   doubt,
   ariaLabel,
@@ -70,7 +72,7 @@ export default function ToolGroupHeader({
           <span
             className={cn(
               'text-text-secondary max-w-2/5 min-w-0 truncate text-xs font-normal',
-              (note || doubt) && 'max-md:hidden',
+              (waiting || note || doubt) && 'max-md:hidden',
             )}
             title={detail}
           >
