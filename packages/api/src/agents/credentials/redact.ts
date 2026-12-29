@@ -2,6 +2,8 @@ import { EventEmitter } from 'node:events';
 
 /** Shorter values would also match ordinary text. */
 const MIN_LENGTH = 8;
+/** Long enough not to collide with ordinary words or dates even with a single character class. */
+const STRONG_MIN_LENGTH = 16;
 
 export const REDACTED = '[secret]';
 
@@ -9,6 +11,19 @@ const MAX_ERROR_NODES = 10_000;
 const MAX_ERROR_DEPTH = 64;
 const MAX_ERROR_BYTES = 10 * 1024 * 1024;
 const CORE_ERROR_FIELDS = ['name', 'code', 'status', 'message', 'stack', 'cause', 'errors'];
+
+function countCharClasses(value: string): number {
+  let classes = 0;
+  if (/[a-z]/.test(value)) classes++;
+  if (/[A-Z]/.test(value)) classes++;
+  if (/[0-9]/.test(value)) classes++;
+  if (/[^a-zA-Z0-9]/.test(value)) classes++;
+  return classes;
+}
+
+/** Values long enough or varied enough not to collide with ordinary words or dates. */
+export const isStrongSecret = (value: string): boolean =>
+  value.length >= STRONG_MIN_LENGTH || (value.length >= MIN_LENGTH && countCharClasses(value) >= 2);
 
 /** The part of a value's base64 form that does not depend on what stands around the value. */
 function getBase64Forms(value: string): string[] {
@@ -94,6 +109,38 @@ function writeField(
 /** Replaces values in a text, or in place in an object. */
 export type Redactor = (value: unknown) => unknown;
 
+const strictRedactors = new WeakMap<Redactor, Redactor>();
+
+/** Returns the stricter twin of a redactor (skipping short plain words and dates). */
+export const getStrictRedactor = (redact: Redactor): Redactor =>
+  strictRedactors.get(redact) ?? redact;
+
+type Frame =
+  | {
+      kind: 'array';
+      orig: unknown[];
+      target: unknown[];
+      inError: boolean;
+      depth: number;
+      index: number;
+      mutated: boolean;
+      parent?: Frame;
+      onMutate?: (target: object) => void;
+    }
+  | {
+      kind: 'object';
+      orig: object;
+      target: object;
+      isError: boolean;
+      childInError: boolean;
+      depth: number;
+      fields: string[];
+      index: number;
+      mutated: boolean;
+      parent?: Frame;
+      onMutate?: (target: object) => void;
+    };
+
 /**
  * Replaces the given values wherever they appear in what a tool returns or throws. Objects are
  * changed in place, so one that appears twice or holds itself is covered as well, and a result
@@ -101,142 +148,298 @@ export type Redactor = (value: unknown) => unknown;
  */
 export function createRedactor(values: readonly string[]): Redactor {
   const forms = getForms(values);
+  if (forms.length === 0) return (value) => value;
+  const strong = values.filter(isStrongSecret);
+  const strictForms = strong.length === values.length ? forms : getForms(strong);
 
-  function redactText(text: string): string {
+  function redactWith(text: string, list: readonly string[]): string {
     let result = text;
-    for (const form of forms) {
+    for (const form of list) {
       if (result.includes(form)) result = result.replaceAll(form, () => REDACTED);
     }
     return result;
   }
 
-  if (forms.length === 0) return (value) => value;
+  const redactText = (text: string): string => redactWith(text, forms);
+  const strictRedactText = (text: string): string =>
+    strictForms.length === 0 ? text : redactWith(text, strictForms);
 
-  return (root) => {
+  const redact: Redactor = (root) => {
+    if (typeof root === 'string') return redactText(root);
+    if (root == null || typeof root !== 'object') return root;
+
     const seen = new WeakMap<object, unknown>();
     const seenInError = new WeakMap<object, unknown>();
-    const mutated = new WeakSet<object>();
+    const watchers = new Map<object, Array<(replacement: object) => void>>();
+    const pendingNotifies: Array<() => void> = [];
+    let flushingNotifies = false;
     const budget = { remaining: MAX_ERROR_NODES };
-    const didChange = (raw: unknown, next: unknown): boolean =>
-      next !== raw || (next != null && typeof next === 'object' && mutated.has(next));
+    const stack: Frame[] = [];
+    let output: unknown = root;
 
-    function walk(value: unknown, inError: boolean, depth: number, isCore = false): unknown {
-      if (typeof value === 'string') return redactText(value);
-      if (value == null || typeof value !== 'object') return value;
+    const markMutated = (frame: Frame): void => {
+      let cur: Frame | undefined = frame;
+      while (cur && !cur.mutated) {
+        cur.mutated = true;
+        cur = cur.parent;
+      }
+    };
+
+    const flushNotifies = (): void => {
+      if (flushingNotifies) return;
+      flushingNotifies = true;
+      try {
+        for (let i = 0; i < pendingNotifies.length; i++) {
+          pendingNotifies[i]();
+        }
+      } finally {
+        pendingNotifies.length = 0;
+        flushingNotifies = false;
+      }
+    };
+
+    const ensureMutable = (frame: Frame): void => {
+      if (frame.target !== frame.orig) return;
+      const clone = frame.kind === 'array' ? frame.orig.slice() : cloneObject(frame.orig);
+      frame.target = clone;
+      const inErr = frame.kind === 'array' ? frame.inError : frame.childInError;
+      const visited = inErr ? seenInError : seen;
+      visited.set(frame.orig, clone);
+      const list = watchers.get(frame.orig);
+      if (list) {
+        for (const notify of list) pendingNotifies.push(() => notify(clone));
+        flushNotifies();
+      }
+    };
+
+    const setArraySlot = (frame: Extract<Frame, { kind: 'array' }>, i: number, val: unknown) => {
+      markMutated(frame);
+      try {
+        frame.target[i] = val;
+      } catch {
+        ensureMutable(frame);
+        frame.target[i] = val;
+      }
+    };
+
+    const setObjectSlot = (
+      frame: Extract<Frame, { kind: 'object' }>,
+      from: string,
+      to: string,
+      val: unknown,
+      enumerable: boolean,
+    ) => {
+      markMutated(frame);
+      if (from === to && from !== '__proto__' && !frame.isError) {
+        try {
+          (frame.target as Record<string, unknown>)[to] = val;
+          return;
+        } catch {
+          // Fall through to clone + defineProperty
+        }
+      }
+      if (!writeField(frame.target, from, to, val, enumerable)) {
+        ensureMutable(frame);
+        writeField(frame.target, from, to, val, enumerable);
+      }
+    };
+
+    const enqueue = (
+      value: unknown,
+      inError: boolean,
+      depth: number,
+      isCore: boolean,
+      parent: Frame | undefined,
+      attach: (next: unknown) => void,
+      onMutate?: (target: object) => void,
+    ): void => {
+      if (typeof value === 'string') {
+        const next = redactText(value);
+        if (next !== value) attach(next);
+        return;
+      }
+      if (value == null || typeof value !== 'object') return;
       if (ArrayBuffer.isView(value)) {
-        if (!inError) return value;
-        if (value.byteLength > MAX_ERROR_BYTES) return REDACTED;
+        if (!inError) return;
+        if (value.byteLength > MAX_ERROR_BYTES) {
+          attach(REDACTED);
+          return;
+        }
         const text = Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('utf8');
         const next = redactText(text);
-        if (next === text) return value;
-        return Buffer.isBuffer(value) ? Buffer.from(next, 'utf8') : new TextEncoder().encode(next);
+        if (next === text) return;
+        attach(Buffer.isBuffer(value) ? Buffer.from(next, 'utf8') : new TextEncoder().encode(next));
+        return;
       }
       if (value instanceof URL) {
         const next = redactText(value.href);
-        return next === value.href ? value : next;
+        if (next !== value.href) attach(next);
+        return;
       }
-      if (isLiveHandle(value)) return value;
+      if (isLiveHandle(value)) return;
+
       const isError = value instanceof Error;
       const childInError = inError || isError;
       const visited = childInError ? seenInError : seen;
-      if (visited.has(value)) return visited.get(value);
+      if (visited.has(value)) {
+        const existing = visited.get(value);
+        if (existing !== value) attach(existing);
+        const list = watchers.get(value);
+        if (list) list.push((rep) => attach(rep));
+        return;
+      }
       if (inError && (depth >= MAX_ERROR_DEPTH || (!isCore && budget.remaining-- <= 0))) {
-        return REDACTED;
+        attach(REDACTED);
+        return;
       }
 
       if (Array.isArray(value)) {
-        let target: unknown[] =
-          Object.isFrozen(value) || Object.isSealed(value) ? value.slice() : value;
-        visited.set(value, target);
-        let changed = false;
-        for (let i = 0; i < value.length; i++) {
-          if (inError && budget.remaining-- <= 0) {
-            try {
-              target.length = i;
-            } catch {
-              target = value.slice(0, i);
-              visited.set(value, target);
-            }
-            target.push(REDACTED);
-            changed = true;
-            break;
-          }
-          const entry = value[i];
-          const next = walk(entry, inError, depth + 1);
-          changed ||= didChange(entry, next);
-          if (next === entry) continue;
-          try {
-            target[i] = next;
-          } catch {
-            target = value.slice();
-            visited.set(value, target);
-            target[i] = next;
-          }
-        }
-        if (!changed) {
-          visited.set(value, value);
-          return value;
-        }
-        mutated.add(target);
-        return target;
+        visited.set(value, value);
+        watchers.set(value, [(rep) => attach(rep)]);
+        stack.push({
+          kind: 'array',
+          orig: value,
+          target: value,
+          inError,
+          depth,
+          index: 0,
+          mutated: false,
+          parent,
+          onMutate,
+        });
+        return;
       }
 
       const fields = isError
         ? [...new Set([...CORE_ERROR_FIELDS, ...Object.getOwnPropertyNames(value)])]
         : Object.keys(value);
-      if (!isError && inError && fields.length > budget.remaining) return REDACTED;
+      if (!isError && inError && fields.length > budget.remaining) {
+        attach(REDACTED);
+        return;
+      }
+      visited.set(value, value);
+      watchers.set(value, [(rep) => attach(rep)]);
+      stack.push({
+        kind: 'object',
+        orig: value,
+        target: value,
+        isError,
+        childInError,
+        depth,
+        fields,
+        index: 0,
+        mutated: false,
+        parent,
+        onMutate,
+      });
+    };
 
-      const needsClone =
-        Object.isFrozen(value) ||
-        fields.some((f) => {
-          const d = Object.getOwnPropertyDescriptor(value, f);
-          return d != null && (!d.configurable || ('value' in d && !d.writable));
-        });
-      let target = needsClone ? cloneObject(value) : value;
-      visited.set(value, target);
-      let wrote = false;
-      let changed = false;
-      for (const field of fields) {
-        const desc = Object.getOwnPropertyDescriptor(value, field);
-        const core = isError && CORE_ERROR_FIELDS.includes(field);
-        const safeField = core ? field : redactText(field);
-        const renamed = safeField !== field;
-        const over = childInError && !core && budget.remaining-- <= 0;
-        const isGetter = !(desc != null && 'value' in desc);
-        if (!over && isGetter && desc?.get == null && !(core && field in value)) continue;
-        let raw: unknown;
-        if (!over) {
+    enqueue(root, false, 0, false, undefined, (next) => {
+      output = next;
+    });
+
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1];
+      if (frame.kind === 'array') {
+        if (frame.index >= frame.orig.length) {
+          stack.pop();
+          watchers.delete(frame.orig);
+          if (frame.mutated && frame.onMutate) frame.onMutate(frame.target);
+          continue;
+        }
+        const i = frame.index++;
+        if (frame.inError && budget.remaining-- <= 0) {
+          markMutated(frame);
           try {
-            if (!isGetter) raw = desc.value;
-            else raw = desc?.get ? desc.get.call(value) : (value as Record<string, unknown>)[field];
+            frame.target.length = i;
           } catch {
-            continue;
+            ensureMutable(frame);
+            frame.target.length = i;
           }
+          frame.target.push(REDACTED);
+          frame.index = frame.orig.length;
+          continue;
         }
-        const next = over ? REDACTED : walk(raw, childInError, depth + 1, core);
-        const fieldChanged = over || renamed || didChange(raw, next);
-        if (!fieldChanged) continue;
-        changed = true;
-        if (!over && !renamed && next === raw && !isGetter) continue;
-        wrote = true;
-        const enumerable = desc?.enumerable ?? !core;
-        if (!writeField(target, field, safeField, next, enumerable)) {
-          if (target === value) {
-            target = cloneObject(value);
-            visited.set(value, target);
-          }
-          writeField(target, field, safeField, next, enumerable);
+        const entry = frame.orig[i];
+        if (typeof entry === 'string') {
+          const next = redactText(entry);
+          if (next !== entry) setArraySlot(frame, i, next);
+          continue;
         }
+        if (entry != null && typeof entry === 'object') {
+          enqueue(entry, frame.inError, frame.depth + 1, false, frame, (next) =>
+            setArraySlot(frame, i, next),
+          );
+        }
+        continue;
       }
-      if (!wrote) {
-        visited.set(value, value);
-        if (changed) mutated.add(value);
-        return value;
+
+      if (frame.index >= frame.fields.length) {
+        stack.pop();
+        watchers.delete(frame.orig);
+        if (frame.mutated && frame.onMutate) frame.onMutate(frame.target);
+        continue;
       }
-      mutated.add(target);
-      return target;
+      const field = frame.fields[frame.index++];
+      const desc = Object.getOwnPropertyDescriptor(frame.orig, field);
+      const core = frame.isError && CORE_ERROR_FIELDS.includes(field);
+      const isGetter = !(desc != null && 'value' in desc);
+      /** Outside errors, skip getters just as before so lazy properties are never invoked. */
+      if (!frame.childInError && isGetter) continue;
+
+      let safeField = field;
+      if (!core) {
+        safeField = frame.childInError ? redactText(field) : strictRedactText(field);
+      }
+      const renamed = safeField !== field;
+      const over = frame.childInError && !core && budget.remaining-- <= 0;
+      if (!over && isGetter && desc?.get == null && !(core && field in frame.orig)) continue;
+
+      const enumerable = desc?.enumerable ?? !core;
+      if (over) {
+        setObjectSlot(frame, field, safeField, REDACTED, enumerable);
+        continue;
+      }
+
+      let raw: unknown;
+      try {
+        if (!isGetter) raw = desc.value;
+        else
+          raw = desc?.get
+            ? desc.get.call(frame.orig)
+            : (frame.orig as Record<string, unknown>)[field];
+      } catch {
+        continue;
+      }
+
+      if (typeof raw === 'string') {
+        const next = redactText(raw);
+        if (renamed || next !== raw) {
+          setObjectSlot(frame, field, safeField, next, enumerable);
+        }
+        continue;
+      }
+
+      if (renamed) {
+        setObjectSlot(frame, field, safeField, raw, enumerable);
+      }
+
+      if (raw != null && typeof raw === 'object') {
+        const attach = (next: unknown) =>
+          setObjectSlot(frame, renamed ? safeField : field, safeField, next, enumerable);
+        const onMutate = isGetter
+          ? (target: object) =>
+              setObjectSlot(frame, renamed ? safeField : field, safeField, target, enumerable)
+          : undefined;
+        enqueue(raw, frame.childInError, frame.depth + 1, core, frame, attach, onMutate);
+      }
     }
 
-    return walk(root, false, 0);
+    return output;
   };
+
+  if (strong.length !== values.length) {
+    strictRedactors.set(redact, strong.length === 0 ? (value) => value : createRedactor(strong));
+  }
+  return redact;
 }

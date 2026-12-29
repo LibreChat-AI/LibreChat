@@ -386,10 +386,14 @@ const isExpectedMCPTool = (toolName) =>
   toolName?.includes(Constants.mcp_delimiter) &&
   !toolName.startsWith(mcpServerPinPrefix) &&
   !isActionTool(toolName);
-const createExpectedMCPToolsUnavailableError = (agentName, cause) => {
+const createExpectedMCPToolsUnavailableError = (agentName, cause, reasons) => {
   const subject = agentName ? `Agent "${agentName}"` : 'The agent';
+  const detail =
+    Array.isArray(reasons) && reasons.length > 0
+      ? reasons.join(' ')
+      : 'Verify that the MCP server is connected and this agent can access its selected tools, then try again.';
   const error = new Error(
-    `${subject} is configured to use MCP tools, but none are available. Verify that the MCP server is connected and this agent can access its selected tools, then try again.`,
+    `${subject} is configured to use MCP tools, but none are available. ${detail}`,
   );
   error.name = 'AgentToolInitializationError';
   error.code = AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE;
@@ -1106,7 +1110,10 @@ async function loadToolDefinitionsWrapper({
       signIns: mcpSignIns,
     })
   ) {
-    throw asMCPLoadError(req, createExpectedMCPToolsUnavailableError(agent.name));
+    throw asMCPLoadError(
+      req,
+      createExpectedMCPToolsUnavailableError(agent.name, undefined, mcpResolution?.refusedReasons),
+    );
   }
 
   /** @type {Record<string, string>} */

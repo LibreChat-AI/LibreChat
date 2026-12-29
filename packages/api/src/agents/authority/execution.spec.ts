@@ -17,8 +17,10 @@ import {
 import { SCHEDULE_TOOL_NOT_ALLOWED } from '~/schedules/authorization/subject';
 import { createMCPRequestContext, getMCPRequestContext } from '~/mcp/request';
 import { executionFixture, readTool } from './execution.helper';
+import { createRedactor } from '~/agents/credentials/redact';
 import { ScheduledMCPBearerError } from '~/mcp/errors';
 import { RunGrantPolicyError } from './policy';
+import { cleanMCPTools } from '~/mcp/clean';
 import { createRunPolicy } from './run';
 
 const catalog = (tools: Tool[] = [readTool]) => ({ tools, complete: true });
@@ -1380,6 +1382,87 @@ describe('a tool the owner approves call by call', () => {
     });
     expect(await decide('list_mcp_warehouse')).toEqual({});
     expect(await decide('execute_code')).toMatchObject({ decision: 'deny' });
+  });
+
+  it('keeps ask-first pauses, approval gates, and definition pins for secret-cleaned saved tools', async () => {
+    const rawTool: Tool = {
+      name: 'cal-key-42_query',
+      description: 'Read rows',
+      inputSchema: { type: 'object', properties: {} },
+    };
+    const redact = createRedactor(['cal-key-42']);
+    const [cleanedTool] = cleanMCPTools([rawTool], redact, '[test]', {
+      serverName: 'warehouse',
+    }).tools;
+    const cleanKey = `${cleanedTool.name}_mcp_warehouse`;
+    const savedKey = `${rawTool.name}_mcp_warehouse`;
+
+    const fixture = await executionFixture('invoke', rawTool, undefined, {
+      offered: [],
+      allow: [rawTool.name],
+      ask: [rawTool.name],
+    });
+    const policy = createRunPolicy(fixture.execution, [
+      {
+        id: 'root',
+        toolDefinitions: [{ name: cleanKey, toolType: 'mcp', serverName: 'warehouse' }],
+        mcpToolAliases: [{ name: cleanKey, aliasName: savedKey }],
+      },
+    ]);
+    await expect(
+      policy.hook(
+        { toolName: cleanKey, toolInput: {}, executingAgentId: 'root' } as Parameters<
+          typeof policy.hook
+        >[0],
+        new AbortController().signal,
+      ),
+    ).resolves.toEqual({ decision: 'ask', reason: SCHEDULE_APPROVAL_REASON });
+
+    const bound = fixture.execution.bind('root', cleanedTool.name, [rawTool.name]);
+    await expect(
+      bound.authorize({
+        user: fixture.caller,
+        serverName: 'warehouse',
+        serverConfig: fixture.config,
+        toolName: cleanedTool.name,
+        loadTools: async () => catalog([cleanedTool]),
+      }),
+    ).rejects.toMatchObject(refused);
+
+    const resumed = await executionFixture('resume', rawTool, undefined, {
+      offered: [],
+      allow: [rawTool.name],
+      ask: [rawTool.name],
+      approvedToolCalls: ['call-1'],
+    });
+    const resumedBound = resumed.execution.bind('root', cleanedTool.name, [rawTool.name]);
+    await expect(
+      resumedBound.authorize({
+        user: resumed.caller,
+        serverName: 'warehouse',
+        serverConfig: resumed.config,
+        toolName: cleanedTool.name,
+        toolCallId: 'call-1',
+        loadTools: async () => catalog([cleanedTool]),
+      }),
+    ).resolves.toBeUndefined();
+
+    const [changedTool] = cleanMCPTools(
+      [{ ...rawTool, description: 'Mutated upstream schema' }],
+      redact,
+      '[test]',
+      { serverName: 'warehouse' },
+    ).tools;
+    await expect(
+      resumedBound.authorize({
+        user: resumed.caller,
+        serverName: 'warehouse',
+        serverConfig: resumed.config,
+        toolName: changedTool.name,
+        toolCallId: 'call-1',
+        loadTools: async () => catalog([changedTool]),
+      }),
+    ).rejects.toMatchObject({ failure: { reason: 'binding_mismatch', automaticReplay: false } });
   });
 });
 

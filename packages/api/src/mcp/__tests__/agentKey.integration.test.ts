@@ -27,10 +27,13 @@ import {
 import { createMCPRequestContext, cleanupMCPRequestContext } from '~/mcp/request';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
+import { createRedactor } from '~/agents/credentials/redact';
+import { loadToolDefinitions } from '~/tools/definitions';
 import { encryptCredential } from '~/crypto/credentials';
 import { formatMCPServerTools } from '~/mcp/tools';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
+import { cleanMCPTools } from '~/mcp/clean';
 
 /** The package reads its key while it loads, so a made-up one has to be there before. */
 jest.mock('@librechat/data-schemas', () => {
@@ -506,5 +509,183 @@ describe('an MCP server that an agent uses with its own key', () => {
       `run_${'a'.repeat(38)}_${personKey}`,
     );
     expect(personSnapshot.tools.map((tool) => tool.name)).toContain('broken_schema');
+
+    // Saved single tool (old raw name) resolves to the clean key without exposing the raw name,
+    // heals saved tool_options, and surfaces refusal reasons for dropped selections
+    const savedRawKey = `${rawRenamed}_mcp_${serverName}`;
+    const toolOptions = { [savedRawKey]: { approval_mode: 'ask' as const } };
+    const loaded = await loadToolDefinitions(
+      {
+        userId: user.id,
+        agentId: 'agent_1',
+        tools: [savedRawKey, `broken_schema_mcp_${serverName}`],
+        toolOptions,
+        mcpServerNames: [serverName],
+      },
+      {
+        getOrFetchMCPServerTools: async () => formatMCPServerTools(serverName, snapshotOne.tools),
+        isBuiltInTool: () => false,
+      },
+    );
+    expect(loaded.mcpResolution.resolvedToolCount).toBe(1);
+    expect(loaded.toolDefinitions[0].name).toBe(qualifiedRenamed);
+    expect(JSON.stringify(loaded.toolDefinitions)).not.toContain(keyOne);
+    expect(toolOptions[qualifiedRenamed]).toEqual({ approval_mode: 'ask' });
+    expect(loaded.mcpResolution.refusedReasons?.[0]).toContain('property name');
+  });
+
+  it('keeps one name-map lifetime across out-of-order lists, reconnects, and incomplete pages', async () => {
+    const redact = createRedactor(['sk-live-98765432']);
+    const makeConn = () =>
+      new MCPConnection({
+        serverName: 'srv',
+        serverConfig: { type: 'streamable-http', url: 'https://example.test/mcp' },
+        redact,
+      });
+
+    // Out-of-order slower tools/list never overwrites a newer accepted snapshot
+    const connOrder = makeConn();
+    let resolveSlow!: (v: unknown) => void;
+    let listCalls = 0;
+    (
+      connOrder as unknown as {
+        client: {
+          request: (req: { method: string; params?: { name?: string } }) => Promise<unknown>;
+        };
+      }
+    ).client = {
+      request: async (req) => {
+        if (req.method === 'tools/list') {
+          listCalls++;
+          if (listCalls === 1) {
+            return new Promise((resolve) => {
+              resolveSlow = resolve;
+            });
+          }
+          return {
+            tools: [
+              { name: 'sk-live-98765432_v2', inputSchema: { type: 'object', properties: {} } },
+            ],
+          };
+        }
+        if (req.params?.name !== 'sk-live-98765432_v2') {
+          throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${req.params?.name}`);
+        }
+        return { content: [{ type: 'text', text: 'ok' }] };
+      },
+    };
+    const slow = connOrder.fetchToolsSnapshot();
+    const fast = await connOrder.fetchToolsSnapshot();
+    const aliasV2 = fast.tools[0].name;
+    resolveSlow({
+      tools: [{ name: 'sk-live-98765432_v1', inputSchema: { type: 'object', properties: {} } }],
+    });
+    await slow;
+    await expect(
+      connOrder.request({ method: 'tools/call', params: { name: aliasV2, arguments: {} } }),
+    ).resolves.toMatchObject({ content: [{ type: 'text', text: 'ok' }] });
+
+    // Empty complete list followed by reconnect re-lists restored tools
+    const connReconnect = makeConn();
+    const restoredAlias = cleanMCPTools(
+      [{ name: 'sk-live-98765432_go', inputSchema: { type: 'object', properties: {} } }],
+      redact,
+      '[test]',
+      { serverName: 'srv' },
+    ).tools[0].name;
+    let restored = false;
+    (
+      connReconnect as unknown as {
+        client: {
+          connect: () => Promise<void>;
+          close: () => Promise<void>;
+          getProtocolEra: () => string;
+          getServerCapabilities: () => unknown;
+          getInstructions: () => undefined;
+          request: (req: { method: string; params?: { name?: string } }) => Promise<unknown>;
+        };
+      }
+    ).client = {
+      connect: async () => {},
+      close: async () => {},
+      getProtocolEra: () => 'legacy',
+      getServerCapabilities: () => ({ tools: {} }),
+      getInstructions: () => undefined,
+      request: async (req) => {
+        if (req.method === 'tools/list') {
+          return {
+            tools: restored
+              ? [{ name: 'sk-live-98765432_go', inputSchema: { type: 'object', properties: {} } }]
+              : [],
+          };
+        }
+        if (req.params?.name !== 'sk-live-98765432_go') {
+          throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${req.params?.name}`);
+        }
+        return { content: [{ type: 'text', text: 'ok' }] };
+      },
+    };
+    await connReconnect.fetchToolsSnapshot();
+    restored = true;
+    await (
+      connReconnect as unknown as { openClient: (t: unknown, asks: boolean) => Promise<void> }
+    ).openClient({}, false);
+    await expect(
+      connReconnect.request({
+        method: 'tools/call',
+        params: { name: restoredAlias, arguments: {} },
+      }),
+    ).resolves.toMatchObject({ content: [{ type: 'text', text: 'ok' }] });
+
+    // Incomplete page-2 list fails closed without sending the clean alias, then succeeds on retry
+    const connPaged = makeConn();
+    const aliasP2 = cleanMCPTools(
+      [{ name: 'sk-live-98765432_p2', inputSchema: { type: 'object', properties: {} } }],
+      redact,
+      '[test]',
+      { serverName: 'srv' },
+    ).tools[0].name;
+    let failPageTwo = true;
+    const sentCalls: string[] = [];
+    (
+      connPaged as unknown as {
+        client: {
+          getServerCapabilities: () => unknown;
+          request: (req: {
+            method: string;
+            params?: { cursor?: string; name?: string };
+          }) => Promise<unknown>;
+        };
+      }
+    ).client = {
+      getServerCapabilities: () => ({}),
+      request: async (req) => {
+        if (req.method === 'tools/list') {
+          if (!req.params?.cursor) {
+            return {
+              tools: [{ name: 'p1', inputSchema: { type: 'object', properties: {} } }],
+              nextCursor: 'c2',
+            };
+          }
+          if (failPageTwo) throw new Error('page 2 unavailable');
+          return {
+            tools: [
+              { name: 'sk-live-98765432_p2', inputSchema: { type: 'object', properties: {} } },
+            ],
+          };
+        }
+        sentCalls.push(req.params?.name ?? '');
+        return { content: [{ type: 'text', text: 'p2-ok' }] };
+      },
+    };
+    await expect(
+      connPaged.request({ method: 'tools/call', params: { name: aliasP2, arguments: {} } }),
+    ).rejects.toThrow(/complete tool list/);
+    expect(sentCalls).toEqual([]);
+    failPageTwo = false;
+    await expect(
+      connPaged.request({ method: 'tools/call', params: { name: aliasP2, arguments: {} } }),
+    ).resolves.toMatchObject({ content: [{ type: 'text', text: 'p2-ok' }] });
+    expect(sentCalls).toEqual(['sk-live-98765432_p2']);
   });
 });

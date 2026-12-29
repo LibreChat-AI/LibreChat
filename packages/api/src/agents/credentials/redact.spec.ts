@@ -5,7 +5,7 @@ import { baseLogFormat } from '@librechat/data-schemas';
 import { ToolMessage } from '@librechat/agents/langchain/messages';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { SdkErrorCode, SdkHttpError } from '@modelcontextprotocol/client';
-import { REDACTED, createRedactor } from './redact';
+import { REDACTED, createRedactor, getStrictRedactor } from './redact';
 
 const secret = 'made-up/key+"42"=';
 const redact = createRedactor([secret]);
@@ -190,11 +190,41 @@ describe('the values that are taken out of a result', () => {
     expect(repeated.x).toBe(repeated.y);
 
     let deepResult: Record<string, unknown> = { ok: 'preserved', leaked: secret };
-    for (let index = 0; index < 70; index++) deepResult = { next: deepResult };
+    for (let index = 0; index < 3_500; index++) deepResult = { next: deepResult };
     redact(deepResult);
     let cursor: Record<string, unknown> = deepResult;
-    for (let index = 0; index < 70; index++) cursor = cursor.next as Record<string, unknown>;
+    for (let index = 0; index < 3_500; index++) cursor = cursor.next as Record<string, unknown>;
     expect(cursor).toEqual({ ok: 'preserved', leaked: REDACTED });
+
+    let deepFrozen: Record<string, unknown> = Object.freeze({ leaked: secret });
+    for (let index = 0; index < 4_000; index++) deepFrozen = Object.freeze({ next: deepFrozen });
+    const cleanedDeepFrozen = redact(deepFrozen) as Record<string, unknown>;
+    let frozenCursor = cleanedDeepFrozen;
+    for (let index = 0; index < 4_000; index++) {
+      frozenCursor = frozenCursor.next as Record<string, unknown>;
+    }
+    expect(frozenCursor).toEqual({ leaked: REDACTED });
+
+    let getterCalls = 0;
+    const withGetter = {};
+    Object.defineProperty(withGetter, 'lazy', {
+      enumerable: true,
+      get() {
+        getterCalls++;
+        return 'value';
+      },
+    });
+    redact(withGetter);
+    expect(getterCalls).toBe(0);
+
+    const weakRedact = createRedactor(['calendar', '20261229', 'properties']);
+    expect(weakRedact('see calendar 20261229')).toBe(`see ${REDACTED} ${REDACTED}`);
+    expect(getStrictRedactor(weakRedact)('see calendar 20261229 properties')).toBe(
+      'see calendar 20261229 properties',
+    );
+    expect(weakRedact({ calendar: 'my calendar entry' })).toEqual({
+      calendar: `my ${REDACTED} entry`,
+    });
   });
 });
 

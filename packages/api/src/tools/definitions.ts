@@ -12,7 +12,6 @@ import {
   isActionTool,
   splitMCPToolKey,
   normalizeServerName,
-  stripServerNamePrefix,
   buildServerNameAliases,
 } from 'librechat-data-provider';
 import type { LCToolRegistry, JsonSchemaType, LCTool, GenericTool } from '@librechat/agents';
@@ -28,6 +27,14 @@ import { mapWithConcurrency } from '~/utils/promise';
 import { buildToolClassification } from './classification';
 import { getToolDefinition } from './registry/definitions';
 import { toolkitExpansion, toolkitParent } from './toolkits/mapping';
+import {
+  bindSavedToolAliases,
+  getMCPCatalogRefusal,
+  getMCPCatalogSavedParts,
+  getMCPCatalogToolBinding,
+  getSavedToolAliases,
+  resolveMCPCatalogTool,
+} from '~/mcp/tools';
 import { isMCPAllPlaceholder } from '~/mcp/utils';
 import { orderNames } from '~/agents/promptCache';
 
@@ -133,6 +140,8 @@ export interface LoadToolDefinitionsResult {
      * listed tools but none of the selected ones, otherwise it gave no catalog (or an empty one).
      */
     unloaded: MCPUnloaded[];
+    /** Clean refusal messages for selected tools left out during cleaning (no secret values). */
+    refusedReasons?: string[];
   };
   /** Action tool names backed by OAuth; excluded from background dispatch. */
   oauthActionToolNames: string[];
@@ -312,6 +321,7 @@ export async function loadToolDefinitions(
   const expectedServers = new Map<string, boolean>();
   /** Servers at least one selected tool loaded from. */
   const loadedServers = new Set<string>();
+  const refusedReasons = new Set<string>();
 
   for (const toolName of tools) {
     if (toolName === GitHubCompareToolName && params.githubCompareEnabled !== true) {
@@ -381,6 +391,7 @@ export async function loadToolDefinitions(
   /** Keys whose first tool has been handled: their catalog is settled for the rest of the load. */
   const builtKeys = new Set<string>();
   const seenBuiltInNames = new Set<string>();
+  const emittedMCPDefs = new Map<string, (typeof mcpToolDefs)[number]>();
 
   for (const { toolName, serverKey: parsed } of selectedTools) {
     if (parsed == null) {
@@ -435,38 +446,9 @@ export async function loadToolDefinitions(
       continue;
     }
 
-    /** Catalog keys are built after redundant server-name-prefix stripping —
-     *  a pre-strip persisted key (`acme_search_mcp_acme`) must also try its
-     *  stripped spelling or the agent fails initialization with its expected
-     *  tools "unavailable". The definition keeps the PERSISTED name so it
-     *  matches the runtime instance `createMCPTool` builds for the same key,
-     *  and the stripped entry is accepted only when its recorded raw name
-     *  PROVES the same upstream identity. */
-    const findToolMatch = (
-      tools: Record<string, MCPServerTool>,
-    ): { def: MCPServerTool; currentToolName?: string } | undefined => {
-      const direct = tools[toolName];
-      if (direct?.function) {
-        return { def: direct };
-      }
-      const keyServerName = normalizeServerName(serverName);
-      const [toolPart] = splitMCPToolKey(toolName, [parsed]);
-      const strippedPart = stripServerNamePrefix(toolPart, keyServerName);
-      if (strippedPart === toolPart) {
-        return undefined;
-      }
-      const entry = tools[`${strippedPart}${Constants.mcp_delimiter}${keyServerName}`];
-      /** `currentToolName` records the catalog spelling so approval policies
-       *  and hook matchers written against it still reach this legacy-named
-       *  definition (see `collectMCPToolAliases`). */
-      return entry?.serverToolName === toolPart
-        ? { def: entry, currentToolName: strippedPart }
-        : undefined;
-    };
-
     const selectedToolMissing = isMCPAllPlaceholder(toolName)
       ? Object.keys(serverTools).length === 0
-      : !findToolMatch(serverTools)?.def.function;
+      : !resolveMCPCatalogTool(serverTools, toolName, serverName, [parsed])?.entry.function;
     if (selectedToolMissing && refreshMCPServerTools && !refreshedServerNames.has(serverName)) {
       refreshedServerNames.add(serverName);
       const refreshedTools = await refreshMCPServerTools(userId, serverName);
@@ -487,33 +469,52 @@ export async function loadToolDefinitions(
     if (Object.keys(serverTools).length > 0) expectedServers.set(serverName, true);
     else if (!expectedServers.has(unloadedAs)) expectedServers.set(unloadedAs, false);
 
+    const keySuffix = `${Constants.mcp_delimiter}${normalizeServerName(serverName)}`;
     if (isMCPAllPlaceholder(toolName)) {
       const toolNames = Object.keys(serverTools);
+      if (toolNames.length === 0) {
+        const refusal = getMCPCatalogRefusal(serverTools, toolName, serverName, [parsed]);
+        if (refusal) refusedReasons.add(refusal);
+      }
       for (const actualToolName of orderNames(config, toolNames)) {
         const toolDef = serverTools[actualToolName];
         if (toolDef?.function) {
-          mcpToolDefs.push(
-            bindToolApprovalIdentity(
-              {
-                name: actualToolName,
-                description: toolDef.function.description || `${actualToolName} tool`,
-                parameters: buildMcpParameters(toolDef.function.parameters),
-                serverName,
-                serverToolName: toolDef.serverToolName,
-              },
-              toolDef.serverToolName ??
-                actualToolName.slice(
-                  0,
-                  -`${Constants.mcp_delimiter}${normalizeServerName(serverName)}`.length,
-                ),
-              normalizeJsonSchema(
-                resolveJsonSchemaRefs(
-                  toolDef.function.parameters ?? { type: 'object', properties: {} },
-                ),
+          const savedParts = getMCPCatalogSavedParts(serverTools, actualToolName);
+          const aliasKeys = savedParts?.length
+            ? savedParts.map((part) => `${part}${keySuffix}`).filter((k) => k !== actualToolName)
+            : [];
+          const existing = emittedMCPDefs.get(actualToolName);
+          if (existing) {
+            if (aliasKeys.length > 0) {
+              bindSavedToolAliases(existing, [
+                ...new Set([...(getSavedToolAliases(existing) ?? []), ...aliasKeys]),
+              ]);
+            }
+            resolvedMCPToolCount++;
+            loadedServers.add(serverName);
+            continue;
+          }
+          const def = bindToolApprovalIdentity(
+            {
+              name: actualToolName,
+              description: toolDef.function.description || `${actualToolName} tool`,
+              parameters: buildMcpParameters(toolDef.function.parameters),
+              serverName,
+              serverToolName: toolDef.serverToolName,
+            },
+            toolDef.serverToolName ?? actualToolName.slice(0, -keySuffix.length),
+            normalizeJsonSchema(
+              resolveJsonSchemaRefs(
+                toolDef.function.parameters ?? { type: 'object', properties: {} },
               ),
-              toolDef.function.description || undefined,
             ),
+            toolDef.function.description || undefined,
           );
+          if (aliasKeys.length > 0) {
+            bindSavedToolAliases(def, aliasKeys);
+          }
+          emittedMCPDefs.set(actualToolName, def);
+          mcpToolDefs.push(def);
           resolvedMCPToolCount++;
           loadedServers.add(serverName);
         }
@@ -521,33 +522,53 @@ export async function loadToolDefinitions(
       continue;
     }
 
-    const toolMatch = findToolMatch(serverTools);
-    if (toolMatch?.def.function) {
-      mcpToolDefs.push(
-        bindToolApprovalIdentity(
-          {
-            name: toolName,
-            description: toolMatch.def.function.description || `${toolName} tool`,
-            parameters: buildMcpParameters(toolMatch.def.function.parameters),
-            serverName,
-            serverToolName: toolMatch.def.serverToolName,
-            currentToolName: toolMatch.currentToolName,
-          },
-          toolMatch.def.serverToolName ??
-            toolName.slice(
-              0,
-              -`${Constants.mcp_delimiter}${normalizeServerName(serverName)}`.length,
-            ),
-          normalizeJsonSchema(
-            resolveJsonSchemaRefs(
-              toolMatch.def.function.parameters ?? { type: 'object', properties: {} },
-            ),
-          ),
-          toolMatch.def.function.description || undefined,
-        ),
+    const toolMatch = resolveMCPCatalogTool(serverTools, toolName, serverName, [parsed]);
+    if (toolMatch?.entry.function) {
+      /** Cleaned tools always expose their clean catalog key to the model, never the saved raw key. */
+      const { key: emitName, savedAliases: aliasKeys = [] } = getMCPCatalogToolBinding(
+        toolMatch,
+        toolName,
+        toolMatch.toolName,
+        serverName,
       );
+      const existing = emittedMCPDefs.get(emitName);
+      if (existing) {
+        if (aliasKeys.length > 0) {
+          bindSavedToolAliases(existing, [
+            ...new Set([...(getSavedToolAliases(existing) ?? []), ...aliasKeys]),
+          ]);
+        }
+        resolvedMCPToolCount++;
+        loadedServers.add(serverName);
+        continue;
+      }
+      const def = bindToolApprovalIdentity(
+        {
+          name: emitName,
+          description: toolMatch.entry.function.description || `${emitName} tool`,
+          parameters: buildMcpParameters(toolMatch.entry.function.parameters),
+          serverName,
+          serverToolName: toolMatch.entry.serverToolName,
+          currentToolName: toolMatch.stripped ? toolMatch.toolName : undefined,
+        },
+        toolMatch.entry.serverToolName ?? emitName.slice(0, -keySuffix.length),
+        normalizeJsonSchema(
+          resolveJsonSchemaRefs(
+            toolMatch.entry.function.parameters ?? { type: 'object', properties: {} },
+          ),
+        ),
+        toolMatch.entry.function.description || undefined,
+      );
+      if (aliasKeys.length > 0) {
+        bindSavedToolAliases(def, aliasKeys);
+      }
+      emittedMCPDefs.set(emitName, def);
+      mcpToolDefs.push(def);
       resolvedMCPToolCount++;
       loadedServers.add(serverName);
+    } else {
+      const refusal = getMCPCatalogRefusal(serverTools, toolName, serverName, [parsed]);
+      if (refusal) refusedReasons.add(refusal);
     }
   }
 
@@ -574,19 +595,22 @@ export async function loadToolDefinitions(
   });
 
   const loadedTools = mcpToolDefs.map((def) =>
-    bindToolApproval(
-      {
-        name: def.name,
-        description: def.description,
-        mcp: true as const,
-        mcpJsonSchema: def.parameters,
-        mcpRawServerName: def.serverName,
-        mcpServerToolName: def.serverToolName,
-        mcpCurrentToolName: def.currentToolName,
-      },
-      undefined,
-      undefined,
-      getToolApprovalIdentity(def),
+    bindSavedToolAliases(
+      bindToolApproval(
+        {
+          name: def.name,
+          description: def.description,
+          mcp: true as const,
+          mcpJsonSchema: def.parameters,
+          mcpRawServerName: def.serverName,
+          mcpServerToolName: def.serverToolName,
+          mcpCurrentToolName: def.currentToolName,
+        },
+        undefined,
+        undefined,
+        getToolApprovalIdentity(def),
+      ),
+      getSavedToolAliases(def),
     ),
   ) as unknown as GenericTool[];
 
@@ -648,6 +672,7 @@ export async function loadToolDefinitions(
       unloaded: [...expectedServers]
         .filter(([server]) => !loadedServers.has(server))
         .map(([server, listed]) => ({ server, listed })),
+      ...(refusedReasons.size > 0 && { refusedReasons: [...refusedReasons] }),
     },
     oauthActionToolNames,
     mcpServerLookupOrder,

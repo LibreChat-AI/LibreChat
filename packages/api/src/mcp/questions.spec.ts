@@ -8,8 +8,8 @@ import {
   MCPQuestionError,
   MCPQuestionRefusedError,
 } from './questions';
+import { cleanQuestion, findBrokenQuestionReason } from './clean';
 import { createRedactor } from '~/agents/credentials/redact';
-import { findBrokenQuestionReason } from './clean';
 
 const read = (result: unknown) => toQuestionError(result as InputRequiredResult, 'forms', 'book');
 
@@ -237,5 +237,15 @@ describe('findBrokenQuestionReason', () => {
         redact,
       ),
     ).toBeNull();
+  });
+
+  it('keeps dev link refusal for ordinary-word keys without claiming a secret question', () => {
+    const wordRedact = createRedactor(['calendar']);
+    const hostLink = link('https://calendar.example.org/auth') as InputRequiredResult;
+    expect(findBrokenQuestionReason(hostLink, wordRedact)).toBeNull();
+    cleanQuestion(hostLink, wordRedact);
+    const error = toQuestionError(hostLink, 'cal', 'search');
+    expect(error).toBeInstanceOf(MCPQuestionRefusedError);
+    expect(error.message).toContain('not safe to open');
   });
 });
