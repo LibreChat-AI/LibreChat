@@ -25,7 +25,7 @@ test('publishes a changed build as the next patch of its series', async () => {
   const compared: string[] = [];
   const result = await plan({
     committed: '0.1.0',
-    published: ['0.1.0', '0.1.10', '0.1.9', '0.2.4', '0.1.11-rc.1'],
+    published: ['0.0.0-stage', '0.1.0', '0.1.10', '0.1.9', '0.2.4', '0.1.11-rc.1'],
     differs: async (version) => compared.push(version) > 0,
   });
   assert.deepEqual(result, { version: '0.1.11' });
@@ -35,7 +35,7 @@ test('publishes a changed build as the next patch of its series', async () => {
 test('publishes nothing for an unchanged build', async () => {
   const result = await plan({
     committed: '0.1.0',
-    published: ['0.1.0'],
+    published: ['0.0.0-stage', '0.1.0'],
     differs: async () => false,
   });
   assert.deepEqual(result, { reason: 'The build equals 0.1.0.' });

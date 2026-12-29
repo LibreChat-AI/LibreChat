@@ -1272,6 +1272,20 @@ describe('useTextarea placeholder updates', () => {
       expect(show([loading, gone], 'agent_1')).toEqual(['', SELECT]);
     });
 
+    it.each(['missing', 'denied'] as const)(
+      'ignores a stale list while the agent is %s',
+      (reason) => {
+        const map = { agent_1: { name: 'Accounts' } };
+        const ready = { map, target: mockReady };
+        const gone = { map, target: { ...mockReady, [reason]: true } };
+        expect(show([ready, gone, ready], 'agent_1')).toEqual([
+          'com_endpoint_message_new:Accounts',
+          SELECT,
+          'com_endpoint_message_new:Accounts',
+        ]);
+      },
+    );
+
     it('falls back to the usual text when the selected agent fails to load', () => {
       expect(show([loading, { target: mockReady }], 'agent_1')).toEqual([
         '',

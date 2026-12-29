@@ -103,9 +103,10 @@ export function createResponseDispatchOutbox(deps: {
     (from, limit) =>
       deps.storage.listPendingTerminals(from, limit, new Date(Date.now() - ABANDONED_AFTER_MS)),
     async (record) => {
-      if (!record.pendingTerminal) return false;
-      await deps.finish(record);
-      return true;
+      if (!record.pendingTerminal && !record.preparedTerminal) return false;
+      // The owner may have resumed or staged a new result since the page was read.
+      if (record.updatedAt.getTime() > Date.now() - ABANDONED_AFTER_MS) return false;
+      return (await deps.finish(record)) !== false;
     },
   );
   /** The job of a pause ends at its deadline without telling the response. */

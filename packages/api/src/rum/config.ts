@@ -1,8 +1,117 @@
 import { logger } from '@librechat/data-schemas';
-import type { TRumConfig, TTelemetryConfig } from 'librechat-data-provider';
+import { hasActivePiiFields, RUM_WITHHOLD_MESSAGE_BODIES_HEADER } from 'librechat-data-provider';
+import type { FiltersConfig, TRumConfig, TTelemetryConfig } from 'librechat-data-provider';
+import type { RequestHandler } from 'express';
 import { getRumProxyClientUrl, isRumProxyEnabled, isRumClientLogsEnabled } from './proxy';
 import { resolveRumPolicy } from './policy';
 import { isEnabled } from '~/utils';
+
+type MessageFilters = {
+  readonly messages?: {
+    readonly pii?: {
+      readonly action?: string;
+      readonly fields?: readonly string[];
+      readonly starterPatterns?: readonly unknown[];
+      readonly customPatterns?: readonly unknown[];
+    };
+  };
+};
+
+export type RumConfigOptions = {
+  /** Content filters read by the route; omitted when none are configured. */
+  filters?: FiltersConfig | MessageFilters;
+  /** False when the app config could not be read, leaving the redaction rule unknown. */
+  filtersKnown?: boolean;
+};
+
+/** Whether `filters.messages.pii` actively replaces personal details in message text. */
+export function isMessageRedactionEnabled(filters?: FiltersConfig | MessageFilters): boolean {
+  const pii = filters?.messages?.pii;
+  return pii?.action === 'redact' && hasActivePiiFields(pii, ['text']);
+}
+
+type RumHeaderResponse = { setHeader: (name: string, value: string) => unknown };
+type RumHeaderConfig = {
+  filters?: FiltersConfig | MessageFilters;
+  config?: { telemetry?: TTelemetryConfig; filters?: FiltersConfig | MessageFilters };
+};
+type RumHeaderPolicy = Pick<TRumConfig, 'advancedNetworkCapture' | 'withholdMessageBodies'>;
+
+export interface RumWithholdHeader {
+  mark: RequestHandler;
+  stamp: (config: RumHeaderConfig | undefined, res: RumHeaderResponse) => void;
+}
+
+/** Stamps the live RUM message-body rule independently of updateNotice when capture or redaction is active. */
+export function stampRumWithholdHeader(
+  res: RumHeaderResponse,
+  rum?: RumHeaderPolicy,
+  filters?: FiltersConfig | MessageFilters,
+): void {
+  if (!rum) {
+    if (isMessageRedactionEnabled(filters)) {
+      res.setHeader(RUM_WITHHOLD_MESSAGE_BODIES_HEADER, '1');
+    }
+    return;
+  }
+  if (!rum.advancedNetworkCapture && rum.withholdMessageBodies === false) return;
+  res.setHeader(
+    RUM_WITHHOLD_MESSAGE_BODIES_HEADER,
+    rum.withholdMessageBodies === false ? '0' : '1',
+  );
+}
+
+/**
+ * Builds middleware and per-request stamper backed by a live base-config reader so hot-reloaded
+ * `filters` never leave routes without `configMiddleware` stamping a stale startup `0`, and
+ * restrictive `1` headers still reach running browser sessions even if RUM is later disabled.
+ */
+export function createRumWithholdHeader(
+  readBaseConfig?: () => RumHeaderConfig | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): RumWithholdHeader {
+  const read = () => (typeof readBaseConfig === 'function' ? readBaseConfig() : undefined);
+  const resolve = (config: RumHeaderConfig | undefined): RumHeaderPolicy | undefined => {
+    if (!config) return undefined;
+    const withholdMessageBodies = isMessageRedactionEnabled(
+      config.filters ?? config.config?.filters,
+    );
+    const enabled = resolveRumPolicy(config.config?.telemetry, env).enabled;
+    if (!enabled && !withholdMessageBodies) return undefined;
+    return {
+      advancedNetworkCapture: enabled && isEnabled(env.RUM_ADVANCED_NETWORK_CAPTURE),
+      withholdMessageBodies,
+    };
+  };
+  return {
+    mark: (_req, res, next) => {
+      stampRumWithholdHeader(res, resolve(read()));
+      next();
+    },
+    stamp: (config, res) => {
+      const current = resolve(read());
+      const request = resolve(config);
+      if (!current && !request) return;
+      const withholdMessageBodies =
+        current?.withholdMessageBodies === true || request?.withholdMessageBodies === true;
+      if (!withholdMessageBodies && (!current || !request)) return;
+      stampRumWithholdHeader(res, {
+        advancedNetworkCapture: Boolean(
+          current?.advancedNetworkCapture || request?.advancedNetworkCapture,
+        ),
+        withholdMessageBodies,
+      });
+    },
+  };
+}
+
+/** Updates the RUM message-body header from a request's already-loaded app config. */
+export function stampRequestRumWithholdHeader(
+  req: { config?: RumHeaderConfig; app?: { locals?: { rumWithhold?: RumWithholdHeader } } },
+  res: RumHeaderResponse,
+): void {
+  req.app?.locals?.rumWithhold?.stamp(req.config, res);
+}
 
 function parseNumber(value: string | undefined): number | undefined {
   if (!value?.trim()) return undefined;
@@ -31,7 +140,10 @@ function isSafeTraceTarget(target: string): boolean {
 }
 
 /** Publish only browser-safe settings; collector credentials stay server-side. */
-export function getRumConfig(telemetry?: TTelemetryConfig): TRumConfig | undefined {
+export function getRumConfig(
+  telemetry?: TTelemetryConfig,
+  options?: RumConfigOptions,
+): TRumConfig | undefined {
   const env = process.env;
   const policy = resolveRumPolicy(telemetry, env);
   if (!policy.enabled) return undefined;
@@ -80,6 +192,10 @@ export function getRumConfig(telemetry?: TTelemetryConfig): TRumConfig | undefin
       : undefined;
   const consoleCapture = isEnabled(env.RUM_CONSOLE_CAPTURE);
   const advancedNetworkCapture = isEnabled(env.RUM_ADVANCED_NETWORK_CAPTURE);
+  const withholdMessageBodies =
+    options == null || options.filtersKnown === false
+      ? true
+      : isMessageRedactionEnabled(options.filters);
   if (consoleCapture) {
     logger.warn('[config] RUM console capture is enabled and may collect sensitive browser logs');
   }
@@ -99,6 +215,7 @@ export function getRumConfig(telemetry?: TTelemetryConfig): TRumConfig | undefin
     sessionReplay: policy.sessionReplay,
     disableReplay: !policy.sessionReplay.enabled,
     advancedNetworkCapture,
+    withholdMessageBodies,
     ...(sampleRate != null ? { sampleRate } : {}),
     ...(env.RUM_ENVIRONMENT ? { environment: env.RUM_ENVIRONMENT } : {}),
     clientLogs: isRumClientLogsEnabled(telemetry),
