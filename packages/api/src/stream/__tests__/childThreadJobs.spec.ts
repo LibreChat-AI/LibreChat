@@ -79,7 +79,7 @@ describe('child-thread jobs in the active chat list', () => {
     await manager.createJob('resp_2', userId, 'unstored-chat');
 
     const active = await manager.getActiveChatsForUser(userId);
-    expect(active.activeJobIds.sort()).toEqual([chatId, 'resp_1', 'resp_2'].sort());
+    expect(active.activeJobIds).toEqual([chatId]);
     expect(active.answering).toEqual({ 'api-chat': ['resp_1'] });
   });
 

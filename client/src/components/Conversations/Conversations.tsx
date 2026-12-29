@@ -362,9 +362,19 @@ const Conversations: FC<ConversationsProps> = ({
   const runningIdsToFetch = useMemo(
     () =>
       isUnnarrowed && isChatsExpanded && listsNewestFirst
-        ? unlistedRunningIds(datedConversations, activeJobIds)
+        ? unlistedRunningIds(datedConversations, activeJobIds).filter((id) =>
+            /** API runs can be many at once. `useReplyWatcher` refreshes the list for theirs. */
+            activeJobsData?.activeJobIds.includes(id),
+          )
         : [],
-    [isUnnarrowed, isChatsExpanded, listsNewestFirst, datedConversations, activeJobIds],
+    [
+      isUnnarrowed,
+      isChatsExpanded,
+      listsNewestFirst,
+      datedConversations,
+      activeJobIds,
+      activeJobsData,
+    ],
   );
   const unlistedRunning = useRunningConversationsQuery(runningIdsToFetch);
   /** The archive keeps its server order, while search still promotes active matches. */

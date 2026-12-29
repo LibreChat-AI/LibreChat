@@ -11640,9 +11640,11 @@ class GenerationJobManagerClass {
   }
 
   /**
-   * As `getActiveJobIdsForUser`, with the chats that a run with a stream of its own writes into
-   * (`writesChat`), each with its runs. Such a run is listed under its own id, which names no chat.
-   * It is named here until its answer is stored, which for a background response is after its job has ended.
+   * What a page shows as running: the chats whose own stream it can follow, and in `answering` the
+   * chats that runs with a stream of their own write into (`writesChat`), each with its runs. Such a
+   * run has an id of its own, which names no chat, so it is not among `activeJobIds`, where a page
+   * would ask for a chat of that id. It is named here until its answer is stored, which for a
+   * background response is after its job has ended.
    */
   async getActiveChatsForUser(
     userId: string,
@@ -11663,7 +11665,7 @@ class GenerationJobManagerClass {
       tenantId,
       (job) => {
         note(job);
-        return isListed(job);
+        return isListed(job) && (!job.conversationId || job.conversationId === job.streamId);
       },
       note,
     );
