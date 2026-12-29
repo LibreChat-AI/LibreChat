@@ -4,6 +4,9 @@
 
 - A reply that a person stopped ends with what was written so far, without a notice below it, also after a reload. It needs a LibreChat server that saves who ended the reply (`finish_reason: 'cancelled'`); replies stopped earlier keep the notice, as does a reply stopped before its first word. A reply that ended by itself, such as at the step limit, says so as before.
 - `ChatPanelPicker` shows an agent's own picture where `describe` names no `icon` for it. Pass `icon: null` for a row without one.
+- An answered question stays with its own question when a provider uses a tool call ID again. A later question could show the earlier answer, and its group could close while it was still open.
+- Tool details opened while a reply is running stay open when the reader leaves the chat and comes back to the saved reply.
+- The message jump list shows the words of a question sent over the Responses API with several parts. It showed them as JSON.
 
 ## 0.1.0-next.24
 
