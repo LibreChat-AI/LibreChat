@@ -45,7 +45,7 @@ export interface ToolCallGroupProps {
   isSubmitting: boolean;
   isLast: boolean;
   showThinking: boolean;
-  /** Finished batches before prose may mount collapsed when returning to a reply. */
+  /** Prose after this batch ends its streaming expansion window. */
   followedByAnswer?: boolean;
   renderPart: (
     part: StoredContentPart,
@@ -455,9 +455,8 @@ export default function ToolCallGroup({
     }
   }, [chosen, userOverride]);
 
-  /** A label or the start of prose must never close an open group mid-reply. */
   useEffect(() => {
-    if (!isSubmitting && autoCollapse && !userOverride && chosenRef.current !== true) {
+    if (autoCollapse && !userOverride && chosenRef.current !== true) {
       /** A row that held focus goes inert with the collapse, so focus moves to
        *  the header first rather than falling to the document. */
       const header = headerRef.current?.querySelector<HTMLElement>('button');
@@ -473,7 +472,7 @@ export default function ToolCallGroup({
       }
       setIsExpanded(false);
     }
-  }, [autoCollapse, isSubmitting, userOverride]);
+  }, [autoCollapse, userOverride]);
 
   const report = useContext(DisclosureReportContext);
   /** Read when told, so the rows inside keep the same `onToolExpand` while the group opens and
