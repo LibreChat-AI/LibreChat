@@ -35,7 +35,7 @@ cannot be deleted. Other files are not affected.
 ```yaml
 fileConfig:
   retainedFileCleanup: true
-  vectorOwnershipTrackingStart: '2027-01-15T00:00:00Z'
+  vectorOwnershipTrackingStart: '2026-12-01T00:00:00Z' # example: use your own time, never one in the future
 ```
 
 - `retainedFileCleanup` covers both kinds of file. Set it once every running
