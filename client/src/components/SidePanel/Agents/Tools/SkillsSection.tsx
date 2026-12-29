@@ -17,19 +17,20 @@ import type { AgentForm } from '~/common';
 import { useLocalize, useAuthContext, useSkillActiveState } from '~/hooks';
 import { AddButton, RowHead } from '~/components/Workspace/Page/Section';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import { useStaleFailure } from '~/hooks/useLoadFailure';
 import { useSkillsInfiniteQuery } from '~/data-provider';
 import { Collapse, ErrorCard } from '~/components/ui';
 import { buildSkillItems } from './items/catalog';
 import { getIconForItem } from './items/icons';
+import List, { CompactEmpty } from './List';
 import { cn } from '~/utils';
-import List from './List';
 
 interface Props {
   /** Selected skills, resolved to catalog items by the parent's shared lookup. */
   items: AgentItem[];
   onInfo: (item: AgentItem) => void;
   onRemove: (item: AgentItem) => void;
-  onAdd: () => void;
+  onAdd: React.MouseEventHandler<HTMLButtonElement>;
   /** Resets list expansion when switching agents. */
   resetKey?: string;
 }
@@ -76,6 +77,67 @@ function SkillIcon({ item }: { item: AgentItem }) {
   );
 }
 
+export function useSkillMode(mode: SkillsScope, onChange?: () => void) {
+  const { control, setValue, formState } = useFormContext<AgentForm>();
+  const workspace = useWorkspace();
+  // The dialog switch and card picker share the form, including the original authoring choice.
+  const restoreAuthoring = !workspace || formState?.defaultValues?.skill_authoring_enabled === true;
+  const authoringEnabledValue = useWatch({ control, name: 'skill_authoring_enabled' });
+  /** The mode is the single source of truth for catalog exposure, so each
+   *  segment writes it outright. `skills` is deliberately left alone: `all` and
+   *  `off` ignore the allowlist at runtime, which is what lets a return to
+   *  `selected` restore the previous picks. */
+  return useCallback(
+    (next: string) => {
+      const scope = next as SkillsScope;
+      /** Compared against the resolved mode, not the persisted scope: a
+       *  disabled agent that kept `skills_scope: all` renders as Off, and
+       *  matching on the raw field would swallow the click that re-enables it
+       *  while `Radio` moved its own selection. */
+      if (scope === mode) {
+        return;
+      }
+      onChange?.();
+      setValue('skills_enabled', scope !== SkillsScope.none, { shouldDirty: true });
+      setValue('skills_scope', scope, { shouldDirty: true });
+      /** Authoring is a separate capability: turning skills Off clears a live
+       *  flag without stamping `false` onto agents that never set it, and
+       *  re-enabling skills from Off restores a previously cleared flag while
+       *  All <-> Selected switches keep an explicit API opt-out intact. */
+      if (scope === SkillsScope.none) {
+        if (authoringEnabledValue === true) {
+          setValue('skill_authoring_enabled', false, { shouldDirty: true });
+        }
+      } else if (mode === SkillsScope.none && restoreAuthoring && authoringEnabledValue === false) {
+        setValue('skill_authoring_enabled', true, { shouldDirty: true });
+      }
+    },
+    [authoringEnabledValue, mode, onChange, restoreAuthoring, setValue],
+  );
+}
+
+export function SkillMode({ mode, onChange }: { mode: SkillsScope; onChange?: () => void }) {
+  const localize = useLocalize();
+  const workspace = useWorkspace();
+  const handleModeChange = useSkillMode(mode, onChange);
+  const modeOptions = useMemo(
+    () => MODES.map((value) => ({ value, label: localize(MODE_LABELS[value]) })),
+    [localize],
+  );
+
+  return (
+    <Radio
+      options={modeOptions}
+      value={mode}
+      onChange={handleModeChange}
+      size="sm"
+      buttonClassName={workspace ? 'touch:min-h-11' : undefined}
+      aria-label={workspace ? localize('com_ui_skills') : undefined}
+      aria-labelledby={workspace ? undefined : 'skills-mode-label'}
+    />
+  );
+}
+
 export default function SkillsSection({ items, onInfo, onRemove, onAdd, resetKey }: Props) {
   const localize = useLocalize();
   const workspace = useWorkspace();
@@ -91,12 +153,6 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd, resetKey
   } = useSkillActiveState();
   const { setValue, control } = useFormContext<AgentForm>();
   const [allExpanded, setAllExpanded] = useState(false);
-
-  useEffect(() => {
-    if (workspace) {
-      setAllExpanded(false);
-    }
-  }, [resetKey, workspace]);
 
   const skillsValue = useWatch({ control, name: 'skills' });
   const skillsEnabledValue = useWatch({ control, name: 'skills_enabled' });
@@ -144,11 +200,14 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd, resetKey
     }
   }, [mode, skillsEnabledValue, skillsScopeValue, authoringEnabledValue, setValue]);
 
-  /** Only `all` needs the deployment-wide catalog, for the count and the
-   *  read-only list. Other modes never fetch it. Shares its cache with the
-   *  picker, which uses the same query key. */
-  const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isError, refetch } =
-    useSkillsInfiniteQuery({ limit: 100 }, { enabled: mode === SkillsScope.all });
+  /** Selected observes the same first page the parent uses to resolve the saved ids. */
+  const query = useSkillsInfiniteQuery(
+    { limit: 100 },
+    { enabled: mode === SkillsScope.all || (workspace && mode === SkillsScope.selected) },
+  );
+
+  const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isError, refetch } = query;
+  const stale = useStaleFailure(query);
 
   /** The first page is enough for the collapsed header; the rest is only worth
    *  fetching once the list is open. The accessible catalog is unbounded and
@@ -169,6 +228,7 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd, resetKey
    *  raw list would promise skills the agent will never receive, so this shares
    *  the same `isActive` predicate the chat-side picker filters on. */
   const availableSkills = useMemo(() => {
+    if (workspace) return [];
     const all: TSkillSummary[] = [];
     const seen = new Set<string>();
     for (const page of data?.pages ?? []) {
@@ -181,43 +241,7 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd, resetKey
       }
     }
     return buildSkillItems(all, user?.id);
-  }, [data?.pages, user?.id, isActive]);
-
-  /** The mode is the single source of truth for catalog exposure, so each
-   *  segment writes it outright. `skills` is deliberately left alone: `all` and
-   *  `off` ignore the allowlist at runtime, which is what lets a return to
-   *  `selected` restore the previous picks. */
-  const handleModeChange = useCallback(
-    (next: string) => {
-      const scope = next as SkillsScope;
-      /** Compared against the resolved mode, not the persisted scope: a
-       *  disabled agent that kept `skills_scope: all` renders as Off, and
-       *  matching on the raw field would swallow the click that re-enables it
-       *  while `Radio` moved its own selection. */
-      if (scope === mode) {
-        return;
-      }
-      setValue('skills_enabled', scope !== SkillsScope.none, { shouldDirty: true });
-      setValue('skills_scope', scope, { shouldDirty: true });
-      /** Authoring is a separate capability: turning skills Off clears a live
-       *  flag without stamping `false` onto agents that never set it, and
-       *  re-enabling skills from Off restores a previously cleared flag while
-       *  All <-> Selected switches keep an explicit API opt-out intact. */
-      if (scope === SkillsScope.none) {
-        if (authoringEnabledValue === true) {
-          setValue('skill_authoring_enabled', false, { shouldDirty: true });
-        }
-      } else if (mode === SkillsScope.none && authoringEnabledValue === false) {
-        setValue('skill_authoring_enabled', true, { shouldDirty: true });
-      }
-    },
-    [authoringEnabledValue, mode, setValue],
-  );
-
-  const modeOptions = useMemo(
-    () => MODES.map((value) => ({ value, label: localize(MODE_LABELS[value]) })),
-    [localize],
-  );
+  }, [workspace, data?.pages, user?.id, isActive]);
 
   /** Both requests have to land before the catalog can be described: the
    *  skills themselves, and the overrides that decide which of them the
@@ -230,9 +254,13 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd, resetKey
     : localize(availableCountKey(count, hasNextPage === true), { count });
 
   const handleRetry = useCallback(() => {
-    void refetch();
+    if (workspace && stale) {
+      stale.retry();
+    } else {
+      void refetch();
+    }
     void refetchStates?.();
-  }, [refetch, refetchStates]);
+  }, [refetch, refetchStates, stale, workspace]);
 
   const showAddInHeader = mode === SkillsScope.selected;
 
@@ -244,92 +272,93 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd, resetKey
           label={localize('com_ui_skills')}
           info={localize('com_ui_skills_info')}
         >
-          {showAddInHeader && (
-            <AddButton showLabel label={localize('com_ui_skills_add_row')} onClick={onAdd} />
-          )}
-          <Radio
-            options={modeOptions}
-            value={mode}
-            onChange={handleModeChange}
-            size="sm"
-            aria-labelledby="skills-mode-label"
-          />
+          <AddButton showLabel label={localize('com_ui_skills_add_row')} onClick={onAdd} />
         </RowHead>
-
-        <Collapse open={mode !== SkillsScope.none} overflowVisibleWhenOpen>
-          <div>
-            {bodyMode === SkillsScope.all && catalogError && (
-              <ErrorCard
-                message={localize('com_ui_skills_load_error')}
-                action={{ label: localize('com_ui_retry'), onClick: handleRetry }}
-              />
+        {mode === SkillsScope.none && (
+          <CompactEmpty icon={SectionIcons.skills} title={localize('com_ui_skills_off')} />
+        )}
+        {mode !== SkillsScope.none && catalogError && (
+          <ErrorCard
+            message={localize('com_ui_skills_load_error')}
+            action={{ label: localize('com_ui_retry'), onClick: handleRetry }}
+          />
+        )}
+        {mode === SkillsScope.all && (
+          <button
+            type="button"
+            onClick={onAdd}
+            className={cn(
+              PAGE_ROW,
+              'hover:bg-surface-secondary focus-visible:ring-focus-control -mx-2 w-[calc(100%+1rem)] text-start focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
             )}
-            {bodyMode === SkillsScope.all && (
-              <div className={PAGE_ROW}>
-                <span className={CHIP}>
-                  <SectionIcons.skills className="size-4" aria-hidden="true" />
-                </span>
-                <span className="text-text-primary truncate text-sm font-medium">
-                  {localize(
-                    catalogLoading && !catalogError ? 'com_ui_loading' : 'com_agents_all_skills',
-                  )}
-                </span>
-              </div>
-            )}
-            {bodyMode !== SkillsScope.all && (
-              <List
-                minRows={1}
-                items={items}
-                resetKey={resetKey}
-                getKey={(item) => item.id}
-                empty={{ icon: SectionIcons.skills, title: localize('com_ui_skills_empty') }}
-                renderItem={(item) => (
-                  <div className="hover:bg-surface-secondary flex min-h-12 items-center rounded-lg transition-colors has-[[data-skill-remove]:hover]:bg-transparent">
-                    <button
-                      type="button"
-                      aria-label={item.name}
-                      onClick={() => onInfo(item)}
-                      className={cn(
-                        PAGE_ROW,
-                        'focus-visible:ring-focus-control min-w-0 flex-1 text-start focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
-                      )}
-                    >
-                      <SkillIcon item={item} />
-                      <span className="min-w-0">
-                        <span className="text-text-primary block truncate text-sm font-medium">
-                          {item.name}
-                        </span>
-                        {item.description && (
-                          <span className="text-text-secondary block truncate text-xs">
-                            {item.description}
-                          </span>
-                        )}
+          >
+            <span className={CHIP}>
+              <SectionIcons.skills className="size-4" aria-hidden="true" />
+            </span>
+            <span className="text-text-primary truncate text-sm font-medium">
+              {localize('com_agents_all_skills')}
+            </span>
+          </button>
+        )}
+        {mode === SkillsScope.selected && !catalogError && catalogLoading && (
+          <p role="status" className="text-text-secondary text-sm">
+            {localize('com_ui_loading')}
+          </p>
+        )}
+        {mode === SkillsScope.selected &&
+          (!catalogError || items.length > 0) &&
+          !catalogLoading && (
+            <List
+              minRows={1}
+              items={items}
+              resetKey={resetKey}
+              getKey={(item) => item.id}
+              empty={{ icon: SectionIcons.skills, title: localize('com_ui_skills_empty') }}
+              renderItem={(item) => (
+                <div className="hover:bg-surface-secondary flex min-h-12 items-center rounded-lg transition-colors has-[[data-skill-remove]:hover]:bg-transparent">
+                  <button
+                    type="button"
+                    aria-label={item.name}
+                    onClick={() => onInfo(item)}
+                    className={cn(
+                      PAGE_ROW,
+                      'focus-visible:ring-focus-control min-w-0 flex-1 text-start focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
+                    )}
+                  >
+                    <SkillIcon item={item} />
+                    <span className="min-w-0">
+                      <span className="text-text-primary block truncate text-sm font-medium">
+                        {item.name}
                       </span>
-                    </button>
-                    <TooltipAnchor
-                      description={localize('com_ui_skills_remove', { name: item.name })}
-                      render={
-                        <Button
-                          type="button"
-                          variant="quiet"
-                          size="icon-xs"
-                          shape="nested"
-                          data-skill-remove=""
-                          data-row-remove=""
-                          onClick={() => onRemove(item)}
-                          aria-label={localize('com_ui_skills_remove', { name: item.name })}
-                          className="me-2 shrink-0"
-                        >
-                          <X className="size-3.5" aria-hidden="true" />
-                        </Button>
-                      }
-                    />
-                  </div>
-                )}
-              />
-            )}
-          </div>
-        </Collapse>
+                      {item.description && (
+                        <span className="text-text-secondary block truncate text-xs">
+                          {item.description}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                  <TooltipAnchor
+                    description={localize('com_ui_skills_remove', { name: item.name })}
+                    render={
+                      <Button
+                        type="button"
+                        variant="quiet"
+                        size="icon-xs"
+                        shape="nested"
+                        data-skill-remove=""
+                        data-row-remove=""
+                        onClick={() => onRemove(item)}
+                        aria-label={localize('com_ui_skills_remove', { name: item.name })}
+                        className="me-2 shrink-0"
+                      >
+                        <X className="size-3.5" aria-hidden="true" />
+                      </Button>
+                    }
+                  />
+                </div>
+              )}
+            />
+          )}
       </section>
     );
   }
@@ -358,13 +387,7 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd, resetKey
               <Plus className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
             </button>
           )}
-          <Radio
-            options={modeOptions}
-            value={mode}
-            onChange={handleModeChange}
-            size="sm"
-            aria-labelledby="skills-mode-label"
-          />
+          <SkillMode mode={mode} />
         </div>
       </div>
 

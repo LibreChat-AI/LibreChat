@@ -801,12 +801,12 @@ test.describe('Agent Builder skills', () => {
         { timeout: 30000 },
       );
       const dialog = await openSkillsDialog(page, form);
-      const nextPageResponse = await nextPageResponsePromise;
-      expect(nextPageResponse.ok(), await nextPageResponse.text()).toBe(true);
-
       await dialog
         .getByRole('textbox', { name: 'Search skills', exact: true })
         .fill(targetSkillName);
+      const nextPageResponse = await nextPageResponsePromise;
+      expect(nextPageResponse.ok(), await nextPageResponse.text()).toBe(true);
+
       await selectSkill(dialog, targetSkillName);
       await page.keyboard.press('Escape');
       await expect(dialog).toBeHidden();

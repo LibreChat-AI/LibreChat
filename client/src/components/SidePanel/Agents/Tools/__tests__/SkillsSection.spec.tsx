@@ -16,7 +16,7 @@ const mockRefetchStates = jest.fn();
 let mockStatesResult: { isLoading: boolean; isError: boolean };
 
 let mockInfiniteResult: {
-  data: { pages: Array<{ skills: TSkillSummary[] }> };
+  data?: { pages: Array<{ skills: TSkillSummary[] }> };
   fetchNextPage: jest.Mock;
   refetch: jest.Mock;
   hasNextPage: boolean;
@@ -679,6 +679,53 @@ describe('SkillsSection page view (workspace)', () => {
   const renderPage = (items: AgentItem[] = [], callbacks?: Partial<Callbacks>) =>
     render(page(items, callbacks));
 
+  test('Off keeps the library reachable and normalizes conflicting flags without dirtying the form', () => {
+    mockFormValues = {
+      skills_enabled: true,
+      skill_authoring_enabled: true,
+      skills_scope: SkillsScope.none,
+      skills: ['kept'],
+    };
+    renderPage([makeItem('kept', 'Retained')]);
+    expect(screen.getByText('com_ui_skills_off')).toBeVisible();
+    expect(screen.queryByText('Retained')).not.toBeInTheDocument();
+    expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_skills_add_row' })).toBeEnabled();
+    for (const flag of ['skills_enabled', 'skill_authoring_enabled']) {
+      expect(mockSetValue).toHaveBeenCalledWith(flag, false, { shouldDirty: false });
+    }
+  });
+
+  test('Selected distinguishes a pending catalog and retry from an empty list', () => {
+    mockFormValues = { skills_enabled: true, skills_scope: SkillsScope.selected, skills: ['s1'] };
+    mockInfiniteResult.data = undefined;
+    const { unmount } = renderPage();
+    expect(screen.getByRole('status')).toHaveTextContent('com_ui_loading');
+    expect(screen.queryByText('com_ui_skills_empty')).not.toBeInTheDocument();
+    unmount();
+
+    mockInfiniteResult.isError = true;
+    mockInfiniteResult.refetch.mockImplementationOnce(() => {
+      setAvailableSkills([[makeSkill('s1', 'Recovered')]]);
+    });
+    const failed = renderPage();
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_skills_load_error');
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    failed.rerender(page([makeItem('s1', 'Recovered')]));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByText('Recovered')).toBeVisible();
+  });
+
+  test('keeps already chosen skills visible when another page fails', () => {
+    mockFormValues = { skills_enabled: true, skills_scope: SkillsScope.selected, skills: ['s1'] };
+    setAvailableSkills([[makeSkill('s1', 'Saved skill')]]);
+    mockInfiniteResult.isError = true;
+    mockInfiniteResult.hasNextPage = true;
+    renderPage([makeItem('s1', 'Saved skill')]);
+    expect(screen.getByText('Saved skill')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeEnabled();
+  });
+
   test('renders compact empty state in Selected mode when no skills are picked', () => {
     mockFormValues = { skills_enabled: true, skills_scope: SkillsScope.selected, skills: [] };
 
@@ -727,7 +774,7 @@ describe('SkillsSection page view (workspace)', () => {
     expect(onRemove).toHaveBeenCalledWith(six[5]);
   });
 
-  test('All shows the catalog after retry without opening the selection dialog', () => {
+  test('All offers the library after retrying a failed catalog', () => {
     mockFormValues = { skills_enabled: true, skills_scope: SkillsScope.all, skills: [] };
     mockInfiniteResult.isError = true;
     mockInfiniteResult.refetch.mockImplementationOnce(() => {
@@ -738,8 +785,7 @@ describe('SkillsSection page view (workspace)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
     rerender(page());
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(screen.getByText('com_agents_all_skills')).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'com_ui_skills_add_row' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_agents_all_skills' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: /com_ui_skills_remove/ })).not.toBeInTheDocument();
   });
 });
