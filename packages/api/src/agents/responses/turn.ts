@@ -44,10 +44,11 @@ export interface ResponseTurn {
     },
     deps: ResponsePersistenceDependencies,
   ): void;
-  /** Stores what was asked, once, so that it is kept even if this server dies. Call when the
-   *  model is about to answer. Does not throw: what fails here is stored when the run ends. */
+  /** Stores what was asked, once, so that it is kept even if this server dies, and then tells open
+   *  pages that its answer is on the way. Call when the model is about to answer. Does not throw:
+   *  what fails here is stored when the run ends. */
   ask(
-    execution: Pick<AgentExecutionEnrollment, 'signal' | 'track'>,
+    execution: Pick<AgentExecutionEnrollment, 'signal' | 'track' | 'announceChat'>,
     deps: ResponsePersistenceDependencies,
   ): void;
   stage(
@@ -127,14 +128,16 @@ export function createResponseTurn({
         await persistence.saveInput();
         return true;
       };
-      question = store().catch((error) => {
-        options.logger.error(
-          '[Responses API] Error storing the question early',
-          getSafeErrorMetadata(error),
-        );
+      const logged = (message: string) => (error: unknown) => {
+        options.logger.error(`[Responses API] ${message}`, getSafeErrorMetadata(error));
         return false;
-      });
-      execution.track(question);
+      };
+      question = store().catch(logged('Error storing the question early'));
+      execution.track(
+        question
+          .then((stored) => (stored ? execution.announceChat() : undefined))
+          .catch(logged('Error announcing the question')),
+      );
     },
     stage(
       input: Omit<Parameters<typeof stageResponseTurn>[0], 'runtime' | 'terminal'>,

@@ -3707,6 +3707,7 @@ class GenerationJobManagerClass {
         previewTasks: jobData.previewTasks,
         a2aAnswers: jobData.a2aAnswers,
         runTicketId: jobData.runTicketId,
+        writesChat: jobData.writesChat,
         generationProtocolVersion: jobData.generationProtocolVersion,
         earlyBufferOverflow: jobData.earlyBufferOverflow,
         userMessage: jobData.userMessage,
@@ -11636,6 +11637,39 @@ class GenerationJobManagerClass {
       tenantId,
       (job) => isListedChatJob(job) && !isPrivateScheduleStream(job.streamId),
     );
+  }
+
+  /**
+   * What a page shows as running: the chats whose own stream it can follow, and in `answering` the
+   * chats that runs with a stream of their own write into (`writesChat`), each with its runs. Such a
+   * run has an id of its own, which names no chat, so it is not among `activeJobIds`, where a page
+   * would ask for a chat of that id. It is named here until its answer is stored, which for a
+   * background response is after its job has ended.
+   */
+  async getActiveChatsForUser(
+    userId: string,
+    tenantId?: string,
+  ): Promise<{ activeJobIds: string[]; answering: Record<string, string[]> }> {
+    const answering = new Map<string, string[]>();
+    const isListed = (job: SerializableJobData) =>
+      isListedChatJob(job) && !isPrivateScheduleStream(job.streamId);
+    const note = (job: SerializableJobData) => {
+      if (!job.writesChat || !job.conversationId || !isListed(job)) return;
+      answering.set(job.conversationId, [
+        ...(answering.get(job.conversationId) ?? []),
+        job.streamId,
+      ]);
+    };
+    const activeJobIds = await this.jobStore.getActiveJobIdsByUser(
+      userId,
+      tenantId,
+      (job) => {
+        note(job);
+        return isListed(job) && (!job.conversationId || job.conversationId === job.streamId);
+      },
+      note,
+    );
+    return { activeJobIds, answering: Object.fromEntries(answering) };
   }
 
   /** Returns every generation whose provider can still mutate user-owned data,

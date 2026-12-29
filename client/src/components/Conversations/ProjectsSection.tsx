@@ -50,6 +50,7 @@ import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { useLocalize, useLocalStorage, useNewConvo } from '~/hooks';
 import { clearMessagesCache, cn, rowActionClasses } from '~/utils';
+import { runningChats } from '~/components/Conversations/running';
 import { ProjectIcon } from '~/components/Projects/icon';
 import { getSessionPrincipal } from '~/utils/session';
 import { withBasePath } from '~/utils/redirect';
@@ -159,10 +160,7 @@ const ProjectChatsInline = memo(function ProjectChatsInline({
 }: ProjectChatsInlineProps) {
   const localize = useLocalize();
   const { data: activeJobsData } = useActiveJobs();
-  const activeJobIds = useMemo(
-    () => new Set(activeJobsData?.activeJobIds ?? []),
-    [activeJobsData?.activeJobIds],
-  );
+  const activeJobIds = useMemo(() => runningChats(activeJobsData), [activeJobsData]);
   /** Collapse keeps its children mounted, so without this every project row in
    *  the sidebar would fetch its chats on load whether or not it is open. */
   const { data, isLoading, isError, refetch } = useConversationsInfiniteQuery(

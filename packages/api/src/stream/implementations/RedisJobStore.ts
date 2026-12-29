@@ -4569,8 +4569,9 @@ export class RedisJobStore implements IJobStoreV2 {
     userId: string,
     tenantId?: string,
     accept?: ActiveJobFilter,
+    onSettling?: (job: SerializableJobData) => void,
   ): Promise<string[]> {
-    return this.getJobIdsByUser(userId, tenantId, false, accept);
+    return this.getJobIdsByUser(userId, tenantId, false, accept, onSettling);
   }
 
   async getCleanupBlockingJobIdsByUser(userId: string, tenantId?: string): Promise<string[]> {
@@ -4600,6 +4601,7 @@ export class RedisJobStore implements IJobStoreV2 {
     tenantId: string | undefined,
     includeUndrained: boolean,
     accept?: ActiveJobFilter,
+    onSettling?: (job: SerializableJobData) => void,
   ): Promise<string[]> {
     const userJobsKey = KEYS.userJobs(userId, tenantId);
     const trackedIds = await this.redis.smembers(userJobsKey);
@@ -4648,6 +4650,7 @@ export class RedisJobStore implements IJobStoreV2 {
           activeIds.push(streamId);
         }
       } else {
+        if (belongsToUser && job?.terminalPersistencePending === true) onSettling?.(job);
         // Self-heal from durable state instead of a raw SREM, which could remove
         // a replacement's membership after the read.
         const currentJob = await this.reconcileJobMembership(streamId, {
@@ -6456,6 +6459,7 @@ export class RedisJobStore implements IJobStoreV2 {
       previewTasks: data.previewTasks ? parsePreviewTasks(data.previewTasks) : undefined,
       a2aAnswers: data.a2aAnswers || undefined,
       runTicketId: data.runTicketId || undefined,
+      writesChat: data.writesChat === '1' ? true : undefined,
       agentEventDeliveryKey: data.agentEventDeliveryKey || undefined,
       agentEventInvocationKey: data.agentEventInvocationKey || undefined,
       agentEventInvocationGenerationCreatedAt: data.agentEventInvocationGenerationCreatedAt

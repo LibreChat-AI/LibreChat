@@ -174,6 +174,8 @@ export interface SerializableJobData {
   a2aAnswers?: string;
   /** See `GenerationJobMetadata.runTicketId`. */
   runTicketId?: string;
+  /** See `GenerationJobMetadata.writesChat`. */
+  writesChat?: true;
   completedAt?: number;
   conversationId?: string;
   error?: string;
@@ -644,6 +646,7 @@ export type JobMetadataPatch = Partial<
     | 'previewTasks'
     | 'a2aAnswers'
     | 'runTicketId'
+    | 'writesChat'
     | 'agentEventDeliveryKey'
     | 'agentEventInvocationKey'
     | 'agentEventInvocationGenerationCreatedAt'
@@ -1295,6 +1298,7 @@ export interface IJobStore
     userId: string,
     tenantId?: string,
     accept?: ActiveJobFilter,
+    onSettling?: (job: SerializableJobData) => void,
   ): Promise<string[]>;
 
   /** Complete owner cleanup query, including terminal host work and legacy-index recovery.
@@ -1624,12 +1628,15 @@ export interface IJobStoreV2 extends IJobStore {
    *
    * @param userId - The user ID to query
    * @param accept - Leaves out the active jobs it returns false for
+   * @param onSettling - Called with each job that has ended and still stores its answer. Such a
+   *   job is not among the ids
    * @returns Array of conversation IDs with active jobs
    */
   getActiveJobIdsByUser(
     userId: string,
     tenantId?: string,
     accept?: ActiveJobFilter,
+    onSettling?: (job: SerializableJobData) => void,
   ): Promise<string[]>;
 
   // ===== Content State Methods =====

@@ -306,6 +306,7 @@ export async function runRemoteChat(
     envelope,
     runId: responseId,
     conversationId,
+    writesChat: request.store === true,
     record: services.openRecord({
       runId: responseId,
       agentId,

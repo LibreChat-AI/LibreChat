@@ -28,6 +28,7 @@ import PendingTurn from './PendingTurn';
 import MessageNav from './MessageNav';
 import { scroller } from './scroller';
 import Thread from './thread/Thread';
+import Answering from './Answering';
 import HeldSend from './HeldSend';
 
 export type { MessagesThreadProps, MessagesScrollButtonProps };
@@ -298,6 +299,9 @@ export default function MessagesView({
                     </OffscreenRowsProvider>
                   </RowMountProvider>
                 </div>
+                {/* It has nothing to show while the page writes the answer itself, and the list
+                    renders on every frame of that. */}
+                {!isSubmitting && <Answering messages={messages} fullWidth={maximizeChatSpace} />}
                 {renderPendingTurn?.({ scrollableRef, messages, maximizeChatSpace })}
               </>
             )}

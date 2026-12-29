@@ -1,6 +1,7 @@
 import { UNSEEN_REPLY_WATERMARK } from 'librechat-data-provider';
 import type { TConversation, GroupedConversations } from 'librechat-data-provider';
 import type { ConversationGroupOptions } from '~/utils/convos';
+import type { ActiveJobsResponse } from '~/data-provider';
 import { isTemporaryConversation } from '~/utils/conversation';
 import { isConversationUnseen } from '~/utils/convos';
 
@@ -32,6 +33,11 @@ function isFinishedUnseen(conversation: TConversation): boolean {
 
 function newestFirst(a: TConversation, b: TConversation): number {
   return (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '');
+}
+
+/** The chats that an answer is being written into, whether or not the page can follow its stream. */
+export function runningChats(jobs?: ActiveJobsResponse): Set<string> {
+  return new Set([...(jobs?.activeJobIds ?? []), ...Object.keys(jobs?.answering ?? {})]);
 }
 
 /** Running chats the grouped rows do not hold: chats filed in a project, pinned chats,
