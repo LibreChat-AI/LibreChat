@@ -705,7 +705,7 @@ export async function runRemoteChat(
           meter,
           options: { ...projection.runOptions, a2aTurn },
           sdkFiles: sdkFiles?.session,
-          settleUsage: helpers.createRemoteUsageSettlement(step, services, deps),
+          settlement: helpers.createRemoteUsageSettlement(step, services, deps, collectedUsage),
         },
         services,
       );
