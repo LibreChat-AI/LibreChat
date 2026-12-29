@@ -14,6 +14,10 @@ Before going back to v0.8.9, turn off or delete unfinished one-time schedules
 and repeating schedules with an end date. When calculating the next run,
 v0.8.9 treats a one-time schedule as a yearly one and ignores end dates.
 
+If you go back to v0.8.9 and later upgrade again, check the permissions of
+the built-in `USER` and `ADMIN` roles. Permissions that are new in v0.9.0,
+such as Projects, return to their defaults.
+
 ## Deleting files from File Search and the Code Interpreter
 
 A file in File Search or the Code Interpreter has a second copy in the vector
