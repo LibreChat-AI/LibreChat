@@ -57,6 +57,26 @@ beforeAll(async () => {
   mongo = await MongoMemoryServer.create();
   createModels(mongoose);
   await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
+  /** The indexes that the methods used here wait for, built once and not in each first write. */
+  await Promise.all(
+    [
+      'AgentEventSubscription',
+      'IntegrationAccount',
+      'Token',
+      'AgentEventConnection',
+      'AccessRole',
+      'AclEntry',
+      'AgentChannel',
+      'ArtifactConsent',
+      'ArtifactLink',
+      'ArtifactReport',
+      'MCPName',
+      'Session',
+      'Passkey',
+      'ChatProject',
+      'StoredResponse',
+    ].map((name) => mongoose.models[name].createIndexes()),
+  );
   methods = createMethods(mongoose);
 });
 
@@ -66,7 +86,10 @@ afterAll(async () => {
 });
 
 afterEach(async () => {
-  await mongoose.connection.db?.dropDatabase();
+  /** Dropping the database would drop the indexes too. */
+  await Promise.all(
+    Object.values(mongoose.connection.collections).map((collection) => collection.deleteMany({})),
+  );
 });
 
 const model = (name: string) => mongoose.models[name].collection;
